@@ -164,6 +164,10 @@ export function buildApplicationMenuTemplate({
           { label: 'Close Window', accelerator: 'CmdOrCtrl+Shift+W', click: (_item, focusedWindow) => {
             onCloseWindow(focusedWindow)
           } },
+          ...(platform === 'darwin' ? [] : [
+            { type: 'separator' },
+            { label: 'Quit', click: () => sendCommand('quit-app') },
+          ]),
         ] : [{ role: 'close' }]),
       ],
     },
@@ -400,7 +404,9 @@ export function linuxCommandMenu({
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
     sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, viewMenu,
     localPlugins: [], automationMenu: { label: 'Automation', submenu: [] }, sendCommand,
-    openFromFileMenu: async () => sendCommand('open'), onCloseWindow: () => {},
+    openFromFileMenu: async () => sendCommand('open'),
+    onCloseTab: () => sendCommand('close-tab'),
+    onCloseWindow: () => sendCommand('close-window'),
   })
   const shortcut = value => (value || '').replace(/CmdOrCtrl|CommandOrControl|Control/g, 'Ctrl')
     .replace(/Comma/g, ',').replace(/Period/g, '.')

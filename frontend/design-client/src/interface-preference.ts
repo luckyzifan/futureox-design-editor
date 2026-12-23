@@ -9,28 +9,26 @@ import { setRuntimeErrorLocale } from './runtime-error-i18n'
 export type InterfaceLocale = 'zh-CN' | 'en'
 export type UiMode = 'figma' | 'sketch'
 export type SketchFrameOrder = 'ltr' | 'rtl'
-export type FigmaKeyboardLayout = 'us-qwerty' | 'de-qwertz' | 'uk-qwerty'
-/** Every layout Figma documents. Only the mapped ids above change shortcuts;
- * the rest are listed in the Layout tab as disabled instead of falling back to
- * US QWERTY without notice. */
-export type DocumentedFigmaKeyboardLayout = FigmaKeyboardLayout | 'zh-pinyin' | 'da-danish' | 'fi-finnish' |
-  'fr-azerty' | 'it-italian' | 'ja-kana' | 'ko-korean' | 'nb-norwegian' | 'pt-portuguese' |
-  'es-spanish' | 'es-latam' | 'sv-swedish'
+export type FigmaKeyboardLayout = 'zh-pinyin' | 'da-danish' | 'fi-finnish' | 'fr-azerty' | 'de-qwertz' |
+  'it-italian' | 'ja-kana' | 'ko-korean' | 'nb-norwegian' | 'pt-portuguese' | 'es-spanish' |
+  'es-latam' | 'sv-swedish' | 'uk-qwerty' | 'us-qwerty'
+/** Every layout Figma documents is mapped to its documented shortcuts. */
+export type DocumentedFigmaKeyboardLayout = FigmaKeyboardLayout
 export const FIGMA_KEYBOARD_LAYOUTS: readonly Readonly<{ id: DocumentedFigmaKeyboardLayout; label: string; mapped: boolean }>[] =
   Object.freeze([
-    Object.freeze({ id: 'zh-pinyin', label: 'Chinese (Pinyin)', mapped: false }),
-    Object.freeze({ id: 'da-danish', label: 'Danish', mapped: false }),
-    Object.freeze({ id: 'fi-finnish', label: 'Finnish', mapped: false }),
-    Object.freeze({ id: 'fr-azerty', label: 'French AZERTY', mapped: false }),
+    Object.freeze({ id: 'zh-pinyin', label: 'Chinese (Pinyin)', mapped: true }),
+    Object.freeze({ id: 'da-danish', label: 'Danish', mapped: true }),
+    Object.freeze({ id: 'fi-finnish', label: 'Finnish', mapped: true }),
+    Object.freeze({ id: 'fr-azerty', label: 'French AZERTY', mapped: true }),
     Object.freeze({ id: 'de-qwertz', label: 'Deutsch (QWERTZ)', mapped: true }),
-    Object.freeze({ id: 'it-italian', label: 'Italian', mapped: false }),
-    Object.freeze({ id: 'ja-kana', label: 'Japanese (Kana)', mapped: false }),
-    Object.freeze({ id: 'ko-korean', label: 'Korean', mapped: false }),
-    Object.freeze({ id: 'nb-norwegian', label: 'Norwegian', mapped: false }),
-    Object.freeze({ id: 'pt-portuguese', label: 'Portuguese', mapped: false }),
-    Object.freeze({ id: 'es-spanish', label: 'Spanish', mapped: false }),
-    Object.freeze({ id: 'es-latam', label: 'Spanish (Latin America)', mapped: false }),
-    Object.freeze({ id: 'sv-swedish', label: 'Swedish', mapped: false }),
+    Object.freeze({ id: 'it-italian', label: 'Italian', mapped: true }),
+    Object.freeze({ id: 'ja-kana', label: 'Japanese (Kana)', mapped: true }),
+    Object.freeze({ id: 'ko-korean', label: 'Korean', mapped: true }),
+    Object.freeze({ id: 'nb-norwegian', label: 'Norwegian', mapped: true }),
+    Object.freeze({ id: 'pt-portuguese', label: 'Portuguese', mapped: true }),
+    Object.freeze({ id: 'es-spanish', label: 'Spanish', mapped: true }),
+    Object.freeze({ id: 'es-latam', label: 'Spanish (Latin America)', mapped: true }),
+    Object.freeze({ id: 'sv-swedish', label: 'Swedish', mapped: true }),
     Object.freeze({ id: 'uk-qwerty', label: 'U.K. (Mac / PC)', mapped: true }),
     Object.freeze({ id: 'us-qwerty', label: 'US QWERTY / Generic', mapped: true }),
   ] as const)
@@ -345,7 +343,7 @@ export function createInterfacePreference(
       try { const target = storage(); target?.setItem(INTERFACE_PREFERENCE_KEY, JSON.stringify(snapshot)); persisted = !!target } catch { persisted = false }
       listeners.forEach(listener => listener()); return persisted
     },
-    reset() { return this.set(DEFAULT_INTERFACE_PREFERENCES) },
+    reset(preserve?: Partial<InterfacePreferences>) { return this.set(preserve ? { ...DEFAULT_INTERFACE_PREFERENCES, ...preserve } : DEFAULT_INTERFACE_PREFERENCES) },
     subscribe(listener: () => void) { getSnapshot(); listeners.add(listener); if (listeners.size === 1 && typeof window !== 'undefined') window.addEventListener('storage', external)
       return () => { listeners.delete(listener); if (!listeners.size && typeof window !== 'undefined') window.removeEventListener('storage', external) } },
   }

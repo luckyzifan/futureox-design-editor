@@ -109,6 +109,19 @@ impl UsageLedger {
         self.records.clear();
     }
 
+    /// Total tokens and estimated USD spent by one provider id.
+    pub fn provider_totals(&self, provider_id: &str) -> (u64, f64) {
+        let mut tokens = 0u64;
+        let mut usd = 0.0f64;
+        for r in &self.records {
+            if r.provider_id == provider_id {
+                tokens = tokens.saturating_add(r.total_tokens);
+                usd += r.estimated_cost_usd;
+            }
+        }
+        (tokens, usd)
+    }
+
     pub fn summary(&self) -> UsageSummary {
         let mut total_calls = 0u64;
         let mut ok_calls = 0u64;

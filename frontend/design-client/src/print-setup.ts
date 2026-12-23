@@ -263,7 +263,7 @@ html, body { margin: 0; padding: 0; background: ${setup.printBackground ? '#ffff
 
 export function toDesktopPrintRequest(
   setup: PageSetupConfig,
-  options: { mode: 'print' | 'pdf'; html: string; filename: string; requestId?: string },
+  options: { mode: 'print' | 'pdf'; html: string; filename: string; requestId?: string; deviceName?: string },
 ): DesktopPrintRequest {
   const clean = normalizePageSetup(setup)
   let pageSize: DesktopPrintPageSize
@@ -296,6 +296,7 @@ export function toDesktopPrintRequest(
     html: options.html,
     filename: options.filename,
     ...(options.requestId ? { requestId: options.requestId } : {}),
+    ...(options.deviceName ? { deviceName: options.deviceName } : {}),
   }
 }
 

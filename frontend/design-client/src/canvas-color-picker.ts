@@ -57,27 +57,25 @@ function toSampleResult(color: string): SampledColorResult {
   return { sRGBHex: fallbackHex, color: trimmed }
 }
 
-function nativeEyeDropperCtor(): (new () => { open(options?: { signal?: AbortSignal }): Promise<{ sRGBHex: string }> }) | null {
-  const g = (globalThis as unknown as { EyeDropper?: unknown }).EyeDropper
-  if (typeof g === 'function') return g as new () => { open(options?: { signal?: AbortSignal }): Promise<{ sRGBHex: string }> }
-  const w = typeof window !== 'undefined' ? (window as unknown as { EyeDropper?: unknown }).EyeDropper : undefined
-  return typeof w === 'function' ? w as new () => { open(options?: { signal?: AbortSignal }): Promise<{ sRGBHex: string }> } : null
-}
+type ScreenPickerBridge = { pickScreenColor?(): Promise<{ status: string; sRGBHex?: string; message?: string }> }
 
+/** Cross-window screen sampling must stay app-owned. Never instantiate the
+ * browser/OS native EyeDropper overlay; only an explicit host capability counts. */
 export function supportsScreenEyeDropper(): boolean {
-  return nativeEyeDropperCtor() !== null
+  return typeof (desktopBridge() as ScreenPickerBridge | null | undefined)?.pickScreenColor === 'function'
 }
 
-/** Invoke the browser/OS native EyeDropper API when supported, failing closed with an explicit error otherwise. */
 export async function requestScreenColor(signal?: AbortSignal): Promise<SampledColorResult> {
   if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
-  const NativeEyeDropper = nativeEyeDropperCtor()
-  if (!NativeEyeDropper) {
-    throw new Error('当前环境不支持跨窗口屏幕取色，请在画布内取色')
+  const pick = (desktopBridge() as ScreenPickerBridge | null | undefined)?.pickScreenColor
+  if (typeof pick !== 'function') {
+    throw new Error(pickerText('当前环境不支持应用内屏幕取色，请在画布内取色', 'In-app screen sampling is unavailable; sample from the canvas instead'))
   }
-  const result = await new NativeEyeDropper().open(signal ? { signal } : undefined)
-  if (!result?.sRGBHex || !isValidSampledColor(result.sRGBHex)) {
-    throw new Error('取样颜色无效')
+  const result = await pick()
+  if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
+  if (result?.status !== 'ok' || typeof result.sRGBHex !== 'string' || !isValidSampledColor(result.sRGBHex)) {
+    if (result?.status === 'cancelled' || result?.status === 'ok') throw new DOMException('Cancelled', 'AbortError')
+    throw new Error(result?.message || pickerText('屏幕取色不可用', 'Screen sampling is unavailable'))
   }
   const normalized = toSampleResult(result.sRGBHex)
   recentColorsStore.record(sampledColorValue(normalized))
@@ -150,7 +148,7 @@ export function acceptCanvasColor(editor: Editor, color: string) {
 }
 
 /** A local picker reads the published canvas, not authored fill/stroke data.
- * Electron exposes EyeDropper in some builds without a working native chooser. */
+ * Screen sampling stays inside the app-owned host preview. */
 export function requestCanvasColor(
   editor: Editor,
   signal?: AbortSignal,

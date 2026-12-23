@@ -1,6 +1,6 @@
-// Host-owned app-styled Linux file dialog (#2961, #2966).
-// Replaces the system native GTK file chooser on Linux with a frameless,
-// localized, themed modal BrowserWindow owned exclusively by the main process.
+// Host-owned app-styled file dialog for Electron on all desktop platforms.
+// Replaces OS native GTK/Cocoa/Win32 file choosers with a frameless, localized,
+// themed modal BrowserWindow owned exclusively by the main process.
 // The editor renderer never receives filesystem browsing IPCs.
 import { existsSync } from 'node:fs'
 import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises'
@@ -1272,7 +1272,7 @@ export function createLinuxDialogFacade({
   }
 
   function shouldUseAppDialog(kind) {
-    if (platform !== 'linux') return false
+    if (platform !== 'linux' && platform !== 'darwin' && platform !== 'win32') return false
     if (typeof BrowserWindow !== 'function' || !session?.fromPartition || !ipcMain?.handle) return false
     if (forceAppDialog) return true
     if (!process.versions?.electron) return false

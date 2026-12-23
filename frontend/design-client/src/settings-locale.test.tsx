@@ -148,7 +148,7 @@ test('locale refreshes existing validation/status text without replacing pending
   expect(nudgePreference.getSnapshot().small).toBe(1); expect(pageMemoryPreference.getSnapshot()).toBe('expanded')
   await click('Input'); expect(field.value).toBe('0')
   await click('Restore preference defaults')
-  expect(language().textContent).toContain('简体中文'); expect(dialog().querySelector('.settings-status')!.textContent).toBe(interfaceText['zh-CN'].defaultsRestored)
+  expect(language().textContent).toContain('English'); expect(dialog().querySelector('.settings-status')!.textContent).toBe(interfaceText.en.defaultsRestored)
   expect(pageMemoryPreference.getSnapshot()).toBe('balanced')
 })
 

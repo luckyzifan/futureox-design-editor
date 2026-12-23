@@ -4,8 +4,8 @@ import assert from 'node:assert/strict'
 import { crossPlatformAccelerator, forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout, nativeSettingsAccelerator, nativeShortcutRoute, sketchPixelPreviewShortcut } from '../src/keyboard-shortcuts.mjs'
 const input = (key, extra = {}) => ({ type: 'keyDown', key, code: `Key${key.toUpperCase()}`, control: false, meta: false, alt: false, shift: false, isAutoRepeat: false, isComposing: false, ...extra })
 test('only the mapped Figma keyboard layouts cross the desktop IPC boundary', () => {
-  for (const id of ['us-qwerty', 'de-qwertz', 'uk-qwerty']) assert.equal(isMappedFigmaKeyboardLayout(id), true)
-  for (const id of ['fr-azerty', 'ko-korean', 'es-spanish', 'uk', '', undefined, null]) assert.equal(isMappedFigmaKeyboardLayout(id), false)
+  for (const id of ['zh-pinyin', 'da-danish', 'fi-finnish', 'fr-azerty', 'de-qwertz', 'it-italian', 'ja-kana', 'ko-korean', 'nb-norwegian', 'pt-portuguese', 'es-spanish', 'es-latam', 'sv-swedish', 'uk-qwerty', 'us-qwerty']) assert.equal(isMappedFigmaKeyboardLayout(id), true)
+  for (const id of ['uk', '', undefined, null]) assert.equal(isMappedFigmaKeyboardLayout(id), false)
   assert.equal(nativeSettingsAccelerator('figma', 'uk-qwerty'), 'CmdOrCtrl+,')
   assert.equal(nativeSettingsAccelerator('figma', 'de-qwertz'), undefined)
 })

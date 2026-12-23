@@ -143,19 +143,19 @@ test('#3511 键盘布局 renders an app listbox with all 15 layouts and remaps c
   expect(listbox.getAttribute('aria-label')).toBe('键盘布局')
   const entries = options(listbox)
   expect(entries.map(option => [option.dataset.value, option.textContent, option.disabled])).toEqual([
-    ['zh-pinyin', 'Chinese (Pinyin) (暂不支持)', true],
-    ['da-danish', 'Danish (暂不支持)', true],
-    ['fi-finnish', 'Finnish (暂不支持)', true],
-    ['fr-azerty', 'French AZERTY (暂不支持)', true],
+    ['zh-pinyin', 'Chinese (Pinyin)', false],
+    ['da-danish', 'Danish', false],
+    ['fi-finnish', 'Finnish', false],
+    ['fr-azerty', 'French AZERTY', false],
     ['de-qwertz', 'Deutsch (QWERTZ)', false],
-    ['it-italian', 'Italian (暂不支持)', true],
-    ['ja-kana', 'Japanese (Kana) (暂不支持)', true],
-    ['ko-korean', 'Korean (暂不支持)', true],
-    ['nb-norwegian', 'Norwegian (暂不支持)', true],
-    ['pt-portuguese', 'Portuguese (暂不支持)', true],
-    ['es-spanish', 'Spanish (暂不支持)', true],
-    ['es-latam', 'Spanish (Latin America) (暂不支持)', true],
-    ['sv-swedish', 'Swedish (暂不支持)', true],
+    ['it-italian', 'Italian', false],
+    ['ja-kana', 'Japanese (Kana)', false],
+    ['ko-korean', 'Korean', false],
+    ['nb-norwegian', 'Norwegian', false],
+    ['pt-portuguese', 'Portuguese', false],
+    ['es-spanish', 'Spanish', false],
+    ['es-latam', 'Spanish (Latin America)', false],
+    ['sv-swedish', 'Swedish', false],
     ['uk-qwerty', 'U.K. (Mac / PC)', false],
     ['us-qwerty', 'US QWERTY / Generic', false],
   ])
@@ -163,17 +163,19 @@ test('#3511 键盘布局 renders an app listbox with all 15 layouts and remaps c
     'false', 'false', 'false', 'false', 'false', 'false', 'false', 'false',
     'false', 'false', 'false', 'false', 'false', 'false', 'true',
   ])
-  expect(entries.filter(option => option.disabled).every(option => option.getAttribute('aria-disabled') === 'true')).toBe(true)
+  expect(entries.some(option => option.disabled || option.getAttribute('aria-disabled') === 'true')).toBe(false)
 
-  // Unsupported entries are disabled and cannot change the persisted layout.
+  // Every documented layout is selectable and persists immediately.
   await act(async () => {
     listbox.querySelector<HTMLButtonElement>('[role="option"][data-value="fr-azerty"]')!.click()
   })
-  expect(interfacePreference.getSnapshot().figmaKeyboardLayout).toBe('us-qwerty')
-  expect(triggerLabel(layout)).toBe('US QWERTY / Generic')
+  expect(menu('shortcut-reference-keyboard-layout-menu')).toBeNull()
+  expect(interfacePreference.getSnapshot().figmaKeyboardLayout).toBe('fr-azerty')
+  expect(triggerLabel(layout)).toBe('French AZERTY')
 
+  await act(async () => { layout.click() })
   await act(async () => {
-    listbox.querySelector<HTMLButtonElement>('[role="option"][data-value="de-qwertz"]')!.click()
+    menu('shortcut-reference-keyboard-layout-menu')!.querySelector<HTMLButtonElement>('[role="option"][data-value="de-qwertz"]')!.click()
   })
   expect(menu('shortcut-reference-keyboard-layout-menu')).toBeNull()
   expect(interfacePreference.getSnapshot().figmaKeyboardLayout).toBe('de-qwertz')
@@ -258,8 +260,9 @@ test('#3510/#3511 scheme and keyboard layout keep English copy in the en locale'
   expect(listbox.getAttribute('aria-label')).toBe('Keyboard layout')
   const entries = options(listbox)
   expect(entries).toHaveLength(15)
-  expect(entries.find(option => option.dataset.value === 'zh-pinyin')?.textContent).toBe('Chinese (Pinyin) (not supported)')
-  expect(entries.find(option => option.dataset.value === 'es-latam')?.textContent).toBe('Spanish (Latin America) (not supported)')
+  expect(entries.find(option => option.dataset.value === 'zh-pinyin')?.textContent).toBe('Chinese (Pinyin)')
+  expect(entries.find(option => option.dataset.value === 'es-latam')?.textContent).toBe('Spanish (Latin America)')
   expect(entries.find(option => option.dataset.value === 'de-qwertz')?.textContent).toBe('Deutsch (QWERTZ)')
-  expect(entries.filter(option => !option.disabled).map(option => option.dataset.value)).toEqual(['de-qwertz', 'uk-qwerty', 'us-qwerty'])
+  expect(entries.filter(option => !option.disabled).map(option => option.dataset.value))
+    .toEqual(['zh-pinyin', 'da-danish', 'fi-finnish', 'fr-azerty', 'de-qwertz', 'it-italian', 'ja-kana', 'ko-korean', 'nb-norwegian', 'pt-portuguese', 'es-spanish', 'es-latam', 'sv-swedish', 'uk-qwerty', 'us-qwerty'])
 })

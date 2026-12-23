@@ -1,9 +1,11 @@
 import { desktopPet } from './desktop-pet'
+import { desktopBridge, type DesktopBridge } from './desktop'
 import { createBoundedFailureReporter } from './bounded-error'
 import { browserDiagnosticAdapter, classifyDiagnostic, createDiagnosticStore, installDiagnosticHooks, isCancelledDiagnostic, type DiagnosticAdapter } from '../../design-desktop/src/diagnostic-store.mjs'
 
 // Identical schema/UI on both hosts; Electron uses a fixed app-owned local file.
-const desktop = (globalThis as typeof globalThis & {coreDesktop?:{diagnostics?:{onError?(callback:(error:unknown)=>void):()=>void; read():Promise<{ok:boolean; data?:string|null}>; write(value:string):Promise<{ok:boolean}>}}}).coreDesktop?.diagnostics
+const desktop: DesktopBridge['diagnostics'] | undefined = (typeof window === 'undefined' ? undefined : desktopBridge()?.diagnostics)
+  ?? (globalThis as typeof globalThis & { coreDesktop?: { diagnostics?: DesktopBridge['diagnostics'] } }).coreDesktop?.diagnostics
 const adapter: DiagnosticAdapter = desktop ? {
   async read() { const reply = await desktop.read(); if (!reply.ok) throw new Error('Diagnostic storage unavailable'); return reply.data ?? null },
   async write(value) { if (!(await desktop.write(value)).ok) throw new Error('Diagnostic storage unavailable') },
@@ -25,7 +27,8 @@ export function recordLocalError(component:string, error:unknown, fallback = 'OP
 export function startLocalDiagnostics() {
   const remove = installDiagnosticHooks(window, localDiagnostics)
   const removeDesktop = desktop?.onError?.(error => recordLocalError('desktop', error))
-  return () => { remove(); removeDesktop?.() }
+  const removeHostRecord = desktop?.onRecord?.(row => { localDiagnostics.record(row as Parameters<typeof localDiagnostics.record>[0]) })
+  return () => { remove(); removeDesktop?.(); removeHostRecord?.() }
 }
 
 // Shared bounded reporters for startup and background failures: one concise

@@ -36,7 +36,7 @@ export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' |
   'sketch-show-in-assets' | 'sketch-unlink-from-library' | 'sketch-view-external-components' |
   'sketch-toggle-agents' | 'sketch-start-agent-session'
   | 'sketch-run-script' | 'sketch-run-last-plugin' | 'sketch-show-plugins-folder' | 'sketch-start-mcp-server' | 'sketch-copy-layer-id'
-export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | 'figma-run-last-plugin' | 'figma-show-plugins-folder' | 'show-version-history' | 'save-version-history' | 'open-layer-find' | 'find-and-replace' | 'collapse-layers' | 'toggle-dev-mode' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'detach-tab-window' | 'merge-all-windows' | 'appearance-system' | 'appearance-light' | 'appearance-dark' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
+export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | 'figma-run-last-plugin' | 'figma-show-plugins-folder' | 'show-version-history' | 'save-version-history' | 'open-layer-find' | 'find-and-replace' | 'collapse-layers' | 'toggle-dev-mode' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'close-tab' | 'close-window' | 'quit-app' | 'detach-tab-window' | 'merge-all-windows' | 'appearance-system' | 'appearance-light' | 'appearance-dark' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
 export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string; sketchFiles?: string[]; sketchResources?: string[]; native?: true; nativePlatforms?: string[]; manifestPath?: string }
 export type NativePluginMessage = { type: 'notify'; text: string }
 export type NativePluginRunResult = { messages: NativePluginMessage[]; result: unknown }
@@ -405,6 +405,7 @@ export type DesktopPrintRequest = {
   html?: string
   filename?: string
   requestId?: string
+  deviceName?: string
 }
 export type DesktopSketchViewOptions = {
   frameOrder?: 'ltr' | 'rtl'
@@ -566,6 +567,13 @@ export interface DesktopBridge {
   readonly designAi?: import('./design-ai/types').DesignAiBridge
   readonly renderDiagnostics?:boolean
   readonly renderDiagnosticsDetail?:boolean
+  readonly diagnostics?: {
+    onError?(callback: (error: unknown) => void): () => void
+    onRecord?(callback: (row: unknown) => void): () => void
+    read(): Promise<{ ok: boolean; data?: string | null }>
+    write(value: string): Promise<{ ok: boolean }>
+    exportJSON?(value: string): Promise<DesktopResult<{ displayName?: string }>>
+  }
   onPetStatus?(callback: (status: import('./desktop-pet').PetStatus) => void): () => void
   /* Host-owned AC/battery snapshot from the main-process powerMonitor. The
    * renderer reads it; it never selects or overrides it. */
@@ -612,7 +620,11 @@ export interface DesktopBridge {
       checked?: boolean
     }>>
   }>>
-  linuxMenuPopup?(index: number): Promise<DesktopResult>
+  recentItems?(): Promise<DesktopResult<{ items: Array<{ index: number; label: string }> }>>
+  openRecent?(index: number): Promise<DesktopResult>
+  clearRecentDocuments?(): Promise<DesktopResult>
+  requestWindowClose?(intent: 'tab' | 'window'): Promise<DesktopResult>
+  quitApplication?(): Promise<DesktopResult>
   setEditorMenuState?(state: DesktopEditorMenuState): Promise<DesktopResult>
   setEditHistory?(state: { canUndo: boolean; canRedo: boolean; undoLabel?: string; redoLabel?: string }): Promise<DesktopResult>
   setSketchViewOptions?(options: DesktopSketchViewOptions): Promise<DesktopResult>
@@ -631,8 +643,10 @@ export interface DesktopBridge {
   setShortcutRecording?(recording: boolean): Promise<DesktopResult>
   setShortcutOverrides?(overrides: Readonly<Record<string, string>>): Promise<DesktopResult>
   setGuidesLocked?(locked: boolean): Promise<DesktopResult>
+  setSavingPreferences?(value: { autosaveIntervalMs: number; recoveryLimit: number }): Promise<DesktopResult>
   setProgressBar?(progress: number): Promise<DesktopResult>
   clearRepresentedFile?(): Promise<DesktopResult>
+  listPrinters?(): Promise<DesktopResult<{ printers: Array<{ name: string; isDefault?: boolean }> }>>
   printDocument?(request: DesktopPrintRequest): Promise<DesktopResult<{ displayName?: string }>>
   cancelPrintDocument?(requestId: string): Promise<DesktopResult>
   rendererReady?(locale?: 'zh-CN' | 'en'): Promise<DesktopResult<{ hasPendingOpen?: true }>>

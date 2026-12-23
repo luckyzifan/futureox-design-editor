@@ -350,6 +350,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
         state.documents.set(params.path, params.document)
         return { path: params.path, hash: 'saved-hash' }
       }
+      if (method === 'recovery.configure') return { limit: params.limit }
       if (method === 'recovery.list')
         return { entries: [...state.recoveries.values()], issues: state.recoveryIssues }
       if (method === 'recovery.read') return this.reply(state.recoveries.get(params.recoveryId))
@@ -3065,12 +3066,12 @@ test('pick-import-files (#3412 #3430) uses localized host dialog filters and ret
   }
 })
 
-test('#3399: Linux disables native menu auto-hide Alt reveal while keeping the application menu for accelerators', async () => {
+test('#3399: Linux and Windows disable native menu Alt reveal while keeping the application menu for accelerators', async () => {
   for (const platform of ['linux', 'win32', 'darwin']) {
     const state = await host({ platform })
     try {
-      assert.equal(state.windows[0].options.autoHideMenuBar, platform === 'win32', platform)
-      if (platform === 'linux') {
+      assert.equal(state.windows[0].options.autoHideMenuBar, false, platform)
+      if (platform === 'linux' || platform === 'win32') {
         assert.equal(state.menuBarVisible, false)
         assert.deepEqual(state.menuBarVisibilityCalls, [false, false])
         assert.deepEqual(state.autoHideMenuBarCalls, [false, false])

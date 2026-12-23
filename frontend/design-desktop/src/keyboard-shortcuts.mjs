@@ -1,6 +1,6 @@
 /** Electron input boundary only. The renderer owns profile/tool commands and
  * focused-control/modal checks. No Electron import is needed for policy tests. */
-export const MAPPED_FIGMA_KEYBOARD_LAYOUTS = Object.freeze(['us-qwerty', 'de-qwertz', 'uk-qwerty'])
+export const MAPPED_FIGMA_KEYBOARD_LAYOUTS = Object.freeze(['zh-pinyin', 'da-danish', 'fi-finnish', 'fr-azerty', 'de-qwertz', 'it-italian', 'ja-kana', 'ko-korean', 'nb-norwegian', 'pt-portuguese', 'es-spanish', 'es-latam', 'sv-swedish', 'uk-qwerty', 'us-qwerty'])
 /** Keep in sync with FIGMA_KEYBOARD_LAYOUTS's mapped entries in the renderer. */
 export function isMappedFigmaKeyboardLayout(value) {
   return MAPPED_FIGMA_KEYBOARD_LAYOUTS.includes(value)

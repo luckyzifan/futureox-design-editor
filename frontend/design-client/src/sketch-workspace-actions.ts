@@ -10,6 +10,8 @@ export type SketchWorkspaceAction =
   | 'stop-mcp-server'
   | 'add-library'
   | 'manage-libraries'
+  | 'sketch-focus-layers'
+  | 'sketch-collapse-layers'
 
 const listeners = new WeakMap<Editor, (action: SketchWorkspaceAction) => void>()
 

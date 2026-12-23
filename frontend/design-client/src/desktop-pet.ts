@@ -101,6 +101,11 @@ export class DesktopPet {
     if (active) ignoreFailure(() => this.bridge()?.petEvent?.('navigation-end'))
   }
   bind(editor: Pick<Editor, 'subscribeEdits'>) {
+    let saved: string | null = null
+    try { saved = localStorage.getItem(key) } catch { /* Default off when storage is unavailable. */ }
+    // The companion runtime is retired and has no settings switch. Do not
+    // subscribe to host/editor events or send IPC while the default is off.
+    if (saved !== 'quiet' && saved !== 'active') return () => {}
     let mounted = true
     let unsubscribe: (() => void) | undefined
     try { unsubscribe = this.bridge()?.onPetStatus?.(status => { if (mounted) this.acceptStatus(status) }) } catch { /* Optional transport. */ }

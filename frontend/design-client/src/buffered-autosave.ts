@@ -1,3 +1,5 @@
+import { currentAutosaveIdleMs } from './saving-preferences'
+
 export const AUTOSAVE_IDLE_MS = 3000
 export const AUTOSAVE_RETRY_BASE_MS = 500
 export const AUTOSAVE_RETRY_MAX_MS = 8000
@@ -18,7 +20,7 @@ export class BufferedAutosave {
     private readonly canSave?: () => boolean,
   ) {}
 
-  schedule(delay = AUTOSAVE_IDLE_MS) {
+  schedule(delay = currentAutosaveIdleMs()) {
     this.cancel()
     this.timer = setTimeout(() => {
       this.timer = undefined

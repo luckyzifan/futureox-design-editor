@@ -1048,8 +1048,7 @@ function __installSketchCocoaPanel(options) {
       return
     }
     if (message.kind === 'evalError') {
-      const detail = String(message.message == null ? 'Sketch panel script failed' : message.message).slice(0, 500)
-      console.warn('[Sketch panel] ' + detail)
+      // Raw panel exception text can contain paths or user content; never log it.
     }
   }
 

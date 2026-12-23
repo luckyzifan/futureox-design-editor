@@ -17,6 +17,7 @@ import { nudgePreference } from './nudge-preference'
 import { KeyboardProfileSettings } from './KeyboardProfileSettings'
 import { shortcutPreference } from './shortcut-preference'
 import { settingsPreference, useSettingsPersistence, type CanvasSetting } from './settings-preference'
+import { savingPreference, useSavingPreferences, AUTOSAVE_INTERVAL_MIN_MS, AUTOSAVE_INTERVAL_MAX_MS, RECOVERY_LIMIT_MIN, RECOVERY_LIMIT_MAX } from './saving-preferences'
 import { devUnitPreference, rulerUnitPreference } from './ruler-units'
 import { useSketchLayerPreferences, sketchLayerPreference, type SketchDistributionPolicy, type SketchFlattenScale } from './sketch-layer-preference'
 import { pageMemoryPreference, useRenderMemoryTier } from './page-memory-preference'
@@ -214,6 +215,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const persistence = useSettingsPersistence()
   const layerPreferences = useSketchLayerPreferences()
   const memoryTier = useRenderMemoryTier()
+  const savingPreferences = useSavingPreferences()
   const memoryPersistence = useSyncExternalStore(pageMemoryPreference.subscribe, pageMemoryPreference.getPersistenceSnapshot)
   const interfacePersistence = useSyncExternalStore(interfacePreference.subscribe, interfacePreference.getPersistenceSnapshot)
   const sketchPersistence = useSyncExternalStore(sketchLayerPreference.subscribe, sketchLayerPreference.getPersistenceSnapshot)
@@ -332,13 +334,12 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const restoreDefaults = () => {
     canvasActions(editor).event(CanvasAction.settings, ActionSource.properties, ActionOutcome.observed, undefined, { commandCode: 349 })
     const { uiMode: activeUiMode, locale: activeLocale } = interfacePreference.getSnapshot()
+    const savingSaved = savingPreference.reset()
     const memorySaved = pageMemoryPreference.reset()
     const petSaved = desktopPet.configure('off')
-    const interfaceResetSaved = interfacePreference.reset()
-    const afterReset = interfacePreference.getSnapshot()
-    const interfaceSaved = activeUiMode === afterReset.uiMode && activeLocale === afterReset.locale
-      ? interfaceResetSaved
-      : interfacePreference.set({ uiMode: activeUiMode, locale: activeLocale }) && interfaceResetSaved
+    // Reset presentation defaults in one atomic update; the active layout and
+    // language are not settings defaults to flip through transient states.
+    const interfaceSaved = interfacePreference.reset({ uiMode: activeUiMode, locale: activeLocale })
     const sketchLayerSaved = sketchLayerPreference.reset()
     const sketchGridSaved = resetSketchGridDefaults()
     const guidesLockedSaved = guidesLockedPreference.reset()
@@ -355,7 +356,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     const presetsSaved = exportPresetsPreference.reset()
     const wheelSaved = setWheel(false)
     setKeyboardReset(value => value + 1)
-    setMessage(memorySaved && petSaved && interfaceSaved && sketchLayerSaved && sketchGridSaved && guidesLockedSaved && previewSaved && dataResetSaved && labResetSaved && canvasSaved && keyboardSaved && nudgeSaved && presetsSaved && wheelSaved ? 'defaultsRestored' : 'defaultsTemporary')
+    setMessage(savingSaved && memorySaved && petSaved && interfaceSaved && sketchLayerSaved && sketchGridSaved && guidesLockedSaved && previewSaved && dataResetSaved && labResetSaved && canvasSaved && keyboardSaved && nudgeSaved && presetsSaved && wheelSaved ? 'defaultsRestored' : 'defaultsTemporary')
   }
 
   return createPortal(<div ref={backdrop} className="settings-backdrop"
@@ -978,6 +979,47 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
           </section>
           <section role="tabpanel" id={`${id}-panel-saving`} aria-labelledby={`${id}-tab-saving`} hidden={section !== 'saving'}>
             {workspaceControls}
+            <div className="settings-card">
+              <h3>{locale === 'en' ? 'Autosave and recovery retention' : '自动保存与恢复保留'}</h3>
+              <div className="settings-select-row">
+                <label htmlFor={`${id}-autosave-interval`}>{locale === 'en' ? 'Autosave interval (seconds)' : '自动保存间隔（秒）'}</label>
+                <input
+                  id={`${id}-autosave-interval`}
+                  data-testid="autosave-interval-seconds"
+                  type="number"
+                  min={AUTOSAVE_INTERVAL_MIN_MS / 1000}
+                  max={AUTOSAVE_INTERVAL_MAX_MS / 1000}
+                  step={1}
+                  value={savingPreferences.autosaveIdleMs / 1000}
+                  onChange={event => {
+                    const seconds = Number(event.currentTarget.value)
+                    if (!Number.isFinite(seconds)) return
+                    setMessage('')
+                    savingPreference.set({ autosaveIdleMs: seconds * 1000 })
+                  }}
+                />
+              </div>
+              <p className="settings-help">{locale === 'en' ? 'Delay after the last accepted edit before autosave starts.' : '最后一次编辑提交后延迟多久开始自动保存。'}</p>
+              <div className="settings-select-row">
+                <label htmlFor={`${id}-recovery-retention`}>{locale === 'en' ? 'Recovery snapshots retained' : '保留的恢复快照数量'}</label>
+                <input
+                  id={`${id}-recovery-retention`}
+                  data-testid="recovery-retention-limit"
+                  type="number"
+                  min={RECOVERY_LIMIT_MIN}
+                  max={RECOVERY_LIMIT_MAX}
+                  step={1}
+                  value={savingPreferences.recoveryLimit}
+                  onChange={event => {
+                    const limit = Number(event.currentTarget.value)
+                    if (!Number.isFinite(limit)) return
+                    setMessage('')
+                    savingPreference.set({ recoveryLimit: limit })
+                  }}
+                />
+              </div>
+              <p className="settings-help">{locale === 'en' ? 'Older recovery snapshots remain available until this limit is reached.' : '恢复快照达到该数量后，需要先恢复或舍弃旧快照才能继续写入。'}</p>
+            </div>
             <div className="settings-card">
               <h3>{text.savingMode}</h3>
               {desktop ? <p>{text.savingDesktop}</p> : <p>{text.savingWeb}</p>}

@@ -158,7 +158,7 @@ const menuLabels = {
   'Insert Text': '插入文本', 'Run Command…': '运行命令…', 'Keyboard Shortcuts': '键盘快捷键',
   'About Futureox Design': '关于 Futureox Design', 'Services': '服务',
   'Hide Futureox Design': '隐藏 Futureox Design', 'Hide Others': '隐藏其他', 'Show All': '全部显示',
-  'Quit Futureox Design': '退出 Futureox Design', 'Minimize': '最小化', 'Zoom': '缩放', 'Bring All to Front': '前置全部窗口',
+  'Quit Futureox Design': '退出 Futureox Design', 'Quit': '退出', 'Minimize': '最小化', 'Zoom': '缩放', 'Bring All to Front': '前置全部窗口',
   'Align Left': '左对齐', 'Align Horizontal Center': '水平居中', 'Align Right': '右对齐',
   'Align Top': '顶部对齐', 'Align Vertical Center': '垂直居中', 'Align Bottom': '底部对齐',
   'Distribute Horizontally': '水平分布', 'Distribute Vertically': '垂直分布',

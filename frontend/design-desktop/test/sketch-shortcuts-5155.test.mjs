@@ -40,14 +40,18 @@ test('#5155.5 Sketch native menus use platform accelerators without Windows/Linu
       sketchView, figmaPropertyLabels: false, sendCommand: () => {},
     })
     const sidebar = submenu(view, 'Sidebar')
-    assert.equal(leaf(sidebar, 'Focus Layer List').accelerator, undefined)
+    assert.equal(leaf(sidebar, 'Focus Layer List').accelerator, 'Alt+Shift+F')
+    assert.equal(leaf(sidebar, 'Collapse All Groups').accelerator, 'CmdOrCtrl+Alt+Shift+C')
     const display = submenu(view, 'Canvas Display')
-    for (const label of ['Rulers', 'Show Grid', 'Show Layout', 'Show Minimap']) {
-      assert.equal(leaf(display, label).accelerator, undefined, `${platform} ${label}`)
+    const displayAccelerators = { Rulers: 'Alt+R', 'Show Grid': 'Alt+G', 'Show Layout': 'Alt+L', 'Show Minimap': 'Alt+M' }
+    for (const [label, accelerator] of Object.entries(displayAccelerators)) {
+      assert.equal(leaf(display, label).accelerator, accelerator, `${platform} ${label}`)
     }
+    assert.equal(leaf(display, 'Grid Settings…').accelerator, 'CmdOrCtrl+Alt+Shift+G')
+    assert.equal(leaf(display, 'Layout Settings…').accelerator, 'CmdOrCtrl+Alt+Shift+P')
     const comments = submenu(view, 'Comments')
-    assert.equal(leaf(comments, 'Show Comments').accelerator, undefined)
-    assert.equal(leaf(comments, 'Include Resolved').accelerator, undefined)
+    assert.equal(leaf(comments, 'Show Comments').accelerator, 'Alt+N')
+    assert.equal(leaf(comments, 'Include Resolved').accelerator, 'Alt+Shift+N')
 
     const menus = buildSketchMenus({
       platform, interfaceLocale: 'en', sketchPrototypeMenu: {}, sketchPathAction: 'none',
@@ -73,7 +77,7 @@ test('#5155.5 Sketch native menus use platform accelerators without Windows/Linu
     assert.equal(leaf(arrange, 'Move Forward').accelerator, 'CmdOrCtrl+]')
     assert.equal(leaf(arrange, 'Move to Front').accelerator, 'CmdOrCtrl+Alt+]')
     assert.equal(leaf(arrange, 'Move to Parent').accelerator, 'CmdOrCtrl+Alt+Shift+Up')
-    assert.equal(leaf(arrange, 'Ignore Stack').accelerator, undefined)
+    assert.equal(leaf(arrange, 'Ignore Stack').accelerator, 'CmdOrCtrl+Shift+I')
     assert.equal(leaf(arrange, 'Group as Section').accelerator, undefined)
 
     const template = buildApplicationMenuTemplate({

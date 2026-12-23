@@ -19,31 +19,35 @@ const ukMac: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode:
 const ukWindows: ShortcutContext = { profile: 'figma-like', platform: 'windows', uiMode: 'figma', keyboardLayout: 'uk-qwerty' }
 const german: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode: 'figma', keyboardLayout: 'de-qwertz' }
 
-test('#3054 lists all fifteen documented layouts and marks only mapped ones selectable', () => {
+test('#3054 lists all fifteen documented layouts and marks every one selectable', () => {
   expect(FIGMA_KEYBOARD_LAYOUTS).toHaveLength(15)
-  expect(FIGMA_KEYBOARD_LAYOUTS.map(layout => layout.id)).toEqual([
+  const ids = [
     'zh-pinyin', 'da-danish', 'fi-finnish', 'fr-azerty', 'de-qwertz', 'it-italian', 'ja-kana',
     'ko-korean', 'nb-norwegian', 'pt-portuguese', 'es-spanish', 'es-latam', 'sv-swedish',
     'uk-qwerty', 'us-qwerty',
-  ])
-  expect(FIGMA_KEYBOARD_LAYOUTS.filter(layout => layout.mapped).map(layout => layout.id))
-    .toEqual(['de-qwertz', 'uk-qwerty', 'us-qwerty'])
+  ] as const
+  expect(FIGMA_KEYBOARD_LAYOUTS.map(layout => layout.id)).toEqual([...ids])
+  expect(FIGMA_KEYBOARD_LAYOUTS.filter(layout => layout.mapped).map(layout => layout.id)).toEqual([...ids])
   expect(FIGMA_KEYBOARD_LAYOUTS.find(layout => layout.id === 'fr-azerty'))
-    .toMatchObject({ label: 'French AZERTY', mapped: false })
+    .toMatchObject({ label: 'French AZERTY', mapped: true })
   expect(FIGMA_KEYBOARD_LAYOUTS.find(layout => layout.id === 'uk-qwerty'))
     .toMatchObject({ label: 'U.K. (Mac / PC)', mapped: true })
-  for (const id of ['us-qwerty', 'de-qwertz', 'uk-qwerty'] as const) expect(isFigmaKeyboardLayout(id)).toBe(true)
-  for (const id of ['fr-azerty', 'ko-korean', 'uk', '', undefined, null]) expect(isFigmaKeyboardLayout(id)).toBe(false)
+  for (const id of ids) expect(isFigmaKeyboardLayout(id)).toBe(true)
+  for (const id of ['uk', '', undefined, null]) expect(isFigmaKeyboardLayout(id)).toBe(false)
 })
 
-test('#3054 a documented but unmapped layout never persists as US QWERTY', () => {
+test('#3054 documented layouts persist and unknown values fall back to US QWERTY', () => {
   const memory = createInterfacePreference(() => memoryStorage({ figmaKeyboardLayout: 'fr-azerty' }))
-  expect(memory.getSnapshot().figmaKeyboardLayout).toBe('us-qwerty')
+  expect(memory.getSnapshot().figmaKeyboardLayout).toBe('fr-azerty')
   expect(memory.set({ figmaKeyboardLayout: 'uk-qwerty' })).toBe(true)
   expect(memory.getSnapshot().figmaKeyboardLayout).toBe('uk-qwerty')
-  // The sanitizer also rejects values injected into the live store.
-  memory.set({ figmaKeyboardLayout: 'es-spanish' as never })
+  expect(memory.set({ figmaKeyboardLayout: 'es-spanish' })).toBe(true)
+  expect(memory.getSnapshot().figmaKeyboardLayout).toBe('es-spanish')
+  // The sanitizer also rejects unknown values injected into the live store.
+  memory.set({ figmaKeyboardLayout: 'uk' as never })
   expect(memory.getSnapshot().figmaKeyboardLayout).toBe('us-qwerty')
+  const invalid = createInterfacePreference(() => memoryStorage({ figmaKeyboardLayout: 'uk' }))
+  expect(invalid.getSnapshot().figmaKeyboardLayout).toBe('us-qwerty')
 })
 
 test('#3054 U.K. Windows uses the documented hash, slash and backtick chords', () => {
@@ -88,10 +92,15 @@ test('#3054 German QWERTZ keeps its existing chords and now names the period UI 
 })
 
 test('#3054 every mapped layout keeps unique chords on every platform', () => {
-  for (const keyboardLayout of ['us-qwerty', 'de-qwertz', 'uk-qwerty'] as const)
+  const normalize = (combo: string) => {
+    const parts = combo.split('+')
+    const key = parts.pop()
+    return [...new Set(parts)].sort().concat(key ?? '').join('+')
+  }
+  for (const layout of FIGMA_KEYBOARD_LAYOUTS)
     for (const platform of ['mac', 'windows', 'linux'] as const) {
-      const bindings = shortcutBindings({ profile: 'figma-like', platform, uiMode: 'figma', keyboardLayout, desktop: true })
-      expect(new Set(bindings.map(binding => binding.combo)).size, `${keyboardLayout} ${platform}`).toBe(bindings.length)
+      const bindings = shortcutBindings({ profile: 'figma-like', platform, uiMode: 'figma', keyboardLayout: layout.id, desktop: true })
+      expect(new Set(bindings.map(binding => normalize(binding.combo))).size, `${layout.id} ${platform}`).toBe(bindings.length)
     }
 })
 
@@ -130,7 +139,14 @@ test('#3054 layout remapping preserves Sketch-specific shortcuts when Sketch exp
     expect(bindings).toContainEqual({ command: 'boolean-intersect', combo: 'Mod+Alt+I', physicalCode: 'KeyI' })
     expect(bindings).toContainEqual({ command: 'boolean-exclude', combo: 'Mod+Alt+X', physicalCode: 'KeyX' })
     // Figma's own layout-remapped pixel-snapping chord remains available too.
-    const expectedFigmaSnapping = keyboardLayout === 'de-qwertz' ? 'Shift+#' : "Mod+Shift+'"
-    expect(snappingCombos, `keyboardLayout=${String(keyboardLayout)}`).toContain(expectedFigmaSnapping)
+    const expectedFigmaSnapping: Record<string, string> = {
+      'us-qwerty': "Mod+Shift+'", 'zh-pinyin': "Mod+Shift+'", 'de-qwertz': 'Shift+#',
+      'uk-qwerty': "Mod+Shift+'", 'da-danish': 'Mod+Shift+′', 'sv-swedish': 'Mod+Shift+′',
+      'fi-finnish': 'Mod+Shift+′', 'fr-azerty': 'Shift+Mod+£', 'it-italian': 'Mod+Shift+Ù',
+      'ja-kana': 'Mod+Shift+￥', 'ko-korean': "Mod+Shift+'", 'nb-norwegian': 'Mod+Shift+@',
+      'pt-portuguese': 'Mod+Shift+\\', 'es-spanish': 'Mod+Shift+`', 'es-latam': 'Mod+Shift+´',
+    }
+    expect(snappingCombos, `keyboardLayout=${String(keyboardLayout)}`)
+      .toContain(expectedFigmaSnapping[keyboardLayout ?? 'us-qwerty'])
   }
 })

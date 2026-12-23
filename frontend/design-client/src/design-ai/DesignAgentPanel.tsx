@@ -134,6 +134,7 @@ import {
   listDesignKnowledge,
   searchDesignKnowledge,
   searchDesignMemories,
+  checkProviderQuota, providerQuotaMessage,
 } from './local-ai-store'
 import './design-agent.css'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
@@ -1307,6 +1308,14 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     if (!userPages(editor.state.doc).some(item => item.id === pageId)) {
       setError('指定的页面不在当前文档中')
       return
+    }
+
+    if (!options?.useLocalRules) {
+      const quotaViolation = await checkProviderQuota(activeProvider?.id, desktop)
+      if (quotaViolation) {
+        setError(providerQuotaMessage(quotaViolation, locale === 'en' ? 'en' : 'zh-CN'))
+        return
+      }
     }
 
     const ticket = generation.current

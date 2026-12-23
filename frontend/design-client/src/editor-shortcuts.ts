@@ -207,6 +207,17 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
     }
     return true
   }
+  if (action === 'sketch-show-comments' || action === 'sketch-include-resolved') {
+    if (!event.repeat && !editor.interactionActive && !editor.state.busy) {
+      const option = action === 'sketch-show-comments' ? 'sketchComments' : 'sketchResolved'
+      interfacePreference.set({ [option]: !interfacePreference.getSnapshot()[option] })
+    }
+    return true
+  }
+  if (action === 'sketch-focus-layers' || action === 'sketch-collapse-layers') {
+    if (!event.repeat && !editor.interactionActive && !editor.state.busy) requestSketchWorkspaceAction(editor, action)
+    return true
+  }
   if (action === 'sketch-toggle-agents' || action === 'sketch-start-agent-session' || action === 'sketch-show-prototyping') {
     if (!event.repeat && !editor.interactionActive && !editor.state.busy) {
       if (action === 'sketch-show-prototyping') {

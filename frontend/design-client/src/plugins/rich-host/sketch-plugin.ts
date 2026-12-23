@@ -2128,7 +2128,6 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     alert: function (title, msg) {
       __touchApi()
       const text = msg !== undefined ? String(title) + ': ' + String(msg) : String(title)
-      console.log('[Sketch Alert] ' + text)
       figma.notify(text)
     },
     getInputFromUser: function (msg, opts, cb) {

@@ -3,6 +3,7 @@ import { startLayerDragOut } from './export-drag'
 import { hasHiddenAncestor, hasLockedAncestor, isEffectivelyLocked } from './layer-lock'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { formatAriaKeyShortcuts, formatShortcutCombo, resolveShortcut, shortcutPlatform } from './shortcut-profiles'
+import { platformModifierText } from './interface-messages'
 import { allowSketchLayerRename, dormantVariantSet, sketchLayerRenameBlocked } from './sketch-variants'
 import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
@@ -1935,7 +1936,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                     draggable
                     data-layer-drag-export=""
                     className="layer-drag-export-handle"
-                    title={locale === 'en' ? 'Drag to export (hold ⌥ for PDF)' : '拖出导出文件（按住 ⌥ 拖出 PDF）'}
+                    title={platformModifierText(locale === 'en' ? 'Drag to export (hold ⌥ for PDF)' : '拖出导出文件（按住 ⌥ 拖出 PDF）', shortcutPlatform())}
                     aria-label={locale === 'en' ? `Drag ${n.name} to export` : `拖出导出 ${n.name}`}
                     onPointerDown={event => event.stopPropagation()}
                     onClick={event => event.stopPropagation()}

@@ -26,6 +26,8 @@ import {
   type ScoringPanelistRole,
 } from './critique-ratchet'
 import { lintDesignDocument, type DesignLintReport, type LintDesignOptions } from './design-linter'
+import { checkProviderQuota, providerQuotaMessage } from './local-ai-store'
+import { interfacePreference } from '../interface-preference'
 
 export const MAX_AGENT_STEPS = 16
 
@@ -610,6 +612,30 @@ export async function runStreamingAgentTurn(opts: {
         sessionAutoApproved: sessionApproved,
         sessionTainted,
         cancelled: true,
+      }
+    }
+
+    const quotaViolation = await checkProviderQuota(providerId, desktop)
+    if (quotaViolation) {
+      return {
+        ok: false,
+        text: combinedText,
+        reasoning: combinedReasoning,
+        tools: allTools,
+        messages: sanitizeLlmMessages(messages),
+        usage: totalUsage,
+        provider: providerName,
+        model: modelName,
+        fallbackFrom,
+        redactedCount,
+        changes: allChanges,
+        sessionAutoApproved: sessionApproved,
+        sessionTainted,
+        cancelled: false,
+        error: {
+          code: 'QUOTA_EXCEEDED',
+          message: providerQuotaMessage(quotaViolation, interfacePreference.getSnapshot().locale),
+        },
       }
     }
 

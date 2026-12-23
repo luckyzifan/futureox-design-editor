@@ -93,6 +93,7 @@ import { inlinePrototypePreviewChord, pageHasFrame, presentPrototypeChord, proto
 import { resolveInitialFigmaStartNode } from './prototype-preview-layout'
 import { allParents } from './geometry'
 import { shortcutPlatform, toolShortcutLabel, shortcutLabel, shortcutLabels, formatShortcutCombo, resolveShortcut } from './shortcut-profiles'
+import { platformModifierText } from './interface-messages'
 import { useNativeEditorMenu } from './native-editor-menu'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { NativeAutomationDialog } from './AutomationPanelLauncher'
@@ -133,6 +134,8 @@ import { bindExportSelectedRequest } from './export-request'
 import { bindCheckDesignsRequest, type DesignCheckScope, type DesignCheckVisual } from './check-designs-request'
 import { WorkspaceRail, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import { AppMenuBar } from './AppMenuBar'
+import { EditableContextMenuHost } from './EditableContextMenuHost'
+import { savingPreference } from './saving-preferences'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
 import { SketchDesktopPreview } from './SketchDesktopPreview'
 import { loadPrototypePlayer } from './design-tools-loaders'
@@ -402,6 +405,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   // #2696 / #4679: Electron native chrome (titlebar, menus, system dialogs) follows
   // the same Light/Dark/System choice and feeds nativeTheme state back for System mode.
   const nativeAppearance = adaptivePanels.preferences.sketchAppearance
+  useEffect(() => {
+    const setSavingPreferences = desktop?.setSavingPreferences
+    if (!setSavingPreferences) return
+    const sync = () => {
+      const { autosaveIdleMs, recoveryLimit } = savingPreference.getSnapshot()
+      void Promise.resolve(setSavingPreferences({ autosaveIntervalMs: autosaveIdleMs, recoveryLimit })).catch(() => {})
+    }
+    sync()
+    return savingPreference.subscribe(sync)
+  }, [desktop])
   useEffect(() => {
     if (!desktop?.setAppearance) return
     let cancelled = false
@@ -2009,6 +2022,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setWorkspaceSection,
     setShowLayers,
     setSketchCategory,
+    sketchLayersAction,
   })
   useEffect(() => {
     if (uiMode !== 'sketch') return
@@ -2312,6 +2326,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         void mergeAllWindows()
         return
       }
+      if (name === 'close-tab') { setMenu(false); void desktop?.requestWindowClose?.('tab'); return }
+      if (name === 'close-window') { setMenu(false); void desktop?.requestWindowClose?.('window'); return }
+      if (name === 'quit-app') { setMenu(false); void desktop?.quitApplication?.(); return }
       if (name === 'export-sketch' && source) { if (source.busy || source.locked) editor.notify('无法导出：请先结束当前操作或等待当前任务完成后再试', { key: 'exportBlocked' }); else { setMenu(false); void source.exportFile() } return }
       if (largeDocument || source || menu) {
         if (name === 'export-png' || name === 'export-fig' || name === 'export-sketch')
@@ -2601,7 +2618,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         else saveCurrentDesign()
       } else if (uiMode === 'sketch' && settingsMod && e.code === 'Comma' && e.shiftKey) {
         e.preventDefault(); command('sketch-document-settings')
-      } else if (sketchWorkspace && key === 'o' && (shortcutPlatform() === 'mac' || e.shiftKey)) {
+      } else if (sketchWorkspace && key === 'o' && !e.altKey) {
         e.preventDefault(); command(e.shiftKey ? 'open' : 'sketch-open-workspace')
       } else if (desktopSession && key === 'o' && !e.shiftKey) {
         e.preventDefault(); command('open')
@@ -3117,7 +3134,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const saveStatusHelp = source || desktopSession
     ? translateProfessional(
         saveStatusDetail || (desktopStatus.sourceName
-          ? `${translateProfessional('源文件', locale)}：${desktopStatus.sourceName} · ${translateProfessional('⌘S 写回该文件；编辑自动保存到工作副本', locale)}`
+          ? `${translateProfessional('源文件', locale)}：${desktopStatus.sourceName} · ${platformModifierText('⌘S', shortcutPlatform())} ${translateProfessional('写回该文件；编辑自动保存到工作副本', locale)}`
           : saveStatusPristine && desktopSession?.supportsWorkspace
             ? '编辑后将自动保存到本机文档库'
             : '编辑自动保存到独立工作副本，原文件保持不变'),
@@ -4252,6 +4269,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>
       )}
       {showAutomation && desktop?.automation && !source && !largeDocument && <NativeAutomationDialog editor={editor} desktop={desktop} onDismiss={()=>setShowAutomation(false)} onHistory={()=>setShowHistory(true)} />}
+      <EditableContextMenuHost />
       <AppStatusFooter editor={editor} uiMode={uiMode} locale={locale} figmaScreenReader={figmaScreenReader} />
       {exportAsset && (
         <ExportAssetPreviewModal asset={exportAsset} locale={locale} onClose={() => exports.close()} />

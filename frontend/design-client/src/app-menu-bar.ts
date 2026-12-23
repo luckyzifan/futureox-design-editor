@@ -28,6 +28,8 @@ const fileMenu = (sketch: boolean): AppMenu => ({
     ] : []),
     cmd('open', '打开…', 'Open…', 'open'),
     cmd('reopen-closed-tab', '重新打开已关闭的标签页', 'Reopen Closed Tab', 'reopen-closed-tab'),
+    cmd('close-tab', sketch ? '关闭文档' : '关闭标签页', sketch ? 'Close Document' : 'Close Tab', 'close-tab'),
+    cmd('close-window', '关闭窗口', 'Close Window', 'close-window'),
     sep,
     cmd('save', '保存', 'Save', 'save'),
     cmd('duplicate-document', '复制文档', 'Duplicate document', 'duplicate-document'),
@@ -50,6 +52,7 @@ const fileMenu = (sketch: boolean): AppMenu => ({
     ] : []),
     sep,
     cmd('recover', '恢复未保存的设计…', 'Recover unsaved design…', 'recover'),
+    cmd('quit-app', '退出', 'Quit', 'quit-app'),
   ],
 })
 

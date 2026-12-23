@@ -1,4 +1,4 @@
-use crate::{Backend, BackendError, MAX_FRAME_BYTES, MAX_RECOVERIES, Result, document_byte_limit};
+use crate::{Backend, BackendError, MAX_FRAME_BYTES, Result, document_byte_limit};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
 use std::{
@@ -874,7 +874,7 @@ fn dispatch(
         "health" => {
             parse_params::<Empty>(params)?;
             Ok(
-                json!({"protocolVersion":1,"documentTransferVersion":1,"documentCapacity":{"memoryBytes":futureox_design_kernel::capacity::memory_budget_bytes()},"maxDocumentBytes":document_byte_limit(),"maxFrameBytes":MAX_FRAME_BYTES,"maxRecoveries":MAX_RECOVERIES,"catalogVersion":1,"catalogAvailable":backend.catalog.is_some(),"catalogError":if backend.catalog.is_none(){Some(backend.catalog_unavailable())}else{None},"workspaceVersion":backend.workspace.as_ref().map_or(crate::workspace::SCHEMA_VERSION, |store| store.schema_version),"workspaceAvailable":backend.workspace.is_some(),"workspaceError":if backend.workspace.is_none(){Some(backend.workspace_unavailable())}else{None},"fileRecoveryAvailable":true,"maxPendingRequests":crate::runtime::MAX_PENDING,"maxPendingBytes":crate::runtime::max_pending_bytes()}),
+                json!({"protocolVersion":1,"documentTransferVersion":1,"documentCapacity":{"memoryBytes":futureox_design_kernel::capacity::memory_budget_bytes()},"maxDocumentBytes":document_byte_limit(),"maxFrameBytes":MAX_FRAME_BYTES,"maxRecoveries":backend.recovery_limit(),"catalogVersion":1,"catalogAvailable":backend.catalog.is_some(),"catalogError":if backend.catalog.is_none(){Some(backend.catalog_unavailable())}else{None},"workspaceVersion":backend.workspace.as_ref().map_or(crate::workspace::SCHEMA_VERSION, |store| store.schema_version),"workspaceAvailable":backend.workspace.is_some(),"workspaceError":if backend.workspace.is_none(){Some(backend.workspace_unavailable())}else{None},"fileRecoveryAvailable":true,"maxPendingRequests":crate::runtime::MAX_PENDING,"maxPendingBytes":crate::runtime::max_pending_bytes()}),
             )
         }
         "file.poll" => {
@@ -956,6 +956,15 @@ fn dispatch(
                 request.source_path.as_deref(),
                 request.source_hash.as_deref(),
             )?)
+        }
+        "recovery.configure" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct ConfigureRecovery {
+                limit: usize,
+            }
+            let request = parse_params::<ConfigureRecovery>(params)?;
+            output(json!({"limit": backend.recovery_set_limit(request.limit)?}))
         }
         "recovery.list" => {
             parse_params::<Empty>(params)?;
