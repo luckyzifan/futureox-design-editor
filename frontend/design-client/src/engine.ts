@@ -4785,7 +4785,7 @@ export class Editor {
         sketch && duplicatePreference.duplicateOffset && !hasRepeat ? { kind: 'world-offset', x: 10, y: 10 } : { kind: 'default' },
         { fresh: true, singleStep: true, mutable: false, repeat: activeRepeat,
           canvas: duplicationCanvas(uiMode), copySuffix: locale === 'en' ? ' Copy' : '备份',
-          renameCopies: !sketch || duplicatePreference.renameDuplicates })
+          renameCopies: !sketch || duplicatePreference.renameDuplicates, sketchOffset: sketch && duplicatePreference.duplicateOffset })
       const parents = this.parentMap(base)
       const selected: string[] = []
       let reference = new Map<string, Matrix>()
