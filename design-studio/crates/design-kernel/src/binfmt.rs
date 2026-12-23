@@ -949,7 +949,12 @@ impl LimitedJsonVec {
                 .push_slice(b"\"\"")
                 .map_err(|_| StreamErr::LimitExceeded);
         }
-        if crate::native_accel::json_plain_ascii_prefix(raw) == raw.len() {
+        if raw[0] >= 0x20
+            && raw[0] < 0x80
+            && raw[0] != b'"'
+            && raw[0] != b'\\'
+            && crate::native_accel::json_plain_ascii_prefix(raw) == raw.len()
+        {
             let needed = raw.len().saturating_add(2);
             if needed > self.limit.saturating_sub(self.bytes.len()) {
                 self.exceeded = true;
@@ -1467,20 +1472,22 @@ fn add_json_str_exact_len(s: &str, len: &mut usize, limit: usize) -> bool {
     let mut extra = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
-        let plain = crate::native_accel::json_plain_ascii_prefix(&bytes[i..]);
-        i += plain;
-        if i < bytes.len() {
-            let b = bytes[i];
-            if b < 0x20 {
-                extra += match b {
-                    b'\x08' | b'\x09' | b'\x0a' | b'\x0c' | b'\x0d' => 1,
-                    _ => 5,
-                };
-            } else if b == b'"' || b == b'\\' {
-                extra += 1;
+        if bytes[i] >= 0x20 && bytes[i] < 0x80 && bytes[i] != b'"' && bytes[i] != b'\\' {
+            i += crate::native_accel::json_plain_ascii_prefix(&bytes[i..]);
+            if i >= bytes.len() {
+                break;
             }
-            i += 1;
         }
+        let b = bytes[i];
+        if b < 0x20 {
+            extra += match b {
+                b'\x08' | b'\x09' | b'\x0a' | b'\x0c' | b'\x0d' => 1,
+                _ => 5,
+            };
+        } else if b == b'"' || b == b'\\' {
+            extra += 1;
+        }
+        i += 1;
     }
     let total = base.saturating_add(extra);
     if total > limit.saturating_sub(*len) {

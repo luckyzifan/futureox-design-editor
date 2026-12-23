@@ -82,6 +82,10 @@ pub fn scalar_exact_line_by_exponents(samples: &[f32], window: i32) -> bool {
 /// Hardware-accelerated exact exponent-span eligibility check for box-blur scanlines.
 #[inline]
 pub fn exact_line_by_exponents(samples: &[f32], window: i32) -> bool {
+    // Measured crossover: native call overhead dominates scalar below 4 samples.
+    if samples.len() < 4 {
+        return scalar_exact_line_by_exponents(samples, window);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         // SAFETY: `samples` is a valid readable slice of `samples.len()` f32s;

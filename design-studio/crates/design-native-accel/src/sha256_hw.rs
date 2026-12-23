@@ -149,6 +149,19 @@ impl Sha256Stream {
     /// Accepts the same `AsRef<[u8]>` inputs as `sha2::Digest::update`.
     pub fn update(&mut self, data: impl AsRef<[u8]>) {
         let data = data.as_ref();
+        if data.is_empty() {
+            return;
+        }
+        // Small updates only append to the partial block. Buffer them in Rust
+        // and cross FFI only when a full 64-byte block (or finalize) needs the
+        // C/compute engine; matches the C stream_update state exactly.
+        if data.len() < 64 - self.filled {
+            let start = self.filled;
+            self.block[start..start + data.len()].copy_from_slice(data);
+            self.filled = start + data.len();
+            self.length = self.length.wrapping_add(data.len() as u64);
+            return;
+        }
         // SAFETY: All state pointers are valid mutable locals; `data` is valid
         // for `data.len()` reads.
         unsafe {

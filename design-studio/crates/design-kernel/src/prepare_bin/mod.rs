@@ -76,8 +76,10 @@ fn pack_pose_packet(bytes: &[u8], two_blocks: bool, scratch: &mut Vec<u8>) -> Op
         return None;
     }
     scratch.resize(cap, 0);
+    // Measured two-block crossover: one block wins below ~512 KiB, while
+    // two blocks win 1.2-1.9x from 512 KiB through 32 MiB on >=4-core hosts.
     if two_blocks
-        && bytes.len() >= 8 * 1024 * 1024
+        && bytes.len() >= 512 * 1024
         && std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 4)
     {
         let packed = {
@@ -102,6 +104,22 @@ fn pack_pose_packet(bytes: &[u8], two_blocks: bool, scratch: &mut Vec<u8>) -> Op
 
 #[cfg(test)]
 mod pose_block_tests {
+    #[test]
+    fn two_block_pose_packet_round_trips_and_keeps_valid_split() {
+        let bytes: Vec<u8> = (0..2 * 1024 * 1024).map(|i| ((i * 31 + 7) % 251) as u8).collect();
+        let mut scratch = Vec::new();
+        let packed = super::pack_pose_packet(&bytes, true, &mut scratch).expect("packed pose");
+        let split = packed.split.expect("two blocks requested above 512 KiB");
+        assert!(split > 0 && split < packed.bytes.len() && packed.bytes.len() < bytes.len());
+        let half = bytes.len() / 2;
+        let mut left = vec![0u8; half];
+        let mut right = vec![0u8; bytes.len() - half];
+        assert_eq!(lz4_flex::block::decompress_into(&packed.bytes[..split], &mut left).unwrap(), half);
+        assert_eq!(lz4_flex::block::decompress_into(&packed.bytes[split..], &mut right).unwrap(), right.len());
+        assert_eq!(left, bytes[..half]);
+        assert_eq!(right, bytes[half..]);
+    }
+
     #[test]
     fn linux_pose_block_round_trips_a_repetitive_block_under_the_size_gate() {
         let bytes = vec![7u8; 2 * 1024 * 1024];

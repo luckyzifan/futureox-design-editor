@@ -588,6 +588,45 @@ test('sampleWindow caches compact PNG straight-sRGB8 bands and declines ICC-prof
   }
 })
 
+test('sampleWindow slices cached PNG bands to the needed rows with exact bits', () => {
+  const width = 128, height = 512
+  const rgba = new Uint8Array(width * height * 4)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4
+      rgba[i] = (x * 7 + y * 3) & 255
+      rgba[i + 1] = (x * 11 + y * 13) & 255
+      rgba[i + 2] = (x * 17 + y * 5) & 255
+      rgba[i + 3] = ((x * 23 + y * 29) % 251) + 1
+    }
+  }
+  const png = Buffer.from(encode_png_rgba(width, height, rgba))
+  const source = 'data:image/png;base64,' + png.toString('base64')
+  const persistence = { key: async () => undefined, read: async () => undefined, write: vi.fn() }
+  const engine = new VectorEngine()
+  try {
+    engine.load_document(JSON.stringify(blank()))
+    const settings = engine.color_settings()
+    // 1 MiB cache budget makes maxBandPixels ~39k -> 256-row bands for width 128.
+    const cache = new DecodedImageCache(1024 * 1024)
+    const context: ImageContext = { kernel: engine, settings, scope: 'sliced-band-test' }
+    const load = managedSceneImageLoader(cache, () => context, persistence)
+    const full = engine.image_linear(source)
+    for (const rect of [{ x: 5, y: 300, w: 20, h: 30 }, { x: 41, y: 330, w: 19, h: 11 }, { x: 3, y: 40, w: 24, h: 18 }]) {
+      const got = load.sampleWindow!(source, [width, height], rect)
+      const expected = new Float32Array(rect.w * rect.h * 4)
+      for (let row = 0; row < rect.h; row++) {
+        const srcStart = ((rect.y + row) * width + rect.x) * 4
+        expected.set(full.subarray(srcStart, srcStart + rect.w * 4), row * rect.w * 4)
+      }
+      expect(new Uint32Array(got.buffer, got.byteOffset, got.length))
+        .toEqual(new Uint32Array(expected.buffer, expected.byteOffset, expected.length))
+    }
+  } finally {
+    engine.free()
+  }
+})
+
 test('cold dimension probes omit pixel extraction and writeback', () => {
   const s = setup()
   expect(s.load.dimensions?.(uri(10), false)).toEqual([2,2])

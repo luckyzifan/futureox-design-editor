@@ -33,20 +33,20 @@ pub(super) fn color(
 
     let width = rect.w as usize;
     let count = width - dx.abs() as usize;
+    let rows = rect.h as usize - dy.abs() as usize;
     let src_x = (-dx).max(0.) as usize;
     let dst_x = dx.max(0.) as usize;
-    let src_rows = alpha
-        .pixels
-        .chunks_exact(width)
-        .skip((-dy).max(0.) as usize);
-    let dst_rows = out.pixels.chunks_exact_mut(width).skip(dy.max(0.) as usize);
-    for (src, dst) in src_rows.zip(dst_rows) {
-        crate::native_accel::shadow_alpha_tint_row(
-            &src[src_x..src_x + count],
-            &mut dst[dst_x..dst_x + count],
-            paint,
-        );
-    }
+    let src_start = (-dy).max(0.) as usize * width + src_x;
+    let dst_start = dy.max(0.) as usize * width + dst_x;
+    crate::native_accel::surface_ops_simd::shadow_alpha_tint_rows(
+        &alpha.pixels[src_start..],
+        &mut out.pixels[dst_start..],
+        width,
+        width,
+        rows,
+        count,
+        paint,
+    );
     Ok(out)
 }
 

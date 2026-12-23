@@ -68,7 +68,7 @@ struct CanonicalChunk<'a> {
     id: &'a str,
     total: usize,
     offset: usize,
-    data: &'a str,
+    data: &'a [u8],
 }
 fn parse_canonical_usize(bytes: &[u8]) -> Option<(usize, &[u8])> {
     let (&first, rest) = bytes.split_first()?;
@@ -115,18 +115,17 @@ fn parse_canonical_chunk(frame: &[u8]) -> Option<CanonicalChunk<'_>> {
     let (offset, rest) = parse_canonical_usize(rest)?;
     let rest = rest.strip_prefix(b",\"data\":\"")?;
     let data_bytes = rest.strip_suffix(b"\"}}")?;
-    // JSON escapes can decode into a valid Base64 payload; keep them on the
-    // general parser. Every other malformed byte is rejected by the canonical
-    // decoder below exactly as the parsed string would be.
-    if data_bytes.contains(&b'\\') {
+    // Valid Base64 is plain ASCII with no backslash/quote escapes. One SIMD
+    // scan rejects escapes, control bytes and non-ASCII in a single pass; any
+    // such frame stays on the general serde parser.
+    if futureox_design_native_accel::json_plain_ascii_prefix(data_bytes) != data_bytes.len() {
         return None;
     }
-    let data = std::str::from_utf8(data_bytes).ok()?;
     Some(CanonicalChunk {
         id,
         total,
         offset,
-        data,
+        data: data_bytes,
     })
 }
 impl Assembler {
@@ -148,14 +147,14 @@ impl Assembler {
         if c.version != 1 {
             return Err(invalid());
         }
-        self.accept_fields(c.id.as_ref(), c.total, c.offset, c.data.as_ref(), limit)
+        self.accept_fields(c.id.as_ref(), c.total, c.offset, c.data.as_ref().as_bytes(), limit)
     }
     fn accept_fields(
         &mut self,
         id: &str,
         total: usize,
         offset: usize,
-        data: &str,
+        data: &[u8],
         limit: usize,
     ) -> io::Result<Option<Vec<u8>>> {
         if id.is_empty()
@@ -166,7 +165,7 @@ impl Assembler {
         {
             return Err(invalid());
         }
-        let b64 = data.as_bytes();
+        let b64 = data;
         if b64.len() < 4 || b64.len() % 4 != 0 {
             return Err(invalid());
         }
@@ -219,7 +218,12 @@ impl Assembler {
         Ok(self.active.take().map(|(_, _, bytes)| bytes))
     }
 }
-pub fn chunk(bytes: &[u8], offset: usize, id: &str) -> io::Result<Vec<u8>> {
+pub fn chunk_into(
+    bytes: &[u8],
+    offset: usize,
+    id: &str,
+    frame: &mut Vec<u8>,
+) -> io::Result<()> {
     if offset >= bytes.len() || id.is_empty() || id.len() > 128 {
         return Err(invalid());
     }
@@ -230,20 +234,32 @@ pub fn chunk(bytes: &[u8], offset: usize, id: &str) -> io::Result<Vec<u8>> {
     // closing quotes), plus a JSON-escaped id at up to 6 bytes per input byte.
     // The previous 96 + 8 reserve was shorter than a UUID id's envelope, so the
     // frame reallocated to twice the base64 payload before encoding into it.
-    let mut frame = Vec::with_capacity(107 + 6 * id.len() + encoded);
+    let capacity = 107usize
+        .saturating_add(6usize.saturating_mul(id.len()))
+        .saturating_add(encoded);
+    frame.clear();
+    if frame.capacity() < capacity {
+        frame.reserve(capacity);
+    }
     frame.extend_from_slice(b"{\"desktopChunk\":{\"version\":1,\"id\":");
-    serde_json::to_writer(&mut frame, id)?;
+    serde_json::to_writer(&mut *frame, id)?;
     write!(
-        &mut frame,
+        &mut *frame,
         ",\"total\":{},\"offset\":{},\"data\":\"",
         bytes.len(),
         offset
     )?;
     let start = frame.len();
-    let written = base64_encode_append(data, &mut frame).ok_or_else(invalid)?;
+    let written = base64_encode_append(data, frame).ok_or_else(invalid)?;
     debug_assert_eq!(frame.len(), start + written);
     debug_assert_eq!(written, encoded);
     frame.extend_from_slice(b"\"}}\n");
+    Ok(())
+}
+
+pub fn chunk(bytes: &[u8], offset: usize, id: &str) -> io::Result<Vec<u8>> {
+    let mut frame = Vec::new();
+    chunk_into(bytes, offset, id, &mut frame)?;
     Ok(frame)
 }
 #[cfg(test)]
@@ -523,4 +539,21 @@ mod tests {
             Some(good)
         );
     }
+    #[test]
+    fn chunk_into_matches_chunk_and_reuses_a_shared_buffer() {
+        let bytes: Vec<u8> = (0..(CHUNK_BYTES + 37)).map(|i| (i * 31) as u8).collect();
+        let mut reused = Vec::new();
+        let mut expected = Vec::new();
+        for id in ["a", "quote\"slash\\tab\t", "emoji😀/"] {
+            expected.clear();
+            for offset in [0usize, 3, CHUNK_BYTES] {
+                let frame = chunk(&bytes, offset, id).unwrap();
+                expected.extend_from_slice(&frame);
+                chunk_into(&bytes, offset, id, &mut reused).unwrap();
+                assert_eq!(reused, frame, "id={id:?} offset={offset}");
+            }
+        }
+        assert_eq!(chunk_into(&bytes, bytes.len(), "a", &mut reused).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
 }

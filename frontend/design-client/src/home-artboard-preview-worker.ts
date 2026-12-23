@@ -2,6 +2,7 @@ import { initializeKernelModule, offerKernelModuleShare } from './kernel/module'
 import { renderRegionPngSync } from './kernel/bitmap-codecs'
 import { loadBundledKernelFont } from './kernel/kernel-resources'
 import { KERNEL_MODULE_SHARE_COMMAND } from './kernel/module-sharing'
+import { ownedTileBuffer } from './kernel/tile-readback-transfer'
 
 export type HomeArtboardPreviewRequest = {
   protocol: 1
@@ -40,9 +41,11 @@ self.onmessage = async event => {
       loadBundledKernelFont(),
     ])
     const rendered = renderRegionPngSync(request.documentJson, request.requestJson, font)
-    const copy = rendered.slice()
-    const reply: HomeArtboardPreviewReply = { protocol: 1, id: request.id, bytes: copy.buffer as ArrayBuffer }
-    self.postMessage(reply, { transfer: [copy.buffer as ArrayBuffer] })
+    // renderRegionPngSync already returns an owning full Uint8Array; transfer it
+    // without a redundant slice when it owns its whole ArrayBuffer.
+    const buffer = ownedTileBuffer(rendered)
+    const reply: HomeArtboardPreviewReply = { protocol: 1, id: request.id, bytes: buffer }
+    self.postMessage(reply, { transfer: [buffer] })
   } catch (error) {
     const reply: HomeArtboardPreviewReply = {
       protocol: 1,

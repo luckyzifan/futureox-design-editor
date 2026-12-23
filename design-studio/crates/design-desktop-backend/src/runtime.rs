@@ -105,10 +105,10 @@ async fn write_encoded(writer: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> 
         }
     } else {
         let id = crate::unique_id();
+        let mut frame = Vec::new();
         for offset in (0..bytes.len()).step_by(crate::document_transport::CHUNK_BYTES) {
-            writer
-                .write_all(&crate::document_transport::chunk(bytes, offset, &id)?)
-                .await?;
+            crate::document_transport::chunk_into(bytes, offset, &id, &mut frame)?;
+            writer.write_all(&frame).await?;
         }
     }
     writer.flush().await
