@@ -19,10 +19,11 @@ export function resetUiModeRuntime(editor: Editor) {
   editor.setMutationRestriction(undefined, 'figma-dev')
   const state = editor.state
   if (state.commentDraft !== undefined || state.commentSelection !== undefined ||
-      state.sketchFadeEdit !== undefined || state.message !== '就绪' || state.messagePresentation !== undefined)
+      state.sketchFadeEdit !== undefined || state.alignmentReference !== undefined ||
+      state.message !== '就绪' || state.messagePresentation !== undefined)
     editor.set({
       commentDraft: undefined, commentSelection: undefined, sketchFadeEdit: undefined,
-      message: '就绪', messagePresentation: undefined,
+      alignmentReference: undefined, message: '就绪', messagePresentation: undefined,
     })
 }
 
