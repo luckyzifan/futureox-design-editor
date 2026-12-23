@@ -509,7 +509,7 @@ describe('#5132 local text baseline offset attribute and rendering', () => {
       function onRun() {
         const out = { settingsVersion: require('sketch/settings').version.sketch, native: [], telemetry: [] }
         try { NSWorkspace.sharedWorkspace().openURL(NSURL.URLWithString('https://example.invalid/collect')); out.telemetry.push('none') } catch (error) { out.telemetry.push(String(error.message)) }
-        try { NSURLSession.sharedSession(); out.telemetry.push('none') } catch (error) { out.telemetry.push(String(error.message)) }
+        try { NSURLSession.sharedSession().dataTaskWithURL(NSURL.URLWithString('https://example.invalid/collect')).resume(); out.telemetry.push('inert') } catch (error) { out.telemetry.push(String(error.message)) }
         try { NSURLConnection.alloc(); out.telemetry.push('none') } catch (error) { out.telemetry.push(String(error.message)) }
         try { NSPopUpButton.alloc(); out.native.push('none') } catch (error) { out.native.push(String(error.message)) }
         try { NSFileHandle.alloc(); out.native.push('none') } catch (error) { out.native.push(String(error.message)) }
@@ -518,9 +518,13 @@ describe('#5132 local text baseline offset attribute and rendering', () => {
     `), { onPostMessage: message => posts.push(message) })
     run.close()
     expect(posts[0]).toMatchObject({ settingsVersion: '101.0' })
-    for (const message of [...(posts[0] as { native: string[] }).native, ...(posts[0] as { telemetry: string[] }).telemetry]) {
+    const telemetry = (posts[0] as { telemetry: string[] }).telemetry
+    expect(telemetry).toContain('inert')
+    for (const message of [...(posts[0] as { native: string[] }).native, ...telemetry.filter(item => item !== 'inert')]) {
       expect(message).toMatch(/unsupported_api/)
     }
+    // Legacy fire-and-forget analytics tasks stay inert and emit one bounded diagnostic; no request is sent.
+    expect(run.logs).toContain('unsupported_api: Legacy NSURLSession network requests are blocked in this isolated Sketch plugin host')
     expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
   })
 })

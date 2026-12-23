@@ -15,6 +15,7 @@ import { SKETCH_FIND_SOURCE } from './sketch-find'
 import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
 import { SKETCH_COCOA_DIALOG_SHIM } from './sketch-cocoa-dialog'
 import { SKETCH_COCOA_PANEL_SHIM } from './sketch-cocoa-panel'
+import { SKETCH_LEGACY_COMMAND_COMPAT_SOURCE } from './sketch-legacy-command-compat'
 import { SKETCH_PATH_SHIM } from './sketch-path-shim'
 import { SKETCH_MODEL_ARCHIVE_SHIM } from './sketch-model-archive'
 import { SKETCH_TEXT_BASELINE_SHIM } from './sketch-text-baseline'
@@ -1805,6 +1806,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         } }
       }
     }
+    __legacyCompat.installLayer(obj, node)
     legacyLayerCache.set(node.id, obj)
     return obj
   }
@@ -1897,11 +1899,9 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   function makeDocumentData() {
     __touchApi()
     return {
+      __sketchLegacyDocumentData: true,
       objectID: function () { return figma.root.id || 'local-document' },
-      layerTextStyles: function () { return { sharedStyles: function () { return legacyList(host('readSketchLegacyTextStyles', {}).map(function (style) {
-        // Legacy Cocoa NSString is object-valued; modern Sketch style names stay strings.
-        return Object.freeze({ objectID: function () { return style.id }, name: function () { return Object.freeze(new String(style.name)) } })
-      })) } } },
+      layerTextStyles: function () { return __legacyCompat.layerTextStyles() },
       foreignTextStyles: function () { host('readSketchLegacyTextStyles', {}); return legacyList([]) },
       selectedOverrides: function () { return legacyList(host('readSketchSelectedOverrides', {})) },
       layerWithID: function (id) {
@@ -2225,6 +2225,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     alert: function (title, msg) {
       __touchApi()
       const text = msg !== undefined ? String(title) + ': ' + String(msg) : String(title)
+      console.log('[Sketch Alert] ' + text)
       figma.notify(text)
     },
     getInputFromUser: function (msg, opts, cb) {
@@ -2530,6 +2531,16 @@ ${SKETCH_FIND_SOURCE}
     makeList: legacyList,
     meta: meta,
   })
+  const __legacyCompat = __installSketchLegacyCommandCompat({
+    host: host,
+    textOf: __cocoaTextOf,
+    makeClassToken: __makeClassToken,
+    makeList: legacyList,
+    meta: meta,
+    figma: figma,
+    legacyLayer: legacyLayer,
+    makeNSString: __cocoaBridge.makeNSString,
+  })
 
 ${SKETCH_MODEL_ARCHIVE_SHIM}${SKETCH_TEXT_BASELINE_SHIM}${SKETCH_PATH_SHIM}
   return {
@@ -2543,6 +2554,7 @@ ${SKETCH_MODEL_ARCHIVE_SHIM}${SKETCH_TEXT_BASELINE_SHIM}${SKETCH_PATH_SHIM}
     legacySelection: legacySelection,
     makeList: legacyList,
     makeNSString: __cocoaBridge.makeNSString,
+    legacyCommandMethods: __legacyCompat.commandMethods,
     resolveDynamicClass: __cocoaPanel.resolveDynamicClass,
     hydrateSettings: hydrateSettings,
     waitUntilDone: function () {
@@ -2669,6 +2681,7 @@ ${SKETCH_QUERYSTRING_SHIM}
 ${SKETCH_COCOA_BRIDGE_SHIM}
 ${SKETCH_COCOA_DIALOG_SHIM}
 ${SKETCH_COCOA_PANEL_SHIM}
+${SKETCH_LEGACY_COMMAND_COMPAT_SOURCE}
 ${SKETCH_BUNDLE_DATA_SHIM}
 ${SKETCH_LEGACY_TOP_LEVEL_HELPER}
 ${SKETCH_RUNTIME_SHIM}
@@ -2836,10 +2849,10 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __context = {
     document: __doc,
     get selection() { if (__entryTracker) __entryTracker.markApiActivity(); return __initialSelection },
-    command: {
+    command: Object.assign({
       identifier: __legacyCommandValue(__selected.identifier),
       name: __legacyCommandValue(__selected.name),
-    },
+    }, __rt.legacyCommandMethods()),
     actionContext: __actionContext,
     plugin: {
       identifier: function () { return __sketchMeta.id },

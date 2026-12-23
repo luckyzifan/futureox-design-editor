@@ -451,6 +451,13 @@ export function createSessionViews(context: SessionViewContext) {
         text.textCase = parseFigmaTextCase(body.textCase)
         changed = true
       }
+      if (body.textAlignHorizontal !== undefined) {
+        const modes: Record<string, TextStyle['align']> = { LEFT: 'start', CENTER: 'center', RIGHT: 'end', JUSTIFIED: 'justify' }
+        const align = modes[String(body.textAlignHorizontal)]
+        if (!align) throw new PluginApiError('unsupported_api', `textAlignHorizontal ${String(body.textAlignHorizontal)} is not available`)
+        text.align = align
+        changed = true
+      }
       if (changed) writeStyle(id, { value: text })
     }
     return null

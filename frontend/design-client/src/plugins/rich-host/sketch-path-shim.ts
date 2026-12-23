@@ -274,6 +274,11 @@ export const SKETCH_PATH_SHIM = String.raw`
     return vector
   }
   function __sketchApplyLegacyStyle(node, style) {
+    if (style && typeof style === 'object' && typeof globalThis.__applySketchLegacyTextStyle === 'function' &&
+        (style.__sketchLegacyTextStyle === true || typeof style.__sketchLegacySharedStyleId === 'string')) {
+      globalThis.__applySketchLegacyTextStyle(node, style)
+      return
+    }
     if (!style || typeof style !== 'object' || typeof style.__sketchStyleNode !== 'string') return
     const source = figma.getNodeById(style.__sketchStyleNode)
     if (!source) return

@@ -342,6 +342,20 @@ function __installSketchCocoaBridge(options) {
     return v
   }
 
+  function __evalPredicateLhs(item, spec) {
+    if (spec.lhsPath) return __evalKeyPath(item, spec.lhsPath)
+    const fn = spec.lhsFunction
+    if (!fn) return undefined
+    const receiver = fn.receiverPath ? __evalKeyPath(item, fn.receiverPath) : item
+    if (receiver == null) return undefined
+    let result
+    if (typeof receiver.valueForKeyPath === 'function') result = receiver.valueForKeyPath(fn.keyPath)
+    else if (typeof receiver === 'object' && Object.prototype.hasOwnProperty.call(receiver, fn.keyPath)) result = receiver[fn.keyPath]
+    else return undefined
+    if (!fn.suffixPath) return result
+    return __evalKeyPath(result, fn.suffixPath)
+  }
+
   function __compilePredicate(rawFormat, args) {
     const format = textOf(rawFormat).trim()
     let argIndex = 0
@@ -349,12 +363,41 @@ function __installSketchCocoaBridge(options) {
     const orParts = format.split(/\s*(?:\|\||\bOR\b)\s*/).map(function (orClause) {
       return orClause.split(/\s*(?:&&|\bAND\b)\s*/).map(function (atom) {
         const trimmed = atom.trim()
-        const match = /^([A-Za-z_][A-Za-z0-9_.]*)\s*(==|!=|=)\s*(.+)$/.exec(trimmed)
+        const match = /^(.*?)\s*(==|!=|=)\s*(.+)$/.exec(trimmed)
         if (!match) return null
+        const lhsRaw = match[1].trim()
         const rhsRaw = match[3].trim()
         const hasPlaceholder = rhsRaw === '%@'
         const boundArg = hasPlaceholder ? args[argIndex++] : undefined
-        return { lhsPath: match[1], op: match[2], rhsRaw: rhsRaw, hasPlaceholder: hasPlaceholder, boundArg: boundArg }
+        let lhsPath = null
+        let lhsFunction = null
+        if (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(lhsRaw)) {
+          lhsPath = lhsRaw
+        } else {
+          const fnMatch = /^function\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*,\s*['"]valueForKeyPath:['"]\s*,\s*(%@|'[^']*'|"[^"]*")\s*\)(?:\.([A-Za-z_][A-Za-z0-9_.]*))?$/.exec(lhsRaw)
+          if (!fnMatch) return null
+          const rawArg = fnMatch[2]
+          let keyPath
+          if (rawArg === '%@') {
+            if (argIndex >= args.length) return null
+            keyPath = args[argIndex++]
+          } else {
+            keyPath = rawArg.slice(1, -1)
+          }
+          lhsFunction = {
+            receiverPath: fnMatch[1],
+            keyPath: keyPath,
+            suffixPath: fnMatch[3] || '',
+          }
+        }
+        return {
+          lhsPath: lhsPath,
+          lhsFunction: lhsFunction,
+          op: match[2],
+          rhsRaw: rhsRaw,
+          hasPlaceholder: hasPlaceholder,
+          boundArg: boundArg,
+        }
       })
     })
     return {
@@ -375,7 +418,7 @@ function __installSketchCocoaBridge(options) {
             else if (spec.rhsRaw === 'nil' || spec.rhsRaw === 'null') expected = null
             else if (!Number.isNaN(Number(spec.rhsRaw))) expected = Number(spec.rhsRaw)
             else expected = spec.rhsRaw
-            const lhs = __normalizeCompareValue(__evalKeyPath(item, spec.lhsPath))
+            const lhs = __normalizeCompareValue(__evalPredicateLhs(item, spec))
             const rhs = __normalizeCompareValue(expected)
             const ok = spec.op === '!=' ? lhs != rhs : lhs == rhs
             if (!ok) { allMatch = false; break }

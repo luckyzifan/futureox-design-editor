@@ -330,6 +330,14 @@ function __installSketchCocoaPanel(options) {
     cancelUserAttentionRequest: function () {},
     addObserver_forKeyPath_options_context: function () {},
     removeObserver_forKeyPath: function () {},
+    displayDialog_withTitle: function (body, title) {
+      const message = String(body == null ? '' : body).slice(0, 400)
+      const heading = String(title == null ? '' : title).slice(0, 80)
+      const text = heading && message ? heading + ': ' + message : (heading || message)
+      if (!text) return
+      console.log('[Sketch Alert] ' + text)
+      host('notify', { message: text })
+    },
   }
   globalThis.NSApplication = makeClassToken('NSApplication', {
     sharedApplication: function () { return sketchApp },

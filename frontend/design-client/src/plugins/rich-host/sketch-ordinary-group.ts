@@ -21,7 +21,7 @@ export const sketchOrdinaryGroupExtension: AutomationExtension = {
 }
 
 
-export function sketchGroupFitPatches(doc: DesignDocument, id: string) {
+export function sketchGroupFitPatches(doc: DesignDocument, id: string, allowLockedIds?: ReadonlySet<string>) {
   const node = doc.nodes[id]
   if (!node) throw new PluginApiError('not_found', 'Group does not exist')
   if ((node.kind !== 'frame' && node.kind !== 'group') || (node.layout && node.layout.mode !== 'none'))
@@ -29,7 +29,7 @@ export function sketchGroupFitPatches(doc: DesignDocument, id: string) {
   if (!node.children.length) return []
   const parents = allParents(doc)
   for (let cursor: string | undefined = id; cursor !== undefined; cursor = parents.get(cursor)) {
-    if (doc.nodes[cursor]?.locked) throw new PluginApiError('locked', 'Group or its parent is locked')
+    if (doc.nodes[cursor]?.locked && !allowLockedIds?.has(cursor)) throw new PluginApiError('locked', 'Group or its parent is locked')
     if (cursor === id) {
       const parent = doc.nodes[parents.get(cursor) ?? '']
       if (parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute)
@@ -47,7 +47,7 @@ export function sketchGroupFitPatches(doc: DesignDocument, id: string) {
     width: box.width,
     height: box.height,
   }))
-  if (patches.some(([target]) => doc.nodes[target]?.locked))
+  if (patches.some(([target]) => doc.nodes[target]?.locked && !allowLockedIds?.has(target)))
     throw new PluginApiError('locked', 'A group child is locked')
   return patches
 }

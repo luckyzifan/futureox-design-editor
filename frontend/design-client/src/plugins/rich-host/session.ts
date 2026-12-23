@@ -2397,7 +2397,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         requireDesignWrite()
         const id = shortText(body.id, 'id', 80)
-        const patches = sketchGroupFitPatches(stagedView().document, id)
+        const allowLockedIds = turnSelfLockedAdds.size
+          ? new Set([...selfLockedIds, ...turnSelfLockedAdds])
+          : selfLockedIds
+        const patches = sketchGroupFitPatches(stagedView().document, id, allowLockedIds)
         if (!patches.length) return null
         // Keep the group and all children in one guarded, undoable batch.
         if (compile(commands, currentPageId()).length + patches.length + Number(pluginStoreDirty) > PLUGIN_LIMITS.batchOps)
