@@ -129,6 +129,13 @@ export function createSessionViews(context: SessionViewContext) {
     const { parentId, pageId, parents } = findParentInDoc(doc, id)
     const absolute = worldMatrix(doc, id, parents)
     const type = figmaType(node)
+    // The existing parent index covers both the node and its actual main component.
+    // Only component-set members have authored variant axes.
+    const variantMain = type === 'INSTANCE' && node.instance ? doc.nodes[node.instance.componentId] : type === 'COMPONENT' ? node : undefined
+    const variantParentId = variantMain && parents.get(variantMain.id)
+    const variantProperties = variantMain?.component && variantParentId && doc.nodes[variantParentId]?.componentSet
+      ? { ...variantMain.component.variants }
+      : null
     const same = node.radii.every(radius => radius === node.radii[0])
     const layout = node.layout
     const sizing = node.sizing
@@ -222,6 +229,7 @@ export function createSessionViews(context: SessionViewContext) {
     const fills = attachFillBindings(toFigmaFills(projectedFills, images, imageUrls, id, figmaDocumentColorSpace(doc)), node.bindings)
     return {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
+      ...(type === 'COMPONENT' || type === 'INSTANCE' ? { variantProperties } : {}),
       ...(expanded !== undefined ? { expanded } : {}),
       ...(options.sketchCompatibility ? { ...(type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true' ? { sketchOrdinaryGroup: true } : {}),
         ...(type === 'RECTANGLE' && readSketchNodeBinding(doc, node, 'sketchSourceBitmap') === 'true' ? { sketchSourceBitmap: true } : {}) } : {}),

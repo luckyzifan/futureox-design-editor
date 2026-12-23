@@ -596,6 +596,7 @@ function wrap(id) {
         return snap.type === 'ELLIPSE' && Object.prototype.hasOwnProperty.call(snap, key)
       }
       if (key === 'defaultVariant' || key === 'variantGroupProperties') return read(id).type === 'COMPONENT_SET'
+      if (key === 'variantProperties') { const kind = read(id).type; return kind === 'COMPONENT' || kind === 'INSTANCE' }
       if (key === 'exportSettings') {
         const snap = read(id)
         return Object.prototype.hasOwnProperty.call(snap, key)

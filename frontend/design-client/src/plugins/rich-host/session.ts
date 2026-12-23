@@ -1462,7 +1462,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           ? component
           : Object.values(doc.nodes).find(candidate => candidate.componentSet && candidate.children.includes(component.id))
         const props = { ...(set?.componentSetProperties ?? {}), ...(component.component.properties ?? {}) }
-        const out: Record<string, unknown> = {}
+        const out: Record<string, unknown> = Object.create(null)
         const rootBindings = instance.instance.overrides.$root?.bindings as Record<string, string> | undefined
         let effectiveModes: Record<string, string> | undefined
         for (const [propertyId, prop] of Object.entries(props)) {
@@ -1477,6 +1477,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             type, value: resolveVariableValue(doc.designSystem, variableId, (effectiveModes ??= effectiveVariableModesForNode(doc, id))),
             boundVariables: { value: { type: 'VARIABLE_ALIAS', id: variableId } },
           } : { type, value: literal }
+        }
+        if (set) for (const [axis, value] of Object.entries(component.component.variants)) {
+          out[axis] = { type: 'VARIANT', value }
         }
         return out
       }
