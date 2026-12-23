@@ -9,7 +9,7 @@ import { applyLineHeightStyle, figmaLineHeight, letterSpacingOf, parseFigmaTextC
 import { figmaColorToDocumentColor, hexToFigmaColor } from './colors'
 import { figmaDocumentColorSpace } from './document-color-profile'
 import { boolean, finite, record, shortText } from './value-guards'
-import { BLEND_TO_FIGMA, blankStroke, mapEffects, mapFills, toFigmaEffects, toFigmaFills, isImplicitGradient, preserveImplicitGradientOrigins } from './figma-paints'
+import { BLEND_TO_FIGMA, blankStroke, mapEffects, mapFills, toFigmaEffects, toFigmaFills, isImplicitGradient, preserveImplicitGradientOrigins, preserveExplicitGradientNoops } from './figma-paints'
 import { PluginApiError } from './errors'
 import { formatFontStyle } from './system-font-style'
 import { figmaType, supportsBackgrounds } from './node-type'
@@ -486,12 +486,19 @@ export function createSessionViews(context: SessionViewContext) {
       const doc = stagedView().document
       const colorSpace = figmaDocumentColorSpace(doc)
       const previous = Array.isArray(current.value) ? current.value as Paint[] : []
-      const plain = !current.strokes?.length && previous.every(p => p.kind === 'solid')
+      const existing = Array.isArray(current.strokes) && current.strokes.length > 0 ? current.strokes : null
+      const plain = !existing && previous.every(p => p.kind === 'solid')
         && Object.keys(current.bindings ?? {}).every(path => /^fills\.\d+\.(?:color|opacity)$/.test(path))
         && Array.isArray(body.paints) && body.paints.every(p => p && typeof p === 'object' && (p as { type?: unknown }).type === 'SOLID')
       const literal = mapFills(body.paints, images, colorSpace, plain ? variable => colorVariableAlphas(doc, commands, variable, undefined, colorSpace) : undefined)
-      const mapped = !plain && !current.strokes?.length && Array.isArray(current.value)
-        ? preserveImplicitGradientOrigins(body.paints, literal, previous, id, colorSpace)
+      const mapped = !plain && !existing && Array.isArray(current.value)
+        ? preserveExplicitGradientNoops(
+            body.paints,
+            preserveImplicitGradientOrigins(body.paints, literal, previous, id, colorSpace),
+            previous,
+            colorSpace,
+            current.bindings,
+          )
         : literal
       let bindings: Record<string, string> | undefined
       if (plain) {
@@ -512,7 +519,6 @@ export function createSessionViews(context: SessionViewContext) {
               (value.visible ?? true) === old.visible && (value.blendMode ?? 'NORMAL') === old.blendMode) mapped[index] = previous[index]
         }
       }
-      const existing = Array.isArray(current.strokes) && current.strokes.length > 0 ? current.strokes : null
       let strokes: Stroke[] | undefined
       if (existing) {
         // Full Sketch/Sketch-style stroke styles own their geometry; recoloring

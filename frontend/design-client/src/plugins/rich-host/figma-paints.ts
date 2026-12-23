@@ -479,8 +479,40 @@ export function preserveImplicitGradientOrigins(value: unknown, mapped: Paint[],
     return { ...angleOnly, angle: origin.angle }
   })
 }
+/** Ordinary explicit gradients can return an unchanged, canonical guest view.
+ * Keep the existing paint at the same slot only for a true no-op; edits and
+ * additions continue through the normal mapping path. */
+export function preserveExplicitGradientNoops(value: unknown, mapped: Paint[], previous: Paint[], colorSpace: FigmaColorSpace, bindings?: Record<string, string>): Paint[] {
+  if (!Array.isArray(value) || mapped.length !== previous.length) return mapped
+  return mapped.map((next, index) => {
+    const origin = previous[index]
+    if (!origin?.transform || !['linear', 'radial', 'angular', 'diamond'].includes(origin.kind) || origin.kind !== next.kind) return next
+    const raw = value[index] as Record<string, unknown>
+    const projected = toFigmaFills([origin], undefined, undefined, undefined, colorSpace)[0] as Record<string, unknown>
+    if (!raw || JSON.stringify(raw.gradientTransform) !== JSON.stringify(projected.gradientTransform) ||
+        (raw.opacity ?? 1) !== projected.opacity || (raw.visible ?? true) !== projected.visible ||
+        (raw.blendMode ?? 'NORMAL') !== projected.blendMode || !paintBindingsMatch(raw, bindings, index)) return next
+    const stops = raw.gradientStops
+    const expected = projected.gradientStops
+    if (!Array.isArray(stops) || !Array.isArray(expected) || stops.length !== expected.length) return next
+    const sameStops = stops.every((stop, i) => {
+      if (!stop || typeof stop !== 'object') return false
+      const a = stop as Record<string, unknown>, b = expected[i] as Record<string, unknown>
+      const color = a.color as Record<string, unknown> | undefined, want = b.color as Record<string, unknown> | undefined
+      if (!color || !want || a.position !== b.position || color.r !== want.r || color.g !== want.g ||
+          color.b !== want.b || (color.a ?? 1) !== (want.a ?? 1)) return false
+      if (a.boundVariables === undefined) return true
+      const aliases = a.boundVariables as { color?: { type?: unknown; id?: unknown } } | null
+      const alias = bindings?.[`fills.${index}.stops.${i}.color`]
+      return !!alias && aliases?.color?.type === 'VARIABLE_ALIAS' && aliases.color.id === alias
+    })
+    return sameStops ? origin : next
+  })
+}
+
 export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, id: string | undefined, previous: Paint[], colorSpace: FigmaColorSpace = 'srgb', variableAlphas?: ColorVariableAlphaResolver, bindings?: Record<string, string>): Paint[] {
-  const next = preserveImplicitGradientOrigins(value, mapFills(value, images, colorSpace, variableAlphas), previous, id, colorSpace)
+  const implicitPreserved = preserveImplicitGradientOrigins(value, mapFills(value, images, colorSpace, variableAlphas), previous, id, colorSpace)
+  const next = preserveExplicitGradientNoops(value, implicitPreserved, previous, colorSpace, bindings)
   if (!id) return next
   const source = value as Array<Record<string, unknown>>
   const used = new Set<string>()
