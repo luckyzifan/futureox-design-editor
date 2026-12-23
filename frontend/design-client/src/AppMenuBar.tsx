@@ -33,13 +33,16 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
     if (!loadModel) return
     let live = true
     let attempts = 0
+    let sequence = 0
     const load = () => {
       if (!live) return
+      const request = ++sequence
       void loadModel.call(desktop).then(result => {
-        if (!live || result.status !== 'ok') return
+        if (!live || request !== sequence || result.status !== 'ok') return
         // The renderer's setInterfaceMode IPC may still be in flight when the
         // menu refresh starts; retry the stale host snapshot instead of
         // dropping the live disabled/checked rows and keeping old dropdowns.
+        // The host's menu-updated push below also reloads after it commits.
         if (result.mode !== uiMode || result.locale !== locale) {
           if (attempts++ < 4) queueMicrotask(load)
           return
@@ -61,7 +64,8 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
       }).catch(() => { if (live) setSnapshot(undefined) })
     }
     load()
-    return () => { live = false }
+    const unsubscribe = desktop?.onMenuUpdated?.(() => { attempts = 0; load() })
+    return () => { live = false; unsubscribe?.() }
   }, [desktop, defaults, locale, uiMode, openId])
   useEffect(() => {
     if (openId !== 'file' || !desktop?.recentItems) { setRecentItems([]); return }

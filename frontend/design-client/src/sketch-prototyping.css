@@ -462,8 +462,10 @@
   background: var(--workspace-hover, #f4efe8);
 }
 .prototype-frame-picker-page { margin-left: 8px; padding-left: 4px; border-left: 1px solid var(--workspace-border); }
-:root[data-sketch-appearance="dark"] .prototype-frame-picker-menu { background: #242424; color: #ededee; border-color: #333337; }
-:root[data-sketch-appearance="dark"] .prototype-frame-picker > summary { background: #2a2a2c; color: #ededee; }
+:root[data-sketch-appearance="dark"] .prototype-frame-picker-menu,
+:root[data-figma-appearance="dark"] .prototype-frame-picker-menu { background: #242424; color: #ededee; border-color: #333337; }
+:root[data-sketch-appearance="dark"] .prototype-frame-picker > summary,
+:root[data-figma-appearance="dark"] .prototype-frame-picker > summary { background: #2a2a2c; color: #ededee; }
 @media (max-width: 560px) {
   .prototype-frame-picker > summary { max-width: 118px; }
 }

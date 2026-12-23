@@ -3832,6 +3832,46 @@ test('Linux command rows preserve old Sketch commands and use literal shortcut c
   }
 })
 
+test('#5359 Linux linux-menu-model checks validated appearance and emits menu-updated notifications', async () => {
+  const state = await host({ platform: 'linux' })
+  try {
+    await state.invoke('set-interface-locale', 'en')
+    const checkedAppearance = model => model.groups.flat()
+      .filter(row => row.command.startsWith('appearance-') && row.checked)
+      .map(row => row.command)
+
+    assert.deepEqual(checkedAppearance(await state.invoke('linux-menu-model')), ['appearance-system'])
+
+    state.sent = []
+    await state.invoke('appearance-set', 'dark')
+    assert.ok(state.sent.some(entry => entry[0] === 'design-desktop:menu-updated'), 'appearance-set notifies menu-updated')
+    assert.deepEqual(checkedAppearance(await state.invoke('linux-menu-model')), ['appearance-dark'])
+
+    await state.invoke('appearance-set', 'light')
+    assert.deepEqual(checkedAppearance(await state.invoke('linux-menu-model')), ['appearance-light'])
+    await state.invoke('appearance-set', 'system')
+    assert.deepEqual(checkedAppearance(await state.invoke('linux-menu-model')), ['appearance-system'])
+
+    // The host pushes menu-updated synchronously inside set-interface-mode before
+    // its IPC promise resolves, so renderers never race with microtask polling.
+    state.sent = []
+    const modeUpdate = state.invoke('set-interface-mode', 'sketch')
+    assert.ok(state.sent.some(entry => entry[0] === 'design-desktop:menu-updated' && entry[1].mode === 'sketch'),
+      'menu-updated for sketch is sent synchronously inside set-interface-mode before invoke resolves')
+    assert.equal((await modeUpdate).status, 'ok')
+    assert.deepEqual(checkedAppearance(await state.invoke('linux-menu-model')), ['appearance-system'])
+
+    state.sent = []
+    const enabled = Object.fromEntries(editorMenuCommands.map(command => [command, command === 'copy']))
+    assert.equal((await state.invoke('set-editor-menu-state', { mode: 'sketch', enabled, sketchPathAction: 'none' })).status, 'ok')
+    assert.ok(state.sent.some(entry => entry[0] === 'design-desktop:menu-updated'), 'set-editor-menu-state notifies menu-updated')
+    const enabledRow = (await state.invoke('linux-menu-model')).groups.flat().find(row => row.command === 'copy')
+    assert.equal(enabledRow?.disabled, false)
+  } finally {
+    await state.dispose()
+  }
+})
+
 import fsForLateFolderTest from 'node:fs/promises'
 import { syncBuiltinESMExports as syncLateFolderImports } from 'node:module'
 test('generic folder late rename failure reports its partial filenames', async () => {

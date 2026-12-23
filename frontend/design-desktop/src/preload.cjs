@@ -468,6 +468,11 @@ contextBridge.exposeInMainWorld(
     setInterfaceMode: (mode, layout) => invoke('set-interface-mode', layout === undefined ? mode : { mode, ...layout }),
     ...(process.platform === 'linux' ? {
       linuxMenuModel: () => invoke('linux-menu-model'),
+      onMenuUpdated: callback => subscribe('design-desktop:menu-updated', callback,
+        value => !!value && typeof value === 'object' && !Array.isArray(value) &&
+          Object.keys(value).length === 2 &&
+          (value.mode === 'figma' || value.mode === 'sketch') &&
+          (value.locale === 'zh-CN' || value.locale === 'en')),
     } : {}),
     recentItems: () => invoke('recent-items'),
     openRecent: index => invoke('open-recent', index),

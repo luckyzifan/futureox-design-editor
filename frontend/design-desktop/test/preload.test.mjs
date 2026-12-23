@@ -1076,3 +1076,26 @@ test('GPU child loss only exposes the bounded host summary, and detaches cleanly
   send({ reasonCode: 0, crashCount: 4, gpuDisabled: true })
   assert.deepEqual(seen, [status])
 })
+
+test('#5359 Linux preload exposes narrow onMenuUpdated subscription with validated payload and cleanup', () => {
+  const nonLinux = load([], { status: 'ok' }, undefined, undefined, 'darwin').api
+  assert.equal(nonLinux.onMenuUpdated, undefined)
+  assert.equal(nonLinux.linuxMenuModel, undefined)
+
+  const { api, events, calls } = load([], { status: 'ok' }, undefined, undefined, 'linux')
+  assert.equal(typeof api.linuxMenuModel, 'function')
+  assert.equal(typeof api.onMenuUpdated, 'function')
+  const seen = []
+  const off = api.onMenuUpdated(value => seen.push(value))
+  const send = data => events.emit('design-desktop:menu-updated', { sender: { secret: true } }, data)
+  send({ mode: 'sketch', locale: 'zh-CN' })
+  for (const invalid of [undefined, null, {}, { mode: 'other', locale: 'zh-CN' }, { mode: 'sketch', locale: 'fr' }]) send(invalid)
+  assert.deepEqual(seen, [{ mode: 'sketch', locale: 'zh-CN' }])
+  off()
+  send({ mode: 'figma', locale: 'en' })
+  assert.deepEqual(seen, [{ mode: 'sketch', locale: 'zh-CN' }])
+  assert.equal(events.listenerCount('design-desktop:menu-updated'), 0)
+  return api.linuxMenuModel().then(() => {
+    assert.deepEqual(calls.at(-1), ['design-desktop:linux-menu-model', undefined])
+  })
+})

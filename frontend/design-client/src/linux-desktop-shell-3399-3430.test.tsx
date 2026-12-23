@@ -399,6 +399,40 @@ test('#5258 Linux AppMenuBar closes an open dropdown on mode change and retries 
   expect(document.querySelector('.app-menu-dropdown')?.textContent).toContain('实时 Sketch 菜单')
 })
 
+test('#5359 Linux AppMenuBar reloads live checked rows when the host pushes menu-updated', async () => {
+  let dark = false
+  let push: ((state: { mode: 'figma' | 'sketch'; locale: 'zh-CN' | 'en' }) => void) | undefined
+  const linuxMenuModel = vi.fn(async () => ({
+    status: 'ok' as const, mode: 'sketch' as const, locale: 'zh-CN' as const,
+    groups: buildAppMenuBarModel('sketch').map(menu => menu.id !== 'view' ? [] : [{
+      command: 'appearance-dark' as const, label: dark ? 'Dark checked' : 'Dark unchecked', group: '', disabled: false, shortcut: '', checked: dark,
+    }]),
+  }))
+  const desktop = {
+    linuxMenuModel,
+    onMenuUpdated: (callback: typeof push) => {
+      push = callback
+      return () => { push = undefined }
+    },
+  } as unknown as DesktopBridge
+  await act(async () => {
+    root.render(<AppMenuBar uiMode="sketch" locale="zh-CN" desktop={desktop} onCommand={() => {}} />)
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  })
+  const trigger = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.app-menu-trigger')]
+    .find(button => button.textContent === label)!
+  await act(async () => trigger('视图').click())
+  expect(document.querySelector('.app-menu-dropdown')?.textContent).toContain('Dark unchecked')
+  expect(document.querySelector('.app-menu-dropdown')?.textContent).not.toContain('✓')
+  dark = true
+  await act(async () => {
+    push?.({ mode: 'sketch', locale: 'zh-CN' })
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  })
+  expect(document.querySelector('.app-menu-dropdown')?.textContent).toContain('Dark checked')
+  expect(document.querySelector('.app-menu-dropdown')?.textContent).toContain('✓')
+})
+
 test('Linux menu displays the current host commands, disabled states and literal punctuation separately', async () => {
   const received: DesktopCommand[] = []
   const desktop = {

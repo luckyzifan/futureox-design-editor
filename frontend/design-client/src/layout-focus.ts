@@ -21,7 +21,11 @@ export function clearLayoutSwitchFocus() {
 
 export function layoutSwitchOwnsFocus(target: EventTarget | null): boolean {
   if (typeof Element === 'undefined' || !(target instanceof Element)) return false
-  return !!target.closest('.ui-mode-switch')
+  // Any focused control inside the editor shell can be a layout-exclusive
+  // surface (floating toolbars, home actions, mode switches) that unmounts on
+  // a layout change. Hand focus to the new shell's switch instead of letting
+  // Chromium drop it onto document.body.
+  return !!target.closest('.editor-shell')
 }
 
 export function focusLayoutSwitchButton(button: HTMLButtonElement | null): boolean {

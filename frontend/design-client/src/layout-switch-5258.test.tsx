@@ -106,12 +106,12 @@ test('#5258 keyboard layout switch from a focused switch button keeps focus on t
   expect(document.activeElement).toBe(sketch)
 })
 
-function SyncHarness({ desktop }: { desktop: DesktopBridge }) {
+function SyncHarness({ desktop, enabled = true }: { desktop: DesktopBridge; enabled?: boolean }) {
   const { locale, uiMode, figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices, shortcutOverrides } = useInterfacePreferences()
   const profile = useShortcutProfile()
   renders++
   useDesktopInterfaceSync({
-    desktop, editor, uiMode, locale,
+    desktop, enabled, editor, uiMode, locale,
     sketchOutlines: true, sketchHighlights: true, sketchGuides: true, sketchComments: true, sketchResolved: false,
     sketchPrototyping: false, sketchCommandBar: 'Mod+K', sketchFrameOrder: 'ltr', sketchPause: null,
     librarySwap: 'none', libraryEdit: 'none', shortcutOverrides,
@@ -174,4 +174,70 @@ test('#5258 styles expose the controlled transition, reduced-motion opt-out, and
   const sketch = readFileSync(new URL('./sketch-workspace.css', import.meta.url), 'utf8')
   expect(sketch).toMatch(/\.editor-shell\[data-ui-mode="sketch"\] \.app-menu-bar \{[\s\S]*?--chrome-surface: var\(--editor-chrome-fill\)/)
   expect(sketch).toMatch(/:root\[data-sketch-appearance="dark"\] \.editor-shell\[data-ui-mode="sketch"\] \.app-menu-bar \{[\s\S]*?--chrome-surface: var\(--sketch-panel\)/)
+})
+test('#5359 layout transition avoids transform and retags the persistent shell on rapid switches', async () => {
+  const chrome = readFileSync(new URL('./chrome-polish.css', import.meta.url), 'utf8')
+  const keyframes = [...chrome.matchAll(/@keyframes layout-switch-enter(?:-sketch)?\s*\{([\s\S]*?)\n\}/g)]
+  expect(keyframes).toHaveLength(2)
+  for (const [, body] of keyframes) expect(body).not.toMatch(/\btransform\b/)
+  expect(chrome).toMatch(/\[data-layout-transition="sketch"\][\s\S]*?animation-name:\s*layout-switch-enter-sketch/)
+
+  await act(async () => root.render(<LayoutHarness />))
+  const shell = document.querySelector('.editor-shell')
+  await act(async () => applyInterfaceLayout('sketch'))
+  expect(shell?.getAttribute('data-layout-transition')).toBe('sketch')
+  await act(async () => applyInterfaceLayout('figma'))
+  expect(shell?.getAttribute('data-layout-transition')).toBe('figma')
+  await act(async () => applyInterfaceLayout('sketch'))
+  expect(shell?.getAttribute('data-layout-transition')).toBe('sketch')
+})
+
+test('#5359 layout switch from a non-switcher shell control hands focus to the new layout switch', async () => {
+  function ToolbarHarness() {
+    const { uiMode } = useInterfacePreferences()
+    useLayoutTransition(uiMode)
+    return <div className="editor-shell" data-ui-mode={uiMode}>
+      {uiMode === 'figma'
+        ? <div className="floating-toolbar"><button type="button">Tool</button></div>
+        : <div className="sketch-window-tools"><button type="button">Sketch tool</button></div>}
+      <div key={uiMode} className="header-right"><UiModeSwitch /></div>
+    </div>
+  }
+  await act(async () => root.render(<ToolbarHarness />))
+  const tool = document.querySelector<HTMLButtonElement>('.floating-toolbar button')
+  expect(tool).not.toBeNull()
+  tool?.focus()
+  expect(document.activeElement).toBe(tool)
+  await act(async () => applyInterfaceLayout('sketch'))
+  expect(document.activeElement).not.toBe(document.body)
+  const sketch = [...document.querySelectorAll<HTMLButtonElement>('.ui-mode-switch button')].find(button => button.textContent === 'Sketch')
+  expect(document.activeElement).toBe(sketch)
+})
+
+test('#5359 disabled interface sync stops hidden App menu writes and re-enables with full state', async () => {
+  const ok = async (..._args: unknown[]) => ({ status: 'ok' as const })
+  const setInterfaceMode = vi.fn(ok), setShortcutProfile = vi.fn(ok), setEditHistory = vi.fn(ok)
+  const setSketchViewOptions = vi.fn(ok), setSketchSmartLayoutPause = vi.fn(ok)
+  const setFigmaReviewVisibility = vi.fn(ok), setFigmaViewOptions = vi.fn(ok)
+  const desktop = {
+    version: 1, platform: 'darwin', renderPolicy: { cpuOnly: true },
+    setInterfaceMode, setShortcutProfile, setEditHistory, setSketchViewOptions, setSketchSmartLayoutPause,
+    setFigmaReviewVisibility, setFigmaViewOptions,
+  } as unknown as DesktopBridge
+  await act(async () => root.render(<SyncHarness desktop={desktop} />))
+  expect(setInterfaceMode).toHaveBeenCalledOnce()
+  for (const spy of [setInterfaceMode, setShortcutProfile, setEditHistory, setSketchViewOptions, setSketchSmartLayoutPause, setFigmaReviewVisibility, setFigmaViewOptions]) spy.mockClear()
+
+  await act(async () => root.render(<SyncHarness desktop={desktop} enabled={false} />))
+  await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
+  expect(setInterfaceMode).not.toHaveBeenCalled()
+  expect(setFigmaViewOptions).not.toHaveBeenCalled()
+  expect(setSketchViewOptions).not.toHaveBeenCalled()
+  expect(setEditHistory).not.toHaveBeenCalled()
+
+  await act(async () => root.render(<SyncHarness desktop={desktop} enabled />))
+  expect(setInterfaceMode).toHaveBeenCalledOnce()
+  expect(setInterfaceMode.mock.calls[0]?.[0]).toBe('sketch')
+  expect(setEditHistory).toHaveBeenCalledOnce()
+  expect(setSketchViewOptions).toHaveBeenCalledOnce()
 })

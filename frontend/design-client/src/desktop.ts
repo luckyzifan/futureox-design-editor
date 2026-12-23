@@ -625,6 +625,7 @@ export interface DesktopBridge {
       checked?: boolean
     }>>
   }>>
+  onMenuUpdated?(callback: (state: { mode: 'figma' | 'sketch'; locale: 'zh-CN' | 'en' }) => void): () => void
   recentItems?(): Promise<DesktopResult<{ items: Array<{ index: number; label: string }> }>>
   openRecent?(index: number): Promise<DesktopResult>
   clearRecentDocuments?(): Promise<DesktopResult>

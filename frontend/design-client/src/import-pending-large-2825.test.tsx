@@ -1,17 +1,30 @@
 // @ts-expect-error jsdom is a test-only dependency.
 import { JSDOM } from 'jsdom'
-import { act } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import type { DesktopBridge, DesktopCommand, LargeDocumentStatus } from './desktop'
+import { Editor } from './engine'
+import { applyInterfaceLayout } from './interface-layout'
+import { interfacePreference } from './interface-preference'
+import type { SourceWorkspace } from './LargeDocumentWorkspace'
+import { blank } from './model'
+import { shortcutPreference } from './shortcut-preference'
 import * as localStore from './local-store'
 import * as startupPreview from './startup-preview'
 
 const largeMounts = vi.fn()
-const largeProps = { current: undefined as { onExit: (file?: File) => void } | undefined }
+const largeProps = { current: undefined as {
+  onExit: (file?: File) => void
+  renderWorkbench: (source: SourceWorkspace) => ReactNode
+} | undefined }
 vi.mock('./LargeDocumentWorkspace', () => ({
-  LargeDocumentWorkspace(props: { initialResult?: { status: string; name?: string }; onExit: (file?: File) => void }) {
+  LargeDocumentWorkspace(props: {
+    initialResult?: { status: string; name?: string }
+    onExit: (file?: File) => void
+    renderWorkbench: (source: SourceWorkspace) => ReactNode
+  }) {
     largeMounts(props.initialResult)
     largeProps.current = props
     return <div data-testid="mock-large-workspace">{props.initialResult?.status === 'ok' ? props.initialResult.name : 'none'}</div>
@@ -178,6 +191,94 @@ test('#5242: entering and leaving the large-document workspace keeps App hook or
   expect(document.querySelector('.app-shell')).not.toBeNull()
   expect(document.querySelector('[data-testid="header-missing-fonts-badge"]')).toBeNull()
   expect(closeLarge).not.toHaveBeenCalled()
+})
+
+test('#5359 large-document double-mounted App isolates menu sync, transition and root tokens', async () => {
+  let dispatchCommand: ((name: DesktopCommand) => void) | undefined
+  const ok = async (..._args: unknown[]) => ({ status: 'ok' as const })
+  const setInterfaceMode = vi.fn(ok), setShortcutProfile = vi.fn(ok), setEditHistory = vi.fn(ok)
+  const setSketchViewOptions = vi.fn(ok), setSketchSmartLayoutPause = vi.fn(ok)
+  const setFigmaReviewVisibility = vi.fn(ok), setFigmaViewOptions = vi.fn(ok)
+  const setWindowTitle = vi.fn(ok), setAppearance = vi.fn(ok)
+  const openPendingImport = vi.fn(async () => ({
+    status: 'ok' as const, kind: 'large' as const, displayName: 'Large source.sketch', large: LARGE_STATUS,
+  }))
+  Object.defineProperty(window, 'coreDesktop', {
+    configurable: true,
+    value: {
+      version: 1, renderPolicy: { cpuOnly: true }, openPendingImport,
+      openPendingDocument: async () => ({ status: 'cancelled' as const }),
+      acceptDocument: async () => ({ status: 'ok' as const }),
+      onCommand: (cb: (name: DesktopCommand) => void) => { dispatchCommand = cb; return () => {} },
+      onCloseRequested: () => () => {},
+      setDirty: ok, readRecovery: async () => ({ status: 'cancelled' as const }),
+      clearRecovery: ok, getSystemAppearance: async () => ({ status: 'ok' as const, shouldUseDarkColors: false, themeSource: 'dark' as const }),
+      setAppearance, setWindowTitle, setInterfaceMode, setShortcutProfile, setEditHistory,
+      setSketchViewOptions, setSketchSmartLayoutPause, setFigmaReviewVisibility, setFigmaViewOptions,
+      largeDocument: { close: ok },
+    } as unknown as DesktopBridge,
+  })
+  const sourceEditor = new Editor(blank('Large source'))
+  const innerMount = document.createElement('div')
+  const innerRoot = createRoot(innerMount)
+  try {
+    interfacePreference.set({ uiMode: 'figma', sketchAppearance: 'dark', interfaceScale: 1.25 })
+    shortcutPreference.set('figma-like')
+    await act(async () => {
+      root.render(<App />)
+      for (let i = 0; i < 30; i++) await Promise.resolve()
+    })
+    expect(document.documentElement.getAttribute('data-figma-appearance')).toBe('dark')
+    await act(async () => {
+      dispatchCommand!('openPending')
+      for (let i = 0; i < 30; i++) await Promise.resolve()
+    })
+    expect(largeProps.current?.renderWorkbench).toBeTypeOf('function')
+    const renderWorkbench = largeProps.current?.renderWorkbench
+    if (!renderWorkbench) throw new Error('missing large workbench')
+    const source: SourceWorkspace = {
+      prepareExport: open => open(), editor: sourceEditor, ready: true, busy: false, locked: false, dirty: false,
+      name: 'Large source.sketch', notice: '', error: '', canvas: { current: null }, navigation: <nav>Large pages</nav>,
+      showLayers: true, warnings: [], dismissWarnings() {}, cancel() {}, save: async () => {}, exportFile: async () => {},
+      leave: async () => {}, openFile: async () => {},
+    }
+    document.body.append(innerMount)
+    await act(async () => {
+      innerRoot.render(<>{renderWorkbench(source)}</>)
+      for (let i = 0; i < 30; i++) await Promise.resolve()
+    })
+    expect(document.title).toContain('Large source.sketch')
+    expect(document.documentElement.getAttribute('data-figma-appearance')).toBe('dark')
+    expect(document.documentElement.getAttribute('data-interface-scale')).toBe('1.25')
+    for (const spy of [setInterfaceMode, setShortcutProfile, setEditHistory, setSketchViewOptions, setSketchSmartLayoutPause, setFigmaReviewVisibility, setFigmaViewOptions, setWindowTitle, setAppearance]) spy.mockClear()
+
+    await act(async () => { applyInterfaceLayout('sketch'); for (let i = 0; i < 30; i++) await Promise.resolve() })
+    expect(setInterfaceMode).toHaveBeenCalledOnce()
+    expect(setInterfaceMode.mock.calls[0]?.[0]).toBe('sketch')
+    expect(document.querySelector('.editor-shell')?.getAttribute('data-layout-transition')).toBe('sketch')
+    expect(document.documentElement.getAttribute('data-sketch-appearance')).toBe('dark')
+    expect(document.documentElement.getAttribute('data-interface-scale')).toBe('1.25')
+
+    setInterfaceMode.mockClear(); setWindowTitle.mockClear()
+    await act(async () => {
+      innerRoot.unmount()
+      innerMount.remove()
+      largeProps.current?.onExit()
+      for (let i = 0; i < 30; i++) await Promise.resolve()
+    })
+    expect(document.documentElement.getAttribute('data-sketch-appearance')).toBe('dark')
+    expect(document.documentElement.getAttribute('data-interface-scale')).toBe('1.25')
+    expect(document.documentElement.style.getPropertyValue('--workspace-ui-scale')).toBe('1.25')
+    expect(document.title).not.toContain('Large source.sketch')
+    expect(setInterfaceMode).toHaveBeenCalled()
+    expect(setInterfaceMode.mock.calls[0]?.[0]).toBe('sketch')
+  } finally {
+    await act(async () => innerRoot.unmount())
+    innerMount.remove()
+    sourceEditor.dispose()
+    interfacePreference.reset()
+    shortcutPreference.set('figma-like')
+  }
 })
 
 test('#2825-3: LocalHome selecting an image via desktop openFileDialog displays ONE alert and ZERO cancel notice', async () => {

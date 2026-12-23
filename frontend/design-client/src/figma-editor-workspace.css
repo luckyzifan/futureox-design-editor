@@ -2916,7 +2916,9 @@
 }
 /* #5019: dark-mode image adjust range tracks and thumbs keep clear contrast. */
 :root[data-figma-appearance="dark"] .property-color-popover input[type="range"]:not(.property-color-hue):not(.property-color-opacity),
-:root[data-figma-appearance="dark"] .image-adjust-sliders input[type="range"] {
+:root[data-figma-appearance="dark"] .image-adjust-sliders input[type="range"],
+:root[data-sketch-appearance="dark"] .property-color-popover input[type="range"]:not(.property-color-hue):not(.property-color-opacity),
+:root[data-sketch-appearance="dark"] .image-adjust-sliders input[type="range"] {
   appearance: none;
   height: 12px;
   border-radius: 999px;
@@ -2924,7 +2926,9 @@
   border: 1px solid rgba(255, 255, 255, 0.16);
 }
 :root[data-figma-appearance="dark"] .property-color-popover input[type="range"]::-webkit-slider-thumb,
-:root[data-figma-appearance="dark"] .image-adjust-sliders input[type="range"]::-webkit-slider-thumb {
+:root[data-figma-appearance="dark"] .image-adjust-sliders input[type="range"]::-webkit-slider-thumb,
+:root[data-sketch-appearance="dark"] .property-color-popover input[type="range"]::-webkit-slider-thumb,
+:root[data-sketch-appearance="dark"] .image-adjust-sliders input[type="range"]::-webkit-slider-thumb {
   appearance: none;
   width: 14px;
   height: 14px;
