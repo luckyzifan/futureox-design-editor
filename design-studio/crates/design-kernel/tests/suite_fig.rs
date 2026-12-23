@@ -106,3 +106,6 @@ mod issues_4368_4371;
 
 #[path = "large_doc_io_limits_4624_4650.rs"]
 mod large_doc_io_limits_4624_4650;
+
+#[path = "fig_component_property_variable_alias_5687.rs"]
+mod fig_component_property_variable_alias_5687;

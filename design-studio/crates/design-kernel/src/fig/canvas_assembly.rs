@@ -1500,6 +1500,7 @@ pub fn document_from_canvas_generated(
     let mut paint_slots: document::PaintSlotMap = BTreeMap::new();
     // Source receipts are inert metadata, never executable variable bindings.
     let mut metadata = serde_json::Map::new();
+    let mut component_property_bindings = BTreeMap::new();
     let mut source_fonts = BTreeMap::new();
     for node in doc.nodes.values_mut() {
         // Mirror TS import-fig.ts Futureox roundtrip hints so native Rust FIG
@@ -1608,10 +1609,30 @@ pub fn document_from_canvas_generated(
             );
         }
         if !node.bindings.is_empty() {
-            metadata.insert(
-                node.id.clone(),
-                serde_json::json!({"format":"fig","bindings":std::mem::take(&mut node.bindings)}),
-            );
+            let mut receipts = std::mem::take(&mut node.bindings);
+            // The component importer already checked assignment kind and alias
+            // identity. Keep these executable bindings separate from source
+            // receipts, then admit them after the local variable catalog exists.
+            if node.instance.is_some() {
+                let mut live = BTreeMap::new();
+                receipts.retain(|path, variable| {
+                    if path.starts_with("componentOverrides.") {
+                        live.insert(path.clone(), variable.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if !live.is_empty() {
+                    component_property_bindings.insert(node.id.clone(), live);
+                }
+            }
+            if !receipts.is_empty() {
+                metadata.insert(
+                    node.id.clone(),
+                    serde_json::json!({"format":"fig","bindings":receipts}),
+                );
+            }
         }
     }
     if !metadata.is_empty() {
@@ -1631,6 +1652,18 @@ pub fn document_from_canvas_generated(
     // Receipts above stay inert. import_variables then adds only bindings
     // whose property and variable kind the design system can execute.
     document::import_variables(&mut doc, &records, &paint_slots, &mut document_notes);
+    for (node_id, bindings) in component_property_bindings {
+        let Some(node) = doc.nodes.get_mut(&node_id) else { continue; };
+        for (path, variable) in bindings {
+            if doc.design_system.as_ref().and_then(|system| system.variables.get(&variable))
+                .is_some_and(|v| crate::design_system::binding_accepts(&path, &v.kind))
+            {
+                node.bindings.insert(path, variable);
+            } else {
+                document_notes.push(format!("FIG component property binding {path} references an unavailable variable"));
+            }
+        }
+    }
     document::write_receipt(&mut doc, &records, tree, &internal_pages, &document_notes);
     let text_layouts: serde_json::Map<_, _> = doc
         .nodes

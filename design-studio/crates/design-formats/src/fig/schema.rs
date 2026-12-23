@@ -1261,6 +1261,9 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             vec![
                 ("defID", "GUID", false),
                 ("value", "ComponentPropValue", false),
+                // Native FIG ComponentPropAssignment field 3, verified from
+                // figma-materials-native-2026-10-08.fig and public fixtures.
+                ("varValue", "VariableData", false),
             ],
         ),
         (
