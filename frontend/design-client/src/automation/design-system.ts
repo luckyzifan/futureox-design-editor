@@ -17,6 +17,7 @@ import {
   validVariableCode, validVariableDescription, variableKinds,
 } from '../variable-editing'
 import { isPrototypeEasing } from '../prototype'
+import { allActions } from '../prototype-logic'
 import { allParents } from '../geometry'
 import { unmatchedSourceFonts } from '../font-matching'
 import { applyWholeTextStyle } from '../text'
@@ -83,7 +84,7 @@ function assertStructureUnlocked(d: DesignDocument, id: string) {
 }
 function prototypeUsesVariable(d: DesignDocument, id: string) {
   return Object.values(d.prototype?.interactions || {}).some(events => events.some(event =>
-    event.condition?.variable === id || event.actions.some(a =>
+    event.condition?.variable === id || allActions([...event.actions, ...(event.endActions ?? [])]).some(a =>
       [a.targetVariable, a.targetVariableData?.id, a.transitionDurationVar, a.transitionEasingVar, a.kind === 'set-variable' ? a.target : undefined].includes(id)),
   ))
 }
