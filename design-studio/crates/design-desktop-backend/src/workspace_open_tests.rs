@@ -76,6 +76,40 @@ async fn same_version_cannot_skip_integrity_on_the_connection_that_will_write() 
     pool.close().await;
 }
 
+struct ScanLimitReset;
+impl Drop for ScanLimitReset {
+    fn drop(&mut self) {
+        set_startup_full_scan_limit_for_test(None);
+    }
+}
+
+#[tokio::test]
+async fn large_current_workspace_skips_whole_file_scans_but_keeps_schema_checks() {
+    let fixture = Fixture::new();
+    let store = WorkspaceStore::open(&fixture.db()).await.unwrap();
+    store.close().await;
+
+    // Simulate a multi-gigabyte workspace exceeding the bounded full-scan budget.
+    set_startup_full_scan_limit_for_test(Some(0));
+    let _reset = ScanLimitReset;
+    let before = scans();
+    let reopened = WorkspaceStore::open(&fixture.db()).await.unwrap();
+    assert_eq!(scans(), before, "large current databases skip the whole-file quick_check");
+    reopened.close().await;
+    assert_eq!(scans(), before);
+
+    // Missing required schema still fails closed without the exhaustive scan.
+    let options = SqliteConnectOptions::new().filename(fixture.db());
+    let pool = SqlitePoolOptions::new().max_connections(1).connect_with(options).await.unwrap();
+    sqlx::query("DROP TABLE mutations").execute(&pool).await.unwrap();
+    pool.close().await;
+    let error = match WorkspaceStore::open(&fixture.db()).await {
+        Ok(_) => panic!("schema corruption must fail closed"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code, "WORKSPACE_CORRUPT");
+}
+
 #[tokio::test]
 async fn workspace_installs_covering_fk_and_partial_indexes_and_uses_indexed_plans() {
     let fixture = Fixture::new();

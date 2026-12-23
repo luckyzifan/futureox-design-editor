@@ -1029,8 +1029,12 @@ test('Figma review visibility has an isolated IPC channel and independent native
   assert.deepEqual(commands, ['figma-show-comments', 'figma-show-annotations'])
 })
 
-test('preload exposes only a known host platform for the Linux in-app top menu bar (#3399)', () => {
-  assert.equal(load([], undefined, undefined, undefined, 'linux').api.platform, 'linux')
+test('preload exposes only a known host platform for the Linux in-app top menu bar (#3399)', async () => {
+  const linux = load([], undefined, undefined, undefined, 'linux')
+  assert.equal(linux.api.platform, 'linux')
+  await linux.api.linuxMenuModel()
+  assert.deepEqual(linux.calls.at(-1), ['design-desktop:linux-menu-model', undefined])
+  assert.equal('linuxMenuPopup' in linux.api, false, 'the Linux menu is renderer-owned; no native GTK popup bridge')
   assert.equal(load([], undefined, undefined, undefined, 'darwin').api.platform, 'darwin')
   assert.equal(load([], undefined, undefined, undefined, 'win32').api.platform, 'win32')
   assert.equal(load().api.platform, undefined)

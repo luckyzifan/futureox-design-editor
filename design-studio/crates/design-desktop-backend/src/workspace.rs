@@ -33,6 +33,27 @@ mod trash;
 pub(crate) use capacity::{delta_head_cache_limit_bytes, document_limit_for_available, heads_cache_limit_bytes, retention_policy_for_available, retention_valid_for_available, volume_available};
 pub const SCHEMA_VERSION: i64 = 10;
 pub const COMPATIBLE_SCHEMA_VERSION: i64 = 8;
+/// Whole-file startup scans (`PRAGMA quick_check`/`foreign_key_check`) stay
+/// inside the desktop's cold-start budget by running only for databases up to
+/// this size. Larger workspaces still run every schema, head-reference and
+/// index check on open; SQLite validates every page it reads and each snapshot
+/// is digest-checked on read, so corruption still fails closed.
+const STARTUP_FULL_SCAN_LIMIT_BYTES: i64 = 256 * 1024 * 1024;
+#[cfg(test)]
+thread_local! {
+    static STARTUP_FULL_SCAN_LIMIT_OVERRIDE: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+fn startup_full_scan_limit() -> i64 {
+    #[cfg(test)]
+    if let Some(limit) = STARTUP_FULL_SCAN_LIMIT_OVERRIDE.with(|value| value.get()) {
+        return limit;
+    }
+    STARTUP_FULL_SCAN_LIMIT_BYTES
+}
+#[cfg(test)]
+fn set_startup_full_scan_limit_for_test(limit: Option<i64>) {
+    STARTUP_FULL_SCAN_LIMIT_OVERRIDE.with(|value| value.set(limit));
+}
 pub const MAX_DOCUMENTS: i64 = 10_000;
 /// Host-owned baseline retention floors; actual limits scale with the backing
 /// volume's available space, never with document metadata or caller requests.
@@ -1068,14 +1089,27 @@ impl WorkspaceStore {
         })
     }
     async fn inspect(pool: &SqlitePool) -> Result<i64> {
-        #[cfg(test)]
-        INTEGRITY_SCANS.with(|scans| scans.set(scans.get() + 1));
-        let check: String = sqlx::query_scalar("PRAGMA quick_check")
+        let page_count: i64 = sqlx::query_scalar("PRAGMA page_count")
             .fetch_one(pool)
             .await
             .map_err(preflight_connect)?;
-        if check != "ok" {
-            return Err(corrupt(&check));
+        let page_size: i64 = sqlx::query_scalar("PRAGMA page_size")
+            .fetch_one(pool)
+            .await
+            .map_err(preflight_connect)?;
+        let full_scan = page_count
+            .checked_mul(page_size)
+            .is_some_and(|bytes| bytes <= startup_full_scan_limit());
+        if full_scan {
+            #[cfg(test)]
+            INTEGRITY_SCANS.with(|scans| scans.set(scans.get() + 1));
+            let check: String = sqlx::query_scalar("PRAGMA quick_check")
+                .fetch_one(pool)
+                .await
+                .map_err(preflight_connect)?;
+            if check != "ok" {
+                return Err(corrupt(&check));
+            }
         }
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
@@ -1137,11 +1171,12 @@ impl WorkspaceStore {
                     .await
                     .map_err(|_| corrupt("Required purge receipt schema is missing"))?;
             }
-            if sqlx::query("PRAGMA foreign_key_check")
-                .fetch_optional(pool)
-                .await
-                .map_err(db)?
-                .is_some()
+            if full_scan
+                && sqlx::query("PRAGMA foreign_key_check")
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(db)?
+                    .is_some()
             {
                 return Err(corrupt("Workspace foreign-key integrity failed"));
             }

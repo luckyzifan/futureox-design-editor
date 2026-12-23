@@ -17,6 +17,7 @@ import * as localStore from './local-store'
 import * as startupPreview from './startup-preview'
 import { blank, defaultTextStyle, node } from './model'
 import { shortcutPreference } from './shortcut-preference'
+import { handleSketchPluginCommand } from './sketch-plugin-command-router'
 import { SketchWindowTools } from './SketchWindowTools'
 import { TextStylePanel } from './TextStylePanel'
 
@@ -397,6 +398,37 @@ test('#5258 Linux AppMenuBar closes an open dropdown on mode change and retries 
   })
   await act(async () => trigger('文件').click())
   expect(document.querySelector('.app-menu-dropdown')?.textContent).toContain('实时 Sketch 菜单')
+})
+
+test('#5466 Linux plugin menu targets the plugin panel in both layouts and never starts local automation', async () => {
+  for (const [uiMode, label] of [['sketch', '管理插件…'], ['figma', '打开插件宿主…']] as const) {
+    const received: DesktopCommand[] = []
+    await act(async () => root.render(<AppMenuBar uiMode={uiMode} locale="zh-CN" onCommand={command => received.push(command)} />))
+    const bar = () => document.querySelector<HTMLElement>('[data-testid="app-menu-bar"]')!
+    const trigger = buttonsIn(bar()).find(button => button.textContent === '插件')!
+    await act(async () => trigger.click())
+    const item = buttonsIn(document.querySelector<HTMLElement>('.app-menu-dropdown')!)
+      .find(button => button.textContent?.includes(label))!
+    expect(item).toBeTruthy()
+    await act(async () => item.click())
+    expect(received).toEqual(['plugins'])
+
+    const automation = { enable: vi.fn(async () => { throw new Error('automation must not start from the plugin menu') }) }
+    const options = {
+      editor: {} as Editor,
+      desktop: { automation } as unknown as DesktopBridge,
+      uiMode,
+      setMenu: vi.fn(),
+      setPluginPanelView: vi.fn(),
+      setPluginLaunch: vi.fn(),
+      pluginLaunchToken: { current: 0 },
+    }
+    expect(handleSketchPluginCommand(received[0], options)).toBe(true)
+    expect(options.setMenu).toHaveBeenCalledWith(false)
+    expect(options.setPluginPanelView).toHaveBeenCalledWith('plugins')
+    expect(options.setPluginLaunch).not.toHaveBeenCalled()
+    expect(automation.enable).not.toHaveBeenCalled()
+  }
 })
 
 test('Linux menu displays the current host commands, disabled states and literal punctuation separately', async () => {

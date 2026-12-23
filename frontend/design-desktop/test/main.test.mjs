@@ -3824,9 +3824,16 @@ test('Linux command rows preserve old Sketch commands and use literal shortcut c
         assert.doesNotMatch(row.shortcut, /Comma|Period/)
         assert.equal('click' in row || 'path' in row || 'grant' in row, false)
       }
+      const pluginLabel = mode === 'sketch' ? '管理插件…' : '打开插件宿主…'
+      const pluginRow = rows.find(row => row.label === pluginLabel)
+      assert.ok(pluginRow, `${mode} Plugins menu exposes ${pluginLabel}`)
+      assert.equal(pluginRow.command, 'plugins')
+      assert.equal(rows.some(row => /^(?:启用本机自动化|停用本机自动化|Enable local automation|Disable local automation)/.test(row.label)), false,
+        'Linux custom plugin menus must not expose native automation authorization actions')
     }
     assert.equal((await state.invoke('linux-menu-model', { command: 'save' })).status, 'error')
-    assert.equal((await state.invoke('linux-menu-popup', -1)).status, 'error')
+    assert.equal(state.handlers.has('design-desktop:linux-menu-popup'), false,
+      'Linux must not expose a native GTK popup path for the application menu')
   } finally {
     await state.dispose()
   }
