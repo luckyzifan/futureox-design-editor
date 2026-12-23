@@ -143,28 +143,55 @@ test('nested constraints refresh after pointer, zoom, edit, undo, and first-visi
   for (const n of [mask, nextMask, child]) doc.nodes[n.id] = n
   group.children = [mask.id, nextMask.id, child.id]
   const editor = new Editor(doc),
-    p = { x: 25, y: 25 }
+    maskedOut = { x: 25, y: 25 },
+    maskedIn = { x: 85, y: 50 },
+    corner = { x: 99, y: 1 }
   for (const zoom of [0.025, 0.25, 1, 32, 1, 0.025]) {
     editor.set({ view: { x: 999.125, y: -543.375, zoom } })
-    expect(editor.hit(p, true)).toBe(child.id)
-    expect(editor.hit({ x: 1, y: 1 }, true)).not.toBe(child.id)
-    expect(editor.hit({ x: 75, y: 50 }, true)).not.toBe(child.id)
-    expect(editor.hit(p, true)).toBe(child.id)
+    // The mask chain restarts at the last applicable mask (nextMask x75..100),
+    // matching the CPU renderer's alpha output; the first mask no longer grows
+    // the visible child region.
+    expect(alphaAt(editor.state.doc, maskedOut, zoom)).toBe(0)
+    expect(editor.hit(maskedOut, true)).not.toBe(child.id)
+    expect(alphaAt(editor.state.doc, maskedIn, zoom)).toBe(zoom === 0.025 ? 121 : 255)
+    expect(editor.hit(maskedIn, true)).toBe(child.id)
+    expect(editor.hit(corner, true)).not.toBe(child.id)
+    expect(editor.hit(maskedIn, true)).toBe(child.id)
   }
-  editor.update([mask.id], { locked: false }, '切换锁定')
-  editor.update([mask.id], { opacity: 0 })
-  expect(editor.hit(p, true)).not.toBe(child.id)
+  editor.update([nextMask.id], { locked: false }, '切换锁定')
+  editor.update([nextMask.id], { opacity: 0 })
+  expect(editor.hit(maskedIn, true)).not.toBe(child.id)
   editor.undo()
-  expect(editor.hit(p, true)).toBe(child.id)
-  editor.update([mask.id], { visible: false }, '切换可见性')
-  expect(editor.hit(p, true)).not.toBe(child.id)
-  expect(editor.hit({ x: 85, y: 50 }, true)).toBe(child.id)
+  expect(editor.hit(maskedIn, true)).toBe(child.id)
+  editor.update([nextMask.id], { visible: false }, '切换可见性')
+  expect(editor.hit(maskedIn, true)).not.toBe(child.id)
+  expect(alphaAt(editor.state.doc, maskedIn, 1)).toBe(0)
   editor.undo()
-  expect(editor.hit(p, true)).toBe(child.id)
+  expect(editor.hit(maskedIn, true)).toBe(child.id)
+  expect(alphaAt(editor.state.doc, maskedIn, 1)).toBe(255)
   editor.update([outer.id], { radii: [0, 0, 0, 0] })
-  expect(editor.hit({ x: 1, y: 1 }, true)).toBe(child.id)
+  expect(editor.hit(corner, true)).toBe(child.id)
   editor.undo()
-  expect(editor.hit({ x: 1, y: 1 }, true)).not.toBe(child.id)
+  expect(editor.hit(corner, true)).not.toBe(child.id)
+})
+
+test('a single first mask still clips child picking consistently with CPU alpha', () => {
+  const parent = node('group'),
+    mask = node('rectangle', 0, 0, 50, 100),
+    child = node('rectangle', 0, 0, 100, 100)
+  mask.mask = true
+  mask.locked = true
+  const doc = fixture(parent, [mask, child]),
+    editor = new Editor(doc),
+    inside = { x: 25, y: 50 },
+    outside = { x: 75, y: 50 }
+  for (const zoom of [0.025, 0.25, 1, 32]) {
+    editor.set({ view: { x: 0, y: 0, zoom } })
+    expect(alphaAt(editor.state.doc, inside, zoom)).toBe(255)
+    expect(editor.hit(inside, true)).toBe(child.id)
+    expect(alphaAt(editor.state.doc, outside, zoom)).toBe(0)
+    expect(editor.hit(outside, true)).not.toBe(child.id)
+  }
 })
 
 test('geometric clip checks retain exact frame edges without the object selection halo', () => {
