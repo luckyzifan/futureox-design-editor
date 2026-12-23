@@ -4554,7 +4554,7 @@ impl Fonts {
             } else {
                 None
             };
-        let mut coalesced_bars: Vec<list_decorations::DecoBar> = Vec::new();
+        let (mut path_bars, mut span_bars, mut glyph_bars) = (Vec::new(), Vec::new(), Vec::new());
         for (glyph, is_marker) in glyphs
             .iter_mut()
             .map(|g| (g, false))
@@ -4702,9 +4702,7 @@ impl Fonts {
                     raster.transform = shear_matrix.concat(raster.transform);
                 }
             }
-            let coalesce_deco = text_path.is_none()
-                && glyph.path_transform.is_none()
-                && output != OutlineOutput::MotionSpans;
+            let coalesce_deco = text_path.is_none() && glyph.path_transform.is_none() && output != OutlineOutput::MotionSpans && raster.is_none() && colr_layer_paths.is_empty() && !outline.commands.is_empty();
             for (underline, enabled) in [
                 (true, !is_marker && run.is_some_and(|r| r.underline || r.link.is_some())),
                 (false, !is_marker && run.is_some_and(|r| r.strikethrough)),
@@ -4743,7 +4741,7 @@ impl Fonts {
                 let mut push_bar = |bar_y: f64| {
                     if coalesce_deco {
                         list_decorations::push_coalesced_bar(
-                            &mut coalesced_bars,
+                            &mut glyph_bars,
                             list_decorations::DecoBar { x0: x, x1: x + glyph.advance, y: bar_y, h, color: color.clone(), link: link.clone() },
                         );
                     } else {
@@ -4874,11 +4872,12 @@ impl Fonts {
             } else {
                 push_span(color, outline, None);
             }
+            list_decorations::assign_bars(&mut glyph_bars, output, &spans, &mut span_bars, &mut path_bars);
             if total_commands > 2_000_000 {
                 return Err("Text outline work budget exceeded".into());
             }
         }
-        list_decorations::flush_bars(coalesced_bars, output, &mut path, &mut spans);
+        list_decorations::flush_bars(output, &mut path, &mut spans, &mut path_bars, &mut span_bars);
         drop(outline_guard);
         Ok(TextLayout {
             spans: spans
