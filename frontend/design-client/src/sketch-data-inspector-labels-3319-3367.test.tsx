@@ -14,8 +14,10 @@ import { Editor } from './engine'
 import { Inspector } from './Inspector'
 import { interfacePreference } from './interface-preference'
 import { blank, node } from './model'
+import { SketchFramePicker } from './PrototypeSketchFramePicker'
 import { listSketchDatasets } from './sketch-data'
 import { SketchDataDialog } from './SketchDataDialog'
+import { sketchPreviewFrames } from './sketch-prototype-actions'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -201,7 +203,7 @@ test('#3363/#3364/#3365 English Sketch data dialog keeps its English title and d
     .toEqual(['Names', 'Roles', 'Cities', 'Local Avatars', 'Team Member Cards (JSON)'])
 })
 
-test('#3367 Sketch frame picker rows fill the menu and truncate names on the right', () => {
+test('#3367 Sketch frame picker rows fill the menu and truncate names on the right', async () => {
   const prototyping = css('./sketch-prototyping.css')
   expect(declarations(prototyping, '.prototype-frame-picker-menu')).toMatchObject({
     display: 'grid',
@@ -232,5 +234,29 @@ test('#3367 Sketch frame picker rows fill the menu and truncate names on the rig
     'text-overflow': 'ellipsis',
     'white-space': 'nowrap',
   })
-  expect(source('./PrototypePlayer.tsx')).toContain('<span>{node.name || node.id}</span>')
+
+  // The picker moved out of PrototypePlayer (#4498). Read the contract off the
+  // rendered rows instead of one file's source: each row's whole accessible
+  // name is the frame name (its id when unnamed) inside the single direct span
+  // the ellipsis rule above targets (#5389).
+  const doc = blank('3367 frame picker rows')
+  const named = node('frame', 0, 0, 390, 844)
+  named.name = 'Checkout — a long frame name that must stay on one truncated line'
+  const unnamed = node('frame', 420, 0, 390, 844)
+  unnamed.name = ''
+  for (const frame of [named, unnamed]) { doc.nodes[frame.id] = frame; doc.pages[0].children.push(frame.id) }
+  mount()
+  await act(async () => {
+    root!.render(<SketchFramePicker picker={sketchPreviewFrames(doc, doc.pages[0].id)} current={named.id} locale="zh-CN" onSelect={() => {}} />)
+  })
+  const rows = [...host!.querySelectorAll<HTMLButtonElement>('.prototype-frame-picker-menu button[role="menuitem"]')]
+  expect(rows.map(row => row.dataset.frameId).sort()).toEqual([named.id, unnamed.id].sort())
+  for (const row of rows) {
+    expect(row.children).toHaveLength(1)
+    expect(row.firstElementChild?.tagName).toBe('SPAN')
+    expect(row.textContent).toBe(row.firstElementChild?.textContent)
+  }
+  const rowName = (id: string) => rows.find(row => row.dataset.frameId === id)?.textContent
+  expect(rowName(named.id)).toBe(named.name)
+  expect(rowName(unnamed.id)).toBe(unnamed.id)
 })
