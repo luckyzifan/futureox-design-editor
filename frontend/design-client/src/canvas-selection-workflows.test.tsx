@@ -119,9 +119,11 @@ test('Sketch canvas Tab starts at the page edges, cycles siblings, and stays off
   await press('Enter', [second.id, first.id])
   await press('Tab', [second.id])
   await press('Tab', [first.id])
-  await press('Escape', [back.id])
+  await press('Escape', []) // #5047: top-level ordinary group child clears on Escape.
+  await press('Tab', [back.id])
   await press('Enter', [second.id, first.id])
   await press('Tab', [first.id], true)
+  await press('Enter', [back.id], true) // Shift+Enter still returns to the parent.
   await act(async () => editor.select([front.id, middle.id]))
   await press('Tab', [middle.id, back.id])
   unchanged(doc)
