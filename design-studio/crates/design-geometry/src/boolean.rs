@@ -4,7 +4,7 @@ use crate::{
 };
 use foldhash::{HashMap, HashMapExt};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Operation {
@@ -264,38 +264,50 @@ pub fn boolean_with_rules(
         edges.remove(&(a, b));
         edges.remove(&(b, a));
     }
-    let mut outgoing: BTreeMap<Key, Vec<(Key, Key)>> = BTreeMap::new();
-    for &(a, b) in edges.keys() {
-        outgoing.entry(a).or_default().push((a, b));
+    // Walk the edges over a dense index instead of a tree lookup per step.
+    // `order` is the key sequence of `edges`, so contours still start in
+    // sorted key order. Every key is a welded-vertex rank and the keys are
+    // sorted by (from, to), so the edges leaving vertex `v` are one run of
+    // `order`, `leaving[v]..leaving[v + 1]`, in ascending key order, and
+    // `visited` is a flag per edge. The candidates at a junction are the same
+    // ones in the same order, compared on the same points.
+    let order: Vec<(Key, Key)> = edges.keys().copied().collect();
+    let edge_points: Vec<(Point, Point)> = edges.values().copied().collect();
+    let mut leaving = vec![0usize; roots.len() + 1];
+    for &(a, _) in &order {
+        leaving[a + 1] += 1;
     }
-    let mut visited = BTreeSet::new();
+    for v in 1..leaving.len() {
+        leaving[v] += leaving[v - 1];
+    }
+    let mut visited = vec![false; order.len()];
     let mut out = Vec::new();
-    for &start in edges.keys() {
-        if visited.contains(&start) {
+    for (first, &start) in order.iter().enumerate() {
+        if visited[first] {
             continue;
         }
-        let mut at = start;
+        let mut at = first;
         let mut points = Vec::new();
         let mut closed = false;
-        for _ in 0..=edges.len() {
-            if !visited.insert(at) {
+        for _ in 0..=order.len() {
+            if visited[at] {
                 break;
             }
-            let (a, b) = edges[&at];
+            visited[at] = true;
+            let (a, b) = edge_points[at];
             points.push(a);
-            if at.1 == start.0 {
+            if order[at].1 == start.0 {
                 closed = true;
                 break;
             }
             let back = (a.y - b.y).atan2(a.x - b.x);
-            let next = outgoing
-                .get(&at.1)
-                .into_iter()
-                .flatten()
-                .filter(|e| !visited.contains(*e))
+            let next = (leaving[order[at].1]..leaving[order[at].1 + 1])
+                .filter(|e| !visited[*e])
                 .min_by(|a, b| {
-                    let (pa, qa) = edges[a];
-                    let (pb, qb) = edges[b];
+                    #[cfg(test)]
+                    TURN_COMPARISONS.with(|turns| turns.set(turns.get() + 1));
+                    let (pa, qa) = edge_points[*a];
+                    let (pb, qb) = edge_points[*b];
                     let aa =
                         (back - (qa.y - pa.y).atan2(qa.x - pa.x)).rem_euclid(std::f64::consts::TAU);
                     let ab =
@@ -303,7 +315,7 @@ pub fn boolean_with_rules(
                     aa.total_cmp(&ab)
                 });
             if let Some(next) = next {
-                at = *next;
+                at = next;
             } else {
                 break;
             }
@@ -504,6 +516,8 @@ thread_local! {
     static INDEXED_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Lines the clearance probe reached in this thread.
     static CLEARANCE_LEAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Turns the contour walk compared in this thread.
+    static TURN_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Two boundaries of a window on a tree of this height, plus a first leaf.
@@ -1453,5 +1467,885 @@ mod intersection_index_tests {
             "{comparisons} pair tests"
         );
         assert!(INDEXED_SCANS.replace(0) > 10_000);
+    }
+}
+
+#[cfg(test)]
+mod contour_index_tests {
+    use super::{
+        LineIndex, Operation, Point, Segment, TURN_COMPARISONS, WindingIndex, boolean_with_rules,
+        intersect,
+    };
+    use crate::path::{Contour, area};
+    use foldhash::{HashMap, HashMapExt};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// Deterministic xorshift so the equivalence check needs no dependency.
+    fn next(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+    fn unit(state: &mut u64) -> f64 {
+        (next(state) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// The implementation before the dense index, as it was written: a
+    /// `BTreeSet` insert, a `BTreeMap` lookup for the edge and one for the
+    /// edges leaving its end, a set lookup per candidate and two map lookups
+    /// per comparison, at every step of the walk. Kept as the reference the
+    /// indexed walk must reproduce exactly.
+    fn boolean_reference(
+        inputs: &[Vec<Contour>],
+        op: Operation,
+        even_odd: &[bool],
+    ) -> Result<Vec<Contour>, String> {
+        let mut segments: Vec<Segment> = inputs
+            .iter()
+            .flatten()
+            .filter(|c| c.closed)
+            .flat_map(|c| {
+                c.points.iter().enumerate().map(|(i, a)| Segment {
+                    a: *a,
+                    b: c.points[(i + 1) % c.points.len()],
+                    cuts: vec![0., 1.],
+                })
+            })
+            .filter(|s| (s.b - s.a).length() > 1e-10)
+            .collect();
+        if segments.len() > 12000 {
+            return Err("Boolean input exceeds 12000 edges".into());
+        }
+        if segments.is_empty() {
+            return Ok(Vec::new());
+        }
+        let magnitude = segments
+            .iter()
+            .map(|s| s.a.x.abs().max(s.a.y.abs()))
+            .fold(1., f64::max);
+        let eps = (magnitude * 1e-11).max(1e-8);
+        let weld_tol = eps * 2.;
+        intersect(&mut segments, eps, 0)?;
+        // Precompute per-input bounding boxes so winding probes skip disjoint shapes
+        // without allocating a Vec<bool> per split segment.
+        let input_bounds: Vec<Option<(f64, f64, f64, f64)>> = inputs
+            .iter()
+            .map(|cs| {
+                let mut min_x = f64::INFINITY;
+                let mut min_y = f64::INFINITY;
+                let mut max_x = f64::NEG_INFINITY;
+                let mut max_y = f64::NEG_INFINITY;
+                let mut any = false;
+                for c in cs {
+                    if !c.closed {
+                        continue;
+                    }
+                    for p in &c.points {
+                        min_x = min_x.min(p.x);
+                        min_y = min_y.min(p.y);
+                        max_x = max_x.max(p.x);
+                        max_y = max_y.max(p.y);
+                        any = true;
+                    }
+                }
+                any.then_some((min_x, min_y, max_x, max_y))
+            })
+            .collect();
+        let winding_indices: Vec<WindingIndex> =
+            inputs.iter().map(|cs| WindingIndex::new(cs)).collect();
+        let input_winding = |i: usize, p: Point| -> i32 {
+            let Some((min_x, min_y, max_x, max_y)) = input_bounds[i] else {
+                return 0;
+            };
+            if p.x < min_x || p.x > max_x || p.y < min_y || p.y > max_y {
+                return 0;
+            }
+            winding_indices[i].winding(p)
+        };
+        let input_filled = |i: usize, p: Point| -> bool {
+            let w = input_winding(i, p);
+            if even_odd.get(i).copied().unwrap_or(true) {
+                w.abs() % 2 != 0
+            } else {
+                w != 0
+            }
+        };
+        let filled = |p: Point| -> bool {
+            match op {
+                Operation::Union => (0..inputs.len()).any(|i| input_filled(i, p)),
+                Operation::Intersect => (0..inputs.len()).all(|i| input_filled(i, p)),
+                Operation::Subtract => {
+                    !inputs.is_empty()
+                        && input_filled(0, p)
+                        && !(1..inputs.len()).any(|i| input_filled(i, p))
+                }
+                Operation::Exclude => {
+                    let mut odd = false;
+                    for i in 0..inputs.len() {
+                        if input_filled(i, p) {
+                            odd = !odd;
+                        }
+                    }
+                    odd
+                }
+                Operation::CompoundNonzero => {
+                    (0..inputs.len())
+                        .map(|i| i64::from(input_winding(i, p)))
+                        .sum::<i64>()
+                        != 0
+                }
+                Operation::CompoundEvenodd => {
+                    (0..inputs.len())
+                        .map(|i| i64::from(input_winding(i, p)))
+                        .sum::<i64>()
+                        .abs()
+                        % 2
+                        != 0
+                }
+            }
+        };
+        let mut raw_edges: Vec<(Point, Point)> = Vec::new();
+        let source_lines: Vec<_> = segments.iter().map(|s| (s.a, s.b)).collect();
+        let lines = LineIndex::new(&source_lines);
+        let coordinate_noise = 64. * f64::EPSILON * magnitude;
+        for s in &mut segments {
+            s.cuts.sort_by(f64::total_cmp);
+            s.cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+            for pair in s.cuts.windows(2) {
+                let mut a = s.a.lerp(s.b, pair[0]);
+                let mut b = s.a.lerp(s.b, pair[1]);
+                let len = (b - a).length();
+                if len < eps {
+                    continue;
+                }
+                let mid = a.lerp(b, 0.5);
+                // At a shallow stroke join the next boundary can be much closer
+                // than the global epsilon. Sample within that local clearance,
+                // otherwise both probes cross the thin wedge and a boundary edge
+                // disappears. Ignore only coincident lines at arithmetic noise.
+                let probe_distance = (len * 0.001).min(eps * 8.);
+                let reach = probe_distance * 4.;
+                let clearance = lines.clearance(mid, reach, coordinate_noise);
+                let normal = (b - a).normal() * probe_distance.min(clearance * 0.25);
+                let l = filled(mid + normal);
+                let r = filled(mid - normal);
+                if l == r {
+                    continue;
+                }
+                if !l {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                raw_edges.push((a, b));
+            }
+        }
+        // Weld endpoints with a translation-invariant 3x3 spatial neighbor search +
+        // union-find rather than axis-aligned grid rounding, which splits shared
+        // intersections across half-cell boundaries on micro-offset overlaps.
+        let mut endpoints: Vec<Point> = Vec::with_capacity(raw_edges.len() * 2);
+        for &(a, b) in &raw_edges {
+            endpoints.push(a);
+            endpoints.push(b);
+        }
+        let mut parent: Vec<usize> = (0..endpoints.len()).collect();
+        fn uf_find(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        let cell = weld_tol;
+        let weld_sq = weld_tol * weld_tol;
+        let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::with_capacity(endpoints.len());
+        for (i, &p) in endpoints.iter().enumerate() {
+            let cx = (p.x / cell).floor() as i64;
+            let cy = (p.y / cell).floor() as i64;
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    if let Some(bucket) = grid.get(&(cx + dx, cy + dy)) {
+                        for &j in bucket {
+                            let d = p - endpoints[j];
+                            if d.x * d.x + d.y * d.y <= weld_sq {
+                                let ra = uf_find(&mut parent, i);
+                                let rb = uf_find(&mut parent, j);
+                                if ra != rb {
+                                    if ra < rb {
+                                        parent[rb] = ra;
+                                    } else {
+                                        parent[ra] = rb;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            grid.entry((cx, cy)).or_default().push(i);
+        }
+        // Assign deterministic coordinate-sorted keys to welded clusters so contour
+        // traversal always starts from the leftmost-lowest vertex (outer contour
+        // before inner holes), matching coordinate-ordered graph extraction.
+        let mut roots: Vec<(usize, Point)> = Vec::new();
+        for i in 0..endpoints.len() {
+            if uf_find(&mut parent, i) == i {
+                roots.push((i, endpoints[i]));
+            }
+        }
+        roots.sort_by(|a, b| {
+            a.1.x
+                .total_cmp(&b.1.x)
+                .then_with(|| a.1.y.total_cmp(&b.1.y))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let mut rank = vec![0usize; endpoints.len()];
+        for (r, &(root, _)) in roots.iter().enumerate() {
+            rank[root] = r;
+        }
+        type Key = usize;
+        let mut edges: BTreeMap<(Key, Key), (Point, Point)> = BTreeMap::new();
+        for (idx, &(a, b)) in raw_edges.iter().enumerate() {
+            let ka = rank[uf_find(&mut parent, idx * 2)];
+            let kb = rank[uf_find(&mut parent, idx * 2 + 1)];
+            if ka == kb {
+                continue;
+            }
+            edges.insert((ka, kb), (a, b));
+        }
+        // Cancel zero-width slits/hairs whose opposite edges collapsed onto the
+        // same welded vertex pair, keeping vertex in-degree == out-degree.
+        let pairs: Vec<(Key, Key)> = edges
+            .keys()
+            .copied()
+            .filter(|&(a, b)| a < b && edges.contains_key(&(b, a)))
+            .collect();
+        for (a, b) in pairs {
+            edges.remove(&(a, b));
+            edges.remove(&(b, a));
+        }
+        let mut outgoing: BTreeMap<Key, Vec<(Key, Key)>> = BTreeMap::new();
+        for &(a, b) in edges.keys() {
+            outgoing.entry(a).or_default().push((a, b));
+        }
+        let mut visited = BTreeSet::new();
+        let mut out = Vec::new();
+        for &start in edges.keys() {
+            if visited.contains(&start) {
+                continue;
+            }
+            let mut at = start;
+            let mut points = Vec::new();
+            let mut closed = false;
+            for _ in 0..=edges.len() {
+                if !visited.insert(at) {
+                    break;
+                }
+                let (a, b) = edges[&at];
+                points.push(a);
+                if at.1 == start.0 {
+                    closed = true;
+                    break;
+                }
+                let back = (a.y - b.y).atan2(a.x - b.x);
+                let next = outgoing
+                    .get(&at.1)
+                    .into_iter()
+                    .flatten()
+                    .filter(|e| !visited.contains(*e))
+                    .min_by(|a, b| {
+                        let (pa, qa) = edges[a];
+                        let (pb, qb) = edges[b];
+                        let aa = (back - (qa.y - pa.y).atan2(qa.x - pa.x))
+                            .rem_euclid(std::f64::consts::TAU);
+                        let ab = (back - (qb.y - pb.y).atan2(qb.x - pb.x))
+                            .rem_euclid(std::f64::consts::TAU);
+                        aa.total_cmp(&ab)
+                    });
+                if let Some(next) = next {
+                    at = *next;
+                } else {
+                    break;
+                }
+            }
+            if !closed {
+                return Err("Boolean boundary did not close; source geometry preserved".into());
+            }
+            if points.len() >= 3 && area(&points).abs() > eps * eps {
+                out.push(Contour {
+                    points,
+                    closed: true,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn contour(points: Vec<Point>) -> Contour {
+        Contour {
+            points,
+            closed: true,
+        }
+    }
+
+    /// The bench's regular polygon.
+    fn polygon(cx: f64, cy: f64, radius: f64, edges: usize) -> Contour {
+        contour(
+            (0..edges)
+                .map(|i| {
+                    let angle = std::f64::consts::TAU * i as f64 / edges as f64;
+                    Point::new(cx + angle.cos() * radius, cy + angle.sin() * radius)
+                })
+                .collect(),
+        )
+    }
+
+    /// The bench's concentric polygons.
+    fn rings(count: usize, edges: usize) -> Vec<Contour> {
+        (0..count)
+            .map(|ring| polygon(1000., 1000., 40. + 60. * ring as f64, edges))
+            .collect()
+    }
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Vec<Point> {
+        vec![
+            Point::new(x, y),
+            Point::new(x + w, y),
+            Point::new(x + w, y + h),
+            Point::new(x, y + h),
+        ]
+    }
+
+    /// The bench's bars: wide and flat, piled on y (the stack), or narrow and
+    /// tall, in a row (the columns).
+    fn bars(count: usize, tall: bool) -> Vec<Contour> {
+        (0..count)
+            .map(|i| {
+                if tall {
+                    contour(rect(i as f64 * 20., 0., 12., 3000.))
+                } else {
+                    contour(rect(0., i as f64 * 20., 3000., 12.))
+                }
+            })
+            .collect()
+    }
+
+    /// The bench's stripes, each rotated 45 degrees about the origin so every
+    /// edge bounding box overlaps every other one.
+    fn stripes(count: usize) -> Vec<Contour> {
+        let (cos, sin) = (
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+        );
+        (0..count)
+            .map(|i| {
+                let y = 12. * i as f64;
+                let rotate = |x: f64, y: f64| {
+                    Point::new(x * cos - y * sin + 2000., x * sin + y * cos + 2000.)
+                };
+                contour(vec![
+                    rotate(-1500., y),
+                    rotate(1500., y),
+                    rotate(1500., y + 6.),
+                    rotate(-1500., y + 6.),
+                ])
+            })
+            .collect()
+    }
+
+    /// A tiled square: a grid, or courses of bricks offset by half a tile, so
+    /// edges end on the middle of other edges.
+    fn tiling(n: usize, bricks: bool) -> Vec<Contour> {
+        (0..n)
+            .flat_map(|row| {
+                (0..n).map(move |column| {
+                    let x = column as f64 * 10. + if bricks && row % 2 == 1 { 5. } else { 0. };
+                    contour(rect(x, row as f64 * 10., 10., 10.))
+                })
+            })
+            .collect()
+    }
+
+    /// A convex polygon: random angles on an ellipse, in order.
+    fn convex(state: &mut u64, count: usize) -> Vec<Point> {
+        let mut angles: Vec<f64> = (0..count)
+            .map(|_| unit(state) * std::f64::consts::TAU)
+            .collect();
+        angles.sort_by(f64::total_cmp);
+        let (a, b) = (20. + 380. * unit(state), 20. + 380. * unit(state));
+        angles
+            .iter()
+            .map(|&t| Point::new(a * t.cos(), b * t.sin()))
+            .collect()
+    }
+
+    /// A self-intersecting polygon: points on a circle in a shuffled order.
+    fn tangled(state: &mut u64, count: usize) -> Vec<Point> {
+        let mut points = polygon(0., 0., 300., count).points;
+        for i in (1..points.len()).rev() {
+            points.swap(i, (unit(state) * (i + 1) as f64) as usize);
+        }
+        points
+    }
+
+    /// Random points in a square, in random order.
+    fn scattered(state: &mut u64, count: usize) -> Vec<Point> {
+        (0..count)
+            .map(|_| Point::new(unit(state) * 600. - 300., unit(state) * 600. - 300.))
+            .collect()
+    }
+
+    fn shape(state: &mut u64, kind: usize, count: usize) -> Vec<Point> {
+        match kind {
+            0 => convex(state, count),
+            1 => tangled(state, count),
+            _ => scattered(state, count),
+        }
+    }
+
+    /// The degenerate variants the API still takes: a vertex repeated, a
+    /// vertex of the edge it lies on, a step shorter than the length filter,
+    /// and the first vertex repeated at the end.
+    fn degenerate(points: &[Point], kind: usize) -> Vec<Point> {
+        let mut out = Vec::new();
+        for (i, &p) in points.iter().enumerate() {
+            out.push(p);
+            match kind {
+                1 if i % 3 == 0 => out.push(p),
+                2 if i % 2 == 0 => out.push(p.lerp(points[(i + 1) % points.len()], 0.5)),
+                3 if i % 4 == 0 => out.push(Point::new(p.x + 5e-11, p.y)),
+                _ => {}
+            }
+        }
+        if kind == 4 {
+            out.push(points[0]);
+        }
+        out
+    }
+
+    /// Every shape turned by a random angle and moved to a random origin
+    /// together, so the start vertex and the epsilon follow the coordinates.
+    fn placed(state: &mut u64, shapes: &[&[Point]]) -> Vec<Vec<Point>> {
+        let (sin, cos) = (unit(state) * std::f64::consts::TAU).sin_cos();
+        let (dx, dy) = (unit(state) * 2000. - 1000., unit(state) * 2000. - 1000.);
+        shapes
+            .iter()
+            .map(|points| {
+                points
+                    .iter()
+                    .map(|p| Point::new(p.x * cos - p.y * sin + dx, p.x * sin + p.y * cos + dy))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// One operand per shape.
+    fn operands(shapes: Vec<Vec<Point>>) -> Vec<Vec<Contour>> {
+        shapes
+            .into_iter()
+            .map(|points| vec![contour(points)])
+            .collect()
+    }
+
+    /// Every fill rule for one, two or three operands; none first, which is
+    /// even-odd throughout.
+    fn rules(count: usize) -> Vec<Vec<bool>> {
+        let mut out = vec![vec![]];
+        if count < 3 {
+            for bits in 0..1 << count {
+                out.push((0..count).map(|i| (bits >> i) % 2 == 1).collect());
+            }
+        } else {
+            out.push(vec![true, false, true]);
+            out.push(vec![false, true, false]);
+        }
+        out
+    }
+
+    /// What the corpus produced, so the ground it covered is asserted too.
+    #[derive(Default)]
+    struct Tally {
+        cases: usize,
+        /// Cases both sides rejected.
+        errors: usize,
+        /// Cases both sides returned without a contour.
+        empty: usize,
+    }
+
+    /// The first difference: how many contours, which flag, which point.
+    fn difference(actual: &[Contour], expected: &[Contour]) -> Option<String> {
+        if actual.len() != expected.len() {
+            return Some(format!(
+                "{} contours against {}",
+                actual.len(),
+                expected.len()
+            ));
+        }
+        for (c, (a, e)) in actual.iter().zip(expected).enumerate() {
+            if a.closed != e.closed {
+                return Some(format!(
+                    "contour {c} closed {} against {}",
+                    a.closed, e.closed
+                ));
+            }
+            if a.points.len() != e.points.len() {
+                return Some(format!(
+                    "contour {c} has {} points against {}",
+                    a.points.len(),
+                    e.points.len()
+                ));
+            }
+            for (p, (a, e)) in a.points.iter().zip(&e.points).enumerate() {
+                if a.x.to_bits() != e.x.to_bits() || a.y.to_bits() != e.y.to_bits() {
+                    return Some(format!(
+                        "contour {c} point {p} is ({}, {}) against ({}, {})",
+                        a.x, a.y, e.x, e.y
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    /// One case: the public call against the reference on the same input.
+    fn check(
+        tally: &mut Tally,
+        family: &str,
+        inputs: &[Vec<Contour>],
+        op: Operation,
+        rules: &[bool],
+    ) {
+        let actual = boolean_with_rules(inputs, op, rules);
+        let expected = boolean_reference(inputs, op, rules);
+        tally.cases += 1;
+        match (&actual, &expected) {
+            (Err(a), Err(e)) => {
+                tally.errors += 1;
+                assert_eq!(a, e, "{family} {op:?} {rules:?}");
+            }
+            (Ok(a), Ok(e)) => {
+                tally.empty += usize::from(a.is_empty());
+                if let Some(d) = difference(a, e) {
+                    panic!("{family} {op:?} {rules:?}: {d}");
+                }
+            }
+            _ => panic!(
+                "{family} {op:?} {rules:?}: {:?} against {:?}",
+                actual.as_ref().err(),
+                expected.as_ref().err()
+            ),
+        }
+    }
+
+    #[test]
+    fn indexed_contours_match_the_tree_walk_bitwise() {
+        let mut state = 0x1225_1223_2026_1223u64;
+        let mut tally = Tally::default();
+        TURN_COMPARISONS.replace(0);
+        let all = [
+            Operation::Union,
+            Operation::Subtract,
+            Operation::Intersect,
+            Operation::Exclude,
+            Operation::CompoundNonzero,
+            Operation::CompoundEvenodd,
+        ];
+        // The bench's workloads across sizes, one operand as the bench calls
+        // them.
+        for count in [1, 2, 3, 8] {
+            for edges in [5, 16, 64, 180, 720] {
+                for op in all {
+                    check(&mut tally, "rings", &[rings(count, edges)], op, &[]);
+                }
+            }
+        }
+        for (family, tall) in [("stack", false), ("columns", true)] {
+            for count in [1, 2, 5, 25, 150, 300] {
+                for op in all {
+                    check(&mut tally, family, &[bars(count, tall)], op, &[]);
+                }
+            }
+        }
+        for count in [1, 2, 5, 25, 100, 300] {
+            for op in all {
+                check(&mut tally, "stripes", &[stripes(count)], op, &[]);
+            }
+        }
+        for op in all {
+            check(&mut tally, "stack", &[bars(1500, false)], op, &[]);
+        }
+        // The bench's pair, the two polygons in one operand and in two.
+        for k in 0..8 {
+            let a = polygon(200., 200., 150., 128);
+            let b = polygon(
+                290. + 37.25 * f64::from(k),
+                260. - 19.5 * f64::from(k),
+                110.,
+                128,
+            );
+            for op in all {
+                check(
+                    &mut tally,
+                    "pair in one operand",
+                    &[vec![a.clone(), b.clone()]],
+                    op,
+                    &[],
+                );
+            }
+            for rules in rules(2) {
+                for op in all {
+                    check(
+                        &mut tally,
+                        "pair",
+                        &[vec![a.clone()], vec![b.clone()]],
+                        op,
+                        &rules,
+                    );
+                }
+            }
+        }
+        // Squares tiled in a grid and as bricks, in one operand and one
+        // operand per square.
+        for n in [2, 3, 4, 6] {
+            for bricks in [false, true] {
+                for op in all {
+                    check(&mut tally, "tiling", &[tiling(n, bricks)], op, &[]);
+                }
+            }
+        }
+        for n in [2, 3] {
+            for bricks in [false, true] {
+                for rules in [vec![], vec![false; n * n]] {
+                    let inputs: Vec<Vec<Contour>> =
+                        tiling(n, bricks).into_iter().map(|c| vec![c]).collect();
+                    for op in all {
+                        check(
+                            &mut tally,
+                            "tiling, one operand per square",
+                            &inputs,
+                            op,
+                            &rules,
+                        );
+                    }
+                }
+            }
+        }
+        // The admission limit on both sides, and inputs without an edge.
+        for op in all {
+            check(&mut tally, "at the limit", &[rings(1, 12_000)], op, &[]);
+            check(&mut tally, "over the limit", &[rings(1, 12_001)], op, &[]);
+            check(&mut tally, "no operand", &[], op, &[]);
+            check(&mut tally, "no contour", &[vec![]], op, &[]);
+            check(
+                &mut tally,
+                "empty contour",
+                &[vec![contour(vec![])]],
+                op,
+                &[],
+            );
+            check(
+                &mut tally,
+                "one vertex",
+                &[vec![contour(vec![Point::new(3., 4.)])]],
+                op,
+                &[],
+            );
+            check(
+                &mut tally,
+                "two vertices",
+                &[vec![contour(vec![
+                    Point::new(3., 4.),
+                    Point::new(30., 40.),
+                ])]],
+                op,
+                &[],
+            );
+            check(
+                &mut tally,
+                "open contour",
+                &[vec![Contour {
+                    points: rect(0., 0., 10., 10.),
+                    closed: false,
+                }]],
+                op,
+                &[],
+            );
+            check(
+                &mut tally,
+                "zero area",
+                &[vec![contour(
+                    (0..8).map(|i| Point::new(i as f64 * 10., 5.)).collect(),
+                )]],
+                op,
+                &[],
+            );
+        }
+        // Sizes and vertices the API takes but cannot measure: beyond every
+        // epsilon, below it, and not finite.
+        for op in all {
+            for p in [
+                Point::new(f64::INFINITY, 0.),
+                Point::new(f64::NEG_INFINITY, 5.),
+                Point::new(f64::NAN, 7.),
+            ] {
+                let mut points = rect(0., 0., 10., 10.);
+                points[2] = p;
+                check(
+                    &mut tally,
+                    "non-finite vertex",
+                    &[vec![contour(points)]],
+                    op,
+                    &[],
+                );
+            }
+            check(
+                &mut tally,
+                "astronomic",
+                &[vec![contour(rect(0., 0., 1e300, 1e300))]],
+                op,
+                &[],
+            );
+            check(
+                &mut tally,
+                "below the epsilon",
+                &[vec![contour(rect(0., 0., 1e-9, 1e-9))]],
+                op,
+                &[],
+            );
+        }
+        // The micro-offset sweep of the regression above, at every origin and
+        // under every operation.
+        for origin in [0.0, 17.3456789, 512.0, -333.777] {
+            for k in -12..=12 {
+                let delta = 1e-8 * f64::from(k);
+                let a = contour(rect(origin, origin, 100., 100.));
+                let b = contour(rect(origin + delta, origin + delta, 100., 100.));
+                for op in all {
+                    check(
+                        &mut tally,
+                        "micro offset",
+                        &[vec![a.clone()], vec![b.clone()]],
+                        op,
+                        &[],
+                    );
+                }
+            }
+        }
+        // One random polygon: convex, self-intersecting or scattered, plain and
+        // in every degenerate variant.
+        for round in 0..48 {
+            let count = [3, 4, 5, 8, 13, 21, 40][round % 7];
+            for kind in 0..3 {
+                let base = shape(&mut state, kind, count);
+                for variant in 0..5 {
+                    let points = placed(&mut state, &[&degenerate(&base, variant)]).remove(0);
+                    let inputs = vec![vec![contour(points)]];
+                    for rules in rules(1) {
+                        for op in all {
+                            check(
+                                &mut tally,
+                                &format!("single {round}/{kind}/{variant}"),
+                                &inputs,
+                                op,
+                                &rules,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // Two polygons: nested, overlapping, identical, a micro offset, apart;
+        // in two operands and in one.
+        for round in 0..36 {
+            let count = [3, 4, 6, 9, 14, 25][round % 6];
+            let a = shape(&mut state, round % 3, count);
+            let b = match round % 5 {
+                0 => a.iter().map(|p| Point::new(p.x * 0.5, p.y * 0.5)).collect(),
+                1 => a
+                    .iter()
+                    .map(|p| Point::new(p.x + 150., p.y * -0.75))
+                    .collect(),
+                2 => a.clone(),
+                3 => a
+                    .iter()
+                    .map(|p| Point::new(p.x + 1e-8, p.y - 1e-8))
+                    .collect(),
+                _ => a
+                    .iter()
+                    .map(|p| Point::new(p.x + 2000., p.y + 2000.))
+                    .collect(),
+            };
+            let shapes = placed(&mut state, &[&a, &b]);
+            let one = vec![shapes.iter().map(|p| contour(p.clone())).collect()];
+            for op in all {
+                check(
+                    &mut tally,
+                    &format!("two in one operand {round}"),
+                    &one,
+                    op,
+                    &[],
+                );
+            }
+            let inputs = operands(shapes);
+            for rules in rules(2) {
+                for op in all {
+                    check(&mut tally, &format!("two {round}"), &inputs, op, &rules);
+                }
+            }
+        }
+        // Rectangles with a whole side in common, part of one, a corner, a
+        // half with collinear sides, and a hair beside the side.
+        for round in 0..24 {
+            let (w, h) = (60. + 90. * unit(&mut state), 40. + 70. * unit(&mut state));
+            let (w2, h2) = (30. + 120. * unit(&mut state), 25. + 80. * unit(&mut state));
+            let e = h * unit(&mut state);
+            let a = rect(0., 0., w, h);
+            for b in [
+                rect(w, 0., w2, h),
+                rect(w, e, w2, h2),
+                rect(w, h, w2, h2),
+                rect(w / 2., 0., w2, h),
+                rect(w, -h2, w2, h2 + h),
+                rect(w + 1e-8, 0., w2, h),
+            ] {
+                let inputs = operands(placed(&mut state, &[&a, &b]));
+                for rules in rules(2) {
+                    for op in all {
+                        check(
+                            &mut tally,
+                            &format!("shared side {round}"),
+                            &inputs,
+                            op,
+                            &rules,
+                        );
+                    }
+                }
+            }
+        }
+        // Three polygons under the compound rules.
+        for round in 0..16 {
+            let count = [3, 5, 9, 14][round % 4];
+            let a = shape(&mut state, round % 3, count);
+            let b = shape(&mut state, (round + 1) % 3, count);
+            let c = shape(&mut state, (round + 2) % 3, count);
+            let inputs = operands(placed(&mut state, &[&a, &b, &c]));
+            for rules in rules(3) {
+                for op in all {
+                    check(&mut tally, &format!("three {round}"), &inputs, op, &rules);
+                }
+            }
+        }
+        let turns = TURN_COMPARISONS.replace(0);
+        eprintln!(
+            "cases={} errors={} empty={} turns={turns}",
+            tally.cases, tally.errors, tally.empty
+        );
+        // The corpus is fixed, so its size is what the verification records.
+        assert_eq!(tally.cases, 20_166, "cases in the corpus");
+        assert!(
+            turns > 10_000,
+            "{turns} turns were compared; the corpus no longer reaches a junction"
+        );
+        assert!(tally.errors > 0, "no case was rejected on both sides");
+        assert!(tally.empty > 0, "no case returned without a contour");
     }
 }
