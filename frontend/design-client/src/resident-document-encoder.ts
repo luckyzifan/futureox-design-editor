@@ -1,6 +1,8 @@
 import { Inflate } from 'fflate'
 import { documentPatch } from './document-patch'
 import { yieldToHost } from './kernel/host-yield'
+import { adler32Update } from './shared/checksums'
+import { equalBytes } from './shared/encoding'
 import type { DesignDocument } from './model'
 
 export type CodecDelta = {
@@ -21,8 +23,6 @@ export type DocumentText = Readonly<{
 
 const chunkBytes = 256 * 1024
 const inflateStepBytes = 16 * 1024
-const adlerMod = 65521
-const adlerBlock = 5552
 const nextTask = () => yieldToHost()
 
 type LazyDeflateState = {
@@ -47,28 +47,9 @@ function zlibTrailerAdler32(bytes: Uint8Array): number {
   return ((bytes[o] << 24) | (bytes[o + 1] << 16) | (bytes[o + 2] << 8) | bytes[o + 3]) >>> 0
 }
 
-function updateAdler32(adler: number, chunk: Uint8Array): number {
-  let s1 = adler & 0xffff
-  let s2 = adler >>> 16
-  let i = 0
-  const len = chunk.length
-  while (i < len) {
-    const end = Math.min(len, i + adlerBlock)
-    for (; i < end; i++) {
-      s1 += chunk[i]
-      s2 += s1
-    }
-    s1 %= adlerMod
-    s2 %= adlerMod
-  }
-  return ((s2 << 16) | s1) >>> 0
-}
-
-function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
-  if (a === b) return true
-  if (a.byteLength !== b.byteLength) return false
-  for (let i = 0; i < a.byteLength; i++) {
-    if (a[i] !== b[i]) return false
+function sameChunkText(a: string, b: string, aOffset: number, bOffset: number, length: number): boolean {
+  for (let i = 0; i < length; i++) {
+    if (a.charCodeAt(aOffset + i) !== b.charCodeAt(bOffset + i)) return false
   }
   return true
 }
@@ -81,7 +62,7 @@ function inflateDeflateSync(bytes: Uint8Array): { json: string; chunks: readonly
   let pending = ''
   let adler = 1
   const stream = new Inflate(chunk => {
-    adler = updateAdler32(adler, chunk)
+    adler = adler32Update(adler, chunk)
     const text = decoder.decode(chunk, { stream: true })
     if (!text) return
     pending += text
@@ -210,7 +191,7 @@ async function sameChunkArrays(left: readonly string[], right: readonly string[]
   while (leftIndex < left.length && rightIndex < right.length) {
     const first = left[leftIndex], second = right[rightIndex]
     const length = Math.min(first.length - leftOffset, second.length - rightOffset, chunkBytes)
-    if (first.slice(leftOffset, leftOffset + length) !== second.slice(rightOffset, rightOffset + length)) return false
+    if (!sameChunkText(first, second, leftOffset, rightOffset, length)) return false
     leftOffset += length
     rightOffset += length
     if (leftOffset === first.length) { leftIndex++; leftOffset = 0 }
@@ -244,7 +225,7 @@ async function sameStreamAndChunks(deflateBytes: Uint8Array<ArrayBuffer>, plain:
         }
         const right = plain[rightIndex]
         const length = Math.min(value.length - leftOffset, right.length - rightOffset, chunkBytes)
-        if (value.slice(leftOffset, leftOffset + length) !== right.slice(rightOffset, rightOffset + length)) {
+        if (!sameChunkText(value, right, leftOffset, rightOffset, length)) {
           await reader.cancel()
           return false
         }
@@ -291,7 +272,7 @@ async function sameDeflateStreams(leftBytes: Uint8Array<ArrayBuffer>, rightBytes
         return false
       }
       const length = Math.min(leftBuf.length - leftOffset, rightBuf.length - rightOffset, chunkBytes)
-      if (leftBuf.slice(leftOffset, leftOffset + length) !== rightBuf.slice(rightOffset, rightOffset + length)) {
+      if (!sameChunkText(leftBuf, rightBuf, leftOffset, rightOffset, length)) {
         await Promise.all([leftReader.cancel(), rightReader.cancel()])
         return false
       }

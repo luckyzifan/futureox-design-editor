@@ -361,27 +361,40 @@ export function downsampleRgba(rgba: Uint8Array, srcW: number, srcH: number, dst
   const out = new Uint8Array(dstW * dstH * 4)
   const scaleX = srcW / dstW
   const scaleY = srcH / dstH
+  const columns: { ix0: number; ix1: number; weights: number[] }[] = new Array(dstW)
+  for (let dx = 0; dx < dstW; dx++) {
+    const sx0 = dx * scaleX
+    const sx1 = Math.min(srcW, (dx + 1) * scaleX)
+    const ix0 = Math.floor(sx0)
+    const ix1 = Math.min(srcW - 1, Math.ceil(sx1) - 1)
+    const weights = new Array<number>(Math.max(0, ix1 - ix0 + 1))
+    for (let sx = ix0; sx <= ix1; sx++) {
+      weights[sx - ix0] = Math.min(sx + 1, sx1) - Math.max(sx, sx0)
+    }
+    columns[dx] = { ix0, ix1, weights }
+  }
   for (let dy = 0; dy < dstH; dy++) {
     const sy0 = dy * scaleY
     const sy1 = Math.min(srcH, (dy + 1) * scaleY)
     const iy0 = Math.floor(sy0)
     const iy1 = Math.min(srcH - 1, Math.ceil(sy1) - 1)
+    const rowWeights = new Array<number>(Math.max(0, iy1 - iy0 + 1))
+    for (let sy = iy0; sy <= iy1; sy++) {
+      rowWeights[sy - iy0] = Math.min(sy + 1, sy1) - Math.max(sy, sy0)
+    }
     for (let dx = 0; dx < dstW; dx++) {
-      const sx0 = dx * scaleX
-      const sx1 = Math.min(srcW, (dx + 1) * scaleX)
-      const ix0 = Math.floor(sx0)
-      const ix1 = Math.min(srcW - 1, Math.ceil(sx1) - 1)
+      const { ix0, ix1, weights } = columns[dx]!
       let rSum = 0
       let gSum = 0
       let bSum = 0
       let aSum = 0
       let wSum = 0
       for (let sy = iy0; sy <= iy1; sy++) {
-        const wy = Math.min(sy + 1, sy1) - Math.max(sy, sy0)
+        const wy = rowWeights[sy - iy0]!
         if (wy <= 0) continue
         const row = sy * srcW * 4
         for (let sx = ix0; sx <= ix1; sx++) {
-          const wx = Math.min(sx + 1, sx1) - Math.max(sx, sx0)
+          const wx = weights[sx - ix0]!
           if (wx <= 0) continue
           const w = wx * wy
           const idx = row + sx * 4

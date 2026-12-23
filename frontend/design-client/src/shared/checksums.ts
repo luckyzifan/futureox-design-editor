@@ -57,9 +57,9 @@ export function crc32(bytes: Uint8Array): number {
 const ADLER32_NMAX = 5552
 const ADLER32_BASE = 65521
 
-export function adler32(bytes: Uint8Array): number {
-  let a = 1
-  let b = 0
+export function adler32Update(adler: number, bytes: Uint8Array): number {
+  let a = adler & 0xffff
+  let b = adler >>> 16
   let at = 0
   const length = bytes.length
   while (at < length) {
@@ -72,4 +72,8 @@ export function adler32(bytes: Uint8Array): number {
     b %= ADLER32_BASE
   }
   return ((b << 16) | a) >>> 0
+}
+
+export function adler32(bytes: Uint8Array): number {
+  return adler32Update(1, bytes)
 }

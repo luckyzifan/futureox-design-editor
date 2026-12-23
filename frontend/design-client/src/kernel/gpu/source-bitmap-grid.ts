@@ -68,11 +68,11 @@ let lastDenseSourceRead:DenseSourceRead=emptyRead
 export function denseSourceReadAccounting():DenseSourceRead{return lastDenseSourceRead}
 const SPAN_BYTES=64*1024*1024
 type SourceSpan={x:number;y:number;w:number;h:number}
-function cellAt(field:Float32Array,index:number,iw:number,ih:number){
+function validSourceCell(field:Float32Array,index:number,iw:number,ih:number){
  const x=field[index*4],y=field[index*4+1]
- if(x===-2)return
+ if(x===-2)return false
  if(!Number.isInteger(x)||!Number.isInteger(y)||x<0||y<0||x>=iw||y>=ih)throw Error('Invalid source image cell')
- return [x,y] as const
+ return true
 }
 /** Source rectangle covering every bilinear tap. Null when the footprint is no
  * taller than the output, where the existing pair bands already read each row
@@ -80,11 +80,13 @@ function cellAt(field:Float32Array,index:number,iw:number,ih:number){
 function denseSourceSpan(field:Float32Array,b:Rect,iw:number,ih:number,x0=0,x1=b.w,y0=0,y1=b.h):SourceSpan|null{
  let left=iw,top=ih,right=-1,bottom=-1
  for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){
-  const cell=cellAt(field,y*b.w+x,iw,ih);if(!cell)continue
-  if(cell[0]<left)left=cell[0]
-  if(cell[1]<top)top=cell[1]
-  if(cell[0]>right)right=cell[0]
-  if(cell[1]>bottom)bottom=cell[1]
+  const index=y*b.w+x
+  if(!validSourceCell(field,index,iw,ih))continue
+  const cx=field[index*4],cy=field[index*4+1]
+  if(cx<left)left=cx
+  if(cy<top)top=cy
+  if(cx>right)right=cx
+  if(cy>bottom)bottom=cy
  }
  if(right<0)return null
  const span={x:left,y:top,w:Math.min(iw,right+2)-left,h:Math.min(ih,bottom+2)-top}
@@ -111,12 +113,14 @@ function noteRead(read:DenseSourceRead,bytes:number){
 }
 function scatterSpan(field:Float32Array,b:Rect,span:SourceSpan,raw:Uint8Array,iw:number,ih:number,x0:number,x1:number,y0:number,y1:number,tap:(dest:number,rawAt:number)=>void){
  for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){
-  const index=y*b.w+x,cell=cellAt(field,index,iw,ih);if(!cell)continue
+  const index=y*b.w+x
+  if(!validSourceCell(field,index,iw,ih))continue
+  const cx=field[index*4],cy=field[index*4+1]
   const ox=2*x,oy=2*y;field[index*4]=ox;field[index*4+1]=oy
   for(let dy=0;dy<2;dy++){
-   const sy=Math.min(ih-1,cell[1]+dy)
+   const sy=Math.min(ih-1,cy+dy)
    for(let dx=0;dx<2;dx++){
-    const sx=Math.min(iw-1,cell[0]+dx)
+    const sx=Math.min(iw-1,cx+dx)
     tap((oy+dy)*b.w*2+(ox+dx),((sy-span.y)*span.w+(sx-span.x))*4)
    }
   }
@@ -166,9 +170,9 @@ function readDenseTaps(uri:string,field:Float32Array,b:Rect,iw:number,ih:number,
    for(let y=top;y<top+height;y+=bandRows){
     const h=Math.min(bandRows,top+height-y),data=new Uint32Array(2+w*h*2);data.set([w,h])
     for(let row=0;row<h;row++)for(let col=0;col<w;col++){
-     const i=row*w+col,index=(y+row)*b.w+xLeft+col,cell=cellAt(field,index,iw,ih)
-     if(!cell)continue
-     data[2+i*2]=cell[0];data[3+i*2]=cell[1]
+     const i=row*w+col,index=(y+row)*b.w+xLeft+col
+     if(!validSourceCell(field,index,iw,ih))continue
+     data[2+i*2]=field[index*4];data[3+i*2]=field[index*4+1]
      field[index*4]=2*(xLeft+col);field[index*4+1]=2*(y+row)
     }
     const xhr=new XMLHttpRequest();xhr.open('POST',uri+'&pairs=1',false);xhr.responseType='arraybuffer';xhr.send(data)
@@ -212,7 +216,10 @@ export function readDenseSourceGrid(uri:string,field:Float32Array,b:Rect,iw:numb
 // cells remain -2 so every tap is outside the texture and contributes zero.
 export function readDenseSourceGridBytes(uri:string,field:Float32Array,b:Rect,iw:number,ih:number){
  const out=new Uint8Array(b.w*2*b.h*2*4)
- readDenseTaps(uri,field,b,iw,ih,(dest,raw,at)=>out.set(raw.subarray(at,at+4),dest*4))
+ readDenseTaps(uri,field,b,iw,ih,(dest,raw,at)=>{
+  const d=dest*4
+  out[d]=raw[at];out[d+1]=raw[at+1];out[d+2]=raw[at+2];out[d+3]=raw[at+3]
+ })
  return out
 }
 /** Interaction display may upload the straight grid. Exact readback, an

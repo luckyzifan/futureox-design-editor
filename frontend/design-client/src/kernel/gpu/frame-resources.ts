@@ -1,6 +1,8 @@
 import { decodeFrameValue, utf8FatalDecoder } from './frame-wire'
 import type { GpuNode } from './types'
 import { documentCapacity } from '../../document-capacity'
+import { equalBytes } from '../../shared/encoding'
+export { equalBytes }
 export type FrameResource = { id:number; kind:number; data:Uint8Array; value:any; size:number; pins:number; cached:boolean; node?:WeakRef<GpuNode> }
 export type ResourceLease = { scope:string; entries:ReadonlyMap<number,FrameResource>; generation:number; acknowledgement:Readonly<{scope:string;ranges:readonly (readonly [number,number])[]}>; release():void }
 type Snapshot={scope:string;entries:ReadonlyMap<number,FrameResource>;acknowledgement:ResourceLease['acknowledgement'];readers:number;current:boolean}
@@ -10,33 +12,6 @@ function readonlyEntries(source:Map<number,FrameResource>):ReadonlyMap<number,Fr
     entries:()=>source.entries(),keys:()=>source.keys(),values:()=>source.values(),[Symbol.iterator]:()=>source[Symbol.iterator](),
     forEach:(callback:(value:FrameResource,key:number,map:ReadonlyMap<number,FrameResource>)=>void,thisArg?:unknown)=>source.forEach((value,key)=>callback.call(thisArg,value,key,view)),
   });return view
-}
-export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
-  if (a === b) return true
-  const len = a.byteLength
-  if (len !== b.byteLength) return false
-  if (len < 16) {
-    for (let i = 0; i < len; i++) if (a[i] !== b[i]) return false
-    return true
-  }
-  const modA = a.byteOffset & 3
-  if (modA === (b.byteOffset & 3)) {
-    const head = (4 - modA) & 3
-    for (let i = 0; i < head; i++) if (a[i] !== b[i]) return false
-    const words = (len - head) >>> 2
-    const wa = new Uint32Array(a.buffer, a.byteOffset + head, words)
-    const wb = new Uint32Array(b.buffer, b.byteOffset + head, words)
-    for (let i = 0; i < words; i++) if (wa[i] !== wb[i]) return false
-    for (let i = head + (words << 2); i < len; i++) if (a[i] !== b[i]) return false
-    return true
-  }
-  const va = new DataView(a.buffer, a.byteOffset, len)
-  const vb = new DataView(b.buffer, b.byteOffset, len)
-  const limit = len - 3
-  let i = 0
-  for (; i < limit; i += 4) if (va.getUint32(i, true) !== vb.getUint32(i, true)) return false
-  for (; i < len; i++) if (a[i] !== b[i]) return false
-  return true
 }
 /** Uses the pinned host memory policy. Pinned in-flight acknowledgements
  * remain charged after eviction/mutation until their exact reply is consumed. */
