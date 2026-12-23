@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
 import { blank, node, defaultSizing, defaultTextStyle, defaultLayout, type Matrix } from './model'
-import { resizeNodeDimension, resizedNode, selectionMetric } from './selection-properties'
+import { resizeGestureAxes, resizeNodeDimension, resizedNode, selectionMetric } from './selection-properties'
 import { inverse, multiply } from './geometry'
 import { localBounds } from './canvas-view'
 import { componentFixture } from './component-fixtures'
@@ -38,20 +38,79 @@ test('property width preserves text hug height without changing the legacy canva
   expect(source.sizing.width).toBe('hug')
 })
 
-test('vertical canvas resize of auto-width text keeps wrap off and fixes only the height axis', () => {
+test('normal vertical resize of auto-width text commits a legal fixed wrapping box (#4969)', () => {
   const source = node('text', 12, 20, 200, 40)
   source.text = 'Auto width text'
   source.fontSize = 20
   source.textStyle = { ...defaultTextStyle(), wrap: false }
   source.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
   const tall = resizedNode(source, multiply(source.transform, [1, 0, 0, 1.5, 0, 0]), ['height'])
-  expect(tall.sizing).toMatchObject({ width: 'hug', height: 'fixed' })
-  expect(tall.textStyle?.wrap).toBe(false)
+  expect(tall.sizing).toMatchObject({ width: 'fixed', height: 'fixed' })
+  expect(tall.textStyle?.wrap).toBe(true)
+  expect(tall).toMatchObject({ width: 200, height: 60, transform: source.transform })
   const wide = resizedNode(source, multiply(source.transform, [1.5, 0, 0, 1, 0, 0]), ['width'])
   expect(wide.sizing).toMatchObject({ width: 'fixed', height: 'hug' })
   expect(wide.textStyle?.wrap).toBe(true)
+  expect(wide).toMatchObject({ width: 300, height: 40, transform: source.transform })
+  expect(source.sizing).toMatchObject({ width: 'hug', height: 'hug' })
+  expect(source.textStyle.wrap).toBe(false)
+})
+
+test('exact pixel fitting is not a normal canvas resize and retains the explicit axis contract', () => {
+  const source = node('text', 12, 20, 200, 40)
+  source.text = 'Auto width text'
+  source.textStyle = { ...defaultTextStyle(), wrap: false }
+  source.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
   const exact = resizedNode(source, multiply(source.transform, [1, 0, 0, 1.5, 0, 0]), ['height'], true)
+  expect(exact.sizing).toMatchObject({ width: 'hug', height: 'fixed' })
   expect(exact.textStyle?.wrap).toBe(false)
+  expect(exact).toMatchObject({ width: 200, height: 60, transform: source.transform })
+})
+
+test.each([
+  { name: 'rotated local height', transform: [0, 1, -1, 0, 12, 20] as Matrix, handle: 4, proportional: false, sx: 1, sy: 1.5, expectedHeight: 'fixed' },
+  { name: 'rotated world-horizontal edge', transform: [0, 1, -1, 0, 12, 20] as Matrix, handle: 5, proportional: false, sx: 1, sy: 1.5, expectedHeight: 'fixed', world: true },
+  { name: 'rotated world-vertical edge', transform: [0, 1, -1, 0, 12, 20] as Matrix, handle: 4, proportional: false, sx: 1.5, sy: 1, expectedHeight: 'hug', world: true },
+  { name: 'proportional edge', transform: [1, 0, 0, 1, 12, 20] as Matrix, handle: 5, proportional: true, sx: 1.5, sy: 1.5, expectedHeight: 'fixed' },
+])('auto-width text $name preserves geometry and legal normal resize sizing', ({ transform, handle, proportional, sx, sy, expectedHeight, world }) => {
+  const text = node('text', 12, 20, 200, 40)
+  text.text = 'Auto width text'
+  text.fontSize = 20
+  text.transform = transform
+  text.textStyle = { ...defaultTextStyle(), wrap: false }
+  text.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  const axes = resizeGestureAxes(handle, proportional, world ? transform : undefined)
+  expect(axes).toEqual(proportional ? ['width', 'height'] : sx === 1 ? ['height'] : ['width'])
+  const patch = resizedNode(text, multiply(transform, [sx, 0, 0, sy, 0, 0]), axes)
+  expect(patch.sizing).toMatchObject({ width: 'fixed', height: expectedHeight })
+  expect(patch.textStyle?.wrap).toBe(true)
+  expect(patch).toMatchObject({ width: 200 * sx, height: 40 * sy, transform })
+  expect(text.sizing).toMatchObject({ width: 'hug', height: 'hug' })
+})
+
+test('normal vertical resize of auto-width text is undoable and redoable without changing its content or font', () => {
+  const doc = blank('Text resize #4969'), text = node('text', 12, 20, 200, 40)
+  text.text = 'Auto width text'; text.fontSize = 20
+  text.textStyle = { ...defaultTextStyle(), wrap: false }
+  text.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  doc.nodes[text.id] = text; doc.pages[0].children = [text.id]
+  const editor = new Editor(doc)
+  try {
+    editor.select([text.id])
+    const before = editor.state.doc, source = before.nodes[text.id]
+    editor.update([text.id], resizedNode(source, multiply(source.transform, [1, 0, 0, 1.5, 0, 0]), ['height']), 'Resize vertical text')
+    const after = editor.state.doc, result = after.nodes[text.id]
+    expect(result.sizing).toMatchObject({ width: 'fixed', height: 'fixed' })
+    expect(result.textStyle?.wrap).toBe(true)
+    expect(result.width).toBeCloseTo(source.width, 10)
+    expect(result.height).toBeCloseTo(source.height * 1.5, 10)
+    expect(result.text).toBe(source.text)
+    expect(result.fontSize).toBe(source.fontSize)
+    expect(result.transform).toEqual(source.transform)
+    expect(editor.state.selection).toEqual([text.id])
+    editor.undo(); expect(editor.state.doc).toEqual(before)
+    editor.redo(); expect(editor.state.doc).toEqual(after)
+  } finally { editor.dispose() }
 })
 
 test('group dimensions use displayed units under scaled parents', () => {

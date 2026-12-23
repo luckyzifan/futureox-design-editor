@@ -7,8 +7,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
-import { blank, node, uid, defaultSizing, defaultLayout, type DesignNode } from './model'
+import { blank, node, uid, defaultSizing, defaultLayout, defaultTextStyle, type DesignNode } from './model'
 import { shortcutPreference } from './shortcut-preference'
+import { interfacePreference } from './interface-preference'
 
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
@@ -91,6 +92,49 @@ test('bottom edge fixes only height; cancellation restores both authored modes',
   await act(async () => pointer('pointerdown', 150, 180, {}, mount.querySelector('[data-testid="resize-edge-2"]')!))
   await act(async () => pointer('pointermove', 150, 230))
   await act(async () => pointer('pointercancel', 150, 230)); expect(editor.state.doc).toEqual(before)
+})
+test.each(['figma', 'sketch'] as const)('Linux %s bottom text handle makes auto-width text a fixed wrapping box and undoes (#4969)', async uiMode => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Linux x86_64' })
+  await act(async () => interfacePreference.set({ uiMode }))
+  try {
+    const n = node('text', 100, 100, 100, 40)
+    n.text = 'Auto width text'; n.fontSize = 20
+    n.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+    n.textStyle = { ...defaultTextStyle(), wrap: false }
+    await render([n]); await act(async () => editor.select([n.id]))
+    const before = editor.state.doc, source = before.nodes[n.id]
+    const bottom = () => {
+      const edge = mount.querySelector('[data-testid="resize-edge-2"]')
+      expect(edge).not.toBeNull()
+      if (!edge) throw new Error('Bottom resize handle missing')
+      const x = (Number(edge.getAttribute('x1')) + Number(edge.getAttribute('x2'))) / 2
+      const y = (Number(edge.getAttribute('y1')) + Number(edge.getAttribute('y2'))) / 2
+      return { edge, x, y }
+    }
+    const { edge, x, y } = bottom()
+    await act(async () => pointer('pointerdown', x, y, {}, edge))
+    await act(async () => pointer('pointermove', x, y + 40))
+    await act(async () => pointer('pointerup', x, y + 40))
+    const after = editor.state.doc, text = after.nodes[n.id]
+    expect(text.sizing).toMatchObject({ width: 'fixed', height: 'fixed' })
+    expect(text.textStyle?.wrap).toBe(true)
+    expect(text.width).toBeCloseTo(source.width, 8)
+    expect(text.height).toBeCloseTo(source.height + 40, 8)
+    expect(text.text).toBe(source.text)
+    expect(text.fontSize).toBe(source.fontSize)
+    expect(text.transform).toEqual(source.transform)
+    expect(editor.state.selection).toEqual([n.id])
+    await act(async () => editor.undo()); expect(editor.state.doc).toEqual(before)
+    await act(async () => editor.redo()); expect(editor.state.doc).toEqual(after)
+    await act(async () => editor.undo()); expect(editor.state.doc).toEqual(before)
+    const next = bottom()
+    await act(async () => pointer('pointerdown', next.x, next.y, {}, next.edge))
+    await act(async () => pointer('pointermove', next.x, next.y + 50))
+    await act(async () => pointer('pointercancel', next.x, next.y + 50))
+    expect(editor.state.doc).toEqual(before)
+  } finally {
+    await act(async () => interfacePreference.reset())
+  }
 })
 test.each([false, true])('corner/Shift-edge explicitly fixes both axes (edge=%s)', async edge => {
   const n = node('frame', 100, 100, 100, 80), content = node('rectangle', 0, 0, 100, 80); n.layout = { ...defaultLayout(), padding: [0, 0, 0, 0] }; n.children = [content.id]; n.sizing = { ...defaultSizing(), width: 'hug', height: 'fill' }
