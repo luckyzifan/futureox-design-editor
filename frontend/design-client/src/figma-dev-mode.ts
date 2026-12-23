@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { setFigmaDrawMode } from './figma-toolbelt'
 
 /** Figma Dev Mode is a view of the current file, not a document property.
  * It is session-local so a saved preference cannot turn spacing on for every file. */
@@ -16,6 +17,7 @@ export function figmaDevMode() {
 export function setFigmaDevMode(next: boolean) {
   if (enabled === next) return
   enabled = next
+  if (next) setFigmaDrawMode(false)
   emit()
 }
 

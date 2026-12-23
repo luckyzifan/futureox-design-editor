@@ -110,7 +110,7 @@ import { animateCanvasCamera } from './canvas-camera-animation'
 import { recordSketchCanvasPosition, takeSketchCanvasPosition } from './sketch-zoom-back'
 import { jumpFrame, stepSketchFrame, jumpPage, jumpToNode, selectedTopLevelFrameBounds } from './canvas-navigation'
 import { togglePrototypeTab } from './prototype-chrome'
-import { allParents, around, apply, bounds, boxPoints, inverse, multiply, unionBounds, worldMatrix, type SceneEntry } from './geometry'
+import { allParents, around, apply, bounds, boxPoints, inverse, multiply, scene, unionBounds, worldMatrix, type SceneEntry } from './geometry'
 import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
 import { selectionHandles } from './selection-handles'
 import { SELECTION_HANDLE_PX } from './selection-blue'
@@ -123,6 +123,7 @@ import { syncSketchUnpinnedAxes } from './layout-constraints'
 import { swapSelectionPaints, toggleSketchPaintVisibility } from './sketch-paint-commands'
 import { canFitFrameContents, editableFrameCrop, frameCropPatches } from './selection-properties'
 import { interfacePreference, type UiMode } from './interface-preference'
+import { figmaDevMode } from './figma-dev-mode'
 import { interactivePath } from './selection-hierarchy'
 import { applySelectionUnwrap, applySelectionWrap, configureSelectionWrapper, prepareSelectionUnwrap, prepareSelectionWrap } from './commands/selection-command'
 import {querySelection,type SelectionQuery} from './selection-queries'
@@ -433,8 +434,9 @@ function fitSketchEditorSelection(editor: Editor, box: Bounds, size: { width: nu
 
 export function fitEditorCamera(editor: Editor, size: { width: number; height: number }, onlySelection: boolean, uiMode: UiMode, animate = false) {
   const selected = new Set(editor.state.selection)
-  const scene = editor.entries()
-  const entries = scene.filter(entry => onlySelection ? selected.has(entry.id) : entry.depth === 0)
+  const sceneEntries = editor.entries()
+  const visibleSelection = onlySelection ? scene(editor.state.doc, editor.state.page, undefined, true).filter(entry => selected.has(entry.id)) : []
+  const entries = onlySelection ? visibleSelection : sceneEntries.filter(entry => entry.depth === 0)
   if (!entries.length) return
   const box = unionBounds(entries.map(entry => entry.bounds))
   const apply = (target: CanvasCamera) => {
@@ -459,7 +461,7 @@ export function fitEditorCamera(editor: Editor, size: { width: number; height: n
     editor.setViewFromCommand(target)
   }
   if (uiMode === 'figma') {
-    apply(fitFigmaEditorCamera(editor, box, size, onlySelection ? entries : scene.filter(entry => selected.has(entry.id))))
+    apply(fitFigmaEditorCamera(editor, box, size, onlySelection ? entries : []))
     return
   }
   const inset = sketchToolbarInset(uiMode)
@@ -833,6 +835,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   }
   if (typeof command === 'string' && command.startsWith('set-tool-')) {
     const tool = toolForCommand(command)
+    if (tool && (editor.readOnly || interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode()) &&
+        !['select', 'hand', 'zoom', 'comments', 'annotate'].includes(tool)) {
+      action.result(ActionOutcome.blocked, ActionReason.wrongOwner)
+      return
+    }
     if (tool) {
       if (tool === 'marquee' && interfacePreference.getSnapshot().uiMode !== 'sketch') {
         action.result(ActionOutcome.unsupported, ActionReason.unsupported)
@@ -2516,6 +2523,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         setSelectionFillRule(editor, command === 'fill-rule-evenodd' ? 'evenodd' : 'nonzero')
         break
       case 'sketch-add-fade': {
+        if (interfacePreference.getSnapshot().uiMode !== 'sketch') break
         const ids = editor.state.selection.filter(id => editor.state.doc.nodes[id])
         if (!ids.length || lockedSelectionIds(editor).length) break
         editor.updateProperties(ids, (target, draft) => {

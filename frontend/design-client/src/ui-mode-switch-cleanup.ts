@@ -11,6 +11,7 @@ import { isVectorEditableNode } from './vector-editing-depth'
 /** Editor and session state owned by one interface layout is cleared atomically
  * when the shell switches layouts. Document content and history stay intact. */
 export function resetUiModeRuntime(editor: Editor) {
+  if (editor.interactionActive) editor.cancel()
   resetInterfaceModeSessions()
   clearSketchShapePreset(editor)
   if (quadTransformSnapshot()) cancelQuadTransform(editor)
@@ -30,6 +31,7 @@ export function resetUiModeRuntime(editor: Editor) {
 /** The active tool must be valid in the destination layout. Sketch shape presets
  * are cleared first; a live vector edit keeps anchor editing for Sketch. */
 export function reconcileUiModeTool(editor: Editor, uiMode: UiMode) {
+  if (editor.interactionActive) editor.cancel()
   const { tool } = editor.state
   const fallback = vectorEditFallbackTool(tool, uiMode)
   if (fallback && editor.state.selection.length === 1 && isVectorEditableNode(editor.state.doc.nodes[editor.state.selection[0]])) {

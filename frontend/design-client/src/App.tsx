@@ -287,7 +287,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const figmaDrawState = useFigmaDrawMode()
   const figmaDraw = uiMode === 'figma' && figmaDrawState
   useEffect(() => () => setFigmaDrawMode(false), [])
-  const shortcutContext = useMemo(() => ({ profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw, profileExplicit: shortcutProfileMode !== 'follow-layout' }), [shortcutProfile, shortcutProfileMode, uiMode, figmaDraw])
+  const shortcutContext = useMemo(() => ({ profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw, figmaDev, profileExplicit: shortcutProfileMode !== 'follow-layout' }), [shortcutProfile, shortcutProfileMode, uiMode, figmaDraw, figmaDev])
   const sourceBrowsing = !!source && !source.showLayers
   const tools = useMemo(() => toolItems.map(tool => ({ ...tool, label: localizedToolLabel(tool.id, locale, tool.label), key: toolShortcutLabel(tool.id, shortcutContext) })), [shortcutContext, locale])
   const utilityTools = useMemo(() => utilityToolItems.map(tool => ({ ...tool, label: localizedToolLabel(tool.id, locale, tool.label), key: toolShortcutLabel(tool.id, shortcutContext) })), [shortcutContext, locale])
@@ -2596,7 +2596,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     desktopCommandRef.current = command
     const layout = (e: KeyboardEvent) => {
-      if (!editor.interactionActive && !editor.state.busy && !hasPendingEdits(editor)) applyInterfaceLayoutShortcut(e)
+      if (!editor.state.busy && !hasPendingEdits(editor)) applyInterfaceLayoutShortcut(e, editor)
     }
     const shortcut = (e: KeyboardEvent) => {
       if (largeDocument || source) return

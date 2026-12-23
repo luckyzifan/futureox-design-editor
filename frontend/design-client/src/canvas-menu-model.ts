@@ -110,7 +110,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
     'split-vector': splitVectorPaths(splitNode) !== null,
   }
 }
-export function canvasMenuItems(editor: Editor, context: ShortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: interfacePreference.getSnapshot().uiMode, figmaDraw: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDrawMode(), profileExplicit: isShortcutProfileExplicit() }): CanvasMenuItem[] {
+export function canvasMenuItems(editor: Editor, context: ShortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: interfacePreference.getSnapshot().uiMode, figmaDraw: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDrawMode(), figmaDev: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode(), profileExplicit: isShortcutProfileExplicit() }): CanvasMenuItem[] {
   const { doc, selection, busy, nodes, roots, parents, locks, mutable } = menuSelection(editor)
   const devReadOnly = context.uiMode === 'figma' && figmaDevMode()
   // Desktop Figma order: clipboard, copy/paste as, stacking, group/frame,

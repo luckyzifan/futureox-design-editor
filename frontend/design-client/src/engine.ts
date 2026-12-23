@@ -30,6 +30,7 @@ import { SelectionCommandError, assertStructuralParent, directChildInParent, low
 
 import { absoluteSizing, clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
 import { uprightTransformPatches } from './text-transform'
+import { flipAxisFromLocalDelta, mirrorAutoLayoutNode } from './figma-flip'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { layerExpanded } from './layer-tree'
@@ -273,6 +274,8 @@ export class Editor {
   }
   /** Single-object source editing keeps page-root paste inside the edited container. */
   setPasteRootContainer(id?:string){this.pasteRootContainer=id}
+  /** Any stacked host/session read-only restriction blocks creative tools. */
+  get readOnly() { return !!this.mutationRestriction }
   private restricted(label?:string){
     if(!this.mutationRestriction)return false
     const keys=[...this.mutationReasons.keys()]
@@ -5020,15 +5023,29 @@ export class Editor {
     if (this.selectionSplitsLocked()) return
     const doc = this.state.doc, ids = this.topSelection(), parents = this.parentMap()
     const keepFramesUpright = interfacePreference.getSnapshot().uiMode === 'figma' && (m[0] * m[3] - m[1] * m[2]) < 0
-    const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worldMatrix(doc, id, parents)) })), parents, { keepFramesUpright })
+    const worlds = new Map(ids.map(id => [id, worldMatrix(doc, id, parents)]))
+    const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worlds.get(id)!) })), parents, { keepFramesUpright })
     const targetIds = Object.keys(patches)
-    if (!targetIds.length) return
+    const flips = new Map<string, import('./figma-flip').FlipAxis>()
+    if (keepFramesUpright) for (const id of ids) {
+      const node = doc.nodes[id], world = worlds.get(id)
+      if (!world || node?.kind !== 'frame' || node.instance || node.instanceOrigin || !node.layout ||
+          (node.layout.mode !== 'horizontal' && node.layout.mode !== 'vertical')) continue
+      const local = multiply(inverse(world), multiply(m, world))
+      const axis = flipAxisFromLocalDelta(local)
+      if (axis) flips.set(id, axis)
+    }
+    if (!targetIds.length && !flips.size) return
     this.change(label, (d) => {
       for (const id of targetIds) {
         const target = d.nodes[id]
         if (!target) continue
         if (target.repeat) target.repeat = repeatAfterLocalTransform(target.transform, patches[id], target.repeat)
         target.transform = patches[id]
+      }
+      for (const [id, axis] of flips) {
+        const target = d.nodes[id]
+        if (target) mirrorAutoLayoutNode(target, axis, d)
       }
     })
   }

@@ -894,8 +894,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   </>
   const addEffectChoice = (choice: string) => {
     if (choice === 'fade') {
-      if (canUseSketchFade(n) && !n.sketchFade) {
-        update(target => { if (canUseSketchFade(target) && !target.sketchFade) target.sketchFade = defaultSketchFade() }, uiMode === 'sketch' ? '添加渐隐' : '添加淡化')
+      if (uiMode === 'sketch' && canUseSketchFade(n) && !n.sketchFade) {
+        update(target => { if (canUseSketchFade(target) && !target.sketchFade) target.sketchFade = defaultSketchFade() }, '添加渐隐')
         editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
       }
       return
@@ -930,8 +930,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         uiMode === 'sketch' && kind === 'gaussian-blur' ? effects.blur : effects[kind]),
       disabled: uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects),
     })),
-    ...(canUseSketchFade(n) ? [{
-      value: 'fade', label: locale === 'en' ? 'Fade' : uiMode === 'sketch' ? '渐隐' : '淡化', disabled: !!n.sketchFade,
+    ...(uiMode === 'sketch' && canUseSketchFade(n) ? [{
+      value: 'fade', label: locale === 'en' ? 'Fade' : '渐隐', disabled: !!n.sketchFade,
     }] : []),
     ...(allowSpatial ? [
       { value: 'pose', label: locale === 'en' ? '3D transform' : '3D 变换', disabled: !!n.spatial?.pose || ['slice', 'section'].includes(n.kind) },

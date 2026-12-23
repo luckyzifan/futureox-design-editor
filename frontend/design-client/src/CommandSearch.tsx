@@ -10,6 +10,7 @@ import { useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
 import { hasPendingEdits } from './pending-edits'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { useFigmaDrawMode } from './figma-toolbelt'
+import { useFigmaDevMode } from './figma-dev-mode'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import './command-search.css'
 
@@ -23,6 +24,7 @@ export function CommandSearch({ editor }: { editor: Editor }) {
 function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: CommandSearchScope }) {
   const { locale, uiMode, figmaSimplifyActionsFocus } = useInterfacePreferences()
   const figmaDraw = useFigmaDrawMode()
+  const figmaDev = useFigmaDevMode()
   const profile = useShortcutProfile()
   const profileMode = useShortcutProfileMode()
   const inserting = scope === 'components'
@@ -61,7 +63,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
     editor.sessionGeneration, editor.state.version, editor.state.selection.join('\n'), editor.state.tool, editor.state.page,
     editor.state.busy, editor.interactionActive, editor.canUndo, editor.canRedo,
   ].join('|'), () => '')
-  const context = useMemo(() => ({ profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw, profileExplicit: profileMode !== 'follow-layout' }), [profile, profileMode, uiMode, figmaDraw])
+  const context = useMemo(() => ({ profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw, figmaDev: uiMode === 'figma' && figmaDev, profileExplicit: profileMode !== 'follow-layout' }), [profile, profileMode, uiMode, figmaDraw, figmaDev])
   const entries = useMemo(() => inserting ? quickInsertEntries(editor, locale) : commandSearchEntries(editor, context, locale, { plugins }),
     [editor, context, locale, revision, inserting, plugins])
   const hideDisabledInFigma = uiMode === 'figma' && !inserting && !query.trim()

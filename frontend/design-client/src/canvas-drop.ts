@@ -117,12 +117,17 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     if(local.x<0||local.y<0||local.x>n.width||local.y>n.height)continue
     if(!kernelFillWorld(n,point,world,1))continue
     if(entry.ancestors.some(id=>doc.nodes[id].clip&&!kernelFillWorld(doc.nodes[id],point,worldMatrix(doc,id,parents),1)))continue
-    if(!force&&!allowOversize&&roots.some(id=>{
+    if(!force&&roots.some(id=>{
+      const child = rootNode(id)
+      // Figma permits oversized leaf shapes/text to drop into a frame, but a
+      // whole container (group/frame with children) must not be swallowed by a
+      // smaller overlapping frame and clipped out of the page.
+      if (allowOversize && child && child.children.length === 0) return false
       // Size restricts admission into *another* frame. An existing child
       // can be larger than its frame after rotation or because it is clipped.
       // A drag still inside that frame must not eject the child to the page.
       if (retainMembership && !detachedRoot && parents.get(id) === n.id) return false
-      const child = rootNode(id), matrix = multiply(inv, child === detachedRoot ? child.transform : worldMatrix(doc, id, parents))
+      const matrix = multiply(inv, child === detachedRoot ? child.transform : worldMatrix(doc, id, parents))
       const size=bounds(boxPoints({x:0,y:0,width:child.width,height:child.height}).map(p=>apply(matrix,p)))
       return size.width>n.width+1e-9||size.height>n.height+1e-9
     }))continue
