@@ -1808,3 +1808,51 @@ test('#5216 catalog keeps GitHub archive redirects on host-owned origins', async
     assert.deepEqual(calls, [SKETCH_URL, archiveUrl, codeloadUrl])
   })
 })
+
+test('#5343 unresolved source fallback fails installation before replacing a working release', async () => {
+  const manifest = { name: 'Unbuilt Source Controller', id: '5343.source-readiness', api: '1.0.0',
+    main: 'dist/code.js', ui: 'dist/ui.html' }
+  const repo = 'https://github.com/demo-owner/unbuilt-source'
+  const assetUrl = repo + '/releases/download/v1/built.zip'
+  const main = 'figma.showUI(__html__);'
+  const ui = '<p>Working installed panel</p>'
+  let releaseAvailable = true
+  const network = makeNetwork(input => {
+    if (input.url === FIGMA_URL)
+      return Buffer.from(figmaMarkdown({ repo: 'demo-owner/unbuilt-source' }))
+    if (input.url === repo + '/archive/HEAD.zip') {
+      return buildZip({
+        'source-main/manifest.json': JSON.stringify(manifest),
+        'source-main/src/code.js': "import { required } from 'unavailable-runtime-module';\nfigma.showUI(__html__, { width: required });",
+        'source-main/src/ui.html': '<p>Unbuilt source panel</p>',
+      })
+    }
+    if (releaseAvailable && input.url === 'https://api.github.com/repos/demo-owner/unbuilt-source/releases/latest')
+      return Buffer.from(JSON.stringify({ assets: [{ browser_download_url: assetUrl }] }))
+    if (releaseAvailable && input.url === assetUrl)
+      return buildZip({ 'manifest.json': JSON.stringify(manifest), 'dist/code.js': main, 'dist/ui.html': ui })
+    throw new Error('Release unavailable')
+  })
+  await withTempRoot(async (root) => {
+    const catalog = createPluginCatalog({ profileRoot: root, network })
+    const item = (await catalog.list({ source: 'figma' })).items[0]
+    const install = () => catalog.install({ source: 'figma', id: item.id })
+    const target = path.join(root, 'plugins', `catalog-figma-${item.id.slice('figma:'.length)}`)
+    assert.equal((await install()).pluginId, manifest.id)
+    releaseAvailable = false
+    await assert.rejects(install, error => error.code === 'PLUGIN_CATALOG_UNUSABLE')
+    assert.equal(await readFile(path.join(target, 'dist/code.js'), 'utf8'), main)
+    assert.equal(await readFile(path.join(target, 'dist/ui.html'), 'utf8'), ui)
+    const scanned = await scanDeclaredPlugins(path.join(root, 'plugins'))
+    assert.deepEqual(scanned.plugins.map(plugin => plugin.id), [manifest.id])
+    assert.ok((await readdir(root)).every(name => !name.startsWith('.plugin-catalog-')))
+  })
+  await withTempRoot(async root => {
+    const catalog = createPluginCatalog({ profileRoot: root, network })
+    const item = (await catalog.list({ source: 'figma' })).items[0]
+    await assert.rejects(catalog.install({ source: 'figma', id: item.id }),
+      error => error.code === 'PLUGIN_CATALOG_UNUSABLE')
+    assert.deepEqual((await scanDeclaredPlugins(path.join(root, 'plugins'))).plugins, [])
+    assert.ok((await readdir(root)).every(name => !name.startsWith('.plugin-catalog-')))
+  })
+})
