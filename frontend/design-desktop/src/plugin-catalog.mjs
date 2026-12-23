@@ -8,6 +8,7 @@ import {
   LOCAL_PLUGIN_ENABLE_LIMIT,
   PLUGIN_MANIFEST_BYTES,
   PLUGIN_ZIP_BYTES,
+  createPluginDirectoryHost,
   extractPluginArchiveBytes,
   materializePluginSourceFallback,
   parseDeclaredPluginManifest,
@@ -935,6 +936,20 @@ export function createPluginCatalog({
       if (!scanned || scanned.truncated || scanned.plugins.length !== 1 ||
           scanned.plugins[0].id !== parsed.id || path.basename(scanned.plugins[0].root) !== folderName) {
         throw catalogError('PLUGIN_CATALOG_UNUSABLE')
+      }
+      // A manifest scan can admit an unbuilt Figma source package even when
+      // its controller cannot run. Validate the same bounded fallback used at
+      // launch before replacing a previously installed package.
+      if (source === 'figma' && !parsed.sketch && !parsed.native && !files.has(parsed.main)) {
+        const host = createPluginDirectoryHost()
+        try {
+          const { grant } = await host.take(stagedFolder)
+          await host.read(grant, [parsed.main])
+        } catch {
+          throw catalogError('PLUGIN_CATALOG_UNUSABLE')
+        } finally {
+          host.clear()
+        }
       }
       const pluginId = scanned.plugins[0].id
       const name = scanned.plugins[0].name
