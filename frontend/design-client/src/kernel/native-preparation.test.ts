@@ -425,3 +425,16 @@ test('unsupported read-only capability negotiation is nonfatal and cached; mutat
     expect(failure).toHaveBeenCalledTimes(1)
   } finally { connection.close(); channel.close() }
 })
+test('closing an opened native session retires it synchronously before a replacement surface opens', async () => {
+  const pair = new MessageChannel(), channel = new PreparationChannel(pair.port2)
+  const close = vi.fn(async () => {})
+  const bridge = { open: async () => 'owned', close, request: vi.fn(async (_id: string, request: any) => ({
+    id: 1, value: request.method === 'serialize' ? JSON.stringify(request.args[0]) : 'ok',
+  })) }
+  const connection = connectNativePreparation(bridge, pair.port1)
+  try {
+    expect(await connection.serialize({ name: 'owned' })).toBe(JSON.stringify({ name: 'owned' }))
+    connection.close()
+    expect(close).toHaveBeenCalledExactlyOnceWith('owned')
+  } finally { pair.port1.close(); pair.port2.close() }
+})

@@ -14,6 +14,49 @@ import { useInterfacePreferences } from './interface-preference'
 import { resourceLimits } from './resource-budget'
 
 const DIFF_PAGE_SIZE = 200
+const HISTORY_SURFACE_MAX_EDGE = 480
+const HISTORY_SURFACE_MAX_PIXELS = 160_000
+
+/** History previews are auxiliary display surfaces, not exports. Bound their
+ * backing pixel work so a large CPU-only document cannot exceed the render
+ * watchdog before its first frame; CSS scale keeps the preview box size. */
+function historySurfaceLayout(width: number, height: number, view: { x: number; y: number; zoom: number }) {
+  const safeWidth = Math.max(1, width)
+  const safeHeight = Math.max(1, height)
+  const devicePixelRatio = typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+    ? window.devicePixelRatio : 1
+  const backingScale = Math.min(
+    devicePixelRatio,
+    HISTORY_SURFACE_MAX_EDGE / Math.max(safeWidth, safeHeight),
+    Math.sqrt(HISTORY_SURFACE_MAX_PIXELS / Math.max(1, safeWidth * safeHeight)),
+  )
+  const renderScale = backingScale / devicePixelRatio
+  // Trim fractional CSS pixels so ceil() in surfaceMetrics cannot overshoot
+  // the backing budget by one pixel on a fractional device scale.
+  const renderWidth = Math.max(1, Math.floor(safeWidth * renderScale * 100) / 100)
+  const renderHeight = Math.max(1, Math.floor(safeHeight * renderScale * 100) / 100)
+  return {
+    hostStyle: { position: 'absolute' as const, inset: 0, overflow: 'hidden' as const },
+    style: {
+      position: 'absolute' as const,
+      left: 0,
+      top: 0,
+      width: renderWidth,
+      height: renderHeight,
+      transform: `scale(${safeWidth / renderWidth}, ${safeHeight / renderHeight})`,
+      transformOrigin: '0 0',
+    },
+    width: renderWidth,
+    height: renderHeight,
+    view: {
+      x: view.x * renderWidth / safeWidth,
+      y: view.y * renderHeight / safeHeight,
+      zoom: view.zoom * renderWidth / safeWidth,
+    },
+  }
+}
+
+
 
 type DiffState = {
   from: number
@@ -888,6 +931,7 @@ function VisualRevisionCompare({
 
   if (!pages.length) return null
   const { width, height, view } = geometry
+  const historySurface = historySurfaceLayout(width, height, view)
   const surfaceFrame = {
     position: 'relative' as const,
     width,
@@ -928,7 +972,9 @@ function VisualRevisionCompare({
             <p className="dialog-status-note" style={{ margin: '0 0 4px' }}>{en ? `Base r${from}` : `基线 r${from}`}</p>
             <div style={{ ...surfaceFrame, position: 'relative' }}>
               {fromPageId
-                ? <KernelSurface document={fromDoc} pageId={fromPageId} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
+                ? <div style={historySurface.hostStyle}><div style={historySurface.style}>
+                    <KernelSurface document={fromDoc} pageId={fromPageId} width={historySurface.width} height={historySurface.height} view={historySurface.view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
+                  </div></div>
                 : missingPage}
             </div>
           </div>
@@ -936,7 +982,9 @@ function VisualRevisionCompare({
             <p className="dialog-status-note" style={{ margin: '0 0 4px' }}>{en ? `Target r${to}` : `目标 r${to}`}</p>
             <div style={{ ...surfaceFrame, position: 'relative' }}>
               {toPageId
-                ? <KernelSurface document={toDoc} pageId={toPageId} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
+                ? <div style={historySurface.hostStyle}><div style={historySurface.style}>
+                    <KernelSurface document={toDoc} pageId={toPageId} width={historySurface.width} height={historySurface.height} view={historySurface.view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
+                  </div></div>
                 : missingPage}
             </div>
           </div>
@@ -988,11 +1036,17 @@ function VisualRevisionCompare({
       <div style={surfaceFrame}>
         {fromPageId && toPageId ? (
           <>
-            <div style={{ position: 'absolute', inset: 0 }}>
-              <KernelSurface document={toDoc} pageId={toPageId} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
+            <div style={historySurface.hostStyle}>
+              <div style={historySurface.style}>
+                <KernelSurface document={toDoc} pageId={toPageId} width={historySurface.width} height={historySurface.height} view={historySurface.view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
+              </div>
             </div>
             <div style={{ position: 'absolute', inset: 0, clipPath: `inset(0 ${100 - splitPercent}% 0 0)` }}>
-              <KernelSurface document={fromDoc} pageId={fromPageId} width={width} height={height} view={view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
+              <div style={historySurface.hostStyle}>
+                <div style={historySurface.style}>
+                  <KernelSurface document={fromDoc} pageId={fromPageId} width={historySurface.width} height={historySurface.height} view={historySurface.view} grid={false} suppressLoadingPlaceholder gpuFallbackOnBusy />
+                </div>
+              </div>
             </div>
           </>
         ) : missingPage}
@@ -1033,6 +1087,7 @@ function RevisionPreview({
   const zoom = Math.min(1, 960 / frame.width, 600 / frame.height),
     width = Math.ceil(frame.width * zoom),
     height = Math.ceil(frame.height * zoom)
+  const historySurface = historySurfaceLayout(width, height, { x: -frame.x * zoom, y: -frame.y * zoom, zoom })
   return (
     <div ref={backdrop} className="feature-backdrop"
       onPointerDown={event => { if (event.target === event.currentTarget && !busy) onExit() }}
@@ -1075,16 +1130,20 @@ function RevisionPreview({
           </button>
         </header>
         <div data-history-preview-frame style={{ overflow: 'auto', width, height, position: 'relative', background: 'var(--workspace-canvas)', margin: '0 auto' }}>
-          <KernelSurface
-            document={document}
-            pageId={active.id}
-            width={width}
-            height={height}
-            view={{ x: -frame.x * zoom, y: -frame.y * zoom, zoom }}
-            grid={false}
-            suppressLoadingPlaceholder
-            gpuFallbackOnBusy
-          />
+          <div style={historySurface.hostStyle}>
+            <div style={historySurface.style}>
+              <KernelSurface
+                document={document}
+                pageId={active.id}
+                width={historySurface.width}
+                height={historySurface.height}
+                view={historySurface.view}
+                grid={false}
+                suppressLoadingPlaceholder
+                gpuFallbackOnBusy
+              />
+            </div>
+          </div>
         </div>
       </div>
     </div>

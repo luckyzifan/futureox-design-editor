@@ -48,3 +48,20 @@ self.onmessage = async event => {
     self.postMessage(reply)
   }
 }
+
+// Text documents need the bundled default face in the one-shot engine realm.
+// Fetch/cache it before the original handler admits and renders the request;
+// non-text documents keep the shape-only path without an extra font transfer.
+const handlePreviewMessage = self.onmessage
+self.onmessage = async event => {
+  if (event.data?.protocol === 1 && typeof event.data.documentJson === 'string' &&
+      event.data.documentJson.includes('"kind":"text"') && Number.isSafeInteger(event.data.memoryBytes)) {
+    try {
+      const { loadKernelResources } = await import('./kernel/kernel-resources')
+      await loadKernelResources(() => initializeKernelModule(undefined, event.data.memoryBytes))
+    } catch {
+      // The original handler owns the authoritative error reply.
+    }
+  }
+  return handlePreviewMessage?.call(self, event)
+}
