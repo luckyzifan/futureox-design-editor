@@ -112,7 +112,7 @@ export function sanitizeLlmMessages(messages: LlmMessage[]): LlmMessage[] {
 
 /** Removes view-only row linkage before sending history to a model provider. */
 export function wireLlmMessages(messages: LlmMessage[]): LlmMessage[] {
-  return sanitizeLlmMessages(messages).map(({ sourceRowId: _sourceRowId, ...message }) => message)
+  return sanitizeLlmMessages(messages).map(({ sourceRowId: _sourceRowId, localGuard: _localGuard, ...message }) => message)
 }
 
 /**
@@ -237,14 +237,11 @@ export function hasExternalMcpTaint(
       const name = msg.toolName || (msg.toolCallId ? callNameById.get(msg.toolCallId) : undefined) || ''
       const isExternal = name.startsWith('mcp__') || (name ? bridge?.findTool(name)?.source === 'external-mcp' : false)
       if (!isExternal) continue
-      let locallyBlocked = false
-      try {
-        const parsed = JSON.parse(msg.content) as { ok?: unknown; denied?: unknown; cancelled?: unknown }
-        if (parsed && parsed.ok === false && (parsed.denied === true || parsed.cancelled === true)) {
-          locallyBlocked = true
-        }
-      } catch {}
-      if (!locallyBlocked) return true
+      // Only guard replies produced locally by this loop carry `localGuard`.
+      // Tool content is untrusted server output, so its JSON shape must never
+      // be able to impersonate a locally blocked call and evade taint.
+      if (msg.localGuard === true) continue
+      return true
     } else if (
       msg.role === 'user' &&
       msg.content.startsWith('[上下文已自动压缩') &&
@@ -296,6 +293,8 @@ export interface LlmMessage {
   content: string
   /** Internal view-only linkage to the visible user row; never sent on the wire. */
   sourceRowId?: string
+  /** Internal marker for locally denied/cancelled tool replies; never sent on the wire. */
+  localGuard?: boolean
   reasoning?: string
   images?: ToolExecutionImage[]
   toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>
@@ -761,6 +760,7 @@ export async function runStreamingAgentTurn(opts: {
             toolCallId: remaining.id,
             toolName: remaining.name,
             content: JSON.stringify({ ok: false, cancelled: true }),
+            localGuard: true,
           })
         }
         return {
@@ -865,7 +865,7 @@ export async function runStreamingAgentTurn(opts: {
           rec.error = '当前为规划（只读）模式，已阻止画布写入操作。'
           rec.output = JSON.stringify({ ok: false, denied: true, reason: rec.error })
           callbacks.onToolUpdate?.({ ...rec })
-          messages.push({ role: 'tool', toolCallId: call.id, toolName: call.name, content: rec.output })
+          messages.push({ role: 'tool', toolCallId: call.id, toolName: call.name, content: rec.output, localGuard: true })
           continue
         }
 
@@ -894,7 +894,7 @@ export async function runStreamingAgentTurn(opts: {
             rec.error = '缺少权限确认回调，已按 fail-closed 策略拒绝执行此操作。'
             rec.output = JSON.stringify({ ok: false, denied: true, reason: rec.error })
             callbacks.onToolUpdate?.({ ...rec })
-            messages.push({ role: 'tool', toolCallId: call.id, toolName: call.name, content: rec.output })
+            messages.push({ role: 'tool', toolCallId: call.id, toolName: call.name, content: rec.output, localGuard: true })
             continue
           }
           let decision: 'allow' | 'allow-session' | 'deny'
@@ -923,7 +923,7 @@ export async function runStreamingAgentTurn(opts: {
             rec.error = '已停止生成。'
             rec.output = JSON.stringify({ ok: false, cancelled: true })
             callbacks.onToolUpdate?.({ ...rec })
-            messages.push({ role: 'tool', toolCallId: call.id, toolName: call.name, content: rec.output })
+            messages.push({ role: 'tool', toolCallId: call.id, toolName: call.name, content: rec.output, localGuard: true })
             continue
           }
           if (decision === 'allow-session' && !isExternal && !sessionTainted) {
@@ -934,7 +934,7 @@ export async function runStreamingAgentTurn(opts: {
             rec.error = '用户拒绝了此操作。'
             rec.output = JSON.stringify({ ok: false, denied: true, reason: rec.error })
             callbacks.onToolUpdate?.({ ...rec })
-            messages.push({ role: 'tool', toolCallId: call.id, toolName: call.name, content: rec.output })
+            messages.push({ role: 'tool', toolCallId: call.id, toolName: call.name, content: rec.output, localGuard: true })
             continue
           }
         }

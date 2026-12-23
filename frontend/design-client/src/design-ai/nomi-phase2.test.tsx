@@ -185,14 +185,17 @@ test('Nomi 7-section local-first Settings UI covers routing/privacy, usage, MCP,
   expect(document.body.textContent).toContain('GLM Coding Plan')
   expect(document.querySelector('[aria-label="套餐与预算额度卡片"]')?.textContent).toContain('Coding Plan')
 
-  // 4. MCP tab updates trust level and inspects tools
+  // 4. MCP tab updates trust level and inspects tools (in-app AppSelect listbox)
   await act(async () => clickNav('mcp'))
   await flush()
-  const trustSelect = document.querySelector<HTMLSelectElement>('select[aria-label="brand-mcp 信任级别"]')!
-  await act(async () => {
-    trustSelect.value = 'auto'
-    trustSelect.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  const trustTrigger = document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="brand-mcp 信任级别"]')!
+  expect(trustTrigger).not.toBeNull()
+  await act(async () => { trustTrigger.click() })
+  const autoOption = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .find(option => option.dataset.value === 'auto')!
+  expect(autoOption).toBeTruthy()
+  await act(async () => { autoOption.click() })
+  await flush()
   expect(trustUpdates.some(u => u.name === 'brand-mcp' && u.trustLevel === 'auto')).toBe(true)
 
   // 5. Skills tab creates custom SKILL.md

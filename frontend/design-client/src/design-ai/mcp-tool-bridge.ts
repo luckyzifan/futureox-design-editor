@@ -997,6 +997,10 @@ export class DesignMcpBridge {
           const msg = res.status === 'error' ? res.message : '加载技能失败'
           return { ok: false, output: JSON.stringify({ ok: false, error: msg }), error: msg }
         }
+        if (res.skill.enabled === false) {
+          const msg = `设计技能「${res.skill.name || skillName}」已停用，未加载。`
+          return { ok: false, output: JSON.stringify({ ok: false, error: msg, code: 'SKILL_DISABLED' }), error: msg }
+        }
         return {
           ok: true,
           data: { name: res.skill.name, title: res.skill.title },
