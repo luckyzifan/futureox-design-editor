@@ -6,6 +6,7 @@ import {
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiLimitBytes, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
 import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest } from './sketch-plugin'
+import type { SketchCaseRepairOptions } from './sketch-script-case-repair'
 import { admitSketchBundleResource, createSketchDebugSourceMapBudget, sketchBundleResourceName } from './sketch-resources'
 
 export type PluginFile = {
@@ -25,7 +26,9 @@ type CompileTypeScript = (source: string) => Promise<string>
 
 /** Read only the manifest, entry point, and declared UI files from a user-picked folder.
  * A missing built entry may resolve to a bounded TypeScript/JavaScript source sibling. */
-export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile?: CompileTypeScript): Promise<PluginBundle> {
+export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compileOrOptions?: CompileTypeScript | SketchCaseRepairOptions, options: SketchCaseRepairOptions = {}): Promise<PluginBundle> {
+  const compile = typeof compileOrOptions === 'function' ? compileOrOptions : undefined
+  const buildOptions = typeof compileOrOptions === 'object' && compileOrOptions !== null ? compileOrOptions : options
   const list = [...files].filter(file => {
     const path = relativePath(file)
     return !path.split('/').some(part => part === '__MACOSX' || part.startsWith('._'))
@@ -83,7 +86,7 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
       remaining -= file.size
       sketchFiles.set(rel, await file.text())
     }
-    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles, sketchResources)
+    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles, sketchResources, buildOptions)
     const fp = imageContentId(new TextEncoder().encode(
       [manifestRelPath,
         ...[...sketchFiles.entries()].sort(([a], [b]) => a.localeCompare(b)).flatMap(([k, v]) => [k, v]),

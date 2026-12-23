@@ -362,8 +362,8 @@ contextBridge.exposeInMainWorld(
     renderDiagnostics: process.argv.includes('--core-render-diagnostics'),
     renderDiagnosticsDetail: process.argv.includes('--core-render-diagnostics-detail'),
     plugins: Object.freeze({
-      pick: () => invoke('plugins-pick'),
-      pickArchive: () => invoke('plugins-pick-archive'),
+      pick: value => invoke('plugins-pick', value),
+      pickArchive: value => invoke('plugins-pick-archive', value),
       list: () => invoke('plugins-list'),
       remove: value => invoke('plugins-remove', value),
       setEnabled: value => invoke('plugins-set-enabled', value),

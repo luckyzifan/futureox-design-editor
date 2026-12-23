@@ -57,8 +57,8 @@ export type PluginUiDrop = {
 export type PluginCatalogItem = { id: string; source: PluginCatalogSource; title: string; description: string; author?: string; version?: string; updated?: string; license?: string; homepage?: string; communityUrl?: string; downloadable: boolean }
 export type PluginStorageOrigin = { folderGrant: string } | { archiveDigest: string } | { sample: true }
 export interface PluginBridge {
-  pick(): Promise<DesktopResult<PluginDirectoryGrant>>
-  pickArchive?(): Promise<DesktopResult<PluginDirectoryGrant>>
+  pick(request?: { repairSketchCase?: boolean }): Promise<DesktopResult<PluginDirectoryGrant>>
+  pickArchive?(request?: { repairSketchCase?: boolean }): Promise<DesktopResult<PluginDirectoryGrant>>
   /** Refreshes plugins declared in the desktop plugins folder. No filesystem paths. */
   list(): Promise<DesktopResult<{ plugins: DeclaredPlugin[] }>>
   /** Removes one installed local plugin folder and clears its host storage scope. */

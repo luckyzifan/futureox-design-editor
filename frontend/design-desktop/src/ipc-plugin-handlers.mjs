@@ -262,25 +262,36 @@ export function createDesktopPluginHost({
     }
     return entry
   }
-  async function installPickedPluginFolder(sourcePath) {
-    return installedPluginEntry(await installLocalPluginFolder(sourcePath, { profileRoot: getProfileRoot() }))
+  function pluginPickRepairOption(value) {
+    if (value === undefined) return false
+    if (!value || typeof value !== 'object' || Array.isArray(value) ||
+        Object.keys(value).some(key => key !== 'repairSketchCase') ||
+        (value.repairSketchCase !== undefined && typeof value.repairSketchCase !== 'boolean')) {
+      throw new Error('Invalid plugin pick request')
+    }
+    return value.repairSketchCase === true
   }
-  async function installPickedPluginArchive(sourcePath) {
-    return installedPluginEntry(await installLocalPluginArchive(sourcePath, { profileRoot: getProfileRoot() }))
+  async function installPickedPluginFolder(sourcePath, repairSketchCase) {
+    return installedPluginEntry(await installLocalPluginFolder(sourcePath, { profileRoot: getProfileRoot(), repairSketchCase }))
   }
-  register('plugins-pick', async () => {
+  async function installPickedPluginArchive(sourcePath, repairSketchCase) {
+    return installedPluginEntry(await installLocalPluginArchive(sourcePath, { profileRoot: getProfileRoot(), repairSketchCase }))
+  }
+  register('plugins-pick', async value => {
+    const repairSketchCase = pluginPickRepairOption(value)
     const { text, sketch } = pluginDialogText()
     const selected = await openPluginDialog({
       title: text[sketch ? 'openPluginFolderSketch' : 'openPluginFolderFigma'],
       properties: ['openDirectory'],
     })
     if (selected.canceled || selected.filePaths.length !== 1) return { status: 'cancelled' }
-    const install = folderInstallQueue.then(() => installPickedPluginFolder(selected.filePaths[0]))
+    const install = folderInstallQueue.then(() => installPickedPluginFolder(selected.filePaths[0], repairSketchCase))
     folderInstallQueue = install.then(() => undefined, () => undefined)
     const entry = await install
     return { status: 'ok', ...publicPluginDirectoryGrant(entry) }
   }, false)
-  register('plugins-pick-archive', async () => {
+  register('plugins-pick-archive', async value => {
+    const repairSketchCase = pluginPickRepairOption(value)
     const { text, sketch } = pluginDialogText()
     const selected = await openPluginDialog({
       title: text[sketch ? 'openPluginArchiveSketch' : 'openPluginArchiveFigma'],
@@ -288,7 +299,7 @@ export function createDesktopPluginHost({
       filters: [{ name: text.pluginArchiveFilter, extensions: ['zip', 'figma', 'sketchplugin', 'nativeplugin'] }],
     })
     if (selected.canceled || selected.filePaths.length !== 1) return { status: 'cancelled' }
-    const install = folderInstallQueue.then(() => installPickedPluginArchive(selected.filePaths[0]))
+    const install = folderInstallQueue.then(() => installPickedPluginArchive(selected.filePaths[0], repairSketchCase))
     folderInstallQueue = install.then(() => undefined, () => undefined)
     const entry = await install
     return { status: 'ok', ...publicPluginDirectoryGrant(entry) }

@@ -75,6 +75,8 @@ export type PluginBundle = {
   sketchSelectionActionOnly?: true
   /** Bytes admitted by the selected Sketch plugin package loader. */
   sketchResources?: ReadonlyMap<string, Uint8Array>
+  /** Explicitly confirmed case-only script path repairs applied in memory. */
+  sketchScriptCaseRepairs?: readonly { declared: string; resolved: string }[]
   /** Read-only in-memory Contents/Sketch bundle files (manifest + audited scripts/JSON) (#5053). */
   sketchBundleFiles?: ReadonlyMap<string, Uint8Array>
   manifest: PluginManifest
