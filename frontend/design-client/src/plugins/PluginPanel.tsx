@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { initialPromptFormValues, PluginPromptDialog, type PluginPromptFormValues } from './PluginPromptDialog'
 import type { Editor } from '../engine'
 import { desktopBridge, type DesktopBridge, type NativePluginHostRequest, type PluginCatalogItem, type PluginCatalogSource, type PluginStorageOrigin, type PluginUiDrop } from '../desktop'
-import { interfacePreference, useInterfacePreferences } from '../interface-preference'
+import { interfacePreference, useInterfacePreferences, type UiMode } from '../interface-preference'
 import { figmaDevMode, useFigmaDevMode } from '../figma-dev-mode'
 import { modalKeyDown, modalOwnsKeyboard } from '../modal-keyboard'
 import { acceptedDeclaredPluginsForHost, type DeclaredPlugin } from './catalog'
@@ -28,7 +28,7 @@ import { isNativePluginManifest, parseNativePluginManifest, type NativePluginMan
 import { readNativeDocument, writeNativeDocument } from './native-plugin-rpc'
 import { pluginEditorEvents } from './rich-host/ui-document'
 import { samplePlugin } from './sample-plugin'
-import { clearLastPlugin, lastPluginLaunch, rememberLastPlugin } from './last-plugin'
+import { clearLastPlugin, rememberLastPlugin } from './last-plugin'
 import './plugin-panel.css'
 
 const copy = {
@@ -751,8 +751,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const uiState = useRef<{ html: string; width: number; height: number; visible: boolean; closed?: boolean } | null>(null)
   const unlisten = useRef<(() => void) | null>(null)
   const unbindDrop = useRef<(() => void) | null>(null)
-  const stopRef = useRef<() => void>(() => {})
+  const nativeCleanup = useRef<(() => void) | null>(null)
+  const stopRef = useRef<(clearStatus?: boolean) => void>(() => {})
   const lastMode = useRef(mode)
+  const lastUiMode = useRef<UiMode>(uiMode)
   const lastEditor = useRef(editor)
   const lastOpen = useRef(open)
 
@@ -790,6 +792,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     unlisten.current = null
     const releaseDiscovery = discoveryCleanup.current
     discoveryCleanup.current = null
+    const releaseNative = nativeCleanup.current
+    nativeCleanup.current = null
     uiOpen.current = false
     uiState.current = null
     try { abortController?.abort() } catch (error) { void error }
@@ -803,6 +807,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try { activeSelection?.stop('user') } catch (error) { void error }
     try { releaseListeners?.() } catch (error) { void error }
     try { releaseDiscovery?.() } catch (error) { void error }
+    try { releaseNative?.() } catch (error) { void error }
     // No-UI plugins (for example layout-kit) never created a sandbox window;
     // do not send a spurious closeUi request through the desktop host.
     if (hadUi) closeUiQuietly()
@@ -857,6 +862,20 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     setError('')
     stopRef.current()
   }, [mode])
+
+  useEffect(() => {
+    // Figma and Sketch plugins never share a running session. Switching the
+    // interface layout stops the previous layout's plugin, closes its sandbox
+    // UI window, cancels host prompts, and unsubscribes selection listeners.
+    if (lastUiMode.current === uiMode) return
+    lastUiMode.current = uiMode
+    setPending(null)
+    setStatus('')
+    setError('')
+    setWarnings([])
+    setSketchContinuation(null)
+    stopRef.current(true)
+  }, [uiMode])
 
   useEffect(() => {
     if (lastEditor.current === editor) return
@@ -1051,6 +1070,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   async function startSelectionListener(bundle: PluginBundle, source?: PluginStorageOrigin) {
     stop()
     const token = generation.current
+    const launchUiMode = interfacePreference.getSnapshot().uiMode
     setError('')
     setWarnings([])
     try {
@@ -1084,7 +1104,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           if (reply.status !== 'ok') throw new PluginApiError(reply.code === 'PLUGIN_PROCESS_DENIED' ? 'process_denied' : 'process_failed', reply.message)
           return reply.result
         } : undefined,
-        isModeCurrent: () => mode === (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
+        isModeCurrent: () => interfacePreference.getSnapshot().uiMode === launchUiMode &&
+          mode === (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
         onNotify: message => { if (token === generation.current) setStatus(message) },
         onError: failure => {
           if (token !== generation.current) return
@@ -1130,6 +1151,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   ) {
     stop()
     const token = generation.current
+    const launchUiMode = interfacePreference.getSnapshot().uiMode
     const initialSelection = { documentId: editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '', generation: editor.sessionGeneration,
       pageId: editor.state?.page ?? '', oldIds: [...(editor.state?.selection ?? [])] }
     setError('')
@@ -1190,7 +1212,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try {
       const manifest = bundle.manifest
       const grant = source && 'folderGrant' in source ? source.folderGrant : undefined
-      if (grant) rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) })
+      if (grant) rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) }, launchUiMode)
       const nativeStorage = desktop?.plugins?.storage
       let storageRequest: PluginStorageRequest | undefined
       if (nativeStorage) {
@@ -1301,7 +1323,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                 : request.initialValue ?? ''
             setPromptState({ request, value: initial, formValues: initialPromptFormValues(request.fields) })
           }),
-        isModeCurrent: () => mode === (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
+        isModeCurrent: () => interfacePreference.getSnapshot().uiMode === launchUiMode &&
+          mode === (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
         onCodegen: output => { if (token === generation.current) setCodegen([output]) },
         signal: abort.signal,
         onError: failed,
@@ -1412,6 +1435,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   async function runNativeGrant(grant: string, manifest: NativePluginManifest, command?: string) {
     stop()
     const token = generation.current
+    const launchUiMode = interfacePreference.getSnapshot().uiMode
     setError('')
     setWarnings([])
     setStatus('')
@@ -1419,17 +1443,20 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const runNative = plugins?.runNative
     if (!runNative) { setError(text.nativeUnavailable); return }
     let uiUnsubscribe: (() => void) | null = null
+    let offRequest: (() => void) | null = null
     let uiOpened = false
     let nativeToken = ''
     const cleanupNative = () => {
       uiUnsubscribe?.()
       uiUnsubscribe = null
+      offRequest?.()
+      offRequest = null
       if (uiOpened) { uiOpened = false; closeUiQuietly() }
     }
     const handleRequest = async (request: NativePluginHostRequest) => {
       const respond = plugins?.respondNativeHostRequest
       if (!respond) return
-      if (token !== generation.current) {
+      if (token !== generation.current || interfacePreference.getSnapshot().uiMode !== launchUiMode) {
         try { await respond({ token: request.token, id: request.id, ok: false, error: 'Plugin stopped' }) }
         catch (error) { void error }
         return
@@ -1449,6 +1476,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           const height = typeof raw.height === 'number' && Number.isFinite(raw.height) ? Math.max(40, Math.min(1600, Math.floor(raw.height))) : 200
           const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 120) : manifest.name
           const opened = await plugins.openUi({ html, width, height, title, ...(raw.visible === false ? { visible: false } : {}), grant })
+          if (token !== generation.current || interfacePreference.getSnapshot().uiMode !== launchUiMode) {
+            // The layout switched while Electron was opening the window. Close
+            // the late native UI so it cannot survive into the other layout.
+            closeUiQuietly()
+            throw new Error('Plugin stopped')
+          }
           if (opened.status === 'cancelled') throw new Error('Plugin UI opening was cancelled')
           if (opened.status !== 'ok') throw new Error(opened.message)
           if (!uiUnsubscribe && plugins.onUiMessage) {
@@ -1481,9 +1514,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         catch (error) { if (token === generation.current) setError(error instanceof Error ? error.message : 'Native plugin host request failed') }
       }
     }
-    const offRequest = plugins?.onNativeHostRequest?.(request => { void handleRequest(request) })
+    offRequest = plugins?.onNativeHostRequest?.(request => { void handleRequest(request) }) ?? null
+    nativeCleanup.current = cleanupNative
     changeRunning(true)
-    rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) })
+    rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) }, launchUiMode)
     try {
       const reply = await runNative({ grant, input: command === undefined ? {} : { command } })
       if (token !== generation.current) return
@@ -1494,7 +1528,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     } catch (cause) {
       if (token === generation.current) setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
-      offRequest?.()
+      if (nativeCleanup.current === cleanupNative) nativeCleanup.current = null
       cleanupNative()
       if (token === generation.current) changeRunning(false)
     }
@@ -1709,10 +1743,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       if (pending?.source && 'folderGrant' in pending.source && pending.source.folderGrant === plugin.grant) {
         setPending(null)
       }
-      const remembered = lastPluginLaunch()
-      if (remembered && (remembered.grant === plugin.grant || remembered.pluginId === plugin.id)) {
-        clearLastPlugin()
-      }
+      clearLastPlugin({ grant: plugin.grant, pluginId: plugin.id })
       const nextStored = Object.fromEntries(
         Object.entries(installedCatalogRef.current).filter(([, installedId]) => installedId !== plugin.id),
       )

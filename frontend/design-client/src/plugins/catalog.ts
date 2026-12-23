@@ -27,6 +27,27 @@ export const LOCAL_PLUGIN_ACCEPT_LIMIT = 64
 /** Editor types this host can enable. */
 export const PLUGIN_HOST_EDITOR_TYPES: readonly PluginEditorType[] = ['figma', 'figjam', 'dev', 'slides', 'buzz']
 
+export type PluginEcosystem = 'figma' | 'sketch'
+
+/** Host-owned layout ecosystem of a declared local plugin. Sketch manifests are
+ * adapted to the rich host with editorType ['figma']; use their manifest shape
+ * (and path) instead of that adapter field so the ecosystems never cross. */
+export function declaredPluginEcosystem(plugin: { manifestText?: unknown; manifestPath?: unknown } | null | undefined): PluginEcosystem {
+  if (!plugin || typeof plugin !== 'object') return 'figma'
+  const manifestPath = typeof plugin.manifestPath === 'string' ? plugin.manifestPath : ''
+  if (manifestPath.replaceAll('\\', '/').endsWith('Contents/Sketch/manifest.json')) return 'sketch'
+  if (typeof plugin.manifestText !== 'string') return 'figma'
+  try {
+    return isSketchPluginManifest(JSON.parse(plugin.manifestText), manifestPath) ? 'sketch' : 'figma'
+  } catch {
+    return 'figma'
+  }
+}
+
+export function pluginMatchesLayout(plugin: { manifestText?: unknown; manifestPath?: unknown } | null | undefined, uiMode: 'figma' | 'sketch'): boolean {
+  return declaredPluginEcosystem(plugin) === (uiMode === 'sketch' ? 'sketch' : 'figma')
+}
+
 function parseDeclaredPluginRecord(
   item: unknown,
   seen: Set<string>,

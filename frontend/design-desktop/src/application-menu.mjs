@@ -3,6 +3,7 @@
 // inside main.mjs continue to exercise darwin, win32, and linux branches.
 
 import { crossPlatformAccelerator } from './keyboard-shortcuts.mjs'
+import { declaredPluginEcosystem, pluginEcosystemForInterfaceMode } from './plugin-ecosystem.mjs'
 
 function sendIfEnabled(sendCommand, command) {
   return function (menuItem) {
@@ -913,10 +914,12 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
   }]
 }
 
-export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, localPlugins, launchDeclaredPlugin, automationMenu, sendCommand }) {
-  const localPluginItems = localPlugins.length ? [
+export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, localPlugins = [], launchDeclaredPlugin, automationMenu, sendCommand }) {
+  const ecosystem = pluginEcosystemForInterfaceMode(sketchMenu ? 'sketch' : 'figma')
+  const visiblePlugins = localPlugins.filter(plugin => declaredPluginEcosystem(plugin) === ecosystem)
+  const localPluginItems = visiblePlugins.length ? [
     { type: 'separator' },
-    ...localPlugins.map(plugin => ({
+    ...visiblePlugins.map(plugin => ({
       label: plugin.name,
       preserveLabel: true,
       click: () => launchDeclaredPlugin(plugin.grant),
