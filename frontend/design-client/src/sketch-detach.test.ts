@@ -2,11 +2,12 @@ import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { componentFixture, originNode } from './component-fixtures'
 import { interfacePreference } from './interface-preference'
-import { paint } from './model'
+import { blank, node, paint } from './model'
 import { bindSketchDetachPrompt, canDetachSketchSymbols, detachSketchSymbols, type SketchDetachPrompt } from './sketch-detach'
 import { dispatchEditorCommand, resolveDesktopEditorCommand } from './editor-commands'
 import { resolveShortcut, type ShortcutKey } from './shortcut-profiles'
 import { setSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
+import { createSketchSymbol } from './sketch-symbol'
 
 const editors:Editor[] = []
 afterEach(() => { editors.splice(0).forEach(editor => editor.dispose()); interfacePreference.reset() })
@@ -52,7 +53,10 @@ test('multi-selection of Sketch instances is one undoable operation in both mode
     const result = detachSketchSymbols(editor,mode)
     expect(result?.status,editor.state.message).toBe('committed')
     expect(editor.state.selection).toEqual([ids.a,ids.b])
-    for(const id of [ids.a,ids.b]) expect(state().nodes[id].instance).toBeUndefined()
+    for(const id of [ids.a,ids.b]) {
+      expect(state().nodes[id].kind).toBe('group')
+      expect(state().nodes[id].instance).toBeUndefined()
+    }
     for(const id of keys) expect(!!state().nodes[id].instance).toBe(mode==='instance')
     editor.undo()
     expect(state()).toEqual(before)
@@ -108,6 +112,74 @@ test('Figma keeps its original detach behavior and does not register Sketch keys
   expect(state().nodes[nested].instance?.componentId).toBe(ids.iconA)
   expect(state().nodes[nested].instanceOrigin).toBeUndefined()
   expect(state().nodes[ids.a].instance).toBeUndefined()
+})
+
+test('detaching a component instance created from a vector yields a group with the same geometry, master and undo/redo (#5574)', async () => {
+  interfacePreference.set({uiMode:'sketch',locale:'zh-CN'})
+  const doc = blank('分离组件实例')
+  const rect = node('rectangle', 1214.33, 70.57, 33.44, 19.43)
+  rect.name = '矩形 4'
+  rect.fills = [paint('#3366ff')]
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children.push(rect.id)
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([rect.id])
+  const createdIds: string[] = []
+  const created = editor.change('创建组件', draft => {
+    createdIds.push(createSketchSymbol(draft, [rect.id], editor.state.page, '矩形 4', '', '组件'))
+  }, createdIds)
+  expect(created.status, editor.state.message).toBe('committed')
+  const instanceId = createdIds[0]
+  expect(editor.state.selection).toEqual([instanceId])
+  const master = Object.values(editor.state.doc.nodes).find(n => n.component)
+  const componentsPage = editor.state.doc.pages.find(p => p.name === '组件')
+  expect(master).toBeTruthy()
+  expect(componentsPage?.children).toContain(master!.id)
+  const beforeDetach = editor.state.doc
+  const instance = beforeDetach.nodes[instanceId]
+  expect(instance.kind).toBe('frame')
+
+  await dispatchEditorCommand(editor, 'detach-instance')
+  const afterDetach = editor.state.doc
+  const detached = afterDetach.nodes[instanceId]
+  expect(detached.kind).toBe('group')
+  expect(detached.instance).toBeUndefined()
+  expect(detached.component).toBeUndefined()
+  expect(detached.name).toBe(instance.name)
+  expect(detached.transform).toEqual(instance.transform)
+  expect([detached.width, detached.height]).toEqual([instance.width, instance.height])
+  expect(detached.clip).toBe(false)
+  expect(detached.fills).toEqual([])
+  expect(readSketchNodeBinding(afterDetach, detached, 'symbolID')).toBeUndefined()
+  expect(detached.children).toEqual(instance.children)
+  expect(detached.children).toHaveLength(1)
+  const inner = afterDetach.nodes[detached.children[0]]
+  expect(inner.name).toBe('矩形 4')
+  expect(inner.kind).toBe('rectangle')
+  expect(inner.fills[0].color).toBe('#3366ff')
+  expect([inner.width, inner.height]).toEqual([rect.width, rect.height])
+  expect(inner.transform).toEqual([1, 0, 0, 1, 0, 0])
+  expect(afterDetach.pages.find(p => p.id === componentsPage!.id)?.children).toContain(master!.id)
+  expect(afterDetach.nodes[master!.id].component).toBeTruthy()
+
+  editor.undo()
+  expect(editor.state.doc).toEqual(beforeDetach)
+  editor.redo()
+  expect(editor.state.doc).toEqual(afterDetach)
+  editor.undo()
+  editor.undo()
+  expect(editor.state.doc.pages).toHaveLength(1)
+  expect(editor.state.doc.pages[0].children).toEqual([rect.id])
+  expect(editor.state.doc.nodes[rect.id]).toMatchObject({
+    kind: 'rectangle', name: '矩形 4', transform: rect.transform, width: rect.width, height: rect.height, fills: rect.fills,
+  })
+  expect(Object.values(editor.state.doc.nodes).some(n => n.component || n.instance)).toBe(false)
+  editor.redo()
+  editor.redo()
+  expect(editor.state.doc.nodes[instanceId].kind).toBe('group')
+  expect(editor.state.doc.nodes[instanceId].children).toEqual([inner.id])
+  expect(editor.state.doc.nodes[master!.id].component).toBeTruthy()
 })
 
 test('converting an inner source detaches its placements and keeps the containing source',()=>{

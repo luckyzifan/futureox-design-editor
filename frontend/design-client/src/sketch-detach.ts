@@ -42,6 +42,47 @@ function clearSymbol(doc: DesignDocument, layer: DesignNode) {
     deleteSketchNodeBinding(doc,layer,key)
 }
 
+function sketchLayerFlags(doc: DesignDocument, layer: DesignNode) {
+  const raw = readSketchNodeBinding(doc, layer, 'sketchLayerFlags')
+  if (raw === undefined) return {}
+  try {
+    const flags: unknown = JSON.parse(raw)
+    if (flags && typeof flags === 'object' && !Array.isArray(flags)) return flags as Record<string, unknown>
+  } catch { return {} }
+  return {}
+}
+
+/** Sketch detaches a symbol instance into an ordinary group. A local symbol
+ * master is represented by a frame, so the instance must shed frame-only
+ * properties and background fills (which would otherwise become group tints).
+ * Imported Sketch symbol instances already carry the group kind. */
+function detachAsSketchGroup(doc: DesignDocument, layer: DesignNode) {
+  if (layer.kind === 'group') return
+  const flags = sketchLayerFlags(doc, layer)
+  const stored = flags.clippingBehavior
+  const clipping = (stored === 0 || stored === 1 || stored === 2) && (stored !== 2) === layer.clip
+    ? stored : layer.clip ? 1 : 2
+  delete layer.graphic
+  delete layer.devStatus
+  delete layer.guides
+  delete layer.strokeWeights
+  delete layer.layoutGrid
+  delete layer.layoutGrids
+  delete layer.prototypeOverflow
+  delete layer.sketchTemplate
+  if (layer.spatial) {
+    const { perspective: _perspective, preserve3d: _preserve3d, ...spatial } = layer.spatial
+    if (spatial.pose) layer.spatial = spatial
+    else delete layer.spatial
+  }
+  layer.fills = []
+  flags.clippingBehavior = clipping
+  flags.groupBehavior = 0
+  setSketchNodeBinding(doc, layer, 'sketchLayerFlags', JSON.stringify(flags))
+  layer.kind = 'group'
+  layer.clip = false
+}
+
 /** Generated layers use source metadata during layout. Once promoted, the
  * placement needs its own receipts, particularly for resizing and scale. */
 function copyLayout(doc: DesignDocument, before: DesignDocument, layer: DesignNode, source: DesignNode, instance: boolean) {
@@ -90,6 +131,7 @@ function detachPlacement(doc: DesignDocument, before: DesignDocument, id: string
   if (!root.instance || !owner) return
   detach(doc,id,before)
   clearSymbol(doc,root)
+  detachAsSketchGroup(doc,root)
   // Restore just the first surviving instance on each branch. The kernel
   // regenerates its descendants, with paths relative to their new owner.
   const reveal = (child: string, retained?: DesignNode) => {
