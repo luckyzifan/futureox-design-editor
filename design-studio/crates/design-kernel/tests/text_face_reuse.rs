@@ -44,6 +44,19 @@ fn forty_weight_rich_text_preserves_baseline_geometry_and_outlines() {
         ),
         (251.125, 135., 5, 80)
     );
+    let weights: std::collections::BTreeSet<u32> = layout
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.weight.to_bits())
+        .collect();
+    assert_eq!(weights.len(), 40);
+    assert_eq!(layout.spans.len(), 80);
+    assert!(
+        layout
+            .spans
+            .iter()
+            .all(|span| span.path.starts_with('M') && !span.outline.commands.is_empty())
+    );
     let measured = fonts.node_measure(&n, Some(n.width)).unwrap();
     assert!(measured.path.commands.is_empty());
     assert!(measured.spans.is_empty());
@@ -54,6 +67,82 @@ fn forty_weight_rich_text_preserves_baseline_geometry_and_outlines() {
         assert_eq!(a[key], b[key], "{key}");
     }
 }
+fn decoration_rects(path: &futureox_design_kernel::path::Path) -> Vec<(f64, f64, f64, f64)> {
+    use futureox_design_kernel::path::Command;
+    path.commands
+        .windows(5)
+        .filter_map(|window| {
+            let [Command::Move(a), Command::Line(b), Command::Line(c), Command::Line(d), Command::Close] =
+                window
+            else {
+                return None;
+            };
+            let xs = [a.x, b.x, c.x, d.x];
+            let ys = [a.y, b.y, c.y, d.y];
+            let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
+            let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
+            let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let on_box = xs
+                .iter()
+                .all(|x| (*x - min_x).abs() < 1e-9 || (*x - max_x).abs() < 1e-9)
+                && ys
+                    .iter()
+                    .all(|y| (*y - min_y).abs() < 1e-9 || (*y - max_y).abs() < 1e-9);
+            (on_box && max_x > min_x && max_y > min_y).then_some((
+                min_x,
+                min_y,
+                max_x - min_x,
+                max_y - min_y,
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn decoration_bars_stay_with_their_owning_spans_and_coalesce_only_within_a_span() {
+    let fonts = fonts();
+    let mixed: Node = serde_json::from_value(json!({
+        "id":"t","kind":"text","text":"HHH","fontSize":40,"width":400,"height":80,
+        "textStyle":{},
+        "textRuns":[
+            {"start":0,"end":1,"color":"#ff0000","underline":true},
+            {"start":1,"end":2,"color":"#0000ff","underline":true},
+            {"start":2,"end":3,"color":"#ff0000","underline":true}
+        ]
+    }))
+    .unwrap();
+    let layout = fonts.node_layout(&mixed, Some(mixed.width)).unwrap();
+    assert_eq!(layout.spans.len(), 3);
+    for (index, span) in layout.spans.iter().enumerate() {
+        let rects = decoration_rects(&span.outline);
+        assert_eq!(rects.len(), 1, "span {index} rects {rects:?}");
+        let glyph = &layout.glyphs[index];
+        let (x, y, width, height) = rects[0];
+        assert!((x - glyph.x).abs() < 1e-9, "span {index} x {x}");
+        assert!((width - glyph.advance).abs() < 1e-9, "span {index} width {width}");
+        assert!((y - (glyph.y + 4.)).abs() < 1e-9, "span {index} y {y}");
+        assert!((height - 2.5).abs() < 1e-9, "span {index} height {height}");
+    }
+    let same: Node = serde_json::from_value(json!({
+        "id":"t","kind":"text","text":"HH","fontSize":40,"width":400,"height":80,
+        "textStyle":{},
+        "textRuns":[{"start":0,"end":2,"color":"#ff0000","underline":true}]
+    }))
+    .unwrap();
+    let layout = fonts.node_layout(&same, Some(same.width)).unwrap();
+    assert_eq!(layout.spans.len(), 1);
+    let rects = decoration_rects(&layout.spans[0].outline);
+    assert_eq!(rects.len(), 1, "coalesced rects {rects:?}");
+    let (x, y, width, height) = rects[0];
+    let first = &layout.glyphs[0];
+    let last = &layout.glyphs[1];
+    assert!((x - first.x).abs() < 1e-9);
+    assert!((width - (last.x + last.advance - first.x)).abs() < 1e-9);
+    assert!((y - (first.y + 4.)).abs() < 1e-9);
+    assert!((height - 2.5).abs() < 1e-9);
+}
+
 #[test]
 fn each_call_observes_weight_changes_and_preserves_lazy_font_errors() {
     let fonts = fonts();

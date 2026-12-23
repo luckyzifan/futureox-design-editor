@@ -98,34 +98,59 @@ pub(super) fn bar_to_path(bar: &DecoBar) -> Path {
     )
 }
 
+/// Keep each glyph's decoration bars with the span that owns its outline. Bars
+/// coalesce only within that span, so bars never migrate to a later span that
+/// merely shares a color or link.
+pub(super) fn assign_bars(
+    glyph_bars: &mut Vec<DecoBar>,
+    output: super::OutlineOutput,
+    spans: &[super::TextSpan],
+    span_bars: &mut Vec<Vec<DecoBar>>,
+    path_bars: &mut Vec<DecoBar>,
+) {
+    if glyph_bars.is_empty() {
+        return;
+    }
+    if output == super::OutlineOutput::Geometry {
+        for bar in glyph_bars.drain(..) {
+            push_coalesced_bar(path_bars, bar);
+        }
+        return;
+    }
+    if spans.is_empty() {
+        return;
+    }
+    span_bars.resize_with(spans.len(), Vec::new);
+    let target = &mut span_bars[spans.len() - 1];
+    for bar in glyph_bars.drain(..) {
+        push_coalesced_bar(target, bar);
+    }
+}
+
 pub(super) fn flush_bars(
-    bars: Vec<DecoBar>,
     output: super::OutlineOutput,
     path: &mut Path,
-    spans: &mut Vec<super::TextSpan>,
+    spans: &mut [super::TextSpan],
+    path_bars: &mut Vec<DecoBar>,
+    span_bars: &mut [Vec<DecoBar>],
 ) {
-    for bar in bars {
-        let bar_path = bar_to_path(&bar);
-        if output != super::OutlineOutput::Spans && output != super::OutlineOutput::MotionSpans {
-            path.commands.extend(bar_path.commands.clone());
+    if output == super::OutlineOutput::Geometry {
+        for bar in path_bars.drain(..) {
+            path.commands.extend(bar_to_path(&bar).commands);
         }
-        if output != super::OutlineOutput::Geometry {
-            if let Some(span) = spans
-                .iter_mut()
-                .rev()
-                .find(|s| s.raster.is_none() && s.color == bar.color && s.link == bar.link)
+        return;
+    }
+    for (index, span) in spans.iter_mut().enumerate() {
+        let Some(bars) = span_bars.get_mut(index) else {
+            continue;
+        };
+        for bar in bars.drain(..) {
+            let bar_path = bar_to_path(&bar);
+            if output != super::OutlineOutput::Spans && output != super::OutlineOutput::MotionSpans
             {
-                span.outline.commands.extend(bar_path.commands);
-            } else {
-                spans.push(super::TextSpan {
-                    path: String::new(),
-                    color: bar.color,
-                    link: bar.link,
-                    outline: bar_path,
-                    raster: None,
-                    motion_cluster: None,
-                });
+                path.commands.extend(bar_path.commands.clone());
             }
+            span.outline.commands.extend(bar_path.commands);
         }
     }
 }
