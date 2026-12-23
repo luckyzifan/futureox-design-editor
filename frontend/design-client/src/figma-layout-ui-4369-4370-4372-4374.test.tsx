@@ -283,7 +283,10 @@ test('#4374 Figma Hug text W/H are editable and commit Fixed axis + wrap', async
   expect(height?.disabled).toBe(false)
   await enterValue('H', '48')
   expect(editor.state.doc.nodes[text.id].height).toBeCloseTo(48, 4)
-  expect(editor.state.doc.nodes[text.id].sizing).toMatchObject({ width: 'hug', height: 'fixed' })
+  expect(editor.state.doc.nodes[text.id].sizing).toMatchObject({ width: 'fixed', height: 'fixed' })
+  expect(editor.state.doc.nodes[text.id].textStyle?.wrap).toBe(true)
+  await act(async () => editor!.undo())
+  expect(editor.state.doc).toEqual(before)
 })
 
 test('#4370 multi-selected Auto Layout children expose bulk sizing, bounds, ignore layout and constraints', async () => {
