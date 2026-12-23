@@ -61,6 +61,19 @@ function largeBase(uri: string, byte: boolean, budget: number) {
   if (dims && dims[0] * dims[1] * (byte ? 4 : 16) + uri.length * 2 + 132 > budget) return dims
 }
 
+type SceneImageMemo = {
+  nodes: GpuScene['nodes']
+  byte: boolean
+  imageMips: boolean
+  limit: number
+  entries: number
+  sizes: Map<string, [number, number] | undefined>
+  largeMips?: Map<string, Set<number>>
+}
+/** Dimension hints and exact requested levels are immutable for one compiled
+ * scene images set. Warm packets reuse them instead of repeating the scan. */
+const sceneImageMemo = new WeakMap<Set<string>, SceneImageMemo>()
+
 const PNG_ROW_FALLBACK_RE = /unrotated|orientation|noninterlaced still image|expanded 8-bit or 16-bit|Invalid PNG signature|do not match the declared|High-precision bitmap requires a color-managed document/i
 function isPngRowFallbackError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : String(error)
@@ -423,7 +436,13 @@ export class SceneImageHydration {
     const variant = scene.floatCompositing || scene.colorManagement ? 'linear' : 'byte'
     const byte = variant === 'byte'
     const images = sceneIndex(scene).images
-    let largeMips: Map<string, Set<number>> | undefined
+    const imageMips = !!this.context.imageMips
+    let memo = sceneImageMemo.get(images)
+    if (!memo || memo.nodes !== scene.nodes || memo.byte !== byte || memo.imageMips !== imageMips ||
+        memo.limit !== this.cache.limit || memo.entries !== this.limits.entries) {
+      memo = { nodes: scene.nodes, byte, imageMips, limit: this.cache.limit, entries: this.limits.entries, sizes: new Map() }
+      sceneImageMemo.set(images, memo)
+    }
     const bytesPerPixel = byte ? 4 : 16
     for (const uri of images) {
       check()
@@ -432,40 +451,53 @@ export class SceneImageHydration {
       // is needed. Avoid reparsing the source header on every warm packet.
       const baseKey = planeKey(uri, byte, 0)
       if (this.cache.get(scope, baseKey) || this.attempted.has(baseKey)) continue
-      const size = sourceBitmapDimensions(uri)
+      let size: [number, number] | undefined
+      let sizeKnown = false
       let levels: Iterable<number> = [0]
-      if (size && size[0] * size[1] * bytesPerPixel + (uri.length + 2) * 2 + 128 > this.cache.limit) {
-        // One image can be used by a thumbnail and a full-size layer. Only
-        // hydrate levels specified by this packet, never an inferred neighbour.
-        if (!largeMips) {
-          largeMips = new Map()
-          let count = 0
-          const dimensions = new Map<string, [number, number] | undefined>()
-          for (const [id, kind, i] of imageUsesFor(images)) {
-            if (count >= this.limits.entries) break
-            const node = scene.nodes[id]
-            const paint = kind === 0 ? node?.fills[i] : node?.strokes[i]?.paint
-            if (!paint?.image || !persistentCandidate(paint.image) ||
-                !(this.context.imageMips || paint.sketchBitmapSampling)) continue
-            const source = paint.image
-            if (!dimensions.has(source)) {
-              if (dimensions.size >= this.limits.entries) continue
-              dimensions.set(source, source === uri ? size : largeBase(source, byte, this.cache.limit))
-            }
-            const dims = dimensions.get(source)
-            if (!dims) continue
-            try {
-              const mip = sampledImageLevel(node, paint, dims, !!this.context.imageMips)
-              if (mip <= 0) continue
-              let requested = largeMips.get(source)
-              if (!requested) largeMips.set(source, requested = new Set())
-              if (!requested.has(mip)) { requested.add(mip); count++ }
-            } catch { continue } // Authoritative sampling still validates the image.
-          }
+      const requestedFromMemo = memo.largeMips?.get(uri)
+      if (requestedFromMemo) {
+        levels = requestedFromMemo
+      } else {
+        if (memo.sizes.has(uri)) size = memo.sizes.get(uri)
+        else {
+          size = sourceBitmapDimensions(uri)
+          memo.sizes.set(uri, size)
         }
-        const requested = largeMips.get(uri)
-        if (!requested) continue
-        levels = requested
+        sizeKnown = true
+        if (size && size[0] * size[1] * bytesPerPixel + (uri.length + 2) * 2 + 128 > this.cache.limit) {
+          // One image can be used by a thumbnail and a full-size layer. Only
+          // hydrate levels specified by this packet, never an inferred neighbour.
+          if (!memo.largeMips) {
+            const discovered = new Map<string, Set<number>>()
+            let count = 0
+            const dimensions = new Map<string, [number, number] | undefined>()
+            for (const [id, kind, i] of imageUsesFor(images)) {
+              if (count >= this.limits.entries) break
+              const node = scene.nodes[id]
+              const paint = kind === 0 ? node?.fills[i] : node?.strokes[i]?.paint
+              if (!paint?.image || !persistentCandidate(paint.image) ||
+                  !(imageMips || paint.sketchBitmapSampling)) continue
+              const source = paint.image
+              if (!dimensions.has(source)) {
+                if (dimensions.size >= this.limits.entries) continue
+                dimensions.set(source, source === uri ? size : largeBase(source, byte, this.cache.limit))
+              }
+              const dims = dimensions.get(source)
+              if (!dims) continue
+              try {
+                const mip = sampledImageLevel(node, paint, dims, imageMips)
+                if (mip <= 0) continue
+                let requested = discovered.get(source)
+                if (!requested) discovered.set(source, requested = new Set())
+                if (!requested.has(mip)) { requested.add(mip); count++ }
+              } catch { continue } // Authoritative sampling still validates the image.
+            }
+            memo.largeMips = discovered
+          }
+          const requested = memo.largeMips?.get(uri)
+          if (!requested) continue
+          levels = requested
+        }
       }
       let persistentKey: string | undefined
       for (const level of levels) {
@@ -475,6 +507,14 @@ export class SceneImageHydration {
         const bytes = key.length * 2 + 128
         if (this.attempted.size >= this.limits.entries || this.readBytes >= this.limits.readBytes) return
         if (bytes > this.limits.keyBytes - this.keyBytes) continue
+        if (!sizeKnown) {
+          if (memo.sizes.has(uri)) size = memo.sizes.get(uri)
+          else {
+            size = sourceBitmapDimensions(uri)
+            memo.sizes.set(uri, size)
+          }
+          sizeKnown = true
+        }
         if (size) {
           const area = Math.ceil(size[0] / 2 ** level) * Math.ceil(size[1] / 2 ** level)
           if (area * bytesPerPixel + bytes > this.cache.limit ||

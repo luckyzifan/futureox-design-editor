@@ -14,6 +14,22 @@ import { VectorEngine, encode_png_rgba } from '../generated/design-kernel/design
 import { blank, node, paint, type DesignDocument } from '../model'
 import { defaultColorSettings } from '../color'
 
+const imageHydrationTrace = vi.hoisted(() => ({ dimensions: 0, sampled: 0 }))
+vi.mock('./image-row-source', async importOriginal => {
+  const actual = await importOriginal<typeof import('./image-row-source')>()
+  return { ...actual, sourceBitmapDimensions: (uri: string) => {
+    imageHydrationTrace.dimensions++
+    return actual.sourceBitmapDimensions(uri)
+  } }
+})
+vi.mock('./image-codecs', async importOriginal => {
+  const actual = await importOriginal<typeof import('./image-codecs')>()
+  return { ...actual, sampledImageLevel: (...args: Parameters<typeof actual.sampledImageLevel>) => {
+    imageHydrationTrace.sampled++
+    return actual.sampledImageLevel(...args)
+  } }
+})
+
 const uri = (n: number) => `data:image/png;base64,${n}`
 const record = (linear = false): DecodedImage => ({ width: 2, height: 2,
   data: linear ? new Float32Array(16).fill(0.125) : new Uint8Array(16).fill(32) })
@@ -670,4 +686,78 @@ test('uploaded hints distinguish source levels, aliases, atlas slots, adjustment
   expect(images.hasLevel(image + 'other', 2)).toBe(false)
   images.clear()
   expect(images.hasLevel(image, 2)).toBe(false)
+})
+
+test('warm large-image hydration reuses mip discovery without repeated dimensions, scans or persistence reads', async () => {
+  const bytes = new Uint8Array(33)
+  bytes.set([137, 80, 78, 71, 13, 10, 26, 10])
+  const view = new DataView(bytes.buffer)
+  view.setUint32(16, 64); view.setUint32(20, 64)
+  const image = 'data:image/png;base64,' + Buffer.from(bytes).toString('base64')
+  const packet = scene([image], true)
+  Object.assign(packet.nodes['0'], { rect: packet.extent, size: [16, 16] })
+  const cache = new DecodedImageCache(8192)
+  const context: ImageContext = { kernel: decoder(), scope: 'warm-mips', settings: 'null', imageMips: true }
+  const read = vi.fn(async (key: string) => {
+    const match = /\/mip\/(\d+)$/.exec(key)
+    const level = match ? Number(match[1]) : 0
+    const side = Math.ceil(64 / 2 ** level)
+    return { width: side, height: side, data: new Float32Array(side * side * 4) }
+  })
+  const persistence = { key: vi.fn(async () => 'warm'), read, write: vi.fn() }
+  const hydrate = () => new SceneImageHydration(cache, context, persistence, () => true).hydrate(packet)
+  imageHydrationTrace.dimensions = 0; imageHydrationTrace.sampled = 0
+  await hydrate()
+  expect(imageHydrationTrace.dimensions).toBeGreaterThan(0)
+  expect(imageHydrationTrace.sampled).toBeGreaterThan(0)
+  expect(persistence.key).toHaveBeenCalledTimes(1)
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(read.mock.calls[0][0]).toBe('warm/mip/2')
+  expect(cache.get(context.scope, 'f:L2:' + image)?.width).toBe(16)
+  imageHydrationTrace.dimensions = 0; imageHydrationTrace.sampled = 0
+  await hydrate()
+  expect(imageHydrationTrace.dimensions).toBe(0)
+  expect(imageHydrationTrace.sampled).toBe(0)
+  expect(persistence.key).toHaveBeenCalledTimes(1)
+  expect(read).toHaveBeenCalledTimes(1)
+  context.imageMips = false
+  imageHydrationTrace.dimensions = 0; imageHydrationTrace.sampled = 0
+  await hydrate()
+  expect(imageHydrationTrace.sampled).toBe(0)
+  expect(read).toHaveBeenCalledTimes(1)
+  context.imageMips = true
+  cache.clear()
+  imageHydrationTrace.dimensions = 0; imageHydrationTrace.sampled = 0
+  await hydrate()
+  expect(imageHydrationTrace.sampled).toBeGreaterThan(0)
+  expect(persistence.key).toHaveBeenCalledTimes(2)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(read.mock.calls[1][0]).toBe('warm/mip/2')
+  expect(cache.get(context.scope, 'f:L2:' + image)?.width).toBe(16)
+  imageHydrationTrace.dimensions = 0; imageHydrationTrace.sampled = 0
+  await hydrate()
+  expect(imageHydrationTrace.dimensions).toBe(0)
+  expect(imageHydrationTrace.sampled).toBe(0)
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
+test('a new owner scope never borrows another retained scope hydration records', async () => {
+  const cache = new DecodedImageCache()
+  const image = uri(1), packet = scene([image]), settings = 'null'
+  const scopeA = decodedImageScope(createDecodedImageOwner(), settings)
+  const scopeB = decodedImageScope(createDecodedImageOwner(), settings)
+  const recordA = record(), recordB = record()
+  recordB.data[0] = 99
+  let next = recordA
+  const read = vi.fn(async () => next)
+  const persistence = { key: vi.fn(async () => 'asset'), read, write: vi.fn() }
+  await new SceneImageHydration(cache, { kernel: decoder(), scope: scopeA, settings }, persistence, () => true).hydrate(packet)
+  expect(cache.get(scopeA, 'b:' + image)).toBe(recordA)
+  next = recordB
+  await new SceneImageHydration(cache, { kernel: decoder(), scope: scopeB, settings }, persistence, () => true).hydrate(packet)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(cache.get(scopeB, 'b:' + image)).toBe(recordB)
+  expect(cache.get(scopeA, 'b:' + image)).toBeUndefined()
+  cache.begin(scopeA)
+  expect(cache.get(scopeA, 'b:' + image)).toBe(recordA)
 })

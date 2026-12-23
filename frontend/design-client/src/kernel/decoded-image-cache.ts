@@ -31,46 +31,229 @@ export function validDecodedImage(value: unknown): value is DecodedImage {
     data.length === samples
 }
 
+type DecodedImageEntry = { image: DecodedImage; bytes: number; seq: number }
+type ScopeBucket = {
+  scope: string
+  reserved: number
+  scratch: Map<string, DecodedImageEntry>
+  decoded: Map<string, DecodedImageEntry>
+  heapPos: number
+}
+/** Transient derived planes are cheaper to rebuild than decoded image mips. */
+function isScratchKey(key: string) {
+  return key.startsWith('window:') || key.startsWith('grid:') ||
+    key.startsWith('straight-srgb8:') || key.startsWith('png-band:') || key.startsWith('gaussian:')
+}
+
 export class DecodedImageCache {
   private scope?: string
+  private active?: ScopeBucket
+  private buckets = new Map<string, ScopeBucket>()
+  private heap: ScopeBucket[] = []
   private reserved = 0
-  private entries = new Map<string, { image: DecodedImage; bytes: number }>()
+  private nextSeq = 0
   bytes = 0
   constructor(readonly limit = DECODED_IMAGE_CACHE_BYTES) {
     if (!Number.isSafeInteger(limit) || limit < 0) throw Error('Invalid decoded image cache budget')
   }
   begin(scope: string) {
     if (scope === this.scope) return
-    this.clear()
-    const bytes = scope.length * 2 + 128
-    if (bytes > this.limit) return
+    const existing = this.buckets.get(scope)
+    this.deactivate()
+    if (existing) {
+      if (existing.heapPos >= 0) this.heapRemove(existing)
+      this.active = existing
+      this.scope = scope
+      this.reserved = existing.reserved
+      return
+    }
+    const reserved = scope.length * 2 + 128
+    if (reserved > this.limit) return
+    while (this.bytes + reserved > this.limit) {
+      if (!this.evictInactive()) break
+    }
+    if (this.bytes + reserved > this.limit) return
+    this.active = this.createBucket(scope, reserved)
     this.scope = scope
-    this.reserved = this.bytes = bytes
+    this.reserved = reserved
   }
-  get(scope: string, key: string) {
+  get(scope: string, key: string): DecodedImage | undefined {
     if (scope !== this.scope) return
-    const entry = this.entries.get(key)
+    const bucket = this.active
+    if (!bucket) return
+    let entries = bucket.scratch
+    let entry = entries.get(key)
+    if (!entry) { entries = bucket.decoded; entry = entries.get(key) }
     if (!entry) return
-    this.entries.delete(key); this.entries.set(key, entry)
+    entries.delete(key)
+    entry.seq = ++this.nextSeq
+    entries.set(key, entry)
     return entry.image
   }
   set(scope: string, key: string, image: DecodedImage): boolean {
     if (scope !== this.scope || !validDecodedImage(image)) return false
+    const bucket = this.active
+    if (!bucket) return false
     // A short typed-array view can retain a much larger allocation.
     const bytes = image.data.buffer.byteLength + key.length * 2 + 128
-    const previous = this.entries.get(key)
-    if (previous) { this.entries.delete(key); this.bytes -= previous.bytes }
-    if (bytes > this.limit - this.reserved) return false
-    while (bytes > this.limit - this.bytes) {
-      const first = this.entries.keys().next().value!
-      this.bytes -= this.entries.get(first)!.bytes
-      this.entries.delete(first)
+    if (bytes > this.limit - bucket.reserved) return false
+    const entries = isScratchKey(key) ? bucket.scratch : bucket.decoded
+    const previous = entries.get(key)
+    if (previous) { entries.delete(key); this.bytes -= previous.bytes }
+    while (this.bytes + bytes > this.limit) {
+      if (this.evictInactive()) continue
+      const victims = bucket.scratch.size ? bucket.scratch : bucket.decoded
+      const first = victims.entries().next()
+      if (first.done) break
+      victims.delete(first.value[0])
+      this.bytes -= first.value[1].bytes
     }
-    this.entries.set(key, { image, bytes }); this.bytes += bytes
+    entries.set(key, { image, bytes, seq: ++this.nextSeq })
+    this.bytes += bytes
     return true
   }
-  clear() { this.entries.clear(); this.scope = undefined; this.reserved = this.bytes = 0 }
-  get size() { return this.entries.size }
+  clear() {
+    this.buckets.clear()
+    this.heap = []
+    this.active = undefined
+    this.scope = undefined
+    this.reserved = 0
+    this.bytes = 0
+    this.nextSeq = 0
+  }
+  get size() {
+    const bucket = this.active
+    return bucket ? bucket.scratch.size + bucket.decoded.size : 0
+  }
+  private createBucket(scope: string, reserved: number): ScopeBucket {
+    const bucket: ScopeBucket = { scope, reserved, scratch: new Map(), decoded: new Map(), heapPos: -1 }
+    this.buckets.set(scope, bucket)
+    this.bytes += reserved
+    return bucket
+  }
+  private deactivate() {
+    const active = this.active
+    if (!active) return
+    this.active = undefined
+    this.scope = undefined
+    this.reserved = 0
+    if (active.scratch.size || active.decoded.size) this.heapPush(active)
+    else this.destroyEmptyBucket(active)
+  }
+  private destroyEmptyBucket(bucket: ScopeBucket) {
+    if (bucket.heapPos >= 0) this.heapRemove(bucket)
+    if (this.buckets.get(bucket.scope) !== bucket) return
+    this.buckets.delete(bucket.scope)
+    this.bytes -= bucket.reserved
+  }
+  private oldestEntry(bucket: ScopeBucket):
+    { entries: Map<string, DecodedImageEntry>; key: string; entry: DecodedImageEntry } | undefined {
+    const scratch = bucket.scratch.entries().next()
+    const decoded = bucket.decoded.entries().next()
+    const scratchValue = scratch.done ? undefined : scratch.value
+    const decodedValue = decoded.done ? undefined : decoded.value
+    if (!scratchValue && !decodedValue) return
+    if (scratchValue && (!decodedValue || scratchValue[1].seq <= decodedValue[1].seq))
+      return { entries: bucket.scratch, key: scratchValue[0], entry: scratchValue[1] }
+    if (decodedValue) return { entries: bucket.decoded, key: decodedValue[0], entry: decodedValue[1] }
+    return
+  }
+  private evictInactive(): boolean {
+    while (this.heap.length > 0) {
+      const bucket = this.heapPop()
+      if (!bucket) continue
+      if (bucket === this.active || this.buckets.get(bucket.scope) !== bucket) continue
+      const oldest = this.oldestEntry(bucket)
+      if (!oldest) { this.destroyEmptyBucket(bucket); continue }
+      oldest.entries.delete(oldest.key)
+      this.bytes -= oldest.entry.bytes
+      if (bucket.scratch.size || bucket.decoded.size) this.heapPush(bucket)
+      else this.destroyEmptyBucket(bucket)
+      return true
+    }
+    return false
+  }
+  private bucketFrontSeq(bucket: ScopeBucket): number {
+    const scratch = bucket.scratch.entries().next()
+    const decoded = bucket.decoded.entries().next()
+    let seq = Infinity
+    if (!scratch.done) seq = scratch.value[1].seq
+    if (!decoded.done && decoded.value[1].seq < seq) seq = decoded.value[1].seq
+    return seq
+  }
+  private heapPush(bucket: ScopeBucket) {
+    if (bucket.heapPos >= 0) return
+    bucket.heapPos = this.heap.length
+    this.heap.push(bucket)
+    this.heapSiftUp(bucket.heapPos)
+  }
+  private heapPop(): ScopeBucket | undefined {
+    const root = this.heap[0]
+    if (!root) return
+    const last = this.heap.pop()
+    if (!last) return
+    root.heapPos = -1
+    if (last !== root) {
+      this.heap[0] = last
+      last.heapPos = 0
+      this.heapSiftDown(0)
+    }
+    return root
+  }
+  private heapRemove(bucket: ScopeBucket) {
+    const index = bucket.heapPos
+    if (index < 0) return
+    bucket.heapPos = -1
+    const last = this.heap.pop()
+    if (!last || last === bucket) return
+    this.heap[index] = last
+    last.heapPos = index
+    this.heapSiftDown(index)
+    this.heapSiftUp(last.heapPos)
+  }
+  private heapSiftUp(index: number) {
+    const bucket = this.heap[index]
+    if (!bucket) return
+    while (index > 0) {
+      const parentIndex = (index - 1) >> 1
+      const parent = this.heap[parentIndex]
+      if (!parent || this.bucketFrontSeq(parent) <= this.bucketFrontSeq(bucket)) break
+      this.heap[index] = parent
+      parent.heapPos = index
+      index = parentIndex
+    }
+    this.heap[index] = bucket
+    bucket.heapPos = index
+  }
+  private heapSiftDown(index: number) {
+    const length = this.heap.length
+    let current = index
+    for (;;) {
+      const left = current * 2 + 1
+      const right = left + 1
+      let smallest = current
+      const currentBucket = this.heap[smallest]
+      if (!currentBucket) return
+      if (left < length) {
+        const leftBucket = this.heap[left]
+        if (leftBucket && this.bucketFrontSeq(leftBucket) < this.bucketFrontSeq(currentBucket)) smallest = left
+      }
+      const smallestBucket = this.heap[smallest]
+      if (right < length) {
+        const rightBucket = this.heap[right]
+        if (rightBucket && smallestBucket && this.bucketFrontSeq(rightBucket) < this.bucketFrontSeq(smallestBucket)) smallest = right
+      }
+      if (smallest === current) return
+      const a = this.heap[smallest]
+      const b = this.heap[current]
+      if (!a || !b) return
+      this.heap[current] = a
+      this.heap[smallest] = b
+      a.heapPos = current
+      b.heapPos = smallest
+      current = smallest
+    }
+  }
 }
 
 export type ImageCacheMetadata<Key> = { key: Key; bytes: number; lastUsed: number }
