@@ -125,8 +125,37 @@ function fixedSizing(sizing: DesignNode['sizing']): Sizing {
   return next
 }
 
-/** Clear flow-only modes, absolute pinning and orphan ratios when a layer no
- * longer lives in an active layout parent. Returns null when already clean. */
+/** Remove grid-only child placement overrides in place. Spans fall back to
+ * defaultSizing()'s single track; explicit starts and inline alignment are
+ * deleted. Returns whether anything changed. */
+export function clearGridPlacement(sizing: Sizing): boolean {
+  let changed = false
+  if ('columnStart' in sizing) {
+    delete sizing.columnStart
+    changed = true
+  }
+  if ('rowStart' in sizing) {
+    delete sizing.rowStart
+    changed = true
+  }
+  if ('justifySelf' in sizing) {
+    delete sizing.justifySelf
+    changed = true
+  }
+  if (sizing.columnSpan !== undefined && sizing.columnSpan !== 1) {
+    sizing.columnSpan = 1
+    changed = true
+  }
+  if (sizing.rowSpan !== undefined && sizing.rowSpan !== 1) {
+    sizing.rowSpan = 1
+    changed = true
+  }
+  return changed
+}
+
+/** Clear flow-only modes, absolute pinning, orphan ratios and grid placement
+ * when a layer no longer lives in an active layout parent. Returns null when
+ * already clean. */
 export function clearNonLayoutSizing(sizing: DesignNode['sizing']): Sizing | null {
   if (!sizing) return null
   const next: Sizing = { ...sizing }
@@ -151,6 +180,7 @@ export function clearNonLayoutSizing(sizing: DesignNode['sizing']): Sizing | nul
     next.absolute = false
     changed = true
   }
+  if (clearGridPlacement(next)) changed = true
   return changed ? next : null
 }
 
@@ -178,9 +208,19 @@ export function restoreCanvasDropSizing(
     const hasLayout = !!parent?.layout && parent.layout.mode !== 'none'
     const saved = restore.get(id)
     if (!hasLayout) {
-      if (!restore.has(id)) continue
-      if (saved) node.sizing = fixedSizing(saved)
-      else delete node.sizing
+      if (!restore.has(id)) {
+        // A free canvas cannot consume grid child placement; clear any stale
+        // placement even when this layer brought no parked flow sizing.
+        if (node.sizing) {
+          const cleaned = { ...node.sizing }
+          if (clearGridPlacement(cleaned)) node.sizing = cleaned
+        }
+        continue
+      }
+      if (saved) {
+        const fixed = fixedSizing(saved)
+        node.sizing = clearNonLayoutSizing(fixed) ?? fixed
+      } else delete node.sizing
       continue
     }
     if (absoluteIds?.has(id) || node.kind === 'slice') {
