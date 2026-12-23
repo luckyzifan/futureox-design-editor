@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -8,6 +8,7 @@ import vm from 'node:vm'
 import { buildApplicationMenuTemplate, linuxCommandMenu } from '../src/app-menu-template.mjs'
 import { createLinuxDialogFacade } from '../src/linux-file-dialog.mjs'
 import { desktopText } from '../src/native-locale.mjs'
+import { registerExports } from '../src/register-exports.mjs'
 
 function fakeElectron() {
   const ipcHandlers = new Map()
@@ -375,6 +376,105 @@ test('#3700/#3466 native wrapper detection recognizes delegating Electron wrappe
     assert.equal(calls[0].title, '保存 Futureox Design 文件')
     assert.equal(electron.createdWindows.length, 0)
     assert.equal(electron.createdViews.length, 0)
+  } finally {
+    if (hadElectron) Object.defineProperty(process.versions, 'electron', { value: previousElectron, configurable: true, writable: true })
+    else delete process.versions.electron
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test('#5643 Linux multi-layer export folder picker uses the embedded app dialog instead of the native GTK folder chooser', async () => {
+  const scratch = await realpath(await mkdtemp(path.join(os.tmpdir(), 'fx-linux-multi-export-folder-')))
+  const outDir = path.join(scratch, 'multi-export-out')
+  await mkdir(outDir)
+  const hadElectron = Object.prototype.hasOwnProperty.call(process.versions, 'electron')
+  const previousElectron = process.versions.electron
+  Object.defineProperty(process.versions, 'electron', { value: '44.7.0', configurable: true, writable: true })
+  try {
+    const electron = fakeElectron()
+    const nativeCalls = { open: 0, save: 0 }
+    // Electron 44 exposes delegating wrappers around its linked dialog binding
+    // and can recreate them on each property read. The broadened wrapper
+    // detection must also cover the folder-picker (showOpenDialog) path.
+    const binding = {
+      async showOpenDialog() { nativeCalls.open += 1; return { canceled: true, filePaths: [] } },
+      async showSaveDialog() { nativeCalls.save += 1; return { canceled: true } },
+    }
+    const rawDialog = {
+      get showOpenDialog() { return async (...args) => binding.showOpenDialog(...args) },
+      get showSaveDialog() { return async (...args) => binding.showSaveDialog(...args) },
+      async showMessageBox() { return { response: 0 } },
+    }
+    assert.notEqual(rawDialog.showOpenDialog, rawDialog.showOpenDialog)
+    const facade = createLinuxDialogFacade({
+      dialog: rawDialog,
+      BrowserWindow: electron.FakeBrowserWindow,
+      WebContentsView: electron.FakeWebContentsView,
+      session: electron.session,
+      ipcMain: electron.ipcMain,
+      nativeTheme: { shouldUseDarkColors: false },
+      getLocale: () => 'zh-CN',
+      getHomeDir: () => scratch,
+      platform: 'linux',
+    })
+    assert.equal(facade.isAppDialogActive('open'), true)
+
+    const handlers = new Map()
+    const parent = electron.createParentWindow()
+    registerExports({
+      register: (name, handler) => { handlers.set(name, handler) },
+      fileDialog: facade,
+      cancelled: () => ({ status: 'cancelled', saved: false, cancelled: true }),
+      app: { getPath: () => scratch },
+      dialog: rawDialog,
+      messageBox: async () => ({ response: 0 }),
+      nativeImage: {},
+      shell: { showItemInFolder() {} },
+      currentWindow: () => parent,
+      currentLocale: () => 'zh-CN',
+    })
+
+    const pngA = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])
+    const pngB = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 4, 5, 6])
+    // Exact request sent by the multi-selection inspector's "导出 2 个图层".
+    const pending = handlers.get('save-export-folder')({
+      title: '选择导出文件夹',
+      files: [
+        { relativeName: 'Card@1x.png', bytes: pngA },
+        { relativeName: 'Badge@1x.png', bytes: pngB },
+      ],
+    })
+    await new Promise(resolve => setImmediate(resolve))
+
+    assert.equal(nativeCalls.open, 0)
+    assert.equal(nativeCalls.save, 0)
+    assert.equal(electron.createdWindows.length, 0)
+    assert.equal(electron.createdViews.length, 1)
+    const view = electron.createdViews[0]
+    assert.equal(parent.contentView.children[0], view)
+    const senderEvent = { sender: view.webContents, senderFrame: view.webContents.mainFrame }
+    const init = await electron.ipcHandlers.get('design-linux-dialog:init')(senderEvent)
+    assert.equal(init.embedded, true)
+    assert.equal(init.mode, 'open')
+    assert.equal(init.directoryOnly, true)
+    assert.equal(init.title, '选择导出文件夹')
+    assert.equal(init.buttonLabel, '选择此文件夹')
+
+    const confirmed = await electron.ipcHandlers.get('design-linux-dialog:confirm')(senderEvent, { paths: [outDir] })
+    assert.equal(confirmed.ok, true)
+    const result = await pending
+    assert.equal(result.status, 'ok')
+    assert.equal(result.saved, true)
+    assert.equal(result.count, 2)
+    assert.equal(result.directoryName, 'multi-export-out')
+    assert.deepEqual(result.files, ['Card@1x.png', 'Badge@1x.png'])
+    assert.equal('path' in result, false)
+    assert.deepEqual(new Uint8Array(await readFile(path.join(outDir, 'Card@1x.png'))), pngA)
+    assert.deepEqual(new Uint8Array(await readFile(path.join(outDir, 'Badge@1x.png'))), pngB)
+    assert.equal(parent.contentView.children.length, 0)
+    assert.equal(view.closed, 1)
+    assert.equal(nativeCalls.open, 0)
+    assert.equal(nativeCalls.save, 0)
   } finally {
     if (hadElectron) Object.defineProperty(process.versions, 'electron', { value: previousElectron, configurable: true, writable: true })
     else delete process.versions.electron
