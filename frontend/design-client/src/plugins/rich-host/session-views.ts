@@ -1,6 +1,7 @@
 import { textAutoResizeOf, axisSizing } from './session-compiler'
 import { rotationOf } from './figma-geometry'
 import { variableValue as resolveVariableValue } from '../../design-system'
+import { materializePaintStyleStrokes } from '../../shared-style-apply'
 import { apply, bounds, worldMatrix } from '../../geometry'
 import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-node-bindings'
 import { defaultTextStyle, uid, type DesignDocument, type DesignNode, type Effect, type LayoutGrid, type Matrix, type Paint, type Stroke, type TextStyle } from '../../model'
@@ -142,7 +143,33 @@ export function createSessionViews(context: SessionViewContext) {
     const textFont = node.kind === 'text' ? textNodeFontName(node, { familyOf }) : null
     const align = (value: string | undefined, fallback: string) => ALIGN_TO_FIGMA[value || ''] || fallback
     const prefs = workingPreview.get(id)?.strokePrefs ?? committedStrokePrefs.get(id)
-    const firstStroke = node.strokes[0]
+    // Paint-only style writes can be pending in the plugin draft when read back.
+    // Reuse the established style materializer for ordinary local consumers so
+    // an empty stroke collection or stale palette is never presented as current.
+    const style = node.styleRefs?.strokes ? doc.designSystem?.styles[node.styleRefs.strokes] : undefined
+    let visibleStrokes = node.strokes
+    const styleBindings = Object.entries(style?.bindings ?? {})
+    const colorOnly = styleBindings.every(([path]) => /^fills\.\d+\.color$/.test(path))
+    if (style?.kind === 'paint' && !style.strokes?.length && colorOnly &&
+        !node.instance && !node.instanceOrigin && !Object.keys(node.bindings ?? {}).some(key => key.startsWith('strokes.'))) {
+      const projected = { ...node }
+      if (materializePaintStyleStrokes(projected, style)) {
+        // Palette color aliases use the consumer's inherited modes, not the
+        // style authoring default. The kernel remaps fills.i.color to
+        // strokes.i.paint.color; keep the same mapping in the guest snapshot.
+        if (styleBindings.length && doc.designSystem) {
+          const modes = consumerModes(doc, id, parents)
+          for (const [path, variable] of styleBindings) {
+            const target = projected.strokes[Number(path.split('.')[1])]?.paint
+            if (!target) continue
+            const value = resolveVariableValue(doc.designSystem, variable, modes)
+            if (typeof value === 'string') target.color = value
+          }
+        }
+        visibleStrokes = projected.strokes
+      }
+    }
+    const firstStroke = visibleStrokes[0]
     const parentNode = parentId && parentId !== pageId ? doc.nodes[parentId] : undefined
     const parentVertical = parentNode?.layout?.mode === 'vertical'
     const storedPluginData = context.pluginStoreDirty ? context.pluginStore : readPluginData(doc)
@@ -243,7 +270,7 @@ export function createSessionViews(context: SessionViewContext) {
       absoluteBoundingBox: absoluteBox(id, node, doc, absolute),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL', isMask: node.mask, maskType: figmaMaskType(node),
       fills, ...(supportsBackgrounds(type) ? { backgrounds: fills } : {}),
-      strokes: node.strokes.map((item, index) => {
+      strokes: visibleStrokes.map((item, index) => {
         const paint = toFigmaFills([boundPaintView(doc, node, item.paint, `strokes.${index}.paint`, modes)], images, imageUrls, id, figmaDocumentColorSpace(doc))[0]
         const color = node.bindings?.[`strokes.${index}.paint.color`]
         const opacity = node.bindings?.[`strokes.${index}.paint.opacity`]
