@@ -3740,7 +3740,10 @@ fn apply_uniform_scale_overrides(
                 let mut s = (**style).clone();
                 s.letter_spacing = clamp(s.letter_spacing * factor, -1000., 1000.);
                 s.paragraph_spacing = clamp(s.paragraph_spacing * factor, 0., 10000.);
-                s.paragraph_indent = clamp(s.paragraph_indent * factor, 0., 10000.);
+                s.paragraph_indent = clamp(s.paragraph_indent * factor, -10000., 10000.);
+                if let Some(list_spacing) = s.list_spacing {
+                    s.list_spacing = Some(clamp(list_spacing * factor, 0., 10000.));
+                }
                 if let Some(px) = s.line_height_pixels {
                     s.line_height_pixels = Some(clamp(px * factor, 0.1, 40960.));
                 }
@@ -3754,6 +3757,20 @@ fn apply_uniform_scale_overrides(
                     }
                     if let Some(ls) = r.letter_spacing {
                         r.letter_spacing = Some(clamp(ls * factor, -1000., 1000.));
+                    }
+                    if let Some(p) = &mut r.paragraph {
+                        p.minimum_line_height = clamp(p.minimum_line_height * factor, 0., 10000.);
+                        p.maximum_line_height = if p.maximum_line_height == 0. {
+                            0.
+                        } else {
+                            clamp(
+                                p.maximum_line_height * factor,
+                                p.minimum_line_height,
+                                10000.,
+                            )
+                        };
+                        p.spacing = clamp(p.spacing * factor, 0., 10000.);
+                        p.indent = clamp(p.indent * factor, -10000., 10000.);
                     }
                 }
                 entry.insert("textRuns".into(), serde_json::to_value(runs).unwrap());

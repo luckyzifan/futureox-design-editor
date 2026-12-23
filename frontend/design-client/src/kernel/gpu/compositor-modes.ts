@@ -1,5 +1,6 @@
 import type { GpuScene } from './types'
 import { evaluatedGlass } from '../render-dependency'
+import { isImmutablePacketNodeTable } from './scene-packet'
 
 /** Shader specialization removes unreachable dispatch branches; it never changes the numeric program. */
 export const baseCompositorModes=[1,2,12,15,19,21,23,24,25,26,27,28,29,30]
@@ -12,8 +13,25 @@ export const SKETCH_LAYER_GAUSSIAN_MODE = 98
 export const constantCompositorModes = [...new Set([
   ...baseCompositorModes, 0, 3, 5, 6, 7, 8, 9, 10, 11, 17, 18, 20, 33, 34, 46, 60, 61, 62, 63, 64, 65, 66, 67, SKETCH_LAYER_GAUSSIAN_MODE,
 ])].sort((a, b) => a - b)
+const immutableModeCache = new WeakMap<GpuScene['nodes'], Map<string, Set<number>>>()
 export function compositorModes(scene: GpuScene) {
-  return modesForNodes(scene, Object.values(scene.nodes))
+  if (!isImmutablePacketNodeTable(scene.nodes)) return modesForNodes(scene, Object.values(scene.nodes))
+  const key = [
+    scene.coherentSamples ? 1 : 0, scene.resolve ? 1 : 0, scene.presentation ? 1 : 0,
+    scene.shadowSpreadPaths && Object.keys(scene.shadowSpreadPaths).length > 0 ? 1 : 0,
+    scene.floatCompositing ? 1 : 0,
+    scene.integratedBlur === true ? 1 : scene.integratedBlur === false ? 2 : 0,
+    scene.colorManagement ? 1 : 0,
+  ].join('')
+  let modesByKey = immutableModeCache.get(scene.nodes)
+  if (!modesByKey) immutableModeCache.set(scene.nodes, modesByKey = new Map())
+  let modes = modesByKey.get(key)
+  if (!modes) {
+    modes = modesForNodes(scene, Object.values(scene.nodes))
+    modesByKey.set(key, modes)
+    if (modesByKey.size > 64) modesByKey.delete(modesByKey.keys().next().value!)
+  }
+  return new Set(modes)
 }
 
 /** The mode scan already visits the node list. Neither empty nor singleton

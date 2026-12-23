@@ -1434,9 +1434,12 @@ pub(super) fn sketch_blur_value(e: &Effect, settings: ColorSettings) -> Value {
         .unwrap_or([0.5, 0.5]);
     let exported_radius = if let Some(z) = e.zoom_blur {
         z.amount
-    } else if e.kind == "blur" || (e.kind == "background-blur" && !e.sketch_backdrop) {
-        // Generic Figma/CSS `blur` and non-Sketch `background-blur` define
-        // `radius = 2 * sigma`, whereas Sketch's blur radius equals `sigma` (#4659).
+    } else if e.kind == "blur"
+        || matches!(e.kind.as_str(), "background-blur" | "glass") && !e.sketch_backdrop
+    {
+        // Generic Figma/CSS `blur` and non-Sketch `background-blur`/`glass`
+        // define `radius = 2 * sigma`, whereas Sketch's blur radius equals
+        // `sigma` (#4659).
         e.radius.max(0.) * 0.5
     } else {
         e.radius.max(0.)
@@ -1481,6 +1484,18 @@ pub(super) fn sketch_blur_value(e: &Effect, settings: ColorSettings) -> Value {
         if e.gradient_blur.is_some() {
             value["isProgressive"] = json!(true);
         }
+    } else if e.kind == "glass" {
+        // A legacy frost-glass effect samples the backdrop, not its own layer.
+        // Keep it a backdrop glass with neutral optics instead of emitting a
+        // foreground Gaussian blur (type 0).
+        value["type"] = json!(4);
+        value["glassMaterial"] = json!("clear");
+        value["isCustomGlass"] = json!(false);
+        value["depth"] = json!(0.);
+        value["distortion"] = json!(0.);
+        value["chromaticAberrationMultiplier"] = json!(0.);
+        value["lightIntensity"] = json!(0.);
+        value["skipLightingEffects"] = json!(true);
     }
     value
 }
@@ -1999,6 +2014,62 @@ mod tests {
             assert!(blur_out.get("tintColor").is_none(), "modern={modern}");
             assert!(blur_out.get("isTintedGlass").is_none(), "modern={modern}");
         }
+    }
+
+    #[test]
+    fn non_sketch_glass_exports_as_halved_backdrop_glass() {
+        let mut modern = glass_doc(
+            GlassParameters {
+                bevel_size: None,
+                splay: None,
+                material: Some("clear".into()),
+                tint_color: None,
+                depth: 8.,
+                refraction: 0.5,
+                dispersion: 0.,
+                light_angle: 45.,
+                light_intensity: 0.5,
+            },
+            8.,
+        );
+        modern.nodes.get_mut("glass-1").unwrap().effects[0].sketch_backdrop = false;
+        let exported = export_sketch(&modern).unwrap();
+        let files = read_zip(&exported).unwrap();
+        let page_key = files.keys().find(|key| key.starts_with("pages/")).unwrap();
+        let page: Value = serde_json::from_slice(&files[page_key]).unwrap();
+        let blur = &page["layers"][0]["style"]["blur"];
+        assert_eq!(blur["type"], json!(4));
+        assert_eq!(blur["radius"], json!(4.));
+
+        let mut legacy = glass_doc(
+            GlassParameters {
+                bevel_size: None,
+                splay: None,
+                material: Some("clear".into()),
+                tint_color: None,
+                depth: 0.,
+                refraction: 0.,
+                dispersion: 0.,
+                light_angle: 45.,
+                light_intensity: 0.,
+            },
+            4.,
+        );
+        let effect = &mut legacy.nodes.get_mut("glass-1").unwrap().effects[0];
+        effect.glass = None;
+        effect.sketch_backdrop = false;
+        effect.amount = 0.;
+        effect.opacity = 0.;
+        let exported = export_sketch(&legacy).unwrap();
+        let files = read_zip(&exported).unwrap();
+        let page_key = files.keys().find(|key| key.starts_with("pages/")).unwrap();
+        let page: Value = serde_json::from_slice(&files[page_key]).unwrap();
+        let blur = &page["layers"][0]["style"]["blur"];
+        assert_eq!(blur["type"], json!(4));
+        assert_eq!(blur["radius"], json!(2.));
+        assert_eq!(blur["glassMaterial"], json!("clear"));
+        assert_eq!(blur["distortion"], json!(0.));
+        assert_eq!(blur["skipLightingEffects"], json!(true));
     }
 
     #[test]

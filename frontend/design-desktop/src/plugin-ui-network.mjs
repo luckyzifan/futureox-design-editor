@@ -353,7 +353,7 @@ function fetchPublicHttps(request, address, family, signal, open, { requireCors 
       const status = response.statusCode ?? 0
       const cors = response.headers['access-control-allow-origin']
       const encoding = response.headers['content-encoding']
-      const redirect = status >= 300 && status < 400
+      const redirect = status === 301 || status === 302 || status === 303 || status === 307 || status === 308
       const publicResponse = !requireCors || cors === '*' || cors === 'null'
       if (redirect && allowRedirect) {
         if (requireCors && !publicResponse) {

@@ -138,6 +138,9 @@ fn candidates(system: &DesignSystem, space: ColorSpace) -> Vec<Candidate> {
             }
         }
     }
+    if out.is_empty() {
+        return out;
+    }
     // If a swatch record stored only its primary light color while bound layers
     // carry an unambiguous matching MSAdaptableColor payload, admit the pair.
     if let Some(metadata) = system

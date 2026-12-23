@@ -49,32 +49,66 @@ function sourceAllowsOverrides(document: DesignDocument, source: DesignNode): bo
   }
 }
 
+type SourceInventory = ReturnType<typeof sketchSourceOverrideInventory>
+type SourceInventoryRow = NonNullable<SourceInventory>['rows'][number]
+type InventoryMatch = { order: number; row: SourceInventoryRow }
+type OverrideResolutionContext = {
+  allows: boolean
+  inventory: SourceInventory
+  byKey: Map<string, InventoryMatch>
+  byLeaf: Map<string, InventoryMatch>
+  disabled: Map<string, Set<string>>
+}
+
+function createOverrideResolutionContext(document: DesignDocument, source: DesignNode): OverrideResolutionContext {
+  const inventory = sketchSourceOverrideInventory(document, source)
+  const byKey = new Map<string, InventoryMatch>()
+  const byLeaf = new Map<string, InventoryMatch>()
+  if (inventory) inventory.rows.forEach((row, order) => {
+    const key = `${row.field}\0${row.targetKey}`
+    if (!byKey.has(key)) byKey.set(key, { order, row })
+    const slash = row.targetKey.lastIndexOf('/')
+    if (slash >= 0) {
+      const leaf = `${row.field}\0${row.targetKey.slice(slash + 1)}`
+      if (!byLeaf.has(leaf)) byLeaf.set(leaf, { order, row })
+    }
+  })
+  return {
+    allows: sourceAllowsOverrides(document, source),
+    inventory, byKey, byLeaf, disabled: new Map(),
+  }
+}
+
 function resolveInventoryEntryForSource(
   document: DesignDocument,
   source: DesignNode,
+  context: OverrideResolutionContext,
   sourceNodeId: string,
   field: 'stringValue' | 'symbolID' | 'image',
   keyPath: string,
 ): { id: string; path: string; editable: boolean } {
-  const allows = sourceAllowsOverrides(document, source)
-  const disabled = sketchSourceDisabledFields(document, source, sourceNodeId)
-  const inventory = sketchSourceOverrideInventory(document, source)
-  if (inventory) {
-    const byKey = inventory.rows.find(row => row.field === field && (row.targetKey === keyPath || row.targetKey === sourceNodeId))
+  let disabled = context.disabled.get(sourceNodeId)
+  if (!disabled) {
+    disabled = sketchSourceDisabledFields(document, source, sourceNodeId)
+    context.disabled.set(sourceNodeId, disabled)
+  }
+  if (context.inventory) {
+    const first = context.byKey.get(`${field}\0${keyPath}`)
+    const second = context.byKey.get(`${field}\0${sourceNodeId}`)
+    const byKey = first && second ? (first.order <= second.order ? first : second) : first ?? second
     if (byKey) {
       return {
-        id: inventory.entries[byKey.at].overrideName,
-        path: byKey.targetKey,
-        editable: allows && byKey.enabled && !disabled.has(field),
+        id: context.inventory.entries[byKey.row.at].overrideName,
+        path: byKey.row.targetKey,
+        editable: context.allows && byKey.row.enabled && !disabled.has(field),
       }
     }
-    const suffix = `/${sourceNodeId}`
-    const byLeaf = inventory.rows.find(row => row.field === field && row.targetKey.endsWith(suffix))
+    const byLeaf = context.byLeaf.get(`${field}\0${sourceNodeId}`)
     if (byLeaf) {
       return {
-        id: inventory.entries[byLeaf.at].overrideName,
-        path: byLeaf.targetKey,
-        editable: allows && byLeaf.enabled && !disabled.has(field),
+        id: context.inventory.entries[byLeaf.row.at].overrideName,
+        path: byLeaf.row.targetKey,
+        editable: context.allows && byLeaf.row.enabled && !disabled.has(field),
       }
     }
   }
@@ -82,7 +116,7 @@ function resolveInventoryEntryForSource(
   return {
     id: `${path}_${field}`,
     path,
-    editable: allows && !disabled.has(field),
+    editable: context.allows && !disabled.has(field),
   }
 }
 
@@ -95,6 +129,7 @@ export function listSketchInstanceOverrides(document: DesignDocument, instanceId
   const source = document.nodes[instanceNode.instance.componentId]
   if (!source?.component) return []
   const props = effectiveComponentProperties(document, source.id)
+  const resolution = createOverrideResolutionContext(document, source)
   const rows: SketchInstanceOverrideRow[] = []
   const seenIds = new Set<string>()
 
@@ -109,7 +144,7 @@ export function listSketchInstanceOverrides(document: DesignDocument, instanceId
       const keyPath = origin.key || sourceId
       const pushRow = (field: 'stringValue' | 'symbolID' | 'image', value: string, isDefault: boolean) => {
         if (rows.length >= MAX_INSTANCE_OVERRIDES) return
-        const resolved = resolveInventoryEntryForSource(document, source, sourceId, field, keyPath)
+        const resolved = resolveInventoryEntryForSource(document, source, resolution, sourceId, field, keyPath)
         if (seenIds.has(resolved.id)) return
         seenIds.add(resolved.id)
         rows.push({

@@ -265,6 +265,11 @@ export type PluginFetch = (input: string, init: { method: string; headers: Recor
 
 export const PLUGIN_FETCH_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'])
 
+const FETCH_HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
+const FORBIDDEN_FETCH_HEADERS = new Set([
+  'cookie', 'host', 'content-length', 'connection', 'transfer-encoding', 'upgrade', 'origin', 'referer',
+])
+
 export function pluginFetchHeaders(value: unknown): Record<string, string> {
   if (value == null) return {}
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('fetch headers must be an object')
@@ -272,8 +277,9 @@ export function pluginFetchHeaders(value: unknown): Record<string, string> {
   for (const [name, header] of Object.entries(value as Record<string, unknown>)) {
     if (Object.keys(headers).length >= 20) throw new Error('fetch allows at most 20 headers')
     const key = name.toLowerCase()
-    if (['cookie', 'host', 'content-length', 'connection'].includes(key)) continue
-    if (typeof header !== 'string' || header.length > 4000 || /[\r\n]/.test(header) || /[\r\n]/.test(name)) throw new Error('fetch header is invalid')
+    if (!FETCH_HEADER_NAME.test(name)) throw new Error('fetch header is invalid')
+    if (FORBIDDEN_FETCH_HEADERS.has(key) || ['__proto__', 'constructor', 'prototype'].includes(key)) continue
+    if (typeof header !== 'string' || header.length > 4000 || /[\u0000-\u001f\u007f]/.test(header)) throw new Error('fetch header is invalid')
     headers[key] = header
   }
   return headers

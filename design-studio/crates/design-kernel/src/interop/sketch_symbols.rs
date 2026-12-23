@@ -1183,7 +1183,15 @@ pub(super) fn supports_scaled_corners(doc: &Document, master: &Node, scale: f64)
 /// The low-level archival importer intentionally retains native spellings.
 pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
     let mut symbols = BTreeMap::<String, String>::new();
+    let mut has_instances = false;
+    let mut has_malformed_overrides = false;
     for node in document.nodes.values_mut() {
+        if node.instance.is_some() {
+            has_instances = true;
+        }
+        if node.bindings.contains_key("sketchMalformedOverrides") {
+            has_malformed_overrides = true;
+        }
         if let Some(symbol) = node.bindings.get("symbolID") {
             if symbols
                 .insert(symbol.to_ascii_uppercase(), node.id.clone())
@@ -1205,6 +1213,12 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
             ));
         }
         symbols.insert(key, node.id.clone());
+    }
+    if symbols.is_empty() && !has_instances && !has_malformed_overrides {
+        if let Some(system) = document.design_system.as_mut() {
+            system.sketch_containers.remove("sketchCheckedLibraries");
+        }
+        return Ok(Vec::new());
     }
     let library_context = format!(
         "{}{}",

@@ -178,18 +178,37 @@ fn resource_cut(document: &Document, id: &str) -> Option<Cut> {
         .and_then(postscript_cut)
 }
 
-fn document_mentions_abeezee(document: &Document) -> bool {
-    document.nodes.values().any(|node| {
+fn abeezee_source_status(document: &Document) -> (bool, bool) {
+    let mut mentioned = false;
+    let mut unembedded = false;
+    for node in document.nodes.values() {
         if node.kind != "text" {
-            return false;
+            continue;
         }
         let source = source_fonts(document, &node.id);
         if source.style.as_deref().is_some_and(mentions)
             || source.runs.iter().any(|(_, name)| mentions(name))
         {
-            return true;
+            mentioned = true;
+            break;
         }
-        node.text_style
+        let style_missing = source.style.is_some()
+            && node
+                .text_style
+                .as_ref()
+                .is_some_and(|style| style.font_id == "default");
+        let run_missing = source.runs.iter().any(|(index, _)| {
+            node.text_runs
+                .get(*index)
+                .and_then(|run| run.font_id.as_deref())
+                .unwrap_or("default")
+                == "default"
+        });
+        if style_missing || run_missing {
+            unembedded = true;
+        }
+        if node
+            .text_style
             .as_ref()
             .is_some_and(|style| font_label_matches(document, &style.font_id))
             || node
@@ -197,7 +216,12 @@ fn document_mentions_abeezee(document: &Document) -> bool {
                 .iter()
                 .filter_map(|run| run.font_id.as_deref())
                 .any(|id| font_label_matches(document, id))
-    })
+        {
+            mentioned = true;
+            break;
+        }
+    }
+    (mentioned, unembedded)
 }
 
 struct PinnedFace {
@@ -332,11 +356,12 @@ pub(crate) fn exported_absent_face(
 }
 
 pub(crate) fn pin_imported_faces(document: &mut Document) -> PinnedAbeezee {
-    if !document_mentions_abeezee(document) {
+    let (mentioned, unembedded_remain) = abeezee_source_status(document);
+    if !mentioned {
         return PinnedAbeezee {
             warnings: Vec::new(),
             changed: Vec::new(),
-            unembedded_remain: unembedded_source_remains(document),
+            unembedded_remain,
         };
     }
     let mut warnings = BTreeSet::new();

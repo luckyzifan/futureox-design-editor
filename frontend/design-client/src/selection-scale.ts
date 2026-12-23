@@ -17,7 +17,18 @@ export function selectionScaleFrame(doc: DesignDocument, page: string, ids: stri
     const n = doc.nodes[ids[0]], box = selectionLocalBounds(doc,n.id), basis = worldMatrix(doc, n.id, parents)
     return { box, basis, width: box.width * Math.hypot(basis[0], basis[1]), height: box.height * Math.hypot(basis[2], basis[3]) }
   }
-  const selected = new Set(ids), box = unionBounds(scene(doc, page).filter(e => selected.has(e.id)).map(e => e.bounds))
+  const selected = new Set(ids), parentMap = parents ?? allParents(doc), roots = new Set<string>()
+  let complete = true
+  for (const id of ids) {
+    if (!doc.nodes[id]) continue
+    let at = id, parent = parentMap.get(at)
+    const seen = new Set<string>()
+    while (parent && doc.nodes[parent] && !seen.has(parent)) { seen.add(parent); at = parent; parent = parentMap.get(at) }
+    if (parent !== page) { complete = false; break }
+    roots.add(at)
+  }
+  const entries = complete ? scene(doc, page, roots) : scene(doc, page)
+  const box = unionBounds(entries.filter(e => selected.has(e.id)).map(e => e.bounds))
   return { box, basis: [1, 0, 0, 1, 0, 0], width: box.width, height: box.height }
 }
 export function scaleAnchor(frame: ScaleFrame, anchor: number): Point {
@@ -494,7 +505,7 @@ export function prepareSelectionScaleBake(doc: DesignDocument, pageId: string, s
     if (!nested) ids.push(id)
   }
   try {
-    const frame = selectionScaleFrame(doc, pageId, ids)
+    const frame = selectionScaleFrame(doc, pageId, ids, parents)
     if (![frame.box.x, frame.box.y, frame.width, frame.height].every(Number.isFinite))
       rejectScale('geometry_unavailable', 'Scale bounds must be finite')
     const patches = scaleSubtreePatches(doc, ids, factor, scaleAnchor(frame, anchor))
@@ -552,7 +563,7 @@ export function prepareSelectionScale(doc: DesignDocument, pageId: string, selec
       rejectScale('auto_layout_position', 'Scale of auto-layout flow children requires a layout-aware command')
   }
   try {
-    const frame = selectionScaleFrame(doc, pageId, ids)
+    const frame = selectionScaleFrame(doc, pageId, ids, parents)
     if (![frame.box.x, frame.box.y, frame.width, frame.height].every(Number.isFinite))
       rejectScale('geometry_unavailable', 'Scale bounds must be finite')
     const transforms = scaleSelectionTransforms(doc, ids, factor, scaleAnchor(frame, anchor))

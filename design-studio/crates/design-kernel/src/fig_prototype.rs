@@ -61,6 +61,22 @@ pub fn install_fig_prototype(
     records: &BTreeMap<String, Value>,
 ) -> FigPrototypeInstall {
     let mut notes = Vec::new();
+    let has_prototype_data = records.values().any(|record| {
+        record.get("flowStartingPoints").is_some()
+            || record.get("prototypeStartingPoint").is_some()
+            || record.get("prototypeStartNodeID").is_some()
+            || record.get("prototypeInteractions").is_some()
+            || record.get("prototypeDevice").is_some()
+            || record.get("overlayPositionType").is_some()
+            || record.get("overlayBackgroundInteraction").is_some()
+            || record.get("overlayBackgroundAppearance").is_some()
+    });
+    if !has_prototype_data {
+        return FigPrototypeInstall {
+            schema_floor: 1,
+            notes,
+        };
+    }
     let mut alias = BTreeMap::new();
     for (id, record) in records {
         alias.insert(id.clone(), id.clone());
@@ -218,6 +234,12 @@ pub fn install_fig_prototype(
         }
     }
     for (id, record) in records {
+        if record.get("overlayPositionType").is_none()
+            && record.get("overlayBackgroundInteraction").is_none()
+            && record.get("overlayBackgroundAppearance").is_none()
+        {
+            continue;
+        }
         if let Some(node) = doc.nodes.get_mut(id).filter(|n| n.kind == "frame") {
             let fields = fig_overlay_frame_fields(record);
             if !fields.is_empty() {
@@ -299,6 +321,17 @@ pub(crate) fn install_fig_prototype_overrides(
     doc: &mut Document,
     records: &BTreeMap<String, Value>,
 ) -> Vec<String> {
+    let has_overrides = doc.nodes.values().any(|node| {
+        node.instance.as_ref().is_some_and(|instance| {
+            instance
+                .overrides
+                .values()
+                .any(|fields| fields.get("prototypeInteractions").is_some())
+        })
+    });
+    if !has_overrides {
+        return Vec::new();
+    }
     let mut notes = Vec::new();
     let mut alias = BTreeMap::new();
     for (id, record) in records {

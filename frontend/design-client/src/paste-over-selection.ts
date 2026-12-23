@@ -24,12 +24,15 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
   const parents = allParents(before), unique = [...new Set(selection)]
   if (!unique.length) throw Error('请选择覆盖粘贴的目标图层')
   if (unique.length > MAX_TARGETS) throw Error(`一次覆盖粘贴最多支持 ${MAX_TARGETS} 个目标`)
+  const paths = new Map<string, string[]>()
   for (const id of unique) {
     const path = interactivePath(before, pageId, id, false, parents)
     if (!path.length) throw Error('粘贴目标包含隐藏、锁定或无效图层')
     if (path.slice(0, -1).some(id => before.nodes[id].instance || before.nodes[id].instanceOrigin)) throw Error('不能向组件实例内部粘贴新结构')
+    paths.set(id, path)
   }
-  const targets = unique.filter(id => !interactivePath(before, pageId, id, false, parents).slice(0, -1).some(parent => unique.includes(parent)))
+  const uniqueSet = new Set(unique)
+  const targets = unique.filter(id => !paths.get(id)!.slice(0, -1).some(parent => uniqueSet.has(parent)))
   // Figma paste-over expands to every outer selected target, as Sketch does.
   if (targets.length > MAX_TARGETS) throw Error(`一次覆盖粘贴最多支持 ${MAX_TARGETS} 个目标`)
   const bytes = utf8ByteLength(serialized)
@@ -112,13 +115,19 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
           if (sizing) n.sizing = sizing
         }
       }
-      page.children = page.children.filter(id => !output.includes(id))
+      const removedAt = page.children.length - output.length
+      if (removedAt >= 0 && output.every((id, index) => page.children[removedAt + index] === id))
+        page.children.splice(removedAt)
+      else {
+        const outputSet = new Set(output)
+        page.children = page.children.filter(id => !outputSet.has(id))
+      }
       const siblings = parent ? d.nodes[destination].children : page.children
       if (pasteIntoFrame) siblings.push(...output)
       else siblings.splice(siblings.indexOf(target) + 1, 0, ...output)
       inserted.push(...output)
-      assertDocumentStructure(Object.keys(d.nodes).length, d.pages.length)
     }
+    assertDocumentStructure(Object.keys(d.nodes).length, d.pages.length)
     if (!d.colorManagement) sanitizeDocumentColorsForUnmanaged(d, false)
   }) as DesignDocument
   // Includes schema/resource/reference/depth validation before the first write.

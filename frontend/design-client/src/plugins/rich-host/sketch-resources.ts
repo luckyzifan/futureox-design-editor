@@ -153,22 +153,33 @@ export function createSketchDebugSourceMapBudget() {
   }
 }
 
+type ResourceBudget = { count: number; bytes: number; images: number }
+const resourceBudgets = new WeakMap<Map<string, Uint8Array>, ResourceBudget>()
+const IMAGE_RESOURCE_NAME = /\.(?:png|jpe?g|webp|pdf)$/i
+
 /** Bound raw bytes before reading any additional resource. The package loader
  * already enforces the same aggregate file/byte budget as plugin archives. */
 export function admitSketchBundleResource(resources: Map<string, Uint8Array>, name: string, size: number) {
   if (resources.has(name)) throw new PluginApiError('invalid_plugin', 'Sketch plugin has duplicate bundled resource names')
-  let used = 0, images = 0
-  const image = /\.(?:png|jpe?g|webp|pdf)$/i
-  for (const [key, data] of resources) {
-    used += data.byteLength
-    if (image.test(key)) images++
+  let budget = resourceBudgets.get(resources)
+  if (!budget || budget.count !== resources.size) {
+    let bytes = 0, images = 0
+    for (const [key, data] of resources) {
+      bytes += data.byteLength
+      if (IMAGE_RESOURCE_NAME.test(key)) images++
+    }
+    budget = { count: resources.size, bytes, images }
+    resourceBudgets.set(resources, budget)
   }
   if (!Number.isSafeInteger(size) || size <= 0 || size > PLUGIN_LIMITS.imageBytes ||
-      resources.size >= PLUGIN_LIMITS.zipEntries || (image.test(name) && images >= 32) ||
-      used + size > 2 * 1024 * 1024) {
+      resources.size >= PLUGIN_LIMITS.zipEntries || (IMAGE_RESOURCE_NAME.test(name) && budget.images >= 32) ||
+      budget.bytes + size > 2 * 1024 * 1024) {
     throw new PluginApiError('plugin_limit',
       `Sketch plugin resources are limited to 32 images and 2 MiB total`)
   }
+  budget.count += 1
+  budget.bytes += size
+  if (IMAGE_RESOURCE_NAME.test(name)) budget.images += 1
 }
 
 export function sketchResourcePath(name: string) {

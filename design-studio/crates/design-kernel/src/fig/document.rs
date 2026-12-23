@@ -1177,6 +1177,14 @@ fn scale_opacity_numbers(variable: &mut Variable) {
 }
 
 fn normalize_imported_opacity(doc: &mut Document) {
+    if doc.design_system.as_ref().is_none_or(|system| {
+        system
+            .variables
+            .values()
+            .all(|variable| variable.kind != "number")
+    }) {
+        return;
+    }
     enum Site {
         Node {
             node_id: String,
@@ -2577,24 +2585,38 @@ pub(super) fn write_receipt(
 }
 
 fn bounded_variables(tree: &Value) -> Option<Value> {
-    let mut map = Map::new();
+    const LIMIT: usize = 256 * 1024;
+    let mut total = 2usize;
+    let mut entries = Vec::new();
     for key in [
         "variables",
         "variableCollections",
         "variableSets",
         "variableModes",
     ] {
-        if let Some(value) = tree.get(key) {
-            map.insert(key.into(), value.clone());
+        let Some(value) = tree.get(key) else {
+            continue;
+        };
+        let Ok(encoded) = serde_json::to_vec(value) else {
+            return Some(serde_json::json!({"omitted": true}));
+        };
+        total = total
+            .saturating_add(if entries.is_empty() { 0 } else { 1 })
+            .saturating_add(key.len() + 3)
+            .saturating_add(encoded.len());
+        if total > LIMIT {
+            return Some(serde_json::json!({"omitted": true}));
         }
+        entries.push((key, value));
     }
-    if map.is_empty() {
+    if entries.is_empty() {
         return None;
     }
-    match serde_json::to_vec(&map) {
-        Ok(encoded) if encoded.len() <= 256 * 1024 => Some(Value::Object(map)),
-        _ => Some(serde_json::json!({"omitted": true})),
+    let mut map = Map::new();
+    for (key, value) in entries {
+        map.insert(key.into(), value.clone());
     }
+    Some(Value::Object(map))
 }
 
 pub(super) fn raise_schema(doc: &Document, version: &mut u32) {

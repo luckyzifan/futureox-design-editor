@@ -2430,7 +2430,7 @@ impl<'a> FigExporter<'a> {
         if style.paragraph_spacing > 0. {
             node.insert("paragraphSpacing".into(), json!(style.paragraph_spacing));
         }
-        if style.paragraph_indent > 0. {
+        if style.paragraph_indent != 0. {
             node.insert("paragraphIndent".into(), json!(style.paragraph_indent));
         }
         if style.text_case != crate::font::TextCase::Original {
@@ -4093,7 +4093,7 @@ impl<'a> FigExporter<'a> {
         if style.paragraph_spacing > 0. {
             m.insert("paragraphSpacing".into(), json!(style.paragraph_spacing));
         }
-        if style.paragraph_indent > 0. {
+        if style.paragraph_indent != 0. {
             m.insert("paragraphIndent".into(), json!(style.paragraph_indent));
         }
         {
