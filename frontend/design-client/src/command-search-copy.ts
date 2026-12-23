@@ -1,7 +1,7 @@
 import type { InterfaceLocale, UiMode } from './interface-preference'
 
 export const OPEN_PANEL_EVENT = 'futureox-open-panel'
-export type CommandPanelTarget = 'variables' | 'history' | 'export' | 'dev-mode' | 'toggle-ui'
+export type CommandPanelTarget = 'variables' | 'history' | 'export' | 'dev-mode' | 'code-connect' | 'toggle-ui'
 export function requestOpenPanel(panel: CommandPanelTarget) {
   if (typeof window === 'undefined') return
   window.dispatchEvent(new window.CustomEvent(OPEN_PANEL_EVENT, { detail: { panel } }))

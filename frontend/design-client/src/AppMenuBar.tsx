@@ -232,7 +232,7 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
                 // dispatching the same command as the native menu (#3635,
                 // #3653, #3654).
                 triggers.current.get(menu.id)?.focus({ preventScroll: true })
-                onCommand(item.command)
+                onCommand(item.command as DesktopCommand)
               }}>
               <span>{item.checked && '✓ '}{item.group && <small>{appMenuLabel(item.group, locale)} › </small>}{appMenuLabel(item.label, locale)}</span>
               {item.shortcut && <kbd>{item.shortcut}</kbd>}

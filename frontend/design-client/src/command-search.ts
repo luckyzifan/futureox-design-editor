@@ -1280,11 +1280,12 @@ export function commandSearchEntries(
     ['history', '打开历史版本', 'Show Version History', ['version history', 'history', '历史版本']],
     ['export', '打开导出面板…', 'Export…', ['export', '导出']],
     ['dev-mode', '切换开发模式', 'Toggle Dev Mode', ['dev mode', 'inspect', '开发模式']],
+    ['code-connect', '打开 Code Connect', 'Open Code Connect', ['code connect', 'codeconnect', 'figma code connect', '代码连接', 'code mapping', '代码映射']],
     ['toggle-ui', '显示/隐藏界面', 'Show/Hide UI', ['toggle ui', 'hide ui', '界面']],
   ] as const) {
-    // Dev Mode is a Figma-layout inspector view; Sketch has no dev-mode surface.
+    // Dev Mode and Code Connect are Figma-layout surfaces; Sketch has neither.
     // Figma already registers `toggle-ui` in the command catalog above.
-    if (panelId === 'dev-mode' && mode !== 'figma') continue
+    if ((panelId === 'dev-mode' || panelId === 'code-connect') && mode !== 'figma') continue
     if (panelId === 'toggle-ui' && mode === 'figma') continue
     push({
       id: `panel-${panelId}`,

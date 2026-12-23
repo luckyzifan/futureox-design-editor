@@ -197,6 +197,7 @@ const WidgetCatalog = lazy(() => import('./plugins/WidgetCatalog').then(m => ({ 
 const SpecificationDialog = lazy(() => import('./SpecificationDialog').then(m => ({ default: m.SpecificationDialog })))
 import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
 import { OPEN_PANEL_EVENT, type CommandPanelTarget } from './command-search-copy'
+import { CodeConnectHost } from './CodeConnectPanel'
 import { requestReopenClosedTab } from './WorkspaceTabs'
 import { DesktopCatalog } from './DesktopCatalog'
 import { DesktopLeaveDialog } from './DesktopLeaveDialog'
@@ -4188,6 +4189,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'sketch' && <SketchDistributionDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchImageDialogs editor={editor} />}
       <Suspense fallback={null}><CommandSearch editor={editor} /></Suspense>
+      <CodeConnectHost editor={editor} />
       <TextLinkDialog editor={editor} />
       {!showHome && <><Suspense fallback={null}><ShortcutReference /></Suspense>{uiMode === 'sketch' && <Suspense fallback={null}><SketchRunScriptDialog editor={editor} /></Suspense>}</>}
       {showShapeBuilder && <ErrorBoundary variant="panel" label="形状生成器" onClose={() => setShowShapeBuilder(false)}><Suspense fallback={null}><ShapeBuilderDialog editor={editor} onClose={() => setShowShapeBuilder(false)} /></Suspense></ErrorBoundary>}

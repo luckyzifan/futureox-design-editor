@@ -32,6 +32,7 @@ import { convertDevLength, DEV_UNITS, devUnitPreference, useDevUnit, type DevUni
 import { getNumberFormat } from './intl-text'
 import { useInterfacePreferences } from './interface-preference'
 import { defaultReviewAuthor } from './review-export'
+import { DevCodeConnectEntry } from './CodeConnectPanel'
 
 const DEV_INSPECTOR_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ maximumFractionDigits: 3 })
 
@@ -966,5 +967,6 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       {exportStatus && <p role={exportStatus.kind}>{exportStatus.text}</p>}
       <button type="button" onClick={() => void dispatchEditorCommand(editor, 'copy-as-png')}>{en ? 'Copy PNG' : '复制 PNG'}</button>
     </section>
+    <DevCodeConnectEntry editor={editor} document={document} selection={selection} locale={locale} />
   </div>
 }

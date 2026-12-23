@@ -59,14 +59,18 @@ test('#4852 Figma Plugins menu exposes Run Last Plugin with the platform acceler
     const { templates, sent } = buildMenu('figma', 'en', platform)
     const plugins = templates.find(item => item.label === 'Plugins')
     assert.ok(plugins)
-    assert.deepEqual(plugins.submenu.filter(item => item.type !== 'separator').map(item => item.label), ['Open plugin host…', 'Run Last Plugin', 'Show Plugins Folder'])
+    assert.deepEqual(plugins.submenu.filter(item => item.type !== 'separator').map(item => item.label), ['Open plugin host…', 'Run Last Plugin', 'Show Plugins Folder', 'Code Connect…'])
     const item = itemByPath(templates, ['Plugins', 'Run Last Plugin'])
     assert.equal(item.accelerator, accelerator)
     assert.equal(item.registerAccelerator, false)
     item.click()
     assert.deepEqual(sent, ['figma-run-last-plugin'])
+    const codeConnect = itemByPath(templates, ['Plugins', 'Code Connect…'])
+    codeConnect.click()
+    assert.deepEqual(sent, ['figma-run-last-plugin', 'figma-code-connect'])
   }
   assert.ok(preloadSource.includes("'figma-run-last-plugin'"), 'preload must allowlist figma-run-last-plugin')
+  assert.ok(preloadSource.includes("'figma-code-connect'"), 'preload must allowlist figma-code-connect')
 })
 
 test('#4852 Figma zh-CN Plugins menu localizes Run Last Plugin and Linux app menu exposes the shortcut', () => {
@@ -84,6 +88,7 @@ test('#4852 Figma zh-CN Plugins menu localizes Run Last Plugin and Linux app men
   assert.ok(row, 'Linux app menu should expose figma-run-last-plugin')
   assert.equal(row.label, '运行上一个插件')
   assert.equal(row.shortcut, 'Alt+Ctrl+P')
+  assert.ok(rows.find(entry => entry.command === 'figma-code-connect'), 'Linux app menu should expose figma-code-connect')
 })
 
 test('#4852 Windows/Linux Alt+Ctrl+P stays renderer-owned while macOS has no competing native command', () => {
