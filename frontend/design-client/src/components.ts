@@ -2044,6 +2044,23 @@ export function remapReferences(
   templateKeyPolicy: 'clone' | 'source' = 'clone',
 ) {
   const mapped = (id: string) => ids.get(id) || id
+  const remapPaintSource = (paint: unknown) => {
+    if (!paint || typeof paint !== 'object' || Array.isArray(paint)) return
+    const sourceNodeId = (paint as { sourceNodeId?: unknown }).sourceNodeId
+    if (typeof sourceNodeId === 'string') (paint as { sourceNodeId?: string }).sourceNodeId = mapped(sourceNodeId)
+  }
+  const remapPaints = (paints: unknown) => {
+    if (!Array.isArray(paints)) return
+    for (const paint of paints) remapPaintSource(paint)
+  }
+  const remapStrokes = (strokes: unknown) => {
+    if (!Array.isArray(strokes)) return
+    for (const stroke of strokes) {
+      if (stroke && typeof stroke === 'object' && !Array.isArray(stroke)) remapPaintSource((stroke as { paint?: unknown }).paint)
+    }
+  }
+  remapPaints(n.fills)
+  remapStrokes(n.strokes)
   // Property values can be literal strings, including strings equal to a UUID.
   // Only instance-swap properties represent component references.
   const propertyCache = new Map<string, Record<string, ComponentProperty>>()
@@ -2102,6 +2119,10 @@ export function remapReferences(
     remapValues(n.instance.propertyValues, componentId)
     const remappedOverrides: typeof n.instance.overrides = {}
     for (const [path, fields] of Object.entries(n.instance.overrides)) {
+      if (fields && typeof fields === 'object' && !Array.isArray(fields)) {
+        remapPaints((fields as { fills?: unknown }).fills)
+        remapStrokes((fields as { strokes?: unknown }).strokes)
+      }
       if (fields.propertyValues && typeof fields.propertyValues === 'object') {
         const targetComponent = overrideComponents.get(path)
         remapValues(fields.propertyValues as Record<string, unknown>, targetComponent)

@@ -65,6 +65,7 @@ import { createWorkspaceSqliteCodec, SQLITE_OFFTHREAD_BYTES } from './workspace-
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES, STARTUP_MEMORY, assertDocumentSerialization, windowsDocumentChildEnvironment, useFileBackedSource } from './document-capacity.mjs'
 
 import { designCopyDefaultName, exportFileByteLimit } from './export-save.mjs'
+import { appendMissingExtension } from './save-filename.mjs'
 import { registerVideoEncode } from './ffmpeg-encode.mjs'
 import { registerNativeRender } from './native-render.mjs'
 import { registerNativePreparation } from './preparation.mjs'
@@ -642,7 +643,6 @@ const openFileFilters = () => [
   ...fileFilters(),
   { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
   { name: desktopText[interfaceLocale].imageFilesFilter, extensions: [...IMPORT_IMAGE_EXTENSIONS].map(ext => ext.slice(1)) },
-  { name: desktopText[interfaceLocale].allFilesFilter, extensions: ['*'] },
 ]
 const openDesignFileFilters = () => [
   { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
@@ -2355,12 +2355,12 @@ register('save', async (value) => {
       properties: ['showOverwriteConfirmation', 'createDirectory'],
     })
     if (selection.canceled || !selection.filePath) return cancelled()
-    let selected = selection.filePath
-    if (!path.extname(selected)) selected += '.fd'
+    const normalizedName = appendMissingExtension(selection.filePath, 'fd')
+    let selected = normalizedName.path
     requireFd(selected)
     await assertIndependentExport(selected,sourcePath)
     const current = await backend.request('stat', { path: selected })
-    if (selected !== selection.filePath && current.hash !== null) {
+    if (normalizedName.appended && current.hash !== null) {
       const overwrite = await dialog.showMessageBox(window, {
         type: 'warning',
         title: desktopText[interfaceLocale].replaceTitle,

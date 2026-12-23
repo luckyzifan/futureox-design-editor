@@ -1,7 +1,8 @@
 import path from 'node:path'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { lstat, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
+import { appendMissingExtension } from './save-filename.mjs'
 
 export const MAC_TABBING_IDENTIFIER = 'futureox-design-document'
 export const PRINT_HTML_BYTE_LIMIT = 32 * 1024 * 1024
@@ -319,13 +320,34 @@ export async function runHostPrint({
         properties: ['showOverwriteConfirmation', 'createDirectory'],
       })
       if (selection.canceled || !selection.filePath) return { status: 'cancelled' }
-      pdfPath = selection.filePath
-      if (!path.extname(pdfPath)) pdfPath += '.pdf'
+      const normalizedName = appendMissingExtension(selection.filePath, 'pdf')
+      pdfPath = normalizedName.path
       if (path.extname(pdfPath).toLowerCase() !== '.pdf') {
         return {
           status: 'error',
           code: 'PRINT_PDF_EXTENSION',
           message: text.productExportExtension(path.extname(pdfPath), '.pdf'),
+        }
+      }
+      if (normalizedName.appended) {
+        let existing = null
+        try { existing = await lstat(pdfPath) }
+        catch (error) { if (error?.code !== 'ENOENT') throw error }
+        if (existing) {
+          if (existing.isSymbolicLink() || !existing.isFile() || typeof dialog.showMessageBox !== 'function') {
+            return { status: 'error', code: 'PRINT_PDF_EXTENSION', message: text.exportSaveRejected }
+          }
+          const answer = await dialog.showMessageBox(parentWindow, {
+            type: 'warning',
+            title: text.exportReplaceTitle,
+            message: text.exportReplaceMessage(path.basename(pdfPath)),
+            detail: text.exportReplaceDetail('.pdf'),
+            buttons: [text.cancel, text.replace],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          })
+          if (answer.response !== 1) return { status: 'cancelled' }
         }
       }
     }

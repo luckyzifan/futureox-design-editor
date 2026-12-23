@@ -878,6 +878,28 @@ test('Save As confirms the normalized existing .fd target and Cancel performs no
     await state.dispose()
   }
 })
+test('Save As appends .fd to a dotted name and confirms overwriting the appended target', async () => {
+  const state = await host()
+  try {
+    const dotted = path.join(state.root, 'Release v1.2')
+    const normalized = `${dotted}.fd`
+    state.documents.set(normalized, { old: true })
+    state.save.push({ canceled: false, filePath: dotted })
+    state.messages.push({ response: 0 })
+    const cancelled = await state.invoke('save', { documentJson: '{"name":"new"}', saveAs: true })
+    assert.equal(cancelled.status, 'cancelled')
+    assert.equal(state.requests.filter(request => request.method === 'save').length, 0)
+    assert.equal(state.prompts.at(-1).message.includes('Release v1.2.fd'), true)
+    state.save.push({ canceled: false, filePath: dotted })
+    state.messages.push({ response: 1 })
+    const saved = await state.invoke('save', { documentJson: '{"name":"new"}', saveAs: true })
+    assert.equal(saved.status, 'ok')
+    assert.equal(saved.displayName, 'Release v1.2.fd')
+    assert.equal(state.requests.findLast(request => request.method === 'save').params.path, normalized)
+  } finally {
+    await state.dispose()
+  }
+})
 test('source Save, Revert and reveal resolve only the accepted disk file and fail closed', async () => {
   const state = await host()
   try {
@@ -2772,11 +2794,22 @@ test('product export channel writes validated FD and HTML ZIP only at the dialog
     assert.equal(appended.displayName, 'copy.zip')
     assert.deepEqual(await readFile(path.join(state.root, 'copy.zip')), Buffer.from(zip))
     state.save.push({ canceled: false, filePath: path.join(state.root, 'copy') })
+    state.messages.push({ response: 0 })
     const exists = await state.invoke('export-product-file', { kind: 'html-zip', filename: 'design-html.zip', bytes: zip })
-    assert.equal(exists.status, 'error')
-    assert.match(exists.message, /\.zip/)
-    assert.equal(exists.message.includes('.fd'), false)
+    assert.equal(exists.status, 'cancelled')
     assert.deepEqual(await readFile(path.join(state.root, 'copy.zip')), Buffer.from(zip))
+    const replacement = Uint8Array.from(productZip({ css: '.design-scene{position:relative;color:red}\n' }))
+    state.save.push({ canceled: false, filePath: path.join(state.root, 'copy') })
+    state.messages.push({ response: 1 })
+    const replaced = await state.invoke('export-product-file', { kind: 'html-zip', filename: 'design-html.zip', bytes: replacement })
+    assert.equal(replaced.status, 'ok')
+    assert.equal(replaced.displayName, 'copy.zip')
+    assert.deepEqual(await readFile(path.join(state.root, 'copy.zip')), Buffer.from(replacement))
+    state.save.push({ canceled: false, filePath: path.join(state.root, 'Release v1.2') })
+    const dotted = await state.invoke('export-product-file', { kind: 'html-zip', filename: 'design-html.zip', bytes: zip })
+    assert.equal(dotted.status, 'ok')
+    assert.equal(dotted.displayName, 'Release v1.2.zip')
+    assert.deepEqual(await readFile(path.join(state.root, 'Release v1.2.zip')), Buffer.from(zip))
 
     const kept = path.join(state.root, 'kept.txt')
     await writeFile(kept, 'keep')
@@ -2944,7 +2977,7 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
     assert.equal(dialogCalls.at(-1).title, '打开 Futureox Design 文件')
     assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('fd')))
     assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('heic') && filter.extensions.includes('heif')))
-    assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('*')))
+    assert.ok(!dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('*')))
     assert.ok(!dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('avif') || filter.extensions.includes('bmp')))
 
     nextPath = svgPath
@@ -3377,6 +3410,38 @@ test('save-export-file, save-export-folder, and reveal-export validate inputs, w
     assert.equal(savedSingle.displayName, 'hero.png')
     assert.ok(!('path' in savedSingle))
     assert.deepEqual(new Uint8Array(await readFile(singleTarget)), pngBytes)
+
+    // Dotted names append the output extension; an appended collision prompts
+    // for overwrite confirmation instead of silently replacing or rejecting.
+    state.save.push({ canceled: false, filePath: path.join(outDir, 'Release v1.2') })
+    const dottedSingle = await state.invoke('save-export-file', {
+      defaultName: 'Release v1.2.png',
+      bytes: pngBytes,
+      filters: [{ name: 'PNG', extensions: ['png'] }],
+    })
+    assert.equal(dottedSingle.status, 'ok')
+    assert.equal(dottedSingle.displayName, 'Release v1.2.png')
+    assert.deepEqual(new Uint8Array(await readFile(path.join(outDir, 'Release v1.2.png'))), pngBytes)
+    const replacementPng = Uint8Array.from(pngBytes)
+    replacementPng[replacementPng.length - 1] = 44
+    state.save.push({ canceled: false, filePath: path.join(outDir, 'Release v1.2') })
+    const declinedSingle = await state.invoke('save-export-file', {
+      defaultName: 'Release v1.2.png',
+      bytes: replacementPng,
+      filters: [{ name: 'PNG', extensions: ['png'] }],
+    })
+    assert.deepEqual(declinedSingle, { status: 'cancelled', saved: false, cancelled: true })
+    assert.deepEqual(new Uint8Array(await readFile(path.join(outDir, 'Release v1.2.png'))), pngBytes)
+    state.save.push({ canceled: false, filePath: path.join(outDir, 'Release v1.2') })
+    state.messages.push({ response: 1 })
+    const replacedSingle = await state.invoke('save-export-file', {
+      defaultName: 'Release v1.2.png',
+      bytes: replacementPng,
+      filters: [{ name: 'PNG', extensions: ['png'] }],
+    })
+    assert.equal(replacedSingle.status, 'ok')
+    assert.equal(replacedSingle.displayName, 'Release v1.2.png')
+    assert.deepEqual(new Uint8Array(await readFile(path.join(outDir, 'Release v1.2.png'))), replacementPng)
 
     // Reveal uses opaque token only; unknown token fails closed.
     const revealed = await state.invoke('reveal-export', { token: savedSingle.revealToken })

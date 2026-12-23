@@ -338,6 +338,9 @@ const en = {
   productExportExtension: (actual, expected) => actual
     ? `The selected file is ${actual}; this export only writes ${expected}.`
     : `This export only writes ${expected}; the selected location is not a usable file path.`,
+  exportReplaceTitle: 'Replace existing file?',
+  exportReplaceMessage: name => `Replace “${name}”?`,
+  exportReplaceDetail: extension => `The ${extension} extension was added. The existing file will be replaced.`,
   exportAppendedExists: extension => `Adding ${extension} would replace an existing file. Choose that file in the save dialog to confirm replacement.`,
   exportUnknownSize: 'The export has an unknown or invalid size and was not written.',
   exportInterrupted: 'The export was interrupted and was not completed. Please export again.',
@@ -477,6 +480,9 @@ const zhCN = {
   productExportExtension: (actual, expected) => actual
     ? `所选文件是 ${actual}，此导出只能写入 ${expected}。`
     : `此导出只能写入 ${expected}，所选位置不是可用的文件路径。`,
+  exportReplaceTitle: '替换已有文件？',
+  exportReplaceMessage: name => `替换“${name}”？`,
+  exportReplaceDetail: extension => `已补充 ${extension} 扩展名，现有文件将被替换。`,
   exportAppendedExists: extension => `补充 ${extension} 后会替换已有文件。请在保存对话框中直接选择该文件以确认替换。`,
   exportUnknownSize: '导出大小未知或无效，未写入文件。',
   exportInterrupted: '导出中断，尚未完成。请重新导出。',

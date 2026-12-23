@@ -4,6 +4,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { formatForNativePath } from './kernel-admission.mjs'
 import { desktopText } from './native-locale.mjs'
+import { appendMissingExtension } from './save-filename.mjs'
 const fields = (v, keys) => { if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some(k => !keys.includes(k))) throw new Error('Invalid Sketch session arguments'); return v }
 const DEFINITIVELY_ABSENT_SKETCH_RE = /unknown sketch session owner|no active sketch session/i
 const TRANSPORT_OR_BUSY_CODES = new Set(['BACKEND_UNAVAILABLE', 'BACKEND_TIMEOUT', 'BUSY'])
@@ -210,14 +211,20 @@ export class SketchSessionHost {
   async saveAs(value) { return this.#exclusive(async () => {
     const active = this.#check(value, ['owner', 'expectedRevision'])
     const text = this.#text()
-    const selected = await this.dialog.showSaveDialog(active.window, { title: text.sketchSessionSaveAsTitle, defaultPath: active.displayName, filters: [{ name: 'Sketch', extensions: ['sketch'] }] })
+    const selected = await this.dialog.showSaveDialog(active.window, {
+      title: text.sketchSessionSaveAsTitle,
+      defaultPath: active.displayName,
+      filters: [{ name: 'Sketch', extensions: ['sketch'] }],
+      properties: ['showOverwriteConfirmation', 'createDirectory'],
+    })
     if (selected.canceled || !selected.filePath) return { status: 'cancelled' }
     if (active.window !== this.currentWindow() || active.window.isDestroyed()) return { status: 'cancelled' }
-    if (formatForNativePath(selected.filePath) !== 'sketch') throw new Error('Choose a new .sketch filename')
-    const result = await this.request('sketch.session.saveAs', { owner: active.status.owner, expectedRevision: active.status.revision, path: selected.filePath })
+    const destination = appendMissingExtension(selected.filePath, 'sketch').path
+    if (formatForNativePath(destination) !== 'sketch') throw new Error('Choose a new .sketch filename')
+    const result = await this.request('sketch.session.saveAs', { owner: active.status.owner, expectedRevision: active.status.revision, path: destination })
     active.status = admit(result, active.status.owner)
     if (result.saveWarning !== null && result.saveWarning !== undefined && (typeof result.saveWarning !== 'string' || result.saveWarning.length > 4096)) throw new Error('Invalid save outcome')
-    active.displayName = path.basename(selected.filePath)
+    active.displayName = path.basename(destination)
     return { status: 'ok', ...active.status, displayName: active.displayName, saveWarning: result.saveWarning || undefined }
   }) }
   async close(value) { return this.#exclusive(async () => {

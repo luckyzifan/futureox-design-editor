@@ -5,6 +5,7 @@ import { assertIndependentExport } from './independent-export.mjs'
 import { DOCUMENT_BYTE_LIMIT } from './document-capacity.mjs'
 import { isCanonicalBase64 } from './document-transport.mjs'
 import { desktopText } from './native-locale.mjs'
+import { appendMissingExtension } from './save-filename.mjs'
 
 export { isCanonicalBase64 }
 
@@ -488,14 +489,20 @@ export class LargeDocumentHost {
       defaultPath=(name||'Selection')+'.sketch'
     }
     const text = this.#text()
-    const selected=await this.dialog.showSaveDialog(window,{title:target?text.largeDocExportSelectionTitle:text.largeDocExportFullTitle,defaultPath,filters:[{name:active.status.format,extensions:[active.status.format]}]})
+    const selected=await this.dialog.showSaveDialog(window,{
+      title:target?text.largeDocExportSelectionTitle:text.largeDocExportFullTitle,
+      defaultPath,
+      filters:[{name:active.status.format,extensions:[active.status.format]}],
+      properties:['showOverwriteConfirmation','createDirectory'],
+    })
     if(selected.canceled||!selected.filePath||window!==this.window()||window.isDestroyed())return {status:'cancelled'}
+    const destination=appendMissingExtension(selected.filePath,active.status.format).path
     this.#check(value,fieldsAllowed)
-    await assertIndependentExport(selected.filePath,active.sourcePath)
-    const result=await this.request('large.export',{owner:value.owner,expectedRevision:value.expectedRevision,...(target?{selection:target}:{}),path:selected.filePath,requestId:randomUUID()})
+    await assertIndependentExport(destination,active.sourcePath)
+    const result=await this.request('large.export',{owner:value.owner,expectedRevision:value.expectedRevision,...(target?{selection:target}:{}),path:destination,requestId:randomUUID()})
     if(result.exported!==true)throw Error('Large document export was not confirmed')
     active.status=admitLargeStatus(result.document,active.status.owner)
-    return {status:'ok',...active.status,exported:true,displayName:path.basename(selected.filePath),...(result.warning?{saveWarning:result.warning}:{})}
+    return {status:'ok',...active.status,exported:true,displayName:path.basename(destination),...(result.warning?{saveWarning:result.warning}:{})}
   }) }
   async close(value) { return this.#exclusive(async()=>{
     const active=this.#check(value,['owner','expectedRevision'])
