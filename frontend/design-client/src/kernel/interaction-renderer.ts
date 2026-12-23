@@ -22,6 +22,7 @@ import { canvasRasterPlan } from './canvas-raster-plan'
 import { expandedInteractionCapture } from './interaction-capture-window'
 import { tilePlacementAtView } from './tile-preview'
 import { scene, unionBounds } from '../geometry'
+import { projectedIds, projectedNode } from '../immutable-document'
 import { kernelSpatialDocument } from './picking'
 import { buildInteractionDependencyScope } from './interaction-scene-bounds'
 import { rigidInteractionCapture } from './rigid-interaction-capture'
@@ -105,7 +106,8 @@ function getHeadlessScope(resident: ResidentInteraction): NonNullable<ResidentIn
   const baseDoc = resident.plan.document
   const selected = new Set(resident.plan.ids)
   let staticEffectPad = 16
-  for (const node of Object.values(baseDoc.nodes)) {
+  for (const id of projectedIds(baseDoc)) {
+    const node = projectedNode(baseDoc, id)
     if (selected.has(node.id)) continue
     const pad = nodeMaxEffectPad(node.effects)
     if (pad > staticEffectPad) staticEffectPad = pad
@@ -119,7 +121,7 @@ function getHeadlessScope(resident: ResidentInteraction): NonNullable<ResidentIn
     if (stationary.length > 0) stationaryRootBounds = unionBounds(stationary)
   }
   const page = baseDoc.pages.find(p => p.id === resident.plan.pageId)
-  const hasTopLevelMask = !!page?.children.some(id => baseDoc.nodes[id]?.mask)
+  const hasTopLevelMask = !!page?.children.some(id => projectedNode(baseDoc, id)?.mask)
   const canSliceScene = !hasTopLevelMask && kernelSpatialDocument(baseDoc) === baseDoc
   const activeTopRoots = new Set<string>()
   let stationarySceneBounds: Bounds | undefined
@@ -154,7 +156,7 @@ type IdleWarmContext = {
 }
 
 function exactInnerShadowGesture(r: ResidentInteraction) {
-  return r.containedForeground && r.plan.ids.length === 1 && isInnerShadowFill(r.plan.document.nodes[r.plan.ids[0]])
+  return r.containedForeground && r.plan.ids.length === 1 && isInnerShadowFill(projectedNode(r.plan.document, r.plan.ids[0]))
 }
 
 /** A bounded, kernel-rendered set of isolated layer intervals. It is reusable
@@ -217,11 +219,11 @@ export class InteractionRenderer {
     if(before.id!==document.id)return false
     let ids=this.poseTopology.get(plan)
     if(!ids){
-      const parents=new Map<string,string>();for(const n of Object.values(before.nodes))for(const child of n.children)parents.set(child,n.id)
+      const parents=new Map<string,string>();for(const id of projectedIds(before)){const n=projectedNode(before,id);for(const child of n.children)parents.set(child,n.id)}
       const chain=new Set<string>();for(const id of plan.ids){let at:string|undefined=id;while(at&&!chain.has(at)){chain.add(at);at=parents.get(at)}}
       ids=[...chain];this.poseTopology.set(plan,ids)
     }
-    for(const id of ids){const a=before.nodes[id],b=document.nodes[id];if(!a||!b||a.children.length!==b.children.length||a.children.some((child,i)=>child!==b.children[i]))return false}
+    for(const id of ids){const a=projectedNode(before,id),b=projectedNode(document,id);if(!a||!b||a.children.length!==b.children.length||a.children.some((child,i)=>child!==b.children[i]))return false}
     const a=before.pages.find(p=>p.id===plan.pageId),b=document.pages.find(p=>p.id===plan.pageId)
     return !!a&&!!b&&a.children.length===b.children.length&&a.children.every((id,i)=>id===b.children[i])
   }
@@ -352,7 +354,7 @@ export class InteractionRenderer {
     const ids = this.resident?.plan.ids
     if (!ids?.length) return false
     return ids.every(id => {
-      const left = document.nodes[id]?.transform, right = next.nodes[id]?.transform
+      const left = projectedNode(document, id)?.transform, right = projectedNode(next, id)?.transform
       return poseTransformMatches(left, right)
     })
   }
@@ -362,7 +364,7 @@ export class InteractionRenderer {
     const shown = this.resident?.displayedTransforms, ids = this.resident?.plan.ids
     if (!shown || !ids?.length) return false
     return ids.every(id => {
-      const next = document.nodes[id]?.transform, prev = shown[id]
+      const next = projectedNode(document, id)?.transform, prev = shown[id]
       return poseTransformMatches(next, prev)
     })
   }
@@ -599,10 +601,10 @@ export class InteractionRenderer {
             } else this.sharedClient.moveResidentInteraction(slot,transforms,this.lastInput)
           }else this.queueLivePose()
         }
-        const id = r.plan.ids[0], next = patches[id]?.transform, current = document.nodes[id].transform
+        const id = r.plan.ids[0], next = patches[id]?.transform, current = projectedNode(document, id).transform
         const m = r.parentLinear?.get(id) || [1, 0, 0, 1], dx = next ? next[4] - current[4] : 0, dy = next ? next[5] - current[5] : 0
         if(import.meta.env.DEV){this.inputPreparationTrace.push(performance.now()-inputStarted);if(this.inputPreparationTrace.length>180)this.inputPreparationTrace.shift()}
-        const matrix = affine ? interactionPoseMatrices(Object.fromEntries(r.plan.ids.map(id => [id, document.nodes[id].transform])),
+        const matrix = affine ? interactionPoseMatrices(Object.fromEntries(r.plan.ids.map(id => [id, projectedNode(document, id).transform])),
           transforms, r.parentMatrices)?.get(id) : undefined
         const offset = { x: m[0] * dx + m[2] * dy, y: m[1] * dx + m[3] * dy,
           ...(matrix ? { matrix } : {}), ...(rotationFromStart ? { rotationFromStart } : {}) }
@@ -629,7 +631,7 @@ export class InteractionRenderer {
         const endPatch=this.poseLog.enabled?this.latestPatch:undefined
         const endMatches=!!endPatch&&endPatch.document===this.liveAuthored&&document.id===endPatch.document.id&&
           Object.entries(endPatch.patches).every(([id,patch])=>!!patch.transform&&
-            patch.transform.every((value,index)=>value===document.nodes[id]?.transform[index]))
+            patch.transform.every((value,index)=>value===projectedNode(document, id)?.transform[index]))
         const endSequence=endMatches&&this.poseEndSequence===this.lastInput.sequence?this.poseEndSequence:undefined
         this.poseEndSequence=undefined
         if (this.recoveryScope) this.retireRecovery()
@@ -698,7 +700,7 @@ export class InteractionRenderer {
           this.lastInput={sequence:++this.moves,at:performance.now()}
           if(this.poseLog.enabled&&endSequence!==undefined)this.poseActions.inherit(endSequence,this.moves)
           this.sharedClient.moveResidentInteraction(r.tiles[0].gpuTile,
-            Object.fromEntries(r.plan.ids.map(id=>[id,document.nodes[id].transform])),this.lastInput,true)
+            Object.fromEntries(r.plan.ids.map(id=>[id,projectedNode(document, id).transform])),this.lastInput,true)
           this.endedDocument = document
           this.holdReleasedDocument(r, document)
           if (!(import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && this.releasingForCommit)) this.changed()
@@ -717,7 +719,7 @@ export class InteractionRenderer {
             this.viewport && this.props && this.sessionEpoch !== undefined && this.props.epoch === this.sessionEpoch &&
             document.id === r.plan.document.id && this.props.document.id === document.id &&
             this.sameIds(this.props.selection) && document.pages.some(page => page.id === r.plan.pageId) &&
-            r.plan.ids.every(id => !!document.nodes[id])) {
+            r.plan.ids.every(id => !!projectedNode(document, id))) {
           this.nextGeneration()
           // A released first capture has no useful successor in this lane.
           // Waiting for it to become tiled/complete first can enqueue an entire
@@ -766,7 +768,7 @@ export class InteractionRenderer {
   private overviewImagePose(resident: ResidentInteraction) {
     if (this.profile !== 'analytic' || !this.viewport || !this.sharedClient ||
         !allowsReducedSampling(this.qualityZoom) || resident.plan.ids.length !== 1) return false
-    return isBitmapPoseLayer(resident.plan.document.nodes[resident.plan.ids[0]])
+    return isBitmapPoseLayer(projectedNode(resident.plan.document, resident.plan.ids[0]))
   }
 
   private waitForColdInnerShadowPose(resident: ResidentInteraction) {
@@ -790,7 +792,7 @@ export class InteractionRenderer {
   private usesCanonicalOpticalRelease(resident: ResidentInteraction) {
     if (import.meta.env.VITE_DESIGN_CANONICAL_OPTICAL_DAMAGE === '0' || this.profile !== 'analytic' ||
         resident.affine || resident.plan.ids.length !== 1 || !resident.foregroundExclusions?.length) return false
-    const layer = resident.plan.document.nodes[resident.plan.ids[0]]
+    const layer = projectedNode(resident.plan.document, resident.plan.ids[0])
     return layer?.kind === 'vector' && !layer.children.length && layer.effects.every(effect => !effect.visible)
   }
 
@@ -914,7 +916,7 @@ export class InteractionRenderer {
     }
     const original=structuredClone(commands)
     const snapshot=translateOverlay(original,worldOffsets)
-    snapshot.transforms=Object.fromEntries(ids.map(id=>[id,[...document.nodes[id].transform] as Matrix]))
+    snapshot.transforms=Object.fromEntries(ids.map(id=>[id,[...projectedNode(document, id).transform] as Matrix]))
     this.overlayWork.snapshotCopies++
     const projected = {uiIdentity:source.uiIdentity,sourceCommands:commands,commands:snapshot}
     // The fixed native slot already knows the absolute compiled pose. Keep
@@ -952,7 +954,7 @@ export class InteractionRenderer {
       this.profile === 'analytic' && !!viewport && !!resident && !resident.affine &&
       exactInnerShadowGesture(resident) && viewport.view.zoom >= 2 && !props?.navigating &&
       (import.meta.env.VITE_DESIGN_COLD_INNER_SHADOW_SCOPE === '0' || this.focusStandbyRequested)
-    const selected = resident && resident.plan.document.nodes[resident.plan.ids[0]]
+    const selected = resident && projectedNode(resident.plan.document, resident.plan.ids[0])
     const presented = this.presentedOverview
     const overviewReady = import.meta.env.VITE_DESIGN_OVERVIEW_WARM_AFTER_PRESENT !== '1' ||
       !!presented && !!viewport && !!props && presented.document === props.document &&
@@ -1056,7 +1058,7 @@ export class InteractionRenderer {
           !ready.workerPoses || !ready.tiles[0]?.gpuTile || ready.plan.document !== props.document ||
           ready.plan.pageId !== pageId || !exactInnerShadowGesture(ready) ||
           !this.settledViewportMatches(props.document,view)) return props
-      const id=ready.plan.ids[0], transform=props.document.nodes[id].transform
+      const id=ready.plan.ids[0], transform=projectedNode(props.document, id).transform
       if (!ready.displayedTransforms?.[id]?.every((value,i)=>Object.is(value,transform[i]))) return props
       this.viewportStandby={ document:props.document, pageId, epoch:props.epoch, view:{...view}, dpr,...size,id }
       return { ...props, selection:[id] }
@@ -1067,7 +1069,7 @@ export class InteractionRenderer {
     const radius = 80/view.zoom
     const density = view.zoom*dpr
     const nearby = entries.flatMap(entry => {
-      const b=entry.bounds, node=props.document.nodes[entry.id]
+      const b=entry.bounds, node=projectedNode(props.document, entry.id)
       if (!entry.ancestors.length || entry.hidden || entry.locked || !isInnerShadowFill(node) ||
           b.width <= 0 || b.height <= 0 || Math.max(b.width,b.height)*density > 384)
         return []
@@ -1225,7 +1227,7 @@ export class InteractionRenderer {
           props.epoch === handoff.epoch && r === handoff.resident && r.plan.pageId === pageId &&
           this.sameIds(props.selection) && samePolicy && !!this.viewport && !cameraChanged &&
           this.viewportRevision === handoff.viewportRevision) {
-        const leaf = r.plan.ids.length === 1 && props.document.nodes[r.plan.ids[0]]
+        const leaf = r.plan.ids.length === 1 && projectedNode(props.document, r.plan.ids[0])
         const restoredLeaf = leaf &&
           ((leaf.kind === 'vector' && isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_VECTOR_SELECTION_WARM')) ||
             (leaf.kind === 'text' && isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_TEXT_SELECTION_WARM'))) &&
@@ -1538,7 +1540,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
       this.pendingDensity = undefined
       this.livePending = undefined; this.liveRequested = undefined; this.liveDeferred = false
       this.error = ''
-      if (props.active && props.selection.length && props.selection.length <= MAX_LIVE_SELECTION && props.selection.every(id => props.document.nodes[id])) {
+      if (props.active && props.selection.length && props.selection.length <= MAX_LIVE_SELECTION && props.selection.every(id => projectedNode(props.document, id))) {
         const livePlan = { document: props.document, pageId, ids: [...props.selection], layers: [] }
         const offsets = interactionOffsets(livePlan, props.document)
         if (offsets) {
@@ -1553,7 +1555,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
       // Dependency-sensitive/nested selections keep the complete kernel scene.
       // Coalesce input, but present every completed interaction sample instead
       // of cancelling it on the next pointer move and starving the display.
-      if (props.selection.length && props.selection.length <= MAX_LIVE_SELECTION && props.selection.every(id => props.document.nodes[id])) {
+      if (props.selection.length && props.selection.length <= MAX_LIVE_SELECTION && props.selection.every(id => projectedNode(props.document, id))) {
         // Live captures use liveRunning/livePending, not the independent-layer
         // marker. A stale marker here blocked a fresh scope after undo. Keep
         // the no-selection marker below to deduplicate idle notifications.
@@ -1854,7 +1856,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
         !this.settledViewportMatches(resident.plan.document, viewport.view) || this.error || this.inlineDisabled) return
     const offset = this.baseOffsets(resident.plan, document)?.get(id)
     if (!offset || offset.x !== 0 || offset.y !== 0 ||
-        transform.every((value, i) => value === document.nodes[id].transform[i])) return
+        transform.every((value, i) => value === projectedNode(document, id).transform[i])) return
     // Only a terminal transform enters the standby lane. Its exact output
     // remains private until the worker matches the committed document.
     this.sharedClient?.moveResidentInteraction(slot, { [id]: transform }, { sequence: ++this.moves, at: performance.now() }, true)
@@ -2026,7 +2028,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
           let capturedCommands = this.captureMoveOverlay(document,resident,offsets)
           const roots = resident.rootBounds
           const transforms=resident.affine
-            ? Object.fromEntries(resident.plan.ids.map(id=>[id,document.nodes[id]?.transform]))
+            ? Object.fromEntries(resident.plan.ids.map(id=>[id,projectedNode(document, id)?.transform]))
             : {}
           const foregroundSafe = this.foregroundSafeFor(resident,transforms,offsets)
           const boundedAnalyticLeaf = import.meta.env.VITE_DESIGN_BOUNDED_ANALYTIC_LEAF !== '0' &&
@@ -2054,7 +2056,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             const headless = getHeadlessScope(resident)
             pad = headless.staticEffectPad
             for (let i = 0; i < resident.plan.ids.length; i++) {
-              const target = document.nodes[resident.plan.ids[i]]
+              const target = projectedNode(document, resident.plan.ids[i])
               if (target) {
                 const p = nodeMaxEffectPad(target.effects)
                 if (p > pad) pad = p
@@ -2125,7 +2127,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               const at = stack.pop()!
               if (subtree.has(at)) continue
               subtree.add(at)
-              const a = baseDoc.nodes[at], bNode = document.nodes[at]
+              const a = projectedNode(baseDoc, at), bNode = projectedNode(document, at)
               for (const n of [a, bNode]) {
                 if (!n) continue
                 if (n.mask || n.booleanOperation || n.effects.some(e => e.visible && (e.kind === 'background-blur' || e.kind === 'glass')))
@@ -2137,10 +2139,10 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               basePage.children.length === nextPage.children.length &&
               basePage.children.every((id, idx) => id === nextPage.children[idx])
             let nonSubtreeUnchanged = samePageRoots && !backdropInSubtree &&
-              Object.keys(baseDoc.nodes).length === Object.keys(document.nodes).length
+              projectedIds(baseDoc).length === projectedIds(document).length
             if (nonSubtreeUnchanged) {
-              for (const key of Object.keys(document.nodes)) {
-                if (!subtree.has(key) && document.nodes[key] !== baseDoc.nodes[key]) {
+              for (const key of projectedIds(document)) {
+                if (!subtree.has(key) && projectedNode(document, key) !== projectedNode(baseDoc, key)) {
                   nonSubtreeUnchanged = false
                   break
                 }
@@ -2152,7 +2154,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               if (nextBoxes.length) {
                 let effectHalo = 0
                 for (const id of subtree) {
-                  const n = document.nodes[id]
+                  const n = projectedNode(document, id)
                   if (!n) continue
                   for (const e of n.effects) {
                     if (e.visible) effectHalo = Math.max(effectHalo, e.radius * 3 + Math.abs(e.x || 0) + Math.abs(e.y || 0) + Math.abs(e.spread || 0))
@@ -2500,7 +2502,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
           resident.sampleOrder = sampleOrder
           this.traceHandoff(4,0,sampleOrder,token)
           resident.displayedOffsets=completedOffsets||undefined
-          resident.displayedTransforms = Object.fromEntries(resident.plan.ids.map(id => [id, [...document.nodes[id].transform] as Matrix]))
+          resident.displayedTransforms = Object.fromEntries(resident.plan.ids.map(id => [id, [...projectedNode(document, id).transform] as Matrix]))
           resident.workerPoses=!capturedTiles && result.residentInteraction===true
           resident.foregroundCapture=foregroundSafe
           this.inlineDisabled=false
@@ -2531,7 +2533,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               this.viewportRevision === viewportRevision && resident.workerPoses &&
               !this.inlineDisabled && this.sharedClient && result.gpuTile &&
               interactionTransformsOnly({ ...resident.plan, document }, pending)) {
-            const poses=Object.fromEntries(resident.plan.ids.map(id=>[id,pending.nodes[id].transform]))
+            const poses=Object.fromEntries(resident.plan.ids.map(id=>[id,projectedNode(pending, id).transform]))
             if(this.foregroundSafeFor(resident,poses,interactionOffsets(resident.plan,pending))===foregroundSafe){
               // Inputs arriving during the first capture can use its warmed
               // worker lease when they still have the same backdrop scope.

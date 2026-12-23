@@ -21,7 +21,7 @@
  */
 import type { Op } from './graph'
 import { documentPatch, equalValue, MAX_TRANSITION_IDS, peekChangedNodes } from '../document-patch'
-import { immutableDocument, projectedNode, projectedOrder, projectionRoot, hasSharedRoster } from '../immutable-document'
+import { hasProjectedNode, immutableDocument, projectedIds, projectedNode, projectedOrder, projectionRoot, hasSharedRoster } from '../immutable-document'
 import { localEditProof } from '../local-edit-proof'
 import { snapshotParent } from '../page-edit-scope'
 import { poseDocumentSource } from '../pose-document'
@@ -83,9 +83,8 @@ function augment(document: DesignDocument): Augmented {
     parentOf.set(page.id, PAGES_ROOT_ID)
     for (const child of page.children) if (!parentOf.has(child)) parentOf.set(child, page.id)
   }
-  const nodes = document.nodes
-  for (const id of Object.keys(nodes)) {
-    const node = nodes[id]
+  for (const id of projectedIds(document)) {
+    const node = projectedNode(document, id)
     entries.set(id, node)
     const children = node.children
     for (let i = 0; i < children.length; i++) {
@@ -98,15 +97,14 @@ function augment(document: DesignDocument): Augmented {
 
 const immutableNodeEntryJson = new WeakMap<DesignNode, string>()
 function cachedAugmentedNodesPayload(document: DesignDocument): string | undefined {
-  const nodes = document.nodes
-  const ids = Object.keys(nodes)
+  const ids = projectedIds(document)
   if (ids.length < 64) return
-  if (Object.hasOwn(nodes, PAGES_ROOT_ID) || document.pages.some(page => Object.hasOwn(nodes, page.id))) return
+  if (hasProjectedNode(document, PAGES_ROOT_ID) || document.pages.some(page => hasProjectedNode(document, page.id))) return
   const chunks: string[] = []
   let group: string[] = []
   for (let i = 0; i < ids.length; i++) {
     const id = ids[i]
-    const node = nodes[id]
+    const node = projectedNode(document, id)
     if (!node || typeof node !== 'object') return
     let entry: string | undefined
     const canCache = id === node.id && immutableDocument(node)
@@ -206,8 +204,8 @@ function spliceAugmentedNodes(json: string, document: DesignDocument): string | 
     if (key === '"nodes"') {
       if (json[index] !== '{') return
       const entries = pageProjectionEntries(document)
-      if (!Object.hasOwn(document.nodes, PAGES_ROOT_ID) &&
-          document.pages.every(page => !Object.hasOwn(document.nodes, page.id))) {
+      if (!hasProjectedNode(document, PAGES_ROOT_ID) &&
+          document.pages.every(page => !hasProjectedNode(document, page.id))) {
         const start = index + 1
         let first = start
         while (json[first] === ' ' || json[first] === '\n' || json[first] === '\r' || json[first] === '\t') first++
@@ -236,15 +234,20 @@ export function augmentedDocumentJson(document: DesignDocument, certifiedJson?: 
   }
   const cachedPayload = cachedAugmentedNodesPayload(document)
   if (cachedPayload !== undefined) {
-    const shell = JSON.stringify({ ...document, nodes: {} })
+    const shell = JSON.stringify({ ...projectionRoot(document), nodes: {} })
     const spliced = spliceEmptyNodesShell(shell, cachedPayload)
     if (spliced) return spliced
   }
-  const nodes: Record<string, unknown> = { ...document.nodes }
+  const nodes: Record<string, unknown> = {}
+  for (const id of projectedIds(document)) {
+    Object.defineProperty(nodes, id, {
+      value: projectedNode(document, id), enumerable: true, writable: true, configurable: true,
+    })
+  }
   for (const page of document.pages)
     nodes[page.id] = pseudoNode(page.id, page.name, [...page.children])
   nodes[PAGES_ROOT_ID] = pseudoNode(PAGES_ROOT_ID, PAGES_ROOT_ID, document.pages.map((p) => p.id))
-  return JSON.stringify({ ...document, nodes })
+  return JSON.stringify({ ...projectionRoot(document), nodes })
 }
 
 /** Structural mirror of ops.rs apply for insert/remove/reorder, used to
@@ -563,7 +566,7 @@ function compileChildReorder(before: DesignDocument, after: DesignDocument, patc
     if (!Object.hasOwn(prior, key) || !Object.is(prior[key], next[key])) return
   }
   for (const childId of next.children) {
-    if (!after.nodes[childId]) return
+    if (!projectedNode(after, childId)) return
   }
   const ops = reorderOps(id, prior.children, next.children)
   if (!ops || !ops.length) return
@@ -575,11 +578,11 @@ function compileChildReorder(before: DesignDocument, after: DesignDocument, patc
  * A pose edits no child list. The original node order is also the op order. */
 function sparseTransformOps(before: DesignDocument, after: DesignDocument, changes:string[]): Op[] | undefined {
   const shared = hasSharedRoster(before,after)
-  const ids = shared ? projectedOrder(before,changes) : Object.keys(before.nodes)
-  if (!shared && ids.length !== Object.keys(after.nodes).length) return
+  const ids = shared ? projectedOrder(before,changes) : projectedIds(before)
+  if (!shared && ids.length !== projectedIds(after).length) return
   const ops: Op[] = []
   for (const id of ids) {
-    if (!shared && !Object.hasOwn(after.nodes, id)) return
+    if (!shared && !hasProjectedNode(after, id)) return
     const a = projectedNode(before,id), b = projectedNode(after,id)
     if (a === b) continue
     if (ops.length >= MAX_TRANSITION_IDS || a.id !== id || b.id !== id || a.transform === b.transform) return
@@ -637,12 +640,12 @@ function compileStableNode(before: DesignDocument, after: DesignDocument, patch:
   const next = patch.nodes[id]
   if (!prior || !next) return
   if (prior.children.length !== next.children.length || prior.children.some((child, index) => child !== next.children[index])) return
-  if (next.children.some(child => !after.nodes[child])) return
+  if (next.children.some(child => !projectedNode(after, child))) return
   const scalar = scalarOps(id, prior, next)
   if (scalar) return scalar.length ? { mode: 'ops', ops: scalar } : undefined
   const parent = snapshotParent(before, id)
   if (!parent || snapshotParent(after, id) !== parent) return
-  const siblings = after.nodes[parent]?.children ?? after.pages.find(page => page.id === parent)?.children
+  const siblings = projectedNode(after, parent)?.children ?? after.pages.find(page => page.id === parent)?.children
   if (!siblings) return
   const index = siblings.indexOf(id)
   if (index < 0 || siblings.indexOf(id, index + 1) !== -1) return
@@ -809,13 +812,13 @@ function compileSingleLeafAppend(before: DesignDocument, after: DesignDocument):
   const changed = peekChangedNodes(before, after)
   const ids = Object.keys(changed)
   if (ids.length !== 2) return
-  const addedId = !Object.hasOwn(before.nodes, ids[0]) ? ids[0] : !Object.hasOwn(before.nodes, ids[1]) ? ids[1] : undefined
+  const addedId = !hasProjectedNode(before, ids[0]) ? ids[0] : !hasProjectedNode(before, ids[1]) ? ids[1] : undefined
   if (!addedId) return
   const parentId = ids[0] === addedId ? ids[1] : ids[0]
   if (parentId === PAGES_ROOT_ID || addedId === PAGES_ROOT_ID ||
       after.pages.some(page => page.id === parentId || page.id === addedId) ||
-      Object.hasOwn(after.nodes, addedId) === false) return
-  const added = after.nodes[addedId], oldParent = before.nodes[parentId], newParent = after.nodes[parentId]
+      !hasProjectedNode(after, addedId)) return
+  const added = projectedNode(after, addedId), oldParent = projectedNode(before, parentId), newParent = projectedNode(after, parentId)
   if (!added || added.id !== addedId || !Array.isArray(added.children) || added.children.length ||
       !oldParent || !newParent || !Array.isArray(oldParent.children) || !Array.isArray(newParent.children)) return
   if (newParent.children.length !== oldParent.children.length + 1 ||

@@ -1,5 +1,6 @@
 import type { Bounds, DesignDocument, Matrix } from './model'
 import { intersects, scene, sceneRootId } from './geometry'
+import { projectedChanges, projectedIds, projectedNode } from './immutable-document'
 import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
 
 /** Only isolated page roots may be lifted out of a completed frame. A crop
@@ -8,14 +9,14 @@ export function retainedBoardPlan(document: DesignDocument, pageId: string, sele
   publication?: { scene?: CanvasSceneBorrow; epoch: number }) {
   const page = document.pages.find(p => p.id === pageId)
   if (!page || selection.length !== 1 || !page.children.includes(selection[0])) return null
-  const id = selection[0], root = document.nodes[id]
+  const id = selection[0], root = projectedNode(document, id)
   if (!root?.visible || root.mask || root.opacity !== 1 || !['normal', 'pass-through'].includes(root.blend)) return null
   const entries = publication?.scene?.entriesFor(document, pageId, publication.epoch) ?? scene(document, pageId)
   // Each entry belongs to exactly one page root. Re-filtering the complete
   // scene for every root makes warm-up quadratic on large flat documents.
   const rootBounds = new Map<string, Bounds>()
   for (const e of entries) {
-    const n = document.nodes[e.id]
+    const n = projectedNode(document, e.id)
     const rootId = sceneRootId(e)
     const scale = Math.max(Math.hypot(e.matrix[0], e.matrix[1]), Math.hypot(e.matrix[2], e.matrix[3]))
     let maxPad = 0
@@ -40,25 +41,26 @@ export function retainedBoardPlan(document: DesignDocument, pageId: string, sele
   }
   const box = rootBounds.get(id)
   if (!box) return null
-  const others = page.children.filter(other => other !== id && document.nodes[other]?.visible)
+  const others = page.children.filter(other => other !== id && projectedNode(document, other)?.visible)
     .map(other => rootBounds.get(other)).filter((box): box is Bounds => !!box)
   if (others.some(other => intersects(box, other))) return null
   return { id, source: document, matrix: root.transform, box, others }
 }
 
 export function retainedBoardOffset(plan: NonNullable<ReturnType<typeof retainedBoardPlan>>, document: DesignDocument) {
-  if (document === plan.source) return retainedBoardTransformOffset(plan, document.nodes[plan.id].transform)
+  if (document === plan.source) return retainedBoardTransformOffset(plan, projectedNode(document, plan.id).transform)
   if (Object.keys(document).length !== Object.keys(plan.source).length ||
-      Object.keys(document).some(key => key !== 'nodes' && document[key as keyof DesignDocument] !== plan.source[key as keyof DesignDocument]) ||
-      Object.keys(document.nodes).length !== Object.keys(plan.source.nodes).length) return null
-  for (const [id, node] of Object.entries(document.nodes)) {
-    const previous = plan.source.nodes[id]
+      Object.keys(document).some(key => key !== 'nodes' && document[key as keyof DesignDocument] !== plan.source[key as keyof DesignDocument])) return null
+  const changed = projectedChanges(plan.source, document)
+  if (!changed && projectedIds(document).length !== projectedIds(plan.source).length) return null
+  for (const id of changed ?? projectedIds(document)) {
+    const node = projectedNode(document, id), previous = projectedNode(plan.source, id)
     if (node === previous) continue
     if (id !== plan.id || !previous || Object.keys(node).length !== Object.keys(previous).length ||
         Object.keys(node).some(k => k !== 'transform' && node[k as keyof typeof node] !== previous[k as keyof typeof previous])) return null
     if (node.transform.slice(0, 4).some((v, i) => v !== previous.transform[i])) return null
   }
-  return retainedBoardTransformOffset(plan, document.nodes[plan.id].transform)
+  return retainedBoardTransformOffset(plan, projectedNode(document, plan.id).transform)
 }
 
 /** After validating an immutable source document once, pointer events only

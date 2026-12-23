@@ -1,4 +1,4 @@
-import { projectedNode } from './immutable-document'
+import { projectedIds, projectedNode } from './immutable-document'
 import { pathNetwork } from './path-network'
 import { multiply, apply, boxPoints, bounds, unionBounds } from './commands/affine'
 import { maximumStrokeWidth } from './stroke-profile'
@@ -751,10 +751,8 @@ const parentMaps = new WeakMap<DesignDocument, Map<string, string>>()
 function buildParents(d: DesignDocument): Map<string, string> {
   const map = new Map<string, string>()
   for (const page of d.pages) for (const child of page.children) map.set(child, page.id)
-  const nodes = d.nodes
-  for (const id in nodes) {
-    if (!Object.hasOwn(nodes, id)) continue
-    const node = nodes[id]
+  for (const id of projectedIds(d)) {
+    const node = projectedNode(d, id)
     for (const child of node.children) map.set(child, node.id)
   }
   return map
