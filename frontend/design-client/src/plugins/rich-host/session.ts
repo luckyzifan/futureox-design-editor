@@ -1413,9 +1413,27 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const set = component.componentSet
           ? component
           : Object.values(doc.nodes).find(candidate => candidate.componentSet && candidate.children.includes(component.id))
-        const all = { ...(set?.componentSetProperties ?? {}), ...(component.component.properties ?? {}) }
+        const entries = Object.entries(properties)
+        const axes = set ? component.component.variants : {}
+        // Resolve all requested variant axes together. Sequential switches can select
+        // a different intermediate variant and drop unspecified axis values.
+        const variantEntries = entries.filter(([name]) => Object.hasOwn(axes, name))
+        let target = component
+        if (variantEntries.length) {
+          const requested = { ...axes }
+          for (const [name, value] of variantEntries)
+            requested[name] = shortText(value, `properties.${name}`, 128)
+          const match = set!.children.map(member => doc.nodes[member]).find(member =>
+            member?.component && Object.keys(requested).length === Object.keys(member.component.variants).length &&
+            Object.entries(requested).every(([axis, value]) => Object.hasOwn(member.component!.variants, axis) && member.component!.variants[axis] === value))
+          if (!match) throw new PluginApiError('invalid_value', 'No variant matches the requested properties')
+          target = match
+        }
+        const all = { ...(set?.componentSetProperties ?? {}), ...(target.component!.properties ?? {}) }
         const ops: AutomationOp[] = []
-        for (const [rawKey, value] of Object.entries(properties)) {
+        if (target.id !== component.id) ops.push({ method: 'component.swap', params: { nodeId: id, componentId: target.id } })
+        for (const [rawKey, value] of entries) {
+          if (Object.hasOwn(axes, rawKey)) continue
           const entry = Object.entries(all).find(([propertyId, prop]) =>
             rawKey === propertyId || rawKey === prop.name || rawKey === `${prop.name}#${propertyId}`)
           if (!entry) throw new PluginApiError('not_found', `Component property ${rawKey} does not exist`)
