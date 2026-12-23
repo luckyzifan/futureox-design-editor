@@ -6,7 +6,8 @@ import { sketchComponentEntries } from './sketch-variants'
 import type { Editor } from './engine'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { insertKeyboardPlacedNode, keyboardPlacedNode } from './keyboard-placement'
-import { defaultTextStyle, type Point, type TextStyle } from './model'
+import type { Point } from './model'
+import { applyAssetTextStyle, type Typography } from './sketch-shared-style'
 import { commitPendingEdits } from './pending-edits'
 
 export type SketchInsertionAnchor = {
@@ -89,12 +90,10 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
     const result = editor.change('置入文字样式', draft => {
       const style = draft.designSystem?.styles[id]
       if (style?.kind !== 'text') throw new Error(en ? 'The text style is unavailable.' : '此文字样式已不可用。')
-      const { fontSize, ...typography } = style.value as Partial<TextStyle> & { fontSize?: number }
-      layer.textStyle = { ...defaultTextStyle(), ...typography }
-      if (typeof fontSize === 'number' && Number.isFinite(fontSize) && fontSize >= 1 && fontSize <= 4096)
-        layer.fontSize = fontSize
-      layer.styleRefs = { textStyle: id }
       insertKeyboardPlacedNode(draft, anchor.page, layer)
+      const placed = draft.nodes[layer.id]
+      applyAssetTextStyle(draft, placed, id, style.value as Typography)
+      placed.styleRefs = { ...placed.styleRefs, textStyle: id }
     }, [layer.id])
     if (result.status === 'committed') {
       insertCount.current += 1

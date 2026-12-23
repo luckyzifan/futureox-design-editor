@@ -14,10 +14,47 @@ export const ALIGNMENT_GUIDE = '#ed6996'
 export type CanvasGuide = { axis:'x'|'y'; position:number; start:number; end:number }
 export type SelectionMemberOverlay = { corners: Point[]; reference?: boolean }
 export type CanvasOverlay = { selection?: { corners: Point[]; handles: boolean; owners?: string[]; uiMode?: UiMode; chrome?: 'component-set' | 'mask'; accent?: 'component'; members?: SelectionMemberOverlay[] }; pixelGrid: boolean
-  guides?: readonly CanvasGuide[]; crispMeasurements?: boolean
+  guides?: readonly CanvasGuide[]; crispMeasurements?: boolean; measureColor?: string
   labels?: CanvasLabel[]; measurements?: {from:Point;to:Point;axis?:MeasurementAxis;tick?:boolean;dash?:boolean}[]; transforms?:Record<string,Matrix> }
 const blue = srgbUnit(SELECTION_BLUE), sketchAccent = srgbUnit(SKETCH_SELECTION), handleBorder = srgbUnit(SKETCH_HANDLE_BORDER), white = [1, 1, 1, 1], spacingRed = srgbUnit(SPACING_RED),
   alignmentGuide = srgbUnit(ALIGNMENT_GUIDE), componentPurple = srgbUnit(COMPONENT_PURPLE), maskGreen = srgbUnit(MASK_OUTLINE_GREEN)
+const parsedOverlayColors = new Map<string, readonly [number, number, number, number] | null>()
+/** Resolve a settings color (opaque/alpha hex, rgb/rgba, color(srgb …)) for the
+ * premultiplied overlay vertex blend (`one`, `one-minus-src-alpha`). */
+function parseOverlayColor(value: string | undefined): readonly [number, number, number, number] | undefined {
+  if (!value) return undefined
+  const cached = parsedOverlayColors.get(value)
+  if (cached !== undefined) return cached ?? undefined
+  const text = value.trim().toLowerCase()
+  let parsed: readonly [number, number, number, number] | null = null
+  const hex = /^#([0-9a-f]{6})([0-9a-f]{2})?$/.exec(text)
+  const premultiplied = (r: number, g: number, b: number, alpha: number): readonly [number, number, number, number] =>
+    [r * alpha, g * alpha, b * alpha, alpha]
+  if (hex) {
+    const channel = (at: number) => Number.parseInt(hex[1].slice(at, at + 2), 16) / 255
+    parsed = premultiplied(channel(0), channel(2), channel(4), hex[2] ? Number.parseInt(hex[2], 16) / 255 : 1)
+  } else {
+    const rgba = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0|1|0?\.\d+))?\s*\)$/.exec(text)
+    const srgb = /^color\(\s*srgb\s+([^\s/]+)\s+([^\s/]+)\s+([^\s/)]+)(?:\s*\/\s*([^\s)]+))?\s*\)$/.exec(text)
+    if (rgba) {
+      const channels = [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])]
+      const alpha = rgba[4] === undefined ? 1 : Number(rgba[4])
+      if (channels.every(channel => channel >= 0 && channel <= 255) && alpha >= 0 && alpha <= 1)
+        parsed = premultiplied(channels[0] / 255, channels[1] / 255, channels[2] / 255, alpha)
+    } else if (srgb) {
+      const channels = [Number(srgb[1]), Number(srgb[2]), Number(srgb[3])]
+      const alpha = srgb[4] === undefined ? 1 : Number(srgb[4])
+      if (channels.every(Number.isFinite) && Number.isFinite(alpha))
+        parsed = premultiplied(
+          Math.max(0, Math.min(1, channels[0])), Math.max(0, Math.min(1, channels[1])),
+          Math.max(0, Math.min(1, channels[2])), Math.max(0, Math.min(1, alpha)),
+        )
+    }
+  }
+  if (parsedOverlayColors.size >= 16) parsedOverlayColors.delete(parsedOverlayColors.keys().next().value!)
+  parsedOverlayColors.set(value, parsed)
+  return parsed ?? undefined
+}
 
 type OverlayOffsetMap = ReadonlyMap<string, Point> | Readonly<Record<string, Point>>
 type OverlayMatrixMap = ReadonlyMap<string, Matrix> | Readonly<Record<string, Matrix>>
@@ -391,15 +428,18 @@ function writeOverlayVertices(sink: VertexSink, overlay: CanvasOverlay, view: Ca
     }
   }
   const project = (point: Point) => ({ x: point.x * view.zoom + view.x, y: point.y * view.zoom + view.y })
+  const customMeasureColor = parseOverlayColor(overlay.measureColor)
+  const measurementColor = customMeasureColor ?? spacingRed
+  const guideColor = customMeasureColor ?? alignmentGuide
   const measurementLine = overlay.crispMeasurements ? solidLine : clippedLine
   for (const measurement of overlay.measurements || []) {
     const a = project(measurement.from), b = project(measurement.to)
     if (measurement.dash) {
-      dashedSegment(a, b, 7, 4, 1, spacingRed, false)
+      dashedSegment(a, b, 7, 4, 1, measurementColor, false)
     } else {
-      measurementLine(a, b, 1, spacingRed)
+      measurementLine(a, b, 1, measurementColor)
       if (measurement.axis && measurement.tick !== false) for (const [start, end] of measurementTicks({ from: measurement.from, to: measurement.to, axis: measurement.axis }, view.zoom))
-        measurementLine(project(start), project(end), 1, spacingRed)
+        measurementLine(project(start), project(end), 1, measurementColor)
     }
   }
   for (const guide of overlay.guides || []) {
@@ -408,7 +448,7 @@ function writeOverlayVertices(sink: VertexSink, overlay: CanvasOverlay, view: Ca
     // Same 1 CSS px solid row as the selection edge. A centered coverage stroke
     // splits an integer coordinate across two half-alpha pixels.
     solidLine({x:a.x*view.zoom+view.x,y:a.y*view.zoom+view.y},
-      {x:b.x*view.zoom+view.x,y:b.y*view.zoom+view.y},1,alignmentGuide)
+      {x:b.x*view.zoom+view.x,y:b.y*view.zoom+view.y},1,guideColor)
   }
 }
 

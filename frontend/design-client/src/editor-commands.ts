@@ -2414,6 +2414,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             delete nextSizing.heightRatio
           }
           target.sizing = nextSizing
+          if (axis === 'width' && target.kind === 'text') applyWholeTextStyle(target, { wrap: nextSizing.width !== 'hug' })
         }, axis === 'width' ? '修改宽度模式' : '修改高度模式')
         break
       }

@@ -9,7 +9,7 @@ import type { CanvasOverlay } from './kernel/gpu/canvas-overlay'
 import { COMPONENT_SET_PURPLE, fitFrameTitle, frameChromeLabel, FRAME_TITLE_SIZE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { COMPONENT_PURPLE } from './selection-blue'
 import { componentChromeSelection } from './component-chrome'
-import type { UiMode } from './interface-preference'
+import { DEFAULT_SKETCH_MEASURE_COLOR, interfacePreference, type UiMode } from './interface-preference'
 import type { DevUnit } from './ruler-units'
 import { dormantVariantSet } from './sketch-variants'
 
@@ -43,6 +43,8 @@ export type CanvasOverlayInputs = {
   directMeasurement?: { lines: Measurement[]; pills: SpacingPill[] } | null
   zoom?: number
   uiMode?: UiMode
+  /** Sketch Settings > Canvas aids > Measurement & smart guides color. */
+  measureColor?: string
   devUnit?: DevUnit
   alignmentReference?: string | null
   /** Displayed scene entries used only to keep the size chip off canvas text. */
@@ -98,6 +100,9 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
   })
   const titleIdentity = labels.map(label => [label.owners, label.text, label.color, label.kind, label.chip])
   const uiMode = input.uiMode ?? 'figma'
+  const measureColor = uiMode === 'sketch'
+    ? input.measureColor ?? interfacePreference.getSnapshot().sketchMeasureColor ?? DEFAULT_SKETCH_MEASURE_COLOR
+    : undefined
   const single = showSelection && selected.length === 1 ? document.nodes[selected[0].id] : undefined
   const componentSelection = showSelection && componentChromeSelection(uiMode, selected.map(entry => document.nodes[entry.id]))
   const selectionChrome = uiMode !== 'sketch' && single?.componentSet ? 'component-set'
@@ -150,10 +155,10 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
   // uiIdentity so retained move/rotate/scale captures preserve release ownership.
   const measurementZoom = measurementTarget && !direct ? Math.round(zoom * 100) / 100 : 0
   const crispMeasurements = input.uiMode === 'figma' && measurements.length > 0
-  const uiIdentity = JSON.stringify([8, input.pixelGrid, selectionIdentity, selectionName, sizeText, spin, titleIdentity,
-    targetIdentity, measurementZoom, devUnit, ...(directIdentity ? [directIdentity] : []), crispMeasurements, sizePill?.placement ?? 'bottom'])
-  const chromeHoldIdentity = rawSizeText === sizeText ? uiIdentity : JSON.stringify([8, input.pixelGrid, selectionIdentity, selectionName, rawSizeText, spin, titleIdentity,
-    targetIdentity, measurementZoom, devUnit, ...(directIdentity ? [directIdentity] : []), crispMeasurements, sizePill?.placement ?? 'bottom'])
+  const uiIdentity = JSON.stringify([9, input.pixelGrid, selectionIdentity, selectionName, sizeText, spin, titleIdentity,
+    targetIdentity, measurementZoom, devUnit, ...(directIdentity ? [directIdentity] : []), crispMeasurements, sizePill?.placement ?? 'bottom', measureColor ?? ''])
+  const chromeHoldIdentity = rawSizeText === sizeText ? uiIdentity : JSON.stringify([9, input.pixelGrid, selectionIdentity, selectionName, rawSizeText, spin, titleIdentity,
+    targetIdentity, measurementZoom, devUnit, ...(directIdentity ? [directIdentity] : []), crispMeasurements, sizePill?.placement ?? 'bottom', measureColor ?? ''])
   // Mac Figma does not draw a layer name above an ordinary shape. Frame and
   // section titles are the names on the canvas. The chip under the box is the size.
   if (sizeText) {
@@ -170,7 +175,8 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
   }
   for (const pill of diagram.pills) {
     labels.push({ anchor: pill.anchor, offset: pill.offset, text: pill.text,
-      size: DISTANCE_PILL_FONT_SIZE, color: DISTANCE_PILL_TEXT, centered: true, kind: 'measurement', frame: 'measure' })
+      size: DISTANCE_PILL_FONT_SIZE, color: DISTANCE_PILL_TEXT, centered: true, kind: 'measurement', frame: 'measure',
+      ...(measureColor ? { accent: measureColor } : {}) })
   }
   const members = showSelection && selected.length > 1
     ? (measuredMembers ?? selectionOutlineMembers(document, selected)).flatMap(({ id, corners }) => {
@@ -181,7 +187,7 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
     : undefined
   return {document,pageId:input.pageId,epoch:input.epoch,uiIdentity,chromeHoldIdentity,
     selectionIdentity:selectionIdentity ? JSON.stringify(selectionIdentity) : undefined,
-    commands:{pixelGrid:input.pixelGrid,labels,measurements,...(crispMeasurements ? { crispMeasurements } : {}),
+    commands:{pixelGrid:input.pixelGrid,labels,measurements,...(measureColor ? { measureColor } : {}),...(crispMeasurements ? { crispMeasurements } : {}),
     transforms:Object.fromEntries(owners.map(id=>[id,document.nodes[id].transform])),
     selection:showSelection?{corners:selectionCorners,handles:input.canTransform,owners,uiMode,
       ...(selectionChrome?{chrome:selectionChrome}:{}),...(componentSelection?{accent:'component' as const}:{}),...(members?.length?{members}:{})}:undefined}}
