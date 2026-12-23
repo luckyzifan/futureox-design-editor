@@ -2669,7 +2669,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           : command === 'rotate-90-right'
             ? [0, 1, -1, 0, 0, 0]
             : [0, -1, 1, 0, 0, 0]
-        const label = command === 'rotate-180' ? '旋转 180°' : command === 'rotate-90-right' ? '向右旋转 90°' : '向左旋转 90°'
+        const label = command === 'rotate-180' ? '旋转 180°' : command === 'rotate-90-right' ? '顺时针旋转 90°' : '逆时针旋转 90°'
         editor.transformSelection(around(center, matrix), label)
         break
       }
