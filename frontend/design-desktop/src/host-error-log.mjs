@@ -107,6 +107,7 @@ function buildHostErrorReporter({ enabled = false, directory, sink = globalThis.
   const recent = new Map()
   const entries = []
   let dropped = 0
+  let failedAt = null
   return function report(operation) {
     const event = operations.get(operation)
     if (!event) return
@@ -134,6 +135,9 @@ function buildHostErrorReporter({ enabled = false, directory, sink = globalThis.
         dropped = Math.min(dropped + 1, Number.MAX_SAFE_INTEGER)
       }
       entries.push({ time, severity, operation, suppressed })
+      // Keep the bounded snapshot during transient failures. Give the
+      // shutdown event a final flush even inside the retry window.
+      if (failedAt !== null && time >= failedAt && time - failedAt < 5000 && operation !== 'shutdown') return
       let data = JSON.stringify({ schema: HOST_ERROR_LOG_SCHEMA, dropped, entries })
       // Keep the snapshot under its byte ceiling even if a future field grows.
       // Dropping the oldest records preserves a recoverable bounded log.
@@ -143,11 +147,11 @@ function buildHostErrorReporter({ enabled = false, directory, sink = globalThis.
         data = JSON.stringify({ schema: HOST_ERROR_LOG_SCHEMA, dropped, entries })
       }
       if (Buffer.byteLength(data) > HOST_ERROR_LOG_MAX_BYTES) return
-      replaceSnapshot(directory, data)
-    } catch {
-      // A diagnostic sink must not mask the original failure. A transient I/O
-      // error or unsafe directory state is retried on the next report rather
-      // than permanently silencing diagnostics for this process.
+      persist = replaceSnapshot(directory, data)
+      failedAt = null
+    } catch (error) {
+      if (error?.code === 'ELOOP') persist = false
+      else failedAt = time
     }
   }
 }
