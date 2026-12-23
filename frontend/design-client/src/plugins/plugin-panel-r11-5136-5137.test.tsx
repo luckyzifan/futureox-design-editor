@@ -46,6 +46,7 @@ afterEach(async () => {
 })
 
 test('#5137 PluginPanel lists action-only SelectionChanged.finish Sketch plugin without auto-running, starts/stops explicitly, and tears down on document switch', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
   const grant = '22222222-2222-4222-8222-222222225137'
   const manifestText = JSON.stringify({
     name: 'Selection Changed',
@@ -171,6 +172,22 @@ test('#5137 PluginPanel lists action-only SelectionChanged.finish Sketch plugin 
   })
   await act(async () => { ed.select([r1.id]) })
   expect(document.querySelector('[role="status"]')).toBeNull()
+
+  // Layout switch also ends a live listener even though both layouts share the
+  // same Figma-compatible editorType and the same document.
+  const layoutStart = document.querySelector<HTMLButtonElement>('[data-testid="plugin-selection-start-com.sketchapp.examples.selection-changed"]')!
+  await act(async () => { layoutStart.click() })
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-testid="plugin-selection-stop-com.sketchapp.examples.selection-changed"]')).not.toBeNull()
+  })
+  await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
+  expect(document.querySelector('[data-testid="plugin-selection-stop-com.sketchapp.examples.selection-changed"]')).toBeNull()
+  await act(async () => { ed.select([r2.id]) })
+  expect(document.querySelector('[role="status"]')).toBeNull()
+  await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-testid="plugin-selection-start-com.sketchapp.examples.selection-changed"]')).not.toBeNull()
+  })
 
   // 5. Re-start, then document switch tears down cleanly with zero cross-doc events
   const restartBtn = document.querySelector('[data-testid="plugin-selection-start-com.sketchapp.examples.selection-changed"]') as HTMLButtonElement

@@ -639,7 +639,7 @@ test('#2679 headless showUI({ visible: false }) opens a hidden sandbox window an
 })
 
 test('PluginPanel loads Sketch bundle resources and forwards synchronous process execution through the desktop grant', async () => {
-  interfacePreference.set({ locale: 'en' })
+  interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
   const sketchGrant = '33333333-3333-4333-8333-333333333333'
   const sketchManifest = JSON.stringify({
     name: 'Resource Panel Sketch Plugin',
@@ -858,7 +858,7 @@ test('PluginPanel mediates native host RPC requests for document writes and sand
 })
 
 test('#2679 permanently mounted PluginPanel refreshes stale catalog on reopen and on menu launch, and runs .sketchplugin bundles', async () => {
-  interfacePreference.set({ locale: 'en' })
+  interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
   const sketchGrant = '22222222-2222-4222-8222-222222222222'
   const sketchManifest = JSON.stringify({
     name: 'Late Sketch Plugin',
@@ -1055,4 +1055,46 @@ test('the codegen units control switches actual generated output without editing
     await act(async () => root.render(null))
     current.dispose()
   }
+})
+
+test('#5390 installed Figma and Sketch plugin rows and stale launches stay isolated across layout switches', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { Editor: EditorClass } = await import('../engine')
+  const { blank } = await import('../model')
+  const sketchGrant = '00000000-0000-4000-8000-000000000002'
+  const sketchManifest = readFileSync(new URL('../../../../testing/fixtures/regression/plugin-compat-20261219/sketch/hello-world/plugin.sketchplugin/Contents/Sketch/manifest.json', import.meta.url), 'utf8')
+  const figmaManifest = readFileSync(new URL('../../../../testing/fixtures/regression/plugin-compat-20261219/figma/piechart/manifest.json', import.meta.url), 'utf8')
+  const reads: unknown[] = []
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [
+        { grant, manifestText: figmaManifest },
+        { grant: sketchGrant, manifestText: sketchManifest, manifestPath: 'Contents/Sketch/manifest.json', sketchFiles: ['hello-world.js'] },
+      ] }),
+      read: async (value: unknown) => { reads.push(value); return { status: 'error' as const, message: 'read probe' } },
+      closeUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => {}, onUiClosed: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  const current = new EditorClass(blank('Layout isolation'))
+  const figmaName = JSON.parse(figmaManifest).name, sketchName = JSON.parse(sketchManifest).name
+  const rows = () => [...document.querySelectorAll('.plugin-local-list li')].map(li => li.textContent ?? '')
+  const render = async (layout: 'figma' | 'sketch', launch: {grant:string;token:number}|null = null) => {
+    await act(async () => {
+      interfacePreference.set({ locale:'en', uiMode:layout })
+      root.render(<PluginPanel editor={current} desktop={desktop} open launch={launch} onClose={() => {}} />)
+    })
+    await vi.waitFor(() => expect(rows()).toHaveLength(1))
+  }
+  try {
+    await render('figma')
+    expect(rows()[0]).toContain(figmaName); expect(rows()[0]).not.toContain(sketchName)
+    await render('sketch', {grant,token:101})
+    expect(rows()[0]).toContain(sketchName); expect(rows()[0]).not.toContain(figmaName)
+    expect(document.querySelector('.plugin-panel')?.textContent).toContain('unavailable in this editor mode')
+    expect(reads).toEqual([])
+    await render('figma', {grant:sketchGrant,token:102})
+    expect(rows()[0]).toContain(figmaName); expect(rows()[0]).not.toContain(sketchName)
+    expect(reads).toEqual([])
+  } finally { current.dispose() }
 })

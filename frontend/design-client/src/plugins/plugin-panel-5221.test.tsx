@@ -16,7 +16,7 @@ let mount: HTMLDivElement | undefined
 let editor: Editor | undefined
 
 beforeEach(() => {
-  interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
+  interfacePreference.set({ locale: 'en', uiMode: 'figma' })
   mount = document.createElement('div')
   document.body.append(mount)
   root = createRoot(mount)

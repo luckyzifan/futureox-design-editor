@@ -1865,6 +1865,7 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
           name: plugin.name,
           displayName: plugin.name,
           manifestText: plugin.manifestText,
+          pluginLayout: meta.parsed.native ? 'native' : meta.parsed.sketch ? 'sketch' : 'figma',
           ...(sketchFiles ? { sketchFiles, manifestPath } : {}),
           ...(sketchResources ? { sketchResources } : {}),
           ...nativeMeta,

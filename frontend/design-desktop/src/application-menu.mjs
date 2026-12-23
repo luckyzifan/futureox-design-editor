@@ -924,9 +924,11 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
 }
 
 export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, localPlugins, launchDeclaredPlugin, automationMenu, shortcutOverrides = {}, sendCommand }) {
-  const localPluginItems = localPlugins.length ? [
+  const pluginLayout = sketchMenu ? 'sketch' : 'figma'
+  const layoutPlugins = localPlugins.filter(plugin => plugin.native || (plugin.pluginLayout ?? 'figma') === pluginLayout)
+  const localPluginItems = layoutPlugins.length ? [
     { type: 'separator' },
-    ...localPlugins.map(plugin => ({
+    ...layoutPlugins.map(plugin => ({
       label: plugin.name,
       preserveLabel: true,
       click: () => launchDeclaredPlugin(plugin.grant),

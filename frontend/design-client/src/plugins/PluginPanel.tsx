@@ -8,7 +8,7 @@ import { desktopBridge, type DesktopBridge, type NativePluginHostRequest, type P
 import { interfacePreference, useInterfacePreferences } from '../interface-preference'
 import { figmaDevMode, useFigmaDevMode } from '../figma-dev-mode'
 import { modalKeyDown, modalOwnsKeyboard } from '../modal-keyboard'
-import { acceptedDeclaredPluginsForHost, type DeclaredPlugin } from './catalog'
+import { acceptedDeclaredPluginsForHost, declaredPluginMatchesLayout, type DeclaredPlugin } from './catalog'
 import { PLUGIN_API_COVERAGE, pluginApiNotes } from './rich-host/coverage'
 import { PluginApiError } from './rich-host/errors'
 import { pluginBundleFromZip } from './rich-host/load-zip'
@@ -659,7 +659,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   // The panel lists the plugins this editor context can launch. Every granted
   // declaration stays in the catalog so a menu launch can still explain a
   // FigJam, Slides, or Buzz manifest.
-  const visible = enabled?.filter(plugin => plugin.editorType.includes(editorType)) ?? null
+  const visible = enabled?.filter(plugin => plugin.editorType.includes(editorType) && declaredPluginMatchesLayout(plugin, uiMode)) ?? null
   const controller = useRef<PluginController | null>(null)
   const selectionListener = useRef<SketchSelectionListener | null>(null)
   const runAbort = useRef<AbortController | null>(null)
@@ -773,7 +773,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const unlisten = useRef<(() => void) | null>(null)
   const unbindDrop = useRef<(() => void) | null>(null)
   const stopRef = useRef<() => void>(() => {})
-  const lastMode = useRef(mode)
+  const lastMode = useRef({ mode, uiMode })
   const lastEditor = useRef(editor)
   const lastOpen = useRef(open)
 
@@ -871,13 +871,13 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }, [desktop, open, text])
   stopRef.current = stop
   useEffect(() => {
-    if (lastMode.current === mode) return
-    lastMode.current = mode
+    if (lastMode.current.mode === mode && lastMode.current.uiMode === uiMode) return
+    lastMode.current = { mode, uiMode }
     setPending(null)
     setStatus('')
     setError('')
     stopRef.current()
-  }, [mode])
+  }, [mode, uiMode])
 
   useEffect(() => {
     if (lastEditor.current === editor) return
@@ -1105,7 +1105,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           if (reply.status !== 'ok') throw new PluginApiError(reply.code === 'PLUGIN_PROCESS_DENIED' ? 'process_denied' : 'process_failed', reply.message)
           return reply.result
         } : undefined,
-        isModeCurrent: () => mode === (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
+        isModeCurrent: () => uiMode === interfacePreference.getSnapshot().uiMode && mode === (uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
         onNotify: message => { if (token === generation.current) setStatus(message) },
         onError: failure => {
           if (token !== generation.current) return
@@ -1149,6 +1149,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     sketchSelection?: NonNullable<Parameters<typeof openPlugin>[2]>['sketchSelection'],
     explicitStart = false,
   ) {
+    if (Boolean(bundle.sketchAdapter) !== (uiMode === 'sketch')) { setError(text.missing); return }
     stop()
     const token = generation.current
     const initialSelection = { documentId: editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '', generation: editor.sessionGeneration,
@@ -1322,7 +1323,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                 : request.initialValue ?? ''
             setPromptState({ request, value: initial, formValues: initialPromptFormValues(request.fields) })
           }),
-        isModeCurrent: () => mode === (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
+        isModeCurrent: () => uiMode === interfacePreference.getSnapshot().uiMode && mode === (uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
         onCodegen: output => { if (token === generation.current) setCodegen([output]) },
         signal: abort.signal,
         onError: failed,
@@ -1539,7 +1540,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       await runNativeGrant(grant, parseNativePluginManifest(rawManifest), command)
       return
     }
-    if (isSketchPluginManifest(rawManifest, manifestPath ?? '')) {
+    const sketchManifest = isSketchPluginManifest(rawManifest, manifestPath ?? '')
+    if (sketchManifest !== (uiMode === 'sketch')) { setError(text.missing); return }
+    if (sketchManifest) {
       let effectiveManifest = rawManifest
       const parsed = parseSketchManifest(rawManifest)
       const paths = [...(sketchFiles && sketchFiles.length > 0
@@ -1615,6 +1618,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }
 
   async function runListed(plugin: DeclaredPlugin, launch: PluginLaunchMode = mode, command?: string) {
+    if (!declaredPluginMatchesLayout(plugin, uiMode)) { setError(text.missing); return }
     const request = generation.current
     setError('')
     setStatus('')
@@ -2334,7 +2338,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           </div>
           <div className="dialog-footer-end">
             <button type="button" disabled={!running} onClick={() => stop(true)}>{text.stop}</button>
-            <button type="button" className="plugin-panel-primary" disabled={running || mode === 'inspect'} onClick={() => void runSample()}>{text.sample}</button>
+            {uiMode === 'figma' ? <button type="button" className="plugin-panel-primary" disabled={running || mode === 'inspect'} onClick={() => void runSample()}>{text.sample}</button> : null}
           </div>
         </footer>
       </section>

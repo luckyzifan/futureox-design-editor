@@ -550,7 +550,7 @@ export function createDesktopPluginHost({
   }
 
   function launchDeclaredPlugin(grant) {
-    if (!localPlugins.some(plugin => plugin.grant === grant)) return
+    if (!localPlugins.some(plugin => plugin.grant === grant && (plugin.native || plugin.pluginLayout === getInterfaceMode()))) return
     if (isClosingOrQuitting()) return
     pendingPluginLaunch = grant
     sendCommand('plugins')
