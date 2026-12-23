@@ -105,17 +105,17 @@
 // fdiv -> fcvtas -> saturating narrow to i16 -> clamp [-1023, 1023] -> store.
 .macro DCT_QUANT_ROW a0, a1, a2, a3
     ldr d24, [x14], #8
-    ushll.8h v24, v24, #0
-    ushll.4s v25, v24, #0
-    ushll2.4s v24, v24, #0
-    ushll.2d v26, v25, #0
-    ushll2.2d v27, v25, #0
-    ushll.2d v28, v24, #0
-    ushll2.2d v29, v24, #0
-    ucvtf.2d v26, v26
-    ucvtf.2d v27, v27
-    ucvtf.2d v28, v28
-    ucvtf.2d v29, v29
+    ushll v24.8h, v24.8b, #0
+    ushll v25.4s, v24.4h, #0
+    ushll2 v24.4s, v24.8h, #0
+    ushll v26.2d, v25.2s, #0
+    ushll2 v27.2d, v25.4s, #0
+    ushll v28.2d, v24.2s, #0
+    ushll2 v29.2d, v24.4s, #0
+    ucvtf v26.2d, v26.2d
+    ucvtf v27.2d, v27.2d
+    ucvtf v28.2d, v28.2d
+    ucvtf v29.2d, v29.2d
     fdiv \a0\().2d, \a0\().2d, v26.2d
     fdiv \a1\().2d, \a1\().2d, v27.2d
     fdiv \a2\().2d, \a2\().2d, v28.2d
