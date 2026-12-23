@@ -39,6 +39,20 @@ test('retained SVG translation rejects moving captures but permits stationary ba
   expect(retainedSvgMove(d,d.pages[0].id,[moving.id])).toBeNull()
 })
 
+test('large visible pages keep live SVG edit preview because Scene culls to the viewport', () => {
+  const d = blank('Large page')
+  const nodes = Array.from({ length: 5001 }, (_, index) => node('rectangle', index * 2, 0, 1, 1))
+  for (const n of nodes) d.nodes[n.id] = n
+  d.pages[0].children = nodes.map(n => n.id)
+  expect(supportsEditPreview(d, d.pages[0].id)).toBe(true)
+  // Paint semantics unsupported by the SVG preview still fail closed.
+  nodes[0].effects = [effect('glass')]
+  expect(supportsEditPreview(d, d.pages[0].id)).toBe(false)
+  // Hidden unsupported layers on the displayed page do not disable preview.
+  nodes[0].visible = false
+  expect(supportsEditPreview(d, d.pages[0].id)).toBe(true)
+})
+
 test('SVG support is reused only for its exact immutable document and page', () => {
   const d = blank(), moving = node('rectangle', 0, 0, 50, 50), other = node('rectangle', 100, 0, 50, 50)
   d.nodes = { [moving.id]: moving, [other.id]: other }; d.pages[0].children = [moving.id, other.id]

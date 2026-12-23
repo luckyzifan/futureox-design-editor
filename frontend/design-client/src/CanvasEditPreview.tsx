@@ -178,7 +178,7 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
     const dx = foreground && offset ? offset.x * view.zoom : 0
     const dy = foreground && offset ? offset.y * view.zoom : 0
     return <svg width={size.width} height={size.height} style={{ position:'absolute', inset:0, overflow:'visible' }}>
-      <g transform={`translate(${view.x + dx} ${view.y + dy}) scale(${view.zoom})`}><EditScene doc={doc} pageId={pageId} viewport={offset ? undefined : viewport} exporting/></g>
+      <g transform={`translate(${view.x + dx} ${view.y + dy}) scale(${view.zoom})`}><EditScene doc={doc} pageId={pageId} viewport={foreground || !offset ? undefined : viewport} exporting/></g>
     </svg>
   }
   return <div ref={host} data-testid="canvas-edit-preview" data-active={String(visible && hasContent)} data-can-capture={String(canCapture)} data-layered={String(!!offset)} data-retained-board={String(!!retainedOffset)} aria-hidden="true"

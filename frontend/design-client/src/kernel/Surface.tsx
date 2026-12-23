@@ -56,6 +56,8 @@ type Request = {
   preparationRetried?: boolean
   /** DOM diagnostic for the exact-frame gate. It does not choose pixels. */
   revision: number
+  /** History invalidation fence captured when the request was queued. */
+  history: number
 }
 type DisplayedFrame = {
   slot: number
@@ -274,7 +276,7 @@ export function ReferenceSurface(
   // Undo/redo invalidates queued work synchronously with the editor event,
   // before React publishes the replacement document prop. If an external-store
   // subscriber already rendered the replacement snapshot, exact document
-  // identity fences old requests and the new request stays live.
+  // identity fences old requests and the new request must stay live.
   useEffect(() => props.subscribeHistoryChanges?.(nextDocument => {
     if (nextDocument && latest.current.document === nextDocument) return
     historyEpoch.current++

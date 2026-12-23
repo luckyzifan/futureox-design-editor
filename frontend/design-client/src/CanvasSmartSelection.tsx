@@ -50,6 +50,14 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   const selectionKey=panel.selection.join('\n'),page=panel.page,session=editor.sessionGeneration
   const cancel=()=>{const a=active.current;active.current=null;setLabel(null);if(a?.session===editor.sessionGeneration&&a.page===editor.state.page)editor.cancel();a?.action.cancel()}
   useEffect(()=>{cancel();setMarked([]);setHover(false);setHoverAxis(null)},[session,page,selectionKey,panel.tool])
+  // Undo/redo can keep the same selection id while moving the layer back out
+  // from under a stationary pointer. Clear the inferred hover handles with
+  // the history change instead of leaving stale dots outside the new box.
+  useEffect(()=>editor.subscribeEdits(event=>{
+    if((event.kind!=='undo'&&event.kind!=='redo')||event.session!==editor.sessionGeneration)return
+    const action=active.current;active.current=null;setLabel(null);action?.action.cancel()
+    setMarked([]);setHover(false);setHoverAxis(null)
+  }),[editor])
   useEffect(()=>{
     const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&active.current){e.preventDefault();e.stopImmediatePropagation();cancel()}}
     const blur=()=>{cancel();setHover(false);setHoverAxis(null)}
