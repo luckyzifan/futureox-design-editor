@@ -1,7 +1,53 @@
 <!doctype html>
-<meta charset="utf-8">
-<title>Layout kit</title>
-<p>Creates a local auto-layout board, a component instance, and a swatch. Nothing here calls the network.</p>
-<script>
-  parent.postMessage({ pluginMessage: { type: 'ready' } }, '*')
-</script>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Layout kit</title>
+  <style>
+    body { margin: 0; font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #262a31; background: #fff; }
+    main { display: grid; gap: 10px; padding: 14px 16px; }
+    p { margin: 0; font-size: 12px; color: #5b6270; }
+    label { display: grid; gap: 4px; font-weight: 500; }
+    input { padding: 6px 8px; border: 1px solid #d4d8e0; border-radius: 6px; font: inherit; }
+    .actions { display: flex; gap: 8px; }
+    button { padding: 7px 12px; border: 0; border-radius: 6px; background: #3459d4; color: #fff; font: inherit; cursor: pointer; }
+    button.secondary { background: #f1f3f5; color: #262a31; }
+    #status { min-height: 16px; color: #262a31; }
+  </style>
+</head>
+<body>
+  <main>
+    <p>Creates a local auto-layout board, a component instance, and a swatch. Nothing here calls the network.</p>
+    <label>Board title <input id="title" value="Layout kit"></label>
+    <label>Chip label <input id="chip" value="Chip"></label>
+    <div class="actions">
+      <button id="create" type="button">Create board</button>
+      <button id="close" class="secondary" type="button">Close</button>
+    </div>
+    <p id="status" role="status"></p>
+  </main>
+  <script>
+    const status = document.getElementById('status')
+    document.getElementById('create').onclick = () => {
+      parent.postMessage({
+        pluginMessage: {
+          type: 'create',
+          title: document.getElementById('title').value,
+          chip: document.getElementById('chip').value,
+        },
+      }, '*')
+    }
+    document.getElementById('close').onclick = () => {
+      parent.postMessage({ pluginMessage: { type: 'close' } }, '*')
+    }
+    window.onmessage = (event) => {
+      const msg = event.data && event.data.pluginMessage
+      if (!msg || typeof msg !== 'object') return
+      if ((msg.type === 'created' || msg.type === 'state') && msg.runs > 0) {
+        status.textContent = 'Created ' + (msg.title || 'Layout kit') + ' (run ' + msg.runs + ')'
+      }
+    }
+    parent.postMessage({ pluginMessage: { type: 'ready' } }, '*')
+  </script>
+</body>
+</html>

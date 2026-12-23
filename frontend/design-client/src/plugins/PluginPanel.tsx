@@ -28,7 +28,7 @@ import { createSketchSelectionListener, type SketchSelectionListener } from './r
 import { isNativePluginManifest, parseNativePluginManifest, type NativePluginManifest } from './rich-host/native-plugin'
 import { readNativeDocument, writeNativeDocument } from './native-plugin-rpc'
 import { pluginEditorEvents } from './rich-host/ui-document'
-import { samplePlugin } from './sample-plugin'
+import { samplePlugin, upgradeLegacyBundledSampleFiles } from './sample-plugin'
 import { clearLastPlugin, lastPluginLaunch, rememberLastPlugin } from './last-plugin'
 import './plugin-panel.css'
 
@@ -1611,7 +1611,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       }
     }
     if (request !== generation.current) return
-    await runBundle(pluginBundleFromSources(manifest, files), [], { folderGrant: grant }, command, launch)
+    await runBundle(pluginBundleFromSources(manifest, upgradeLegacyBundledSampleFiles(manifest, files)), [], { folderGrant: grant }, command, launch)
   }
 
   async function runListed(plugin: DeclaredPlugin, launch: PluginLaunchMode = mode, command?: string) {

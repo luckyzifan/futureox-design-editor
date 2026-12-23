@@ -171,7 +171,7 @@ describe('Figma plugin host', () => {
     expect(inflated).toBe(true)
   })
 
-  it('runs the layout-kit fixture through storage, layout, a local instance, ungroup, and an image', async () => {
+  it('runs the layout-kit fixture through storage, layout, a local instance, ungroup, an image, and interactive UI', async () => {
     const current = editor()
     const root = new URL('../../../plugins/layout-kit/', import.meta.url)
     const manifest = parsePluginManifest(JSON.parse(readFileSync(new URL('manifest.json', root), 'utf8')))
@@ -187,6 +187,16 @@ describe('Figma plugin host', () => {
     expect(named(current, 'Chip instance')?.instance?.componentId).toBe(named(current, 'Chip')?.id)
     expect(named(current, 'Pair')).toBeUndefined()
     expect(named(current, 'Swatch')?.fills[0]?.kind).toBe('image')
+    expect(run.closed).toBe(false)
+    expect(run.ui?.closed).toBeFalsy()
+    expect(run.ui?.visible).toBe(true)
+    expect(run.ui?.title).toBe('Layout kit')
+    expect(run.notifications).toContain('Layout kit 1')
+    await run.deliver({ type: 'create', title: 'Custom kit', chip: 'Badge' })
+    expect(named(current, 'Board 2')).toBeTruthy()
+    expect(nodes(current).some(node => node.kind === 'text' && node.text === 'Custom kit')).toBe(true)
+    expect(run.notifications).toContain('Layout kit 2')
+    await run.deliver({ type: 'close' })
     expect(run.closeMessage).toBe('layout-kit')
     run.close()
   })
