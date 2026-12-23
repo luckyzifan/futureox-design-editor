@@ -147,6 +147,8 @@ type SystemCardData = {
   items?: Array<{ label: string; badge?: string; detail?: string }>
 }
 
+type FailurePrompt = { message: string; pageId: string; selection?: readonly string[]; images?: ToolExecutionImage[]; skillNote?: string }
+
 type Row = {
   id: string
   role: 'user' | 'agent' | 'plan' | 'tool' | 'system' | 'compaction'
@@ -244,7 +246,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [modelSetupNeeded, setModelSetupNeeded] = useState(false)
-  const [failurePrompt, setFailurePrompt] = useState<{ message: string; pageId: string } | null>(null)
+  const [failurePrompt, setFailurePrompt] = useState<FailurePrompt | null>(null)
   const [gaps, setGaps] = useState<DesignGap[]>([])
   const [gapLabel, setGapLabel] = useState('')
   const [comparisonFile, setComparisonFile] = useState<File | null>(null)
@@ -304,6 +306,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const permissionTouchedRef = useRef(false)
   const bridgeRef = useRef<DesignMcpBridge | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const localAbortRef = useRef<AbortController | null>(null)
   const permResolverRef = useRef<((d: 'allow' | 'allow-session' | 'deny') => void) | null>(null)
   const writeResolverRef = useRef<((allowed: boolean) => void) | null>(null)
   const switchingRef = useRef(false)
@@ -314,6 +317,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   useEffect(() => () => {
     abortRef.current?.abort()
     abortRef.current = null
+    localAbortRef.current?.abort()
+    localAbortRef.current = null
     permResolverRef.current?.('deny')
     permResolverRef.current = null
     writeResolverRef.current?.(false)
@@ -502,6 +507,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     generation.current += 1
     abortRef.current?.abort()
     abortRef.current = null
+    localAbortRef.current?.abort()
+    localAbortRef.current = null
     if (permResolverRef.current) {
       permResolverRef.current('deny')
       permResolverRef.current = null
@@ -704,6 +711,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     generation.current += 1
     abortRef.current?.abort()
     abortRef.current = null
+    localAbortRef.current?.abort()
+    localAbortRef.current = null
     if (permResolverRef.current) {
       permResolverRef.current('deny')
       permResolverRef.current = null
@@ -1176,6 +1185,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const stopGeneration = useCallback(() => {
     const streaming = abortRef.current
     streaming?.abort()
+    const local = localAbortRef.current
+    if (local) {
+      local.abort()
+      localAbortRef.current = null
+      // The local turn cannot be aborted at the transport level; drop its
+      // ticket so a late response never applies, and release the composer now.
+      generation.current += 1
+      setBusy(false)
+    }
     if (permResolverRef.current) {
       permResolverRef.current('deny')
       permResolverRef.current = null
@@ -1431,7 +1449,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         if (!result.ok && result.error && !result.cancelled) {
           setError(result.error.message)
           setActor(assistantStatus(result.provider || 'api', result.error))
-          setFailurePrompt({ message: text, pageId })
+          setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingImages.length ? { images: pendingImages } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
         }
 
         setRows(current => {
@@ -1456,7 +1474,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         if (ticket !== generation.current) return
         const msg = failure instanceof Error ? failure.message : '设计助手失败'
         setError(msg)
-        setFailurePrompt({ message: text, pageId })
+        setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingImages.length ? { images: pendingImages } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
         updateAgentRow(row => ({ ...row, text: row.text || msg, streaming: false }))
       } finally {
         if (abortRef.current === controller) abortRef.current = null
@@ -1477,6 +1495,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         return withExtra
       })
     }
+    const localController = new AbortController()
+    localAbortRef.current = localController
     try {
       const turn = await requestTurn(desktop, endpoint, {
         session_id: sessionId,
@@ -1485,12 +1505,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         context,
         use_local_rules: options?.useLocalRules === true,
       })
-      if (ticket !== generation.current) return
+      if (ticket !== generation.current || localController.signal.aborted) return
       history.current = [...history.current, text].slice(-12)
       if (turn.failure) {
         setActor(assistantStatus(turn.assistant, turn.failure))
         setError(turn.failure.message)
-        setFailurePrompt({ message: text, pageId })
+        setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
         setRows(current => {
           const updated = rowsFrom(turn, baseRows ?? current)
           persistCurrentSession(updated, sessionUsage)
@@ -1513,7 +1533,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         }
         if (permissionMode === 'ask') {
           const allowed = await requestLocalWriteConfirmation(plannedChanges, page?.name || pageId)
-          if (ticket !== generation.current) return
+          if (ticket !== generation.current || localController.signal.aborted) return
           if (!allowed) {
             setActor(assistantStatus(turn.assistant, null))
             setRows(current => {
@@ -1530,7 +1550,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         }
         const beforeSnap = captureCanvasSnapshot(editor)
         const applied = await applyAgentOperations(editor, turn.operations, turn.skills.includes('detail-adjust') ? '细节调整' : '一键出图', turn.mutationId, fence)
-        if (ticket !== generation.current) return
+        if (ticket !== generation.current || localController.signal.aborted) return
         if (!applied.ok) {
           const reason = explainApplyFailure(applied.error)
           setError(reason)
@@ -1548,7 +1568,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           setTurnChangeIds(diff.map(change => change.id))
         }
       }
-      if (ticket !== generation.current) return
+      if (ticket !== generation.current || localController.signal.aborted) return
       setActor(assistantStatus(turn.assistant, null))
       setRows(current => {
         const updated = rowsFrom(turn, baseRows ?? current)
@@ -1562,9 +1582,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         setPinned(turn.targetPageId)
       }
     } catch (failure) {
-      if (ticket !== generation.current) return
-      setError(failure instanceof Error ? failure.message : '设计助手失败')
+      if (ticket !== generation.current || localController.signal.aborted) return
+      const message = failure instanceof Error ? failure.message : '设计助手失败'
+      setError(message)
+      setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
     } finally {
+      if (localAbortRef.current === localController) localAbortRef.current = null
       if (ticket === generation.current) setBusy(false)
     }
   }, [activeModel, activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, desktop, editor, endpoint, executeSlashCommand, getBridge, locale, page?.name, permissionMode, persistCurrentSession, requestLocalWriteConfirmation, sessionUsage, target, uiMode, useKnowledgeBase])
@@ -2830,8 +2853,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         )}
         {failurePrompt && (
           <div className="design-ai-actions">
-            <button type="button" disabled={busy} onClick={() => void send(failurePrompt.message, failurePrompt.pageId)}>{tr('重试')}</button>
-            <button type="button" disabled={busy} onClick={() => void send(failurePrompt.message, failurePrompt.pageId, { useLocalRules: true })}>{tr('使用本机规则模板')}</button>
+            <button type="button" disabled={busy} onClick={() => void send(failurePrompt.message, failurePrompt.pageId, {
+              ...(failurePrompt.selection ? { selection: failurePrompt.selection } : {}), ...(failurePrompt.images?.length ? { images: failurePrompt.images } : {}),
+              ...(failurePrompt.skillNote ? { skillNote: failurePrompt.skillNote } : {}),
+            })}>{tr('重试')}</button>
+            <button type="button" disabled={busy} onClick={() => void send(failurePrompt.message, failurePrompt.pageId, {
+              useLocalRules: true, ...(failurePrompt.selection ? { selection: failurePrompt.selection } : {}),
+            })}>{tr('使用本机规则模板')}</button>
           </div>
         )}
       </form>

@@ -681,7 +681,6 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
       oldTargets = templateMap(before, root.id)
     for (const [id, p] of Object.entries(root.component!.properties)) {
       const oldProp = oldRoot.component.properties[id]
-      if (!oldProp || !same(oldProp.defaultValue, p.defaultValue)) continue
       const a = before.nodes[oldTargets.get(p.targetKey) || ''],
         b = d.nodes[targets.get(p.targetKey) || '']
       if (!a || !b) continue
@@ -689,18 +688,24 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
           p.kind === 'text' ? a.text : p.kind === 'boolean' ? a.visible : a.instance?.componentId,
         value =
           p.kind === 'text' ? b.text : p.kind === 'boolean' ? b.visible : b.instance?.componentId
-      if (value !== undefined && !same(old, value)) {
-        const component = cloneValue(d.nodes[root.id].component!)
-        component.properties[id].defaultValue = value
-        d.nodes[root.id] = { ...d.nodes[root.id], component }
-      }
+      if (value === undefined || same(old, value) || same(p.defaultValue, value)) continue
+      // Existing properties sync when their default was not explicitly updated by
+      // this edit. Properties defined in the same transaction start from the
+      // pre-edit target value, so a following in-batch edit must also move the
+      // default or kernel resolution would overwrite the new target value.
+      const canSync = oldProp
+        ? same(oldProp.defaultValue, p.defaultValue)
+        : same(p.defaultValue, old)
+      if (!canSync) continue
+      const component = cloneValue(d.nodes[root.id].component!)
+      component.properties[id].defaultValue = value
+      d.nodes[root.id] = { ...d.nodes[root.id], component }
     }
     const owningSet = family(d, root.id, afterParents)
     if (owningSet?.componentSetProperties && before.nodes[owningSet.id]?.componentSetProperties) {
       const oldSetProps = before.nodes[owningSet.id].componentSetProperties!
       for (const [id, p] of Object.entries(owningSet.componentSetProperties)) {
         const oldProp = oldSetProps[id]
-        if (!oldProp || !same(oldProp.defaultValue, p.defaultValue)) continue
         const targetKey = p.variantTargets?.[root.id]?.[0] ?? p.targetKey
         const a = before.nodes[oldTargets.get(targetKey) || ''],
           b = d.nodes[targets.get(targetKey) || '']
@@ -709,13 +714,17 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
             p.kind === 'text' ? a.text : p.kind === 'boolean' ? a.visible : a.instance?.componentId,
           value =
             p.kind === 'text' ? b.text : p.kind === 'boolean' ? b.visible : b.instance?.componentId
-        if (value !== undefined && !same(old, value)) {
-          const nextSetProps = cloneValue(d.nodes[owningSet.id].componentSetProperties!)
-          if (nextSetProps[id].variantValues && Object.hasOwn(nextSetProps[id].variantValues!, root.id))
-            nextSetProps[id].variantValues![root.id] = value
-          else nextSetProps[id].defaultValue = value
-          d.nodes[owningSet.id] = { ...d.nodes[owningSet.id], componentSetProperties: nextSetProps }
-        }
+        if (value === undefined || same(old, value)) continue
+        const oldDefault = oldProp
+          ? (oldProp.variantValues?.[root.id] ?? oldProp.defaultValue)
+          : old
+        const currentDefault = p.variantValues?.[root.id] ?? p.defaultValue
+        if (same(currentDefault, value) || !same(oldDefault, currentDefault)) continue
+        const nextSetProps = cloneValue(d.nodes[owningSet.id].componentSetProperties!)
+        if (nextSetProps[id].variantValues && Object.hasOwn(nextSetProps[id].variantValues!, root.id))
+          nextSetProps[id].variantValues![root.id] = value
+        else nextSetProps[id].defaultValue = value
+        d.nodes[owningSet.id] = { ...d.nodes[owningSet.id], componentSetProperties: nextSetProps }
       }
     }
   }
