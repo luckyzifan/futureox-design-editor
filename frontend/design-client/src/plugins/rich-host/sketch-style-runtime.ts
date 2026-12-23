@@ -105,6 +105,40 @@ export const SKETCH_STYLE_SOURCE = `
           host('setSketchFillEnabled', { id: node.id, index: i, enabled: Boolean(value) })
         },
       })
+      if (item.fillType === 'Color') {
+        const originalColor = item.color
+        Object.defineProperty(item, 'color', {
+          enumerable: true,
+          configurable: true,
+          get: function () {
+            const fills = Array.isArray(node.fills) ? node.fills : []
+            const paint = fills[i]
+            if (!paint || !paint.color) return originalColor
+            return rgbaToSketchHex(paint.color, typeof paint.opacity === 'number' ? paint.opacity : 1)
+          },
+          set: function (value) {
+            setSketchLiveFill(node, i, value, undefined)
+          },
+        })
+        Object.defineProperty(item, 'swatch', {
+          enumerable: true,
+          configurable: true,
+          get: function () {
+            const fills = Array.isArray(node.fills) ? node.fills : []
+            const paint = fills[i]
+            const bound = paint && paint.boundVariables && paint.boundVariables.color
+            if (!bound || bound.type !== 'VARIABLE_ALIAS' || typeof bound.id !== 'string') return undefined
+            return makeSketchSwatchById(bound.id)
+          },
+          set: function (value) {
+            const id = sketchSwatchIdOf(value)
+            if (!id) throw new Error('invalid_value: Fill.swatch must be a Sketch Swatch')
+            const color = sketchSwatchColorOf(value)
+            if (!color) throw new Error('invalid_value: Fill.swatch could not resolve its color')
+            setSketchLiveFill(node, i, color, id)
+          },
+        })
+      }
     }
     return list
   }

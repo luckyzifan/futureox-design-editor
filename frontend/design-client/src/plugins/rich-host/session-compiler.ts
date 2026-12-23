@@ -55,7 +55,7 @@ export type Command =
   | { type: 'collectionRenameMode'; id: string; mode: string; name: string }
   | { type: 'collectionRemoveMode'; id: string; mode: string }
   | { type: 'variableCreate'; id: string; name: string; collectionId: string; kind: 'color' | 'number' | 'boolean' | 'string'; values: Record<string, unknown> }
-  | { type: 'variableUpdateMeta'; id: string; description?: string; scopes?: string[]; codeSyntax?: Record<string, string | null> }
+  | { type: 'variableUpdateMeta'; id: string; name?: string; description?: string; scopes?: string[]; codeSyntax?: Record<string, string | null> }
   | { type: 'variableSet'; id: string; mode: string; value: unknown }
   | { type: 'variableBind'; nodeId: string; path: string; variableId: string | null }
 export type Working = {
@@ -933,6 +933,7 @@ export function createCommandCompiler({
       else if (command.type === 'variableCreate') ops.push({ method: 'variable.create', params: { id: command.id, name: command.name, collectionId: command.collectionId, kind: command.kind, values: command.values } })
       else if (command.type === 'variableUpdateMeta') {
         const params: Record<string, unknown> = { variableId: command.id }
+        if (command.name !== undefined) params.name = command.name
         if (command.description !== undefined) params.description = command.description
         if (command.scopes !== undefined) params.scopes = command.scopes
         if (command.codeSyntax !== undefined) params.codeSyntax = command.codeSyntax
