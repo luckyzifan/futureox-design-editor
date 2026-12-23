@@ -208,12 +208,13 @@ test('DesktopSession.reclaimInactiveMemory releases inactive tab histories and s
 })
 
 test('Sketch asset browser bounds rendered cards, shares one IntersectionObserver, and End reaches the last asset', async () => {
-  let observers = 0
+  let observers = 0, peakObservers = 0
   class SharedObserver {
-    constructor(_callback: IntersectionObserverCallback) { observers++ }
+    private active = true
+    constructor(_callback: IntersectionObserverCallback) { observers++; peakObservers = Math.max(peakObservers, observers) }
     observe() {}
     unobserve() {}
-    disconnect() {}
+    disconnect() { if (this.active) { this.active = false; observers-- } }
     takeRecords(): IntersectionObserverEntry[] { return [] }
   }
   installTestGlobals({ IntersectionObserver: SharedObserver })
@@ -224,17 +225,39 @@ test('Sketch asset browser bounds rendered cards, shares one IntersectionObserve
       title="Components" icon={<span />} needle="" empty="None" en={false}
       actions={() => null} insert={() => {}} returnToCanvas={() => {}} />)
   })
-  expect(mount.querySelectorAll('.asset-select')).toHaveLength(48)
+  const cards = () => [...mount.querySelectorAll<HTMLButtonElement>('.asset-select')]
+  const ids = () => cards().map(card => card.dataset.assetId)
+  const first = ids()
+  expect(first.length).toBeGreaterThan(0)
+  expect(first.length).toBeLessThanOrEqual(48)
+  expect(first).toContain('asset-0')
+  expect(first).not.toContain('asset-119')
   expect(observers).toBe(1)
   const list = mount.querySelector<HTMLElement>('.sketch-asset-list')!
   await act(async () => {
     list.scrollTop = 1000
     list.dispatchEvent(new Event('scroll', { bubbles: true }))
   })
-  expect(mount.querySelectorAll('.asset-select')).toHaveLength(96)
+  expect(cards().length).toBeGreaterThan(0)
+  expect(cards().length).toBeLessThanOrEqual(48)
+  expect(ids()).not.toEqual(first)
+  expect(observers).toBe(1)
   list.focus()
   await act(async () => { list.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })) })
-  const cards = [...mount.querySelectorAll<HTMLButtonElement>('.asset-select')]
-  expect(cards).toHaveLength(120)
-  expect(document.activeElement).toBe(cards[cards.length - 1])
+  const last = cards().find(card => card.dataset.assetId === 'asset-119')
+  expect(last).toBeDefined()
+  expect(document.activeElement).toBe(last)
+  expect(last?.getAttribute('aria-pressed')).toBe('true')
+  expect(cards().length).toBeLessThanOrEqual(48)
+  await act(async () => { last!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true })) })
+  expect(document.activeElement).toBe(cards().find(card => card.dataset.assetId === 'asset-0'))
+  expect(ids()).not.toContain('asset-119')
+  expect(observers).toBe(1)
+  const start = cards().find(card => card.dataset.assetId === 'asset-0')!
+  await act(async () => { start.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })) })
+  expect(document.activeElement).toBe(cards().find(card => card.dataset.assetId === 'asset-119'))
+  expect(cards().length).toBeLessThanOrEqual(48)
+  expect(peakObservers).toBe(1)
+  await act(async () => root.render(null))
+  expect(observers).toBe(0)
 })

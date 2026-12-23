@@ -603,10 +603,10 @@ export function SketchAssetBrowser({
               const activeCard = activeElement instanceof Element ? activeElement.closest<HTMLElement>('[data-asset-id]') : null
               const current = activeCard?.dataset.assetId ? visibleIndex.get(activeCard.dataset.assetId) ?? -1 : -1
               let next =
-                e.key === 'Home' || current < 0
-                  ? 0
-                  : e.key === 'End'
-                    ? visible.length - 1
+                e.key === 'End'
+                  ? visible.length - 1
+                  : e.key === 'Home' || current < 0
+                    ? 0
                     : e.key === 'ArrowLeft' || e.key === 'ArrowRight'
                       ? current + (e.key === 'ArrowRight' ? 1 : -1)
                       : current + (e.key === 'ArrowDown' ? columns : -columns)
