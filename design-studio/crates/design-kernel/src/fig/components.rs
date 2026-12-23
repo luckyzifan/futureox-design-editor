@@ -1722,6 +1722,7 @@ fn apply_effects(
     fields: &mut BTreeMap<String, Value>,
     ov: &Value,
     importer: &FigImporter<'_>,
+    vars: &Variables,
     unsupported: &mut BTreeSet<String>,
 ) {
     let Some(effects) = ov.get("effects") else {
@@ -1735,6 +1736,63 @@ fn apply_effects(
     let mut notes = Vec::new();
     match importer.node(&record, &mut notes) {
         Ok(node) => {
+            let mut bindings = BTreeMap::new();
+            let mut out_idx = 0usize;
+            for effect in effects.as_array().into_iter().flatten() {
+                let kind = str_of(effect, "type").unwrap_or("");
+                if !matches!(
+                    kind,
+                    "DROP_SHADOW"
+                        | "INNER_SHADOW"
+                        | "FOREGROUND_BLUR"
+                        | "LAYER_BLUR"
+                        | "BACKGROUND_BLUR"
+                        | "GLASS"
+                        | "GRAIN"
+                        | "NOISE"
+                ) {
+                    continue;
+                }
+                if out_idx >= node.effects.len() || out_idx >= 16 {
+                    break;
+                }
+                let index = out_idx;
+                out_idx += 1;
+                let target_for = |data: &Value, want: &str| -> Option<String> {
+                    let value = data.get("value").unwrap_or(data);
+                    let target = alias_target(value, vars)?;
+                    (vars.kind_by_id.get(&target).map(String::as_str) == Some(want))
+                        .then_some(target)
+                };
+                if let Some(cvar) = effect
+                    .get("colorVar")
+                    .or_else(|| effect.get("boundVariables").and_then(|b| b.get("color")))
+                    && let Some(target) = target_for(cvar, "color")
+                {
+                    bindings.insert(format!("effects.{index}.color"), target);
+                }
+                for (fig_key, bv_key, out_field) in [
+                    ("radiusVar", "radius", "radius"),
+                    ("spreadVar", "spread", "spread"),
+                    ("xVar", "offsetX", "x"),
+                    ("yVar", "offsetY", "y"),
+                ] {
+                    if let Some(v) = effect.get(fig_key).or_else(|| {
+                        effect
+                            .get("boundVariables")
+                            .and_then(|b| b.get(bv_key))
+                    }) && let Some(target) = target_for(v, "number")
+                    {
+                        bindings.insert(format!("effects.{index}.{out_field}"), target);
+                    }
+                }
+            }
+            if !bindings.is_empty() {
+                fields.insert(
+                    "bindings".into(),
+                    serde_json::to_value(bindings).unwrap_or_else(|_| json!({})),
+                );
+            }
             if let Ok(value) = serde_json::to_value(node.effects) {
                 fields.insert("effects".into(), value);
             }
@@ -1756,7 +1814,10 @@ fn apply_consumption(
     unsupported: &mut BTreeSet<String>,
 ) -> Map<String, Value> {
     let mut retained = Map::new();
-    let mut bindings = BTreeMap::new();
+    let mut bindings: BTreeMap<String, String> = fields
+        .get("bindings")
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default();
     let mut seen = BTreeSet::new();
     for (key, prefix) in [
         ("variableConsumptionMap", "variableConsumptionMap"),
@@ -3256,7 +3317,7 @@ pub(super) fn import(
             apply_corners(&mut fields, ov, template, &mut unsupported);
             apply_export(&mut fields, ov, &mut unsupported);
             apply_text(&mut fields, ov, template, importer, &mut unsupported);
-            apply_effects(&mut fields, ov, importer, &mut unsupported);
+            apply_effects(&mut fields, ov, importer, &variables, &mut unsupported);
             apply_layout(
                 &mut fields,
                 ov,
