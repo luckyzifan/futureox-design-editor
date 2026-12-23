@@ -433,7 +433,8 @@ impl DiskIndex {
         );
         let path = directory.join(&data);
         let mut unpublished = UnpublishedRecords(None);
-        let mut writer = BufWriter::new(
+        let mut writer = BufWriter::with_capacity(
+            64 * 1024,
             OpenOptions::new()
                 .create_new(true)
                 .write(true)

@@ -157,7 +157,14 @@ pub(super) fn pack(scene: &mut GpuScene) -> Result<(), String> {
             }
         }
     }
-    let mut packed: Vec<f32> = Vec::new();
+    let upper = ranges
+        .iter()
+        .fold(0usize, |total, &(_, count)| total.saturating_add((count as usize).saturating_mul(4)));
+    let mut packed: Vec<f32> = if upper <= scene.curves.len() {
+        Vec::with_capacity(upper)
+    } else {
+        Vec::new()
+    };
     let mut locations = Locations::new();
     let mut buckets: FxHashMap<u64, Vec<Location>> = FxHashMap::default();
     let mut any = false;

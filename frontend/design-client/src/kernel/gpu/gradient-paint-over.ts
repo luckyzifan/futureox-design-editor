@@ -9,23 +9,47 @@ export function gradientFusionWorthwhile(scene:GpuScene, singlePlane = false):bo
  let count=0
  const bounded=(color:string)=>{
   const decoded=scene.colors?.[color]
-  if(decoded)return decoded.every(v=>Number.isFinite(Math.fround(v))&&v>=0&&v<=1)
+  if(decoded){
+   for(const v of decoded)if(!Number.isFinite(Math.fround(v))||v<0||v>1)return false
+   return true
+  }
   return /^#[\da-f]{6}$/i.test(color)
  }
- for(const n of Object.values(scene.nodes)){
+ const worthwhilePaint=(p:GpuScene['nodes'][string]['fills'][number])=>{
+  if(!(p.visible&&p.blend==='normal'&&['linear','radial','angular','diamond'].includes(p.kind)&&p.opacity>=0&&p.opacity<=1&&
+    p.stops.length<=64&&bounded(p.color)))return false
+  for(const stop of p.stops)if(!bounded(stop.color))return false
+  return ++count>=2
+ }
+ for(const id in scene.nodes){
+  if(!Object.hasOwn(scene.nodes,id))continue
+  const n=scene.nodes[id]!
   if(!n.rect||!n.fill||!n.strokes)continue
-  if(n.rect.w*n.rect.h>262144||!Object.values(n.rect).every(v=>Number.isInteger(v)&&Math.abs(v)<=1048576))continue
-  for(const {path,paint}of [{path:n.fill,paint:undefined},...n.strokes.map(s=>({path:s.path,paint:s.align==='center'?s.paint:undefined}))]){
+  if(n.rect.w*n.rect.h>262144)continue
+  let rectOk=true
+  for(const key in n.rect){
+   if(!Object.hasOwn(n.rect,key))continue
+   const value=(n.rect as unknown as Record<string,unknown>)[key]
+   if(typeof value!=='number'||!Number.isInteger(value)||Math.abs(value)>1048576){rectOk=false;break}
+  }
+  if(!rectOk)continue
+  const checkPath=(path:{count:number;sampleCount?:number;area?:{first:number}},paint?:GpuScene['nodes'][string]['fills'][number])=>{
    if(singlePlane){
-    if(!path.count)continue
+    if(!path.count)return false
    }else{
-    if(path.sampleCount!==4||!path.area)continue
-    const header=scene.curves?.[path.area.first*4];if(header!==3&&header!==4&&header!==5)continue
+    if(path.sampleCount!==4||!path.area)return false
+    const header=scene.curves?.[path.area.first*4]
+    if(header!==3&&header!==4&&header!==5)return false
    }
-   for(const p of paint?[paint]:path===n.fill?n.fills:[]){
-    if(p.visible&&p.blend==='normal'&&['linear','radial','angular','diamond'].includes(p.kind)&&p.opacity>=0&&p.opacity<=1&&
-      p.stops.length<=64&&bounded(p.color)&&p.stops.every(s=>bounded(s.color))&&++count>=2)return true
+   if(paint)return worthwhilePaint(paint)
+   if(path===n.fill){
+    for(const fill of n.fills)if(worthwhilePaint(fill))return true
    }
+   return false
+  }
+  if(checkPath(n.fill))return true
+  for(const stroke of n.strokes){
+   if(checkPath(stroke.path,stroke.align==='center'?stroke.paint:undefined))return true
   }
  }
  return false

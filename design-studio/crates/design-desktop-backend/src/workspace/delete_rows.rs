@@ -34,15 +34,20 @@ impl WorkspaceStore {
                 .await
                 .map_err(db)?;
         }
-        for asset_hash in candidate_assets {
-            sqlx::query(
-                "DELETE FROM assets WHERE hash=? AND NOT EXISTS (SELECT 1 FROM revision_assets WHERE asset_hash=?)",
-            )
-            .bind(&asset_hash)
-            .bind(&asset_hash)
-            .execute(&mut **tx)
-            .await
-            .map_err(db)?;
+        for chunk in candidate_assets.chunks(128) {
+            let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "DELETE FROM assets WHERE hash IN (",
+            );
+            {
+                let mut hashes = query.separated(", ");
+                for hash in chunk {
+                    hashes.push_bind(hash);
+                }
+            }
+            query.push(
+                ") AND NOT EXISTS (SELECT 1 FROM revision_assets WHERE asset_hash=assets.hash)",
+            );
+            query.build().execute(&mut **tx).await.map_err(db)?;
         }
         Ok(())
     }

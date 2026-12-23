@@ -121,7 +121,7 @@ export function createNativeImportReader({ app, workspaceRoots, largeDocuments, 
       const sameFile = current => current.isFile() && current.dev === info.dev && current.ino === info.ino &&
         current.size === info.size && current.mtimeNs === info.mtimeNs
       if (!sameFile(await file.stat({ bigint: true }))) throw changed()
-      const bytes = new Uint8Array(fileSize)
+      const bytes = fileSize === 0 ? new Uint8Array(0) : new Uint8Array(Buffer.allocUnsafeSlow(fileSize).buffer, 0, fileSize)
       let offset = 0
       while (offset < bytes.byteLength) {
         const { bytesRead } = await file.read(bytes, offset, bytes.byteLength - offset, offset)
@@ -168,7 +168,7 @@ export function createNativeImportReader({ app, workspaceRoots, largeDocuments, 
       const sameFile = current => current.isFile() && current.dev === info.dev && current.ino === info.ino &&
         current.size === info.size && current.mtimeNs === info.mtimeNs
       if (!sameFile(await file.stat({ bigint: true }))) throw changed()
-      const bytes = new Uint8Array(fileSize)
+      const bytes = fileSize === 0 ? new Uint8Array(0) : new Uint8Array(Buffer.allocUnsafeSlow(fileSize).buffer, 0, fileSize)
       let offset = 0
       while (offset < bytes.byteLength) {
         const { bytesRead } = await file.read(bytes, offset, bytes.byteLength - offset, offset)

@@ -119,7 +119,9 @@ export function inheritTranslatedIndex(source: GpuScene, nodes: GpuScene['nodes'
  * material dependencies or effect capabilities. */
 export function rebindSceneIndex(source:GpuScene,target:GpuScene) {
   if(source.roots!==target.roots)throw Error('Preview changed compiled roots')
-  const index={...sceneIndex(source),sources:new Set(Object.values(target.nodes).map(n=>n.previewSource||n))}
+  const sources=new Set<GpuNode>()
+  for(const id in target.nodes){if(!Object.hasOwn(target.nodes,id))continue;const n=target.nodes[id]!;sources.add(n.previewSource||n)}
+  const index={...sceneIndex(source),sources}
   indices.set(target.nodes,{roots:target.roots,index})
   const groups=opaqueGroups.get(source.nodes);if(groups)opaqueGroups.set(target.nodes,groups)
   const runs=opaqueRuns.get(source.nodes);if(runs)opaqueRuns.set(target.nodes,runs)

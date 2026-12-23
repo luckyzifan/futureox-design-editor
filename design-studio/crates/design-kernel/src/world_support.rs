@@ -664,7 +664,11 @@ impl WorldSupport {
                     std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let budget_exceeded =
                     std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let results = std::sync::Arc::new(std::sync::Mutex::new(vec![None; total]));
+                let results = std::sync::Arc::new(
+                    (0..total)
+                        .map(|_| std::sync::OnceLock::<Entry>::new())
+                        .collect::<Vec<_>>(),
+                );
                 let per_worker_limit = (frame_limit / pool.concurrency()).max(64 * 1024);
                 let roots_ref = std::sync::Arc::clone(&roots_arc);
                 let results_ref = std::sync::Arc::clone(&results);
@@ -686,9 +690,7 @@ impl WorldSupport {
                             cancel_flag,
                         ) {
                             Ok(Some(entry)) => {
-                                if let Ok(mut guard) = results_ref.lock() {
-                                    guard[index] = Some(entry);
-                                }
+                                let _ = results_ref[index].set(entry);
                             }
                             Ok(None) => {
                                 budget_ref.store(true, std::sync::atomic::Ordering::Release);
@@ -711,12 +713,11 @@ impl WorldSupport {
                     return Err("PREVIEW_CANCELLED".into());
                 }
                 match std::sync::Arc::try_unwrap(results) {
-                    Ok(mutex) => mutex.into_inner().unwrap_or_else(|e| e.into_inner()),
-                    Err(shared) => shared
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .drain(..)
+                    Ok(slots) => slots
+                        .into_iter()
+                        .map(std::sync::OnceLock::into_inner)
                         .collect(),
+                    Err(shared) => shared.iter().map(|slot| slot.get().copied()).collect(),
                 }
             } else {
                 let mut out = Vec::with_capacity(roots.len());

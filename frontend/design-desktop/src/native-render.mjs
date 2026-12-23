@@ -420,8 +420,8 @@ export class NativeRenderProcess {
         return buffer
       }
     } else {
-      frame = JSON.stringify(command) + '\n'
-      bytes = Buffer.byteLength(frame)
+      frame = Buffer.from(JSON.stringify(command) + '\n', 'utf8')
+      bytes = frame.length
     }
     if (bytes - 1 > MAX_FRAME_BYTES)
       return Promise.reject(Object.assign(
@@ -529,10 +529,7 @@ export class NativeRenderProcess {
     // chunked `loadChunk` transport when the document exceeds the safe chunk
     // threshold or its JSON-escaped single frame would exceed MAX_FRAME_BYTES.
     let useSingleFrame = totalBytes <= this.loadChunkBytes
-    if (useSingleFrame && totalBytes * 6 + 256 > MAX_FRAME_BYTES) {
-      const escapedBytes = Buffer.byteLength(JSON.stringify({ cmd: 'load', document: documentJson })) + 128
-      useSingleFrame = escapedBytes <= MAX_FRAME_BYTES
-    }
+    if (useSingleFrame && totalBytes * 6 + 256 > MAX_FRAME_BYTES) useSingleFrame = false
     if (useSingleFrame) {
       await this.request('loaded', { cmd: 'load', document: documentJson })
       return

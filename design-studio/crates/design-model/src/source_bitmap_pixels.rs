@@ -6,13 +6,44 @@ use serde::Deserialize;
 use std::{
     cell::{Cell, RefCell},
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::Read,
     path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
+
+/// Read exactly `buf.len()` bytes at `offset` without mutating the file cursor.
+fn read_exact_at(file: &mut File, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.read_exact_at(buf, offset)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let mut done = 0usize;
+        while done < buf.len() {
+            let read = file.seek_read(&mut buf[done..], offset + done as u64)?;
+            if read == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "failed to fill whole buffer",
+                ));
+            }
+            done += read;
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        use std::io::{Seek, SeekFrom};
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(buf)
+    }
+}
 
 const PREFIX: &str = "design-app://app/source-image/";
 #[derive(Deserialize)]
@@ -388,8 +419,11 @@ impl Rows {
         let read = {
             let mut cache = self.cache.borrow_mut();
             let file = &mut cache.file;
-            file.seek(SeekFrom::Start(u64::from(y0) * u64::from(self.width) * 4))
-                .and_then(|_| file.read_exact(&mut data))
+            read_exact_at(
+                file,
+                u64::from(y0) * u64::from(self.width) * 4,
+                &mut data,
+            )
         };
         self.set_in_flight(0);
         if read.is_err() {
@@ -448,9 +482,11 @@ impl Rows {
                 &self.local_in_flight,
                 line_bytes,
             );
-            let read = file
-                .seek(SeekFrom::Start(u64::from(y) * u64::from(self.width) * 4))
-                .and_then(|_| file.read_exact(line));
+            let read = read_exact_at(
+                file,
+                u64::from(y) * u64::from(self.width) * 4,
+                line,
+            );
             charge(
                 &self.totals.live_in_flight,
                 &self.totals.peak_in_flight,

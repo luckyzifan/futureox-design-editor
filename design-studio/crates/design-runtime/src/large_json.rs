@@ -1227,7 +1227,17 @@ impl Changes {
     ) -> io::Result<u64> {
         let length = self.output_bytes(source_bytes)?;
         let mut source = self.reader(reader, source_bytes)?;
-        if io::copy(&mut source, writer)? != length {
+        let mut buffer = vec![0u8; 256 * 1024];
+        let mut copied = 0_u64;
+        loop {
+            let read = source.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            writer.write_all(&buffer[..read])?;
+            copied += read as u64;
+        }
+        if copied != length {
             return Err(invalid("Truncated JSON export"));
         }
         Ok(length)

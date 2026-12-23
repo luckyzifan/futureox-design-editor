@@ -23,8 +23,8 @@ impl Nat {
     fn zero() -> Self {
         Self([0; WORDS])
     }
-    fn from_u64(n: u64) -> Self {
-        let mut a = Self::zero();
+    const fn from_u64(n: u64) -> Self {
+        let mut a = Self([0; WORDS]);
         a.0[0] = n as u32;
         a.0[1] = (n >> 32) as u32;
         a
@@ -117,6 +117,7 @@ pub struct RationalKernel {
     denominator: Nat,
     weights: Vec<Nat>,
     approximations: Vec<f64>,
+    reach: usize,
     /// Every weight is one and the denominator is the tap count.
     uniform: bool,
 }
@@ -136,6 +137,7 @@ impl RationalKernel {
         let scale = TENT_WEIGHT_SCALE;
         Self {
             denominator: Nat::from_u64(u64::from(scale)),
+            reach: weights.len().saturating_sub(1),
             weights: weights
                 .iter()
                 .map(|&weight| Nat::from_u64(u64::from(weight)))
@@ -226,10 +228,12 @@ impl RationalKernel {
         }
         let d = denominator.as_f64();
         let approximations = weights.iter().map(|n| n.as_f64() / d).collect();
+        let reach = weights.len() - 1;
         Ok(Self {
             denominator,
             weights,
             approximations,
+            reach,
             uniform: false,
         })
     }
@@ -248,8 +252,9 @@ impl RationalKernel {
         let denominator = 2 * radius + 1;
         Ok(Self {
             denominator: Nat::from_u64(u64::from(denominator)),
-            weights: vec![Nat::from_u64(1); radius as usize + 1],
-            approximations: vec![1. / f64::from(denominator); radius as usize + 1],
+            weights: Vec::new(),
+            approximations: vec![1. / f64::from(denominator)],
+            reach: radius as usize,
             uniform: true,
         })
     }
@@ -310,7 +315,22 @@ impl RationalKernel {
         Some(mean)
     }
     pub fn reach(&self) -> usize {
-        self.weights.len() - 1
+        self.reach
+    }
+    fn coefficient(&self, index: usize) -> &Nat {
+        const UNIT: Nat = Nat::from_u64(1);
+        if self.uniform {
+            &UNIT
+        } else {
+            &self.weights[index]
+        }
+    }
+    fn approximation(&self, index: usize) -> f64 {
+        if self.uniform {
+            self.approximations[0]
+        } else {
+            self.approximations[index]
+        }
     }
     /// Packed u32 words, each encoded as one little-endian RGBA8 texel. Header:
     /// coefficient words, accumulator words, radius reach, reserved; denominator
@@ -321,8 +341,8 @@ impl RationalKernel {
         let aw = (high + 1 + 277 + 1).div_ceil(32);
         let mut data = vec![cw as u32, aw as u32, self.reach() as u32, 0];
         data.extend_from_slice(&self.denominator.0[..cw]);
-        for w in &self.weights {
-            data.extend_from_slice(&w.0[..cw]);
+        for index in 0..=self.reach {
+            data.extend_from_slice(&self.coefficient(index).0[..cw]);
         }
         assert!(
             data.len() <= 16384 && aw <= WORDS,
@@ -337,27 +357,28 @@ impl RationalKernel {
             .collect()
     }
     fn certified_weights_at(&self, precision: u32) -> Vec<u128> {
-        self.weights
-            .iter()
-            .map(|weight| {
-                // Integer long division is essential: a binary64 approximation
-                // followed by floor is not an outward coefficient enclosure.
-                let mut remainder = weight.shl(precision as usize);
-                let mut divisor = self.denominator.shl(precision as usize);
-                let mut quotient = 0_u128;
-                for bit in (0..=precision).rev() {
-                    if !remainder.cmp(&divisor).is_lt() {
-                        remainder.sub_assign(&divisor);
-                        quotient |= 1_u128 << bit;
-                    }
-                    if bit > 0 {
-                        divisor = divisor.shr(1);
-                    }
+        let mut compute = |weight: &Nat| {
+            // Integer long division is essential: a binary64 approximation
+            // followed by floor is not an outward coefficient enclosure.
+            let mut remainder = weight.shl(precision as usize);
+            let mut divisor = self.denominator.shl(precision as usize);
+            let mut quotient = 0_u128;
+            for bit in (0..=precision).rev() {
+                if !remainder.cmp(&divisor).is_lt() {
+                    remainder.sub_assign(&divisor);
+                    quotient |= 1_u128 << bit;
                 }
-                assert!(quotient <= 1_u128 << precision, "coefficient is in [0,1]");
-                quotient
-            })
-            .collect()
+                if bit > 0 {
+                    divisor = divisor.shr(1);
+                }
+            }
+            assert!(quotient <= 1_u128 << precision, "coefficient is in [0,1]");
+            quotient
+        };
+        if self.uniform {
+            return vec![compute(self.coefficient(0)); self.reach + 1];
+        }
+        self.weights.iter().map(&mut compute).collect()
     }
     /// Separate RGBA8 packet: [CQ48, reach, 48, 0], then the low/high u32
     /// words of floor(weight * 2^48), or Q64 when header[3] is 64, from the
@@ -383,7 +404,7 @@ impl RationalKernel {
         if self.reach() != radius.ceil() as usize {
             return None;
         }
-        let wide = self.reach() >= 3 && self.weights[0].cmp(&self.denominator).is_lt();
+        let wide = self.reach() >= 3 && self.coefficient(0).cmp(&self.denominator).is_lt();
         if !wide {
             return None;
         }
@@ -440,7 +461,7 @@ impl RationalKernel {
         // bits. Prefix filtering uses the full Q64 coefficient to avoid a
         // radius-squared enclosure error at high zoom. A unit coefficient
         // (box radius zero) keeps the original packet because 2^64 needs 65 bits.
-        let wide = self.reach() >= 3 && self.weights[0].cmp(&self.denominator).is_lt();
+        let wide = self.reach() >= 3 && self.coefficient(0).cmp(&self.denominator).is_lt();
         let precision = if wide { 64 } else { 48 };
         let mut words = vec![
             CERTIFIED_KERNEL_MAGIC,
@@ -530,7 +551,7 @@ impl RationalKernel {
             let bits = v.to_bits();
             let e = (bits >> 23) & 255;
             let m = (bits & 0x7fffff) | if e == 0 { 0 } else { 0x800000 };
-            let p = self.weights[i.abs_diff(self.reach())]
+            let p = self.coefficient(i.abs_diff(self.reach()))
                 .mul(u64::from(m))
                 .shl(e.max(1) as usize - 1);
             if bits >> 31 == 0 {
@@ -592,7 +613,7 @@ impl RationalKernel {
         let mut candidate = 0.;
         let mut magnitude = 0_f64;
         for (i, &v) in values.iter().enumerate() {
-            candidate += f64::from(v) * self.approximations[i.abs_diff(self.reach())];
+            candidate += f64::from(v) * self.approximation(i.abs_diff(self.reach()));
             magnitude = magnitude.max(f64::from(v).abs());
         }
         let error = 4096. * f64::EPSILON * values.len() as f64 * magnitude;

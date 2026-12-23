@@ -387,6 +387,32 @@ test('warmDocument warms the full capped pool in the background for later batche
   expect(workers.every(w => w.terminated)).toBe(true)
 })
 
+test('overlapping warmDocument and renderTiles share one document serialization', async () => {
+  const doc = poolEligibleDoc('overlap serialization')
+  let release!: (serialized: string) => void
+  let serializeCalls = 0
+  const serializeDocument = () => {
+    serializeCalls += 1
+    return new Promise<string>(resolve => { release = resolve })
+  }
+  const pool = new CpuTileWorkerPool({
+    maxWorkers: 2,
+    executionPolicy: createRenderPolicy(true),
+    documentMemoryBytes: 512 * 1024 * 1024,
+    createWorker: () => new SyntheticTileWorker(serializeCalls),
+  })
+  try {
+    const warm = pool.warmDocument({ document: doc, serializeDocument, options: baseOptions })
+    const render = pool.renderTiles({ document: doc, serializeDocument, options: baseOptions, tiles: makeTiles(2, 4) })
+    expect(serializeCalls).toBe(1)
+    release(JSON.stringify(doc))
+    await warm
+    const result = await render
+    expect(serializeCalls).toBe(1)
+    expect(result.previewTiles).toBe(2)
+  } finally { pool.dispose() }
+})
+
 test('disposing a staged pool before idle ramp clears timers and leaks no workers', async () => {
   const doc = blank('dispose staged')
   const workers: SyntheticTileWorker[] = []

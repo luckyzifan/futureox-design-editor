@@ -91,14 +91,15 @@ pub(super) fn prepare(
                 c.images.insert(key, out);
             }
         } else {
-            let bytes: Vec<u8> = pixels
-                .iter()
-                .flat_map(|p| {
-                    p.rgba8_quantized()
+            let mut bytes = Vec::with_capacity(pixels.len() * 4);
+            for pixel in pixels {
+                bytes.extend(
+                    pixel
+                        .rgba8_quantized()
                         .0
-                        .map(|c| (c * 255.).round_ties_even() as u8)
-                })
-                .collect();
+                        .map(|c| (c * 255.).round_ties_even() as u8),
+                );
+            }
             let out = c
                 .frame
                 .upload_persistent(&persistent, source.rect, &bytes, false)?;

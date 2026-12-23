@@ -343,7 +343,7 @@ pub(super) fn bytes_at(dir: &Path, parts: &[Part], root: &Root) -> Result<Vec<u8
     }
     let mut file = File::open(dir.join(&parts[root.part].file)).map_err(issue)?;
     file.seek(SeekFrom::Start(root.start)).map_err(issue)?;
-    let mut data = Vec::new();
+    let mut data = Vec::with_capacity(root.len as usize);
     file.take(root.len).read_to_end(&mut data).map_err(issue)?;
     if data.len() as u64 != root.len {
         return Err(issue("Truncated thumbnail source"));

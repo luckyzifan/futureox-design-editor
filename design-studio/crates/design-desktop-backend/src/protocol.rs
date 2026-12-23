@@ -205,8 +205,14 @@ pub(crate) fn handle_request(
 pub(crate) fn sqlite_connection_method(method: &str) -> bool {
     method.starts_with("workspace.")
         || method.starts_with("automation.")
-        || method == "catalog.list"
-        || matches!(method, "plugin.storage.read" | "plugin.storage.write")
+        || matches!(
+            method,
+            "catalog.list"
+                | "catalog.register"
+                | "catalog.scan"
+                | "plugin.storage.read"
+                | "plugin.storage.write"
+        )
 }
 
 /// Drive a SQLite future from a synchronous caller. The desktop runtime does
@@ -232,9 +238,9 @@ fn drive_sqlite(
 pub(crate) async fn handle_sqlite_request(
     backend: &Backend,
     request: Request,
-    _cancel: &std::sync::atomic::AtomicBool,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Response {
-    match dispatch_sqlite(backend, &request.method, &request.params).await {
+    match dispatch_sqlite(backend, &request.method, &request.params, cancel).await {
         Ok(result) => Response {
             id: request.id,
             result: Some(result),
@@ -244,7 +250,12 @@ pub(crate) async fn handle_sqlite_request(
     }
 }
 
-async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> Result<Value> {
+async fn dispatch_sqlite(
+    backend: &Backend,
+    method: &str,
+    params: &RawValue,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Value> {
     match method {
         "plugin.storage.read" | "plugin.storage.write" => {
             #[derive(Deserialize)]
@@ -674,6 +685,26 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
             parse_params::<Empty>(params)?;
             backend.catalog()?.list().await
         }
+        "catalog.register" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Register {
+                path: PathBuf,
+                name: Option<String>,
+            }
+            let r = parse_params::<Register>(params)?;
+            backend.catalog()?.register(&r.path, r.name.as_deref()).await
+        }
+        "catalog.scan" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Scan {
+                directory_id: String,
+                path: PathBuf,
+            }
+            let r = parse_params::<Scan>(params)?;
+            backend.catalog()?.scan(&r.directory_id, &r.path, cancel).await
+        }
         _ => Err(BackendError::new(
             "UNKNOWN_METHOD",
             "Unknown desktop backend method",
@@ -728,7 +759,7 @@ fn dispatch(
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Value> {
     if sqlite_connection_method(method) {
-        return drive_sqlite(method, dispatch_sqlite(backend, method, params));
+        return drive_sqlite(method, dispatch_sqlite(backend, method, params, cancel));
     }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]

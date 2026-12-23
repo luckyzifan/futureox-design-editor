@@ -9,10 +9,10 @@ const LIST_DEFAULT_LIMIT: i64 = 10_000;
 const LIST_MAX_LIMIT: i64 = 10_000;
 const LIST_ACTIVE: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d CROSS JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE r.deleted=0 ORDER BY r.updated_at DESC,d.id LIMIT ?";
 const LIST_ALL: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d CROSS JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE 1=1 ORDER BY r.updated_at DESC,d.id LIMIT ?";
-const LIST_DELETED: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d CROSS JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE r.deleted=1 ORDER BY r.updated_at DESC,d.id LIMIT ?";
+const LIST_DELETED: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM revisions r CROSS JOIN documents d ON d.id=r.document_id AND d.head_revision=r.revision WHERE r.deleted=1 ORDER BY r.updated_at DESC,r.document_id LIMIT ?";
 const LIST_ACTIVE_AFTER: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d CROSS JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE r.deleted=0 AND (r.updated_at<? OR (r.updated_at=? AND d.id>?)) ORDER BY r.updated_at DESC,d.id LIMIT ?";
 const LIST_ALL_AFTER: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d CROSS JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE 1=1 AND (r.updated_at<? OR (r.updated_at=? AND d.id>?)) ORDER BY r.updated_at DESC,d.id LIMIT ?";
-const LIST_DELETED_AFTER: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d CROSS JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE r.deleted=1 AND (r.updated_at<? OR (r.updated_at=? AND d.id>?)) ORDER BY r.updated_at DESC,d.id LIMIT ?";
+const LIST_DELETED_AFTER: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM revisions r CROSS JOIN documents d ON d.id=r.document_id AND d.head_revision=r.revision WHERE r.deleted=1 AND (r.updated_at<? OR (r.updated_at=? AND r.document_id>?)) ORDER BY r.updated_at DESC,r.document_id LIMIT ?";
 
 pub(crate) struct ListRequest {
     pub include_deleted: bool,
@@ -24,23 +24,8 @@ pub(crate) struct ListRequest {
 
 impl WorkspaceStore {
     pub async fn list(&self, include_deleted: bool) -> Result<Value> {
-        let page = self.list_limited(include_deleted, None).await?;
-        Ok(json!({ "documents": page["documents"].clone() }))
-    }
-
-    pub(crate) async fn list_limited(
-        &self,
-        include_deleted: bool,
-        limit: Option<i64>,
-    ) -> Result<Value> {
-        self.list_request(ListRequest {
-            include_deleted,
-            limit,
-            before_updated_at: None,
-            before_id: None,
-            deleted_only: false,
-        })
-        .await
+        let entries = self.list_entries(include_deleted, LIST_DEFAULT_LIMIT).await?;
+        Ok(json!({ "documents": entries }))
     }
 
     pub(crate) async fn list_request(&self, request: ListRequest) -> Result<Value> {

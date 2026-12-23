@@ -762,10 +762,14 @@ impl FontCatalog {
                         "Font catalog scan session was superseded; restart the font listing",
                     ));
                 }
-                state = self
+                let (next, _) = self
                     .scans_ready
-                    .wait(state)
+                    .wait_timeout(state, Duration::from_millis(50))
                     .map_err(|_| scan_unavailable())?;
+                if cancel.load(Ordering::Acquire) {
+                    return Err(error("CANCELLED", "Font catalog scan cancelled"));
+                }
+                state = next;
                 continue;
             }
             break;
