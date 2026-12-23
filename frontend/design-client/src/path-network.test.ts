@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { SVGPathData } from 'svg-pathdata'
 import { afterEach, expect, test, vi } from 'vitest'
-import { pathNetwork } from './path-network'
+import { pathNetwork, parseSvgPathCommands } from './path-network'
 import { pathNetwork as compatibilityPathNetwork } from './import-svg'
 import { uid, type Network } from './model'
 
@@ -174,17 +174,30 @@ test('512 seeded valid and malformed paths preserve old/new values and errors ex
   }
 })
 
-test('the normalized 20000-command admission boundary and allocation timing are unchanged', () => {
+test('the frozen 20000-command boundary retains exact parity within its historical domain', () => {
   const atLimit = 'M0 0' + 'L1 2'.repeat(19999)
   const accepted = compare(atLimit)
   expect(accepted.network?.vertices).toHaveLength(20000)
   expect(accepted.network?.edges).toHaveLength(19999)
   expect(accepted.ids).toBe(39999)
-  const rejected = compare(atLimit + 'L3 4')
-  expect(rejected).toStrictEqual({ error: { name: 'Error', message: 'SVG 路径超过 20000 段' }, ids: 0 })
-  // Each half-circle arc expands into multiple cubics before the same check.
-  const expanded = compare('M0 0' + 'A1 1 0 1 1 2 0A1 1 0 1 1 0 0'.repeat(6000))
-  expect(expanded.error?.message).toBe('SVG 路径超过 20000 段')
+  expect(capture(oldPathNetwork, atLimit + 'L3 4')).toStrictEqual({
+    error: { name: 'Error', message: 'SVG 路径超过 20000 段' }, ids: 0,
+  })
+  // The current parser intentionally admits this former boundary + 1.
+  const current = capture(pathNetwork, atLimit + 'L3 4')
+  expect(current.network?.vertices).toHaveLength(20001)
+  expect(current.network?.edges).toHaveLength(20000)
+  expect(current.ids).toBe(40001)
+})
+
+test('current 200000 normalized commands are admitted; limit + 1 rejects before IDs are allocated', () => {
+  const atLimit = 'M0 0' + 'L1 2'.repeat(199999)
+  expect(parseSvgPathCommands(atLimit)).toHaveLength(200000)
+  const rejected = capture(pathNetwork, atLimit + 'L3 4')
+  expect(rejected).toStrictEqual({ error: { name: 'Error', message: 'SVG 路径超过 200000 段' }, ids: 0 })
+  // Each half-circle expands into multiple cubics before the same limit.
+  const expanded = capture(pathNetwork, 'M0 0' + 'A1 1 0 1 1 2 0A1 1 0 1 1 0 0'.repeat(50001))
+  expect(expanded.error?.message).toBe('SVG 路径超过 200000 段')
   expect(expanded.ids).toBe(0)
 })
 
@@ -206,9 +219,11 @@ test('the comparison detects changed geometry, topology, IDs and thrown error te
 test('synchronous consumers no longer statically import the full SVG document importer', () => {
   for (const file of ['engine.ts', 'editable-network.ts']) {
     const source = readFileSync(new URL(file, import.meta.url), 'utf8')
-    expect(source).toContain("import { pathNetwork } from './path-network'")
+    if (/\bpathNetwork\s*\(/.test(source)) expect(source).toContain("import { pathNetwork } from './path-network'")
     expect(source).not.toMatch(/import\s+[^\n]*\s+from\s+['"]\.\/import-svg['"]/)
   }
+  const editable = readFileSync(new URL('./editable-network.ts', import.meta.url), 'utf8')
+  expect(editable).toContain("import { pathNetwork } from './path-network'")
   const source = readFileSync(new URL('./path-network.ts', import.meta.url), 'utf8')
   expect([...source.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(match => match[1])).toEqual(['svg-pathdata', './model'])
   expect(source).not.toMatch(/\b(?:DOMParser|kernelBounds)\b|\bdocument\s*\./)
