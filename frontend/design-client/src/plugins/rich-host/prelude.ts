@@ -860,6 +860,10 @@ function wrap(id) {
       if (prop === 'getRelaunchData' || prop === 'setRelaunchData')
         return relaunchMethods('node', nodeId)[prop]
       const snap = read(nodeId)
+      if (prop === 'hyperlink' && snap.type === 'TEXT') {
+        const res = host('textRangeRead', { id: nodeId, field: prop, start: 0, end: snap.characters.length })
+        return res.mixed ? figma.mixed : res.value
+      }
       if (snap.type === 'TEXT' && Array.isArray(snap.mixedTextProperties) && snap.mixedTextProperties.indexOf(prop) >= 0) return figma.mixed
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
@@ -875,6 +879,12 @@ function wrap(id) {
     },
     set: function (target, prop, value) {
       if (value === figma.mixed) unsupported('figma.mixed')
+      if (prop === 'hyperlink') {
+        const snap = read(target.id)
+        if (snap.type !== 'TEXT') unsupported('hyperlink')
+        host('textRangeWrite', { id: target.id, field: prop, start: 0, end: snap.characters.length, value: value })
+        return true
+      }
       if (prop === 'annotations') {
         host('annotationsWrite', { id: target.id, annotations: value })
         return true
