@@ -607,20 +607,22 @@ pub(crate) fn exact_json_value_len(
         let mut extra = 0usize;
         let mut i = 0usize;
         while i < bytes.len() {
-            let plain = futureox_design_kernel::native_accel::json_plain_ascii_prefix(&bytes[i..]);
-            i += plain;
-            if i < bytes.len() {
-                let b = bytes[i];
-                if b < 0x20 {
-                    extra += match b {
-                        b'\x08' | b'\x09' | b'\x0a' | b'\x0c' | b'\x0d' => 1,
-                        _ => 5,
-                    };
-                } else if b == b'"' || b == b'\\' {
-                    extra += 1;
+            if bytes[i] >= 0x20 && bytes[i] < 0x80 && bytes[i] != b'"' && bytes[i] != b'\\' {
+                i += futureox_design_kernel::native_accel::json_plain_ascii_prefix(&bytes[i..]);
+                if i >= bytes.len() {
+                    break;
                 }
-                i += 1;
             }
+            let b = bytes[i];
+            if b < 0x20 {
+                extra += match b {
+                    b'\x08' | b'\x09' | b'\x0a' | b'\x0c' | b'\x0d' => 1,
+                    _ => 5,
+                };
+            } else if b == b'"' || b == b'\\' {
+                extra += 1;
+            }
+            i += 1;
         }
         let total = base.saturating_add(extra);
         if total > limit.saturating_sub(*len) {

@@ -205,8 +205,15 @@ fn json_supports_exact_float_equality(json: &str) -> bool {
             b'"' => {
                 at += 1;
                 loop {
-                    // Skip plain unescaped ASCII runs at 64 B/iter via SIMD (NEON/AVX2/simd128).
-                    at += crate::native_accel::json_plain_ascii_prefix(&bytes[at..]);
+                    // Only invoke the SIMD FFI scan when the current byte is plain
+                    // ASCII; terminators, escapes and non-ASCII bytes are handled
+                    // inline without a zero-result FFI call per byte.
+                    if bytes
+                        .get(at)
+                        .is_some_and(|&b| b >= 0x20 && b < 0x80 && b != b'"' && b != b'\\')
+                    {
+                        at += crate::native_accel::json_plain_ascii_prefix(&bytes[at..]);
+                    }
                     match bytes.get(at) {
                         Some(b'\\') => {
                             if at + 2 > bytes.len() {
@@ -327,6 +334,7 @@ mod tests {
             r#"{"x":0.0,"negative":-1.0,"fraction":-0.25}"#,
             r#"{"text":"-0 -1e-999","nested":[1e-999,0]}"#,
             r#"{"text":"escaped\" -0 \\","next":-1.0}"#,
+            "{\"text\":\"中文😀\\\" -0\",\"next\":-1.0}",
         ] {
             assert!(
                 serde_json::from_str::<serde_json::Value>(json).is_ok(),

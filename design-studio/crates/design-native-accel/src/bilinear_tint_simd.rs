@@ -256,6 +256,11 @@ pub fn apply_tint_pixels(
         if pixels.is_empty() || !(tint.0[3] > 0.0) {
             return true;
         }
+        // Measured crossover: scalar wins for a single pixel.
+        if pixels.len() < 2 {
+            scalar_apply_tint_pixels(pixels, tint, mode, quantize_rgba8);
+            return true;
+        }
         // SAFETY: `pixels` is a contiguous mutable slice of `Pixel` (`[f32; 4]`),
         // and `tint.0` has 4 readable floats.
         unsafe {

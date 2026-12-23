@@ -302,6 +302,31 @@ void futureox_simd_shadow_alpha_tint_row_f32x4(
 #endif
 }
 
+// Batch multiple strided rows behind one FFI call; each row keeps the exact
+// pixel arithmetic and signed-zero rules of the single-row kernel above.
+void futureox_simd_shadow_alpha_tint_rows_f32x4(
+    const float* src_alpha_rgba,
+    float* dst_rgba,
+    size_t row_count,
+    size_t pixel_count,
+    size_t src_stride_pixels,
+    size_t dst_stride_pixels,
+    const float paint[4]
+) {
+    if (row_count == 0u || pixel_count == 0u || src_alpha_rgba == NULL || dst_rgba == NULL ||
+        paint == NULL || src_stride_pixels < pixel_count || dst_stride_pixels < pixel_count) {
+        return;
+    }
+    for (size_t row = 0u; row < row_count; ++row) {
+        futureox_simd_shadow_alpha_tint_row_f32x4(
+            src_alpha_rgba + row * src_stride_pixels * 4u,
+            dst_rgba + row * dst_stride_pixels * 4u,
+            pixel_count,
+            paint
+        );
+    }
+}
+
 // ============================================================================
 // 3. JPEG 8x8 RGB24 flat-block detection and fill
 // ============================================================================

@@ -30,6 +30,15 @@ unsafe extern "C" {
         pixel_count: usize,
         paint: *const f32,
     );
+    fn futureox_simd_shadow_alpha_tint_rows_f32x4(
+        src_alpha_rgba: *const f32,
+        dst_rgba: *mut f32,
+        row_count: usize,
+        pixel_count: usize,
+        src_stride_pixels: usize,
+        dst_stride_pixels: usize,
+        paint: *const f32,
+    );
     fn futureox_simd_rgb24_block_is_flat(
         block_rgb: *const u8,
         stride_bytes: usize,
@@ -63,8 +72,9 @@ pub fn scalar_surface_alpha_all_finite(pixels: &[Pixel]) -> bool {
 pub fn surface_alpha_all_finite(pixels: &[Pixel]) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if pixels.is_empty() {
-            return true;
+        // Measured crossover: scalar wins for tiny surfaces (< 8 pixels).
+        if pixels.len() < 8 {
+            return scalar_surface_alpha_all_finite(pixels);
         }
         // SAFETY: `Pixel` is `#[repr(transparent)]` over `[f32; 4]`; C11 reads
         // `pixels.len() * 4` floats via unaligned-safe loads and never writes.
@@ -117,6 +127,73 @@ pub fn shadow_alpha_tint_row(src: &[Pixel], dst: &mut [Pixel], paint: Pixel) {
     #[cfg(target_arch = "wasm32")]
     {
         scalar_shadow_alpha_tint_row(src, dst, paint);
+    }
+}
+
+/// Tint `row_count` strided scanlines behind one native FFI call. Each row
+/// matches [`shadow_alpha_tint_row`] bit-for-bit; untouched guard bytes and
+/// row padding are never written.
+#[inline]
+pub fn shadow_alpha_tint_rows(
+    src: &[Pixel],
+    dst: &mut [Pixel],
+    src_stride: usize,
+    dst_stride: usize,
+    row_count: usize,
+    pixel_count: usize,
+    paint: Pixel,
+) {
+    if row_count == 0 || pixel_count == 0 {
+        return;
+    }
+    assert!(
+        src_stride >= pixel_count && dst_stride >= pixel_count,
+        "shadow alpha tint stride mismatch"
+    );
+    let span = |stride: usize| {
+        (row_count - 1)
+            .checked_mul(stride)
+            .and_then(|n| n.checked_add(pixel_count))
+            .expect("shadow alpha tint span overflow")
+    };
+    assert!(src.len() >= span(src_stride), "shadow alpha tint source length mismatch");
+    assert!(dst.len() >= span(dst_stride), "shadow alpha tint destination length mismatch");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // SAFETY: Both slices satisfy the checked strided span and are disjoint
+        // (`src` shared, `dst` mutable); `paint.0` has four floats.
+        unsafe {
+            if row_count == 1 {
+                futureox_simd_shadow_alpha_tint_row_f32x4(
+                    src.as_ptr().cast::<f32>(),
+                    dst.as_mut_ptr().cast::<f32>(),
+                    pixel_count,
+                    paint.0.as_ptr(),
+                );
+            } else {
+                futureox_simd_shadow_alpha_tint_rows_f32x4(
+                    src.as_ptr().cast::<f32>(),
+                    dst.as_mut_ptr().cast::<f32>(),
+                    row_count,
+                    pixel_count,
+                    src_stride,
+                    dst_stride,
+                    paint.0.as_ptr(),
+                );
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        for row in 0..row_count {
+            let s = row * src_stride;
+            let d = row * dst_stride;
+            scalar_shadow_alpha_tint_row(
+                &src[s..s + pixel_count],
+                &mut dst[d..d + pixel_count],
+                paint,
+            );
+        }
     }
 }
 
@@ -558,4 +635,40 @@ mod tests {
             assert_eq!(actual, expected, "weird cos trial {trial}");
         }
     }
+    #[test]
+    fn shadow_alpha_tint_rows_matches_scalar_with_strides_and_guards() {
+        let (rows, count, src_stride, dst_stride) = (5usize, 9usize, 17usize, 19usize);
+        let src: Vec<Pixel> = (0..rows * src_stride)
+            .map(|i| Pixel([((i * 7) % 11) as f32 / 10., 0.25, 0.5, if i % 4 == 0 { -0.0 } else { ((i * 13) % 256) as f32 / 255. }]))
+            .collect();
+        let mut dst = vec![Pixel([9.0, 8.0, 7.0, 6.0]); rows * dst_stride];
+        let original = dst.clone();
+        for paint in [
+            Pixel([0.25, 0.5, 0.75, 0.6]),
+            Pixel([-0.0, 1.25, -2.0, 0.375]),
+            Pixel([f32::NAN, f32::INFINITY, -f32::INFINITY, 0.5]),
+        ] {
+            dst.copy_from_slice(&original);
+            shadow_alpha_tint_rows(&src, &mut dst, src_stride, dst_stride, rows, count, paint);
+            for row in 0..rows {
+                for col in 0..dst_stride {
+                    let idx = row * dst_stride + col;
+                    if col < count {
+                        let mut expected = [Pixel::default(); 1];
+                        scalar_shadow_alpha_tint_row(
+                            &src[row * src_stride + col..row * src_stride + col + 1],
+                            &mut expected,
+                            paint,
+                        );
+                        for c in 0..4 {
+                            assert_eq!(dst[idx].0[c].to_bits(), expected[0].0[c].to_bits(), "row={row} col={col} c={c}");
+                        }
+                    } else {
+                        assert_eq!(dst[idx].0.map(f32::to_bits), original[idx].0.map(f32::to_bits));
+                    }
+                }
+            }
+        }
+    }
+
 }

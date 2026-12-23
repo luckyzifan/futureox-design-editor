@@ -175,6 +175,42 @@ fn parallel_vertical_tiling_falls_back_when_budget_only_admits_untiled_lines() {
 }
 
 #[test]
+fn parallel_unit_alpha_matches_serial_bits_and_tight_budget_falls_back() {
+    let rect = Rect::new(0, 0, 512, 512);
+    if !crate::scanline_parallel::worth(u64::from(rect.w) * u64::from(rect.h), rect.h) {
+        return;
+    }
+    let mut source = Surface::new(rect).unwrap();
+    for (i, pixel) in source.pixels.iter_mut().enumerate() {
+        let value = ((i * 29 + 7) % 251) as f32 / 255.;
+        *pixel = Pixel([value, 1. - value, 0.25, if i % 13 == 0 { 0. } else { value }]);
+    }
+    for horizontal in [true, false] {
+        let _serial = crate::scanline_parallel::ForceSerial::new();
+        let mut expected = source.try_clone().unwrap();
+        box_pass_in_place_domain::<1>(&mut expected, 2, horizontal, true).unwrap();
+        drop(_serial);
+        let mut actual = source.try_clone().unwrap();
+        box_pass_in_place_domain::<1>(&mut actual, 2, horizontal, true).unwrap();
+        for (a, b) in actual.pixels.iter().zip(&expected.pixels) {
+            assert_eq!(a.0[3].to_bits(), b.0[3].to_bits());
+        }
+    }
+    let workers = crate::scanline_parallel::workers().min(rect.h as usize);
+    let surface_bytes = rect.pixels() as usize * std::mem::size_of::<Pixel>();
+    let scanlines = 2 * rect.h as usize * std::mem::size_of::<f32>();
+    let taps = (2 * 2 + 1) * std::mem::size_of::<f32>();
+    let row_borrows = rect.h as usize * std::mem::size_of::<&mut [Pixel]>();
+    let base_bytes = workers * (scanlines + taps + row_borrows);
+    let budget = Budget::new(surface_bytes + base_bytes);
+    let mut actual = Surface::new_in(rect, &budget).unwrap();
+    actual.pixels.copy_from_slice(&source.pixels);
+    box_pass_in_place_domain::<1>(&mut actual, 2, false, true).unwrap();
+    assert_eq!(budget.usage().peak_bytes, surface_bytes + base_bytes);
+    assert_eq!(budget.usage().live_bytes, surface_bytes);
+}
+
+#[test]
 fn unit_box_rounding_handles_widely_separated_exponents_and_keeps_the_proven_fast_path() {
     assert!(exact_unit_line(&[0., 1., 1. / 255., 0.12345679], 1026));
     assert!(!exact_unit_line(&[1., f32::from_bits(1)], 1026));

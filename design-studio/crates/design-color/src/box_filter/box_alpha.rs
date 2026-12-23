@@ -313,6 +313,196 @@ fn scatter_unit_alpha_block(
     );
 }
 
+
+#[cfg(not(target_arch = "wasm32"))]
+struct UnitAlphaBand<'a> {
+    r: i32,
+    rect: Rect,
+    solid_core: Option<Rect>,
+    kernel: &'a crate::rational_filter::RationalKernel,
+    cancel: &'a std::sync::atomic::AtomicBool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn check_unit_alpha_cancel(cancel: &std::sync::atomic::AtomicBool, caller: bool) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(futureox_design_foundation::error_codes::PREVIEW_CANCELLED.into());
+    }
+    if caller && crate::render_cancellation::checkpoint().is_err() {
+        cancel.store(true, Ordering::Release);
+        return Err(futureox_design_foundation::error_codes::PREVIEW_CANCELLED.into());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn horizontal_unit_alpha_band(
+    row_pixels: &mut [crate::blend::Pixel],
+    width: usize,
+    start_line: i32,
+    band: &UnitAlphaBand<'_>,
+    caller: bool,
+) -> Result<(), String> {
+    let len = width as i32;
+    let mut source_line = vec![0_f32; width];
+    let mut taps = vec![0_f32; (2 * band.r + 1) as usize];
+    for (offset, row) in row_pixels.chunks_exact_mut(width).enumerate() {
+        check_unit_alpha_cancel(band.cancel, caller)?;
+        let line = start_line + offset as i32;
+        let skip = scanline_core_skip(band.rect, band.solid_core, true, line, len);
+        if let Some((x0, x1)) = skip {
+            for at in 0..x0 as usize {
+                source_line[at] = row[at].0[3];
+            }
+            source_line[x0 as usize..x1 as usize].fill(1.);
+            for at in x1 as usize..width {
+                source_line[at] = row[at].0[3];
+            }
+        } else {
+            for at in 0..width {
+                source_line[at] = row[at].0[3];
+            }
+        }
+        filter_unit_alpha_line(
+            &source_line,
+            band.r,
+            band.kernel,
+            &mut taps,
+            skip,
+            |at, value| row[at].0[3] = value,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn vertical_unit_alpha_band(
+    rows: &mut [&mut [crate::blend::Pixel]],
+    start: usize,
+    column_block: usize,
+    band: &UnitAlphaBand<'_>,
+    caller: bool,
+) -> Result<(), String> {
+    let length = rows.len();
+    if length == 0 {
+        return Ok(());
+    }
+    let columns = rows[0].len();
+    let capacity = column_block * length;
+    let mut source_lines = vec![0_f32; capacity];
+    let mut dest_lines = vec![0_f32; capacity];
+    let mut taps = vec![0_f32; (2 * band.r + 1) as usize];
+    let mut base = 0;
+    while base < columns {
+        let count = column_block.min(columns - base);
+        check_unit_alpha_cancel(band.cancel, caller)?;
+        futureox_design_native_accel::transpose_gather_row_slices_alpha(
+            rows,
+            base,
+            count,
+            &mut source_lines,
+        );
+        for c in 0..count {
+            if c > 0
+                && let Err(error) = check_unit_alpha_cancel(band.cancel, caller)
+            {
+                futureox_design_native_accel::transpose_scatter_row_slices_alpha(
+                    &dest_lines,
+                    c,
+                    rows,
+                    base,
+                );
+                return Err(error);
+            }
+            let line = (start + base + c) as i32;
+            let skip = scanline_core_skip(band.rect, band.solid_core, false, line, length as i32);
+            let result = {
+                let source = &source_lines[c * length..(c + 1) * length];
+                let dest = &mut dest_lines[c * length..(c + 1) * length];
+                filter_unit_alpha_line(source, band.r, band.kernel, &mut taps, skip, |at, value| {
+                    dest[at] = value;
+                })
+            };
+            if let Err(error) = result {
+                futureox_design_native_accel::transpose_scatter_row_slices_alpha(
+                    &dest_lines,
+                    c,
+                    rows,
+                    base,
+                );
+                return Err(error);
+            }
+        }
+        futureox_design_native_accel::transpose_scatter_row_slices_alpha(
+            &dest_lines,
+            count,
+            rows,
+            base,
+        );
+        base += count;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parallel_unit_alpha(
+    input: &mut Surface,
+    r: i32,
+    horizontal: bool,
+    solid_core: Option<Rect>,
+    kernel: &crate::rational_filter::RationalKernel,
+    worker_count: usize,
+    vertical_block: usize,
+) -> Result<(), String> {
+    let rect = input.rect;
+    let width = rect.w as usize;
+    let height = rect.h as usize;
+    let line_count = if horizontal { height } else { width };
+    let band = line_count.div_ceil(worker_count);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let ctx = UnitAlphaBand {
+        r,
+        rect,
+        solid_core,
+        kernel,
+        cancel: &cancel,
+    };
+    if horizontal {
+        let bands: Vec<_> = input.pixels.chunks_mut(band * width).collect();
+        return crate::scanline_parallel::run_bands(
+            bands,
+            true,
+            |band_index, band_pixels, is_caller| {
+                horizontal_unit_alpha_band(
+                    band_pixels,
+                    width,
+                    (band_index * band) as i32,
+                    &ctx,
+                    is_caller,
+                )
+            },
+        );
+    }
+    let mut bands: Vec<_> = (0..line_count.div_ceil(band))
+        .map(|_| Vec::with_capacity(height))
+        .collect();
+    for row in input.pixels.chunks_exact_mut(width) {
+        for (rows, block) in bands.iter_mut().zip(row.chunks_mut(band)) {
+            rows.push(block);
+        }
+    }
+    crate::scanline_parallel::run_bands(bands, true, |index, mut rows, is_caller| {
+        vertical_unit_alpha_band(
+            &mut rows,
+            index * band,
+            vertical_block,
+            &ctx,
+            is_caller,
+        )
+    })
+}
+
 pub(super) fn box_pass_unit_alpha(
     input: &mut Surface,
     r: i32,
@@ -329,6 +519,48 @@ pub(super) fn box_pass_unit_alpha(
         (rect.w as i32, rect.h as i32)
     };
     let kernel = crate::rational_filter::RationalKernel::uniform_box(r as u32)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if lines > 0
+        && len > 0
+        && crate::scanline_parallel::worth(u64::from(rect.w) * u64::from(rect.h), lines as u32)
+    {
+        let workers = crate::scanline_parallel::workers().min(lines as usize);
+        let scanlines = 2 * len as usize * std::mem::size_of::<f32>();
+        let taps_bytes = (2 * r + 1) as usize * std::mem::size_of::<f32>();
+        let row_borrows = if horizontal {
+            0
+        } else {
+            rect.h as usize * std::mem::size_of::<&mut [crate::blend::Pixel]>()
+        };
+        let band = (lines as usize).div_ceil(workers);
+        let want = if horizontal {
+            1
+        } else {
+            BOX_VERTICAL_BLOCK.min(band).max(1)
+        };
+        let base_bytes = workers * (scanlines + taps_bytes + row_borrows);
+        let mut vertical_block = 1;
+        let mut bytes = base_bytes;
+        if want > 1 {
+            let tiled_bytes = workers * (want * scanlines + taps_bytes + row_borrows);
+            if scratch_admitted(input, tiled_bytes) {
+                vertical_block = want;
+                bytes = tiled_bytes;
+            }
+        }
+        if scratch_admitted(input, bytes) {
+            let _scratch = input.reserve_scratch::<u8>(bytes)?;
+            return parallel_unit_alpha(
+                input,
+                r,
+                horizontal,
+                solid_core,
+                &kernel,
+                workers,
+                vertical_block,
+            );
+        }
+    }
     let _scratch = input.reserve_scratch::<f32>((2 * r + 1) as usize)?;
     let mut taps = vec![0.; (2 * r + 1) as usize];
     let _line_allocation = input.reserve_scratch::<f32>(len as usize)?;

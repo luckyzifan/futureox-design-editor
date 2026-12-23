@@ -310,7 +310,11 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
             const subY=Math.max(window.y,bandY)
             const subEnd=Math.min(window.y+window.h,bandY+bandH)
             const subH=subEnd-subY
-            const part=decodeSrgbBand(bandBytes,width,bandH,window.x,subY-bandY,window.w,subH,next.settings)
+            // Copy only the rows this window needs across the JS->WASM boundary;
+            // passing the whole band copied width*bandH*4 bytes for a small window.
+            const rowStart=(subY-bandY)*width*4
+            const bandSlice=subH===bandH?bandBytes:bandBytes.subarray(rowStart,rowStart+subH*width*4)
+            const part=decodeSrgbBand(bandSlice,width,subH,window.x,0,window.w,subH,next.settings)
             if(assembled){assembled.set(part,outOffset);outOffset+=part.length}
             else pixels=part
           }

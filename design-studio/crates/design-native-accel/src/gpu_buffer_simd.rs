@@ -219,6 +219,10 @@ pub fn diff_span_4b(gpu: &[u8], next: &[u8]) -> Option<(usize, usize)> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        // Measured crossover: scalar wins below 32 bytes for clean/dirty spans.
+        if gpu.len().max(next.len()) < 32 {
+            return scalar_diff_span_4b(gpu, next);
+        }
         let mut start = 0usize;
         let mut end = 0usize;
         // SAFETY: `gpu` and `next` are valid slices and `start`/`end` are stack locals.
@@ -257,6 +261,10 @@ pub fn diff_f32_words(mirror: &[u32], next: &[f32]) -> Option<(usize, usize)> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        // Measured crossover: scalar wins below 32 words when comparing dirty ranges.
+        if mirror.len().max(next.len()) < 32 {
+            return scalar_diff_f32_words(mirror, next);
+        }
         let mut first = 0usize;
         let mut end = 0usize;
         // SAFETY: `mirror` (`u32`) and `next` (`f32`) are valid 4-byte-aligned slices.
@@ -382,6 +390,13 @@ pub fn unorm8_to_f32_slice(src: &[u8], dst: &mut [f32]) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        // Measured crossover: native wins from 16 bytes; scalar is faster below.
+        if src.len() < 16 {
+            for (o, &b) in dst.iter_mut().zip(src.iter()) {
+                *o = f32::from(b) / 255.0;
+            }
+            return;
+        }
         // SAFETY: `src` and `dst` have equal length `src.len()` and do not alias.
         unsafe {
             futureox_simd_unorm8_to_f32(src.as_ptr(), dst.as_mut_ptr(), src.len());
@@ -404,8 +419,9 @@ pub fn unorm8_to_f32_slice(src: &[u8], dst: &mut [f32]) {
 pub fn unorm8_to_f32_vec(src: &[u8]) -> Vec<f32> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if src.is_empty() {
-            return Vec::new();
+        // Allocation-including crossover differs from slice fill: scalar wins at 1 byte.
+        if src.len() < 2 {
+            return src.iter().map(|&b| f32::from(b) / 255.0).collect();
         }
         let mut out: Vec<f32> = Vec::with_capacity(src.len());
         // SAFETY: `out` has capacity for `src.len()` `f32`s and the C kernel

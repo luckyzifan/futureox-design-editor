@@ -178,8 +178,9 @@ pub fn scalar_f32_all_finite(values: &[f32]) -> bool {
 pub fn f32_all_finite(values: &[f32]) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if values.is_empty() {
-            return true;
+        // Measured crossover: scalar wins below 16 floats.
+        if values.len() < 16 {
+            return scalar_f32_all_finite(values);
         }
         // SAFETY: `values` is readable for `values.len()` floats; the kernel
         // only reads them and returns a plain boolean flag.
@@ -210,11 +211,12 @@ pub fn scalar_f32_straight_rgba8(values: &[f32]) -> Option<Vec<u8>> {
 /// Returns `None` when any input value is NaN or infinite.
 #[inline]
 pub fn f32_straight_rgba8(values: &[f32]) -> Option<Vec<u8>> {
-    if values.is_empty() {
-        return Some(Vec::new());
-    }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        // Measured crossover: scalar wins below 12 values.
+        if values.len() < 12 {
+            return scalar_f32_straight_rgba8(values);
+        }
         let mut out: Vec<u8> = Vec::with_capacity(values.len());
         // SAFETY: `values` has `values.len()` readable floats and `out` has
         // `values.len()` spare bytes. The kernel writes exactly that many bytes
@@ -439,7 +441,8 @@ pub fn premultiplied_srgb8_batch(src_rgba8: &[u8], dst_f32x4: &mut [f32]) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if pixels >= 4 {
+        // Measured crossover: C++ call overhead dominates scalar below 16 pixels.
+        if pixels >= 16 {
             // SAFETY: `src_rgba8` has at least `pixels * 4` bytes and `dst_f32x4` has at least
             // `pixels * 4` `f32` values.
             unsafe {
