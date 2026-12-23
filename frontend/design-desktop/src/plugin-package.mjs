@@ -1874,6 +1874,77 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       declared = next
       return enabled
     },
+    async legacySketchCatalogRepairCandidate(id, pluginsRoot) {
+      const entry = grants.get(id)
+      if (!entry || entry.kind !== 'folder' || !entry.parsed?.sketch) return null
+      if (Array.isArray(entry.sketchResources) && entry.sketchResources.length > 0) return null
+      if (typeof pluginsRoot !== 'string' || !pluginsRoot) return null
+      let pluginsDirReal
+      try { pluginsDirReal = await realpath(pluginsRoot) } catch { return null }
+      if (path.dirname(entry.root) !== pluginsDirReal) return null
+      const match = /^catalog-sketch-([0-9a-f]{16})$/.exec(path.basename(entry.root))
+      if (!match) return null
+      try {
+        await lstat(entry.sketchResourceRoot)
+        // Contents/Resources already exists on disk (even if empty); do not re-fetch.
+        return null
+      } catch (error) {
+        if (error?.code !== 'ENOENT') return null
+      }
+      let expectsResources = false
+      try {
+        const raw = JSON.parse(entry.manifestText)
+        if (typeof raw?.icon === 'string' && raw.icon.trim()) expectsResources = true
+      } catch { /* ignore malformed metadata */ }
+      if (!expectsResources) {
+        const readRoot = entry.sketchPrefix ? path.join(entry.root, entry.sketchPrefix) : entry.root
+        try {
+          const rootReal = await resolvePackageRoot(readRoot)
+          for (const script of entry.parsed.scripts ?? []) {
+            const text = await readResolvedPackageFile(rootReal, script, false, true)
+            if (/Contents\/Resources|urlForResourceNamed|WKWebView|NSPanel|BrowserWindow|_webpack_resources/.test(text)) {
+              expectsResources = true
+              break
+            }
+          }
+        } catch { return null }
+      }
+      if (!expectsResources) return null
+      return {
+        catalogId: `sketch:${match[1]}`,
+        expectedManifestId: entry.parsed.id,
+        root: entry.root,
+      }
+    },
+    refreshDeclaredGrantInPlace(id, plugin) {
+      const entry = grants.get(id)
+      if (!entry || entry.kind !== 'folder' || !plugin || entry.root !== plugin.root || entry.parsed?.id !== plugin.id) {
+        return null
+      }
+      const manifestPath = typeof plugin.manifestPath === 'string' ? plugin.manifestPath : entry.manifestPath
+      const sketchPrefix = typeof plugin.sketchPrefix === 'string' ? plugin.sketchPrefix : entry.sketchPrefix
+      const sketchFiles = Array.isArray(plugin.sketchFiles) ? plugin.sketchFiles : entry.sketchFiles
+      const sketchResources = Array.isArray(plugin.sketchResources) ? plugin.sketchResources : entry.sketchResources
+      const meta = buildGrantMetadata(plugin.manifestText, manifestPath, sketchFiles ?? [], sketchResources ?? [])
+      entry.manifestText = plugin.manifestText
+      entry.manifestPath = manifestPath
+      entry.sketchPrefix = sketchPrefix
+      entry.sketchFiles = sketchFiles
+      entry.sketchResources = sketchResources
+      entry.parsed = meta.parsed
+      entry.declaredFiles = meta.declaredFiles
+      entry.sketchResourceSet = meta.sketchResourceSet
+      entry.allowedDomains = meta.allowedDomains
+      const prev = declared.get(plugin.id)
+      if (prev && prev.grant === id && prev.root === plugin.root) {
+        declared.set(plugin.id, { grant: id, root: plugin.root, manifestText: plugin.manifestText, manifestPath })
+      }
+      return {
+        manifestText: plugin.manifestText,
+        sketchFiles,
+        sketchResources,
+      }
+    },
     async read(id, paths) {
       const entry = grants.get(id)
       if (!entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })

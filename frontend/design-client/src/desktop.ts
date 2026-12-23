@@ -65,7 +65,7 @@ export interface PluginBridge {
   showFolder?(): Promise<DesktopResult>
   catalog?(request: { source: PluginCatalogSource }): Promise<DesktopResult<{ source: PluginCatalogSource; items: PluginCatalogItem[]; truncated: boolean; fetchedAt: number }>>
   installCatalog?(request: { source: PluginCatalogSource; id: string }): Promise<DesktopResult<{ source: PluginCatalogSource; id: string; pluginId: string; name: string }>>
-  read(request: { grant: string; paths: string[] }): Promise<DesktopResult<{ files: Record<string, string> }>>
+  read(request: { grant: string; paths: string[] }): Promise<DesktopResult<{ files: Record<string, string>; manifestText?: string; sketchFiles?: string[]; sketchResources?: string[] }>>
   readResources?(request: { grant: string; paths: string[] }): Promise<DesktopResult<{ files: Record<string, string> }>>
   execSync?(request: { grant?: string; file: string; args: string[]; cwd?: string; timeoutMs?: number; input?: string; encoding?: string }): PluginProcessReply
   runNative?(request: { grant: string; input?: unknown }): Promise<DesktopResult<NativePluginRunResult>>

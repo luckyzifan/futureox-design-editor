@@ -72,6 +72,8 @@ export function createDesktopPluginHost({
   let pluginCatalog = null
   let activeUiGrant = null
   let folderInstallQueue = Promise.resolve()
+  const legacySketchRepairAttempted = new Set()
+  const legacySketchRepairInFlight = new Map()
   const pluginRuntimeNetwork = createPluginRuntimeNetwork()
   const nativeSessions = new Map()
   const pluginCatalogNetwork = catalogNetwork ?? createPluginRuntimeNetwork({
@@ -275,9 +277,84 @@ export function createDesktopPluginHost({
     await loadDeclaredPlugins()
     return { status: 'ok', source: installed.source, id: installed.id, pluginId: installed.pluginId, name: installed.name }
   }, false)
+  async function maybeRepairLegacySketchGrant(grant) {
+    if (typeof grant !== 'string' || !grant) return null
+    const pluginsDir = path.join(getProfileRoot(), 'plugins')
+    let candidate
+    try {
+      candidate = await pluginDirectoryHost().legacySketchCatalogRepairCandidate(grant, pluginsDir)
+    } catch {
+      return null
+    }
+    if (!candidate) return null
+    const existingFlight = legacySketchRepairInFlight.get(candidate.catalogId)
+    if (existingFlight) {
+      const done = await existingFlight
+      if (!done?.plugin) return null
+      return pluginDirectoryHost().refreshDeclaredGrantInPlace(grant, done.plugin)
+    }
+    if (legacySketchRepairAttempted.has(candidate.catalogId)) return null
+    legacySketchRepairAttempted.add(candidate.catalogId)
+    const work = folderInstallQueue.then(async () => {
+      try {
+        const result = await pluginCatalogHost().repairLegacySketchResources({
+          id: candidate.catalogId,
+          expectedManifestId: candidate.expectedManifestId,
+        })
+        if (!result?.repaired || !result.plugin) return null
+        return result
+      } catch {
+        return null
+      }
+    })
+    folderInstallQueue = work.then(() => undefined, () => undefined)
+    legacySketchRepairInFlight.set(candidate.catalogId, work)
+    let result = null
+    try {
+      result = await work
+    } finally {
+      if (legacySketchRepairInFlight.get(candidate.catalogId) === work) {
+        legacySketchRepairInFlight.delete(candidate.catalogId)
+      }
+    }
+    if (!result?.repaired || !result.plugin) return null
+    const refreshed = pluginDirectoryHost().refreshDeclaredGrantInPlace(grant, result.plugin)
+    if (!refreshed) return null
+    localPlugins = localPlugins.map(item => (item.grant === grant
+      ? {
+          ...item,
+          name: result.plugin.name,
+          displayName: result.plugin.name,
+          manifestText: refreshed.manifestText,
+          ...(refreshed.sketchFiles ? { sketchFiles: refreshed.sketchFiles } : {}),
+          ...(refreshed.sketchResources ? { sketchResources: refreshed.sketchResources } : {}),
+        }
+      : item))
+    const target = getWindow()
+    if (target && !target.isDestroyed()) {
+      target.webContents.send('design-desktop:plugins-changed', { changed: true })
+    }
+    return refreshed
+  }
   register('plugins-read', async value => {
     record(value, ['grant', 'paths'])
-    return { status: 'ok', ...await pluginDirectoryHost().read(value.grant, value.paths) }
+    const repaired = await maybeRepairLegacySketchGrant(value.grant)
+    let requestedPaths = value.paths
+    if (repaired && Array.isArray(repaired.sketchFiles) && repaired.sketchFiles.length > 0 && Array.isArray(value.paths)) {
+      const declaredSet = new Set(repaired.sketchFiles)
+      const overlapping = value.paths.filter(item => typeof item === 'string' && declaredSet.has(item))
+      requestedPaths = overlapping.length > 0 ? overlapping : repaired.sketchFiles.slice(0, 2)
+    }
+    const result = await pluginDirectoryHost().read(value.grant, requestedPaths)
+    return {
+      status: 'ok',
+      ...result,
+      ...(repaired ? {
+        manifestText: repaired.manifestText,
+        sketchFiles: repaired.sketchFiles,
+        sketchResources: repaired.sketchResources,
+      } : {}),
+    }
   }, false)
   register('plugins-read-resources', async value => {
     record(value, ['grant', 'paths'])

@@ -1,9 +1,10 @@
 // Host-owned official plugin catalog: fixed public sources, bounded list
 // metadata, pinned HTTPS downloads, and atomic installs into a stable folder.
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { renameWithRetry } from './atomic-replace.mjs'
+import { createSketchDebugSourceMapBudget } from './sketch-debug-sourcemap.mjs'
 import {
   LOCAL_PLUGIN_ENABLE_LIMIT,
   PLUGIN_MANIFEST_BYTES,
@@ -614,13 +615,17 @@ function prepareArchive(entries, sourcePath) {
   if (sketchLayout) {
     const archiveRoot = manifestPath.slice(0, -sketchMarker.length)
     const sketchPrefix = `${archiveRoot}${sketchMarker.slice(0, -'manifest.json'.length)}`
+    const debugSourceMaps = createSketchDebugSourceMapBudget()
     files.set(sketchMarker, manifestText)
     for (const [fullPath, buf] of scoped) {
       if (fullPath === manifestPath) continue
       const resource = sketchBundleResourceName(manifestPath, fullPath)
       if (resource) {
         const resourcePath = `Contents/Resources/${resource}`
-        if (files.has(resourcePath)) throw catalogError('PLUGIN_CATALOG_ARCHIVE')
+        if (files.has(resourcePath) || debugSourceMaps.has(resource)) throw catalogError('PLUGIN_CATALOG_ARCHIVE')
+        let excluded = false
+        try { excluded = debugSourceMaps.tryExclude(resource, buf) } catch { throw catalogError('PLUGIN_CATALOG_ARCHIVE') }
+        if (excluded) continue
         files.set(resourcePath, buf)
         continue
       }
@@ -879,7 +884,7 @@ export function createPluginCatalog({
     return downloadUrl
   }
 
-  async function install(input) {
+  async function installPackage(input, { expectedManifestId = null, requireSketchResources = false } = {}) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw catalogError('PLUGIN_CATALOG_INVALID')
     const source = validateSource(input.source)
     const id = validateId(input.id)
@@ -918,6 +923,14 @@ export function createPluginCatalog({
       }
     }
     const { parsed, files } = prepared
+    if (expectedManifestId !== null && parsed.id !== expectedManifestId) {
+      throw catalogError('PLUGIN_CATALOG_CONFLICT')
+    }
+    if (requireSketchResources) {
+      if (!parsed.sketch || ![...files.keys()].some(key => key.startsWith('Contents/Resources/'))) {
+        return { repaired: false }
+      }
+    }
     const pluginsDir = path.join(root, 'plugins')
     await checkExistingPlugins(pluginsDir, folderName, parsed.id)
 
@@ -935,6 +948,9 @@ export function createPluginCatalog({
       if (!scanned || scanned.truncated || scanned.plugins.length !== 1 ||
           scanned.plugins[0].id !== parsed.id || path.basename(scanned.plugins[0].root) !== folderName) {
         throw catalogError('PLUGIN_CATALOG_UNUSABLE')
+      }
+      if (requireSketchResources && (!scanned.plugins[0].sketchResources || scanned.plugins[0].sketchResources.length === 0)) {
+        return { repaired: false }
       }
       const pluginId = scanned.plugins[0].id
       const name = scanned.plugins[0].name
@@ -974,7 +990,15 @@ export function createPluginCatalog({
           await rm(backupPath, { recursive: true, force: true }).catch(() => {})
           movedOld = false
         }
-        return { source, id, pluginId, name }
+        const canonicalRoot = await realpath(targetPath)
+        return {
+          repaired: true,
+          source,
+          id,
+          pluginId,
+          name,
+          plugin: { ...scanned.plugins[0], root: canonicalRoot },
+        }
       } catch (error) {
         if (isCatalogError(error)) throw error
         throw catalogError('PLUGIN_CATALOG_UNUSABLE')
@@ -987,5 +1011,32 @@ export function createPluginCatalog({
     }
   }
 
-  return { list, install }
+  async function install(input) {
+    const installed = await installPackage(input)
+    return {
+      source: installed.source,
+      id: installed.id,
+      pluginId: installed.pluginId,
+      name: installed.name,
+    }
+  }
+
+  // Host-owned one-shot repair for legacy catalog-sketch-<hash16> installs
+  // created before Contents/Resources preservation landed (#5344 #5345 #5346).
+  // Strictly keyed by the host-owned folder hash and verified against the
+  // already-installed manifest id before replacing on disk.
+  async function repairLegacySketchResources({ id, expectedManifestId } = {}) {
+    if (typeof id !== 'string' || !/^sketch:[0-9a-f]{16}$/.test(id) ||
+        typeof expectedManifestId !== 'string' || !expectedManifestId.trim()) {
+      return { repaired: false }
+    }
+    const result = await installPackage(
+      { source: 'sketch', id },
+      { expectedManifestId: expectedManifestId.trim(), requireSketchResources: true },
+    )
+    if (!result.repaired) return { repaired: false }
+    return { repaired: true, plugin: result.plugin }
+  }
+
+  return { list, install, repairLegacySketchResources }
 }
