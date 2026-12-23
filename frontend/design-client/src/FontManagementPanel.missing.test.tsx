@@ -135,7 +135,7 @@ test('#4500 missing font replacement updates shared text styles and honors the l
   editors.push(editor)
   await act(async () => root.render(<FontManagementPanel editor={editor} />))
   expect(mount.textContent).toContain('MissingShared-Regular')
-  expect(mount.textContent).toContain('1 处可编辑引用')
+  expect(mount.textContent).toContain('2 处可编辑引用')
   expect(auditDocumentFonts(editor.state.doc).entries.find(entry => entry.family === 'MissingShared-Regular')?.layerCount).toBe(1)
   const selector = () => [...mount.querySelectorAll<HTMLSelectElement>('select')]
     .find(el => el.getAttribute('aria-label') === '替换 MissingShared-Regular 的字体')!
@@ -166,6 +166,7 @@ test('#4500 missing font replacement updates shared text styles and honors the l
   expect(editor.state.doc.nodes[text.id].textStyle?.fontId).toBe('dejavu')
   expect(editor.state.doc.designSystem?.styles.body.value).toMatchObject({ fontId: 'default' })
   expect(unmatchedSourceFonts(editor.state.doc, editor.state.doc.nodes[text.id])).toEqual([])
+  expect(mount.textContent).toContain('1 处可编辑引用')
 })
 
 test('fallback warns about text metrics and counts editable source references without replacing them (#1263)', async () => {
