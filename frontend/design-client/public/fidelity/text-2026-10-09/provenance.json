@@ -1,0 +1,39 @@
+{
+  "source": "Figma plugin template; no reference PNG exports committed",
+  "generator": "frontend/design-client/public/fidelity/text-2026-10-09/create-in-figma.js",
+  "preparer": "frontend/design-client/scripts/prepare-figma-text-references.mjs",
+  "font": {
+    "family": "Noto Sans SC",
+    "style": "Regular"
+  },
+  "frame": {
+    "width": 320,
+    "height": 240,
+    "fill": "#ffffff",
+    "clip": true,
+    "textFill": "#222438"
+  },
+  "export": {
+    "format": "PNG",
+    "colorProfile": "SRGB",
+    "contentsOnly": true,
+    "useAbsoluteBounds": true,
+    "constraints": [
+      {
+        "scale": 1,
+        "suffix": "",
+        "width": 320,
+        "height": 240
+      },
+      {
+        "scale": 2,
+        "suffix": "@2x",
+        "width": 640,
+        "height": 480
+      }
+    ]
+  },
+  "templateCount": 7,
+  "referenceStatus": "missing",
+  "mappingNote": "Seven templates require real Figma exports of the calibration frames; synthetic renders and desktop exports must not be substituted for pinned references."
+}
