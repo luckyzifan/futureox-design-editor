@@ -1336,16 +1336,18 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // grid styles, growing only the embedded schema to 6214 deflated bytes
   // while keeping the message payload and all 575 blobs byte-identical.
   // Pin the schema, message payload and blobs separately so a future move
-  // identifies which layer drifted.
+  // identifies which layer drifted. #5445 changed component text override
+  // serialization to only emit fields that differ from the template, so the
+  // message payload hash changed while the schema and blobs stayed identical.
   const canvas = figArchive(bytes)['canvas.fig']
   expect(createHash('sha256').update(canvas).digest('hex'))
-    .toBe('042f19ca99a365ed3b75418785bf73a27b82e2aadedd44ed4aac3e052c463fa4')
+    .toBe('a17104dd2eaeb9449d4cc92ff2f14ba38f5587374f7c0998e2f6516d1428d672')
   const schemaLength = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength).getUint32(12, true)
   expect(schemaLength).toBe(6214)
   expect(createHash('sha256').update(canvas.slice(16, 16 + schemaLength)).digest('hex'))
     .toBe('f31f7fefb9e9490d0d4da57c5934e0b2cfce514d0631e78b6e8fb43498e5bd51')
   expect(createHash('sha256').update(canvas.slice(16 + schemaLength)).digest('hex'))
-    .toBe('9f2e1715371a00b6bcc523ad2818bb35fe7ebd7436a4109e6c176e093828c991')
+    .toBe('1619cde5757cc6ee5953a4979e25b09ab14b0dcee0b7387c3fb867ebe3dfbb34')
   const message = decodeFig(bytes).data
   const constrained = message.nodeChanges.filter((n: { proportionsConstrained?: boolean }) =>
     n.proportionsConstrained === true)

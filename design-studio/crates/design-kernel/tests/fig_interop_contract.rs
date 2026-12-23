@@ -1414,6 +1414,7 @@ fn fig_source_faces_survive_default_font_fallback_and_sketch_exchange() {
             postscript: None,
             index: 0,
             data: STANDARD.encode(data).into(),
+            style: None,
         },
     );
     let text = replaced.nodes.get_mut("fig-1-3").unwrap();

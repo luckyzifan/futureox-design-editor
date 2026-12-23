@@ -101,7 +101,7 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
   const blockedEmpty = !anySettings
   const blockedMixed = anySettings && missingSettings
   const blockedEncoding = explicit && !selectedEncoding
-  const exportDisabled = busy || editor.state.busy || editor.interactionActive || locked || blockedEmpty || blockedMixed || unsupported || blockedEncoding
+  const exportDisabled = busy || editor.state.busy || editor.interactionActive || blockedEmpty || blockedMixed || unsupported || blockedEncoding
 
   const applyFormat = (index: number, nextFormat: ExportSetting['format']) => {
     if (!canEdit || !commitPendingEdits(editor)) return
@@ -235,11 +235,12 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
           editor.updateProperties(editableIds, (node, doc) => {
             node.exportSettings ??= []
             if (!node.exportSettings.length) node.exportSettings.push(defaultLayerExportSetting())
-            const item = node.exportSettings[0]
-            if (!sketch && item && isFigmaVectorExportFormat(item.format)) return
-            const previous = readSketchExportSize(doc, node, 0)
-            setSketchExportSize(doc, node, 0, preset)
-            if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset, sketch ? readSketchExportAffixMode(doc, node, 0) : 'suffix')
+            node.exportSettings.forEach((item, index) => {
+              if (!sketch && isFigmaVectorExportFormat(item.format)) return
+              const previous = readSketchExportSize(doc, node, index)
+              setSketchExportSize(doc, node, index, preset)
+              item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset, sketch ? readSketchExportAffixMode(doc, node, index) : 'suffix')
+            })
           }, '修改图层导出设置')
         }}
       />

@@ -144,6 +144,7 @@ fn document_fonts_are_portable_and_corrupt_fonts_do_not_replace_the_loaded_docum
                 .into(),
             index: 0,
             postscript: None,
+            style: None,
         },
     );
     let n = text("设计", 100.);

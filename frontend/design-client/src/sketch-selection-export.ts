@@ -17,10 +17,80 @@ type SketchNodeMetadata = Record<string, { bindings?: Record<string, unknown> }>
 
 /** Project the native fields needed to export the selected layers and their component definitions. */
 export function selectedSketchDocument(source: DesignDocument, nodeIds: string[], name: string) {
+  return selectedLayerDocument(source, nodeIds, name).document
+}
+
+/** Selected layers for a native .fig copy: keep every FIG source receipt,
+ * text layout, annotation/comment and page-owned FIG setting instead of the
+ * Sketch-only binding whitelist. */
+export function selectedFigDocument(source: DesignDocument, nodeIds: string[], name: string, pageId?: string) {
+  const { document, remappedSources } = selectedLayerDocument(source, nodeIds, name)
+  const page = document.pages[0]
+  const sourcePage = source.pages.find(candidate => candidate.id === pageId)
+    ?? source.pages.find(candidate => {
+      const wanted = new Set(nodeIds)
+      const stack = [...candidate.children]
+      while (stack.length) {
+        const id = stack.pop()!
+        if (wanted.has(id)) return true
+        const node = source.nodes[id]
+        if (node) stack.push(...node.children)
+      }
+      return false
+    })
+    ?? source.pages[0]
+  if (sourcePage) {
+    if (sourcePage.guides?.length) page.guides = cloneValue(sourcePage.guides)
+    if (sourcePage.variableModes && Object.keys(sourcePage.variableModes).length) page.variableModes = cloneValue(sourcePage.variableModes)
+  }
+  if (source.reviews?.length) {
+    const reviews = source.reviews.flatMap(review => {
+      if (review.nodeId) return document.nodes[review.nodeId] ? [{ ...cloneValue(review), pageId: page.id }] : []
+      return sourcePage && review.pageId === sourcePage.id ? [{ ...cloneValue(review), pageId: page.id }] : []
+    })
+    if (reviews.length) document.reviews = reviews
+  }
+  const sourceSystem = source.designSystem
+  if (sourceSystem) {
+    const system = document.designSystem ??= emptySystem()
+    if (sourceSystem.annotationCategories?.length) system.annotationCategories = cloneValue(sourceSystem.annotationCategories)
+    if (sourceSystem.collections && Object.keys(sourceSystem.collections).length) {
+      system.collections = cloneValue(sourceSystem.collections)
+    }
+    if (sourceSystem.activeModes && Object.keys(sourceSystem.activeModes).length) {
+      system.activeModes = cloneValue(sourceSystem.activeModes)
+    }
+    const containers = sourceSystem.sketchContainers
+    for (const exportedId of Object.keys(document.nodes)) {
+      const sourceIdForMetadata = remappedSources.get(exportedId) ?? exportedId
+      const metadata = containers?.nodeMetadata?.[sourceIdForMetadata]
+      if (metadata) {
+        const target = (system.sketchContainers ??= {})
+        const nodeMetadata = (target.nodeMetadata ??= {}) as Record<string, unknown>
+        nodeMetadata[exportedId] = cloneValue(metadata)
+      }
+      const layout = containers?.textSourceLayouts?.[sourceIdForMetadata]
+      if (layout) {
+        const target = (system.sketchContainers ??= {})
+        const textSourceLayouts = (target.textSourceLayouts ??= {}) as Record<string, unknown>
+        textSourceLayouts[exportedId] = cloneValue(layout)
+      }
+      const fontSource = sourceSystem.fontSources?.[sourceIdForMetadata]
+      if (fontSource) (system.fontSources ??= {})[exportedId] = cloneValue(fontSource)
+    }
+    if (containers?.figDocument) {
+      const target = (system.sketchContainers ??= {})
+      target.figDocument = cloneValue(containers.figDocument)
+    }
+  }
+  return validateDocument(document)
+}
+
+function selectedLayerDocument(source: DesignDocument, nodeIds: string[], name: string) {
   const remappedSources = new Map<string, string>()
   const { document } = selectedDocument(source, nodeIds, name, undefined, remappedSources)
   const sourceSystem = source.designSystem
-  if (!sourceSystem) return document
+  if (!sourceSystem) return { document, remappedSources }
   const sourceMetadata = sourceSystem.sketchContainers?.nodeMetadata as SketchNodeMetadata | undefined
   for (const [id, exported] of Object.entries(document.nodes)) {
     const sourceId = remappedSources.get(id) ?? id
@@ -53,5 +123,5 @@ export function selectedSketchDocument(source: DesignDocument, nodeIds: string[]
       entry.bindings = { ...entry.bindings, ...bindings }
     }
   }
-  return validateDocument(document)
+  return { document: validateDocument(document), remappedSources }
 }

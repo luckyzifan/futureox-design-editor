@@ -955,6 +955,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   const retainedParagraphFixed = new Map<string, Map<number, { min: number; max: number; runLineHeight?: number }>>()
   const retainedEffectFlags = new Map<string, Map<number, string>>()
   const retainedNetworkHandles = new Map<string, Map<number, number>>()
+  const retainedFontSources = new Map<string, { style?: string; digest?: string; runDigests?: Record<string, string> }>()
   if (futureoxArchive) {
     const weights = futureoxMeta?.futureox_text_weights
     if (weights && typeof weights === 'object') {
@@ -1024,6 +1025,26 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
           byEdge.set(Number(edgeKey), bits)
           total++
         }
+      }
+    }
+    const sources = futureoxMeta?.futureox_font_sources
+    if (sources && typeof sources === 'object') {
+      const validDigest = (value: unknown): value is string =>
+        typeof value === 'string' && /^[0-9a-f]{40}$/i.test(value)
+      for (const [key, value] of Object.entries(sources as Record<string, unknown>).slice(0, 512)) {
+        if (key.length > 40 || !key.includes(':') || !value || typeof value !== 'object' || Array.isArray(value)) continue
+        const raw = value as Record<string, unknown>
+        const entry: { style?: string; digest?: string; runDigests?: Record<string, string> } = {}
+        if (typeof raw.style === 'string' && raw.style.trim() && raw.style.length <= 200) entry.style = raw.style
+        if (validDigest(raw.digest)) entry.digest = raw.digest
+        if (raw.runDigests && typeof raw.runDigests === 'object' && !Array.isArray(raw.runDigests)) {
+          const runDigests: Record<string, string> = {}
+          for (const [index, digest] of Object.entries(raw.runDigests as Record<string, unknown>)) {
+            if (/^\d+$/.test(index) && validDigest(digest)) runDigests[index] = digest
+          }
+          if (Object.keys(runDigests).length) entry.runDigests = runDigests
+        }
+        if (entry.digest || entry.runDigests) retainedFontSources.set(key, entry)
       }
     }
   }
@@ -1222,11 +1243,21 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       const sourceWeightAxes = fig_weight_slots_json(JSON.stringify([slots,layer.text,base,runs]))
       receipts.set(layer.id, {...receipts.get(layer.id), sourceWeightAxes})
     }
-    if (importedFonts.style || Object.keys(importedFonts.runs).length) {
+    const retained = futureoxArchive ? retainedFontSources.get(guid(record.guid)) : undefined
+    if (retained) {
+      if (retained.style) importedFonts.style = retained.style
+      if (retained.digest) importedFonts.digest = retained.digest
+      if (retained.runDigests) {
+        importedFonts.runDigests = { ...(importedFonts.runDigests ?? {}), ...retained.runDigests }
+      }
+    }
+    if (importedFonts.style || Object.keys(importedFonts.runs).length || importedFonts.digest) {
       doc.designSystem ??= emptySystem()
       doc.designSystem.fontSources ??= {}
       doc.designSystem.fontSources[layer.id] = importedFonts
-      warnings.add(`字体 ${record.fontName?.family || importedFonts.style || '片段字体'} 尚需匹配，已保留文字内容`)
+      if (importedFonts.style || Object.keys(importedFonts.runs).length) {
+        warnings.add(`字体 ${record.fontName?.family || importedFonts.style || '片段字体'} 尚需匹配，已保留文字内容`)
+      }
     }
   }
   const getBlob = (index: number) => {
@@ -1895,7 +1926,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     n.mask = !!r.mask
     if (n.mask && r.maskType !== undefined && !['ALPHA', 'LUMINANCE', 'OUTLINE'].includes(r.maskType))
       throw new Error(`FIG 蒙版 ${r.maskType} 暂不支持；原文件未修改`)
-    n.maskType = r.maskType === 'OUTLINE'
+    const maskType = r.maskType === 'OUTLINE'
       ? 'outline'
       : r.maskType === 'LUMINANCE'
         ? 'luminance'
@@ -1903,7 +1934,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
           ? 'alpha'
           : r.maskIsOutline === true
             ? 'outline'
-            : 'alpha'
+            : n.mask ? 'alpha' : undefined
+    if (maskType !== undefined) n.maskType = maskType
     if (r.maskChain === 'BREAK' || r.maskChain === 'break') n.maskChain = 'break'
     n.clip = (kind === 'frame' || kind === 'section') && (typeof r.frameMaskDisabled === 'boolean' ? !r.frameMaskDisabled : r.clipsContent !== false)
     if ((kind === 'frame' || kind === 'section') && r.guides !== undefined) {

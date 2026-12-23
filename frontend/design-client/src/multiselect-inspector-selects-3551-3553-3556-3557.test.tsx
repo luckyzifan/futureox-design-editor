@@ -379,3 +379,25 @@ test('#3557 English effect add listbox keeps its copy in Sketch layout', async (
   expect(editor!.state.doc.nodes[founder.id].effects.map(item => item.kind)).toEqual(['shadow'])
   expect(editor!.state.doc.nodes[jemima.id].effects.map(item => item.kind)).toEqual(['shadow'])
 })
+
+test('#5445 multi-select export scale updates every executable preset row and leaves Figma vector presets fixed', async () => {
+  const founder = textNode('Founder', 0, 'start')
+  founder.exportSettings = [
+    { id: 'one', format: 'png', scale: 1, suffix: '' },
+    { id: 'two', format: 'png', scale: 2, suffix: '@2x' },
+    { id: 'vector', format: 'svg', scale: 1, suffix: '.svg' },
+  ]
+  const jemima = textNode('Jemima', 140, 'start')
+  jemima.exportSettings = [{ id: 'jpg', format: 'jpeg', scale: 1, suffix: '' }]
+  await mountInspector('figma', 'zh-CN', [founder, jemima])
+
+  await choose('所选图层导出倍率', '3x')
+  expect(editor!.state.doc.nodes[founder.id].exportSettings).toMatchObject([
+    { format: 'png', scale: 3, suffix: '@3x' },
+    { format: 'png', scale: 3, suffix: '@3x' },
+    { format: 'svg', scale: 1, suffix: '.svg' },
+  ])
+  expect(editor!.state.doc.nodes[jemima.id].exportSettings).toMatchObject([
+    { format: 'jpeg', scale: 3, suffix: '@3x' },
+  ])
+})

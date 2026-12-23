@@ -234,6 +234,7 @@ fn install_cut(document: &mut Document, cut: Cut) -> Option<PinnedFace> {
         id.clone(),
         crate::font::FontResource {
             family,
+            style: None,
             data: STANDARD.encode(bytes).into(),
             index: 0,
             postscript: Some(requested.into()),

@@ -229,7 +229,10 @@ fn issue_4404_relaxed_copy_downgrades_imported_fig_features_with_notes() {
     );
     assert!(reopened_by_name("Path label").text_path.is_none());
     assert!(reopened_by_name("Repeated").repeat.is_none());
-    assert!(reopened_by_name("Sticky").board.is_none());
+    assert!(
+        reopened.nodes.values().all(|node| node.name != "Sticky" && node.name != "Connector"),
+        "discarded whiteboard and connector nodes must not leave empty ghost layers"
+    );
 }
 
 #[test]

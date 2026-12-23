@@ -395,6 +395,7 @@ fn font_reload_resource_replacement_and_collection_index_are_isolated() {
             .into(),
         index,
         postscript: None,
+        style: None,
     };
     let mut resources = BTreeMap::from([("named".into(), resource(0))]);
     let first = fonts.with_resources(&resources).unwrap();

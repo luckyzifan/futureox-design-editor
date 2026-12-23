@@ -43,6 +43,7 @@ fn resource(family: &str, bytes: &[u8]) -> FontResource {
             .into(),
         index: 0,
         postscript: Some(family.into()),
+        style: None,
     }
 }
 

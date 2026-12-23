@@ -156,6 +156,7 @@ fn measure_file(bytes: &[u8], font_id: &str, width: f64, default_font: bool) -> 
                 data: STANDARD.encode(bytes).into(),
                 index: 0,
                 postscript: Some("measured".into()),
+                style: None,
             },
         );
         fonts = fonts.with_resources(&resources).unwrap();

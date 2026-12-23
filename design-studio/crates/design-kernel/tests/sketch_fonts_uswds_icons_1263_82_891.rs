@@ -320,6 +320,7 @@ fn uswds_native_display_snapshot_uses_analytic_mask_profile_unless_linear_srgb_i
             data: base64::engine::general_purpose::STANDARD.encode(regular).into(),
             index: 0,
             postscript: Some("PublicSans-Regular".into()),
+            style: None,
         }
     });
     for node in doc_val["nodes"].as_object_mut().unwrap().values_mut() {

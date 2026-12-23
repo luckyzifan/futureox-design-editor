@@ -402,6 +402,7 @@ pub(crate) fn import_fonts(
                 postscript: native
                     .map(|v| v["postscript"].as_str().map(str::to_owned))
                     .unwrap_or(ps),
+                style: None,
             };
             if let Some(existing) = doc.fonts.get(&id) {
                 if existing != &resource {

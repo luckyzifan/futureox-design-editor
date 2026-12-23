@@ -604,7 +604,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     let refusalChoiceSource: Omit<ExportRefusalChoicePrompt, 'reason' | 'session' | 'version'> | undefined
     try {
       if(format==='fig'){
-        const [{selectedSketchDocument},{exportFigInWorker},{filename}]=await Promise.all([
+        const [{selectedFigDocument},{exportFigInWorker},{filename}]=await Promise.all([
           import('./sketch-selection-export'),import('./import-file-worker'),import('./export')
         ])
         let exportDoc: DesignDocument
@@ -613,7 +613,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           const selection=[...committed.selection]
           if(!selection.length)throw Error(tx('请选择图层或画板','Select a layer or frame'))
           label=selection.length===1?(committed.doc.nodes[selection[0]]?.name||tx('选区','Selection')):tx('选区','Selection')
-          exportDoc=selectedSketchDocument(committed.doc,selection,label)
+          exportDoc=selectedFigDocument(committed.doc,selection,label,committed.page)
         }else{
           const page = committed.doc.pages.find(candidate => candidate.id === committed.page)
           if (!page) throw Error(tx('页面已不存在', 'Page no longer exists'))
@@ -666,7 +666,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           const [{selectedSketchDocument},{exportSketchReportInWorker},{filename}]=await Promise.all([
             import('./sketch-selection-export'),import('./import-file-worker'),import('./export')
           ])
-          const label=selection.length===1?committed.doc.nodes[selection[0]].name:tx('选区','Selection')
+          const label=selection.length===1?(committed.doc.nodes[selection[0]]?.name||tx('选区','Selection')):tx('选区','Selection')
           const document=selectedSketchDocument(committed.doc,selection,label)
           sketchAppearancePrompt.current = onSketchImageAppearanceRefusal
             ? { document, session: editor.sessionGeneration, version: committed.version }

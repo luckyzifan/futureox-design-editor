@@ -99,7 +99,9 @@ export const defaultImageAdjust = (): ImageAdjust => ({
   highlightShadowThreshold: 0.5,
 })
 export const isIdentityImageAdjust = (a: ImageAdjust): boolean =>
-  !a.exposure && !a.contrast && !a.temperature && !a.tint && !a.highlights && !a.shadows && !a.color
+  !a.exposure && !a.contrast && !a.temperature && !a.tint && !a.highlights && !a.shadows && !a.color &&
+  !a.detail && !a.vignette && !a.brightness &&
+  (a.highlightShadowThreshold === undefined || a.highlightShadowThreshold === 0.5)
 export type PatternTileMode = 'none' | 'grid' | 'stagger_horizontal' | 'stagger_vertical'
 export type PatternTile = {
   mode: PatternTileMode

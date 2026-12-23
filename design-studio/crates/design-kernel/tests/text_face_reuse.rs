@@ -117,7 +117,7 @@ fn changing_a_collection_face_index_never_reuses_the_old_resource() {
     let fonts = fonts();
     let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),"/../../../frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
     let mut resources = std::collections::BTreeMap::from([("font-test".into(),futureox_design_kernel::font::FontResource {
-        family:"test".into(),data:base64::engine::general_purpose::STANDARD.encode(bytes).into(),index:0,postscript:None })]);
+        family:"test".into(),data:base64::engine::general_purpose::STANDARD.encode(bytes).into(),index:0,postscript: None, style: None, })]);
     let loaded = fonts.with_resources(&resources).unwrap();
     resources.get_mut("font-test").unwrap().index = 1;
     assert!(loaded.with_resources(&resources).is_err(), "this TTF has only face zero");

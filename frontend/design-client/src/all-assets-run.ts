@@ -114,8 +114,9 @@ export async function encodeAllAssetTask(
   const exportScale = isVector ? 1 : task.scale
   const settingIndex = node.exportSettings?.findIndex(s => s.id === task.settingId) ?? -1
   const rowOptions = settingIndex >= 0 ? readLayerExportOptions(document, node, settingIndex) : undefined
-  const presetTarget = settingIndex >= 0 && rowOptions && (!rowOptions.contentsOnly || rowOptions.useAbsoluteBounds)
-    ? layerExportTarget(document, task.pageId, node, settingIndex)
+  const presetTarget = settingIndex >= 0 && rowOptions
+    && (node.kind === 'slice' || !rowOptions.contentsOnly || rowOptions.useAbsoluteBounds)
+    ? layerExportTarget(document, task.pageId, node, settingIndex, task.figmaMode === true)
     : layerPresetTarget(document, node, task, task.figmaMode === true)
   const target = isVector
     ? presetTarget

@@ -100,7 +100,9 @@ test('layout stop preservation and fig format omission follow the original repla
   assert.match(serializeDocumentJson(plainDoc), /"format":"fig"/)
   const figDoc = {
     schemaVersion: 42, pages: [], nodes: {},
-    designSystem: { sketchContainers: { figDocument: { source: 'figma' }, nodeMetadata: { n: metadata } } },
+    designSystem: { sketchContainers: { figDocument: { source: 'figma' }, nodeMetadata: { n: metadata, sketchOnly: { bindings: { sketchSourceFonts: 'x' } } } } },
   }
-  assert.doesNotMatch(serializeDocumentJson(figDoc), /"format":"fig"/)
+  const figJson = serializeDocumentJson(figDoc)
+  assert.match(figJson, /"format":"fig"/)
+  assert.match(figJson, /"sketchOnly":\{"bindings":\{"sketchSourceFonts":"x"\}\}/)
 })
