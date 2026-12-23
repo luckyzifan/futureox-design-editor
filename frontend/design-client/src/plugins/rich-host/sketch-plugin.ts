@@ -818,6 +818,45 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       get hidden() { return !node.visible },
       set hidden(v) { node.visible = !v },
+      get exportFormats() {
+        const raw = Array.isArray(node.exportSettings) ? node.exportSettings : []
+        return raw.map(function (row) {
+          const fmt = typeof row.format === 'string' ? row.format.toLowerCase() : 'png'
+          const c = row.constraint && typeof row.constraint === 'object' ? row.constraint : null
+          const size = c && Number.isFinite(Number(c.value)) && Number(c.value) > 0
+            ? String(c.value) + (c.type === 'WIDTH' ? 'w' : c.type === 'HEIGHT' ? 'h' : 'x')
+            : '1x'
+          return {
+            type: 'ExportFormat',
+            fileFormat: fmt === 'jpeg' ? 'jpg' : fmt,
+            size: size,
+            prefix: '',
+            suffix: typeof row.suffix === 'string' ? row.suffix : '',
+          }
+        })
+      },
+      set exportFormats(value) {
+        if (!Array.isArray(value)) throw new Error('invalid_value: exportFormats must be an array')
+        node.exportSettings = value.map(function (item) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('invalid_value: expected an ExportFormat object')
+          const rawFmt = typeof item.fileFormat === 'string' ? item.fileFormat.trim().toUpperCase() : 'PNG'
+          const format = rawFmt === 'JPEG' ? 'JPG' : rawFmt
+          const rawSize = item.size === undefined ? '1x' : String(item.size).trim()
+          const match = /^(\d+(?:\.\d*)?|\.\d+)([xwh]?)$/i.exec(rawSize)
+          const numeric = match ? Number(match[1]) : NaN
+          const unit = match ? match[2].toLowerCase() : ''
+          if (!Number.isFinite(numeric) || numeric <= 0) throw new Error('invalid_value: exportFormat size must be positive')
+          const row = {
+            format: format,
+            suffix: typeof item.suffix === 'string' ? item.suffix : '',
+            contentsOnly: true,
+          }
+          if (format === 'PNG' || format === 'JPG') {
+            row.constraint = { type: unit === 'w' ? 'WIDTH' : unit === 'h' ? 'HEIGHT' : 'SCALE', value: numeric }
+          }
+          return row
+        })
+      },
       get locked() { return !!node.locked },
       set locked(v) { node.locked = !!v },
       get masksSiblings() { return host('readSketchMask', { id: node.id }).masksSiblings },

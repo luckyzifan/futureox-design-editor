@@ -19,6 +19,7 @@ import {
 import {
   createSketchDebugSourceMapBudget, PLUGIN_SKETCH_DEBUG_SOURCEMAP_FILE_BYTES,
 } from './sketch-debug-sourcemap.mjs'
+import { adaptInstalledSketchCatalogScript } from './sketch-catalog-adaptations.mjs'
 
 export const PLUGIN_MANIFEST_BYTES = 64 * 1024
 export const PLUGIN_FILE_BYTES = 1024 * 1024
@@ -1893,7 +1894,13 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
           const text = await readArchiveEntry(entry, relative)
           files[relative] = text
         } else if (entry.parsed.sketch) {
-          files[relative] = await readResolvedPackageFile(await resolvedRoot(), relative, false, true)
+          const content = await readResolvedPackageFile(await resolvedRoot(), relative, false, true)
+          files[relative] = adaptInstalledSketchCatalogScript({
+            root: entry.root,
+            pluginId: entry.parsed.id,
+            relativePath: relative,
+            source: content,
+          })
         } else {
           const folderReal = await resolvedRoot()
           const uiLimit = declaredPluginUiLimitBytes(entry.parsed)
