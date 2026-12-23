@@ -15,6 +15,7 @@ export {
 } from './sketch-script-case-repair'
 export { createAdaptedSketchPageNumbersBundle } from './sketch-page-numbers-adapted'
 export { createAdaptedSketchSelectSimilarBundle } from './sketch-select-similar-adapted'
+export { createAdaptedSketchPalettesBundle, ADAPTED_SKETCH_PALETTES_MANIFEST, ADAPTED_SKETCH_PALETTES_SCRIPT } from './sketch-palettes-adapted'
 export { createSketchSelectionListener, type SketchSelectionListener, type SketchSelectionListenerOptions, type SketchSelectionListenerStopReason } from './sketch-selection-listener'
-export type { PluginCodegenOutput, PluginCodegenSection, PluginPromptFormField, PluginPromptRequest, PluginPromptResult } from './session'
+export type { PluginCodegenOutput, PluginCodegenSection, PluginPromptFormField, PluginPromptRequest, PluginPromptResult, PluginPaletteFileOpenRequest, PluginPaletteFileSaveRequest, PluginPaletteFileRequest, PluginPaletteFileOpenResult, PluginPaletteFileSaveResult, PluginPaletteFileResult, PluginPaletteFileOutcome } from './session'
 export { pluginEditorEvents, pluginUiMessage, pluginUiSrcdoc } from './ui-document'

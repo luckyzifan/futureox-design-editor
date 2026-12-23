@@ -22,7 +22,7 @@ import {
 import type { PluginFetch } from './rich-host/network'
 import { openPlugin, openPluginParameterDiscovery, type PluginController } from './rich-host/runtime'
 import { desktopSystemFontRead } from './rich-host/system-font-source'
-import type { PluginCodegenOutput, PluginPromptRequest, PluginPromptResult } from './rich-host/session'
+import type { PluginCodegenOutput, PluginPaletteFileOpenRequest, PluginPaletteFileOpenResult, PluginPaletteFileSaveRequest, PluginPaletteFileSaveResult, PluginPromptRequest, PluginPromptResult } from './rich-host/session'
 import {
   buildSketchPluginBundle, isSketchPluginManifest, parseSketchManifest,
   type SketchCommandIndex, type SketchManifestSubsetInfo,
@@ -561,6 +561,39 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const discoveryCleanup = useRef<(() => void) | null>(null)
   const discoverySequence = useRef(0)
   const parameterDialog = pending?.step === 'parameters' ? pending : null
+
+  // Palette file access is always host-owned: the renderer only receives bytes
+  // from a user-chosen picker or writes through a host Save dialog. No paths
+  // cross into the plugin guest.
+  const paletteFileOpen = async (request: PluginPaletteFileOpenRequest): Promise<PluginPaletteFileOpenResult> => {
+    if (!desktop?.pickFiles) throw new PluginApiError('permission_denied', 'Local palette file picker is unavailable in this host')
+    const picked = await desktop.pickFiles({
+      filters: [{ name: 'Sketch Palette', extensions: [request.extension] }],
+      multiple: false,
+    })
+    if (picked.status === 'cancelled') return { cancelled: true }
+    if (picked.status !== 'ok') throw new PluginApiError(picked.code === 'EXPORT_SAVE_REJECTED' ? 'invalid_value' : 'permission_denied', picked.message)
+    const file = picked.files[0]
+    if (!file || picked.files.length !== 1) throw new PluginApiError('invalid_value', 'Choose one local sketchpalette file')
+    if (file.bytes.byteLength > request.maxBytes) throw new PluginApiError('plugin_limit', 'Sketch palette file exceeds the host palette limit')
+    let text: string
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(file.bytes) }
+    catch { throw new PluginApiError('invalid_value', 'Sketch palette file is not valid UTF-8 text') }
+    return { cancelled: false, name: file.displayName, text }
+  }
+  const paletteFileSave = async (request: PluginPaletteFileSaveRequest): Promise<PluginPaletteFileSaveResult> => {
+    if (!desktop?.saveExportFile) throw new PluginApiError('permission_denied', 'Local palette save dialog is unavailable in this host')
+    const bytes = new TextEncoder().encode(request.text)
+    if (bytes.byteLength > request.maxBytes) throw new PluginApiError('plugin_limit', 'Sketch palette file exceeds the host palette limit')
+    const saved = await desktop.saveExportFile({
+      defaultName: request.suggestedName,
+      bytes,
+      filters: [{ name: 'Sketch Palette', extensions: [request.extension] }],
+    })
+    if (saved.status === 'cancelled') return { cancelled: true }
+    if (saved.status !== 'ok') throw new PluginApiError(saved.code === 'EXPORT_SAVE_REJECTED' ? 'invalid_value' : 'permission_denied', saved.message)
+    return { cancelled: false, name: saved.displayName }
+  }
 
   const makeDesktopFetch = (grant?: string): PluginFetch | undefined => desktop?.plugins?.fetch
     ? async (input, init) => {
@@ -1528,6 +1561,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                 : request.initialValue ?? ''
             setPromptState({ request, value: initial, formValues: initialPromptFormValues(request.fields) })
           }),
+        openPaletteFile: paletteFileOpen,
+        savePaletteFile: paletteFileSave,
         isModeCurrent: () => interfacePreference.getSnapshot().uiMode === launchUiMode &&
           mode === (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
         onCodegen: output => { if (token === generation.current) setCodegen([output]) },

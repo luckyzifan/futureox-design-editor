@@ -30,6 +30,8 @@ import {
   buildSketchManifestAdmission, isSketchManifestObject, parseSketchManifestValue, validateSketchCommandIndex,
   validateSketchManifestSubset, type SketchCommandIndex, type SketchCommandSpec, type SketchManifestSubsetInfo,
 } from '../../../../design-desktop/src/sketch-manifest-admission.mjs'
+import { adaptOriginalSketchPalettesFiles } from './sketch-palettes'
+import { SKETCH_PALETTE_SHIM } from './sketch-palette-shim'
 
 export type { SketchCommandIndex, SketchCommandSpec, SketchManifestSubsetInfo }
 
@@ -2421,12 +2423,14 @@ ${SKETCH_FIND_SOURCE}
   })
 
 ${SKETCH_MODEL_ARCHIVE_SHIM}${SKETCH_TEXT_BASELINE_SHIM}${SKETCH_PATH_SHIM}${SKETCH_NATIVE_GEOMETRY_SHIM}
+  const palette = __createSketchPaletteApi(host, __touchApi)
   return {
     sketch: sketch,
     dom: dom,
     ui: UI,
     settings: Settings,
     async: Async,
+    palette: palette,
     makeContextDocument: makeContextDocument,
     flushDetachedLegacyNodes: flushDetachedLegacyNodes,
     legacySelection: legacySelection,
@@ -2534,6 +2538,7 @@ export function buildSketchPluginBundle(
     }
   }
   const parsedInput = parseSketchManifest(manifestForRuntime)
+  scriptFiles = adaptOriginalSketchPalettesFiles(manifestForRuntime, scriptFiles) ?? scriptFiles
   const expandedScripts = new Map<string, string>()
   let totalBytes = 0
   const encoder = new TextEncoder()
@@ -2618,6 +2623,7 @@ ${SKETCH_COCOA_PANEL_SHIM}
 ${SKETCH_LEGACY_COMMAND_COMPAT_SOURCE}
 ${SKETCH_BUNDLE_DATA_SHIM}
 ${SKETCH_LEGACY_TOP_LEVEL_HELPER}
+${SKETCH_PALETTE_SHIM}
 ${SKETCH_RUNTIME_SHIM}
 ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
 (async function() {
@@ -2653,6 +2659,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     '@skpm/fs': __fs,
     'fs': __fs,
     '@skpm/dialog': Object.freeze({ showMessageBox: function (options) { __rt.ui.message(options && options.message ? options.message : ''); return { response: 0 } } }),
+    'futureox/palette': __rt.palette,
   })
   const __modules = Object.assign(Object.create(null), {
     ${moduleEntries.join(',\n    ')}

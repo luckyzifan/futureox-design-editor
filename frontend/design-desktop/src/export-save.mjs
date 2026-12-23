@@ -32,7 +32,7 @@ export const DRAG_EXPORT_DIR_NAME = 'futureox-drag-exports'
 export const DRAG_EXPORT_BATCH_PREFIX = 'drag-export-batch-'
 export const DEFAULT_MAX_DRAG_EXPORT_BATCHES = 8
 export const ALLOWED_EXPORT_EXTENSIONS = Object.freeze([
-  'png', 'jpg', 'jpeg', 'webp', 'avif', 'svg', 'svgz', 'pdf', 'tiff', 'tif', 'heic', 'fig', 'sketch', 'html', 'css', 'zip',
+  'png', 'jpg', 'jpeg', 'webp', 'avif', 'svg', 'svgz', 'pdf', 'tiff', 'tif', 'heic', 'fig', 'sketch', 'html', 'css', 'zip', 'sketchpalette',
 ])
 
 const ALLOWED_SET = new Set(ALLOWED_EXPORT_EXTENSIONS)
