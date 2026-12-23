@@ -45,9 +45,10 @@ test('a group takes the click until entered; a frame still selects child paint o
   expect(editor.selectDeeper(p)).toEqual({ id: inner.id, changed: true })
 })
 
-test('a boolean group takes the click and deep-select reaches its child', () => {
+test.each([true, false])('#5524 boolean group respects its own paint and deep-select reaches its child (painted %s)', painted => {
   const document = blank(), shape = node('vector', 10, 10, 80, 80), child = node('rectangle', 10, 10, 30, 30), other = node('ellipse', 40, 10, 20, 20)
   shape.booleanOperation = 'union'
+  shape.fills = painted ? structuredClone(child.fills) : []
   shape.children = [child.id, other.id]
   document.schemaVersion = 4
   document.nodes[shape.id] = shape
@@ -55,9 +56,32 @@ test('a boolean group takes the click and deep-select reaches its child', () => 
   document.nodes[other.id] = other
   document.pages[0].children = [shape.id]
   const editor = new Editor(document); editors.push(editor)
-  expect(editor.selectionHit({ x: 30, y: 30 })).toBe(shape.id)
+  expect(editor.selectionHit({ x: 30, y: 30 })).toBe(painted ? shape.id : null)
   expect(editor.selectionHit({ x: 30, y: 30 }, true)).toBe(child.id)
   expect(editor.canUndo).toBe(false)
+})
+
+test('#5524 union created with the editor retains hit geometry and undo restores both operands', async () => {
+  const doc = blank()
+  const a = node('rectangle', 10, 10, 40, 40)
+  const b = node('ellipse', 40, 10, 40, 40)
+  doc.nodes = { [a.id]: a, [b.id]: b }
+  doc.pages[0].children = [a.id, b.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const before = editor.authoredDocument
+  const inside = { x: 30, y: 30 }
+  editor.select([a.id, b.id])
+  await editor.geometry('union')
+  const union = editor.state.selection[0]
+  expect(editor.authoredDocument.nodes[union].booleanOperation).toBe('union')
+  expect(editor.authoredDocument.nodes[union].fills).toEqual(b.fills)
+  editor.select([])
+  expect(editor.selectionHit(inside)).toBe(union)
+  expect(editor.selectionHit(inside, true)).toBe(a.id)
+  editor.undo()
+  expect(editor.authoredDocument).toEqual(before)
+  expect(editor.selectionHit(inside)).toBe(a.id)
 })
 
 test('Figma double-click steps through frames and groups without changing the move tool', () => {
