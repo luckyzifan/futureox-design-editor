@@ -2242,9 +2242,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&(measurementSpace||measurementBounds)?{id:measurementTarget,bounds:measurementSpace?.target ?? measurementBounds!}:null,
     measurementTransform:measurementSpace?.transform,
     directMeasurement, zoom, uiMode, devUnit, activeGesture, gestureKind: liveTransformKind, alignmentReference: state.alignmentReference,
-    nearbyText: sizePillTextBounds,
+    nearbyText: sizePillTextBounds, measureColor: uiMode === 'sketch' ? sketchMeasureColor : undefined,
   }, selectionMembers), [sizePillTextBounds,interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,selectionMembers,
-    measurementTarget,measurementBounds,measurementSpace,directMeasurement,spatialOutline,selectionChromeCorners,selectionChromeBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,devUnit,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
+    measurementTarget,measurementBounds,measurementSpace,directMeasurement,spatialOutline,selectionChromeCorners,selectionChromeBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,devUnit,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference,sketchMeasureColor])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
   const measurements = overlay.commands.measurements || []

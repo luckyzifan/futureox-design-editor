@@ -7,6 +7,7 @@ import { defaultTextStyle, uid, type DesignDocument, type DesignNode } from './m
 import { commitPendingEdits } from './pending-edits'
 import { editableAsset } from './sketch-assets'
 import {
+  bumpStyleEffectsSchema,
   captureLayerStyle,
   copyLayerStyle,
   linkedLayerStyle,
@@ -14,6 +15,7 @@ import {
   updateSketchLayerStyle,
   type LayerStyle,
 } from './sketch-layer-style'
+import { readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
 import { assetLink, unlinkAsset } from './sketch-library-links'
 import { inheritSketchTypography } from './sketch-library-resources'
 import { defaultSharedCorners } from './sketch-shared-corners'
@@ -347,12 +349,17 @@ export function editSketchSharedStyle(editor: Editor, command: SketchSharedStyle
         if (!selected || selected.locked) return
         const system = (draft.designSystem ??= emptySystem())
         const id = uid()
-        const previous = system.styles[selected.styleRefs?.fills || '']
-        if (previous?.kind === 'paint' && !selected.sketchLayerStyleOverridden) copyLayerStyle(selected, previous)
+        const previousKey = selected.styleRefs?.fills
+        const previous = system.styles[previousKey || '']
+        if (previous?.kind === 'paint' && !selected.sketchLayerStyleOverridden)
+          copyLayerStyle(selected, previous, previousKey ? readSharedStyleFade(draft, previousKey) : undefined, draft)
         delete selected.sketchLayerStyleOverridden
-        system.styles[id] = captureLayerStyle(selected, title)
+        const captured = captureLayerStyle(selected, title)
+        system.styles[id] = captured
+        if (selected.sketchFade) writeSharedStyleFade(draft, id, selected.sketchFade)
         selected.styleRefs = { ...selected.styleRefs, fills: id }
         draft.schemaVersion = Math.max(12, draft.schemaVersion) as DesignDocument['schemaVersion']
+        bumpStyleEffectsSchema(draft, captured.effects, selected.sketchFade)
       }).status === 'committed'
     }
     case 'sketch-style-detach': {
