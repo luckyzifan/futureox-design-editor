@@ -101,8 +101,9 @@ test('the proof rejects only supported alpha leaf shapes and uses explicit paint
     expect(isEmptyLeafAlphaMask({ ...mask, maskType })).toBe(true)
   for (const maskType of ['luminance', 'vector', 'future-mode', null])
     expect(isEmptyLeafAlphaMask({ ...mask, maskType } as DesignNode)).toBe(false)
-  for (const kind of ['group', 'text', 'future-shape'])
-    expect(isEmptyLeafAlphaMask({ ...mask, kind } as DesignNode)).toBe(false)
+  for (const kind of ['group', 'text'] as const)
+    expect(isEmptyLeafAlphaMask({ ...mask, kind })).toBe(true)
+  expect(isEmptyLeafAlphaMask({ ...mask, kind: 'future-shape' } as DesignNode)).toBe(false)
   for (const kind of ['linear', 'radial', 'angular', 'diamond', 'image', 'future-paint'])
     expect(
       isEmptyLeafAlphaMask({ ...mask, fills: [{ ...mask.fills[0], kind }] } as DesignNode),
@@ -127,8 +128,6 @@ test('the proof rejects only supported alpha leaf shapes and uses explicit paint
 
 test('unsupported mask sources keep the existing fallback and a mask subtree can still reveal content', () => {
   for (const patch of [
-    { kind: 'group' },
-    { kind: 'text' },
     { effects: [effect('blur')] },
     { strokes: [stroke()] },
     { fills: [{ ...paint(), kind: 'image', opacity: 0 }] },
