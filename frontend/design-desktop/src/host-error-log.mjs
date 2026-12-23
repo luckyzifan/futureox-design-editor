@@ -95,6 +95,7 @@ function buildHostErrorReporter({ enabled = false, directory, sink = globalThis.
   const recent = new Map()
   const entries = []
   let dropped = 0
+  let failedAt = null
   return function report(operation) {
     const event = operations.get(operation)
     if (!event) return
@@ -121,11 +122,17 @@ function buildHostErrorReporter({ enabled = false, directory, sink = globalThis.
         dropped = Math.min(dropped + 1, Number.MAX_SAFE_INTEGER)
       }
       entries.push({ time, severity, operation, suppressed })
+      // Keep admitted events in the bounded memory snapshot during a transient
+      // write failure, but do not retry disk I/O in a failure storm.
+      if (failedAt !== null && time >= failedAt && time - failedAt < 5000) return
       const data = JSON.stringify({ schema: HOST_ERROR_LOG_SCHEMA, dropped, entries })
       persist = Buffer.byteLength(data) <= HOST_ERROR_LOG_MAX_BYTES && replaceSnapshot(directory, data)
-    } catch {
-      // A diagnostic sink must not mask the original failure.
-      persist = false
+      failedAt = null
+    } catch (error) {
+      // An invalid path remains fail closed; a temporary I/O or rename problem
+      // must not silence diagnostics for the lifetime of the process.
+      if (error?.code === 'EEXIST' || error?.code === 'ENOTDIR' || error?.code === 'ELOOP') persist = false
+      else failedAt = time
     }
   }
 }
