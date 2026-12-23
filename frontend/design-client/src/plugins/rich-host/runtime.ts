@@ -1,4 +1,5 @@
 import { isPluginParameterValue, type PluginParameterValue } from './parameter-values'
+import { parameterIconSource } from './parameter-icon'
 import { DisposableResult, newQuickJSWASMModuleFromVariant, type ExecutePendingJobsResult, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime, type QuickJSWASMModule } from 'quickjs-emscripten-core'
 import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
 import { AutomationError } from '../../automation/types'
@@ -721,7 +722,7 @@ export class PluginController {
     key: string,
     query: string,
     parameters: Readonly<Record<string, PluginParameterValue>> = {},
-  ): Promise<{ suggestions: Array<{ name: string; data: unknown }>; error: string | null; loadingMessage: string | null }> {
+  ): Promise<{ suggestions: Array<{ name: string; data: unknown; icon?: string }>; error: string | null; loadingMessage: string | null }> {
     const run = this.suggestionQueue.then(() => this.suggestParametersNow(key, query, parameters))
     this.suggestionQueue = run.then(() => undefined, () => undefined)
     return run
@@ -731,7 +732,7 @@ export class PluginController {
     key: string,
     query: string,
     parameters: Readonly<Record<string, PluginParameterValue>>,
-  ): Promise<{ suggestions: Array<{ name: string; data: unknown }>; error: string | null; loadingMessage: string | null }> {
+  ): Promise<{ suggestions: Array<{ name: string; data: unknown; icon?: string }>; error: string | null; loadingMessage: string | null }> {
     const empty = { suggestions: [], error: null, loadingMessage: null }
     const session = this.session
     if (!this.context || !session || session.closed) return empty
@@ -757,10 +758,11 @@ export class PluginController {
     const suggestions = raw.suggestions.map(item => {
       if (!item || typeof item !== 'object' || Array.isArray(item))
         throw new PluginApiError('plugin_failed', 'Plugin parameter suggestions returned an invalid suggestion')
-      const entry = item as { name?: unknown; data?: unknown }
+      const entry = item as { name?: unknown; data?: unknown; icon?: unknown }
       if (typeof entry.name !== 'string')
         throw new PluginApiError('plugin_failed', 'Plugin parameter suggestions returned an invalid suggestion')
-      return { name: entry.name, data: entry.data }
+      const icon = parameterIconSource(entry.icon)
+      return { name: entry.name, data: entry.data, ...(icon ? { icon } : {}) }
     })
     return {
       suggestions,
@@ -1519,7 +1521,7 @@ export async function openPluginParameterDiscovery(
       const bounded = Object.fromEntries(Object.entries(values ?? {}).slice(0, 16)
         .filter(([name, value]) => name.length <= 80 && isPluginParameterValue(value)))
       const result = await controller.suggestParameters(key.slice(0, 80), query.slice(0, 512), bounded)
-      const suggestions = result.suggestions.filter((item): item is { name: string; data: PluginParameterValue } =>
+      const suggestions = result.suggestions.filter((item): item is { name: string; data: PluginParameterValue; icon?: string } =>
         item.name.length <= 512 && isPluginParameterValue(item.data))
       return { ...result, suggestions }
     },
