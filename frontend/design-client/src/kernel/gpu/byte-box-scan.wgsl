@@ -11,9 +11,16 @@ struct Parameters { values: array<vec4<f32>, 64> }
 
 const TILED_MAX_RADIUS: i32 = 56;
 const TILED_STRIDE: u32 = 128u;
+const TILED_BLOCK_STRIDE: u32 = 9u;
 
 var<workgroup> shared_rgba8: array<u32, 2048>;
-var<workgroup> shared_block_sums: array<vec2<u32>, 128>;
+var<workgroup> shared_block_sums: array<vec2<u32>, 144>;
+
+// Even 5-bit swizzle (line bit 0 moves to bit 4) keeps both 16-line columns
+// and adjacent row pairs conflict-free across the 32 shared-memory banks.
+fn tiled_index(line_slot: u32, var_offset: u32) -> u32 {
+  return line_slot * TILED_STRIDE + (var_offset ^ ((line_slot & 0xeu) | ((line_slot & 1u) << 4u)));
+}
 
 fn pixel(pos: i32, line: i32, horizontal: bool) -> vec2<i32> {
   return select(vec2<i32>(line, pos), vec2<i32>(pos, line), horizontal);
@@ -71,7 +78,7 @@ fn loadBoxTile(group: vec3<u32>, local_id: vec3<u32>) {
       let pos = tile_var_start + i32(tap_slot);
       packed = pack_rgba8_u32(tap(pos, i32(line), length, horizontal, extend));
     }
-    shared_rgba8[line_slot * TILED_STRIDE + tap_slot] = packed;
+    shared_rgba8[tiled_index(line_slot, tap_slot)] = packed;
   }
 
   workgroupBarrier();
@@ -99,12 +106,11 @@ fn boxScanTiled(
 
   let my_line_slot = select(local_id.x, local_id.y, horizontal);
   let my_var_offset = select(local_id.y, local_id.x, horizontal);
-  let base_slot = my_line_slot * TILED_STRIDE + my_var_offset;
   let window = u32(radius * 2 + 1);
   let inv = 1.0 / f32(window);
   var sum = vec2<u32>(0u);
   for (var k = 0u; k < window; k = k + 1u) {
-    sum = sum + paired_bytes(shared_rgba8[base_slot + k]);
+    sum = sum + paired_bytes(shared_rgba8[tiled_index(my_line_slot, my_var_offset + k)]);
   }
   store_tile_mean(vec2<u32>(gx, gy), sum, window, inv);
 }
@@ -132,9 +138,9 @@ fn boxScanTiledBlocks(
     let block_start = block_index * 16u;
     var block_sum = vec2<u32>(0u);
     for (var k = 0u; k < 16u; k = k + 1u) {
-      block_sum = block_sum + paired_bytes(shared_rgba8[block_line * TILED_STRIDE + block_start + k]);
+      block_sum = block_sum + paired_bytes(shared_rgba8[tiled_index(block_line, block_start + k)]);
     }
-    shared_block_sums[flat] = block_sum;
+    shared_block_sums[block_line * TILED_BLOCK_STRIDE + block_index] = block_sum;
   }
   workgroupBarrier();
 
@@ -146,7 +152,6 @@ fn boxScanTiledBlocks(
 
   let my_line_slot = select(local_id.x, local_id.y, horizontal);
   let my_var_offset = select(local_id.y, local_id.x, horizontal);
-  let line_base = my_line_slot * TILED_STRIDE;
   let window = u32(radius * 2 + 1);
   let inv = 1.0 / f32(window);
   var sum = vec2<u32>(0u);
@@ -156,14 +161,14 @@ fn boxScanTiledBlocks(
   let end_full = end / 16u;
   let head_end = min(end, first_full * 16u);
   for (var k = start; k < head_end; k = k + 1u) {
-    sum = sum + paired_bytes(shared_rgba8[line_base + k]);
+    sum = sum + paired_bytes(shared_rgba8[tiled_index(my_line_slot, k)]);
   }
   for (var b = first_full; b < end_full; b = b + 1u) {
-    sum = sum + shared_block_sums[my_line_slot * 8u + b];
+    sum = sum + shared_block_sums[my_line_slot * TILED_BLOCK_STRIDE + b];
   }
   let tail_start = max(head_end, end_full * 16u);
   for (var k = tail_start; k < end; k = k + 1u) {
-    sum = sum + paired_bytes(shared_rgba8[line_base + k]);
+    sum = sum + paired_bytes(shared_rgba8[tiled_index(my_line_slot, k)]);
   }
   store_tile_mean(vec2<u32>(gx, gy), sum, window, inv);
 }

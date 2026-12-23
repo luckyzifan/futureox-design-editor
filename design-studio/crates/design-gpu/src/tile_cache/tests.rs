@@ -3,6 +3,21 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 #[test]
+fn rgba_frame_shift_matches_allocating_oracle_and_rejects_bad_storage() {
+    for (w, h) in [(1_u32, 1_u32), (2, 3), (7, 5), (13, 9)] {
+        let len = w as usize * h as usize * 4;
+        let previous: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+        for dx in [-(w as i32) + 1, -1, 0, 1, w as i32 - 1] {
+            for dy in [-(h as i32) + 1, -1, 0, 1, h as i32 - 1] {
+                let expected = shift_viewport_bytes(&previous, w, h, dx, dy);
+                assert_eq!(shift_rgba_frame(&previous, w, h, dx, dy), Some(expected));
+            }
+        }
+    }
+    assert_eq!(shift_rgba_frame(&[0; 15], 2, 2, 1, 0), None);
+}
+
+#[test]
 fn influence_index_matches_the_full_scan_for_every_tile() {
     let more: Vec<_> = (0..96).map(|i| format!("local-{i}")).collect();
     let mut influence_map: BTreeMap<&str, Rect> = BTreeMap::new();
