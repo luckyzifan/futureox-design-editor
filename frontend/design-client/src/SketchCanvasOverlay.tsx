@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { worldToScreen, type CanvasCamera } from './canvas-camera'
 import type { Editor } from './engine'
-import { scene, type SceneEntry } from './geometry'
+import type { SceneEntry } from './geometry'
 import type { Point } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { layoutSketchOverlay, overlayAlignment, sketchFlowOverlay, sketchOverlay, writeSketchAlignment } from './sketch-overlay'
+import { sketchOverlayTarget } from './sketch-overlay-target'
 import { sketchWireSources } from './sketch-prototype-actions'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { TransparentOverlay } from './TransparentOverlay'
@@ -35,10 +36,7 @@ export function SketchCanvasOverlay({ editor, source, frame, target, view, local
     }
   }, [])
   useEffect(clear, [session, page, version, view.x, view.y, view.zoom])
-  const parents = editor.parentMap(doc)
-  let pageId = target
-  while (parents.has(pageId)) pageId = parents.get(pageId)!
-  const box = scene(doc, pageId).find(e => e.id === target && !e.hidden)?.bounds
+  const { pageId, bounds: box } = sketchOverlayTarget(doc, target, editor.parentMap(doc))
   if (!box) return null
   const host = doc.nodes[frame.id]
   const scrolling = host.prototypeOverflow && host.prototypeOverflow !== 'none'
