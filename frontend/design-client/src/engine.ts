@@ -2669,7 +2669,7 @@ export class Editor {
           return pointInContours(apply(inverse(matrixFor(mask.id)), p), contours(mask))
         }
         const maskMatrix = matrixFor(mask.id)
-        const hasVisibleFill = mask.fills.some(f => f.visible && f.opacity > 0)
+        const hasVisibleFill = mask.fills.some(f => f.visible !== false && f.opacity > 0)
         const hasVisibleStroke = mask.strokes.some(s => s.visible && s.width > 0 && s.paint.visible && s.paint.opacity > 0)
         const shapeMask = mask.maskType === 'shape'
         const bareOutline = mask.maskType === 'outline' && !hasVisibleFill && !hasVisibleStroke
