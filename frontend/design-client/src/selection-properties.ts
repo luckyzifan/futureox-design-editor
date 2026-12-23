@@ -279,7 +279,10 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
       const corners = (matrix: Matrix) => boxPoints({ x: 0, y: 0, width: source.width * scaleX, height: source.height * scaleY }).map(point => apply(matrix, point))
       const signed = bounds(corners([bx0, bx1, by0, by1, translateX, translateY]))
       // Flip back to source orientation so text/frame never mirrors its glyphs or child coordinate space.
-      bx0 = -bx0; bx1 = -bx1
+      // Undo the axis the reflection reversed: an X axis that still follows the source X axis means
+      // a vertical crossing reversed Y, and negating X there turned the layer 180° (#5377).
+      if (bx0 * sourceLinear[0] + bx1 * sourceLinear[1] > 0) { by0 = -by0; by1 = -by1 }
+      else { bx0 = -bx0; bx1 = -bx1 }
       const positive = bounds(corners([bx0, bx1, by0, by1, translateX, translateY]))
       translateX += signed.x - positive.x
       translateY += signed.y - positive.y
