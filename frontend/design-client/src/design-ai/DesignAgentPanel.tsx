@@ -30,6 +30,7 @@ import { userPages } from '../fig-document'
 import type { Editor } from '../engine'
 import type { DesktopBridge } from '../desktop'
 import { interfacePreference, useInterfacePreferences } from '../interface-preference'
+import { HostFileInput } from '../HostFileInput'
 import { agentAvailability, AGENT_CONNECTION_CHANGED, type AgentAvailability } from './agent-availability'
 import { applyAgentOperations, explainApplyFailure, summarizeAgentOperations, type AgentFence } from './apply-operations'
 import {
@@ -2394,8 +2395,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         <summary>{tr('导入导出与 Fig / Sketch 差距')}</summary>
         <label className="design-agent-file">
           <span>{tr('选择文件')}</span>
-          <input aria-label={tr('选择 Fig 或 Sketch')} type="file" accept=".fig,.sketch" disabled={busy}
-            onChange={event => setComparisonFile(event.currentTarget.files?.[0] ?? null)} />
+          <HostFileInput aria-label={tr('选择 Fig 或 Sketch')} accept=".fig,.sketch" disabled={busy}
+            onFiles={files => setComparisonFile(files[0] ?? null)} />
           <span className="design-agent-file-name">{comparisonFile?.name ?? tr('未选择文件')}</span>
         </label>
         <div className="design-ai-actions">
@@ -2600,15 +2601,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             </div>
           )}
 
-          <input
+          <HostFileInput
             ref={imageInput}
-            type="file"
             accept="image/png,image/jpeg,image/webp,image/gif"
             multiple
             hidden
-            onChange={event => {
-              if (event.target.files?.length) addImageFiles(event.target.files)
-              event.target.value = ''
+            onFiles={files => {
+              if (files.length) addImageFiles(files)
             }}
           />
 

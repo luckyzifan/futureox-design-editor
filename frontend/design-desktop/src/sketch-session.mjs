@@ -4,6 +4,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { formatForNativePath } from './kernel-admission.mjs'
 import { desktopText } from './native-locale.mjs'
+import { createHostMessageBox } from './dialog-box.mjs'
 const fields = (v, keys) => { if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some(k => !keys.includes(k))) throw new Error('Invalid Sketch session arguments'); return v }
 const DEFINITIVELY_ABSENT_SKETCH_RE = /unknown sketch session owner|no active sketch session/i
 const TRANSPORT_OR_BUSY_CODES = new Set(['BACKEND_UNAVAILABLE', 'BACKEND_TIMEOUT', 'BUSY'])
@@ -16,10 +17,11 @@ function isDefinitivelyAbsentSketch(error) {
 /** One process/window-scoped native session. No futureox-desgin handle or write API. */
 export class SketchSessionHost {
   #active; #epoch = 0; #busy = false; #backendEpoch; #localeOrEpoch
-  constructor(request, dialog, currentWindow, localeOrBackendEpoch = undefined, backendEpochOrOnSource = undefined, onSource = undefined) {
+  constructor(request, dialog, currentWindow, localeOrBackendEpoch = undefined, backendEpochOrOnSource = undefined, onSource = undefined, messageBox = undefined) {
     this.request = request
     this.dialog = dialog
     this.currentWindow = currentWindow
+    this.messageBox = typeof messageBox === 'function' ? messageBox : createHostMessageBox({ dialog })
     if (onSource !== undefined) {
       this.#localeOrEpoch = typeof localeOrBackendEpoch === 'function' ? localeOrBackendEpoch : undefined
       this.#backendEpoch = typeof backendEpochOrOnSource === 'function' ? backendEpochOrOnSource : undefined
@@ -229,7 +231,7 @@ export class SketchSessionHost {
     if (latest.dirty) {
       if (!value.discard) throw new Error('Unconfirmed Sketch changes retained; save or verify a new copy before closing')
       const text = this.#text()
-      const answer = await this.dialog.showMessageBox(active.window, { type: 'warning', title: text.sketchDiscardTitle, message: text.sketchDiscardMessage, detail: text.sketchDiscardDetail, buttons: [text.keepOpen, text.sketchDiscardButton], defaultId: 0, cancelId: 0, noLink: true })
+      const answer = await this.messageBox(active.window, { type: 'warning', title: text.sketchDiscardTitle, message: text.sketchDiscardMessage, detail: text.sketchDiscardDetail, buttons: [text.keepOpen, text.sketchDiscardButton], defaultId: 0, cancelId: 0, noLink: true })
       if (answer.response !== 1) return { status: 'cancelled' }
     }
     if (active.window !== this.currentWindow() || active.window.isDestroyed()) throw new Error('Sketch window changed before close')

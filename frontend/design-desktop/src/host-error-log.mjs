@@ -1,5 +1,5 @@
 // Desktop-host diagnostic vocabulary. No renderer or exception data is accepted.
-import { closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { renameWithRetrySync } from './atomic-replace.mjs'
@@ -68,9 +68,17 @@ export function hostErrorLogEnabled(env = process.env) {
 // previous file, which can originate from an older build or another process.
 function replaceSnapshot(directory, data) {
   mkdirSync(directory, { recursive: true, mode: 0o700 })
-  const info = lstatSync(directory)
-  if (!info.isDirectory() || info.isSymbolicLink() ||
-      (process.platform !== 'win32' && (info.mode & 0o077) !== 0)) return false
+  let info = lstatSync(directory)
+  if (!info.isDirectory() || info.isSymbolicLink()) return false
+  if (process.platform !== 'win32' && (info.mode & 0o077) !== 0) {
+    // Tighten a pre-existing app-owned directory back to owner-only instead of
+    // permanently abandoning diagnostics for the rest of the process. A
+    // directory owned by another user or a symlink stays fail-closed.
+    if (typeof process.getuid === 'function' && typeof info.uid === 'number' && info.uid !== process.getuid()) return false
+    try { chmodSync(directory, 0o700) } catch { return false }
+    info = lstatSync(directory)
+    if (!info.isDirectory() || info.isSymbolicLink() || (info.mode & 0o077) !== 0) return false
+  }
   const temporary = path.join(directory, `.${randomUUID()}.tmp`)
   const file = openSync(temporary, 'wx', 0o600)
   let committed = false
@@ -91,7 +99,7 @@ function replaceSnapshot(directory, data) {
 }
 
 function buildHostErrorReporter({ enabled = false, directory, sink = globalThis.console, now = Date.now } = {}) {
-  let persist = enabled === true && typeof directory === 'string' && path.isAbsolute(directory)
+  const persist = enabled === true && typeof directory === 'string' && path.isAbsolute(directory)
   const recent = new Map()
   const entries = []
   let dropped = 0
@@ -121,11 +129,20 @@ function buildHostErrorReporter({ enabled = false, directory, sink = globalThis.
         dropped = Math.min(dropped + 1, Number.MAX_SAFE_INTEGER)
       }
       entries.push({ time, severity, operation, suppressed })
-      const data = JSON.stringify({ schema: HOST_ERROR_LOG_SCHEMA, dropped, entries })
-      persist = Buffer.byteLength(data) <= HOST_ERROR_LOG_MAX_BYTES && replaceSnapshot(directory, data)
+      let data = JSON.stringify({ schema: HOST_ERROR_LOG_SCHEMA, dropped, entries })
+      // Keep the snapshot under its byte ceiling even if a future field grows.
+      // Dropping the oldest records preserves a recoverable bounded log.
+      while (Buffer.byteLength(data) > HOST_ERROR_LOG_MAX_BYTES && entries.length > 1) {
+        entries.shift()
+        dropped = Math.min(dropped + 1, Number.MAX_SAFE_INTEGER)
+        data = JSON.stringify({ schema: HOST_ERROR_LOG_SCHEMA, dropped, entries })
+      }
+      if (Buffer.byteLength(data) > HOST_ERROR_LOG_MAX_BYTES) return
+      replaceSnapshot(directory, data)
     } catch {
-      // A diagnostic sink must not mask the original failure.
-      persist = false
+      // A diagnostic sink must not mask the original failure. A transient I/O
+      // error or unsafe directory state is retried on the next report rather
+      // than permanently silencing diagnostics for this process.
     }
   }
 }

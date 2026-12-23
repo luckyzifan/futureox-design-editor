@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
+import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
@@ -45,8 +46,8 @@ export function SingleLibraryReplacement({editor,base,onDone}:{editor:Editor;bas
     <button className="dialog-btn" type="button" disabled={busy} aria-haspopup="dialog" onClick={()=>picker.current?.click()}>
       {tr('替换组件库文件…')}
     </button>
-    <input ref={picker} hidden type="file" accept=".sketch,.fdlib,.fig,.fd" aria-label={tr('选择替换的组件库文件')}
-      onChange={event=>{const file=event.currentTarget.files?.[0];event.currentTarget.value='';if(file)void replace(file)}}/>
+    <HostFileInput ref={picker} hidden accept=".sketch,.fdlib,.fig,.fd" aria-label={tr('选择替换的组件库文件')}
+      onFiles={files=>{const file=files[0];if(file)void replace(file)}}/>
     {notice&&<span role="status">{notice}</span>}
     {error&&<span role="alert">{error}</span>}
   </span>

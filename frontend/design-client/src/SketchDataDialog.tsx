@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
 import { AppSelect } from './AppSelect'
 import type { Editor } from './engine'
@@ -67,8 +68,8 @@ export function SketchDataDialog({
 
   const boundCount = useMemo(() => sketchDataTargets(editor).length, [editor, s.doc, s.page, s.selection])
 
-  const handleMountDataFile = async (files: FileList | null) => {
-    if (!files?.length) return
+  const handleMountDataFile = async (files: File[]) => {
+    if (!files.length) return
     const session = editor.sessionGeneration
     try {
       let lastId = datasetId
@@ -88,8 +89,8 @@ export function SketchDataDialog({
     }
   }
 
-  const handleMountImages = async (files: FileList | null, fallbackLabel: string) => {
-    if (!files?.length) return
+  const handleMountImages = async (files: File[], fallbackLabel: string) => {
+    if (!files.length) return
     const session = editor.sessionGeneration
     try {
       const firstRel = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath
@@ -170,38 +171,27 @@ export function SketchDataDialog({
 
         <div className="frame-preset-body">
           <div className="dialog-row" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <input
+            <HostFileInput
               ref={dataFileInput}
-              type="file"
               accept=".json,.txt,application/json,text/plain"
               multiple
               hidden
-              onChange={e => {
-                void handleMountDataFile(e.currentTarget.files)
-                e.currentTarget.value = ''
-              }}
+              onFiles={files => { void handleMountDataFile(files) }}
             />
-            <input
+            <HostFileInput
               ref={imageFilesInput}
-              type="file"
               accept="image/png,image/jpeg,image/webp"
               multiple
               hidden
-              onChange={e => {
-                void handleMountImages(e.currentTarget.files, tx('本地图片组', 'Local Images'))
-                e.currentTarget.value = ''
-              }}
+              onFiles={files => { void handleMountImages(files, tx('本地图片组', 'Local Images')) }}
             />
-            <input
+            <HostFileInput
               ref={imageDirInput}
-              type="file"
               accept="image/png,image/jpeg,image/webp"
               multiple
+              directory
               hidden
-              onChange={e => {
-                void handleMountImages(e.currentTarget.files, tx('本地图片目录', 'Image Folder'))
-                e.currentTarget.value = ''
-              }}
+              onFiles={files => { void handleMountImages(files, tx('本地图片目录', 'Image Folder')) }}
             />
             <button type="button" className="dialog-btn" onClick={() => dataFileInput.current?.click()}>
               {tx('挂载 JSON / TXT…', 'Mount JSON / TXT…')}

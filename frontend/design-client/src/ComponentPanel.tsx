@@ -1,4 +1,5 @@
 import { SketchLibraryActions } from './SketchLibraryActions'
+import { HostFileInput } from './HostFileInput'
 import { cloneValue } from './draft'
 import { readSharedStyleFade } from './sketch-shared-fade'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
@@ -217,17 +218,15 @@ function SketchImageSourceOverride({
         </button>
       </div>
       {error && <p role="alert" className="sketch-image-source-error">{error}</p>}
-      <input
+      <HostFileInput
         ref={fileInput}
-        type="file"
         accept={RASTER_MIME_ACCEPT}
         hidden
         data-testid={`sketch-image-override-input-${child.id}`}
         aria-label={en ? `Choose replacement image ${child.name}` : `选择替换图片 ${child.name}`}
         disabled={disabled || busy}
-        onChange={event => {
-          const picked = event.currentTarget.files?.[0]
-          event.currentTarget.value = ''
+        onFiles={files => {
+          const picked = files[0]
           void replace(picked)
         }}
       />

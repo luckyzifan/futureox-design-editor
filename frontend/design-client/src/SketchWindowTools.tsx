@@ -1,4 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
 import { useEditorPanelSlice } from './editor-selectors'
 import { Crop, Frame, PenTool, Play, Plus, Gem, Shapes, PencilRuler, Paintbrush, TextCursor, Type, RotateCw, Scissors, Sparkles, ZoomIn, Database, MoreHorizontal } from 'lucide-react'
@@ -323,8 +324,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
           onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data…')}</button>}
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onPresets() }}>{text.devicePresets}</button>
       </>, true, 'sketch-insert-tool')}
-      <input ref={imageInput} type="file" accept={RASTER_FILE_ACCEPT} multiple hidden onChange={event => {
-        const files = [...(event.target.files || [])]; event.target.value = ''
+      <HostFileInput ref={imageInput} accept={RASTER_FILE_ACCEPT} multiple hidden onFiles={files => {
         if (files.length) onImages(files)
       }} />
     </div>

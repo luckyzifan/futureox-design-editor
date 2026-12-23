@@ -40,6 +40,9 @@ import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from './deep-li
 import { mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizePeerMergeDocuments, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
+import { createAppMessageDialog } from './app-message-dialog.mjs'
+import { createHostMessageBox } from './dialog-box.mjs'
+import { registerHostFilePicker } from './host-file-picker.mjs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
 import path from 'node:path'
 import { constants as fsConstants, existsSync, mkdtempSync, realpathSync, statSync, watch } from 'node:fs'
@@ -114,6 +117,10 @@ const fileDialog = createLinuxDialogFacade({
   getLocale: () => interfaceLocale,
   getHomeDir: () => { try { return app.getPath('home') } catch { return homedir() } },
 })
+const appMessageDialog = createAppMessageDialog({
+  BrowserWindow, ipcMain, nativeTheme, getLocale: () => interfaceLocale,
+})
+const hostMessageBox = createHostMessageBox({ appDialog: appMessageDialog, dialog })
 let explicitInterfaceLocale = false
 let localeStateWrites = Promise.resolve()
 let interfaceMode = 'figma'
@@ -338,7 +345,9 @@ if (!desktopProfile && peerWindowId === undefined) {
       appData: app.getPath('appData'),
       userData: app.getPath('userData'),
     }))
-    if (migrated) console.log(`LEGACY_USER_DATA_MIGRATED ${migrated.source} ${migrated.copied.length}`)
+    // Never print the legacy profile path (it contains the local home directory).
+    // Success metadata stays behind the explicit host diagnostics switch.
+    if (migrated && hostErrorLogEnabled(process.env)) console.log(`[design-desktop] Legacy user data migrated (${migrated.copied.length} files)`)
   } catch {
     hostErrors('legacy-user-data-migration')
   }
@@ -519,7 +528,7 @@ async function createSessionBackend(config) {
   }
 }
 const workspaceRoots = new WorkspaceRoots({
-  profileRoot: app.getPath('userData'), dialog: fileDialog, getWindow: () => window,
+  profileRoot: app.getPath('userData'), dialog: fileDialog, messageBox: hostMessageBox, getWindow: () => window,
   getLocale: () => interfaceLocale,
   canSwitch: () => peerWindowId === undefined && localChildren.size === 0 && pendingPeerLaunches === 0,
   // A workspace switch probes the candidate while the current session stays open.
@@ -541,7 +550,7 @@ const automationBridge = registerAutomationBridge({
     select: useDefault => workspaceRootTask(() => stageWorkspaceRoot(useDefault)),
     activate: selectionId => workspaceRootTask(() => activateWorkspaceRoot(selectionId)),
   },
-  ipcMain, getWindow: () => window, assertSender, dialog: fileDialog, clipboard,
+  ipcMain, getWindow: () => window, assertSender, dialog: fileDialog, messageBox: hostMessageBox, clipboard,
   getLocale: () => interfaceLocale,
   openPermissions: () => sendCommand('automation-settings'),
   figmaMcp: config => startDesktopFigmaMcp(config, app.isPackaged ? process.resourcesPath : undefined),
@@ -558,7 +567,7 @@ const automationBridge = registerAutomationBridge({
     ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
   }),
 })
-const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), fileDialog, () => window, () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('sketch', filePath))
+const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), fileDialog, () => window, () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('sketch', filePath), hostMessageBox)
 const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), fileDialog, () => window, () => backend.cancelLargeDocument(), () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('large', filePath), transferBudget)
 let detachMemoryWindow = () => {}
 const memoryCleaner = createElectronMemoryCleaner({
@@ -879,7 +888,7 @@ function refreshWindowsJumpList() {
 function reportPendingOverflow() {
   if (!pendingOverflow) return
   pendingOverflow = false
-  void dialog.showMessageBox({ type: 'warning', message: desktopText[interfaceLocale].tooManyPendingFiles })
+  void hostMessageBox(undefined, { type: 'warning', message: desktopText[interfaceLocale].tooManyPendingFiles })
 }
 // Finder can deliver files before Electron readiness. Only OS/main paths enter
 // this queue; the renderer cannot submit paths or consume one before accepting it.
@@ -2236,6 +2245,10 @@ register('pick-import-files', async (value) => {
   }
   return { status: 'ok', files }
 })
+registerHostFilePicker({
+  register, fileDialog, getWindow: () => window, getLocale: () => interfaceLocale,
+  getText: locale => desktopText[locale], record, cancelled, admitPickedFilePath,
+})
 register('open-picked-fd', async (value) => {
   const verified = await admitPickedFilePath(record(value, ['path']).path, new Set(['.fd']))
   return readPortableDesign(verified, { readOnly: true })
@@ -2361,7 +2374,7 @@ register('save', async (value) => {
     await assertIndependentExport(selected,sourcePath)
     const current = await backend.request('stat', { path: selected })
     if (selected !== selection.filePath && current.hash !== null) {
-      const overwrite = await dialog.showMessageBox(window, {
+      const overwrite = await hostMessageBox(window, {
         type: 'warning',
         title: desktopText[interfaceLocale].replaceTitle,
         message: desktopText[interfaceLocale].replaceMessage(path.basename(selected)),
@@ -2460,7 +2473,7 @@ register('source-reveal', async (value) => {
 // Run outside the document exclusive lock so an open export save dialog never
 // blocks background recovery writes or workspace saves with BUSY.
 registerExports({
-  register, fileDialog, cancelled, app, dialog, nativeImage, shell,
+  register, fileDialog, cancelled, app, dialog, messageBox: hostMessageBox, nativeImage, shell,
   currentWindow: () => window, currentLocale: () => interfaceLocale,
 })
 
@@ -2515,7 +2528,7 @@ register('recovery-read', async (value) => {
     : ''
   // Read-only recovery selection. Never reattach an original writable capability.
   for (const candidate of entries) {
-    const answer = await dialog.showMessageBox(window, {
+    const answer = await hostMessageBox(window, {
       type: 'question',
       title: desktopText[interfaceLocale].recoverTitle,
       message: desktopText[interfaceLocale].recoverMessage(String(candidate.name).slice(0, 160)),
@@ -2640,7 +2653,7 @@ async function commitWorkspaceSwitch() {
     return true
   } catch (error) {
     quitRequested = false
-    await dialog.showMessageBox(window, { type: 'error', title: desktopText[interfaceLocale].workspaceNotChanged, message: workspaceRootError(error, interfaceLocale).message, buttons: [desktopText[interfaceLocale].keepWorkspace], noLink: true })
+    await hostMessageBox(window, { type: 'error', title: desktopText[interfaceLocale].workspaceNotChanged, message: workspaceRootError(error, interfaceLocale).message, buttons: [desktopText[interfaceLocale].keepWorkspace], noLink: true })
     return false
   }
 }
@@ -2650,7 +2663,7 @@ async function closeFallback(expectedRequestId = closeRequestId) {
   const requestId = closeRequestId
   const requestWindow = window
   // A renderer that failed to load/crashed cannot approve discarding work implicitly.
-  const answer = await dialog.showMessageBox(requestWindow, {
+  const answer = await hostMessageBox(requestWindow, {
     type: 'warning',
     title: desktopText[interfaceLocale].unresponsiveTitle,
     message: desktopText[interfaceLocale].closeUnsavedMessage,
@@ -2721,6 +2734,7 @@ async function buildWindow() {
   if (!sessionConfigured) {
     await configureIsolatedSession({
       isolated,
+      messageBox: hostMessageBox,
       appUrl: APP_URL,
       csp: CSP,
       mimeTypes: MIME,
@@ -2921,12 +2935,15 @@ async function buildWindow() {
         smoke || inactiveAcceptance || renderCheck) return
     oomRecoveryPrompted = true
     const text = desktopText[interfaceLocale]
-    const choice = dialog.showMessageBoxSync(window, {
+    void hostMessageBox(window, {
       type: 'warning', buttons: [text.reload, text.closeWindow], defaultId: 0, cancelId: 1, noLink: true,
       message: text.rendererOutOfMemoryMessage, detail: text.rendererOutOfMemoryDetail,
       title: text.rendererOutOfMemoryTitle,
-    })
-    if (choice === 0) window.webContents.reload()
+    }).then(choice => {
+      if (choice.response === 0 && window === ownedWindow && window && !window.isDestroyed()) {
+        window.webContents.reload()
+      }
+    }).catch(() => {})
   })
   window.once('ready-to-show', () => {
     if (smoke || inactiveAcceptance) return
@@ -3239,7 +3256,7 @@ else {
       reportPendingOverflow()
       const startupError = await backendCheck
       if (startupError)
-        await dialog.showMessageBox(window, {
+        await hostMessageBox(window, {
           type: 'error',
           title: desktopText[interfaceLocale].backendUnavailableTitle,
           message:

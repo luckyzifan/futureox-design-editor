@@ -6,8 +6,10 @@ import { DOCUMENT_BYTE_LIMIT } from './document-capacity.mjs'
 import { FD_EXPORT_BYTE_LIMIT, exportDialogName, normalizeExportChoice, publishAssetExportFolder, publishAssetsDirectory, publishPdfSet, publishProductExport, validateAssetDirectoryEntries, validatePdfSet, readAssetExportFolder, validateProductExport } from './product-export.mjs'
 import { buildDragExportIcon, commitFolderExport, folderExportFailure, exportFileByteLimit, inspectFolderExportTargets, normalizeSingleExportChoice, publishSingleExportFile, sanitizeDefaultExportName, stageDragExportFiles, startValidatedExportDrag, validateExportBytes, validateExportFilters, validateFolderExportFiles } from './export-save.mjs'
 import { applyWindowProgress } from './window-integration.mjs'
+import { createHostMessageBox } from './dialog-box.mjs'
 
-export function registerExports({ register, fileDialog, cancelled, app, dialog, nativeImage, shell, currentWindow, currentLocale }) {
+export function registerExports({ register, fileDialog, cancelled, app, dialog, messageBox, nativeImage, shell, currentWindow, currentLocale }) {
+  const showMessage = typeof messageBox === 'function' ? messageBox : createHostMessageBox({ dialog })
   const exportRevealTargets = new Map()
   function rememberExportReveal(targetPath) {
     const token = randomUUID()
@@ -237,7 +239,7 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
     if (inspection.existingNames.length > 0) {
       const preview = inspection.existingNames.slice(0, 5).join(', ') +
         (inspection.existingNames.length > 5 ? ` (+${inspection.existingNames.length - 5})` : '')
-      const answer = await dialog.showMessageBox(currentWindow(), {
+      const answer = await showMessage(currentWindow(), {
         type: 'warning',
         title: text.exportFolderReplaceTitle,
         message: text.exportFolderReplaceMessage(inspection.existingNames.length),

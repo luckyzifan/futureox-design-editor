@@ -595,6 +595,7 @@ contextBridge.exposeInMainWorld(
     // Host-owned byte pickers for renderer import surfaces (#3412, #3430).
     pickImageFiles: () => invoke('pick-import-files', { kind: 'images' }),
     pickFontFiles: () => invoke('pick-import-files', { kind: 'fonts' }),
+    pickFiles: request => invoke('pick-files', request),
     // Only a genuine Chromium file-picker/drop File has a filesystem path.
     // The renderer cannot request arbitrary paths with this capability.
     openPickedFile: file => {

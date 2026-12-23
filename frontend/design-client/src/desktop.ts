@@ -8,7 +8,9 @@ export type DesktopResult<T = Record<never, never>> =
   | { status: 'error' | 'conflict'; code: string; message: string; feature?: string }
 export type DesktopFile = { pendingCount?: number; handle: string; displayName: string; documentJson?: string; warning?: string; readonly?: boolean; immutable?: boolean; externalLock?: boolean }
 /** Bytes-only result of a host-owned import picker. Paths never reach the renderer. */
-export type DesktopPickedFile = { displayName: string; bytes: Uint8Array }
+export type DesktopPickedFile = { displayName: string; bytes: Uint8Array; relativePath?: string }
+export type DesktopPickFilter = { name: string; extensions: readonly string[] }
+export type DesktopPickFilesRequest = { filters?: readonly DesktopPickFilter[]; multiple?: boolean; directory?: boolean }
 export type DesktopPickFilesResult = { files: DesktopPickedFile[] }
 export type FileAccessNotice = { handle?: string; sourceKind?: 'portable' | 'sketch' | 'large'; readonly?: boolean; immutable?: boolean; externalLock?: boolean; changed?: boolean }
 /** Fixed-shape power snapshot forwarded by the trusted preload bridge.
@@ -731,6 +733,8 @@ export interface DesktopBridge {
   pickImageFiles?(): Promise<DesktopResult<DesktopPickFilesResult>>
   /** Host-owned picker for importing TTF / OTF / TTC font files (#3430). Bytes only; no paths. */
   pickFontFiles?(): Promise<DesktopResult<DesktopPickFilesResult>>
+  /** Generic bounded host picker replacing renderer <input type="file"> surfaces (#5436). */
+  pickFiles?(request?: DesktopPickFilesRequest): Promise<DesktopResult<DesktopPickFilesResult>>
   openExternalLink?(request: { url: string }): Promise<DesktopResult<{ url: string }>>
   onSketchDownload?(callback: (receipt: {url:string; completed:boolean})=>void): () => void
   openPickedFile?(file: File): Promise<DesktopResult<DesktopFile>>

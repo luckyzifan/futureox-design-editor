@@ -1,4 +1,5 @@
 import { createExportActions } from './app-export-actions'
+import { HostFileInput } from './HostFileInput'
 import { serializeDocumentJson } from './document-compact-json'
 import { webPath } from './web-path'
 import { pageDivider } from './fig-document'
@@ -3404,12 +3405,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     </button>}
   </>
   return (<>
-    <input ref={placeVideoInput} type="file" hidden multiple data-testid="place-video-input"
+    <HostFileInput ref={placeVideoInput} hidden multiple data-testid="place-video-input"
       accept={LOCAL_VIDEO_ACCEPT}
       aria-label={english ? 'Place video' : '置入视频'}
-      onChange={event => {
-        const chosen = [...(event.currentTarget.files ?? [])]
-        event.currentTarget.value = ''
+      onFiles={chosen => {
         if (chosen.length) void placeVideoFiles(chosen)
       }} />
     <div
@@ -3827,14 +3826,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               </> : fileActions
             })()}
       </WorkspaceFileMenu>}
-      <input
+      <HostFileInput
         ref={file}
-        type="file"
         accept={`.fd,.json,.svg,.svgz,.fig,.jam,.deck,.sketch,.pdf,${RASTER_FILE_ACCEPT}`}
         hidden
-        onChange={async (e) => {
-          const f = e.currentTarget.files?.[0]
-          e.currentTarget.value = ''
+        onFiles={async (files) => {
+          const f = files[0]
           if (!f) return
           if (/\.fd$/i.test(f.name) && importMode.current === 'open' && desktopSession && desktop?.openPickedFile) {
             setHomeImportError('')
@@ -4124,10 +4121,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             onClose: returnFromVariables }}
           fallback={<div className="variables-workspace"><p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p></div>} />}
       </main>
-      <input ref={placeImageInput} type="file" accept={RASTER_FILE_ACCEPT} multiple hidden data-testid="place-image-input"
-        onChange={e => {
-          const files = [...(e.currentTarget.files || [])]
-          e.currentTarget.value = ''
+      <HostFileInput ref={placeImageInput} accept={RASTER_FILE_ACCEPT} multiple hidden data-testid="place-image-input"
+        onFiles={files => {
           if (files.length) void queuePlacedImageFiles(files)
         }} />
       <BatchRenameDialog editor={editor} />

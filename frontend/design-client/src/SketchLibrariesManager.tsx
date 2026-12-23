@@ -1,4 +1,5 @@
 import { ImportOwner } from './import-ownership'
+import { HostFileInput } from './HostFileInput'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
@@ -167,16 +168,14 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
         <button type="button" className="dialog-btn primary" disabled={busy} onClick={() => chooseFile('new')}>
           {tr('添加组件库…')}
         </button>
-        <input
+        <HostFileInput
           ref={picker}
           hidden
-          type="file"
           data-testid="sketch-library-file-input"
           accept=".sketch,.fdlib,.fig,.fd"
           aria-label={tr('选择组件库文件')}
-          onChange={event => {
-            const file = event.currentTarget.files?.[0]
-            event.currentTarget.value = ''
+          onFiles={files => {
+            const file = files[0]
             if (file) void importFile(file)
           }}
         />

@@ -1,4 +1,5 @@
 import { type PluginParameterValue } from './rich-host/parameter-values'
+import { HostFileInput } from '../HostFileInput'
 import { bindLocalPngDrop } from './local-png-drop'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { initialPromptFormValues, PluginPromptDialog, type PluginPromptFormValues } from './PluginPromptDialog'
@@ -2285,9 +2286,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             {desktop?.plugins?.showFolder ? (
               <button type="button" data-testid="plugin-show-folder" onClick={() => void openPluginsFolder()}>{text.showFolder}</button>
             ) : null}
-            <input ref={archive} hidden type="file" accept=".zip,.figma,.sketchplugin,application/zip" data-testid="plugin-archive" onChange={event => {
-              const file = event.target.files?.[0]
-              event.target.value = ''
+            <HostFileInput ref={archive} hidden accept=".zip,.figma,.sketchplugin,application/zip" data-testid="plugin-archive" onFiles={files => {
+              const file = files[0]
               if (file) void loadArchive(file)
             }} />
           </div>

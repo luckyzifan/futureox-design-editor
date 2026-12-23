@@ -9,6 +9,7 @@ import { desktopText } from './native-locale.mjs'
 import { probeUnixDomainSocket } from './unix-domain-socket.mjs'
 import { hasHostPathOrOsError } from './security.mjs'
 import { createHostErrorReporter } from './host-error-log.mjs'
+import { createHostMessageBox } from './dialog-box.mjs'
 
 const reportAutomationHostError = createHostErrorReporter()
 
@@ -407,7 +408,8 @@ export class LocalAutomationBridge {
 }
 
 /** Only trusted main-frame IPC can bind the live editor or answer a host request. */
-export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dialog, clipboard, audit, storage, workspace, figmaMcp, openPermissions, clientConfig, getLocale, locale }) {
+export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dialog, messageBox: providedMessageBox, clipboard, audit, storage, workspace, figmaMcp, openPermissions, clientConfig, getLocale, locale }) {
+  const showMessage = typeof providedMessageBox === 'function' ? providedMessageBox : createHostMessageBox({ dialog })
   const resolveLocale = getLocale ?? locale ?? (() => 'zh-CN')
   const text = () => desktopText[resolveLocale?.()] ?? desktopText['zh-CN']
   const requests = new Map()
@@ -460,7 +462,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
       const window = getWindow()
       if (!window || window.isDestroyed()) return false
       const t = text()
-      const answer = await dialog.showMessageBox(window, { type: 'question', title: t.automationWorkspaceTitle, message: detail.message,
+      const answer = await showMessage(window, { type: 'question', title: t.automationWorkspaceTitle, message: detail.message,
         buttons: [t.cancel, t.automationAllowAction], defaultId: 0, cancelId: 0, noLink: true })
       return answer.response === 1
     },
@@ -515,7 +517,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
           Object.entries(grants).map(([area, level]) => `${area}: ${level}`).join(', '),
         )
         : ''
-      const confirmation = await dialog.showMessageBox(window, {
+      const confirmation = await showMessage(window, {
         type: 'question', title: t.automationDesignTitle, message: t.automationAllowAccess(scope, safeEditorLabel),
         detail: t.automationAllowDetail(workspaceSummary),
         buttons: [t.cancel, t.automationEnableButton], defaultId: 0, cancelId: 0,
@@ -524,7 +526,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
       if (rootAtPrompt && workspace.getRoot() !== rootAtPrompt) throw fail('WRONG_ROOT', 'The workspace changed during confirmation; review and enable again')
       const config = await bridge.enable(scope, editor, grants)
       const shown = figma ? await figma.afterEnable(config) : config
-      const copy = await dialog.showMessageBox(window, {
+      const copy = await showMessage(window, {
         type: 'info', title: t.automationEnabledTitle, message: t.automationEnabledMessage(scope),
         detail: t.automationEnabledDetail(JSON.stringify(shown, null, 2)),
         buttons: [t.done, t.automationCopyDetails, ...(clientConfig ? [t.automationCopyStdioConfig] : [])], defaultId: 0, cancelId: 0,
@@ -538,7 +540,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
       const window = getWindow()
       const t = text()
       if (window && !window.isDestroyed()) {
-        await dialog.showMessageBox(window, {
+        await showMessage(window, {
           type: 'error',
           message: t.automationEnableFailed,
           detail: safeAutomationDialogDetail(error, t.automationEnableFailed),

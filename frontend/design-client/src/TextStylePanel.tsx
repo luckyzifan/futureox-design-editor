@@ -1,4 +1,5 @@
 import { usePropertyText, translateProperty } from './property-interface-messages'
+import { HostFileInput } from './HostFileInput'
 import {
   clampListLevel,
   listLevelPreviewMarker,
@@ -471,15 +472,12 @@ export function TextStylePanel({
       {/* Batch replacement owns a separate, explicit detach choice. */}
       <details open={hasMissingFonts || undefined}><summary>{tr("字体管理与批量替换")}</summary><FontManagementPanel editor={editor} ids={ids} includeNative={false} detachSharedStyle={detachFontStyle} onDetachSharedStyleChange={setDetachFontStyle} /></details>
       <button type="button" title={tr("导入 TTF / OTF / TTC 字体（可多选）")} onClick={() => { if (commitPendingEdits(editor)) { imports.invalidate(); void pickFontFiles() } }}>{tr("导入 TTF / OTF 字体")}</button>
-      <input
+      <HostFileInput
         ref={file}
-        type="file"
         multiple
         accept={FONT_IMPORT_ACCEPT}
         hidden
-        onChange={async (e) => {
-          const selected = e.currentTarget.files ? Array.from(e.currentTarget.files) : []
-          e.currentTarget.value = ''
+        onFiles={async (selected) => {
           if (!selected.length) return
           await importFontFiles(selected)
         }}

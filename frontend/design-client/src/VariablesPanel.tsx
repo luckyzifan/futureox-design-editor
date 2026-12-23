@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
 import { useEditorPanelSlice } from './editor-selectors'
 import { ArrowLeft, Check, Maximize2, Minimize2 } from 'lucide-react'
@@ -686,9 +687,8 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             </button>
             <label className="variables-import">
               <span className="variables-import-trigger">{tr('导入模式')}</span>
-              <input type="file" className="sr-only" accept=".json,.tokens.json,application/json" aria-label={tr('导入模式 JSON')} onChange={event => {
-                const file = event.target.files?.[0]
-                event.target.value = ''
+              <HostFileInput className="sr-only" accept=".json,.tokens.json,application/json" aria-label={tr('导入模式 JSON')} onFiles={files => {
+                const file = files[0]
                 if (!file) return
                 if (file.size > 16 * 1024 * 1024) { setError(tr('模式文件不能超过 16 MB')); return }
                 void file.text().then(text => run('导入变量模式', draft => importVariableModeTokens(draft, collectionId, text))).catch(reason => setError(reason instanceof Error ? reason.message : String(reason)))

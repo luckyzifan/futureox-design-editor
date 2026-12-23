@@ -51,6 +51,7 @@ import {
   type UsageSummary,
 } from '../desktop'
 import { formatTokenCount } from './provider-presets'
+import { HostFileInput } from '../HostFileInput'
 import { AppSelect } from '../AppSelect'
 import {
   addDesignKnowledge,
@@ -1859,12 +1860,11 @@ export function KnowledgeSection({
             <Upload size={12} /> {en ? 'Import .md / .txt' : '导入 .md / .txt'}
           </button>
         </div>
-        <input
+        <HostFileInput
           ref={fileRef}
-          type="file"
           accept=".md,.markdown,.txt,.json"
           hidden
-          onChange={e => { handleFileLoad(e.target.files?.[0]); e.target.value = '' }}
+          onFiles={files => { handleFileLoad(files[0]) }}
         />
       </div>
 

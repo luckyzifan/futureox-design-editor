@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
 import type { AnimationClip } from './animation'
 import type { Editor } from './engine'
@@ -111,10 +112,8 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
     <button type="button" disabled={pending} data-testid="motion-audio-add" onClick={() => fileInput.current?.click()}>
       {pending ? (en ? 'Opening audio…' : '正在打开音频…') : (en ? 'Add audio' : '添加音频')}
     </button>
-    <input ref={fileInput} hidden type="file" multiple accept={motionAudioFormats.map(format => '.' + format).join(',')}
-      onChange={event => {
-        const files = [...event.target.files ?? []]
-        event.target.value = ''
+    <HostFileInput ref={fileInput} hidden multiple accept={motionAudioFormats.map(format => '.' + format).join(',')}
+      onFiles={files => {
         void add(files, 0)
       }} />
     <div className="motion-audio-lanes" data-local-drop-zone="true" aria-label={en ? 'Audio timeline' : '音频时间轴'}
