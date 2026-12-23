@@ -49,6 +49,8 @@ type Request = {
   viewportWidth: number
   viewportHeight: number
   budgetAttempts?: number
+  /** History invalidation fence captured when the request was queued. */
+  history: number
   /** DOM diagnostic for the exact-frame gate. It does not choose pixels. */
   revision: number
 }
@@ -88,7 +90,7 @@ export type SurfaceProps = {
   /** Opaque Canvas identity for opt-in numeric input diagnostics only. */
   navigationInputOwner?: object
   /** Committed undo/redo invalidates any bitmap queued for the previous state. */
-  subscribeHistoryChanges?: (listener: () => void) => () => void
+  subscribeHistoryChanges?: (listener: (document?: DesignDocument) => void) => () => void
   /** Idle worker hint only. Carries no document, revision or render request. */
   prepareStroke?: { current: ((geometry: string) => void) | null }
   /** Sampled by the scheduled rim job, without a React render on each input. */
@@ -229,6 +231,7 @@ export function ReferenceSurface(
   latestBackend.current = backend
   const displayedRef = useRef<DisplayedFrame | null>(null)
   const hasVisiblePicture = useRef(false)
+  const historyEpoch = useRef(0)
   const retainedFrames = useRef<(DisplayedFrame | null)[]>([null, null, null])
   const statusScope = surfaceStatusScope(document.id, pageId, props.presentationEpoch || 0)
   const [surfaceStatus, setSurfaceStatus] = useState<SurfaceStatus>({
@@ -265,6 +268,16 @@ export function ReferenceSurface(
       displayCapability: displayed.request.displayCapability,
     } : null)
   }, [displayed, props.onPresentation, props.requestedView, view])
+  // Undo/redo invalidates queued work synchronously with the editor event,
+  // before React publishes the replacement document prop. If an external-store
+  // subscriber already rendered the replacement snapshot, exact document
+  // identity fences old requests and the new request stays live.
+  useEffect(() => props.subscribeHistoryChanges?.(nextDocument => {
+    if (nextDocument && latest.current.document === nextDocument) return
+    historyEpoch.current++
+    pending.current = null
+    client.current?.cancelPreview()
+  }), [props.subscribeHistoryChanges])
   const pump = useCallback(async () => {
     if (active.current || !client.current) return
     active.current = true
@@ -300,6 +313,7 @@ export function ReferenceSurface(
         client.current === runningClient &&
         request.backend === latestBackend.current &&
         request.displayCapability === latestCapability.current &&
+        request.history === historyEpoch.current &&
         request.epoch === (latest.current.presentationEpoch || 0) &&
         presentationMatches({
           document: request.document, pageId: request.options.pageId, epoch: request.epoch,
@@ -386,14 +400,18 @@ export function ReferenceSurface(
         const requestedCamera = latest.current.requestedView || latest.current.view
         const shown = displayedRef.current
         const sameFile = alive.current && !latest.current.paused &&
-          request.document.id === latest.current.document.id &&
+          request.document === latest.current.document &&
           request.options.pageId === latest.current.pageId &&
           request.epoch === (latest.current.presentationEpoch || 0) &&
+          request.history === historyEpoch.current &&
+          request.backend === latestBackend.current &&
+          request.displayCapability === latestCapability.current &&
           request.options.grid === latest.current.grid &&
           !!request.options.checkerboard === !!latest.current.checkerboard &&
           !!request.options.transparent === !!latest.current.transparent &&
           (request.options.pixelPreview || 0) === (latest.current.pixelPreview || 0) &&
-          request.options.rasterProfile === latest.current.rasterProfile
+          request.options.rasterProfile === latest.current.rasterProfile &&
+          request.options.animation?.clipId === latest.current.animation?.clipId
         const acceptFrame = () => sameFile && acceptFinishedReferenceFrame({
           live: requestedCamera,
           finished: request.camera,
@@ -705,6 +723,7 @@ export function ReferenceSurface(
         viewportHeight: height + 2 * padding,
         quality,
         revision: requestedRevision,
+        history: historyEpoch.current,
       }
       void pump()
     }
@@ -744,7 +763,18 @@ export function ReferenceSurface(
   ])
   const liveCamera = props.requestedView || view
   const retainedCandidates = retainedFrames.current.map(frame =>
-    frame && frame.request.document.id === document.id && frame.request.options.pageId === pageId
+    frame && frame.request.document === document &&
+    frame.request.document === displayed?.request.document &&
+    frame.request.options.pageId === pageId &&
+    frame.request.epoch === (props.presentationEpoch || 0) &&
+    frame.request.backend === backend &&
+    frame.request.displayCapability === displayCapability &&
+    frame.request.options.grid === grid &&
+    !!frame.request.options.checkerboard === !!checkerboard &&
+    !!frame.request.options.transparent === !!transparent &&
+    (frame.request.options.pixelPreview || 0) === (pixelPreview || 0) &&
+    frame.request.options.rasterProfile === rasterProfile &&
+    frame.request.options.animation?.clipId === animation?.clipId
       ? { view: frame.view, width: frame.width, height: frame.height } : null)
   const shownIndex = coveringReferenceIndex(liveCamera, retainedCandidates, width, height, displayed?.slot ?? 0)
   const shown = retainedCandidates[shownIndex] ? retainedFrames.current[shownIndex] : displayed
