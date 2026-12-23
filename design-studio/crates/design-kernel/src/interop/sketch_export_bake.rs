@@ -273,7 +273,7 @@ pub(super) fn baked_subtree(
     // mapped unit-box bounds, and children carry [L | -min].
     let corners = [
         (c * node.height, d * node.height),
-        (a * node.width, c * node.width),
+        (a * node.width, b * node.width),
         (
             a * node.width + c * node.height,
             b * node.width + d * node.height,

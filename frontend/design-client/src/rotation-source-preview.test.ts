@@ -633,3 +633,77 @@ test('mountRotationSource detaches image listeners and ignores error events afte
     host.remove()
   }
 })
+
+test('#5406 Zoom Blur radial halo is included in the composite sprite capture box', () => {
+  const shape = node('rectangle', 40, 40, 64, 64)
+  const blur = effect('zoom-blur')
+  blur.radius = 0
+  blur.amount = 0
+  blur.zoomBlur = { amount: 40, center: [0.5, 0.5] }
+  shape.effects = [blur]
+  const doc = docWith([shape])
+  const plan = rotationCompositePlan({ document: doc, pageId: doc.pages[0].id, ids: [shape.id], entries: scene(doc, doc.pages[0].id) })
+  expect(plan).not.toBeNull()
+  const box = plan!.sprites[0].box
+  expect(box.width).toBeGreaterThan(64)
+  expect(box.height).toBeGreaterThan(64)
+  expect(box.x).toBeLessThan(40)
+  expect(box.y).toBeLessThan(40)
+  // Matches export's measured radial support (3 * amount at this size).
+  expect(box.width).toBeCloseTo(64 + 2 * 122, 6)
+})
+
+test('#5406 a clipping frame keeps its own outer drop shadow in the composite capture box', () => {
+  const frame = node('frame', 0, 0, 100, 100)
+  frame.clip = true
+  frame.fills = [paint('#ffffff')]
+  frame.effects = [{ ...effect('shadow'), radius: 20, x: 0, y: 15, spread: 0 }]
+  const doc = docWith([frame])
+  const plan = rotationCompositePlan({ document: doc, pageId: doc.pages[0].id, ids: [frame.id], entries: scene(doc, doc.pages[0].id) })
+  expect(plan).not.toBeNull()
+  const box = plan!.sprites[0].box
+  expect(box.height).toBeGreaterThan(100)
+  expect(box.y).toBeLessThan(0)
+  expect(box.y + box.height).toBeGreaterThan(115)
+})
+
+test('#5406 boolean operands and Sketch Stack children stay on the live preview path', () => {
+  const operand = node('rectangle', 10, 10, 60, 60)
+  const bool = node('group', 0, 0, 100, 100)
+  bool.booleanOperation = 'subtract'
+  bool.children = [operand.id]
+  const doc = docWith([bool, operand], [bool.id])
+  expect(rotationCompositePlan({ document: doc, pageId: doc.pages[0].id, ids: [operand.id], entries: scene(doc, doc.pages[0].id) })).toBeNull()
+  expect(rotationSourcePlan({
+    ...base, node: operand, world: operand.transform, parent: bool,
+    ancestors: [{ node: bool, matrix: bool.transform }], nodes: doc.nodes,
+  })).toBeNull()
+
+  const stackChild = node('rectangle', 10, 10, 60, 60)
+  const stack = node('frame', 0, 0, 300, 100)
+  stack.layout = { ...stack.layout!, mode: 'horizontal', gap: 8, padding: [0, 0, 0, 0] }
+  stack.children = [stackChild.id]
+  const stackDoc = docWith([stack, stackChild], [stack.id])
+  expect(rotationCompositePlan({ document: stackDoc, pageId: stackDoc.pages[0].id, ids: [stackChild.id], entries: scene(stackDoc, stackDoc.pages[0].id) })).toBeNull()
+  expect(rotationSourcePlan({
+    ...base, node: stackChild, world: stackChild.transform, parent: stack,
+    ancestors: [{ node: stack, matrix: stack.transform }], nodes: stackDoc.nodes,
+  })).toBeNull()
+})
+
+test('#5406 a sprite crossing an artboard/page boundary never bakes that border into pixels', () => {
+  const artboard = node('frame', 0, 0, 100, 100)
+  artboard.clip = false
+  artboard.fills = [paint('#ffffff')]
+  const edge = node('ellipse', 80, 20, 40, 40)
+  artboard.children = [edge.id]
+  const doc = docWith([artboard, edge], [artboard.id])
+  doc.pages[0].background = '#121212'
+  expect(rotationCompositePlan({ document: doc, pageId: doc.pages[0].id, ids: [edge.id], entries: scene(doc, doc.pages[0].id) })).toBeNull()
+
+  // Fully inside the white artboard: one proven opaque backdrop color is safe.
+  edge.transform = [1, 0, 0, 1, 30, 20]
+  const inside = rotationCompositePlan({ document: doc, pageId: doc.pages[0].id, ids: [edge.id], entries: scene(doc, doc.pages[0].id) })
+  expect(inside).not.toBeNull()
+  expect(inside!.sprites[0].holes?.every(hole => hole.color === '#ffffff')).toBe(true)
+})

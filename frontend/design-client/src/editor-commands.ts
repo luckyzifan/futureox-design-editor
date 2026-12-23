@@ -117,7 +117,7 @@ import { SELECTION_HANDLE_PX } from './selection-blue'
 import { selectionChromeChipWidth } from './canvas-measurements'
 import { selectionSizeLabel } from './selection-size-label'
 import { selectionParentBounds } from './canvas-view'
-import { selectionPivotWorld } from './selection-pivot'
+import { selectionPivotWorld, selectionRotationCenterWorld } from './selection-pivot'
 import { sketchAutoPin } from './sketch-auto-pin'
 import { syncSketchUnpinnedAxes } from './layout-constraints'
 import { swapSelectionPaints, toggleSketchPaintVisibility } from './sketch-paint-commands'
@@ -2493,7 +2493,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const box = editor.selectionBounds()
         if (!box) break
         // A custom rotation origin owns every rotation of the current selection.
-        const center = selectionPivotWorld(editor) ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        const center = selectionPivotWorld(editor) ?? selectionRotationCenterWorld(editor) ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
         const matrix: DesignNode['transform'] = command === 'rotate-180'
           ? [-1, 0, 0, -1, 0, 0]
           : command === 'rotate-90-right'

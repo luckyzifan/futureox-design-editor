@@ -45,3 +45,33 @@ test('fallback concealment preserves original visibility and ignores unrelated t
   expect(other.style.visibility).toBe('visible')
   expect(originals.size).toBe(0)
 })
+
+test('#5406 a pre-projected screenMatrix is not conjugated a second time at high zoom', async () => {
+  const { screenWarp } = await import('./gesture-follow')
+  const { around, rotate } = await import('./geometry')
+  const view = { x: -1600, y: -1650, zoom: 20 }
+  const screenMatrix = screenWarp(view, around({ x: 105, y: 105 }, rotate(90)))!
+  expect(screenMatrix.map(value => Math.round(value))).toEqual([0, 1, -1, 0, 950, -50])
+  const attrs = new Map<string, string>([
+    ['data-screen-zoom', '20'], ['data-screen-vx', '-1600'], ['data-screen-vy', '-1650'],
+  ])
+  const screenGroup = { getAttribute: (name: string) => attrs.get(name) ?? null }
+  const element = (id: string) => ({
+    style: { transform: '' },
+    getAttribute: (name: string) => name === 'data-testid' ? id : null,
+    closest: (selector: string) => selector === '.selection-screen-chrome' ? screenGroup : null,
+  }) as unknown as SVGElement
+  const outline = element('canvas-selection-outline')
+  const size = element('canvas-selection-size')
+  const host = { querySelector: () => null, querySelectorAll: () => [outline, size] } as unknown as ParentNode
+  moveCanvasFeedback(host, ['n1'], {
+    x: 0, y: 0, matrix: around({ x: 105, y: 105 }, rotate(90)), screenMatrix,
+  }, new Map())
+  expect(outline.style.transform).toBe(`matrix(${screenMatrix.join(',')})`)
+  const m = outline.style.transform.match(/matrix\(([^)]+)\)/)![1].split(',').map(Number)
+  // The screen-space origin maps to the same screen point as screenWarp.
+  const [a, b, c, d, e, f] = screenMatrix
+  expect(a * 500 + c * 450 + e).toBeCloseTo(500, 6)
+  expect(b * 500 + d * 450 + f).toBeCloseTo(450, 6)
+  expect(m).toEqual(screenMatrix)
+})
