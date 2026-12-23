@@ -751,25 +751,40 @@ test('Sketch residual chords reach pages, matching, pixel grid, outlines and com
   expect(resolveShortcut(key("'", { code: 'Quote', shiftKey: true }), figma)?.command).toBe('toggle-pixel-grid')
 })
 
-test('Sketch Control+P toggles pixel preview and leaves the pixel grid and undo stack alone', async () => {
+test('Show Pixels on Zoom uses Control+P on macOS and Alt+Shift+P on Windows/Linux without stealing Ctrl+P', async () => {
   const { editor } = fixture()
-  const sketch = { profile: 'sketch-like', platform: 'linux', uiMode: 'sketch', desktop: true } as const
+  const sketchMac = { profile: 'sketch-like', platform: 'mac', uiMode: 'sketch', desktop: true } as const
+  const sketchWin = { profile: 'sketch-like', platform: 'linux', uiMode: 'sketch', desktop: true } as const
+  const figmaWin = { profile: 'figma-like', platform: 'windows', uiMode: 'figma', desktop: true } as const
   expect(editor.state.pixelPreview).toBe(0)
   editor.set({ pixelGrid: false })
   const before = editor.state.doc
-  await dispatchEditorShortcut(editor, key('p', { code: 'KeyP', ctrlKey: true }), sketch)
+  await dispatchEditorShortcut(editor, key('p', { code: 'KeyP', ctrlKey: true }), sketchMac)
   expect(editor.state.pixelPreview).toBe(1)
   expect(editor.state.pixelGrid).toBe(false)
   expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(false)
-  await dispatchEditorShortcut(editor, key('x', { code: 'KeyX', ctrlKey: true }), sketch)
-  expect(editor.state.pixelGrid).toBeFalsy()
-  await dispatchEditorShortcut(editor, key('p', { code: 'KeyP', ctrlKey: true }), sketch)
+  await dispatchEditorShortcut(editor, key('x', { code: 'KeyX', ctrlKey: true }), sketchMac)
+  expect(editor.state.pixelGrid).toBe(true)
+  await dispatchEditorShortcut(editor, key('p', { code: 'KeyP', ctrlKey: true }), sketchMac)
   expect(editor.state.pixelPreview).toBe(0)
-  await dispatchEditorShortcut(editor, key('p', { code: 'KeyP', ctrlKey: true }), { ...sketch, uiMode: 'figma', profile: 'figma-like' })
-  expect(editor.state.pixelPreview).toBe(1)
-  await dispatchEditorShortcut(editor, key('p', { code: 'KeyP', ctrlKey: true }), { ...sketch, uiMode: 'figma', profile: 'figma-like' })
-  expect(editor.state.pixelPreview).toBe(0)
+  await dispatchEditorShortcut(editor, key('x', { code: 'KeyX', ctrlKey: true }), sketchMac)
+  expect(editor.state.pixelGrid).toBe(false)
+
+  for (const context of [sketchWin, figmaWin] as const) {
+    const chord = key('p', { code: 'KeyP', ctrlKey: true })
+    expect(resolveShortcut(chord, context), context.profile).toBeNull()
+    await dispatchEditorShortcut(editor, chord, context)
+    expect(editor.state.pixelPreview, context.profile).toBe(0)
+    await dispatchEditorShortcut(editor, key('p', { code: 'KeyP', altKey: true, shiftKey: true }), context)
+    expect(editor.state.pixelPreview, context.profile).toBe(1)
+    await dispatchEditorShortcut(editor, key('p', { code: 'KeyP', altKey: true, shiftKey: true }), context)
+    expect(editor.state.pixelPreview, context.profile).toBe(0)
+  }
+  await dispatchEditorShortcut(editor, key('x', { code: 'KeyX', altKey: true }), sketchWin)
+  expect(editor.state.pixelGrid).toBe(true)
+  await dispatchEditorShortcut(editor, key('x', { code: 'KeyX', altKey: true }), sketchWin)
+  expect(editor.state.pixelGrid).toBe(false)
 })
 
 test('Figma and Sketch rulers and text alignment chords execute cleanly without cross-profile collisions', async () => {
