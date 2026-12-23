@@ -72,6 +72,7 @@ import {
   type SelectionAiAction,
 } from './design-ai/selection-ai-actions'
 import type { DeclaredPlugin } from './plugins/catalog'
+import { isSketchPluginManifest } from './plugins/rich-host/sketch-plugin'
 import { pinyinSearchVariants } from './pinyin-search'
 
 export { OPEN_PANEL_EVENT, requestOpenPanel, commandSearchText, commandSearchCopy, type CommandPanelTarget } from './command-search-copy'
@@ -1303,6 +1304,11 @@ export function commandSearchEntries(
     })
   }
   for (const plugin of options?.plugins ?? []) {
+    if (!plugin.native) {
+      try {
+        if (isSketchPluginManifest(JSON.parse(plugin.manifestText), plugin.manifestPath ?? '') !== (mode === 'sketch')) continue
+      } catch { continue }
+    }
     push({
       id: `plugin-${plugin.grant}`,
       group: 'plugins',
