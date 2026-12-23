@@ -1,20 +1,20 @@
 import { gradient_blur_composite_uniforms, sketch_blur_plate_filter, sketch_blur_radial_plate_schedule, sketch_blur_ramp_uniforms } from '../../generated/design-kernel/design_kernel'
 import type { Effect } from '../../model'
-import { backdropRadius } from '../render-dependency'
+import { backdropRadius, cachedFrozenJson, isDeepFrozenData } from '../render-dependency'
 import { guardedPixelWindow } from './effect-region'
 import { progressiveBackdropAxes, progressiveGaussianAnchors } from './progressive-backdrop-order'
 import type {Surface, GpuRendererHost } from './renderer-surface-math'
 import { sceneScale as scale } from './scene-index'
 import type { GpuNode, Rect } from './types'
-const frozenJson = new WeakMap<object, string>()
-function cachedJson(value: object | undefined): string {
-  if (!value || typeof value !== 'object' || !Object.isFrozen(value)) return JSON.stringify(value)
-  let json = frozenJson.get(value)
-  if (json === undefined) {
-    json = JSON.stringify(value)
-    frozenJson.set(value, json)
+const matrixF64 = new WeakMap<readonly number[], Float64Array>()
+function matrixUniforms(matrix: readonly number[]): Float64Array {
+  if (!Object.isFrozen(matrix) || !isDeepFrozenData(matrix)) return new Float64Array(matrix)
+  let values = matrixF64.get(matrix)
+  if (!values) {
+    values = new Float64Array(matrix)
+    matrixF64.set(matrix, values)
   }
-  return json
+  return values
 }
 const guardedWindowJson = new WeakMap<object, string>()
 function guardedWindowJsonFor(rect: Rect): string {
@@ -64,7 +64,7 @@ export async function sketchBlurRamp(this: GpuRendererHost,
       }
     }
     const field = sketch_blur_ramp_uniforms(
-      guardedWindowJsonFor(input.rect), new Float64Array(matrix), cachedJson(effect.gradientBlur),
+      guardedWindowJsonFor(input.rect), matrixUniforms(matrix), cachedFrozenJson(effect.gradientBlur),
     )
     const axisAlignedBackdrop = clampEdges && matrix[1] === 0 && matrix[2] === 0
     const [a, b, c, d, x, y] = matrix
@@ -166,9 +166,9 @@ export async function gradientBlur(this: GpuRendererHost, sharp:Surface, blurred
     if(!fx.gradientBlur)return blurred
     // The inverse guard uses integer bounds. The shader keeps the capture's
     // actual origin, including the fractional offset of a backdrop.
-    const bounds = fx.kind === 'background-blur' ? guardedPixelWindow(sharp.rect) : sharp.rect
+    const boundsJson = fx.kind === 'background-blur' ? guardedWindowJsonFor(sharp.rect) : cachedFrozenJson(sharp.rect)
     const values = gradient_blur_composite_uniforms(
-      cachedJson(bounds), new Float64Array(n.matrix), cachedJson(fx.gradientBlur),
+      boundsJson, matrixUniforms(n.matrix), cachedFrozenJson(fx.gradientBlur),
     )
     return this.run(46, sharp.rect, [sharp, blurred], u => {
       u.set(values.subarray(0, 4), 36)
@@ -194,7 +194,7 @@ export function variableTentBackdrop(this: GpuRendererHost, background: Surface,
     const ramp = fx.gradientBlur!
     const factor = scale(n.matrix)
     const values = gradient_blur_composite_uniforms(
-      guardedWindowJsonFor(background.rect), new Float64Array(n.matrix), cachedJson(ramp),
+      guardedWindowJsonFor(background.rect), matrixUniforms(n.matrix), cachedFrozenJson(ramp),
     )
     const r0 = fx.radius * ramp.startCount * factor
     const r1 = fx.radius * ramp.endCount * factor
@@ -231,7 +231,7 @@ export async function floatBackdropEndpoints(this: GpuRendererHost, source: Surf
         if (this.surfaceNeedsAdmission(source.rect)) await this.reclaimForSurface(source.rect)
         this.checkFrameCurrent()
         const field = gradient_blur_composite_uniforms(
-          guardedWindowJsonFor(source.rect), new Float64Array(n.matrix), cachedJson(ramp),
+          guardedWindowJsonFor(source.rect), matrixUniforms(n.matrix), cachedFrozenJson(ramp),
         )
         output = this.run(46, source.rect, [start, end], u => {
           u.set(field.subarray(0, 3), 36)
@@ -288,7 +288,7 @@ export async function analyticGaussianBackdrop(this: GpuRendererHost, source: Su
       }
     }
     const values = gradient_blur_composite_uniforms(
-      guardedWindowJsonFor(source.rect), new Float64Array(n.matrix), cachedJson(ramp),
+      guardedWindowJsonFor(source.rect), matrixUniforms(n.matrix), cachedFrozenJson(ramp),
     )
     if (startSigma === endSigma || (values[0] === 0 && values[1] === 0)) {
       let blurred: Surface | undefined

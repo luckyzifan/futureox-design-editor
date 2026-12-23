@@ -51,47 +51,91 @@ export class StaticImageBlurCache {
     return !!proof && this.sources.get(proof.texture) === source && proof.texture.resource === proof.resource &&
       proof.texture.width === proof.width && proof.texture.height === proof.height && this.currentProof(proof.texture) === proof.proof
   }
-  get bytes() { return this.entries.reduce((sum, entry) => sum + entry.plane.texture.bytes, 0) }
-  get count() { return this.entries.filter(entry => !entry.retired).length }
-  get pinnedSourceBytes() {
-    return [...new Set(this.entries.map(entry => this.proofs.get(entry.source)?.texture).filter((t): t is Texture => !!t))]
-      .reduce((sum, texture) => sum + texture.bytes, 0)
+  get bytes() {
+    let sum = 0
+    for (const entry of this.entries) sum += entry.plane.texture.bytes
+    return sum
   }
-  has(texture: Texture) { return this.entries.some(entry => entry.plane.texture === texture) }
-  pinsSource(texture: Texture) { return this.entries.some(entry => this.proofs.get(entry.source)?.texture === texture) }
+  get count() {
+    let count = 0
+    for (const entry of this.entries) if (!entry.retired) count++
+    return count
+  }
+  get pinnedSourceBytes() {
+    let sum = 0
+    for (let index = 0; index < this.entries.length; index++) {
+      const texture = this.proofs.get(this.entries[index].source)?.texture
+      if (!texture) continue
+      let seen = false
+      for (let prior = 0; prior < index; prior++) {
+        if (this.proofs.get(this.entries[prior].source)?.texture === texture) { seen = true; break }
+      }
+      if (!seen) sum += texture.bytes
+    }
+    return sum
+  }
+  has(texture: Texture) {
+    for (const entry of this.entries) if (entry.plane.texture === texture) return true
+    return false
+  }
+  pinsSource(texture: Texture) {
+    for (const entry of this.entries) if (this.proofs.get(entry.source)?.texture === texture) return true
+    return false
+  }
+  private removeEntry(entry: Entry) {
+    const entries = this.entries
+    let write = 0
+    for (let read = 0; read < entries.length; read++) {
+      const candidate = entries[read]
+      if (candidate !== entry) entries[write++] = candidate
+    }
+    entries.length = write
+  }
   private retire(entry: Entry) {
     entry.retired = true
     if (entry.readers || entry.lastUseEpoch > this.completedEpoch) return
-    this.entries = this.entries.filter(candidate => candidate !== entry)
+    this.removeEntry(entry)
     this.release(entry.plane)
   }
   retireSource(texture: Texture) {
     this.sources.delete(texture)
-    for (const entry of [...this.entries]) if (this.proofs.get(entry.source)?.texture === texture) this.retire(entry)
+    for (let index = 0; index < this.entries.length;) {
+      const entry = this.entries[index]
+      if (this.proofs.get(entry.source)?.texture === texture) this.retire(entry)
+      if (this.entries[index] === entry) index++
+    }
   }
   begin(context: string | undefined, completedEpoch?: number) {
     if (this.context !== context) { this.clear(); this.context = context }
-    for (const entry of [...this.entries]) if (!entry.accepted) this.retire(entry)
+    for (let index = 0; index < this.entries.length;) {
+      const entry = this.entries[index]
+      if (!entry.accepted) this.retire(entry)
+      if (this.entries[index] === entry) index++
+    }
     this.promote(completedEpoch)
   }
   collect(completedEpoch?: number) { this.promote(completedEpoch) }
   private promote(completedEpoch?: number) {
     if (Number.isSafeInteger(completedEpoch)) this.completedEpoch = Math.max(this.completedEpoch, completedEpoch!)
-    for (const entry of [...this.entries]) {
-      if (entry.retired) { this.retire(entry); continue }
-      if (!this.valid(entry.source)) { this.retire(entry); continue }
-      if (entry.accepted && this.completedEpoch >= entry.epoch) entry.ready = true
+    const initial = this.entries.length
+    for (let index = 0, visited = 0; visited < initial && index < this.entries.length; visited++) {
+      const entry = this.entries[index]
+      if (entry.retired || !this.valid(entry.source)) this.retire(entry)
+      else if (entry.accepted && this.completedEpoch >= entry.epoch) entry.ready = true
+      if (this.entries[index] === entry) index++
     }
   }
   borrow(source: StaticImageBlurSource, key: string, input: Rect, output: Rect, completedEpoch?: number, readEpoch?: number) {
     this.promote(completedEpoch)
     if (!Number.isSafeInteger(readEpoch) || readEpoch! <= 0) return
-    const entry = this.entries.find(entry => !entry.retired && entry.ready && entry.source === source &&
-      entry.key === key && same(entry.input, input) && same(entry.plane.rect, output))
+    let entry: Entry | undefined
+    for (const candidate of this.entries) if (!candidate.retired && candidate.ready && candidate.source === source &&
+      candidate.key === key && same(candidate.input, input) && same(candidate.plane.rect, output)) { entry = candidate; break }
     if (!entry) return
     entry.readers++
     entry.lastUseEpoch = Math.max(entry.lastUseEpoch, readEpoch!)
-    this.entries = [...this.entries.filter(candidate => candidate !== entry), entry]
+    this.removeEntry(entry)
+    this.entries.push(entry)
     let released = false
     return { plane: entry.plane, release: () => {
       if (released) return
@@ -107,10 +151,15 @@ export class StaticImageBlurCache {
       texture.width !== r.w || texture.height !== r.h || texture.bytes !== r.w * r.h * 16 ||
       texture.bytes > STATIC_IMAGE_BLUR_CACHE_BYTES || this.has(texture) ||
       !Number.isSafeInteger(epoch) || epoch! <= 0) return false
-    for (const entry of [...this.entries]) if (entry.source === source && entry.key === key &&
-      same(entry.input, input) && same(entry.plane.rect, r)) this.retire(entry)
+    for (let index = 0; index < this.entries.length;) {
+      const entry = this.entries[index]
+      if (entry.source === source && entry.key === key && same(entry.input, input) && same(entry.plane.rect, r))
+        this.retire(entry)
+      if (this.entries[index] === entry) index++
+    }
     while (this.bytes + texture.bytes > STATIC_IMAGE_BLUR_CACHE_BYTES || this.entries.length >= MAX_ENTRIES) {
-      const old = this.entries.find(entry => !entry.readers && entry.lastUseEpoch <= this.completedEpoch)
+      let old: Entry | undefined
+      for (const entry of this.entries) if (!entry.readers && entry.lastUseEpoch <= this.completedEpoch) { old = entry; break }
       if (!old) return false
       this.retire(old)
     }
@@ -119,24 +168,38 @@ export class StaticImageBlurCache {
     return true
   }
   finish(success: boolean, completedEpoch?: number) {
-    for (const entry of [...this.entries]) if (!entry.accepted) {
-      if (success) entry.accepted = true
-      else this.retire(entry)
+    for (let index = 0; index < this.entries.length;) {
+      const entry = this.entries[index]
+      if (!entry.accepted) {
+        if (success) entry.accepted = true
+        else this.retire(entry)
+      }
+      if (this.entries[index] === entry) index++
     }
     this.promote(completedEpoch)
   }
   /** Pressure may retire optional results, but cannot pool a currently borrowed
    * plane/source before its last queued read. No allocation occurs here. */
-  clear() { for (const entry of [...this.entries]) this.retire(entry) }
+  clear() {
+    for (let index = 0; index < this.entries.length;) {
+      const entry = this.entries[index]
+      this.retire(entry)
+      if (this.entries[index] === entry) index++
+    }
+  }
   /** Unpublished results from this still-encoding frame may return to the
    * ordered render-target pool under pressure. Their producer/merge marked
    * them used; the renderer must fence before destroying that current pool.
    * Completed/previous-frame entries and borrowed reads never use this seam. */
   discardPending(epoch?: number) {
     if (!Number.isSafeInteger(epoch) || epoch! <= 0) return
-    for (const entry of [...this.entries]) if (!entry.accepted && !entry.readers && entry.epoch === epoch) {
-      entry.lastUseEpoch = 0
-      this.retire(entry)
+    for (let index = 0; index < this.entries.length;) {
+      const entry = this.entries[index]
+      if (!entry.accepted && !entry.readers && entry.epoch === epoch) {
+        entry.lastUseEpoch = 0
+        this.retire(entry)
+      }
+      if (this.entries[index] === entry) index++
     }
   }
   /** Renderer/device teardown owns all remaining commands and resources. */
