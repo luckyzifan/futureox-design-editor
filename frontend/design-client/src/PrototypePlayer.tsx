@@ -90,6 +90,8 @@ import {
   computeInitialInlineSize,
   computeInlinePreviewArea,
   fitInlinePreviewWindow,
+  initialInlinePreviewArea,
+  initialPrototypeViewport,
   nextFigmaScaleMode,
   orderedPageFrames,
   orderedSteppablePreviewFrames,
@@ -231,7 +233,7 @@ export function PrototypePlayer({
     document.addEventListener('fullscreenchange', syncFullscreen)
     return () => document.removeEventListener('fullscreenchange', syncFullscreen)
   }, [presentMode])
-  const [viewport, setViewport] = useState({ width: 900, height: 720 })
+  const [viewport, setViewport] = useState(() => initialPrototypeViewport(sketch, native, hideToolbar, typeof window === 'undefined' ? undefined : window.innerWidth, typeof window === 'undefined' ? undefined : window.innerHeight))
   const stageViewportRef = useRef<HTMLDivElement>(null)
   const [preferredInlineSize, setInlineSize] = useState(() => {
     const init = initialPrototype(liveDocument, startNode, startPage, sketch)
@@ -241,9 +243,9 @@ export function PrototypePlayer({
     return computeInitialInlineSize(startFrame?.width || 400, startFrame?.height || 600, vw, vh)
   })
   const [inlinePos, setInlinePos] = useState<{ left: number; top: number } | null>(null)
-  const [inlineArea, setInlineArea] = useState(() => computeInlinePreviewArea(
-    typeof window === 'undefined' ? 1280 : window.innerWidth,
-    typeof window === 'undefined' ? 800 : window.innerHeight,
+  const [inlineArea, setInlineArea] = useState(() => initialInlinePreviewArea(
+    typeof window === 'undefined' ? undefined : window.innerWidth,
+    typeof window === 'undefined' ? undefined : window.innerHeight, inlineCanvas?.current?.getBoundingClientRect?.(),
   ))
   const inlineSize = fitInlinePreviewWindow(inlineArea, preferredInlineSize, inlinePos)
   const inlineDragRef = useRef<{

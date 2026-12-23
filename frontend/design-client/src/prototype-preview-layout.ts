@@ -67,6 +67,42 @@ export function clampFrameOffset(containerSize: number, frameSize: number): numb
   return Math.max(0, Math.round((containerSize - frameSize) / 2))
 }
 
+/** Initial present/native stage size matching the fixed player chrome. Layout
+ * still measures the real DOM, but starting from the window box keeps the first
+ * surface request on the final frame/zoom instead of a stale 900x720 guess. */
+export function initialPrototypeViewport(
+  sketch: boolean,
+  native: boolean,
+  hideToolbar: boolean,
+  windowWidth?: number,
+  windowHeight?: number,
+): { width: number; height: number } {
+  if (windowWidth === undefined || windowHeight === undefined) return { width: 900, height: 720 }
+  if (sketch) {
+    return {
+      width: Math.max(1, Math.min(4096, windowWidth - (native ? 0 : 64))),
+      height: Math.max(1, Math.min(4096, windowHeight - (native ? (hideToolbar ? 0 : 44) : 132))),
+    }
+  }
+  return {
+    width: Math.max(160, Math.floor(windowWidth - 40)),
+    height: Math.max(120, Math.floor(windowHeight - 132)),
+  }
+}
+
+/** Initial inline area with the real canvas rect when the host already mounted
+ * it, avoiding a second sizing request after the first layout measurement. */
+export function initialInlinePreviewArea(
+  windowWidth: number | undefined,
+  windowHeight: number | undefined,
+  canvas?: (PreviewEdges & { width?: number; height?: number }) | null,
+): InlinePreviewArea {
+  if (windowWidth === undefined || windowHeight === undefined) return computeInlinePreviewArea(1280, 800)
+  const width = canvas ? canvas.width ?? canvas.right - canvas.left : 0
+  const height = canvas ? canvas.height ?? canvas.bottom - canvas.top : 0
+  return computeInlinePreviewArea(windowWidth, windowHeight, canvas && width > 0 && height > 0 ? canvas : undefined)
+}
+
 export function computeInitialInlineSize(
   frameWidth: number,
   frameHeight: number,
