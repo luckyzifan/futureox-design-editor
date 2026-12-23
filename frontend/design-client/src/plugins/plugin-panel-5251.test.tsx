@@ -214,6 +214,7 @@ test('#5251 Stop ends a running no-UI plugin, restores row controls, and Escape 
 })
 
 test('#5251 Escape cancels a pending prompt before closing the manager even when focus fell to BODY', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
   const manifest = {
     name: 'Prompt Echo 5251',
     identifier: 'sketch.ui.prompt.5251',

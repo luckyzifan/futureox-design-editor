@@ -47,6 +47,7 @@ function Harness({ desktop, current }: { desktop: DesktopBridge; current: Editor
 }
 
 test('#5305 stale error/status clears on close/reopen and when a new run starts', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
   const manifestText = JSON.stringify({
     name: 'NSPanel Failure History',
     id: 'local.nspanel.history',

@@ -132,7 +132,7 @@ async function renderPanel(desktop = makeDesktop(), editor = makeEditor(), opene
   await act(async () => {
     root?.render(<Harness desktop={desktop} editor={editor} opener={opener} onClosed={onClosed} />)
   })
-  await vi.waitFor(() => expect(document.body.textContent).toContain('Reattach Instance'))
+  await vi.waitFor(() => expect(document.body.textContent).toContain(interfacePreference.getSnapshot().uiMode === 'sketch' ? 'Sketch Prompt' : 'Reattach Instance'))
   return { desktop, editor }
 }
 
@@ -187,6 +187,7 @@ test('Reattach Instance with no selected frame reports the message, resets runni
 })
 
 test('Stop cancels an unresolved host prompt without hidden mutation and the plugin can run again', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
   const editor = makeEditor('Sketch prompt stop')
   await renderPanel(makeDesktop(), editor)
   const promptRow = () => [...document.querySelectorAll('.plugin-local-list li')]
@@ -212,6 +213,7 @@ test('Stop cancels an unresolved host prompt without hidden mutation and the plu
 })
 
 test('Close stops an unanswered prompt, resets running on reopen, and Escape closes from detached focus', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
   const editor = makeEditor('Sketch prompt close')
   let closed = 0
   await renderPanel(makeDesktop(), editor, null, () => { closed += 1 })
@@ -240,6 +242,7 @@ test('Close stops an unanswered prompt, resets running on reopen, and Escape clo
 })
 
 test('Escape cancels a focused prompt without hanging and document switch stops a pending prompt', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
   const editor = makeEditor('Sketch prompt escape')
   await renderPanel(makeDesktop(), editor)
   const promptRow = () => [...document.querySelectorAll('.plugin-local-list li')]

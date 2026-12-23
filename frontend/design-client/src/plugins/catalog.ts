@@ -148,3 +148,11 @@ export function acceptedDeclaredPluginsForHost(
   }
   return plugins
 }
+
+/** The host editor type models the plugin API, not the editor's paper layout. */
+export function declaredPluginMatchesLayout(plugin: DeclaredPlugin, layout: 'figma' | 'sketch'): boolean {
+  if (plugin.native) return true
+  try {
+    return isSketchPluginManifest(JSON.parse(plugin.manifestText), plugin.manifestPath ?? '') === (layout === 'sketch')
+  } catch { return false }
+}
