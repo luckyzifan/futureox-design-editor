@@ -2482,6 +2482,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const axis = command.includes('width') ? 'width' : 'height'
         const mode = command.endsWith('-fixed') ? 'fixed' : command.endsWith('-fit') ? 'hug'
           : command.endsWith('-fill') ? 'fill' : 'relative'
+        if (mode === 'hug' && ids.some(id => before.nodes[id].kind !== 'text' &&
+          (!before.nodes[id].layout || before.nodes[id].layout?.mode === 'none'))) {
+          editor.notify('仅文本或自动布局图层支持适应尺寸', { key: 'sketchFitRequiresLayout' })
+          break
+        }
         const parents = editor.parentMap(before)
         editor.update(ids, (target, doc) => {
           const nextSizing = { ...defaultSizing(), ...target.sizing, [axis]: mode }
