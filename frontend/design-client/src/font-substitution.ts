@@ -109,6 +109,9 @@ export function applyFontSubstitutions(document: DesignDocument, decisions: read
       changedNodes++; changedReferences += changed
     }
   }
+  // Local-style detachment applies only editable layer references. Keep
+  // unresolved shared style definitions and their import metadata intact.
+  const preservedSharedNames = new Set<string>()
   for (const [styleId, style] of Object.entries(document.designSystem?.styles ?? {})) {
     if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
     const value = style.value as { fontId?: unknown; weight?: number; italic?: boolean; variations?: unknown }
@@ -117,6 +120,10 @@ export function applyFontSubstitutions(document: DesignDocument, decisions: read
     if (!name || sourceNameResolved(source, name)) continue
     const decision = byName.get(name)
     if (!decision) continue
+    if (options.detachSharedStyle) {
+      preservedSharedNames.add(name)
+      continue
+    }
     value.fontId = decision.fontId
     delete value.variations
     if (decision.weight !== undefined) value.weight = Math.max(1, Math.min(1000, decision.weight))
@@ -138,7 +145,7 @@ export function applyFontSubstitutions(document: DesignDocument, decisions: read
     record.resolved = [...new Set([...(record.resolved ?? []), name])]
     changedReferences++
   }
-  pruneNonEmbeddedFontReferences(document, decisions.flatMap(decision => [
+  pruneNonEmbeddedFontReferences(document, decisions.filter(decision => !preservedSharedNames.has(decision.name)).flatMap(decision => [
     decision.name, decision.fontId, decision.resource?.postscript, decision.resource?.family,
     document.fonts?.[decision.fontId]?.postscript, document.fonts?.[decision.fontId]?.family,
   ]))
