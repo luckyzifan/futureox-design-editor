@@ -197,7 +197,7 @@ test('#5422 launchDeclaredPlugin refuses cross-layout grants and layout switch c
       assert.equal(removed.status, 'ok')
     } finally {
       host.onWindowClosed()
-      host.closeWatcher()
+      await host.closeWatcher()
     }
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
