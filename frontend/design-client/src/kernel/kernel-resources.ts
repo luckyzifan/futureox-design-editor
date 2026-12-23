@@ -15,6 +15,10 @@ export function rememberInjectedKernelFont(font: Uint8Array | undefined) {
   injectedFont = font
 }
 
+export function injectedKernelFont(): Uint8Array | undefined {
+  return injectedFont
+}
+
 /** Drop the shared preview font after host memory pressure. */
 export function clearBundledKernelFontCache() {
   bundledFontPromise = undefined

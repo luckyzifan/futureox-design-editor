@@ -1,8 +1,11 @@
 import {readFileSync} from 'node:fs'
-import {expect,test,vi} from 'vitest'
+import {beforeEach,expect,test,vi} from 'vitest'
 import {blank,node,paint,defaultTextStyle} from './model'
 import {VectorEngine} from './generated/design-kernel/design_kernel'
 import {homeArtboardTarget,renderHomeArtboardPreview} from './home-artboard-preview'
+import {installTestGlobals} from './test-dom'
+import {rememberInjectedKernelFont} from './kernel/kernel-resources'
+beforeEach(()=>rememberInjectedKernelFont(undefined))
 const font=readFileSync(new URL('../public/fonts/NotoSansSC.ttf',import.meta.url))
 for(const text of [false,true])test('Home first artboard CPU thumbnail '+(text?'with text':'shape only'),async()=>{
  const doc=blank('Local Home'),frame=node('frame',0,0,240,120);frame.fills=[paint('#182138')]
@@ -14,7 +17,7 @@ for(const text of [false,true])test('Home first artboard CPU thumbnail '+(text?'
   e.load_font(font);e.load_document(JSON.stringify(doc));const rgba=e.render_rgba(JSON.stringify({pageId:doc.pages[0].id,width:240,height:120,view:{x:0,y:0,zoom:1},transparent:true,grid:false,rasterProfile:'analytic'}))
   expect(rgba.some((v,i)=>i%4===3&&v>0)).toBe(true)
  }finally{e.free()}
- const fetchFont=vi.fn(async(input:RequestInfo|URL)=>{if(!String(input).includes('/fonts/NotoSansSC.ttf'))throw Error('Unexpected '+String(input));return new Response(new Uint8Array(font),{status:200})});vi.stubGlobal('fetch',fetchFont);try{
+ const fetchFont=vi.fn(async(input:RequestInfo|URL)=>{if(!String(input).includes('/fonts/NotoSansSC.ttf'))throw Error('Unexpected '+String(input));return new Response(new Uint8Array(font),{status:200})});installTestGlobals({fetch:fetchFont});try{
  const png=await renderHomeArtboardPreview(doc)
  expect(png?.type).toBe('image/png');expect(png!.size).toBeGreaterThan(32)
  const bytes=new DataView(await png!.arrayBuffer());expect(bytes.getUint32(16)).toBeGreaterThan(10);expect(bytes.getUint32(20)).toBeGreaterThan(10);expect(fetchFont).toHaveBeenCalledTimes(text?1:0)
@@ -31,7 +34,7 @@ test('Home font request cancellation stays silent and a later thumbnail retries'
   if(first){first=false;started();return await new Promise<Response>((_,reject)=>init?.signal?.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')),{once:true}))}
   return new Response(new Uint8Array(font),{status:200})
  })
- vi.stubGlobal('fetch',fetchFont)
+ installTestGlobals({fetch:fetchFont})
  try{
   const preview=renderHomeArtboardPreview(doc,controller.signal);await waiting;controller.abort()
   await expect(preview).resolves.toBeUndefined()

@@ -4,6 +4,7 @@ import {blank,node,paint,defaultTextStyle} from './model'
 import {renderHomeArtboardPreview} from './home-artboard-preview'
 import {decodePngRgba} from './animation-export'
 import type {HomeArtboardPreviewReply,HomeArtboardPreviewRequest} from './home-artboard-preview-worker'
+import {installTestGlobals} from './test-dom'
 const font=readFileSync(new URL('../public/fonts/NotoSansSC.ttf',import.meta.url))
 
 test('Home worker request carries text font need and actual worker entry returns PNG',async()=>{
@@ -23,7 +24,7 @@ test('Home worker request carries text font need and actual worker entry returns
    }
    terminate(){}
  }
- vi.stubGlobal('self',scope);vi.stubGlobal('Worker',WorkerTransport);vi.stubGlobal('fetch',fetchFont)
+ installTestGlobals({self:scope,Worker:WorkerTransport,fetch:fetchFont})
  try{
   // This uses the production worker entry and actual owned WASM renderer.
   // Only worker message transport is in-process, not an Electron window.

@@ -3,6 +3,7 @@ import { serializeDocumentJson } from './document-compact-json'
 import { initializeKernelModule, kernelModuleShareDescriptor } from './kernel/module'
 import { renderRegionPngSync } from './kernel/bitmap-codecs'
 import { readKernelAsset } from './kernel/initialization'
+import { injectedKernelFont } from './kernel/kernel-resources'
 import { postKernelModuleShare } from './kernel/module-sharing'
 import type { DesignDocument } from './model'
 import type { HomeEntry } from './local-home-source'
@@ -124,9 +125,12 @@ async function renderWithKernel(documentJson: string, requestJson: string, needs
   if (signal?.aborted) return
   const timeout = AbortSignal.timeout(30_000)
   try {
+    const injected = needsDefaultFont ? injectedKernelFont() : undefined
     const [, font] = await Promise.all([
       initializeKernelModule(),
-      needsDefaultFont ? readKernelAsset('/fonts/NotoSansSC.ttf', 32 * 1024 * 1024, signal ? AbortSignal.any([signal, timeout]) : timeout) : undefined,
+      !needsDefaultFont
+        ? undefined
+        : injected ?? readKernelAsset('/fonts/NotoSansSC.ttf', 32 * 1024 * 1024, signal ? AbortSignal.any([signal, timeout]) : timeout),
     ])
     if (signal?.aborted) return
     return renderRegionPngSync(documentJson, requestJson, font)
@@ -146,6 +150,8 @@ let regionFontInFlight: Promise<Uint8Array> | undefined
 /** The owned bitmap realm has no layout font. Share only an in-flight load
  * of the fixed bundled font; do not retain its bytes after the renders. */
 function regionDefaultFont(): Promise<Uint8Array> {
+  const injected = injectedKernelFont()
+  if (injected) return Promise.resolve(injected)
   if (regionFontInFlight) return regionFontInFlight
   const attempt = readKernelAsset('/fonts/NotoSansSC.ttf', 32 * 1024 * 1024, AbortSignal.timeout(30_000))
   regionFontInFlight = attempt

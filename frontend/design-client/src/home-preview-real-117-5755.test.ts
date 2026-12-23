@@ -1,12 +1,15 @@
 import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
-import {expect,test,vi} from 'vitest'
+import {beforeEach,expect,test,vi} from 'vitest'
 import {parseDocumentJson,serializeDocumentJson} from './document-compact-json'
 import {import_sketch_json,VectorEngine} from './generated/design-kernel/design_kernel'
 import {renderHomeArtboardPreview,homeArtboardTarget} from './home-artboard-preview'
 import {decodePngRgba} from './animation-export'
 import {targetBounds} from './export'
 import type {DesignDocument} from './model'
+import {installTestGlobals} from './test-dom'
+import {rememberInjectedKernelFont} from './kernel/kernel-resources'
+beforeEach(()=>rememberInjectedKernelFont(undefined))
 const raw=readFileSync(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch',import.meta.url)),font=readFileSync(new URL('../public/fonts/NotoSansSC.ttf',import.meta.url))
 const hash=(x:Uint8Array)=>createHash('sha256').update(x).digest('hex')
 test('Home real 117 artboard thumbnail matches independently font-loaded CPU export',async()=>{
@@ -23,7 +26,7 @@ test('Home real 117 artboard thumbnail matches independently font-loaded CPU exp
   reference=e.render_region_png(JSON.stringify({pageId:target.pageId,bounds,scale,rasterProfile:doc.rasterProfile??'analytic',nodeIds:[target.nodeId]}))
  }finally{e.free()}
  const ref=decodePngRgba(reference!),alpha=ref.rgba.filter((v,i)=>i%4===3&&v>0).length;expect(alpha).toBeGreaterThan(1000)
- const fetchFont=vi.fn(async(input:RequestInfo|URL)=>{if(!String(input).includes('/fonts/NotoSansSC.ttf'))throw Error('Unexpected '+String(input));return new Response(new Uint8Array(font),{status:200})});vi.stubGlobal('fetch',fetchFont)
+ const fetchFont=vi.fn(async(input:RequestInfo|URL)=>{if(!String(input).includes('/fonts/NotoSansSC.ttf'))throw Error('Unexpected '+String(input));return new Response(new Uint8Array(font),{status:200})});installTestGlobals({fetch:fetchFont})
  try{
   const t=performance.now(),blob=await renderHomeArtboardPreview(doc),png=new Uint8Array(await blob!.arrayBuffer()),out=decodePngRgba(png)
   console.log('HOME_REAL_117',JSON.stringify({sourceSHA:hash(raw),artboard:target.nodeId,page:target.pageId,width:out.width,height:out.height,alpha,reference:hash(ref.rgba),actual:hash(out.rgba),milliseconds:performance.now()-t,fontFetches:fetchFont.mock.calls.length,pngBytes:png.length}))

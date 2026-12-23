@@ -1,6 +1,6 @@
 import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
-import {expect,test,vi} from 'vitest'
+import {beforeEach,expect,test,vi} from 'vitest'
 import {parseDocumentJson} from './document-compact-json'
 import {import_sketch_json,VectorEngine} from './generated/design-kernel/design_kernel'
 import {scene} from './geometry'
@@ -9,12 +9,15 @@ import {renderHistoryPixelDiff} from './history-pixel-diff'
 import {decodePngRgba} from './animation-export'
 import {encodeDocumentBinary,decodeDocumentBinary} from './kernel/binfmt'
 import {blank,node,paint,type DesignDocument} from './model'
+import {installTestGlobals} from './test-dom'
+import {rememberInjectedKernelFont} from './kernel/kernel-resources'
+beforeEach(()=>rememberInjectedKernelFont(undefined))
 const raw=readFileSync(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch',import.meta.url))
 const font=readFileSync(new URL('../public/fonts/NotoSansSC.ttf',import.meta.url))
 const hash=(b:Uint8Array)=>createHash('sha256').update(b).digest('hex')
 test('117 real import synthetic history snapshots production pixel comparison',async()=>{
  const imported=parseDocumentJson(import_sketch_json(raw)).document as DesignDocument
- const before=decodeDocumentBinary(encodeDocumentBinary(imported)),page=before.pages.find(p=>p.name==='117')!
+ const before=decodeDocumentBinary(encodeDocumentBinary(imported)) as DesignDocument,page=before.pages.find(p=>p.name==='117')!
  expect(Object.keys(before.nodes)).toHaveLength(752);expect(page).toBeTruthy()
  const boxes=scene(before,page.id).map(e=>e.bounds)
  const x=Math.min(...boxes.map(b=>b.x)),y=Math.min(...boxes.map(b=>b.y)),width=Math.max(1,Math.max(...boxes.map(b=>b.x+b.width))-x),height=Math.max(1,Math.max(...boxes.map(b=>b.y+b.height))-y)
@@ -28,7 +31,7 @@ test('117 real import synthetic history snapshots production pixel comparison',a
   expect(control.some((v,i)=>i%4===3&&v>0)).toBe(true)
  }finally{e.free()}
  const fetchFont=vi.fn(async(input:RequestInfo|URL)=>{if(!String(input).includes('/fonts/NotoSansSC.ttf'))throw Error('Unexpected asset '+String(input));return new Response(new Uint8Array(font),{status:200,headers:{'content-type':'font/ttf'}})})
- vi.stubGlobal('fetch',fetchFont);try {
+ installTestGlobals({fetch:fetchFont});try {
  const t0=performance.now();const region=await renderDocumentRegionPng(before,page.id,request.bounds,scale)
  expect(region).toBeTruthy();const decoded=decodePngRgba(region!);console.log('HISTORY_117_REGION',JSON.stringify({elapsed:performance.now()-t0,width:decoded.width,height:decoded.height,pngBytes:region!.length,alpha:decoded.rgba.filter((v,i)=>i%4===3&&v>0).length,sha:hash(decoded.rgba)}))
  expect(decoded.rgba.some((v,i)=>i%4===3&&v>0)).toBe(true)
@@ -40,7 +43,7 @@ test('117 real import synthetic history snapshots production pixel comparison',a
 
 test('shape-only history does not request font, while aborted and invalid regions stay inert',async()=>{
  const d=blank('No text');const layer=node('rectangle',0,0,40,40);layer.fills=[paint('#ff0000')];d.nodes[layer.id]=layer;d.pages[0].children=[layer.id]
- const fetchFont=vi.fn(async()=>{throw Error('unexpected font fetch')});vi.stubGlobal('fetch',fetchFont)
+ const fetchFont=vi.fn(async()=>{throw Error('unexpected font fetch')});installTestGlobals({fetch:fetchFont})
  try{
   const bounds={x:0,y:0,width:40,height:40},pageId=d.pages[0].id
   expect(await renderDocumentRegionPng(d,pageId,bounds,1)).toBeTruthy()
@@ -56,7 +59,7 @@ test('font failure is retried and concurrent history sides share the bounded fet
  const bounds={x:0,y:0,width:180,height:60},pageId=d.pages[0].id
  let fail=true
  const fetchFont=vi.fn(async()=>fail?new Response('missing',{status:503}):new Response(new Uint8Array(font),{status:200}))
- vi.stubGlobal('fetch',fetchFont)
+ installTestGlobals({fetch:fetchFont})
  try{
   await expect(renderHistoryPixelDiff({before:d,after:d,pageId,bounds,scale:1})).rejects.toThrow(/503/)
   expect(fetchFont).toHaveBeenCalledTimes(1)
