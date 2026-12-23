@@ -1400,14 +1400,6 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
 
 const PNG_SIG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
-function u32be(v: number): Uint8Array {
-  return new Uint8Array([(v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff])
-}
-
-function u16be(v: number): Uint8Array {
-  return new Uint8Array([(v >>> 8) & 0xff, v & 0xff])
-}
-
 function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
   let total = 0
   for (const p of parts) total += p.byteLength
@@ -1420,17 +1412,33 @@ function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
   return out
 }
 
-function makePngChunk(type: string, data: Uint8Array): Uint8Array {
-  const typeBytes = new Uint8Array([
-    type.charCodeAt(0),
-    type.charCodeAt(1),
-    type.charCodeAt(2),
-    type.charCodeAt(3),
-  ])
-  const crcInput = new Uint8Array(4 + data.byteLength)
-  crcInput.set(typeBytes, 0)
-  crcInput.set(data, 4)
-  return concatBytes([u32be(data.byteLength), typeBytes, data, u32be(crc32(crcInput))])
+function writePngUint32(out: Uint8Array, offset: number, value: number): void {
+  out[offset] = (value >>> 24) & 0xff
+  out[offset + 1] = (value >>> 16) & 0xff
+  out[offset + 2] = (value >>> 8) & 0xff
+  out[offset + 3] = value & 0xff
+}
+
+function writePngUint16(out: Uint8Array, offset: number, value: number): void {
+  out[offset] = (value >>> 8) & 0xff
+  out[offset + 1] = value & 0xff
+}
+
+/** Writes the length and type of a PNG chunk and returns the start of its data. */
+function beginPngChunk(out: Uint8Array, offset: number, type: string, dataLength: number): number {
+  writePngUint32(out, offset, dataLength)
+  out[offset + 4] = type.charCodeAt(0)
+  out[offset + 5] = type.charCodeAt(1)
+  out[offset + 6] = type.charCodeAt(2)
+  out[offset + 7] = type.charCodeAt(3)
+  return offset + 8
+}
+
+/** Computes the chunk CRC over the contiguous type+data bytes already in `out`. */
+function endPngChunk(out: Uint8Array, offset: number, dataLength: number): number {
+  const dataEnd = offset + 8 + dataLength
+  writePngUint32(out, dataEnd, crc32(out.subarray(offset + 4, dataEnd)))
+  return dataEnd + 4
 }
 
 function compressRgbaScanlines(rgba: Uint8Array, width: number, height: number): Uint8Array {
@@ -1451,14 +1459,22 @@ export function encodePngFromRgba(rgba: Uint8Array, width: number, height: numbe
   if (rgba.byteLength !== width * height * 4) {
     throw new Error('RGBA buffer length does not match PNG dimensions')
   }
-  const ihdr = concatBytes([u32be(width), u32be(height), new Uint8Array([8, 6, 0, 0, 0])])
   const idat = compressRgbaScanlines(rgba, width, height)
-  return concatBytes([
-    PNG_SIG,
-    makePngChunk('IHDR', ihdr),
-    makePngChunk('IDAT', idat),
-    makePngChunk('IEND', new Uint8Array(0)),
-  ])
+  const out = new Uint8Array(PNG_SIG.byteLength + 25 + 12 + idat.byteLength + 12)
+  out.set(PNG_SIG, 0)
+  let offset = PNG_SIG.byteLength
+  let dataStart = beginPngChunk(out, offset, 'IHDR', 13)
+  writePngUint32(out, dataStart, width)
+  writePngUint32(out, dataStart + 4, height)
+  out[dataStart + 8] = 8
+  out[dataStart + 9] = 6
+  offset = endPngChunk(out, offset, 13)
+  dataStart = beginPngChunk(out, offset, 'IDAT', idat.byteLength)
+  out.set(idat, dataStart)
+  offset = endPngChunk(out, offset, idat.byteLength)
+  beginPngChunk(out, offset, 'IEND', 0)
+  endPngChunk(out, offset, 0)
+  return out
 }
 
 function paethPredictor(a: number, b: number, c: number): number {
@@ -1509,7 +1525,7 @@ export function decodePngRgba(png: Uint8Array): { width: number; height: number;
   if (width < 1 || height < 1 || !idatChunks.length) throw new Error('Missing PNG image data')
   const bpp = colorType === 6 ? 4 : 3
   const stride = width * bpp
-  const inflated = unzlibSync(concatBytes(idatChunks))
+  const inflated = unzlibSync(idatChunks.length === 1 ? idatChunks[0] : concatBytes(idatChunks))
   if (inflated.byteLength < height * (stride + 1)) throw new Error('Truncated PNG scanlines')
 
   const recon = new Uint8Array(height * stride)
@@ -1567,42 +1583,62 @@ export function encodeAnimatedPng(input: {
   const expectedLen = width * height * 4
   const plays = Math.max(0, Math.min(0x7fffffff, Math.round(input.plays ?? 0)))
 
-  const ihdr = concatBytes([u32be(width), u32be(height), new Uint8Array([8, 6, 0, 0, 0])])
-  const actl = concatBytes([u32be(frames.length), u32be(plays)])
-  const chunks: Uint8Array[] = [
-    PNG_SIG,
-    makePngChunk('IHDR', ihdr),
-    makePngChunk('acTL', actl),
-  ]
-
-  let seq = 0
+  const delayNums = new Int32Array(frames.length)
+  let totalLength = PNG_SIG.byteLength + 25 + 20 + 12
   for (let index = 0; index < frames.length; index++) {
     const frame = frames[index]
     if (frame.rgba.byteLength !== expectedLen) {
       throw new Error(`APNG frame ${index + 1} byte length mismatch`)
     }
-    const delayNum = Math.max(1, Math.min(65535, Math.round(Number.isFinite(frame.delayMs) ? frame.delayMs : 42)))
-    const delayDen = 1000
-    const fctl = concatBytes([
-      u32be(seq++),
-      u32be(width),
-      u32be(height),
-      u32be(0),
-      u32be(0),
-      u16be(delayNum),
-      u16be(delayDen),
-      new Uint8Array([1, 0]), // dispose_op=1 (BACKGROUND), blend_op=0 (SOURCE)
-    ])
-    chunks.push(makePngChunk('fcTL', fctl))
-    const compressed = compressRgbaScanlines(frame.rgba, width, height)
+    delayNums[index] = Math.max(1, Math.min(65535, Math.round(Number.isFinite(frame.delayMs) ? frame.delayMs : 42)))
+  }
+  const compressedFrames: Uint8Array[] = []
+  for (let index = 0; index < frames.length; index++) {
+    const compressed = compressRgbaScanlines(frames[index].rgba, width, height)
+    compressedFrames.push(compressed)
+    totalLength += 38 + (index === 0 ? 12 + compressed.byteLength : 16 + compressed.byteLength)
+  }
+  const out = new Uint8Array(totalLength)
+  out.set(PNG_SIG, 0)
+  let offset = PNG_SIG.byteLength
+  let dataStart = beginPngChunk(out, offset, 'IHDR', 13)
+  writePngUint32(out, dataStart, width)
+  writePngUint32(out, dataStart + 4, height)
+  out[dataStart + 8] = 8
+  out[dataStart + 9] = 6
+  offset = endPngChunk(out, offset, 13)
+  dataStart = beginPngChunk(out, offset, 'acTL', 8)
+  writePngUint32(out, dataStart, frames.length)
+  writePngUint32(out, dataStart + 4, plays)
+  offset = endPngChunk(out, offset, 8)
+
+  let seq = 0
+  for (let index = 0; index < frames.length; index++) {
+    dataStart = beginPngChunk(out, offset, 'fcTL', 26)
+    writePngUint32(out, dataStart, seq++)
+    writePngUint32(out, dataStart + 4, width)
+    writePngUint32(out, dataStart + 8, height)
+    // x_offset, y_offset remain zero.
+    writePngUint16(out, dataStart + 20, delayNums[index])
+    writePngUint16(out, dataStart + 22, 1000)
+    out[dataStart + 24] = 1 // dispose_op=1 (BACKGROUND)
+    out[dataStart + 25] = 0 // blend_op=0 (SOURCE)
+    offset = endPngChunk(out, offset, 26)
+    const compressed = compressedFrames[index]
     if (index === 0) {
-      chunks.push(makePngChunk('IDAT', compressed))
+      dataStart = beginPngChunk(out, offset, 'IDAT', compressed.byteLength)
+      out.set(compressed, dataStart)
+      offset = endPngChunk(out, offset, compressed.byteLength)
     } else {
-      chunks.push(makePngChunk('fdAT', concatBytes([u32be(seq++), compressed])))
+      dataStart = beginPngChunk(out, offset, 'fdAT', 4 + compressed.byteLength)
+      writePngUint32(out, dataStart, seq++)
+      out.set(compressed, dataStart + 4)
+      offset = endPngChunk(out, offset, 4 + compressed.byteLength)
     }
   }
-  chunks.push(makePngChunk('IEND', new Uint8Array(0)))
-  return concatBytes(chunks)
+  beginPngChunk(out, offset, 'IEND', 0)
+  endPngChunk(out, offset, 0)
+  return out
 }
 
 // ---------------------------------------------------------------------------
@@ -1715,16 +1751,41 @@ function quantizeRgbaPalette(frames: readonly RasterAnimationFrame[]): {
   return { palette, hasTransparency }
 }
 
+type PaletteLookup = {
+  nearest: Int16Array
+  touchedKeys: Int32Array
+  touchedCount: number
+}
+
+function createPaletteLookup(): PaletteLookup {
+  return {
+    nearest: new Int16Array(32768).fill(-1),
+    touchedKeys: new Int32Array(32768),
+    touchedCount: 0,
+  }
+}
+
+// The LUT is keyed by 5-bit buckets but the cached answer comes from the full
+// 8-bit channels of the first pixel in that bucket, so every frame must clear
+// only the keys it touched before reusing the shared table.
+function resetPaletteLookup(lookup: PaletteLookup): void {
+  for (let i = 0; i < lookup.touchedCount; i++) {
+    lookup.nearest[lookup.touchedKeys[i]] = -1
+  }
+  lookup.touchedCount = 0
+}
+
 function mapFrameToPalette(
   rgba: Uint8Array,
   palette: Uint8Array,
   opaqueCount: number,
   transparentIndex: number,
   hasTransparency: boolean,
+  lookup: PaletteLookup,
 ): Uint8Array {
   const pixelCount = rgba.byteLength >> 2
   const indices = new Uint8Array(pixelCount)
-  const lut = new Int16Array(32768).fill(-1)
+  const lut = lookup.nearest
 
   for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
     if (hasTransparency && rgba[i + 3] < 128) {
@@ -1751,16 +1812,64 @@ function mapFrameToPalette(
         }
       }
       lut[key] = nearest
+      lookup.touchedKeys[lookup.touchedCount++] = key
     }
     indices[p] = nearest
   }
   return indices
 }
 
+class GrowableByteWriter {
+  private data: Uint8Array
+  private count = 0
+
+  constructor(initialCapacity = 1024) {
+    this.data = new Uint8Array(initialCapacity)
+  }
+
+  get length(): number {
+    return this.count
+  }
+
+  push(byte: number): void {
+    if (this.count === this.data.length) {
+      const next = new Uint8Array(this.data.length * 2)
+      next.set(this.data)
+      this.data = next
+    }
+    this.data[this.count++] = byte & 0xff
+  }
+
+  set(index: number, byte: number): void {
+    this.data[index] = byte & 0xff
+  }
+
+  toUint8Array(): Uint8Array {
+    return this.data.slice(0, this.count)
+  }
+}
+
 function encodeGifLzw(indices: Uint8Array, minCodeSize = 8): Uint8Array {
   const clearCode = 1 << minCodeSize
   const eoiCode = clearCode + 1
-  const outBytes: number[] = []
+  const writer = new GrowableByteWriter()
+  writer.push(minCodeSize)
+  let blockStart = -1
+  let blockLength = 0
+
+  const writeStreamByte = (byte: number) => {
+    if (blockLength === 0) {
+      blockStart = writer.length
+      writer.push(0)
+    }
+    writer.push(byte)
+    blockLength++
+    if (blockLength === 255) {
+      writer.set(blockStart, 255)
+      blockLength = 0
+    }
+  }
+
   let bitBuf = 0
   let bitCount = 0
 
@@ -1768,7 +1877,7 @@ function encodeGifLzw(indices: Uint8Array, minCodeSize = 8): Uint8Array {
     bitBuf |= code << bitCount
     bitCount += width
     while (bitCount >= 8) {
-      outBytes.push(bitBuf & 0xff)
+      writeStreamByte(bitBuf & 0xff)
       bitBuf >>>= 8
       bitCount -= 8
     }
@@ -1806,17 +1915,11 @@ function encodeGifLzw(indices: Uint8Array, minCodeSize = 8): Uint8Array {
     emitCode(prefix, codeSize)
   }
   emitCode(eoiCode, codeSize)
-  if (bitCount > 0) outBytes.push(bitBuf & 0xff)
+  if (bitCount > 0) writeStreamByte(bitBuf & 0xff)
 
-  // Pack LZW bitstream into GIF sub-blocks (<= 255 bytes each) + 0x00 terminator.
-  const subBlocks: number[] = [minCodeSize]
-  for (let offset = 0; offset < outBytes.length; offset += 255) {
-    const chunkLen = Math.min(255, outBytes.length - offset)
-    subBlocks.push(chunkLen)
-    for (let j = 0; j < chunkLen; j++) subBlocks.push(outBytes[offset + j])
-  }
-  subBlocks.push(0x00)
-  return new Uint8Array(subBlocks)
+  if (blockLength > 0) writer.set(blockStart, blockLength)
+  writer.push(0x00)
+  return writer.toUint8Array()
 }
 
 /**
@@ -1848,6 +1951,7 @@ export function encodeAnimatedGif(input: {
   const transparentIndex = 255
   const opaqueCount = hasTransparency ? 255 : 256
   const repeat = Math.max(0, Math.min(65535, Math.round(input.repeat ?? 0)))
+  const paletteLookup = createPaletteLookup()
 
   const parts: Uint8Array[] = []
   // Header "GIF89a"
@@ -1892,7 +1996,8 @@ export function encodeAnimatedGif(input: {
       height & 0xff, (height >> 8) & 0xff,
       0x00,
     ]))
-    const indices = mapFrameToPalette(frame.rgba, palette, opaqueCount, transparentIndex, hasTransparency)
+    const indices = mapFrameToPalette(frame.rgba, palette, opaqueCount, transparentIndex, hasTransparency, paletteLookup)
+    resetPaletteLookup(paletteLookup)
     parts.push(encodeGifLzw(indices, 8))
   }
 

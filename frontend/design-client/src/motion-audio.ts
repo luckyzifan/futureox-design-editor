@@ -62,14 +62,30 @@ export function hasSupportedAudioHeader(format: MotionAudioAsset['format'], head
   return isAdtsSync(head, offset)
 }
 
-async function decodeSource(context: BaseAudioContext, bytes: Uint8Array, format: MotionAudioAsset['format']) {
-  try { return await context.decodeAudioData(new Uint8Array(bytes).buffer) }
+function decodeArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = bytes.buffer
+  if (buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === buffer.byteLength) {
+    return buffer
+  }
+  return new Uint8Array(bytes).buffer
+}
+
+async function decodeSource(
+  context: BaseAudioContext,
+  bytes: Uint8Array,
+  format: MotionAudioAsset['format'],
+  fallbackBytes: () => Uint8Array,
+) {
+  try { return await context.decodeAudioData(decodeArrayBuffer(bytes)) }
   catch (error) {
     const decoder = desktopBridge()?.videoEncode?.decodeAudio
     if (!decoder) throw error
-    const result = await decoder({ format, bytes })
+    // decodeAudioData detaches the buffer it receives; recreate the source only
+    // when the native decode consumed an exact view and failed.
+    const source = bytes.byteLength === 0 ? fallbackBytes() : bytes
+    const result = await decoder({ format, bytes: source })
     if (result.status !== 'ok') throw Error('Host motion audio decoder rejected the source')
-    return context.decodeAudioData(new Uint8Array(result.bytes).buffer)
+    return context.decodeAudioData(decodeArrayBuffer(result.bytes))
   }
 }
 
@@ -77,7 +93,7 @@ function decode(context: BaseAudioContext, asset: MotionAudioAsset) {
   if (asset.data.length > MAX_MOTION_AUDIO_BYTES * 4 / 3) throw Error('Motion audio exceeds the file size limit')
   const bytes = base64ToBytes(asset.data)
   if (!hasSupportedAudioHeader(asset.format, bytes)) throw Error('Unsupported motion audio header')
-  return decodeSource(context, bytes, asset.format)
+  return decodeSource(context, bytes, asset.format, () => base64ToBytes(asset.data))
 }
 
 export async function importMotionAudio(file: File): Promise<MotionAudioAsset> {
@@ -85,12 +101,13 @@ export async function importMotionAudio(file: File): Promise<MotionAudioAsset> {
   if (!format || file.size < 12 || file.size > MAX_MOTION_AUDIO_BYTES) throw Error(`Select an AAC, MPA, MP3, or WAV file up to ${Math.round(MAX_MOTION_AUDIO_BYTES / 1024 / 1024)} MiB`)
   const bytes = new Uint8Array(await file.arrayBuffer())
   if (!hasSupportedAudioHeader(format, bytes)) throw Error('The audio format does not match the file')
+  const data = bytesToBase64(bytes)
   const context = new OfflineAudioContext(2, 1, AUDIO_SAMPLE_RATE)
-  const decoded = await decodeSource(context, bytes, format)
+  const decoded = await decodeSource(context, bytes, format, () => base64ToBytes(data))
   const durationMs = decoded.duration * 1000
   if (durationMs < 1 || durationMs > 600_000 || decoded.length * decoded.numberOfChannels * 4 > MAX_DECODED_AUDIO_BYTES)
     throw Error('Motion audio exceeds the decoded duration or memory budget')
-  return { format, data: bytesToBase64(bytes), durationMs }
+  return { format, data, durationMs }
 }
 
 async function decodeTracks(context: BaseAudioContext, clip: AnimationClip, tracks: MotionAudioTrack[]) {
