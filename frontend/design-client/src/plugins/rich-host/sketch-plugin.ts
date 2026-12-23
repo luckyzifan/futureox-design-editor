@@ -2285,8 +2285,28 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       if (!raw || typeof raw.exportAsync !== 'function') throw new Error('invalid_value: sketch.export requires layer objects')
       return raw
     })
-    const results = objects.map(function (raw) { return raw.exportAsync(settings) })
+    const results = objects.map(function (raw) { return deferredExport(raw.exportAsync(settings)) })
     return Array.isArray(layers) ? Promise.all(results) : results[0]
+  }
+
+  // Sketch hands back a Buffer synchronously for output: false, but PNG, JPG and PDF bytes only
+  // exist once the product CPU worker has rendered them, after this call has returned (#5365).
+  // The pending export therefore resolves to a real Sketch Buffer, and reading it as one
+  // synchronously fails closed instead of embedding "[object Promise]" in a data URL.
+  function deferredExport(pending) {
+    const result = pending.then(function (bytes) {
+      // Export bytes are already admitted by the host-owned transport cap; expose them as a
+      // Buffer view without a second guest allocation or the shim's allocation limit.
+      return bytes instanceof Uint8Array ? Object.setPrototypeOf(bytes, Buffer.prototype) : bytes
+    })
+    Object.defineProperty(result, 'toString', {
+      configurable: true,
+      writable: true,
+      value: function () {
+        throw new Error('unsupported_api: sketch.export does not return a Buffer synchronously in this host; await the returned value before calling Buffer methods')
+      },
+    })
+    return result
   }
 
 
