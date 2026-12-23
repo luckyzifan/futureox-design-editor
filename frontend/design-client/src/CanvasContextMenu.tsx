@@ -16,7 +16,7 @@ import { componentsPage } from './sketch-symbol'
 import { canvasContextItems, clampContextMenu, lockedSelectionIds, moveToPageIndex, pluginsMenuIndex, wholeRowsHeight, type ContextMenuOrigin } from './canvas-menu-model'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { figmaDevMode } from './figma-dev-mode'
-import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { desktopBridge } from './desktop'
 import { realPages } from './fig-document'
 import { pluginLaunchGrant, requestOpenPlugins, requestOpenWidgetCatalog } from './plugins/open-plugins'
@@ -191,6 +191,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const profile = useShortcutProfile()
   const profileMode = useShortcutProfileMode()
   const figma = uiMode === 'figma', empty = origin === 'empty-canvas', figmaDevReadOnly = figma && figmaDevMode()
+  const toggleUiShortcut = shortcutLabel('toggle-ui', { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: profileMode !== 'follow-layout' }) ?? formatShortcutCombo(figma ? 'Mod+\\' : 'Mod+.', shortcutPlatform())
   const primaryBranch = layerPickerOnly ? 'layers' : null
   const flyout = !layerPickerOnly ? branch : null
   const plugins = branch?.name === 'plugins'
@@ -428,7 +429,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           <Check size={13} aria-hidden="true" style={{ visibility: interfaceVisible ? 'visible' : 'hidden', flex: 'none' }} />
           {text.showInterface}
         </span>
-        <kbd>{formatShortcutCombo('Mod+.', shortcutPlatform())}</kbd>
+        <kbd>{toggleUiShortcut}</kbd>
       </button>}
     </>
     const rows = sketchPickerRows(visible, parents)

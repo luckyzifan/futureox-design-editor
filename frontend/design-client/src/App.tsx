@@ -1264,7 +1264,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [uiMode])
   const sketchPause = uiMode === 'sketch' && ready && !showHome && !sourceBrowsing ? !!s.sketchSmartLayoutPaused : null
   useDesktopInterfaceSync({
-    desktop, editor, uiMode, locale,
+    desktop, editor, uiMode, shortcutProfile, locale,
     sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping,
     sketchCommandBar, sketchFrameOrder, sketchPause, librarySwap, libraryEdit, shortcutOverrides,
     snapPixels: !!s.snapPixels, grid: s.grid, rulers: !!s.rulers, showOverview: !!s.showOverview,

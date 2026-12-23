@@ -83,6 +83,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'setFigmaKeyboardLayout',
       'setFigmaPropertyLabels',
       'setShortcutOverrides',
+      'setShortcutProfile',
       'setShortcutRecording',
       'setGuidesLocked',
       'setProgressBar',
@@ -217,6 +218,17 @@ test('Figma keyboard layout updates use the fixed desktop IPC channel', async ()
   assert.deepEqual(calls, [
     ['design-desktop:set-figma-keyboard-layout', 'de-qwertz'],
     ['design-desktop:set-figma-keyboard-layout', 'us-qwerty'],
+  ])
+})
+
+test('shortcut profile updates use the fixed desktop IPC channel', async () => {
+  const { api, calls } = load()
+  for (const profile of ['figma-like', 'sketch-like']) {
+    assert.deepEqual(await api.setShortcutProfile(profile), { status: 'ok' })
+  }
+  assert.deepEqual(calls, [
+    ['design-desktop:set-shortcut-profile', 'figma-like'],
+    ['design-desktop:set-shortcut-profile', 'sketch-like'],
   ])
 })
 

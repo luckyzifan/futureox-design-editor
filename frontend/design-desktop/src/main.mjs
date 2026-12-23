@@ -3,7 +3,7 @@ import { registerWorkspaceReads } from './workspace-reads.mjs'
 import { desktopText, detectSystemLocale, readInterfaceLocale, writeInterfaceLocale } from './native-locale.mjs'
 import { RecentDocumentsStore, recentMenuItemLabel } from './recent-documents.mjs'
 import { applyEditHistoryMenuLabels, applyFigmaMenuState, applySketchMenuState, buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
-import { parseEditHistory, parseFigmaReviewVisibility, parseFigmaViewOptions, parseInterfaceModeUpdate, parseSketchViewOptions, parseSmartLayoutPause, sameEditHistory } from './interface-menu-state.mjs'
+import { parseEditHistory, parseFigmaReviewVisibility, parseFigmaViewOptions, parseInterfaceModeUpdate, parseShortcutProfile, parseSketchViewOptions, parseSmartLayoutPause, sameEditHistory } from './interface-menu-state.mjs'
 import { buildApplicationMenuTemplate, linuxCommandMenu } from './app-menu-template.mjs'
 import { createDesktopPluginHost } from './ipc-plugin-handlers.mjs'
 import { runDesktopSmoke } from './smoke-runner.mjs'
@@ -101,6 +101,7 @@ import {
 import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectHdrDisplay, selectWindowDisplay, watchWindowDisplayFrequency } from './display-policy.mjs'
 import { probeHostDisplay } from './display-probe.mjs'
 import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
+import { hostRustKernelFlagArguments, selectHostRustKernelFlags } from './render-host-flags.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
 import { createAssistantWindow } from './assistant-window.mjs'
@@ -131,6 +132,7 @@ let figmaReview = { comments: true, annotations: true, maskOutlines: false, fram
 let figmaView = { pixelGrid: false, layoutGrids: false, rulers: false, outlines: false, pixelPreview: false }
 let figmaKeyboardLayout = 'us-qwerty'
 let figmaPropertyLabels = false
+let shortcutProfile = 'figma-like'
 let shortcutRecording = false
 let shortcutOverrides = {}
 let guidesLocked = false
@@ -230,6 +232,9 @@ const displayDither = !cpuOnly && selectDisplayDither({
   flag: process.argv.includes('--desktop-display-dither'),
   env: process.env.CORE_DISPLAY_DITHER,
 })
+// Host-owned Rust kernel opt-in flags, forwarded read-only so Settings > Labs
+// reports the same trusted environment the native sidecars inherit.
+const hostRustKernelFlags = selectHostRustKernelFlags(process.env)
 // Host-owned request bound for the native design-render sidecar. It is read only
 // from the trusted host environment: a renderer or document never selects it.
 const nativeRenderTimeoutMs = selectNativeRenderTimeoutMs(process.env.CORE_NATIVE_RENDER_TIMEOUT_MS, { platform: process.platform })
@@ -1100,6 +1105,7 @@ register('set-interface-mode', value => {
     figmaView, figmaReview, editHistory,
   })
   const modeChanged = update.mode !== interfaceMode
+  const profileChanged = update.shortcutProfile !== undefined && update.shortcutProfile !== shortcutProfile
   if (modeChanged) {
     const layout = desktopWindowLayout()
     const constrain = layout && window && !window.isDestroyed()
@@ -1119,14 +1125,23 @@ register('set-interface-mode', value => {
   if (update.figmaView) figmaView = update.figmaView
   if (update.figmaReview) figmaReview = update.figmaReview
   if (update.editHistory) editHistory = update.editHistory
-  if (modeChanged || update.changed) rebuildApplicationMenu()
+  if (update.shortcutProfile !== undefined) shortcutProfile = update.shortcutProfile
+  if (modeChanged || profileChanged || update.changed) rebuildApplicationMenu()
+  return { status: 'ok' }
+}, false)
+register('set-shortcut-profile', value => {
+  const next = parseShortcutProfile(value)
+  if (next !== shortcutProfile) {
+    shortcutProfile = next
+    rebuildApplicationMenu()
+  }
   return { status: 'ok' }
 }, false)
 // The custom menu can request display metadata, never a host action by id.
 register('linux-menu-model', value => {
   if (value !== undefined || process.platform !== 'linux') throw new Error('Invalid menu request')
   const groups = linuxCommandMenu({
-    interfaceMode, interfaceLocale, figmaKeyboardLayout, sketchView, figmaView, figmaPropertyLabels,
+    interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchView, figmaView, figmaPropertyLabels,
     figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause,
     sketchPathAction: sketchPathActionForMenu(true), sketchThumbnailChecked, sketchStackState,
@@ -2781,6 +2796,7 @@ async function buildWindow() {
         ...(gpuPreference === undefined || cpuOnly ? [] : [`--core-gpu-adapter-preference=${gpuPreference}`]),
         ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
         ...(displayDither ? ['--desktop-display-dither'] : []),
+        ...hostRustKernelFlagArguments(hostRustKernelFlags),
         ...displayCapabilityArguments(windowDisplay),
         ...displayFrequencyArgument(windowDisplay),
         ...(tileFrameBudgetMs === undefined ? [] : [`--core-tile-frame-budget-ms=${tileFrameBudgetMs}`]),
@@ -3061,6 +3077,7 @@ async function buildWindow() {
       interfaceMode,
       interfaceLocale,
       figmaKeyboardLayout,
+      shortcutProfile,
       sketchMenu,
       figmaMenu,
       sketchView,

@@ -6,7 +6,7 @@ import { formatAriaKeyShortcuts, formatShortcutCombo, resolveShortcut, shortcutP
 import { allowSketchLayerRename, dormantVariantSet, sketchLayerRenameBlocked } from './sketch-variants'
 import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
-import { getShortcutProfile } from './shortcut-preference'
+import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
 import { SketchIcon, sketchLayerGlyph } from './SketchIcon'
 import { isSketchHotspot } from './sketch-hotspot'
 import { layerExpanded, LayerRowsCache, loweredLayerName, relatedLayerRows, visibleLayerBranch } from './layer-tree'
@@ -1504,6 +1504,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     }
     const command = resolveShortcut(native, {
       profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: 'sketch',
+      profileExplicit: isShortcutProfileExplicit(),
     })?.command
     if (command !== 'zoom-fit' && command !== 'zoom-selection' && command !== 'zoom-top-level-frame') return
     event.preventDefault()
