@@ -1389,7 +1389,8 @@ function renderComposeNode(
 
 function convertCssUnits(css: string, unit: DevCodeUnit, scale: number, remBase: number): string {
   if (unit === 'px' && scale === 1) return css
-  return css.replace(/(-?\d+(?:\.\d+)?)px\b/g, (_, raw) => {
+  return css.replace(/var\(--[A-Za-z_0-9-]+\)|(-?\d+(?:\.\d+)?)px\b/g, (match, raw) => {
+    if (raw === undefined) return match
     const n = Number(raw)
     if (!Number.isFinite(n)) return `${raw}px`
     return formatUnitValue(n, unit, scale, remBase)
@@ -1405,6 +1406,7 @@ export function generateDevCode(document: DesignDocument, options: DevCodeOption
       nodeIds: options.nodeIds,
       syntax: options.platform,
       keepBoxPaint: true,
+      devColorTokens: options.platform === 'css',
     })
     const raw = options.platform === 'scss' ? exported.scss ?? exported.css : exported.css
     return convertCssUnits(raw, webUnit(options.unit), scale, remBase)
