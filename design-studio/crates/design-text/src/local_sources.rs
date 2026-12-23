@@ -19,6 +19,8 @@ use std::{
     },
 };
 
+mod matching;
+
 const MAX_ENTRIES: usize = 4096;
 const MAX_FONTS: usize = 1024;
 const MAX_DEPTH: usize = 4;
