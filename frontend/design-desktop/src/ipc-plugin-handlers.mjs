@@ -74,8 +74,8 @@ export function createDesktopPluginHost({
   let pluginCatalog = null
   let activeUiGrant = null
   let folderInstallQueue = Promise.resolve()
-  const legacySketchRepairAttempted = new Set()
-  const legacySketchRepairInFlight = new Map()
+  const legacyRepairAttempted = new Set()
+  const legacyRepairInFlight = new Map()
   const pluginRuntimeNetwork = createPluginRuntimeNetwork()
   const nativeSessions = new Map()
   const pluginCatalogNetwork = catalogNetwork ?? createPluginRuntimeNetwork({
@@ -280,27 +280,31 @@ export function createDesktopPluginHost({
     await loadDeclaredPlugins()
     return { status: 'ok', source: installed.source, id: installed.id, pluginId: installed.pluginId, name: installed.name }
   }, false)
-  async function maybeRepairLegacySketchGrant(grant) {
+  async function maybeRepairLegacyGrant(grant, source = 'sketch') {
     if (typeof grant !== 'string' || !grant) return null
     const pluginsDir = path.join(getProfileRoot(), 'plugins')
     let candidate
     try {
-      candidate = await pluginDirectoryHost().legacySketchCatalogRepairCandidate(grant, pluginsDir)
+      candidate = source === 'figma'
+        ? await pluginDirectoryHost().legacyFigmaCatalogRepairCandidate(grant, pluginsDir)
+        : await pluginDirectoryHost().legacySketchCatalogRepairCandidate(grant, pluginsDir)
     } catch {
       return null
     }
     if (!candidate) return null
-    const existingFlight = legacySketchRepairInFlight.get(candidate.catalogId)
+    const existingFlight = legacyRepairInFlight.get(candidate.catalogId)
     if (existingFlight) {
       const done = await existingFlight
       if (!done?.plugin) return null
       return pluginDirectoryHost().refreshDeclaredGrantInPlace(grant, done.plugin)
     }
-    if (legacySketchRepairAttempted.has(candidate.catalogId)) return null
-    legacySketchRepairAttempted.add(candidate.catalogId)
+    if (legacyRepairAttempted.has(candidate.catalogId)) return null
+    legacyRepairAttempted.add(candidate.catalogId)
     const work = folderInstallQueue.then(async () => {
       try {
-        const result = await pluginCatalogHost().repairLegacySketchResources({
+        const host = pluginCatalogHost()
+        const repair = source === 'figma' ? host.repairLegacyFigmaBuiltBundle : host.repairLegacySketchResources
+        const result = await repair.call(host, {
           id: candidate.catalogId,
           expectedManifestId: candidate.expectedManifestId,
         })
@@ -311,13 +315,13 @@ export function createDesktopPluginHost({
       }
     })
     folderInstallQueue = work.then(() => undefined, () => undefined)
-    legacySketchRepairInFlight.set(candidate.catalogId, work)
+    legacyRepairInFlight.set(candidate.catalogId, work)
     let result = null
     try {
       result = await work
     } finally {
-      if (legacySketchRepairInFlight.get(candidate.catalogId) === work) {
-        legacySketchRepairInFlight.delete(candidate.catalogId)
+      if (legacyRepairInFlight.get(candidate.catalogId) === work) {
+        legacyRepairInFlight.delete(candidate.catalogId)
       }
     }
     if (!result?.repaired || !result.plugin) return null
@@ -341,14 +345,21 @@ export function createDesktopPluginHost({
   }
   register('plugins-read', async value => {
     record(value, ['grant', 'paths'])
-    const repaired = await maybeRepairLegacySketchGrant(value.grant)
+    const repaired = await maybeRepairLegacyGrant(value.grant)
     let requestedPaths = value.paths
     if (repaired && Array.isArray(repaired.sketchFiles) && repaired.sketchFiles.length > 0 && Array.isArray(value.paths)) {
       const declaredSet = new Set(repaired.sketchFiles)
       const overlapping = value.paths.filter(item => typeof item === 'string' && declaredSet.has(item))
       requestedPaths = overlapping.length > 0 ? overlapping : repaired.sketchFiles.slice(0, 2)
     }
-    const result = await pluginDirectoryHost().read(value.grant, requestedPaths)
+    let result
+    try {
+      result = await pluginDirectoryHost().read(value.grant, requestedPaths)
+    } catch (error) {
+      if ((error?.code !== 'PLUGIN_SOURCE_UNSUPPORTED' && error?.code !== 'PLUGIN_FILE_MISSING') ||
+          !await maybeRepairLegacyGrant(value.grant, 'figma')) throw error
+      result = await pluginDirectoryHost().read(value.grant, requestedPaths)
+    }
     return {
       status: 'ok',
       ...result,

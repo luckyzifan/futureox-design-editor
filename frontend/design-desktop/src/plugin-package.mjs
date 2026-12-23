@@ -20,6 +20,7 @@ import {
   createSketchDebugSourceMapBudget, PLUGIN_SKETCH_DEBUG_SOURCEMAP_FILE_BYTES,
 } from './sketch-debug-sourcemap.mjs'
 import { adaptInstalledSketchCatalogScript } from './sketch-catalog-adaptations.mjs'
+import { readAdaptedFigmaCatalogFile } from './figma-catalog-adaptations.mjs'
 
 export const PLUGIN_MANIFEST_BYTES = 64 * 1024
 export const PLUGIN_FILE_BYTES = 1024 * 1024
@@ -1875,6 +1876,37 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       declared = next
       return enabled
     },
+    async legacyFigmaCatalogRepairCandidate(id, pluginsRoot) {
+      const entry = grants.get(id)
+      if (!entry || entry.kind !== 'folder' || entry.parsed?.sketch || entry.parsed?.native) return null
+      if (typeof pluginsRoot !== 'string' || !pluginsRoot) return null
+      let pluginsDirReal
+      try { pluginsDirReal = await realpath(pluginsRoot) } catch { return null }
+      if (path.dirname(entry.root) !== pluginsDirReal) return null
+      const match = /^catalog-figma-([0-9a-f]{16})$/.exec(path.basename(entry.root))
+      if (!match) return null
+      const required = [entry.parsed.main]
+      if (entry.parsed.uiFiles) required.push(...Object.values(entry.parsed.uiFiles))
+      else if (entry.parsed.ui) required.push(entry.parsed.ui)
+      let missingDeclared = false
+      for (const relative of required) {
+        try {
+          await resolvePackageFile(entry.root, relative, false, false, declaredPluginUiLimitBytes(entry.parsed))
+        } catch (error) {
+          if (error?.code === 'PLUGIN_FILE_MISSING') {
+            missingDeclared = true
+            break
+          }
+          return null
+        }
+      }
+      if (!missingDeclared) return null
+      return {
+        catalogId: `figma:${match[1]}`,
+        expectedManifestId: entry.parsed.id,
+        root: entry.root,
+      }
+    },
     async legacySketchCatalogRepairCandidate(id, pluginsRoot) {
       const entry = grants.get(id)
       if (!entry || entry.kind !== 'folder' || !entry.parsed?.sketch) return null
@@ -1975,11 +2007,16 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
         } else {
           const folderReal = await resolvedRoot()
           const uiLimit = declaredPluginUiLimitBytes(entry.parsed)
-          files[relative] = relative === entry.parsed.main
-            ? await readPluginEntry(folderReal, relative, true)
-            : relative.endsWith('.html')
-              ? await readPluginUiEntry(folderReal, relative, uiLimit)
-              : await readResolvedPackageFile(folderReal, relative, false, false, uiLimit)
+          const adapted = await readAdaptedFigmaCatalogFile(entry, folderReal, relative)
+          if (adapted !== null) {
+            files[relative] = adapted
+          } else {
+            files[relative] = relative === entry.parsed.main
+              ? await readPluginEntry(folderReal, relative, true)
+              : relative.endsWith('.html')
+                ? await readPluginUiEntry(folderReal, relative, uiLimit)
+                : await readResolvedPackageFile(folderReal, relative, false, false, uiLimit)
+          }
         }
       }
       if (grants.get(id) !== entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
