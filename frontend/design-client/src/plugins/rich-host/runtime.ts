@@ -585,24 +585,34 @@ export class PluginController {
   get editorType(): PluginEditorType { return pluginEditorType(this.modeValue) }
   /** Sections from the latest codegen generate event. */
   get codegen(): readonly PluginCodegenOutput[] { return this.session ? this.session.codegenOutputs : this.released?.codegen ?? [] }
-  /** Manifest-declared codegenPreferences entries; only actions get host entry points. */
+  /** Manifest-declared preferences, including actions and select entries. */
   get codegenPreferences(): readonly PluginCodegenPreference[] { return this.declaredCodegenPreferences }
   get codegenUnitOption() { return this.session ? this.session.codegenUnitOption : this.released?.codegenUnitOption }
+  get codegenSelectOptions() { return this.session?.codegenSelectOptions ?? [] }
+  get codegenCustomSettings() { return this.session?.codegenCustomSettings ?? {} }
   get codegenUnit() { return this.session ? this.session.codegenUnit : this.released?.codegenUnit ?? 'PIXEL' }
   /** Ask the plugin's generate handler for code sections for the current selection.
    * Resolves false when nothing is selected or the plugin has no runnable context. */
-  async requestCodegen(unit?: PluginCodegenUnit): Promise<boolean> {
+  async requestCodegen(unit?: PluginCodegenUnit, select?: { propertyName: string; value: string }): Promise<boolean> {
     const session = this.session
     if ((session?.launchMode ?? this.modeValue) !== 'codegen')
       throw new PluginApiError('unsupported_codegen', 'Codegen events only run in codegen mode')
+    if (select !== undefined && session && !session.closed) {
+      const pref = session.codegenSelectOptions.find(option => option.propertyName === select.propertyName)
+      // Reject an invalid host selection before dispatch; a rejected input must
+      // not tear down an otherwise healthy plugin or change its previous value.
+      if (!pref || !pref.options.some(option => option.value === select.value))
+        throw new PluginApiError('invalid_value', 'This codegen preference value is not available')
+    }
     for (let round = 0; round < PLUGIN_LIMITS.codegenRefreshRounds; round++) {
       if (!this.context || !session || session.closed) return false
       let generated = false
       const pending = this.dispatch(() => {
         if (!this.context || !session || session.closed) return
-        // Change the chosen unit inside the serialized plugin turn so an async
+        // Change the chosen preferences inside the serialized plugin turn so an async
         // generate callback cannot read a newer preference than its event.
         if (round === 0 && unit !== undefined) session.chooseCodegenUnit(unit)
+        if (round === 0 && select !== undefined) session.chooseCodegenSelect(select.propertyName, select.value)
         generated = session.codegenTarget() !== null
         return generated ? 'globalThis.__deliverPluginCodegen()' : undefined
       })
