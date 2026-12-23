@@ -266,7 +266,11 @@ async fn prune(connection: &mut SqliteConnection, config: &Config, timestamp: i6
         .execute(&mut *connection)
         .await
         .map_err(db)?;
-    sqlx::query("DELETE FROM automation_audit WHERE id NOT IN(SELECT id FROM automation_audit ORDER BY id DESC LIMIT ?)").bind(config.max_audit_entries).execute(&mut *connection).await.map_err(db)?;
+    sqlx::query("DELETE FROM automation_audit WHERE id < (SELECT id FROM automation_audit ORDER BY id DESC LIMIT 1 OFFSET ?)")
+        .bind(config.max_audit_entries.saturating_sub(1))
+        .execute(&mut *connection)
+        .await
+        .map_err(db)?;
     sqlx::query("DELETE FROM automation_tasks WHERE status IN('completed','failed','cancelled','interrupted') AND updated_at<?").bind(cutoff).execute(&mut *connection).await.map_err(db)?;
     Ok(())
 }
@@ -482,12 +486,7 @@ pub(crate) async fn dispatch(store: &WorkspaceStore, method: &str, params: &RawV
                     }
                 }
             }
-            sqlx::query("INSERT INTO automation_tasks(id,method,document_id,session,revision,status,code,duration_ms,scope,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,status=excluded.status,code=excluded.code,duration_ms=excluded.duration_ms,updated_at=excluded.updated_at").bind(&input.id).bind(&input.method).bind(&input.document_id).bind(input.session).bind(input.revision).bind(&input.status).bind(&input.code).bind(input.duration_ms).bind(&input.scope).bind(timestamp).bind(timestamp).execute(&mut *tx).await.map_err(db)?;
-            let row = sqlx::query("SELECT * FROM automation_tasks WHERE id=?")
-                .bind(&input.id)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db)?;
+            let row = sqlx::query("INSERT INTO automation_tasks(id,method,document_id,session,revision,status,code,duration_ms,scope,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,status=excluded.status,code=excluded.code,duration_ms=excluded.duration_ms,updated_at=excluded.updated_at RETURNING *").bind(&input.id).bind(&input.method).bind(&input.document_id).bind(input.session).bind(input.revision).bind(&input.status).bind(&input.code).bind(input.duration_ms).bind(&input.scope).bind(timestamp).bind(timestamp).fetch_one(&mut *tx).await.map_err(db)?;
             let task = task_row(&row)?;
             tx.commit().await.map_err(db)?;
             Ok(json!({"task":task}))

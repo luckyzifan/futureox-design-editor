@@ -333,8 +333,13 @@ function isSimpleClipFrame(node: DesignDocument['nodes'][string] | undefined): b
 function paddedEntry(document: DesignDocument, entry: SceneEntry): Bounds {
   const n = document.nodes[entry.id]
   const scale = Math.max(Math.hypot(entry.matrix[0], entry.matrix[1]), Math.hypot(entry.matrix[2], entry.matrix[3]))
-  const pad = n ? Math.max(0, ...n.strokes.filter(s => s.visible).map(s => s.width * 4),
-    ...n.effects.filter(f => f.visible).map(f => f.radius * 3 + Math.abs(f.spread || 0) + Math.abs(f.x || 0) + Math.abs(f.y || 0))) * scale + 2 : 2
+  let pad = 0
+  if (n) {
+    for (const stroke of n.strokes) if (stroke.visible) pad = Math.max(pad, stroke.width * 4)
+    for (const effect of n.effects) if (effect.visible) pad = Math.max(pad,
+      effect.radius * 3 + Math.abs(effect.spread || 0) + Math.abs(effect.x || 0) + Math.abs(effect.y || 0))
+    pad = pad * scale + 2
+  } else pad = 2
   return { x: entry.bounds.x - pad, y: entry.bounds.y - pad, width: entry.bounds.width + pad * 2, height: entry.bounds.height + pad * 2 }
 }
 
@@ -871,13 +876,22 @@ export function interactionOffsets(plan: InteractionPlan, current: DesignDocumen
   if (!changed && Object.keys(current.nodes).length !== Object.keys(source.nodes).length) return null
   const moved = new Set(plan.ids), offsets = new Map<string, { x: number; y: number }>(
     changed ? plan.ids.filter(id => Object.hasOwn(source.nodes, id)).map(id => [id, { x: 0, y: 0 }]) : [])
-  for (const [id, node] of changed ? [...changed].map(id => [id, current.nodes[id]] as const) : Object.entries(current.nodes)) {
+  const visit = (id: string, node: DesignDocument['nodes'][string] | undefined): boolean => {
     const old = source.nodes[id]
-    if (!old || !node) return null
+    if (!old || !node) return false
     if (node !== old && (!moved.has(id) || Object.keys(node).length !== Object.keys(old).length ||
       Object.keys(node).some(key => key !== 'transform' && node[key as keyof typeof node] !== old[key as keyof typeof old]) ||
-      node.transform.slice(0, 4).some((v, i) => v !== old.transform[i]))) return null
+      node.transform.slice(0, 4).some((v, i) => v !== old.transform[i]))) return false
     if (moved.has(id)) offsets.set(id, { x: node.transform[4] - old.transform[4], y: node.transform[5] - old.transform[5] })
+    return true
+  }
+  if (changed) {
+    for (const id of changed) if (!visit(id, current.nodes[id])) return null
+  } else {
+    for (const id in current.nodes) {
+      if (!Object.hasOwn(current.nodes, id)) continue
+      if (!visit(id, current.nodes[id])) return null
+    }
   }
   return offsets
 }
@@ -896,11 +910,20 @@ export function interactionTransformsOnly(plan: InteractionPlan, current: Design
   const changed = documentTransitionNodeIds(source, current) ?? relatedPoseNodeIds(source, current)
   if (!changed && Object.keys(current.nodes).length !== Object.keys(source.nodes).length) return false
   const moved = new Set(plan.ids)
-  for (const [id, node] of changed ? [...changed].map(id => [id, current.nodes[id]] as const) : Object.entries(current.nodes)) {
+  const visit = (id: string, node: DesignDocument['nodes'][string] | undefined): boolean => {
     const old = source.nodes[id]
     if (!old || !node) return false
     if (node !== old && (!moved.has(id) || Object.keys(node).length !== Object.keys(old).length ||
         Object.keys(node).some(key => key !== 'transform' && node[key as keyof typeof node] !== old[key as keyof typeof old]))) return false
+    return true
+  }
+  if (changed) {
+    for (const id of changed) if (!visit(id, current.nodes[id])) return false
+  } else {
+    for (const id in current.nodes) {
+      if (!Object.hasOwn(current.nodes, id)) continue
+      if (!visit(id, current.nodes[id])) return false
+    }
   }
   return true
 }

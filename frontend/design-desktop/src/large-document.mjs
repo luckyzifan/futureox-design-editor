@@ -225,7 +225,7 @@ export class LargeDocumentHost {
         (value.offset===0 && (!Array.isArray(result.pages)||result.pages.some(p=>!Array.isArray(p)||typeof p[0]!=='string'||typeof p[1]!=='string'||!integer(p[2]))))) throw Error('Invalid opening view response')
     const checkImage=(image,side,limit)=>{
       if (!image||!integer(image.index)||image.index>=result.total||typeof image.png!=='string'||image.png.length>limit) throw Error('Invalid material thumbnail')
-      const b=Buffer.from(image.png,'base64')
+      const b=Buffer.from(image.png.slice(0,32),'base64')
       if (b.length<24||b.readUInt32BE(0)!==0x89504e47||b.readUInt32BE(4)!==0x0d0a1a0a||
           b.toString('ascii',12,16)!=='IHDR'||![b.readUInt32BE(16),b.readUInt32BE(20)].every(n=>n>=1&&n<=side)||b.readUInt32BE(16)*b.readUInt32BE(20)>384*384) throw Error('Invalid material PNG')
     }
@@ -355,7 +355,7 @@ export class LargeDocumentHost {
         image.width !== Math.min(side,Math.ceil(bounds.width*image.scale)) ||
         image.height !== Math.min(side,Math.ceil(bounds.height*image.scale)) ||
         typeof image.png !== 'string' || image.png.length > 360000) throw Error('Invalid source preview')
-    const bytes = Buffer.from(image.png,'base64')
+    const bytes = Buffer.from(image.png.slice(0,32),'base64')
     if (bytes.length < 24 || bytes.readUInt32BE(0) !== 0x89504e47 || bytes.readUInt32BE(4) !== 0x0d0a1a0a ||
         bytes.toString('ascii',12,16) !== 'IHDR' || bytes.readUInt32BE(16) !== image.width || bytes.readUInt32BE(20) !== image.height) throw Error('Invalid source preview PNG')
     return {status:'ok',phase:'ready',...(scoped?{bounds}:{}),width:image.width,height:image.height,scale:image.scale,png:image.png}

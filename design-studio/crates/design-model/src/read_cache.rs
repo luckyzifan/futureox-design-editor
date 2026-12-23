@@ -14,12 +14,23 @@ use std::{
     hash::{BuildHasher, Hash},
     sync::{
         Arc,
-        atomic::{AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
 const MAX_FREQ: u8 = 3;
 const EMPTY_SLOT: u32 = u32::MAX;
+const HIT_SHARDS: usize = 8;
+#[repr(align(128))]
+struct PaddedAtomicU64(AtomicU64);
+static NEXT_HIT_SHARD: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static HIT_SHARD: usize = NEXT_HIT_SHARD.fetch_add(1, Ordering::Relaxed) % HIT_SHARDS;
+}
+#[inline]
+fn hit_shard() -> usize {
+    HIT_SHARD.with(|shard| *shard)
+}
 
 struct Entry<K, V> {
     key: K,
@@ -51,7 +62,7 @@ pub struct ReadCache<K, V> {
     order: VecDeque<u32>,
     len: usize,
     bytes: usize,
-    hits: AtomicU64,
+    hits: [PaddedAtomicU64; HIT_SHARDS],
     limit: usize,
     capacity: usize,
 }
@@ -66,7 +77,7 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
             order: VecDeque::new(),
             len: 0,
             bytes: 0,
-            hits: AtomicU64::new(0),
+            hits: std::array::from_fn(|_| PaddedAtomicU64(AtomicU64::new(0))),
             limit,
             capacity,
         }
@@ -173,7 +184,7 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
         let slot_idx = self.find_slot(key, hash)?;
         let entry = self.slots[slot_idx].as_ref().expect("located cache slot");
         entry.touch();
-        self.hits.fetch_add(1, Ordering::Relaxed);
+        self.hits[hit_shard()].0.fetch_add(1, Ordering::Relaxed);
         Some(entry.value.clone())
     }
 
@@ -183,7 +194,7 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
         if let Some(slot_idx) = self.find_slot(&key, hash) {
             let entry = self.slots[slot_idx].as_ref().expect("located cache slot");
             entry.touch();
-            self.hits.fetch_add(1, Ordering::Relaxed);
+            self.hits[hit_shard()].0.fetch_add(1, Ordering::Relaxed);
             return entry.value.clone();
         }
         let value = Arc::new(value);
@@ -236,7 +247,7 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
 
     pub fn stats(&self) -> serde_json::Value {
         serde_json::json!({
-            "hits": self.hits.load(Ordering::Relaxed),
+            "hits": self.hits.iter().map(|hit| hit.0.load(Ordering::Relaxed)).sum::<u64>(),
             "entries": self.len,
             "bytes": self.bytes,
             "limit": self.limit

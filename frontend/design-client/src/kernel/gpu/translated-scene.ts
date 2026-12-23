@@ -61,16 +61,27 @@ export function previewTranslationDelta(scene: GpuScene, id: string, transform: 
  * second filter and cannot reproduce coverage at the new sample locations.
  * Clipped geometry, replay recipes, derived mutations and camera changes also
  * retain ordinary kernel compilation. */
+function hasUnsupportedSceneNode(nodes: GpuScene['nodes']): boolean {
+  for (const id in nodes) {
+    if (!Object.hasOwn(nodes, id)) continue
+    const n = nodes[id]!
+    if (n.captureReplay || n.textureReplay || n.backdropOutputBox || n.shadowOutputBox || n.childrenInputBox || n.postCompositeBox || hasDeviceSpaceFilterPlan(n)) return true
+  }
+  return false
+}
+
 export function translatePreviewScene(scene: GpuScene, before: DesignDocument, after: DesignDocument): GpuScene | null {
   if (scene.softwareRaster || scene.rootInputBox || (scene.shadowSpreadPaths && Object.keys(scene.shadowSpreadPaths).length > 0) || before.animations?.length || after.id !== before.id ||
       Object.keys(before).length !== Object.keys(after).length ||
       documentNodeCount(before.nodes) !== documentNodeCount(after.nodes) ||
       Object.keys(after).some(k => k !== 'nodes' && !equalValue(after[k as keyof DesignDocument], before[k as keyof DesignDocument])) ||
-      Object.values(scene.nodes).some(n => n.captureReplay || n.textureReplay || n.backdropOutputBox || n.shadowOutputBox || n.childrenInputBox || n.postCompositeBox || hasDeviceSpaceFilterPlan(n))) return null
+      hasUnsupportedSceneNode(scene.nodes)) return null
   const offsets = new Map<string, [number, number]>()
   const index = sceneIndex(scene), parents = index.parents
   const changed = new Set<string>(), affectedParents = new Set<string>(), nested = new Set<string>()
-  for (const [id, n] of Object.entries(after.nodes)) {
+  for (const id in after.nodes) {
+    if (!Object.hasOwn(after.nodes, id)) continue
+    const n = after.nodes[id]!
     const previous = before.nodes[id]
     if (!previous) return null
     if (n === previous || equalValue(n, previous)) continue
@@ -118,7 +129,7 @@ export function translatePreviewOffsets(scene: GpuScene, offsets: Map<string, [n
   affectedParents: Set<string>, nested: Set<string>, targetNodes?: GpuScene['nodes']): GpuScene | null {
   // Moving one prefix can change a stationary downstream backdrop's consumed
   // region. Only a fresh native compile can reissue its painter certificate.
-  if (scene.rootInputBox || (scene.shadowSpreadPaths && Object.keys(scene.shadowSpreadPaths).length > 0) || Object.values(scene.nodes).some(node => node.backdropOutputBox || node.shadowOutputBox || node.childrenInputBox || node.postCompositeBox || hasDeviceSpaceFilterPlan(node))) return null
+  if (scene.rootInputBox || (scene.shadowSpreadPaths && Object.keys(scene.shadowSpreadPaths).length > 0) || hasUnsupportedSceneNode(scene.nodes)) return null
   // Validate the whole batch before writing a reusable node table. Do not
   // round a fractional pointer delta: the fallback recompiles its real pose.
   // Also reject a fractional phase inherited from an older preview source.

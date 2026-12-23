@@ -87,8 +87,9 @@ export async function writeDesignClipboard(clipboard, ClipboardItem, nativeImage
   if (value.svg) { types['image/svg+xml'] = value.svg; types['text/html'] = value.svg }
   if (value.image) {
     const bytes = pngBytes(value.image, nativeImage)
-    types[PNG] = new Blob([bytes], { type: 'image/png' })
-    types['image/png'] = new Blob([bytes], { type: 'image/png' })
+    const blob = new Blob([bytes], { type: 'image/png' })
+    types[PNG] = blob
+    types['image/png'] = blob
   }
   if (!Object.keys(types).length) throw new Error('Invalid clipboard content')
   await clipboard.write([new ClipboardItem(types)])

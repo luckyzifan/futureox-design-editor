@@ -23,6 +23,13 @@ const mesh = `#version 300 es
 precision highp float;layout(location=0) in vec2 point;layout(std140) uniform Params {vec4 u[64];};void main(){gl_Position=vec4((point-u[1].xy)/u[0].zw*2.-1.,0.,1.);}`
 const white = `#version 300 es
 precision highp float;out vec4 color;void main(){color=vec4(1);}`
+const RGBA8_UNIT = Float32Array.from({ length: 256 }, (_, value) => value / 255)
+function rgba8Unit(values: Uint8Array): Float32Array {
+  const out = new Float32Array(values.length)
+  for (let index = 0; index < values.length; index++) out[index] = RGBA8_UNIT[values[index]]
+  return out
+}
+
 export class WebGlDriver implements Driver {
   private softwareRaster = false
   readonly name = 'webgl2' as const
@@ -417,7 +424,7 @@ export class WebGlDriver implements Driver {
   uploadRgba8(bytes: Uint8Array, width: number, height: number) {
     if (this.managed)
       return this.uploadLinear(
-        Float32Array.from(bytes, (v) => v / 255),
+        rgba8Unit(bytes),
         width,
         height,
       )
@@ -458,7 +465,7 @@ export class WebGlDriver implements Driver {
         y,
         width,
         height,
-        Float32Array.from(bytes, (v) => v / 255),
+        rgba8Unit(bytes),
       )
       return
     }
@@ -788,7 +795,7 @@ export class WebGlDriver implements Driver {
     const values=floating?new Float32Array(count):new Uint8Array(count)
     gl.readPixels(0,0,source.width,source.height,gl.RGBA,floating?gl.FLOAT:gl.UNSIGNED_BYTE,values)
     const error=gl.getError();if(error!==gl.NO_ERROR)throw Error(`读取精确效果表面失败 0x${error.toString(16)}`)
-    return values instanceof Float32Array?values:Float32Array.from(values,v=>v/255)
+    return values instanceof Float32Array?values:rgba8Unit(values)
   }
   async checkpoint() {
     this.gl.finish()

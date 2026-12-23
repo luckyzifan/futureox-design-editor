@@ -2457,7 +2457,7 @@ fn write_export(
                 cancel,
                 progress: Some(progress),
             };
-            let mut writer = BufWriter::new(output);
+            let mut writer = BufWriter::with_capacity(256 * 1024, output);
             s.state.changes[0]
                 .export(&mut file, &mut writer, s.parts[0].base_bytes)
                 .map_err(issue)?;

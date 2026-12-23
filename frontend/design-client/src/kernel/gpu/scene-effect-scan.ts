@@ -54,6 +54,7 @@ export function sceneEffectScan(scene: GpuScene, checkMaskedBitmap: boolean): Sc
     maxShadowScaledRadius = 0, maxBoxEffectScaledRadius = 0
   const paths: PathMesh[] = []
   for (const id in nodes) {
+    if (!Object.hasOwn(nodes, id)) continue
     const n = nodes[id]!
     if (inspectMasks && !maskedImageGroup && n.maskId)
       maskedImageGroup = n.children.some(childId => nodes[childId]?.fills.some(fill => fill.visible && fill.kind === 'image'))

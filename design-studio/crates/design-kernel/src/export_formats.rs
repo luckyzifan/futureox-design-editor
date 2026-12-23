@@ -167,7 +167,7 @@ pub fn transcode_with_full_options(
                         w,
                         h,
                         &profile,
-                        rgba.chunks_exact(4).any(|p| p[3] != 255),
+                        !crate::native_accel::rgba8_is_fully_opaque(&rgba),
                     )?;
                 }
             }

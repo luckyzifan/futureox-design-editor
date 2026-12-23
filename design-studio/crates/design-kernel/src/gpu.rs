@@ -1126,12 +1126,13 @@ fn parallel_root_map<T: Send + 'static, F: Fn(&Document, &str) -> T + Send + Syn
         let doc_owned = shared_doc.clone();
         let slots_ref = Arc::clone(&slots);
         let evaluate = Arc::new(evaluate);
-        pool.execute_indexed(chunks, Arc::clone(&cancel), move |index, _cancel| {
+        pool.execute_indexed(chunks, Arc::clone(&cancel), move |index, cancel_flag| {
             let roots = &doc_owned.pages[page_index].children;
             let start = index * chunk;
             let end = (start + chunk).min(roots.len());
             let mut local = Vec::with_capacity(end - start);
             for id in &roots[start..end] {
+                if cancel_flag.load(std::sync::atomic::Ordering::Acquire) { break; }
                 local.push(evaluate(&doc_owned, id));
             }
             if let Ok(mut guard) = slots_ref.lock() {

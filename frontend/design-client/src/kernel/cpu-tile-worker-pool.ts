@@ -194,6 +194,12 @@ export class CpuTileWorkerPool {
   private rampOptions?: KernelOptions
   private rampStopped = false
   private warmingDocument?: DesignDocument
+  private pendingSerialization?: {
+    document: DesignDocument
+    serializeDocument: CpuTileBatchRequest['serializeDocument']
+    resolveLocalFonts?: CpuTileBatchRequest['resolveLocalFonts']
+    promise: Promise<{ serialized: string; localFonts: string | undefined }>
+  }
   private disposed = false
 
   constructor({
@@ -479,6 +485,7 @@ export class CpuTileWorkerPool {
     this.rampOptions = undefined
     this.rampStopped = false
     this.warmingDocument = undefined
+    this.pendingSerialization = undefined
     this.documentSnapshot = undefined
     this.serializedDocument = undefined
     this.serializedLocalFonts = undefined
@@ -498,6 +505,7 @@ export class CpuTileWorkerPool {
     this.rampOptions = undefined
     this.rampStopped = false
     this.warmingDocument = undefined
+    this.pendingSerialization = undefined
     this.activeGeneration += 1
     const rejectBatch = this.activeBatchReject
     this.activeBatchReject = undefined
@@ -531,6 +539,33 @@ export class CpuTileWorkerPool {
     this.reset(new Error('渲染器已关闭'))
   }
 
+  private serializeForWorkers(
+    request: Pick<CpuTileBatchRequest, 'document' | 'serializeDocument' | 'resolveLocalFonts'>,
+  ): Promise<{ serialized: string; localFonts: string | undefined }> {
+    const pending = this.pendingSerialization
+    if (pending && pending.document === request.document &&
+        pending.serializeDocument === request.serializeDocument &&
+        pending.resolveLocalFonts === request.resolveLocalFonts) return pending.promise
+    const promise = (async () => {
+      const serialized = await request.serializeDocument(request.document)
+      const localFonts = request.resolveLocalFonts
+        ? await request.resolveLocalFonts(serialized, request.document)
+        : undefined
+      return { serialized, localFonts }
+    })()
+    this.pendingSerialization = {
+      document: request.document,
+      serializeDocument: request.serializeDocument,
+      resolveLocalFonts: request.resolveLocalFonts,
+      promise,
+    }
+    const clear = () => {
+      if (this.pendingSerialization?.promise === promise) this.pendingSerialization = undefined
+    }
+    promise.then(clear, clear)
+    return promise
+  }
+
   /** Warm the full host-capped pool in the background after the warm primary
    * worker already rendered the current document's first frame. No batch is
    * dispatched here; later multi-tile pans reuse the warmed workers. */
@@ -549,15 +584,14 @@ export class CpuTileWorkerPool {
         this.clearRampTimer()
         this.retireWarmupSlots()
         this.firstBatchCompletedRevision = 0
-        const serialized = await request.serializeDocument(request.document)
-        const localFonts = request.resolveLocalFonts
-          ? await request.resolveLocalFonts(serialized, request.document)
-          : undefined
+        const { serialized, localFonts } = await this.serializeForWorkers(request)
         if (this.warmingDocument !== request.document || this.activeBatchReject || !this.isGenerationCurrent(generation)) return
-        this.documentSnapshot = request.document
-        this.documentRevision += 1
-        this.serializedDocument = serialized
-        this.serializedLocalFonts = localFonts
+        if (this.documentSnapshot !== request.document || this.serializedDocument === undefined) {
+          this.documentSnapshot = request.document
+          this.documentRevision += 1
+          this.serializedDocument = serialized
+          this.serializedLocalFonts = localFonts
+        }
       }
       if (this.warmingDocument !== request.document || this.activeBatchReject || !this.isGenerationCurrent(generation)) return
       this.firstBatchCompletedRevision = this.documentRevision
@@ -610,16 +644,15 @@ export class CpuTileWorkerPool {
     let serializeMs = 0
     if (documentChanged) {
       const serializeStart = performance.now()
-      const serialized = await request.serializeDocument(request.document)
-      const localFonts = request.resolveLocalFonts
-        ? await request.resolveLocalFonts(serialized, request.document)
-        : undefined
+      const { serialized, localFonts } = await this.serializeForWorkers(request)
       serializeMs = performance.now() - serializeStart
       if (!isCurrent()) throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
-      this.documentSnapshot = request.document
-      this.documentRevision += 1
-      this.serializedDocument = serialized
-      this.serializedLocalFonts = localFonts
+      if (this.documentSnapshot !== request.document || this.serializedDocument === undefined) {
+        this.documentSnapshot = request.document
+        this.documentRevision += 1
+        this.serializedDocument = serialized
+        this.serializedLocalFonts = localFonts
+      }
     }
 
     const revision = this.documentRevision

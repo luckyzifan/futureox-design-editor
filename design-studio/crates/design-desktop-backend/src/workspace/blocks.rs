@@ -12,7 +12,7 @@ const HEADER: usize = 16;
 const THRESHOLD: usize = 1024 * 1024;
 const MIN_BLOCK: usize = 64 * 1024;
 const MAX_BLOCK: usize = 256 * 1024;
-const READ_BATCH: i64 = 8;
+const READ_BATCH: i64 = 16;
 
 // A rolling Gear boundary resynchronizes after variable-length edits. It
 // selects cuts only. Every block still has a full content digest and every

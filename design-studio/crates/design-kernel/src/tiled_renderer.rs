@@ -1519,13 +1519,20 @@ impl TiledRenderer {
                         if let Ok(mut guard) = slots.lock() {
                             guard[index] = Some(outcome);
                         }
-                        arrived.1.notify_one();
+                        // Publish under the arrival lock so a caller that
+                        // re-checks ready slots before waiting cannot miss a
+                        // tile stored just before its wait.
+                        {
+                            let _guard = arrived.0.lock().expect("worker arrival lock");
+                            arrived.1.notify_one();
+                        }
                     }
                 });
             }
             let (lock, cvar) = &*arrived;
+            let cancellable = crate::render_cancellation::is_cancellable();
             loop {
-                if crate::render_cancellation::checkpoint().is_err() {
+                if cancellable && crate::render_cancellation::checkpoint().is_err() {
                     cancel.store(true, Ordering::Release);
                     stopped = true;
                 }
@@ -1547,8 +1554,6 @@ impl TiledRenderer {
                         }
                     }
                 }
-                // Do not hold the arrival lock while taking the slot lock.
-                // A worker stores a tile, then drops its arrival guard.
                 let arrived_count = *lock.lock().expect("worker arrival lock");
                 if arrived_count == worker_count {
                     break;
@@ -1566,10 +1571,26 @@ impl TiledRenderer {
                     drop(guard);
                     continue;
                 }
-                let (guard, _) = cvar
-                    .wait_timeout(guard, Duration::from_millis(2))
-                    .expect("worker arrival wait");
-                drop(guard);
+                // Re-check under the arrival lock before sleeping. Workers store
+                // their slot, then acquire this lock before notify_one.
+                if slots
+                    .lock()
+                    .expect("tile slot")
+                    .iter()
+                    .any(|slot| slot.is_some())
+                {
+                    drop(guard);
+                    continue;
+                }
+                if cancellable {
+                    let (guard, _) = cvar
+                        .wait_timeout(guard, Duration::from_millis(2))
+                        .expect("worker arrival wait");
+                    drop(guard);
+                } else {
+                    let guard = cvar.wait(guard).expect("worker arrival wait");
+                    drop(guard);
+                }
             }
         });
         if cancel.load(Ordering::Acquire) {

@@ -500,8 +500,11 @@ impl Catalog {
                     let fonts_clone = fonts.clone();
                     let cancel = Arc::new(AtomicBool::new(false));
                     let failed = Arc::new(AtomicBool::new(false));
-                    let computed =
-                        Arc::new(std::sync::Mutex::new(vec![None::<[f64; 4]>; unknown.len()]));
+                    let computed = Arc::new(
+                        (0..unknown.len())
+                            .map(|_| std::sync::OnceLock::<[f64; 4]>::new())
+                            .collect::<Vec<_>>(),
+                    );
                     let ids_ref = Arc::clone(&root_ids);
                     let failed_ref = Arc::clone(&failed);
                     let computed_ref = Arc::clone(&computed);
@@ -515,9 +518,7 @@ impl Catalog {
                                 camera,
                             ) {
                                 Some(bounds) => {
-                                    if let Ok(mut guard) = computed_ref.lock() {
-                                        guard[slot] = Some(bounds);
-                                    }
+                                    let _ = computed_ref[slot].set(bounds);
                                 }
                                 None => {
                                     failed_ref.store(true, std::sync::atomic::Ordering::Release);
@@ -530,13 +531,12 @@ impl Catalog {
                     {
                         return None;
                     }
-                    let computed = match Arc::try_unwrap(computed) {
-                        Ok(mutex) => mutex.into_inner().unwrap_or_else(|e| e.into_inner()),
-                        Err(shared) => shared
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .drain(..)
+                    let computed: Vec<Option<[f64; 4]>> = match Arc::try_unwrap(computed) {
+                        Ok(slots) => slots
+                            .into_iter()
+                            .map(std::sync::OnceLock::into_inner)
                             .collect(),
+                        Err(shared) => shared.iter().map(|slot| slot.get().copied()).collect(),
                     };
                     for (idx, bounds) in unknown.into_iter().zip(computed) {
                         results[idx] = Some(bounds?);

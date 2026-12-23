@@ -73,6 +73,10 @@ export class NativePreparation {
    if(message.fatal){this.close(Error(message.fatal));return}
    const pending=this.pending.get(message.id);if(!pending)return
    if(Object.hasOwn(message,'progress')){
+    if(pending.timer!==undefined){
+     clearTimeout(pending.timer)
+     pending.timer=setTimeout(()=>this.close(Error('Native preparation timed out')),120000)
+    }
     const progress=message.progress
     if(pending.diagnostic && Number.isInteger(progress?.boundaryCode) && progress.boundaryCode>=8 && progress.boundaryCode<=12){
      const fields={...pending.diagnostic,phase:5,backendCode:2,boundaryCode:progress.boundaryCode}
@@ -104,8 +108,9 @@ export class NativePreparation {
   const id=this.sequence+1
   // A string root has no compactable fields. Avoid cloning a payload that
   // cannot fit even with no envelope, preserving normal codec error replies.
+  let stringBytes=0
   if(request.method==='serialize'&&request.args.length===1&&typeof request.args[0]==='string'){
-   try{jsonStringBytes(request.args[0],DOCUMENT_BYTE_LIMIT)}
+   try{stringBytes=jsonStringBytes(request.args[0],DOCUMENT_BYTE_LIMIT)}
    catch(error){this.sequence=id;return Promise.resolve({id,error:error.message})}
   }
   const input=request.diagnostics
@@ -116,7 +121,9 @@ export class NativePreparation {
   try{
    // Count the complete posted envelope, including ID and diagnostic flag,
    // before serializing or cloning, across every preparation/codec session.
-   const bytes=assertDocumentSerialization(message,DOCUMENT_TRANSFER_BYTES)
+   const bytes=stringBytes>0
+    ?assertDocumentSerialization({...message,args:[null]},DOCUMENT_TRANSFER_BYTES-stringBytes+4)-4+stringBytes
+    :assertDocumentSerialization(message,DOCUMENT_TRANSFER_BYTES)
    release=this.admission.reserve(bytes)
   }catch(error){return Promise.reject(error)}
   this.reservations.add(release)

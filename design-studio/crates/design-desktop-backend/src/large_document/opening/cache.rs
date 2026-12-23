@@ -51,7 +51,7 @@ pub(super) fn read(path: &Path) -> Option<(Catalog, Vec<(usize, String)>, Vec<(u
     if !meta.is_file() || meta.len() > LIMIT || meta.len() < 72 {
         return None;
     }
-    let mut b = Vec::new();
+    let mut b = Vec::with_capacity(meta.len() as usize);
     fs::File::open(path)
         .ok()?
         .take(LIMIT + 1)

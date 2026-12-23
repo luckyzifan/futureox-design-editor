@@ -23,8 +23,12 @@ export class TranslationPatchSession {
     this.latest=Object.fromEntries(ids.map(id=>[id,[...document.nodes[id].transform] as Matrix]))
   }
   static create(scene:GpuScene,document:DesignDocument,ids:readonly string[], exact = false):TranslationPatchSession|null {
-    if(!ids.length||ids.length>MAX_LIVE_SELECTION||new Set(ids).size!==ids.length||scene.softwareRaster||document.animations?.length||
-      Object.values(scene.nodes).some(n=>n.captureReplay||n.textureReplay||hasDeviceSpaceFilterPlan(n)))return null
+    if(!ids.length||ids.length>MAX_LIVE_SELECTION||new Set(ids).size!==ids.length||scene.softwareRaster||document.animations?.length)return null
+    for(const id in scene.nodes){
+      if(!Object.hasOwn(scene.nodes,id))continue
+      const n=scene.nodes[id]!
+      if(n.captureReplay||n.textureReplay||hasDeviceSpaceFilterPlan(n))return null
+    }
     const index=sceneIndex(scene),parents=index.parents
     const constraintsStable=(id:string)=>{
       const node=document.nodes[id],constraint=node?.constraints,parentId=parents.get(id)

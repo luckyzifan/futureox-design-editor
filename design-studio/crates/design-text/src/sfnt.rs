@@ -405,13 +405,10 @@ fn unicode_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<Strin
     if !unicode {
         return None;
     }
-    let mut units = Vec::with_capacity(raw.len() / 2);
-    let mut index = 0;
-    while index + 1 < raw.len() {
-        units.push(u16::from_be_bytes([raw[index], raw[index + 1]]));
-        index += 2;
-    }
-    String::from_utf16(&units).ok()
+    let units = raw
+        .chunks_exact(2)
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]));
+    char::decode_utf16(units).collect::<Result<String, _>>().ok()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -468,11 +465,16 @@ fn name_table_records(table: &[u8]) -> Option<Vec<NameTableRecord>> {
         let Some(raw) = storage.get(offset..end) else {
             break;
         };
+        let needed = matches!(name_id, 1 | 2 | 6 | 16 | 17);
         records.push(NameTableRecord {
             language,
             name_id,
-            unicode: unicode_name_string(platform, encoding, raw),
-            mac_roman: mac_roman_name_string(platform, encoding, raw),
+            unicode: needed
+                .then(|| unicode_name_string(platform, encoding, raw))
+                .flatten(),
+            mac_roman: needed
+                .then(|| mac_roman_name_string(platform, encoding, raw))
+                .flatten(),
         });
     }
     Some(records)

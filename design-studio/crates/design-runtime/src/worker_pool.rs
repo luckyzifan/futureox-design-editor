@@ -283,8 +283,9 @@ impl WorkerPool {
         // avoids touching `done_lock` when all helpers have already finished.
         if batch.active_helpers.0.load(Ordering::Acquire) != 0 {
             let (done_lock, done_cvar) = &batch.done_state;
+            let cancellable = crate::render_cancellation::is_cancellable();
             loop {
-                if crate::render_cancellation::checkpoint().is_err() {
+                if cancellable && crate::render_cancellation::checkpoint().is_err() {
                     cancel.store(true, Ordering::Release);
                 }
                 if batch.active_helpers.0.load(Ordering::Acquire) == 0 {
@@ -294,10 +295,17 @@ impl WorkerPool {
                 if batch.active_helpers.0.load(Ordering::Acquire) == 0 {
                     break;
                 }
-                let (guard, _) = done_cvar
-                    .wait_timeout(guard, Duration::from_millis(2))
-                    .unwrap_or_else(|e| e.into_inner());
-                drop(guard);
+                if cancellable {
+                    let (guard, _) = done_cvar
+                        .wait_timeout(guard, Duration::from_millis(2))
+                        .unwrap_or_else(|e| e.into_inner());
+                    drop(guard);
+                } else {
+                    let guard = done_cvar
+                        .wait(guard)
+                        .unwrap_or_else(|e| e.into_inner());
+                    drop(guard);
+                }
             }
         }
 
