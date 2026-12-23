@@ -13,6 +13,7 @@ import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { HomeEntry,HomeListCursor,HomeSource } from './local-home-source'
 import { specificationText } from './specifications'
 import { homeTemplates } from './home-templates'
+import { figmaTemplateSectionLabels, figmaTemplateSummaries } from './figma-templates'
 import {
   createHomeFolder, defaultHomeSortDirection, deleteHomeFolder, homeFileFormat, homeUsesFinderReveal,
   loadHomeOrganization, moveHomeEntries, nextHomeSelection, removeHomeEntries, renameHomeFolder, restoreHomeFolder, saveHomeOrganization, toggleHomeStar,
@@ -94,12 +95,12 @@ export function clampFloatingMenuPosition(input: {
   return { left, top, ...(needsScroll ? { maxHeight: availableHeight } : {}) }
 }
 
-export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],onOpenLibrary,onManageLibraries,onResume,onContinue,onNew,onNewSpecification,onOpenFile,onDropFiles,onCreateTemplate,onSettings}: {
+export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],onOpenLibrary,onManageLibraries,onResume,onContinue,onNew,onNewSpecification,onOpenFile,onDropFiles,onCreateTemplate,onSaveTemplate,onSettings}: {
  source:HomeSource;ready:boolean;busy?:boolean;startupError?:string;importError?:string;currentName:string;chooseLayout?:boolean
  libraries?:readonly HomeLibraryEntry[]
  onOpenLibrary?:(id:string)=>Promise<boolean>|void;onManageLibraries?:()=>void
  onResume:()=>void;onContinue?:(recentId?:string)=>Promise<boolean>;onNew:()=>Promise<boolean>;onNewSpecification?:()=>Promise<boolean>
- onCreateTemplate?:(id:string)=>Promise<boolean>;onOpenFile:()=>Promise<boolean|'pending'>;onDropFiles?:(files:File[])=>Promise<boolean|'pending'>|void;onSettings:()=>void
+ onCreateTemplate?:(id:string)=>Promise<boolean>;onSaveTemplate?:(name:string)=>Promise<boolean>;onOpenFile:()=>Promise<boolean|'pending'>;onDropFiles?:(files:File[])=>Promise<boolean|'pending'>|void;onSettings:()=>void
 }) {
  const { locale, uiMode } = useInterfacePreferences()
  const homeMeta = useLocalHomeMeta()
@@ -122,6 +123,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const [folderRenaming,setFolderRenaming]=useState<{id:string;name:string}|null>(null)
  const [folderUndo,setFolderUndo]=useState<{folder:HomeFolder;membership:Record<string,string>}|null>(null)
  const [confirmTrash,setConfirmTrash]=useState<{kind:'empty'}|{kind:'purge';id:string}|{kind:'purge-selected';ids:string[]}|{kind:'folder';id:string}|null>(null)
+ const [templateName,setTemplateName]=useState(''),[templateVersion,setTemplateVersion]=useState(0)
  const folderCommit=useRef(false),folderRenameCommit=useRef(false)
  const confirmTrashReturn=useRef<HTMLElement|null>(null)
  const [previews,setPreviews]=useState<Record<string,string>>({})
@@ -503,6 +505,9 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const activeFolder=organization.folders.find(folder=>folder.id===folderId)
  const searchNeedle=query.trim().toLocaleLowerCase()
  const filteredTemplates=homeTemplates.filter(template=>template.name.toLocaleLowerCase().includes(searchNeedle)||text[templateLabel(template.id)].toLocaleLowerCase().includes(searchNeedle))
+ const templateSectionLabels=figmaTemplateSectionLabels(locale)
+ // eslint-disable-next-line react-hooks/exhaustive-deps
+ const templateSummaries=useMemo(()=>figmaTemplateSummaries(locale).filter(item=>!searchNeedle||item.name.toLocaleLowerCase().includes(searchNeedle)||item.description.toLocaleLowerCase().includes(searchNeedle)),[locale,searchNeedle,templateVersion])
  const mergedLibraries = useMemo<HomeLibraryEntry[]>(() => {
   const byKey = new Map<string, HomeLibraryEntry>()
   for (const record of persistedLibraries) {
@@ -718,7 +723,14 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    {(error||importError)&&<p role="alert" className="local-home-error">{shown(error||importError||'')}</p>}{notice&&<p role="status" className="local-home-notice">{shown(notice)}{folderUndo&&<button type="button" className="local-home-undo" data-home-command="undo-folder-delete" onClick={undoFolderDelete}>{text.homeUndo}</button>}</p>}
    {!ready&&<p className="activity-line" role={startupError?"alert":"status"}>{shown(startupError||"正在读取本机设计…")} {shown("文档操作暂不可用，仍可调整本机设置。")}{!startupError&&<span className="activity-track" aria-hidden="true"><i/></span>}</p>}
    {showSearch&&<div className="local-home-filter"><label><Search size={16}/><input ref={search} aria-label={text.searchRecentDesigns} placeholder={text.searchDesignNames} value={query} onChange={e=>setQuery(e.target.value)}/></label>{showFiles&&<><button type="button" disabled={loading||disabled} onClick={()=>void (section==='trash'&&(source.listDeletedPage??source.listDeleted??source.listTrash)?reloadDeleted():refresh())}>{text.refresh}</button><AppSelect<'all'|'fd'|'fig'|'sketch'> ariaLabel={text.homeFormatFilter} value={format} onChange={setFormat} minMenuWidth={120} options={[{value:'all',label:text.homeFormatAll},{value:'fd',label:'.fd'},{value:'fig',label:'.fig'},{value:'sketch',label:'.sketch'}]}/><div role="group" aria-label={text.fileDisplay}><button type="button" aria-label={text.gridDisplay} aria-pressed={layout==='grid'} onClick={()=>setLayout('grid')}><Grid2X2 size={17}/></button><button type="button" aria-label={text.listDisplay} aria-pressed={layout==='list'} onClick={()=>setLayout('list')}><List size={17}/></button></div><div role="group" className="local-home-sort" aria-label={text.sortDesigns}><button type="button" aria-pressed={sort==='updated'} onClick={()=>chooseSort('updated')}>{text.sortByUpdated}</button><button type="button" aria-pressed={sort==='name'} onClick={()=>chooseSort('name')}>{text.sortByName}</button><button type="button" data-home-sort-direction={direction} aria-pressed={direction==='asc'} onClick={()=>setDirection(value=>value==='asc'?'desc':'asc')}>{direction==='asc'?text.homeSortAscending:text.homeSortDescending}</button></div></>}</div>}
-   {section==='templates'&&<div className="local-home-templates" aria-label={text.homeTemplates}>{filteredTemplates.length?filteredTemplates.map(template=><button key={template.id} type="button" data-home-template={template.id} disabled={disabled||!onCreateTemplate} onClick={()=>void run(()=>onCreateTemplate!(template.id))}><span className="local-home-placeholder" aria-hidden="true"><LayoutTemplate size={28}/></span><span className="local-home-file-meta"><strong>{text[templateLabel(template.id)]}</strong><small>{'sizes' in template?template.sizes.join(' · '):`${template.width} × ${template.height}`}</small></span></button>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}</div>}
+   {section==='templates'&&<>
+    <div className="local-home-templates" aria-label={text.homeTemplates}>{filteredTemplates.length?filteredTemplates.map(template=><button key={template.id} type="button" data-home-template={template.id} disabled={disabled||!onCreateTemplate} onClick={()=>void run(()=>onCreateTemplate!(template.id))}><span className="local-home-placeholder" aria-hidden="true"><LayoutTemplate size={28}/></span><span className="local-home-file-meta"><strong>{text[templateLabel(template.id)]}</strong><small>{'sizes' in template?template.sizes.join(' · '):`${template.width} × ${template.height}`}</small></span></button>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}</div>
+    {onSaveTemplate&&<form className="local-home-template-save" onSubmit={event=>{event.preventDefault();if(disabled||working||!templateName.trim())return;void onSaveTemplate(templateName).then(ok=>{if(ok){setTemplateName('');setNotice(templateSectionLabels.saved);setTemplateVersion(value=>value+1)}})}}><input aria-label={templateSectionLabels.saveName} placeholder={templateSectionLabels.saveName} value={templateName} disabled={disabled||working} onChange={event=>setTemplateName(event.target.value)}/><button type="submit" disabled={disabled||working||!templateName.trim()}>{templateSectionLabels.save}</button></form>}
+    {templateSummaries.length>0&&<section className="figma-template-library" data-testid="figma-template-library" aria-label={templateSectionLabels.library}>
+      <h3>{templateSectionLabels.library}</h3>
+      <div className="local-home-templates">{templateSummaries.map(item=><button key={item.id} type="button" data-home-template={item.id} data-template-category={item.category} disabled={disabled||!onCreateTemplate} onClick={()=>void run(()=>onCreateTemplate!(item.id))}><span className="local-home-placeholder" aria-hidden="true"><LayoutTemplate size={28}/></span><span className="local-home-file-meta"><strong>{item.name}</strong><small>{item.description}</small></span></button>)}</div>
+    </section>}
+   </>}
    {section==='libraries'&&<div className="local-home-libraries" aria-label={text.homeLibraries}>
     {onManageLibraries&&<div className="local-home-library-toolbar"><button type="button" data-home-library-action="manage-all" disabled={disabled} onClick={onManageLibraries}>{text.homeManageLibraries}</button></div>}
     {!mergedLibraries.length?<p className="local-home-empty">{text.homeLibrariesEmpty}</p>:filteredLibraries.length?filteredLibraries.map(library=><div className="local-home-folder" key={library.id} data-home-library-id={library.id}>

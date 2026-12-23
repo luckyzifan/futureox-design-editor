@@ -54,6 +54,7 @@ function CanvasScrollbarsImpl({ editor, entries, view, size, onPanGestureChange,
           e.preventDefault(); e.currentTarget.focus({ preventScroll: true }); editor.hoverLayer(null, 'canvas')
           const camera = editor.flushPendingView()
           const axis = canvasScrollAxis(horizontal ? bounds.x : bounds.y, horizontal ? bounds.width : bounds.height, camera[key], camera.zoom, horizontal ? size.width : size.height)
+          if (!axis.scrollable) { action.block(ActionReason.notReady); return }
           if (!(e.target as Element).closest('.canvas-scrollbar-thumb')) {
             const r = e.currentTarget.getBoundingClientRect(), at = horizontal ? e.clientX - r.left : e.clientY - r.top
             const direction = at < axis.offset ? 1 : -1
@@ -82,6 +83,7 @@ function CanvasScrollbarsImpl({ editor, entries, view, size, onPanGestureChange,
         }}
         onKeyDown={e => {
           if (editor.interactionActive) return
+          if (!axis.scrollable) return
           const negative = horizontal ? 'ArrowLeft' : 'ArrowUp', positive = horizontal ? 'ArrowRight' : 'ArrowDown'
           if (![negative, positive, 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) return
           const action = utilityAction(editor, CanvasAction.scrollbar, ActionSource.keyboard)
@@ -92,7 +94,11 @@ function CanvasScrollbarsImpl({ editor, entries, view, size, onPanGestureChange,
           editor.set({ view: { ...camera, [key]: value } })
           action.finish(value !== camera[key], { motionObserved: value !== camera[key] })
         }}>
-        <div className="canvas-scrollbar-thumb" style={{ transform: thumbTransform }} />
+        <div className="canvas-scrollbar-thumb" style={{ transform: thumbTransform }}>
+          <span className="canvas-scrollbar-thumb-fill" style={horizontal
+            ? { width: `${axis.thumb}px`, transform: `scaleX(${1 / axis.thumb})` }
+            : { height: `${axis.thumb}px`, transform: `scaleY(${1 / axis.thumb})` }} />
+        </div>
       </div>
     })}
   </div>

@@ -97,6 +97,7 @@ import { explicitVariableModeLabel } from './LayerVariableModes'
 import { kernelSvgPaths } from './kernel/picking'
 import { commitPendingEdits, hasPendingEdits } from './pending-edits'
 import { DraftInput } from './DraftInput'
+import { AppSelect } from './AppSelect'
 import { layerSelection } from './layer-selection'
 import { selectionFamilyIds } from './selection-hierarchy'
 import { layerDropPlan, layerDropPosition, orderedLayerRoots, orderedLayerRootsForTarget, pageMoveRoots, type LayerDropPosition } from './layer-drop'
@@ -1537,16 +1538,22 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
           onClick={collapseAllLayers}><ChevronsDownUp size={14}/></button>
         {sections.length > 0 && <label className="sketch-section-jump" title={locale === 'en' ? 'Go to Section…' : '转到分区…'}>
           <List size={15} aria-hidden />
-          <select aria-label={locale === 'en' ? 'Go to Section…' : '转到分区…'} value="" disabled={s.busy}
-            onChange={event => {
-              const nodeId = event.target.value
+          <AppSelect
+            ariaLabel={locale === 'en' ? 'Go to Section…' : '转到分区…'}
+            value=""
+            disabled={s.busy}
+            placeholder={locale === 'en' ? 'Go to Section…' : '转到分区…'}
+            minMenuWidth={180}
+            options={[
+              { value: '', label: locale === 'en' ? 'Go to Section…' : '转到分区…', disabled: true },
+              ...sections.map(item => ({ value: item.id, label: item.name })),
+            ]}
+            onChange={nodeId => {
               if (!nodeId || !commitPendingEdits(editor)) return
               setSearch(''); setTypeFilters(new Set())
               void dispatchEditorCommand(editor, 'jump-to-node', { nodeId })
-            }}>
-            <option value="" disabled>{locale === 'en' ? 'Go to Section…' : '转到分区…'}</option>
-            {sections.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
+            }}
+          />
         </label>}
       </div>}
       {uiMode === 'figma' && <div className="layer-heading">
@@ -1566,15 +1573,21 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         </div>}
         {tab === 'layers' && sections.length > 0 && <label className="sketch-section-jump" title={locale === 'en' ? 'Go to Section…' : '转到分区…'}>
           <List size={14} aria-hidden />
-          <select aria-label={locale === 'en' ? 'Go to Section…' : '转到分区…'} value="" disabled={s.busy}
-            onChange={event => {
-              const nodeId = event.target.value
+          <AppSelect
+            ariaLabel={locale === 'en' ? 'Go to Section…' : '转到分区…'}
+            value=""
+            disabled={s.busy}
+            placeholder={locale === 'en' ? 'Go to Section…' : '转到分区…'}
+            minMenuWidth={180}
+            options={[
+              { value: '', label: locale === 'en' ? 'Go to Section…' : '转到分区…', disabled: true },
+              ...sections.map(item => ({ value: item.id, label: item.name })),
+            ]}
+            onChange={nodeId => {
               if (!nodeId || !commitPendingEdits(editor)) return
               void dispatchEditorCommand(editor, 'jump-to-node', { nodeId })
-            }}>
-            <option value="" disabled>{locale === 'en' ? 'Go to Section…' : '转到分区…'}</option>
-            {sections.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
+            }}
+          />
         </label>}
         {tab === 'layers' && <button type="button" ref={searchToggle} aria-label={text.searchLayers}
           title={text.searchLayers} aria-expanded={findOpen} onClick={() => {
@@ -1749,7 +1762,20 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                       if (next && (!expand || next.depth > depth)) choose(next.id, false, false, true)
                     }
                   }
-                  if (e.key === 'F2') { if (devMode) return; e.preventDefault(); e.stopPropagation(); if (selected && s.selection.length > 1) void dispatchEditorCommand(editor, 'rename'); else if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id) }
+                  if (e.key === 'F2') { if (devMode) return; e.preventDefault(); e.stopPropagation(); if (selected && s.selection.length > 1) void dispatchEditorCommand(editor, 'rename'); else if (commitPendingEdits(editor) && (uiMode !== 'sketch' || allowSketchLayerRename(editor,[id]))) setRenaming(id) }
+                  if (uiMode === 'figma' && plainKey && e.key === 'Enter' && n.children.length && selected && s.selection.length === 1) {
+                    e.preventDefault(); e.stopPropagation()
+                    const childIds = n.children.filter(childId => !!s.doc.nodes[childId])
+                    if (!e.repeat && childIds.length && commitPendingEdits(editor)) {
+                      editor.select(childIds)
+                      editor.requestReveal(editor.state.selection)
+                      selectionAnchor.current = id
+                      setFocused(childIds[0])
+                      if (!expanded && !layerQuery.trim() && !activeTypeFilters) setLayerExpanded(id, true)
+                      requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-testid="layer-${childIds[0]}"]`)?.focus())
+                    }
+                    return
+                  }
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
                     e.stopPropagation()

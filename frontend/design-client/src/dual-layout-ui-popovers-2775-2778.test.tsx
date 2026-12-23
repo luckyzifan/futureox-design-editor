@@ -481,9 +481,11 @@ describe('#2776 Inspector, Typography, Effects, Multi-Selection, Sidebar & Expor
         <Inspector editor={editor} />
       </PendingEditContext.Provider>,
     )
-    const figmaShadowBlend = mount.querySelector<HTMLSelectElement>('select[aria-label="效果混合模式"]')!
+    const figmaShadowBlend = mount.querySelector<HTMLButtonElement>('button[aria-label="效果混合模式"]')!
     expect(figmaShadowBlend).not.toBeNull()
-    const optionTexts = [...figmaShadowBlend.options].map(o => o.textContent)
+    await act(async () => figmaShadowBlend.click())
+    const optionTexts = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"][aria-label="效果混合模式"] [role="option"]')]
+      .map(o => o.textContent)
     expect(optionTexts).toContain('正常')
     expect(optionTexts).toContain('正片叠底')
     expect(optionTexts).not.toContain('normal')
@@ -582,7 +584,8 @@ describe('#2776 Inspector, Typography, Effects, Multi-Selection, Sidebar & Expor
         <Layers editor={editor} showPages={false} />
       </PendingEditContext.Provider>,
     )
-    expect(mount.querySelector('select[aria-label="Go to Section…"]')).not.toBeNull()
+    expect(mount.querySelector('button[aria-label="Go to Section…"]')).not.toBeNull()
+    expect(mount.querySelector('select[aria-label="Go to Section…"]')).toBeNull()
   })
 })
 

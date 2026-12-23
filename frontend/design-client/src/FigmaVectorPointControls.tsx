@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import type { Editor } from './engine'
-import type { CurveMode, DesignNode, Network } from './model'
+import type { CurveMode, DesignNode, Network, Stroke, StrokeMarker } from './model'
+import { AppSelect } from './AppSelect'
 import { applyEditableNetwork, editablePointNetwork } from './editable-network'
 import { editablePointCorners, pointNetworkPatch, setEditablePointCorners } from './vector-point-corners'
 import { changeCurveModes, explicitCurveMode } from './pen-geometry'
@@ -8,6 +9,22 @@ import { MixedNumberField } from './MixedNumberField'
 import { UnitNumberField } from './UnitNumberField'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
+
+const CAPS: readonly { value: Stroke['cap']; zh: string; en: string }[] = [
+  { value: 'butt', zh: '平头', en: 'Flat' },
+  { value: 'square', zh: '方头', en: 'Square' },
+  { value: 'round', zh: '圆头', en: 'Round' },
+]
+const MARKERS: readonly { value: StrokeMarker; zh: string; en: string }[] = [
+  { value: 'none', zh: '无', en: 'None' },
+  { value: 'arrow', zh: '箭头', en: 'Arrow' },
+  { value: 'triangle', zh: '三角', en: 'Triangle' },
+  { value: 'reversed-triangle', zh: '反向三角', en: 'Reversed triangle' },
+  { value: 'circle', zh: '圆形', en: 'Circle' },
+  { value: 'diamond', zh: '菱形', en: 'Diamond' },
+  { value: 'square', zh: '方形', en: 'Square' },
+  { value: 'bar', zh: '横线', en: 'Bar' },
+]
 
 const modes: { mode: CurveMode; zh: string; en: string }[] = [
   { mode: 'straight', zh: '拐角', en: 'Corner' },
@@ -31,8 +48,8 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
   const { editingVertex, editingVertices } = editor.state
   const ids = editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : []
   const points = network.vertices.filter(point => ids.includes(point.id))
-  const enabled = editor.topSelection()[0] === node.id && !editor.state.busy && !editor.interactionActive
-    && editor.state.tool === 'vector'
+  const activeVectorTool = editor.state.tool === 'vector' || editor.state.tool === 'pen' || editor.state.tool === 'bend'
+  const enabled = editor.topSelection()[0] === node.id && !editor.state.busy && !editor.interactionActive && activeVectorTool
   // Sharp rectangle anchors and closed straight contour anchors expose
   // per-vertex corner radii for both single and bulk multi-anchor edits.
   const corners = points.length > 0 ? editablePointCorners(node, network, points.map(point => point.id)) : undefined
@@ -45,14 +62,14 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
   const session = editor.sessionGeneration
   const radiusLabel = en ? 'Radius' : '顶点圆角'
   const applyCornerRadius = (value: number) => {
-    if (!corners?.length || !firstCorner || !enabled || editor.sessionGeneration !== session || editor.state.tool !== 'vector') return
+    if (!corners?.length || !firstCorner || !enabled || editor.sessionGeneration !== session || !activeVectorTool) return
     editor.update([node.id], draft => {
       setEditablePointCorners(draft, corners, firstCorner.kind === 'rectangle' ? value : value / cornerScale)
     }, '修改顶点圆角')
   }
   function edit(label: string, applyEdit: (net: Network) => Network | undefined) {
     if (!enabled || editor.state.doc.nodes[node.id] !== node || editor.sessionGeneration !== session ||
-        editor.state.tool !== 'vector' || editor.topSelection()[0] !== node.id) return
+        !activeVectorTool || editor.topSelection()[0] !== node.id) return
     const next = applyEdit(structuredClone(network!))
     // Keep existing per-point corner radii when the anchor mode changes.
     // applyEditableNetwork deletes vectorGeometry, taking every radius with it.
@@ -62,11 +79,64 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
       else Object.assign(draft, patch)
     }, label)
   }
+  const xValues = points.map(point => point.x * styleScale)
+  const yValues = points.map(point => point.y * styleScale)
+  const sharedAxis = (values: number[]) => values.length > 0 && values.every(value => Math.abs(value - values[0]) <= 1e-6) ? values[0] : undefined
+  const sharedX = sharedAxis(xValues)
+  const sharedY = sharedAxis(yValues)
+  const movePoints = (axis: 'x' | 'y', displayValue: number) => {
+    const nextValue = displayValue / styleScale
+    if (!Number.isFinite(nextValue)) return
+    edit('移动矢量锚点', net => {
+      let changed = false
+      for (const vertex of net.vertices) {
+        if (!ids.includes(vertex.id)) continue
+        const delta = nextValue - vertex[axis]
+        if (Math.abs(delta) <= 1e-9) continue
+        vertex[axis] = nextValue
+        changed = true
+        for (const edge of net.edges) {
+          if (edge.from === vertex.id && edge.c1) edge.c1[axis] += delta
+          if (edge.to === vertex.id && edge.c2) edge.c2[axis] += delta
+        }
+      }
+      return changed ? net : undefined
+    })
+  }
+  const endpointRoles = new Set<'start' | 'end'>()
+  for (const point of points) {
+    const incident = network.edges.filter(edge => edge.from === point.id || edge.to === point.id)
+    if (incident.length !== 1) continue
+    const edge = incident[0]
+    if (edge.from === edge.to) continue
+    endpointRoles.add(edge.from === point.id ? 'start' : 'end')
+  }
+  const primaryStroke = node.strokes[0]
+  const updateStroke = (label: string, fn: (stroke: Stroke) => void) => {
+    if (!enabled || !primaryStroke || editor.state.doc.nodes[node.id] !== node || editor.sessionGeneration !== session ||
+        editor.topSelection()[0] !== node.id) return
+    editor.update([node.id], draft => {
+      const stroke = draft.strokes[0]
+      if (stroke) fn(stroke)
+    }, label)
+  }
   return <section className="vector-point-controls" data-testid="vector-point-controls" data-property-section="vector-anchors">
     <h3>{en ? 'Vector anchors' : '矢量锚点'}</h3>
     {points.length === 0 ? <p className="vector-point-empty">{en ? 'Select an anchor' : '选择一个锚点'}</p>
       : points.length > 1 ? <p className="vector-point-empty">{en ? `${points.length} anchors selected` : `已选择 ${points.length} 个锚点`}</p>
       : null}
+    {points.length > 0 && <div className="vector-point-coordinates">
+      {sharedX !== undefined ? <UnitNumberField historyLabel="锚点 X" diagnosticFamily={2} unit="length" unitScale={styleScale}
+        label={en ? 'Anchor X' : '锚点 X'} value={sharedX / styleScale} min={-1e6} max={1e6}
+        onChange={value => movePoints('x', value * styleScale)} /> : <MixedNumberField historyLabel="锚点 X" diagnosticFamily={2} unit="length"
+        label={en ? 'Anchor X' : '锚点 X'} value={undefined} min={-1e6 * styleScale} max={1e6 * styleScale}
+        bases={xValues} onChange={value => movePoints('x', value)} />}
+      {sharedY !== undefined ? <UnitNumberField historyLabel="锚点 Y" diagnosticFamily={2} unit="length" unitScale={styleScale}
+        label={en ? 'Anchor Y' : '锚点 Y'} value={sharedY / styleScale} min={-1e6} max={1e6}
+        onChange={value => movePoints('y', value * styleScale)} /> : <MixedNumberField historyLabel="锚点 Y" diagnosticFamily={2} unit="length"
+        label={en ? 'Anchor Y' : '锚点 Y'} value={undefined} min={-1e6 * styleScale} max={1e6 * styleScale}
+        bases={yValues} onChange={value => movePoints('y', value)} />}
+    </div>}
     {!corners?.length ? <label className="number-field">
       <span>{radiusLabel}</span>
       <input aria-label={radiusLabel} disabled value="" placeholder={points.length > 0 ? (en ? 'No corner' : '无圆角') : (en ? 'Select an anchor' : '选择锚点')} />
@@ -111,5 +181,42 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
           }}>{label}</button>
       })}
     </div>
+    {primaryStroke && endpointRoles.size > 0 && <div className="vector-point-endpoints" data-testid="vector-point-endpoints">
+      {(['start', 'end'] as const).filter(role => endpointRoles.has(role)).map(role => {
+        const marker = (role === 'start' ? primaryStroke.startMarker : primaryStroke.endMarker) ?? 'none'
+        const roleLabel = role === 'start' ? (en ? 'Start point' : '起点') : (en ? 'End point' : '终点')
+        return <div key={role} className="vector-point-endpoint" data-testid={`vector-point-endpoint-${role}`}>
+          <h4>{roleLabel}</h4>
+          <div className="vector-point-caps" role="group" aria-label={`${roleLabel} ${en ? 'cap' : '端点样式'}`}>
+            {CAPS.map(cap => <button key={cap.value} type="button"
+              aria-label={`${roleLabel} ${en ? cap.en : cap.zh}`}
+              aria-pressed={primaryStroke.cap === cap.value}
+              data-testid={`vector-point-cap-${role}-${cap.value}`}
+              disabled={!enabled} onClick={() => updateStroke('修改矢量端点样式', stroke => { stroke.cap = cap.value })}>
+              {en ? cap.en : cap.zh}
+            </button>)}
+          </div>
+          <label className="labeled-select">{en ? 'Marker' : '箭头'}
+            <AppSelect<StrokeMarker>
+              ariaLabel={`${roleLabel} ${en ? 'marker' : '箭头'}`}
+              triggerTestId={`vector-point-marker-${role}`}
+              value={marker}
+              disabled={!enabled}
+              minMenuWidth={120}
+              options={MARKERS.map(item => ({ value: item.value, label: en ? item.en : item.zh }))}
+              onChange={next => updateStroke('修改矢量端点箭头', stroke => {
+                if (role === 'start') {
+                  if (next === 'none') delete stroke.startMarker
+                  else stroke.startMarker = next
+                } else {
+                  if (next === 'none') delete stroke.endMarker
+                  else stroke.endMarker = next
+                }
+              })}
+            />
+          </label>
+        </div>
+      })}
+    </div>}
   </section>
 }

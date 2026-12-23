@@ -49,6 +49,7 @@ import {
 import { imageData, GIF_FIRST_FRAME_RULE, RASTER_MIME_ACCEPT } from './image-import'
 import { dataUrlImageSize, materializedImageTransform, rotateImageTransform } from './image-crop'
 import { kernelNoiseFillPreset } from './kernel/picking'
+import { rasterUri } from './raster-assets'
 import { executeDesignSystemOperation } from './automation/design-system'
 import { requestImageAssistant } from './design-ai/image-assistant-session'
 import { ImageAiQuickActions } from './design-ai/image-ai-actions'
@@ -516,12 +517,29 @@ export function PaintEditor({
         onCreateStyle={editor ? name => {
           const { page, selection } = editor.state
           const snapshot = JSON.parse(JSON.stringify(latestPaint.current)) as Paint
+          const targetId = bindingNodeId ?? selection[0]
+          const targetNode = targetId ? editor.state.doc.nodes[targetId] : undefined
+          const strokes = channel === 'stroke' && targetNode
+            ? targetNode.strokes.map((entry, index) => {
+                const clone = JSON.parse(JSON.stringify(entry)) as typeof entry
+                if (index === (ownerPaintIndex >= 0 ? ownerPaintIndex : index === 0 ? 0 : -1)) clone.paint = JSON.parse(JSON.stringify(snapshot)) as Paint
+                return clone
+              })
+            : undefined
           editor.change('新建本地颜色样式', document => {
-            executeDesignSystemOperation(document, 'style.create', {
+            const created = executeDesignSystemOperation(document, 'style.create', {
               name,
               kind: 'paint',
               value: [snapshot],
-            }, { pageId: page, selection })
+              ...(strokes ? { strokes } : {}),
+            }, { pageId: page, selection }).result as { id?: string }
+            if (created?.id && targetId && interfacePreference.getSnapshot().uiMode === 'figma') {
+              executeDesignSystemOperation(document, 'style.apply', {
+                nodeId: targetId,
+                field: channel === 'stroke' ? 'strokes' : 'fills',
+                styleId: created.id,
+              }, { pageId: page, selection })
+            }
           })
         } : undefined}
         onChange={onChange} onKind={changeKind} onVideo={chooseVideo} onClose={() => { endGradientCanvasEdit(); setGradientPicker(null) }} />}
@@ -882,10 +900,16 @@ export function PaintEditor({
             <div className="field-grid">
               <label aria-label={tr("平铺模式")}>
                 <span>{tr("模式")}</span>
-                <select
+                <AppSelect<PatternTile['mode'] | 'none'>
+                  ariaLabel={tr("平铺模式")}
                   value={p.tile?.mode ?? 'none'}
-                  onChange={(e) => {
-                    const mode = e.target.value as PatternTile['mode']
+                  options={[
+                    { value: 'none', label: tr("不平铺") },
+                    { value: 'grid', label: tr("规则平铺") },
+                    { value: 'stagger_horizontal', label: tr("横错列") },
+                    { value: 'stagger_vertical', label: tr("竖错列") },
+                  ]}
+                  onChange={(mode) => {
                     // 'none' removes the field: documents stay on the legacy
                     // single-placement path (and pre-14 schemas valid).
                     onChange({
@@ -893,12 +917,7 @@ export function PaintEditor({
                       tile: mode === 'none' ? undefined : { ...defaultPatternTile(), ...p.tile, mode },
                     })
                   }}
-                >
-                  <option value="none">{tr("不平铺")}</option>
-                  <option value="grid">{tr("规则平铺")}</option>
-                  <option value="stagger_horizontal">{tr("横错列")}</option>
-                  <option value="stagger_vertical">{tr("竖错列")}</option>
-                </select>
+                />
               </label>
               {(
                 [
@@ -1048,11 +1067,15 @@ function PatternFillControls({
       {candidates.length > 0 && (
         <label className="labeled-select" style={{ marginBottom: 6 }}>
           <span>{en ? 'Pattern source' : '图案源图层'}</span>
-          <select
-            aria-label={en ? 'Pattern source' : '图案源图层'}
+          <AppSelect
+            ariaLabel={en ? 'Pattern source' : '图案源图层'}
             value={p.sourceNodeId ?? ''}
-            onChange={e => {
-              const nextId = e.currentTarget.value
+            minMenuWidth={180}
+            options={[
+              { value: '', label: en ? 'None (select source)' : '未选择源对象' },
+              ...candidates.map(c => ({ value: c.id, label: c.name || c.id })),
+            ]}
+            onChange={nextId => {
               if (!nextId) {
                 const copy = { ...p }
                 delete copy.sourceNodeId
@@ -1061,26 +1084,22 @@ function PatternFillControls({
                 onChange({ ...p, sourceNodeId: nextId, tile })
               }
             }}
-          >
-            <option value="">{en ? 'None (select source)' : '未选择源对象'}</option>
-            {candidates.map(c => (
-              <option key={c.id} value={c.id}>{c.name || c.id}</option>
-            ))}
-          </select>
+          />
         </label>
       )}
       <div className="field-grid">
         <label className="labeled-select">
           <span>{en ? 'Tile type' : '平铺类型'}</span>
-          <select
-            aria-label={en ? 'Tile type' : '平铺类型'}
+          <AppSelect<PatternTile['mode']>
+            ariaLabel={en ? 'Tile type' : '平铺类型'}
             value={tile.mode === 'none' ? 'grid' : tile.mode}
-            onChange={e => patchTile({ mode: e.currentTarget.value as PatternTile['mode'] })}
-          >
-            <option value="grid">{en ? 'Grid' : '网格 (Grid)'}</option>
-            <option value="stagger_horizontal">{en ? 'Hexagonal (Horizontal)' : '水平六边形'}</option>
-            <option value="stagger_vertical">{en ? 'Hexagonal (Vertical)' : '垂直六边形'}</option>
-          </select>
+            options={[
+              { value: 'grid', label: en ? 'Grid' : '网格 (Grid)' },
+              { value: 'stagger_horizontal', label: en ? 'Hexagonal (Horizontal)' : '水平六边形' },
+              { value: 'stagger_vertical', label: en ? 'Hexagonal (Vertical)' : '垂直六边形' },
+            ]}
+            onChange={mode => patchTile({ mode })}
+          />
         </label>
         <NumberField
           historyLabel="图案缩放 %"
@@ -1114,27 +1133,29 @@ function PatternFillControls({
         />
         <label className="labeled-select">
           <span>{en ? 'Horizontal align' : '水平对齐'}</span>
-          <select
-            aria-label={en ? 'Horizontal alignment' : '图案水平对齐'}
+          <AppSelect<'start' | 'center' | 'end'>
+            ariaLabel={en ? 'Horizontal alignment' : '图案水平对齐'}
             value={tile.alignment?.[0] ?? 'start'}
-            onChange={e => patchTile({ alignment: [e.currentTarget.value as 'start' | 'center' | 'end', tile.alignment?.[1] ?? 'start'] })}
-          >
-            <option value="start">{en ? 'Start' : '起点'}</option>
-            <option value="center">{en ? 'Center' : '居中'}</option>
-            <option value="end">{en ? 'End' : '终点'}</option>
-          </select>
+            options={[
+              { value: 'start', label: en ? 'Start' : '起点' },
+              { value: 'center', label: en ? 'Center' : '居中' },
+              { value: 'end', label: en ? 'End' : '终点' },
+            ]}
+            onChange={value => patchTile({ alignment: [value, tile.alignment?.[1] ?? 'start'] })}
+          />
         </label>
         <label className="labeled-select">
           <span>{en ? 'Vertical align' : '垂直对齐'}</span>
-          <select
-            aria-label={en ? 'Vertical alignment' : '图案垂直对齐'}
+          <AppSelect<'start' | 'center' | 'end'>
+            ariaLabel={en ? 'Vertical alignment' : '图案垂直对齐'}
             value={tile.alignment?.[1] ?? 'start'}
-            onChange={e => patchTile({ alignment: [tile.alignment?.[0] ?? 'start', e.currentTarget.value as 'start' | 'center' | 'end'] })}
-          >
-            <option value="start">{en ? 'Start' : '起点'}</option>
-            <option value="center">{en ? 'Center' : '居中'}</option>
-            <option value="end">{en ? 'End' : '终点'}</option>
-          </select>
+            options={[
+              { value: 'start', label: en ? 'Start' : '起点' },
+              { value: 'center', label: en ? 'Center' : '居中' },
+              { value: 'end', label: en ? 'End' : '终点' },
+            ]}
+            onChange={value => patchTile({ alignment: [tile.alignment?.[0] ?? 'start', value] })}
+          />
         </label>
         <NumberField
           historyLabel="图案旋转 °"
@@ -1319,7 +1340,8 @@ function ImageRotateButtons({ p, onChange, editor, width, height }: {
   const disabled = !p.image || !!p.video || (!!p.tile && p.tile.mode !== 'none')
   const rotate = (clockwise: boolean) => {
     if (disabled || !p.image) return
-    const natural = p.transform ? undefined : dataUrlImageSize(p.image)
+    const imageSource = editor && p.image ? rasterUri(editor.state.doc, p.image) ?? p.image : p.image
+    const natural = p.transform ? undefined : dataUrlImageSize(imageSource)
     const frameWidth = width > 0 ? width : natural?.width ?? 1
     const frameHeight = height > 0 ? height : natural?.height ?? 1
     const base = p.transform ?? (() => {

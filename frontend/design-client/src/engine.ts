@@ -20,7 +20,7 @@ import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake
 import { pastePlacementOffset } from './paste-placement'
 import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, repeatMatches, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
-import { sketchComponentAction } from './sketch-variants'
+import { sketchComponentAction, setVariantAxisOrder, variantAxisOrder } from './sketch-variants'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
 import { multiFramePasteTargets } from './multi-edit'
 import { restoreSketchContainerFit } from './sketch-container-sizing'
@@ -3283,6 +3283,46 @@ export class Editor {
       Components.defineComponentSetProperty(d, setId, kind, name, defaultValue),
     )
   }
+  defineComponentProperty(
+    componentId: string,
+    kind: ComponentProperty['kind'],
+    name: string,
+    defaultValue: string | boolean,
+  ) {
+    this.change('添加组件属性', (d) =>
+      Components.defineComponentProperty(d, componentId, kind, name, defaultValue),
+    )
+  }
+  removeVariantAxis(setId: string, axis: string) {
+    this.change('删除变体属性', (d) => {
+      const set = d.nodes[setId]
+      if (!set?.componentSet) throw new Error('请选择组件集')
+      const members = Components.variantMembers(d, set)
+      const firstVariants = members.length ? d.nodes[members[0]]?.component?.variants : undefined
+      const order = firstVariants ? variantAxisOrder(d, set, firstVariants).filter(name => name !== axis) : []
+      for (const id of members) {
+        const comp = d.nodes[id]?.component
+        if (!comp || !Object.hasOwn(comp.variants, axis)) continue
+        delete comp.variants[axis]
+      }
+      if (interfacePreference.getSnapshot().uiMode !== 'sketch') setVariantAxisOrder(d, set, order)
+    })
+  }
+  reorderVariantAxis(setId: string, axis: string, delta: -1 | 1) {
+    this.change('调整变体属性顺序', (d) => {
+      const set = d.nodes[setId]
+      if (!set?.componentSet) throw new Error('请选择组件集')
+      const members = Components.variantMembers(d, set)
+      const firstVariants = members.length ? d.nodes[members[0]]?.component?.variants : undefined
+      const order = firstVariants ? variantAxisOrder(d, set, firstVariants) : []
+      const at = order.indexOf(axis)
+      const to = at + delta
+      if (at < 0 || to < 0 || to >= order.length) return
+      const [moved] = order.splice(at, 1)
+      order.splice(to, 0, moved)
+      if (interfacePreference.getSnapshot().uiMode !== 'sketch') setVariantAxisOrder(d, set, order)
+    })
+  }
   setSketchTextOverride(childId: string, value: string, options?: { explicitBlank?: boolean }) {
     if (this.isInstanceLocked(childId)) return
     const { uiMode, locale } = interfacePreference.getSnapshot()
@@ -3345,13 +3385,21 @@ export class Editor {
         ['__proto__', 'constructor', 'prototype'].includes(name)
       )
         throw new Error('变体属性名称无效')
-      for (const id of Components.variantMembers(d,set)) {
+      const members = Components.variantMembers(d, set)
+      const figma = interfacePreference.getSnapshot().uiMode !== 'sketch'
+      const firstVariants = members.length ? d.nodes[members[0]]?.component?.variants : undefined
+      const order = firstVariants ? variantAxisOrder(d, set, firstVariants) : []
+      for (const id of members) {
         const variants = d.nodes[id].component!.variants
         if (Object.hasOwn(variants, name)) throw new Error('变体属性已存在')
         const { uiMode, locale } = interfacePreference.getSnapshot()
         const defaultVal = { en: uiMode === 'sketch' ? 'Value 1' : 'Default', 'zh-CN': uiMode === 'sketch' ? '值 1' : '默认' }[locale]
         variants[name] = defaultVal
         if (uiMode === 'sketch') d.nodes[id].name = Object.values(variants).join('/')
+      }
+      if (figma) {
+        const nextOrder = order.includes(name) ? order : [...new Set([...order, ...Object.keys(firstVariants ?? {}), name])]
+        setVariantAxisOrder(d, d.nodes[setId]!, nextOrder)
       }
     })
   }

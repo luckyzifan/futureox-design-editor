@@ -416,7 +416,7 @@ test('ComponentPanel adds an instance-swap set property with an external non-cyc
     const render = () => root.render(<ComponentPanel editor={editor} node={editor.state.doc.nodes[set.id]} ids={[set.id]} />)
     await act(async () => render())
     const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="New component property name"]')
-    const kindSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Component property kind"]')
+    const kindSelect = host.querySelector<HTMLButtonElement>('button[aria-label="Component property kind"]')
     expect(nameInput).toBeTruthy()
     expect(kindSelect).toBeTruthy()
     await act(async () => {
@@ -424,9 +424,9 @@ test('ComponentPanel adds an instance-swap set property with an external non-cyc
       setter?.call(nameInput, 'Swap')
       nameInput!.dispatchEvent(new Event('input', { bubbles: true }))
     })
+    await act(async () => { kindSelect!.click() })
     await act(async () => {
-      kindSelect!.value = 'instance-swap'
-      kindSelect!.dispatchEvent(new Event('change', { bubbles: true }))
+      document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="Component property kind"] [role="option"][data-value="instance-swap"]')!.click()
     })
     const add = [...host.querySelectorAll('button')].find(button => button.textContent === 'Add set property')
     expect(add?.disabled).toBe(false)

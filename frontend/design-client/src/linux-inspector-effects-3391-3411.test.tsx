@@ -167,16 +167,18 @@ test('#3393 Figma noise mode shows pure Chinese option labels and keeps English 
   const shape = noiseEditor()
   const element = mount()
   await renderInspector()
-  const mode = element.querySelector<HTMLSelectElement>('select[aria-label="噪点模式"]')!
+  const mode = element.querySelector<HTMLButtonElement>('button[aria-label="噪点模式"]')!
   expect(mode).not.toBeNull()
-  const options = [...mode.options].map(option => [option.value, option.textContent])
+  click(mode)
+  const options = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"][aria-label="噪点模式"] [role="option"]')]
+    .map(option => [option.dataset.value, option.textContent])
   expect(options).toEqual([
     ['monotone', '单色'],
     ['duotone', '双色'],
     ['multitone', '多色'],
   ])
   for (const [, text] of options) expect(text).not.toMatch(/[A-Za-z()]/)
-  setSelect(mode, 'duotone')
+  click(document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="噪点模式"] [role="option"][data-value="duotone"]')!)
   expect(editor!.state.doc.nodes[shape.id].effects[0].noise?.mode).toBe('duotone')
   expect(editor!.state.doc.nodes[shape.id].effects[0].noise?.secondaryColor).toBeTruthy()
 
@@ -185,8 +187,10 @@ test('#3393 Figma noise mode shows pure Chinese option labels and keeps English 
   noiseEditor()
   const english = mount()
   await renderInspector()
-  const enMode = english.querySelector<HTMLSelectElement>('select[aria-label="Noise type"]')!
-  expect([...enMode.options].map(option => option.textContent)).toEqual(['Mono', 'Duo', 'Multi'])
+  const enMode = english.querySelector<HTMLButtonElement>('button[aria-label="Noise type"]')!
+  click(enMode)
+  expect([...document.querySelectorAll<HTMLButtonElement>('[role="listbox"][aria-label="Noise type"] [role="option"]')]
+    .map(option => option.textContent)).toEqual(['Mono', 'Duo', 'Multi'])
 })
 
 test('#3395 Figma noise seed label owns its full row and has no overlay control', async () => {
@@ -235,7 +239,7 @@ test('#3396 Figma texture controls use the effect field row and stay inside the 
   const shape = textureEditor()
   const element = mount()
   await renderInspector()
-  const style = element.querySelector<HTMLSelectElement>('select[aria-label="纹理样式"]')!
+  const style = element.querySelector<HTMLButtonElement>('button[aria-label="纹理样式"]')!
   expect(style).not.toBeNull()
   const styleLabel = style.closest('label')!
   expect(styleLabel.classList.contains('labeled-select')).toBe(true)

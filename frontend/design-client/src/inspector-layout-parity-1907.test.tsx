@@ -246,11 +246,11 @@ test('drop shadow exposes blend mode and the behind-transparent-areas toggle', a
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
   const instance = await mountInspector('figma')
   const childId = instance.state.selection[0]
-  const blend = document.querySelector<HTMLSelectElement>('select[aria-label="效果混合模式"]')!
+  const blend = document.querySelector<HTMLButtonElement>('button[aria-label="效果混合模式"]')!
   expect(blend).not.toBeNull()
+  await act(async () => { blend.click() })
   await act(async () => {
-    blend.value = 'multiply'
-    blend.dispatchEvent(new Event('change', { bubbles: true }))
+    document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="效果混合模式"] [role="option"][data-value="multiply"]')!.click()
   })
   expect(instance.state.doc.nodes[childId].effects[0].blend).toBe('multiply')
   const behind = document.querySelector<HTMLInputElement>('input[aria-label="透明区域后显示"]')!

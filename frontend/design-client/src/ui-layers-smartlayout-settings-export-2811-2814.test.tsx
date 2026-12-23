@@ -595,7 +595,7 @@ test('#2813.3 VariablesWorkspace & VariablesPanel: Esc hierarchy, visible/focuse
   expect(onClose).not.toHaveBeenCalled()
 
   // Escape in type select does NOT close workspace.
-  const typeSelect = mount.querySelector<HTMLSelectElement>('.variables-search select')!
+  const typeSelect = mount.querySelector<HTMLButtonElement>('.variables-search button[role="combobox"]')!
   await act(async () => {
     typeSelect.focus()
     typeSelect.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))

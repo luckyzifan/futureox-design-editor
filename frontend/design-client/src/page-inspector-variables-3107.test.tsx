@@ -160,7 +160,8 @@ describe('Figma empty-selection page inspector (#3107)', () => {
       expect(section!.querySelector('h3')?.textContent).toBe('本地变量')
       expect(section!.getAttribute('data-variable-collections')).toBe('1')
       expect(section!.querySelector('.page-variables-empty')).toBeNull()
-      expect(section!.querySelector<HTMLSelectElement>('[aria-label="页面变量模式 Primitives"]')).not.toBeNull()
+      expect(section!.querySelector<HTMLButtonElement>('button[aria-label="页面变量模式 Primitives"]')).not.toBeNull()
+      expect(section!.querySelector('select[aria-label="页面变量模式 Primitives"]')).toBeNull()
       // Figma must not render the legacy read-only mode block a second time.
       expect(content.querySelector('[data-property-section="page-variable-modes"]')).toBeNull()
       const open = section!.querySelector<HTMLButtonElement>('[aria-label="打开本地变量"]')
