@@ -1,5 +1,6 @@
 import { initializeKernelModule, offerKernelModuleShare } from './kernel/module'
 import { renderRegionPngSync } from './kernel/bitmap-codecs'
+import { readKernelAsset } from './kernel/initialization'
 import { KERNEL_MODULE_SHARE_COMMAND } from './kernel/module-sharing'
 
 export type HomeArtboardPreviewRequest = {
@@ -8,6 +9,7 @@ export type HomeArtboardPreviewRequest = {
   documentJson: string
   requestJson: string
   memoryBytes: number
+  needsDefaultFont: boolean
 }
 
 export type HomeArtboardPreviewReply = {
@@ -31,11 +33,14 @@ self.onmessage = async event => {
   try {
     if (request?.protocol !== 1 || typeof request.id !== 'string' ||
         typeof request.documentJson !== 'string' || typeof request.requestJson !== 'string' ||
-        !Number.isSafeInteger(request.memoryBytes)) {
+        !Number.isSafeInteger(request.memoryBytes) || typeof request.needsDefaultFont !== 'boolean') {
       throw new Error('Invalid preview request')
     }
-    await initializeKernelModule(undefined, request.memoryBytes)
-    const rendered = renderRegionPngSync(request.documentJson, request.requestJson)
+    const [, font] = await Promise.all([
+      initializeKernelModule(undefined, request.memoryBytes),
+      request.needsDefaultFont ? readKernelAsset('/fonts/NotoSansSC.ttf', 32 * 1024 * 1024, AbortSignal.timeout(30_000)) : undefined,
+    ])
+    const rendered = renderRegionPngSync(request.documentJson, request.requestJson, font)
     const copy = rendered.slice()
     const reply: HomeArtboardPreviewReply = { protocol: 1, id: request.id, bytes: copy.buffer as ArrayBuffer }
     self.postMessage(reply, { transfer: [copy.buffer as ArrayBuffer] })
