@@ -1140,11 +1140,8 @@ pub(crate) fn visit_backdrops(
         if let Some(fx) = n.backdrop_effect() {
             let (path, _) = n.paths()?;
             let mut support = fx.backdrop_outset(matrix.max_scale());
-            if let Some(rotated) = projected_color_capture
-                .then(|| {
-                    crate::sketch_progressive_blur::RotatedBackdrop::for_node(doc, n, fx, matrix)
-                })
-                .flatten()
+            if let Some(rotated) =
+                crate::sketch_progressive_blur::RotatedBackdrop::for_node(doc, n, fx, matrix)
             {
                 support = support.max(rotated.world_outset(fx));
             } else if projected_color_capture

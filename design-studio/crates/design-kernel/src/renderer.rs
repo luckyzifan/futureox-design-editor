@@ -5380,26 +5380,7 @@ impl Engine {
         {
             return Some(1);
         }
-        let mut halo = 1.0f64;
-        for node in doc.nodes.values() {
-            if !node.visible {
-                continue;
-            }
-            let mut outset = node.effect_outset(zoom);
-            if !include_backdrop {
-                for effect in &node.effects {
-                    if effect.visible && effect.sketch_backdrop {
-                        outset -= effect.backdrop_outset(zoom);
-                    }
-                }
-            }
-            if !outset.is_finite() || outset > 256. {
-                return None;
-            }
-            halo = halo.max(outset.max(0.));
-        }
-        let halo = halo.ceil() as i32;
-        (1..=256).contains(&halo).then_some(halo)
+        crate::spatial_blur::pan_edge_halo(doc, zoom, include_backdrop)
     }
     /// Device pixels that must be repainted for an integer pan to match a full
     /// frame. Backdrop readers that touch the moved edge widen the band by

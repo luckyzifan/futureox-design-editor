@@ -1,7 +1,7 @@
 import type { DesignDocument, Matrix } from '../../model'
 import { documentNodeCount } from '../../document-node-count'
 import { equalValue } from '../../document-patch'
-import type { GpuPaint, GpuScene, PathMesh, Rect } from './types'
+import type { GpuNode, GpuPaint, GpuScene, PathMesh, Rect } from './types'
 
 import { sceneIndex, inheritTranslatedIndex, rebindSceneIndex } from './scene-index'
 
@@ -26,6 +26,13 @@ export function preparePreviewSelection(scene: GpuScene, ids: readonly string[])
   const nodes = { ...scene.nodes }
   for (const id of changed) nodes[id] = { ...nodes[id], previewDynamic: true, previewSource: undefined }
   const result={...scene,nodes};rebindSceneIndex(scene,result);return result
+}
+
+/** Kernel-compiled spatial filter plans carry absolute device-space output boxes.
+ * A translated preview cannot move them without invalidating that proof. */
+export function hasDeviceSpaceFilterPlan(node: GpuNode): boolean {
+  return !!(node.sketchLayerGaussian || node.sketchMotionOutput || node.wideImageGaussian ||
+    node.gaussianRegion || node.sourceFilterField || node.analyticRegion)
 }
 
 /** A stationary clipped frame keeps the same backdrop read/output support
@@ -59,7 +66,7 @@ export function translatePreviewScene(scene: GpuScene, before: DesignDocument, a
       Object.keys(before).length !== Object.keys(after).length ||
       documentNodeCount(before.nodes) !== documentNodeCount(after.nodes) ||
       Object.keys(after).some(k => k !== 'nodes' && !equalValue(after[k as keyof DesignDocument], before[k as keyof DesignDocument])) ||
-      Object.values(scene.nodes).some(n => n.captureReplay || n.textureReplay || n.backdropOutputBox || n.shadowOutputBox || n.childrenInputBox || n.postCompositeBox)) return null
+      Object.values(scene.nodes).some(n => n.captureReplay || n.textureReplay || n.backdropOutputBox || n.shadowOutputBox || n.childrenInputBox || n.postCompositeBox || hasDeviceSpaceFilterPlan(n))) return null
   const offsets = new Map<string, [number, number]>()
   const index = sceneIndex(scene), parents = index.parents
   const changed = new Set<string>(), affectedParents = new Set<string>(), nested = new Set<string>()
@@ -111,7 +118,7 @@ export function translatePreviewOffsets(scene: GpuScene, offsets: Map<string, [n
   affectedParents: Set<string>, nested: Set<string>, targetNodes?: GpuScene['nodes']): GpuScene | null {
   // Moving one prefix can change a stationary downstream backdrop's consumed
   // region. Only a fresh native compile can reissue its painter certificate.
-  if (scene.rootInputBox || (scene.shadowSpreadPaths && Object.keys(scene.shadowSpreadPaths).length > 0) || Object.values(scene.nodes).some(node => node.backdropOutputBox || node.shadowOutputBox || node.childrenInputBox || node.postCompositeBox)) return null
+  if (scene.rootInputBox || (scene.shadowSpreadPaths && Object.keys(scene.shadowSpreadPaths).length > 0) || Object.values(scene.nodes).some(node => node.backdropOutputBox || node.shadowOutputBox || node.childrenInputBox || node.postCompositeBox || hasDeviceSpaceFilterPlan(node))) return null
   // Validate the whole batch before writing a reusable node table. Do not
   // round a fractional pointer delta: the fallback recompiles its real pose.
   // Also reject a fractional phase inherited from an older preview source.

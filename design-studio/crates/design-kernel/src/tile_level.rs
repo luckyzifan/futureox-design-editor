@@ -580,14 +580,21 @@ impl TileMipLevel {
     /// covers an edit, every tile outside it is unchanged and adopts the new
     /// content revision without re-rasterising — the "few renders" half of
     /// the dirty-region contract. An empty damage list restamps everything.
+    /// Only tiles already at the immediately preceding revision advance:
+    /// a scale that was inactive during an earlier edit still holds older
+    /// pixels even if that edit's damage did not overlap this tile, so it
+    /// must stay stale and repaint when its level is next rendered.
     pub fn restamp_outside_damage(
         &mut self,
         damage: &[crate::render_instruction::WorldRect],
         revision: u64,
     ) {
+        let Some(previous) = revision.checked_sub(1) else {
+            return;
+        };
         let tile_world_side = f64::from(crate::tile_stack::TILE_SIZE) / self.scale;
         for entry in self.tiles.values_mut() {
-            if entry.content_revision >= revision {
+            if entry.content_revision != previous {
                 continue;
             }
             let (x, y) = (
@@ -796,6 +803,21 @@ mod tests {
         assert_eq!(level.tile_count(), LEVEL_TILE_LIMIT);
         assert!(level.tile(&[0, 0]).is_some());
         assert!(level.tile(&[1, 0]).is_none());
+    }
+
+    #[test]
+    fn restamp_only_advances_consecutive_unmodified_tiles() {
+        let mut level = level();
+        level.commit_tile([0, 0], surface(1), 1);
+        level.commit_tile([1, 0], surface(1), 1);
+        // Revision gap: neither tile may claim it saw the skipped edit.
+        level.restamp_outside_damage(&[[0., 0., 256., 512.]], 3);
+        assert_eq!(level.tile(&[0, 0]).unwrap().content_revision, 1);
+        assert_eq!(level.tile(&[1, 0]).unwrap().content_revision, 1);
+        // Consecutive revision: only the clean tile advances.
+        level.restamp_outside_damage(&[[0., 0., 256., 512.]], 2);
+        assert_eq!(level.tile(&[0, 0]).unwrap().content_revision, 1);
+        assert_eq!(level.tile(&[1, 0]).unwrap().content_revision, 2);
     }
 
     #[test]

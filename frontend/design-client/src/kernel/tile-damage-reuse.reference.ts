@@ -123,6 +123,52 @@ function matrixWorldScale(wm: Matrix): number {
   return sheared ? Math.hypot(wm[0], wm[1], wm[2], wm[3]) : Math.max(sx, sy)
 }
 
+
+type NodeEffect = DesignNode['effects'][number]
+
+/** Match Rust's radial Zoom Blur support: max(geometric, legacy 3*amount) + 2. */
+function zoomBlurLocalHalo(node: DesignNode, effect: NodeEffect): number {
+  const zoom = effect.zoomBlur
+  if (!zoom) return 0
+  const amount = zoom.amount ?? 0
+  if (!Number.isFinite(amount)) return Number.NaN
+  if (!(amount > 0)) return 0
+  const near = Math.max(1e-6, Math.min(0.98 ** amount, Math.exp(-amount / 50)))
+  const factor = Math.min(16, 1 / near - 1)
+  const cx = (zoom.center?.[0] ?? 0.5) * node.width
+  const cy = (zoom.center?.[1] ?? 0.5) * node.height
+  const corners = [
+    Math.hypot(cx, cy),
+    Math.hypot(node.width - cx, cy),
+    Math.hypot(cx, node.height - cy),
+    Math.hypot(node.width - cx, node.height - cy),
+  ].filter(Number.isFinite)
+  const maxDist = corners.length ? Math.max(...corners) : 0
+  return Math.max(maxDist * factor, 3 * amount) + 2
+}
+
+/** Match Rust material_halo, including Sketch Liquid Glass refraction reach. */
+function effectMaterialHalo(effect: NodeEffect): number {
+  const glass = effect.glass
+  if (glass) {
+    const bevel = Math.max(glass.depth, glass.bevelSize ?? 1) *
+      (1 + (Math.abs(glass.refraction) + Math.abs(glass.dispersion) * 0.125) * 2)
+    if (!effect.sketchBackdrop) return bevel
+    const refraction = Math.abs(glass.refraction) * 58.17 + Math.abs(glass.dispersion) * 8
+    return Math.max(bevel, refraction)
+  }
+  return effect.kind === 'glass' ? Math.abs(effect.amount || 0) * 2 : 0
+}
+
+function effectLocalHalo(node: DesignNode, effect: NodeEffect): number {
+  const offset = Math.abs(effect.x || 0) + Math.abs(effect.y || 0) + Math.abs(effect.spread || 0)
+  const material = effectMaterialHalo(effect)
+  if (effect.zoomBlur) return zoomBlurLocalHalo(node, effect) + offset + material
+  const blurMult = Math.max(1, effect.gradientBlur?.startCount ?? 1, effect.gradientBlur?.endCount ?? 1)
+  const radius = Math.max(0, effect.radius || 0) * blurMult
+  return radius * 3 + offset + material
+}
+
 function nodeLocalHalo(node: DesignNode): number | null {
   if (!effectsAreKnown(node.effects)) return null
   if (node.vectorBrush || (node as { dynamicStroke?: unknown }).dynamicStroke) return null
@@ -148,18 +194,10 @@ function nodeLocalHalo(node: DesignNode): number | null {
   for (const effect of node.effects) {
     if (!effect.visible) continue
     if (effect.kind === 'noise' || effect.kind === 'texture' || effect.gradientBlur?.sketch) return null
-    const blurMult = Math.max(1, effect.gradientBlur?.startCount ?? 1, effect.gradientBlur?.endCount ?? 1)
-    const radius = Math.max(0, effect.radius || 0) * blurMult + Math.max(0, effect.zoomBlur?.amount || 0)
-    const glassMaterial = effect.glass
-      ? Math.max(effect.glass.depth, effect.glass.bevelSize ?? 1) * (1 + (effect.glass.refraction + effect.glass.dispersion * 0.125) * 2)
-      : effect.kind === 'glass'
-        ? Math.abs(effect.amount || 0) * 2
-        : 0
-    const step = radius * 3 + Math.abs(effect.x || 0) + Math.abs(effect.y || 0) + Math.abs(effect.spread || 0) + glassMaterial
+    const step = effectLocalHalo(node, effect)
     if (!Number.isFinite(step) || step < 0) return null
     effectHalo += step
   }
-
   const textHalo = node.kind === 'text'
     ? Math.max(0, node.fontSize || 0, ...(node.textRuns?.map(run => run.fontSize || 0) ?? [])) * 0.5
     : 0
@@ -179,9 +217,7 @@ function ancestorForegroundEffectHalo(doc: DesignDocument, entry: SceneEntry, ma
     if (!Number.isFinite(scale) || scale < 0) return null
     for (const effect of anc.effects) {
       if (!effect.visible || effect.kind === 'background-blur' || effect.kind === 'glass') continue
-      const blurMult = Math.max(1, effect.gradientBlur?.startCount ?? 1, effect.gradientBlur?.endCount ?? 1)
-      const radius = Math.max(0, effect.radius || 0) * blurMult + Math.max(0, effect.zoomBlur?.amount || 0)
-      const step = (radius * 3 + Math.abs(effect.x || 0) + Math.abs(effect.y || 0) + Math.abs(effect.spread || 0)) * Math.max(1, scale)
+      const step = effectLocalHalo(anc, effect) * Math.max(1, scale)
       if (!Number.isFinite(step) || step < 0) return null
       total += step
     }
