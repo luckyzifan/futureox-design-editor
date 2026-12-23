@@ -1365,12 +1365,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           ? component
           : Object.values(doc.nodes).find(candidate => candidate.componentSet && candidate.children.includes(component.id))
         const props = { ...(set?.componentSetProperties ?? {}), ...(component.component.properties ?? {}) }
-        const out: Record<string, unknown> = {}
+        const out: Record<string, unknown> = Object.create(null)
         for (const [propertyId, prop] of Object.entries(props)) {
           const type = prop.kind === 'text' ? 'TEXT' : prop.kind === 'boolean' ? 'BOOLEAN' : 'INSTANCE_SWAP'
           const value = Object.hasOwn(instance.instance.propertyValues, propertyId)
             ? instance.instance.propertyValues[propertyId] : prop.defaultValue
           out[`${prop.name}#${propertyId}`] = { type, value }
+        }
+        if (set) for (const [axis, value] of Object.entries(component.component.variants)) {
+          out[axis] = { type: 'VARIANT', value }
         }
         return out
       }
