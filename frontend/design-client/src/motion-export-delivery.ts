@@ -24,6 +24,13 @@ export function motionProductKindForExport(extension: string, mime: string): Mot
   return null
 }
 
+function ipcSafeBytes(bytes: Uint8Array): Uint8Array {
+  const exactArrayBuffer = bytes.buffer instanceof ArrayBuffer &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength
+  return exactArrayBuffer ? bytes : new Uint8Array(bytes)
+}
+
 async function readBlobBytes(blob: Blob): Promise<Uint8Array> {
   if (typeof blob.arrayBuffer === 'function') {
     return new Uint8Array(await blob.arrayBuffer())
@@ -51,7 +58,7 @@ export async function saveMotionExportBlob(
   const exportProductFile = desktopBridge()?.exportProductFile
   const productKind = motionProductKindForExport(extension, mime)
   if (exportProductFile && productKind) {
-    const bytes = rawBytes ? new Uint8Array(rawBytes) : await readBlobBytes(blob)
+    const bytes = rawBytes ? ipcSafeBytes(rawBytes) : await readBlobBytes(blob)
     const result = await exportProductFile({ kind: productKind, filename, bytes })
     if (result.status === 'ok') return 'saved'
     if (result.status === 'cancelled') return 'cancelled'
