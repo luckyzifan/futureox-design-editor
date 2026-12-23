@@ -2205,7 +2205,7 @@ export function PrototypePlayer({
               background: 'transparent',
             }}
           >
-              <div style={{ position: 'absolute', left: scrollPosition.left, top: scrollPosition.top, pointerEvents: 'none' }}>
+              <div data-testid="prototype-frame-surface" style={{ position: 'absolute', left: scrollPosition.left, top: scrollPosition.top, width: contentRenderWidth, height: contentRenderHeight, pointerEvents: 'none' }}>
                 <StillFrame
                   document={renderedDoc}
                   pageId={page.id}
