@@ -1296,6 +1296,34 @@ test('Command-right-click layer picker includes nested ancestor groups, outermos
   expect(rows.map(row => row.getAttribute('data-layer-candidate'))).toEqual([board.id, group.id, subgroup.id, leaf.id])
 })
 
+test('right-click layer picker keeps its rows across selection states and marks the active selection', async () => {
+  await act(async () => applyInterfaceLayout('figma'))
+  const board = node('frame', 0, 0, 500, 400), group = node('group', 40, 40, 300, 220)
+  const subgroup = node('group', 40, 40, 220, 140), leaf = node('rectangle', 40, 40, 60, 40)
+  const other = node('rectangle', 300, 250, 50, 50)
+  board.name = 'Board A'; group.name = 'Group1'; subgroup.name = 'G_SubGroup'
+  leaf.name = 'G_DeepLeaf'; other.name = 'Other'
+  subgroup.children = [leaf.id]; group.children = [subgroup.id]; board.children = [group.id]
+  await render([board, group, subgroup, leaf, other], [board.id, other.id])
+  const expectedIds = [board.id, group.id, subgroup.id, leaf.id]
+  for (const selection of [[], [other.id], [group.id], [leaf.id], [leaf.id, other.id]]) {
+    await act(async () => editor.select(selection))
+    await act(async () => {
+      host().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 140, clientY: 140, metaKey: true }))
+    })
+    const rows = [...document.querySelectorAll<HTMLElement>('.canvas-context-menu [data-layer-candidate]')]
+    expect(rows.map(row => row.getAttribute('data-layer-candidate'))).toEqual(expectedIds)
+    expect(rows.filter(row => row.querySelector('svg')?.style.visibility === 'visible')
+      .map(row => row.getAttribute('data-layer-candidate')))
+      .toEqual(expectedIds.filter(id => selection.includes(id)))
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')
+    expect(menu).not.toBeNull()
+    await act(async () => {
+      menu?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+  }
+})
+
 test('escape after the canvas context menu returns focus to the canvas', async () => {
   await act(async () => applyInterfaceLayout('figma'))
   await render([])

@@ -191,6 +191,7 @@ import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDrag
 import { isRotationCompositeLayer, mountRotationComposite, mountRotationSource, rotationCompositePlan, rotationSourceCandidateBox, rotationSourcePlan } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
 import { interactivePath, navigateSelection, selectionFamilyIds, sketchCanvasEscapeClearsSelection } from './selection-hierarchy'
+import { canvasLayerCandidates } from './canvas-layer-candidates'
 import { presentedPenVertex, remapPointerAnchor } from './canvas-published-input'
 
 import { hitPrototypeHead, hitPrototypeLink, jumpToNode, parsePrototypeLinkId, prototypeLinks, resolveSelectedPrototypeInteraction } from './canvas-navigation'
@@ -6294,63 +6295,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const point = world(e)
         const shown = kernelSpatialDocument(displayedSnapshot.document), parents = editor.parentMap(),
           shownParents = editor.parentMap(shown)
-        const siblingIndex = new Map<string, number>()
-        const pageNode = state.doc.pages.find(page => page.id === state.page)
-        pageNode?.children.forEach((id, index) => siblingIndex.set(id, index))
-        for (const node of Object.values(state.doc.nodes)) node.children?.forEach((id, index) => siblingIndex.set(id, index))
         const outlinesAtPoint = outlineScene ? outlineHits(outlineScene, point, zoom) : []
-        const rawCandidates = outlinesAtPoint.length ? outlinesAtPoint.map(entry => ({
-          id: entry.id, name: state.doc.nodes[entry.id].name, locked: entry.locked, hidden: entry.hidden,
-        })) : displayedIndex.query({ x: point.x - 3 / zoom, y: point.y - 3 / zoom, width: 6 / zoom, height: 6 / zoom }).reverse().filter(entry => {
-          if (!interactivePath(editor.state.doc, editor.state.page, entry.id, true, parents).length) return false
-          const n = shown.nodes[entry.id]
-          return kernelHitWorld(n, point, entry.matrix, zoom) && !entry.ancestors.some(id => {
-            const parent = shown.nodes[id]
-            return parent.clip && !kernelFillWorld(parent, point, worldMatrix(shown, id, shownParents), zoom)
-          })
-        }).map(entry => ({ id: entry.id, name: editor.state.doc.nodes[entry.id].name,
-          locked: entry.locked || !interactivePath(editor.state.doc, editor.state.page, entry.id, false, parents).length }))
-        // Groups have no paint for kernelHitWorld, so the picker must add the
-        // hit leaf's full authored ancestry. Rows read outermost first; equal
-        // depths keep front-to-back stacking.
-        const sceneRows = new Map(displayedIndex.entries.map((entry, rank) => [entry.id, { entry, rank }]))
-        const layerRows = new Map<string, { id: string; name: string; locked: boolean; hidden?: boolean }>()
-        for (const candidate of rawCandidates) {
-          const row = sceneRows.get(candidate.id)
-          if (!row) { layerRows.set(candidate.id, candidate); continue }
-          for (const id of [...row.entry.ancestors, row.entry.id]) {
-            if (layerRows.has(id)) continue
-            const ancestor = sceneRows.get(id), node = editor.state.doc.nodes[id]
-            if (!ancestor || !node) continue
-            layerRows.set(id, { id, name: node.name,
-              locked: ancestor.entry.locked || !interactivePath(editor.state.doc, editor.state.page, id, false, parents).length,
-              hidden: ancestor.entry.hidden })
-          }
-        }
-        const candidates = [...layerRows.values()].sort((left, right) => {
-          // Visual front-to-back preorder: a front frame's children read above
-          // that frame, and the whole front sibling subtree precedes the next
-          // sibling subtree. Sorting by depth first put background frames above
-          // foreground children in the ⌘/Shift layer picker.
-          const path = (id: string) => {
-            const chain: string[] = []
-            for (let at: string | undefined = id; at; at = parents.get(at)) chain.push(at)
-            return chain.reverse()
-          }
-          const a = path(left.id), b = path(right.id)
-          for (let index = 0; index < Math.min(a.length, b.length); index++) {
-            if (a[index] === b[index]) continue
-            const ai = siblingIndex.get(a[index]) ?? 0, bi = siblingIndex.get(b[index]) ?? 0
-            if (ai !== bi) return bi - ai
-            // Unknown sibling order: keep the presented scene's front-to-back
-            // rank as the tie breaker.
-            const ar = sceneRows.get(a[index])?.rank ?? 0, br = sceneRows.get(b[index])?.rank ?? 0
-            return br - ar
-          }
-          if (a.length === b.length) return 0
-          // Parent-first preorder: containers read before their descendants,
-          // while front subtrees still precede background subtrees.
-          return a.length - b.length
+        const candidates = canvasLayerCandidates({
+          document: editor.state.doc, page: editor.state.page, orderDocument: state.doc, orderPage: state.page,
+          shown, shownParents, parents, displayedIndex, point, zoom, outlinesAtPoint,
         })
         if (!devInspect && opensDirectLayerPicker(uiMode, e, shortcutPlatform())) {
           setLayerMenuPreview(null)
