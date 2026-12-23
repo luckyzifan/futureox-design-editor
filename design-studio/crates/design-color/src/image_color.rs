@@ -734,6 +734,13 @@ fn encode_sdr_channel(linear: f32) -> f32 {
 pub struct SdrStorage {
     thresholds: [f32; 255],
     coarse: [u8; 4096],
+    /// Float-bit bucket (`bits >> 15`) lower-bound codes from the black-to-one
+    /// transition bucket through 1.0. Power-of-two backing plus a 256-entry
+    /// sentinel threshold array let LLVM prove both indices in bounds (no
+    /// Option/bounds branches), so lookup is two L1 loads and one compare.
+    bit_buckets: [u8; 4096],
+    next_thresholds: [f32; 256],
+    first_bit_bucket: u32,
 }
 
 impl SdrStorage {
@@ -759,7 +766,28 @@ impl SdrStorage {
             let coarse = std::array::from_fn(|i| {
                 thresholds.partition_point(|&threshold| threshold <= i as f32 / 4096.) as u8
             });
-            Self { thresholds, coarse }
+            // Float-bit bucket method from craft-libs (github.com/storytold/craft-libs/pull/9793):
+            // uniform linear bins under-sample steep shadows, while exponent+8-bit-mantissa
+            // buckets shrink proportionally with linear magnitude.
+            let first_bit_bucket = thresholds[0].to_bits() >> 15;
+            let last_bit_bucket = 1f32.to_bits() >> 15;
+            let bit_bucket_len = (last_bit_bucket - first_bit_bucket + 1) as usize;
+            assert!(bit_bucket_len <= 4096);
+            let mut bit_buckets = [0u8; 4096];
+            for offset in 0..bit_bucket_len {
+                let lower = f32::from_bits((first_bit_bucket + offset as u32) << 15);
+                bit_buckets[offset] =
+                    thresholds.partition_point(|&threshold| threshold <= lower) as u8;
+            }
+            let mut next_thresholds = [f32::INFINITY; 256];
+            next_thresholds[..255].copy_from_slice(&thresholds);
+            Self {
+                thresholds,
+                coarse,
+                bit_buckets,
+                next_thresholds,
+                first_bit_bucket,
+            }
         })
     }
 
@@ -776,44 +804,48 @@ impl SdrStorage {
         if linear.is_nan() {
             return (encode_sdr_channel(linear) * 255.).round_ties_even() / 255.;
         }
-        // Scaling a finite f32 by a power of two gives its exact coarse cell.
-        let mut code = self.coarse[(linear * 4096.) as usize] as usize;
-        while code < self.thresholds.len() && self.thresholds[code] <= linear {
-            code += 1;
-        }
-        code as f32 / 255.
+        self.bit_code(linear) as f32 / 255.
+    }
+
+    #[inline(always)]
+    fn bit_code(&self, linear: f32) -> u8 {
+        let index =
+            ((linear.to_bits() >> 15).saturating_sub(self.first_bit_bucket) as usize).min(4095);
+        let lo = self.bit_buckets[index];
+        lo + u8::from(linear >= self.next_thresholds[usize::from(lo)])
     }
 
     /// Exact encoded sRGB byte for one linear working-space channel.
     /// Matches `srgb_encode(f64::from(linear)).clamp(0., 1.) as f32`,
     /// followed by `(v.clamp(0., 1.) * 255.).round_ties_even() as u8`,
-    /// without evaluating `powf` per pixel.
+    /// without evaluating `powf` per pixel. Uses one threshold comparison
+    /// after a float-bit bucket lookup (craft-libs PR #9793 method), never
+    /// approximating the curve.
     #[inline]
     pub fn srgb_byte(&self, linear: f32) -> u8 {
-        if !(linear > 0.) {
-            return 0;
-        }
-        if linear >= 1. {
-            return 255;
-        }
-        let mut code = self.coarse[(linear * 4096.) as usize] as usize;
-        while code < self.thresholds.len() && self.thresholds[code] <= linear {
-            code += 1;
-        }
-        code as u8
+        // Branchless select compiles to fcmp + fcsel/fmin on AArch64; NaN and
+        // non-positive inputs select 0, which maps to bucket 0 / code 0.
+        let x = if linear > 0. { linear.min(1.) } else { 0. };
+        self.bit_code(x)
     }
 
     /// Exact default `ColorOutput` (sRGB, Clip) RGBA8 bytes for one
     /// premultiplied working-space pixel when encoded-P3 compositing is off.
     #[inline]
     pub fn srgb_rgba8(&self, pixel: Pixel) -> [u8; 4] {
+        let mut out = [0u8; 4];
+        self.srgb_rgba8_into(pixel, &mut out);
+        out
+    }
+
+    /// Write default sRGB RGBA8 bytes directly into a 4-byte output slot.
+    #[inline(always)]
+    pub fn srgb_rgba8_into(&self, pixel: Pixel, dst: &mut [u8]) {
         let rgb = pixel.rgb();
-        [
-            self.srgb_byte(rgb[0]),
-            self.srgb_byte(rgb[1]),
-            self.srgb_byte(rgb[2]),
-            (pixel.0[3].clamp(0., 1.) * 255.).round_ties_even() as u8,
-        ]
+        dst[0] = self.srgb_byte(rgb[0]);
+        dst[1] = self.srgb_byte(rgb[1]);
+        dst[2] = self.srgb_byte(rgb[2]);
+        dst[3] = (pixel.0[3].clamp(0., 1.) * 255.).round_ties_even() as u8;
     }
 
     pub fn pixel(&self, [r, g, b, a]: [f32; 4]) -> Pixel {
@@ -906,7 +938,7 @@ impl SdrStorage {
 pub fn encode_srgb_rgba8_f32(values: &[f32], out: &mut [u8]) {
     let storage = SdrStorage::shared();
     for (p, dst) in values.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
-        dst.copy_from_slice(&storage.srgb_rgba8(Pixel([p[0], p[1], p[2], p[3]])));
+        storage.srgb_rgba8_into(Pixel([p[0], p[1], p[2], p[3]]), dst);
     }
 }
 
@@ -915,7 +947,7 @@ pub fn encode_srgb_rgba8_f32(values: &[f32], out: &mut [u8]) {
 pub fn encode_srgb_rgba8_pixels(pixels: &[Pixel], out: &mut [u8]) {
     let storage = SdrStorage::shared();
     for (pixel, dst) in pixels.iter().zip(out.chunks_exact_mut(4)) {
-        dst.copy_from_slice(&storage.srgb_rgba8(*pixel));
+        storage.srgb_rgba8_into(*pixel, dst);
     }
 }
 
@@ -1109,6 +1141,59 @@ mod sdr_storage_tests {
         actual.fill(0);
         encode_srgb_rgba8_pixels(&pixels, &mut actual);
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn srgb_bit_buckets_have_at_most_one_transition_and_exact_outputs() {
+        let storage = SdrStorage::shared();
+        let transform = ColorSettings::default().prepare_output(ColorOutput::default());
+        let reference = |linear: f32| -> u8 {
+            let out = transform.apply(Pixel([linear, 0., 0., 1.]))[0];
+            (out.clamp(0., 1.) * 255.).round_ties_even() as u8
+        };
+        assert_eq!(storage.bit_buckets.first().copied(), Some(0));
+        let last_key = 1f32.to_bits() >> 15;
+        let bucket_len = (last_key + 1 - storage.first_bit_bucket) as usize;
+        for (offset, &lo) in storage.bit_buckets.iter().take(bucket_len).enumerate() {
+            let bits = (storage.first_bit_bucket + offset as u32) << 15;
+            let high = f32::from_bits(bits | 0x7fff);
+            let upper = if high < 1. { high } else { 1. };
+            let lo_expected = reference(f32::from_bits(bits));
+            let hi_expected = reference(upper);
+            assert_eq!(lo_expected, lo);
+            assert!(
+                hi_expected == lo || hi_expected == lo + 1,
+                "bucket {offset}: {lo} -> {hi_expected}"
+            );
+            let mid = f32::from_bits((bits + (upper.to_bits() - bits) / 2).min(upper.to_bits()));
+            for x in [
+                f32::from_bits(bits),
+                f32::from_bits(bits | 0x7fff).min(1.),
+                mid,
+            ] {
+                assert_eq!(storage.srgb_byte(x), reference(x), "{x:?}");
+            }
+        }
+        assert!(bucket_len <= storage.bit_buckets.len());
+        // Dark linear LUT bin 1 famously mis-rounds 0.00014; exact threshold keeps code 0.
+        assert_eq!(storage.srgb_byte(0.00014), 0);
+    }
+
+    /// Exhaustive proof on this machine's libm/thresholds: all 1,065,353,217
+    /// positive finite f32 bit patterns in (0, 1]. Run explicitly with `-- --ignored`.
+    #[test]
+    #[ignore = "exhaustive 1.065B f32 powf oracle sweep (~10s)"]
+    fn srgb_bit_buckets_exhaustive_positive_f32_sweep() {
+        let storage = SdrStorage::shared();
+        let transform = ColorSettings::default().prepare_output(ColorOutput::default());
+        let end = 1f32.to_bits();
+        for bits in 1..=end {
+            let linear = f32::from_bits(bits);
+            let out = transform.apply(Pixel([linear, 0., 0., 1.]))[0];
+            let expected = (out.clamp(0., 1.) * 255.).round_ties_even() as u8;
+            let actual = storage.srgb_byte(linear);
+            assert_eq!(actual, expected, "bits={bits:#x} linear={linear:?}");
+        }
     }
 }
 

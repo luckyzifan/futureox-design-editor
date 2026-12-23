@@ -139,6 +139,16 @@ pub fn encode_progressive_jpeg(
     height: u32,
     quality: u8,
 ) -> Result<Vec<u8>, String> {
+    encode_progressive_jpeg_with(rgb, width, height, quality, true)
+}
+
+fn encode_progressive_jpeg_with(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    quality: u8,
+    allow_parallel: bool,
+) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 || width > 65535 || height > 65535 {
         return Err("JPEG dimensions out of bounds".into());
     }
@@ -253,29 +263,81 @@ pub fn encode_progressive_jpeg(
     let bx_count = w.div_ceil(8);
     let by_count = h.div_ceil(8);
     let num_blocks = bx_count * by_count;
-    let mut y_blocks = Vec::with_capacity(num_blocks);
-    let mut cb_blocks = Vec::with_capacity(num_blocks);
-    let mut cr_blocks = Vec::with_capacity(num_blocks);
-    for by in 0..by_count {
-        for bx in 0..bx_count {
-            let mut yb = [0.0f64; 64];
-            let mut cbb = [0.0f64; 64];
-            let mut crb = [0.0f64; 64];
-            for py in 0..8 {
-                let sy = (by * 8 + py).min(h - 1);
-                for px in 0..8 {
-                    let sx = (bx * 8 + px).min(w - 1);
-                    let at = (sy * w + sx) * 3;
-                    let [y, cb, cr] = jpeg_encode_ycbcr(rgb[at], rgb[at + 1], rgb[at + 2]);
-                    let slot = py * 8 + px;
-                    yb[slot] = f64::from(y - 128);
-                    cbb[slot] = f64::from(cb - 128);
-                    crb[slot] = f64::from(cr - 128);
-                }
+    let mut y_blocks = vec![[0i16; 64]; num_blocks];
+    let mut cb_blocks = vec![[0i16; 64]; num_blocks];
+    let mut cr_blocks = vec![[0i16; 64]; num_blocks];
+    let compute_block = |index: usize| -> ([i16; 64], [i16; 64], [i16; 64]) {
+        let by = index / bx_count;
+        let bx = index - by * bx_count;
+        let mut yb = [0.0f64; 64];
+        let mut cbb = [0.0f64; 64];
+        let mut crb = [0.0f64; 64];
+        for py in 0..8 {
+            let sy = (by * 8 + py).min(h - 1);
+            for px in 0..8 {
+                let sx = (bx * 8 + px).min(w - 1);
+                let at = (sy * w + sx) * 3;
+                let [y, cb, cr] = jpeg_encode_ycbcr(rgb[at], rgb[at + 1], rgb[at + 2]);
+                let slot = py * 8 + px;
+                yb[slot] = f64::from(y - 128);
+                cbb[slot] = f64::from(cb - 128);
+                crb[slot] = f64::from(cr - 128);
             }
-            y_blocks.push(dct_quantize(&yb, &lum_q));
-            cb_blocks.push(dct_quantize(&cbb, &chr_q));
-            cr_blocks.push(dct_quantize(&crb, &chr_q));
+        }
+        (
+            dct_quantize(&yb, &lum_q),
+            dct_quantize(&cbb, &chr_q),
+            dct_quantize(&crb, &chr_q),
+        )
+    };
+    let parallel_workers = {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = allow_parallel;
+            0usize
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if allow_parallel {
+                std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(1)
+                    .min(8)
+            } else {
+                0
+            }
+        }
+    };
+    if parallel_workers > 1 && num_blocks >= 1024 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let chunk_size = num_blocks.div_ceil(parallel_workers);
+            futureox_design_runtime::worker_pool::in_place_scope(|spawner| {
+                let mut start = 0usize;
+                for ((y_chunk, cb_chunk), cr_chunk) in y_blocks
+                    .chunks_mut(chunk_size)
+                    .zip(cb_blocks.chunks_mut(chunk_size))
+                    .zip(cr_blocks.chunks_mut(chunk_size))
+                {
+                    let compute = &compute_block;
+                    spawner.spawn(move || {
+                        for (offset, y) in y_chunk.iter_mut().enumerate() {
+                            let (a, b, c) = compute(start + offset);
+                            *y = a;
+                            cb_chunk[offset] = b;
+                            cr_chunk[offset] = c;
+                        }
+                    });
+                    start += chunk_size;
+                }
+            });
+        }
+    } else {
+        for (index, y) in y_blocks.iter_mut().enumerate() {
+            let (a, b, c) = compute_block(index);
+            *y = a;
+            cb_blocks[index] = b;
+            cr_blocks[index] = c;
         }
     }
 
@@ -493,5 +555,27 @@ mod tests {
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
         assert_eq!((output.len(), hash), (1173usize, 0x9357_b52b_a46f_e5e7u64));
+    }
+
+    #[test]
+    fn progressive_jpeg_parallel_matches_serial_bytes() {
+        let (width, height) = (256u32, 256u32);
+        let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+        let mut state = 0x9e37_79b9u32;
+        for i in 0..(width * height) {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let x = i % width;
+            let y = i / width;
+            rgb.push(((state >> 16) as u8).wrapping_add((x * 3) as u8));
+            rgb.push(((state >> 8) as u8).wrapping_add((y * 5) as u8));
+            rgb.push((state as u8).wrapping_add(((x ^ y) * 7) as u8));
+        }
+        for quality in [25u8, 85, 100] {
+            let serial = encode_progressive_jpeg_with(&rgb, width, height, quality, false)
+                .expect("serial progressive JPEG");
+            let parallel = encode_progressive_jpeg_with(&rgb, width, height, quality, true)
+                .expect("parallel progressive JPEG");
+            assert_eq!(parallel, serial, "quality {quality}");
+        }
     }
 }

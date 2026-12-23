@@ -247,3 +247,16 @@ pub fn gradient_lut(stops: &[GradientStop]) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod unpremultiply_identity_tests {
+    use super::unpremultiply_rgba8;
+
+    #[test]
+    fn fully_opaque_pixels_are_an_exact_unpremultiply_identity() {
+        for c in 0..=255u8 {
+            assert_eq!(unpremultiply_rgba8([c, c, c, 255]), [c, c, c, 255]);
+            assert_eq!(unpremultiply_rgba8([c, 0, 128, 255]), [c, 0, 128, 255]);
+        }
+    }
+}

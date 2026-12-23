@@ -4368,7 +4368,11 @@ pub(crate) fn present_bytes(
     if !floating {
         let mut rgba = rgba;
         if !straight_bytes && !software_raster {
-            futureox_design_kernel::figma_sampling::unpremultiply_rgba8_in_place(&mut rgba)?;
+            // Alpha=255 is an exact unpremultiply identity; skip the whole
+            // per-pixel LUT pass for opaque frames with one SIMD alpha scan.
+            if !futureox_design_kernel::native_accel::rgba8_is_fully_opaque(&rgba) {
+                futureox_design_kernel::figma_sampling::unpremultiply_rgba8_in_place(&mut rgba)?;
+            }
             return Ok((rgba, None));
         }
         if straight_bytes {

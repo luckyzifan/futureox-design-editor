@@ -14,7 +14,12 @@ pub fn display_text(text: &str, case: TextCase, runs: &[TextRun]) -> DisplayText
     let utf16_len = text.encode_utf16().count();
     let mut output = String::new();
     output.reserve(text.len());
-    let mut positions = vec![0; utf16_len + 1];
+    let remap_runs = !runs.is_empty();
+    let mut positions = if remap_runs {
+        vec![0; utf16_len + 1]
+    } else {
+        Vec::new()
+    };
     let (mut starts, mut ends) = (Vec::new(), vec![0]);
     starts.reserve(utf16_len);
     ends.reserve(utf16_len + 1);
@@ -113,13 +118,17 @@ pub fn display_text(text: &str, case: TextCase, runs: &[TextRun]) -> DisplayText
                 if c.is_alphanumeric() {
                     seen_alnum = true;
                 }
-                positions[source] = starts.len();
+                if remap_runs {
+                    positions[source] = starts.len();
+                }
                 for _ in 0..length {
                     starts.push(source);
                     ends.push(source + c.len_utf16());
                 }
                 source += c.len_utf16();
-                positions[source] = starts.len();
+                if remap_runs {
+                    positions[source] = starts.len();
+                }
             }
         };
         if title {
@@ -131,15 +140,18 @@ pub fn display_text(text: &str, case: TextCase, runs: &[TextRun]) -> DisplayText
         }
     }
     starts.push(source);
-    let runs = runs
-        .iter()
-        .map(|r| {
-            let mut r = r.clone();
-            r.start = positions[r.start];
-            r.end = positions[r.end];
-            r
-        })
-        .collect();
+    let runs = if remap_runs {
+        runs.iter()
+            .map(|r| {
+                let mut r = r.clone();
+                r.start = positions[r.start];
+                r.end = positions[r.end];
+                r
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     DisplayText {
         text: output,
         runs,

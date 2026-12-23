@@ -480,7 +480,10 @@ pub fn stroke_handles_json(json: &str, index: usize) -> Result<String, JsValue> 
 }
 #[wasm_bindgen]
 pub fn figma_unpremultiply_rgba8(bytes: &mut [u8]) -> Result<(), JsValue> {
-    crate::figma_sampling::unpremultiply_rgba8_in_place(bytes).map_err(JsValue::from_str)
+    if !crate::native_accel::rgba8_is_fully_opaque(bytes) {
+        crate::figma_sampling::unpremultiply_rgba8_in_place(bytes).map_err(JsValue::from_str)?;
+    }
+    Ok(())
 }
 #[wasm_bindgen]
 pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, JsValue> {

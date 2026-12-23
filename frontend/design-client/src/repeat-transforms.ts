@@ -19,10 +19,16 @@ export function validateRepeat(r:RepeatTransform) {
  if(!r||typeof r!=='object'||Object.keys(r).sort().join(',')!=='count,pivot,rotation,scale,translation'||!Number.isInteger(r.count)||r.count<1||r.count>256||!point(r.translation)||!point(r.pivot)||!point(r.scale)||!finite(r.rotation,Math.PI*2*100)||r.scale.x<0.01||r.scale.x>100||r.scale.y<0.01||r.scale.y>100)throw Error('重复变换参数无效：次数 1–256，正缩放 0.01–100')
  let power=identity();for(let i=1;i<r.count;i++){power=mul(repeatStep(r),power);checkTransform(power)}
 }
-export const hasRepeats=(d:DesignDocument)=>Object.values(d.nodes).some(n=>n.repeat!==undefined)
+export const hasRepeats=(d:DesignDocument)=>{
+ for(const id in d.nodes){if(!Object.hasOwn(d.nodes,id))continue;if(d.nodes[id].repeat!==undefined)return true}
+ return false
+}
+const repeatIdEncoder=new TextEncoder()
 export function repeatDerivedId(path:string) {
- const bytes=new TextEncoder().encode(path)
- const hex=[2166136261,2166136261^0x9e3779b9,2166136261^0x85ebca6b,2166136261^0xc2b2ae35].map(seed=>{let h=seed;for(const b of bytes)h=Math.imul(h^b,16777619);return (h>>>0).toString(16).padStart(8,'0')}).join('')
+ const bytes=repeatIdEncoder.encode(path)
+ let h0=2166136261,h1=2166136261^0x9e3779b9,h2=2166136261^0x85ebca6b,h3=2166136261^0xc2b2ae35
+ for(const b of bytes){h0=Math.imul(h0^b,16777619);h1=Math.imul(h1^b,16777619);h2=Math.imul(h2^b,16777619);h3=Math.imul(h3^b,16777619)}
+ const hex=[h0,h1,h2,h3].map(h=>(h>>>0).toString(16).padStart(8,'0')).join('')
  return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`
 }
 export function validateRepeatDocument(d:DesignDocument) {
@@ -62,8 +68,8 @@ function repeatDisjointInDoc(d:DesignDocument,ids:readonly string[]):boolean {
 }
 /** Disposable immutable scene. Never persist this result or use it as Editor state. */
 export function expandRepeats(d:DesignDocument):DesignDocument {
- if(!hasRepeats(d))return d
  const cached=cache.get(d);if(cached)return cached
+ if(!hasRepeats(d))return d
  const pose=scenePoseSource(d)
  if(pose){
   const prevExpanded=cache.get(pose.document),prevOrigins=prevExpanded?origins.get(prevExpanded):undefined

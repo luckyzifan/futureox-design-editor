@@ -232,10 +232,10 @@ export function assertDocumentSerialization(value, limit = DOCUMENT_BYTE_LIMIT) 
       add(Math.max(0, current.length - 1))
       for (let i = current.length - 1; i >= 0; i--) { values.push(current[i]); flags.push(1) }
     } else {
-      const keys = Object.keys(current)
       let count = 0
-      for (let i = 0; i < keys.length; i++) {
-        const key = keys[i], prop = current[key]
+      for (const key in current) {
+        if (!Object.hasOwn(current, key)) continue
+        const prop = current[key]
         if (prop === undefined) continue
         count++
         add(jsonStringBytes(key, limit) + 1)

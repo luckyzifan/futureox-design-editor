@@ -36,8 +36,27 @@ float divideRN(float a,float b){
  uint sa=23u-highestBit(numerator),sb=23u-highestBit(denominator);numerator<<=sa;denominator<<=sb;
  int exponent=int(max(ae,1u))-int(sa)-int(max(be,1u))+int(sb)+127;
  if(numerator<denominator){numerator*=2u;exponent--;}
- uint remainder=numerator-denominator,mantissa=0x800000u;
- for(int bit=22;bit>=0;bit--){remainder*=2u;if(remainder>=denominator){remainder-=denominator;mantissa|=1u<<uint(bit);}}
+ uvec2 scaled=wideMultiply(numerator,0x800000u);
+ float proposed=clamp(float(numerator)/float(denominator),1.,2.)*8388608.;
+ uint candidate=uint(clamp(proposed,0.,16777215.));
+ uvec2 product=wideMultiply(denominator,candidate),quotientRemainder=uvec2(0u);
+ bool certified=false;
+ for(uint correction=0u;correction<=8u;correction++){
+  if(product.y>scaled.y||(product.y==scaled.y&&product.x>scaled.x)){
+   if(correction==8u||candidate==0u)break;
+   candidate--;product=add64(product,negate64(uvec2(denominator,0u)));
+  }else{
+   uvec2 rest=add64(scaled,negate64(product));
+   if(rest.y==0u&&rest.x<denominator){quotientRemainder=rest;certified=true;break;}
+   if(correction==8u||candidate==0xffffffu)break;
+   candidate++;product=add64(product,uvec2(denominator,0u));
+  }
+ }
+ uint remainder,mantissa;
+ if(certified){remainder=quotientRemainder.x;mantissa=candidate;}else{
+  remainder=numerator-denominator;mantissa=0x800000u;
+  for(int bit=22;bit>=0;bit--){remainder*=2u;if(remainder>=denominator){remainder-=denominator;mantissa|=1u<<uint(bit);}}
+ }
  if(exponent<=0){uint shift=uint(1-exponent);if(shift>24u)return uintBitsToFloat(sign);
   uint q=mantissa>>shift,tail=mantissa&((1u<<shift)-1u),halfway=1u<<(shift-1u);
   bool up=tail>halfway||(tail==halfway&&(remainder!=0u||(q&1u)!=0u));return uintBitsToFloat(sign|(q+uint(up)));}
@@ -87,9 +106,25 @@ float sqrtRN(float a){
  uint ae=(raw>>23u)&255u;if(ae==255u)return a;
  uint m=(raw&0x7fffffu)|(ae!=0u?0x800000u:0u),shift=23u-highestBit(m);m<<=shift;
  int exponent=int(max(ae,1u))-127-int(shift);if((exponent&1)!=0){m<<=1u;exponent--;}
- uvec2 n=uvec2(m<<23u,m>>9u);uint lo=0x800000u,hi=0x1000000u;
- for(int i=0;i<24;i++){uint mid=(lo+hi)>>1u;uvec2 sq=wideMultiply(mid,mid);
-  if(sq.y<n.y||(sq.y==n.y&&sq.x<=n.x))lo=mid;else hi=mid;}
+ uvec2 n=uvec2(m<<23u,m>>9u);
+ float estimate=float(n.y)*4294967296.+float(n.x);
+ uint candidate=uint(clamp(sqrt(estimate),8388608.,16777215.)),lo=0x800000u;
+ bool certified=false;
+ for(uint correction=0u;correction<=8u;correction++){
+  uvec2 sq=wideMultiply(candidate,candidate);
+  if(sq.y>n.y||(sq.y==n.y&&sq.x>n.x)){
+   if(correction==8u||candidate<=0x800000u)break;
+   candidate--;
+  }else{
+   uvec2 next=wideMultiply(candidate+1u,candidate+1u);
+   if(next.y>n.y||(next.y==n.y&&next.x>n.x)){lo=candidate;certified=true;break;}
+   if(correction==8u||candidate>=0xffffffu)break;
+   candidate++;
+  }
+ }
+ if(!certified){lo=0x800000u;uint hi=0x1000000u;
+  for(int i=0;i<24;i++){uint mid=(lo+hi)>>1u;uvec2 sq=wideMultiply(mid,mid);
+   if(sq.y<n.y||(sq.y==n.y&&sq.x<=n.x))lo=mid;else hi=mid;}}
  uvec2 remainder=add64(n,negate64(wideMultiply(lo,lo)));
  if(remainder.y!=0u||remainder.x>lo)lo++;
  exponent=exponent/2+127;if(lo==0x1000000u){lo>>=1u;exponent++;}

@@ -1,4 +1,5 @@
 import { requestSettingsSection } from './settings-section'
+import { utf8ByteLength } from './shared/encoding'
 import { applyCanvasBoldItalicToggle } from './font-style-toggle'
 import { requestTextLinkDialog } from './TextLinkDialog'
 import { editableNetwork } from './editable-network'
@@ -1256,10 +1257,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         externalAssets = await renderSketchClipboardRepresentations(copyDoc, copyPage, copySelection)
         if (command === 'cut' && !current()) throw new Error('复制期间选择已变化，原图层已保留')
         // Keep combined clipboard payload under the 32 MiB host limit; internal `forma` always wins.
-        const encoder = new TextEncoder()
-        const baseBytes = encoder.encode(forma).byteLength + encoder.encode(plainText).byteLength
-        const svgBytes = externalAssets.svg ? encoder.encode(externalAssets.svg).byteLength : 0
-        const imgBytes = externalAssets.image ? encoder.encode(externalAssets.image).byteLength : 0
+        const baseBytes = utf8ByteLength(forma) + utf8ByteLength(plainText)
+        const svgBytes = externalAssets.svg ? utf8ByteLength(externalAssets.svg) : 0
+        const imgBytes = externalAssets.image ? utf8ByteLength(externalAssets.image) : 0
         if (baseBytes + svgBytes + imgBytes > 30 * 1024 * 1024) {
           externalAssets = baseBytes + svgBytes <= 30 * 1024 * 1024 ? { svg: externalAssets.svg } : {}
         }

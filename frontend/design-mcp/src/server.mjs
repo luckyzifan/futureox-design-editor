@@ -109,17 +109,20 @@ export class DesignMcpServer {
       outMessage = { jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'Backend returned non-JSON data' } }
       line = JSON.stringify(outMessage) + '\n'
     }
-    let size = Buffer.byteLength(line)
+    let encodedLine = this.responseSink ? undefined : Buffer.from(line)
+    let size = encodedLine ? encodedLine.length : Buffer.byteLength(line)
     if (size > this.limits.messageBytes) {
       outMessage = { jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Response exceeds the byte limit; narrow the query' } }
       line = JSON.stringify(outMessage) + '\n'
-      size = Buffer.byteLength(line)
+      encodedLine = this.responseSink ? undefined : Buffer.from(line)
+      size = encodedLine ? encodedLine.length : Buffer.byteLength(line)
     }
     const revoked = authorizationSignal ? { jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Backend authorization ended before delivery; result withheld. An operation may already have completed; do not blindly retry a mutation.' } } : undefined
     const revokedLine = revoked ? JSON.stringify(revoked) + '\n' : undefined
     // Reserve the larger encoding so a final authorization failure cannot
     // escape the same output budget. Never inspect client metadata for grants.
-    if (revokedLine) size = Math.max(size, Buffer.byteLength(revokedLine))
+    let revokedEncodedLine = this.responseSink || !revokedLine ? undefined : Buffer.from(revokedLine)
+    if (revokedLine) size = Math.max(size, revokedEncodedLine ? revokedEncodedLine.length : Buffer.byteLength(revokedLine))
     if (this.queuedBytes + size > this.limits.queuedOutputBytes) {
       this.log('Output backpressure limit reached; closing session')
       void this.close()
@@ -130,7 +133,7 @@ export class DesignMcpServer {
     const release = () => { if (charged) { charged = false; this.queuedBytes -= size } }
     this.queue = this.queue.then(() => new Promise(resolve => {
       if (this.closed || this.output.destroyed || this.output.writableEnded || (shouldWrite && !shouldWrite())) return resolve()
-      if (authorizationSignal?.aborted) { line = revokedLine; outMessage = revoked }
+      if (authorizationSignal?.aborted) { line = revokedLine; outMessage = revoked; encodedLine = revokedEncodedLine }
       beforeWrite?.()
       if (this.responseSink) {
         this.responseSink(outMessage, line.slice(0, -1))
@@ -138,7 +141,7 @@ export class DesignMcpServer {
         resolve()
         return
       }
-      this.output.write(line, error => {
+      this.output.write(encodedLine, error => {
         release()
         // Node signals a failed write to its callback before emitting the
         // stream error. Do not detach the listener in the intervening microtask.
@@ -149,6 +152,8 @@ export class DesignMcpServer {
       // request before Node schedules this write's callback. Charge only bytes
       // still queued, not an already-drained frame awaiting callback bookkeeping.
       line = undefined
+      encodedLine = undefined
+      revokedEncodedLine = undefined
       if (this.output.writableLength === 0) release()
     })).catch(() => { this.log('Could not write protocol response') }).finally(release)
     return this.queue

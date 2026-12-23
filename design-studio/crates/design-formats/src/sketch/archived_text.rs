@@ -53,11 +53,20 @@ fn read_archive_bytes(bytes: &[u8]) -> Result<Plist, &'static str> {
     Plist::from_events(events).map_err(|_| INVALID)
 }
 
+fn decode_archive_base64(encoded: &str) -> Result<Vec<u8>, &'static str> {
+    if let Some(bytes) =
+        futureox_design_runtime::native_accel::canonical_base64_decode(encoded.as_bytes())
+    {
+        return Ok(bytes);
+    }
+    STANDARD.decode(encoded).map_err(|_| INVALID)
+}
+
 fn read_archive(encoded: &str) -> Result<Plist, &'static str> {
     if encoded.len() > MAX_BYTES.div_ceil(3) * 4 {
         return Err("archived Sketch attributed string exceeds its byte limit");
     }
-    let bytes = STANDARD.decode(encoded).map_err(|_| INVALID)?;
+    let bytes = decode_archive_base64(encoded)?;
     read_archive_bytes(&bytes)
 }
 
@@ -549,4 +558,56 @@ fn decode_plist(plist: &Plist) -> Result<Value, &'static str> {
 pub fn decode(encoded: &str) -> Result<Value, &'static str> {
     let plist = read_archive(encoded)?;
     decode_plist(&plist)
+}
+
+#[cfg(test)]
+mod base64_decode_tests {
+    use super::decode_archive_base64;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn archive_base64_fast_path_matches_standard_engine_on_all_shapes() {
+        let samples = [
+            "",
+            "YQ==",
+            "YWI=",
+            "YWJj",
+            "YWJjZA==",
+            "YQ=",
+            "YQ",
+            "YQ=",
+            "Y====",
+            "YQ==\n",
+            " YQ==",
+            "YQ== ",
+            "YWJjZA",
+            "YWJjZA=",
+            "YWJj!A==",
+            "====",
+            "A===",
+            "8J+YgA==",
+            "AAAA",
+            "AAA=",
+            "AA==",
+            "AB==",
+            "AAB=",
+            "中文",
+            "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo=",
+        ];
+        for sample in samples {
+            let reference = STANDARD.decode(sample).map_err(|_| super::INVALID);
+            let actual = decode_archive_base64(sample);
+            assert_eq!(
+                actual.as_deref().ok(),
+                reference.as_deref().ok(),
+                "sample {sample:?}"
+            );
+            assert_eq!(actual.is_ok(), reference.is_ok(), "sample {sample:?}");
+        }
+        let large = format!("{}ZA==", "YWJj".repeat(500));
+        assert_eq!(
+            decode_archive_base64(&large).unwrap(),
+            STANDARD.decode(&large).unwrap()
+        );
+    }
 }
