@@ -4815,7 +4815,8 @@ export class Editor {
         locale === 'en' ? 'The selection does not share a top-level frame.' : '选区不在同一个顶层画框内。')
       return prepareSelectionArrangement(doc, selection, axis, mode, { fresh: true }, { kind: 'frame', id: frame })
     }
-    const target = alignmentReference ? { kind: 'layer' as const, id: alignmentReference } : undefined
+    const target = uiMode === 'sketch' && alignmentReference
+      ? { kind: 'layer' as const, id: alignmentReference } : undefined
     return prepareSelectionArrangement(doc, selection, axis, mode, { fresh: true }, target, fitPixels)
   }
   align(axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false,
