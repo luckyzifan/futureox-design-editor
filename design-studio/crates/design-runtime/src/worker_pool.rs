@@ -188,10 +188,30 @@ impl WorkerPool {
     where
         F: Fn(usize, &Arc<AtomicBool>) + Send + Sync + 'static,
     {
+        self.execute_indexed_with_helpers(total, self.worker_count, cancel, work)
+    }
+
+    /// Execute `0..total` with at most `helper_cap` helpers from this pool.
+    /// The calling thread still participates; callers admitted by a smaller
+    /// host compute budget run with fewer helpers instead of oversubscribing.
+    pub fn execute_indexed_with_helpers<F>(
+        &self,
+        total: usize,
+        helper_cap: usize,
+        cancel: Arc<AtomicBool>,
+        work: F,
+    ) -> Result<(), String>
+    where
+        F: Fn(usize, &Arc<AtomicBool>) + Send + Sync + 'static,
+    {
         if total == 0 {
             return Ok(());
         }
-        if self.worker_count == 0 || total == 1 {
+        let max_helpers = self
+            .worker_count
+            .min(helper_cap)
+            .min(total.saturating_sub(1));
+        if max_helpers == 0 || total == 1 {
             for index in 0..total {
                 if crate::render_cancellation::checkpoint().is_err() {
                     cancel.store(true, Ordering::Release);
@@ -205,7 +225,6 @@ impl WorkerPool {
             return Ok(());
         }
 
-        let max_helpers = self.worker_count.min(total - 1);
         let batch_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         // Single allocation: unsized coercion stores `work` inline inside the Arc.
         let batch: Arc<BatchJob> = Arc::new(BatchJob {

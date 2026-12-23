@@ -166,6 +166,17 @@ pub(super) fn warm_pose_area_programs(
         if jobs.len() < 16 || pool.concurrency() < 2 {
             return Ok(());
         }
+        // Speculative pre-warm yields when another foreground owner is active
+        // or the shared compute budget has no helper capacity. Otherwise it
+        // runs with the admitted helper count. A miss falls back to the normal
+        // compiler, so output bytes are unchanged.
+        if crate::compute_budget::foreground_busy() {
+            return Ok(());
+        }
+        let admitted = crate::compute_budget::global().enter(pool.concurrency());
+        if admitted.helpers() == 0 {
+            return Ok(());
+        }
         #[cfg(test)]
         if demand.is_some() {
             TILE_JOBS.set(jobs.len());
@@ -186,40 +197,45 @@ pub(super) fn warm_pose_area_programs(
             Vec::<crate::raster::RasterWorkspace>::new(),
         ));
         let workspaces_ref = Arc::clone(&workspaces);
-        pool.execute_indexed(total, Arc::clone(&cancel), move |index, cancel_flag| {
-            let job = &jobs_ref[index];
-            let mut workspace = match workspaces_ref.lock() {
-                Ok(mut pool) => pool.pop().unwrap_or_default(),
-                Err(_) => {
-                    cancel_flag.store(true, std::sync::atomic::Ordering::Release);
-                    let _ =
-                        results_ref[index].set(Err("Raster workspace pool lock poisoned".into()));
-                    return;
+        pool.execute_indexed_with_helpers(
+            total,
+            admitted.helpers(),
+            Arc::clone(&cancel),
+            move |index, cancel_flag| {
+                let job = &jobs_ref[index];
+                let mut workspace = match workspaces_ref.lock() {
+                    Ok(mut pool) => pool.pop().unwrap_or_default(),
+                    Err(_) => {
+                        cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+                        let _ = results_ref[index]
+                            .set(Err("Raster workspace pool lock poisoned".into()));
+                        return;
+                    }
+                };
+                let outcome = crate::area_program::AreaProgram::compile_crop_with(
+                    &mut workspace,
+                    &job.contours,
+                    job.crop,
+                    job.even_odd,
+                    job.samples,
+                )
+                .map(|program| {
+                    Arc::new(CachedProgram::new(
+                        program,
+                        keep_phase.then(|| Arc::clone(&job.contours)),
+                    ))
+                });
+                if let Ok(mut pool) = workspaces_ref.lock() {
+                    pool.push(workspace);
                 }
-            };
-            let outcome = crate::area_program::AreaProgram::compile_crop_with(
-                &mut workspace,
-                &job.contours,
-                job.crop,
-                job.even_odd,
-                job.samples,
-            )
-            .map(|program| {
-                Arc::new(CachedProgram::new(
-                    program,
-                    keep_phase.then(|| Arc::clone(&job.contours)),
-                ))
-            });
-            if let Ok(mut pool) = workspaces_ref.lock() {
-                pool.push(workspace);
-            }
-            if let Err(ref error) = outcome {
-                if !soft_errors || error == crate::error_codes::PREVIEW_CANCELLED {
-                    cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+                if let Err(ref error) = outcome {
+                    if !soft_errors || error == crate::error_codes::PREVIEW_CANCELLED {
+                        cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+                    }
                 }
-            }
-            let _ = results_ref[index].set(outcome);
-        })?;
+                let _ = results_ref[index].set(outcome);
+            },
+        )?;
         let results = results.iter().map(|slot| slot.get().cloned());
         let mut failure = None;
         for (job, outcome) in jobs.iter().zip(results) {
@@ -249,8 +265,9 @@ mod tests {
     use super::{TEST_TILE_POLICY, TILE_JOBS};
     use serde_json::json;
 
-    #[test]
-    fn canonical_tile_parallel_geometry_matches_serial_packet() {
+    static WARM_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn fixture() -> (Vec<u8>, String, String) {
         let font = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../../frontend/design-client/public/fonts/NotoSansSC.ttf"),
@@ -277,24 +294,36 @@ mod tests {
             "gpuCanonicalTileDemand":{"x":0,"y":0,"w":116,"h":256},
             "gpuCanonicalTileParts":[{"x":0,"y":0,"w":116,"h":84},{"x":0,"y":120,"w":116,"h":96}]})
         .to_string();
-        let compile = |enabled| {
-            TEST_TILE_POLICY.set(Some(enabled));
-            TILE_JOBS.set(0);
-            let mut native = crate::preparation::Preparation::for_packet_comparison(&font).unwrap();
-            native
-                .request("canvas", "load_document", &[json!(doc)])
-                .unwrap();
-            let packet = native
-                .request("canvas", "compile_gpu_packet", &[json!(options)])
-                .unwrap()
-                .bytes;
-            TEST_TILE_POLICY.set(None);
-            (packet, TILE_JOBS.get())
-        };
-        let (control, serial_jobs) = compile(false);
-        let (candidate, jobs) = compile(true);
+        (font, doc, options)
+    }
+
+    fn compile(font: &[u8], doc: &str, options: &str, enabled: bool) -> (Vec<u8>, usize) {
+        TEST_TILE_POLICY.set(Some(enabled));
+        TILE_JOBS.set(0);
+        let mut native = crate::preparation::Preparation::for_packet_comparison(font).unwrap();
+        native
+            .request("canvas", "load_document", &[json!(doc)])
+            .unwrap();
+        let packet = native
+            .request("canvas", "compile_gpu_packet", &[json!(options)])
+            .unwrap()
+            .bytes;
+        TEST_TILE_POLICY.set(None);
+        (packet, TILE_JOBS.get())
+    }
+
+    #[test]
+    fn canonical_tile_parallel_geometry_matches_serial_packet() {
+        let _lock = WARM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (font, doc, options) = fixture();
+        let (control, serial_jobs) = compile(&font, &doc, &options, false);
+        let (candidate, jobs) = compile(&font, &doc, &options, true);
         assert_eq!(serial_jobs, 0);
-        if crate::worker_pool::global().concurrency() >= 2 {
+        if crate::worker_pool::global().concurrency() >= 2
+            && crate::compute_budget::global().helper_limit() >= 2
+        {
             assert_eq!(jobs, 28);
         }
         assert!(!control.is_empty());
@@ -304,5 +333,45 @@ mod tests {
             None,
             "serial and parallel packets differ at this byte"
         );
+    }
+
+    #[test]
+    fn speculative_warm_yields_when_budget_saturated_or_foreground_busy() {
+        let _lock = WARM_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (font, doc, options) = fixture();
+        let (control, _) = compile(&font, &doc, &options, false);
+
+        let (ready_tx, ready) = std::sync::mpsc::channel();
+        let (release_tx, release) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _permit = crate::compute_budget::global().enter(usize::MAX);
+            ready_tx.send(()).unwrap();
+            let _ = release.recv();
+        });
+        ready.recv().unwrap();
+        let (packet, jobs) = compile(&font, &doc, &options, true);
+        drop(release_tx);
+        holder.join().unwrap();
+        assert_eq!(
+            jobs, 0,
+            "warm must yield when the shared budget is saturated"
+        );
+        assert_eq!(packet, control);
+
+        let (ready_tx, ready) = std::sync::mpsc::channel();
+        let (release_tx, release) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _scope = crate::compute_budget::foreground_scope();
+            ready_tx.send(()).unwrap();
+            let _ = release.recv();
+        });
+        ready.recv().unwrap();
+        let (packet, jobs) = compile(&font, &doc, &options, true);
+        drop(release_tx);
+        holder.join().unwrap();
+        assert_eq!(jobs, 0, "warm must yield while foreground work is active");
+        assert_eq!(packet, control);
     }
 }

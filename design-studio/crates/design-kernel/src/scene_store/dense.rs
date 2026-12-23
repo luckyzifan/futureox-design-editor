@@ -189,8 +189,13 @@ pub(super) fn read(reader: &mut Reader, cancel: &AtomicBool, parallel: bool) -> 
         geometries: &mut reader.geometries,
         stats: &mut reader.stats,
     };
-    let parallel = parallel && reader.index_offset - reader.metadata_end >= 8 * BATCH_BYTES
-        && std::thread::available_parallelism().is_ok_and(|count| count.get() > 1);
+    let decode_budget = (parallel
+        && reader.index_offset - reader.metadata_end >= 8 * BATCH_BYTES
+        && std::thread::available_parallelism().is_ok_and(|count| count.get() > 1))
+    .then(|| crate::compute_budget::global().enter(2));
+    let parallel = decode_budget
+        .as_ref()
+        .is_some_and(|permit| permit.helpers() > 0);
     let decode_local = |rows: &[Row]| decode(file, rows, shared, decoder, cancel);
     std::thread::scope(|scope| -> io::Result<()> {
         let stop = Arc::new(AtomicBool::new(false));
@@ -256,6 +261,7 @@ pub(super) fn read(reader: &mut Reader, cancel: &AtomicBool, parallel: bool) -> 
         }
         outcome
     })?;
+    drop(decode_budget);
     for _ in reader.nodes..reader.leaf_base {
         check(cancel)?;
         scan.merkle.push([0; 32]);

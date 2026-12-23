@@ -48,6 +48,24 @@ fn default_worker_limit() -> usize {
         .min(8)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn tile_serial_scanlines_for(
+    explicit_serial: Option<&str>,
+    explicit_parallel: Option<&str>,
+) -> bool {
+    explicit_serial == Some("1") || explicit_parallel != Some("1")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn tile_serial_scanlines() -> bool {
+    tile_serial_scanlines_for(
+        std::env::var("CORE_TILE_SERIAL_SCANLINES").ok().as_deref(),
+        std::env::var("CORE_TILE_PARALLEL_SCANLINES")
+            .ok()
+            .as_deref(),
+    )
+}
+
 /// Worker cap for native frame batches. Windows desktops commonly have 16-24
 /// logical cores, so keep two cores for the host/UI and follow the machine up
 /// to the same 16-thread ceiling as the scanline pool. Other platforms keep
@@ -1488,10 +1506,12 @@ impl TiledRenderer {
         let mut handled = vec![false; requests.len()];
         let mut real_error: Option<String> = None;
         let mut stopped = false;
-        // Host-only experiment. When the outer tile batch already fans out,
-        // prevent each worker from spawning another set of scanline threads.
-        let serial_bands =
-            worker_count > 1 && std::env::var("CORE_TILE_SERIAL_SCANLINES").as_deref() == Ok("1");
+        // Host-only policy. When the outer tile batch already fans out, each
+        // worker keeps scanline bands inline by default to avoid nested
+        // oversubscription. CORE_TILE_SERIAL_SCANLINES=1 still forces serial;
+        // CORE_TILE_PARALLEL_SCANLINES=1 opts back into nested scanlines for
+        // benchmarking.
+        let serial_bands = worker_count > 1 && tile_serial_scanlines();
         crate::worker_pool::in_place_scope(|scope| {
             for mut worker in workers {
                 let next = &next;
@@ -2125,5 +2145,193 @@ mod assemble_tiles_tests {
         assert_eq!(manager.stored_bytes(), 12);
         assert!(manager.lookup([9, 0], 1, 1.0).is_none());
         assert!(manager.lookup([3, 0], 2, 1.0).is_some());
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod nested_tile_tests {
+    use super::{
+        RenderFeatureFlags, TILE_SIZE, TileRasterSource, TileRasterizer, TileRequest,
+        TiledRenderer, tile_serial_scanlines_for,
+    };
+    use crate::blend::Pixel;
+    use crate::renderer::{RenderOptions, View};
+    use crate::scanline_parallel::{ForceSerial, map_rows};
+    use std::collections::BTreeMap;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn serial_scanline_policy_defaults_on_for_tile_batches_and_keeps_opt_out() {
+        assert!(tile_serial_scanlines_for(None, None));
+        assert!(tile_serial_scanlines_for(Some("0"), None));
+        assert!(tile_serial_scanlines_for(Some("1"), None));
+        assert!(tile_serial_scanlines_for(Some("1"), Some("1")));
+        assert!(!tile_serial_scanlines_for(None, Some("1")));
+        assert!(!tile_serial_scanlines_for(Some("0"), Some("1")));
+        assert!(tile_serial_scanlines_for(None, Some("0")));
+    }
+
+    struct TileSource {
+        collector: Arc<Mutex<BTreeMap<[i32; 2], Vec<u8>>>>,
+        helper_rows: Arc<AtomicUsize>,
+        revision: u64,
+    }
+
+    struct TileWorker {
+        collector: Arc<Mutex<BTreeMap<[i32; 2], Vec<u8>>>>,
+        helper_rows: Arc<AtomicUsize>,
+    }
+
+    fn rasterize_tile_bytes(
+        request: &TileRequest,
+        helper_rows: &AtomicUsize,
+        collector: &Mutex<BTreeMap<[i32; 2], Vec<u8>>>,
+    ) -> Result<Vec<u8>, String> {
+        let side = TILE_SIZE as usize;
+        let caller = std::thread::current().id();
+        let address = request.address;
+        let mut pixels = vec![Pixel([0.; 4]); side * side];
+        map_rows(&mut pixels, side, |y, row| {
+            if std::thread::current().id() != caller {
+                helper_rows.fetch_add(1, Ordering::Relaxed);
+            }
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let a = ((address[0].rem_euclid(7) * 31 + (x as i32 % 13)) as f32) / 255.;
+                let b = ((address[1].rem_euclid(5) * 17 + (y as i32 % 11)) as f32) / 255.;
+                *pixel = Pixel([a, b, 0.25, 1.]);
+            }
+            Ok::<(), String>(())
+        })?;
+        let mut bytes = Vec::with_capacity(side * side * 4);
+        for pixel in pixels {
+            bytes.extend_from_slice(&[
+                (pixel.0[0] * 255.) as u8,
+                (pixel.0[1] * 255.) as u8,
+                (pixel.0[2] * 255.) as u8,
+                (pixel.0[3] * 255.) as u8,
+            ]);
+        }
+        collector.lock().unwrap().insert(address, bytes.clone());
+        Ok(bytes)
+    }
+
+    impl TileRasterizer for TileWorker {
+        fn rasterize_tile(&mut self, request: &TileRequest) -> Result<Vec<u8>, String> {
+            rasterize_tile_bytes(request, &self.helper_rows, &self.collector)
+        }
+    }
+
+    impl TileRasterizer for TileSource {
+        fn rasterize_tile(&mut self, request: &TileRequest) -> Result<Vec<u8>, String> {
+            rasterize_tile_bytes(request, &self.helper_rows, &self.collector)
+        }
+    }
+
+    impl TileRasterSource for TileSource {
+        fn content_revision(&self) -> u64 {
+            self.revision
+        }
+
+        fn prepare(&mut self, _options: &RenderOptions) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn spawn_worker(&self) -> Option<Box<dyn TileRasterizer + Send>> {
+            Some(Box::new(TileWorker {
+                collector: Arc::clone(&self.collector),
+                helper_rows: Arc::clone(&self.helper_rows),
+            }))
+        }
+    }
+
+    fn options() -> RenderOptions {
+        RenderOptions {
+            page_id: "p".into(),
+            width: 1024,
+            height: 512,
+            view: View {
+                x: 0.,
+                y: 0.,
+                zoom: 1.,
+            },
+            transparent: false,
+            grid: false,
+            pixel_preview: None,
+            animation: None,
+            raster_profile: crate::fidelity::RasterProfile::Analytic,
+            interactive_effects: false,
+            checkerboard: false,
+        }
+    }
+
+    #[test]
+    fn parallel_tile_workers_keep_nested_scanlines_inline_and_match_serial_bytes() {
+        let render = |flags: RenderFeatureFlags| {
+            let collector = Arc::new(Mutex::new(BTreeMap::new()));
+            let helper_rows = Arc::new(AtomicUsize::new(0));
+            let mut renderer = TiledRenderer::new(flags);
+            let level = renderer
+                .ensure_level(1.0, &crate::render_instruction::ColorSpaceId::of(&None))
+                .unwrap();
+            let options = options();
+            let requests: Vec<TileRequest> = [[0, 0], [1, 0]]
+                .into_iter()
+                .map(|address| TileRequest {
+                    level,
+                    address,
+                    world: [
+                        address[0] as f64 * f64::from(TILE_SIZE),
+                        address[1] as f64 * f64::from(TILE_SIZE),
+                        f64::from(TILE_SIZE),
+                        f64::from(TILE_SIZE),
+                    ],
+                    options: options.clone(),
+                    pixel_count: (TILE_SIZE as u64) * (TILE_SIZE as u64),
+                    clip: None,
+                    band: false,
+                })
+                .collect();
+            let mut source = TileSource {
+                collector: Arc::clone(&collector),
+                helper_rows: Arc::clone(&helper_rows),
+                revision: 1,
+            };
+            renderer
+                .rasterise_requests(&mut source, level, 1, requests)
+                .unwrap();
+            let bytes = collector.lock().unwrap().clone();
+            (bytes, helper_rows.load(Ordering::Relaxed))
+        };
+        let parallel = render(RenderFeatureFlags {
+            rasterize_concurrently: true,
+            single_threaded_content_rendering: false,
+            worker_limit: Some(2),
+        });
+        let serial = {
+            let _serial = ForceSerial::new();
+            render(RenderFeatureFlags {
+                rasterize_concurrently: true,
+                single_threaded_content_rendering: true,
+                worker_limit: Some(1),
+            })
+        };
+        assert_eq!(parallel.0.len(), 2);
+        assert_eq!(parallel.0, serial.0);
+        let serial_default = tile_serial_scanlines_for(
+            std::env::var("CORE_TILE_SERIAL_SCANLINES").ok().as_deref(),
+            std::env::var("CORE_TILE_PARALLEL_SCANLINES")
+                .ok()
+                .as_deref(),
+        );
+        if serial_default {
+            assert_eq!(
+                parallel.1, 0,
+                "tile workers must not fan out into the scanline pool by default"
+            );
+            assert_eq!(serial.1, 0);
+        }
     }
 }
