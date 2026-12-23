@@ -85,6 +85,7 @@ pub(super) fn build(s: &Session, layout: &canvas_layout::Layout, cancel: &Atomic
 }
 fn build_inner(s: &Session, layout: &canvas_layout::Layout, cancel: &AtomicBool, render_only:bool) -> Result<(ValidatedSource, String, Vec<String>)> {
     if layout.revision != s.revision { return Err(issue("Source canvas layout is stale")); }
+    let _foreground = futureox_design_runtime::compute_budget::foreground_scope();
     let context = projection::SketchContext::new(s)?;
     let mut full: Option<Document> = None;
     let mut warnings = std::collections::BTreeSet::new();
@@ -105,7 +106,10 @@ fn build_inner(s: &Session, layout: &canvas_layout::Layout, cancel: &AtomicBool,
     // another core is idle and the trusted startup budget can hold another
     // window; below that budget the existing pair is unchanged. Cap at four
     // so a large machine does not admit an unbounded set of archive windows.
-    let width=conversion_width();
+    // The host-owned shared compute budget may admit fewer participants than
+    // the memory/cores hint; conversion stays in catalogue order either way.
+    let budget = futureox_design_runtime::compute_budget::global().enter(conversion_width());
+    let width=budget.workers().max(1);
     s.snapshot_account.convert_width.store(width as u64, std::sync::atomic::Ordering::Relaxed);
     let convert=|batch:&Vec<(usize,usize)>| {
         if batch.len()==1 {
@@ -129,14 +133,18 @@ fn build_inner(s: &Session, layout: &canvas_layout::Layout, cancel: &AtomicBool,
         check_cancel(cancel).map_err(issue)?;
         let mut results: Vec<Option<Result<(Document, std::collections::BTreeSet<String>)>>> =
             (0..chunk.len()).map(|_| None).collect();
-        futureox_design_runtime::worker_pool::in_place_scope(|scope| {
-            for (batch, slot) in chunk.iter().zip(&mut results) {
-                let convert = &convert;
-                scope.spawn(move || {
-                    *slot = Some(convert(batch));
-                });
-            }
-        });
+        if chunk.len() == 1 {
+            results[0] = Some(convert(&chunk[0]));
+        } else {
+            futureox_design_runtime::worker_pool::in_place_scope(|scope| {
+                for (batch, slot) in chunk.iter().zip(&mut results) {
+                    let convert = &convert;
+                    scope.spawn(move || {
+                        *slot = Some(convert(batch));
+                    });
+                }
+            });
+        }
         for slot in results {
             check_cancel(cancel).map_err(issue)?;
             let (mut document, notes) =
@@ -154,6 +162,7 @@ fn build_inner(s: &Session, layout: &canvas_layout::Layout, cancel: &AtomicBool,
             }
         }
     }
+    drop(budget);
     let document = full.ok_or_else(||issue("The source has no drawable canvas objects"))?;
     let (document,id)=place_materials(document,&s.owner.document_id,&s.name,layout)?;
     Ok((document,id,warnings.into_iter().collect()))

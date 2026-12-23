@@ -57,6 +57,7 @@ pub mod sketch_fade;
 mod sketch_keys;
 pub mod svg_gradient;
 mod zoom_support;
+pub use futureox_design_runtime::compute_budget;
 #[cfg(all(not(target_arch = "wasm32"), feature = "video-export"))]
 pub use futureox_design_runtime::ffmpeg_encode;
 #[cfg(not(target_arch = "wasm32"))]

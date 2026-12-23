@@ -46,7 +46,11 @@ fn compress_pose_block(bytes: &[u8], destination: &mut [u8]) -> Option<usize> {
     Some(compressed.len())
 }
 
-fn pack_two_pose_blocks(bytes: &[u8], destination: &mut [u8]) -> Option<(usize, usize)> {
+fn pack_two_pose_blocks(
+    bytes: &[u8],
+    destination: &mut [u8],
+    parallel: bool,
+) -> Option<(usize, usize)> {
     let (first, second) = bytes.split_at(bytes.len() / 2);
     let boundary = first.len() * 3 / 4;
     let (left, right) = destination.split_at_mut(boundary);
@@ -56,7 +60,7 @@ fn pack_two_pose_blocks(bytes: &[u8], destination: &mut [u8]) -> Option<(usize, 
         (first, left, &mut first_out),
         (second, right, &mut second_out),
     ];
-    crate::scanline_parallel::run_bands(jobs, true, |_, (src, dst, out), _| {
+    crate::scanline_parallel::run_bands(jobs, parallel, |_, (src, dst, out), _| {
         *out = compress_pose_block(src, dst);
         Ok::<(), ()>(())
     })
@@ -75,12 +79,19 @@ fn pack_pose_packet(bytes: &[u8], two_blocks: bool, scratch: &mut Vec<u8>) -> Op
     if two_blocks
         && bytes.len() >= 8 * 1024 * 1024
         && std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 4)
-        && let Some((split, size)) = pack_two_pose_blocks(bytes, scratch)
     {
-        return Some(PackedPose {
-            bytes: scratch[..size].to_vec(),
-            split: Some(split),
-        });
+        let packed = {
+            // Both blocks still pack when the host budget is unavailable; the
+            // work just stays on this thread and produces identical bytes.
+            let budget = crate::compute_budget::global().enter(2);
+            pack_two_pose_blocks(bytes, scratch, budget.workers() > 1)
+        };
+        if let Some((split, size)) = packed {
+            return Some(PackedPose {
+                bytes: scratch[..size].to_vec(),
+                split: Some(split),
+            });
+        }
     }
     let size = compress_pose_block(bytes, scratch)?;
     Some(PackedPose {
@@ -103,6 +114,58 @@ mod pose_block_tests {
             lz4_flex::block::decompress_into(&destination[..size], &mut restored).expect("lz4");
         assert_eq!(written, bytes.len());
         assert_eq!(restored, bytes);
+    }
+
+    #[test]
+    fn two_block_pose_packing_matches_inline_bytes_and_round_trips() {
+        let mut bytes = vec![0u8; 8 * 1024 * 1024];
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = ((index / 4096) % 17) as u8;
+        }
+        let mut parallel_destination = vec![0u8; bytes.len() * 3 / 4];
+        let mut inline_destination = vec![0u8; bytes.len() * 3 / 4];
+        let parallel = super::pack_two_pose_blocks(&bytes, &mut parallel_destination, true)
+            .expect("parallel two-block pack");
+        let inline = super::pack_two_pose_blocks(&bytes, &mut inline_destination, false)
+            .expect("inline two-block pack");
+        assert_eq!(parallel, inline);
+        assert_eq!(
+            parallel_destination[..parallel.1],
+            inline_destination[..inline.1]
+        );
+
+        let (first, second) = bytes.split_at(bytes.len() / 2);
+        let mut restored = vec![0u8; first.len()];
+        assert_eq!(
+            lz4_flex::block::decompress_into(&parallel_destination[..parallel.0], &mut restored)
+                .unwrap(),
+            first.len()
+        );
+        assert_eq!(restored, first);
+        assert_eq!(
+            lz4_flex::block::decompress_into(
+                &parallel_destination[parallel.0..parallel.1],
+                &mut restored
+            )
+            .unwrap(),
+            second.len()
+        );
+        assert_eq!(restored, second);
+
+        let mut scratch = Vec::new();
+        let packet = super::pack_pose_packet(&bytes, true, &mut scratch).expect("pose packet");
+        if std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 4) {
+            assert_eq!(packet.split, Some(parallel.0));
+            assert_eq!(packet.bytes, parallel_destination[..parallel.1]);
+        } else {
+            assert_eq!(packet.split, None);
+            let mut whole = vec![0u8; bytes.len()];
+            assert_eq!(
+                lz4_flex::block::decompress_into(&packet.bytes, &mut whole).unwrap(),
+                bytes.len()
+            );
+            assert_eq!(whole, bytes);
+        }
     }
 }
 
@@ -203,6 +266,9 @@ pub fn main_with_args(
     let mut pose_scratch = Vec::new();
     for incoming in receiver {
         let (request, cancelled) = incoming?;
+        // Native preparation requests are host foreground work; speculative
+        // background fan-out yields while one is in flight.
+        let _foreground = crate::compute_budget::foreground_scope();
         let probe = Arc::clone(&cancelled);
         let (mut metadata, mut bytes) = match crate::render_cancellation::with_probe(
             move || probe.load(Ordering::Acquire),
