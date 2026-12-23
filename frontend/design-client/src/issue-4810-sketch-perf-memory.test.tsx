@@ -41,6 +41,10 @@ beforeEach(() => {
     ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLButtonElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'localStorage'],
     '<!doctype html><html><body><div id="root"></div></body></html>',
   )
+  Object.defineProperties(dom.window.HTMLElement.prototype, {
+    attachEvent: { configurable: true, value: () => {} },
+    detachEvent: { configurable: true, value: () => {} },
+  })
   installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
   interfacePreference.reset()
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
