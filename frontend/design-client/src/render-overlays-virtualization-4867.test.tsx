@@ -22,6 +22,7 @@ import { CanvasSceneSnapshots } from './canvas-scene-snapshots'
 import { Editor } from './engine'
 import { authoredContours } from './geometry'
 import { layoutGridRectangles } from './grid-overlay'
+import { interfacePreference } from './interface-preference'
 import { blank, defaultLayoutGrid, node } from './model'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -87,9 +88,10 @@ function annotationScene() {
 
 function renderAnnotations(
   scene: ReturnType<typeof annotationScene>,
-  overrides: { hover?: string | null; cursor?: { x: number; y: number } | null } = {},
+  overrides: { hover?: string | null; cursor?: { x: number; y: number } | null; displayView?: { x: number; y: number; zoom: number } } = {},
 ) {
   const { editor, currentScene, visibleSet, offscreenSet, visibleMask, offscreenMask } = scene
+  const displayView = overrides.displayView ?? { x: 0, y: 0, zoom: 1 }
   return act(async () => {
     root.render(
       <svg>
@@ -99,8 +101,8 @@ function renderAnnotations(
           hasSourceSurface={false}
           state={editor.canvasSnapshot()}
           panMarker={undefined}
-          displayView={{ x: 0, y: 0, zoom: 1 }}
-          zoom={1}
+          displayView={displayView}
+          zoom={displayView.zoom}
           editor={editor}
           size={{ width: 800, height: 600 }}
           paper={undefined}
@@ -172,4 +174,37 @@ test('layout grids, component sets, masks, and hover contours are viewport-culle
   await renderAnnotations(scene, { hover: scene.rounded.id, cursor: { x: 14, y: 22 } })
   expect(vi.mocked(authoredContours)).toHaveBeenCalledTimes(1)
   expect(vi.mocked(layoutGridRectangles)).not.toHaveBeenCalled()
+})
+
+test('large-coordinate SVG rebase shifts layout-grid clipPath and frame outline consistently (#5428)', async () => {
+  const baseScene = annotationScene()
+  const doc = blank('Large coordinate rebase')
+  doc.schemaVersion = 12
+  const frame = node('frame', 2500, 1800, 320, 320)
+  frame.name = 'LargeCoordArtboard'
+  frame.layoutGrids = [{
+    ...defaultLayoutGrid(), axis: 'column' as const, count: 4, gutter: 12, margin: 16,
+    color: '#ff0044', opacity: 0.35, visible: true,
+  }]
+  const tiny = node('rectangle', 2540, 1840, 12, 12)
+  doc.nodes = Object.fromEntries([frame, tiny].map(item => [item.id, item]))
+  doc.pages[0].children = [frame.id, tiny.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const currentScene = new CanvasSceneSnapshots().currentScene(editor.state.doc, editor.state.page)
+  const scene = { ...baseScene, editor, currentScene }
+  interfacePreference.set({ uiMode: 'figma', figmaFrameOutlines: true })
+  try {
+    await renderAnnotations(scene, { displayView: { x: -152704.83, y: -110666.67, zoom: 60.17 } })
+    // displayView triggers rebase: ox = floor(152704.83 / 60.17) = 2537, oy = floor(110666.67 / 60.17) = 1839.
+    expect(mount.querySelectorAll('[data-testid="authored-layout-grid-band"]')).toHaveLength(1)
+    const clipRect = mount.querySelector('clipPath rect')
+    expect(clipRect?.getAttribute('transform')).toBe('matrix(1 0 0 1 -37 -39)')
+    expect(clipRect?.getAttribute('width')).toBe('320')
+    expect(clipRect?.getAttribute('height')).toBe('320')
+    expect(mount.querySelector('[data-testid="figma-frame-outline"]')?.parentElement?.getAttribute('transform'))
+      .toBe('matrix(1 0 0 1 -37 -39)')
+  } finally {
+    interfacePreference.reset()
+  }
 })
