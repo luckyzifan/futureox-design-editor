@@ -57,14 +57,14 @@ test('Sketch Stack menu direction and both axes update the active stack without 
   expect(editor.authoredDocument).toEqual(after)
 
   for (const [name, expected] of [
-    ['start', 'start'], ['center', 'center'], ['end', 'end'], ['around', 'space-around'], ['evenly', 'space-evenly'],
+    ['start', 'start'], ['center', 'unsafe-center'], ['end', 'unsafe-end'], ['around', 'space-around'], ['evenly', 'space-evenly'],
   ] as const) {
     await run(editor, `sketch-stack-main-${name}`)
     expect(editor.state.doc.nodes[frame.id].layout?.justify).toBe(expected)
   }
-  for (const alignment of ['start', 'center'] as const) {
+  for (const [alignment, expected] of [['start', 'start'], ['center', 'unsafe-center'], ['end', 'unsafe-end']] as const) {
     await run(editor, `sketch-stack-cross-${alignment}`)
-    expect(editor.state.doc.nodes[frame.id].layout?.align).toBe(alignment)
+    expect(editor.state.doc.nodes[frame.id].layout?.align).toBe(expected)
   }
   await run(editor, 'sketch-stack-horizontal')
   expect(editor.state.doc.nodes[frame.id].layout?.mode).toBe('horizontal')
