@@ -36,6 +36,15 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
 
   return {
     fontSize: (run?: TextRun) => run?.fontSize ?? node.fontSize,
+    // The current document model stores whole-node fontSize variable bindings.
+    // Explicit run sizes override the node value, so never report its alias there.
+    // Other per-range variable bindings are not authored by this model.
+    boundVariables: (run?: TextRun) => {
+      const fontSize = node.bindings?.fontSize
+      return fontSize && run?.fontSize === undefined
+        ? { fontSize: { type: 'VARIABLE_ALIAS', id: fontSize } }
+        : {}
+    },
     fontWeight: (run?: TextRun) => run?.weight ?? style?.weight ?? 400,
     fontStyle: (run?: TextRun) => ((run?.italic ?? style?.italic) ? 'ITALIC' : 'REGULAR'),
     fontName: (run?: TextRun) => {
