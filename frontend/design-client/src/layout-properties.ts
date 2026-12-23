@@ -8,6 +8,31 @@ export function sketchAlignment<T extends string>(value: T) {
   return value === 'center' ? 'unsafe-center' : value === 'end' ? 'unsafe-end' : value
 }
 
+/** Figma resets Grid columns when switching from a flow layout so the default
+ * three columns do not add an empty column and gap to a hug-width grid.
+ * Horizontal flow maps to one column per visible flow child; vertical flow
+ * keeps its single-column arrangement. An empty flow retains its columns. */
+export function switchToGridLayout(
+  layout: AutoLayout,
+  previousMode: AutoLayout['mode'] | undefined,
+  children: readonly DesignNode[],
+) {
+  if (previousMode === 'horizontal' || previousMode === 'vertical') {
+    const visible = children.filter(child => child.visible && !child.sizing?.absolute &&
+      child.kind !== 'slice' && !(child.mask && child.maskType !== 'shape')).length
+    if (visible > 0) {
+      const columns = previousMode === 'vertical' ? 1 : Math.min(64, visible)
+      layout.columns = columns
+      const existing = layout.gridColumns
+      if (existing?.length) {
+        const flex: NonNullable<AutoLayout['gridColumns']>[number] = { mode: 'flex', value: 1 }
+        layout.gridColumns = Array.from({ length: columns }, (_, index) => existing[index] ?? flex)
+      }
+    }
+  }
+  layout.mode = 'grid'
+}
+
 export function setLayoutProperties(node: DesignNode, patch: Partial<AutoLayout>, sketch: boolean) {
   const layout = { ...defaultLayout(), ...node.layout }
   for (const [key, value] of Object.entries(patch)) {

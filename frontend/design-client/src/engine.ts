@@ -30,6 +30,7 @@ import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { SelectionCommandError, assertStructuralParent, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 
 import { absoluteSizing, clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
+import { switchToGridLayout } from './layout-properties'
 import { uprightTransformPatches } from './text-transform'
 import { flipAxisFromLocalDelta, mirrorAutoLayoutNode } from './figma-flip'
 import type { SketchDistributionRequest } from './sketch-distribution'
@@ -3113,7 +3114,11 @@ export class Editor {
       assertOwner(doc)
       const plan = prepareLayoutAdd(doc, ids, { ...named, ...(wrapperId ? { id: wrapperId } : {}) }, state, sketch)
       applyLayoutAdd(doc, plan)
-      if (requestedMode === 'grid') doc.nodes[plan.target].layout!.mode = 'grid'
+      if (requestedMode === 'grid') {
+        const target = doc.nodes[plan.target]
+        switchToGridLayout(target.layout!, plan.wrapper ? undefined : single?.layout?.mode,
+          target.children.map(id => doc.nodes[id]))
+      }
     }, [initial.target])
     if (result.status === 'rejected') throw new Error(result.message)
     return result
