@@ -1,5 +1,6 @@
 import { RETAINED_DOCUMENT_RELEASE_MS } from './client'
-import { isPreviewCancelledError } from './error-codes'
+import { isPreparationTransportError, isPreviewCancelledError } from './error-codes'
+import { sanitizePreparationTransportError } from './native-preparation'
 import { referenceFrameBytes } from './reference-frame-bytes'
 import { ProgressiveSurface } from './ProgressiveSurface'
 import { retainedPressureError, retainedPreviewStatus } from './navigation-coverage'
@@ -51,6 +52,8 @@ type Request = {
   budgetAttempts?: number
   /** History invalidation fence captured when the request was queued. */
   history: number
+  /** One bounded retry after the native preparation session retires. */
+  preparationRetried?: boolean
   /** DOM diagnostic for the exact-frame gate. It does not choose pixels. */
   revision: number
 }
@@ -566,8 +569,17 @@ export function ReferenceSurface(
           // cancellation code as a red error while a file opens.
           if (isPreviewCancelledError(e)) continue
           const message = e instanceof Error ? e.message : String(e)
+          // A native preparation session that retires mid-edit is recoverable:
+          // retry once through the exact local engine instead of painting the
+          // transport failure over the canvas (#5500). The retry flag bounds it.
+          if (!request.preparationRetried && !pending.current && isPreparationTransportError(message)) {
+            pending.current = { ...request, preparationRetried: true }
+            continue
+          }
+          const displayMessage = isPreparationTransportError(message)
+            ? sanitizePreparationTransportError(message).message : message
           const requestScope = surfaceStatusScope(request.document.id, request.options.pageId, request.epoch)
-          if (retainedPressureError(message)) {
+          if (retainedPressureError(displayMessage)) {
             if (!pending.current && (request.budgetAttempts || 0) < 1)
               pending.current = { ...request, budgetAttempts: (request.budgetAttempts || 0) + 1 }
             if (pending.current) continue
@@ -576,14 +588,14 @@ export function ReferenceSurface(
             const retained = hasVisiblePicture.current
             setSurfaceStatus(current => ({
               scope: requestScope,
-              status: retained ? retainedPreviewStatus(message) : '当前视口超出渲染限制，暂时无法显示画面',
+              status: retained ? retainedPreviewStatus(displayMessage) : '当前视口超出渲染限制，暂时无法显示画面',
               detail: retained && current.scope === requestScope ? current.detail : '',
               error: false,
             }))
             if (!retained) latest.current.onRenderFailure?.()
             continue
           }
-          setSurfaceStatus({ scope: requestScope, status: message, detail: '', error: true })
+          setSurfaceStatus({ scope: requestScope, status: displayMessage, detail: '', error: true })
           latest.current.onRenderFailure?.()
         }
       } finally {
@@ -1107,7 +1119,11 @@ export function KernelSurface(props: SurfaceProps) {
         // stays live, and its own failure does not fail the GPU target.
         const first = referenceFirst && source === 'cpu'
         const live = first && liveReference
-        const held = holdReference && presented?.computeBackend === source && !live
+        // Never re-feed the previous immutable revision through heldProps: an
+        // edit keeps the same file id, so the CPU surface must receive the new
+        // document props and replace its displayed frame (#5506).
+        const held = holdReference && presented?.computeBackend === source && !live &&
+          frame?.document === props.document
         return <ReferenceSurface key={`reference:${source}`}
           {...(held ? heldProps : first ? { ...renderProps, onRenderFailure: undefined } : renderProps)}
           paused={held || !!props.paused}

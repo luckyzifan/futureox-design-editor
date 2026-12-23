@@ -540,6 +540,9 @@ export class Editor {
     sourceSession?: number
     /** Root ids created by pasteUnderSourceParents() from this clipboard. */
     sourceParentPastedRoots?: Set<string>
+    /** Root ids created by any paste from this clipboard, used to keep
+     * repeated pastes as siblings instead of nesting into a pasted copy. */
+    pastedRoots?: Set<string>
     /** Last packet serialized by exportClipboard() for this in-memory session copy. */
     exportedPacket?: string
     exportedSnapshot?: ClipboardRenderSnapshot
@@ -4079,10 +4082,11 @@ export class Editor {
         placements=cloneValue(value.placements)
       }
       const previous = this.clipboard
-      const remembered = previous && previous.document.id === document.id &&
+      const samePacket = previous && previous.document.id === document.id &&
         previous.roots.length === roots.length && previous.roots.every((id, index) => id === roots[index])
-        ? previous.sourceParentPastedRoots : undefined
-      this.clipboard = { nodes, roots, document, placements, selection: value.selection ? [...new Set(value.selection as string[])] : undefined, sourceParentPastedRoots: remembered }
+      const remembered = samePacket ? previous.sourceParentPastedRoots : undefined
+      const pastedRoots = samePacket ? previous.pastedRoots : undefined
+      this.clipboard = { nodes, roots, document, placements, selection: value.selection ? [...new Set(value.selection as string[])] : undefined, sourceParentPastedRoots: remembered, pastedRoots }
       this.duplicateOffset = 10
     } finally { activateDocumentFonts(this.state.doc) }
   }
@@ -4149,7 +4153,8 @@ export class Editor {
     const sourceParentPasted = (id: string) => !!content.sourceParentPastedRoots?.has(id)
     const selectedContainers = !!selected.length && selected.every(id => {
       const n = before.nodes[id]
-      return container(n) && !n.instance && !n.instanceOrigin && !content.roots.includes(id) && !sourceParentPasted(id)
+      return container(n) && !n.instance && !n.instanceOrigin && !content.roots.includes(id) &&
+        !sourceParentPasted(id) && !content.pastedRoots?.has(id)
     })
     const copiedSelection = !!selected.length && selected.every(id => content.roots.includes(id) || !!content.selection?.includes(id) || sourceParentPasted(id))
     const multiFrames = !replace && !inPlace && !selectedContainers && !copiedSelection
@@ -4390,6 +4395,14 @@ export class Editor {
       return true
     }
   }
+  /** Remember every root created by this clipboard so a repeated paste never
+   * nests the next copy inside a just-pasted group/frame (#5475). */
+  private rememberPastedRoots(content: { pastedRoots?: Set<string> }, ids: readonly string[]) {
+    if (!ids.length) return
+    const remembered = content.pastedRoots ??= new Set<string>()
+    for (const id of remembered) if (!this.state.doc.nodes[id]) remembered.delete(id)
+    for (const id of ids) if (this.state.doc.nodes[id]) remembered.add(id)
+  }
   /** A single unlocked frame, section, or group. Paste in place parents into it
    * and keeps world position. A selected shape stays a page-level paste. */
   private openContainerSelection(): string | undefined {
@@ -4399,11 +4412,12 @@ export class Editor {
     if (!n || n.locked || n.instance || n.instanceOrigin || !container(n)) return undefined
     return ids[0]
   }
-  private activePasteContainer(copiedRoots: readonly string[], copiedNodes: Record<string, DesignNode>): string | undefined {
+  private activePasteContainer(copiedRoots: readonly string[], copiedNodes: Record<string, DesignNode>,
+    excludedRoots?: ReadonlySet<string>): string | undefined {
     const doc = this.state.doc, parents = this.parentMap(), selected = this.topSelection()
     const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
     const valid = (target: string | undefined): string | undefined => {
-      if (!target || copiedRoots.includes(target)) return undefined
+      if (!target || copiedRoots.includes(target) || excludedRoots?.has(target)) return undefined
       const node = doc.nodes[target]
       if (!node || !container(node)) return undefined
       if (sketch && !canNestSketchRoots(node, copiedRoots.map(id => copiedNodes[id]).filter(Boolean))) return undefined
@@ -4452,12 +4466,15 @@ export class Editor {
       this.notify('粘贴位置无效'); return
     }
     const content = this.clipboard
+    const pastedRoots = content.pastedRoots
+    const openContainer = this.openContainerSelection()
     const placeIn = position && nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma'
       ? this.figmaPasteFrame(position)
       : inPlace && !position && nestInSelection
-        ? (this.openContainerSelection() ?? (this.pasteRootContainer ? this.activePasteContainer(content.roots, content.nodes) : undefined))
+        ? ((openContainer && !pastedRoots?.has(openContainer) ? openContainer : undefined) ??
+          (this.pasteRootContainer ? this.activePasteContainer(content.roots, content.nodes, pastedRoots) : undefined))
         : !inPlace && !position && nestInSelection
-          ? this.activePasteContainer(content.roots, content.nodes)
+          ? this.activePasteContainer(content.roots, content.nodes, pastedRoots)
           : undefined
     // Mac Paste Over Selection / paste-in-place keeps a multi-parent copy
     // under each source frame. A single selected container still receives it.
@@ -4511,6 +4528,7 @@ export class Editor {
         if (!d.colorManagement) sanitizeDocumentColorsForUnmanaged(d, false)
       })
       if (this.state.doc.nodes[created]?.instance) this.select([created])
+      this.rememberPastedRoots(content, [created])
       if (!inPlace && !position) this.duplicateOffset += 10
       return
     }
@@ -4590,6 +4608,7 @@ export class Editor {
       },
       pastedSelection,
     )
+    this.rememberPastedRoots(content, roots)
     if (!inPlace && !position) this.duplicateOffset += 10
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }

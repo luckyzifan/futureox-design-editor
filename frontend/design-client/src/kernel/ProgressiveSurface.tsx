@@ -4,7 +4,7 @@ import { useLazyRef } from '../use-lazy-ref'
 import { isHardwareAdapterDescription } from './hardware-adapter-description'
 import { planAdaptivePanTiles } from './adaptive-pan-tiles'
 import { navigationOverview, overviewWarmBatch } from './navigation-overview'
-import { isKernelErrorCode, KERNEL_ERROR_CODES } from './error-codes'
+import { isKernelErrorCode, isPreparationTransportError, KERNEL_ERROR_CODES } from './error-codes'
 import { NavigationIntentOwner } from './navigation-intent-owner'
 import { NativeNavigationHandoff, reusableNativeNavigationPreview, type NativeNavigationCapture } from './native-navigation-handoff'
 import { NavigationBudgetLatch } from './navigation-budget-latch'
@@ -334,6 +334,7 @@ export function ProgressiveSurfaceImpl(
   const sequentialUnsupported = useRef<{ contract: object; captures: Set<string> } | null>(null)
   const sequentialRepair = useRef<{ contract: object; width: number; height: number; dpr: number; owner?: object } | null>(null)
   const displayRetries = useRef<{ key: string; attempts: number; timer?: ReturnType<typeof setTimeout> }>({ key: '', attempts: 0 })
+  const preparationRetries = useRef(0)
   const [displayed, setDisplayed] = useState<DisplayFrame | null>(null)
   const [acceptedBacking, setAcceptedBacking] = useState<{ identity:string; client:KernelClient | null } | null>(null)
   const acknowledged = useRef<{view:SurfaceProps['view'];width:number;height:number;dpr:number;interaction:boolean;preview?:boolean;ids:Set<number>} | undefined>(undefined)
@@ -2481,6 +2482,14 @@ export function ProgressiveSurfaceImpl(
         return
       }
       setRetainedStatus('')
+      // A retired native preparation session is recovered in place through the
+      // exact local engine without latching a red transport failure (#5500).
+      if (isPreparationTransportError(error) && preparationRetries.current < 1) {
+        preparationRetries.current++
+        setFailure('')
+        setDisplayRetry(value => value + 1)
+        return
+      }
       // Recovery changes the renderer, not the fact that this GPU request failed.
       // Keep failure observers informed before handing off to the CPU surface.
       latestContext.current.onRenderFailure?.()
@@ -4650,7 +4659,7 @@ export function ProgressiveSurfaceImpl(
               requestedDensity: requestedView.zoom * dpr, errorCode })
             if (import.meta.env.DEV && import.meta.env.VITE_DESIGN_TRACE_PASSES === 'tile') console.debug('DESIGN_PRESENTATION_FAILURE '+errorCode)
             setFailure(message); props.onRenderFailure?.()
-            if (message.startsWith('PREPARATION_RESET:')) setDisplayRetry(v => v + 1); else if (residentDisplay || backend === 'auto' || shouldUseExactCpuFallback(backend, message)) props.onFallback(`PREVIEW_CPU_FALLBACK: ${message}`) }}
+            if (message.startsWith('PREPARATION_RESET:') || isPreparationTransportError(message) && preparationRetries.current++ < 1) setDisplayRetry(v => v + 1); else if (residentDisplay || backend === 'auto' || shouldUseExactCpuFallback(backend, message)) props.onFallback(`PREVIEW_CPU_FALLBACK: ${message}`) }}
         /> })() : visible.map((tile) => {
           const fineVisible = !inactiveSet.has(tile) && fineTile(tile)
           const baseVisible = !inactiveSet.has(tile) && baseTile(tile)

@@ -471,6 +471,21 @@ test.skipIf(!('waitAsync' in Atomics))('closing the native transport retires pen
     await vi.waitFor(() => expect(bridge.close).toHaveBeenCalledWith('owned'))
   } finally { pair.port1.close(); pair.port2.close() }
 })
+test('Electron IPC rejection wrappers never leak into preparation transport failures', async () => {
+  const pair = new MessageChannel(), replies: any[] = [], failure = vi.fn()
+  pair.port2.onmessage = event => replies.push(event.data)
+  const bridge = { open: vi.fn(async () => {
+    throw Error("Error invoking remote method 'native-preparation:open': Error: Native preparation session limit exceeded")
+  }), close: vi.fn(async () => {}), request: vi.fn(async () => ({ id: 1 })) }
+  const connection = connectNativePreparation(bridge, pair.port1, failure)
+  try {
+    await vi.waitFor(() => expect(failure).toHaveBeenCalledTimes(1))
+    expect(failure.mock.calls[0][0].message).toBe('Native preparation session limit exceeded')
+    await vi.waitFor(() => expect(replies.some(reply => reply.fatal)).toBe(true))
+    expect(replies.find(reply => reply.fatal).fatal).toBe('Native preparation session limit exceeded')
+    expect(JSON.stringify(replies)).not.toContain('Error invoking remote method')
+  } finally { connection.close(); pair.port1.close(); pair.port2.close() }
+})
 test('unsupported read-only capability negotiation is nonfatal and cached; mutation uncertainty still retires', async () => {
   const pair = new MessageChannel(), channel = new PreparationChannel(pair.port2), failure = vi.fn()
   const bridge = { open: async () => 'owned', close: vi.fn(async () => {}), request: vi.fn(async (_id: string, request: any) => {
