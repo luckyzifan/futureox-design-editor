@@ -13,3 +13,6 @@ mod variable_modes;
 
 #[path = "open_issues_regression_1222.rs"]
 mod open_issues_regression_1222;
+
+#[path = "issue_5584_scale_text_constraints.rs"]
+mod issue_5584_scale_text_constraints;
