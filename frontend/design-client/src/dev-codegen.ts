@@ -1,4 +1,4 @@
-import { exportDesignCode } from './automation/export'
+import { exportDevCssCode as exportDesignCode } from './automation/export'
 import type { AutoLayout, DesignDocument, DesignNode, Effect, GridTrack, Paint, Stroke } from './model'
 import { convertCssLength } from './ruler-units'
 import { decomposeLayerMatrix } from './rotation-field'

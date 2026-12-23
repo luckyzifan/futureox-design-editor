@@ -1,4 +1,4 @@
-import { EXPORT_LIMITS, exportDesignCode } from './automation/export'
+import { EXPORT_LIMITS, exportDevCssCode as exportDesignCode } from './automation/export'
 import type { DesignDocument, DesignNode } from './model'
 import { allParents, type ParentMap } from './geometry'
 import { propertyUnits } from './property-units'
