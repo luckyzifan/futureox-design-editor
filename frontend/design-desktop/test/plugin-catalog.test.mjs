@@ -1580,7 +1580,11 @@ test('plugin catalog IPC handlers validate strict payloads and rescan after inst
       assert.ok(desktopHost.getLocalPlugins().some(plugin => plugin.id === 'catalog.figma.ipc'))
     } finally {
       desktopHost.onWindowClosed()
-      desktopHost.closeWatcher()
+      const closing = desktopHost.closeWatcher()
+      assert.equal(desktopHost.closeWatcher(), closing)
+      await closing
+      const registry = JSON.parse(await readFile(path.join(root, 'plugin-storage-scopes.json'), 'utf8'))
+      assert.equal(registry.declared.length, 1)
     }
     const preload = await readFile(new URL('../src/preload.cjs', import.meta.url), 'utf8')
     assert.ok(preload.includes("catalog: value => invoke('plugins-catalog', value)"))

@@ -349,7 +349,7 @@ test('#4911 plugins-ui-open returns localized bounded failure without leaking a 
     assert.equal(JSON.stringify(blocked).includes('evil.test'), false)
     assert.equal(JSON.stringify(blocked).includes('token=secret'), false)
     desktopHost.onWindowClosed()
-    desktopHost.closeWatcher()
+    await desktopHost.closeWatcher()
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -210,5 +210,10 @@ export function createPluginStorageHost({
     },
     end(token) { if (active?.token === token) active = undefined },
     clear() { active = undefined },
+    async flush() {
+      await reconciles
+      await Promise.all(pendingCleanups.values())
+      await registryWrites
+    },
   }
 }

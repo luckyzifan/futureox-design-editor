@@ -254,7 +254,7 @@ test('desktop IPC handlers expose Sketch resources and gate synchronous process 
       assert.equal(extra.returnValue.status, 'error')
     } finally {
       desktopHost.onWindowClosed()
-      desktopHost.closeWatcher()
+      await desktopHost.closeWatcher()
     }
   } finally {
     await rm(root, { recursive: true, force: true })

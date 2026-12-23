@@ -305,7 +305,7 @@ test('desktop IPC exposes native plugin catalog metadata and requires a narrowly
       await assert.rejects(() => handlers.get('plugins-native-run')({ input: {} }), /Invalid native plugin grant/)
     } finally {
       desktopHost.onWindowClosed()
-      desktopHost.closeWatcher()
+      await desktopHost.closeWatcher()
     }
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -533,7 +533,7 @@ test('desktop IPC forwards protocol 2 host requests to the renderer and awaits t
       assert.deepEqual(ran.result.results.d1.result, { nodes: [], pageId: 'page-1' })
     } finally {
       desktopHost.onWindowClosed()
-      desktopHost.closeWatcher()
+      await desktopHost.closeWatcher()
     }
   } finally {
     rmSync(root, { recursive: true, force: true })
