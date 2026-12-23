@@ -186,15 +186,19 @@ test.each(['MacIntel', 'Win32', 'Linux x86_64'])('Sketch Shift primary-modifier 
   expect(ordered(editor.state.selection)).toEqual(ordered([a.id, outside.id])); unchanged(doc)
 })
 
-test('deep contained marquee excludes hidden and locked ancestor paths while preserving mask selection AABB policy', async () => {
+test('deep contained marquee excludes hidden, locked and fully masked-out paths while retaining visible mask area', async () => {
   const frame = node('frame', 100, 100, 250, 250), group = node('group', 10, 10, 150, 100), a = node('rectangle', 10, 10, 30, 30)
   const hidden = node('group', 50, 10, 80, 80), h = node('rectangle', 0, 0, 20, 20), locked = node('group', 90, 10, 80, 80), l = node('rectangle', 0, 0, 20, 20)
-  const mask = node('rectangle', 10, 70, 20, 20), clipped = node('rectangle', 40, 70, 20, 20)
+  const mask = node('rectangle', 10, 70, 20, 20), partial = node('rectangle', 20, 70, 20, 20), clipped = node('rectangle', 40, 70, 20, 20)
   hidden.visible = false; locked.locked = true; mask.mask = true
-  frame.children = [group.id]; group.children = [a.id, hidden.id, locked.id, mask.id, clipped.id]; hidden.children = [h.id]; locked.children = [l.id]
-  const doc = await render([frame, group, a, hidden, h, locked, l, mask, clipped], [frame.id])
+  frame.children = [group.id]; group.children = [a.id, hidden.id, locked.id, mask.id, partial.id, clipped.id]; hidden.children = [h.id]; locked.children = [l.id]
+  const doc = await render([frame, group, a, hidden, h, locked, l, mask, partial, clipped], [frame.id])
   await marquee([80, 80], [270, 230], { metaKey: true, altKey: true })
-  expect(ordered(editor.state.selection)).toEqual(ordered([a.id, mask.id, clipped.id])); unchanged(doc)
+  expect(ordered(editor.state.selection)).toEqual(ordered([a.id, mask.id, partial.id]))
+  expect(editor.state.selection).not.toContain(clipped.id)
+  expect(editor.state.selection).not.toContain(h.id)
+  expect(editor.state.selection).not.toContain(l.id)
+  unchanged(doc)
 })
 
 test('held X overrides an occupied frame, reaches nested children, and preserves the current drawing tool', async () => {
