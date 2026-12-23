@@ -1,11 +1,12 @@
 import http from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
-import { DesignMcpServer, PROTOCOL_VERSION } from './server.mjs'
+import { DesignMcpServer, PROTOCOL_VERSION, DEFAULT_LIMITS } from './server.mjs'
 import { FIGMA_ASSET_LIMIT, FIGMA_MCP_INSTRUCTIONS, FigmaFacade } from './figma-facade.mjs'
+import { ArtifactResources } from './artifacts.mjs'
 import { TemporaryAssetStore, assetIdFromPath } from './figma-assets.mjs'
 import { bearerAuthorized as authorized, loopbackAddressAllowed, loopbackHostAllowed } from './figma-shared.mjs'
-import { MODERN_PROTOCOL_VERSION } from './modern-protocol.mjs'
+import { MODERN_PROTOCOL_VERSION, hasModernEnvelope, admitModern } from './modern-protocol.mjs'
 import { SocketDesignBackend } from './socket-backend.mjs'
 import { isDirectInvocation, parseOptions, redactBridgeToken } from './cli.mjs'
 import { isRequestId } from './framing.mjs'
@@ -17,7 +18,10 @@ const MAX_BODY = HTTP_MAX_BODY_BYTES
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const MAX_SESSIONS = 8
 const MAX_PENDING_REQUESTS = 32
+const MAX_MODERN_PENDING = MAX_PENDING_REQUESTS
 const SESSION_IDLE_MS = 30 * 60 * 1000
+const MODERN_NAME_FIELDS = Object.freeze({ 'tools/call': 'name', 'resources/read': 'uri', 'prompts/get': 'name' })
+const BASE64_HEADER_PATTERN = /^=\?base64\?([A-Za-z0-9+/]*={0,2})\?=$/
 
 /** One server-initiated MCP event stream. The stream carries JSON-RPC
  * notifications emitted by the per-client server; POST still owns request
@@ -55,7 +59,7 @@ class SseStream {
 }
 
 class HttpMcpSession {
-  constructor(backend, clientId) {
+  constructor(backend, clientId, { artifactStore } = {}) {
     this.input = new PassThrough()
     this.output = new PassThrough()
     this.pending = new Map()
@@ -68,7 +72,7 @@ class HttpMcpSession {
       backend: { ...backend, callTool: (name, args, context) => backend.callTool(name, args, { ...context, localSessionId: clientId }) },
       input: this.input, output: this.output, diagnostics: { write() {} },
       responseSink: (message, line) => this.receiveResponse(message, line),
-      instructions: FIGMA_MCP_INSTRUCTIONS, artifactCount: FIGMA_ASSET_LIMIT,
+      instructions: FIGMA_MCP_INSTRUCTIONS, artifactCount: FIGMA_ASSET_LIMIT, artifactStore,
     }).start()
   }
 
@@ -129,8 +133,44 @@ class HttpMcpSession {
   }
 }
 
-function rpcError(code, message, id = null) {
-  return { jsonrpc: '2.0', id, error: { code, message } }
+function rpcError(code, message, id = null, data) {
+  return { jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } }
+}
+
+class HttpProtocolError extends Error {
+  constructor(code, message, data) {
+    super(message)
+    this.code = code
+    this.data = data
+  }
+}
+
+function decodeMcpHeaderValue(raw) {
+  if (!raw.startsWith('=?base64?') || !raw.endsWith('?=')) return raw
+  const match = BASE64_HEADER_PATTERN.exec(raw)
+  if (!match || match[1].length % 4 !== 0) return undefined
+  try { return UTF8_DECODER.decode(Buffer.from(match[1], 'base64')) } catch { return undefined }
+}
+
+function modernHeaderProblem(headers, message, metadata) {
+  const version = headers['mcp-protocol-version']
+  if (typeof version !== 'string' || version !== metadata.protocolVersion) {
+    return 'MCP-Protocol-Version header is missing or does not match the request body protocolVersion'
+  }
+  const method = headers['mcp-method']
+  if (typeof method !== 'string' || method !== message.method) {
+    return 'Mcp-Method header is missing or does not match the request body method'
+  }
+  const field = Object.hasOwn(MODERN_NAME_FIELDS, message.method) ? MODERN_NAME_FIELDS[message.method] : undefined
+  const expected = field === undefined ? undefined : message.params?.[field]
+  if (typeof expected === 'string') {
+    const raw = headers['mcp-name']
+    if (typeof raw !== 'string' || !raw) return 'Mcp-Name header is required'
+    const decoded = decodeMcpHeaderValue(raw)
+    if (decoded === undefined) return 'Mcp-Name header is malformed'
+    if (decoded !== expected) return 'Mcp-Name header does not match the request body'
+  }
+  return null
 }
 
 function prefersSseOnly(accept) {
@@ -254,11 +294,19 @@ export async function startLoopbackFigmaMcp({
     toolCatalogStatic: source.toolCatalogStatic === true,
   }
   const sessions = new Map()
+  const modernArtifacts = new ArtifactResources({ maxArtifacts: FIGMA_ASSET_LIMIT, maxResponseBytes: DEFAULT_LIMITS.messageBytes })
+  const modernClientId = randomUUID()
+  const modernRequests = new Set()
+  let modernPending = 0
   let closing = false
   function retire(id, session) {
     if (sessions.get(id) === session) sessions.delete(id)
     source?.clearSessionState?.(id)
     return session.close()
+  }
+  function clearModernState() {
+    modernArtifacts.clear()
+    source?.clearSessionState?.(modernClientId)
   }
   function expireSessions() {
     const now = Date.now()
@@ -270,10 +318,55 @@ export async function startLoopbackFigmaMcp({
     assets.clear()
     source?.codeConnectStores?.clear?.()
     source?.weaveRuntime?.close?.()
+    clearModernState()
     for (const [id, session] of sessions) void retire(id, session)
+    for (const session of modernRequests) void session.close()
+    modernRequests.clear()
   }
   if (sharedBackend.terminalSignal?.aborted) revoke()
   else sharedBackend.terminalSignal?.addEventListener('abort', revoke, { once: true })
+  async function handleModernRequest(request, response, message, frameBytes, ssePost) {
+    let metadata
+    try { metadata = admitModern(message.params, HttpProtocolError) }
+    catch (error) {
+      if (!response.writableEnded && !response.destroyed) {
+        respond(response, 400, rpcError(error.code, error.message, message.id ?? null, error.data))
+      }
+      return
+    }
+    if (!Object.hasOwn(message, 'id')) {
+      if (!response.writableEnded && !response.destroyed) respond(response, 202)
+      return
+    }
+    const problem = modernHeaderProblem(request.headers, message, metadata)
+    if (problem) {
+      respond(response, 400, rpcError(-32020, `Header mismatch: ${problem}`, message.id))
+      return
+    }
+    if (closing || sharedBackend.terminalSignal?.aborted) {
+      respond(response, 404, rpcError(-32000, 'The desktop authorization has ended', message.id))
+      return
+    }
+    if (modernPending >= MAX_MODERN_PENDING) {
+      respond(response, 429, rpcError(-32000, 'Too many HTTP requests', message.id))
+      return
+    }
+    const requestSession = new HttpMcpSession(sharedBackend, modernClientId, { artifactStore: modernArtifacts })
+    modernPending += 1
+    modernRequests.add(requestSession)
+    let result
+    try {
+      result = await requestSession.dispatch(message, frameBytes)
+    } finally {
+      modernPending -= 1
+      modernRequests.delete(requestSession)
+      await requestSession.close()
+    }
+    if (response.writableEnded || response.destroyed) return
+    let status = result.status
+    if (status === 200 && result.body?.error?.code === -32601) status = 404
+    respond(response, status, result.body, {}, { sse: ssePost, raw: result.raw })
+  }
   const server = http.createServer((request, response) => {
     const remote = request.socket.remoteAddress
     if (!loopbackAddressAllowed(remote)) {
@@ -328,24 +421,23 @@ export async function startLoopbackFigmaMcp({
       response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32601, message: 'Not found' } }))
       return
     }
-    const protocolVersion = request.headers['mcp-protocol-version']
-    if (protocolVersion !== undefined && protocolVersion !== PROTOCOL_VERSION && protocolVersion !== MODERN_PROTOCOL_VERSION) {
-      response.writeHead(400, { 'content-type': 'application/json' })
-      response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Unsupported MCP-Protocol-Version' } }))
-      return
-    }
     if (closing || sharedBackend.terminalSignal?.aborted) {
       respond(response, 404, rpcError(-32000, 'The desktop authorization has ended'))
       return
     }
     expireSessions()
+    const protocolVersion = request.headers['mcp-protocol-version']
     const id = request.headers['mcp-session-id']
     const existing = sessions.get(id)
-    if (id !== undefined && !existing) {
+    if (request.method !== 'POST' && protocolVersion !== undefined && protocolVersion !== PROTOCOL_VERSION && protocolVersion !== MODERN_PROTOCOL_VERSION) {
+      respond(response, 400, rpcError(-32600, 'Unsupported MCP-Protocol-Version'))
+      return
+    }
+    if (request.method !== 'POST' && id !== undefined && !existing) {
       respond(response, 404, rpcError(-32000, 'MCP session not found'))
       return
     }
-    if (existing && protocolVersion !== undefined && protocolVersion !== existing.protocolVersion) {
+    if (request.method !== 'POST' && existing && protocolVersion !== undefined && protocolVersion !== existing.protocolVersion) {
       respond(response, 400, rpcError(-32600, 'Protocol version does not match this session'))
       return
     }
@@ -407,13 +499,30 @@ export async function startLoopbackFigmaMcp({
           respond(response, 400, rpcError(-32600, 'Expected one JSON-RPC request or notification'))
           return
         }
+        const modernBody = hasModernEnvelope(message) || (!existing && protocolVersion === MODERN_PROTOCOL_VERSION)
+        if (modernBody && !existing) {
+          await handleModernRequest(request, response, message, bytes, ssePost)
+          return
+        }
+        if (id !== undefined && !existing) {
+          respond(response, 404, rpcError(-32000, 'MCP session not found'))
+          return
+        }
         if (existing) {
+          if (protocolVersion !== undefined && protocolVersion !== existing.protocolVersion) {
+            respond(response, 400, rpcError(-32600, 'Protocol version does not match this session'))
+            return
+          }
           if (message.method === 'initialize') {
             respond(response, 400, rpcError(-32600, 'Initialize without an MCP-Session-Id', message.id))
             return
           }
           const result = await existing.dispatch(message, bytes)
           if (!response.writableEnded && !response.destroyed) respond(response, result.status, result.body, {}, { sse: ssePost, raw: result.raw })
+          return
+        }
+        if (protocolVersion !== undefined && protocolVersion !== PROTOCOL_VERSION) {
+          respond(response, 400, rpcError(-32600, 'Unsupported MCP-Protocol-Version'))
           return
         }
         if (message.method !== 'initialize' || !Object.hasOwn(message, 'id')) {
@@ -476,7 +585,11 @@ export async function startLoopbackFigmaMcp({
       assets.clear()
       source?.codeConnectStores?.clear?.()
       source?.weaveRuntime?.close?.()
-      await Promise.all([...sessions].map(([id, session]) => retire(id, session)))
+      clearModernState()
+      await Promise.all([
+        ...[...sessions].map(([id, session]) => retire(id, session)),
+        ...[...modernRequests].map(session => session.close()),
+      ])
       server.closeIdleConnections?.()
       const forceTimer = setTimeout(() => server.closeAllConnections(), 50)
       forceTimer.unref?.()
@@ -514,7 +627,7 @@ async function main(argv = process.argv.slice(2)) {
   const { forward, port, allowUnauthenticatedLoopback } = extractHttpFlags(argv)
   const options = parseOptions(forward)
   if (options.help) {
-    process.stderr.write('Futureox Design Figma-shaped MCP (loopback Streamable HTTP)\nUsage: node src/figma-http.mjs --socket ABSOLUTE_SOCKET_PATH --session SESSION_ID [--port 3845] [--allow-unauthenticated-loopback]\nToken: FUTUREOX_DESIGN_BRIDGE_TOKEN. The URL is printed to stderr. Clients send Authorization: Bearer <token> unless --allow-unauthenticated-loopback is set.\nPOST sends JSON-RPC; GET with Accept: text/event-stream opens one notification stream per session; DELETE ends it.\nThe desktop app starts this listener when local automation is enabled. Use this command when that listener is unavailable.\n')
+    process.stderr.write('Futureox Design Figma-shaped MCP (loopback Streamable HTTP)\nUsage: node src/figma-http.mjs --socket ABSOLUTE_SOCKET_PATH --session SESSION_ID [--port 3845] [--allow-unauthenticated-loopback]\nToken: FUTUREOX_DESIGN_BRIDGE_TOKEN. The URL is printed to stderr. Clients send Authorization: Bearer <token> unless --allow-unauthenticated-loopback is set.\nPOST sends JSON-RPC: modern 2026-07-28 requests are stateless (server/discover without initialize or session); legacy GET opens one notification stream per initialized session and DELETE ends it.\nThe desktop app starts this listener when local automation is enabled. Use this command when that listener is unavailable.\n')
     return
   }
   const server = await startLoopbackFigmaMcp({
