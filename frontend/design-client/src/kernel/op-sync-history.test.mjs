@@ -2,9 +2,10 @@
  * browser, GPU device or GPU-shaped mock is loaded. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { compileEditOps, augmentedDocumentJson, PAGES_ROOT_ID } from './op-sync.ts'
+import { compileEditOps, augmentedDocumentJson, scopeStructure, PAGES_ROOT_ID } from './op-sync.ts'
 import { createGraphHistoryState } from './graph-history-state.ts'
-import { producePoseDocument } from '../document-patch.ts'
+import { applyDocumentPatch, documentPatch, equalValue, inheritDocumentTransition, producePoseDocument, rememberDocumentTransition } from '../document-patch.ts'
+import { captureImmutable, captureImmutableTransition, freezeOwnedDocument } from '../immutable-document.ts'
 
 const clone = value => structuredClone(value)
 function node(id, children = []) {
@@ -626,4 +627,591 @@ test('the structural path reorders a long list like the splice scan, op for op',
     history.apply(0, after); assertProjection(graph, after)
     history.undo(); assertProjection(graph, before); history.redo(); assertProjection(graph, after)
   }
+})
+
+/** The augmented space exactly as the structural walk built it before the
+ * diff-scoped walk: every node, page and the root, and the first lister of
+ * each child. */
+function augmentedReference(document) {
+  const entries = new Map(), parentOf = new Map()
+  const pseudo = (id, name, children) => ({ id, name, kind: 'page', transform: [1, 0, 0, 1, 0, 0], width: 0, height: 0, children,
+    visible: true, locked: false, opacity: 1, blend: 'normal', fills: [], strokes: [], effects: [], radii: [0, 0, 0, 0],
+    smoothing: 0, clip: false, mask: false, points: 0, innerRadius: 0, text: '', fontSize: 28 })
+  entries.set(PAGES_ROOT_ID, pseudo(PAGES_ROOT_ID, PAGES_ROOT_ID, document.pages.map(p => p.id)))
+  for (const page of document.pages) {
+    entries.set(page.id, pseudo(page.id, page.name, [...page.children]))
+    parentOf.set(page.id, PAGES_ROOT_ID)
+    for (const child of page.children) if (!parentOf.has(child)) parentOf.set(child, page.id)
+  }
+  const nodes = document.nodes
+  for (const id of Object.keys(nodes)) {
+    const node = nodes[id]
+    entries.set(id, node)
+    const children = node.children
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i]
+      if (!parentOf.has(child)) parentOf.set(child, id)
+    }
+  }
+  return { entries, parentOf }
+}
+
+/** The structural compile exactly as it ran before the diff-scoped walk: both
+ * states augmented in full, every list copied, every entry visited. It stays
+ * the reference the scoped walk is held to, op for op and replacement for
+ * replacement. The scalar classification is a copy; the reorder sweep is the
+ * splice scan, which is what the structural path runs for lists under 512. */
+function fullWalkReference(before, after) {
+  const ROOT = PAGES_ROOT_ID
+  const CLIP = new Set(['frame', 'section', 'group', 'text', 'rectangle', 'rect', 'ellipse', 'polygon', 'star', 'line', 'path', 'vector', 'instance', 'boolean'])
+  const MASK = new Set(['rectangle', 'rect', 'ellipse', 'polygon', 'star', 'line', 'path', 'vector'])
+  const scalarOps = (id, a, b) => {
+    const ops = []
+    let resize = false
+    for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      if (key === 'id') continue
+      if (key === 'children') { if (!equalValue(a.children, b.children)) return null; continue }
+      if (equalValue(a[key], b[key])) continue
+      if (key === 'name') ops.push({ type: 'setName', id, name: b.name })
+      else if (key === 'visible') ops.push({ type: 'setVisible', id, visible: b.visible })
+      else if (key === 'opacity') ops.push({ type: 'setOpacity', id, opacity: b.opacity })
+      else if (key === 'transform') {
+        if (b.transform.length !== 6 || b.transform.some(v => typeof v !== 'number' || !Number.isFinite(v))) return null
+        ops.push({ type: 'setTransform', id, matrix: [...b.transform] })
+      } else if (key === 'width' || key === 'height') { if (b.network) return null; resize = true }
+      else if (key === 'blend') ops.push({ type: 'applyFacet', id, kind: 'blend', facet: { kind: 'blend', mode: b.blend, opacity: b.opacity } })
+      else if (key === 'clip') { if (!CLIP.has(b.kind)) return null; ops.push({ type: 'applyFacet', id, kind: 'clip', facet: { kind: 'clip', on: b.clip } }) }
+      else if (key === 'mask' || key === 'maskType') {
+        if (ops.some(op => op.type === 'applyFacet' && op.kind === 'mask')) continue
+        if (!MASK.has(b.kind)) return null
+        ops.push({ type: 'applyFacet', id, kind: 'mask', facet: { kind: 'mask', on: b.mask, maskType: b.maskType } })
+      } else return null
+    }
+    if (resize) ops.push({ type: 'resize', id, width: b.width, height: b.height })
+    return ops
+  }
+  const replace = reason => ({ mode: 'replace', reason })
+  try {
+    const from = augmentedReference(before), to = augmentedReference(after)
+    const lists = new Map(), parents = new Map()
+    for (const [id, node] of from.entries) { const copy = [...node.children]; lists.set(id, copy); for (const child of copy) parents.set(child, id) }
+    const sim = {
+      has: id => lists.has(id),
+      list: id => lists.get(id) ?? [],
+      insert(parent, index, node) {
+        if (lists.has(node.id)) throw new Error(`op-sync: node ${node.id} already present`)
+        const target = lists.get(parent)
+        if (!target) throw new Error(`op-sync: insert parent ${parent} missing`)
+        const copy = [...node.children]
+        lists.set(node.id, copy)
+        for (const child of copy) parents.set(child, node.id)
+        const at = Math.min(index, target.length)
+        target.splice(at, 0, node.id)
+        parents.set(node.id, parent)
+        return at
+      },
+      remove(id) {
+        const own = lists.get(id)
+        if (!own) throw new Error(`op-sync: removed node ${id} missing`)
+        lists.delete(id)
+        for (const child of own) if (parents.get(child) === id) parents.delete(child)
+        const parent = parents.get(id)
+        if (parent !== undefined) { parents.delete(id); const list = lists.get(parent); if (list) { const at = list.indexOf(id); if (at >= 0) list.splice(at, 1) } }
+      },
+      reorder(parent, from, to) {
+        const list = lists.get(parent)
+        if (!list || from >= list.length) return
+        const [moved] = list.splice(from, 1)
+        list.splice(Math.min(to, list.length), 0, moved)
+      },
+    }
+    const sameChildren = (x, y) => x === y || (x.length === y.length && x.every((id, index) => id === y[index]))
+    const insertIndexRanked = (current, ranks, id) => {
+      const target = ranks.get(id) ?? -1
+      let index = 0
+      for (let i = 0; i < current.length; i++) { const rank = ranks.get(current[i]); if (rank !== undefined && rank < target) index++ }
+      return index
+    }
+    const removed = [], paired = new Set(), scalar = []
+    for (const id of from.entries.keys()) if (!to.entries.has(id)) removed.push(id)
+    for (const id of to.entries.keys()) {
+      if (id === ROOT || !from.entries.has(id)) continue
+      const a = from.entries.get(id), b = to.entries.get(id)
+      const parentMoved = from.parentOf.get(id) !== to.parentOf.get(id)
+      if (!parentMoved && a === b) continue
+      if (!parentMoved) {
+        const childrenEqual = equalValue(a.children, b.children)
+        if (equalValue({ ...a, children: [] }, { ...b, children: [] })) continue
+        if (childrenEqual) {
+          if (from.parentOf.get(id) === ROOT) {
+            if (equalValue({ ...a, name: '' }, { ...b, name: '' })) { scalar.push({ type: 'setName', id, name: b.name }); continue }
+          } else {
+            const ops = scalarOps(id, a, b)
+            if (ops) { scalar.push(...ops); continue }
+            scalar.push({ type: 'updateNodeContent', id, node: b }); continue
+          }
+        }
+      }
+      paired.add(id)
+    }
+    const removalOps = []
+    const depth = id => {
+      let at = from.parentOf.get(id), count = 0
+      const seen = new Set([id])
+      while (at) {
+        if (seen.has(at)) throw new Error(`op-sync: cyclic parent for ${id}`)
+        seen.add(at)
+        at = from.parentOf.get(at)
+        count++
+      }
+      return count
+    }
+    for (const id of [...removed, ...paired].sort((x, y) => depth(y) - depth(x))) { sim.remove(id); removalOps.push({ type: 'removeNode', id }) }
+    const insertOps = []
+    let pending = [...to.entries.keys()].filter(id => !from.entries.has(id) || paired.has(id))
+    const pendingSet = new Set(pending), ranksByParent = new Map()
+    const finalRanks = parent => {
+      let ranks = ranksByParent.get(parent)
+      if (!ranks) {
+        ranks = new Map()
+        const children = to.entries.get(parent).children
+        for (let i = 0; i < children.length; i++) if (!ranks.has(children[i])) ranks.set(children[i], i)
+        ranksByParent.set(parent, ranks)
+      }
+      return ranks
+    }
+    let progress = true
+    while (pending.length && progress) {
+      progress = false
+      const deferred = []
+      for (let i = 0; i < pending.length; i++) {
+        const id = pending[i], parent = to.parentOf.get(id)
+        if (parent !== ROOT && pendingSet.has(parent)) { deferred.push(id); continue }
+        const record = to.entries.get(id), children = record.children.filter(child => sim.has(child)), payload = { ...record, children }
+        const index = sim.insert(parent, insertIndexRanked(sim.list(parent), finalRanks(parent), id), payload)
+        insertOps.push({ type: 'insertNode', parent, index, node: payload })
+        pendingSet.delete(id); progress = true
+      }
+      pending = deferred
+    }
+    if (pending.length) return replace('unresolved insert parents')
+    const reorderSweep = []
+    for (const [id, record] of to.entries) {
+      if (sameChildren(sim.list(id), record.children)) continue
+      const ops = scanReorderReference(id, sim.list(id), record.children)
+      if (!ops) return replace(`structure mismatch at ${id}`)
+      for (const op of ops) { reorderSweep.push(op); sim.reorder(op.parent, op.from, op.to) }
+    }
+    for (const id of to.entries.keys()) if (!sim.has(id)) return replace(`missing ${id}`)
+    for (const [id, list] of lists) if (!to.entries.has(id) || !sameChildren(list, to.entries.get(id).children)) return replace(`structure mismatch at ${id}`)
+    for (const op of scalar) if (op.type !== 'reorderChild' && op.type !== 'insertNode' && !sim.has(op.id)) return replace(`scalar target ${JSON.stringify(op.type)} missing`)
+    return { mode: 'ops', ops: [...removalOps, ...insertOps, ...reorderSweep, ...scalar] }
+  } catch (error) { return replace(`compile failed: ${String(error)}`) }
+}
+
+/** Whether the op compiler hands a pair to the structural walk: the same
+ * base, and a removed record or a changed children list in the diff. */
+function reachesTheWalk(before, after) {
+  if (!equalValue({ ...before, nodes: undefined }, { ...after, nodes: undefined })) return false
+  const patch = documentPatch(before, after)
+  return Object.values(patch.nodes).some(record => !record) ||
+    Object.entries(patch.nodes).some(([id, record]) => record && !equalValue(before.nodes[id]?.children, record.children))
+}
+const scopedWalk = (before, after) => scopeStructure(before, after, documentPatch(before, after), augmentedReference(before))
+const describe = d => `page ${JSON.stringify(d.pages[0].children)} nodes ${Object.keys(d.nodes).map(id => `${id}:${JSON.stringify(d.nodes[id].children)}`).join(' ')}`
+
+/** The scoped walk's after-state must read exactly as the full augmentation:
+ * every entry, every parent, and the visited keys in key order. */
+function assertReadsTheAfterState(before, after, label) {
+  const scoped = scopedWalk(before, after)
+  assert.ok(scoped, `${label} takes the scoped walk`)
+  const full = augmentedReference(after), keys = Object.keys(after.nodes)
+  const visited = [...scoped.to.entries.keys()]
+  assert.deepEqual(visited, keys.filter(id => visited.includes(id)), `${label} visits keys in key order`)
+  const named = Object.keys(documentPatch(before, after).nodes).filter(id => Object.hasOwn(after.nodes, id))
+  assert.ok(named.length > 0 && named.every(id => visited.includes(id)), `${label} visits every named key`)
+  for (const [id, record] of full.entries) {
+    assert.equal(scoped.to.entries.has(id), true, `${label} has ${id}`)
+    const read = scoped.to.entries.get(id)
+    // Page entries are built afresh by each side, so they are compared by value.
+    if (id === PAGES_ROOT_ID || after.pages.some(page => page.id === id)) assert.ok(equalValue(read, record), `${label} reads page ${id}`)
+    else assert.equal(read, record, `${label} reads ${id}`)
+    assert.equal(scoped.to.parentOf.get(id), full.parentOf.get(id), `${label} lists ${id} under`)
+  }
+  for (const id of augmentedReference(before).entries.keys()) if (!full.entries.has(id)) assert.equal(scoped.to.entries.has(id), false, `${label} lacks ${id}`)
+}
+
+test('the diff-scoped structural walk compiles exactly like the full walk on every pair of a small space', async () => {
+  // Up to two nodes, x and y, and an id w that is never a node; every list,
+  // the page's included, picks from x, y, w: 164 documents and 26,896 pairs.
+  const lists = [[], ['x'], ['y'], ['w']], space = []
+  for (const order of [[], ['x'], ['y'], ['x', 'y'], ['y', 'x']]) {
+    const build = (i, nodes) => {
+      if (i < order.length) { for (const list of lists) build(i + 1, { ...nodes, [order[i]]: node(order[i], list) }); return }
+      for (const list of lists) space.push({ ...document(), pages: [{ id: 'page', name: 'P', children: list, background: '#fff' }], nodes })
+    }
+    build(0, {})
+  }
+  assert.equal(space.length, 164)
+  let compared = 0, scoped = 0
+  for (const before of space) for (const after of space) {
+    if (!reachesTheWalk(before, after)) continue
+    assert.deepEqual(compileEditOps(before, after), fullWalkReference(before, after), `${describe(before)} -> ${describe(after)}`)
+    if (scopedWalk(before, after)) scoped++
+    // A dereferenced WeakRef target stays alive until the job ends; end it now and then.
+    if (++compared % 2000 === 0) await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.ok(compared > 5000 && scoped > 2000 && scoped < compared, `${compared} pairs reach the walk, ${scoped} of them scoped`)
+})
+
+/** One random tree and one to three structural edits on it, handed back as
+ * plain objects, frozen, or published the way the editor publishes an edit. */
+function structuralEdit(random) {
+  const count = 5 + Math.floor(random() * 20), nodes = {}, roots = []
+  for (let i = 0; i < count; i++) {
+    const id = 'n' + i
+    nodes[id] = { ...node(id), kind: random() < 0.25 ? 'group' : 'rectangle' }
+    const parent = i > 0 && random() < 0.8 ? 'n' + Math.floor(random() * i) : undefined
+    if (parent) nodes[parent].children.push(id)
+    else if (random() < 0.9) roots.push(id)
+  }
+  const before = { ...document(), pages: [{ id: 'page', name: 'P', children: roots, background: '#fff' }], nodes }
+  const after = clone(before)
+  const own = id => Object.hasOwn(after.nodes, id)
+  const pick = xs => xs[Math.floor(random() * xs.length)]
+  const listers = () => [after.pages[0], ...Object.values(after.nodes)]
+  const listerOf = id => listers().find(holder => holder.children.includes(id))
+  const subtree = (id, seen = new Set()) => own(id) && !seen.has(id) ? (seen.add(id), [id, ...after.nodes[id].children.flatMap(child => subtree(child, seen))]) : []
+  const fresh = prefix => { let i = 0; while (own(prefix + i)) i++; return prefix + i }
+  const edits = {
+    delete() {
+      const ids = Object.keys(after.nodes)
+      if (!ids.length) return
+      const id = pick(ids), lister = listerOf(id)
+      if (lister) lister.children.splice(lister.children.indexOf(id), 1)
+      for (const child of subtree(id)) delete after.nodes[child]
+    },
+    paste() {
+      const holder = pick(listers()), added = []
+      for (let i = 0, n = 2 + Math.floor(random() * 6); i < n; i++) {
+        const id = fresh(`p${i}_`)
+        added.push(id)
+        after.nodes[id] = { ...node(id), kind: i % 3 ? 'rectangle' : 'group' }
+        if (i) (random() < 0.6 ? after.nodes[pick(added.slice(0, i))] : holder).children.push(id)
+      }
+      holder.children.splice(Math.floor(random() * (holder.children.length + 1)), 0, added[0])
+    },
+    duplicate() {
+      const ids = Object.keys(after.nodes)
+      if (!ids.length) return
+      const id = pick(ids), copy = subtree(id), names = new Map(copy.map(child => [child, fresh(child + '_copy_')]))
+      for (const child of copy) after.nodes[names.get(child)] = { ...after.nodes[child], id: names.get(child), children: after.nodes[child].children.map(grand => names.get(grand) ?? grand) }
+      const lister = listerOf(id)
+      if (lister) lister.children.splice(lister.children.indexOf(id) + 1, 0, names.get(id))
+      else after.pages[0].children.push(names.get(id))
+    },
+    group() {
+      const options = listers().filter(holder => holder.children.length >= 2)
+      if (!options.length) return
+      const holder = pick(options), at = Math.floor(random() * (holder.children.length - 1)), id = fresh('group_')
+      after.nodes[id] = { ...node(id, holder.children.slice(at, at + 2)), kind: 'group' }
+      holder.children.splice(at, 2, id)
+    },
+    ungroup() {
+      const ids = [...new Set(listers().flatMap(holder => holder.children))].filter(own)
+      if (!ids.length) return
+      const id = pick(ids), lister = listerOf(id)
+      if (!lister) return
+      lister.children.splice(lister.children.indexOf(id), 1, ...after.nodes[id].children)
+      delete after.nodes[id]
+    },
+    reparent() {
+      const ids = [...new Set(listers().flatMap(holder => holder.children))].filter(own)
+      const from = ids.length ? listerOf(pick(ids)) : undefined
+      const id = from && from.children.find(child => own(child)), to = pick(listers())
+      if (!id || !from || to === after.nodes[id] || subtree(id).some(child => child !== id && after.nodes[child] === to)) return
+      from.children.splice(from.children.indexOf(id), 1)
+      to.children.splice(Math.floor(random() * (to.children.length + 1)), 0, id)
+    },
+    reorder() {
+      const options = listers().filter(holder => holder.children.length >= 2)
+      if (!options.length) return
+      const children = pick(options).children
+      for (let i = children.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [children[i], children[j]] = [children[j], children[i]] }
+    },
+  }
+  const names = []
+  for (let i = 0, n = random() < 0.3 ? 2 + Math.floor(random() * 2) : 1; i < n; i++) { const name = pick(Object.keys(edits)); names.push(name); edits[name]() }
+  const roll = random()
+  if (roll < 0.3) {
+    assert.ok(freezeOwnedDocument(before) && freezeOwnedDocument(after), 'both states freeze')
+    return [before, after, `frozen ${names.join('+')}`]
+  }
+  if (roll < 0.75) {
+    // The producer names the changed records; the publication freezes them
+    // over the immutable base and inherits the producer's witness.
+    const changes = Object.fromEntries([
+      ...Object.keys(after.nodes).filter(id => after.nodes[id] !== before.nodes[id]).map(id => [id, after.nodes[id]]),
+      ...Object.keys(before.nodes).filter(id => !own(id)).map(id => [id, null]),
+    ])
+    assert.ok(freezeOwnedDocument(before), 'the base freezes')
+    const draft = applyDocumentPatch(before, { nodes: changes, fields: { pages: after.pages } })
+    const published = captureImmutableTransition(before, draft, Object.keys(changes))
+    assert.ok(published, 'the edit publishes')
+    inheritDocumentTransition(draft, published)
+    return [before, published, `published ${names.join('+')}`]
+  }
+  return [before, after, `plain ${names.join('+')}`]
+}
+
+test('random structural edits compile exactly like the full walk, plain, frozen or published', async () => {
+  const random = seeded(0x5c0de5d0)
+  const modes = { plain: 0, frozen: 0, published: 0 }
+  let compared = 0, scoped = 0
+  for (let round = 0; round < 3000; round++) {
+    const [before, after, label] = structuralEdit(random)
+    modes[label.split(' ')[0]]++
+    if (!reachesTheWalk(before, after)) continue
+    assert.deepEqual(compileEditOps(before, after), fullWalkReference(before, after), `${label} #${round}: ${describe(before)} -> ${describe(after)}`)
+    if (scopedWalk(before, after)) scoped++
+    if (++compared % 500 === 0) await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.ok(modes.plain > 500 && modes.frozen > 600 && modes.published > 1000, JSON.stringify(modes))
+  // The trees list every child once, so every pair that reaches the walk is scoped.
+  assert.ok(compared > 1500 && scoped > compared * 0.95, `${compared} pairs reach the walk, ${scoped} of them scoped`)
+})
+
+test('the walk is declined where the two states cannot be read exactly, and the full walk answers instead', () => {
+  const base = () => ({ ...document(), pages: [{ id: 'page', name: 'P', children: ['frame', 'b'], background: '#fff' }],
+    nodes: { frame: node('frame', ['a']), a: node('a'), b: node('b'), c: node('c') } })
+  const declined = [
+    ['a child listed twice before the edit', before => { before.nodes.frame.children = ['a', 'a'] }, after => { after.nodes.frame.children = ['a'] }],
+    ['two named records claim one child', before => {}, after => { after.nodes.frame.children = ['a', 'c']; after.nodes.b.children = ['a'] }],
+    ['a record the diff does not name still lists the child', before => {}, after => { after.nodes.b.children = ['a'] }],
+    ['a page id is also a node', before => {}, after => { after.nodes.page = node('page', ['a']); after.nodes.frame.children = [] }],
+    ['the root id is also a node', before => {}, after => { after.nodes[PAGES_ROOT_ID] = node(PAGES_ROOT_ID, ['a']); after.nodes.frame.children = [] }],
+    ['a named record holds no array of children', before => {}, after => { after.nodes.b = { ...node('b'), children: 'a' }; after.nodes.frame.children = [] }],
+  ]
+  for (const [label, editBefore, editAfter] of declined) {
+    const before = base()
+    editBefore(before)
+    const after = clone(before)
+    editAfter(after)
+    assert.equal(scopedWalk(before, after), undefined, label)
+    assert.deepEqual(compileEditOps(before, after), fullWalkReference(before, after), label)
+  }
+  // A record without an array of children breaks the diff itself; the walk
+  // is declined over such a space whichever diff is handed to it.
+  const listless = base()
+  listless.nodes.c.children = 'ab'
+  const relisted = clone(listless)
+  relisted.nodes.b.children = ['a']
+  assert.equal(scopeStructure(listless, relisted, { nodes: Object.create(null), fields: {} }, augmentedReference(listless)), undefined)
+  assert.equal(compileEditOps(listless, relisted).mode, 'replace')
+  // A witness that leaves ids out is a producer bug the walk must survive:
+  // the pasted record is in the after-state and in no diff.
+  for (const named of [['b'], [], ['d']]) {
+    const before = base(), after = clone(before)
+    after.nodes.d = node('d')
+    after.nodes.b.children = ['d']
+    after.nodes.c = { ...node('c'), name: 'renamed' }
+    assert.ok(freezeOwnedDocument(before), 'the base freezes')
+    const published = captureImmutable(after)
+    assert.ok(published, 'the edit captures')
+    rememberDocumentTransition(before, published, named)
+    assert.ok(Object.keys(documentPatch(before, published).nodes).length <= named.length, 'the diff names only what the witness does')
+    assert.equal(scopedWalk(before, published), undefined, `a witness naming only ${JSON.stringify(named)}`)
+    assert.deepEqual(compileEditOps(before, published), fullWalkReference(before, published), `a witness naming only ${JSON.stringify(named)}`)
+  }
+})
+
+test('records that keep their identity leave the diff naming only the edit, and the walk still reads like the full one', () => {
+  const start = () => ({ ...document(), pages: [{ id: 'page', name: 'P', children: ['frame', 'b'], background: '#fff' }],
+    nodes: { frame: node('frame', ['a']), a: node('a'), b: node('b'), c: node('c', ['q']) } })
+  // Each edit moves a from frame to b, so no child ends up listed twice.
+  const move = { frame: node('frame', []), b: node('b', ['a']) }
+  // Each pair comes with the same edit made ordinary, which the walk scopes:
+  // the oddity alone declines it.
+  const plain = { frame: node('frame', []), b: node('b', ['a']), c: node('c') }
+  const declined = [
+    ['a list-less record the edit leaves alone', { c: node('c', ['q']) }, before => { before.nodes.c.children = { length: 1, 0: 'q' } }, plain],
+    ['a list-less record the edit names', {}, () => {}, { ...plain, c: { ...node('c'), children: { length: 2, 0: 'a', 1: 'b' } } }],
+    ['a record whose children are a string', {}, () => {}, { ...plain, c: { ...node('c'), children: 'ab' } }],
+    ['a key that holds no record', {}, () => {}, { ...plain, hole: undefined }],
+  ]
+  for (const [label, madeOrdinary, edit, changes] of declined) {
+    // Records the edit did not replace are shared, so the diff names nothing else.
+    const shared = (before, replaced) => ({ ...before, nodes: { ...before.nodes, ...replaced } })
+    const before = start()
+    edit(before)
+    const after = shared(before, changes)
+    assert.equal(scopedWalk(before, after), undefined, label)
+    assert.deepEqual(compileEditOps(before, after), fullWalkReference(before, after), label)
+    const alike = shared(start(), { ...plain, ...madeOrdinary })
+    assert.ok(scopedWalk(start(), alike), `${label}, made ordinary`)
+    assert.deepEqual(compileEditOps(start(), alike), fullWalkReference(start(), alike), `${label}, made ordinary`)
+  }
+  for (const odd of ['undefined', 'null']) {
+    const before = start()
+    const after = { ...before, nodes: { ...before.nodes, [odd]: node(odd), orphan: node('orphan') } }
+    const batch = compileEditOps(before, after)
+    assert.match(batch.reason, /^compile failed: TypeError/)
+    assert.deepEqual(batch, fullWalkReference(before, after), `an orphan insert beside a node named ${odd}`)
+  }
+  // An orphan that gains a record is inserted under the record that always
+  // listed it, which duplicates it there: the full walk reports that parent,
+  // or whichever mismatching record comes first in key order. The parent is
+  // touched without being named, so the scoped walk must sweep it in place.
+  // `first` is the record the after-state's key order visits first.
+  for (const [parent, first, expected] of [['P', 'P', 'structure mismatch at P'], ['z', 'x', 'structure mismatch at x']]) {
+    const lister = { [parent]: node(parent, ['a', 'c']), a: node('a') }, other = { x: node('x', ['q']), q: node('q') }
+    const gained = { ...document(), pages: [{ id: 'page', name: 'P', children: [parent, 'x'], background: '#fff' }],
+      nodes: first === parent ? { ...lister, ...other } : { ...other, ...lister } }
+    const adopted = { ...gained, nodes: { ...gained.nodes, c: node('c') } }
+    assert.deepEqual(compileEditOps(gained, adopted), { mode: 'replace', reason: `structure mismatch at ${parent}` })
+    assert.deepEqual(compileEditOps(gained, adopted), fullWalkReference(gained, adopted))
+    assertReadsTheAfterState(gained, adopted, 'an orphan gains a record')
+    const mislisted = { ...gained, nodes: { ...gained.nodes, c: node('c'), x: node('x', ['q', 'zzz']) } }
+    assert.deepEqual(compileEditOps(gained, mislisted), { mode: 'replace', reason: expected })
+    assert.deepEqual(compileEditOps(gained, mislisted), fullWalkReference(gained, mislisted))
+  }
+})
+
+test('a removal the diff misses cannot mislead the walk: a node named like an inherited property', () => {
+  // The diff's own scan reads after.nodes[id] to find a removed id, and an
+  // inherited property of a plain object is not absent. The walk derives
+  // removals from the after-state's keys instead, so it must not depend on
+  // whether the diff reported this one.
+  const base = () => ({ ...document(), pages: [{ id: 'page', name: 'P', children: ['constructor'], background: '#fff' }],
+    nodes: { constructor: node('constructor', ['x']), x: node('x'), y: node('y') } })
+  const edits = [
+    ['the container goes and its child is orphaned', after => { delete after.nodes.constructor }],
+    ['the container goes and its child lists it', after => { delete after.nodes.constructor; after.nodes.x.children = ['constructor'] }],
+    ['the container goes and another record changes', after => { delete after.nodes.constructor; after.nodes.y.children = ['x'] }],
+  ]
+  for (const [label, edit] of edits) {
+    const before = base(), after = clone(before)
+    edit(after)
+    assert.equal(Object.hasOwn(after.nodes, 'constructor'), false, label)
+    assert.deepEqual(compileEditOps(before, after), fullWalkReference(before, after), label)
+  }
+})
+
+/** Three boards of two groups of three groups of four leaves, and a board of loose leaves. */
+function boardsDocument() {
+  const nodes = {}, add = (id, kind, children) => { nodes[id] = { ...node(id, children), kind }; return id }
+  const page = []
+  for (let b = 0; b < 3; b++) {
+    const groups = []
+    for (let g = 0; g < 2; g++) {
+      const inners = []
+      for (let h = 0; h < 3; h++) { const id = `b${b}/g${g}/h${h}`; inners.push(add(id, 'group', Array.from({ length: 4 }, (_, l) => add(`${id}/l${l}`, 'rectangle', [])))) }
+      groups.push(add(`b${b}/g${g}`, 'group', inners))
+    }
+    page.push(add(`b${b}`, 'frame', groups))
+  }
+  page.push(add('flat', 'frame', Array.from({ length: 60 }, (_, l) => add(`flat/l${l}`, 'rectangle', []))))
+  return { ...document(), pages: [{ id: 'page', name: 'P', children: page, background: '#fff' }], nodes }
+}
+/** Drop a record and its listed descendants from the holder that lists them first. */
+function cut(after, id) {
+  const own = child => Object.hasOwn(after.nodes, child)
+  const gone = [id, ...after.nodes[id].children.flatMap(function descend(child) { return own(child) ? [child, ...after.nodes[child].children.flatMap(descend)] : [] })]
+  for (const holder of [after.pages[0], ...Object.values(after.nodes)]) {
+    const at = holder.children.indexOf(id)
+    if (at >= 0) { holder.children.splice(at, 1); break }
+  }
+  for (const child of gone) delete after.nodes[child]
+}
+
+test('delete, paste, duplicate, group, ungroup and reparent take the scoped walk and read the after-state exactly', () => {
+  const edits = {
+    'delete a leaf': after => cut(after, 'b0/g0/h0/l1'),
+    'delete a group': after => cut(after, 'b1/g1'),
+    'paste 200 nodes': after => {
+      const root = 'pasted', added = { [root]: { ...node(root, []), kind: 'group' } }
+      for (let h = 0; h < 20; h++) {
+        const id = `${root}/h${h}`
+        added[root].children.push(id)
+        added[id] = { ...node(id, []), kind: 'group' }
+        for (let l = 0; l < (h < 19 ? 9 : 8); l++) { const leaf = `${id}/l${l}`; added[id].children.push(leaf); added[leaf] = { ...node(leaf), kind: 'rectangle' } }
+      }
+      assert.equal(Object.keys(added).length, 200)
+      Object.assign(after.nodes, added)
+      const holder = after.nodes['b0/g1/h2']
+      holder.children.splice(2, 0, root)
+    },
+    'duplicate a group': after => {
+      const source = after.nodes['b2/g0/h1'], copy = source.id + '_copy'
+      after.nodes[copy] = { ...source, id: copy, children: source.children.map(leaf => `${copy}/l${leaf.slice(-1)}`) }
+      for (const leaf of source.children) after.nodes[`${copy}/l${leaf.slice(-1)}`] = { ...after.nodes[leaf], id: `${copy}/l${leaf.slice(-1)}` }
+      const holder = after.nodes['b2/g0']
+      holder.children.splice(holder.children.indexOf(source.id) + 1, 0, copy)
+    },
+    'group 50 siblings': after => {
+      const holder = after.nodes.flat, taken = holder.children.slice(5, 55), id = 'grouped'
+      after.nodes[id] = { ...node(id, taken), kind: 'group' }
+      holder.children.splice(5, 50, id)
+    },
+    'ungroup a group': after => {
+      const holder = after.nodes['b1/g0'], id = 'b1/g0/h2', own = after.nodes[id].children
+      holder.children.splice(holder.children.indexOf(id), 1, ...own)
+      delete after.nodes[id]
+    },
+    'reparent a group to another frame': after => {
+      const id = 'b2/g1/h0', from = after.nodes['b2/g1'], to = after.nodes.b0
+      from.children.splice(from.children.indexOf(id), 1)
+      to.children.splice(1, 0, id)
+    },
+  }
+  const template = boardsDocument()
+  for (const [label, edit] of Object.entries(edits)) {
+    const before = clone(template), after = clone(before)
+    edit(after)
+    const batch = compileEditOps(before, after)
+    assert.equal(batch.mode, 'ops', label)
+    assert.ok(batch.ops.length > 0, label)
+    assert.deepEqual(batch, fullWalkReference(before, after), label)
+    assertReadsTheAfterState(before, after, label)
+  }
+  // The same edits as the editor publishes them: frozen, with a witness.
+  for (const label of ['delete a group', 'paste 200 nodes', 'group 50 siblings']) {
+    const before = clone(template), after = clone(before)
+    edits[label](after)
+    assert.ok(freezeOwnedDocument(before), 'the base freezes')
+    const changes = Object.fromEntries([
+      ...Object.keys(after.nodes).filter(id => after.nodes[id] !== before.nodes[id]).map(id => [id, after.nodes[id]]),
+      ...Object.keys(before.nodes).filter(id => !Object.hasOwn(after.nodes, id)).map(id => [id, null]),
+    ])
+    const draft = applyDocumentPatch(before, { nodes: changes, fields: {} })
+    const published = captureImmutableTransition(before, draft, Object.keys(changes))
+    assert.ok(published, 'the edit publishes')
+    inheritDocumentTransition(draft, published)
+    assert.deepEqual(compileEditOps(before, published), fullWalkReference(before, published), `published ${label}`)
+    assertReadsTheAfterState(before, published, `published ${label}`)
+  }
+})
+
+test('scoped structural edits apply, undo and redo to the exact trees', () => {
+  const before = boardsDocument()
+  const deleted = clone(before)
+  cut(deleted, 'b1/g1')
+  const pasted = clone(deleted)
+  pasted.nodes.new = { ...node('new', ['new/a', 'new/b']), kind: 'group' }
+  pasted.nodes['new/a'] = { ...node('new/a'), kind: 'rectangle' }
+  pasted.nodes['new/b'] = { ...node('new/b'), kind: 'rectangle' }
+  pasted.nodes['b2/g0'].children.splice(1, 0, 'new')
+  const grouped = clone(pasted)
+  grouped.nodes.grouped = { ...node('grouped', grouped.nodes.flat.children.slice(0, 50)), kind: 'group' }
+  grouped.nodes.flat.children.splice(0, 50, 'grouped')
+  const graph = new MemoryGraph(before), history = createGraphHistoryState(before, graph)
+  for (const [step, state] of [[0, deleted], [1, pasted], [2, grouped]]) {
+    history.apply(step, state); assertProjection(graph, state)
+  }
+  history.undo(); assertProjection(graph, pasted)
+  history.undo(); assertProjection(graph, deleted)
+  history.undo(); assertProjection(graph, before)
+  history.redo(); assertProjection(graph, deleted)
+  history.redo(); assertProjection(graph, pasted)
+  history.redo(); assertProjection(graph, grouped)
 })

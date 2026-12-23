@@ -74,6 +74,19 @@ type Augmented = {
   parentOf: Map<string, string>
 }
 
+/** What compile() reads of an augmented space: the entries in page-then-key
+ * order and the parent that claims a child. The full space is a pair of Maps;
+ * scopeStructure() presents the same reads over the ids a diff reaches. */
+type Walked = {
+  entries: {
+    keys(): IterableIterator<string>
+    has(id: string): boolean
+    get(id: string): DesignNode | undefined
+    [Symbol.iterator](): IterableIterator<[string, DesignNode]>
+  }
+  parentOf: { get(id: string): string | undefined }
+}
+
 function augment(document: DesignDocument): Augmented {
   const entries = new Map<string, DesignNode>()
   const parentOf = new Map<string, string>()
@@ -300,6 +313,102 @@ class StructureSim {
   }
   reorder(parent: string, from: number, to: number) {
     const list = this.children.get(parent)
+    if (!list || from >= list.length) return
+    const [moved] = list.splice(from, 1)
+    list.splice(Math.min(to, list.length), 0, moved)
+  }
+}
+
+/** The store simulation compile() drives. */
+type Sim = {
+  has(id: string): boolean
+  list(id: string): string[]
+  snapshot(): [string, string[]][]
+  insert(parent: string, index: number, node: DesignNode): number
+  remove(id: string): void
+  reorder(parent: string, from: number, to: number): void
+}
+
+/** StructureSim over a space no child of which is listed twice, so the parent
+ * a removal splices out of is the one the space already names. A list is
+ * copied when an op first changes it and read in place until then; every
+ * entry whose list an op changed is added to `touched`. snapshot() visits the
+ * entries `ranked` names, in the space's order, then the inserted ones. */
+class ScopedSim implements Sim {
+  private readonly from: Augmented
+  private readonly touched: Set<string>
+  private readonly ranked: () => string[]
+  private readonly lists = new Map<string, string[]>()
+  private readonly parents = new Map<string, string | undefined>()
+  private readonly gone = new Set<string>()
+  private readonly inserted: string[] = []
+  constructor(from: Augmented, touched: Set<string>, ranked: () => string[]) {
+    this.from = from
+    this.touched = touched
+    this.ranked = ranked
+  }
+  private parentOf(id: string) {
+    return this.parents.has(id) ? this.parents.get(id) : this.from.parentOf.get(id)
+  }
+  has(id: string) {
+    return this.lists.has(id) || (!this.gone.has(id) && this.from.entries.has(id))
+  }
+  /** The mutable list of a present entry; undefined when it is not present. */
+  private own(id: string): string[] | undefined {
+    if (!this.has(id)) return
+    const known = this.lists.get(id)
+    if (known) return known
+    const node = this.from.entries.get(id)
+    if (!node) return
+    this.touched.add(id)
+    const copy = [...node.children]
+    this.lists.set(id, copy)
+    return copy
+  }
+  list(id: string): string[] {
+    const known = this.lists.get(id)
+    if (known) return known
+    const node = this.gone.has(id) ? undefined : this.from.entries.get(id)
+    return node ? node.children : []
+  }
+  snapshot(): [string, string[]][] {
+    const late = new Set(this.inserted)
+    const out: [string, string[]][] = []
+    for (const id of this.ranked()) if (!late.has(id) && this.has(id)) out.push([id, this.list(id)])
+    for (const id of this.inserted) out.push([id, this.list(id)])
+    return out
+  }
+  insert(parent: string, index: number, node: DesignNode): number {
+    if (this.has(node.id)) throw new Error(`op-sync: node ${node.id} already present`)
+    const target = this.own(parent)
+    if (!target) throw new Error(`op-sync: insert parent ${parent} missing`)
+    const copy = [...node.children]
+    this.lists.set(node.id, copy)
+    this.inserted.push(node.id)
+    for (const child of copy) this.parents.set(child, node.id)
+    const at = Math.min(index, target.length)
+    target.splice(at, 0, node.id)
+    this.parents.set(node.id, parent)
+    return at
+  }
+  remove(id: string) {
+    if (!this.has(id)) throw new Error(`op-sync: removed node ${id} missing`)
+    const ownChildren = this.list(id)
+    this.gone.add(id)
+    this.lists.delete(id)
+    for (const child of ownChildren)
+      if (this.parentOf(child) === id) this.parents.set(child, undefined)
+    const parent = this.parentOf(id)
+    if (parent !== undefined) {
+      const list = this.own(parent)
+      if (list) {
+        const at = list.indexOf(id)
+        if (at >= 0) list.splice(at, 1)
+      }
+    }
+  }
+  reorder(parent: string, from: number, to: number) {
+    const list = this.own(parent)
     if (!list || from >= list.length) return
     const [moved] = list.splice(from, 1)
     list.splice(Math.min(to, list.length), 0, moved)
@@ -539,7 +648,7 @@ export function compileEditOps(before: DesignDocument, after: DesignDocument): C
     if (stable) return stable
     const reordered = compileChildReorder(before, after, patch)
     if (reordered) return reordered
-    return compile(before, after)
+    return compile(before, after, patch)
   } catch (error) {
     return replacement(`compile failed: ${String(error)}`)
   }
@@ -652,10 +761,145 @@ function compileStableNode(before: DesignDocument, after: DesignDocument, patch:
   }
 }
 
-function compile(before: DesignDocument, after: DesignDocument): CompiledEdit {
-  const from = augment(before)
-  const to = augment(after)
-  const sim = new StructureSim(from.entries)
+/** compile()'s walk over one edit. The before-state is indexed in full and
+ * visited only where the after-state lacks it; the after-state is read from
+ * its own keys, and the diff only names the records that may have changed.
+ * Undefined whenever the walk could differ from augment(after): a page id or
+ * the root is also a node, a record does not hold an array of children, a
+ * child is listed twice before (the first lister in key order wins and the
+ * diff does not carry that order), two named records list one child after,
+ * a named record lists a child an unnamed record still lists, or the diff
+ * leaves a changed record unnamed. compile() then takes the full walk.
+ * Exported so the tests can name the pairs that are declined. */
+export function scopeStructure(
+  before: DesignDocument,
+  after: DesignDocument,
+  patch: ReturnType<typeof documentPatch>,
+  index: Augmented,
+): { from: Walked; to: Walked; sim: Sim } | undefined {
+  // The diff only names records to look at. Everything below is read from the
+  // two states; a diff that leaves a changed record out declines the walk.
+  const hinted = new Set(Object.keys(patch.nodes))
+  const pseudo = new Map<string, DesignNode>()
+  for (const page of after.pages) {
+    if (Object.hasOwn(after.nodes, page.id) || Object.hasOwn(before.nodes, page.id)) return
+    pseudo.set(page.id, pseudoNode(page.id, page.name, [...page.children]))
+  }
+  if (Object.hasOwn(after.nodes, PAGES_ROOT_ID) || Object.hasOwn(before.nodes, PAGES_ROOT_ID)) return
+  // No child of the before-state is listed twice, or under a page id.
+  let slots = 0
+  for (const [id, node] of index.entries) {
+    if (id === PAGES_ROOT_ID) continue
+    if (!Array.isArray(node.children)) return
+    slots += node.children.length
+  }
+  if (index.parentOf.size !== slots + pseudo.size) return
+  pseudo.set(PAGES_ROOT_ID, pseudoNode(PAGES_ROOT_ID, PAGES_ROOT_ID, after.pages.map((p) => p.id)))
+  // The after-state's record under a key. A key that is not a string is not
+  // a key at all; indexing would read an inherited property under its name.
+  const record = (id: string): DesignNode | undefined =>
+    pseudo.get(id) ?? (typeof id === 'string' && Object.hasOwn(after.nodes, id) ? after.nodes[id] : undefined)
+
+  // A before-state lister that the after-state still holds and the diff did
+  // not name. The after-key walk below proves such a record unchanged; an
+  // unnamed key the after-state lacks is removed instead.
+  const stays = (id: string) => pseudo.has(id) || (!hinted.has(id) && Object.hasOwn(after.nodes, id))
+  const moved = new Set<string>()
+  const claim = new Map<string, string>()
+  for (const id of hinted) {
+    const prior = index.entries.get(id)
+    if (prior) for (const child of prior.children) moved.add(child)
+    const next = record(id)
+    if (!next) continue
+    if (typeof next !== 'object' || !Array.isArray(next.children)) return
+    for (const child of next.children) {
+      // Two named records claim it, or a record the diff did not name still does.
+      if (claim.has(child)) return
+      const first = index.parentOf.get(child)
+      if (first !== undefined && stays(first)) return
+      claim.set(child, id)
+      moved.add(child)
+    }
+  }
+
+  // Removed keys, in the before-state's order. A removed container's children
+  // may have lost their only lister, whether or not the diff named it.
+  const gone: string[] = []
+  for (const id of index.entries.keys()) {
+    if (id === PAGES_ROOT_ID || pseudo.has(id) || Object.hasOwn(after.nodes, id)) continue
+    gone.push(id)
+    const prior = index.entries.get(id)
+    if (prior) for (const child of prior.children) moved.add(child)
+  }
+
+  // Named and moved keys, in the after-state's key order. A key the diff did
+  // not name must still hold the before-state's record.
+  const afterKeys = Object.keys(after.nodes)
+  const ids: string[] = []
+  for (const id of afterKeys) {
+    if (hinted.has(id)) ids.push(id)
+    else {
+      const next = after.nodes[id]
+      if (!next || index.entries.get(id) !== next) return
+      if (moved.has(id)) ids.push(id)
+    }
+  }
+  const scoped = new Set(ids)
+
+  const touched = new Set<string>()
+  const to: Walked = {
+    entries: {
+      keys: () => ids[Symbol.iterator](),
+      has: id => pseudo.has(id) || (typeof id === 'string' && Object.hasOwn(after.nodes, id)),
+      get: record,
+      *[Symbol.iterator]() {
+        // The sweep also visits a parent only an op changed the list of. Pages
+        // precede the node keys and are not among them.
+        const visited = [...touched].every(id => scoped.has(id) || pseudo.has(id))
+          ? ids : afterKeys.filter(id => scoped.has(id) || touched.has(id))
+        for (const [id, node] of pseudo)
+          if (id !== PAGES_ROOT_ID && touched.has(id)) yield [id, node]
+        for (const id of visited) {
+          const node = record(id)
+          if (node) yield [id, node]
+        }
+      },
+    },
+    // A moved child's one before-lister (none was listed twice) is named or
+    // gone, and a lister that stayed already declined the walk, so after the
+    // edit only a named record lists it, if anyone does.
+    parentOf: { get: id => (moved.has(id) ? claim.get(id) : index.parentOf.get(id)) },
+  }
+  const sim = new ScopedSim(index, touched, () => {
+    // The before-state's order over the visited ids and the parents an op touched.
+    const all = new Set([...scoped, ...touched]), order: string[] = []
+    for (const id of index.entries.keys()) if (all.has(id)) order.push(id)
+    return order
+  })
+  return {
+    from: {
+      entries: {
+        keys: () => gone[Symbol.iterator](),
+        has: id => index.entries.has(id),
+        get: id => index.entries.get(id),
+        [Symbol.iterator]: () => index.entries[Symbol.iterator](),
+      },
+      parentOf: index.parentOf,
+    },
+    to,
+    sim,
+  }
+}
+
+/** The structural path. One full index of the before-state; the after-state
+ * and the simulator come from scopeStructure() when the two states let it
+ * read them exactly, and from augment() and StructureSim() otherwise. */
+function compile(before: DesignDocument, after: DesignDocument, patch: ReturnType<typeof documentPatch>): CompiledEdit {
+  const index = augment(before)
+  const scoped = scopeStructure(before, after, patch, index)
+  const from: Walked = scoped ? scoped.from : index
+  const to = scoped ? scoped.to : augment(after)
+  const sim: Sim = scoped ? scoped.sim : new StructureSim(index.entries)
 
   const removed: string[] = []
   const paired = new Set<string>()
