@@ -106,7 +106,8 @@ export function navigationCoverageTiles<T extends CoverageTile>(tiles: Iterable<
 }
 
 export function navigationHasCoverage(tiles: Iterable<RasterTile>, view: CanvasCamera, width: number, height: number, density = 0) {
-  return tilesCoverBounds([...tiles], navigationCoverageBounds(view, width, height), density)
+  const list: readonly RasterTile[] = Array.isArray(tiles) ? tiles : [...tiles]
+  return tilesCoverBounds(list, navigationCoverageBounds(view, width, height), density)
 }
 
 /** An outward Figma gesture often revisits a wider set of acknowledged
@@ -116,11 +117,15 @@ export function navigationHasCoverage(tiles: Iterable<RasterTile>, view: CanvasC
 export function coversOutwardPreview(tiles: readonly RasterTile[],
   view: CanvasCamera, width: number, height: number, density: number, minimum = 0) {
   if (!Number.isFinite(density) || density <= 0) return false
-  const plain: RasterTile[] = []
+  let plain: RasterTile[] | undefined
   for (let i = 0; i < tiles.length; i++) {
-    if (!tiles[i].viewportPreview) plain.push(tiles[i])
+    if (tiles[i].viewportPreview) {
+      if (!plain) plain = tiles.slice(0, i)
+    } else if (plain) {
+      plain.push(tiles[i])
+    }
   }
-  return navigationHasCoverage(plain, view, width, height, Math.max(minimum, density / MAX_PREVIEW_SCALE_RATIO))
+  return navigationHasCoverage(plain ?? tiles, view, width, height, Math.max(minimum, density / MAX_PREVIEW_SCALE_RATIO))
 }
 
 export const ZOOM_OUT_DETAIL_MIN_ZOOM = 8

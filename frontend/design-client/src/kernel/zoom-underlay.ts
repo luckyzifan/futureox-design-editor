@@ -1,8 +1,35 @@
 import { MAX_CANVAS_ZOOM, zoomAt, type CanvasCamera } from '../canvas-camera'
-import { selectSharperCoverage, tileVisibleWorld } from './coverage-stack'
+import { PreparedCoverage, selectSharperCoverage, tileVisibleWorld, tileVisibleWorldInto } from './coverage-stack'
 import { tilesCoverBounds, type RasterTile } from './tile-cache'
 import { clipAlignedTile } from './tile-plan-aligned'
 import { navigationCoverageBounds } from './navigation-coverage'
+
+const formerCoverage = new PreparedCoverage()
+const underlayBounds = { x: 0, y: 0, width: 0, height: 0 }
+const partialCoverage = new PreparedCoverage()
+const partialBounds = { x: 0, y: 0, width: 0, height: 0 }
+let partialKeptCapacity = 0
+let partialKeptX = new Float64Array(0)
+let partialKeptY = new Float64Array(0)
+let partialKeptWidth = new Float64Array(0)
+let partialKeptHeight = new Float64Array(0)
+
+function reservePartialKept(required: number, used: number) {
+  const capacity = Math.max(required, partialKeptCapacity * 2, 64)
+  const x = new Float64Array(capacity)
+  const y = new Float64Array(capacity)
+  const width = new Float64Array(capacity)
+  const height = new Float64Array(capacity)
+  x.set(partialKeptX.subarray(0, used))
+  y.set(partialKeptY.subarray(0, used))
+  width.set(partialKeptWidth.subarray(0, used))
+  height.set(partialKeptHeight.subarray(0, used))
+  partialKeptX = x
+  partialKeptY = y
+  partialKeptWidth = width
+  partialKeptHeight = height
+  partialKeptCapacity = capacity
+}
 
 export type CameraSample = {
   view: CanvasCamera
@@ -202,6 +229,7 @@ export function zoomUnderlayImproves(
   const viewTop = -view.y * invZoom
   const viewRight = (size.width - view.x) * invZoom
   const viewBottom = (size.height - view.y) * invZoom
+  let prepared = false
   for (let i = 0; i < tiles.length; i++) {
     const tile = tiles[i]
     if (!(tile.zoom > minZoom)) continue
@@ -214,7 +242,15 @@ export function zoomUnderlayImproves(
     const right = Math.min(coreX + (tile.width - 2 * gutter) * tileInv, viewRight)
     const bottom = Math.min(coreY + (tile.height - 2 * gutter) * tileInv, viewBottom)
     if (!(right > x) || !(bottom > y)) continue
-    if (!tilesCoverBounds(former, { x, y, width: right - x, height: bottom - y }, tile.zoom)) return true
+    if (!prepared) {
+      formerCoverage.reset(former)
+      prepared = true
+    }
+    underlayBounds.x = x
+    underlayBounds.y = y
+    underlayBounds.width = right - x
+    underlayBounds.height = bottom - y
+    if (!formerCoverage.covers(underlayBounds, tile.zoom)) return true
   }
   return false
 }
@@ -254,16 +290,20 @@ export function zoomInPartialTiles<T extends RasterTile>(
   }
   const seen = new Set<string>()
   const kept: T[] = []
-  const keptVisible: { x: number; y: number; width: number; height: number }[] = []
+  let keptCount = 0
   let maxCombinedZoom = 0
   for (let i = 0; i < backing.length; i++) {
     const current = live.get(backing[i].key)
     if (!current || seen.has(current.key) || !(current.zoom > minZoom)) continue
-    const visible = tileVisibleWorld(current, view, size)
-    if (!visible) continue
+    if (!tileVisibleWorldInto(current, view, size, partialBounds)) continue
     seen.add(current.key)
     kept.push(current)
-    keptVisible.push(visible)
+    if (keptCount === partialKeptCapacity) reservePartialKept(keptCount + 1, keptCount)
+    partialKeptX[keptCount] = partialBounds.x
+    partialKeptY[keptCount] = partialBounds.y
+    partialKeptWidth[keptCount] = partialBounds.width
+    partialKeptHeight[keptCount] = partialBounds.height
+    keptCount++
     if (current.zoom > maxCombinedZoom) maxCombinedZoom = current.zoom
   }
   // A coarse resident can fill a hole beside the earlier tile. The underlay
@@ -278,8 +318,37 @@ export function zoomInPartialTiles<T extends RasterTile>(
   }
   if (!fresh.length) return
   if (!kept.length) return fresh
+  // Prepared boxes cover kept tiles (in kept order) followed by fresh tiles, so
+  // each kept tile's finer set is one filtered sweep instead of rebuilding an
+  // O(k²) array of tile objects. Track the two largest kept zooms so an empty
+  // finer set still preserves the original early-keep rule.
+  let keptMax = -Infinity, keptSecond = -Infinity
+  let keptMaxCount = 0, keptMaxIndex = -1, keptHasMax = false, keptHasSecond = false
+  for (let i = 0; i < kept.length; i++) {
+    const zoom = kept[i].zoom
+    if (zoom !== zoom) continue
+    if (!keptHasMax || zoom > keptMax) {
+      if (keptHasMax) { keptSecond = keptMax; keptHasSecond = true }
+      keptMax = zoom
+      keptHasMax = true
+      keptMaxCount = 1
+      keptMaxIndex = i
+    } else if (zoom === keptMax) {
+      keptMaxCount++
+    } else if (!keptHasSecond || zoom > keptSecond) {
+      keptSecond = zoom
+      keptHasSecond = true
+    }
+  }
+  let freshMax = -Infinity, freshHasMax = false
+  for (let i = 0; i < fresh.length; i++) {
+    const zoom = fresh[i].zoom
+    if (zoom !== zoom) continue
+    if (!freshHasMax || zoom > freshMax) { freshMax = zoom; freshHasMax = true }
+  }
+  partialCoverage.reset(kept)
+  partialCoverage.appendAll(fresh)
   const survivingKept: T[] = []
-  const finer: T[] = []
   for (let i = 0; i < kept.length; i++) {
     const tile = kept[i]
     const threshold = tile.zoom * (1 + 1e-9)
@@ -288,17 +357,26 @@ export function zoomInPartialTiles<T extends RasterTile>(
       if (survivingKept.length >= 24) break
       continue
     }
-    finer.length = 0
-    for (let j = 0; j < kept.length; j++) {
-      if (j !== i && kept[j].zoom > threshold) finer.push(kept[j])
+    let keptExcludingMax = -Infinity, hasKeptExcluding = false
+    if (keptHasMax) {
+      if (i === keptMaxIndex && keptMaxCount === 1) {
+        if (keptHasSecond) { keptExcludingMax = keptSecond; hasKeptExcluding = true }
+      } else {
+        keptExcludingMax = keptMax
+        hasKeptExcluding = true
+      }
     }
-    for (let j = 0; j < fresh.length; j++) {
-      if (fresh[j].zoom > threshold) finer.push(fresh[j])
+    const hasFiner = (hasKeptExcluding && keptExcludingMax > threshold) ||
+      (freshHasMax && freshMax > threshold)
+    if (hasFiner) {
+      partialBounds.x = partialKeptX[i]
+      partialBounds.y = partialKeptY[i]
+      partialBounds.width = partialKeptWidth[i]
+      partialBounds.height = partialKeptHeight[i]
+      if (partialCoverage.coversAbove(partialBounds, threshold, i)) continue
     }
-    if (!finer.length || !tilesCoverBounds(finer, keptVisible[i], threshold)) {
-      survivingKept.push(tile)
-      if (survivingKept.length >= 24) break
-    }
+    survivingKept.push(tile)
+    if (survivingKept.length >= 24) break
   }
   return survivingKept.length ? [...survivingKept, ...fresh] : fresh
 }
