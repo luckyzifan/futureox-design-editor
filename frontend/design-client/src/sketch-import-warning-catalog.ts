@@ -226,6 +226,14 @@ export const SKETCH_DIAGNOSTIC_CATALOG: Readonly<Record<string, BilingualMessage
     '变宽描边在 Sketch 兼容格式中按统一宽度导出，变宽轮廓不会保留。',
     'Variable-width strokes were flattened to a uniform width for Sketch compatibility.',
   ],
+  'dynamic-stroke-settings-omitted': [
+    '动态描边设置（频率、波动、平滑）未写入 Sketch 副本，描边已按普通线条导出；请保留 .fd 文件以继续编辑动态描边。',
+    'Dynamic stroke settings (frequency, wiggle, smoothness) were not written to the Sketch copy; the stroke exported as a plain line. Keep the .fd file to edit dynamic strokes.',
+  ],
+  'whiteboard-metadata-omitted': [
+    '白板容器元数据（便签、表格、代码块或白板图形）未写入 Sketch 副本，可见内容已作为普通图层导出；请保留 .fd 文件以保留白板结构。',
+    'Whiteboard container metadata (sticky notes, tables, code blocks or whiteboard shapes) was not written to the Sketch copy; visible content exported as ordinary layers. Keep the .fd file to retain the whiteboard structure.',
+  ],
   'document-animation-timeline-omitted': [
     '文档动画时间轴与关键帧未写入 Sketch 副本；请保留 .fd 文件。',
     'The document animation timeline and keyframes were not written to the Sketch copy; keep the .fd file.',

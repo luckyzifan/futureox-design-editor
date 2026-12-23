@@ -5,7 +5,7 @@ import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canva
 import { desktopPet } from './desktop-pet'
 import { useFigExportReview } from './FigExportReview'
 import { figPresetOmissionMessage } from './file-menu-messages'
-import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText } from './sketch-export-failure-text'
+import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText, sketchExportRefusalCode } from './sketch-export-failure-text'
 import { sketchBakedReadyText, sketchDedupedFontsReadyText, sketchExportPathsReadyText, sketchExportReadyBaseText, sketchImageAppearanceReadyText, sketchNoPageRasterizeError, sketchRasterizedPngText } from './sketch-compat-messages'
 import { DEFAULT_SKETCH_MESH_RASTER_SIZE, sketchExportMeshPresent, useSketchExportReview } from './SketchExportReview'
 import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
@@ -173,7 +173,12 @@ export function createExportActions({
       trace.result(ActionOutcome.observed)
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (request?.isCurrent()) await notifySketchExportFailure(error)
+      if (request?.isCurrent()) {
+        // A limited preserve-appearance bake is a terminal refusal: close the
+        // dialog so it cannot offer the same failing button again.
+        if (sketchExportRefusalCode(error) === 'preserve-appearance-limit') setSketchImageAppearance(null)
+        await notifySketchExportFailure(error)
+      }
       else if (request) notifyDiscardedExport(request.signal.aborted)
     } finally {
       if (request) exports.finish(request)

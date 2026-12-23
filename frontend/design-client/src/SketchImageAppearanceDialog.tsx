@@ -49,8 +49,8 @@ export function SketchImageAppearanceDialog({prompt, busy, onCancel, onConfirm}:
           </div>
         </> : <>
           <p className="dialog-status-note">{en
-            ? 'The default export was refused. Preserve Appearance bakes supported image adjustments at the current layer size into a Sketch copy. Other unsupported content still refuses export. The editable source document and original images remain unchanged.'
-            : '默认导出已拒绝。选择“保留外观”会把支持的图片调整按当前图层尺寸烘焙到 Sketch 副本；其他不支持的内容仍会拒绝。可编辑源文档和原始图片保持不变。'}</p>
+            ? 'The default export was refused. Preserve Appearance bakes supported image adjustments, crops and transforms at the current layer size into a Sketch copy. Other unsupported content still refuses export. The editable source document and original images remain unchanged.'
+            : '默认导出已拒绝。选择“保留外观”会把支持的图片调整、裁剪与变换按当前图层尺寸烘焙到 Sketch 副本；其他不支持的内容仍会拒绝。可编辑源文档和原始图片保持不变。'}</p>
           <div className="sketch-dialog-actions">
             <button ref={cancel} className="dialog-btn" disabled={busy} onClick={onCancel}>{en ? 'Cancel' : '取消'}</button>
             <button className="dialog-btn primary" disabled={busy} onClick={onConfirm}>{busy

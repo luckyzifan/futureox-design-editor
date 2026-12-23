@@ -2524,6 +2524,12 @@ pub(super) fn export_prepared_layer(
     // must ride userInfo (written near the end of the node branch).
     let mut pending_user_prototype: Option<Value> = None;
     if let Some(n) = node {
+        if n.dynamic_stroke.is_some() {
+            note_lossy(&mut lossy, "dynamic-stroke-settings-omitted");
+        }
+        if n.board.is_some() {
+            note_lossy(&mut lossy, "whiteboard-metadata-omitted");
+        }
         if n.graphic
             || n.component_set
             || (n.kind == "frame"
@@ -5968,7 +5974,7 @@ pub fn export_sketch_baked_report(
         // mask shape itself paints nothing: Sketch renders a mask layer's own
         // style while Figma ignores it. Painted outline masks and luminance
         // masks keep the default refusal.
-        if node.mask_type.as_deref() == Some("outline") {
+        if node.mask && node.mask_type.as_deref() == Some("outline") {
             // Figma never renders an outline mask's own style; Sketch does.
             // Disabling the paints keeps both sides rendering identically
             // while the authored paint data survives as disabled entries.
