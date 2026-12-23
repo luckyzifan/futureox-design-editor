@@ -2983,3 +2983,20 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     sketchBundleFiles,
   }
 }
+
+// A source repository can ship a shallow src manifest and its ready-to-run
+// Sketch bundle beside it. Keep an explicitly picked top-level manifest as-is.
+export function sketchRepositoryManifest(paths: readonly string[], outer: string): string {
+  if (!/(^|\/)src\/manifest\.json$/.test(outer)) return outer
+  const root = outer.slice(0, -'src/manifest.json'.length)
+  const built = paths.filter(path => path.startsWith(root) && /^[^/]+\.sketchplugin\/Contents\/Sketch\/manifest\.json$/i.test(path.slice(root.length)))
+  if (built.length > 1) throw new PluginApiError('invalid_manifest', 'The repository contains multiple Sketch plugin bundles. Choose one built .sketchplugin folder or archive.')
+  return built[0] ?? outer
+}
+
+export function assertSketchRepositoryIdentity(source: unknown, built: unknown): void {
+  const identifier = (value: unknown) => value && typeof value === 'object' && 'identifier' in value ? value.identifier : undefined
+  const sourceId = identifier(source), builtId = identifier(built)
+  if (typeof sourceId !== 'string' || !sourceId || sourceId !== builtId)
+    throw new PluginApiError('invalid_manifest', 'The source and built Sketch plugin manifests do not have the same identifier. Choose the built .sketchplugin explicitly.')
+}
