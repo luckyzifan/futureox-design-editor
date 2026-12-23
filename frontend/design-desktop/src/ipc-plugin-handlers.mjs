@@ -1,7 +1,9 @@
 // Local plugin directory, catalog watcher, SQLite plugin storage, and Plugin UI IPC host.
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { mkdir } from 'node:fs/promises'
+import { lstatSync } from 'node:fs'
+import { mkdir, rm } from 'node:fs/promises'
+import { writeFileAtomic } from './atomic-replace.mjs'
 import { desktopText } from './native-locale.mjs'
 import { createPluginCatalog } from './plugin-catalog.mjs'
 import { PLUGIN_UI_BYTES, PLUGIN_ZIP_BYTES, createPluginCatalogWatcher, createPluginDirectoryHost, installLocalPluginFolder, removeLocalPluginFolder, scanDeclaredPlugins } from './plugin-package.mjs'
@@ -19,6 +21,7 @@ function publicDeclaredPlugin(plugin) {
   return {
     grant: plugin.grant,
     id: plugin.id,
+    ...(plugin.disabled ? { disabled: true } : {}),
     name: plugin.name,
     displayName: plugin.displayName,
     manifestText: plugin.manifestText,
@@ -71,6 +74,10 @@ export function createDesktopPluginHost({
   let pendingPluginLaunch = null
   let pluginCatalog = null
   let activeUiGrant = null
+  let activeUiPluginId = null
+  const openingUiGrants = new Map()
+  let activeStorageGrant = null
+  const changingIds = new Set()
   let folderInstallQueue = Promise.resolve()
   const pluginRuntimeNetwork = createPluginRuntimeNetwork()
   const nativeSessions = new Map()
@@ -80,10 +87,38 @@ export function createDesktopPluginHost({
     maxRedirects: 3,
   })
 
+  // Independent atomic markers avoid lost updates between detached local
+  // windows sharing a profile. Hash identity so manifest text is never a path.
+  const disabledMarker = id => path.join(getProfileRoot(), `plugin-disabled-${createHash('sha256').update(id).digest('hex')}`)
+  function enabledStateError() {
+    return Object.assign(new Error('Could not read or save the local plugin enabled state.'), { code: 'PLUGIN_ENABLE_STATE' })
+  }
+  function isDisabled(id) {
+    if (changingIds.has(id)) return true
+    try {
+      // Any object occupying the marker path fails closed; no symlink reads.
+      lstatSync(disabledMarker(id))
+      return true
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false
+      throw enabledStateError()
+    }
+  }
+  function assertPluginEnabled(id) {
+    if (id && isDisabled(id)) throw Object.assign(new Error('This plugin is disabled.'), { code: 'PLUGIN_DISABLED' })
+  }
+  async function saveEnabledState(id, enabled) {
+    try {
+      if (enabled) await rm(disabledMarker(id), { force: true })
+      else await writeFileAtomic(disabledMarker(id), '', { mode: 0o600 })
+    } catch { throw enabledStateError() }
+  }
+
   function pluginDirectoryHost() {
     if (!pluginDirectories) {
       pluginDirectories = createPluginDirectoryHost({
         runSketchResource,
+        isDisabled,
         nativePolicyPath: path.join(getProfileRoot(), 'native-plugin-policy.json'),
         nativeStoragePath: path.join(getProfileRoot(), 'native-plugin-storage.json'),
       })
@@ -102,7 +137,10 @@ export function createDesktopPluginHost({
   }
 
   const pluginStorage = createPluginStorageHost({
-    folderScope: grant => pluginDirectoryHost().storageScope(grant),
+    folderScope: grant => {
+      pluginDirectoryHost().assertEnabled(grant)
+      return pluginDirectoryHost().storageScope(grant)
+    },
     registryPath: () => path.join(app.getPath('userData'), 'plugin-storage-scopes.json'),
     request: async (method, params, bytes, assertCurrent) => {
       const backend = getBackend()
@@ -137,9 +175,21 @@ export function createDesktopPluginHost({
         reportHostError('plugin-scan')
       }
       pluginCatalogWatcher.update(watchFolders)
-      const next = pluginDirectoryHost().enableDeclared(scanned.plugins)
-      const changed = next.length !== localPlugins.length || next.some((plugin, index) => plugin.grant !== localPlugins[index]?.grant)
+      const next = pluginDirectoryHost().enableDeclared(scanned.plugins).map(plugin => ({
+        ...plugin, disabled: isDisabled(plugin.id),
+      }))
+      const changed = next.length !== localPlugins.length || next.some((plugin, index) => plugin.grant !== localPlugins[index]?.grant || plugin.disabled !== localPlugins[index]?.disabled)
       localPlugins = next
+      // Another detached document window may have changed the shared marker.
+      // Reject any new host call immediately and close active local sessions.
+      const denied = id => !!id && isDisabled(id)
+      if (pendingPluginLaunch && denied(pluginDirectoryHost().pluginId(pendingPluginLaunch))) pendingPluginLaunch = null
+      if (denied(activeStorageGrant?.pluginId)) {
+        activeStorageGrant = null
+        pluginStorage.clear()
+      }
+      if (denied(activeUiPluginId)) { activeUiGrant = null; activeUiPluginId = null; pluginUi?.close() }
+      for (const session of nativeSessions.values()) if (denied(session.pluginId)) session.abort.abort()
       if (scanOk) {
         const activeScopes = next.map(plugin => {
           try { return pluginDirectoryHost().storageScope(plugin.grant) } catch { return null }
@@ -169,7 +219,8 @@ export function createDesktopPluginHost({
       getLocale: () => getInterfaceLocale?.() === 'en' ? 'en' : 'zh-CN',
       recoveryDir: typeof app?.getPath === 'function' ? () => path.join(app.getPath('userData'), 'recovery') : null,
       send: (channel, value) => {
-        if (channel === 'design-desktop:plugin-ui-closed') activeUiGrant = null
+        if (channel === 'design-desktop:plugin-ui-closed') { activeUiGrant = null; activeUiPluginId = null }
+        else if (activeUiPluginId && isDisabled(activeUiPluginId)) return
         const win = getWindow()
         if (win && !win.isDestroyed()) win.webContents.send(channel, value)
       },
@@ -230,6 +281,32 @@ export function createDesktopPluginHost({
     await loadDeclaredPlugins()
     return { status: 'ok', plugins: localPlugins.map(publicDeclaredPlugin) }
   }, false)
+  register('plugins-set-enabled', async value => {
+    const { grant, enabled } = record(value, ['grant', 'enabled'])
+    if (typeof grant !== 'string' || !/^[0-9a-f-]{36}$/.test(grant) || typeof enabled !== 'boolean') {
+      throw Object.assign(new Error('Invalid plugin enabled state.'), { code: 'PLUGIN_ENABLE_INVALID' })
+    }
+    const change = folderInstallQueue.then(async () => {
+      const target = pluginDirectoryHost().declaredRemovalTarget(grant)
+      if (isDisabled(target.id) === !enabled) return { status: 'ok', disabled: !enabled }
+      if (activeStorageGrant?.pluginId === target.id || activeUiPluginId === target.id ||
+          [...openingUiGrants.values()].includes(target.id) || [...nativeSessions.values()].some(session => session.pluginId === target.id)) {
+        throw Object.assign(new Error('Stop the running plugin before changing its enabled state.'), { code: 'PLUGIN_ENABLE_BUSY' })
+      }
+      changingIds.add(target.id)
+      try {
+        await saveEnabledState(target.id, enabled)
+        if (!enabled && pendingPluginLaunch === grant) pendingPluginLaunch = null
+      } finally { changingIds.delete(target.id) }
+      // Refresh after any scan that was already in flight, so its snapshot
+      // cannot restore an obsolete enabled state in the panel/menu.
+      await pluginScan
+      await loadDeclaredPlugins()
+      return { status: 'ok', disabled: !enabled }
+    })
+    folderInstallQueue = change.then(() => undefined, () => undefined)
+    return change
+  }, false)
   register('plugins-remove', async value => {
     const { grant } = record(value, ['grant'])
     if (typeof grant !== 'string' || !/^[0-9a-f-]{36}$/.test(grant)) {
@@ -238,10 +315,11 @@ export function createDesktopPluginHost({
     const removal = folderInstallQueue.then(async () => {
       const target = pluginDirectoryHost().declaredRemovalTarget(grant)
       const nativeBusy = [...nativeSessions.values()].some(session => session.grant === grant)
-      if (pluginStorage.isScopeActive(target.storageScope) || activeUiGrant === grant || nativeBusy) {
+      if (pluginStorage.isScopeActive(target.storageScope) || activeUiGrant === grant || openingUiGrants.has(grant) || nativeBusy) {
         throw Object.assign(new Error('Stop the running plugin before removing it.'), { code: 'PLUGIN_REMOVE_BUSY' })
       }
       await removeLocalPluginFolder(target.root, { profileRoot: getProfileRoot(), expectedId: target.id })
+      await saveEnabledState(target.id, true).catch(() => { reportHostError('plugin-enabled-state') })
       if (pendingPluginLaunch === grant) pendingPluginLaunch = null
       await pluginStorage.purgeScope(target.storageScope).catch(() => { reportHostError('plugin-storage-purge') })
       await loadDeclaredPlugins()
@@ -309,14 +387,17 @@ export function createDesktopPluginHost({
   register('plugins-native-run', async value => {
     const { grant, input } = record(value, ['grant', 'input'])
     if (typeof grant !== 'string') throw new Error('Invalid native plugin grant')
+    pluginDirectoryHost().assertEnabled(grant)
     const win = getWindow()
     if (!win || win.isDestroyed() || !isRendererReady()) {
       throw Object.assign(new Error('Native plugin sender is not authorized'), { code: 'NATIVE_HOST_ERROR' })
     }
-    const session = { token: randomUUID(), grant, webContents: win.webContents, pending: new Map(), sendEvent: null }
+    const session = { token: randomUUID(), grant, pluginId: pluginDirectoryHost().pluginId(grant), abort: new AbortController(), webContents: win.webContents, pending: new Map(), sendEvent: null }
     nativeSessions.set(session.token, session)
     try {
       const result = await pluginDirectoryHost().runNative(grant, input, {
+        signal: session.abort.signal,
+        assertEnabled: () => assertPluginEnabled(session.pluginId),
         networkFetch: (request, domains) => pluginRuntimeNetwork.fetch(request, domains),
         hostRequest: (method, params) => requestNativeHost(session, method, params),
         onEventWriter: writer => { session.sendEvent = writer },
@@ -356,6 +437,7 @@ export function createDesktopPluginHost({
     }
     const session = nativeSessions.get(token)
     if (!session || typeof session.sendEvent !== 'function') throw new Error('Native plugin session is not active')
+    assertPluginEnabled(session.pluginId)
     session.sendEvent(event, payload ?? null)
     return { status: 'ok' }
   }, false)
@@ -365,14 +447,19 @@ export function createDesktopPluginHost({
   }, false)
   register('plugins-storage-begin', async value => {
     const { source } = record(value, ['source'])
-    return { status: 'ok', token: pluginStorage.begin(source) }
+    const token = pluginStorage.begin(source)
+    activeStorageGrant = { token, pluginId: pluginDirectoryHost().pluginId(source.folderGrant) }
+    return { status: 'ok', token }
   }, false)
   register('plugins-storage-call', async value => {
     const { token, operation } = record(value, ['token', 'operation'])
+    if (activeStorageGrant?.token === token) assertPluginEnabled(activeStorageGrant.pluginId)
     return { status: 'ok', value: await pluginStorage.call(token, operation) }
   }, false)
   register('plugins-storage-end', async value => {
-    pluginStorage.end(record(value, ['token']).token)
+    const { token } = record(value, ['token'])
+    pluginStorage.end(token)
+    if (activeStorageGrant?.token === token) activeStorageGrant = null
     return { status: 'ok' }
   }, false)
   register('plugins-fetch', async value => {
@@ -381,6 +468,7 @@ export function createDesktopPluginHost({
       ? pluginDirectoryHost().allowedDomains(value.grant)
       : []
     const response = await pluginRuntimeNetwork.fetch(value, allowedDomains)
+    if (value.grant !== undefined) pluginDirectoryHost().assertEnabled(value.grant)
     return { status: 'ok', response }
   }, false)
   register('plugins-ui-open', async value => {
@@ -399,6 +487,8 @@ export function createDesktopPluginHost({
       ? pluginDirectoryHost().uiLimitBytes(value.grant)
       : PLUGIN_UI_BYTES
     const wildcardNetwork = hasWildcardAllowedDomain(allowedDomains)
+    const pluginId = pluginDirectoryHost().pluginId(value.grant)
+    if (typeof value.grant === 'string') openingUiGrants.set(value.grant, pluginId)
     try {
       await pluginUiHost().open({
         html: value.html,
@@ -412,40 +502,50 @@ export function createDesktopPluginHost({
         allowedDomains,
         maxUiBytes,
       })
+      if (value.grant !== undefined) {
+        try { assertPluginEnabled(pluginId) }
+        catch (error) { pluginUiHost().close(); throw error }
+      }
       activeUiGrant = typeof value.grant === 'string' ? value.grant : null
+      activeUiPluginId = pluginId
     } catch (error) {
       activeUiGrant = null
+      activeUiPluginId = null
       const known = new Set([
-        'PLUGIN_UI_LOAD_FAILED', 'PLUGIN_UI_NAVIGATION_BLOCKED', 'PLUGIN_UI_LOAD_TIMEOUT', 'PLUGIN_UI_TOO_LARGE',
+        'PLUGIN_DISABLED', 'PLUGIN_UI_LOAD_FAILED', 'PLUGIN_UI_NAVIGATION_BLOCKED', 'PLUGIN_UI_LOAD_TIMEOUT', 'PLUGIN_UI_TOO_LARGE',
       ])
       const code = typeof error?.code === 'string' && known.has(error.code) ? error.code : 'PLUGIN_UI_LOAD_FAILED'
       reportHostError('plugin-ui-load')
       return resultError({ code }, getInterfaceLocale?.() === 'en' ? 'en' : 'zh-CN')
-    }
+    } finally { openingUiGrants.delete(value.grant) }
     return wildcardNetwork
       ? { status: 'ok', warning: 'PLUGIN_NETWORK_WILDCARD_UNSUPPORTED' }
       : { status: 'ok' }
   }, false)
   register('plugins-ui-post', async value => {
     record(value, ['pluginMessage'])
+    assertPluginEnabled(activeUiPluginId)
     pluginUiHost().post(value.pluginMessage)
     return { status: 'ok' }
   }, false)
   register('plugins-ui-close', async value => {
     if (value !== undefined) throw new Error('Unexpected arguments')
     activeUiGrant = null
+    activeUiPluginId = null
     if (pluginUi) pluginUi.close()
     return { status: 'ok' }
   }, false)
   register('plugins-ui-resize', async value => {
     const { width, height } = record(value, ['width', 'height'])
     if (!Number.isFinite(width) || !Number.isFinite(height)) throw new Error('Plugin UI size must be finite')
+    assertPluginEnabled(activeUiPluginId)
     pluginUi?.resize(width, height)
     return { status: 'ok' }
   }, false)
   register('plugins-ui-visible', async value => {
     const { visible } = record(value, ['visible'])
     if (typeof visible !== 'boolean') throw new Error('Plugin UI visibility must be boolean')
+    assertPluginEnabled(activeUiPluginId)
     pluginUi?.setVisible(visible)
     return { status: 'ok' }
   }, false)
@@ -455,11 +555,12 @@ export function createDesktopPluginHost({
     if (!pendingPluginLaunch || !win || win.isDestroyed() || !isRendererReady()) return
     const grant = pendingPluginLaunch
     pendingPluginLaunch = null
+    if (!localPlugins.some(plugin => plugin.grant === grant && !isDisabled(plugin.id))) return
     win.webContents.send('design-desktop:plugin-launch', { grant })
   }
 
   function launchDeclaredPlugin(grant) {
-    if (!localPlugins.some(plugin => plugin.grant === grant)) return
+    if (!localPlugins.some(plugin => plugin.grant === grant && !isDisabled(plugin.id))) return
     if (isClosingOrQuitting()) return
     pendingPluginLaunch = grant
     sendCommand('plugins')
@@ -483,13 +584,14 @@ export function createDesktopPluginHost({
   }
 
   return {
-    getLocalPlugins: () => localPlugins,
+    getLocalPlugins: () => localPlugins.filter(plugin => !isDisabled(plugin.id)),
     loadDeclaredPlugins,
     flushPluginLaunch,
     launchDeclaredPlugin,
-    clearStorage: () => pluginStorage.clear(),
+    clearStorage: () => { activeStorageGrant = null; pluginStorage.clear() },
     onWindowClosed() {
       for (const session of nativeSessions.values()) {
+        session.abort.abort()
         for (const pending of session.pending.values()) {
           clearTimeout(pending.timer)
           pending.reject(Object.assign(new Error('Native plugin session ended'), { code: 'NATIVE_HOST_ERROR' }))
@@ -498,8 +600,10 @@ export function createDesktopPluginHost({
       }
       nativeSessions.clear()
       activeUiGrant = null
+      activeUiPluginId = null
       if (pluginUi) pluginUi.close()
       if (pluginDirectories) pluginDirectories.clear()
+      activeStorageGrant = null
       pluginStorage.clear()
       pendingPluginLaunch = null
     },

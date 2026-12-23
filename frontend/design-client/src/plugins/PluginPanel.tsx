@@ -67,6 +67,12 @@ const copy = {
     path: '示例文件夹：frontend/design-client/plugins/labeled-rectangles',
     enabled: '本机插件',
     run: '运行',
+    enablePlugin: '启用',
+    disablePlugin: '禁用',
+    pluginDisabled: '此插件已禁用。',
+    enableBusy: '请先停止正在运行的插件，再更改其启用状态。',
+    enableFailed: '无法更改本机插件启用状态。',
+    enableChanged: (name: string, enabled: boolean) => `已${enabled ? '启用' : '禁用'}插件：${name}`,
     remove: '移除',
     removing: '移除中…',
     confirmRemoveTitle: '移除本机插件',
@@ -185,6 +191,12 @@ const copy = {
     path: 'Sample folder: frontend/design-client/plugins/labeled-rectangles',
     enabled: 'Local plugins',
     run: 'Run',
+    enablePlugin: 'Enable',
+    disablePlugin: 'Disable',
+    pluginDisabled: 'This plugin is disabled.',
+    enableBusy: 'Stop the running plugin before changing its enabled state.',
+    enableFailed: 'Could not change the local plugin enabled state.',
+    enableChanged: (name: string, enabled: boolean) => `${enabled ? 'Enabled' : 'Disabled'} plugin: ${name}`,
     remove: 'Remove',
     removing: 'Removing…',
     confirmRemoveTitle: 'Remove local plugin',
@@ -659,6 +671,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   // declaration stays in the catalog so a menu launch can still explain a
   // FigJam, Slides, or Buzz manifest.
   const visible = enabled?.filter(plugin => plugin.editorType.includes(editorType)) ?? null
+  const activePluginId = useRef<string | undefined>(undefined)
   const controller = useRef<PluginController | null>(null)
   const selectionListener = useRef<SketchSelectionListener | null>(null)
   const runAbort = useRef<AbortController | null>(null)
@@ -766,6 +779,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   function stop(clearStatus = false) {
     setSketchContinuation(null)
     generation.current += 1
+    activePluginId.current = undefined
     // Reset the manager immediately; cleanup below must never leave every row
     // disabled if a host/runtime teardown fails or races a late promise.
     changeRunning(false)
@@ -932,24 +946,32 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const list = desktop?.plugins?.list
     if (!list) return
     let live = true
-    const refresh = () => void list().then(result => {
-      if (!live) return
-      if (result.status === 'ok') {
-        const accepted = acceptedDeclaredPluginsForHost(result.plugins, editorType)
-        setEnabled(accepted)
-        const ids = new Set(accepted.map(plugin => plugin.id))
-        const stored = installedCatalogRef.current
-        const storedKeys = Object.keys(stored).filter(key => ids.has(stored[key]))
-        setInstalledKeys(previous => new Set([
-          ...[...previous].filter(key => !Object.hasOwn(stored, key) || storedKeys.includes(key)),
-          ...storedKeys,
-        ]))
-      }
-      else if (result.status === 'error' || result.status === 'conflict') { setEnabled([]); setError(result.message) }
-      else setEnabled([])
-    }).catch(cause => {
-      if (live) { setEnabled([]); setError(cause instanceof Error ? cause.message : String(cause)) }
-    })
+    let requestGeneration = 0
+    const refresh = () => {
+      const request = ++requestGeneration
+      void list().then(result => {
+        if (!live || request !== requestGeneration) return
+        if (result.status === 'ok') {
+          const accepted = acceptedDeclaredPluginsForHost(result.plugins, editorType)
+          setEnabled(accepted)
+          if (activePluginId.current && accepted.some(plugin => plugin.id === activePluginId.current && plugin.disabled)) {
+            stop()
+            setError(text.pluginDisabled)
+          }
+          const ids = new Set(accepted.map(plugin => plugin.id))
+          const stored = installedCatalogRef.current
+          const storedKeys = Object.keys(stored).filter(key => ids.has(stored[key]))
+          setInstalledKeys(previous => new Set([
+            ...[...previous].filter(key => !Object.hasOwn(stored, key) || storedKeys.includes(key)),
+            ...storedKeys,
+          ]))
+        }
+        else if (result.status === 'error' || result.status === 'conflict') { setEnabled([]); setError(result.message) }
+        else setEnabled([])
+      }).catch(cause => {
+        if (live && request === requestGeneration) { setEnabled([]); setError(cause instanceof Error ? cause.message : String(cause)) }
+      })
+    }
     refresh()
     const off = desktop.plugins?.onChanged?.(refresh)
     return () => { live = false; off?.() }
@@ -1056,6 +1078,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try {
       pluginLaunchContext(bundle.manifest, 'default')
       const grant = source && 'folderGrant' in source ? source.folderGrant : undefined
+      activePluginId.current = bundle.manifest.id
       const nativeStorage = desktop?.plugins?.storage
       let storageRequest: PluginStorageRequest | undefined
       if (nativeStorage) {
@@ -1128,6 +1151,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     sketchSelection?: NonNullable<Parameters<typeof openPlugin>[2]>['sketchSelection'],
     explicitStart = false,
   ) {
+    if (enabled?.some(plugin => plugin.id === bundle.manifest.id && plugin.disabled)) { setError(text.pluginDisabled); return }
     stop()
     const token = generation.current
     const initialSelection = { documentId: editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '', generation: editor.sessionGeneration,
@@ -1190,6 +1214,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try {
       const manifest = bundle.manifest
       const grant = source && 'folderGrant' in source ? source.folderGrant : undefined
+      activePluginId.current = manifest.id
       if (grant) rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) })
       const nativeStorage = desktop?.plugins?.storage
       let storageRequest: PluginStorageRequest | undefined
@@ -1483,6 +1508,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }
     const offRequest = plugins?.onNativeHostRequest?.(request => { void handleRequest(request) })
     changeRunning(true)
+    activePluginId.current = manifest.id
     rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) })
     try {
       const reply = await runNative({ grant, input: command === undefined ? {} : { command } })
@@ -1496,7 +1522,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     } finally {
       offRequest?.()
       cleanupNative()
-      if (token === generation.current) changeRunning(false)
+      if (token === generation.current) { activePluginId.current = undefined; changeRunning(false) }
     }
   }
 
@@ -1585,6 +1611,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     setError('')
     setStatus('')
     setWarnings([])
+    if (plugin.disabled) { setError(text.pluginDisabled); return }
     try {
       if (plugin.native) {
         await runNativeGrant(plugin.grant, parseNativePluginManifest(JSON.parse(plugin.manifestText)), command)
@@ -1685,6 +1712,33 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       setError(cause instanceof Error ? cause.message : String(cause))
       stop()
     }
+  }
+
+  async function toggleInstalledPlugin(plugin: DeclaredPlugin) {
+    const setEnabledOnHost = desktop?.plugins?.setEnabled
+    if (!setEnabledOnHost || removingGrant !== null) return
+    if (running) { setError(text.enableBusy); return }
+    // Cancel pending command/parameter discovery and selection listeners
+    // before disabling; host also rejects any active execution/storage lease.
+    stop()
+    setRemovingGrant(plugin.grant)
+    setError('')
+    try {
+      const enabled = plugin.disabled === true
+      const result = await setEnabledOnHost({ grant: plugin.grant, enabled })
+      if (result.status === 'cancelled') return
+      if (result.status !== 'ok') { setError(result.message); return }
+      setEnabled(current => current?.map(item => item.id === plugin.id
+        ? { ...item, disabled: result.disabled ? true : undefined } : item) ?? null)
+      if (!enabled) {
+        const remembered = lastPluginLaunch()
+        if (remembered && (remembered.grant === plugin.grant || remembered.pluginId === plugin.id)) clearLastPlugin()
+      }
+      setStatus(text.enableChanged(plugin.name, enabled))
+      setRescan(value => value + 1)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : text.enableFailed)
+    } finally { setRemovingGrant(current => current === plugin.grant ? null : current) }
   }
 
   async function removeInstalledPlugin(plugin: DeclaredPlugin) {
@@ -2183,18 +2237,28 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                             <button
                               type="button"
                               data-testid={`plugin-selection-start-${plugin.id}`}
-                              disabled={running || removingGrant !== null}
+                              disabled={plugin.disabled || running || removingGrant !== null}
                               onClick={() => void runListed(plugin)}
                             >
                               {text.startSelectionListener}
                             </button>
                           )
                         ) : (
-                          <button type="button" disabled={running || removingGrant !== null} onClick={() => void runListed(plugin)}>{text.run}</button>
+                          <button type="button" disabled={plugin.disabled || running || removingGrant !== null} onClick={() => void runListed(plugin)}>{text.run}</button>
                         )}
                         {mode !== 'default' && plugin.capabilities.includes('codegen')
-                          ? <button type="button" disabled={running || removingGrant !== null} onClick={() => void runListed(plugin, 'codegen')}>{text.generate}</button>
+                          ? <button type="button" disabled={plugin.disabled || running || removingGrant !== null} onClick={() => void runListed(plugin, 'codegen')}>{text.generate}</button>
                           : null}
+                        {desktop?.plugins?.setEnabled ? (
+                          <button
+                            type="button"
+                            data-testid={`plugin-toggle-enabled-${plugin.id}`}
+                            disabled={running || removingGrant !== null}
+                            onClick={() => void toggleInstalledPlugin(plugin)}
+                          >
+                            {plugin.disabled ? text.enablePlugin : text.disablePlugin}
+                          </button>
+                        ) : null}
                         {desktop?.plugins?.remove ? (
                           <button
                             type="button"

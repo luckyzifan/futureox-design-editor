@@ -5,6 +5,7 @@ import { utf8ByteLength } from '../shared/encoding'
 
 export type DeclaredPlugin = {
   grant: string
+  disabled?: true
   manifestText: string
   displayName: string
   id: string
@@ -54,6 +55,7 @@ function parseDeclaredPluginRecord(
     seen.add(grant)
     return {
       grant,
+      ...(record.disabled === true ? { disabled: true as const } : {}),
       id: native.id,
       name: native.name,
       displayName: native.name,
@@ -72,6 +74,7 @@ function parseDeclaredPluginRecord(
     seen.add(grant)
     return {
       grant,
+      ...(record.disabled === true ? { disabled: true as const } : {}),
       id: sketch.id,
       name: sketch.name,
       displayName: sketch.name,
@@ -90,6 +93,7 @@ function parseDeclaredPluginRecord(
   seen.add(grant)
   return {
     grant,
+    ...(record.disabled === true ? { disabled: true as const } : {}),
     id: manifest.id,
     name: manifest.name,
     displayName: manifest.name,
@@ -113,7 +117,7 @@ export function acceptedDeclaredPlugins(
   const seen = new Set<string>()
   for (const item of value) {
     const parsed = parseDeclaredPluginRecord(item, seen, wanted)
-    if (!parsed) continue
+    if (!parsed || parsed.disabled) continue
     plugins.push(parsed)
     if (plugins.length >= LOCAL_PLUGIN_ACCEPT_LIMIT) break
   }
