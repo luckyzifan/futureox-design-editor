@@ -106,7 +106,7 @@ const menuLabels = {
   'Offset…': '偏移…', 'Convert Groups to Frames…': '将编组转换为画框…',
   'Fill Rule': '填充规则', 'Even-Odd': '奇偶', 'Non-Zero': '非零',
   'Edit': '编辑', 'Settings… / 设置': '设置…', 'Undo': '撤销', 'Redo': '重做', 'Cut': '剪切', 'Copy': '复制',
-  'Copy as PNG': '复制为 PNG', 'Copy as CSS': '复制为 CSS', 'Copy as HTML': '复制为 HTML', 'Copy Tailwind CSS': '复制 Tailwind CSS',
+  'Copy as PNG': '复制为 PNG', 'Copy as HTML': '复制为 HTML', 'Copy Tailwind CSS': '复制 Tailwind CSS',
   'Copy SwiftUI Code': '复制 SwiftUI 代码', 'Copy Compose Code': '复制 Compose 代码',
   'Copy Properties': '复制属性', 'Paste Properties': '粘贴属性', 'Copy Style': '拷贝样式', 'Paste Style': '粘贴样式', 'Copy as SVG': '复制为 SVG',
   'Paste': '粘贴', 'Paste to Replace': '粘贴并替换', 'Paste Over Selection': '粘贴到所选图层上方', 'Paste in Place': '原位粘贴',

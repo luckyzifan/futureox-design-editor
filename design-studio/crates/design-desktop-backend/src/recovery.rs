@@ -150,7 +150,8 @@ impl RecoveryStore {
     }
 
     pub fn set_limit(&self, limit: usize) {
-        self.limit.store(limit.clamp(1, MAX_RECOVERY_LIMIT), Ordering::Relaxed);
+        self.limit
+            .store(limit.clamp(1, MAX_RECOVERY_LIMIT), Ordering::Relaxed);
     }
 
     pub fn limit(&self) -> usize {
@@ -318,8 +319,7 @@ impl RecoveryStore {
                 Err(error) if error.code == "NOT_FOUND" || error.code == "INVALID_RECOVERY" => {}
                 Err(_) => continue,
             }
-            if storage::checked_metadata(&dest)?.is_none() && self.files()?.len() >= self.limit()
-            {
+            if storage::checked_metadata(&dest)?.is_none() && self.files()?.len() >= self.limit() {
                 continue;
             }
             if storage::rename_with_retry(&path, &dest).is_err() {
@@ -418,7 +418,10 @@ impl RecoveryStore {
             if self.files()?.len() >= self.limit() {
                 return Err(BackendError::new(
                     "RECOVERY_LIMIT",
-                    format!("{} recovery snapshots are retained. Explicitly restore or discard one before creating another.", self.limit()),
+                    format!(
+                        "{} recovery snapshots are retained. Explicitly restore or discard one before creating another.",
+                        self.limit()
+                    ),
                 ));
             }
             0

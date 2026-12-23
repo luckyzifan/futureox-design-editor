@@ -141,7 +141,11 @@ impl UsageLedger {
 
         for r in &self.records {
             total_calls += 1;
-            if r.ok { ok_calls += 1; } else { failed_calls += 1; }
+            if r.ok {
+                ok_calls += 1;
+            } else {
+                failed_calls += 1;
+            }
             input_tokens += r.input_tokens;
             output_tokens += r.output_tokens;
             cache_read_tokens += r.cache_read_tokens;
@@ -154,40 +158,48 @@ impl UsageLedger {
                 coding_plan_tokens += r.total_tokens;
             }
 
-            let pb = provider_map.entry(r.provider_id.clone()).or_insert_with(|| UsageBucket {
-                key: r.provider_id.clone(),
-                label: r.provider_name.clone(),
-                coding_plan: r.coding_plan,
-                calls: 0,
-                ok_calls: 0,
-                input_tokens: 0,
-                output_tokens: 0,
-                cache_read_tokens: 0,
-                total_tokens: 0,
-                estimated_cost_usd: 0.0,
-            });
+            let pb = provider_map
+                .entry(r.provider_id.clone())
+                .or_insert_with(|| UsageBucket {
+                    key: r.provider_id.clone(),
+                    label: r.provider_name.clone(),
+                    coding_plan: r.coding_plan,
+                    calls: 0,
+                    ok_calls: 0,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cache_read_tokens: 0,
+                    total_tokens: 0,
+                    estimated_cost_usd: 0.0,
+                });
             pb.calls += 1;
-            if r.ok { pb.ok_calls += 1; }
+            if r.ok {
+                pb.ok_calls += 1;
+            }
             pb.input_tokens += r.input_tokens;
             pb.output_tokens += r.output_tokens;
             pb.cache_read_tokens += r.cache_read_tokens;
             pb.total_tokens += r.total_tokens;
             pb.estimated_cost_usd += r.estimated_cost_usd;
 
-            let mb = model_map.entry(r.model.clone()).or_insert_with(|| UsageBucket {
-                key: r.model.clone(),
-                label: r.model.clone(),
-                coding_plan: r.coding_plan,
-                calls: 0,
-                ok_calls: 0,
-                input_tokens: 0,
-                output_tokens: 0,
-                cache_read_tokens: 0,
-                total_tokens: 0,
-                estimated_cost_usd: 0.0,
-            });
+            let mb = model_map
+                .entry(r.model.clone())
+                .or_insert_with(|| UsageBucket {
+                    key: r.model.clone(),
+                    label: r.model.clone(),
+                    coding_plan: r.coding_plan,
+                    calls: 0,
+                    ok_calls: 0,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cache_read_tokens: 0,
+                    total_tokens: 0,
+                    estimated_cost_usd: 0.0,
+                });
             mb.calls += 1;
-            if r.ok { mb.ok_calls += 1; }
+            if r.ok {
+                mb.ok_calls += 1;
+            }
             mb.input_tokens += r.input_tokens;
             mb.output_tokens += r.output_tokens;
             mb.cache_read_tokens += r.cache_read_tokens;
@@ -201,7 +213,11 @@ impl UsageLedger {
         by_model.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
 
         let cache_denom = input_tokens.max(1) as f64;
-        let cache_hit_rate = if input_tokens == 0 { 0.0 } else { (cache_read_tokens as f64 / cache_denom).min(1.0) };
+        let cache_hit_rate = if input_tokens == 0 {
+            0.0
+        } else {
+            (cache_read_tokens as f64 / cache_denom).min(1.0)
+        };
 
         let recent_calls = self.records.iter().rev().take(30).cloned().collect();
 
@@ -235,7 +251,13 @@ pub fn now_ms() -> u64 {
 
 /// Estimates USD cost from token counts using reference per-1M pricing.
 /// Local models (Ollama / LM Studio) and Coding Plans return `0.0` out-of-pocket cost.
-pub fn estimate_cost_usd(model: &str, input: u64, output: u64, cache_read: u64, coding_plan: bool) -> f64 {
+pub fn estimate_cost_usd(
+    model: &str,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    coding_plan: bool,
+) -> f64 {
     if coding_plan {
         return 0.0;
     }
@@ -273,7 +295,8 @@ pub fn estimate_cost_usd(model: &str, input: u64, output: u64, cache_read: u64, 
         (0.5, 1.5, 0.1)
     };
     let uncached_in = input.saturating_sub(cache_read) as f64;
-    let cost = (uncached_in * in_p + (cache_read as f64) * cache_p + (output as f64) * out_p) / 1_000_000.0;
+    let cost = (uncached_in * in_p + (cache_read as f64) * cache_p + (output as f64) * out_p)
+        / 1_000_000.0;
     (cost * 100_000.0).round() / 100_000.0
 }
 

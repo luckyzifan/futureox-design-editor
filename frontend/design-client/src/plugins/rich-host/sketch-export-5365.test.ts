@@ -1,3 +1,4 @@
+import { installTestGlobals } from '../../test-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { Editor } from '../../engine'
@@ -47,7 +48,7 @@ class ProductCpuWorker {
   }
   terminate() { if (!this.terminated) { this.terminated = true; this.engine.free() } }
 }
-const installWorker = () => vi.stubGlobal('Worker', ProductCpuWorker)
+const installWorker = () => installTestGlobals({ Worker: ProductCpuWorker })
 
 function fixture() {
   const doc = blank('Sketch export Buffer')

@@ -411,7 +411,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (!setSavingPreferences) return
     const sync = () => {
       const { autosaveIdleMs, recoveryLimit } = savingPreference.getSnapshot()
-      void Promise.resolve(setSavingPreferences({ autosaveIntervalMs: autosaveIdleMs, recoveryLimit })).catch(() => {})
+      void Promise.resolve(setSavingPreferences({ autosaveIntervalMs: autosaveIdleMs, recoveryLimit })).catch(error => { recordLocalError('desktop', error) })
     }
     sync()
     return savingPreference.subscribe(sync)

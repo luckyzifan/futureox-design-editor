@@ -2,8 +2,7 @@
 //! exactness + performance benchmark harness.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futureox_design_kernel::{
-    Engine,
-    fig,
+    Engine, fig,
     font::{FontResource, Fonts},
     interop,
     scene::{Document, Node},
@@ -98,7 +97,10 @@ fn fig_export_preserves_nine_weight_styles_and_variable_wght_axis() {
             .any(|v| v["axisName"] == "wght" && v["value"].as_f64() == Some(300.0))
     );
 
-    let t2 = nodes.iter().find(|n| n["name"] == "StaticFallback").unwrap();
+    let t2 = nodes
+        .iter()
+        .find(|n| n["name"] == "StaticFallback")
+        .unwrap();
     assert_eq!(t2["fontName"]["style"], "Thin");
 
     // Re-importing the exported .fig recovers both run weight 300 and italic=true.
@@ -111,7 +113,10 @@ fn fig_export_preserves_nine_weight_styles_and_variable_wght_axis() {
     assert_eq!(re_t1.text_style.as_ref().unwrap().weight, 600.);
     let re_italic = re_t1.text_runs.iter().find(|r| r.start == 16).unwrap();
     assert_eq!(re_italic.weight, Some(300.));
-    assert!(re_italic.italic, "expected italic run to round-trip through .fig");
+    assert!(
+        re_italic.italic,
+        "expected italic run to round-trip through .fig"
+    );
 }
 
 #[test]
@@ -181,9 +186,11 @@ fn sketch_export_omits_wght_variation_on_static_fonts_and_preserves_run_features
     assert_eq!(poppins_ref["fontFamilyName"], "Poppins");
 
     // Shared text style using static Poppins-Bold must NOT emit variation["2003265652"].
-    let shared_styles = document_json["layerTextStyles"]["objects"].as_array().unwrap();
-    let static_style = &shared_styles[0]["value"]["textStyle"]["encodedAttributes"]
-        ["MSAttributedStringFontAttribute"]["attributes"];
+    let shared_styles = document_json["layerTextStyles"]["objects"]
+        .as_array()
+        .unwrap();
+    let static_style = &shared_styles[0]["value"]["textStyle"]["encodedAttributes"]["MSAttributedStringFontAttribute"]
+        ["attributes"];
     assert!(
         static_style.pointer("/variation/2003265652").is_none(),
         "static font shared style must not emit wght variation: {static_style}"
@@ -192,8 +199,13 @@ fn sketch_export_omits_wght_variation_on_static_fonts_and_preserves_run_features
     let page_key = files.keys().find(|k| k.starts_with("pages/")).unwrap();
     let page_json: Value = serde_json::from_slice(&files[page_key]).unwrap();
     let layers = page_json["layers"].as_array().unwrap();
-    let static_layer = layers.iter().find(|l| l["name"] == "StaticPoppins").unwrap();
-    let static_attrs = static_layer["attributedString"]["attributes"].as_array().unwrap();
+    let static_layer = layers
+        .iter()
+        .find(|l| l["name"] == "StaticPoppins")
+        .unwrap();
+    let static_attrs = static_layer["attributedString"]["attributes"]
+        .as_array()
+        .unwrap();
     for attr in static_attrs {
         let font_attr = &attr["attributes"]["MSAttributedStringFontAttribute"]["attributes"];
         assert!(
@@ -264,7 +276,9 @@ fn pdf_export_merges_widths_across_multiple_nodes_and_outlines_variable_bold() {
         "roboto-var".into(),
         font_resource("roboto/Roboto-Variable.ttf", "Roboto", "Roboto-Regular"),
     );
-    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
     let pdf_options = engine
         .parse_options(json!({
             "pageId": "p1",
@@ -275,7 +289,10 @@ fn pdf_export_merges_widths_across_multiple_nodes_and_outlines_variable_bold() {
         .unwrap();
     let pdf = engine.export_pdf_vector(&pdf_options).unwrap();
     let text = String::from_utf8_lossy(&pdf);
-    assert!(text.contains("/CIDFontType2"), "regular default font keeps CIDFontType2");
+    assert!(
+        text.contains("/CIDFontType2"),
+        "regular default font keeps CIDFontType2"
+    );
     // Both 'A' (from n1) and 'Z' (from n2) glyphs must appear in the merged /W table.
     let mut fonts = Fonts::new();
     fonts.load(&font_file("NotoSansSC.ttf")).unwrap();
@@ -306,18 +323,73 @@ fn pdf_export_merges_widths_across_multiple_nodes_and_outlines_variable_bold() {
 #[test]
 fn multi_font_rendering_exactness_and_perf_benchmark() {
     let font_specs: &[(&str, &str, &str, &str)] = &[
-        ("roboto", "roboto/Roboto-Variable.ttf", "Roboto", "Roboto-Regular"),
-        ("roboto-i", "roboto/Roboto-Italic.ttf", "Roboto Italic", "Roboto-Italic"),
-        ("inter", "inter/Inter-SemiBold.ttf", "Inter SemiBold", "Inter-SemiBold"),
-        ("opensans", "opensans/OpenSans-Variable.ttf", "Open Sans", "OpenSans-Regular"),
-        ("montserrat", "montserrat/Montserrat-Variable.ttf", "Montserrat", "Montserrat-Thin"),
-        ("dmsans", "dmsans/DMSans-Variable.ttf", "DM Sans", "DMSans-Regular"),
-        ("jetbrains", "jetbrainsmono/JetBrainsMono-Variable.ttf", "JetBrains Mono", "JetBrainsMono-Regular"),
-        ("playfair", "playfairdisplay/PlayfairDisplay-Variable.ttf", "Playfair Display", "PlayfairDisplay-Regular"),
+        (
+            "roboto",
+            "roboto/Roboto-Variable.ttf",
+            "Roboto",
+            "Roboto-Regular",
+        ),
+        (
+            "roboto-i",
+            "roboto/Roboto-Italic.ttf",
+            "Roboto Italic",
+            "Roboto-Italic",
+        ),
+        (
+            "inter",
+            "inter/Inter-SemiBold.ttf",
+            "Inter SemiBold",
+            "Inter-SemiBold",
+        ),
+        (
+            "opensans",
+            "opensans/OpenSans-Variable.ttf",
+            "Open Sans",
+            "OpenSans-Regular",
+        ),
+        (
+            "montserrat",
+            "montserrat/Montserrat-Variable.ttf",
+            "Montserrat",
+            "Montserrat-Thin",
+        ),
+        (
+            "dmsans",
+            "dmsans/DMSans-Variable.ttf",
+            "DM Sans",
+            "DMSans-Regular",
+        ),
+        (
+            "jetbrains",
+            "jetbrainsmono/JetBrainsMono-Variable.ttf",
+            "JetBrains Mono",
+            "JetBrainsMono-Regular",
+        ),
+        (
+            "playfair",
+            "playfairdisplay/PlayfairDisplay-Variable.ttf",
+            "Playfair Display",
+            "PlayfairDisplay-Regular",
+        ),
         ("lora", "lora/Lora-Variable.ttf", "Lora", "Lora-Regular"),
-        ("poppins-r", "poppins/Poppins-Regular.ttf", "Poppins Regular", "Poppins-Regular"),
-        ("poppins-b", "poppins/Poppins-Bold.ttf", "Poppins Bold", "Poppins-Bold"),
-        ("abeezee", "abeezee/ABeeZee-Regular.ttf", "ABeeZee", "ABeeZee-Regular"),
+        (
+            "poppins-r",
+            "poppins/Poppins-Regular.ttf",
+            "Poppins Regular",
+            "Poppins-Regular",
+        ),
+        (
+            "poppins-b",
+            "poppins/Poppins-Bold.ttf",
+            "Poppins Bold",
+            "Poppins-Bold",
+        ),
+        (
+            "abeezee",
+            "abeezee/ABeeZee-Regular.ttf",
+            "ABeeZee",
+            "ABeeZee-Regular",
+        ),
     ];
 
     let mut resources: BTreeMap<String, FontResource> = BTreeMap::new();
@@ -341,18 +413,90 @@ fn multi_font_rendering_exactness_and_perf_benchmark() {
     let mut nodes = serde_json::Map::new();
     let mut children = Vec::new();
     let samples: &[(&str, f64, &str, f64, bool)] = &[
-        ("roboto", 700., "Design System Typography — 设计系统字体排版", 22., false),
-        ("roboto-i", 400., "Italic subheading with smooth kerning & ligatures", 16., false),
-        ("inter", 600., "Inter UI SemiBold 1234567890 KPI Dashboard", 18., false),
-        ("opensans", 500., "Open Sans Medium paragraph body copy wraps cleanly across multiple lines for layout measurement.", 14., true),
-        ("montserrat", 800., "MONTSERRAT EXTRA BOLD HERO TITLE", 20., false),
-        ("dmsans", 500., "DM Sans clean geometric headings and labels", 15., false),
-        ("jetbrains", 400., "const render = (fps: number) => fps >= 60 ? 'ok' : 'slow';", 13., false),
-        ("playfair", 700., "Playfair Display Editorial Serif Headline", 22., false),
-        ("lora", 500., "Lora balanced editorial body typography for long reading.", 14., true),
-        ("poppins-r", 400., "Poppins Regular static font sample text", 15., false),
-        ("poppins-b", 700., "Poppins Bold static font call-to-action button", 15., false),
-        ("abeezee", 400., "ABeeZee friendly display captions", 15., false),
+        (
+            "roboto",
+            700.,
+            "Design System Typography — 设计系统字体排版",
+            22.,
+            false,
+        ),
+        (
+            "roboto-i",
+            400.,
+            "Italic subheading with smooth kerning & ligatures",
+            16.,
+            false,
+        ),
+        (
+            "inter",
+            600.,
+            "Inter UI SemiBold 1234567890 KPI Dashboard",
+            18.,
+            false,
+        ),
+        (
+            "opensans",
+            500.,
+            "Open Sans Medium paragraph body copy wraps cleanly across multiple lines for layout measurement.",
+            14.,
+            true,
+        ),
+        (
+            "montserrat",
+            800.,
+            "MONTSERRAT EXTRA BOLD HERO TITLE",
+            20.,
+            false,
+        ),
+        (
+            "dmsans",
+            500.,
+            "DM Sans clean geometric headings and labels",
+            15.,
+            false,
+        ),
+        (
+            "jetbrains",
+            400.,
+            "const render = (fps: number) => fps >= 60 ? 'ok' : 'slow';",
+            13.,
+            false,
+        ),
+        (
+            "playfair",
+            700.,
+            "Playfair Display Editorial Serif Headline",
+            22.,
+            false,
+        ),
+        (
+            "lora",
+            500.,
+            "Lora balanced editorial body typography for long reading.",
+            14.,
+            true,
+        ),
+        (
+            "poppins-r",
+            400.,
+            "Poppins Regular static font sample text",
+            15.,
+            false,
+        ),
+        (
+            "poppins-b",
+            700.,
+            "Poppins Bold static font call-to-action button",
+            15.,
+            false,
+        ),
+        (
+            "abeezee",
+            400.,
+            "ABeeZee friendly display captions",
+            15.,
+            false,
+        ),
     ];
 
     for repeat in 0..2 {
@@ -410,10 +554,23 @@ fn multi_font_rendering_exactness_and_perf_benchmark() {
     for iter in 0..5 {
         for n in &bench_nodes {
             let m = cur_fonts.node_measure(n, Some(n.width)).unwrap();
-            let c = cur_fonts.caret_at(n, 5.min(n.text.encode_utf16().count())).unwrap();
+            let c = cur_fonts
+                .caret_at(n, 5.min(n.text.encode_utf16().count()))
+                .unwrap();
             let h = cur_fonts.hit_caret(n, 48.0, 10.0).unwrap();
             if iter == 0 {
-                layout_hasher.update(serde_json::to_vec(&(m.width, m.height, m.lines.len(), m.glyphs.len(), c.x, c.y, h)).unwrap());
+                layout_hasher.update(
+                    serde_json::to_vec(&(
+                        m.width,
+                        m.height,
+                        m.lines.len(),
+                        m.glyphs.len(),
+                        c.x,
+                        c.y,
+                        h,
+                    ))
+                    .unwrap(),
+                );
             }
         }
     }
@@ -461,13 +618,11 @@ fn multi_font_rendering_exactness_and_perf_benchmark() {
     // Bit-exact baseline digests for `harfrust` 0.16.2 + `skrifa` 0.50.0
     // OpenType 1.9 fixed-point HVAR/gvar evaluation (#2655, #2657).
     assert_eq!(
-        layout_sha,
-        "fae63606647e72f06144f8d5e2e642b13e2816a4a059f9d42192cea521ed63c4",
+        layout_sha, "fae63606647e72f06144f8d5e2e642b13e2816a4a059f9d42192cea521ed63c4",
         "layout geometry/caret metrics drifted from baseline"
     );
     assert_eq!(
-        rgba_sha,
-        "651ccd147dd7ba5d991b5cdcff8cad626d8790bedcee424010511a9394aa96df",
+        rgba_sha, "651ccd147dd7ba5d991b5cdcff8cad626d8790bedcee424010511a9394aa96df",
         "analytic RGBA pixels drifted from baseline"
     );
 }

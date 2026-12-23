@@ -1,3 +1,4 @@
+import { recordLocalError } from '../local-diagnostics'
 /**
  * Unified local-first storage facade for Design Memory, Design Knowledge Base,
  * Gateway Routing/Privacy Config, and Local Usage Ledger.
@@ -55,7 +56,7 @@ export function setProviderQuota(limit: ProviderQuotaLimit): Record<string, Prov
   const bridge = typeof desktopBridge === 'function' ? desktopBridge() : null
   const setConfig = bridge?.designAgent?.setConfig
   if (typeof setConfig === 'function') {
-    try { void Promise.resolve(setConfig.call(bridge!.designAgent, { quotas: all })).catch(() => {}) } catch {}
+    try { void Promise.resolve(setConfig.call(bridge!.designAgent, { quotas: all })).catch(error => { recordLocalError('desktop', error) }) } catch (error) { recordLocalError('desktop', error) }
   }
   notifyChange()
   return all

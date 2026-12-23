@@ -15,7 +15,9 @@ use futureox_design_kernel::fidelity::RasterProfile;
 use futureox_design_kernel::font::FontResource;
 use futureox_design_kernel::interop::{export_sketch, import_sketch_report};
 use futureox_design_kernel::sketch::preview::display_snapshot;
-use futureox_design_kernel::sketch::{Document as NativeSketchDocument, Session as NativeSketchSession};
+use futureox_design_kernel::sketch::{
+    Document as NativeSketchDocument, Session as NativeSketchSession,
+};
 use futureox_design_kernel::{Engine, RenderOptions, View};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -46,7 +48,9 @@ fn normalize_json_numbers(value: Value) -> Value {
                 Value::Number(num)
             }
         }
-        Value::Array(items) => Value::Array(items.into_iter().map(normalize_json_numbers).collect()),
+        Value::Array(items) => {
+            Value::Array(items.into_iter().map(normalize_json_numbers).collect())
+        }
         Value::Object(map) => Value::Object(
             map.into_iter()
                 .map(|(k, v)| (k, normalize_json_numbers(v)))
@@ -56,16 +60,25 @@ fn normalize_json_numbers(value: Value) -> Value {
     }
 }
 
-fn collect_sketch_font_descriptors(sketch_bytes: &[u8]) -> BTreeMap<String, (Option<Value>, Vec<Value>)> {
+fn collect_sketch_font_descriptors(
+    sketch_bytes: &[u8],
+) -> BTreeMap<String, (Option<Value>, Vec<Value>)> {
     let mut archive = zip::ZipArchive::new(Cursor::new(sketch_bytes)).unwrap();
     let mut doc_bytes = Vec::new();
-    archive.by_name("document.json").unwrap().read_to_end(&mut doc_bytes).unwrap();
+    archive
+        .by_name("document.json")
+        .unwrap()
+        .read_to_end(&mut doc_bytes)
+        .unwrap();
     let doc: Value = serde_json::from_slice(&doc_bytes).unwrap();
     let mut out = BTreeMap::new();
 
     fn walk(layer: &Value, out: &mut BTreeMap<String, (Option<Value>, Vec<Value>)>) {
         if layer["_class"] == "text" {
-            let id = layer["do_objectID"].as_str().unwrap_or_default().to_lowercase();
+            let id = layer["do_objectID"]
+                .as_str()
+                .unwrap_or_default()
+                .to_lowercase();
             let style_desc = layer
                 .pointer("/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute")
                 .cloned()
@@ -75,7 +88,10 @@ fn collect_sketch_font_descriptors(sketch_bytes: &[u8]) -> BTreeMap<String, (Opt
                 .and_then(Value::as_array)
                 .map(|runs| {
                     runs.iter()
-                        .filter_map(|r| r.pointer("/attributes/MSAttributedStringFontAttribute").cloned())
+                        .filter_map(|r| {
+                            r.pointer("/attributes/MSAttributedStringFontAttribute")
+                                .cloned()
+                        })
                         .map(normalize_json_numbers)
                         .collect::<Vec<_>>()
                 })
@@ -90,7 +106,9 @@ fn collect_sketch_font_descriptors(sketch_bytes: &[u8]) -> BTreeMap<String, (Opt
     }
 
     for page_ref in doc["pages"].as_array().into_iter().flatten() {
-        let Some(ref_path) = page_ref["_ref"].as_str() else { continue };
+        let Some(ref_path) = page_ref["_ref"].as_str() else {
+            continue;
+        };
         let mut page_bytes = Vec::new();
         archive
             .by_name(&format!("{ref_path}.json"))
@@ -244,7 +262,8 @@ fn style_level_youshebiaotihei_and_variable_font_descriptors_survive_fd_sketch_r
     let imported_json = serde_json::to_string(&imported.document).unwrap();
     let fd_bytes = encode_authored_json(&imported_json).unwrap();
     let decoded_json = decode_authored_json(&fd_bytes).unwrap();
-    let roundtrip_doc: futureox_design_kernel::scene::Document = serde_json::from_str(&decoded_json).unwrap();
+    let roundtrip_doc: futureox_design_kernel::scene::Document =
+        serde_json::from_str(&decoded_json).unwrap();
     let exported_sketch = export_sketch(&roundtrip_doc).unwrap();
 
     let exported_descriptors = collect_sketch_font_descriptors(&exported_sketch);
@@ -260,19 +279,24 @@ fn style_level_youshebiaotihei_and_variable_font_descriptors_survive_fd_sketch_r
         assert_eq!(style_count_before, 4);
 
         let report_117 = import_sketch_report(&raw_117).unwrap();
-        let fd_117 = encode_authored_json(&serde_json::to_string(&report_117.document).unwrap()).unwrap();
+        let fd_117 =
+            encode_authored_json(&serde_json::to_string(&report_117.document).unwrap()).unwrap();
         let decoded_117: futureox_design_kernel::scene::Document =
             serde_json::from_str(&decode_authored_json(&fd_117).unwrap()).unwrap();
         let reexported_117 = export_sketch(&decoded_117).unwrap();
         let after = collect_sketch_font_descriptors(&reexported_117);
         assert_eq!(after.len(), 106);
-        assert_eq!(after, before, "117.sketch lost style-level or run-level font descriptors across .fd -> .sketch");
+        assert_eq!(
+            after, before,
+            "117.sketch lost style-level or run-level font descriptors across .fd -> .sketch"
+        );
     }
 }
 
 #[test]
 fn uswds_native_display_snapshot_uses_analytic_mask_profile_unless_linear_srgb_is_requested() {
-    let mut layer: Value = serde_json::from_str(include_str!("uswds-50v-native-layer.json")).unwrap();
+    let mut layer: Value =
+        serde_json::from_str(include_str!("uswds-50v-native-layer.json")).unwrap();
     layer["style"]["colorControls"]["isEnabled"] = json!(false);
     let make_session = |linear: bool| {
         let mut doc = json!({
@@ -302,7 +326,10 @@ fn uswds_native_display_snapshot_uses_analytic_mask_profile_unless_linear_srgb_i
     };
 
     let unmanaged = display_snapshot(&make_session(false), "P").unwrap();
-    assert_eq!(unmanaged.document.raster_profile, Some(RasterProfile::Analytic));
+    assert_eq!(
+        unmanaged.document.raster_profile,
+        Some(RasterProfile::Analytic)
+    );
     assert!(unmanaged.document.color_management.is_none());
 
     let linear = display_snapshot(&make_session(true), "P").unwrap();
@@ -346,7 +373,11 @@ fn uswds_native_display_snapshot_uses_analytic_mask_profile_unless_linear_srgb_i
             page_id: "P".into(),
             width: 22,
             height: 12,
-            view: View { x: -453., y: -113., zoom: 1. },
+            view: View {
+                x: -453.,
+                y: -113.,
+                zoom: 1.,
+            },
             transparent: false,
             grid: false,
             pixel_preview: None,
@@ -361,7 +392,11 @@ fn uswds_native_display_snapshot_uses_analytic_mask_profile_unless_linear_srgb_i
             page_id: "P".into(),
             width: 22,
             height: 12,
-            view: View { x: -453., y: -113., zoom: 1. },
+            view: View {
+                x: -453.,
+                y: -113.,
+                zoom: 1.,
+            },
             transparent: false,
             grid: false,
             pixel_preview: None,
@@ -384,8 +419,14 @@ fn uswds_native_display_snapshot_uses_analytic_mask_profile_unless_linear_srgb_i
         .zip(reference.as_raw().chunks_exact(4))
         .filter(|(a, b)| a != b)
         .count();
-    assert_eq!(diff, 0, "display_snapshot unmanaged USWDS 50v crop differed from Sketch preview");
-    assert_eq!(figma_diff, 127, "Figma outline profile baseline on USWDS 50v crop");
+    assert_eq!(
+        diff, 0,
+        "display_snapshot unmanaged USWDS 50v crop differed from Sketch preview"
+    );
+    assert_eq!(
+        figma_diff, 127,
+        "Figma outline profile baseline on USWDS 50v crop"
+    );
 }
 
 fn read_sketch_preview_png_with_interlace(sketch_bytes: &[u8]) -> (image::RgbaImage, bool) {
@@ -474,20 +515,27 @@ fn sketch_icon_preview_1x_vector_edges_match_verified_analytic_bounds() {
         let y = 7.0 + (f64::from(row) + 0.5) / 8.0;
         let dy = y - 5.5;
         let dx = (2.5_f64 * 2.5 - dy * dy).sqrt();
-        assert!(5.5 - dx <= 5.0 && 5.5 + dx >= 6.0, "row {row} did not cover [5,6]");
+        assert!(
+            5.5 - dx <= 5.0 && 5.5 + dx >= 6.0,
+            "row {row} did not cover [5,6]"
+        );
     }
 
     // 2. Committed Emergency icons.sketch (63x58) and [Legacy] WFP Icons.sketch (500x300)
     let cases = [
         (
-            root.join("testing/fixtures/sketch-public-20261105/ui-design-kit/Emergency icons.sketch"),
+            root.join(
+                "testing/fixtures/sketch-public-20261105/ui-design-kit/Emergency icons.sketch",
+            ),
             (63u32, 58u32),
             (-141.0, -682.0),
             (0u32, 0u32, 63u32, 58u32),
             (159u32, 70u32, 3u32, 20u8),
         ),
         (
-            root.join("testing/fixtures/sketch-public-20261105/ui-design-kit/[Legacy] WFP Icons.sketch"),
+            root.join(
+                "testing/fixtures/sketch-public-20261105/ui-design-kit/[Legacy] WFP Icons.sketch",
+            ),
             (500u32, 300u32),
             (0.0, 0.0),
             (360u32, 115u32, 81u32, 81u32),
@@ -496,7 +544,8 @@ fn sketch_icon_preview_1x_vector_edges_match_verified_analytic_bounds() {
     ];
 
     for (path, (w, h), (vx, vy), roi, expected_metrics) in cases {
-        let bytes = std::fs::read(&path).unwrap_or_else(|_| panic!("missing icon fixture {}", path.display()));
+        let bytes = std::fs::read(&path)
+            .unwrap_or_else(|_| panic!("missing icon fixture {}", path.display()));
         let preview = read_sketch_preview_png(&bytes);
         assert_eq!(preview.dimensions(), (w, h));
         let doc = import_sketch_report(&bytes).unwrap().document;
@@ -510,7 +559,11 @@ fn sketch_icon_preview_1x_vector_edges_match_verified_analytic_bounds() {
                 page_id: doc.pages[0].id.clone(),
                 width: w,
                 height: h,
-                view: View { x: vx, y: vy, zoom: 1.0 },
+                view: View {
+                    x: vx,
+                    y: vy,
+                    zoom: 1.0,
+                },
                 transparent: false,
                 grid: false,
                 pixel_preview: None,
@@ -525,7 +578,9 @@ fn sketch_icon_preview_1x_vector_edges_match_verified_analytic_bounds() {
         assert_eq!(metrics, expected_metrics, "fixture {}", path.display());
     }
 
-    let local_camping = Path::new("/Users/Apple/Downloads/Futureox-public-design-samples-20261104.s6PFHY/camping.sketch");
+    let local_camping = Path::new(
+        "/Users/Apple/Downloads/Futureox-public-design-samples-20261104.s6PFHY/camping.sketch",
+    );
     if local_camping.is_file() {
         let bytes = std::fs::read(local_camping).unwrap();
         let preview = read_sketch_preview_png(&bytes);
@@ -541,7 +596,11 @@ fn sketch_icon_preview_1x_vector_edges_match_verified_analytic_bounds() {
                 page_id: doc.pages[0].id.clone(),
                 width: 24,
                 height: 24,
-                view: View { x: -1.0, y: 0.0, zoom: 1.0 },
+                view: View {
+                    x: -1.0,
+                    y: 0.0,
+                    zoom: 1.0,
+                },
                 transparent: false,
                 grid: false,
                 pixel_preview: None,
@@ -554,7 +613,10 @@ fn sketch_icon_preview_1x_vector_edges_match_verified_analytic_bounds() {
         let rendered = image::RgbaImage::from_raw(24, 24, rgba).unwrap();
         assert_eq!(rendered.get_pixel(5, 7).0, [0, 0, 0, 255]);
         assert_eq!(preview.get_pixel(5, 7).0, [14, 14, 14, 255]);
-        assert_eq!(compare_rgba_roi(&rendered, &preview, (0, 0, 24, 24)), (36, 16, 0, 14));
+        assert_eq!(
+            compare_rgba_roi(&rendered, &preview, (0, 0, 24, 24)),
+            (36, 16, 0, 14)
+        );
     }
 
     // 3. Adam7 interlaced PNG preview fixtures (`WFP Favicons.sketch`, `semantic-ui-kit.sketch`)
@@ -566,7 +628,10 @@ fn sketch_icon_preview_1x_vector_edges_match_verified_analytic_bounds() {
     )
     .unwrap();
     let (fav_preview, fav_interlaced) = read_sketch_preview_png_with_interlace(&fav_bytes);
-    assert!(fav_interlaced, "WFP Favicons preview.png must be Adam7 interlaced");
+    assert!(
+        fav_interlaced,
+        "WFP Favicons preview.png must be Adam7 interlaced"
+    );
     assert_eq!(fav_preview.dimensions(), (1361, 1702));
     let fav_doc = import_sketch_report(&fav_bytes).unwrap().document;
     let mut fav_json = serde_json::to_value(&fav_doc).unwrap();
@@ -580,7 +645,11 @@ fn sketch_icon_preview_1x_vector_edges_match_verified_analytic_bounds() {
             page_id: fav_doc.pages[0].id.clone(),
             width: 152,
             height: 152,
-            view: View { x: -500.0, y: -580.0, zoom: 1.0 },
+            view: View {
+                x: -500.0,
+                y: -580.0,
+                zoom: 1.0,
+            },
             transparent: false,
             grid: false,
             pixel_preview: None,
@@ -616,12 +685,15 @@ fn sketch_icon_preview_1x_vector_edges_match_verified_analytic_bounds() {
         .unwrap();
     assert!((inst_152.width - 110.0).abs() < 1e-6 && (inst_152.height - 110.0).abs() < 1e-6);
 
-    let sem_bytes = std::fs::read(
-        root.join("testing/fixtures/sketch-public-20261105/semantic-ui-kit-for-sketch/semantic-ui-kit.sketch"),
-    )
+    let sem_bytes = std::fs::read(root.join(
+        "testing/fixtures/sketch-public-20261105/semantic-ui-kit-for-sketch/semantic-ui-kit.sketch",
+    ))
     .unwrap();
     let (sem_preview, sem_interlaced) = read_sketch_preview_png_with_interlace(&sem_bytes);
-    assert!(sem_interlaced, "semantic-ui-kit preview.png must be Adam7 interlaced");
+    assert!(
+        sem_interlaced,
+        "semantic-ui-kit preview.png must be Adam7 interlaced"
+    );
     assert_eq!(sem_preview.dimensions(), (718, 746));
 }
 
@@ -639,8 +711,9 @@ fn sketch_117_macos_system_font_fallback_reduces_106_text_frames_and_matches_was
             Path::new("/Users/Apple/Downloads/117.sketch").to_path_buf()
         }
     };
-    let tool = std::env::var_os("SKETCHTOOL")
-        .unwrap_or_else(|| "/Applications/Sketch.app/Contents/Resources/sketchtool/bin/sketchtool".into());
+    let tool = std::env::var_os("SKETCHTOOL").unwrap_or_else(|| {
+        "/Applications/Sketch.app/Contents/Resources/sketchtool/bin/sketchtool".into()
+    });
     let sketchtool = Path::new(&tool);
     if !fixture.is_file() || !sketchtool.is_file() {
         eprintln!("SKIPPED: 117.sketch or sketchtool unavailable");
@@ -670,7 +743,9 @@ fn sketch_117_macos_system_font_fallback_reduces_106_text_frames_and_matches_was
         ab_origin: (f64, f64),
         out: &mut Vec<(String, String, [f64; 4])>,
     ) {
-        let Some(node) = doc.nodes.get(id) else { return };
+        let Some(node) = doc.nodes.get(id) else {
+            return;
+        };
         if !node.visible {
             return;
         }
@@ -679,13 +754,24 @@ fn sketch_117_macos_system_font_fallback_reduces_106_text_frames_and_matches_was
             let corners = [
                 world.point(futureox_design_kernel::math::Point::new(0., 0.)),
                 world.point(futureox_design_kernel::math::Point::new(node.width, 0.)),
-                world.point(futureox_design_kernel::math::Point::new(node.width, node.height)),
+                world.point(futureox_design_kernel::math::Point::new(
+                    node.width,
+                    node.height,
+                )),
                 world.point(futureox_design_kernel::math::Point::new(0., node.height)),
             ];
             let x0 = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min) - ab_origin.0;
             let y0 = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min) - ab_origin.1;
-            let x1 = corners.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max) - ab_origin.0;
-            let y1 = corners.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max) - ab_origin.1;
+            let x1 = corners
+                .iter()
+                .map(|p| p.x)
+                .fold(f64::NEG_INFINITY, f64::max)
+                - ab_origin.0;
+            let y1 = corners
+                .iter()
+                .map(|p| p.y)
+                .fold(f64::NEG_INFINITY, f64::max)
+                - ab_origin.1;
             out.push((node.id.clone(), node.text.clone(), [x0, y0, x1, y1]));
         }
         for child in &node.children {
@@ -699,7 +785,11 @@ fn sketch_117_macos_system_font_fallback_reduces_106_text_frames_and_matches_was
         (ab_x, ab_y),
         &mut text_boxes,
     );
-    assert_eq!(text_boxes.len(), 106, "117.sketch must contain 106 visible text frames");
+    assert_eq!(
+        text_boxes.len(),
+        106,
+        "117.sketch must contain 106 visible text frames"
+    );
 
     let temp_dir = std::env::temp_dir().join(format!(
         "futureox-117-sketchtool-{}-{}",
@@ -767,14 +857,18 @@ fn sketch_117_macos_system_font_fallback_reduces_106_text_frames_and_matches_was
         collect_sketch_font_descriptors(&raw_117),
         "host font fallback must never mutate authored Sketch font descriptors"
     );
-    assert!(doc.fonts.is_empty(), "host fallback faces must never enter Document::fonts");
+    assert!(
+        doc.fonts.is_empty(),
+        "host fallback faces must never enter Document::fonts"
+    );
     for node in doc.nodes.values().filter(|n| n.kind == "text") {
         assert_eq!(node.text_style.as_ref().unwrap().font_id, "default");
     }
 
     let mut prep = futureox_design_kernel::preparation::Preparation::new(noto).unwrap();
     prep.enable_local_source_fonts();
-    prep.request("canvas", "load_document", &[json!(doc_json)]).unwrap();
+    prep.request("canvas", "load_document", &[json!(doc_json)])
+        .unwrap();
     let payload_reply = prep.request("canvas", "host_fonts_v1", &[]).unwrap();
     let payload = String::from_utf8(payload_reply.bytes).unwrap();
     let payload_items: Value = serde_json::from_str(&payload).unwrap();
@@ -828,7 +922,10 @@ fn sketch_117_macos_system_font_fallback_reduces_106_text_frames_and_matches_was
             let p_crop = portable.render(&crop_opts).unwrap();
             let h_crop = host.render(&crop_opts).unwrap();
             let w_crop = wasm_lane.render(&crop_opts).unwrap();
-            assert_eq!(w_crop, h_crop, "WASM {scale}x crop {label} differed from native host");
+            assert_eq!(
+                w_crop, h_crop,
+                "WASM {scale}x crop {label} differed from native host"
+            );
             if scale == 1
                 && let Some(expected_top) = expected_top_1x
             {
@@ -836,7 +933,11 @@ fn sketch_117_macos_system_font_fallback_reduces_106_text_frames_and_matches_was
                 for y in 0..sh {
                     for x in 0..sw {
                         let i = ((y * sw + x) * 4) as usize;
-                        if u32::from(h_crop[i]) + u32::from(h_crop[i + 1]) + u32::from(h_crop[i + 2]) > 420 {
+                        if u32::from(h_crop[i])
+                            + u32::from(h_crop[i + 1])
+                            + u32::from(h_crop[i + 2])
+                            > 420
+                        {
                             min_y = min_y.min(y);
                         }
                     }
@@ -853,16 +954,29 @@ fn sketch_117_macos_system_font_fallback_reduces_106_text_frames_and_matches_was
                 for x in 0..sw {
                     let i = ((y * sw + x) * 4) as usize;
                     let exp = ref_img.get_pixel(sx + x, sy + y).0;
-                    if (0..3).map(|c| p_crop[i + c].abs_diff(exp[c])).max().unwrap() > 16 {
+                    if (0..3)
+                        .map(|c| p_crop[i + c].abs_diff(exp[c]))
+                        .max()
+                        .unwrap()
+                        > 16
+                    {
                         pg += 1;
                     }
-                    if (0..3).map(|c| h_crop[i + c].abs_diff(exp[c])).max().unwrap() > 16 {
+                    if (0..3)
+                        .map(|c| h_crop[i + c].abs_diff(exp[c]))
+                        .max()
+                        .unwrap()
+                        > 16
+                    {
                         hg += 1;
                     }
                 }
             }
             eprintln!("SKETCH_117_CROP {scale}x {label}: port_gt16={pg} host_gt16={hg}");
-            assert!(hg < pg, "{label} at {scale}x must reduce >16 pixels: before={pg}, after={hg}");
+            assert!(
+                hg < pg,
+                "{label} at {scale}x must reduce >16 pixels: before={pg}, after={hg}"
+            );
             total_port_gt16 += pg;
             total_host_gt16 += hg;
         }

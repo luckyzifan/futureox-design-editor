@@ -465,6 +465,7 @@ export type DesktopFigmaReviewVisibility = {
   showSlices?: boolean
 }
 export type DesktopInterfaceLayoutState = {
+  shortcutProfile?: import('./shortcut-profiles').ShortcutProfile
   sketchView?: DesktopSketchViewOptions
   sketchPause?: boolean | null
   figmaView?: DesktopFigmaViewOptions

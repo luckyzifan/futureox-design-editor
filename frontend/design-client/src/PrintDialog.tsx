@@ -1,3 +1,4 @@
+import { recordLocalError } from './local-diagnostics'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { desktopBridge } from './desktop'
 import { withDesktopProgress } from './desktop-progress'
@@ -120,7 +121,7 @@ export function PrintDialog({
       const list = Array.isArray(result.printers) ? result.printers : []
       setPrinters(list)
       setPrinterName(current => current || list.find(item => item.isDefault)?.name || list[0]?.name || '')
-    }).catch(() => {})
+    }).catch(error => { recordLocalError('desktop', error) })
     return () => { active = false }
   }, [desktop, mode])
 
@@ -131,7 +132,7 @@ export function PrintDialog({
     previewAbortRef.current = null
     const requestId = hostRequestRef.current
     hostRequestRef.current = null
-    if (requestId) void desktopBridge()?.cancelPrintDocument?.(requestId).catch(() => {})
+    if (requestId) void desktopBridge()?.cancelPrintDocument?.(requestId).catch(error => { recordLocalError('desktop', error) })
     webCleanupRef.current?.()
     webCleanupRef.current = null
   }, [])
@@ -301,7 +302,7 @@ export function PrintDialog({
     previewAbortRef.current = null
     const requestId = hostRequestRef.current
     hostRequestRef.current = null
-    if (requestId) void desktopBridge()?.cancelPrintDocument?.(requestId).catch(() => {})
+    if (requestId) void desktopBridge()?.cancelPrintDocument?.(requestId).catch(error => { recordLocalError('desktop', error) })
     setBusy(false)
     setPreviewBusy(false)
     onClose()
@@ -332,7 +333,7 @@ export function PrintDialog({
       const pendingRequest = hostRequestRef.current
       if (pendingRequest) {
         hostRequestRef.current = null
-        void desktopBridge()?.cancelPrintDocument?.(pendingRequest).catch(() => {})
+        void desktopBridge()?.cancelPrintDocument?.(pendingRequest).catch(error => { recordLocalError('desktop', error) })
       }
     })
     setBusy(true)

@@ -45,7 +45,9 @@ pub use privacy::{PrivacyAction, PrivacyConfig, PrivacyConfigView, PrivacyHit};
 pub use providers::{
     FetchedModel, ProbeRequest, ProbeResponse, Provider, ProviderKind, ProviderView, Wire,
 };
-pub use router::{CooldownInfo, CooldownTracker, GatewayConfig, GatewayConfigView, ProviderQuotaLimit};
+pub use router::{
+    CooldownInfo, CooldownTracker, GatewayConfig, GatewayConfigView, ProviderQuotaLimit,
+};
 pub use skills::SkillId;
 pub use stream::{
     ChatMessage, ChatStreamRequest, ImageAttachment, SseChannelStream, StreamEvent, StreamToolCall,

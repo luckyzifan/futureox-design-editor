@@ -1,4 +1,4 @@
-export interface DiagnosticRecord {time:number; severity:'error'|'warning'; component:string; code:string; requestId?:string}
+export interface DiagnosticRecord {time:number; severity:'error'|'warning'; component:string; code:string; operation?:string; requestId?:string}
 export interface DiagnosticSnapshot {records:DiagnosticRecord[]; dropped:number; status:string}
 export interface DiagnosticAdapter {read():string|null|Promise<string|null>; write(value:string):void|Promise<void>}
 export interface DiagnosticStore {ready:Promise<void>; flush():Promise<void>; record(value:Partial<DiagnosticRecord>):string; snapshot():DiagnosticSnapshot; subscribe(listener:()=>void):()=>void; clear():void; exportJSON():string}

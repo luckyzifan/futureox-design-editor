@@ -22,7 +22,7 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
   }
   let productExportActive = false
   async function confirmReplaceAppended(text, basename, extension) {
-    const answer = await dialog.showMessageBox(currentWindow(), {
+    const answer = await showMessage(currentWindow(), {
       type: 'warning',
       title: text.exportReplaceTitle,
       message: text.exportReplaceMessage(basename),

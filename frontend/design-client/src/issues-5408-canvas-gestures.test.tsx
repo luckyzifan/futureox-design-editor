@@ -1,5 +1,4 @@
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom, installTestGlobals } from './test-dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -11,12 +10,8 @@ import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 
 const bootstrapDom = await vi.hoisted(async () => {
-  // @ts-expect-error jsdom is a test-only runtime dependency.
-  const { JSDOM } = await import('jsdom')
-  const initial = new JSDOM('<!doctype html><html><body></body></html>')
-  for (const name of ['window', 'document', 'navigator'])
-    vi.stubGlobal(name, name === 'window' ? initial.window : initial.window[name])
-  return initial
+  const { installDom } = await import('./test-dom')
+  return installDom(['window', 'document', 'navigator'])
 })
 bootstrapDom.window.close()
 
@@ -34,26 +29,25 @@ vi.mock('./kernel/Surface', async () => {
   }
 })
 
-let dom: any, root: Root, mount: HTMLDivElement, editor: Editor, errors: unknown[][]
+let dom: ReturnType<typeof installDom>, root: Root, mount: HTMLDivElement, editor: Editor, errors: unknown[][]
 let frames: Map<number, FrameRequestCallback>, frameId: number
 
 beforeEach(() => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const name of [
+  dom = installDom([
     'window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement',
     'HTMLCanvasElement', 'Element', 'Node', 'Event', 'MouseEvent', 'WheelEvent', 'KeyboardEvent',
     'FocusEvent', 'localStorage',
-  ]) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  ])
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  vi.stubGlobal('devicePixelRatio', 1)
-  vi.stubGlobal('CSS', { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, character => `\\${character}`) })
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
+  installTestGlobals({ devicePixelRatio: 1 })
+  installTestGlobals({ CSS: { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, character => `\\${character}`) } })
   dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
-  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  installTestGlobals({ ResizeObserver: class { observe() {} disconnect() {} } })
   frames = new Map()
   frameId = 0
-  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { frames.set(++frameId, fn); return frameId })
-  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
+  installTestGlobals({ requestAnimationFrame: (fn: FrameRequestCallback) => { frames.set(++frameId, fn); return frameId } })
+  installTestGlobals({ cancelAnimationFrame: (id: number) => frames.delete(id) })
   Object.defineProperties(dom.window.HTMLElement.prototype, {
     clientWidth: { configurable: true, get: () => 1000 },
     clientHeight: { configurable: true, get: () => 800 },
@@ -65,7 +59,7 @@ beforeEach(() => {
   dom.window.HTMLElement.prototype.hasPointerCapture = () => false
   dom.window.HTMLElement.prototype.releasePointerCapture = () => {}
   vi.spyOn(dom.window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
-  vi.stubGlobal('getComputedStyle', () => ({ display: 'block', visibility: 'visible', opacity: '1', backgroundColor: 'rgb(255, 255, 255)' }))
+  installTestGlobals({ getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', backgroundColor: 'rgb(255, 255, 255)' }) })
   errors = []
   const error = console.error.bind(console)
   vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args); error(...args) })

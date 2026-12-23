@@ -546,6 +546,9 @@ test('#5424 desktop IPC cancels native plugin subprocesses on stop and window cl
       listed = await handlers.get('plugins-list')(undefined)
       const nextGrant = listed.plugins[0].grant
       const nextPidFile = path.join(root, 'second.pid')
+      // Removal revokes the old grant. Reinstalling alone cannot restore it.
+      await assert.rejects(handlers.get('plugins-native-run')({ grant: nextGrant, input: {} }), { code: 'NATIVE_POLICY_DENIED' })
+      writePolicy(path.join(root, 'native-plugin-policy.json'), manifest, recreated.bytes, { timeoutMs: 30000 })
       const nextPending = handlers.get('plugins-native-run')({ grant: nextGrant, input: { mode: 'hold', pidFile: nextPidFile } })
       const nextPid = await waitForPidFile(nextPidFile)
       desktopHost.onWindowClosed()

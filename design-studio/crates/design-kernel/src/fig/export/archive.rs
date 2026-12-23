@@ -88,23 +88,21 @@ pub(super) fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<V
         meta["futureox_effect_flags"] = json!(files.retention.effect_flags);
     }
     if !files.retention.network_handles.is_empty() {
-        let handles: std::collections::BTreeMap<
-            String,
-            std::collections::BTreeMap<String, u8>,
-        > = files
-            .retention
-            .network_handles
-            .into_iter()
-            .map(|(key, edges)| {
-                (
-                    key,
-                    edges
-                        .into_iter()
-                        .map(|(index, bits)| (index.to_string(), bits))
-                        .collect(),
-                )
-            })
-            .collect();
+        let handles: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u8>> =
+            files
+                .retention
+                .network_handles
+                .into_iter()
+                .map(|(key, edges)| {
+                    (
+                        key,
+                        edges
+                            .into_iter()
+                            .map(|(index, bits)| (index.to_string(), bits))
+                            .collect(),
+                    )
+                })
+                .collect();
         meta["futureox_network_handles"] = json!(handles);
     }
     let meta_bytes = serde_json::to_vec(&meta).map_err(|e| Error::Io(e.to_string()))?;

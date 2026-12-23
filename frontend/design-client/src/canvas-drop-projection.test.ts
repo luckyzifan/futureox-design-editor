@@ -9,7 +9,7 @@ import { produceDraft } from './draft'
 import { captureImmutable } from './immutable-document'
 import { canvasDropFrame, createCanvasDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { canReparentRoots } from './layer-drop'
-import type { DesignDocument, DesignNode, Point } from './model'
+import type { DesignDocument, DesignNode, Matrix, Point } from './model'
 
 // Deterministic call counters wrap the exact-decision work so tests can assert
 // workload collapses with counts instead of noisy wall-clock timings.
@@ -77,7 +77,7 @@ function canvasDropFrameLegacy(doc: DesignDocument, page: string, roots: readonl
   const memberFitsFrame = (n: DesignNode, inv: Matrix, id: string) => {
     const child=doc.nodes[id], parent=parents.get(id)
     if (!child) return false
-    if (parent === n.id) return false
+    if (uiMode === 'sketch' && parent === n.id) return false
     const matrix=multiply(inv,worldMatrix(doc,id,parents))
     if (!parent || !doc.nodes[parent]) {
       return Math.hypot(matrix[0], matrix[1]) * Math.abs(child.width) > n.width + 1e-9 ||
@@ -108,7 +108,7 @@ function canvasDropFrameLegacy(doc: DesignDocument, page: string, roots: readonl
     if(roots.length&&roots.every(id=>!!doc.nodes[id])&&!canReparentRoots(doc,n.id,roots,parents))continue
     return n.id
   }
-  if (!force && roots.length) {
+  if (uiMode === 'sketch' && !force && roots.length) {
     let fallbackLastRoot: string | undefined, fallbackOutsideRoot = false
     for (const entry of indexed.frames) {
       const n = doc.nodes[entry.id]
@@ -124,6 +124,7 @@ function canvasDropFrameLegacy(doc: DesignDocument, page: string, roots: readonl
       }
       const target = eligibleFrame(entry)
       if (!target) continue
+      if (roots.every(id => !!doc.nodes[id]) && !canReparentRoots(doc,n.id,roots,parents)) continue
       const { inv } = target
       let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
       let valid = true

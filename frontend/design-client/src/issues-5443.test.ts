@@ -1,3 +1,4 @@
+import { installTestGlobals } from './test-dom'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import { blank, defaultLayout, defaultSizing, node } from './model'
@@ -246,12 +247,12 @@ test('#5443 offscreen design-layer paste lands at viewport center', async () => 
   interfacePreference.set({ uiMode: 'figma' })
   editor.select([rect.id])
   const packet = editor.exportClipboard()!
-  vi.stubGlobal('navigator', {
+  installTestGlobals({ navigator: {
     clipboard: {
       readText: async () => 'FORMA-NODES-V1\n' + packet,
       writeText: async () => {},
     },
-  })
+  } })
   editor.set({ view: { x: 0, y: 0, zoom: 1 } })
   await dispatchEditorCommand(editor, 'paste')
   const pasted = editor.state.doc.nodes[editor.state.selection[0]]

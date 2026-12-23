@@ -63,13 +63,13 @@ export function selectedFigDocument(source: DesignDocument, nodeIds: string[], n
     const containers = sourceSystem.sketchContainers
     for (const exportedId of Object.keys(document.nodes)) {
       const sourceIdForMetadata = remappedSources.get(exportedId) ?? exportedId
-      const metadata = containers?.nodeMetadata?.[sourceIdForMetadata]
+      const metadata = (containers?.nodeMetadata as SketchNodeMetadata | undefined)?.[sourceIdForMetadata]
       if (metadata) {
         const target = (system.sketchContainers ??= {})
         const nodeMetadata = (target.nodeMetadata ??= {}) as Record<string, unknown>
         nodeMetadata[exportedId] = cloneValue(metadata)
       }
-      const layout = containers?.textSourceLayouts?.[sourceIdForMetadata]
+      const layout = (containers?.textSourceLayouts as Record<string, unknown> | undefined)?.[sourceIdForMetadata]
       if (layout) {
         const target = (system.sketchContainers ??= {})
         const textSourceLayouts = (target.textSourceLayouts ??= {}) as Record<string, unknown>

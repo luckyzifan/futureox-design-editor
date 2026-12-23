@@ -291,7 +291,7 @@ const DECOUPLED_COMBOS = {
   }
 }
 
-function layoutProfile(interfaceMode) {
+export function layoutProfile(interfaceMode) {
   return interfaceMode === 'sketch' ? 'sketch-like' : 'figma-like'
 }
 

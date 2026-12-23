@@ -1,3 +1,4 @@
+import { recordLocalError } from './local-diagnostics'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ActionContextMenu } from './ActionContextMenu'
 import { desktopBridge } from './desktop'
@@ -47,7 +48,7 @@ function rangeFor(target: EditableTarget): Range | null {
 function commandEnabled(command: TextCommand): boolean {
   try {
     if (typeof document.queryCommandEnabled === 'function') return document.queryCommandEnabled(command) !== false
-  } catch {}
+  } catch { return false }
   return true
 }
 
@@ -87,7 +88,9 @@ export function EditableContextMenuHost() {
     setMenu(null)
     if (!state) return
     const apply = () => {
-      try { state.target.focus({ preventScroll: true }) } catch {}
+      if (!state.target.isConnected) return
+      try { state.target.focus({ preventScroll: true }) } catch { return }
+      if (document.activeElement !== state.target) return
       try {
         if (state.target instanceof HTMLInputElement || state.target instanceof HTMLTextAreaElement) {
           if (state.selection && command !== 'undo' && command !== 'redo' && command !== 'paste' && command !== 'selectAll') {
@@ -98,12 +101,12 @@ export function EditableContextMenuHost() {
           selection?.removeAllRanges()
           selection?.addRange(state.range.cloneRange())
         }
-      } catch {}
+      } catch { return }
       const desktop = desktopBridge()
       if (desktop?.performTextCommand) {
-        void desktop.performTextCommand(command).catch(() => {})
+        void desktop.performTextCommand(command).catch(error => { recordLocalError('desktop', error) })
       } else {
-        try { document.execCommand(command) } catch {}
+        try { document.execCommand(command) } catch (error) { recordLocalError('desktop', error) }
       }
     }
     queueMicrotask(apply)

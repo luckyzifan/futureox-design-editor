@@ -168,7 +168,8 @@ test('#5422 switching Sketch to Figma stops a SelectionChanged listener and clea
 
   await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
   await vi.waitFor(() => {
-    expect(document.querySelector('[data-testid="plugin-selection-start-com.sketchapp.examples.selection-changed"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="plugin-selection-start-com.sketchapp.examples.selection-changed"]')).toBeNull()
+    expect(document.querySelector('[data-testid="plugin-selection-stop-com.sketchapp.examples.selection-changed"]')).toBeNull()
     expect(document.querySelector('[role="status"]')?.textContent ?? '').toBe('')
   })
   await act(async () => { editor.select([second.id]) })

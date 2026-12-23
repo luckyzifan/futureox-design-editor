@@ -12,7 +12,10 @@ const libraryOperations = readFileSync(new URL('./sketch-library-operations.ts',
 const libraryWorkspace = readFileSync(new URL('./SketchLibraryWorkspace.tsx', import.meta.url), 'utf8')
 // Explicit producer allowlist. These checks are wiring contracts, not twenty
 // independently mounted workflows or twenty claimed Electron GUI operations.
+const geometry = readFileSync(new URL('./editor-geometry-actions.ts', import.meta.url), 'utf8')
 const sources: Record<OperationStatus['key'], string> = {
+ flattenSameParent: geometry, flattenUnsupported: geometry, flattenNoShapes: geometry,
+ flattenNoOutline: geometry, geometrySelection: geometry, geometrySameParent: geometry, flattenLimit: geometry,
  confirmChanged: desktopSession,
  librarySaved: desktopSession,
  revisionRestoredWithChanges: desktopSession,
@@ -59,7 +62,7 @@ const sources: Record<OperationStatus['key'], string> = {
 test.each(Object.keys(sources) as OperationStatus['key'][])('explicit producer %s localizes only tagged display; raw diagnostic/history APIs remain raw', key => {
  expect(sources[key]).toContain(`'${key}'`)
  const raw = '作者原文 <>& 已复制属性', error = '原错误 /file:文件 <>&'
- const status = { key, error, count: 3, pageName: 'Page <>&', commandId: 'set-tool-not-real' } as OperationStatus
+ const status = { key, error, count: 3, limit: 5, pageName: 'Page <>&', commandId: 'set-tool-not-real' } as OperationStatus
  const tagged = { raw, status }
  expect(operationStatusText(raw, tagged, 'zh-CN')).toBe(raw)
  expect(operationStatusText(raw, undefined, 'en')).toBe(raw)

@@ -776,9 +776,13 @@ fn preserve_appearance_admits_an_inert_mask_type_and_still_refuses_a_real_mask()
     let error = export_sketch_preserve_image_appearance(&adjusted_image_doc(true, Some("alpha")))
         .expect_err("a real mask keeps its terminal guard");
     assert!(
-        error.to_string().contains("Preserve Appearance cannot bake the image")
+        error
+            .to_string()
+            .contains("Preserve Appearance cannot bake the image")
             && error.to_string().contains("preserve-appearance-limit")
-            && !error.to_string().contains("Sketch cannot preserve image transform/adjust"),
+            && !error
+                .to_string()
+                .contains("Sketch cannot preserve image transform/adjust"),
         "the real-mask guard stays terminal: {error}"
     );
 }

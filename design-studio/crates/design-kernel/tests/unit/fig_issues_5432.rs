@@ -169,11 +169,15 @@ fn color_controls_document() -> Document {
 }
 
 #[test]
-fn issue_5432_relaxed_export_discards_shared_instance_and_node_color_controls_and_reindexes_bindings() {
+fn issue_5432_relaxed_export_discards_shared_instance_and_node_color_controls_and_reindexes_bindings()
+ {
     let doc = color_controls_document();
     let before = serde_json::to_value(&doc).unwrap();
     let error = export_fig(&doc).expect_err("strict export must refuse color-controls");
-    assert!(error.to_string().contains("color-controls effect"), "{error}");
+    assert!(
+        error.to_string().contains("color-controls effect"),
+        "{error}"
+    );
     let (bytes, _, notes, discarded) =
         export_fig_relaxed_owned(doc.clone(), None, None).expect("compatibility copy");
     assert!(
@@ -181,7 +185,9 @@ fn issue_5432_relaxed_export_discards_shared_instance_and_node_color_controls_an
         "{discarded:?}"
     );
     assert!(
-        discarded.iter().all(|note| note == "discarded-color-controls-effect"),
+        discarded
+            .iter()
+            .all(|note| note == "discarded-color-controls-effect"),
         "only color controls are discarded: {discarded:?}"
     );
     assert!(!bytes.is_empty());
@@ -425,7 +431,10 @@ fn issue_5432_export_warns_for_lossy_glass_texture_extended_collections_and_anim
         export_fig_owned(doc.clone(), None, None).expect("strict export still writes");
     assert!(!strict_bytes.is_empty());
     for note in expected {
-        assert!(strict_notes.contains(note), "missing {note}: {strict_notes:?}");
+        assert!(
+            strict_notes.contains(note),
+            "missing {note}: {strict_notes:?}"
+        );
     }
     let (_, _, relaxed_notes, discarded) =
         export_fig_relaxed_owned(doc, None, None).expect("relaxed export");

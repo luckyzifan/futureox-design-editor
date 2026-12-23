@@ -129,7 +129,8 @@ export function parseSketchManifest(raw: unknown): {
     // Other action-only declarations are listeners too, not synthetic menu
     // commands. Keep the legacy non-supplier Startup fixture behavior intact.
     if (!hasExplicitHandler && !hasRunHandler && obj.suppliesData !== true && actionEntries.length &&
-        !actionEntries.some(([key]) => key === 'Startup')) continue
+        !actionEntries.some(([key]) => key === 'Startup') &&
+        !(actionEntries.length === 1 && actionEntries[0][0] === 'ExportSlices')) continue
     const rawId = cleanText(entry.identifier, `command-${i + 1}`, 80)
     const identifier = seenIds.has(rawId) ? `${rawId}-${i + 1}` : rawId
     seenIds.add(identifier)

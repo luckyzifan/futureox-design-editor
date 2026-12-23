@@ -1586,7 +1586,10 @@ fn curve_modes_map_all_values_and_corner_radii_round_trip() {
 
     let back = import_sketch(&encoded).unwrap();
     let node = back.nodes.get("n3").unwrap();
-    assert!(node.network.is_none(), "editable cornerSource owns the contour");
+    assert!(
+        node.network.is_none(),
+        "editable cornerSource owns the contour"
+    );
     let geometry = node.vector_geometry.as_ref().expect("corner geometry");
     let source = geometry.corner_source.as_ref().expect("corner source");
     let net = &source.network;

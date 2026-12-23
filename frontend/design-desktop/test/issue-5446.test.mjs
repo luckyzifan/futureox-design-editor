@@ -120,6 +120,7 @@ test('UI network supports methods, headers, body and bounded redirects', async (
   const calls = []
   let address
   const net = createPluginUiNetwork(['api.example.test', 'cdn.example.test'], {
+    allowWrites: true,
     lookup: async () => [{ address: '93.184.216.34', family: 4 }],
     request(url, options, callback) {
       const outgoing = new EventEmitter()

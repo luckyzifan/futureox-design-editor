@@ -1,3 +1,4 @@
+import { recordLocalError } from './local-diagnostics'
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { appMenuLabel, buildAppMenuBarModel, type AppMenu, type AppMenuLocale } from './app-menu-bar'
 import type { DesktopBridge, DesktopCommand } from './desktop'
@@ -213,7 +214,7 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
             <button type="button" role="menuitem" onClick={() => {
               setOpenId(null)
               triggers.current.get(menu.id)?.focus({ preventScroll: true })
-              void desktop?.clearRecentDocuments?.().then(() => setRecentItems([])).catch(() => {})
+              void desktop?.clearRecentDocuments?.().then(() => setRecentItems([])).catch(error => { recordLocalError('desktop', error) })
             }}>{locale === 'en' ? 'Clear Recent Documents' : '清除最近文档'}</button>
             <div className="app-menu-separator" role="separator" />
           </>}

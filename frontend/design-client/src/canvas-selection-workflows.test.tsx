@@ -303,7 +303,7 @@ test('Sketch Escape cancels an active move and drawing tool before parent naviga
   await act(async () => key('Escape')); expect(editor.state.selection).toEqual([frame.id])
 })
 
-test('Figma Option marquee intersects and Shift toggles the covered selection; Sketch drag keeps its initial layout rules', async () => {
+test('Figma Option marquee intersects and Shift toggles the covered selection; switching layouts cancels the pending Sketch marquee', async () => {
   const a = node('rectangle', 100, 100, 30, 30), b = node('rectangle', 145, 100, 30, 30), doc = await render([a, b])
   await act(async () => { applyInterfaceLayout('figma'); editor.select([a.id]) })
   await marquee([80, 80], [160, 150], { altKey: true, shiftKey: true })
@@ -312,7 +312,7 @@ test('Figma Option marquee intersects and Shift toggles the covered selection; S
   await act(async () => pointer('pointerdown', 80, 80))
   await act(async () => applyInterfaceLayout('figma'))
   await act(async () => pointer('pointerup', 160, 150, { altKey: true }))
-  expect(editor.state.selection).toEqual([a.id]); unchanged(doc)
+  expect(editor.state.selection).toEqual([]); unchanged(doc)
 })
 
 test('Figma click stays on the frame, Shift during the marquee adds, and a short drag does not select', async () => {

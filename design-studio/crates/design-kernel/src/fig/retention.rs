@@ -57,7 +57,9 @@ fn parse_text_weights(meta: &Value) -> BTreeMap<String, Vec<Option<f32>>> {
         .filter(|(key, _)| key.len() <= 40 && key.contains(':'))
         .take(512)
     {
-        let Some(items) = value.as_array().filter(|items| !items.is_empty() && items.len() <= 65)
+        let Some(items) = value
+            .as_array()
+            .filter(|items| !items.is_empty() && items.len() <= 65)
         else {
             continue;
         };
@@ -138,9 +140,12 @@ fn parse_paragraphs(meta: &Value) -> BTreeMap<String, Vec<(usize, f64, f64, Opti
         } else {
             None
         };
-        out.entry(node_key.to_owned())
-            .or_default()
-            .push((run_index, minimum, maximum, run_line_height));
+        out.entry(node_key.to_owned()).or_default().push((
+            run_index,
+            minimum,
+            maximum,
+            run_line_height,
+        ));
         count += 1;
     }
     out
@@ -210,9 +215,8 @@ fn parse_font_sources(meta: &Value) -> BTreeMap<String, crate::design_system::Fo
     let Some(map) = meta.get("futureox_font_sources").and_then(Value::as_object) else {
         return BTreeMap::new();
     };
-    let valid_digest = |value: &str| {
-        value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-    };
+    let valid_digest =
+        |value: &str| value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
     let mut out = BTreeMap::new();
     for (key, value) in map
         .iter()
@@ -410,15 +414,17 @@ pub(crate) fn apply_fig_retention(doc: &mut Document, retention: FigRetention) {
             continue;
         }
         let system = doc.design_system.get_or_insert_with(Default::default);
-        let entry = system.font_sources.entry(id).or_insert_with(|| {
-            crate::design_system::FontSource {
-                style: source.style.clone(),
-                runs: source.runs.clone(),
-                resolved: Default::default(),
-                digest: None,
-                run_digests: BTreeMap::new(),
-            }
-        });
+        let entry =
+            system
+                .font_sources
+                .entry(id)
+                .or_insert_with(|| crate::design_system::FontSource {
+                    style: source.style.clone(),
+                    runs: source.runs.clone(),
+                    resolved: Default::default(),
+                    digest: None,
+                    run_digests: BTreeMap::new(),
+                });
         if entry.style.is_none() {
             entry.style = source.style.clone();
         }

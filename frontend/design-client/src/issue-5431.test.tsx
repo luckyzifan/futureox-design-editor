@@ -1,3 +1,4 @@
+import { installTestGlobals } from './test-dom'
 // @vitest-environment jsdom
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -29,7 +30,7 @@ afterEach(() => {
 })
 
 function mount(element: React.ReactElement) {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
@@ -131,7 +132,7 @@ test('#5431 GPU overlay measurements, labels, and guides use the Sketch measurem
     constructor(public width: number, public height: number) {}
     getContext() { return new FakeContext() }
   }
-  vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas)
+  installTestGlobals({ OffscreenCanvas: FakeOffscreenCanvas })
   rasterizeCanvasLabel({ anchor: { x: 0, y: 0 }, offset: { x: 0, y: 0 }, text: '120', size: 11,
     color: '#ffffff', frame: 'measure', accent: '#00aa44' }, 1)
   expect(fills).toContain('#00aa44')

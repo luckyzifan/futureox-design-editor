@@ -1,3 +1,4 @@
+import { installTestGlobals } from './test-dom'
 import {afterEach, expect, test, vi} from 'vitest'
 import {Editor} from './engine'
 import {interfacePreference} from './interface-preference'
@@ -27,7 +28,7 @@ function setup() {
 }
 function clipboardWriter(){
   const writeText=vi.fn()
-  vi.stubGlobal('navigator',{clipboard:{writeText}})
+  installTestGlobals({ navigator: {clipboard:{writeText}} })
   return writeText
 }
 afterEach(()=>{interfacePreference.reset();vi.unstubAllGlobals()})

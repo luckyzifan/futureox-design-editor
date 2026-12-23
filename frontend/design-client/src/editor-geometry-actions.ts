@@ -1,0 +1,262 @@
+import { resourceLimits } from './resource-budget'
+import { collectFlattenTargets } from './shape-builder'
+import { copyFlattenStyleMetadata, flattenEditableNetworks, flattenMixedOperands, flattenOperandNode } from './commands/flatten-command'
+import { runOutlineCommand } from './commands/outline-command'
+import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
+import { type DesignDocument, type DesignNode, type Point, container, node } from './model'
+import { cloneValue } from './draft'
+import { allParents, worldMatrix, multiply, inverse, bounds, contoursToNetwork } from './geometry'
+import type { Editor } from './engine'
+
+export class GeometryCancelled extends Error {}
+
+type GeometryActions = {
+  editor: Editor
+  disposed: () => boolean
+  runGeometry: (payload: unknown) => Promise<Point[][][]>
+}
+
+function containsBoolean(doc: DesignDocument, id: string): boolean {
+  const n = doc.nodes[id]
+  if (!n) return false
+  if (n.booleanOperation) return true
+  return n.children.some(child => containsBoolean(doc, child))
+}
+/** Bake the selection into one vector. A single boolean uses its own
+ * operation, and a boolean nested inside it is baked first. A boolean mixed
+ * with other layers is baked with its own operation, then unioned. */
+export async function flattenSelection({ editor, disposed, runGeometry }: GeometryActions, stack: 'back' | 'front' = 'back') {
+  if (disposed() || editor.state.busy || editor.interactionActive) return
+  const ids = editor.topSelection()
+  if (!ids.length) return
+  const doc = editor.state.doc
+  const parents = allParents(doc)
+  const parent = parents.get(ids[0])
+  if (!parent || ids.some(id => parents.get(id) !== parent)) {
+    editor.notify('展平需要选择同一容器内的图层', { key: 'flattenSameParent' })
+    return
+  }
+  if (ids.some(id => {
+    const n = doc.nodes[id]
+    return !n || n.kind === 'slice' || !!n.instance || !!n.component || !!n.componentSet
+  })) {
+    editor.notify('切片和组件不能展平', { key: 'flattenUnsupported' })
+    return
+  }
+  const siblings = doc.nodes[parent]?.children || doc.pages.find(page => page.id === parent)?.children
+  if (!siblings) return
+  const ordered = [...ids].sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
+  const mixed = ordered.length > 1 && ordered.some(id => !!doc.nodes[id].booleanOperation)
+  const { sources, preserved, preservedSet, preservedTransforms, operation, only } = collectFlattenTargets(doc, ordered, parent, parents)
+  if (!sources.length || sources.length > resourceLimits().maxShapeBuilderSources) {
+    editor.notify(sources.length > resourceLimits().maxShapeBuilderSources ? `一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状` : '没有可展平的形状',
+      sources.length > resourceLimits().maxShapeBuilderSources ? { key: 'flattenLimit', limit: resourceLimits().maxShapeBuilderSources } : { key: 'flattenNoShapes' })
+    return
+  }
+  const named = doc.nodes[ordered[ordered.length - 1]]
+  const front = doc.nodes[sources[sources.length - 1]]
+  const before = doc
+  const epoch = editor.sessionGeneration
+  const current = () => !disposed() && editor.sessionGeneration === epoch
+  editor.set({ busy: true, message: '正在展平…' })
+  try {
+    if (!current()) return
+    const nestedSingle = !!only?.booleanOperation && only.children.some(child => containsBoolean(doc, child))
+    let results: Point[][][]
+    if (!mixed && !nestedSingle && !only?.booleanOperation) {
+      const flattened = flattenEditableNetworks(doc, sources, parent, parents, named, front)
+      if ('message' in flattened) { editor.notify(flattened.message); return }
+      const vector = flattened.vector
+      const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
+      editor.change('展平', next => {
+        const removeTree = (id: string) => {
+          if (preservedSet.has(id)) return
+          for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)
+          delete next.nodes[id]
+        }
+        const list = next.nodes[parent]?.children || next.pages.find(page => page.id === parent)!.children
+        next.nodes[vector.id] = vector
+        for (const pid of preserved) {
+          const pnode = next.nodes[pid]
+          const t = preservedTransforms.get(pid)
+          if (pnode && t) pnode.transform = t
+        }
+        list.splice(Math.max(position, 0), 0, vector.id, ...preserved)
+        for (const id of ordered) {
+          const at = list.indexOf(id)
+          if (at >= 0) list.splice(at, 1)
+          removeTree(id)
+        }
+      }, [vector.id])
+      return
+    }
+    if (mixed || nestedSingle) {
+      const inputs = await flattenMixedOperands(doc, ordered, parents, payload => runGeometry(payload), parent)
+      if (!current()) return
+      if (!inputs.length || inputs.length > resourceLimits().maxShapeBuilderSources) {
+        editor.notify(inputs.length > resourceLimits().maxShapeBuilderSources ? `一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状` : '没有可展平的形状',
+          inputs.length > resourceLimits().maxShapeBuilderSources ? { key: 'flattenLimit', limit: resourceLimits().maxShapeBuilderSources } : { key: 'flattenNoShapes' })
+        return
+      }
+      results = await runGeometry({ operation: 'union', nodes: inputs })
+    } else {
+      const operands = sources
+        .map(id => flattenOperandNode(doc, id, parents, parent))
+        .filter((item): item is DesignNode => item !== null)
+      if (!operands.length) {
+        editor.notify('没有可展平的形状', { key: 'flattenNoShapes' })
+        return
+      }
+      results = await runGeometry({ operation, nodes: operands })
+    }
+    if (!current()) return
+    if (editor.state.doc !== before) throw new Error('文档已发生变化，请重新展平')
+    const contours = results[0] || []
+    if (!contours.length) {
+      editor.notify('展平没有产生轮廓', { key: 'flattenNoOutline' })
+      return
+    }
+    const box = bounds(contours.flat())
+    if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0) {
+      editor.notify('展平没有产生轮廓', { key: 'flattenNoOutline' })
+      return
+    }
+    const vector = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
+    vector.name = named.name
+    vector.network = contoursToNetwork(contours.map(ring => ring.map(point => ({ x: point.x - box.x, y: point.y - box.y }))))
+    // A live boolean owns its appearance: subtracting a blue hole from a red
+    // base must stay red. For an ordinary mixed selection the front-most
+    // operand keeps the historical style source.
+    const styled = only?.booleanOperation && only.children.length ? only : undefined
+    const fillDonor = styled && styled.fills.length ? styled : (front.fills.length ? front : named)
+    const strokeDonor = styled && styled.strokes.length ? styled : (front.strokes.length ? front : named)
+    vector.fills = bakePaintsForTarget(doc, parent, parents, fillDonor, fillDonor.fills, vector)
+    vector.strokes = bakeStrokesForTarget(doc, parent, parents, strokeDonor, strokeDonor.strokes, vector)
+    vector.opacity = named.opacity
+    vector.blend = named.blend
+    vector.effects = cloneValue(named.effects)
+    copyFlattenStyleMetadata(vector, named)
+    const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
+    editor.change('展平', next => {
+      const removeTree = (id: string) => {
+        if (preservedSet.has(id)) return
+        for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)
+        delete next.nodes[id]
+      }
+      const list = next.nodes[parent]?.children || next.pages.find(page => page.id === parent)!.children
+      // Insert at the original sibling slot before removing the selected
+      // layers, as with a selection wrapper.
+      next.nodes[vector.id] = vector
+      for (const pid of preserved) {
+        const pnode = next.nodes[pid]
+        const t = preservedTransforms.get(pid)
+        if (pnode && t) pnode.transform = t
+      }
+      list.splice(Math.max(position, 0), 0, vector.id, ...preserved)
+      for (const id of ordered) {
+        const at = list.indexOf(id)
+        if (at >= 0) list.splice(at, 1)
+        removeTree(id)
+      }
+    }, [vector.id])
+  } catch (error) {
+    if (current()) editor.notify(error instanceof Error ? error.message : String(error))
+  } finally {
+    if (current()) editor.set({ busy: false })
+  }
+}
+export async function applyGeometry({ editor, disposed, runGeometry }: GeometryActions, operation: NonNullable<DesignNode['booleanOperation']> | 'outline' | 'divide') {
+  if (disposed()) return
+  if (operation !== 'outline' && operation !== 'divide') {
+    editor.group(false, operation)
+    return
+  }
+  if (editor.state.busy) return
+  if (operation === 'outline') {
+    await runOutlineCommand({
+      doc: () => editor.state.doc,
+      selection: () => editor.topSelection(),
+      page: () => editor.state.page,
+      disposed: () => disposed(),
+      epoch: () => editor.sessionGeneration,
+      busy: message => editor.set({ busy: true, message }),
+      idle: () => editor.set({ busy: false }),
+      notify: message => editor.notify(message),
+      runGeometry: payload => runGeometry(payload),
+      commit: (label, mutate, selection) => {
+        editor.change(label, draft => { mutate(draft) }, selection)
+      },
+    })
+    return
+  }
+  const ids = editor.topSelection(),
+    d = editor.state.doc
+  if (ids.length < 2) return
+  if (ids.some((id) => container(d.nodes[id]) || d.nodes[id].kind === 'text')) {
+    editor.notify('请选择形状或矢量图层', { key: 'geometrySelection' })
+    return
+  }
+  const parents = allParents(d),
+    parent = parents.get(ids[0])!
+  if (ids.some((id) => !parents.get(id))) return
+  if (ids.some((id) => parents.get(id) !== parent)) {
+    editor.notify('几何运算需要选择同一容器内的图层', { key: 'geometrySameParent' })
+    return
+  }
+  const siblings = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
+  ids.sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
+  const position = Math.min(...ids.map((id) => siblings.indexOf(id)))
+  const parentMatrix = worldMatrix(d, parent, parents)
+  const before = d, epoch = editor.sessionGeneration
+  const current = () => !disposed() && editor.sessionGeneration === epoch
+  editor.set({ busy: true, message: '正在计算几何…' })
+  try {
+    if (!current()) return
+    const payload = {
+      operation,
+      nodes: ids.map((id) => ({ ...d.nodes[id], transform: worldMatrix(d, id) })),
+    }
+    const results = await runGeometry(payload)
+    if (!current()) return
+    if (editor.state.doc !== before) throw new Error('文档已发生变化，请重新执行几何操作')
+    const replacements: DesignNode[] = []
+    for (const result of results) {
+      if (!result.length) continue
+      const box = bounds(result.flat())
+      const n = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
+      n.name = operation === 'divide'
+        ? '构建区域'
+        : ({ union: '联合', subtract: '减去顶层', intersect: '交集', exclude: '排除交集' } as const)[operation]
+      n.network = contoursToNetwork(result.map((ps) => ps.map((p) => ({ x: p.x - box.x, y: p.y - box.y }))))
+      n.fills = cloneValue(d.nodes[ids[0]].fills)
+      n.strokes = cloneValue(d.nodes[ids[0]].strokes)
+      n.opacity = d.nodes[ids[0]].opacity
+      n.blend = d.nodes[ids[0]].blend
+      n.effects = cloneValue(d.nodes[ids[0]].effects)
+      n.transform = multiply(inverse(parentMatrix), n.transform)
+      replacements.push(n)
+    }
+    editor.change(
+      '矢量几何运算',
+      (next) => {
+        const nextParents = allParents(next)
+        for (const id of ids) {
+          const idParent = nextParents.get(id)!
+          const list = next.nodes[idParent]?.children || next.pages.find((p) => p.id === idParent)!.children
+          list.splice(list.indexOf(id), 1)
+          delete next.nodes[id]
+        }
+        const list = next.nodes[parent]?.children || next.pages.find((p) => p.id === parent)!.children
+        for (const n of replacements) next.nodes[n.id] = n
+        list.splice(position, 0, ...replacements.map((n) => n.id))
+      },
+      replacements.map((n) => n.id),
+    )
+  } catch (e) {
+    if (current() && !(e instanceof GeometryCancelled)) {
+      editor.notify(e instanceof Error ? e.message : String(e))
+    }
+  } finally {
+    if (current()) editor.set({ busy: false })
+  }
+}

@@ -86,7 +86,13 @@ fn issue_4403_legal_fields_enums_export_and_roundtrip() {
     let bytes = fig::export_fig(&doc).expect("all legal fields/enums must encode");
     let reopened = fig::import_fig_native(&bytes).expect("roundtrip import");
     reopened.validate().unwrap();
-    let by_name = |name: &str| reopened.nodes.values().find(|node| node.name == name).unwrap();
+    let by_name = |name: &str| {
+        reopened
+            .nodes
+            .values()
+            .find(|node| node.name == name)
+            .unwrap()
+    };
     assert_eq!(by_name("Ready").dev_status.as_deref(), Some("ready"));
     assert_eq!(by_name("Dest").dev_status.as_deref(), Some("completed"));
     assert_eq!(by_name("Plus darker").blend, "plus-darker");
@@ -96,8 +102,14 @@ fn issue_4403_legal_fields_enums_export_and_roundtrip() {
         .values()
         .find(|node| node.name == "Markers")
         .unwrap();
-    assert_eq!(marker.strokes[0].start_marker, futureox_design_kernel::stroke::Marker::Square);
-    assert_eq!(marker.strokes[0].end_marker, futureox_design_kernel::stroke::Marker::Bar);
+    assert_eq!(
+        marker.strokes[0].start_marker,
+        futureox_design_kernel::stroke::Marker::Square
+    );
+    assert_eq!(
+        marker.strokes[0].end_marker,
+        futureox_design_kernel::stroke::Marker::Bar
+    );
     let filtered = reopened
         .nodes
         .values()
@@ -107,7 +119,12 @@ fn issue_4403_legal_fields_enums_export_and_roundtrip() {
     assert!((adjust.detail - 0.3).abs() < 1e-5);
     assert!((adjust.vignette - 0.4).abs() < 1e-5);
     assert!((adjust.brightness + 0.2).abs() < 1e-5);
-    let ready_id = &reopened.nodes.values().find(|node| node.name == "Ready").unwrap().id;
+    let ready_id = &reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Ready")
+        .unwrap()
+        .id;
     let interactions = &reopened.prototype.as_ref().unwrap().interactions[ready_id];
     assert_eq!(interactions[0].trigger, "key");
     assert_eq!(interactions[0].key.as_deref(), Some("Enter"));
@@ -212,25 +229,46 @@ fn issue_4404_relaxed_copy_downgrades_imported_fig_features_with_notes() {
         "discarded-whiteboard",
         "discarded-overlay-settings",
     ] {
-        assert!(discarded.contains(expected), "missing {expected}: {discarded:?}");
+        assert!(
+            discarded.contains(expected),
+            "missing {expected}: {discarded:?}"
+        );
     }
-    assert_eq!(serde_json::to_value(&doc).unwrap(), before, "source must stay untouched");
+    assert_eq!(
+        serde_json::to_value(&doc).unwrap(),
+        before,
+        "source must stay untouched"
+    );
     let reopened = fig::import_fig_native(&bytes).expect("compatibility copy reopens");
     reopened.validate().unwrap();
-    let reopened_by_name = |name: &str| reopened.nodes.values().find(|node| node.name == name).unwrap();
+    let reopened_by_name = |name: &str| {
+        reopened
+            .nodes
+            .values()
+            .find(|node| node.name == name)
+            .unwrap()
+    };
     let button_id = &reopened_by_name("Open overlay").id;
-    let overlay_action = &reopened.prototype.as_ref().unwrap().interactions[button_id][0].actions[0];
+    let overlay_action =
+        &reopened.prototype.as_ref().unwrap().interactions[button_id][0].actions[0];
     assert_eq!(overlay_action.kind, "overlay");
     let dest_id = &reopened_by_name("Overlay").id;
     assert_eq!(overlay_action.target.as_deref(), Some(dest_id.as_str()));
     assert_eq!(
-        overlay_action.overlay_position.as_ref().map(|p| (p.origin.as_str(), p.padding, p.close_on_outside_click)),
+        overlay_action.overlay_position.as_ref().map(|p| (
+            p.origin.as_str(),
+            p.padding,
+            p.close_on_outside_click
+        )),
         Some(("top-left", 0., Some(true))),
     );
     assert!(reopened_by_name("Path label").text_path.is_none());
     assert!(reopened_by_name("Repeated").repeat.is_none());
     assert!(
-        reopened.nodes.values().all(|node| node.name != "Sticky" && node.name != "Connector"),
+        reopened
+            .nodes
+            .values()
+            .all(|node| node.name != "Sticky" && node.name != "Connector"),
         "discarded whiteboard and connector nodes must not leave empty ghost layers"
     );
 }
@@ -251,22 +289,41 @@ fn issue_4404_relaxed_copy_downgrades_populated_slots_and_easing() {
     let label: Value = json!({"id": "label", "kind": "text", "name": "Label", "width": 30, "height": 20, "text": "Hi"});
     let instance: Value = json!({"id": "i", "kind": "frame", "name": "I", "width": 100, "height": 100,
         "instance": {"componentId": "main"}});
-    doc.nodes = serde_json::from_value(json!({"main": main, "host": host, "label": label, "i": instance})).unwrap();
+    doc.nodes =
+        serde_json::from_value(json!({"main": main, "host": host, "label": label, "i": instance}))
+            .unwrap();
     let encoded = serde_json::to_value(&doc).unwrap();
     let mut doc: Document = serde_json::from_value(encoded).unwrap();
     doc.schema_version = 39;
     // Seed populated slot content and an invalid easing value after admission.
-    doc.nodes.get_mut("i").unwrap().instance.as_mut().unwrap().slot_contents
+    doc.nodes
+        .get_mut("i")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .slot_contents
         .insert("body".into(), vec!["host".into()]);
     if let Some(proto) = doc.prototype.as_mut() {
-        proto.interactions.get_mut("main").unwrap()[0].actions[0].easing_curve = Some("bounce".into());
+        proto.interactions.get_mut("main").unwrap()[0].actions[0].easing_curve =
+            Some("bounce".into());
     }
     let (bytes, discarded) = fig::export_fig_relaxed(&doc, None).expect("slots/easing downgrade");
-    assert!(discarded.contains("discarded-slot-content"), "{discarded:?}");
-    assert!(discarded.contains("discarded-prototype-easing"), "{discarded:?}");
+    assert!(
+        discarded.contains("discarded-slot-content"),
+        "{discarded:?}"
+    );
+    assert!(
+        discarded.contains("discarded-prototype-easing"),
+        "{discarded:?}"
+    );
     let reopened = fig::import_fig_native(&bytes).expect("reopen");
     reopened.validate().unwrap();
-    let inst = reopened.nodes.values().find(|node| node.name == "I").unwrap();
+    let inst = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "I")
+        .unwrap();
     assert!(inst.instance.as_ref().unwrap().slot_contents.is_empty());
 }
 
@@ -276,80 +333,80 @@ fn issue_4405_variables_styles_page_modes_and_emoji_bindings_roundtrip() {
         json!({"guid": guid(1, 1), "type": "VARIABLE_SET", "name": "Theme", "key": "theme",
             "variableSetModes": [{"id": guid(9, 1), "name": "Light"}, {"id": guid(9, 2), "name": "Dark"}]}),
         json!({"guid": guid(1, 2), "type": "VARIABLE", "name": "Base", "key": "base",
-            "variableResolvedType": "FLOAT", "variableSetID": {"assetRef": {"key": "theme"}},
-            "variableDataValues": {"entries": [
-                {"modeID": guid(9, 1), "variableData": {"value": {"floatValue": 0.5}}},
-                {"modeID": guid(9, 2), "variableData": {"value": {"floatValue": 0.8}}}
-            ]}}),
+        "variableResolvedType": "FLOAT", "variableSetID": {"assetRef": {"key": "theme"}},
+        "variableDataValues": {"entries": [
+            {"modeID": guid(9, 1), "variableData": {"value": {"floatValue": 0.5}}},
+            {"modeID": guid(9, 2), "variableData": {"value": {"floatValue": 0.8}}}
+        ]}}),
         json!({"guid": guid(1, 3), "type": "VARIABLE", "name": "Opacity alias", "key": "op-alias",
-            "variableResolvedType": "FLOAT", "variableSetID": {"assetRef": {"key": "theme"}},
-            "variableDataValues": {"entries": [
-                {"modeID": guid(9, 1), "variableData": {"value": {"alias": {"guid": guid(1, 2)}}}},
-                {"modeID": guid(9, 2), "variableData": {"value": {"alias": {"guid": guid(1, 2)}}}}
-            ]}}),
+        "variableResolvedType": "FLOAT", "variableSetID": {"assetRef": {"key": "theme"}},
+        "variableDataValues": {"entries": [
+            {"modeID": guid(9, 1), "variableData": {"value": {"alias": {"guid": guid(1, 2)}}}},
+            {"modeID": guid(9, 2), "variableData": {"value": {"alias": {"guid": guid(1, 2)}}}}
+        ]}}),
         json!({"guid": guid(1, 4), "type": "VARIABLE", "name": "Style opacity", "key": "style-op",
-            "variableResolvedType": "FLOAT", "variableSetID": {"assetRef": {"key": "theme"}},
-            "variableDataValues": {"entries": [
-                {"modeID": guid(9, 1), "variableData": {"value": {"floatValue": 50.0}}},
-                {"modeID": guid(9, 2), "variableData": {"value": {"floatValue": 20.0}}}
-            ]}}),
+        "variableResolvedType": "FLOAT", "variableSetID": {"assetRef": {"key": "theme"}},
+        "variableDataValues": {"entries": [
+            {"modeID": guid(9, 1), "variableData": {"value": {"floatValue": 50.0}}},
+            {"modeID": guid(9, 2), "variableData": {"value": {"floatValue": 20.0}}}
+        ]}}),
         json!({"guid": guid(1, 5), "type": "VARIABLE", "name": "Duration", "key": "duration",
-            "variableResolvedType": "TIMING", "variableSetID": {"assetRef": {"key": "theme"}},
-            "variableDataValues": {"entries": [
-                {"modeID": guid(9, 1), "variableData": {"value": {"floatValue": 0.3}}},
-                {"modeID": guid(9, 2), "variableData": {"value": {"floatValue": 0.5}}}
-            ]}}),
+        "variableResolvedType": "TIMING", "variableSetID": {"assetRef": {"key": "theme"}},
+        "variableDataValues": {"entries": [
+            {"modeID": guid(9, 1), "variableData": {"value": {"floatValue": 0.3}}},
+            {"modeID": guid(9, 2), "variableData": {"value": {"floatValue": 0.5}}}
+        ]}}),
         json!({"guid": guid(1, 6), "type": "VARIABLE", "name": "Curve", "key": "curve",
-            "variableResolvedType": "EASING", "variableSetID": {"assetRef": {"key": "theme"}},
-            "variableDataValues": {"entries": [
-                {"modeID": guid(9, 1), "variableData": {"value": {"easingValue": {
-                    "easingType": "CUSTOM_CUBIC",
-                    "easingValue": {"bezierEasing": {"p1x": 0.5, "p1y": 0, "p2x": 0.5, "p2y": 1}}
-                }}}},
-                {"modeID": guid(9, 2), "variableData": {"value": {"easingValue": {"easingType": "LINEAR"}}}}
-            ]}}),
+        "variableResolvedType": "EASING", "variableSetID": {"assetRef": {"key": "theme"}},
+        "variableDataValues": {"entries": [
+            {"modeID": guid(9, 1), "variableData": {"value": {"easingValue": {
+                "easingType": "CUSTOM_CUBIC",
+                "easingValue": {"bezierEasing": {"p1x": 0.5, "p1y": 0, "p2x": 0.5, "p2y": 1}}
+            }}}},
+            {"modeID": guid(9, 2), "variableData": {"value": {"easingValue": {"easingType": "LINEAR"}}}}
+        ]}}),
         json!({"guid": guid(1, 7), "type": "VARIABLE", "name": "Accent", "key": "accent",
-            "variableResolvedType": "COLOR", "variableSetID": {"assetRef": {"key": "theme"}},
-            "variableDataValues": {"entries": [
-                {"modeID": guid(9, 1), "variableData": {"value": {"colorValue": {"r": 0.0, "g": 0.0, "b": 1.0, "a": 1.0}}}},
-                {"modeID": guid(9, 2), "variableData": {"value": {"colorValue": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}}}}
-            ]}}),
+        "variableResolvedType": "COLOR", "variableSetID": {"assetRef": {"key": "theme"}},
+        "variableDataValues": {"entries": [
+            {"modeID": guid(9, 1), "variableData": {"value": {"colorValue": {"r": 0.0, "g": 0.0, "b": 1.0, "a": 1.0}}}},
+            {"modeID": guid(9, 2), "variableData": {"value": {"colorValue": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}}}}
+        ]}}),
         json!({"guid": guid(1, 20), "type": "TEXT", "styleType": "TEXT", "name": "Heading 32",
-            "parentIndex": {"guid": guid(0, 0), "position": "b"},
-            "fontSize": 32, "fontName": {"family": "Inter", "style": "Bold Italic"},
-            "fillPaints": [{"type": "SOLID", "color": {"r": 0, "g": 0, "b": 0, "a": 1}}],
-            "variableConsumptionMap": {"entries": [
-                {"variableField": "FONT_SIZE", "variableData": {"value": {"alias": {"guid": guid(1, 8)}}}},
-                {"variableField": "OPACITY", "variableData": {"value": {"alias": {"guid": guid(1, 4)}}}}
-            ]}}),
+        "parentIndex": {"guid": guid(0, 0), "position": "b"},
+        "fontSize": 32, "fontName": {"family": "Inter", "style": "Bold Italic"},
+        "fillPaints": [{"type": "SOLID", "color": {"r": 0, "g": 0, "b": 0, "a": 1}}],
+        "variableConsumptionMap": {"entries": [
+            {"variableField": "FONT_SIZE", "variableData": {"value": {"alias": {"guid": guid(1, 8)}}}},
+            {"variableField": "OPACITY", "variableData": {"value": {"alias": {"guid": guid(1, 4)}}}}
+        ]}}),
         json!({"guid": guid(1, 8), "type": "VARIABLE", "name": "Heading size", "key": "heading-size",
-            "variableResolvedType": "FLOAT", "variableSetID": {"assetRef": {"key": "theme"}},
-            "variableDataValues": {"entries": [
-                {"modeID": guid(9, 1), "variableData": {"value": {"floatValue": 32}}},
-                {"modeID": guid(9, 2), "variableData": {"value": {"floatValue": 28}}}
-            ]}}),
+        "variableResolvedType": "FLOAT", "variableSetID": {"assetRef": {"key": "theme"}},
+        "variableDataValues": {"entries": [
+            {"modeID": guid(9, 1), "variableData": {"value": {"floatValue": 32}}},
+            {"modeID": guid(9, 2), "variableData": {"value": {"floatValue": 28}}}
+        ]}}),
         json!({"guid": guid(1, 21), "type": "RECTANGLE", "styleType": "FILL", "name": "Fade fill",
             "parentIndex": {"guid": guid(0, 0), "position": "c"},
             "fillPaints": [{"type": "SOLID", "color": {"r": 1, "g": 0, "b": 0, "a": 1},
                 "opacityVar": {"value": {"alias": {"guid": guid(1, 3)}}}}]}),
         json!({"guid": guid(1, 30), "type": "RECTANGLE", "name": "Width base",
-            "parentIndex": {"guid": guid(0, 1), "position": "a"}, "size": {"x": 20, "y": 20},
-            "variableConsumptionMap": {"entries": [
-                {"variableField": "WIDTH", "variableData": {"value": {"alias": {"guid": guid(1, 2)}}}}
-            ]}}),
+        "parentIndex": {"guid": guid(0, 1), "position": "a"}, "size": {"x": 20, "y": 20},
+        "variableConsumptionMap": {"entries": [
+            {"variableField": "WIDTH", "variableData": {"value": {"alias": {"guid": guid(1, 2)}}}}
+        ]}}),
         json!({"guid": guid(1, 31), "type": "RECTANGLE", "name": "Opacity alias user",
-            "parentIndex": {"guid": guid(0, 1), "position": "b"}, "size": {"x": 20, "y": 20},
-            "variableConsumptionMap": {"entries": [
-                {"variableField": "OPACITY", "variableData": {"value": {"alias": {"guid": guid(1, 3)}}}}
-            ]}}),
+        "parentIndex": {"guid": guid(0, 1), "position": "b"}, "size": {"x": 20, "y": 20},
+        "variableConsumptionMap": {"entries": [
+            {"variableField": "OPACITY", "variableData": {"value": {"alias": {"guid": guid(1, 3)}}}}
+        ]}}),
         json!({"guid": guid(1, 32), "type": "TEXT", "name": "Emoji",
-            "parentIndex": {"guid": guid(0, 1), "position": "c"}, "size": {"x": 80, "y": 24},
-            "fontSize": 16,
-            "textData": {"characters": "😀A", "characterStyleIDs": [0, 1], "styleOverrideTable": [{
-                "styleID": 1,
-                "fillPaints": [{"type": "SOLID", "visible": true, "color": {"r": 0, "g": 0, "b": 1, "a": 1},
-                    "colorVar": {"value": {"alias": {"guid": guid(1, 7)}}}}]
-            }]}}),
+        "parentIndex": {"guid": guid(0, 1), "position": "c"}, "size": {"x": 80, "y": 24},
+        "fontSize": 16,
+        "textData": {"characters": "😀A", "characterStyleIDs": [0, 1], "styleOverrideTable": [{
+            "styleID": 1,
+            "fillPaints": [{"type": "SOLID", "visible": true, "color": {"r": 0, "g": 0, "b": 1, "a": 1},
+                "colorVar": {"value": {"alias": {"guid": guid(1, 7)}}}}]
+        }]}}),
     ]);
     let canvas = {
         let mut tree = input.clone();
@@ -362,16 +419,26 @@ fn issue_4405_variables_styles_page_modes_and_emoji_bindings_roundtrip() {
     doc.validate().unwrap();
     assert_eq!(doc.pages[0].variable_modes["theme"], "Dark");
     assert_eq!(variable_named(&doc, "Base").1.values["Light"], json!(0.5));
-    assert_eq!(variable_named(&doc, "Opacity alias").1.values["Light"]["alias"], "fig-1-2");
+    assert_eq!(
+        variable_named(&doc, "Opacity alias").1.values["Light"]["alias"],
+        "fig-1-2"
+    );
     assert_eq!(variable_named(&doc, "Duration").1.kind, "timing");
     assert_eq!(variable_named(&doc, "Curve").1.kind, "easing");
     assert_eq!(
         variable_named(&doc, "Curve").1.values["Light"],
         json!("cubic-bezier(0.5, 0, 0.5, 1)")
     );
-    let emoji = doc.nodes.values().find(|node| node.name == "Emoji").unwrap();
+    let emoji = doc
+        .nodes
+        .values()
+        .find(|node| node.name == "Emoji")
+        .unwrap();
     assert_eq!(emoji.text_runs[0].start, 2);
-    assert_eq!(emoji.bindings.get("textRuns.0.color").map(String::as_str), Some("fig-1-7"));
+    assert_eq!(
+        emoji.bindings.get("textRuns.0.color").map(String::as_str),
+        Some("fig-1-7")
+    );
     let heading = doc
         .design_system
         .as_ref()
@@ -383,13 +450,29 @@ fn issue_4405_variables_styles_page_modes_and_emoji_bindings_roundtrip() {
     assert_eq!(heading.value["fontSize"], json!(32.0));
     assert_eq!(heading.value["italic"], json!(true));
     assert_eq!(heading.value["weight"], json!(700.0));
-    assert_eq!(heading.bindings.get("opacity").map(String::as_str), Some("fig-1-4"));
+    assert_eq!(
+        heading.bindings.get("opacity").map(String::as_str),
+        Some("fig-1-4")
+    );
 
     let bytes = fig::export_fig(&doc).expect("export variable/style document");
     let reopened = fig::import_fig_native(&bytes).expect("reimport");
     reopened.validate().unwrap();
-    let collection_id = reopened.design_system.as_ref().unwrap().collections.keys().next().unwrap();
-    assert_eq!(reopened.pages[0].variable_modes.get(collection_id).map(String::as_str), Some("Dark"));
+    let collection_id = reopened
+        .design_system
+        .as_ref()
+        .unwrap()
+        .collections
+        .keys()
+        .next()
+        .unwrap();
+    assert_eq!(
+        reopened.pages[0]
+            .variable_modes
+            .get(collection_id)
+            .map(String::as_str),
+        Some("Dark")
+    );
     let (base_id, base) = variable_named(&reopened, "Base");
     assert_eq!(base.kind, "number");
     assert!((base.values["Light"].as_f64().unwrap() - 0.5).abs() < 1e-9);
@@ -410,7 +493,11 @@ fn issue_4405_variables_styles_page_modes_and_emoji_bindings_roundtrip() {
     assert_eq!(curve.kind, "easing");
     assert_eq!(curve.values["Light"], json!("cubic-bezier(0.5, 0, 0.5, 1)"));
     assert_eq!(curve.values["Dark"], json!("linear"));
-    let width_node = reopened.nodes.values().find(|node| node.name == "Width base").unwrap();
+    let width_node = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Width base")
+        .unwrap();
     let opacity_node = reopened
         .nodes
         .values()
@@ -423,9 +510,16 @@ fn issue_4405_variables_styles_page_modes_and_emoji_bindings_roundtrip() {
     };
     assert_eq!(resolve_binding(width_node, "width"), json!(0.5));
     assert_eq!(resolve_binding(opacity_node, "opacity"), json!(0.5));
-    let fade = system.styles.values().find(|style| style.name == "Fade fill").unwrap();
+    let fade = system
+        .styles
+        .values()
+        .find(|style| style.name == "Fade fill")
+        .unwrap();
     let fade_binding = fade.bindings.get("fills.0.opacity").unwrap();
-    assert_eq!(design_system::value(system, fade_binding, &system.active_modes).unwrap(), json!(0.5));
+    assert_eq!(
+        design_system::value(system, fade_binding, &system.active_modes).unwrap(),
+        json!(0.5)
+    );
     let _ = (style_op_id, duration_id);
     let heading = reopened
         .design_system
@@ -438,7 +532,11 @@ fn issue_4405_variables_styles_page_modes_and_emoji_bindings_roundtrip() {
     assert_eq!(heading.value["fontSize"], json!(32.0));
     assert_eq!(heading.value["italic"], json!(true));
     assert_eq!(heading.value["weight"], json!(700.0));
-    let emoji = reopened.nodes.values().find(|node| node.name == "Emoji").unwrap();
+    let emoji = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Emoji")
+        .unwrap();
     assert_eq!(emoji.text_runs[0].start, 2);
     assert!(emoji.bindings.contains_key("textRuns.0.color"));
 }
@@ -503,17 +601,16 @@ fn issue_4405_stale_image_crop_transform_is_ignored_for_fill_and_fit() {
     let png = base64::engine::general_purpose::STANDARD
         .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==")
         .unwrap();
-    let doc = fig::document_from_canvas(
-        &input,
-        BTreeMap::from([("aabb".into(), png)]),
-        vec![],
-    )
-    .unwrap();
+    let doc =
+        fig::document_from_canvas(&input, BTreeMap::from([("aabb".into(), png)]), vec![]).unwrap();
     doc.validate().unwrap();
     let by_name = |name: &str| doc.nodes.values().find(|node| node.name == name).unwrap();
     assert!(by_name("Fill").fills[0].transform.is_none());
     assert!(by_name("Fit").fills[0].transform.is_none());
-    assert_eq!(by_name("Stretch").fills[0].transform.unwrap().0, [0.5, 0.0, 0.0, 0.5, 0.0, 0.0]);
+    assert_eq!(
+        by_name("Stretch").fills[0].transform.unwrap().0,
+        [0.5, 0.0, 0.0, 0.5, 0.0, 0.0]
+    );
 }
 
 #[test]

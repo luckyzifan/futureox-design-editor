@@ -1777,11 +1777,10 @@ fn apply_effects(
                     ("xVar", "offsetX", "x"),
                     ("yVar", "offsetY", "y"),
                 ] {
-                    if let Some(v) = effect.get(fig_key).or_else(|| {
-                        effect
-                            .get("boundVariables")
-                            .and_then(|b| b.get(bv_key))
-                    }) && let Some(target) = target_for(v, "number")
+                    if let Some(v) = effect
+                        .get(fig_key)
+                        .or_else(|| effect.get("boundVariables").and_then(|b| b.get(bv_key)))
+                        && let Some(target) = target_for(v, "number")
                     {
                         bindings.insert(format!("effects.{index}.{out_field}"), target);
                     }

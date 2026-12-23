@@ -211,7 +211,7 @@ test('#5423 launching a multi-command plugin keeps the running plugin until a co
 })
 
 test('#5423 a stale launch cannot swallow the newer request and stopping A does not cancel a queued launch', async () => {
-  const readResolvers = new Map<string, Array<(value: unknown) => void>>()
+  const readResolvers = new Map<string, Array<(value: { status: 'ok'; files: Record<string, string> }) => void>>()
   const desktop = {
     plugins: {
       list: async () => ({
@@ -226,11 +226,11 @@ test('#5423 a stale launch cannot swallow the newer request and stopping A does 
         if (grant === runningGrant) {
           return { status: 'ok' as const, files: Object.fromEntries(paths.map(path => [path, path === 'code.js' ? runningCode : '<p>A</p>'])) }
         }
-        return await new Promise(resolve => {
+        return await new Promise<{ status: 'ok'; files: Record<string, string> }>(resolve => {
           const queue = readResolvers.get(grant) ?? []
           queue.push(resolve)
           readResolvers.set(grant, queue)
-        }) as never
+        })
       },
       openUi: async () => ({ status: 'ok' as const }),
       closeUi: async () => ({ status: 'ok' as const }),

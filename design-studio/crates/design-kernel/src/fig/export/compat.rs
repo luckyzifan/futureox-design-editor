@@ -206,10 +206,7 @@ fn remap_effect_bindings(bindings: &mut BTreeMap<String, String>, old_to_new: &[
     }
 }
 
-fn remap_json_effect_bindings(
-    fields: &mut BTreeMap<String, Value>,
-    old_to_new: &[Option<usize>],
-) {
+fn remap_json_effect_bindings(fields: &mut BTreeMap<String, Value>, old_to_new: &[Option<usize>]) {
     if old_to_new
         .iter()
         .enumerate()
@@ -444,8 +441,12 @@ fn remove_node_subtrees(doc: &mut Document, roots: &[String]) -> HashSet<String>
             flows.retain(|flow| !removed.contains(&flow.start_node));
         }
     }
-    doc.reviews
-        .retain(|review| review.node_id.as_deref().is_none_or(|id| !removed.contains(id)));
+    doc.reviews.retain(|review| {
+        review
+            .node_id
+            .as_deref()
+            .is_none_or(|id| !removed.contains(id))
+    });
     if let Some(system) = doc.design_system.as_mut() {
         system.font_sources.retain(|id, _| !removed.contains(id));
     }
@@ -456,10 +457,7 @@ fn remove_node_subtrees(doc: &mut Document, roots: &[String]) -> HashSet<String>
 /// frame. Two actions that place the same destination differently cannot both
 /// be encoded; the compatibility copy keeps the first placement and drops the
 /// conflicting per-action position instead of failing the whole export.
-fn discard_conflicting_overlay_positions(
-    doc: &mut Document,
-    discarded: &mut BTreeSet<String>,
-) {
+fn discard_conflicting_overlay_positions(doc: &mut Document, discarded: &mut BTreeSet<String>) {
     let Some(mut prototype) = doc.prototype.take() else {
         return;
     };

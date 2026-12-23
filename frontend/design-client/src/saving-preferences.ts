@@ -63,7 +63,7 @@ export function createSavingPreference(storage: () => PreferenceStorage | undefi
     subscribe(listener: () => void) {
       getSnapshot()
       listeners.add(listener)
-      return () => listeners.delete(listener)
+      return () => { listeners.delete(listener) }
     },
   }
 }

@@ -131,8 +131,9 @@ test('#5435 shortcut profile updates are part of the validated atomic interface 
   const main = readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
   return main.then(source => {
     assert.match(source, /let shortcutProfile = 'figma-like'/)
-    assert.match(source, /const profileChanged = update\.shortcutProfile !== undefined && update\.shortcutProfile !== shortcutProfile/)
-    assert.match(source, /if \(update\.shortcutProfile !== undefined\) shortcutProfile = update\.shortcutProfile/)
+    assert.match(source, /const nextProfile = update\.shortcutProfile \?\? \(modeChanged \? layoutProfile\(update\.mode\) : shortcutProfile\)/)
+    assert.match(source, /const profileChanged = nextProfile !== shortcutProfile/)
+    assert.match(source, /shortcutProfile = nextProfile/)
     assert.match(source, /if \(modeChanged \|\| profileChanged \|\| update\.changed\) rebuildApplicationMenu\(\)/)
     assert.match(source, /figmaKeyboardLayout,\s*shortcutProfile,\s*sketchMenu,\s*figmaMenu,/)
   })

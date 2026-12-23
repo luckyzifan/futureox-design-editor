@@ -1914,7 +1914,9 @@ pub(super) fn is_plain_style_font_descriptor(value: &Value) -> bool {
 }
 
 fn plain_style_font_descriptor(style: Option<&Value>) -> Option<&Value> {
-    style?.pointer("/textStyle/encodedAttributes/MSAttributedStringFontAttribute").filter(|d| is_plain_style_font_descriptor(d))
+    style?
+        .pointer("/textStyle/encodedAttributes/MSAttributedStringFontAttribute")
+        .filter(|d| is_plain_style_font_descriptor(d))
 }
 pub(super) fn native_style_font_descriptor(layer: &Value) -> Option<&Value> {
     plain_style_font_descriptor(layer.get("style"))
@@ -4598,7 +4600,11 @@ pub(super) fn export_prepared_layer(
                             json!({"MSAttributedStringFontAttribute":descriptor});
                     }
                     if let Some(style) = n.text_style.as_deref()
-                        && (style.has_fixed_line_height() || !style.list.is_empty() || style.paragraph_spacing != 0. || style.paragraph_indent != 0. || !style.vertical_align.eq("top"))
+                        && (style.has_fixed_line_height()
+                            || !style.list.is_empty()
+                            || style.paragraph_spacing != 0.
+                            || style.paragraph_indent != 0.
+                            || !style.vertical_align.eq("top"))
                     {
                         let para = super::sketch_styles::native_paragraph_style(style, n.font_size);
                         text_style["encodedAttributes"]["paragraphStyle"] = Value::Object(para);
@@ -4932,7 +4938,8 @@ pub(super) fn export_prepared_layer(
                             && action.transition_should_smart_animate != Some(false))
                             || (action.kind == "back"
                                 && (action.transition_should_smart_animate == Some(true)
-                                    || (action.transition_should_smart_animate != Some(false)
+                                    || (action.transition_should_smart_animate
+                                        != Some(false)
                                         && (action.duration_ms > 0
                                             || action.easing_curve.is_some())))) =>
                             5,
@@ -5202,7 +5209,9 @@ pub(super) fn export_prepared_layer(
         if n.sketch_layer_style_overridden {
             user_info.insert("sketchLayerStyleOverridden".into(), json!(true));
         }
-        if n.sketch_text_style_overridden { user_info.insert("sketchTextStyleOverridden".into(), json!(true)); }
+        if n.sketch_text_style_overridden {
+            user_info.insert("sketchTextStyleOverridden".into(), json!(true));
+        }
         // Admission scales shapePath points only when this marker is set.
         // Native Sketch ignores the namespace; the coordinates themselves are
         // already frame-normalized strings.
@@ -6821,7 +6830,11 @@ fn encode_sketch(
                     object
                 }
                 "text" => super::sketch_styles::export_sketch_shared_text_style(
-                    doc, style_id, shared, system, &mut images,
+                    doc,
+                    style_id,
+                    shared,
+                    system,
+                    &mut images,
                 )?,
                 _ => continue,
             };

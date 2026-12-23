@@ -1,5 +1,4 @@
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom, installTestGlobals } from '../test-dom'
 import { zipSync, strToU8 } from 'fflate'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -14,15 +13,12 @@ import { openPlugin, parsePluginManifest } from './rich-host'
 
 let root: Root
 let mount: HTMLDivElement
-let dom: JSDOM
+let dom: ReturnType<typeof installDom>
 const editors: Editor[] = []
 
 beforeEach(async () => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Element', 'Event', 'KeyboardEvent', 'MouseEvent']) {
-    vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name as 'document'])
-  }
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Element', 'Event', 'KeyboardEvent', 'MouseEvent'])
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
   interfacePreference.set({ locale: 'en', uiMode: 'figma' })
   mount = document.createElement('div')
   document.body.append(mount)
@@ -73,6 +69,7 @@ test('catalog installed items expose an upgrade entry when catalog version chang
 })
 
 test('closing the panel or switching layout cancels an unanswered plugin prompt and clears running state', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
   const editor = new (await import('../engine')).Editor(blank('Prompt cancel layout'))
   editors.push(editor)
   const manifest = {
@@ -99,7 +96,7 @@ test('closing the panel or switching layout cancels an unanswered plugin prompt 
   await act(async () => { root.render(<PluginPanel editor={editor} open={false} onClose={() => {}} />) })
   await vi.waitFor(() => {
     expect(document.querySelector('[data-testid="plugin-input-prompt"]')).toBeNull()
-    expect(document.querySelector<HTMLButtonElement>('[data-testid="plugin-archive"]') === null || true).toBe(true)
+    expect(document.querySelector('[data-testid="plugin-archive"]')).toBeNull()
   })
   // Reopening must not retain a stuck running state.
   await act(async () => { root.render(<PluginPanel editor={editor} open onClose={() => {}} />) })

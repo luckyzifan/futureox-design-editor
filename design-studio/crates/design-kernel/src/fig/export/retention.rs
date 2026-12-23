@@ -213,7 +213,9 @@ impl FigExporter<'_> {
             let mut values = Vec::with_capacity(node.text_runs.len() + 1);
             values.push(Some(style.weight));
             values.extend(node.text_runs.iter().map(|run| run.weight));
-            self.retention.text_weights.insert(node_key.to_owned(), values);
+            self.retention
+                .text_weights
+                .insert(node_key.to_owned(), values);
         } else {
             self.note_fidelity("text-weight-retention-truncated");
         }
@@ -221,8 +223,7 @@ impl FigExporter<'_> {
 
     pub(super) fn retain_effect_flags(&mut self, gid: (u32, u32), effects: &[Effect]) {
         for (index, effect) in effects.iter().enumerate() {
-            let sketch_shadow =
-                effect.kind == "shadow" && effect.show_shadow_behind_node.is_none();
+            let sketch_shadow = effect.kind == "shadow" && effect.show_shadow_behind_node.is_none();
             if !(effect.sketch_backdrop
                 || effect.shadow_knockout
                 || effect.sketch_shadow_offset

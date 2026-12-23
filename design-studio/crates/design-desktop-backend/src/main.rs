@@ -13,7 +13,10 @@ use futureox_design_foundation::multi_call::{self, Role};
 
 fn report_failure(role: &str, code: &str) {
     // Diagnostics stay opt-in and content-free; never echo OS error text.
-    if matches!(std::env::var("CORE_DESKTOP_DIAGNOSTICS").as_deref(), Ok("1")) {
+    if matches!(
+        std::env::var("CORE_DESKTOP_DIAGNOSTICS").as_deref(),
+        Ok("1")
+    ) {
         eprintln!("Desktop backend: {role} {code}");
     }
 }

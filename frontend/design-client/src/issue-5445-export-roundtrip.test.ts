@@ -1,3 +1,4 @@
+import { installTestGlobals } from './test-dom'
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { decodePngRgba } from './animation-export'
@@ -297,7 +298,7 @@ class ExportCpuWorker {
 }
 
 test('#5445 all-assets batch exports Slice presets with their sampled page content, not a blank slice', async () => {
-  vi.stubGlobal('Worker', ExportCpuWorker)
+  installTestGlobals({ Worker: ExportCpuWorker })
   try {
     const doc = blank('Slice batch')
     doc.schemaVersion = 10

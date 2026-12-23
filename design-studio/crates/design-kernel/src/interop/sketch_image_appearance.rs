@@ -39,7 +39,7 @@ fn integer_size(node: &Node) -> std::result::Result<[u32; 2], &'static str> {
 
 fn requires_bake(paint: &Paint) -> bool {
     paint.kind == "image"
-        && (paint.adjust.is_some()
+        && (paint.adjust.is_some_and(|adjust| !adjust.is_identity())
             || paint
                 .transform
                 .is_some_and(|transform| transform != Transform::default()))
@@ -59,15 +59,21 @@ fn bake_image(
     let mut sample_paint = paint.clone();
     sample_paint.opacity = 1.;
     let mut sampler = Sampler::new(&sample_paint, node, Transform::default(), rect, images)
-        .map_err(|reason| appearance_refusal(&format!("image fill cannot be sampled ({reason})")))?;
+        .map_err(|reason| {
+            appearance_refusal(&format!("image fill cannot be sampled ({reason})"))
+        })?;
     // The analytic renderer samples with its floating-point bilinear path
     // (`!compatible`); match it so baked pixels agree exactly on crops and
     // rotations instead of drifting by a few f32 rounding cases.
     sampler
         .prepare_sampled(&sample_paint, rect, true)
-        .map_err(|reason| appearance_refusal(&format!("image fill cannot be sampled ({reason})")))?;
+        .map_err(|reason| {
+            appearance_refusal(&format!("image fill cannot be sampled ({reason})"))
+        })?;
     let mut surface = Surface::new(rect).map_err(|reason| {
-        appearance_refusal(&format!("image fill surface cannot be allocated ({reason})"))
+        appearance_refusal(&format!(
+            "image fill surface cannot be allocated ({reason})"
+        ))
     })?;
     for y in 0..height {
         for x in 0..width {

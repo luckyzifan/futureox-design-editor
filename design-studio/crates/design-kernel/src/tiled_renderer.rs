@@ -1218,9 +1218,9 @@ impl TiledRenderer {
                 };
                 let resident = level.is_some_and(|level| level.tile(&address).is_some());
                 let consecutive = level.is_some_and(|level| {
-                    level
-                        .tile(&address)
-                        .is_some_and(|entry| entry.content_revision.checked_add(1) == Some(revision))
+                    level.tile(&address).is_some_and(|entry| {
+                        entry.content_revision.checked_add(1) == Some(revision)
+                    })
                 });
                 let mut band_paint = false;
                 let paint: Option<Option<(u32, u32, u32, u32)>> = match (damage, band) {

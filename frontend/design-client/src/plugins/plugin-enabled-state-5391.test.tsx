@@ -67,7 +67,11 @@ test('actual desktop IPC host and mounted manager disable, reject launch, reenab
     await click('Disable')
     await vi.waitFor(() => expect(button('Enable')).toBeTruthy())
     expect(button('Run')?.disabled).toBe(true)
-    expect(button('Remove')?.disabled).toBe(false)
+    await vi.waitFor(() => {
+      const remove = mount.querySelector<HTMLButtonElement>('[data-testid="plugin-remove-qa.5391.ui"]')
+      expect(remove?.disabled).toBe(false)
+      expect(button('Run')?.disabled).toBe(true)
+    })
     expect(reads).toBe(0)
     const list = (await request('plugins-list')).plugins
     expect(acceptedDeclaredPlugins(list)).toHaveLength(0)
@@ -76,6 +80,10 @@ test('actual desktop IPC host and mounted manager disable, reject launch, reenab
     await vi.waitFor(() => expect(mount.querySelector('[role="alert"]')?.textContent).toContain('disabled'))
     expect(reads).toBe(0)
     await act(async () => { interfacePreference.set({ uiMode: 'sketch' }); root.render(<PluginPanel editor={editor} desktop={desktop} onClose={() => {}} />) })
+    // A disabled Figma plugin stays out of the Sketch catalog.
+    await vi.waitFor(() => expect(button('Enable')).toBeUndefined())
+    expect(button('Run')).toBeUndefined()
+    await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
     await vi.waitFor(() => expect(button('Enable')).toBeTruthy())
     expect(button('Run')?.disabled).toBe(true)
     await click('Enable')
@@ -84,6 +92,8 @@ test('actual desktop IPC host and mounted manager disable, reject launch, reenab
     await click('Run')
     await vi.waitFor(() => expect(mount.querySelector('[role="status"]')?.textContent).toContain('enabled and executed'))
     expect(reads).toBe(1)
+    await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
+    expect(button('Run')).toBeUndefined()
     // Real upstream Sketch Hello World built package: disable before launch,
     // then re-enable and assert its actual document edit (not only loading).
     selected = fileURLToPath(new URL('../../../../testing/fixtures/regression/plugin-compat-20261219/sketch/hello-world/plugin.sketchplugin', import.meta.url))

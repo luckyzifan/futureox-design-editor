@@ -1,3 +1,4 @@
+import { useCreationSeeds } from './use-creation-seeds'
 import type { CanvasProps } from './canvas-props'
 import { createCanvasEdgeAutoScroll, edgeAutoScrollDelta, EDGE_SCROLL_DRAG_KINDS, panCameraByDelta } from './canvas-edge-autoscroll'
 import { removePrototypeCanvasAction } from './prototype'
@@ -1143,50 +1144,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!parent || parent.kind === 'section')
       sketchSizes.current[frame.graphic ? 'graphic' : 'frame'] = { width: frame.width, height: frame.height }
   }, [editor, editor.sessionGeneration, uiMode, state.doc, state.selection])
-  const lastPrimitive = useRef<{ session: number; polygon?: Pick<DesignNode, 'id' | 'points' | 'innerRadius'>;
-    star?: Pick<DesignNode, 'id' | 'points' | 'innerRadius'> } | null>(null)
-  const rememberCreatedPrimitive = (created: DesignNode) => {
-    if (interfacePreference.getSnapshot().uiMode !== 'figma' || (created.kind !== 'polygon' && created.kind !== 'star')) return
-    const session = editor.sessionGeneration
-    if (lastPrimitive.current?.session !== session) lastPrimitive.current = { session }
-    const { id, points, innerRadius } = created
-    lastPrimitive.current[created.kind] = { id, points, innerRadius }
-  }
-  const seedForTool = (kind: ShapeCreationKind | 'graphic') => {
-    const seed = createShapeSeed(kind)
-    if (uiMode === 'figma' && (kind === 'frame' || kind === 'section')) seed.blend = 'pass-through'
-    if (kind === 'section' && uiMode === 'sketch') {
-      seed.fills = []
-      seed.name = locale === 'en' ? 'Section' : '分区'
-    }
-    if (kind === 'rectangle' && interfacePreference.getSnapshot().uiMode === 'sketch' && isSketchRoundedRectangleMode(editor)) {
-      seed.radii = [8, 8, 8, 8]
-      seed.name = locale === 'en' ? 'Rounded Rectangle' : '圆角矩形'
-    }
-    // The Sketch Triangle preset rides on the polygon tool; the shape itself
-    // still comes from the same drag gesture as every other shape tool.
-    if (kind === 'polygon' && interfacePreference.getSnapshot().uiMode === 'sketch' && isSketchTriangleMode(editor)) {
-      seed.points = 3
-      seed.name = locale === 'en' ? 'Triangle' : '三角形'
-    }
-    if (kind === 'text' && interfacePreference.getSnapshot().uiMode === 'figma') {
-      seed.fontSize = 12
-      seed.fills[0].color = '#000000'
-      seed.textStyle = { ...defaultTextStyle(), lineHeightAuto: true }
-    }
-    const remembered = lastPrimitive.current
-    if (interfacePreference.getSnapshot().uiMode === 'figma' && remembered?.session === editor.sessionGeneration &&
-        (kind === 'polygon' || kind === 'star')) {
-      const previous = remembered[kind]
-      if (previous) {
-        const node = editor.state.doc.nodes[previous.id]
-        const settings = node?.kind === kind ? node : previous
-        seed.points = settings.points
-        if (kind === 'star') seed.innerRadius = settings.innerRadius
-      }
-    }
-    return seed
-  }
+  const { lastPrimitive, rememberCreatedPrimitive, seedForTool } = useCreationSeeds(editor, uiMode, locale)
   const drawingPreview = pencilPreview || shapePreview
   useLayoutEffect(() => {
     if (!heldCreation) return

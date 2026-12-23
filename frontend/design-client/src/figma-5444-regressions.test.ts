@@ -81,7 +81,7 @@ test('multi-frame local flip updates repeat pivots with the transformed node', (
   const frameA = node('frame', 0, 0, 200, 120)
   const frameB = node('frame', 300, 0, 200, 120)
   const rect = node('rectangle', 20, 20, 60, 40)
-  rect.repeat = { enabled: true, count: 3, mode: 'linear', axis: 'x', step: 10, translation: { x: 30, y: 0 }, rotation: 0, scale: { x: 1, y: 1 }, pivot: { x: 0.25, y: 0.5 } }
+  rect.repeat = { count: 3, translation: { x: 30, y: 0 }, rotation: 0, scale: { x: 1, y: 1 }, pivot: { x: 0.25, y: 0.5 } }
   const other = node('rectangle', 20, 20, 60, 40)
   frameA.children = [rect.id]
   frameB.children = [other.id]

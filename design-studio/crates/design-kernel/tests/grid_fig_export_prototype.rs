@@ -380,7 +380,8 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
                 variant_values: BTreeMap::new(),
                 default_value: json!("Submit"),
             },
-        )]).into(),
+        )])
+        .into(),
         ..Default::default()
     }));
     let mut comp_label = sample_node("comp-label-node", "text");

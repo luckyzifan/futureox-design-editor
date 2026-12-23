@@ -399,7 +399,7 @@ function fetchPublicHttps(request, address, family, signal, open, { requireCors 
   })
 }
 
-export function createPluginUiNetwork(domains, { lookup = systemLookup, request = httpsRequest, maxRedirects = 3 } = {}) {
+export function createPluginUiNetwork(domains, { allowWrites = false, lookup = systemLookup, request = httpsRequest, maxRedirects = 3 } = {}) {
   const patterns = allowedPatterns(domains)
   const hasWildcard = hasWildcardAllowedDomain(domains)
   const owner = new AbortController()
@@ -411,6 +411,8 @@ export function createPluginUiNetwork(domains, { lookup = systemLookup, request 
       if (owner.signal.aborted || pending >= 4 || used >= 32) throw denial()
       used += 1
       const initial = checkedUiRequest(input, patterns, MAX_BODY_BYTES, { hasWildcard })
+      // A UI manifest can restrict origins. Only the desktop host can enable writes.
+      if (allowWrites !== true && initial.method !== 'GET' && initial.method !== 'HEAD') throw denial()
       pending += 1
       try {
         const signal = AbortSignal.any([owner.signal, AbortSignal.timeout(5000)])

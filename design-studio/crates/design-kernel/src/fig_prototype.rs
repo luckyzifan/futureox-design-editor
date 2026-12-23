@@ -323,7 +323,10 @@ pub(crate) fn install_fig_prototype_overrides(
             continue;
         };
         for (path, fields) in &instance.overrides {
-            let Some(raw) = fields.get("prototypeInteractions").and_then(Value::as_array) else {
+            let Some(raw) = fields
+                .get("prototypeInteractions")
+                .and_then(Value::as_array)
+            else {
                 continue;
             };
             let source_node_id = if path == "$root" {
@@ -1093,8 +1096,10 @@ fn playable_action(
                                     * 255.)
                                     .round() as u8
                             };
-                            background_color = Some(format!("#{:02x}{:02x}{:02x}", ch("r"), ch("g"), ch("b")));
-                            background_opacity = c.get("a").and_then(Value::as_f64).map(|a| a.clamp(0., 1.));
+                            background_color =
+                                Some(format!("#{:02x}{:02x}{:02x}", ch("r"), ch("g"), ch("b")));
+                            background_opacity =
+                                c.get("a").and_then(Value::as_f64).map(|a| a.clamp(0., 1.));
                         }
                     }
                     _ => {}
@@ -1815,11 +1820,7 @@ fn easing_curve(kind: &str) -> Option<&'static str> {
 
 fn fig_float_text(value: f64) -> String {
     let f = value as f32;
-    if f == 0. {
-        "0".into()
-    } else {
-        format!("{f}")
-    }
+    if f == 0. { "0".into() } else { format!("{f}") }
 }
 
 fn easing_curve_for_source(kind: &str, source: &Value) -> Option<String> {
@@ -2088,7 +2089,10 @@ pub(crate) fn read_canvas_prototype_device(raw: &Value) -> Option<Value> {
 }
 
 fn device_preset_from_figma(device: &Value) -> Option<&'static str> {
-    let kind = device.get("type").and_then(Value::as_str).unwrap_or("PRESET");
+    let kind = device
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("PRESET");
     if matches!(kind, "NONE" | "PRESENTATION") {
         return None;
     }
@@ -2101,14 +2105,23 @@ fn device_preset_from_figma(device: &Value) -> Option<&'static str> {
         return Some("apple-watch-ultra");
     }
     if identifier.contains("IPAD") {
-        return Some(if identifier.contains("13") || identifier.contains("12_9") || identifier.contains("12.9") {
-            "ipad-pro-13"
-        } else {
-            "ipad-pro-11"
-        });
+        return Some(
+            if identifier.contains("13")
+                || identifier.contains("12_9")
+                || identifier.contains("12.9")
+            {
+                "ipad-pro-13"
+            } else {
+                "ipad-pro-11"
+            },
+        );
     }
     if identifier.contains("MACBOOK") {
-        return Some(if identifier.contains("16") { "macbook-pro-16" } else { "macbook-pro-14" });
+        return Some(if identifier.contains("16") {
+            "macbook-pro-16"
+        } else {
+            "macbook-pro-14"
+        });
     }
     if identifier.contains("PIXEL") {
         return Some("pixel-9");
@@ -2117,13 +2130,20 @@ fn device_preset_from_figma(device: &Value) -> Option<&'static str> {
         return Some("galaxy-s25");
     }
     if identifier.contains("DESKTOP") || identifier.contains("BROWSER") {
-        return Some(if identifier.contains("1920") { "desktop-1920" } else { "desktop-1440" });
+        return Some(if identifier.contains("1920") {
+            "desktop-1920"
+        } else {
+            "desktop-1440"
+        });
     }
     if identifier.contains("IPHONE") {
         if identifier.contains("_SE") {
             return Some("iphone-se");
         }
-        if identifier.contains("PRO_MAX") || identifier.contains("PROMAX") || identifier.contains("PLUS") {
+        if identifier.contains("PRO_MAX")
+            || identifier.contains("PROMAX")
+            || identifier.contains("PLUS")
+        {
             return Some("iphone-16-pro-max");
         }
         if identifier.contains("PRO") {
@@ -2141,7 +2161,11 @@ fn device_preset_from_figma(device: &Value) -> Option<&'static str> {
     if (400. ..=460.).contains(&short) && long >= 900. {
         Some("iphone-16-pro-max")
     } else if (360. ..=400.).contains(&short) && (780. ..=900.).contains(&long) {
-        Some(if short <= 380. { "iphone-se" } else { "iphone-16-pro" })
+        Some(if short <= 380. {
+            "iphone-se"
+        } else {
+            "iphone-16-pro"
+        })
     } else if (800. ..=860.).contains(&short) && long >= 1150. {
         Some("ipad-pro-11")
     } else if (1000. ..=1060.).contains(&short) && long >= 1300. {

@@ -195,7 +195,8 @@ fn synthetic_explicit_export_is_pixel_exact_and_other_adjust_guards_stay_closed(
     transformed.validate().unwrap();
     let transformed_before = transformed.clone();
     let expected = render(&transformed, 64, 52);
-    let (bytes, diagnostics) = interop::export_sketch_preserve_image_appearance(&transformed).unwrap();
+    let (bytes, diagnostics) =
+        interop::export_sketch_preserve_image_appearance(&transformed).unwrap();
     assert_eq!(diagnostics.len(), 1);
     let reopened = interop::import_sketch(&bytes).unwrap();
     let reopened = minimal_document(&reopened, "n");
@@ -210,7 +211,8 @@ fn synthetic_explicit_export_is_pixel_exact_and_other_adjust_guards_stay_closed(
     carried_only.validate().unwrap();
     let carried_before = carried_only.clone();
     let expected = render(&carried_only, 64, 52);
-    let (bytes, diagnostics) = interop::export_sketch_preserve_image_appearance(&carried_only).unwrap();
+    let (bytes, diagnostics) =
+        interop::export_sketch_preserve_image_appearance(&carried_only).unwrap();
     assert_eq!(diagnostics.len(), 1);
     let reopened = interop::import_sketch(&bytes).unwrap();
     let reopened = minimal_document(&reopened, "n");
@@ -555,11 +557,8 @@ fn sketch_report_notices_dynamic_stroke_and_whiteboard_metadata() {
         "{:?}",
         reopened.warnings
     );
-    let (_, _, baked_notes) = interop::export_sketch_baked_report(
-        &doc,
-        interop::SketchExportOptions::default(),
-    )
-    .unwrap();
+    let (_, _, baked_notes) =
+        interop::export_sketch_baked_report(&doc, interop::SketchExportOptions::default()).unwrap();
     assert!(
         baked_notes.contains(&"Sketch: dynamic-stroke-settings-omitted".to_string()),
         "{baked_notes:?}"

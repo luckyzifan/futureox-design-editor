@@ -196,7 +196,9 @@ export function createDesktopPluginHost({
         pluginStorage.clear()
       }
       if (denied(activeUiPluginId)) { activeUiGrant = null; activeUiPluginId = null; pluginUi?.close() }
-      for (const session of nativeSessions.values()) if (denied(session.pluginId)) session.controller.abort()
+      for (const session of nativeSessions.values()) if (denied(session.pluginId)) {
+        session.controller.abort('disabled')
+      }
       if (scanOk) {
         const activeScopes = next.map(plugin => {
           try { return pluginDirectoryHost().storageScope(plugin.grant) } catch { return null }
@@ -541,7 +543,12 @@ export function createDesktopPluginHost({
       })
       return { status: 'ok', ...result }
     } catch (error) {
-      if (error?.code === 'NATIVE_CANCELLED') return { status: 'cancelled' }
+      if (error?.code === 'NATIVE_CANCELLED') {
+        if (controller.signal.reason === 'disabled') {
+          throw Object.assign(new Error('Native plugin stopped'), { code: 'NATIVE_PLUGIN_FAILED' })
+        }
+        return { status: 'cancelled' }
+      }
       throw error
     } finally {
       for (const pending of session.pending.values()) {

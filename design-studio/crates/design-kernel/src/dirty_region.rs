@@ -1110,14 +1110,15 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
                         && dirty[1] + dirty[3] >= read[1]
                 }) {
                     let node = doc.nodes.get(*blur_id)?;
-                    let hits = backdrop::affected_outputs(doc, node, *read, seeds.as_deref(), || {
-                        let chain: Vec<_> = parents.ancestors(blur_id).collect();
-                        let mut m = Transform::default();
-                        for id in chain.into_iter().rev() {
-                            m = m.concat(doc.nodes.get(id)?.transform);
-                        }
-                        Some(m.concat(node.transform))
-                    })?;
+                    let hits =
+                        backdrop::affected_outputs(doc, node, *read, seeds.as_deref(), || {
+                            let chain: Vec<_> = parents.ancestors(blur_id).collect();
+                            let mut m = Transform::default();
+                            for id in chain.into_iter().rev() {
+                                m = m.concat(doc.nodes.get(id)?.transform);
+                            }
+                            Some(m.concat(node.transform))
+                        })?;
                     for hit in hits {
                         push_rect(&mut rects, &mut union, hit);
                     }
@@ -1169,7 +1170,11 @@ fn backdrop_reads_edited_scope(
     let mut root = backdrop;
     let scope = loop {
         if let Some(parent) = parents.get(root).copied() {
-            if doc.nodes.get(parent).is_none_or(|n| !doc.node_passes_backdrop(n)) {
+            if doc
+                .nodes
+                .get(parent)
+                .is_none_or(|n| !doc.node_passes_backdrop(n))
+            {
                 break Some(parent);
             }
             root = parent;
@@ -3061,31 +3066,8 @@ pub(crate) fn clipped_translation_damage(
     clipped_root_patch_damage(doc, rects, ids, fonts, Some(true))
 }
 
-/// Ops that can move siblings inside an autolayout parent.
-fn relayouts_siblings(op: &Op) -> bool {
-    matches!(
-        op,
-        Op::ApplyFacet { .. } | Op::ClearFacet { .. } | Op::Resize { .. }
-    )
-}
-
-fn op_targets(op: &Op) -> Vec<&str> {
-    match op {
-        Op::SetName { .. } => Vec::new(), // names do not rasterize
-        Op::SetVisible { id, .. }
-        | Op::SetOpacity { id, .. }
-        | Op::SetTransform { id, .. }
-        | Op::Resize { id, .. }
-        | Op::ApplyFacet { id, .. }
-        | Op::ClearFacet { id, .. } => vec![id],
-        Op::InsertNode { node, .. } => vec![node.id.as_str()],
-        Op::RemoveNode { id } => vec![id],
-        Op::ReorderChild { parent, .. } => vec![parent],
-        // Same footprint as the node itself. Parent lists are not rewritten,
-        // so this is not a structural reorder of siblings.
-        Op::UpdateNodeContent { id, .. } => vec![id],
-    }
-}
+mod operation_targets;
+use operation_targets::{op_targets, relayouts_siblings};
 
 /// Derive the dirty region for applying `ops` to `before`, producing `after`.
 ///

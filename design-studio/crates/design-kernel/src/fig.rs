@@ -278,8 +278,8 @@ pub(crate) use paints_and_typography::{
 mod rich_text_and_grids;
 use rich_text_and_grids::*;
 pub(crate) use rich_text_and_grids::{apply_fig_text_lists, styled_text_runs};
-mod retention;
 mod canvas_assembly;
+mod retention;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use canvas_assembly::import_fig_native_files;
 use canvas_assembly::*;
@@ -3878,9 +3878,7 @@ impl FigImporter<'_> {
         if has_sizing {
             node.sizing = Some(sizing);
         }
-        if bounded_auto_width
-            && let Some(style) = node.text_style.as_deref_mut()
-        {
+        if bounded_auto_width && let Some(style) = node.text_style.as_deref_mut() {
             // Figma auto-width text with a finite max width wraps at that
             // bound; the textAutoResize enum alone cannot express both.
             style.wrap = true;
@@ -3918,8 +3916,8 @@ impl FigImporter<'_> {
     }
 }
 #[cfg(test)]
-#[path = "../tests/unit/fig.rs"]
-mod tests;
-#[cfg(test)]
 #[path = "../tests/unit/fig_issues_5432.rs"]
 mod issue_5432_tests;
+#[cfg(test)]
+#[path = "../tests/unit/fig.rs"]
+mod tests;

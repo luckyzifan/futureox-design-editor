@@ -3,11 +3,7 @@ use super::{
     cached_subtree_bounds, subtree_retemplates, union_box,
 };
 
-fn world_matrix(
-    doc: &Document,
-    parents: &BTreeMap<&str, &str>,
-    id: &str,
-) -> Option<Transform> {
+fn world_matrix(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) -> Option<Transform> {
     let mut chain = Vec::new();
     let mut cursor = id;
     for _ in 0..doc.nodes.len().saturating_add(1) {
@@ -112,7 +108,8 @@ pub(super) fn paint_backdrop_read(
     let Some(node) = doc.nodes.get(id) else {
         return false;
     };
-    let Some(hits) = affected_outputs(doc, node, output, seeds, || world_matrix(doc, parents, id)) else {
+    let Some(hits) = affected_outputs(doc, node, output, seeds, || world_matrix(doc, parents, id))
+    else {
         return false;
     };
     for hit in hits {

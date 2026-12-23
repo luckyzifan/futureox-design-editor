@@ -1764,7 +1764,6 @@ fn nested_sketch_mask_rotation_repaints_the_owner_and_keeps_a_far_sibling() {
     assert_eq!(presented.rgba, fresh.render(&options).unwrap());
 }
 
-
 #[test]
 fn rotated_sharp_star_shadow_spread_damage_covers_miter_tips_on_rotate_and_undo() {
     let doc: Document = serde_json::from_value(json!({
@@ -1810,7 +1809,11 @@ fn rotated_sharp_star_shadow_spread_damage_covers_miter_tips_on_rotate_and_undo(
     .unwrap();
     let assert_inside = |before: &[u8], after: &[u8], rects: &[[f64; 4]]| {
         let mut changed = 0;
-        for (i, (a, b)) in before.chunks_exact(4).zip(after.chunks_exact(4)).enumerate() {
+        for (i, (a, b)) in before
+            .chunks_exact(4)
+            .zip(after.chunks_exact(4))
+            .enumerate()
+        {
             if a == b {
                 continue;
             }
