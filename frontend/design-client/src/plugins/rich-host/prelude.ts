@@ -394,6 +394,12 @@ const CORNER_TYPES = {
   POLYGON: 1, RECTANGLE: 1, STAR: 1, VECTOR: 1,
 }
 const CLIPS_TYPES = { FRAME: 1, COMPONENT: 1, COMPONENT_SET: 1, INSTANCE: 1 }
+const AUTO_LAYOUT_MEMBERS = new Set([
+  'layoutMode', 'layoutWrap', 'primaryAxisSizingMode', 'counterAxisSizingMode',
+  'primaryAxisAlignItems', 'counterAxisAlignItems', 'counterAxisAlignContent',
+  'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'itemSpacing',
+  'counterAxisSpacing', 'itemReverseZIndex', 'strokesIncludedInLayout',
+])
 const CONTAINER_TYPES = {
   FRAME: 1, GROUP: 1, SECTION: 1, COMPONENT: 1, COMPONENT_SET: 1, INSTANCE: 1, BOOLEAN_OPERATION: 1,
 }
@@ -552,6 +558,12 @@ function wrap(id) {
       if (key === 'clipsContent') {
         const snap = read(id)
         return Boolean(CLIPS_TYPES[snap.type]) && typeof snap.clipsContent === 'boolean'
+      }
+      // AutoLayoutMixin is present on container scene nodes even when mode is NONE.
+      // Other snapshot kinds have default layout values, which are not mixin members.
+      if (AUTO_LAYOUT_MEMBERS.has(key)) {
+        const snap = read(id)
+        return Boolean(CLIPS_TYPES[snap.type]) && Object.prototype.hasOwnProperty.call(snap, key)
       }
       // rotation is part of Figma's LayoutMixin for these exposed scene types
       // (not SectionNode). Libraries use membership to avoid temporary grouping.
