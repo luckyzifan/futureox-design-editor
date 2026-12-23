@@ -1,5 +1,6 @@
 import { usePropertyText, propertyLayerCount, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { lockedInHierarchy } from './geometry'
+import { figmaPositionOffset, sketchFrameDistance } from './sketch-frame-distance'
 import { FontManagementPanel } from './FontManagementPanel'
 import { FigmaFontPicker, useHostLocalFonts, type ResolvedFontSelection } from './FigmaFontPicker'
 import { FontFaceOptions } from './FontFaceOptions'
@@ -217,13 +218,25 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       pruneInvalidIndexedBindings(node)
     }, label)
   }
+  // Use the same frame coordinates as the single-selection inspector.
+  // A batch may contain layers under different translated groups.
+  const positionOffset = (node: DesignNode, field: SelectionMetric, doc: typeof baseDoc, units: ReturnType<PropertyUnitReader> | undefined) => {
+    if (!units || (field !== 'x' && field !== 'y')) return 0
+    const map = doc === geometryDocument ? parents : editor.parentMap(doc)
+    const distance = sketch ? sketchFrameDistance(doc, node.id, map) : undefined
+    const offset = sketch
+      ? (field === 'x' ? distance?.offsetX : distance?.offsetY) ?? 0
+      : figmaPositionOffset(doc, node.id, map)[field]
+    return offset * (field === 'x' ? units.parentX : units.parentY)
+  }
   const metric = (field: SelectionMetric, input: number | string) => update('修改所选图层属性', (node, units) => {
     const resolved = field === 'rotation' || field === 'opacity' ? undefined : units(node.id)
+    const offset = positionOffset(node, field, editor.state.doc, resolved)
     const base = field === 'rotation'
       ? panelRotationDegrees(node.transform, uiMode, node.id)
-      : selectionMetric(node, field, editor.state.doc, resolved)
+      : selectionMetric(node, field, editor.state.doc, resolved) + offset
     const value = typeof input === 'string' ? propertyExpression(input, base, field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length') : input
-    if (field === 'x' || field === 'y') setNodePosition(node, field, value, editor.state.doc, resolved)
+    if (field === 'x' || field === 'y') setNodePosition(node, field, value - offset, editor.state.doc, resolved)
     else if (field === 'rotation') anglePivot
       ? rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForPanelAngle(value, uiMode), anglePivot, editor.parentMap())
       : rotateNode(node, nodeDegreesForPanelAngle(value, uiMode), selectionLocalBounds(editor.state.doc, node.id))
@@ -282,7 +295,8 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       const liveValue = liveOn ? live.textById[node.id] : undefined
       if (liveValue !== undefined) return Number(liveValue)
       if (rotation) return panelRotationDegrees(node.transform, uiMode, node.id)
-      return selectionMetric(node, field, geometryDocument, opacity ? undefined : readUnits(node.id))
+      const units = opacity ? undefined : readUnits(node.id)
+      return selectionMetric(node, field, geometryDocument, units) + positionOffset(node, field, geometryDocument, units)
     })
     const shared = rotation ? commonValue(values.map(value => Number(formatAngleDegrees(value)))) : commonValue(values)
     const shortCaption = rotation ? '∠' : opacity && !sketch ? '◐' : undefined

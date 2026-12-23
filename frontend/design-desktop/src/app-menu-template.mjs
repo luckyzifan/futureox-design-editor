@@ -134,7 +134,7 @@ export function buildApplicationMenuTemplate({
         { label: 'Duplicate document', accelerator: interfaceMode === 'sketch' ? 'CmdOrCtrl+Shift+S' : undefined,
           click: () => sendCommand('duplicate-document') },
         { label: 'Revert to Saved', click: () => sendCommand('revert') },
-        { label: 'Export design copy (.fd)…', accelerator: interfaceMode === 'sketch' ? 'CmdOrCtrl+Alt+Shift+S' : 'CmdOrCtrl+Shift+S', click: () => sendCommand('saveAs') },
+        { label: 'Export design copy (.fd)…', ...(interfaceMode === 'sketch' ? {} : { accelerator: 'CmdOrCtrl+Shift+S' }), click: () => sendCommand('saveAs') },
         { label: 'Export…', accelerator: 'CmdOrCtrl+Shift+E', registerAccelerator: false, click: () => sendCommand('export-all-assets') },
         { label: 'Export Frames to PDF…', click: () => sendCommand('export-frames-pdf') },
         { label: 'Export PNG @2x', click: () => sendCommand('export-png') },

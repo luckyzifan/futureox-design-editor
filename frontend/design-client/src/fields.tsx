@@ -4,6 +4,7 @@ import { isRelativeNumericExpression, propertyExpression, propertyUnit, type Num
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { PendingEditContext } from './pending-edit-context'
 import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
+import { modalOwnsKeyboard } from './modal-keyboard'
 import { nudgePreference } from './nudge-preference'
 import { shortcutPlatform } from './shortcut-profiles'
 
@@ -471,6 +472,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   const commit = useRef(finish); commit.current = finish
   useEffect(() => editor ? registerPendingEdit(editor, {
     dirty: () => dirty.current || composing.current,
+    ownsTarget: target => target === input.current,
     commit: () => commit.current(),
   }) : undefined, [editor])
   const shown = (next: number) => formatRef.current
@@ -518,7 +520,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       }}
       onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopScrub(true) } }}
     >{shownCaption}{shownUnit && <small title={shownUnit}>＊</small>}</span>
-    <input ref={input} data-testid={testId} disabled={disabled} placeholder={placeholder} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}${locale === 'en' ? '; ' : '；'}${shownUnit}` : String(value)} defaultValue={displayText ?? shown(value)}
+    <input ref={input} data-document-number={editor ? '' : undefined} data-testid={testId} disabled={disabled} placeholder={placeholder} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}${locale === 'en' ? '; ' : '；'}${shownUnit}` : String(value)} defaultValue={displayText ?? shown(value)}
       onFocus={(e) => { diagnostic.event(InputPhase.focus); if (!dirty.current) e.currentTarget.select() }}
       onPointerDown={event => {
         if (event.button !== 0 || !event.isPrimary) return
@@ -533,6 +535,14 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       onBlur={() => { diagnostic.event(InputPhase.blur); finish() }}
       onKeyDown={(e) => {
         if (composing.current || e.nativeEvent.isComposing) return
+        if (editor && !dirty.current && !e.altKey && e.ctrlKey !== e.metaKey && e.key.toLowerCase() === 'z' &&
+            !modalOwnsKeyboard(e.currentTarget) && !editor.interactionActive && !editor.state.busy) {
+          e.preventDefault()
+          e.stopPropagation()
+          if (e.shiftKey) editor.redo()
+          else editor.undo()
+          return
+        }
         if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
           e.preventDefault()
           const publishStep = !dirty.current

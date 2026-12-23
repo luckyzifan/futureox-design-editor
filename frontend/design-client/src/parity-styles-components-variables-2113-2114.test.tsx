@@ -131,7 +131,10 @@ describe('PR 3 (#2113): Styles, Effects, Gradient, Glass & Plus-Darker parity', 
         onChange={apply => apply(fx)}
       />,
     )
-    act(() => { host.querySelector<HTMLButtonElement>('.glass-settings-trigger')!.click() })
+    const trigger = host.querySelector<HTMLButtonElement>('.glass-settings-trigger')!
+    // JSDOM has no layout. An empty anchor represents a dismissed inspector.
+    trigger.getBoundingClientRect = () => new DOMRect(24, 24, 28, 28)
+    act(() => { trigger.click() })
     const materialSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Glass material"]')!
     expect(materialSelect).toBeTruthy()
     expect(materialSelect.value).toBe('clear')

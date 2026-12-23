@@ -234,6 +234,8 @@ test('set-tool-eyedropper: actual Canvas bounded published-pixel read applies co
   await act(async () => key('Escape')); unchanged(before)
   await act(async () => { await dispatchEditorCommand(editor, 'set-tool-eyedropper') })
   await act(async () => { pointer('pointerdown', 150, 150); for (let i = 0; i < 8; i++) await Promise.resolve() })
+  await act(async () => { pointer('pointerup', 150, 150) })
+  expect(editor.interactionActive).toBe(false)
   expect(editor.state.doc.nodes[n.id].fills[0].color).toBe('#123456')
   expect(editor.state.doc.nodes[n.id].transform).toEqual(before.nodes[n.id].transform)
   const after = editor.state.doc; await act(async () => editor.undo()); expect(editor.state.doc).toEqual(before); expect(editor.canUndo).toBe(false)

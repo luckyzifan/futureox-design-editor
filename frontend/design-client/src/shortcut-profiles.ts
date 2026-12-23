@@ -361,7 +361,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   const figmaDraw = layout.figmaDraw === true
   const figmaDev = layout.figmaDev === true
   const figmaMode = profile === 'figma-like' && (layout.profileExplicit || uiMode !== 'sketch')
-  const keyboardLayout = context.keyboardLayout ?? (uiMode === 'figma' ? interfacePreference.getSnapshot().figmaKeyboardLayout : 'us-qwerty')
+  const keyboardLayout = uiMode === 'sketch' ? 'us-qwerty' : context.keyboardLayout ?? (uiMode === 'figma' ? interfacePreference.getSnapshot().figmaKeyboardLayout : 'us-qwerty')
   const layoutSymbols = figmaLayoutSymbols(keyboardLayout, platform)
   // Sketch's hold-to-preview owns Backquote. Keep Toggle UI available
   // through the common chord when the UK Figma layout uses the same key.
@@ -807,6 +807,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   const resolved: ShortcutBinding[] = []
   for (const binding of bindings) {
     if (binding.command !== 'open-command-search' && binding.combo === commandBar) continue
+    if (uiMode === 'sketch' && ['set-tool-code-block', 'set-tool-annotate', 'set-tool-vector-lasso'].includes(binding.command)) continue
+    if (uiMode === 'figma' && ['set-tool-graphic', 'set-tool-hotspot'].includes(binding.command)) continue
     const layoutResolved = profile === 'figma-like' ? layoutBinding(binding, symbols) : binding
     if (!layoutResolved) continue
     const override = Object.prototype.hasOwnProperty.call(overrides, layoutResolved.command)

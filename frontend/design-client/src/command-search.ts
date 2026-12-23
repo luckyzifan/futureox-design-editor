@@ -404,7 +404,7 @@ const catalog: readonly Spec[] = [
   { command: 'sketch-prototype-tab', layout: 'sketch', zh: '切换到原型面板', en: 'Switch to Prototype Tab', group: 'view', aliases: ['prototype tab', '原型面板', '原型'] },
   { command: 'minimize-ui', layout: 'figma', zh: '最小化界面', en: 'Minimize UI', group: 'view', aliases: ['minimize ui', '最小化界面', '最小化'] },
   { command: 'toggle-ui', layout: 'figma', zh: '显示/隐藏界面', en: 'Show/Hide UI', group: 'view', aliases: ['show ui', 'hide ui', '显示/隐藏界面', '隐藏界面'] },
-  { command: 'toggle-pixel-preview', layout: 'sketch', zh: '缩放时显示像素', en: 'Show Pixels on Zoom', group: 'view', aliases: ['pixel preview', '像素预览'] },
+  { command: 'toggle-pixel-preview', zh: '缩放时显示像素', en: 'Show Pixels on Zoom', group: 'view', aliases: ['pixel preview', '像素预览'] },
   { command: 'sketch-grid-settings', layout: 'sketch', zh: '网格设置…', en: 'Grid Settings…', group: 'view', aliases: ['grid settings', '网格设置'] },
   { command: 'sketch-layout-settings', layout: 'sketch', zh: '布局设置…', en: 'Layout Settings…', group: 'view', aliases: ['layout settings', '布局设置'] },
   { command: 'toggle-overview', zh: '显示迷你地图', en: 'Show Minimap', group: 'view', aliases: ['minimap', 'overview', '迷你地图', '小地图'] },

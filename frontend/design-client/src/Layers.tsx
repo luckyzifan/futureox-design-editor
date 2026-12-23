@@ -326,6 +326,13 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => (typeof document === 'undefined' || (document.hasFocus?.() ?? true)), () => true)
   const optionStore = useMemo(createOptionActiveStore, [])
   const optionActiveRef = useRef(false)
+  // Only an Option gesture opts a layer row into native PDF drag-out.
+  // Keep the browser's drag recognizer out of ordinary pointer reordering.
+  const nativeDragRow = useRef<HTMLElement | null>(null)
+  const releaseNativeDrag = useCallback(() => {
+    nativeDragRow.current?.removeAttribute('draggable')
+    nativeDragRow.current = null
+  }, [])
   useEffect(() => {
     const update = (event: KeyboardEvent) => {
       const active = event.altKey && !event.getModifierState('AltGraph')
@@ -417,7 +424,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   // The controlled input echoes every keystroke immediately; flattening, filtering
   // and highlight matching consume the deferred value in an interruptible render.
   const deferredSearch = useDeferredValue(search)
-  const layerQuery = deferredSearch
+  // The Sketch footer owns these filters. Keep them for a return to
+  // Sketch without hiding Figma rows that have no matching clear control.
+  const layerQuery = uiMode === 'sketch' ? deferredSearch : ''
   const [relatedOnly, setRelatedOnly] = useState(false)
   const findGeneration = useSyncExternalStore(subscribeLayerFind, layerFindSnapshot)
   const findRefocus = useSyncExternalStore(subscribeLayerFind, layerFindRefocus)
@@ -981,7 +990,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const onRenamePage = useCallback((pageId: string) => renameIntendedPageRef.current(pageId), [])
   // A session owns one cache; unmount/editor replacement releases it.
   const rowCache = useMemo(() => new LayerRowsCache(), [editor, renderSession])
-  const activeTypeFilters = typeFilters.size > 0
+  const activeTypeFilters = uiMode === 'sketch' && typeFilters.size > 0
   // Rows can disappear through search/filter/virtualization without a
   // pointerleave; never leave the canvas painting a ghost layer hover.
   useEffect(() => {
@@ -1409,15 +1418,16 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     else if (pointerDrag.current) endLayerPointerAt(event.pointerId, event.clientX, event.clientY)
   }
   useEffect(() => {
-    const cancel = () => { cancelSweepRef.current(); cancelPointerDragRef.current() }
+    const cancel = () => { releaseNativeDrag(); cancelSweepRef.current(); cancelPointerDragRef.current() }
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && (pointerDrag.current || sweep.current)) {
         event.preventDefault(); event.stopImmediatePropagation(); cancel()
       }
     }
     const onMove = (event: PointerEvent) => windowPointerMoveRef.current(event)
-    const onUp = (event: PointerEvent) => windowPointerUpRef.current(event)
+    const onUp = (event: PointerEvent) => { releaseNativeDrag(); windowPointerUpRef.current(event) }
     const onCancel = (event: PointerEvent) => {
+      releaseNativeDrag()
       if (sweep.current?.pointer === event.pointerId) cancelSweepRef.current()
       if (pointerDrag.current?.pointer === event.pointerId) cancelPointerDragRef.current()
     }
@@ -1719,7 +1729,6 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               <div
                 key={id}
                 role="treeitem"
-                draggable={uiMode === 'sketch' && !devMode && !renaming ? true : undefined}
                 tabIndex={tabbableRowId === id ? 0 : -1}
                 aria-label={n.name}
                 aria-selected={selected}
@@ -1823,7 +1832,12 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 data-layer-id={id}
                 onPointerDown={event => {
                   if (devMode || event.button !== 0 || (event.target as Element).closest('button,input,textarea,select,[data-layer-drag-export]') || renaming || !commitPendingEdits(editor) || editor.interactionActive) return
-                  if (uiMode === 'sketch' && event.altKey) return
+                  releaseNativeDrag()
+                  if (uiMode === 'sketch' && (event.altKey || optionActiveRef.current)) {
+                    nativeDragRow.current = event.currentTarget
+                    event.currentTarget.draggable = true
+                    return
+                  }
                   const selected = editor.state.selection.includes(id)
                   dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id,
                     ids: orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id)), revision: editor.state.version,
@@ -1865,7 +1879,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   e.dataTransfer.setData('application/x-forma-layer', id)
                   e.dataTransfer.effectAllowed = 'move'
                 }}
-                onDragEnd={() => { dragged.current = null; setDrop(null); setDragRow(null) }}
+                onDragEnd={() => { releaseNativeDrag(); dragged.current = null; setDrop(null); setDragRow(null) }}
                 onDragOver={(event) => {
                   const bounds = event.currentTarget.getBoundingClientRect(), position = layerDropPosition(!activeTypeFilters && container(n), (event.clientY - bounds.top) / bounds.height, !activeTypeFilters && (expanded || !!layerQuery.trim()))
                   event.preventDefault(); event.stopPropagation()

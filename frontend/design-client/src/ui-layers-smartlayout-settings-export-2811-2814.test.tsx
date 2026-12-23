@@ -627,6 +627,12 @@ test('#2813.3 VariablesWorkspace & VariablesPanel: Esc hierarchy, visible/focuse
   for (const box of scopeBoxes) {
     await act(async () => { box.click() })
   }
+  // No checked scopes is an explicit empty list. Only the All checkbox
+  // restores unrestricted use (VariablesPanel and token round-trip contract).
+  expect(allScopesBox.checked).toBe(false)
+  expect(editor.state.doc.designSystem!.variables[vid].scopes).toEqual([])
+  await act(async () => { allScopesBox.click() })
+  expect(editor.state.doc.designSystem!.variables[vid].scopes).toBeUndefined()
   expect(allScopesBox.checked).toBe(true)
 
   // Enter submits new collection and new mode inputs.
@@ -803,14 +809,16 @@ test('#2814.3 FontFaceOptions & FontManagementPanel preserve document font style
   const targetMenu = document.body.querySelector<HTMLElement>('[role="listbox"][aria-label="Target font"]')!
   expect(targetMenu).not.toBeNull()
   const targetOptions = [...targetMenu.querySelectorAll('[role="option"]')].map(o => o.textContent)
-  expect(targetOptions).toEqual(['Noto Sans SC · Built-in', 'Inter · Regular', 'Inter · Bold'])
+  const fontChoices = [
+    'Noto Sans SC · Built-in', 'Inter · Regular', 'Inter · Bold',
+    ...['Regular', 'Medium', 'Bold', 'SemiBold', 'Italic', 'Medium Italic', 'SemiBold Italic', 'Bold Italic']
+      .map(face => 'Poppins · ' + face),
+    ...['Regular', 'Medium', 'SemiBold', 'Bold'].map(face => 'Inter · ' + face),
+  ]
+  expect(targetOptions).toEqual(fontChoices)
   await act(async () => targetTrigger.click())
   const missingSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="Replacement font for MissingDisplay-Bold"]')!
-  expect([...missingSelect.querySelectorAll('option')].map(o => o.textContent)).toEqual([
-    'Noto Sans SC · Built-in',
-    'Inter · Regular',
-    'Inter · Bold',
-  ])
+  expect([...missingSelect.querySelectorAll('option')].map(o => o.textContent)).toEqual(fontChoices)
 
   const replaceOne = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Replace this font')!
   await act(async () => { replaceOne.click(); await Promise.resolve() })

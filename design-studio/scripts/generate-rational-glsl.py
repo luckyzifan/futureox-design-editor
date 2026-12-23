@@ -87,7 +87,7 @@ def translate(source):
     kinds={'u32':'uint','i32':'int','f32':'float','bool':'bool',
            'vec2<u32>':'uvec2','vec3<u32>':'uvec3','vec4<u32>':'uvec4','vec2<i32>':'ivec2',
            'vec2<f32>':'vec2','vec3<f32>':'vec3','vec4<f32>':'vec4',
-           'vec4<i32>':'ivec4', 'ColorTaps':'ColorTaps', 'ColorPlanes':'ColorPlanes',
+           'vec4<i32>':'ivec4', 'vec4<bool>':'bvec4', 'ColorTaps':'ColorTaps', 'ColorPlanes':'ColorPlanes',
            'texture_2d<f32>':'highp sampler2D'}
     def parameter(p):
         name,kind=p.strip().split(':');return kinds[kind]+' '+name
@@ -117,7 +117,7 @@ def translate(source):
     source=re.sub(r'all\(([\w.]+)==(uvec[234]\(0u?\))\)',r'all(equal(\1,\2))',source)
     source=vector_comparisons(source)
     code=re.sub(r'//[^\n]*','',source)
-    if re.search(r'\b(fn|var|let|bitcast|array|u32|i32|f32)\b',code):raise ValueError('Untranslated construct')
+    if re.search(r'\b(fn|var|let|bitcast|array|u32|i32|f32)\b|\bvec[234]<',code):raise ValueError('Untranslated construct')
     return source
 
 def generate():
@@ -141,7 +141,7 @@ if __name__=='__main__':
     angle=wgsl[wgsl.index('fn atan2RN('):wgsl.index('fn gradientT(')]
     text=replace_block(text,'POLAR ANGLE',translate(angle))
     source=wgsl.split('// BEGIN GENERATED MATERIAL MATH SOURCE\n',1)[1].split('// END GENERATED MATERIAL MATH SOURCE',1)[0]
-    text=replace_block(text,'MATERIAL MATH','uint materialSelect(uint a,uint b,bool s){return s?b:a;}\nint materialSelect(int a,int b,bool s){return s?b:a;}\n'+translate(material_source(source)).replace('rfSelect(', 'materialSelect('))
+    text=replace_block(text,'MATERIAL MATH','uint materialSelect(uint a,uint b,bool s){return s?b:a;}\nint materialSelect(int a,int b,bool s){return s?b:a;}\nvec4 materialSelect(vec4 a,vec4 b,bvec4 s){return mix(a,b,s);}\n'+translate(material_source(source)).replace('rfSelect(', 'materialSelect('))
     source=wgsl.split('// BEGIN GENERATED BLEND MATH SOURCE\n',1)[1].split('// END GENERATED BLEND MATH SOURCE',1)[0]
     text=replace_block(text,'BLEND MATH',translate(source))
     source=wgsl[wgsl.index('fn blendRN('):wgsl.index('fn fixedLinear(')]

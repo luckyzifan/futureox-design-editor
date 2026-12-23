@@ -4867,7 +4867,11 @@ export class Editor {
         if(d.nodes[target]?.layout && d.nodes[target].layout!.mode!=='none') {
           tx.placementSizing??=new Map()
           if(!tx.placementSizing.has(id))tx.placementSizing.set(id,cloneValue(d.nodes[id].sizing))
-          d.nodes[id].sizing={...defaultSizing(),...d.nodes[id].sizing,absolute:true,width:'fixed',height:'fixed'}
+          d.nodes[id].sizing = absoluteSizing(d.nodes[id].sizing)
+        } else {
+          // The release can reuse this preview without calling reparentMany.
+          const clean = clearNonLayoutSizing(d.nodes[id].sizing)
+          if (clean) d.nodes[id].sizing = clean
         }
       }
     })
@@ -4938,6 +4942,18 @@ export class Editor {
     for (const id of [...roots].reverse()) {
       this.previewLayoutOrder(id,point)
       transaction.previewBase = this.state.doc
+    }
+    if (!blocked && placed.length && interfacePreference.getSnapshot().uiMode === 'sketch') {
+      const current = this.state.doc
+      const currentParents = this.parentMap(current)
+      const expanded = new Set<string>()
+      for (const id of placed) {
+        for (let at = currentParents.get(id); at && current.nodes[at] && !expanded.has(at); at = currentParents.get(at)) {
+          if (this.state.doc !== current || this.sessionGeneration !== session || this.state.page !== page) return
+          expanded.add(at)
+          if (!this.isLayerExpanded(at, 'sketch')) this.setLayerExpanded(at, true, 'sketch')
+        }
+      }
     }
     return blocked ? '动画或实例内部图层的层级已保留；请选择完整的动画容器或实例移动' : undefined
   }

@@ -27,6 +27,14 @@ class MaterialTests(unittest.TestCase):
         self.assertIn(generator['translate'](angle), shader)
         self.assertLess(shader.index('float atan2RN('), shader.index('ha=atan2RN('))
 
+    def test_material_channel_selection_preserves_boolean_mask(self):
+        shader = (generator['ROOT'] / 'frontend/design-client/src/kernel/gpu/vector.glsl').read_text()
+        self.assertIn('vec4 materialSelect(vec4 a,vec4 b,bvec4 s){return mix(a,b,s);}', shader)
+        self.assertIn('materialSelect(val,vec4(ray[ch]),bvec4(ch==0u,ch==1u,ch==2u,ch==3u))', shader)
+        self.assertNotIn('vec4<bool>', shader)
+        with self.assertRaises(ValueError):
+            generator['translate']('return vec3<bool>(a, b, c);')
+
     def test_round_lowers_to_deterministic_glsl_round_even(self):
         self.assertEqual(generator['translate']('return round(x);'), 'return roundEven(x);')
         for path in sorted((generator['ROOT'] / 'frontend/design-client/src/kernel/gpu').glob('*.glsl')):

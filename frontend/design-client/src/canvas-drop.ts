@@ -1,4 +1,5 @@
 import { allParents, apply, bounds, boxPoints, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
+import { selectionLocalBounds } from './canvas-view'
 import { kernelFillWorld } from './kernel/picking'
 import { interfacePreference } from './interface-preference'
 import { canNestSketchRoots } from './sketch-sections'
@@ -109,14 +110,17 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     // eject it to the page.
     if ((retainMembership || uiMode === 'sketch') && !detachedRoot && parent === n.id) return false
     const matrix = multiply(inv, child === detachedRoot ? child.transform : worldMatrix(doc, id, parents))
+    const local = child.kind === 'group' && child !== detachedRoot
+      ? selectionLocalBounds(doc, id)
+      : { x: 0, y: 0, width: child.width, height: child.height }
     // Rotating a page-level layer must not make its authored size look
     // oversized when it is dragged back into a frame. Linear axis lengths keep
     // scale/mirroring without inflating the admission test by rotation.
     if (!parent || !doc.nodes[parent]) {
-      return Math.hypot(matrix[0], matrix[1]) * Math.abs(child.width) > n.width + 1e-9 ||
-        Math.hypot(matrix[2], matrix[3]) * Math.abs(child.height) > n.height + 1e-9
+      return Math.hypot(matrix[0], matrix[1]) * Math.abs(local.width) > n.width + 1e-9 ||
+        Math.hypot(matrix[2], matrix[3]) * Math.abs(local.height) > n.height + 1e-9
     }
-    const size = bounds(boxPoints({x:0,y:0,width:child.width,height:child.height}).map(p=>apply(matrix,p)))
+    const size = bounds(boxPoints(local).map(p=>apply(matrix,p)))
     return size.width>n.width+1e-9||size.height>n.height+1e-9
   }
   let lastRoot: string | undefined, outsideRoot = false
@@ -172,7 +176,9 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
         const child = rootNode(id)
         if (!child) { valid = false; break }
         const matrix = multiply(inv, child === detachedRoot ? child.transform : worldMatrix(doc, id, parents))
-        for (const corner of boxPoints({ x: 0, y: 0, width: child.width, height: child.height })) {
+        const box = child.kind === 'group' && child !== detachedRoot
+          ? selectionLocalBounds(doc, id) : { x: 0, y: 0, width: child.width, height: child.height }
+        for (const corner of boxPoints(box)) {
           const p = apply(matrix, corner)
           if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) { valid = false; break }
           left = Math.min(left, p.x); right = Math.max(right, p.x)

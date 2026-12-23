@@ -539,7 +539,10 @@ test('dimension chord registry has no duplicate mac chord and does not expand un
   }
   for(const key of ['ArrowRight','ArrowLeft','ArrowDown','ArrowUp']){
    const event={key,code:key,metaKey:false,ctrlKey:true,altKey:true,shiftKey:true,repeat:false,isComposing:false,defaultPrevented:false}
-   expect(resolveShortcut(event,{profile:'sketch-like',platform})).toBeNull()
+   const sketch = resolveShortcut(event,{profile:'sketch-like',platform})
+   // #5155 assigns the Up chord to Move to Parent on Linux/Windows.
+   if(key==='ArrowUp') expect(sketch?.command).toBe('sketch-move-up')
+   else expect(sketch).toBeNull()
    expect(resolveShortcut(event,{profile:'figma-like',platform})).toBeNull()
   }
  }

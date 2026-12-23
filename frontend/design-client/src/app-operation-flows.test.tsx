@@ -1965,8 +1965,9 @@ test('Sketch stack percentage modes persist, reflow with the parent and undo wit
   await act(async () => { editor!.load(doc); editor!.select([child.id]) })
   const initial = editor!.authoredDocument
   await choose('宽度模式', 'relative')
-  expect(patch().sizing).toMatchObject({ width: 'relative', widthRatio: 1 })
-  expect(patch().width).toBeCloseTo(179.99, 8)
+  // Switching modes starts at the current width within the padded frame.
+  expect(patch().sizing).toMatchObject({ width: 'relative', widthRatio: 40 / (300 - 30 - 20) })
+  expect(patch().width).toBeCloseTo(40, 8)
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(initial)
   expect(editor!.canUndo).toBe(false)
