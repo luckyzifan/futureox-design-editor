@@ -519,11 +519,9 @@ describe('Figma plugin host', () => {
           [{vertices,segments:[{...a,tangentEnd:{x:1,y:Infinity}}]}, 'invalid_value'],
           [{vertices,segments:[a,b,c],regions:[{...region,loops:[[0,1,1]]}]}, 'invalid_value'],
           [{vertices,segments:[a,b,c],regions:[{...region,loops:[[0,1]]}]}, 'invalid_value'],
-          [{vertices,segments:[a,b,c]}, 'unsupported_api'],
           [{vertices,segments:[a,b,c,{start:1,end:3}],regions:[region]}, 'unsupported_api'],
           [{vertices,segments:[a,b,c],regions:[{...region,fills:[]}]}, 'unsupported_api'],
-          [{vertices,segments:[a,b,c],regions:[{...region,loops:[[0,1,2],[0,1,2]]}]}, 'unsupported_api'],
-          [{vertices:[{x:0,y:0,cornerRadius:2}],segments:[]}, 'unsupported_api'],
+          [{vertices,segments:[a,b,c],regions:[{...region,loops:[[0,1,2],[0,1,2]]}]}, 'invalid_value'],
           [{vertices:Array(2049).fill(vertices[0]),segments:[]}, 'plugin_limit'],
         ]) {
           try { await v.setVectorNetworkAsync(value); throw new Error('Accepted a rejected network') }
@@ -1249,8 +1247,10 @@ describe('Figma plugin host', () => {
         clearTimeout(cancelled)
         const label = await new Promise(function (resolve) { setTimeout(resolve, 15, 'Later') })
         figma.createRectangle().name = label
+        const longTimer = setTimeout(function () {}, 10000)
+        clearTimeout(longTimer)
         var blocked = false
-        try { setTimeout(function () {}, 10000) } catch (error) { blocked = String(error).indexOf('invalid_value') >= 0 }
+        try { setTimeout(function () {}, Infinity) } catch (error) { blocked = String(error).indexOf('invalid_value') >= 0 }
         if (!blocked) throw new Error('unbounded delay')
         blocked = false
         try { await fetch('https://example.com/secret') } catch (error) { blocked = String(error).indexOf('network_denied') >= 0 }

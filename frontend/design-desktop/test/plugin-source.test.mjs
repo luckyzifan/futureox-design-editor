@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { crc32 } from 'node:zlib'
 import {
+  PLUGIN_SCRIPT_BYTES,
   PLUGIN_SOURCE_BYTES,
   PLUGIN_SOURCE_CACHE_BYTES,
   PLUGIN_SOURCE_CACHE_ENTRIES,
@@ -70,7 +71,8 @@ test('plugin JavaScript fallback validation keeps classic scripts and rejects mo
   ]) {
     await assert.rejects(validatePluginJavaScript(invalid), error => error.code === 'PLUGIN_SOURCE_UNSUPPORTED')
   }
-  await assert.rejects(validatePluginJavaScript(' '.repeat(PLUGIN_SOURCE_BYTES + 1)), error => error.code === 'PLUGIN_SOURCE_LIMIT')
+  assert.equal(await validatePluginJavaScript(' '.repeat(PLUGIN_SOURCE_BYTES + 1)), ' '.repeat(PLUGIN_SOURCE_BYTES + 1))
+  await assert.rejects(validatePluginJavaScript(' '.repeat(PLUGIN_SCRIPT_BYTES + 1)), error => error.code === 'PLUGIN_SOURCE_LIMIT')
 })
 
 test('plugin source bundler resolves bounded relative modules and rejects unsafe or missing imports', async () => {

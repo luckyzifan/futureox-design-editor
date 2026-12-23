@@ -508,7 +508,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </button>
           </h3>
         </section>}
-        {relaunchActions.length > 0 && (
+        {uiMode === 'figma' && relaunchActions.length > 0 && (
           <section data-property-section="relaunch" data-testid="inspector-relaunch-section">
             <h3>{locale === 'en' ? 'Plugin relaunch' : '插件快捷操作'}</h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -2352,7 +2352,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {uiMode === 'figma' && n.kind === 'frame' &&
           <LayoutGuidePanel key={`${editor.sessionGeneration}:${n.id}`} editor={editor} frame={n} ids={ids} compact />}
         </>}
-        {relaunchActions.length > 0 && (
+        {uiMode === 'figma' && relaunchActions.length > 0 && (
           <section data-property-section="relaunch" data-testid="inspector-relaunch-section">
             <h3>{locale === 'en' ? 'Plugin relaunch' : '插件快捷操作'}</h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

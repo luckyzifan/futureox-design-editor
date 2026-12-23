@@ -265,7 +265,7 @@ describe('Figma Plugin API parity expansions', () => {
 
         figma.ui.postMessage({
           ids: [t1.id, t2.id, t3.id],
-          cases: [t1.textCase, t2.textCase, t3.textCase],
+          cases: [t1.textCase, t2.textCase, t3.textCase === figma.mixed ? 'MIXED' : t3.textCase],
           range0: t3.getRangeTextCase(0, 6),
           range1: t3.getRangeTextCase(7, 12),
           styleCase: style.textCase,
@@ -276,7 +276,7 @@ describe('Figma Plugin API parity expansions', () => {
       expect(error).toBeNull()
       expect(status).toBe('ok')
       const msg = posted[0] as { ids: string[]; cases: string[]; range0: string; range1: string; styleCase: string }
-      expect(msg.cases).toEqual(['TITLE', 'SMALL_CAPS', 'SMALL_CAPS_FORCED'])
+      expect(msg.cases).toEqual(['TITLE', 'SMALL_CAPS', 'MIXED'])
       expect(msg.range0).toBe('TITLE')
       expect(msg.range1).toBe('SMALL_CAPS')
       expect(msg.styleCase).toBe('SMALL_CAPS_FORCED')

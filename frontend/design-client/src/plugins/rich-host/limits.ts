@@ -15,7 +15,7 @@ export const PLUGIN_LIMITS = {
   runtimeMs: 8_000,
   /** Host-owned hard ceiling for one plugin turn even while it makes host progress. */
   runtimeMaxMs: 30 * 60_000,
-  timerDelayMs: 5_000,
+  timerDelayMs: 2_147_483_647,
   pendingTimers: 64,
   timerCallbacksPerTurn: 128,
   minIntervalMs: 10,

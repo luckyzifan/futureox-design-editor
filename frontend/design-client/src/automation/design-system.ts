@@ -858,6 +858,10 @@ export const designSystemExtensions: AutomationExtension[] = [
         }
       }
     }
+    if (path.startsWith('layoutGrids.')) {
+      const index = Number(path.split('.')[1])
+      if (!Array.isArray(n.layoutGrids) || !Number.isInteger(index) || !n.layoutGrids[index]) throw new Error('Binding layout grid index does not exist')
+    }
     if (path.startsWith('strokes.') && path.split('.')[2] === 'paint' && path.split('.')[3] === 'stops') {
       const segments = path.split('.')
       const stroke = n.strokes[Number(segments[1])]

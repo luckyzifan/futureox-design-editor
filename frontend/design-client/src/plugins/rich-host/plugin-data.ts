@@ -50,6 +50,8 @@ export type PluginDataStore = {
   styleDescriptions?: Record<string, string>
   textStyleMeta?: Record<string, StoredTextStyleMeta>
   counterAxisSpacingLinks?: Record<string, true>
+  pageExportSettings?: Record<string, unknown[]>
+  layoutGridBindings?: Record<string, Record<string, string>>
 }
 
 export type PluginDataScope = 'node' | 'page' | 'root' | 'paintStyle'
@@ -384,7 +386,9 @@ export function pluginDataEmpty(store: PluginDataStore) {
     !store.nodeGridStyles &&
     !store.styleDescriptions &&
     !store.textStyleMeta &&
-    !store.counterAxisSpacingLinks
+    !store.counterAxisSpacingLinks &&
+    !store.pageExportSettings &&
+    !store.layoutGridBindings
   )
 }
 
@@ -438,6 +442,11 @@ function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDa
   }
   if (store.gridStyles && Object.keys(store.gridStyles).length) {
     next.gridStyles = store.gridStyles
+  }
+  if (store.layoutGridBindings) {
+    const kept = Object.fromEntries(Object.entries(store.layoutGridBindings)
+      .filter(([id, bindings]) => document.nodes[id] && bindings && typeof bindings === 'object' && Object.keys(bindings).length))
+    if (Object.keys(kept).length) next.layoutGridBindings = kept
   }
   if (store.nodeGridStyles && next.gridStyles) {
     const kept = Object.fromEntries(

@@ -44,7 +44,12 @@ export function stripRunFontOverrides(runs: TextRun[] | undefined): TextRun[] | 
 /** Replace the layer font identity used by range fallback and empty text. */
 export function replaceTextStyleFont(
   style: TextStyle | null | undefined,
-  font: { fontId: string; weight: number },
+  font: { fontId: string; weight: number; italic?: boolean },
 ): TextStyle {
-  return { ...defaultTextStyle(), ...(style ?? {}), fontId: font.fontId, weight: font.weight }
+  const next: TextStyle = { ...defaultTextStyle(), ...(style ?? {}), fontId: font.fontId, weight: font.weight }
+  if (font.italic !== undefined) {
+    if (font.italic) next.italic = true
+    else delete next.italic
+  }
+  return next
 }

@@ -228,6 +228,8 @@ export type PluginHooks = {
   limits?: PluginHostLimitOverrides
   /** Optional host-owned interactive prompt handler (used by Sketch UI.getInputFromUser). */
   onPromptInput?: (request: PluginPromptRequest) => Promise<PluginPromptResult> | PluginPromptResult
+  /** Optional host-owned external URL opener (figma.openExternal). */
+  openExternal?: (url: string) => void | Promise<void>
   /** Optional host-owned process bridge; only executes admitted Sketch package resources. */
   runSketchCommand?: SketchProcessRunner
   /** Optional serializable Sketch action context for an action-launched command. */
@@ -245,7 +247,7 @@ const PARAMETER_DISCOVERY_OPS = new Set([
   'meta', 'listen', 'log', 'logClear', 'readDocument', 'readNode', 'readNodeSummaries', 'children',
   'viewportRead', 'styleList', 'styleRead', 'collectionList', 'collectionRead',
   'variableList', 'variableRead', 'showUI', 'uiHide', 'uiClose', 'postMessage',
-  'timerSchedule', 'timerCancel', 'networkFetch',
+  'timerSchedule', 'timerCancel', 'networkFetch', 'randomBytes', 'readExplicitVariableModes',
 ])
 
 
@@ -381,6 +383,7 @@ export class PluginController {
           viewport: hooks?.viewport,
           limits: hooks?.limits,
           onPromptInput: hooks?.onPromptInput,
+          openExternal: hooks?.openExternal,
           resolvedPrompts,
           runSketchCommand: hooks?.runSketchCommand,
           sketchActionContext: hooks?.sketchActionContext,
@@ -396,8 +399,9 @@ export class PluginController {
             ? Math.max(PLUGIN_LIMITS.payloadBytes, PLUGIN_LIMITS.sketchUiBytes * 2 + 65536)
             : PLUGIN_LIMITS.payloadBytes
         const host = context.newFunction('__host', (opHandle, payloadHandle) => {
+          let op = ''
           try {
-            const op = context.getString(opHandle)
+            op = context.getString(opHandle)
             if (parameterDiscovery && !PARAMETER_DISCOVERY_OPS.has(op))
               throw new PluginApiError('unsupported_api', 'Parameter suggestions can only read document context')
             if (hooks?.rejectOps?.has(op)) throw new PluginApiError('unsupported_api', `${op} is not supported by use_figma`)
@@ -422,7 +426,12 @@ export class PluginController {
             controller.refreshCpuBudget()
             return context.newString(JSON.stringify({ ok: true, result: result ?? null }))
           } catch (error) {
-            if (error instanceof PluginClosed) return context.newString(JSON.stringify({ ok: false, code: 'plugin_closed', message: error.message }))
+            if (error instanceof PluginClosed) {
+              // closePlugin stops the guest via the interrupt handler, not a
+              // catchable guest exception (#5446).
+              if (op === 'close') return context.newString(JSON.stringify({ ok: true, result: null }))
+              return context.newString(JSON.stringify({ ok: false, code: 'plugin_closed', message: error.message }))
+            }
             if (error instanceof PluginPromptSuspend) return context.newString(JSON.stringify({ ok: false, code: 'prompt_suspend', message: 'prompt_suspend' }))
             const code = error instanceof PluginApiError ? error.code : 'plugin_failed'
             const message = error instanceof Error ? error.message : String(error)
@@ -832,6 +841,17 @@ export class PluginController {
   private finishTurn() {
     const session = this.session
     if (!this.context || !session) return
+    // Guest-side appendChild moves are batched to amortize host calls; flush
+    // them at the end of every successful turn so nodes created and appended
+    // in the same script never remain detached or leak into the next UI turn.
+    if (!session.closed) {
+      try {
+        const flushed = this.evalGuest('globalThis.__flushPluginPendingMoves ? globalThis.__flushPluginPendingMoves() : undefined')
+        if (flushed && flushed.alive) flushed.dispose()
+      } catch (error) {
+        if (!session.closed) throw error
+      }
+    }
     session.flush()
     if (!this.parameterDiscovery && !session.closed && !session.uiShown && !session.listening && !session.nextInterval())
       session.complete()
@@ -908,7 +928,7 @@ export class PluginController {
     if (evaluated.error) {
       const message = guestText(context, evaluated.error)
       evaluated.dispose()
-      if (closedNotice(message) != null || isPromptSuspend(message)) return
+      if (this.session?.closed || closedNotice(message) != null || isPromptSuspend(message)) return
       throw this.guestError(message)
     }
     return evaluated.value
@@ -1003,7 +1023,7 @@ export class PluginController {
     }
     const message = guestText(this.context, state.error)
     state.error.dispose()
-    if (closedNotice(message) != null || isPromptSuspend(message)) return false
+    if (this.session?.closed || closedNotice(message) != null || isPromptSuspend(message)) return false
     throw this.guestError(message)
   }
 
@@ -1026,6 +1046,7 @@ export class PluginController {
 
   private shouldInterruptGuest(): boolean {
     if (this.signal?.aborted) return true
+    if (this.session?.closed) return true
     const now = performance.now()
     if (now > this.turnDeadline) {
       this.interruptReason = 'max'
@@ -1269,7 +1290,7 @@ export class PluginController {
       try {
         if (jobs.error) {
           const message = guestText(this.context, jobs.error)
-          if (closedNotice(message) == null && !isPromptSuspend(message)) throw this.guestError(message)
+          if (!this.session?.closed && closedNotice(message) == null && !isPromptSuspend(message)) throw this.guestError(message)
         }
       } finally { jobs.dispose() }
     }

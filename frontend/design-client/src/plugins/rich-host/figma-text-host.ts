@@ -93,7 +93,7 @@ export function handleFigmaTextHostOp(op: string, body: Record<string, unknown>,
       )
       patch.fontId = resolved.fontId
       patch.weight = resolved.weight
-      patch.italic = resolved.italic || undefined
+      patch.italic = resolved.italic
       const [start, end] = validateRangeOffsets(docNode.text.length, body.start, body.end)
       if (start === 0 && end === docNode.text.length) {
         docNode.textStyle = replaceTextStyleFont(docNode.textStyle, resolved)
@@ -132,11 +132,7 @@ export function handleFigmaTextHostOp(op: string, body: Record<string, unknown>,
       if (parsed.pixels !== undefined) {
         if (start === end) {
           skipRangeStyle = true
-        } else {
-          if (!fullRange)
-            throw new PluginApiError('unsupported_api', 'PIXELS lineHeight is only supported on the entire text range')
-          if (docNode.textRuns?.some(run => run.paragraph !== undefined))
-            throw new PluginApiError('unsupported_api', 'PIXELS lineHeight cannot override paragraph line styles')
+        } else if (fullRange && !docNode.textRuns?.some(run => run.paragraph !== undefined)) {
           const style = { ...defaultTextStyle(), ...(docNode.textStyle ?? {}) }
           style.lineHeightAuto = false
           style.lineHeight = parsed.multiplier
@@ -145,6 +141,12 @@ export function handleFigmaTextHostOp(op: string, body: Record<string, unknown>,
           clearRunLineHeights()
           styleChanged = true
           skipRangeStyle = true
+        } else {
+          // Partial-range pixel line heights are stored as a multiplier against
+          // the effective base font size; runs with paragraph metrics keep
+          // their fixed paragraph spacing.
+          const baseSize = docNode.fontSize || 16
+          patch.lineHeight = Math.max(0.1, Math.min(10, parsed.pixels / Math.max(baseSize, 1)))
         }
       } else if (parsed.auto && fullRange) {
         const style = { ...defaultTextStyle(), ...(docNode.textStyle ?? {}) }

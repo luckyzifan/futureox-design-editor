@@ -407,7 +407,7 @@ test('a plugin UI crosses the desktop bridge with only the contracted keys', asy
       run!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       await vi.waitFor(() => { if (opened.length === 0) throw new Error('openUi was not called') })
     })
-    expect(opened).toEqual([{ html: uiHtml, width: 320, height: 200, title: 'QA UI', grant }])
+    expect(opened).toEqual([{ html: uiHtml, width: 320, height: 200, title: 'QA UI', grant, pluginId: 'local.declared' }])
     expect((opened[0] as Record<string, unknown>).allowedDomains).toBeUndefined()
   } finally {
     current.dispose()
@@ -631,7 +631,7 @@ test('#2679 headless showUI({ visible: false }) opens a hidden sandbox window an
         expect(current.state.message).toBe('fetched:yes')
       })
     })
-    expect(opened).toEqual([{ html: uiHtml, width: 200, height: 150, title: 'Hidden', visible: false, grant }])
+    expect(opened).toEqual([{ html: uiHtml, width: 200, height: 150, title: 'Hidden', visible: false, grant, pluginId: 'local.declared' }])
     expect(fetched).toEqual([{ grant, url: 'https://api.example.test/ping', method: 'GET', headers: {}, body: null }])
   } finally {
     current.dispose()
@@ -851,7 +851,7 @@ test('PluginPanel mediates native host RPC requests for document writes and sand
       { token: nativeToken, id: '1', ok: true, result: { opened: true } },
       { token: nativeToken, id: '2', ok: true, result: { applied: 1, createdIds: [], revision: current.state.version } },
     ])
-    expect(uiCalls).toEqual([{ html: '<p>native ui</p>', width: 300, height: 180, title: 'Native UI', grant: nativeGrant }])
+    expect(uiCalls).toEqual([{ html: '<p>native ui</p>', width: 300, height: 180, title: 'Native UI', grant: nativeGrant, pluginId: 'com.example.native.rpc' }])
     await vi.waitFor(() => expect(hostEvents).toEqual([{ token: nativeToken, event: 'ui.message', payload: { hello: 'ui' } }]))
     await vi.waitFor(() => expect(document.body.textContent).toContain('native rpc done'))
   } finally { current.dispose() }
@@ -978,8 +978,8 @@ test('a collapsed local plugin panel is not shown at a clamped native size (#454
       await vi.waitFor(() => expect(calls).toHaveLength(2))
     })
     expect(calls).toEqual([
-      ['open', { html, width: 80, height: 0, title: 'Declared', grant, visible: false }],
-      ['post', { pluginMessage: 'collapsed' }],
+      ['open', { html, width: 80, height: 0, title: 'Declared', grant, visible: false, pluginId: 'local.declared' }],
+      ['post', { pluginMessage: 'collapsed', pluginId: 'local.declared' }],
     ])
     await act(async () => {
       receive({ pluginMessage: {} })
@@ -990,7 +990,7 @@ test('a collapsed local plugin panel is not shown at a clamped native size (#454
       ['visible', { visible: true }],
       ['visible', { visible: false }],
       ['resize', { width: 420, height: 210 }],
-      ['post', { pluginMessage: 'still hidden' }],
+      ['post', { pluginMessage: 'still hidden', pluginId: 'local.declared' }],
       ['visible', { visible: true }],
     ])
   } finally { current.dispose() }

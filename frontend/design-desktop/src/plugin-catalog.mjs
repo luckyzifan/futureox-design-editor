@@ -16,6 +16,7 @@ import {
   parseDeclaredPluginManifest,
   pluginRelativeParts,
   scanDeclaredPlugins,
+  selectOutermostManifest,
   sketchBundleResourceName,
 } from './plugin-package.mjs'
 import { createPluginRuntimeNetwork, isPublicHttpsUrl } from './plugin-ui-network.mjs'
@@ -66,6 +67,7 @@ const CATALOG_MESSAGES = Object.freeze({
   PLUGIN_CATALOG_MANIFEST: 'The plugin archive must contain one valid plugin manifest.',
   PLUGIN_CATALOG_UNUSABLE: 'The plugin package does not contain the files its manifest requires.',
   PLUGIN_CATALOG_CONFLICT: 'Another installed plugin already uses the same plugin id.',
+  PLUGIN_CATALOG_BUSY: 'Stop the running plugin before updating it.',
   PLUGIN_CATALOG_LIMIT: 'The local plugin limit has been reached.',
 })
 
@@ -590,9 +592,8 @@ function selectArchiveSourcePath(entries, sourcePath) {
 
 function prepareArchive(entries, sourcePath) {
   const scoped = selectArchiveSourcePath(entries, sourcePath)
-  const manifests = [...scoped.keys()].filter(key => key === 'manifest.json' || key.endsWith('/manifest.json'))
-  if (manifests.length !== 1) throw catalogError('PLUGIN_CATALOG_MANIFEST')
-  const manifestPath = manifests[0]
+  let manifestPath
+  try { manifestPath = selectOutermostManifest(scoped.keys()) } catch { throw catalogError('PLUGIN_CATALOG_MANIFEST') }
   const manifestBuf = scoped.get(manifestPath)
   if (!manifestBuf || manifestBuf.length > PLUGIN_MANIFEST_BYTES || manifestBuf.includes(0)) {
     throw catalogError('PLUGIN_CATALOG_MANIFEST')
@@ -600,7 +601,7 @@ function prepareArchive(entries, sourcePath) {
   const sketchMarker = 'Contents/Sketch/manifest.json'
   const sketchLayout = manifestPath === sketchMarker || manifestPath.endsWith(`/${sketchMarker}`)
   const normalizedManifestPath = sketchLayout ? sketchMarker : 'manifest.json'
-  let manifestText = manifestBuf.toString('utf8')
+  let manifestText = manifestBuf.toString('utf8').replace(/^\uFEFF/, '')
   let rawManifest
   try { rawManifest = JSON.parse(manifestText) } catch { throw catalogError('PLUGIN_CATALOG_MANIFEST') }
   let parsed
@@ -609,6 +610,13 @@ function prepareArchive(entries, sourcePath) {
   } catch { throw catalogError('PLUGIN_CATALOG_MANIFEST') }
   if (parsed.sketch && !(typeof rawManifest?.identifier === 'string' && rawManifest.identifier.trim())) {
     rawManifest = { ...rawManifest, identifier: parsed.id }
+    manifestText = JSON.stringify(rawManifest)
+    try {
+      parsed = parseDeclaredPluginManifest(manifestText, { manifestPath: normalizedManifestPath })
+    } catch { throw catalogError('PLUGIN_CATALOG_MANIFEST') }
+  } else if (!parsed.sketch && !parsed.native &&
+      !(Object.hasOwn(rawManifest, 'id') && String(rawManifest.id ?? '').trim())) {
+    rawManifest = { ...rawManifest, id: parsed.id }
     manifestText = JSON.stringify(rawManifest)
     try {
       parsed = parseDeclaredPluginManifest(manifestText, { manifestPath: normalizedManifestPath })
@@ -887,7 +895,7 @@ export function createPluginCatalog({
     return downloadUrl
   }
 
-  async function installPackage(input, { expectedManifestId = null, requireSketchResources = false } = {}) {
+  async function installPackage(input, { beforeCommit, expectedManifestId = null, requireSketchResources = false } = {}) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw catalogError('PLUGIN_CATALOG_INVALID')
     const source = validateSource(input.source)
     const id = validateId(input.id)
@@ -941,12 +949,16 @@ export function createPluginCatalog({
         return { repaired: false }
       }
     }
-    return commitPreparedPackage(folderName, parsed, files, source, id, requireSketchResources)
+    return commitPreparedPackage(folderName, parsed, files, source, id, requireSketchResources, beforeCommit)
   }
 
-  async function commitPreparedPackage(folderName, parsed, files, source, id, requireSketchResources = false) {
+  async function commitPreparedPackage(folderName, parsed, files, source, id, requireSketchResources = false, beforeCommit) {
     const pluginsDir = path.join(root, 'plugins')
     await checkExistingPlugins(pluginsDir, folderName, parsed.id)
+    const targetPath = path.join(pluginsDir, folderName)
+    if (typeof beforeCommit === 'function') {
+      await beforeCommit({ source, id, folderName, pluginId: parsed.id, targetPath })
+    }
 
     let stagingRoot = null
     try {
@@ -982,7 +994,6 @@ export function createPluginCatalog({
       }
       const pluginId = scanned.plugins[0].id
       const name = scanned.plugins[0].name
-      const targetPath = path.join(pluginsDir, folderName)
       let backupPath = null
       let movedOld = false
       try {
@@ -1039,8 +1050,8 @@ export function createPluginCatalog({
     }
   }
 
-  async function install(input) {
-    const installed = await installPackage(input)
+  async function install(input, { beforeCommit } = {}) {
+    const installed = await installPackage(input, { beforeCommit })
     return {
       source: installed.source,
       id: installed.id,

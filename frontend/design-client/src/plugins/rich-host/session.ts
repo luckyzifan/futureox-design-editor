@@ -8,6 +8,7 @@ import type { PluginCodegenPreference } from './manifest'
 import type { PluginCodegenPreferences, PluginCodegenUnit } from './session-jobs'
 import { createSketchDateFormat } from './sketch-date-format'
 import { createSnapshotParentFinder } from './document-tree'
+import { figmaPluginCompatExtensions } from './figma-plugin-compat'
 import { createPluginLayoutTracker } from './plugin-draft-layout'
 import { sketchTextFragments } from './sketch-text-fragments'
 import { readSketchBoundTextStyle, readSketchLegacyTextStyles } from './sketch-legacy-text-styles'
@@ -23,7 +24,7 @@ import { produceDocumentDraft } from '../../document-patch'
 import { planSystemFont } from './system-font-import'
 import { capturePluginRegion, nodeInspectorCss } from '../../automation/export'
 import { AutomationError } from '../../automation/types'
-import { emptySystem, variableValue as resolveVariableValue } from '../../design-system'
+import { emptySystem, setEffectiveNodeVariableMode, setPageVariableMode, variableValue as resolveVariableValue } from '../../design-system'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
 import { fitBounds } from '../../canvas-camera'
 import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-node-bindings'
@@ -54,12 +55,12 @@ import { handleSketchSessionVariable } from './sketch-session-variables'
 import type { SketchProcessRunner } from './sketch-process'
 import { unpackHostBinaryMessage } from './plugin-binary-message'
 import { decodePluginBase64, encodePluginBase64 } from './plugin-base64'
-import { matchSystemFont, parseFontStyle, styleName } from './system-font-style'
+import { formatFontStyle, matchSystemFont, parseFontStyle, styleName } from './system-font-style'
 import { figmaType, supportsBackgrounds } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
 import { pluginEditorType, type PluginLaunchMode } from './manifest'
 import { mixedTextProperties, type TextSegmentHelpers } from './text-segments'
-import { readNavigationReactions } from './prototype-reactions'
+import { readNavigationReactions, writeNavigationReactions } from './prototype-reactions'
 import { fitVectorNetwork, readVectorNetwork } from './vector-network'
 import { fitVectorPaths, readVectorPaths } from './vector-paths'
 import type { PluginEditorEvent } from './ui-document'
@@ -80,7 +81,7 @@ import { figmaPluginCloneExtension, runPluginCloneOp } from './figma-clone'
 import { availableFontEntries } from './figma-font-catalog'
 import { textNodeFontName } from './figma-text-fonts'
 import { handleFigmaTextHostOp } from './figma-text-host'
-import { figmaPluginExportSettingsExtension, parseFigmaExportSettings, toFigmaExportSettings } from './figma-export-settings'
+import { figmaPluginExportSettingsExtension, parseFigmaExportSettings, toFigmaExportSettings, type ParsedFigmaExportRow } from './figma-export-settings'
 import { resolvePageInsert } from './figma-page-order'
 import { sketchSourceOverrideExtension } from './sketch-source-override-plugin'
 import { handleSketchOverrideHostOp, sketchInstanceOverrideExtension } from './sketch-instance-overrides'
@@ -95,7 +96,7 @@ import { handleSketchTextBaselineHostOp } from './sketch-text-baseline'
 import { handleSketchModelArchiveHostOp } from './sketch-model-archive'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
-import { fillBindingWrites, variableBindPath, attachFillBindings } from './figma-variable-bind'
+import { effectBindingWrites, fillBindingWrites, layoutGridBindingWrites, strokeBindingWrites, variableBindPath, attachFillBindings } from './figma-variable-bind'
 type PluginDraft = {
   base: DesignDocument
   document: DesignDocument
@@ -147,6 +148,8 @@ export type PluginSessionOptions = {
   limits?: PluginHostLimitOverrides
   /** Optional host-owned interactive prompt handler (e.g. Sketch UI.getInputFromUser). Absent fails closed. */
   onPromptInput?: (request: PluginPromptRequest) => Promise<PluginPromptResult> | PluginPromptResult
+  /** Optional host-owned external URL opener (figma.openExternal). Validated before dispatch. */
+  openExternal?: (url: string) => void | Promise<void>
   /** Host-internal recorded outcomes replayed synchronously for Sketch UI.getInputFromUser passes. */
   resolvedPrompts?: readonly PluginPromptOutcome[]
   /** Optional host-owned synchronous process bridge for Sketch package resource executables. */
@@ -207,6 +210,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
+    ...figmaPluginCompatExtensions,
     ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension, sketchSymbolCreateExtension] : []),
   ], {
     amendLast: amendLastForMutation,
@@ -292,6 +296,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   })
   let pluginStore: PluginDataStore = {}
   let pluginStoreDirty = false
+  const initialDocument = editor.authoredDocument
+  let undoCheckpoint: DesignDocument | null = null
   let fontFamilies: Record<string, { family: string }> | null = null
   let draft: PluginDraft | null = null
   const draftLayout = createPluginLayoutTracker()
@@ -555,6 +561,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       strokes: structuredClone(w.strokes),
       strokePrefs: { ...w.strokePrefs },
       layout: w.layout ? structuredClone(w.layout) : null,
+      ...(w.strokeWeights ? { strokeWeights: [...w.strokeWeights] as Working['strokeWeights'] } : {}),
       sizing: w.sizing ? structuredClone(w.sizing) : null,
       constraints: w.constraints ? structuredClone(w.constraints) : null,
       textStyle: w.textStyle ? structuredClone(w.textStyle) : null,
@@ -581,8 +588,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     // A fills write carries paint-level variable bindings on the paints (#4723).
     // They are validated before anything is queued, like the setter above, so an
     // invalid alias throws immediately and never poisons commands[].
-    const bindings = key === 'fills' && Array.isArray(value)
-      ? fillBindingWrites(value, currentDoc().nodes[id]?.bindings) : undefined
+    let bindings: ReturnType<typeof fillBindingWrites> | undefined
+    if (Array.isArray(value)) {
+      if (key === 'fills') bindings = fillBindingWrites(value, currentDoc().nodes[id]?.bindings)
+      else if (key === 'strokes') bindings = strokeBindingWrites(value, currentDoc().nodes[id]?.bindings)
+      else if (key === 'effects') bindings = effectBindingWrites(value, currentDoc().nodes[id]?.bindings)
+    }
     workingPreview.set(id, candidate)
     if (key === 'locked' && value === true) {
       const authored = currentDoc().nodes[id]
@@ -745,7 +756,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   async function captureRasterExport(job: PluginExportJob, signal: AbortSignal) {
     failIfReplaced()
     const result = await capturePluginRegion(editor.state.doc, {
-      pageId: job.pageId, nodeIds: [job.nodeId], format: job.format, scale: job.scale, signal,
+      pageId: job.pageId, ...(job.nodeId ? { nodeIds: [job.nodeId] } : {}), format: job.format, scale: job.scale, signal,
     }, hostLimits.exportBase64Chars)
     failIfReplaced()
     return result
@@ -869,10 +880,46 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   /** Flush queued edits and explicitly seal the current undo group. */
   function commitUndo() {
-    try { flushQueued() } finally {
+    try {
+      flushQueued()
+      undoCheckpoint = editor.authoredDocument
+    } finally {
       turnRollbackTail = undefined
       undoGroupTail = undefined
     }
+  }
+  /** Revert to the most recent explicit commitUndo() state (Figma triggerUndo). */
+  function triggerUndoAction() {
+    const target = undoCheckpoint ?? initialDocument
+    commands.length = 0
+    draft = null
+    laidOutDraft = null
+    draftLayout.reset()
+    workingPreview.clear()
+    flushedGroupPrecompensated.clear()
+    pendingExpanded.clear()
+    pendingNotifications.length = 0
+    pendingFonts.clear()
+    fontFamilies = null
+    pluginStoreDirty = false
+    turnRollbackTail = undefined
+    undoGroupTail = undefined
+    if (target === editor.authoredDocument) {
+      pluginStore = readPluginData(editor.authoredDocument)
+      findParentInDoc.invalidate(editor.authoredDocument)
+      return
+    }
+    const restoredDocument = structuredClone(target)
+    const result = editor.change('插件撤销', document => {
+      for (const key of Object.keys(document)) {
+        if (!Object.hasOwn(restoredDocument, key)) delete (document as unknown as Record<string, unknown>)[key]
+      }
+      Object.assign(document, structuredClone(restoredDocument))
+    }, undefined, undefined, 'user', 'other', undefined, false)
+    if (result.status !== 'committed') throw new PluginApiError('invalid_value', 'Failed to undo plugin changes')
+    undoCheckpoint = editor.authoredDocument
+    pluginStore = readPluginData(editor.authoredDocument)
+    findParentInDoc.invalidate(editor.authoredDocument)
   }
   /** Direct plugin document edits (annotations) share the same host undo group. */
   function changeDocument(label: string, change: (draft: DesignDocument) => void) {
@@ -976,7 +1023,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (fillMatch) {
         fillAliases.push({ index: Number(fillMatch[1]), id: varId })
       }
-      const strokeMatch = /^strokes\.(\d+)\.(?:paint\.color|width)$/.exec(path)
+      const strokeMatch = /^strokes\.(\d+)\.(?:paint\.color|paint\.opacity|width)$/.exec(path)
       if (strokeMatch) {
         strokeAliases.push({ index: Number(strokeMatch[1]), id: varId })
       }
@@ -994,11 +1041,23 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const sharedGridStyle = boundGridStyleId ? doc.designSystem?.styles?.[boundGridStyleId] : undefined
     const legacyGridStyle = boundGridStyleId && sharedGridStyle?.kind !== 'grid' ? gridStyleGet(storedPluginData, boundGridStyleId) : null
     const rawLayoutGrids = node.layoutGrid ? [node.layoutGrid] : (node.layoutGrids ?? [])
-    const layoutGrids = sharedGridStyle?.kind === 'grid' && Array.isArray(sharedGridStyle.value)
+    const baseLayoutGrids = sharedGridStyle?.kind === 'grid' && Array.isArray(sharedGridStyle.value)
       ? documentLayoutGridsToFigma(sharedGridStyle.value as LayoutGrid[], figmaDocumentColorSpace(doc))
       : legacyGridStyle
         ? legacyGridStyle.layoutGrids
         : documentLayoutGridsToFigma(rawLayoutGrids, figmaDocumentColorSpace(doc))
+    const gridBindings = storedPluginData.layoutGridBindings?.[id] ?? {}
+    for (const [path, varId] of Object.entries(gridBindings)) {
+      boundVariables[path] = { type: 'VARIABLE_ALIAS', id: varId }
+    }
+    const layoutGrids = baseLayoutGrids.map((grid, index) => {
+      const fields: Record<string, unknown> = {}
+      for (const field of ['color', 'sectionSize', 'gutterSize', 'offset']) {
+        const varId = gridBindings[`layoutGrids.${index}.${field}`]
+        if (varId) fields[field] = { type: 'VARIABLE_ALIAS', id: varId }
+      }
+      return Object.keys(fields).length ? { ...grid, boundVariables: fields } : grid
+    })
     const expandedUiMode = options.sketchCompatibility ? 'sketch' : 'figma'
     const isContainer = type === 'FRAME' || type === 'GROUP' || type === 'SECTION' || type === 'COMPONENT' || type === 'COMPONENT_SET' || type === 'INSTANCE' || type === 'BOOLEAN_OPERATION'
     const expanded = isContainer
@@ -1019,15 +1078,40 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       absoluteBoundingBox: absoluteBox(id, node, doc, absolute),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL', isMask: node.mask, maskType: figmaMaskType(node),
       fills: attachFillBindings(toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)), node.bindings), ...(supportsBackgrounds(type) ? { backgrounds: attachFillBindings(toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)), node.bindings) } : {}),
-      strokes: node.strokes.map(item => ({ ...toFigmaFills([item.paint], images, imageUrls, undefined, figmaDocumentColorSpace(doc))[0], strokeWeight: item.width })),
+      strokes: node.strokes.map((item, index) => {
+        const paint = toFigmaFills([item.paint], images, imageUrls, undefined, figmaDocumentColorSpace(doc))[0]
+        const color = node.bindings?.[`strokes.${index}.paint.color`]
+        const opacity = node.bindings?.[`strokes.${index}.paint.opacity`]
+        return {
+          ...paint,
+          strokeWeight: item.width,
+          ...((color || opacity) ? { boundVariables: {
+            ...(color ? { color: { type: 'VARIABLE_ALIAS', id: color } } : {}),
+            ...(opacity ? { opacity: { type: 'VARIABLE_ALIAS', id: opacity } } : {}),
+          } } : {}),
+        }
+      }),
       strokeWeight: firstStroke?.width ?? prefs?.weight ?? 1,
       strokeAlign: (firstStroke?.align ?? prefs?.align ?? 'center').toUpperCase(),
       strokeCap: toFigmaStrokeCap(firstStroke, prefs),
       strokeJoin: (firstStroke?.join ?? prefs?.join ?? 'miter').toUpperCase(),
       dashPattern: (firstStroke?.dash ?? prefs?.dash ?? '').split(/[\s,]+/).filter(Boolean).map(Number),
       cornerRadius: same ? node.radii[0] : null,
+      cornerSmoothing: node.smoothing ?? 0,
       topLeftRadius: node.radii[0], topRightRadius: node.radii[1], bottomRightRadius: node.radii[2], bottomLeftRadius: node.radii[3],
-      clipsContent: node.clip, effects: toFigmaEffects(node.effects, figmaDocumentColorSpace(doc)),
+      strokeTopWeight: node.strokeWeights?.[0] ?? firstStroke?.width ?? prefs?.weight ?? 0,
+      strokeRightWeight: node.strokeWeights?.[1] ?? firstStroke?.width ?? prefs?.weight ?? 0,
+      strokeBottomWeight: node.strokeWeights?.[2] ?? firstStroke?.width ?? prefs?.weight ?? 0,
+      strokeLeftWeight: node.strokeWeights?.[3] ?? firstStroke?.width ?? prefs?.weight ?? 0,
+      clipsContent: node.clip,
+      effects: toFigmaEffects(node.effects, figmaDocumentColorSpace(doc)).map((mapped, index) => {
+        const fields: Record<string, unknown> = {}
+        for (const field of ['color', 'radius', 'spread', 'x', 'y']) {
+          const id = node.bindings?.[`effects.${index}.${field}`]
+          if (id) fields[field] = { type: 'VARIABLE_ALIAS', id }
+        }
+        return Object.keys(fields).length ? { ...mapped, boundVariables: fields } : mapped
+      }),
       exportSettings: toFigmaExportSettings(doc, node),
       constraints: {
         horizontal: align(node.constraints?.horizontal, 'MIN'),
@@ -1080,6 +1164,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       textAutoResize: node.kind === 'text' ? textAutoResizeOf(node.textStyle, sizing) : null,
       paragraphSpacing: node.kind === 'text' ? node.textStyle?.paragraphSpacing ?? 0 : null,
       paragraphIndent: node.kind === 'text' ? node.textStyle?.paragraphIndent ?? 0 : null,
+      absoluteRenderBounds: absoluteBox(id, node, doc, absolute),
+      explicitVariableModes: node.instance && !node.instanceOrigin && Object.hasOwn(node.instance.overrides.$root || {}, 'variableModes')
+        ? { ...(node.instance.overrides.$root.variableModes as Record<string, string>) }
+        : { ...(node.variableModes ?? {}) },
       pointCount: node.points, innerRadius: node.innerRadius,
       ...(node.kind === 'ellipse' ? { arcData: node.arc
         ? { startingAngle: node.arc.startAngle, endingAngle: node.arc.startAngle + node.arc.sweepAngle, innerRadius: node.arc.innerRadius }
@@ -1142,7 +1230,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       description,
       paints: paintList,
       effects: style.kind === 'effect' && Array.isArray(style.value) ? toFigmaEffects(style.value as Effect[], figmaDocumentColorSpace(stagedView().document)) : [],
-      fontName: text ? { family, style: styleName(text.weight) } : null,
+      fontName: text ? { family, style: formatFontStyle(text.weight, Boolean(text.italic)) } : null,
       fontSize: text ? resolveTextStyleFontSize(style.id) : 16,
       letterSpacing: text ? { unit: 'PIXELS', value: text.letterSpacing } : null,
       lineHeight: text ? figmaLineHeight(text) : null,
@@ -1226,6 +1314,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const resolved = requireFont(shortText(font.family, 'fontName.family', 200), shortText(String(font.style ?? 'Regular'), 'fontName.style', 80))
         text.fontId = resolved.fontId
         text.weight = resolved.weight
+        if (resolved.italic) text.italic = true
+        else delete text.italic
         changed = true
       }
       if (body.letterSpacing !== undefined) { text.letterSpacing = letterSpacingOf(body.letterSpacing, currentFontSize); changed = true }
@@ -1367,7 +1457,45 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function documentView() {
     const { document: doc, pageId, selection } = stagedView(false)
     return { id: doc.id, name: doc.name, currentPageId: pageId, selection, documentColorProfile: figmaDocumentColorProfile(doc),
-      pages: doc.pages.map(page => ({ id: page.id, name: page.name, childIds: page.children })) }
+      pages: doc.pages.map(page => ({
+        id: page.id, name: page.name, childIds: page.children,
+        background: page.background, guides: page.guides ? structuredClone(page.guides) : [],
+        variableModes: { ...(page.variableModes ?? {}) },
+      })) }
+  }
+  function figmaPageExportSettings(rows: ParsedFigmaExportRow[]) {
+    return rows.map(row => {
+      if (row.format === 'png' || row.format === 'jpeg') {
+        return {
+          format: row.format === 'png' ? 'PNG' : 'JPG', suffix: row.suffix,
+          contentsOnly: row.contentsOnly, useAbsoluteBounds: row.useAbsoluteBounds,
+          constraint: row.size
+            ? { type: row.size.unit === 'w' ? 'WIDTH' : 'HEIGHT', value: row.size.value }
+            : { type: 'SCALE', value: row.scale },
+          ...(row.colorProfile !== undefined ? { colorProfile: row.colorProfile } : {}),
+        }
+      }
+      return {
+        format: row.format === 'svg' ? 'SVG' : 'PDF', suffix: row.suffix,
+        contentsOnly: row.contentsOnly, useAbsoluteBounds: row.useAbsoluteBounds,
+        ...(row.colorProfile !== undefined ? { colorProfile: row.colorProfile } : {}),
+        ...(row.svgIncludeId !== undefined ? { svgIdAttribute: row.svgIncludeId } : {}),
+        ...(row.svgOutlineText !== undefined ? { svgOutlineText: row.svgOutlineText } : {}),
+      }
+    })
+  }
+  function explicitModesFor(id: string, page: boolean): Record<string, string> {
+    const doc = stagedView(false).document
+    if (page) {
+      const found = doc.pages.find(item => item.id === id)
+      if (!found) throw new PluginApiError('not_found', 'Page does not exist')
+      return { ...(found.variableModes ?? {}) }
+    }
+    const node = doc.nodes[id]
+    if (!node) throw new PluginApiError('not_found', 'Node does not exist')
+    if (node.instance && !node.instanceOrigin && Object.hasOwn(node.instance.overrides.$root || {}, 'variableModes'))
+      return { ...(node.instance.overrides.$root.variableModes as Record<string, string>) }
+    return { ...(node.variableModes ?? {}) }
   }
   function ids(value: unknown, label: string): string[] {
     if (!Array.isArray(value) || value.some(item => typeof item !== 'string'))
@@ -1578,6 +1706,282 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     call(op: string, payload: unknown): unknown {
       enterHostCall(op)
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
+      if (op === 'randomBytes') {
+        const length = finite(body.length, 'randomBytes length', 1, 65536)
+        if (!Number.isInteger(length)) throw new PluginApiError('invalid_value', 'randomBytes length must be an integer')
+        const bytes = new Uint8Array(length)
+        globalThis.crypto.getRandomValues(bytes)
+        return { bytes: Array.from(bytes) }
+      }
+      if (op === 'removePage') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        flushQueued()
+        execute('page.delete', { id }, true)
+        return null
+      }
+      if (op === 'clonePage') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        flushQueued()
+        const result = operationResult(execute('page.duplicate', { id }, true))
+        if (typeof result.id !== 'string' || !result.id) throw new PluginApiError('plugin_failed', 'The editor did not return a page id')
+        return { id: result.id }
+      }
+      if (op === 'setPageGuides') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        if (!Array.isArray(body.guides) || body.guides.length > 1000)
+          throw new PluginApiError('invalid_value', 'guides must be an array of at most 1000 entries')
+        const guides = body.guides.map((item, index) => {
+          const entry = record(item, `guides[${index}]`)
+          const rawAxis = typeof entry.axis === 'string' ? entry.axis.toLowerCase() : entry.axis
+          if (rawAxis !== 'x' && rawAxis !== 'y') throw new PluginApiError('invalid_value', `guides[${index}].axis must be X or Y`)
+          return {
+            id: typeof entry.id === 'string' && entry.id ? shortText(entry.id, `guides[${index}].id`, 128) : uid(),
+            axis: rawAxis as 'x' | 'y',
+            position: finite(entry.offset !== undefined ? entry.offset : entry.position, `guides[${index}].offset`, -1e7, 1e7),
+          }
+        })
+        flushQueued()
+        execute('page.update', { id, patch: { guides } }, true)
+        return null
+      }
+      if (op === 'setPageBackground') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        const background = shortText(body.background, 'background', 256)
+        flushQueued()
+        execute('page.update', { id, patch: { background } }, true)
+        return null
+      }
+      if (op === 'readPageExportSettings') {
+        const id = shortText(body.id, 'id', 80)
+        const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView(false).document)
+        return structuredClone(stored.pageExportSettings?.[id] ?? [])
+      }
+      if (op === 'writePageExportSettings') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        const parsed = parseFigmaExportSettings(body.exportSettings)
+        const value = figmaPageExportSettings(parsed)
+        loadPluginStore()
+        const pageExportSettings = { ...(pluginStore.pageExportSettings ?? {}) }
+        if (value.length) pageExportSettings[id] = value
+        else delete pageExportSettings[id]
+        pluginStore.pageExportSettings = Object.keys(pageExportSettings).length ? pageExportSettings : undefined
+        pluginStoreDirty = true
+        markCommandsDirty()
+        return null
+      }
+      if (op === 'readExplicitVariableModes') {
+        const id = shortText(body.id, 'id', 80)
+        return explicitModesFor(id, body.page === true)
+      }
+      if (op === 'setExplicitVariableMode') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        const page = body.page === true
+        const collectionId = shortText(body.collectionId, 'collectionId', 128)
+        const modeId = body.modeId == null ? undefined : shortText(body.modeId, 'modeId', 80)
+        flushQueued()
+        const doc = stagedView(false).document
+        const collection = doc.designSystem?.collections?.[collectionId]
+        if (!collection) throw new PluginApiError('not_found', 'Variable collection does not exist')
+        if (modeId !== undefined && !collection.modes.includes(modeId))
+          throw new PluginApiError('invalid_value', `Unknown variable mode ${modeId}`)
+        if (page) {
+          if (!doc.pages.some(item => item.id === id)) throw new PluginApiError('not_found', 'Page does not exist')
+        } else if (!doc.nodes[id]) {
+          throw new PluginApiError('not_found', 'Node does not exist')
+        }
+        const result = changeDocument('设置变量模式', draft => {
+          if (page) setPageVariableMode(draft, id, collectionId, modeId)
+          else setEffectiveNodeVariableMode(draft, id, collectionId, modeId)
+        })
+        if (result.status === 'rejected') throw new PluginApiError('invalid_value', 'Failed to update variable mode')
+        return null
+      }
+      if (op === 'openExternal') {
+        const raw = String(body.url ?? '').trim()
+        if (!raw || raw.length > 4096 || /[\u0000-\u001f\u007f]/.test(raw) || !/^(?:https?:|mailto:)/i.test(raw))
+          throw new PluginApiError('invalid_value', 'openExternal expects an http, https, or mailto URL')
+        try { new URL(raw) } catch { throw new PluginApiError('invalid_value', 'openExternal URL is invalid') }
+        if (options.openExternal) {
+          try {
+            const result = options.openExternal(raw)
+            if (result && typeof (result as Promise<void>).then === 'function') {
+              void Promise.resolve(result).catch(() => {})
+            }
+          } catch (error) {
+            throw error instanceof PluginApiError ? error : new PluginApiError('plugin_failed', error instanceof Error ? error.message : String(error))
+          }
+        }
+        return null
+      }
+      if (op === 'triggerUndo') { triggerUndoAction(); return null }
+      if (op === 'setReactions') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        let events
+        try { events = writeNavigationReactions(body.reactions) }
+        catch (error) {
+          const rawCode = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+          const code = typeof rawCode === 'string' ? rawCode : 'invalid_value'
+          throw new PluginApiError(code, error instanceof Error ? error.message : String(error))
+        }
+        flushQueued()
+        const doc = stagedView(false).document
+        if (!doc.nodes[id]) throw new PluginApiError('not_found', 'Node does not exist')
+        for (const event of events) for (const action of event.actions)
+          if (action.kind === 'navigate' && action.target && !doc.nodes[action.target])
+            throw new PluginApiError('not_found', 'Reaction destination node does not exist')
+        const result = changeDocument('插件设置交互', draft => {
+          draft.prototype ??= { interactions: {} }
+          if (events.length) draft.prototype.interactions[id] = events
+          else delete draft.prototype.interactions[id]
+        })
+        if (result.status === 'rejected') throw new PluginApiError('invalid_value', 'Failed to update reactions')
+        return null
+      }
+      if (op === 'swapComponent') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        const componentId = shortText(body.componentId, 'componentId', 80)
+        if (currentDoc().nodes[id]?.instance == null) throw new PluginApiError('invalid_kind', 'swapComponent requires an instance')
+        syncQueued()
+        batch([{ method: 'component.swap', params: { nodeId: id, componentId } }])
+        return null
+      }
+      if (op === 'componentProperties') {
+        const id = shortText(body.id, 'id', 80)
+        const doc = stagedView(false).document
+        const instance = doc.nodes[id]
+        if (!instance?.instance) throw new PluginApiError('invalid_kind', 'componentProperties requires an instance')
+        const component = doc.nodes[instance.instance.componentId]
+        if (!component?.component) return {}
+        const set = component.componentSet
+          ? component
+          : Object.values(doc.nodes).find(candidate => candidate.componentSet && candidate.children.includes(component.id))
+        const props = { ...(set?.componentSetProperties ?? {}), ...(component.component.properties ?? {}) }
+        const out: Record<string, unknown> = {}
+        for (const [propertyId, prop] of Object.entries(props)) {
+          const type = prop.kind === 'text' ? 'TEXT' : prop.kind === 'boolean' ? 'BOOLEAN' : 'INSTANCE_SWAP'
+          const value = Object.hasOwn(instance.instance.propertyValues, propertyId)
+            ? instance.instance.propertyValues[propertyId] : prop.defaultValue
+          out[`${prop.name}#${propertyId}`] = { type, value }
+        }
+        return out
+      }
+      if (op === 'componentPropertyDefinitions') {
+        const id = shortText(body.id, 'id', 80)
+        const doc = stagedView(false).document
+        const component = doc.nodes[id]
+        if (!component || (!component.component && !component.componentSet))
+          throw new PluginApiError('invalid_kind', 'componentPropertyDefinitions requires a component or component set')
+        const set = component.componentSet
+          ? component
+          : Object.values(doc.nodes).find(candidate => candidate.componentSet && candidate.children.includes(component.id))
+        const props = { ...(set?.componentSetProperties ?? {}), ...(component.component?.properties ?? {}) }
+        const out: Record<string, unknown> = {}
+        for (const [propertyId, prop] of Object.entries(props)) {
+          out[`${prop.name}#${propertyId}`] = {
+            type: prop.kind === 'text' ? 'TEXT' : prop.kind === 'boolean' ? 'BOOLEAN' : 'INSTANCE_SWAP',
+            defaultValue: prop.defaultValue,
+          }
+        }
+        return out
+      }
+      if (op === 'instanceOverrides') {
+        const id = shortText(body.id, 'id', 80)
+        const instance = stagedView(false).document.nodes[id]
+        if (!instance?.instance) throw new PluginApiError('invalid_kind', 'overrides requires an instance')
+        return Object.entries(instance.instance.overrides).map(([key, fields]) => ({
+          id: key, overriddenFields: Object.keys(fields ?? {}),
+        }))
+      }
+      if (op === 'setInstanceProperties') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        const properties = record(body.properties, 'properties')
+        const doc = stagedView(false).document
+        const instance = doc.nodes[id]
+        if (!instance?.instance) throw new PluginApiError('invalid_kind', 'setProperties requires an instance')
+        const component = doc.nodes[instance.instance.componentId]
+        if (!component?.component) throw new PluginApiError('not_found', 'Instance component does not exist')
+        const set = component.componentSet
+          ? component
+          : Object.values(doc.nodes).find(candidate => candidate.componentSet && candidate.children.includes(component.id))
+        const all = { ...(set?.componentSetProperties ?? {}), ...(component.component.properties ?? {}) }
+        const ops: AutomationOp[] = []
+        for (const [rawKey, value] of Object.entries(properties)) {
+          const entry = Object.entries(all).find(([propertyId, prop]) =>
+            rawKey === propertyId || rawKey === prop.name || rawKey === `${prop.name}#${propertyId}`)
+          if (!entry) throw new PluginApiError('not_found', `Component property ${rawKey} does not exist`)
+          const [propertyId, prop] = entry
+          const typed = prop.kind === 'boolean' ? boolean(value, `properties.${rawKey}`)
+            : prop.kind === 'instance-swap'
+              ? shortText(value, `properties.${rawKey}`, 128)
+              : shortText(value, `properties.${rawKey}`, 100_000)
+          ops.push({ method: 'component.setProperty', params: { nodeId: id, propertyId, value: typed } })
+        }
+        if (ops.length) { syncQueued(); batch(ops) }
+        return null
+      }
+      if (op === 'resetOverrides') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        if (currentDoc().nodes[id]?.instance == null) throw new PluginApiError('invalid_kind', 'resetOverrides requires an instance')
+        syncQueued()
+        batch([{ method: 'component.reset', params: { nodeId: id } }])
+        return null
+      }
+      if (op === 'addComponentProperty' || op === 'editComponentProperty' || op === 'deleteComponentProperty') {
+        requireDesignWrite()
+        const componentId = shortText(body.id, 'id', 80)
+        syncQueued()
+        const action = op === 'addComponentProperty' ? 'add' : op === 'editComponentProperty' ? 'edit' : 'delete'
+        const result = operationResult(batch([{
+          method: 'plugin.figma.componentProperty',
+          params: {
+            action, componentId,
+            ...(body.name !== undefined ? { name: body.name } : {}),
+            ...(body.propertyName !== undefined ? { propertyName: body.propertyName } : {}),
+            ...(body.propertyType !== undefined ? { propertyType: body.propertyType } : {}),
+            ...(action === 'add' ? { defaultValue: body.defaultValue } : {}),
+            ...(action === 'edit' ? { value: body.value } : {}),
+          },
+        }]))
+        return typeof result.propertyName === 'string' ? result.propertyName : null
+      }
+      if (op === 'componentSet') {
+        requireDesignWrite()
+        ensureRoom(2)
+        const id = crypto.randomUUID()
+        batch([{ method: 'plugin.figma.createComponentSet', params: { id, parentId: currentPageId() } }])
+        return { id }
+      }
+      if (op === 'flatten') {
+        requireDesignWrite()
+        const rawIds = Array.isArray(body.ids) ? body.ids : []
+        if (!rawIds.length || rawIds.length > 256) throw new PluginApiError('invalid_value', 'flatten expects 1–256 node ids')
+        const nodeIds = rawIds.map(value => shortText(value, 'id', 80))
+        const parentId = body.parentId == null
+          ? findParentInDoc(currentDoc(), nodeIds[0]).parentId
+          : shortText(body.parentId, 'parentId', 80)
+        if (!parentId) throw new PluginApiError('invalid_value', 'flatten nodes must have a parent')
+        const params: Record<string, unknown> = { ids: nodeIds, parentId }
+        if (body.index !== undefined) {
+          if (typeof body.index !== 'number' || !Number.isInteger(body.index) || body.index < 0)
+            throw new PluginApiError('invalid_value', 'flatten index must be a non-negative integer')
+          params.index = body.index
+        }
+        syncQueued()
+        const result = batch([{ method: 'plugin.figma.flatten', params }]) as { operations?: { result?: { id?: string } }[] } | null
+        const created = result?.operations?.[0]?.result?.id ?? operationResult(result).id
+        if (typeof created !== 'string' || !created) throw new PluginApiError('plugin_failed', 'flatten did not return a node id')
+        return { id: created }
+      }
       if (op === 'sketchFormatDate') {
         if (!formatSketchDate) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         return formatSketchDate(body)
@@ -2027,6 +2431,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const fitted = op === 'writeVectorPaths' ? fitVectorPaths(body.paths) : fitVectorNetwork(body.network)
         if (hasMove(id)) flushQueued()
         ensureRoom()
+        if (op === 'writeVectorNetwork' && fitted.network.curveModes && Object.keys(fitted.network.curveModes).length) {
+          const state = ensureDraft()
+          if (state.document.schemaVersion < 28) draft = { ...state, document: { ...state.document, schemaVersion: 28 } }
+        }
         const command: Command = { type: 'vectorNetwork', id, ...fitted }
         const candidate = op === 'writeVectorPaths' ? cloneWorking(workingForValidation(id)) : null
         if (candidate && fitted.box) {
@@ -2281,16 +2689,39 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             const node = doc.nodes[id]
             if (!node || node.kind !== 'frame') throw new PluginApiError('invalid_kind', 'layoutGrids is only available on frames and components')
             const colorSpace = figmaDocumentColorSpace(doc)
+            const currentBindings = pluginStoreDirty
+              ? (pluginStore.layoutGridBindings?.[id] ?? {})
+              : (readPluginData(doc).layoutGridBindings?.[id] ?? {})
+            const bindingWrites = Array.isArray(value) ? layoutGridBindingWrites(value, currentBindings) : []
+            for (const write of bindingWrites) {
+              if (!write.variableId) continue
+              const variable = doc.designSystem?.variables?.[write.variableId]
+              const expected = write.path.endsWith('.color') ? 'color' : 'number'
+              if (!variable || variable.kind !== expected)
+                throw new PluginApiError('invalid_value', `layoutGrids binding ${write.path} requires a ${expected} variable`)
+            }
             const grids = figmaLayoutGridsToDocument(validateLayoutGrids(value), colorSpace)
             const current = nodeView(id)?.layoutGrids ?? []
             // An identical re-assignment (including copying after gridStyleId)
             // must not detach the shared grid style.
-            if (JSON.stringify(grids) === JSON.stringify(figmaLayoutGridsToDocument(current, colorSpace))) continue
+            if (JSON.stringify(grids) === JSON.stringify(figmaLayoutGridsToDocument(current, colorSpace)) && !bindingWrites.length) continue
             const ops: AutomationOp[] = [{ method: 'node.update', params: { ids: [id], patch: { layoutGrid: null, layoutGrids: grids } } }]
             if (node.styleRefs?.layoutGrids) ops.unshift({ method: 'style.unapply', params: { nodeId: id, field: 'layoutGrids' } })
             previewDraftOps(ops)
             batch(ops)
             loadPluginStore()
+            if (bindingWrites.length) {
+              const nextBindings = { ...currentBindings }
+              for (const write of bindingWrites) {
+                if (write.variableId) nextBindings[write.path] = write.variableId
+                else delete nextBindings[write.path]
+              }
+              const allBindings = { ...(pluginStore.layoutGridBindings ?? {}) }
+              if (Object.keys(nextBindings).length) allBindings[id] = nextBindings
+              else delete allBindings[id]
+              pluginStore.layoutGridBindings = Object.keys(allBindings).length ? allBindings : undefined
+              pluginStoreDirty = true
+            }
             if (nodeGridStyleGet(pluginStore, id)) {
               nodeGridStyleSet(pluginStore, id, null)
               pluginStoreDirty = true
@@ -2905,12 +3336,21 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const format = String(body.format || 'PNG').toUpperCase()
         if (format !== 'PNG' && format !== 'JPG' && format !== 'PDF') throw new PluginApiError('unsupported_api', 'Renderer exportAsync supports PNG, JPG and PDF')
         const scale = body.scale === undefined ? 1 : finite(body.scale, 'scale', 0.1, 4)
-        const result = execute('node.get', { id }, false) as { pageId?: string } | null
-        if (!result || typeof result.pageId !== 'string') throw new PluginApiError('invalid_value', `Node ${id} was not found`)
+        const page = stagedView(false).document.pages.find(item => item.id === id)
+        let pageId: string
+        let nodeId: string | undefined
+        if (page) {
+          pageId = page.id
+        } else {
+          const result = execute('node.get', { id }, false) as { pageId?: string } | null
+          if (!result || typeof result.pageId !== 'string') throw new PluginApiError('invalid_value', `Node ${id} was not found`)
+          pageId = result.pageId
+          nodeId = id
+        }
         exportJobSerial += 1
         const jobId = `export-${exportJobSerial}`
         const output = format === 'JPG' ? 'jpeg' : format === 'PDF' ? 'pdf' : 'png'
-        exportJobs.push({ id: jobId, nodeId: id, pageId: result.pageId, format: output, scale })
+        exportJobs.push({ id: jobId, ...(nodeId ? { nodeId } : {}), pageId, format: output, scale })
         return { pending: jobId }
       }
       if (op === 'export') {
@@ -2919,7 +3359,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const format = String(body.format || 'PNG').toUpperCase()
         if (format !== 'SVG') throw new PluginApiError('unsupported_api', 'This export operation requires SVG')
         const scale = body.scale === undefined ? undefined : finite(body.scale, 'scale', 0.01, 4)
-        const exported = operationResult(execute('vector.export', { nodeIds: [id], textMode: 'outlines', fontMode: 'references', ...(scale === undefined ? {} : { scale }) }, false))
+        const isPage = stagedView(false).document.pages.some(item => item.id === id)
+        const exported = operationResult(execute('vector.export', isPage
+          ? { pageId: id, textMode: 'outlines', fontMode: 'references', ...(scale === undefined ? {} : { scale }) }
+          : { nodeIds: [id], textMode: 'outlines', fontMode: 'references', ...(scale === undefined ? {} : { scale }) }, false))
         const text = exported.content
         if (typeof text !== 'string' || !text) throw new PluginApiError('plugin_failed', 'SVG export did not return markup')
         return { text }

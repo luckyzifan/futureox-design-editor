@@ -60,6 +60,7 @@ function queueMove(id, parentId, index) {
   pendingMovedIds.add(id)
   if (pendingMoves.length >= 256) flushPendingMoves()
 }
+globalThis.__flushPluginPendingMoves = function () { flushPendingMoves() }
 function unsupported(api) {
   throw new Error('unsupported_api: ' + api + ' is not available in Futureox Design')
 }
@@ -75,6 +76,7 @@ function host(op, payload) {
     showUI: 1, uiResize: 1, uiShow: 1, uiHide: 1, uiClose: 1, loadFont: 1, meta: 1, listen: 1,
     viewportRead: 1, clientStorageGet: 1, clientStorageKeys: 1,
     pluginDataGet: 1, pluginDataKeys: 1, sharedPluginDataGet: 1, sharedPluginDataKeys: 1, relaunchDataGet: 1,
+    readExplicitVariableModes: 1, readPageExportSettings: 1, randomBytes: 1,
     gridStyleList: 1, gridStyleRead: 1, variableResolve: 1, readSketchMask: 1, listSketchSourceOverrides: 1, sketchSessionVariableGet: 1, sketchFormatDate: 1, sketchBundleFileRead: 1,
   }
   if (!reading[op]) clearDocumentSnapshots()
@@ -200,8 +202,25 @@ function pageProxy(id) {
       ensureNodeSummaries(childIds)
       return childIds.map(wrap)
     },
+    get background() { return pageRecord(id).background },
+    set background(value) { host('setPageBackground', { id: id, background: value }) },
     get backgrounds() { return host('readPageBackgrounds', { id: id }) },
     set backgrounds(_paints) { throw new Error('unsupported_api: PageNode.backgrounds is read-only') },
+    get guides() {
+      const guides = pageRecord(id).guides || []
+      return guides.map(function (guide) { return { axis: guide.axis === 'x' ? 'X' : 'Y', offset: guide.position } })
+    },
+    set guides(value) { host('setPageGuides', { id: id, guides: value }) },
+    get exportSettings() { return host('readPageExportSettings', { id: id }) || [] },
+    set exportSettings(value) { host('writePageExportSettings', { id: id, exportSettings: value }) },
+    get explicitVariableModes() { return host('readExplicitVariableModes', { id: id, page: true }) || {} },
+    setExplicitVariableModeForCollection: function (collection, modeId) {
+      const collectionId = collection && typeof collection === 'object' ? collection.id : collection
+      return Promise.resolve().then(function () { host('setExplicitVariableMode', { id: id, page: true, collectionId: collectionId, modeId: modeId == null ? null : modeId }) })
+    },
+    remove: function () { host('removePage', { id: id }); dead.add(id); pageProxies.delete(id) },
+    clone: function () { return pageProxy(host('clonePage', { id: id }).id) },
+    exportAsync: function (settings) { return pageExportAsync(id, settings) },
     // Local pages already reside in the document; validate the page without switching it.
     loadAsync: async function () { pageRecord(id) },
     get selection() {
@@ -222,7 +241,6 @@ function pageProxy(id) {
     findAllWithCriteria: function (criteria) { return findAll(id, function (node) { return criteriaMatch(criteria, node) }) },
     findChildren: function (callback) { return findChildren(id, callback) },
     findChild: function (callback) { return findChild(id, callback) },
-    get exportSettings() { return [] },
     getPluginData: data.getPluginData,
     setPluginData: data.setPluginData,
     getPluginDataKeys: data.getPluginDataKeys,
@@ -264,6 +282,21 @@ function childIdsOf(id) {
   }
   ensureNodeSummaries(snap.childIds || [])
   return snap.childIds || []
+}
+function collectLiveSubtreeIds(rootId) {
+  const ids = []
+  const seen = new Set()
+  const stack = [rootId]
+  while (stack.length) {
+    const id = stack.pop()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    ids.push(id)
+    let children = []
+    try { children = childIdsOf(id) } catch (error) { children = [] }
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
+  }
+  return ids
 }
 function visit(id, callback, into, state, inInstance, hiddenInstance) {
   const children = childIdsOf(id)
@@ -364,9 +397,18 @@ const CLIPS_TYPES = { FRAME: 1, COMPONENT: 1, COMPONENT_SET: 1, INSTANCE: 1 }
 const CONTAINER_TYPES = {
   FRAME: 1, GROUP: 1, SECTION: 1, COMPONENT: 1, COMPONENT_SET: 1, INSTANCE: 1, BOOLEAN_OPERATION: 1,
 }
+const CONTAINER_METHODS = { findAll: 1, findAllWithCriteria: 1, findOne: 1, findChildren: 1, findChild: 1 }
+const INSTANCE_MEMBERS = {
+  swapComponent: 1, componentProperties: 1, setProperties: 1, resetOverrides: 1, overrides: 1,
+  mainComponent: 1, masterComponent: 1, getMainComponentAsync: 1,
+}
+const COMPONENT_MEMBERS = {
+  componentPropertyDefinitions: 1, addComponentProperty: 1, editComponentProperty: 1, deleteComponentProperty: 1,
+  createInstance: 1,
+}
 const NODE_METHODS = {
-  clone: 1, remove: 1, findAll: 1, findAllWithCriteria: 1, findOne: 1, findChildren: 1, findChild: 1,
-  createInstance: 1, detachInstance: 1, exportAsync: 1, setBoundVariable: 1,
+  clone: 1, remove: 1, exportAsync: 1, setBoundVariable: 1, setReactionsAsync: 1,
+  setFillStyleIdAsync: 1, setStrokeStyleIdAsync: 1, setTextStyleIdAsync: 1, setEffectStyleIdAsync: 1, setGridStyleIdAsync: 1,
   getPluginData: 1, setPluginData: 1, getPluginDataKeys: 1,
   getSharedPluginData: 1, setSharedPluginData: 1, getSharedPluginDataKeys: 1,
   getRelaunchData: 1, setRelaunchData: 1, getCSSAsync: 1, resize: 1, resizeWithoutConstraints: 1, rescale: 1,
@@ -404,6 +446,65 @@ function marshalNodePaints(fills) {
     return result
   })
 }
+function exportTargetAsync(targetId, settings, isPage) {
+  const format = settings && settings.format || 'PNG'
+  const constraint = settings && settings.constraint
+  const normalized = String(format).toUpperCase()
+  let scale = constraint && constraint.type === 'SCALE' ? constraint.value : undefined
+  if (constraint && (constraint.type === 'WIDTH' || constraint.type === 'HEIGHT')) {
+    if (isPage) return Promise.reject(new Error('unsupported_api: PageNode.exportAsync only supports SCALE constraints'))
+    const node = read(targetId)
+    const base = constraint.type === 'WIDTH' ? node.width : node.height
+    const value = Number(constraint.value)
+    if (!(value > 0) || !(base > 0)) return Promise.reject(new Error('invalid_value: export constraint needs a positive size'))
+    scale = value / base
+  }
+  if (scale !== undefined && !(typeof scale === 'number' && Number.isFinite(scale) && scale > 0)) {
+    return Promise.reject(new Error('invalid_value: export scale must be a positive number'))
+  }
+  if (normalized === 'SVG_STRING') return Promise.resolve().then(function () {
+    return host('export', { id: targetId, format: 'SVG', scale: scale }).text
+  })
+  if (normalized === 'SVG') return Promise.resolve().then(function () {
+    const result = host('export', { id: targetId, format: 'SVG', scale: scale })
+    return new TextEncoder().encode(result.text)
+  })
+  if (normalized === 'PNG' || normalized === 'JPG' || normalized === 'PDF') {
+    return new Promise(function (resolve, reject) {
+      let result
+      try { result = host('exportBegin', { id: targetId, format: normalized, scale: scale }) }
+      catch (error) { reject(error); return }
+      if (result && result.pending) exportWaiters[result.pending] = { resolve: resolve, reject: reject }
+      else resolve(null)
+    }).then(function (payload) {
+      if (!payload) return null
+      return new Uint8Array(figma.base64Decode(payload.base64 || ''))
+    })
+  }
+  return Promise.reject(new Error('unsupported_api: exportAsync supports SVG, PNG, JPG and bitmap PDF'))
+}
+function pageExportAsync(pageId, settings) { return exportTargetAsync(pageId, settings, true) }
+function resolveBoundVariable(variableId) {
+  if (typeof variableId !== 'string' || !variableId) throw new Error('not_found: Variable alias target does not exist')
+  const info = host('variableRead', { id: variableId })
+  if (!info) throw new Error('not_found: Variable alias target does not exist')
+  let currentInfo = info
+  let currentId = info.id
+  for (let depth = 0; depth < 16; depth++) {
+    const withValues = host('variableRead', { id: currentId, includeValues: true })
+    const values = withValues && withValues.valuesByMode ? withValues.valuesByMode : {}
+    const collection = host('collectionRead', { id: currentInfo.collectionId })
+    const value = values[collection ? collection.defaultModeId : Object.keys(values)[0]]
+    if (value && typeof value === 'object' && value.type === 'VARIABLE_ALIAS' && typeof value.id === 'string') {
+      currentId = value.id
+      currentInfo = host('variableRead', { id: currentId })
+      if (!currentInfo) throw new Error('not_found: Variable alias target does not exist')
+      continue
+    }
+    return { info: info, resolved: value }
+  }
+  throw new Error('invalid_value: Variable alias chain is too deep or cyclic')
+}
 function wrap(id) {
   if (proxies.has(id)) return proxies.get(id)
   const proxy = new Proxy({ id: id }, {
@@ -411,18 +512,26 @@ function wrap(id) {
       if (dead.has(id)) return key === 'id' || key === 'removed' || Reflect.has(target, key)
       // Keep scene-node introspection aligned with Figma's per-type property mixins.
       if (key === 'clone' || NODE_METHODS[key]) return true
+      if (CONTAINER_METHODS[key]) return Boolean(CONTAINER_TYPES[read(id).type])
       if (TEXT_MEMBERS[key]) return read(id).type === 'TEXT'
       if (VECTOR_MEMBERS[key]) return read(id).type === 'VECTOR'
-      if (key === 'mainComponent' || key === 'masterComponent' || key === 'getMainComponentAsync') return read(id).type === 'INSTANCE'
+      if (INSTANCE_MEMBERS[key]) return read(id).type === 'INSTANCE'
+      if (COMPONENT_MEMBERS[key]) { const kind = read(id).type; return kind === 'COMPONENT' || kind === 'COMPONENT_SET' }
+      if (key === 'detachInstance') return read(id).type === 'INSTANCE'
       if (key === 'remote') { const kind = read(id).type; return kind === 'COMPONENT' || kind === 'COMPONENT_SET' }
       if (key === 'locked') return typeof read(id).locked === 'boolean'
       if (key === 'type' || key === 'name') return typeof read(id)[key] === 'string'
       if (key === 'visible') return typeof read(id).visible === 'boolean'
-      if (key === 'absoluteBoundingBox') {
+      if (key === 'absoluteBoundingBox' || key === 'absoluteRenderBounds') {
         const snap = read(id)
         return Object.prototype.hasOwnProperty.call(snap, key) &&
-          snap.absoluteBoundingBox != null && typeof snap.absoluteBoundingBox === 'object'
+          snap[key] != null && typeof snap[key] === 'object'
       }
+      if (key === 'strokeTopWeight' || key === 'strokeRightWeight' || key === 'strokeBottomWeight' || key === 'strokeLeftWeight' || key === 'cornerSmoothing') {
+        const snap = read(id)
+        return snap.type !== 'SECTION' && snap.type !== 'SLICE' && Object.prototype.hasOwnProperty.call(snap, key)
+      }
+      if (key === 'explicitVariableModes' || key === 'setExplicitVariableModeForCollection') return true
       if (key === 'blendMode') {
         const snap = read(id)
         return Boolean(BLEND_TYPES[snap.type]) && typeof snap.blendMode === 'string'
@@ -554,60 +663,100 @@ function wrap(id) {
         return kind === 'COMPONENT' || kind === 'COMPONENT_SET' ? false : undefined
       }
       if (prop === 'cornerRadius') { const radius = read(nodeId).cornerRadius; return radius === null ? figma.mixed : radius }
+      if (prop === 'cornerSmoothing') return read(nodeId).cornerSmoothing
+      if (prop === 'absoluteRenderBounds') { const bounds = read(nodeId).absoluteRenderBounds; return bounds ? Object.assign({}, bounds) : null }
+      if (prop === 'strokeTopWeight' || prop === 'strokeRightWeight' || prop === 'strokeBottomWeight' || prop === 'strokeLeftWeight') return read(nodeId)[prop]
+      if (prop === 'explicitVariableModes') { if (dead.has(nodeId)) throw new Error('Node has been removed'); return host('readExplicitVariableModes', { id: nodeId }) || {} }
+      if (prop === 'setExplicitVariableModeForCollection') return function (collection, modeId) {
+        const collectionId = collection && typeof collection === 'object' ? collection.id : collection
+        return Promise.resolve().then(function () { host('setExplicitVariableMode', { id: nodeId, collectionId: collectionId, modeId: modeId == null ? null : modeId }) })
+      }
+      if (prop === 'setReactionsAsync') return function (reactions) {
+        return Promise.resolve().then(function () { host('setReactions', { id: nodeId, reactions: reactions }) })
+      }
+      if (prop === 'setFillStyleIdAsync' || prop === 'setStrokeStyleIdAsync' || prop === 'setTextStyleIdAsync' || prop === 'setEffectStyleIdAsync' || prop === 'setGridStyleIdAsync') {
+        const styleField = {
+          setFillStyleIdAsync: 'fillStyleId', setStrokeStyleIdAsync: 'strokeStyleId', setTextStyleIdAsync: 'textStyleId',
+          setEffectStyleIdAsync: 'effectStyleId', setGridStyleIdAsync: 'gridStyleId',
+        }[prop]
+        return function (styleId) {
+          return Promise.resolve().then(function () { host('patch', { id: nodeId, props: { [styleField]: styleId } }) })
+        }
+      }
+      if (prop === 'swapComponent' || prop === 'componentProperties' || prop === 'setProperties' || prop === 'resetOverrides' || prop === 'overrides') {
+        if (read(nodeId).type !== 'INSTANCE') return undefined
+        if (prop === 'swapComponent') return function (component) {
+          if (!component || typeof component.id !== 'string') throw new Error('invalid_value: swapComponent expects a ComponentNode')
+          host('swapComponent', { id: nodeId, componentId: component.id })
+          return wrap(nodeId)
+        }
+        if (prop === 'componentProperties') return host('componentProperties', { id: nodeId }) || {}
+        if (prop === 'overrides') return host('instanceOverrides', { id: nodeId }) || []
+        if (prop === 'setProperties') return function (properties) {
+          if (!properties || typeof properties !== 'object' || Array.isArray(properties)) throw new Error('invalid_value: setProperties expects a property map')
+          host('setInstanceProperties', { id: nodeId, properties: properties })
+        }
+        return function () { host('resetOverrides', { id: nodeId }) }
+      }
+      if (prop === 'componentPropertyDefinitions' || prop === 'addComponentProperty' || prop === 'editComponentProperty' || prop === 'deleteComponentProperty') {
+        const kind = read(nodeId).type
+        if (kind !== 'COMPONENT' && kind !== 'COMPONENT_SET') return undefined
+        if (prop === 'componentPropertyDefinitions') return host('componentPropertyDefinitions', { id: nodeId }) || {}
+        if (prop === 'addComponentProperty') return function (name, type, defaultValue, options) {
+          return host('addComponentProperty', { id: nodeId, name: name, propertyType: type, defaultValue: defaultValue, options: options || null })
+        }
+        if (prop === 'editComponentProperty') return function (propertyName, value) {
+          return host('editComponentProperty', { id: nodeId, propertyName: propertyName, value: value })
+        }
+        return function (propertyName) { host('deleteComponentProperty', { id: nodeId, propertyName: propertyName }) }
+      }
       if (prop === 'resize') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: true }) }
       if (prop === 'resizeWithoutConstraints') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: false }) }
       if (prop === 'rescale') return function (factor) { host('rescale', { id: nodeId, factor: factor }) }
-      if (prop === 'remove') return function () { host('remove', { id: nodeId }); dead.add(nodeId) }
+      if (prop === 'remove') return function () {
+        const ids = collectLiveSubtreeIds(nodeId)
+        host('remove', { id: nodeId })
+        for (let i = 0; i < ids.length; i++) {
+          dead.add(ids[i])
+          cache.delete(ids[i])
+          nodeSummaries.delete(ids[i])
+        }
+      }
       if (prop === 'clone') return function () { return wrap(host('clone', { id: nodeId }).id) }
       if (prop === 'appendChild') return function (child) { queueMove(child.id, nodeId); return child }
       if (prop === 'insertChild') return function (index, child) { host('move', { id: child.id, parentId: nodeId, index: index }); return child }
-      if (prop === 'findAll') return function (callback) { return findAll(nodeId, callback, read(nodeId).type === 'INSTANCE') }
-      if (prop === 'findAllWithCriteria') return function (criteria) { return findAll(nodeId, function (node) { return criteriaMatch(criteria, node) }, read(nodeId).type === 'INSTANCE') }
-      if (prop === 'findOne') return function (callback) { return findOne(nodeId, callback, read(nodeId).type === 'INSTANCE') }
-      if (prop === 'findChildren') return function (callback) { return findChildren(nodeId, callback) }
-      if (prop === 'findChild') return function (callback) { return findChild(nodeId, callback) }
-      if (prop === 'createInstance') return function () { return wrap(host('instance', { componentId: nodeId }).id) }
-      if (prop === 'detachInstance') return function () { host('detach', { id: nodeId }); return wrap(nodeId) }
+      if (prop === 'findAll') {
+        if (!CONTAINER_TYPES[read(nodeId).type]) return undefined
+        return function (callback) { return findAll(nodeId, callback, read(nodeId).type === 'INSTANCE') }
+      }
+      if (prop === 'findAllWithCriteria') {
+        if (!CONTAINER_TYPES[read(nodeId).type]) return undefined
+        return function (criteria) { return findAll(nodeId, function (node) { return criteriaMatch(criteria, node) }, read(nodeId).type === 'INSTANCE') }
+      }
+      if (prop === 'findOne') {
+        if (!CONTAINER_TYPES[read(nodeId).type]) return undefined
+        return function (callback) { return findOne(nodeId, callback, read(nodeId).type === 'INSTANCE') }
+      }
+      if (prop === 'findChildren') {
+        if (!CONTAINER_TYPES[read(nodeId).type]) return undefined
+        return function (callback) { return findChildren(nodeId, callback) }
+      }
+      if (prop === 'findChild') {
+        if (!CONTAINER_TYPES[read(nodeId).type]) return undefined
+        return function (callback) { return findChild(nodeId, callback) }
+      }
+      if (prop === 'createInstance') {
+        if (read(nodeId).type !== 'COMPONENT') return undefined
+        return function () { return wrap(host('instance', { componentId: nodeId }).id) }
+      }
+      if (prop === 'detachInstance') {
+        if (read(nodeId).type !== 'INSTANCE') return undefined
+        return function () { host('detach', { id: nodeId }); return wrap(nodeId) }
+      }
       if (prop === 'getPluginData' || prop === 'setPluginData' || prop === 'getPluginDataKeys' || prop === 'getSharedPluginData' || prop === 'setSharedPluginData' || prop === 'getSharedPluginDataKeys')
         return pluginDataMethods('node', nodeId)[prop]
       if (prop === 'getCSSAsync') return async function () { return host('readNodeCss', { id: nodeId }) }
-      if (prop === 'exportAsync') return function (settings) {
-        const format = settings && settings.format || 'PNG'
-        const constraint = settings && settings.constraint
-        const normalized = String(format).toUpperCase()
-        let scale = constraint && constraint.type === 'SCALE' ? constraint.value : undefined
-        if (constraint && (constraint.type === 'WIDTH' || constraint.type === 'HEIGHT')) {
-          const node = read(nodeId)
-          const base = constraint.type === 'WIDTH' ? node.width : node.height
-          const value = Number(constraint.value)
-          if (!(value > 0) || !(base > 0)) return Promise.reject(new Error('invalid_value: export constraint needs a positive size'))
-          scale = value / base
-        }
-        if (normalized === 'SVG_STRING') return Promise.resolve().then(function () {
-          return host('export', { id: nodeId, format: 'SVG', scale: scale }).text
-        })
-        if (normalized === 'SVG') return Promise.resolve().then(function () {
-          const result = host('export', { id: nodeId, format: 'SVG', scale: scale })
-          if (typeof TextEncoder === 'function') return new TextEncoder().encode(result.text)
-          const encoded = unescape(encodeURIComponent(result.text))
-          const bytes = new Uint8Array(encoded.length)
-          for (let i = 0; i < encoded.length; i++) bytes[i] = encoded.charCodeAt(i)
-          return bytes
-        })
-        if (normalized === 'PNG' || normalized === 'JPG' || normalized === 'PDF') {
-          return new Promise(function (resolve, reject) {
-            let result
-            try { result = host('exportBegin', { id: nodeId, format: normalized, scale: scale }) }
-            catch (error) { reject(error); return }
-            if (result && result.pending) exportWaiters[result.pending] = { resolve: resolve, reject: reject }
-            else resolve(null)
-          }).then(function (payload) {
-            if (!payload) return null
-            return new Uint8Array(figma.base64Decode(payload.base64 || ''))
-          })
-        }
-        return Promise.reject(new Error('unsupported_api: exportAsync supports SVG, PNG, JPG and bitmap PDF'))
-      }
+      if (prop === 'exportAsync') return function (settings) { return exportTargetAsync(nodeId, settings, false) }
       if (prop === 'setBoundVariable') return function (field, variable) {
         host('variableBind', { id: nodeId, field: field, variableId: variable ? variable.id : null })
       }
@@ -997,6 +1146,527 @@ function utf8DecodeBytes(bytes) {
   }
   return out.join('')
 }
+// Standard Web globals absent from the bare QuickJS runtime. They are
+// implemented inside the sandbox so plugins never receive host objects.
+if (typeof globalThis.TextEncoder !== 'function') {
+  globalThis.TextEncoder = class TextEncoder {
+    constructor() { this.encoding = 'utf-8' }
+    encode(input) {
+      const text = String(input == null ? '' : input)
+      const out = []
+      for (let i = 0; i < text.length; i++) {
+        let code = text.charCodeAt(i)
+        if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+          const low = text.charCodeAt(i + 1)
+          if (low >= 0xdc00 && low <= 0xdfff) {
+            code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00)
+            i++
+          }
+        }
+        if (code < 0x80) out.push(code)
+        else if (code < 0x800) out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f))
+        else if (code < 0x10000) out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
+        else out.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
+      }
+      return new Uint8Array(out)
+    }
+    encodeInto(input, destination) {
+      if (!(destination instanceof Uint8Array)) throw new TypeError('TextEncoder.encodeInto destination must be a Uint8Array')
+      const text = String(input == null ? '' : input)
+      let read = 0, written = 0
+      for (; read < text.length; read++) {
+        let code = text.charCodeAt(read)
+        let need = 1
+        if (code >= 0xd800 && code <= 0xdbff && read + 1 < text.length) {
+          const low = text.charCodeAt(read + 1)
+          if (low >= 0xdc00 && low <= 0xdfff) { code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00); need = 2 }
+        }
+        let bytes
+        if (code < 0x80) bytes = [code]
+        else if (code < 0x800) bytes = [0xc0 | (code >> 6), 0x80 | (code & 0x3f)]
+        else if (code < 0x10000) bytes = [0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f)]
+        else bytes = [0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f)]
+        if (written + bytes.length > destination.length) break
+        for (let i = 0; i < bytes.length; i++) destination[written++] = bytes[i]
+        if (need === 2) read++
+      }
+      return { read: read === text.length ? read : read + 1, written: written }
+    }
+  }
+}
+if (typeof globalThis.TextDecoder !== 'function') {
+  globalThis.TextDecoder = class TextDecoder {
+    constructor(label, options) {
+      const normalized = String(label == null ? 'utf-8' : label).trim().toLowerCase()
+      if (normalized !== 'utf-8' && normalized !== 'utf8' && normalized !== 'unicode-1-1-utf-8') throw new RangeError('Unsupported encoding: ' + label)
+      this.encoding = 'utf-8'
+      this.fatal = Boolean(options && options.fatal)
+      this.ignoreBOM = Boolean(options && options.ignoreBOM)
+    }
+    decode(input) {
+      if (input == null) return ''
+      let bytes
+      if (input instanceof Uint8Array) bytes = input
+      else if (input instanceof ArrayBuffer) bytes = new Uint8Array(input)
+      else if (ArrayBuffer.isView(input)) bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+      else throw new TypeError('TextDecoder.decode input must be bytes')
+      let text = utf8DecodeBytes(bytes)
+      if (!this.ignoreBOM && text.charCodeAt(0) === 0xfeff) text = text.slice(1)
+      return text
+    }
+  }
+}
+function __utf8StringFromBytes(bytes) {
+  let out = ''
+  for (let offset = 0; offset < bytes.length; offset += 32768) {
+    const slice = bytes.subarray(offset, Math.min(bytes.length, offset + 32768))
+    out += String.fromCharCode.apply(null, Array.prototype.slice.call(slice))
+  }
+  return out
+}
+if (typeof globalThis.btoa !== 'function') {
+  globalThis.btoa = function (input) {
+    const text = String(input)
+    const bytes = new Uint8Array(text.length)
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i)
+      if (code > 255) throw new Error('InvalidCharacterError: btoa input contains a character outside Latin-1')
+      bytes[i] = code
+    }
+    return base64EncodeLocal(bytes)
+  }
+}
+if (typeof globalThis.atob !== 'function') {
+  globalThis.atob = function (input) {
+    const text = String(input)
+    const maxChars = (typeof __pluginMeta !== 'undefined' && __pluginMeta && __pluginMeta.limits && __pluginMeta.limits.base64Chars) || 12582912
+    if (text.length > maxChars) throw new Error('plugin_limit: atob input is too large')
+    const cleaned = text.replace(/\s+/g, '')
+    if (cleaned.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(cleaned)) throw new Error('InvalidCharacterError: atob input is not valid base64')
+    return __utf8StringFromBytes(base64DecodeLocal(cleaned))
+  }
+}
+if (typeof globalThis.URLSearchParams !== 'function') {
+  globalThis.URLSearchParams = class URLSearchParams {
+    constructor(init, onChange) {
+      this._entries = []
+      this._onChange = typeof onChange === 'function' ? onChange : null
+      if (init == null) return
+      if (init instanceof URLSearchParams) { this._entries = init._entries.map(function (entry) { return [entry[0], entry[1]] }); return }
+      if (typeof init === 'string') {
+        const raw = init.charAt(0) === '?' ? init.slice(1) : init
+        if (!raw) return
+        const pairs = raw.split('&')
+        for (let i = 0; i < pairs.length; i++) {
+          const pair = pairs[i]
+          if (!pair) continue
+          const eq = pair.indexOf('=')
+          const decode = function (part) {
+            try { return decodeURIComponent(part.replace(/\+/g, ' ')) } catch (error) { throw new TypeError('Invalid URLSearchParams input') }
+          }
+          this._entries.push([decode(eq < 0 ? pair : pair.slice(0, eq)), decode(eq < 0 ? '' : pair.slice(eq + 1))])
+        }
+        return
+      }
+      if (Array.isArray(init)) {
+        for (let i = 0; i < init.length; i++) {
+          const entry = init[i]
+          if (!entry || entry.length !== 2) throw new TypeError('URLSearchParams sequence entries must be pairs')
+          this._entries.push([String(entry[0]), String(entry[1])])
+        }
+        return
+      }
+      if (typeof init === 'object') {
+        const keys = Object.keys(init)
+        for (let i = 0; i < keys.length; i++) this._entries.push([keys[i], String(init[keys[i]])])
+        return
+      }
+      throw new TypeError('Invalid URLSearchParams initializer')
+    }
+    _changed() { if (this._onChange) this._onChange(this.toString()) }
+    append(name, value) { this._entries.push([String(name), String(value)]); this._changed() }
+    delete(name) { const key = String(name); this._entries = this._entries.filter(function (entry) { return entry[0] !== key }); this._changed() }
+    get(name) { const key = String(name); for (let i = 0; i < this._entries.length; i++) if (this._entries[i][0] === key) return this._entries[i][1]; return null }
+    getAll(name) { const key = String(name); return this._entries.filter(function (entry) { return entry[0] === key }).map(function (entry) { return entry[1] }) }
+    has(name) { return this.get(name) !== null }
+    set(name, value) {
+      const key = String(name), next = String(value)
+      let found = false
+      const out = []
+      for (let i = 0; i < this._entries.length; i++) {
+        if (this._entries[i][0] !== key) out.push(this._entries[i])
+        else if (!found) { out.push([key, next]); found = true }
+      }
+      if (!found) out.push([key, next])
+      this._entries = out
+      this._changed()
+    }
+    sort() { this._entries.sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0 }); this._changed() }
+    entries() { return this._entries.map(function (entry) { return [entry[0], entry[1]] })[Symbol.iterator]() }
+    keys() { return this._entries.map(function (entry) { return entry[0] })[Symbol.iterator]() }
+    values() { return this._entries.map(function (entry) { return entry[1] })[Symbol.iterator]() }
+    forEach(callback, thisArg) { for (let i = 0; i < this._entries.length; i++) callback.call(thisArg, this._entries[i][1], this._entries[i][0], this) }
+    toString() {
+      const encode = function (value) { return encodeURIComponent(value).replace(/%20/g, '+').replace(/[!'()*]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase() }) }
+      return this._entries.map(function (entry) { return encode(entry[0]) + '=' + encode(entry[1]) }).join('&')
+    }
+    get size() { return this._entries.length }
+    [Symbol.iterator]() { return this.entries() }
+  }
+}
+if (typeof globalThis.URL !== 'function') {
+  globalThis.URL = class URL {
+    constructor(input, base) {
+      const raw = String(input == null ? '' : input)
+      let parsed = URL._parse(raw)
+      if (!parsed && base !== undefined) {
+        const baseParsed = base instanceof URL ? base._parts : URL._parse(String(base))
+        if (!baseParsed) throw new TypeError('Invalid base URL')
+        parsed = URL._resolve(baseParsed, raw)
+      }
+      if (!parsed) throw new TypeError('Invalid URL: ' + raw.slice(0, 120))
+      this._parts = parsed
+      const self = this
+      this._params = new URLSearchParams(parsed.search.charAt(0) === '?' ? parsed.search.slice(1) : parsed.search, function (search) { self._parts.search = search ? '?' + search : '' })
+    }
+    static _parse(raw) {
+      const trimmed = raw.trim()
+      const match = /^([A-Za-z][A-Za-z0-9+.-]*):([\s\S]*)$/.exec(trimmed)
+      if (!match) return null
+      const protocol = match[1].toLowerCase() + ':'
+      let rest = match[2]
+      let username = '', password = '', hostname = '', port = '', pathname = '', search = '', hash = ''
+      const hashAt = rest.indexOf('#')
+      if (hashAt >= 0) { hash = rest.slice(hashAt); rest = rest.slice(0, hashAt) }
+      const queryAt = rest.indexOf('?')
+      if (queryAt >= 0) { search = rest.slice(queryAt); rest = rest.slice(0, queryAt) }
+      const hasAuthority = rest.startsWith('//')
+      if (hasAuthority) {
+        rest = rest.slice(2)
+        const slash = rest.indexOf('/')
+        let authority = slash >= 0 ? rest.slice(0, slash) : rest
+        pathname = slash >= 0 ? rest.slice(slash) : ''
+        const at = authority.lastIndexOf('@')
+        if (at >= 0) {
+          const creds = authority.slice(0, at)
+          authority = authority.slice(at + 1)
+          const colon = creds.indexOf(':')
+          username = colon >= 0 ? creds.slice(0, colon) : creds
+          password = colon >= 0 ? creds.slice(colon + 1) : ''
+        }
+        let host = authority, portPart = ''
+        if (authority.startsWith('[')) {
+          const close = authority.indexOf(']')
+          if (close < 0) return null
+          host = authority.slice(0, close + 1)
+          if (authority.charAt(close + 1) === ':') portPart = authority.slice(close + 2)
+          else if (authority.length > close + 1) return null
+        } else {
+          const colon = authority.lastIndexOf(':')
+          if (colon >= 0) { host = authority.slice(0, colon); portPart = authority.slice(colon + 1) }
+        }
+        if (protocol === 'http:' || protocol === 'https:' || protocol === 'ws:' || protocol === 'wss:' || protocol === 'file:') {
+          if (!host && protocol !== 'file:') return null
+          hostname = host.toLowerCase()
+          if (portPart && !/^\d+$/.test(portPart)) return null
+          if (portPart.length > 5 || Number(portPart) > 65535) return null
+          port = portPart && String(Number(portPart)) !== '0' ? String(Number(portPart)) : ''
+          if ((protocol === 'http:' || protocol === 'ws:') && port === '80') port = ''
+          if ((protocol === 'https:' || protocol === 'wss:') && port === '443') port = ''
+        }
+      } else {
+        pathname = rest
+      }
+      if (protocol === 'http:' || protocol === 'https:' || protocol === 'ws:' || protocol === 'wss:') {
+        if (hasAuthority) {
+          pathname = URL._normalizePath(pathname || '/')
+          if (!pathname.startsWith('/')) pathname = '/' + pathname
+        }
+      } else if (protocol === 'file:') {
+        pathname = URL._normalizePath(pathname || '/')
+        if (!pathname.startsWith('/')) pathname = '/' + pathname
+      }
+      return { protocol: protocol, username: username, password: password, hostname: hostname, port: port, pathname: pathname, search: search, hash: hash }
+    }
+    static _normalizePath(value) {
+      if (!value) return ''
+      let input = value
+      const trailing = input.endsWith('/') || input.endsWith('/.') || input.endsWith('/..')
+      const parts = []
+      const segments = input.split('/')
+      for (let i = 0; i < segments.length; i++) {
+        const segment = segments[i]
+        if (segment === '' || segment === '.') continue
+        if (segment === '..') { parts.pop(); continue }
+        parts.push(segment)
+      }
+      let out = (input.startsWith('/') ? '/' : '') + parts.join('/')
+      if (trailing && !out.endsWith('/')) out += '/'
+      return out
+    }
+    static _resolve(base, input) {
+      if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(input.trim())) return URL._parse(input)
+      let raw = input.trim()
+      let baseParts = Object.assign({}, base)
+      const hashAt = raw.indexOf('#')
+      let hash = ''
+      if (hashAt >= 0) { hash = raw.slice(hashAt); raw = raw.slice(0, hashAt) }
+      else hash = ''
+      const queryAt = raw.indexOf('?')
+      let search = null
+      if (queryAt >= 0) { search = raw.slice(queryAt); raw = raw.slice(0, queryAt) }
+      if (!raw) {
+        const out = Object.assign({}, baseParts)
+        if (search !== null) out.search = search
+        out.hash = hash
+        return out
+      }
+      if (raw.startsWith('//')) return URL._parse(baseParts.protocol + raw)
+      let pathname
+      if (raw.startsWith('/')) pathname = raw
+      else {
+        const basePath = baseParts.pathname || '/'
+        const slash = basePath.lastIndexOf('/')
+        pathname = basePath.slice(0, slash + 1) + raw
+      }
+      const out = Object.assign({}, baseParts, {
+        pathname: URL._normalizePath(pathname),
+        search: search === null ? '' : search,
+        hash: hash,
+        username: baseParts.username,
+        password: baseParts.password,
+        hostname: baseParts.hostname,
+        port: baseParts.port,
+        protocol: baseParts.protocol,
+      })
+      if (!out.pathname.startsWith('/') && (out.protocol === 'http:' || out.protocol === 'https:' || out.protocol === 'file:' || out.protocol === 'ws:' || out.protocol === 'wss:')) out.pathname = '/' + out.pathname
+      return out
+    }
+    get protocol() { return this._parts.protocol }
+    set protocol(value) { const p = URL._parse(String(value) + '://x'); if (p) this._parts.protocol = p.protocol }
+    get username() { return this._parts.username }
+    set username(value) { this._parts.username = encodeURIComponent(String(value)) }
+    get password() { return this._parts.password }
+    set password(value) { this._parts.password = encodeURIComponent(String(value)) }
+    get hostname() { return this._parts.hostname }
+    set hostname(value) { this._parts.hostname = String(value).toLowerCase() }
+    get port() { return this._parts.port }
+    set port(value) {
+      const v = String(value)
+      if (v && !/^\d+$/.test(v)) return
+      this._parts.port = v ? String(Number(v)) : ''
+      if ((this._parts.protocol === 'http:' || this._parts.protocol === 'ws:') && this._parts.port === '80') this._parts.port = ''
+      if ((this._parts.protocol === 'https:' || this._parts.protocol === 'wss:') && this._parts.port === '443') this._parts.port = ''
+    }
+    get host() { return this._parts.hostname + (this._parts.port ? ':' + this._parts.port : '') }
+    set host(value) { const p = URL._parse('https://' + String(value)); if (p) { this._parts.hostname = p.hostname; this._parts.port = p.port } }
+    get pathname() { return this._parts.pathname }
+    set pathname(value) { this._parts.pathname = URL._normalizePath(String(value).startsWith('/') ? String(value) : '/' + String(value)) }
+    get search() { return this._parts.search }
+    set search(value) {
+      const text = String(value)
+      this._parts.search = !text || text === '?' ? '' : '?' + (text.charAt(0) === '?' ? text.slice(1) : text)
+      const params = new URLSearchParams(this._parts.search.slice(1))
+      this._params._entries = params._entries
+    }
+    get hash() { return this._parts.hash }
+    set hash(value) { const text = String(value); this._parts.hash = !text || text === '#' ? '' : '#' + (text.charAt(0) === '#' ? text.slice(1) : text) }
+    get origin() {
+      const p = this._parts
+      if (p.protocol === 'http:' || p.protocol === 'https:' || p.protocol === 'ws:' || p.protocol === 'wss:') return p.protocol + '//' + p.hostname + (p.port ? ':' + p.port : '')
+      return p.protocol === 'file:' ? 'null' : 'null'
+    }
+    get searchParams() { return this._params }
+    get href() {
+      const p = this._parts
+      let auth = ''
+      if (p.hostname || p.port) auth = '//' + (p.username ? p.username + (p.password ? ':' + p.password : '') + '@' : '') + p.hostname + (p.port ? ':' + p.port : '')
+      else if (p.username || p.password) auth = '//' + (p.username ? p.username + (p.password ? ':' + p.password : '') + '@' : '')
+      return p.protocol + auth + p.pathname + p.search + p.hash
+    }
+    set href(value) {
+      const parsed = URL._parse(String(value))
+      if (!parsed) throw new TypeError('Invalid URL')
+      this._parts = parsed
+      const params = new URLSearchParams(parsed.search.slice(1))
+      this._params._entries = params._entries
+    }
+    toString() { return this.href }
+    toJSON() { return this.href }
+  }
+}
+if (typeof globalThis.structuredClone !== 'function') {
+  globalThis.structuredClone = function (value) {
+    const seen = new Map()
+    function clone(input) {
+      if (input === null || typeof input !== 'object') {
+        if (typeof input === 'function' || typeof input === 'symbol') throw new TypeError('structuredClone cannot clone functions or symbols')
+        return input
+      }
+      if (seen.has(input)) return seen.get(input)
+      if (input instanceof Date) return new Date(input.getTime())
+      if (input instanceof RegExp) return new RegExp(input.source, input.flags)
+      if (input instanceof ArrayBuffer) { const out = input.slice(0); seen.set(input, out); return out }
+      if (ArrayBuffer.isView(input)) {
+        const buffer = clone(input.buffer)
+        if (input instanceof DataView) return new DataView(buffer, input.byteOffset, input.byteLength)
+        const Ctor = input.constructor
+        if (typeof Ctor === 'function') return new Ctor(buffer, input.byteOffset, input.length)
+        return new Uint8Array(buffer, input.byteOffset, input.byteLength)
+      }
+      if (input instanceof Map) {
+        const out = new Map(); seen.set(input, out)
+        input.forEach(function (v, k) { out.set(clone(k), clone(v)) })
+        return out
+      }
+      if (input instanceof Set) {
+        const out = new Set(); seen.set(input, out)
+        input.forEach(function (v) { out.add(clone(v)) })
+        return out
+      }
+      if (Array.isArray(input)) {
+        const out = new Array(input.length); seen.set(input, out)
+        for (let i = 0; i < input.length; i++) out[i] = clone(input[i])
+        return out
+      }
+      const out = {}; seen.set(input, out)
+      const keys = Object.keys(input)
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i]
+        if (key === '__proto__') continue
+        out[key] = clone(input[key])
+      }
+      return out
+    }
+    return clone(value)
+  }
+}
+if (typeof globalThis.performance !== 'object' || typeof globalThis.performance.now !== 'function') {
+  const __performanceStart = Date.now()
+  globalThis.performance = { now: function () { return Date.now() - __performanceStart }, timeOrigin: Date.now() }
+}
+if (typeof globalThis.Headers !== 'function') {
+  globalThis.Headers = class Headers {
+    constructor(init) {
+      this._map = new Map()
+      if (init == null) return
+      if (init instanceof Headers) { init.forEach(function (value, name) { this.append(name, value) }, this); return }
+      if (Array.isArray(init)) {
+        for (let i = 0; i < init.length; i++) {
+          const entry = init[i]
+          if (!entry || entry.length !== 2) throw new TypeError('Headers initializer entry must be a name/value pair')
+          this.append(entry[0], entry[1])
+        }
+        return
+      }
+      if (typeof init === 'object') {
+        const keys = Object.keys(init)
+        for (let i = 0; i < keys.length; i++) this.append(keys[i], init[keys[i]])
+        return
+      }
+      throw new TypeError('Invalid Headers initializer')
+    }
+    _name(name) {
+      const value = String(name).toLowerCase()
+      if (!value || /[^!#$%&'*+.^_\x60|~0-9a-z-]/.test(value)) throw new TypeError('Invalid header name')
+      return value
+    }
+    _value(value) { const v = String(value); if (/[\r\n]/.test(v)) throw new TypeError('Invalid header value'); return v }
+    append(name, value) {
+      const key = this._name(name), val = this._value(value)
+      const prior = this._map.get(key)
+      this._map.set(key, prior === undefined ? val : prior + ', ' + val)
+    }
+    delete(name) { this._map.delete(this._name(name)) }
+    get(name) { const value = this._map.get(this._name(name)); return value === undefined ? null : value }
+    has(name) { return this._map.has(this._name(name)) }
+    set(name, value) { this._map.set(this._name(name), this._value(value)) }
+    entries() { return Array.from(this._map.entries())[Symbol.iterator]() }
+    keys() { return Array.from(this._map.keys())[Symbol.iterator]() }
+    values() { return Array.from(this._map.values())[Symbol.iterator]() }
+    forEach(callback, thisArg) { this._map.forEach(function (value, key) { callback.call(thisArg, value, key, this) }, this) }
+    [Symbol.iterator]() { return this.entries() }
+  }
+}
+if (typeof globalThis.AbortController !== 'function') {
+  globalThis.AbortSignal = class AbortSignal {
+    constructor() { this.aborted = false; this.reason = undefined; this.onabort = null; this._listeners = [] }
+    addEventListener(type, listener, options) {
+      if (type !== 'abort' || typeof listener !== 'function') return
+      if (options && options.once) listener.__once = true
+      this._listeners.push(listener)
+    }
+    removeEventListener(type, listener) {
+      if (type !== 'abort') return
+      this._listeners = this._listeners.filter(function (entry) { return entry !== listener })
+    }
+    dispatchEvent(event) {
+      for (const listener of this._listeners.slice()) {
+        try { listener.call(this, event) } catch (error) { void error }
+        if (listener.__once) this.removeEventListener('abort', listener)
+      }
+      if (typeof this.onabort === 'function') { try { this.onabort(event) } catch (error) { void error } }
+      return true
+    }
+    throwIfAborted() { if (this.aborted) throw this.reason === undefined ? new Error('The operation was aborted') : this.reason }
+    static abort(reason) {
+      const signal = new AbortSignal()
+      signal.aborted = true
+      signal.reason = reason === undefined ? new Error('The operation was aborted') : reason
+      return signal
+    }
+    static timeout(ms) {
+      const signal = new AbortSignal()
+      setTimeout(function () {
+        if (signal.aborted) return
+        signal.aborted = true
+        signal.reason = new Error('The operation timed out')
+        signal.dispatchEvent({ type: 'abort', target: signal })
+      }, Math.max(0, Number(ms) || 0))
+      return signal
+    }
+    static any(signals) {
+      const controller = new AbortController()
+      for (const signal of signals || []) {
+        if (signal && signal.aborted) { controller.abort(signal.reason); break }
+        if (signal && typeof signal.addEventListener === 'function') signal.addEventListener('abort', function () { controller.abort(signal.reason) }, { once: true })
+      }
+      return controller.signal
+    }
+  }
+  globalThis.AbortController = class AbortController {
+    constructor() { this.signal = new AbortSignal() }
+    abort(reason) {
+      if (this.signal.aborted) return
+      this.signal.aborted = true
+      this.signal.reason = reason === undefined ? new Error('The operation was aborted') : reason
+      this.signal.dispatchEvent({ type: 'abort', target: this.signal })
+    }
+  }
+}
+if (typeof globalThis.crypto !== 'object' || typeof globalThis.crypto.getRandomValues !== 'function') {
+  const __crypto = {
+    getRandomValues: function (array) {
+      if (!ArrayBuffer.isView(array) || array instanceof DataView) throw new TypeError('crypto.getRandomValues expects an integer TypedArray')
+      const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength)
+      if (bytes.length > 65536) throw new Error('QuotaExceededError: crypto.getRandomValues length exceeds 65536')
+      const result = host('randomBytes', { length: bytes.length })
+      const data = result && result.bytes ? result.bytes : []
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Number(data[i]) & 255
+      return array
+    },
+    randomUUID: function () {
+      const bytes = new Uint8Array(16)
+      __crypto.getRandomValues(bytes)
+      bytes[6] = (bytes[6] & 0x0f) | 0x40
+      bytes[8] = (bytes[8] & 0x3f) | 0x80
+      let hex = ''
+      for (let i = 0; i < 16; i++) hex += bytes[i].toString(16).padStart(2, '0')
+      return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20)
+    },
+  }
+  globalThis.crypto = __crypto
+}
 function packBinaryMessage(value, seen, depth) {
   if (depth > 32) throw new Error('invalid_value: Plugin message exceeds maximum nesting depth')
   if (value === null || typeof value !== 'object') return value
@@ -1049,7 +1719,7 @@ function freezeCodegenPreferences(value) {
   return Object.freeze(value)
 }
 let closing = false
-let skipInvisibleInstanceChildren = true
+let skipInvisibleInstanceChildren = false
 function channel(value) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) throw new Error('invalid_value: color channel must be from 0 to 1')
   return value
@@ -1190,7 +1860,26 @@ const rawFigma = {
     if (index !== undefined) payload.index = index
     return wrap(host('combineVariants', payload).id)
   },
-  createComponentSet: function () { return wrap(host('component', null).id) },
+  createComponentSet: function () { return wrap(host('componentSet', null).id) },
+  flatten: function (nodes, parent, index) {
+    if (!nodes || typeof nodes.length !== 'number' || !nodes.length) throw new Error('invalid_value: flatten expects an array of nodes')
+    const ids = nodes.map(function (node) { return node.id })
+    const removedIds = []
+    for (let i = 0; i < ids.length; i++) removedIds.push.apply(removedIds, collectLiveSubtreeIds(ids[i]))
+    const payload = { ids: ids, parentId: parent && parent.id }
+    if (index !== undefined) payload.index = index
+    const created = host('flatten', payload).id
+    for (let i = 0; i < removedIds.length; i++) {
+      dead.add(removedIds[i])
+      cache.delete(removedIds[i])
+      nodeSummaries.delete(removedIds[i])
+    }
+    return wrap(created)
+  },
+  openExternal: function (url) {
+    return Promise.resolve().then(function () { host('openExternal', { url: String(url) }) })
+  },
+  triggerUndo: function () { host('triggerUndo', null) },
   createPage: function (options) { return pageProxy(host('createPage', { name: options && options.name, makeCurrent: !!(options && options.makeCurrent) }).id) },
   group: function (nodes, parent, index) {
     const payload = { ids: nodes.map(function (node) { return node.id }), parentId: parent.id }
@@ -1324,6 +2013,10 @@ const rawFigma = {
       for (let i = 0; i < list.length; i++) list[i]()
     }
     host('close', { message: message == null ? '' : String(message) })
+    // The host closes the session synchronously and interrupts this guest.
+    // Spin instead of returning so a surrounding try/catch cannot swallow the
+    // close or continue executing post-close plugin code (#5446).
+    for (;;) {}
   },
   showUI: function (html, options) {
     host('showUI', {
@@ -1397,7 +2090,7 @@ const rawFigma = {
           }
           return bytes
         }
-        return result.value
+        return result.kind === 'json' ? unpackBinaryMessage(result.value) : result.value
       })
     },
     setAsync: function (key, value) {
@@ -1418,7 +2111,7 @@ const rawFigma = {
           return
         }
         let json
-        try { json = JSON.stringify(value) } catch (error) { throw new Error('invalid_value: clientStorage value must be JSON') }
+        try { json = JSON.stringify(packBinaryMessage(value, new Set(), 0)) } catch (error) { throw new Error('invalid_value: clientStorage value must be JSON') }
         if (typeof json !== 'string') throw new Error('invalid_value: clientStorage value must be JSON')
         await storageCompletion(host('clientStorageSet', { key: key, json: json }))
       })
@@ -1527,6 +2220,66 @@ const rawFigma = {
     createVariable: function (name, collection, resolvedType) {
       const collectionId = typeof collection === 'string' ? collection : (collection && collection.id)
       return variableProxy(host('variableCreate', { name: String(name), collectionId: collectionId, resolvedType: String(resolvedType) }).id)
+    },
+    setBoundVariableForEffect: function (effect, field, variable) {
+      if (!effect || typeof effect !== 'object' || Array.isArray(effect) || typeof effect.type !== 'string')
+        throw new Error('unsupported_api: setBoundVariableForEffect requires an Effect')
+      if (field !== 'color' && field !== 'radius' && field !== 'spread' && field !== 'x' && field !== 'y')
+        throw new Error('unsupported_api: setBoundVariableForEffect field must be color, radius, spread, x, or y')
+      const next = Object.assign({}, effect)
+      const bound = Object.assign({}, effect.boundVariables || {})
+      if (variable == null) {
+        delete bound[field]
+        if (Object.keys(bound).length) next.boundVariables = bound
+        else delete next.boundVariables
+        return next
+      }
+      const id = variable && typeof variable === 'object' && typeof variable.id === 'string' ? variable.id : ''
+      const resolvedBinding = resolveBoundVariable(id)
+      const info = resolvedBinding.info
+      const resolved = resolvedBinding.resolved
+      if (field === 'color') {
+        if (info.resolvedType !== 'COLOR' || !resolved || typeof resolved !== 'object' || [resolved.r, resolved.g, resolved.b].some(function (c) { return typeof c !== 'number' }))
+          throw new Error('invalid_value: setBoundVariableForEffect color requires a color variable')
+        next.color = { r: resolved.r, g: resolved.g, b: resolved.b, ...(typeof resolved.a === 'number' ? { a: resolved.a } : {}) }
+      } else {
+        if (info.resolvedType !== 'FLOAT' || typeof resolved !== 'number')
+          throw new Error('invalid_value: setBoundVariableForEffect ' + field + ' requires a number variable')
+        next[field] = resolved
+      }
+      bound[field] = { type: 'VARIABLE_ALIAS', id: info.id }
+      next.boundVariables = bound
+      return next
+    },
+    setBoundVariableForLayoutGrid: function (grid, field, variable) {
+      if (!grid || typeof grid !== 'object' || Array.isArray(grid))
+        throw new Error('unsupported_api: setBoundVariableForLayoutGrid requires a LayoutGrid')
+      if (field !== 'color' && field !== 'sectionSize' && field !== 'gutterSize' && field !== 'offset')
+        throw new Error('unsupported_api: setBoundVariableForLayoutGrid field must be color, sectionSize, gutterSize, or offset')
+      const next = Object.assign({}, grid)
+      const bound = Object.assign({}, grid.boundVariables || {})
+      if (variable == null) {
+        delete bound[field]
+        if (Object.keys(bound).length) next.boundVariables = bound
+        else delete next.boundVariables
+        return next
+      }
+      const id = variable && typeof variable === 'object' && typeof variable.id === 'string' ? variable.id : ''
+      const resolvedBinding = resolveBoundVariable(id)
+      const info = resolvedBinding.info
+      const resolved = resolvedBinding.resolved
+      if (field === 'color') {
+        if (info.resolvedType !== 'COLOR' || !resolved || typeof resolved !== 'object' || [resolved.r, resolved.g, resolved.b].some(function (c) { return typeof c !== 'number' }))
+          throw new Error('invalid_value: setBoundVariableForLayoutGrid color requires a color variable')
+        next.color = { r: resolved.r, g: resolved.g, b: resolved.b, ...(typeof resolved.a === 'number' ? { a: resolved.a } : {}) }
+      } else {
+        if (info.resolvedType !== 'FLOAT' || typeof resolved !== 'number')
+          throw new Error('invalid_value: setBoundVariableForLayoutGrid ' + field + ' requires a number variable')
+        next[field] = resolved
+      }
+      bound[field] = { type: 'VARIABLE_ALIAS', id: info.id }
+      next.boundVariables = bound
+      return next
     },
     setBoundVariableForPaint: function (paint, field, variable) {
       if (!paint || typeof paint !== 'object' || Array.isArray(paint) || paint.type !== 'SOLID')
@@ -1664,11 +2417,41 @@ const rawFigma = {
     },
   },
 }
+// Widget plugins expect the figma.widget namespace to exist. The local host
+// does not render native widget trees; expose bounded stubs so widget entry
+// scripts can register without an opaque TypeError. Widget node creation fails
+// closed with unsupported_api rather than silently editing the document.
+{
+  const widgetStub = function (kind) {
+    return function () { unsupported('figma.widget.' + kind) }
+  }
+  const widgetState = new Map()
+  rawFigma.widget = {
+    registerWidget: function () {},
+    createWidget: widgetStub('createWidget'),
+    getWidgetById: function () { return null },
+    useSyncedState: function (key, initial) {
+      if (!widgetState.has(key)) widgetState.set(key, initial)
+      const self = rawFigma.widget
+      return [widgetState.get(key), function (next) { widgetState.set(key, typeof next === 'function' ? next(widgetState.get(key)) : next) }]
+    },
+    usePropertyMenu: function () {},
+    useEffect: function (callback) { if (typeof callback === 'function') callback() },
+    useWidgetNodeId: function () { return null },
+    waitForTask: function (task) { return Promise.resolve(task) },
+    Text: widgetStub('Text'), AutoLayout: widgetStub('AutoLayout'), Frame: widgetStub('Frame'), Stack: widgetStub('Stack'),
+    Span: widgetStub('Span'), Input: widgetStub('Input'), Button: widgetStub('Button'), Image: widgetStub('Image'),
+    SVG: widgetStub('SVG'), Rectangle: widgetStub('Rectangle'), Ellipse: widgetStub('Ellipse'), Line: widgetStub('Line'),
+    Vector: widgetStub('Vector'), Polygon: widgetStub('Polygon'), Star: widgetStub('Star'), RegularPolygon: widgetStub('RegularPolygon'),
+    Link: widgetStub('Link'), Component: widgetStub('Component'), Instance: widgetStub('Instance'), Slot: widgetStub('Slot'),
+  }
+}
 rawFigma.ui = trackMissingApi(rawFigma.ui, 'figma.ui')
 rawFigma.viewport = trackMissingApi(rawFigma.viewport, 'figma.viewport')
 rawFigma.variables = trackMissingApi(rawFigma.variables, 'figma.variables')
 rawFigma.util = trackMissingApi(rawFigma.util, 'figma.util')
 rawFigma.clientStorage = trackMissingApi(rawFigma.clientStorage, 'figma.clientStorage')
+rawFigma.widget = trackMissingApi(rawFigma.widget, 'figma.widget')
 const figma = trackMissingApi(rawFigma, 'figma')
 globalThis.__deliverPluginMessage = function (rawMessage) {
   clearDocumentSnapshots()
@@ -1886,12 +2669,12 @@ globalThis.__deliverPluginEvent = function (type, changes) {
   clearDocumentSnapshots()
   let event
   if (type === 'documentchange') {
-    dead.clear()
     event = changes || { documentChanges: [] }
     event.documentChanges = event.documentChanges.map(function (change) {
       if (change.type === 'STYLE_CREATE' || change.type === 'STYLE_DELETE' || change.type === 'STYLE_PROPERTY_CHANGE') {
         return Object.assign(change, { style: change.type === 'STYLE_DELETE' ? null : figma.getStyleById(change.id), origin: 'LOCAL' })
       }
+      if (change.type === 'DELETE') dead.add(change.id)
       const node = change.type === 'DELETE' ? { id: change.id, removed: true, type: change.nodeType } : wrap(change.id)
       if (change.type === 'DELETE') delete change.nodeType
       return Object.assign(change, { node: node, origin: 'LOCAL' })

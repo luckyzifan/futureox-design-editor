@@ -122,6 +122,7 @@ const copy = {
     install: '安装',
     installing: '安装中…',
     installed: '已安装',
+    update: '更新',
     unavailable: '不可下载',
     catalogBy: (author: string) => `作者：${author}`,
     catalogVersion: (version: string) => `版本 ${version}`,
@@ -152,6 +153,7 @@ const copy = {
       manifest: '插件压缩包必须包含一个有效的插件清单',
       unusable: '插件包缺少清单所需的文件，无法加载',
       conflict: '已安装其他使用相同插件 ID 的插件，请先移除',
+      busy: '请先停止正在运行的插件，再更新该插件',
       limit: '已达到本机插件数量上限，请先移除插件',
       installFailed: '安装插件失败，请重试',
       generic: '插件目录请求失败',
@@ -246,6 +248,7 @@ const copy = {
     install: 'Install',
     installing: 'Installing…',
     installed: 'Installed',
+    update: 'Update',
     unavailable: 'Unavailable',
     catalogBy: (author: string) => `By ${author}`,
     catalogVersion: (version: string) => `Version ${version}`,
@@ -276,6 +279,7 @@ const copy = {
       manifest: 'The plugin archive must contain one valid plugin manifest.',
       unusable: 'The plugin package does not contain the files its manifest requires.',
       conflict: 'Another installed plugin already uses the same plugin id. Remove it before installing this catalog plugin.',
+      busy: 'Stop the running plugin before updating it.',
       limit: 'The local plugin limit has been reached. Remove a plugin before installing another.',
       installFailed: 'Could not install the plugin. Try again.',
       generic: 'The plugin catalog request failed.',
@@ -311,6 +315,7 @@ const CATALOG_ERROR_COPY: Record<string, CatalogErrorKey> = {
   PLUGIN_CATALOG_MANIFEST: 'manifest',
   PLUGIN_CATALOG_UNUSABLE: 'unusable',
   PLUGIN_CATALOG_CONFLICT: 'conflict',
+  PLUGIN_CATALOG_BUSY: 'busy',
 }
 
 const FOLDER_INSTALL_ERROR_COPY: Record<string, keyof typeof copy.en.folderErrors> = {
@@ -396,6 +401,32 @@ function writeInstalledCatalogMap(map: Record<string, string>) {
 
 function normalizeCatalogPluginName(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+const INSTALLED_CATALOG_META_KEY = 'futureox.plugin-catalog.installed-meta.v1'
+type InstalledCatalogMeta = { pluginId?: string; version?: string; updated?: string }
+function readInstalledCatalogMeta(): Record<string, InstalledCatalogMeta> {
+  try {
+    const raw = typeof window === 'undefined' ? null : window.localStorage?.getItem(INSTALLED_CATALOG_META_KEY)
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, InstalledCatalogMeta> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof key !== 'string' || key.length > 200 || !value || typeof value !== 'object' || Array.isArray(value)) continue
+      const entry = value as Record<string, unknown>
+      out[key] = {
+        ...(typeof entry.pluginId === 'string' && entry.pluginId.length <= 200 ? { pluginId: entry.pluginId } : {}),
+        ...(typeof entry.version === 'string' && entry.version.length <= 200 ? { version: entry.version } : {}),
+        ...(typeof entry.updated === 'string' && entry.updated.length <= 200 ? { updated: entry.updated } : {}),
+      }
+    }
+    return out
+  } catch { return {} }
+}
+function writeInstalledCatalogMeta(map: Record<string, InstalledCatalogMeta>) {
+  try {
+    if (typeof window !== 'undefined') window.localStorage?.setItem(INSTALLED_CATALOG_META_KEY, JSON.stringify(map))
+  } catch { return }
 }
 type CatalogLoadState =
   | { state: 'loading' }
@@ -575,10 +606,14 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           visible: false,
           ...(ui.themeColors ? { themeColors: true } : {}),
           ...(grant ? { grant } : {}),
+          ...(parameterDialog.bundle.manifest.id ? { pluginId: parameterDialog.bundle.manifest.id } : {}),
         }).catch(error => { void error })
       },
       onPostMessage: message => {
-        if (!cleaned && !abort.signal.aborted) void desktop?.plugins?.postUi?.({ pluginMessage: message })
+        if (!cleaned && !abort.signal.aborted) void desktop?.plugins?.postUi?.({
+          pluginMessage: message,
+          ...(parameterDialog.bundle.manifest.id ? { pluginId: parameterDialog.bundle.manifest.id } : {}),
+        })
       },
     }).then(context => {
       if (cleaned || abort.signal.aborted) { context.close(); return null }
@@ -677,6 +712,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const [installError, setInstallError] = useState<{ code?: string; message: string } | null>(null)
   const [installSuccessName, setInstallSuccessName] = useState<string | null>(null)
   const installedCatalogRef = useRef<Record<string, string>>(readInstalledCatalogMap())
+  const installedCatalogMetaRef = useRef<Record<string, InstalledCatalogMeta>>(readInstalledCatalogMeta())
   const [installedKeys, setInstalledKeys] = useState<Set<string>>(() => new Set(Object.keys(installedCatalogRef.current)))
   const installedCatalogNames = useMemo(() => {
     const names = new Set<string>()
@@ -986,7 +1022,14 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     // earlier run instead of leaving a previous NSPanel error on screen (#5305).
     setError('')
     setStatus('')
+    if (!open && promptResolveRef.current) stopRef.current()
   }, [open])
+  const lastLayoutMode = useRef(uiMode)
+  useEffect(() => {
+    if (lastLayoutMode.current === uiMode) return
+    lastLayoutMode.current = uiMode
+    if (promptResolveRef.current) stopRef.current()
+  }, [uiMode])
 
   useEffect(() => {
     if (typeof editor.subscribe !== 'function') return
@@ -1137,6 +1180,15 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         const name = result.name || item.title || item.id
         installedCatalogRef.current = { ...installedCatalogRef.current, [key]: result.pluginId || name }
         writeInstalledCatalogMap(installedCatalogRef.current)
+        installedCatalogMetaRef.current = {
+          ...installedCatalogMetaRef.current,
+          [key]: {
+            pluginId: result.pluginId || name,
+            ...(item.version ? { version: item.version } : {}),
+            ...(item.updated ? { updated: item.updated } : {}),
+          },
+        }
+        writeInstalledCatalogMeta(installedCatalogMetaRef.current)
         setInstalledKeys(prev => new Set(prev).add(key))
         setInstallSuccessName(name)
         setRescan(value => value + 1)
@@ -1448,6 +1500,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           list: async () => { const fonts = desktop.fonts!; let listed = await fonts.list(); for (let pages = 0; listed.status === 'ok' && listed.complete === false && pages < 64; pages++) listed = await fonts.list(); return listed.status === 'ok' ? listed.fonts : null },
           read: async request => { const read = await desktop.fonts!.read(request); return read.status === 'ok' ? desktopSystemFontRead(read) : null },
         } : undefined,
+        openExternal: url => {
+          const pending = desktop?.openExternalLink?.({ url })
+          if (pending && typeof pending.then === 'function') void pending.catch(() => {})
+        },
         onNotify: message => { if (token === generation.current) { notified = true; setStatus(message) } },
         onUi: ui => {
           if (token !== generation.current) return
@@ -1485,6 +1541,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             ...(!visible ? { visible: false } : {}),
             ...(ui.themeColors ? { themeColors: true } : {}),
             ...(grant ? { grant } : {}),
+            ...(manifest.id ? { pluginId: manifest.id } : {}),
           }).then(opened => {
             if (token !== generation.current) {
               // The run was stopped while Electron was opening the sandbox
@@ -1504,7 +1561,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           }).catch(failed)
         },
         onPostMessage: message => {
-          if (token === generation.current) void desktop?.plugins?.postUi({ pluginMessage: message })
+          if (token === generation.current) void desktop?.plugins?.postUi({ pluginMessage: message, ...(manifest.id ? { pluginId: manifest.id } : {}) })
         },
         onClose: message => {
           // closePlugin runs inside a guest host call; finalize the panel only
@@ -1589,7 +1646,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           const width = typeof raw.width === 'number' && Number.isFinite(raw.width) ? Math.max(80, Math.min(2400, Math.floor(raw.width))) : 300
           const height = typeof raw.height === 'number' && Number.isFinite(raw.height) ? Math.max(40, Math.min(1600, Math.floor(raw.height))) : 200
           const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 120) : manifest.name
-          const opened = await plugins.openUi({ html, width, height, title, ...(raw.visible === false ? { visible: false } : {}), grant })
+          const opened = await plugins.openUi({ html, width, height, title, ...(raw.visible === false ? { visible: false } : {}), grant, ...(manifest.id ? { pluginId: manifest.id } : {}) })
           if (token !== generation.current || interfacePreference.getSnapshot().uiMode !== launchUiMode) {
             // The layout switched while Electron was opening the window. Close
             // the late native UI so it cannot survive into the other layout.
@@ -1609,7 +1666,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         } else if (request.method === 'ui.post') {
           const raw = request.params && typeof request.params === 'object' && !Array.isArray(request.params)
             ? request.params as Record<string, unknown> : {}
-          const posted = await plugins?.postUi?.({ pluginMessage: raw.message ?? null })
+          const posted = await plugins?.postUi?.({ pluginMessage: raw.message ?? null, ...(manifest.id ? { pluginId: manifest.id } : {}) })
           if (posted && posted.status === 'error') throw new Error(posted.message)
           result = { posted: true }
         } else if (request.method === 'ui.close') {
@@ -1786,7 +1843,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             const raw = JSON.parse(plugin.manifestText) as { id?: unknown }
             const id = typeof raw.id === 'string'
               ? raw.id
-              : isSketchPluginManifest(raw, plugin.manifestPath ?? '') ? parseSketchManifest(raw).id : ''
+              : typeof raw.id === 'number' && Number.isSafeInteger(raw.id) && raw.id > 0
+                ? String(raw.id)
+                : isSketchPluginManifest(raw, plugin.manifestPath ?? '') ? parseSketchManifest(raw).id : ''
             return id === launch.pluginId
           } catch { return false }
         })
@@ -1925,6 +1984,13 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       }
       clearLastPlugin({ grant: plugin.grant, pluginId: plugin.id })
       reconcileInstalledCatalog((enabled ?? []).filter(entry => entry.id !== plugin.id))
+      const nextStored = installedCatalogRef.current
+      const nextMeta = Object.fromEntries(
+        Object.entries(installedCatalogMetaRef.current).filter(([key, meta]) =>
+          Object.hasOwn(nextStored, key) && meta.pluginId !== plugin.id),
+      )
+      installedCatalogMetaRef.current = nextMeta
+      writeInstalledCatalogMeta(nextMeta)
       setStatus(text.pluginRemoved(removed.name || plugin.name))
       setRescan(value => value + 1)
     } catch (cause) {
@@ -2075,6 +2141,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                     const installed = installedKeys.has(key) ||
                       installedCatalogNames.has(normalizedTitle) ||
                       installedCatalogNames.has(normalizeCatalogPluginName(item.id))
+                    const installedMeta = installedCatalogMetaRef.current[key]
+                    const updateAvailable = installed && item.downloadable && (
+                      (item.version !== undefined && item.version !== installedMeta?.version) ||
+                      (item.updated !== undefined && item.updated !== installedMeta?.updated) ||
+                      ((item.version !== undefined || item.updated !== undefined) && installedMeta === undefined)
+                    )
                     const pageUrl = safeCatalogExternalUrl(item.homepage) ?? safeCatalogExternalUrl(item.communityUrl)
                     return (
                       <li
@@ -2110,11 +2182,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                             type="button"
                             className="plugin-catalog-install"
                             data-testid={`plugin-catalog-install-${item.id}`}
-                            disabled={!item.downloadable || installing !== null || installed}
+                            data-update={updateAvailable ? 'true' : undefined}
+                            disabled={!item.downloadable || installing !== null || (installed && !updateAvailable)}
                             aria-busy={activeInstall}
                             onClick={() => void installCatalogItem(item)}
                           >
-                            {activeInstall ? text.installing : installed ? text.installed : item.downloadable ? text.install : text.unavailable}
+                            {activeInstall ? text.installing : !item.downloadable ? text.unavailable : installed ? (updateAvailable ? text.update : text.installed) : text.install}
                           </button>
                         </div>
                       </li>
