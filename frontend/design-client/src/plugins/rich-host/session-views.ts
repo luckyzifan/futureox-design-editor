@@ -2,7 +2,7 @@ import { textAutoResizeOf, axisSizing } from './session-compiler'
 import { rotationOf } from './figma-geometry'
 import { variableValue as resolveVariableValue } from '../../design-system'
 import { materializePaintStyleStrokes } from '../../shared-style-apply'
-import { allParents, apply, bounds, worldMatrix } from '../../geometry'
+import { apply, bounds, worldMatrix } from '../../geometry'
 import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-node-bindings'
 import { defaultTextStyle, uid, type DesignDocument, type DesignNode, type Effect, type LayoutGrid, type Matrix, type Paint, type Stroke, type TextStyle } from '../../model'
 import { applyLineHeightStyle, figmaLineHeight, letterSpacingOf, parseFigmaTextCase, toFigmaGridTracks, toFigmaStrokeCap, toFigmaTextCase } from './figma-session-values'
@@ -128,10 +128,26 @@ export function createSessionViews(context: SessionViewContext) {
     // an empty stroke collection or stale palette is never presented as current.
     const style = node.styleRefs?.strokes ? doc.designSystem?.styles[node.styleRefs.strokes] : undefined
     let visibleStrokes = node.strokes
-    if (style?.kind === 'paint' && !style.strokes?.length && !Object.keys(style.bindings ?? {}).length &&
+    const styleBindings = Object.entries(style?.bindings ?? {})
+    const colorOnly = styleBindings.every(([path]) => /^fills\.\d+\.color$/.test(path))
+    if (style?.kind === 'paint' && !style.strokes?.length && colorOnly &&
         !node.instance && !node.instanceOrigin && !Object.keys(node.bindings ?? {}).some(key => key.startsWith('strokes.'))) {
       const projected = { ...node }
-      if (materializePaintStyleStrokes(projected, style)) visibleStrokes = projected.strokes
+      if (materializePaintStyleStrokes(projected, style)) {
+        // Palette color aliases use the consumer's inherited modes, not the
+        // style authoring default. The kernel remaps fills.i.color to
+        // strokes.i.paint.color; keep the same mapping in the guest snapshot.
+        if (styleBindings.length && doc.designSystem) {
+          const modes = consumerModes(doc, id, parents)
+          for (const [path, variable] of styleBindings) {
+            const target = projected.strokes[Number(path.split('.')[1])]?.paint
+            if (!target) continue
+            const value = resolveVariableValue(doc.designSystem, variable, modes)
+            if (typeof value === 'string') target.color = value
+          }
+        }
+        visibleStrokes = projected.strokes
+      }
     }
     const firstStroke = visibleStrokes[0]
     const parentNode = parentId && parentId !== pageId ? doc.nodes[parentId] : undefined
@@ -547,17 +563,9 @@ export function createSessionViews(context: SessionViewContext) {
     }))
     return { ...info, valuesByMode }
   }
-  function variableForConsumer(id: string, nodeId: string) {
-    const { document: doc } = stagedView()
-    const system = doc.designSystem
-    if (!system || !Object.hasOwn(system.variables, id))
-      throw new PluginApiError('not_found', 'Variable does not exist')
-    if (!Object.hasOwn(doc.nodes, nodeId)) throw new PluginApiError('not_found', 'Consumer node does not exist')
-    const variable = system.variables[id]
-    if (!exposedVariableKind(variable.kind)) throw new PluginApiError('not_found', 'Variable does not exist')
+  function consumerModes(doc: DesignDocument, nodeId: string, parents: Map<string, string>) {
     // Use one witnessed hierarchy for both page ownership and ancestor
     // modes. A truncated path could silently substitute the default mode.
-    const parents = allParents(doc)
     const chain: string[] = []
     const seen = new Set<string>()
     let current: string | undefined = nodeId
@@ -569,7 +577,7 @@ export function createSessionViews(context: SessionViewContext) {
     }
     const page = doc.pages.find(item => item.id === current)
     if (!page) throw new PluginApiError('not_found', 'Consumer page does not exist')
-    const modes: Record<string, string> = { ...system.activeModes, ...page.variableModes }
+    const modes: Record<string, string> = { ...doc.designSystem?.activeModes, ...page.variableModes }
     chain.reverse()
     for (const currentId of chain) {
       const item = doc.nodes[currentId]
@@ -584,6 +592,17 @@ export function createSessionViews(context: SessionViewContext) {
       }
       if (item.variableModes) Object.assign(modes, item.variableModes)
     }
+    return modes
+  }
+  function variableForConsumer(id: string, nodeId: string) {
+    const { document: doc } = stagedView()
+    const system = doc.designSystem
+    if (!system || !Object.hasOwn(system.variables, id))
+      throw new PluginApiError('not_found', 'Variable does not exist')
+    if (!Object.hasOwn(doc.nodes, nodeId)) throw new PluginApiError('not_found', 'Consumer node does not exist')
+    const variable = system.variables[id]
+    if (!exposedVariableKind(variable.kind)) throw new PluginApiError('not_found', 'Variable does not exist')
+    const modes = consumerModes(doc, nodeId, findParentInDoc(doc, nodeId).parents)
     const resolved = resolveVariableValue(system, id, modes)
     return {
       resolvedType: pluginVariableType[variable.kind],
