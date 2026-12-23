@@ -185,8 +185,8 @@ test('a synchronous history boundary rejects an in-flight frame before React ren
   doc0.nodes[shape.id] = shape
   doc0.pages[0].children = [shape.id]
   const doc1 = revision(doc0, 15)
-  let historyListener: (() => void) | undefined
-  const subscribeHistoryChanges = (listener: () => void) => {
+  let historyListener: ((document?: DesignDocument) => void) | undefined
+  const subscribeHistoryChanges = (listener: (document?: DesignDocument) => void) => {
     historyListener = listener
     return () => { historyListener = undefined }
   }

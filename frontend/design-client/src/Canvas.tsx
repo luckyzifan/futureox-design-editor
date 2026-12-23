@@ -41,6 +41,7 @@ import { perspectiveDragSpatial, perspectiveGestureState, spatialSelectionState 
 import { publishLiveGeometry as publishGeometry, publishLiveRotation } from './canvas-transform-gestures'
 import { kernelSpatialDocument } from './kernel/picking'
 import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
+import { cpuGestureChromeHoldsLiveDocument, type CpuGestureChromeHold } from './cpu-gesture-chrome'
 import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
 import { normalizedPivotPoint, selectionPivotWorld, selectionRotationCenterWorld, selectionRotationFrame } from './selection-pivot'
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
@@ -305,6 +306,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const sourceTransitionFromEpoch = useRef(-1)
   const sourceTransitionSession = useRef(-1)
   const gestureFollow = useRef<GestureFollowLayer | null>(null)
+  const cpuGestureChrome = useRef<CpuGestureChromeHold | null>(null)
   const rotationHintRef = useRef<HTMLDivElement | null>(null)
   const updateRotationHint = (screen: Point, degrees: number) => {
     const hint = rotationHintRef.current
@@ -2020,6 +2022,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const ownedDrag = drag.current?.session === editor.sessionGeneration && drag.current.page === state.page
     ? drag.current : null
   shownPixelDocumentRef.current = shownPixelDocument
+  const cpuGestureLive = cpuGestureChromeHoldsLiveDocument({
+    presented, liveDocument: state.doc, page: state.page, session: editor.sessionGeneration,
+    selection: state.selection, ownedDrag, hold: cpuGestureChrome.current,
+  })
   const liveRotationChrome = ownedDrag?.kind === 'rotate'
   const domEditPreviewActive =
     editPreviewVisible && !gpuPreviewAvailable &&
@@ -2027,6 +2033,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const domPreviewShowsLiveDoc =
     domEditPreviewActive ||
     liveRotationChrome ||
+    cpuGestureLive ||
     (!!gestureFollow.current && !gestureFollow.current.holding)
   const chromeDocument = !domPreviewShowsLiveDoc && shownPixelDocument !== null && shownPixelDocument !== state.doc &&
     shownPixelDocument.pages.some(page => page.id === state.page) &&
@@ -5167,6 +5174,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       publishGestureCursor(d, transform, p)
     }
     if (d.kind === 'rotate') publishLiveRotation(editor, d, transform, uiMode)
+    if (presented?.computeBackend === 'cpu' && ['move', 'rotate', 'scale', 'resize'].includes(d.kind))
+      cpuGestureChrome.current = { session: d.session, page: d.page, selection: [...editor.state.selection] }
     if (!cropFrame && ['move', 'rotate', 'scale', 'resize'].includes(d.kind))
       placeGestureFollow(d, transform, pointerScreen, d.rotationDegrees)
     const parents = d.kind === 'move' && d.sourceParents || editor.parentMap()
@@ -5274,6 +5283,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (d.kind === 'move' && d.groupFollow && !retainsParents) dropGestureFollow()
     const followMove = !d.cropFrame && d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove
     if (followMove && (d.leafFollow || groupDragSkipsPreview(d, transform, pointerScreen))) {
+      if (!gestureFollow.current && d.leafFollow) editor.preview(patches, placement)
       guidePoses.current.clear()
       showMoveGuides(moveGuides)
       pendingBoardMove.current = [patches, placement]
