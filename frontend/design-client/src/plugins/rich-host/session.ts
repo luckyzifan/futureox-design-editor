@@ -419,7 +419,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (staged.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(staged)) staged = { ...staged, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA }
       const resolved = kernelLayout(staged, laidOutDraft ?? draft.base)
       laidOutDraft = resolved
-      draft = { ...draft, document: resolved }
+      // Keep the draft object identity stable: view snapshots such as
+      // session-views.nodeView capture the draft before resolving layout and
+      // then read draft.document again. Replacing the object leaves them on
+      // the unresolved document, dropping resolved variable colors/alphas.
+      draft.document = resolved
     } catch {
       // Fall back to staged authored geometry if kernel layout is unavailable.
       laidOutDraft = draft.document
