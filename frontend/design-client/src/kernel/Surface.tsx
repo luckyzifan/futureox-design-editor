@@ -386,14 +386,17 @@ export function ReferenceSurface(
         const requestedCamera = latest.current.requestedView || latest.current.view
         const shown = displayedRef.current
         const sameFile = alive.current && !latest.current.paused &&
-          request.document.id === latest.current.document.id &&
+          request.document === latest.current.document &&
           request.options.pageId === latest.current.pageId &&
           request.epoch === (latest.current.presentationEpoch || 0) &&
+          request.backend === latestBackend.current &&
+          request.displayCapability === latestCapability.current &&
           request.options.grid === latest.current.grid &&
           !!request.options.checkerboard === !!latest.current.checkerboard &&
           !!request.options.transparent === !!latest.current.transparent &&
           (request.options.pixelPreview || 0) === (latest.current.pixelPreview || 0) &&
-          request.options.rasterProfile === latest.current.rasterProfile
+          request.options.rasterProfile === latest.current.rasterProfile &&
+          request.options.animation?.clipId === latest.current.animation?.clipId
         const acceptFrame = () => sameFile && acceptFinishedReferenceFrame({
           live: requestedCamera,
           finished: request.camera,
@@ -744,7 +747,18 @@ export function ReferenceSurface(
   ])
   const liveCamera = props.requestedView || view
   const retainedCandidates = retainedFrames.current.map(frame =>
-    frame && frame.request.document.id === document.id && frame.request.options.pageId === pageId
+    frame && frame.request.document === document &&
+    frame.request.document === displayed?.request.document &&
+    frame.request.options.pageId === pageId &&
+    frame.request.epoch === (props.presentationEpoch || 0) &&
+    frame.request.backend === backend &&
+    frame.request.displayCapability === displayCapability &&
+    frame.request.options.grid === grid &&
+    !!frame.request.options.checkerboard === !!checkerboard &&
+    !!frame.request.options.transparent === !!transparent &&
+    (frame.request.options.pixelPreview || 0) === pixelPreview &&
+    frame.request.options.rasterProfile === rasterProfile &&
+    frame.request.options.animation?.clipId === animation?.clipId
       ? { view: frame.view, width: frame.width, height: frame.height } : null)
   const shownIndex = coveringReferenceIndex(liveCamera, retainedCandidates, width, height, displayed?.slot ?? 0)
   const shown = retainedCandidates[shownIndex] ? retainedFrames.current[shownIndex] : displayed

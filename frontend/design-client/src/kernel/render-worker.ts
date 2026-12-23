@@ -542,7 +542,6 @@ function selectLane(name: RenderLaneName) {
   tileCache = tileCaches.owner(name)
 }
 
-
 let sharedWasmModule: WebAssembly.Module | undefined
 
 async function engine(state = laneState) {
@@ -2330,7 +2329,8 @@ self.onmessage = (e) => {
   const focusCaptureRequest = request.options?.renderIntent === 'canvas' && request.options.tileViewport?.length === 0 &&
     (typeof request.options.zoomFocusCapture === 'string' || request.options.progressiveBlurRepair === true || !!request.options.progressiveBlurWarm)
   const cancellablePacket = (focusCaptureRequest || request.options?.renderIntent === 'preview' &&
-    (request.options.livePreview === true || !!request.options.tileViewport)) &&
+    (request.options.livePreview === true || !!request.options.tileViewport) ||
+    request.options?.livePreview === true && request.options?.renderIntent === undefined) &&
     !request.png && !request.readback && !request.options?.exportFormat && !request.options?.exportRegion && !request.options?.pixelPreview
   const packetWait = cancellablePacket ? { requestId: request.id, channel, tiled: !!request.options.tileViewport, controller: new AbortController() } : undefined
   if (packetWait) packetWaits.add(packetWait)

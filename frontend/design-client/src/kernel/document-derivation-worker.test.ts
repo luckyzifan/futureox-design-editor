@@ -18,7 +18,7 @@ resources.font = new Uint8Array(readFileSync(new URL('../../public/fonts/NotoSan
 const channels: MessageChannel[] = [], NativeMessageChannel = MessageChannel
 const cleanup: (() => void)[] = []
 afterEach(() => { cleanup.splice(0).forEach(f => f()); channels.splice(0).forEach(pair => { pair.port1.close(); pair.port2.close() }); vi.unstubAllGlobals() })
-async function fixture(guarded = true) {
+async function fixture(guarded = true, hold?: (event: MessageEvent, release: () => void) => boolean) {
   vi.resetModules()
   const kernel = await import('../generated/design-kernel/design_kernel')
   const {initializeKernelModule}=await import('./module');await initializeKernelModule(wasm)
@@ -36,6 +36,7 @@ async function fixture(guarded = true) {
     if (rejectDerive && event.data.method === 'derive_document_v1') {
       pair.port2.postMessage({ id: event.data.id, error: 'STALE_TARGET' }); return
     }
+    if (hold?.(event, () => original.call(pair.port2, event))) return
     original.call(this, event)
   }
   const messages: any[] = [], scope: any = { postMessage(value: any) { messages.push(value) } }
@@ -348,4 +349,22 @@ test.each([false, true])('guard capability %s preserves deferred translation and
   reference.load_font(resources.font!); reference.load_document(JSON.stringify(after))
   const request = [...f.requests].reverse().find(r => r.method === 'render_png' || r.method === 'render_color_png')
   expect(new Uint8Array(result.buffer)).toEqual(reference.render_png(request.args[0]))
+})
+test('CPU live preview without renderIntent is cancellable in flight', async () => {
+  let release: (() => void) | undefined, renders = 0
+  const f = await fixture(true, (event, resume) => {
+    if (event.data.method !== 'render_cpu_frame' || JSON.parse(event.data.args[0]).height !== 600) return false
+    renders++
+    if (!release) { release = resume; return true }
+    return false
+  })
+  await f.initial()
+  const options = { ...f.options, width: 20, height: 600, rasterProfile: 'analytic', livePreview: true }
+  f.send({ id: 2, documentRevision: 1, options })
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+  f.send({ command: 'cancel-preview', channel: 'canvas' })
+  const result = await f.finish(2)
+  expect(result.error).toContain('PREVIEW_CANCELLED')
+  expect(renders).toBe(1)
+  release!()
 })
