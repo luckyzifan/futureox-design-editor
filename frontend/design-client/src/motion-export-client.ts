@@ -22,21 +22,26 @@ function transferableBytes(bytes: Uint8Array): { view: Uint8Array; transfer?: Ar
 export async function encodeMotionExport(input: MotionExportInput): Promise<MotionExportResult> {
   if (typeof Worker !== 'function') return encodeMotionExportSync(input)
   const id = `motion-export-${++workerSequence}-${Date.now()}`
-  const transfers: ArrayBuffer[] = []
-  const pngFrames: Uint8Array[] = []
-  for (const frame of input.pngFrames) {
-    const moved = transferableBytes(frame)
-    pngFrames.push(moved.view)
-    if (moved.transfer) transfers.push(moved.transfer)
+  const transfers = new Set<ArrayBuffer>()
+  const moveFrame = (bytes: Uint8Array): Uint8Array => {
+    const moved = transferableBytes(bytes)
+    if (moved.transfer) transfers.add(moved.transfer)
+    return moved.view
   }
+  const pngFrames: Uint8Array[] = []
   let rgbaFrames: { rgba: Uint8Array; delayMs: number }[] | undefined
-  if (input.rgbaFrames) {
+  // ZIP uses PNG frames only; with accumulated RGBA frames (motion blur) only
+  // the first PNG is needed for GIF/APNG dimensions.
+  const rgbaInput = input.format === 'zip' ? undefined : input.rgbaFrames
+  if (rgbaInput) {
+    const [firstPng] = input.pngFrames
+    if (firstPng) pngFrames.push(moveFrame(firstPng))
     rgbaFrames = []
-    for (const frame of input.rgbaFrames) {
-      const moved = transferableBytes(frame.rgba)
-      rgbaFrames.push({ rgba: moved.view, delayMs: frame.delayMs })
-      if (moved.transfer) transfers.push(moved.transfer)
+    for (const frame of rgbaInput) {
+      rgbaFrames.push({ rgba: moveFrame(frame.rgba), delayMs: frame.delayMs })
     }
+  } else {
+    for (const frame of input.pngFrames) pngFrames.push(moveFrame(frame))
   }
   const request: MotionExportRequest = {
     protocol: 1, id, format: input.format, name: input.name, fps: input.fps,
@@ -74,7 +79,7 @@ export async function encodeMotionExport(input: MotionExportInput): Promise<Moti
       worker.onerror = event => { event.preventDefault(); finish(undefined, new Error('Motion export worker failed')) }
       worker.onmessageerror = () => finish(undefined, new Error('Motion export worker response could not be decoded'))
       timer = setTimeout(() => finish(undefined, new Error('Motion export worker timed out')), 300_000)
-      worker.postMessage(request, { transfer: [...new Set(transfers)] })
+      worker.postMessage(request, { transfer: [...transfers] })
     } catch (error) {
       finish(undefined, error)
     }

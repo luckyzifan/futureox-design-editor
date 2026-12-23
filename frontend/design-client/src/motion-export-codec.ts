@@ -18,9 +18,63 @@ export type MotionExportRequest = {
   rgbaFrames?: readonly MotionExportFrame[]
 }
 export type MotionExportResult = { bytes: Uint8Array; mime: string; ext: string }
+export type MotionExportEncodeOptions = {
+  /** Worker-owned requests may release consumed frame references while encoding. */
+  consume?: boolean
+}
 
-/** Shared exact encoder used both by the main-thread fallback and the worker. */
-export function encodeMotionExportSync(request: Omit<MotionExportRequest, 'protocol' | 'id'>): MotionExportResult {
+function takePngFrame(frames: readonly Uint8Array[], index: number, consume: boolean): Uint8Array {
+  const frame = frames[index] as Uint8Array
+  if (consume && Array.isArray(frames)) {
+    const mutable = frames as unknown as Array<Uint8Array | undefined>
+    mutable[index] = undefined
+  }
+  return frame
+}
+
+function releaseFrames<T>(frames: readonly T[] | undefined): void {
+  if (!frames || !Array.isArray(frames)) return
+  const mutable = frames as unknown as Array<T | undefined>
+  mutable.fill(undefined)
+}
+
+function decodeFirstPngSize(frames: readonly Uint8Array[], consume: boolean): { width: number; height: number } {
+  const png = takePngFrame(frames, 0, consume)
+  const { width, height } = decodePngRgba(png)
+  return { width, height }
+}
+
+function decodePngSequence(
+  pngFrames: readonly Uint8Array[],
+  delayMs: number,
+  consume: boolean,
+): { width: number; height: number; frames: MotionExportFrame[] } {
+  const frames: MotionExportFrame[] = []
+  let width = 0
+  let height = 0
+  for (let index = 0; index < pngFrames.length; index++) {
+    const png = takePngFrame(pngFrames, index, consume)
+    const decoded = decodePngRgba(png)
+    if (index === 0) {
+      width = decoded.width
+      height = decoded.height
+    }
+    frames.push({ rgba: decoded.rgba, delayMs })
+  }
+  if (!frames.length) {
+    // Empty input used to fail when decoding its first frame; keep that exact error.
+    const missing = pngFrames[0] as Uint8Array
+    const decoded = decodePngRgba(missing)
+    width = decoded.width
+    height = decoded.height
+  }
+  return { width, height, frames }
+}
+
+function encodeMotionExportRequest(
+  request: Omit<MotionExportRequest, 'protocol' | 'id'>,
+  consume: boolean,
+): MotionExportResult {
   if (request.format === 'zip') {
     return {
       bytes: exportPngSequenceZip({ name: request.name, fps: request.fps, frames: request.pngFrames }),
@@ -29,16 +83,26 @@ export function encodeMotionExportSync(request: Omit<MotionExportRequest, 'proto
     }
   }
   const delayMs = Math.max(10, Math.round(1000 / Math.max(1, request.fps)))
-  const frames = request.rgbaFrames ?? request.pngFrames.map(png => ({
-    rgba: decodePngRgba(png).rgba,
-    delayMs,
-  }))
-  const firstInfo = decodePngRgba(request.pngFrames[0]!)
+  let width = 0
+  let height = 0
+  let frames: readonly MotionExportFrame[]
+  if (request.rgbaFrames) {
+    const first = decodeFirstPngSize(request.pngFrames, consume)
+    width = first.width
+    height = first.height
+    if (consume) releaseFrames(request.pngFrames)
+    frames = request.rgbaFrames
+  } else {
+    const decoded = decodePngSequence(request.pngFrames, delayMs, consume)
+    width = decoded.width
+    height = decoded.height
+    frames = decoded.frames
+  }
   if (request.format === 'gif') {
     return {
       bytes: encodeAnimatedGif({
-        width: firstInfo.width,
-        height: firstInfo.height,
+        width,
+        height,
         frames,
         repeat: request.repeatOnce ? 1 : 0,
       }),
@@ -48,12 +112,28 @@ export function encodeMotionExportSync(request: Omit<MotionExportRequest, 'proto
   }
   return {
     bytes: encodeAnimatedPng({
-      width: firstInfo.width,
-      height: firstInfo.height,
+      width,
+      height,
       frames,
       plays: request.repeatOnce ? 1 : 0,
     }),
     mime: 'image/apng',
     ext: '.png',
+  }
+}
+
+/** Shared exact encoder used both by the main-thread fallback and the worker. */
+export function encodeMotionExportSync(
+  request: Omit<MotionExportRequest, 'protocol' | 'id'>,
+  options: MotionExportEncodeOptions = {},
+): MotionExportResult {
+  const consume = options.consume === true
+  try {
+    return encodeMotionExportRequest(request, consume)
+  } finally {
+    if (consume) {
+      releaseFrames(request.pngFrames)
+      releaseFrames(request.rgbaFrames)
+    }
   }
 }
