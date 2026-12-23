@@ -1443,7 +1443,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         return out
       }
-      if (op === 'componentPropertyDefinitions') {
+      if (op === 'componentPropertyDefinitions' || op === 'variantGroupProperties') {
         const id = shortText(body.id, 'id', 80)
         const doc = stagedView(false).document
         const component = doc.nodes[id]
@@ -1453,11 +1453,41 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           ? component
           : Object.values(doc.nodes).find(candidate => candidate.componentSet && candidate.children.includes(component.id))
         const props = { ...(set?.componentSetProperties ?? {}), ...(component.component?.properties ?? {}) }
-        const out: Record<string, unknown> = {}
-        for (const [propertyId, prop] of Object.entries(props)) {
+        const out: Record<string, unknown> = Object.create(null)
+        if (op === 'variantGroupProperties' && !component.componentSet)
+          throw new PluginApiError('invalid_kind', 'variantGroupProperties requires a component set')
+        if (op === 'componentPropertyDefinitions') for (const [propertyId, prop] of Object.entries(props)) {
           out[`${prop.name}#${propertyId}`] = {
             type: prop.kind === 'text' ? 'TEXT' : prop.kind === 'boolean' ? 'BOOLEAN' : 'INSTANCE_SWAP',
             defaultValue: prop.defaultValue,
+          }
+        }
+        if (component.componentSet) {
+          if (component.children.length > hostLimits.findNodes)
+            throw new PluginApiError('plugin_limit', 'Component variant definitions exceed the plugin node limit')
+          const values = new Map<string, Set<string>>()
+          let defaults: Record<string, string> = {}, top = Infinity, left = Infinity
+          for (const childId of component.children) {
+            const child = doc.nodes[childId]
+            if (!child?.component || figmaType(child) !== 'COMPONENT') continue
+            for (const [axis, value] of Object.entries(child.component.variants)) {
+              let options = values.get(axis)
+              if (!options) { options = new Set(); values.set(axis, options) }
+              options.add(value)
+            }
+            // Match the existing defaultVariant rule: top-left in set coordinates.
+            const [a, b, c, d, x, y] = child.transform
+            const childLeft = x + Math.min(0, a * child.width) + Math.min(0, c * child.height)
+            const childTop = y + Math.min(0, b * child.width) + Math.min(0, d * child.height)
+            if (childTop < top || (childTop === top && childLeft < left)) {
+              defaults = child.component.variants; top = childTop; left = childLeft
+            }
+          }
+          for (const [axis, options] of values) {
+            const variantOptions = [...options]
+            out[axis] = op === 'variantGroupProperties' ? { values: variantOptions } : {
+              type: 'VARIANT', defaultValue: Object.hasOwn(defaults, axis) ? defaults[axis] : variantOptions[0], variantOptions,
+            }
           }
         }
         return out

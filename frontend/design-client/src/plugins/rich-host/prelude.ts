@@ -591,7 +591,7 @@ function wrap(id) {
         const snap = read(id)
         return snap.type === 'ELLIPSE' && Object.prototype.hasOwnProperty.call(snap, key)
       }
-      if (key === 'defaultVariant') return read(id).type === 'COMPONENT_SET'
+      if (key === 'defaultVariant' || key === 'variantGroupProperties') return read(id).type === 'COMPONENT_SET'
       if (key === 'exportSettings') {
         const snap = read(id)
         return Object.prototype.hasOwnProperty.call(snap, key)
@@ -638,6 +638,7 @@ function wrap(id) {
         ensureNodeSummaries(snap.childIds)
         return snap.childIds.map(wrap)
       }
+      if (prop === 'variantGroupProperties') return read(nodeId).type === 'COMPONENT_SET' ? host('variantGroupProperties', { id: nodeId }) : undefined
       if (prop === 'defaultVariant') {
         const set = read(nodeId)
         if (set.type !== 'COMPONENT_SET') return undefined
