@@ -280,6 +280,8 @@ test('changing polygon vertex count and negative-Y star innerRadius updates rend
   expect(rasterizePixels(editor.authoredDocument, [[105, 105]])).toEqual([DEFAULT_SHAPE_FILL])
 
   // Dragging a top-level 142x142 polygon at (220, 40) renders a 3-vertex triangle; updating points to 6 expands fill into upper-left shoulder.
+  expect(editor.state.tool).toBe('select')
+  await act(async () => { await dispatchEditorCommand(editor, 'set-tool-regular-polygon') })
   await act(async () => { pointer('pointerdown', 220, 40) })
   await act(async () => { pointer('pointerup', 362, 182) })
   const polygonId = editor.state.selection[0]
