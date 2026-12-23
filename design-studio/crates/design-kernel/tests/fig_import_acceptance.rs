@@ -441,7 +441,10 @@ fn variable_fidelity_report() -> Value {
             report["selected_mode"] = json!(modes.flatten());
             report["width_binding"] = json!(width_binding);
             report["line_gap_binding"] = json!(line_gap_binding);
+            // Raw consumption entries stay in node metadata even when executed.
             report["paragraph_retained"] = json!(retained.contains("PARAGRAPH_SPACING"));
+            report["unsupported_variable_note"] = json!(document_notes(&doc)
+                .contains("FIG variable fields without an executable property"));
             report["resolved_width"] = json!(width);
             report["resolved_line_gap"] = json!(line_gap);
             report["resolved_width_matches_dark_source"] =
@@ -826,6 +829,11 @@ fn variable_modes_bindings_and_edits_match_the_fig_source() {
         "{report}"
     );
     assert_eq!(report["paragraph_retained"], json!(true), "{report}");
+    assert_eq!(
+        report["unsupported_variable_note"],
+        json!(false),
+        "{report}"
+    );
     assert_eq!(report["alias_kept"], json!(true), "{report}");
     assert_eq!(report["component_kept"], json!(true), "{report}");
     assert_eq!(report["instance_kept"], json!(true), "{report}");
@@ -1867,4 +1875,365 @@ fn minimum_scale_constraint_reference_survives_f32_export_roundoff() {
     let constraints = child.constraints.as_ref().unwrap();
     assert_eq!(constraints.reference_width, Some(0.01));
     assert_eq!(constraints.reference_height, Some(0.01));
+}
+
+fn ordinary_variable_field_fixture() -> Value {
+    let guid = |session: u64, local: u64| json!({"sessionID": session, "localID": local});
+    let variable = |local: u64, name: &str, key: &str, kind: &str, light: Value, dark: Value| {
+        json!({
+            "guid": guid(1, local),
+            "type": "VARIABLE",
+            "name": name,
+            "key": key,
+            "variableResolvedType": kind,
+            "variableSetID": {"assetRef": {"key": "tokens"}},
+            "variableDataValues": {"entries": [
+                {"modeID": guid(9, 1), "variableData": {"value": light}},
+                {"modeID": guid(9, 2), "variableData": {"value": dark}}
+            ]}
+        })
+    };
+    let float = |local: u64, name: &str, key: &str, light: f64, dark: f64| {
+        variable(
+            local,
+            name,
+            key,
+            "FLOAT",
+            json!({"floatValue": light}),
+            json!({"floatValue": dark}),
+        )
+    };
+    let consume = |field: &str, key: &str| {
+        json!({
+            "variableField": field,
+            "variableData": {"value": {"alias": {"assetRef": {"key": key}}}}
+        })
+    };
+    let placed = |local: u64, kind: &str, name: &str, position: &str| {
+        json!({
+            "guid": guid(1, local),
+            "type": kind,
+            "name": name,
+            "parentIndex": {"guid": guid(1, 2), "position": position},
+            "size": {"x": 40., "y": 40.}
+        })
+    };
+    let mut frame = placed(20, "FRAME", "Board", "a");
+    frame["size"] = json!({"x": 200., "y": 100.});
+    frame["stackMode"] = json!("HORIZONTAL");
+    frame["stackSpacing"] = json!(4.);
+    frame["stackPrimarySizing"] = json!("FIXED");
+    frame["stackCounterSizing"] = json!("FIXED");
+    frame["variableConsumptionMap"] = json!({"entries": [
+        consume("STACK_PADDING_TOP", "gap"),
+        consume("STACK_PADDING_RIGHT", "gap"),
+        consume("STACK_PADDING_BOTTOM", "gap"),
+        consume("STACK_PADDING_LEFT", "gap"),
+        consume("MIN_WIDTH", "min-w"),
+        consume("MAX_WIDTH", "max-w"),
+        consume("MIN_HEIGHT", "min-h"),
+        consume("MAX_HEIGHT", "max-h")
+    ]});
+    let mut card = placed(21, "RECTANGLE", "Card", "b");
+    card["size"] = json!({"x": 80., "y": 40.});
+    // Per-corner entry before uniform CORNER_RADIUS: uniform applies first and
+    // the per-corner binding replaces only radii.0.
+    card["variableConsumptionMap"] = json!({"entries": [
+        consume("RECTANGLE_TOP_LEFT_CORNER_RADIUS", "top-left"),
+        consume("CORNER_RADIUS", "corner")
+    ]});
+    let mut badge = placed(22, "STAR", "Badge", "c");
+    badge["count"] = json!(5);
+    badge["starInnerScale"] = json!(0.5);
+    badge["variableConsumptionMap"] = json!({"entries": [consume("CORNER_RADIUS", "corner")]});
+    let mut arc = placed(23, "ELLIPSE", "Arc", "d");
+    arc["arcData"] = json!({"startingAngle": 0.25, "endingAngle": 1.75, "innerRadius": 0.4});
+    arc["variableConsumptionMap"] = json!({"entries": [consume("CORNER_RADIUS", "corner")]});
+    let mut label = placed(24, "TEXT", "Label", "e");
+    label["size"] = json!({"x": 100., "y": 30.});
+    label["textData"] = json!({"characters": "Hi"});
+    label["fontSize"] = json!(16.);
+    label["variableConsumptionMap"] = json!({"entries": [
+        consume("PARAGRAPH_SPACING", "para-spacing"),
+        consume("PARAGRAPH_INDENT", "para-indent")
+    ]});
+    label["parameterConsumptionMap"] = json!({"entries": [
+        consume("FONT_FAMILY", "font")
+    ]});
+    json!({"nodeChanges": [
+        {"guid": guid(1, 1), "type": "DOCUMENT", "name": "Tokens"},
+        {"guid": guid(1, 2), "type": "CANVAS", "name": "Page", "parentIndex": {"guid": guid(1, 1), "position": "a"}},
+        {"guid": guid(1, 3), "type": "VARIABLE_SET", "name": "Tokens", "key": "tokens",
+            "variableSetModes": [
+                {"name": "Light", "id": guid(9, 1)},
+                {"name": "Dark", "id": guid(9, 2)}
+            ]},
+        float(4, "Gap", "gap", 8., 12.),
+        float(5, "Corner", "corner", 4., 6.),
+        float(6, "Top left corner", "top-left", 2., 3.),
+        float(7, "Min width", "min-w", 100., 120.),
+        float(8, "Max width", "max-w", 300., 400.),
+        float(9, "Min height", "min-h", 50., 60.),
+        float(10, "Max height", "max-h", 200., 250.),
+        float(11, "Paragraph spacing", "para-spacing", 5., 9.),
+        float(12, "Paragraph indent", "para-indent", 10., 15.),
+        variable(
+            13,
+            "Font",
+            "font",
+            "STRING",
+            json!({"textValue": "Inter"}),
+            json!({"textValue": "Roboto"}),
+        ),
+        frame,
+        card,
+        badge,
+        arc,
+        label
+    ]})
+}
+
+#[test]
+fn ordinary_node_variable_fields_bind_resolve_per_mode_and_round_trip() {
+    let input = ordinary_variable_field_fixture();
+    let mut doc = fig::document_from_canvas(&input, BTreeMap::new(), Vec::new()).unwrap();
+    doc.validate().unwrap();
+
+    let board = &doc.nodes["fig-1-20"];
+    for path in [
+        "layout.padding.0",
+        "layout.padding.1",
+        "layout.padding.2",
+        "layout.padding.3",
+    ] {
+        assert_eq!(
+            board.bindings.get(path).map(String::as_str),
+            Some("fig-1-4"),
+            "{path}"
+        );
+    }
+    assert_eq!(board.bindings["sizing.minWidth"], "fig-1-7");
+    assert_eq!(board.bindings["sizing.maxWidth"], "fig-1-8");
+    assert_eq!(board.bindings["sizing.minHeight"], "fig-1-9");
+    assert_eq!(board.bindings["sizing.maxHeight"], "fig-1-10");
+
+    let card = &doc.nodes["fig-1-21"];
+    assert_eq!(card.bindings["radii.0"], "fig-1-6");
+    for path in ["radii.1", "radii.2", "radii.3"] {
+        assert_eq!(card.bindings[path], "fig-1-5", "{path}");
+    }
+    let badge = &doc.nodes["fig-1-22"];
+    assert_eq!(badge.bindings["cornerRadius"], "fig-1-5");
+    assert!(badge.bindings.get("radii.0").is_none());
+    let arc = &doc.nodes["fig-1-23"];
+    assert_eq!(arc.bindings["cornerRadius"], "fig-1-5");
+    assert!(arc.bindings.get("radii.0").is_none());
+    let label = &doc.nodes["fig-1-24"];
+    assert_eq!(label.bindings["textStyle.fontId"], "fig-1-13");
+    assert_eq!(label.bindings["textStyle.paragraphSpacing"], "fig-1-11");
+    assert_eq!(label.bindings["textStyle.paragraphIndent"], "fig-1-12");
+
+    let notes = document_notes(&doc);
+    assert!(
+        !notes.contains("FIG variable fields without an executable property"),
+        "{notes}"
+    );
+    assert!(!notes.contains("left unchanged"), "{notes}");
+
+    futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
+    assert_eq!(
+        doc.nodes["fig-1-20"].layout.as_ref().unwrap().padding,
+        [8., 8., 8., 8.]
+    );
+    let sizing = doc.nodes["fig-1-20"].sizing.as_ref().unwrap();
+    assert_eq!(sizing.min_width, 100.);
+    assert_eq!(sizing.max_width, 300.);
+    assert_eq!(sizing.min_height, 50.);
+    assert_eq!(sizing.max_height, 200.);
+    assert_eq!(doc.nodes["fig-1-21"].radii, [2., 4., 4., 4.]);
+    assert_eq!(doc.nodes["fig-1-22"].corner_radius, 4.);
+    assert_eq!(doc.nodes["fig-1-23"].corner_radius, 4.);
+    let style = doc.nodes["fig-1-24"].text_style.as_ref().unwrap();
+    assert_eq!(style.font_id, "Inter");
+    assert_eq!(style.paragraph_spacing, 5.);
+    assert_eq!(style.paragraph_indent, 10.);
+
+    for id in ["fig-1-20", "fig-1-21", "fig-1-22", "fig-1-23", "fig-1-24"] {
+        doc.nodes
+            .get_mut(id)
+            .unwrap()
+            .variable_modes
+            .insert("tokens".into(), "Dark".into());
+    }
+    futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
+    assert_eq!(
+        doc.nodes["fig-1-20"].layout.as_ref().unwrap().padding,
+        [12., 12., 12., 12.]
+    );
+    let sizing = doc.nodes["fig-1-20"].sizing.as_ref().unwrap();
+    assert_eq!(sizing.min_width, 120.);
+    assert_eq!(sizing.max_width, 400.);
+    assert_eq!(sizing.min_height, 60.);
+    assert_eq!(sizing.max_height, 250.);
+    assert_eq!(doc.nodes["fig-1-21"].radii, [3., 6., 6., 6.]);
+    assert_eq!(doc.nodes["fig-1-22"].corner_radius, 6.);
+    assert_eq!(doc.nodes["fig-1-23"].corner_radius, 6.);
+    let style = doc.nodes["fig-1-24"].text_style.as_ref().unwrap();
+    assert_eq!(style.font_id, "Roboto");
+    assert_eq!(style.paragraph_spacing, 9.);
+    assert_eq!(style.paragraph_indent, 15.);
+
+    // The same bindings and values survive native .fig export and import.
+    let authored = fig::document_from_canvas(&input, BTreeMap::new(), Vec::new()).unwrap();
+    let bytes = fig::export_fig(&authored).unwrap();
+    let mut reopened = fig::import_fig_native(&bytes).unwrap();
+    reopened.validate().unwrap();
+    let collection = reopened
+        .design_system
+        .as_ref()
+        .unwrap()
+        .variables
+        .values()
+        .next()
+        .unwrap()
+        .collection
+        .clone();
+    fn named<'a>(doc: &'a Document, name: &str) -> &'a futureox_design_kernel::scene::Node {
+        doc.nodes
+            .values()
+            .find(|node| node.name == name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+    }
+    for (name, paths) in [
+        (
+            "Board",
+            vec![
+                "layout.padding.0",
+                "layout.padding.1",
+                "layout.padding.2",
+                "layout.padding.3",
+                "sizing.minWidth",
+                "sizing.maxWidth",
+                "sizing.minHeight",
+                "sizing.maxHeight",
+            ],
+        ),
+        ("Card", vec!["radii.0", "radii.1", "radii.2", "radii.3"]),
+        ("Badge", vec!["cornerRadius"]),
+        ("Arc", vec!["cornerRadius"]),
+        (
+            "Label",
+            vec![
+                "textStyle.fontId",
+                "textStyle.paragraphSpacing",
+                "textStyle.paragraphIndent",
+            ],
+        ),
+    ] {
+        for path in paths {
+            assert!(
+                named(&reopened, name)
+                    .bindings
+                    .get(path)
+                    .is_some_and(|target| reopened
+                        .design_system
+                        .as_ref()
+                        .unwrap()
+                        .variables
+                        .contains_key(target)),
+                "{name} missing {path}"
+            );
+        }
+    }
+    let card_bindings = &named(&reopened, "Card").bindings;
+    assert_ne!(card_bindings["radii.0"], card_bindings["radii.1"]);
+    futureox_design_kernel::design_system::resolve(&mut reopened).unwrap();
+    assert_eq!(named(&reopened, "Card").radii, [2., 4., 4., 4.]);
+    assert_eq!(named(&reopened, "Badge").corner_radius, 4.);
+    assert_eq!(named(&reopened, "Arc").corner_radius, 4.);
+    let style = named(&reopened, "Label").text_style.as_ref().unwrap();
+    assert_eq!(style.font_id, "Inter");
+    assert_eq!(style.paragraph_spacing, 5.);
+    assert_eq!(style.paragraph_indent, 10.);
+    assert_eq!(
+        named(&reopened, "Board").layout.as_ref().unwrap().padding,
+        [8., 8., 8., 8.]
+    );
+    let sizing = named(&reopened, "Board").sizing.as_ref().unwrap();
+    assert_eq!(sizing.min_width, 100.);
+    assert_eq!(sizing.max_width, 300.);
+    assert_eq!(sizing.min_height, 50.);
+    assert_eq!(sizing.max_height, 200.);
+
+    for name in ["Board", "Card", "Badge", "Arc", "Label"] {
+        let node = reopened
+            .nodes
+            .values_mut()
+            .find(|node| node.name == name)
+            .unwrap();
+        node.variable_modes
+            .insert(collection.clone(), "Dark".into());
+    }
+    futureox_design_kernel::design_system::resolve(&mut reopened).unwrap();
+    assert_eq!(named(&reopened, "Card").radii, [3., 6., 6., 6.]);
+    assert_eq!(named(&reopened, "Badge").corner_radius, 6.);
+    assert_eq!(named(&reopened, "Arc").corner_radius, 6.);
+    let style = named(&reopened, "Label").text_style.as_ref().unwrap();
+    assert_eq!(style.font_id, "Roboto");
+    assert_eq!(style.paragraph_spacing, 9.);
+    assert_eq!(style.paragraph_indent, 15.);
+    assert_eq!(
+        named(&reopened, "Board").layout.as_ref().unwrap().padding,
+        [12., 12., 12., 12.]
+    );
+    let sizing = named(&reopened, "Board").sizing.as_ref().unwrap();
+    assert_eq!(sizing.min_width, 120.);
+    assert_eq!(sizing.max_width, 400.);
+    assert_eq!(sizing.min_height, 60.);
+    assert_eq!(sizing.max_height, 250.);
+}
+
+#[test]
+fn ordinary_node_unknown_variable_field_is_reported_and_not_bound() {
+    let guid = |session: u64, local: u64| json!({"sessionID": session, "localID": local});
+    let alias = json!({"value": {"alias": {"assetRef": {"key": "gap"}}}});
+    let input = json!({"nodeChanges": [
+        {"guid": guid(1, 1), "type": "DOCUMENT", "name": "Tokens"},
+        {"guid": guid(1, 2), "type": "CANVAS", "name": "Page", "parentIndex": {"guid": guid(1, 1), "position": "a"}},
+        {"guid": guid(1, 3), "type": "VARIABLE_SET", "name": "Tokens", "key": "tokens",
+            "variableSetModes": [{"name": "Light", "id": guid(9, 1)}]},
+        {"guid": guid(1, 4), "type": "VARIABLE", "name": "Gap", "key": "gap",
+            "variableResolvedType": "FLOAT", "variableSetID": {"assetRef": {"key": "tokens"}},
+            "variableDataValues": {"entries": [
+                {"modeID": guid(9, 1), "variableData": {"value": {"floatValue": 8.}}}
+            ]}},
+        {"guid": guid(1, 5), "type": "RECTANGLE", "name": "Rule",
+            "parentIndex": {"guid": guid(1, 2), "position": "a"},
+            "size": {"x": 40., "y": 20.},
+            "variableConsumptionMap": {"entries": [
+                {"variableField": "WIDTH", "variableData": alias},
+                {"variableField": "VISIBLE", "variableData": alias},
+                {"variableField": "FUTURE_CORNER_FIELD", "variableData": alias}
+            ]}}
+    ]});
+    let mut doc = fig::document_from_canvas(&input, BTreeMap::new(), Vec::new()).unwrap();
+    doc.validate().unwrap();
+    let node = &doc.nodes["fig-1-5"];
+    assert_eq!(node.bindings["width"], "fig-1-4");
+    assert!(node.bindings.get("visible").is_none());
+    assert!(node.bindings.get("FUTURE_CORNER_FIELD").is_none());
+    let retained = doc.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"]["fig-1-5"]
+        ["bindings"]["figVariableConsumption"]
+        .as_str()
+        .unwrap();
+    assert!(retained.contains("FUTURE_CORNER_FIELD"), "{retained}");
+    let notes = document_notes(&doc);
+    assert!(
+        notes.contains(
+            "FIG variable fields without an executable property are retained as figVariableConsumption"
+        ),
+        "{notes}"
+    );
+    futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
+    assert_eq!(doc.nodes["fig-1-5"].width, 8.);
 }

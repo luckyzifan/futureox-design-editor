@@ -351,9 +351,19 @@ fn binding_path(field: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-enum Consumption {
+pub(super) enum Consumption {
     Paths(Vec<String>),
+    /// The field is executable, but this node lacks the container it writes.
+    NotReady,
     Unsupported,
+}
+
+pub(super) fn consumption_order_key(entry: &Value) -> u8 {
+    u8::from(str_of(entry, "variableField") != Some("CORNER_RADIUS"))
+}
+
+pub(super) fn replaces_corner_radius(field: &str) -> bool {
+    field.starts_with("RECTANGLE_") && field.ends_with("CORNER_RADIUS")
 }
 
 fn layout_ready(template: Option<&Node>, fields: &BTreeMap<String, Value>) -> bool {
@@ -391,17 +401,21 @@ fn ready_path(ready: bool, path: &str) -> Consumption {
     if ready {
         Consumption::Paths(vec![path.to_string()])
     } else {
-        Consumption::Unsupported
+        Consumption::NotReady
     }
 }
 
 /// Paths a FIG `VariableField` can write. `Unsupported` is a known or unknown
-/// field this node cannot run; the raw consumption entry stays in metadata.
-fn consumption_paths(
+/// field this node cannot run; `NotReady` means the target container is absent.
+fn consumption_paths_with(
     field: &str,
     template: Option<&Node>,
     fields: &BTreeMap<String, Value>,
+    allow_font_family: bool,
 ) -> Consumption {
+    if allow_font_family && field == "FONT_FAMILY" {
+        return ready_path(text_style_ready(template, fields), "textStyle.fontId");
+    }
     if let Some(path) = binding_path(field) {
         if path.starts_with("layout.") {
             return ready_path(layout_ready(template, fields), path);
@@ -459,6 +473,20 @@ fn consumption_paths(
     }
 }
 
+fn consumption_paths(
+    field: &str,
+    template: Option<&Node>,
+    fields: &BTreeMap<String, Value>,
+) -> Consumption {
+    consumption_paths_with(field, template, fields, false)
+}
+
+/// Ordinary-node FIG import shares the execution rules above. `FONT_FAMILY` is
+/// supported here without widening the established instance-override surface.
+pub(super) fn node_consumption_paths(field: &str, template: Option<&Node>) -> Consumption {
+    consumption_paths_with(field, template, &BTreeMap::new(), true)
+}
+
 fn rectangle_radius(template: Option<&Node>, index: usize) -> Consumption {
     if template.is_some() && !scalar_corner(template) {
         Consumption::Paths(vec![format!("radii.{index}")])
@@ -493,7 +521,7 @@ fn bind_consumption_entries(
 ) {
     let mut ordered: Vec<&Value> = entries.iter().collect();
     // A uniform corner radius fills every corner; a later per-corner entry replaces one.
-    ordered.sort_by_key(|entry| u8::from(str_of(entry, "variableField") != Some("CORNER_RADIUS")));
+    ordered.sort_by_key(|entry| consumption_order_key(entry));
     for entry in ordered {
         let field = super::document::consumption_field_name(entry);
         if field.is_empty() || field == "MISSING" {
@@ -535,7 +563,7 @@ fn bind_consumption_entries(
             unsupported.insert(format!("{prefix}.{field}"));
             continue;
         }
-        let replace = field.starts_with("RECTANGLE_") && field.ends_with("CORNER_RADIUS");
+        let replace = replaces_corner_radius(field);
         for path in paths {
             if seen.contains(&path) && !replace {
                 continue;
