@@ -1919,6 +1919,7 @@ fn sketch_style_font_descriptor_remains_separate_from_the_first_run() {
                 .encode(resource)
                 .into(),
             index: 0,
+            style: None,
         },
     );
     edited

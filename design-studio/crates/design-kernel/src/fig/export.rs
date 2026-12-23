@@ -1210,6 +1210,8 @@ struct FigExporter<'a> {
     fidelity_notes: BTreeSet<String>,
     /// Source line boxes retained per node guid key (`sessionID:localID`).
     retained_line_box_baselines: BTreeMap<String, String>,
+    /// Font source digests retained per node guid key (`sessionID:localID`).
+    retained_font_sources: BTreeMap<String, Value>,
     retention: retention::ExportRetention,
     /// Sketch re-export keeps the historical LINE records byte-for-byte; the
     /// legacy 117 fixture is a wire-compatibility oracle for that path.
@@ -1275,6 +1277,7 @@ impl<'a> FigExporter<'a> {
             omitted_preset_formats: BTreeSet::new(),
             fidelity_notes: BTreeSet::new(),
             retained_line_box_baselines: BTreeMap::new(),
+            retained_font_sources: BTreeMap::new(),
             retention: Default::default(),
             legacy_sketch_lines: doc.design_system.as_ref().is_some_and(|system| {
                 system
@@ -1295,6 +1298,9 @@ impl<'a> FigExporter<'a> {
             .any(|node| crate::interop::sketch_reserves_space(doc, node))
         {
             exp.note_fidelity("sketch-stack-preserve-space-when-hidden-not-expressible-in-fig");
+        }
+        if doc.reviews.iter().any(|review| review.kind == "comment") {
+            exp.note_fidelity("document-comments-not-expressible-in-fig");
         }
         let has_source_brushes = doc
             .nodes
@@ -1729,6 +1735,9 @@ impl<'a> FigExporter<'a> {
                 };
                 m.insert("imageScaleMode".into(), json!(scale_mode));
                 if let Some(adj) = &p.adjust {
+                    if adj.highlight_shadow_threshold != crate::image_adjust::ImageAdjust::mid_threshold() {
+                        self.note_fidelity("image-adjust-highlight-shadow-threshold-not-expressible-in-fig");
+                    }
                     let mut filter = json!({
                         "exposure": adj.exposure,
                         "contrast": adj.contrast,
@@ -2388,7 +2397,13 @@ impl<'a> FigExporter<'a> {
         node: &mut Map<String, Value>,
     ) -> Result<(), Error> {
         let face = self.selected_face(&style.font_id, None, None, style.weight, style.italic);
-        node.insert("fontName".into(), json!(face));
+        if !(style.font_id == "default"
+            && face.family == "Inter"
+            && face.style == "Regular"
+            && face.postscript.is_empty())
+        {
+            node.insert("fontName".into(), json!(face));
+        }
         node.insert("fontSize".into(), json!(16.0));
         let mut td = Map::new();
         td.insert("characters".into(), json!(""));
@@ -3233,10 +3248,24 @@ impl<'a> FigExporter<'a> {
         }
 
         // Export Settings
+        let preset_note = has_fig_node_untranslated(self.doc, n, "exportSettings")
+            || has_fig_node_untranslated(self.doc, n, "导出预设");
         if !n.export_settings.is_empty() {
             let format_fields: Option<Vec<Value>> =
                 crate::interop::sketch_binding(self.doc, n, "sketchExportFormatFields")
                     .and_then(|raw| serde_json::from_str(raw).ok());
+            let mut preset_options_omitted = preset_note;
+            if let Some(list) = format_fields.as_ref() {
+                for entry in list {
+                    if let Some(fields) = entry.get("fields").and_then(Value::as_object) {
+                        if fields.keys().any(|key| {
+                            !matches!(key.as_str(), "absoluteSize" | "visibleScaleType" | "useAbsoluteBounds")
+                        }) {
+                            preset_options_omitted = true;
+                        }
+                    }
+                }
+            }
             let exps: Vec<Value> = n
                 .export_settings
                 .iter()
@@ -3293,6 +3322,11 @@ impl<'a> FigExporter<'a> {
             if !exps.is_empty() {
                 m.insert("exportSettings".into(), Value::Array(exps));
             }
+            if preset_options_omitted {
+                self.note_fidelity("export-preset-options-not-expressible-in-fig");
+            }
+        } else if preset_note {
+            self.note_fidelity("export-preset-options-not-expressible-in-fig");
         }
 
         // Spatial 3D effects (scene3d / transform3d / transformOrigin)
@@ -3862,6 +3896,50 @@ impl<'a> FigExporter<'a> {
             .as_ref()
             .and_then(|s| s.font_sources.get(&n.id))
             .or(retained_source.as_ref());
+        if let Some(key) = node_key.as_deref()
+            && let Some(source) = font_source
+        {
+            let valid_digest = |digest: &str| {
+                digest.len() == 40 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            };
+            let mut retained = Map::new();
+            if let Some(style) = source.style.as_deref() {
+                retained.insert("style".into(), json!(style));
+            }
+            if let Some(digest) = source.digest.as_deref().filter(|digest| valid_digest(digest)) {
+                retained.insert("digest".into(), json!(digest));
+            }
+            let runs: Map<String, Value> = source
+                .runs
+                .iter()
+                .filter(|(index, name)| {
+                    index.parse::<usize>().is_ok()
+                        && !name.trim().is_empty()
+                        && name.len() <= 200
+                        && !name.chars().any(char::is_control)
+                })
+                .map(|(index, name)| (index.clone(), json!(name)))
+                .collect();
+            if !runs.is_empty() {
+                retained.insert("runs".into(), Value::Object(runs));
+            }
+            let run_digests: Map<String, Value> = source
+                .run_digests
+                .iter()
+                .filter(|(index, digest)| index.parse::<usize>().is_ok() && valid_digest(digest))
+                .map(|(index, digest)| (index.clone(), json!(digest)))
+                .collect();
+            if !run_digests.is_empty() {
+                retained.insert("runDigests".into(), Value::Object(run_digests));
+            }
+            if !retained.is_empty()
+                && self.retained_font_sources.len() < 512
+                && !self.retained_font_sources.contains_key(key)
+            {
+                self.retained_font_sources
+                    .insert(key.to_owned(), Value::Object(retained));
+            }
+        }
         if retained_source.is_some() && unresolved_single_face_sketch_style(&style, n) {
             m.insert("futureoxFallbackWeight".into(), json!(style.weight));
             // The shortest decimal survives the archive without binary32
@@ -3881,7 +3959,24 @@ impl<'a> FigExporter<'a> {
             style.weight,
             style.italic,
         );
-        m.insert("fontName".into(), json!(base));
+        let source_identity_present = font_source.is_some_and(|source| {
+            source
+                .style
+                .as_deref()
+                .is_some_and(|style| !style.trim().is_empty())
+                || !source.runs.is_empty()
+                || source.digest.is_some()
+                || !source.run_digests.is_empty()
+        });
+        let default_inter_regular = style.font_id == "default"
+            && !source_identity_present
+            && weights.names.layer.is_none()
+            && base.family == "Inter"
+            && base.style == "Regular"
+            && base.postscript.is_empty();
+        if !default_inter_regular {
+            m.insert("fontName".into(), json!(base));
+        }
         m.insert("fontSize".into(), json!(n.font_size.max(1.)));
         write_text_alignment(&style, m);
         write_text_typography_fields(&style, m);
@@ -4041,7 +4136,17 @@ impl<'a> FigExporter<'a> {
                     } else {
                         self.selected_face(id, original, run_hint, run_weight, run.italic)
                     };
-                    entry.insert("fontName".into(), json!(name));
+                    let default_run = id == "default"
+                        && original.is_none()
+                        && run_hint.is_none()
+                        && !source_identity_present
+                        && weights.names.layer.is_none()
+                        && name.family == "Inter"
+                        && name.style == "Regular"
+                        && name.postscript.is_empty();
+                    if !default_run {
+                        entry.insert("fontName".into(), json!(name));
+                    }
                 }
                 let run_color_var = n
                     .bindings
@@ -5089,7 +5194,15 @@ impl<'a> FigExporter<'a> {
                 if target.kind != "text" {
                     return Err(unsupported("textStyle"));
                 }
-                self.encode_text_fields(&scratch, &mut ov)?;
+                let mut scratch_text = Map::new();
+                let mut target_text = Map::new();
+                self.encode_text_fields(scratch, &mut scratch_text)?;
+                self.encode_text_fields(target, &mut target_text)?;
+                for (key, value) in scratch_text {
+                    if target_text.get(&key) != Some(&value) {
+                        ov.insert(key, value);
+                    }
+                }
                 let scratch_style = scratch.text_style.as_deref().cloned().unwrap_or_default();
                 let target_style = target.text_style.as_deref().cloned().unwrap_or_default();
                 if scratch_style.wrap_style != target_style.wrap_style
@@ -6332,11 +6445,34 @@ fn has_fig_node_binding(doc: &Document, node: &Node, key: &str) -> bool {
 }
 
 fn has_fig_node_untranslated(doc: &Document, node: &Node, needle: &str) -> bool {
-    doc.design_system
+    let contains = |list: &[String]| list.iter().any(|item| item.contains(needle));
+    if node
+        .bindings
+        .get("figUntranslated")
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+        .is_some_and(|list| contains(&list))
+    {
+        return true;
+    }
+    let Some(entry) = doc
+        .design_system
         .as_ref()
         .and_then(|s| s.sketch_containers.get("nodeMetadata"))
         .and_then(|m| m.get(&node.id))
-        .and_then(|entry| entry.get("untranslated"))
+    else {
+        return false;
+    };
+    if entry
+        .get("bindings")
+        .and_then(|bindings| bindings.get("figUntranslated"))
+        .and_then(Value::as_str)
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+        .is_some_and(|list| contains(&list))
+    {
+        return true;
+    }
+    entry
+        .get("untranslated")
         .and_then(Value::as_array)
         .is_some_and(|list| {
             list.iter()
@@ -6434,6 +6570,7 @@ struct FigFiles {
     omitted_preset_formats: BTreeSet<String>,
     fidelity_notes: BTreeSet<String>,
     retained_line_box_baselines: BTreeMap<String, String>,
+    retained_font_sources: BTreeMap<String, Value>,
     retention: retention::ExportRetention,
 }
 
@@ -6803,6 +6940,7 @@ fn encode_canvas_checked(doc: &Document, needs_validation: bool) -> Result<FigFi
         omitted_preset_formats: exporter.omitted_preset_formats,
         fidelity_notes: exporter.fidelity_notes,
         retained_line_box_baselines: exporter.retained_line_box_baselines,
+        retained_font_sources: exporter.retained_font_sources,
         retention: exporter.retention,
     })
 }

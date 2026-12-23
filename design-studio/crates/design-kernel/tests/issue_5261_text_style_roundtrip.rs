@@ -339,6 +339,7 @@ fn embedding_prunes_conflicting_non_embedded_font_references() {
         data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, data).into(),
         index: 0,
         postscript: Some(postscript.clone()),
+        style: None,
     });
     let mut system = design_system::DesignSystem::default();
     system.sketch_containers.insert("nonEmbeddedFontReferences".into(), json!([{

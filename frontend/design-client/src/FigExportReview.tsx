@@ -33,6 +33,9 @@ const warnings = {
   'discarded-prototype-action': ['兼容副本将移除无法保存的原型动作。', 'Prototype actions that cannot be saved will be removed from the copy.'],
   'discarded-prototype-easing': ['兼容副本将无法保留自定义原型缓动，过渡动画可能变化。', 'The copy cannot keep custom prototype easing; transition animation may change.'],
   'discarded-unsupported-feature': ['兼容副本将移除此 .fig 无法保留的功能。', 'A feature that .fig cannot preserve will be removed from the copy.'],
+  'image-adjust-highlight-shadow-threshold-not-expressible-in-fig': ['FIG 无法保存图片调整的高光/阴影阈值。', 'FIG cannot keep the image adjustment highlight/shadow threshold.'],
+  'document-comments-not-expressible-in-fig': ['评论未写入 FIG 副本；请保留 .fd 文件以保留评论。', 'Comments were not written to the FIG copy; keep the .fd file to retain comments.'],
+  'export-preset-options-not-expressible-in-fig': ['部分导出预设选项无法在 FIG 中保留。', 'Some export preset options cannot be preserved in FIG.'],
 } as const
 
 type Review = { messages: string[]; finish: (accepted: boolean) => void }

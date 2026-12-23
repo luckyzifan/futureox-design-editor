@@ -13,6 +13,7 @@ pub(crate) struct FigRetention {
     pub paragraph_fixed: BTreeMap<String, Vec<(usize, f64, f64, Option<f64>)>>,
     pub effect_flags: BTreeMap<String, String>,
     pub network_handles: BTreeMap<String, BTreeMap<usize, u8>>,
+    pub font_sources: BTreeMap<String, crate::design_system::FontSource>,
 }
 
 /// Sketch-only line boxes a Futureox archive retained per node guid key
@@ -205,6 +206,73 @@ fn parse_network_handles(meta: &Value) -> BTreeMap<String, BTreeMap<usize, u8>> 
     out
 }
 
+fn parse_font_sources(meta: &Value) -> BTreeMap<String, crate::design_system::FontSource> {
+    let Some(map) = meta.get("futureox_font_sources").and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    let valid_digest = |value: &str| {
+        value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    let mut out = BTreeMap::new();
+    for (key, value) in map
+        .iter()
+        .filter(|(key, _)| key.len() <= 40 && key.contains(':'))
+        .take(512)
+    {
+        let Some(value) = value.as_object() else {
+            continue;
+        };
+        let style = value
+            .get("style")
+            .and_then(Value::as_str)
+            .filter(|style| !style.trim().is_empty() && style.len() <= 200);
+        let digest = value
+            .get("digest")
+            .and_then(Value::as_str)
+            .filter(|digest| valid_digest(digest))
+            .map(str::to_owned);
+        let mut runs = BTreeMap::new();
+        if let Some(values) = value.get("runs").and_then(Value::as_object) {
+            for (index, name) in values {
+                if index.parse::<usize>().is_ok()
+                    && let Some(name) = name
+                        .as_str()
+                        .filter(|name| !name.trim().is_empty() && name.len() <= 200)
+                {
+                    runs.insert(index.clone(), name.to_owned());
+                }
+            }
+        }
+        let mut run_digests = BTreeMap::new();
+        if let Some(values) = value.get("runDigests").and_then(Value::as_object) {
+            for (index, digest) in values {
+                if runs.contains_key(index)
+                    && let Some(digest) = digest.as_str().filter(|digest| valid_digest(digest))
+                {
+                    run_digests.insert(index.clone(), digest.to_owned());
+                }
+            }
+        }
+        if digest.is_none() && run_digests.is_empty() {
+            continue;
+        }
+        if digest.is_some() && style.is_none() {
+            continue;
+        }
+        out.insert(
+            key.clone(),
+            crate::design_system::FontSource {
+                style: style.map(str::to_owned),
+                runs,
+                resolved: Default::default(),
+                digest,
+                run_digests,
+            },
+        );
+    }
+    out
+}
+
 pub(crate) fn parse_fig_retention(meta: &Value) -> FigRetention {
     FigRetention {
         line_box_baselines: retained_line_box_baselines(meta),
@@ -212,6 +280,7 @@ pub(crate) fn parse_fig_retention(meta: &Value) -> FigRetention {
         paragraph_fixed: parse_paragraphs(meta),
         effect_flags: parse_effect_flags(meta),
         network_handles: parse_network_handles(meta),
+        font_sources: parse_font_sources(meta),
     }
 }
 
@@ -331,6 +400,35 @@ pub(crate) fn apply_fig_retention(doc: &mut Document, retention: FigRetention) {
         }
         if changed {
             node.network = Some(std::sync::Arc::new(net));
+        }
+    }
+    for (key, source) in &retention.font_sources {
+        let Some(id) = node_id(key) else {
+            continue;
+        };
+        if !doc.nodes.contains_key(&id) {
+            continue;
+        }
+        let system = doc.design_system.get_or_insert_with(Default::default);
+        let entry = system.font_sources.entry(id).or_insert_with(|| {
+            crate::design_system::FontSource {
+                style: source.style.clone(),
+                runs: source.runs.clone(),
+                resolved: Default::default(),
+                digest: None,
+                run_digests: BTreeMap::new(),
+            }
+        });
+        if entry.style.is_none() {
+            entry.style = source.style.clone();
+        }
+        if let Some(digest) = &source.digest {
+            entry.digest = Some(digest.clone());
+        }
+        for (index, digest) in &source.run_digests {
+            if entry.runs.contains_key(index) {
+                entry.run_digests.insert(index.clone(), digest.clone());
+            }
         }
     }
     // Keep the retained text-box signatures aligned with the restored authored

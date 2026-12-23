@@ -294,6 +294,8 @@ pub struct TextRun {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct FontResource {
     pub family: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
     pub data: Arc<str>,
     #[serde(default)]
     pub index: u32,

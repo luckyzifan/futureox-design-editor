@@ -281,22 +281,21 @@ function hydrateAnimations(animations: unknown): void {
   }
 }
 
-function hydrateTextSourceLayoutEntry(entry: RecordValue, figImported = false): void {
+function hydrateTextSourceLayoutEntry(entry: RecordValue): void {
   const signature = entry.signature
   if (isRecord(signature)) {
-    if (figImported && !('format' in entry)) entry.format = 'fig'
     const record = signature as RecordValue
     if ('textStyle' in record) record.textStyle = hydrateTextStyle(record.textStyle)
     if ('sizing' in record) record.sizing = hydrateSizing(record.sizing)
     if (!('textRuns' in record)) record.textRuns = []
   }
-  if (isRecord(entry.base)) hydrateTextSourceLayoutEntry(entry.base as RecordValue, figImported)
+  if (isRecord(entry.base)) hydrateTextSourceLayoutEntry(entry.base as RecordValue)
   if (isRecord(entry.instances)) {
     const instances = entry.instances as RecordValue
     for (const id in instances) {
       if (!Object.hasOwn(instances, id)) continue
       const child = instances[id]
-      if (isRecord(child)) hydrateTextSourceLayoutEntry(child as RecordValue, figImported)
+      if (isRecord(child)) hydrateTextSourceLayoutEntry(child as RecordValue)
     }
   }
 }
@@ -333,7 +332,6 @@ function hydrateDocumentExtras(doc: RecordValue): void {
     const containers = (system as RecordValue).sketchContainers
     if (isRecord(containers)) {
       const containerRecord = containers as RecordValue
-      const figImported = isRecord(containerRecord.figDocument) && (containerRecord.figDocument as RecordValue).source === 'figma'
       if (isRecord(containerRecord.textSourceLayouts)) {
         const layouts = containerRecord.textSourceLayouts as RecordValue
         for (const id in layouts) {
@@ -341,18 +339,17 @@ function hydrateDocumentExtras(doc: RecordValue): void {
           const raw = layouts[id]
           if (!isRecord(raw)) continue
           const entry = raw as RecordValue
-          hydrateTextSourceLayoutEntry(entry, figImported)
+          hydrateTextSourceLayoutEntry(entry)
           layouts[id] = entry
         }
       }
-      if (figImported && isRecord(containerRecord.nodeMetadata)) {
+      if (isRecord(containerRecord.nodeMetadata)) {
         const nodeMetadata = containerRecord.nodeMetadata as RecordValue
         for (const id in nodeMetadata) {
           if (!Object.hasOwn(nodeMetadata, id)) continue
           const raw = nodeMetadata[id]
           if (!isRecord(raw)) continue
           const entry = raw as RecordValue
-          if (!('format' in entry)) entry.format = 'fig'
           nodeMetadata[id] = entry
         }
       }

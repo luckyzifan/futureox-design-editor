@@ -32,6 +32,7 @@ fn font_resource(rel: &str, family: &str, postscript: &str) -> FontResource {
         data: STANDARD.encode(font_file(rel)).into(),
         index: 0,
         postscript: Some(postscript.into()),
+        style: None,
     }
 }
 

@@ -688,6 +688,26 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       applyCorners(fields, override, target, warnings)
       applyExport(fields, override, warnings)
       applyText(fields, override, target, warnings, colorSpace)
+      let derivedPropertyText = false
+      if (typeof fields.text === 'string' && target?.kind === 'text') {
+        const bound = new Set<string>()
+        const values = {
+          ...n.instance.propertyValues,
+          ...(n.instance.overrides[path]?.propertyValues as Record<string, unknown> | undefined),
+        }
+        const targetKey = target.componentKey || target.id
+        for (const [propId, property] of Object.entries(component.properties)) {
+          if (property.kind !== 'text' || property.unbound) continue
+          if (property.targetKey !== targetKey && property.targetKey !== target.id &&
+              !(property.alsoTargets ?? []).some(key => key === targetKey || key === target.id)) continue
+          const value = values[propId]
+          if (typeof value === 'string') bound.add(value)
+        }
+        if (bound.has(fields.text)) {
+          delete fields.text
+          derivedPropertyText = true
+        }
+      }
       applyEffects(fields, override, effectsOf, warnings)
       applyLayout(fields, override, target, source, records, warnings)
       applyStyles(fields, override, target, source, records, ids, warnings)
@@ -707,7 +727,9 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       if(fields.propertyValues && previousValues && typeof previousValues === 'object') {
         fields.propertyValues = { ...(previousValues as Record<string, string | boolean>), ...(fields.propertyValues as Record<string, string | boolean>) }
       }
-      n.instance.overrides[path] = { ...(n.instance.overrides[path] || {}), ...fields }
+      if (!derivedPropertyText || Object.keys(fields).length || n.instance.overrides[path]) {
+        n.instance.overrides[path] = { ...(n.instance.overrides[path] || {}), ...fields }
+      }
     }
     // Honor `symbolData.uniformScaleFactor` on scaled component instances.
     const scaleFactor = r.symbolData?.uniformScaleFactor

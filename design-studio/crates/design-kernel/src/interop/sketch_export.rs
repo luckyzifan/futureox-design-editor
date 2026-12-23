@@ -677,7 +677,8 @@ pub(super) fn export_source_paint(
             if paint.video.is_some() || paint.video_settings.is_some() {
                 note_lossy(lossy, VIDEO_POSTER_NOTE);
             }
-            if paint.transform.is_some_and(|t| t != Transform::default()) || paint.adjust.is_some()
+            if paint.transform.is_some_and(|t| t != Transform::default())
+                || paint.adjust.is_some_and(|adjust| !adjust.is_identity())
             {
                 return Err(Error::SketchRefusal(
                     SketchExportRefusal::ImageTransformAdjust,
@@ -1079,6 +1080,8 @@ pub(super) fn export_style_parts(
                 let note = match e.kind.as_str() {
                     "noise" => NOISE_NOTE,
                     "texture" => TEXTURE_NOTE,
+                    "gradient-blur" => "effect-gradient-blur-omitted",
+                    _ if e.gradient_blur.is_some() => "effect-gradient-blur-omitted",
                     _ => "effect-omitted",
                 };
                 note_lossy(lossy, note);
@@ -5723,7 +5726,7 @@ pub(super) fn sketch_layer_edit(
             .any(|p| {
                 p.kind == "image"
                     && (p.transform.is_some_and(|t| t != Transform::default())
-                        || p.adjust.is_some()
+                        || p.adjust.is_some_and(|adjust| !adjust.is_identity())
                         || p.tile.as_ref().is_some_and(|t| t.is_active())
                             && sketch_pattern_scale(
                                 p,

@@ -901,6 +901,7 @@ fn bundled_regional_noto_faces_resolve_as_distinct_document_resources() {
                 data: encode(&tc),
                 index: 0,
                 postscript: Some("NotoSansTC-Thin".into()),
+                style: None,
             },
         ),
         (
@@ -910,6 +911,7 @@ fn bundled_regional_noto_faces_resolve_as_distinct_document_resources() {
                 data: encode(&jp),
                 index: 0,
                 postscript: Some("NotoSansJP-Thin".into()),
+                style: None,
             },
         ),
     ]);
@@ -955,6 +957,7 @@ fn figma_auto_line_box_follows_the_faces_used_on_each_line() {
                     .into(),
                 index: 0,
                 postscript: Some("Poppins-Bold".into()),
+                style: None,
             },
         )]))
         .unwrap();
