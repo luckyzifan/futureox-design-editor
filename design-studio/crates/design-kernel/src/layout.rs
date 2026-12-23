@@ -9,9 +9,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub(crate) mod axis;
+mod graphic_resize;
 mod grid_solver;
+mod text_constraints;
 use axis::*;
+use graphic_resize::resize_graphic_member;
 use grid_solver::*;
+use text_constraints::{scale_text_for_constraint, scaled_source_text_box, text_constraint_scale};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1892,131 +1896,6 @@ pub(crate) fn pose_constraint_fixed(
         && same(width, node.width)
         && same(height, node.height)
 }
-/// Resize the editable boxes within a Graphic. Keep a rotated child's basis
-/// and appearance so Sketch can represent it as its original layer type.
-fn resize_graphic_member(
-    doc: &mut Document,
-    id: &str,
-    sx: f64,
-    sy: f64,
-    parent_width: f64,
-    parent_height: f64,
-) {
-    let node = doc.nodes.get_mut(id).unwrap();
-    let (old_width, old_height) = (node.width, node.height);
-    let center = node
-        .transform
-        .point(crate::math::Point::new(old_width * 0.5, old_height * 0.5));
-    let (mut width, mut height) = (old_width * sx, old_height * sy);
-    if node.kind == "text" {
-        // Graphic resizing moves the measured text box by its center.
-        // Hug axes are still sized by text layout, including wrapping.
-        let sizing = node.sizing_value();
-        if sizing.width == SizeMode::Hug {
-            width = old_width;
-        }
-        if sizing.height == SizeMode::Hug {
-            height = old_height;
-        }
-    }
-    resize(node, width, height);
-    let (width, height) = (node.width, node.height);
-    let [a, b, c, d, _, _] = node.transform.0;
-    node.transform.0[4] = center.x * sx - (a * width + c * height) * 0.5;
-    node.transform.0[5] = center.y * sy - (b * width + d * height) * 0.5;
-    // Sketch Graphics scale the visible material too: corner radii, stroke
-    // widths, shadows, type and nested Stack metrics.
-    let style = (sx.abs() * sy.abs()).sqrt();
-    if style.is_finite() && style > 0. {
-        let max = crate::interop::MAX_SKETCH_RADIUS;
-        node.radii = node.radii.map(|radius| {
-            if radius >= max { max } else { (radius * style).clamp(0., max) }
-        });
-        node.corner_radius = if node.corner_radius >= max {
-            max
-        } else {
-            (node.corner_radius * style).clamp(0., max)
-        };
-        // A fixed text box follows the Graphic box without growing its type.
-        // Hug text has no independent box, so its type participates in the
-        // proportional scale.
-        let sizing = node.sizing_value();
-        // Non-uniform scaling cannot scale glyphs on two axes without
-        // distorting them. Uniform Graphic scaling (the 2× Athens manual case)
-        // scales Hug type; fixed text boxes keep their type at any ratio.
-        let uniform = (sx.abs() - sy.abs()).abs() <= 1e-9 * sx.abs().max(sy.abs()).max(1.);
-        if node.kind != "text"
-            || (uniform && (sizing.width == SizeMode::Hug || sizing.height == SizeMode::Hug))
-        {
-            node.font_size *= style;
-            if let Some(text) = node.text_style.as_mut() {
-                text.letter_spacing *= style;
-                text.paragraph_spacing *= style;
-                text.paragraph_indent *= style;
-                if let Some(line) = text.line_height_pixels.as_mut() {
-                    *line *= style;
-                }
-            }
-        }
-        for stroke in &mut node.strokes {
-            stroke.width *= style;
-            if let Some(weights) = stroke.side_weights.as_mut() {
-                for weight in weights.iter_mut() {
-                    *weight *= style;
-                }
-            }
-        }
-        if let Some(weights) = node.stroke_weights.as_mut() {
-            for weight in weights.iter_mut() {
-                *weight *= style;
-            }
-        }
-        for effect in &mut node.effects {
-            effect.radius *= style;
-            effect.spread *= style;
-            effect.x *= sx;
-            effect.y *= sy;
-        }
-        if let Some(layout) = node.layout.as_mut() {
-            layout.padding = [
-                layout.padding[0] * sy,
-                layout.padding[1] * sx,
-                layout.padding[2] * sy,
-                layout.padding[3] * sx,
-            ];
-            let primary = if layout.mode == Flow::Vertical {
-                sy
-            } else {
-                sx
-            };
-            layout.gap *= primary;
-            layout.line_gap *= if layout.mode == Flow::Vertical {
-                sx
-            } else {
-                sy
-            };
-        }
-    }
-    if let Some(c) = &mut node.constraints {
-        c.reference_width = Some(parent_width);
-        c.reference_height = Some(parent_height);
-    }
-    let next_x = if old_width.abs() > 1e-9 {
-        width / old_width
-    } else {
-        1.
-    };
-    let next_y = if old_height.abs() > 1e-9 {
-        height / old_height
-    } else {
-        1.
-    };
-    let children = node.children.clone();
-    for child in children {
-        resize_graphic_member(doc, &child, next_x, next_y, width, height);
-    }
-}
-
 /// Authored Sketch rotation and flips, when they still describe this node.
 fn authored_sketch_frame(doc: &Document, node: &Node) -> Option<([f64; 4], f64, [bool; 2])> {
     let value: serde_json::Value = serde_json::from_str(crate::interop::sketch_binding(
@@ -2141,6 +2020,7 @@ fn constrain_transparent_group_members(
     frame_w: f64,
     frame_h: f64,
     use_master_source: bool,
+    source_text_boxes: &mut BTreeMap<String, (f64, f64)>,
 ) -> bool {
     let Some(group_snapshot) = doc.nodes.get(group_id).cloned() else {
         return false;
@@ -2162,6 +2042,7 @@ fn constrain_transparent_group_members(
                 frame_w,
                 frame_h,
                 use_master_source,
+                source_text_boxes,
             ) {
                 handled_any = true;
             }
@@ -2174,14 +2055,28 @@ fn constrain_transparent_group_members(
             continue;
         }
         handled_any = true;
-        let [legacy_x, legacy_y] =
+        let [mut legacy_x, mut legacy_y] =
             crate::interop::sketch_resize_axes(doc, child_ref, use_master_source);
+        if child_ref.kind == "text" {
+            if legacy_x == Some(5) {
+                legacy_x = None;
+            }
+            if legacy_y == Some(5) {
+                legacy_y = None;
+            }
+        }
         let rigid_frame = rigid_pin_frame(doc, child_ref);
         let horizontal = ConstraintOpcode::from_anchor(0, c.horizontal);
         let vertical = ConstraintOpcode::from_anchor(1, c.vertical);
         let ref_w = c.reference_width.unwrap_or(frame_w);
         let ref_h = c.reference_height.unwrap_or(frame_h);
         let n = doc.nodes.get_mut(child_id).unwrap();
+        if n.kind == "text"
+            && let Some((factor, rx, ry)) =
+                text_constraint_scale(&c, ref_w, ref_h, frame_w, frame_h)
+        {
+            scale_text_for_constraint(n, factor, rx, ry);
+        }
         if is_quarter_turn(n.transform) {
             let [_, b, c_m, _, tx, ty] = n.transform.0;
             let min_x = next_ox + tx + (c_m * n.height).min(0.);
@@ -2290,6 +2185,9 @@ fn constrain_transparent_group_members(
         updated.reference_width = Some(frame_w);
         updated.reference_height = Some(frame_h);
         n.constraints = Some(updated);
+        if source_text_boxes.contains_key(child_id) {
+            source_text_boxes.insert(child_id.clone(), (n.width, n.height));
+        }
     }
     handled_any
 }
@@ -2352,6 +2250,7 @@ fn constrain(
     parent: &str,
     smart_layout: &crate::sketch_smart_layout::SmartLayoutCache,
     smart_reflowed: &std::collections::HashSet<String>,
+    source_text_boxes: &mut BTreeMap<String, (f64, f64)>,
 ) {
     let p = &doc.nodes[parent];
     if p.children.is_empty() {
@@ -2405,7 +2304,16 @@ fn constrain(
             (in_flow, is_transparent_group)
         };
         if is_transparent_group
-            && constrain_transparent_group_members(doc, &id, 0., 0., w, h, use_master_source)
+            && constrain_transparent_group_members(
+                doc,
+                &id,
+                0.,
+                0.,
+                w,
+                h,
+                use_master_source,
+                source_text_boxes,
+            )
         {
             continue;
         }
@@ -2437,11 +2345,19 @@ fn constrain(
         {
             continue;
         }
-        let [legacy_x, legacy_y] = if in_flow {
+        let [mut legacy_x, mut legacy_y] = if in_flow {
             [None; 2]
         } else {
             crate::interop::sketch_resize_axes(doc, child_ref, use_master_source)
         };
+        if child_ref.kind == "text" {
+            if legacy_x == Some(5) {
+                legacy_x = None;
+            }
+            if legacy_y == Some(5) {
+                legacy_y = None;
+            }
+        }
         let rigid_frame = if in_flow {
             None
         } else {
@@ -2472,6 +2388,11 @@ fn constrain(
                 let resized_y = (ref_h - h).abs() > 1e-9;
                 let horizontal = ConstraintOpcode::from_anchor(0, c.horizontal);
                 let vertical = ConstraintOpcode::from_anchor(1, c.vertical);
+                if n.kind == "text"
+                    && let Some((factor, rx, ry)) = text_constraint_scale(&c, ref_w, ref_h, w, h)
+                {
+                    scale_text_for_constraint(n, factor, rx, ry);
+                }
                 let s_bounds = n.sizing_value();
                 // A 90°/270° rotated layer maps local Y onto parent X and local X
                 // onto parent Y; solve parent constraints on the visual box so
@@ -2788,6 +2709,9 @@ fn constrain(
             c.reference_width = Some(w);
             c.reference_height = Some(h);
             n.constraints = Some(c);
+            if source_text_boxes.contains_key(&id) {
+                source_text_boxes.insert(id.clone(), (n.width, n.height));
+            }
         } else if relative_width.is_some() || relative_height.is_some() {
             if is_quarter_turn(n.transform) {
                 let [_, b, c_m, _, _, _] = n.transform.0;
@@ -2811,6 +2735,10 @@ fn constrain(
 pub struct Patch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_runs: Option<Vec<crate::font::TextRun>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_style: Option<Box<crate::font::TextStyle>>,
     pub transform: Transform,
     pub width: f64,
     pub height: f64,
@@ -3121,28 +3049,40 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
                 && crate::interop::text_layout_signature_matches(n, source)
             {
                 source_text_boxes.insert(id.clone(), (n.width, n.height));
+            } else if let Some(box_size) = scaled_source_text_box(n, source) {
+                source_text_boxes.insert(id.clone(), box_size);
             }
         }
     }
-    let retains_text_box =
-        |id: &String, n: &Node| source_text_boxes.get(id) == Some(&(n.width, n.height));
+    let retains_text_box = |boxes: &BTreeMap<String, (f64, f64)>, id: &String, n: &Node| {
+        boxes.get(id) == Some(&(n.width, n.height))
+    };
     let mut text_measure_cache = rustc_hash::FxHashMap::default();
     let mut constrained_text_sizes = BTreeMap::new();
-    let needs_text_size = |id: &String, n: &Node| -> bool {
+    let needs_text_size = |boxes: &BTreeMap<String, (f64, f64)>, id: &String, n: &Node| -> bool {
         n.kind == "text"
-            && !retains_text_box(id, n)
+            && !retains_text_box(boxes, id, n)
             && n.sizing
                 .as_ref()
                 .is_some_and(|s| s.width == SizeMode::Hug || s.height == SizeMode::Hug)
     };
     let mut initial_size = |id: &String, doc: &mut Document| -> Result<(), String> {
         let cur = &doc.nodes[id];
-        if would_resize_noop(cur, cur.width, cur.height) && !needs_text_size(id, cur) {
+        if would_resize_noop(cur, cur.width, cur.height)
+            && !needs_text_size(&source_text_boxes, id, cur)
+        {
             return Ok(());
         }
         let n = doc.nodes.get_mut(id).expect("layout node");
         resize(n, n.width, n.height);
-        if !retains_text_box(id, n) && size_text_cached(n, fonts, &mut text_measure_cache)? {
+        let scaled_text = n.kind == "text"
+            && n.constraints
+                .as_ref()
+                .is_some_and(|c| c.horizontal == Anchor::Scale || c.vertical == Anchor::Scale);
+        if !retains_text_box(&source_text_boxes, id, n)
+            && !scaled_text
+            && size_text_cached(n, fonts, &mut text_measure_cache)?
+        {
             constrained_text_sizes.insert(id.clone(), (n.width, n.height));
         }
         Ok(())
@@ -3171,7 +3111,13 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     let mut smart_reflowed = std::collections::HashSet::<String>::new();
     for _ in 0..68 {
         for id in ordered.iter().rev() {
-            constrain(doc, id, &smart_layout, &smart_reflowed)
+            constrain(
+                doc,
+                id,
+                &smart_layout,
+                &smart_reflowed,
+                &mut source_text_boxes,
+            )
         }
         for id in &ordered {
             if let Some(&(width, height)) = constrained_text_sizes.get(id) {
@@ -3181,7 +3127,7 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
                     let n = doc.nodes.get_mut(id).expect("ordered node");
                     resize(n, width, height);
                 }
-            } else if needs_text_size(id, &doc.nodes[id]) {
+            } else if needs_text_size(&source_text_boxes, id, &doc.nodes[id]) {
                 let n = doc.nodes.get_mut(id).expect("ordered node");
                 size_text_cached(n, fonts, &mut text_measure_cache)?;
             }
@@ -3293,6 +3239,12 @@ pub fn changes<F: TextMetrics>(json: &str, fonts: &F) -> Result<String, String> 
                 Patch {
                     text_runs: (before.nodes[id].text_runs != n.text_runs)
                         .then(|| n.text_runs.to_vec()),
+                    font_size: (before.nodes[id].font_size != n.font_size).then_some(n.font_size),
+                    text_style: if before.nodes[id].text_style != n.text_style {
+                        n.text_style.clone()
+                    } else {
+                        None
+                    },
                     transform: n.transform,
                     width: n.width,
                     height: n.height,

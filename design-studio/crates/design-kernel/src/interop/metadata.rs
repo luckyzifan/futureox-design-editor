@@ -314,22 +314,25 @@ pub(crate) fn sketch_symbol_scale(doc: &Document, placement: &Node) -> Option<f6
 
 #[derive(serde::Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-struct TextLayoutSignature {
-    text: String,
-    font_size: f64,
-    text_style: Option<crate::font::TextStyle>,
+pub(crate) struct TextLayoutSignature {
+    pub(crate) text: String,
+    pub(crate) font_size: f64,
+    pub(crate) text_style: Option<crate::font::TextStyle>,
     #[serde(default)]
-    text_runs: Vec<crate::font::TextRun>,
-    sizing: Option<crate::layout::Sizing>,
+    pub(crate) text_runs: Vec<crate::font::TextRun>,
+    pub(crate) sizing: Option<crate::layout::Sizing>,
+}
+
+pub(crate) fn source_text_layout_signature(source: &Value) -> Option<TextLayoutSignature> {
+    source
+        .get("signature")
+        .and_then(|value| serde_json::from_value::<TextLayoutSignature>(value.clone()).ok())
 }
 
 pub(crate) fn text_layout_signature_matches(node: &Node, source: &Value) -> bool {
     // JS/IndexedDB/FD producers serialize integral doubles as integers. Compare
     // canonical typed fields rather than serde_json::Number's storage variant.
-    let Some(signature) = source
-        .get("signature")
-        .and_then(|value| serde_json::from_value::<TextLayoutSignature>(value.clone()).ok())
-    else {
+    let Some(signature) = source_text_layout_signature(source) else {
         return false;
     };
     let current = TextLayoutSignature {
