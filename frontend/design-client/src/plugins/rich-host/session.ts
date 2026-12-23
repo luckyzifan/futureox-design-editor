@@ -326,7 +326,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     recordVariableModeAlias(modeAliases, collectionId, oldMode, newMode)
   }
   function pendingFontImportOps(): { method: string; params: Record<string, unknown> }[] {
-    return [...pendingFonts.values()].map(font => ({ method: 'font.import', params: font.params }))
+    return [...pendingFonts.values()].filter(font => !Object.hasOwn(currentDoc().fonts ?? {}, font.id)).map(font => ({ method: 'font.import', params: font.params }))
   }
   function dropPendingFontState(fontIds: Iterable<string>) {
     const dropped = new Set(fontIds)
@@ -432,6 +432,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     try {
       const ops: AutomationOp[] = compile(list, state.pageId, nextPageSelections, nextPrecompensated, state.document)
       if (dirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
+      // Reads can synchronize authored mutations before the final flush. Stage
+      // preloaded fonts first, so intermediate text/style references validate.
+      if (dirty || list.some(command => command.type !== 'selection' && command.type !== 'setPage'))
+        ops.unshift(...pendingFontImportOps())
       if (ops.length) applyDraftOperations(ops)
       flushedGroupPrecompensated.clear()
       for (const id of nextPrecompensated) flushedGroupPrecompensated.add(id)
@@ -811,7 +815,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const hasAuthoredMutation = dirty || list.some(command => command.type !== 'selection' && command.type !== 'setPage') || Boolean(draft && draft.dirty)
     const pending = hasAuthoredMutation ? [...pendingFonts.values()] : []
     try {
-      if (pending.length) applyDraftOperations(pending.map(font => ({ method: 'font.import', params: font.params })))
+      if (pending.length) applyDraftOperations(pendingFontImportOps())
       syncQueued()
       if (draft && draft.dirty) {
         const label = `Plugin: ${pluginName}`.replace(/[\u0000-\u001f]/g, ' ').slice(0, 200)

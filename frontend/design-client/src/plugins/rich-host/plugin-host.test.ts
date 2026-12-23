@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { crc32, deflateRawSync, inflateSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '../../engine'
-import { encodeDocumentBinary } from '../../kernel/binfmt'
+import { decodeDocumentBinary, encodeDocumentBinary } from '../../kernel/binfmt'
 import { blank, defaultTextStyle, node, paint } from '../../model'
 import { importFig } from '../../import-fig'
 import { VectorEngine } from '../../generated/design-kernel/design_kernel'
@@ -1871,6 +1871,47 @@ describe('System font loading', () => {
     expect(current.authoredDocument).toEqual(before)
     current.redo()
     expect(named(current, 'Added')?.textStyle?.fontId).toBe('font:sys:inter-regular')
+  })
+
+  it('stages a loaded system font before intermediate text and text-style reads', async () => {
+    const current = editor()
+    const before = encodeDocumentBinary(current.authoredDocument)
+    const face = { id: 'sys-inter', family: 'Inter', style: 'Regular', index: 0, weight: 400, italic: false }
+    const data = readFileSync(new URL('../../../public/fonts/inter/Inter-Regular.ttf', import.meta.url)).toString('base64')
+    const run = await openPlugin(current, bundle('ReadStagedFont', `
+      ;(async function () {
+        const font = { family: 'Inter', style: 'Regular' }
+        await figma.loadFontAsync(font)
+        const text = figma.createText()
+        text.name = 'Styled with Inter'
+        text.characters = 'Hello'
+        text.fontName = font
+        const style = figma.createTextStyle()
+        style.name = 'Inter Body'
+        style.fontName = font
+        style.fontSize = 24
+        await text.setTextStyleIdAsync(style.id)
+        if (text.textStyleId !== style.id || text.fontSize !== 24) throw new Error('staged style mismatch')
+        figma.currentPage.appendChild(text)
+        figma.currentPage.selection = [text]
+        figma.closePlugin('ok')
+      })()
+    `), { systemFonts: { list: async () => [face], read: async () => ({ face, data }) } })
+    try {
+      expect(run.closeMessage).toBe('ok')
+      const doc = current.authoredDocument
+      const text = named(current, 'Styled with Inter')!
+      const style = doc.designSystem?.styles[text.styleRefs!.textStyle!]
+      expect(style).toMatchObject({ name: 'Inter Body', kind: 'text', value: { fontId: text.textStyle!.fontId } })
+      expect(Object.keys(doc.fonts ?? {})).toEqual([text.textStyle!.fontId])
+      expect(text.fontSize).toBe(24)
+      const after = encodeDocumentBinary(doc)
+      expect(encodeDocumentBinary(decodeDocumentBinary(after))).toEqual(after)
+      current.undo()
+      expect(encodeDocumentBinary(current.authoredDocument)).toEqual(before)
+      current.redo()
+      expect(encodeDocumentBinary(current.authoredDocument)).toEqual(after)
+    } finally { run.close() }
   })
 
   it('keeps an unused catalog preload out of the FD and undo stack on successful close', async () => {
