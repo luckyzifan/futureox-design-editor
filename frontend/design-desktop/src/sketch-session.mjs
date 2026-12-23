@@ -152,7 +152,7 @@ export class SketchSessionHost {
   }
   async resizeLegacyContainer(value) { return this.#exclusive(async () => {
     const active = this.#check(value, ['owner', 'expectedRevision', 'layerId', 'width', 'height'])
-    if (typeof value.layerId !== 'string' || !value.layerId || new TextEncoder().encode(value.layerId).length > 128 || /[\u0000-\u001f\u007f-\u009f]/u.test(value.layerId) ||
+    if (typeof value.layerId !== 'string' || !value.layerId || Buffer.byteLength(value.layerId, 'utf8') > 128 || /[\u0000-\u001f\u007f-\u009f]/u.test(value.layerId) ||
         ![value.width, value.height].every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0.5 && v <= 1e9)) throw new Error('Invalid native legacy container resize')
     active.status = admit(await this.request('sketch.session.resizeLegacyContainer', { ...value, requestId: randomUUID() }), active.status.owner)
     return { status: 'ok', ...active.status }

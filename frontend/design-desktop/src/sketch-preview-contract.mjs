@@ -19,10 +19,10 @@ function rect(value) {
   return value
 }
 const sameRect = (a, b) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h
+const remainderBytes = new DataView(new ArrayBuffer(8))
 function remainder(data, at) {
-  const bytes = new DataView(new ArrayBuffer(8))
-  for (let n = 0; n < 4; n++) bytes.setUint16(n * 2, integer(data[at + n], 65535), true)
-  number(bytes.getFloat64(0, true), 0.5)
+  for (let n = 0; n < 4; n++) remainderBytes.setUint16(n * 2, integer(data[at + n], 65535), true)
+  number(remainderBytes.getFloat64(0, true), 0.5)
 }
 function span(data, at, axis = 512) {
   integer(data[at], axis); integer(data[at + 1], axis); is(data[at] <= data[at + 1])
@@ -101,7 +101,7 @@ function alphaLinear(paint, node, colors) {
 }
 export function admitSketchPreview(frameJson, expectedOwner, expectedRevision = 0) {
   is(typeof frameJson === 'string' && frameJson.length <= MAX_PREVIEW_BYTES)
-  is(new TextEncoder().encode(frameJson).length <= MAX_PREVIEW_BYTES)
+  is(Buffer.byteLength(frameJson, 'utf8') <= MAX_PREVIEW_BYTES)
   const frame = record(JSON.parse(frameJson), ['owner', 'revision', 'page_id', 'scene'])
   const owner = record(frame.owner, ['kernel_id', 'document_schema', 'document_id', 'session_epoch'])
   is(owner.kernel_id === 'sketch' && owner.document_schema === 'sketch-native-v1')

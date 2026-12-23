@@ -1,4 +1,4 @@
-import type { DesignDocument, Matrix } from './model'
+import type { DesignDocument, DesignNode, Matrix } from './model'
 import { documentNodeCount, rememberDocumentNodeCount } from './document-node-count'
 
 /** Only graphs traversed here can be shared as immutable. A shallow freeze
@@ -148,6 +148,25 @@ export function projectedNode(doc: DesignDocument, id: string): Row {
 export function hasProjectedNode(doc: DesignDocument, id: string) {
   return tables.get(doc)?.roster.ranks.has(id) ?? Object.hasOwn(doc.nodes,id)
 }
+/** Exact keyed read without materializing a paged table's plain view. A key
+ * outside the roster keeps the old inherited-property lookup semantics. */
+export function lookupDocumentNode(doc: DesignDocument, id: string): DesignNode | undefined {
+  const table = tables.get(doc)
+  if (!table) return doc.nodes[id]
+  const rank = table.roster.ranks.get(id)
+  return rank === undefined ? doc.nodes[id] : atRank(table, rank)
+}
+/** Own enumerable node values without building a paged table's plain view. */
+export function documentNodeValues(doc: Pick<DesignDocument, 'nodes'>): DesignNode[] {
+  const table = tables.get(doc as DesignDocument)
+  if (!table) return Object.values(doc.nodes)
+  const values = new Array<DesignNode>(table.roster.keys.length)
+  let index = 0
+  for (const branch of table.chunks)
+    for (const page of branch)
+      for (let i = 0; i < page.length; i++) values[index++] = page[i]
+  return values
+}
 export function tableIdentity(doc: DesignDocument): object {
   const table = tables.get(doc)
   return table ? table.key : doc.nodes
@@ -188,6 +207,14 @@ export function projectionPages(value: unknown) {
 /** Whether `doc` holds its nodes in a paged table, where replacing records
  * copies a page instead of the table. */
 export function pagedDocument(doc: DesignDocument) { return tables.has(doc) }
+
+/** Test for an object node table without forcing a paged table's plain view. */
+export function hasDocumentNodeTable(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  if (tables.has(value as DesignDocument)) return true
+  const nodes = (value as { nodes?: unknown }).nodes
+  return nodes !== null && typeof nodes === 'object' && !Array.isArray(nodes)
+}
 
 export function projectedIds(doc: DesignDocument): readonly string[] {
   return tables.get(doc)?.roster.keys ?? Object.keys(doc.nodes)

@@ -1,4 +1,4 @@
-import { immutableDocument } from './immutable-document'
+import { documentNodeValues, immutableDocument, projectedNode } from './immutable-document'
 import { documentTransition, documentTransitionNodeIds } from './document-patch'
 import type { ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
@@ -33,10 +33,7 @@ function buildIndex(doc: DesignDocument, knownParents?: ParentMap): EditIndex {
   let nodeCount = 0, translationReferences = false, repeats = false
   let hasPoseDisqualifiers = false, autoCorners = false
   if (!knownParents) for (const page of doc.pages) for (const id of page.children) parents.set(id, page.id)
-  const nodes = doc.nodes
-  for (const id in nodes) {
-    if (!Object.hasOwn(nodes, id)) continue
-    const n = nodes[id]
+  for (const n of documentNodeValues(doc)) {
     nodeCount++
     translationReferences ||= !!(n.connector || n.textPath || (n.board?.kind === 'code-block' && n.board.language))
     repeats ||= !!n.repeat
@@ -103,7 +100,7 @@ export function hasSketchSmartLayout(doc: DesignDocument, n: DesignNode): boolea
     Record<string, { bindings?: Record<string, unknown> }> | undefined
   const direct = (id: string | undefined) => {
     if (!id) return false
-    const target = doc.nodes[id]
+    const target = projectedNode(doc, id)
     return typeof target?.bindings?.[key] === 'string' || typeof metadata?.[id]?.bindings?.[key] === 'string'
   }
   return direct(n.id) || direct(n.instance?.componentId) || direct(n.instanceOrigin?.source)
@@ -149,7 +146,7 @@ export function componentEffectIndex(doc: DesignDocument) {
 
 export function visualTopologyMatches(before: DesignDocument, after: DesignDocument, ids: ReadonlySet<string>) {
   for (const id of ids) {
-    const a = before.nodes[id], b = after.nodes[id]
+    const a = projectedNode(before, id), b = projectedNode(after, id)
     if (!a || !b || flags(a) !== flags(b)) return false
   }
   return true

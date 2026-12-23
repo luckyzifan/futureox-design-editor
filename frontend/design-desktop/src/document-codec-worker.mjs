@@ -23,7 +23,7 @@ parentPort.on('message',message=>{
   let value
   if(message.method==='serialize'){
    value=serializeDocumentJson(message.args[0], assertDocumentSerialization)
-   if(typeof value!=='string'||Buffer.byteLength(value,'utf8')>LIMIT)throw Error('Document exceeds the available working-memory allowance')
+   if(typeof value!=='string')throw Error('Document exceeds the available working-memory allowance')
   }else if(message.method==='serialize_delta'){
    const encoded=resident.encode(message.args[0],{compressThresholdBytes:COMPRESS_REPLY_CHARS})
    const {owner,sequence}=encoded

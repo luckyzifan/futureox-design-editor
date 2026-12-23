@@ -3,10 +3,12 @@ import { serializeDocumentJson } from './document-compact-json.mjs'
 
 const NODE_CHUNK_SIZE = 256
 
-function makeFragment(key, valueText) {
+function makeFragment(key, valueText, limit = Infinity) {
   const keyJson = JSON.stringify(key)
   const pairText = keyJson + ':' + valueText
   const utf8 = Buffer.from(pairText, 'utf8')
+  if (utf8.byteLength - Buffer.byteLength(keyJson, 'utf8') - 1 > limit)
+    throw Error('Document exceeds the available working-memory allowance')
   return { text: valueText, pairText, utf8, pairBytes: utf8.byteLength }
 }
 
@@ -121,8 +123,7 @@ export class ResidentDocumentCodec {
         }
         const value = serializeDocumentJson(entry[1])
         if (typeof value !== 'string') throw Error('Invalid codec value')
-        if (Buffer.byteLength(value, 'utf8') > this.limit) throw Error('Document exceeds the available working-memory allowance')
-        changes.set(entry[0], makeFragment(entry[0], value))
+        changes.set(entry[0], makeFragment(entry[0], value, this.limit))
       }
       const result = new Map()
       for (let i = 0; i < keys.length; i++) {
@@ -147,8 +148,7 @@ export class ResidentDocumentCodec {
         }
         const value = serializeDocumentJson(entry[1])
         if (typeof value !== 'string') throw Error('Invalid codec value')
-        if (Buffer.byteLength(value, 'utf8') > this.limit) throw Error('Document exceeds the available working-memory allowance')
-        changes.set(entry[0], makeFragment(entry[0], value))
+        changes.set(entry[0], makeFragment(entry[0], value, this.limit))
       }
       const nodeIndex = new Map()
       const nodeEntries = new Array(keys.length)
@@ -242,8 +242,7 @@ export class ResidentDocumentCodec {
           seenChanges.add(entry[0])
           const value = serializeDocumentJson(entry[1])
           if (typeof value !== 'string') throw Error('Invalid codec value')
-          if (Buffer.byteLength(value, 'utf8') > this.limit) throw Error('Document exceeds the available working-memory allowance')
-          const frag = makeFragment(entry[0], value)
+          const frag = makeFragment(entry[0], value, this.limit)
           nextPairBytes += frag.pairBytes - nextEntries[idx].pairBytes
           nextEntries[idx] = frag
           dirtyChunks.add(Math.floor(idx / NODE_CHUNK_SIZE))

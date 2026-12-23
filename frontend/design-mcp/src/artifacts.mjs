@@ -33,7 +33,7 @@ function collectDesignFiles(response, candidates) {
           Object.keys(item).every(key => key === 'code' || key === 'message') &&
           typeof item.code === 'string' && typeof item.message === 'string') ||
         file.encoding !== 'base64' || !file.base64 || !validBase64(file.base64) ||
-        file.bytes !== Buffer.byteLength(file.base64, 'base64'))
+        file.bytes !== file.base64.length / 4 * 3 - (file.base64.endsWith('==') ? 2 : file.base64.endsWith('=') ? 1 : 0))
       throw unavailable('The backend returned an invalid design file')
     seen.add(file.format)
     const { base64, ...metadata } = file
@@ -160,12 +160,18 @@ export class ArtifactResources {
       for (const key of Object.keys(metadata)) if (!keep.has(key)) delete metadata[key]
     }
     const prepared = candidates.map(candidate => {
-      const storageBytes = Buffer.byteLength(candidate.text ?? candidate.blob)
-      const size = candidate.blob === undefined ? storageBytes : candidate.blob.length / 4 * 3 - (candidate.blob.endsWith('==') ? 2 : candidate.blob.endsWith('=') ? 1 : 0)
+      const blob = candidate.blob
+      const storageBytes = blob === undefined ? Buffer.byteLength(candidate.text) : blob.length
+      const size = blob === undefined ? storageBytes : blob.length / 4 * 3 - (blob.endsWith('==') ? 2 : blob.endsWith('=') ? 1 : 0)
       if (storageBytes > this.maxArtifactBytes) throw unavailable('An export artifact exceeds the cache limit')
       const uri = `futureox-design://artifacts/${randomUUID()}/${candidate.name}`
-      const content = { uri, mimeType: candidate.mimeType, ...(candidate.blob === undefined ? { text: candidate.text } : { blob: candidate.blob }) }
-      if (jsonBytes({ contents: [content] }) > this.maxResponseBytes - 2048) throw unavailable('An export artifact exceeds the resource response limit')
+      const content = blob === undefined
+        ? { uri, mimeType: candidate.mimeType, text: candidate.text }
+        : { uri, mimeType: candidate.mimeType, blob }
+      const responseBytes = blob === undefined
+        ? jsonBytes({ contents: [content] })
+        : jsonBytes({ contents: [{ uri, mimeType: candidate.mimeType, blob: '' }] }) + blob.length
+      if (responseBytes > this.maxResponseBytes - 2048) throw unavailable('An export artifact exceeds the resource response limit')
       const resource = { uri, name: candidate.name, mimeType: candidate.mimeType, size, description: `Actual ${response.method ?? 'design'} export, revision ${response.revision ?? 'unknown'}. Immutable export snapshot; never represents a later revision. MCP-session-local and bound to the associated backend authorization lifetime; expires on eviction, MCP disconnect or backend terminal disconnect/revocation. Previously delivered bytes cannot be recalled. ${result.format === 'futureox.design-preview.v1' ? 'Display through client image rendering or save with resources/read; do not paste base64 as model text.' : 'Save through resources/read; inspect the design with context.get instead of reading binary into model context.'}` }
       return { resource, content, storageBytes, field: candidate.field, encoding: candidate.encoding }
     })

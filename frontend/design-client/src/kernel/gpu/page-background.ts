@@ -2,12 +2,35 @@ import type { GpuScene,Rect } from './types'
 import type { CanvasCamera } from '../../canvas-camera'
 const contentOwner=Symbol('compiled-content-owner')
 const contentContract=Symbol('compiled-pixel-contract')
+const PLACEMENT_KEYS = new Set(['width','height','view','gpuViewport','prepareViewport','captureViewport','frameResources','gpuRetainTileFragments','gpuCanonicalTileDemand','gpuCanonicalTileParts','gpuCullEmptyGaussian','gpuAnalyticRegions'])
+function legacyPixelSourceContract(options:Record<string,unknown>){
+  const normalized:Record<string,unknown>={...options,checkerboard:options.checkerboard??false}
+  return JSON.stringify(Object.fromEntries(Object.keys(normalized).filter(key=>!PLACEMENT_KEYS.has(key)).sort().map(key=>[key,normalized[key]])))
+}
+const INTEGER_KEY=/^(0|[1-9]\d*)$/
 /** Crop/transport parameters do not change world pixels. Every other kernel
  * option, including the page and math profile, remains part of this key. */
 export function pixelSourceContract(options:Record<string,unknown>){
-  const placement=new Set(['width','height','view','gpuViewport','prepareViewport','captureViewport','frameResources','gpuRetainTileFragments','gpuCanonicalTileDemand','gpuCanonicalTileParts','gpuCullEmptyGaussian','gpuAnalyticRegions'])
-  const normalized:Record<string,unknown>={...options,checkerboard:options.checkerboard??false}
-  return JSON.stringify(Object.fromEntries(Object.keys(normalized).filter(key=>!placement.has(key)).sort().map(key=>[key,normalized[key]])))
+  const keys=Object.keys(options)
+  let hasCheckerboard=false
+  for(let i=0;i<keys.length;i++)if(keys[i]==='checkerboard'){hasCheckerboard=true;break}
+  if(!hasCheckerboard)keys.push('checkerboard')
+  keys.sort()
+  let result='{',first=true
+  for(let i=0;i<keys.length;i++){
+    const key=keys[i]
+    if(PLACEMENT_KEYS.has(key))continue
+    if(key==='toJSON'||(INTEGER_KEY.test(key)&&Number(key)<=4294967294))return legacyPixelSourceContract(options)
+    const value=key==='checkerboard'?options.checkerboard??false:options[key]
+    if(typeof value==='bigint'||typeof value==='function')return legacyPixelSourceContract(options)
+    if(value!==null&&typeof value==='object'&&typeof (value as {toJSON?:unknown}).toJSON==='function')return legacyPixelSourceContract(options)
+    const encoded=JSON.stringify(value)
+    if(encoded===undefined)continue
+    if(!first)result+=','
+    first=false
+    result+=JSON.stringify(key)+':'+encoded
+  }
+  return result+'}'
 }
 export function bindContentOwner(scene:GpuScene,owner:object,contract?:string){
   Object.defineProperty(scene,contentOwner,{value:owner,enumerable:true})

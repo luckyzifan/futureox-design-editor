@@ -280,12 +280,11 @@ export function duplicateVariables(doc: DesignDocument, collectionId: string, id
   if (source.some(value => value.collection !== collectionId)) throw new Error('请选择同一集合内的变量')
   const variables = doc.designSystem!.variables
   const names = new Set(Object.values(variables).filter(value => value.collection === collectionId).map(value => value.name))
-  const encoder = new TextEncoder()
   const copyName = (original: string, suffix: string) => {
-    let available = 512 - encoder.encode(suffix).length
+    let available = 512 - utf8ByteLength(suffix)
     let prefix = ''
     for (const character of original) {
-      available -= encoder.encode(character).length
+      available -= utf8ByteLength(character)
       if (available < 0) break
       prefix += character
     }

@@ -5,7 +5,7 @@ import { validOpenTypeFeature } from './opentype-features'
 import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure, documentCapacity } from './document-capacity'
 import { resourceLimits } from './resource-budget'
-import { immutableDocument } from './immutable-document'
+import { documentNodeValues, hasDocumentNodeTable, immutableDocument, lookupDocumentNode, projectedIds, projectedNode, projectionRoot } from './immutable-document'
 import { validSharedCorners } from './sketch-shared-corners'
 import { GRADIENT_SPREAD_SCHEMA, hasSchema43Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, schema15AfterNodes, schema15Node, schema38AfterNodes, schema38Node, schema42AfterNodes, schema42Node, supportsIndividualStrokes, TEXT_BASELINE_OFFSET_LIMIT, TEXT_BASELINE_OFFSET_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
 export { GRADIENT_SPREAD_SCHEMA, hasSchema38Features, hasSchema42Features, hasSchema43Features, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes, TEXT_BASELINE_OFFSET_LIMIT, TEXT_BASELINE_OFFSET_SCHEMA } from './schema-features'
@@ -237,13 +237,13 @@ function findDocumentEffect(d: DesignDocument, nodes: DesignNode[], match: (e: E
   for (const n of nodes) { const effect = findNodeEffect(n, match); if (effect) return effect }
   return findDocumentEffectAfterNodes(d, match)
 }
-export function hasSchema17Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema17Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   return !!findDocumentEffect(d, nodes, usesColorControls)
 }
-export function hasSchema18Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema18Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   return !!findDocumentEffect(d, nodes, usesSpatialBlur)
 }
-export function hasSchema19Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema19Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   return !!findDocumentEffect(d, nodes, usesZoomBlur)
 }
 const runs21 = (r: any) => Array.isArray(r) && r.some(run => run && (run.letterSpacing !== undefined || run.lineHeight !== undefined))
@@ -251,7 +251,7 @@ const runs21 = (r: any) => Array.isArray(r) && r.some(run => run && (run.letterS
 export function schema21Node(n: DesignNode | undefined): boolean {
   return !!(runs21(n?.textRuns) || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => runs21(o.textRuns)))
 }
-export function hasSchema21Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema21Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   return nodes.some(schema21Node)
 }
 const runs27 = (r: any) => Array.isArray(r) && r.some(run => run && run.italic === true)
@@ -259,10 +259,10 @@ const runs27 = (r: any) => Array.isArray(r) && r.some(run => run && run.italic =
 export function schema27Node(n: DesignNode | undefined): boolean {
   return !!(runs27(n?.textRuns) || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => runs27(o.textRuns)))
 }
-export function hasSchema27Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema27Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   return nodes.some(schema27Node)
 }
-export function hasSchema22Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema22Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   return nodes.some(node => node?.layout?.reverseFlow === true)
 }
 type WrapStyle37 = { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown }
@@ -276,7 +276,7 @@ export function schema37Node(node: DesignNode | undefined): boolean {
 /** hasSchema37Features once no node carries it. */
 export const schema37AfterNodes = (d: DesignDocument): boolean =>
   Object.values(d.designSystem?.styles || {}).some(style => style.kind === 'text' && marked37(style.value as WrapStyle37))
-export function hasSchema37Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema37Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   return nodes.some(schema37Node) || schema37AfterNodes(d)
 }
 const listed33 = (style: { list?: unknown; listLevel?: unknown } | null | undefined) =>
@@ -287,7 +287,7 @@ export function schema33Node(node: DesignNode | undefined): boolean {
   return !!(listed33(node?.textStyle) || runs33(node?.textRuns) ||
     node?.instance?.overrides && Object.values(node.instance.overrides).some(override => listed33(override.textStyle as { list?: unknown } | undefined) || runs33(override.textRuns)))
 }
-export function hasSchema33Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema33Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   return nodes.some(schema33Node)
 }
 const verticalAlign20 = (s: any) => s?.verticalAlign !== undefined && s.verticalAlign !== 'top'
@@ -305,7 +305,7 @@ export function schema20Node(n: DesignNode | undefined): boolean {
 /** hasSchema20Features once no node carries it. */
 export const schema20AfterNodes = (d: DesignDocument): boolean =>
   Object.values(d.designSystem?.styles||{}).some(s=>s.kind==='text'&&verticalAlign20(s.value))
-export function hasSchema20Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema20Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   return schema20BeforeNodes(d) || nodes.some(schema20Node) || schema20AfterNodes(d)
 }
 export type ZoomBlur = {amount:number;center:[number,number]}
@@ -984,7 +984,7 @@ export const container = (n: DesignNode) => ['frame', 'section', 'group'].includ
 export const maskChild = (doc: DesignDocument, n: DesignNode) =>
   n.booleanOperation
     ? undefined
-    : n.children.map((id) => doc.nodes[id]).find((child) => child?.mask && child.visible)
+    : n.children.map((id) => projectedNode(doc, id)).find((child) => child?.mask && child.visible)
 export const paint = (color = '#818cf8', kind: Paint['kind'] = 'solid'): Paint => ({
   id: uid(),
   kind,
@@ -1255,15 +1255,15 @@ export function validatePrototypeFlows(doc: DesignDocument, value: unknown) {
   if (value === undefined) return
   if (!Array.isArray(value)) throw new Error('无效的原型流程')
   const ids = new Set<string>(), starts = new Set<string>()
-  const bytes = new TextEncoder()
   for (const flow of value) {
     if (!isObject(flow) || Object.keys(flow).some(key => !['id', 'name', 'startNode', 'description'].includes(key)) ||
-        (flow.description !== undefined && (typeof flow.description !== 'string' || !wellFormed(flow.description) || bytes.encode(flow.description).length > 2000)) ||
-        typeof flow.id !== 'string' || !flow.id.trim() || !wellFormed(flow.id) || bytes.encode(flow.id).length > 128 || ids.has(flow.id) ||
+        (flow.description !== undefined && (typeof flow.description !== 'string' || !wellFormed(flow.description) || utf8ByteLength(flow.description) > 2000)) ||
+        typeof flow.id !== 'string' || !flow.id.trim() || !wellFormed(flow.id) || utf8ByteLength(flow.id) > 128 || ids.has(flow.id) ||
         typeof flow.name !== 'string' || !validFlowName(flow.name) ||
-        typeof flow.startNode !== 'string' || starts.has(flow.startNode) ||
-        !Object.hasOwn(doc.nodes, flow.startNode) || doc.nodes[flow.startNode].kind !== 'frame' || doc.nodes[flow.startNode].instanceOrigin)
+        typeof flow.startNode !== 'string' || starts.has(flow.startNode))
       throw new Error('无效或重复的原型流程')
+    const startNode = projectedNode(doc, flow.startNode)
+    if (!startNode || startNode.kind !== 'frame' || startNode.instanceOrigin) throw new Error('无效或重复的原型流程')
     ids.add(flow.id)
     starts.add(flow.startNode)
   }
@@ -1286,12 +1286,12 @@ export function localToolsNode(n: DesignNode | undefined): boolean {
   return !!n?.board || !!n?.connector || !!n?.textPath || !!n?.pathOffset || n?.kind==='slice' || n?.network?.filledFaces!==undefined ||
     !!n?.exportSettings?.some(s=>!['png','svg'].includes(s.format))
 }
-export function hasLocalTools(d:DesignDocument, nodes = Object.values(d.nodes)){
+export function hasLocalTools(d:DesignDocument, nodes = documentNodeValues(d)){
   return !!d.reviews?.length || !!d.designSystem?.annotationCategories?.length || nodes.some(localToolsNode)
 }
-export function hasRulerGuides(d:DesignDocument, nodes = Object.values(d.nodes)){return d.pages.some(p=>!!p.guides?.length)||nodes.some(n=>!!n?.guides?.length)}
+export function hasRulerGuides(d:DesignDocument, nodes = documentNodeValues(d)){return d.pages.some(p=>!!p.guides?.length)||nodes.some(n=>!!n?.guides?.length)}
 /** Frame guides and prototype overflow are frame-level schema 12 fields. */
-export function hasSchema12FrameProperties(d: Pick<DesignDocument, 'nodes'>, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema12FrameProperties(d: Pick<DesignDocument, 'nodes'>, nodes = documentNodeValues(d)): boolean {
   return nodes.some(n => n?.layoutGrid != null || n?.layoutGrids?.length || n?.prototypeOverflow != null)
 }
 const gradientBlurEffect = (effect: Effect) => !!(effect.gradientBlur || effect.inactiveGradientBlur)
@@ -1304,7 +1304,7 @@ export function gradientBlurNode(n: DesignNode | undefined): boolean {
 export const gradientBlurAfterNodes = (d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>): boolean =>
   !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => k.value.effects.some(gradientBlurEffect)))) ||
   Object.values(d.designSystem?.styles || {}).some(s => s.kind === 'effect' && Array.isArray(s.value) && s.value.some(gradientBlurEffect))
-export function hasGradientBlur(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>, nodes = Object.values(d.nodes)): boolean {
+export function hasGradientBlur(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>, nodes = documentNodeValues(d)): boolean {
   return nodes.some(gradientBlurNode) || gradientBlurAfterNodes(d)
 }
 /** The nodes of hasLocalVariableModes. */
@@ -1314,7 +1314,7 @@ export function localVariableModesNode(n: DesignNode | undefined): boolean {
       (fields) => isObject(fields) && Object.hasOwn(fields, 'variableModes'),
     ))
 }
-export function hasLocalVariableModes(d: Pick<DesignDocument, 'nodes'> & { pages?: Page[] }, nodes = Object.values(d.nodes)): boolean {
+export function hasLocalVariableModes(d: Pick<DesignDocument, 'nodes'> & { pages?: Page[] }, nodes = documentNodeValues(d)): boolean {
   return (d.pages?.some((p) => Object.keys(p.variableModes || {}).length > 0) ?? false) || nodes.some(localVariableModesNode)
 }
 /** Validate before resolution as well as on save, including preview fast paths. */
@@ -1332,7 +1332,7 @@ export function imageAdjustsNode(n: DesignNode | undefined): boolean {
 export const imageAdjustsAfterNodes = (d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>): boolean =>
   !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => adjustedPaints(k.value.fills) || adjustedPaints(k.value.strokes.map((s: Stroke) => s.paint))))) ||
   Object.values(d.designSystem?.styles || {}).some(s => s.kind === 'paint' && Array.isArray(s.value) && adjustedPaints(s.value))
-export function hasImageAdjusts(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>, nodes = Object.values(d.nodes)): boolean {
+export function hasImageAdjusts(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>, nodes = documentNodeValues(d)): boolean {
   return nodes.some(imageAdjustsNode) || imageAdjustsAfterNodes(d)
 }
 /** Schema-14 authored pattern tiling (pattern fill). */
@@ -1349,11 +1349,11 @@ export function patternTilesNode(n: DesignNode | undefined): boolean {
 export const patternTilesAfterNodes = (d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>): boolean =>
   !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => tiledPaints(k.value.fills) || tiledPaints(k.value.strokes.map((s: Stroke) => s.paint))))) ||
   Object.values(d.designSystem?.styles || {}).some(s => s.kind === 'paint' && Array.isArray(s.value) && tiledPaints(s.value))
-export function hasPatternTiles(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>, nodes = Object.values(d.nodes)): boolean {
+export function hasPatternTiles(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>, nodes = documentNodeValues(d)): boolean {
   return nodes.some(patternTilesNode) || patternTilesAfterNodes(d)
 }
 export function validateVariableModes(d: DesignDocument) {
-  validateNodeVariableModes(d, Object.values(d.nodes))
+  validateNodeVariableModes(d, documentNodeValues(d))
 }
 // `localModes` is the node part of hasLocalVariableModes when the caller already walked the nodes (scanSchemaFeatures).
 function validateNodeVariableModes(d: DesignDocument, nodes: DesignNode[], localModes?: boolean) {
@@ -1523,7 +1523,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     typeof value.id !== 'string' ||
     typeof value.name !== 'string' ||
     !Array.isArray(value.pages) ||
-    !isObject(value.nodes)
+    !hasDocumentNodeTable(value)
   )
     throw new Error('无效的设计文件或不支持的格式版本')
   validateFdCompatibility(value.fdCompatibility)
@@ -1539,10 +1539,23 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   // This is not a cached validity certificate for mutable document objects.
   // A page scope validates the edited nodes only. The caller has already proved
   // the previous snapshot and that this edit did not retarget cold pages.
-  const nodeIds = scope ? scope.ids.filter(id => d.nodes[id]) : Object.keys(d.nodes)
-  const nodes = new Array<DesignNode>(nodeIds.length)
-  for (let index = 0; index < nodeIds.length; index++) nodes[index] = d.nodes[nodeIds[index]]
-  const featureDoc = scope ? { ...d, nodes: Object.fromEntries(nodeIds.map((id, index) => [id, nodes[index]])) } as DesignDocument : d
+  let nodeIds: readonly string[]
+  let nodes: DesignNode[]
+  if (scope) {
+    const scopedIds: string[] = [], scopedNodes: DesignNode[] = []
+    for (let index = 0; index < scope.ids.length; index++) {
+      const id = scope.ids[index], node = lookupDocumentNode(d, id)
+      if (node) { scopedIds.push(id); scopedNodes.push(node) }
+    }
+    nodeIds = scopedIds
+    nodes = scopedNodes
+  } else {
+    nodeIds = projectedIds(d)
+    nodes = documentNodeValues(d)
+  }
+  const featureDoc = scope
+    ? { ...projectionRoot(d), nodes: Object.fromEntries(nodeIds.map((id, index) => [id, nodes[index]])) } as DesignDocument
+    : d
   let guideCount=0
   const validateGuides=(guides:unknown,frame=true)=>{
     if(guides===undefined)return
@@ -1560,7 +1573,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if(!Array.isArray(d.reviews)||d.reviews.length>2000||(d.reviews.length&&d.schemaVersion<10))throw new Error('本地评论需要版本10')
     const ids=new Set<string>()
     for(const r of d.reviews){
-      if(!r||typeof r.id!=='string'||!r.id||r.id.length>128||ids.has(r.id)||!r.position||![r.position.x,r.position.y].every(v=>Number.isFinite(v)&&Math.abs(v)<=1e7)||!d.pages.some(p=>p.id===r.pageId)||(r.nodeId!==undefined&&!d.nodes[r.nodeId])||!['comment','annotation'].includes(r.kind)||typeof r.resolved!=='boolean'||!Array.isArray(r.messages)||!r.messages.length||r.messages.length>1000)throw new Error('本地评论无效')
+      if(!r||typeof r.id!=='string'||!r.id||r.id.length>128||ids.has(r.id)||!r.position||![r.position.x,r.position.y].every(v=>Number.isFinite(v)&&Math.abs(v)<=1e7)||!d.pages.some(p=>p.id===r.pageId)||(r.nodeId!==undefined&&!lookupDocumentNode(d,r.nodeId))||!['comment','annotation'].includes(r.kind)||typeof r.resolved!=='boolean'||!Array.isArray(r.messages)||!r.messages.length||r.messages.length>1000)throw new Error('本地评论无效')
       if(r.category!==undefined){
         const c=r.category
         if(typeof c==='string'){
@@ -2324,7 +2337,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       if (
         !isObject(n.instance) ||
         typeof n.instance.componentId !== 'string' ||
-        !d.nodes[n.instance.componentId]?.component ||
+        !projectedNode(d, n.instance.componentId)?.component ||
         (n.instance.overrides !== undefined && !isObject(n.instance.overrides)) ||
         (n.instance.propertyValues !== undefined && !isObject(n.instance.propertyValues))
       )
@@ -2347,7 +2360,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       if (
         !isObject(o) ||
         typeof o.owner !== 'string' ||
-        !d.nodes[o.owner]?.instance ||
+        !projectedNode(d, o.owner)?.instance ||
         typeof o.key !== 'string' ||
         !o.key ||
         o.key.length > 4096 ||
@@ -2358,10 +2371,11 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   }
   if (hasRepeat) validateRepeatDocument(d)
   const visit = (id: string, depth: number) => {
-    if (depth > 64 || seen.has(id) || !d.nodes[id])
+    const node = projectedNode(d, id)
+    if (depth > 64 || seen.has(id) || !node)
       throw localizedRuntimeError('图层结构包含循环、重复或无效引用')
     seen.add(id)
-    d.nodes[id].children.forEach((c) => visit(c, depth + 1))
+    node.children.forEach((c) => visit(c, depth + 1))
   }
   const pages = new Set<string>()
   for (const p of d.pages) {
@@ -2388,7 +2402,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   }
   if (scope) {
     if (!pages.has(scope.pageId)) throw localizedRuntimeError('页面数据无效')
-    for (const id of scope.ids) if (!d.nodes[id]) throw localizedRuntimeError('文件包含未归属页面的图层')
+    for (const id of scope.ids) if (!lookupDocumentNode(d, id)) throw localizedRuntimeError('文件包含未归属页面的图层')
     return finalizeSpatial()
   }
   if (seen.size !== nodes.length) throw localizedRuntimeError('文件包含未归属页面的图层')
@@ -2402,7 +2416,7 @@ export function hasAnimatedSpatialPose(d: { animations?: { tracks?: { keyframes?
 function normalizedSpatialSchemaVersion(d: DesignDocument): DesignDocument['schemaVersion'] {
   if (d.schemaVersion !== 24 && d.schemaVersion !== 25) return d.schemaVersion
   let any = hasAnimatedSpatialPose(d), shared = false
-  for (const n of Object.values(d.nodes)) {
+  for (const n of documentNodeValues(d)) {
     if (!n.spatial) continue
     any = true
     if (n.spatial.preserve3d) shared = true
@@ -2424,12 +2438,12 @@ export function normalizeSpatialSchema(d: DesignDocument): boolean {
 // Structural edits must remain renderable before publishing a new snapshot.
 // Keep this cheaper than validating every paint during each pointer update.
 export function validateStructure(doc: DesignDocument) {
-  const count = Object.keys(doc.nodes).length
+  const count = projectedIds(doc).length
   assertDocumentStructure(count, doc.pages.length)
   const seen = new Set<string>()
   const visit = (id: string, depth: number) => {
     if (depth > 64) throw localizedRuntimeError('图层嵌套最多支持 64 层；本次操作未应用')
-    const n = doc.nodes[id]
+    const n = projectedNode(doc, id)
     if (!n || seen.has(id)) throw localizedRuntimeError('图层结构包含无效或重复引用；本次操作未应用')
     seen.add(id)
     for (const child of n.children) visit(child, depth + 1)
@@ -2458,12 +2472,12 @@ export function validateMovedStructure(
   const tooDeep: () => never = () => { throw localizedRuntimeError('图层嵌套最多支持 64 层；本次操作未应用') }
   const orphan: () => never = () => { throw localizedRuntimeError('存在未归属页面的图层；本次操作未应用') }
   const list = (doc: DesignDocument, container: string) =>
-    doc.nodes[container]?.children ?? doc.pages.find(page => page.id === container)?.children
+    projectedNode(doc, container)?.children ?? doc.pages.find(page => page.id === container)?.children
   const containers = new Set<string>([target])
   for (const id of moved) {
     const from = parents.get(id)
     // A moved node was somewhere before, and still exists.
-    if (from === undefined || !next.nodes[id]) invalid()
+    if (from === undefined || !projectedNode(next, id)) invalid()
     containers.add(from)
   }
   // Where each moved node is now, and that in each of these lists nothing
@@ -2476,7 +2490,7 @@ export function validateMovedStructure(
     const stays = new Map<string, number>()
     for (const id of before) if (!moved.has(id)) stays.set(id, (stays.get(id) ?? 0) + 1)
     for (const id of after) {
-      if (!next.nodes[id]) invalid()
+      if (!projectedNode(next, id)) invalid()
       if (moved.has(id)) {
         if (place.has(id)) invalid()
         place.set(id, container)
@@ -2503,7 +2517,7 @@ export function validateMovedStructure(
       if (seen.has(at)) orphan()
       seen.add(at)
       if (isPage(at)) return depth
-      if (!next.nodes[at]) invalid()
+      if (!projectedNode(next, at)) invalid()
       const up = place.get(at) ?? parents.get(at)
       if (up === undefined) orphan()
       depth++
@@ -2527,7 +2541,7 @@ export function validateMovedStructure(
       if (seen.has(node)) invalid()
       seen.add(node)
       if (level > 64) tooDeep()
-      const children = next.nodes[node]?.children
+      const children = projectedNode(next, node)?.children
       if (!children) invalid()
       for (const child of children) stack.push([child, level + 1])
     }
@@ -2539,7 +2553,7 @@ export function hasAnimatedLayoutSpacing(d: { animations?: { tracks?: { keyframe
 }
 export function validateAnimatedLayoutSpacing(d: DesignDocument) {
   for (const clip of d.animations ?? []) for (const track of clip.tracks ?? []) {
-    const node = d.nodes[track.nodeId]
+    const node = projectedNode(d, track.nodeId)
     for (const key of track.keyframes ?? []) {
       const gap = key.value?.layoutGap
       if (gap === undefined) continue
@@ -2565,7 +2579,7 @@ export function strokeMarkersNode(n: DesignNode | undefined): boolean {
 /** hasStrokeMarkers once no node carries it. */
 export const strokeMarkersAfterNodes = (d: DesignDocument): boolean =>
   !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => markerStroke(k.value.strokes))))
-export function hasStrokeMarkers(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasStrokeMarkers(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   return nodes.some(strokeMarkersNode) || strokeMarkersAfterNodes(d)
 }
 
@@ -2573,6 +2587,6 @@ export function hasStrokeMarkers(d: DesignDocument, nodes = Object.values(d.node
 export function layerExportsNode(n: DesignNode | undefined): boolean {
   return !!(n?.exportSettings?.length || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => Array.isArray(o.exportSettings) && o.exportSettings.length))
 }
-export function hasLayerExports(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasLayerExports(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   return nodes.some(layerExportsNode)
 }

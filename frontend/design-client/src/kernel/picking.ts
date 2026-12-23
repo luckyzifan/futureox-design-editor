@@ -450,6 +450,8 @@ const cache = new WeakMap<DesignNode, string>()
 const textPathJsonCache = new WeakMap<DesignNode, string>()
 const boundsCache = new WeakMap<DesignNode, { key: string; value: Bounds | null }>()
 const textInkBoundsCache = new WeakMap<DesignNode, { key: string; epoch: object; value: Bounds | null }>()
+const textVerticalCache = new WeakMap<DesignNode, { epoch: object; fonts: DesignDocument['fonts']; engine: VectorEngine; json: string | null }>()
+const strokeContoursCache = new WeakMap<DesignNode, string>()
 const geometryCache = new WeakMap<DesignNode, string>()
 const svgCache = new WeakMap<DesignNode, { fill: string; stroke: string; layers?: { fill: string; stroke: string; color: string; opacity: number }[] }>()
 /** JSON already handed to the layout kernel for this exact object. Admission
@@ -461,6 +463,8 @@ export function invalidateGeometry(n: DesignNode) {
   textPathJsonCache.delete(n)
   boundsCache.delete(n)
   textInkBoundsCache.delete(n)
+  textVerticalCache.delete(n)
+  strokeContoursCache.delete(n)
   geometryCache.delete(n)
   svgCache.delete(n)
 }
@@ -615,9 +619,18 @@ export type TextVerticalMeasurement = { capY: number | null; baselineY: number }
 /** Only measure with the same document fonts as the displayed geometry. */
 export function kernelTextVerticalMeasurement(n: DesignNode, fonts: DesignDocument['fonts']) {
   if (!ready || !layoutEngine || loadedFonts !== fonts) return null
+  const engine = layoutEngine, cacheable = immutableDocument(n)
+  const cached = cacheable ? textVerticalCache.get(n) : undefined
+  if (cached?.epoch === geometryEpoch && cached.fonts === fonts && cached.engine === engine)
+    return cached.json === null ? null : JSON.parse(cached.json) as TextVerticalMeasurement
   try {
-    return JSON.parse(layoutEngine.text_vertical_measurement(JSON.stringify(n))) as TextVerticalMeasurement | null
-  } catch { return null }
+    const json = engine.text_vertical_measurement(JSON.stringify(n))
+    if (cacheable) textVerticalCache.set(n, { epoch: geometryEpoch, fonts, engine, json })
+    return JSON.parse(json) as TextVerticalMeasurement
+  } catch {
+    if (cacheable) textVerticalCache.set(n, { epoch: geometryEpoch, fonts, engine, json: null })
+    return null
+  }
 }
 export function kernelSvgPaths(n: DesignNode) {
   if (!ready || !layoutEngine) return null
@@ -2227,7 +2240,13 @@ export function kernelApplyInteractionTransformsF64(
 
 export function kernelStrokeContours(n: DesignNode): Point[][][] {
   if (!ready) throw new Error('矢量内核尚未就绪')
-  return JSON.parse(stroke_geometry_json(JSON.stringify(n))) as Point[][][]
+  const cacheable = immutableDocument(n)
+  let json = cacheable ? strokeContoursCache.get(n) : undefined
+  if (json === undefined) {
+    json = stroke_geometry_json(JSON.stringify(n))
+    if (cacheable) strokeContoursCache.set(n, json)
+  }
+  return JSON.parse(json) as Point[][][]
 }
 
 /** Generic kernel geometry entry for local plugin compatibility; callers own validation. */

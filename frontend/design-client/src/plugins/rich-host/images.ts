@@ -1,18 +1,25 @@
+import { base64ToBytes } from '../../shared/encoding'
+
 /** SHA-1 of the raw bytes, lowercase hex. FIG archives name image blobs `images/<sha1>`,
  * and Figma plugin image hashes are that same content id. */
 export function imageContentId(bytes: Uint8Array): string {
   const bitLength = bytes.length * 8
-  const padded = bytes.length + 1 + ((55 - bytes.length) % 64 + 64) % 64 + 8
-  const data = new Uint8Array(padded)
-  data.set(bytes)
-  data[bytes.length] = 0x80
-  const view = new DataView(data.buffer)
-  view.setUint32(padded - 8, Math.floor(bitLength / 0x100000000))
-  view.setUint32(padded - 4, bitLength >>> 0)
+  const fullBytes = bytes.length - bytes.length % 64
+  const tailSize = bytes.length % 64 < 56 ? 64 : 128
+  const tail = new Uint8Array(tailSize)
+  tail.set(bytes.subarray(fullBytes))
+  tail[bytes.length - fullBytes] = 0x80
+  const tailView = new DataView(tail.buffer)
+  tailView.setUint32(tailSize - 8, Math.floor(bitLength / 0x100000000))
+  tailView.setUint32(tailSize - 4, bitLength >>> 0)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const fullBlocks = fullBytes / 64, tailBlocks = tailSize / 64
   let h0 = 0x67452301, h1 = 0xefcdab89, h2 = 0x98badcfe, h3 = 0x10325476, h4 = 0xc3d2e1f0
   const words = new Uint32Array(80)
-  for (let offset = 0; offset < data.length; offset += 64) {
-    for (let index = 0; index < 16; index++) words[index] = view.getUint32(offset + index * 4)
+  for (let block = 0; block < fullBlocks + tailBlocks; block++) {
+    const source = block < fullBlocks ? view : tailView
+    const offset = (block < fullBlocks ? block : block - fullBlocks) * 64
+    for (let index = 0; index < 16; index++) words[index] = source.getUint32(offset + index * 4)
     for (let index = 16; index < 80; index++) words[index] = rotl(words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16], 1)
     let a = h0, b = h1, c = h2, d = h3, e = h4
     for (let index = 0; index < 80; index++) {
@@ -95,8 +102,5 @@ export function dataUrlForImage(mime: string, base64: string) {
 export function bytesFromDataUrl(value: string): { mime: string; bytes: Uint8Array } | null {
   const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/.exec(value)
   if (!match || match[2].length % 4 !== 0) return null
-  const binary = atob(match[2])
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
-  return { mime: match[1], bytes }
+  return { mime: match[1], bytes: base64ToBytes(match[2]) }
 }

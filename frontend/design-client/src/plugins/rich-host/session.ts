@@ -4,7 +4,7 @@ import {
   ensureText, decorationRuns,
   applyTextAutoResize, textAutoResizeOf, axisSizing, createCommandCompiler,
 } from './session-compiler'
-import { utf8ByteLength } from '../../shared/encoding'
+import { base64ToBytes, bytesToBase64, utf8ByteLength } from '../../shared/encoding'
 import type { PluginCodegenPreference } from './manifest'
 import type { PluginCodegenPreferences, PluginCodegenUnit } from './session-jobs'
 import { createSketchDateFormat } from './sketch-date-format'
@@ -2967,15 +2967,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             throw new PluginApiError('invalid_value', 'base64Encode expects bytes 0–255')
           bytes[index] = value
         }
-        let text = ''
-        for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768))
-        return btoa(text)
+        return bytesToBase64(bytes)
       }
       if (op === 'base64Decode') {
         const data = shortText(body.data, 'base64', hostLimits.base64Chars)
         if (data.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(data)) throw new PluginApiError('invalid_value', 'base64Decode expects base64 text')
-        const binary = atob(data)
-        return [...binary].map(character => character.charCodeAt(0))
+        return [...base64ToBytes(data)]
       }
       if (op.startsWith('gridStyle')) {
         const grid = handleGridStyleHostOp(op, {
@@ -3039,12 +3036,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         const base64 = body.base64
         if (base64.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(base64)) throw new PluginApiError('invalid_value', 'createImage expects image bytes')
-        const binary = atob(base64)
-        if (binary.length > hostLimits.imageBytes) {
+        const bytes = base64ToBytes(base64)
+        if (bytes.length > hostLimits.imageBytes) {
           throw new PluginApiError('plugin_limit', `Plugin images are limited to ${Math.round(hostLimits.imageBytes / 1024)} KiB`)
         }
-        const bytes = new Uint8Array(binary.length)
-        for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
         return { hash: admitImageBytes(bytes, base64) }
       }
       if (op === 'imageFind' || op === 'imageBytes' || op === 'imageSize') {
@@ -3057,9 +3052,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
               const decoded = bytesFromDataUrl(fill.image)
               if (!decoded) continue
               const id = imageContentId(decoded.bytes)
-              let binary = ''
-              for (const byte of decoded.bytes) binary += String.fromCharCode(byte)
-              const next = { mime: decoded.mime, bytes: decoded.bytes, base64: btoa(binary) }
+              const next = { mime: decoded.mime, bytes: decoded.bytes, base64: bytesToBase64(decoded.bytes) }
               images.set(id, next)
               imageUrls.set(fill.image, id)
               if (id === hash) stored = next

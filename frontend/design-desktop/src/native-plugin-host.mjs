@@ -655,7 +655,9 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
         if (Buffer.byteLength(response, 'utf8') > NATIVE_PLUGIN_RPC_BYTES) {
           throw nativePluginError('NATIVE_OUTPUT_LIMIT', 'Native plugin host response is too large')
         }
-        writeLine({ type: 'host-response', id: rawId, ok: true, result: result === undefined ? null : result })
+        if (!settled && child.stdin?.writable) {
+          try { child.stdin.write(response + '\n', 'utf8') } catch { /* the run fails closed on its own */ }
+        }
       } catch (error) {
         const code = typeof error?.code === 'string' && /^NATIVE_[A-Z_]+$/.test(error.code) ? error.code : 'NATIVE_HOST_ERROR'
         const messageText = error instanceof Error ? error.message.slice(0, 300) : 'Native plugin host request failed'

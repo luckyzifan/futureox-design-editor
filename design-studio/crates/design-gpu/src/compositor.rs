@@ -1309,11 +1309,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         }
         self.frame.upload_parameters(
             sharp.rect,
-            &target
-                .pixels
-                .into_iter()
-                .flat_map(|p| p.0)
-                .collect::<Vec<_>>(),
+            futureox_design_kernel::native_accel::pixels_as_f32(&target.pixels),
         )
     }
     fn glass(

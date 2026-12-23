@@ -1,6 +1,7 @@
-import { sameTopologyTransition } from '../document-patch'
+import { documentTransition, sameTopologyTransition } from '../document-patch'
+import { documentNodeValues, immutableDocument, projectedNode } from '../immutable-document'
 import { hasInertSettledReferences } from '../local-edit-proof'
-import { needsMaskIntervals } from '../mask-crop'
+import { needsMaskIntervalsInDocument } from '../mask-crop'
 import type { ConstraintAnchor, DesignDocument, DesignNode } from '../model'
 import { connectorIntoSubtree, hasSketchSmartLayout, snapshotParents, snapshotTargets } from '../page-edit-scope'
 import { poseDocumentSource } from '../pose-document'
@@ -48,6 +49,10 @@ function fixedConstraints(node: DesignNode, parent: DesignNode | undefined, page
   return Object.is(nx, x) && Object.is(ny, y) && Object.is(width, node.width) && Object.is(height, node.height)
 }
 
+/** Published-snapshot topology cache. Only private immutable snapshots can be
+ * keys: mutable drafts may be edited in place and would otherwise go stale. */
+const topologyByDocument = new WeakMap<DesignDocument, PoseTopology>()
+
 /** The editor's published-snapshot index. Child links, repeat presence and
  * global pose dependencies come from the same traversal as the picking map. */
 export class PoseTopology implements ReadonlyMap<string, string> {
@@ -59,42 +64,56 @@ export class PoseTopology implements ReadonlyMap<string, string> {
   readonly permitsPose: boolean
   constructor(document: DesignDocument, predecessor?: { document: DesignDocument; topology: PoseTopology }) {
     this.#source = new WeakRef(document)
-    if (predecessor?.topology.matches(predecessor.document) &&
-        (poseDocumentSource(predecessor.document, document) || sameTopologyTransition(predecessor.document, document))) {
-      const topology = predecessor.topology
-      this.#parents = topology.#parents
-      this.#pages = topology.#pages
-      this.hasSketchMasks = topology.hasSketchMasks
-      this.hasRepeats = topology.hasRepeats
-      this.permitsPose = topology.permitsPose
+    const explicit = predecessor?.topology.matches(predecessor.document) &&
+      (poseDocumentSource(predecessor.document, document) || sameTopologyTransition(predecessor.document, document))
+      ? predecessor.topology : undefined
+    let earlier: PoseTopology | undefined
+    if (!explicit && immutableDocument(document)) {
+      const transition = documentTransition(document)
+      const previous = transition?.before
+      const topology = previous && !transition!.structural && !transition!.references
+        ? topologyByDocument.get(previous) : undefined
+      if (topology && topology.matches(previous!) &&
+          (poseDocumentSource(previous!, document) || sameTopologyTransition(previous!, document)))
+        earlier = topology
+    }
+    const inherited = explicit ?? earlier
+    if (inherited) {
+      this.#parents = inherited.#parents
+      this.#pages = inherited.#pages
+      this.hasSketchMasks = inherited.hasSketchMasks
+      this.hasRepeats = inherited.hasRepeats
+      this.permitsPose = inherited.permitsPose
+      if (immutableDocument(document)) topologyByDocument.set(document, this)
       Object.freeze(this)
       return
     }
     let repeats = false, sketchMasks = false, valid = true
     for (const page of document.pages) {
-      if (document.nodes[page.id] || this.#pages.has(page.id)) valid = false
+      if (projectedNode(document, page.id) || this.#pages.has(page.id)) valid = false
       this.#pages.add(page.id)
-      sketchMasks ||= needsMaskIntervals(document.nodes, page.children, true)
+      sketchMasks ||= needsMaskIntervalsInDocument(document, page.children, true)
       for (const id of page.children) {
-        if (this.#parents.has(id) || !document.nodes[id]) valid = false
+        if (this.#parents.has(id) || !projectedNode(document, id)) valid = false
         this.#parents.set(id, page.id)
       }
     }
-    for (const node of Object.values(document.nodes)) {
+    for (const node of documentNodeValues(document)) {
       if (node.autoCorners) valid = false
       repeats ||= node.repeat !== undefined
-      sketchMasks ||= !node.booleanOperation && needsMaskIntervals(document.nodes, node.children, false)
+      sketchMasks ||= !node.booleanOperation && needsMaskIntervalsInDocument(document, node.children, false)
       // A connector or code block elsewhere does not make every pose depend on
       // it. Endpoint attachment is rejected from the transformed subtree;
       // code highlighting does not read this transform.
       for (const child of node.children) {
-        if (this.#parents.has(child) || !document.nodes[child]) valid = false
+        if (this.#parents.has(child) || !projectedNode(document, child)) valid = false
         this.#parents.set(child, node.id)
       }
     }
     this.hasSketchMasks = sketchMasks
     this.hasRepeats = repeats
     this.permitsPose = valid
+    if (immutableDocument(document)) topologyByDocument.set(document, this)
     Object.freeze(this)
   }
   get size() { return this.#parents.size }

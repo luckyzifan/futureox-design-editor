@@ -2,6 +2,7 @@ import { blendModes, effect, isIdentityImageAdjust, paint, stroke, type Effect, 
 import { figmaColorToDocumentColor, figmaColorToOpaqueColor, hexToFigmaColor, type FigmaColorSpace } from './colors'
 import { PluginApiError } from './errors'
 import { bytesFromDataUrl, dataUrlForImage, imageContentId } from './images'
+import { bytesToBase64 } from '../../shared/encoding'
 import { boolean, finite, record, shortText } from './value-guards'
 
 export const BLEND_TO_FIGMA: Record<string, string> = {
@@ -570,9 +571,7 @@ export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, 
         const decoded = bytesFromDataUrl(item.image)
         if (decoded && images && urls) {
           hash = imageContentId(decoded.bytes)
-          let binary = ''
-          for (const byte of decoded.bytes) binary += String.fromCharCode(byte)
-          images.set(hash, { mime: decoded.mime, bytes: decoded.bytes, base64: btoa(binary) })
+          images.set(hash, { mime: decoded.mime, bytes: decoded.bytes, base64: bytesToBase64(decoded.bytes) })
           urls.set(item.image, hash)
         }
       }

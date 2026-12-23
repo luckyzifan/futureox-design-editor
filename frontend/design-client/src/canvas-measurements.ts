@@ -1,3 +1,4 @@
+import { projectedNode } from './immutable-document'
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import type { TextVerticalMeasurement } from './kernel/picking'
 import { convertDevLength, type DevUnit } from './ruler-units'
@@ -463,15 +464,21 @@ export function findCommonMeasurementFrame(
   if (!selection.length) return undefined
   const ancestorChain = (id: string) => {
     const chain: string[] = []
-    for (let at = parents.get(id); at && doc.nodes[at]; at = parents.get(at)) chain.push(at)
+    for (let at = parents.get(id); at && projectedNode(doc, at); at = parents.get(at)) chain.push(at)
     return chain
   }
   const firstChain = ancestorChain(selection[0])
-  const common = selection.length === 1
-    ? firstChain
-    : firstChain.filter(anc => selection.every(id => ancestorChain(id).includes(anc)))
+  let common = firstChain
+  if (selection.length > 1 && firstChain.length) {
+    const shared = new Set(firstChain)
+    for (let index = 1; index < selection.length && shared.size; index++) {
+      const chain = new Set(ancestorChain(selection[index]))
+      for (const ancestor of shared) if (!chain.has(ancestor)) shared.delete(ancestor)
+    }
+    common = firstChain.filter(ancestor => shared.has(ancestor))
+  }
   for (const at of common) {
-    const node = doc.nodes[at]
+    const node = projectedNode(doc, at)
     if (node && (node.kind === 'frame' || node.kind === 'section')) return node
   }
   return undefined

@@ -1,6 +1,8 @@
 import { expect, test, vi } from 'vitest'
 import { blank, node, defaultLayout, defaultSizing, type DesignDocument, type DesignNode } from '../model'
 import { emptySystem } from '../design-system'
+import { produceDocumentDraft } from '../document-patch'
+import { freezeOwnedDocument, immutableDocument, projectionShape, publishImmutableRows } from '../immutable-document'
 import { PoseTopology, translationOnlyChanges, TranslationPreviewPlan } from './translation-preview'
 
 test('the published pose index exposes page and node parents without a writable proof', () => {
@@ -216,4 +218,49 @@ test('early authoritative sync admits standalone hug text leaves for rigid trans
   } finally {
     vi.unstubAllEnvs()
   }
+})
+
+test('published paged snapshots inherit exact topology without materializing the node table', () => {
+  const doc = blank('paged topology')
+  for (let index = 0; index < 600; index++) {
+    const item = node('rectangle', index % 20 * 20, Math.floor(index / 20) * 20, 10, 10)
+    doc.nodes[item.id] = item
+    doc.pages[0].children.push(item.id)
+  }
+  expect(freezeOwnedDocument(doc)).toBe(true)
+  const registered = publishImmutableRows(doc, doc, []) as DesignDocument
+  expect(immutableDocument(registered)).toBe(true)
+  const target = doc.pages[0].children[300]
+  const updated = produceDocumentDraft(registered, draft => { draft.nodes[target].name = 'renamed' })
+  expect(projectionShape(updated, registered)?.materialized).toBe(false)
+  const fresh = new PoseTopology(registered)
+  const inherited = new PoseTopology(updated)
+  expect(inherited.matches(updated)).toBe(true)
+  expect(projectionShape(updated, registered)?.materialized).toBe(false)
+  expect([...inherited.entries()]).toEqual([...fresh.entries()])
+  expect(inherited.hasSketchMasks).toBe(fresh.hasSketchMasks)
+  expect(inherited.hasRepeats).toBe(fresh.hasRepeats)
+  expect(inherited.permitsPose).toBe(fresh.permitsPose)
+})
+
+test('topology inheritance rejects mask visibility and corner changes', () => {
+  const doc = blank('mask topology')
+  for (let index = 0; index < 600; index++) {
+    const item = node('rectangle', index % 20 * 20, Math.floor(index / 20) * 20, 10, 10)
+    doc.nodes[item.id] = item
+    doc.pages[0].children.push(item.id)
+  }
+  const base = doc.nodes[doc.pages[0].children[0]]
+  const mask = doc.nodes[doc.pages[0].children[1]]
+  mask.mask = true
+  mask.maskType = 'alpha'
+  expect(freezeOwnedDocument(doc)).toBe(true)
+  const paged = produceDocumentDraft(publishImmutableRows(doc, doc, []) as DesignDocument, draft => {
+    draft.nodes[base.id].name = 'paged'
+  })
+  expect(new PoseTopology(paged).hasSketchMasks).toBe(true)
+  const hidden = produceDocumentDraft(paged, draft => { draft.nodes[mask.id].visible = false })
+  expect(new PoseTopology(hidden).hasSketchMasks).toBe(false)
+  const cornered = produceDocumentDraft(paged, draft => { draft.nodes[base.id].autoCorners = true })
+  expect(new PoseTopology(cornered).permitsPose).toBe(false)
 })

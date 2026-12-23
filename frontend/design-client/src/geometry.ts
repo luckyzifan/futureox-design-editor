@@ -59,14 +59,18 @@ export function pointInContours(
     for (let i = 0; i < ps.length; i++) {
       const a = ps[i],
         b = ps[(i + 1) % ps.length]
-      if (a.y <= p.y && b.y > p.y && cross(sub(b, a), sub(p, a)) > 0) winding++
-      else if (a.y > p.y && b.y <= p.y && cross(sub(b, a), sub(p, a)) < 0) winding--
+      if (a.y <= p.y && b.y > p.y &&
+          (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) > 0) winding++
+      else if (a.y > p.y && b.y <= p.y &&
+          (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) < 0) winding--
     }
   return rule === 'evenodd' ? Math.abs(winding) % 2 === 1 : winding !== 0
 }
 export function segmentDistance(p: Point, a: Point, b: Point): number {
-  const v = sub(b, a)
-  return distance(p, lerp(a, b, Math.max(0, Math.min(1, dot(sub(p, a), v) / (dot(v, v) || 1)))))
+  const vx = b.x - a.x, vy = b.y - a.y
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / (vx * vx + vy * vy || 1)))
+  const lx = a.x + vx * t, ly = a.y + vy * t
+  return Math.hypot(p.x - lx, p.y - ly)
 }
 export function flattenCubic(
   a: Point,
@@ -824,9 +828,14 @@ export function preciseHit(n: DesignNode, p: Point, tolerance: number): boolean 
     return contains({ x: 0, y: 0, width: n.width, height: n.height }, p)
   if (n.fills.some((f) => f.visible) && pointInContours(p, contours(n), n.network?.fillRule))
     return true
-  const paths = n.network
-    ? (() => { const index = vertexIndex(n.network!); return n.network!.edges.map((e) => edgePoints(n.network!, e, false, 0.2, index)) })()
-    : [n.kind === 'line' ? primitivePoints(n) : [...primitivePoints(n), primitivePoints(n)[0]]]
+  let paths: Point[][]
+  if (n.network) {
+    const network = n.network, index = vertexIndex(network)
+    paths = network.edges.map((e) => edgePoints(network, e, false, 0.2, index))
+  } else {
+    const pts = primitivePoints(n)
+    paths = [n.kind === 'line' ? pts : [...pts, pts[0]]]
+  }
   const width = Math.max(0, ...n.strokes.filter((s) => s.visible).map((s) => s.width))
   if (!width) return false
   return paths.some((ps) =>

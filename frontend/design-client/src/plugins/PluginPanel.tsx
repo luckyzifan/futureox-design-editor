@@ -11,6 +11,7 @@ import { modalKeyDown, modalOwnsKeyboard } from '../modal-keyboard'
 import { acceptedDeclaredPluginsForHost, declaredPluginMatchesLayout, type DeclaredPlugin } from './catalog'
 import { PLUGIN_API_COVERAGE, pluginApiNotes } from './rich-host/coverage'
 import { PluginApiError } from './rich-host/errors'
+import { base64ToBytes } from '../shared/encoding'
 import { pluginBundleFromZip } from './rich-host/load-zip'
 import type { PluginStorageRequest } from './rich-host/client-storage'
 import { pluginDocumentChanges } from './rich-host/document-changes'
@@ -608,14 +609,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           const message = fetched.status === 'cancelled' ? 'Plugin fetch cancelled' : fetched.message
           throw new PluginApiError('network_denied', message)
         }
-        const binary = atob(fetched.response.base64)
-        const bytes = new Uint8Array(binary.length)
-        for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
         return {
           status: fetched.response.status,
           headers: fetched.response.headers,
           url: fetched.response.url,
-          body: bytes,
+          body: base64ToBytes(fetched.response.base64),
         }
       }
     : undefined
@@ -1855,10 +1853,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           for (const path of requested) {
             const encoded = read.files[path]
             if (typeof encoded !== 'string') continue
-            const binary = atob(encoded)
-            const bytes = new Uint8Array(binary.length)
-            for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
-            resources.set(path, bytes)
+            resources.set(path, base64ToBytes(encoded))
           }
         }
       }

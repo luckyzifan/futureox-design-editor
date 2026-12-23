@@ -1,5 +1,6 @@
 import { editIndex, hasSketchSmartLayout as hasSketchSmartLayoutBinding, type EditIndex } from './scene-dependencies'
 import { documentPatch } from './document-patch'
+import { hasProjectedNode, projectedNode } from './immutable-document'
 import { displacedChildPermutationIds } from './kernel/tile-damage-reuse'
 import { validateStructure, type DesignDocument, type DesignNode, type Paint } from './model'
 
@@ -152,12 +153,12 @@ function sameChildSet(a: readonly string[], b: readonly string[]): boolean {
 
 function hasMaskDisplaced(doc: DesignDocument, a: readonly string[], b: readonly string[]): boolean {
   for (let i = 0; i < a.length; i++) {
-    if (!doc.nodes[a[i]]) return true
+    if (!projectedNode(doc, a[i])) return true
   }
   const displaced = displacedChildPermutationIds(a, b)
   if (!displaced || !displaced.length) return true
   for (let i = 0; i < displaced.length; i++) {
-    const c = doc.nodes[displaced[i]]
+    const c = projectedNode(doc, displaced[i])
     if (!c || c.mask || c.maskChain != null) return true
   }
   return false
@@ -225,7 +226,7 @@ export function proveLocalEdit(before: DesignDocument, after: DesignDocument): L
   let childOrderChanged = false
   const changedFieldsById = new Map<string, Set<string>>()
   for (const id of ids) {
-    const old = before.nodes[id], next = patch.nodes[id]
+    const old = projectedNode(before, id), next = patch.nodes[id]
     if (!old || !next || old.id !== next.id || old.kind !== next.kind ||
       old.board || old.connector || old.textPath || old.pathOffset) return
     if (old.children !== next.children) {
@@ -260,18 +261,19 @@ export function proveLocalEdit(before: DesignDocument, after: DesignDocument): L
     const chain: string[] = []
     let at: string | undefined = id
     while (at) {
-      const n = before.nodes[at]
+      const n = projectedNode(before, at)
       if (!n || hasStructuralReferences(n) || (translation && (n.autoCorners || n.constraints ||
         (n.layout && n.layout.mode !== 'none') ||
         (n.sizing && (n.sizing.width !== 'fixed' || n.sizing.height !== 'fixed'))))) return
       chain.push(at)
       const parent: string | undefined = index.parents.get(at)
       // The shared graph also includes page pseudo-parents.
-      at = parent && Object.hasOwn(before.nodes, parent) ? parent : undefined
+      at = parent && hasProjectedNode(before, parent) ? parent : undefined
     }
     let inheritedModes: Record<string, string> | undefined
     for (let i = chain.length - 1; i >= 0; i--) {
-      const n = before.nodes[chain[i]]
+      const n = projectedNode(before, chain[i])
+      if (!n) return
       if (!hasInertSettledReferences(before, n, changedFieldsById.get(n.id), false, inheritedModes)) return
       if (n.variableModes && Object.keys(n.variableModes).length) {
         inheritedModes = { ...inheritedModes, ...n.variableModes }
