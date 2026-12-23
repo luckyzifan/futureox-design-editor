@@ -51,6 +51,10 @@ for (const reverse of [false, true]) it('preserves each consumer geometry on att
       expect(phase[1]).toMatchObject({ weight: 3, align: 'OUTSIDE', dash: [8, 2], join: 'MITER', cap: 'SQUARE' })
       expect(phase[2].weight).toBe(1)
     }
+    const blue = { r: 0, g: 0, b: 1 }, cyan = { r: 0, g: 1, b: 1 }
+    expect(obs[0].first.map((point: { color: unknown }) => point.color)).toEqual([blue, blue, blue])
+    expect(obs[1].second.map((point: { color: unknown }) => point.color)).toEqual([cyan, cyan, cyan])
+    expect(obs[2].third.map((point: { color: unknown }) => point.color)).toEqual([cyan, cyan, cyan])
     expect(obs[0].first[0].color).toEqual({ r: 0, g: 0, b: 1 }); expect(obs[1].second[0].color).toEqual({ r: 0, g: 1, b: 1 })
     expect(obs[2].bStyle).toBe('')
     const after = encodeDocumentBinary(e.authoredDocument), cold = validateDocument(decodeDocumentBinary(after)), shared = cold.designSystem!.styles[obs[0].style]
