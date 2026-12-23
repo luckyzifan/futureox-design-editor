@@ -20,9 +20,14 @@ function __installSketchCocoaBridge(options) {
   const getLegacySelection = options.getLegacySelection
   const createFiberFn = options.createFiber
 
+  const unsupportedStringFile = function () {
+    throw new Error('unsupported_api: NSString file reads/writes are not available in this isolated Sketch plugin host; use a host-granted palette file picker')
+  }
   const NSStringToken = makeClassToken('NSString', {
     stringWithString: function (value) { return __makeNSString(textOf(value)) },
     stringWithUTF8String: function (value) { return __makeNSString(textOf(value)) },
+    stringWithContentsOfFile: unsupportedStringFile,
+    stringWithContentsOfFile_encoding_error: unsupportedStringFile,
     alloc: function () {
       return {
         initWithString: function (value) { return __makeNSString(textOf(value)) },
@@ -155,6 +160,11 @@ function __installSketchCocoaBridge(options) {
           return __makeNSString('/futureox-home/' + v.slice(2).replace(/\\/g, '/'))
         }
         return this
+      },
+    },
+    writeToFile_atomically_encoding_error: {
+      value: function () {
+        throw new Error('unsupported_api: NSString file reads/writes are not available in this isolated Sketch plugin host; use a host-granted palette file picker')
       },
     },
   })

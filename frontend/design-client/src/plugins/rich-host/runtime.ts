@@ -11,13 +11,13 @@ import { PLUGIN_PRELUDE } from './prelude'
 import { normalizeSystemFontFaces } from './figma-font-catalog'
 import { resolvePluginSystemFontRead } from './system-font-source'
 import {
-  createPluginSession, type PluginCodegenOutput, type PluginFontJob, type PluginPromptOutcome, type PluginPromptRequest, type PluginPromptResult, type PluginSession, type PluginSystemFonts, type PluginUiState,
+  createPluginSession, type PluginCodegenOutput, type PluginFontJob, type PluginPaletteFileOutcome, type PluginPaletteFileOpenRequest, type PluginPaletteFileOpenResult, type PluginPaletteFileRequest, type PluginPaletteFileResult, type PluginPaletteFileSaveRequest, type PluginPaletteFileSaveResult, type PluginPromptOutcome, type PluginPromptRequest, type PluginPromptResult, type PluginSession, type PluginSystemFonts, type PluginUiState,
 } from './session'
 import type { PluginCodegenUnit } from './session-jobs'
 import type { PluginDocumentChanges } from './document-changes'
 import type { PluginEditorEvent } from './ui-document'
 import type { SketchProcessRunner } from './sketch-process'
-import { bytesToBase64, canonicalBase64DecodedLength } from '../../shared/encoding'
+import { bytesToBase64, canonicalBase64DecodedLength, utf8ByteLength } from '../../shared/encoding'
 
 const CLOSED_PREFIX = '__futureox_plugin_closed__:'
 const PROMPT_SUSPEND_TOKEN = '__futureox_prompt_suspend__'
@@ -114,6 +114,37 @@ function errorFromGuest(message: string): Error {
   const match = /^([a-z0-9_]+): ([\s\S]*)$/i.exec(message)
   if (match) return new PluginApiError(match[1], match[2])
   return new PluginApiError('plugin_error', message)
+}
+
+function normalizePaletteFileOutcome(
+  request: PluginPaletteFileRequest,
+  response: unknown,
+): PluginPaletteFileOutcome {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) {
+    return { ok: false, code: 'invalid_value', message: 'Sketch palette file host returned an invalid grant result' }
+  }
+  const value = response as Record<string, unknown>
+  if (value.cancelled === true) return { ok: true, cancelled: true }
+  if (value.cancelled !== undefined && value.cancelled !== false) {
+    return { ok: false, code: 'invalid_value', message: 'Sketch palette file host returned an invalid grant result' }
+  }
+  const name = typeof value.name === 'string' ? value.name.trim() : ''
+  if (!name || name.length > 260 || /[\u0000-\u001f\u007f]/.test(name)) {
+    return { ok: false, code: 'invalid_value', message: 'Sketch palette file host returned an invalid file name' }
+  }
+  if (request.kind === 'open') {
+    const text = typeof value.text === 'string'
+      ? value.text
+      : typeof value.contents === 'string' ? value.contents : null
+    if (text === null) {
+      return { ok: false, code: 'invalid_value', message: 'Sketch palette file host did not return palette text' }
+    }
+    if (utf8ByteLength(text) > request.maxBytes) {
+      return { ok: false, code: 'plugin_limit', message: 'Sketch palette file exceeds the host palette limit' }
+    }
+    return { ok: true, cancelled: false, name, text }
+  }
+  return { ok: true, cancelled: false, name }
 }
 
 function guestBinaryError(error: unknown): Error {
@@ -228,6 +259,10 @@ export type PluginHooks = {
   limits?: PluginHostLimitOverrides
   /** Optional host-owned interactive prompt handler (used by Sketch UI.getInputFromUser). */
   onPromptInput?: (request: PluginPromptRequest) => Promise<PluginPromptResult> | PluginPromptResult
+  /** Optional host-owned Sketch palette file picker/save grant hooks. Absent fails closed. */
+  openPaletteFile?: (request: PluginPaletteFileOpenRequest) => Promise<PluginPaletteFileOpenResult> | PluginPaletteFileOpenResult
+  savePaletteFile?: (request: PluginPaletteFileSaveRequest) => Promise<PluginPaletteFileSaveResult> | PluginPaletteFileSaveResult
+  onPaletteFile?: (request: PluginPaletteFileRequest) => Promise<PluginPaletteFileResult> | PluginPaletteFileResult
   /** Optional host-owned external URL opener (figma.openExternal). */
   openExternal?: (url: string) => void | Promise<void>
   /** Optional host-owned process bridge; only executes admitted Sketch package resources. */
@@ -300,6 +335,7 @@ export class PluginController {
     private onError: PluginHooks['onError'],
     private onPromptInput: PluginHooks['onPromptInput'],
     private readonly parameterDiscovery: boolean,
+    private readonly sketchAdapter: boolean,
   ) {
     this.session = session
     this.runtime = runtime
@@ -335,6 +371,7 @@ export class PluginController {
     const quick = await waitForAbort(quickJs(), hooks?.signal)
     hooks?.signal?.throwIfAborted()
     const resolvedPrompts: PluginPromptOutcome[] = []
+    const resolvedPaletteFiles: PluginPaletteFileOutcome[] = []
     for (;;) {
       hooks?.signal?.throwIfAborted()
       if (selection && expectedSelection && (editor.authoredDocument.id !== selection.documentId ||
@@ -347,7 +384,7 @@ export class PluginController {
       const runtime = quick.newRuntime()
       // Each step releases what the earlier ones created if it throws.
       let release = (): void => { runtime.dispose() }
-      let suspendedPrompt: PluginPromptRequest | null = null
+      let suspended: { kind: 'prompt'; request: PluginPromptRequest } | { kind: 'palette-file'; request: PluginPaletteFileRequest } | null = null
       try {
         runtime.setMemoryLimit(PLUGIN_LIMITS.guestMemoryBytes)
         runtime.setMaxStackSize(PLUGIN_LIMITS.guestStackBytes)
@@ -385,12 +422,13 @@ export class PluginController {
           onPromptInput: hooks?.onPromptInput,
           openExternal: hooks?.openExternal,
           resolvedPrompts,
+          resolvedPaletteFiles,
           runSketchCommand: hooks?.runSketchCommand,
           sketchActionContext: hooks?.sketchActionContext,
           sketchSelection: selection ? { oldIds: [...selection.oldIds] } : undefined,
           hooks,
         })
-        const controller = new PluginController(session, runtime, context, bundle.manifest.codegenPreferences ?? [], hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput, parameterDiscovery)
+        const controller = new PluginController(session, runtime, context, bundle.manifest.codegenPreferences ?? [], hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput, parameterDiscovery, bundle.sketchAdapter === true)
         release = () => { session.abandonTurn(); controller.release() }
         const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
         const showUiPayloadCap = offlineCodegenUi
@@ -482,8 +520,11 @@ export class PluginController {
         const pending = controller.evaluate(PLUGIN_PRELUDE + '\n;\n' + bundle.main)
         if (pending) await waitForAbort(pending, hooks?.signal)
         hooks?.signal?.throwIfAborted()
-        suspendedPrompt = session.takeSuspendedPrompt()
-        if (suspendedPrompt) {
+        const suspendedPrompt = session.takeSuspendedPrompt()
+        const suspendedPaletteFile = session.takeSuspendedPaletteFile()
+        if (suspendedPrompt) suspended = { kind: 'prompt', request: suspendedPrompt }
+        else if (suspendedPaletteFile) suspended = { kind: 'palette-file', request: suspendedPaletteFile }
+        if (suspended) {
           release()
         } else {
           hooks?.signal?.throwIfAborted()
@@ -503,27 +544,53 @@ export class PluginController {
       hooks?.signal?.throwIfAborted()
       if (hooks?.isModeCurrent && !hooks.isModeCurrent())
         throw new PluginApiError('editor_mode_changed', 'The editor mode changed before the plugin resumed')
-      let outcome: PluginPromptOutcome
+      if (suspended.kind === 'prompt') {
+        let outcome: PluginPromptOutcome
+        try {
+          if (!hooks?.onPromptInput) {
+            outcome = { ok: false, code: 'ui_input_unavailable', message: 'Interactive input prompt is not available in this host' }
+          } else {
+            const response = await waitForPromptAbort(Promise.resolve(hooks.onPromptInput(suspended.request)), hooks?.signal)
+            outcome = response.cancelled
+              ? { ok: false, code: 'user_cancelled', message: 'User cancelled input prompt' }
+              : { ok: true, value: response.value, ...(response.values ? { values: response.values } : {}) }
+          }
+        } catch (error) {
+          outcome = {
+            ok: false,
+            code: error instanceof PluginApiError ? error.code : 'prompt_failed',
+            message: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+          }
+        }
+        hooks?.signal?.throwIfAborted()
+        if (hooks?.isModeCurrent && !hooks.isModeCurrent())
+          throw new PluginApiError('editor_mode_changed', 'The editor mode changed before the plugin resumed')
+        resolvedPrompts.push(outcome)
+        continue
+      }
+      let outcome: PluginPaletteFileOutcome
       try {
-        if (!hooks?.onPromptInput) {
-          outcome = { ok: false, code: 'ui_input_unavailable', message: 'Interactive input prompt is not available in this host' }
+        const request = suspended.request
+        const hook = request.kind === 'open'
+          ? (hooks?.openPaletteFile ?? hooks?.onPaletteFile)
+          : (hooks?.savePaletteFile ?? hooks?.onPaletteFile)
+        if (!hook) {
+          outcome = { ok: false, code: 'permission_denied', message: 'Sketch palette file access requires a host-owned file grant' }
         } else {
-          const response = await waitForPromptAbort(Promise.resolve(hooks.onPromptInput(suspendedPrompt)), hooks?.signal)
-          outcome = response.cancelled
-            ? { ok: false, code: 'user_cancelled', message: 'User cancelled input prompt' }
-            : { ok: true, value: response.value, ...(response.values ? { values: response.values } : {}) }
+          const response = await waitForPromptAbort(Promise.resolve(hook(request as never)), hooks?.signal)
+          outcome = normalizePaletteFileOutcome(request, response)
         }
       } catch (error) {
         outcome = {
           ok: false,
-          code: error instanceof PluginApiError ? error.code : 'prompt_failed',
+          code: error instanceof PluginApiError ? error.code : 'plugin_failed',
           message: (error instanceof Error ? error.message : String(error)).slice(0, 500),
         }
       }
       hooks?.signal?.throwIfAborted()
       if (hooks?.isModeCurrent && !hooks.isModeCurrent())
         throw new PluginApiError('editor_mode_changed', 'The editor mode changed before the plugin resumed')
-      resolvedPrompts.push(outcome)
+      resolvedPaletteFiles.push(outcome)
     }
   }
 
@@ -1076,6 +1143,9 @@ export class PluginController {
     if (message === 'interrupted' || message.endsWith('interrupted')) {
       this.signal?.throwIfAborted()
       if (this.interruptReason) return new PluginApiError('plugin_limit', this.interruptMessage())
+    }
+    if (this.sketchAdapter && /\b(?:expecting\b|syntaxerror\b|unexpected token|invalid syntax|unexpected end of input)/i.test(message)) {
+      return new PluginApiError('unsupported_api', `Sketch plugin script is not valid isolated JavaScript (CocoaScript or native syntax is unsupported): ${message}`)
     }
     return errorFromGuest(message)
   }

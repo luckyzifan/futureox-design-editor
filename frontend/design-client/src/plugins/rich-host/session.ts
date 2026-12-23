@@ -14,8 +14,9 @@ import { createPluginLayoutTracker } from './plugin-draft-layout'
 import { sketchTextFragments } from './sketch-text-fragments'
 import { readSketchBoundTextStyle, readSketchLegacyTextStyles } from './sketch-legacy-text-styles'
 import { readSketchSharedStyles } from './sketch-shared-styles'
-import { buildPluginPromptRequest, type PluginPromptRequest, type PluginPromptResult, type PluginPromptJob, type PluginSystemFontFace, type PluginSystemFonts, type PluginFontJob, type PluginExportJob, type PluginUiState, type PluginCodegenSection, type PluginCodegenOutput, type PluginCodegenTarget } from './session-jobs'
-export type { PluginPromptFormField, PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
+import { buildPluginPromptRequest, type PluginPromptRequest, type PluginPromptResult, type PluginPromptJob, type PluginSystemFontFace, type PluginSystemFonts, type PluginFontJob, type PluginExportJob, type PluginUiState, type PluginCodegenSection, type PluginCodegenOutput, type PluginCodegenTarget, type PluginPaletteFileOutcome } from './session-jobs'
+export type { PluginPromptFormField, PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget, PluginPaletteFileOpenRequest, PluginPaletteFileSaveRequest, PluginPaletteFileRequest, PluginPaletteFileOpenResult, PluginPaletteFileSaveResult, PluginPaletteFileResult, PluginPaletteFileOutcome } from './session-jobs'
+import { createSketchPaletteHostSupport } from './sketch-palette-host'
 import { requireSketchTextSpacing, sketchTextSpacing, sketchTextSpacingExtension, sketchTextSpacingStyle } from './sketch-text-spacing'
 import { rotationOf } from './figma-geometry'
 import { parameterValues, type PluginParameterValue } from './parameter-values'
@@ -153,6 +154,8 @@ export type PluginSessionOptions = {
   openExternal?: (url: string) => void | Promise<void>
   /** Host-internal recorded outcomes replayed synchronously for Sketch UI.getInputFromUser passes. */
   resolvedPrompts?: readonly PluginPromptOutcome[]
+  /** Host-internal recorded palette file grant outcomes replayed synchronously across suspended passes. */
+  resolvedPaletteFiles?: readonly PluginPaletteFileOutcome[]
   /** Optional host-owned synchronous process bridge for Sketch package resource executables. */
   runSketchCommand?: SketchProcessRunner
   /** Optional serializable Sketch action context for an action-launched command. */
@@ -247,6 +250,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const resolvedPrompts = options.resolvedPrompts ?? []
   let promptReplayCursor = 0
   let suspendedPrompt: PluginPromptRequest | null = null
+  const resolvedPaletteFiles = options.resolvedPaletteFiles ?? []
   let irreversibleSideEffect = false
   const timers = new Map<number, { due: number; period: number | null }>()
   const systemFonts = options.systemFonts
@@ -923,6 +927,33 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (result.status === 'committed') noteMutationCommitted(editor.committedEditReceipt(result))
     return result
   }
+  function changePaletteDocument<T>(label: string, change: (draft: DesignDocument) => T, returnValue = false): T | boolean {
+    let value!: T
+    const result = changeDocument(label, draft => {
+      try { value = change(draft) }
+      catch (error) {
+        if (error instanceof PluginApiError) throw new Error(`${error.code}: ${error.message}`)
+        throw error
+      }
+    })
+    if (result.status === 'rejected') {
+      const message = result.message || 'Sketch palette update failed'
+      const match = /^([a-z0-9_]+):\s*([\s\S]*)$/i.exec(message)
+      if (match) throw new PluginApiError(match[1], match[2] || message)
+      throw new PluginApiError('invalid_value', message)
+    }
+    return returnValue ? result.status === 'committed' : value
+  }
+  const sketchPaletteHost = createSketchPaletteHostSupport({
+    sketchCompatibility: options.sketchCompatibility === true,
+    resolvedPaletteFiles,
+    flushes: () => flushes,
+    irreversibleSideEffect: () => irreversibleSideEffect,
+    requireDesignWrite,
+    flushQueued,
+    changePaletteDocument,
+    stagedDocument: () => stagedView(false).document,
+  })
   function panelHeight(value: unknown) {
     const height = finite(value, 'height', 0, 10000)
     return height === 0 ? 0 : clampSize(height, 40, 800)
@@ -1137,7 +1168,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       modeAliases.clear(); pendingExpanded.clear(); flushedGroupPrecompensated.clear(); turnSelfLockedAdds.clear(); selfLockedIds.clear()
       listeners.clear(); runListening = false; codegenListening = false
       pluginStore = {}; pluginStoreDirty = false
-      suspendedPrompt = null; ui = null; uiShown = false
+      suspendedPrompt = null; sketchPaletteHost.release(); ui = null; uiShown = false
       codegenRefresh = false; pendingNotifications.length = 0
       permissions.length = 0
     },
@@ -1176,12 +1207,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     takeExportJobs: () => exportJobs.shift() ?? null,
     hasPromptJobs: () => promptJobs.length > 0,
     takePromptJob: () => promptJobs.shift() ?? null,
-    hasSuspendedPrompt: () => suspendedPrompt !== null,
+    hasSuspendedPrompt: () => suspendedPrompt !== null || sketchPaletteHost.hasSuspended(),
     takeSuspendedPrompt: () => {
       const request = suspendedPrompt
       suspendedPrompt = null
       return request
     },
+    takeSuspendedPaletteFile: () => sketchPaletteHost.takeSuspended(),
     limits: hostLimits, beginParameterSuggestion() { calls = 0 },
     base64EncodeBytes(bytes: Uint8Array): string {
       assertCallable()
@@ -1487,6 +1519,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!formatSketchDate) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         return formatSketchDate(body)
       }
+      const paletteHost = sketchPaletteHost.handle(op, body)
+      if (paletteHost.handled) return paletteHost.value
       const sketch = sketchHost.handle(op, body)
       if (sketch.handled) return sketch.value
       if (op === 'sketchSessionVariableGet' || op === 'sketchSessionVariableSet' || op === 'sketchSessionVariableDelete')

@@ -34,6 +34,32 @@ export type PluginPromptResult =
   | { cancelled: true }
   | { cancelled: false; value: string; values?: Record<string, string | number | boolean> }
 export type PluginPromptJob = { id: string; request: PluginPromptRequest }
+export type PluginPaletteFileOpenRequest = {
+  kind: 'open'
+  extension: 'sketchpalette'
+  maxBytes: number
+  acceptedExtensions: readonly ['sketchpalette']
+}
+export type PluginPaletteFileSaveRequest = {
+  kind: 'save'
+  extension: 'sketchpalette'
+  suggestedName: string
+  text: string
+  maxBytes: number
+  acceptedExtensions: readonly ['sketchpalette']
+}
+export type PluginPaletteFileRequest = PluginPaletteFileOpenRequest | PluginPaletteFileSaveRequest
+export type PluginPaletteFileOpenResult =
+  | { cancelled: true }
+  | { cancelled?: false; name: string; text: string }
+export type PluginPaletteFileSaveResult =
+  | { cancelled: true }
+  | { cancelled?: false; name: string }
+export type PluginPaletteFileResult = PluginPaletteFileOpenResult | PluginPaletteFileSaveResult
+export type PluginPaletteFileOutcome =
+  | { ok: true; cancelled: true }
+  | { ok: true; cancelled: false; name: string; text?: string }
+  | { ok: false; code: string; message: string }
 
 function clampPromptText(value: unknown, max: number): string {
   return typeof value === 'string' ? value.slice(0, max) : ''
