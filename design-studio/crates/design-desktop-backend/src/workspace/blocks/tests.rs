@@ -642,3 +642,529 @@ async fn schema_nine_stays_compatible_and_host_upgrade_adds_metadata_references(
     assert_eq!(upgraded.read(ID, None).await.unwrap().document, doc);
     upgraded.close().await;
 }
+
+fn structural_id(prefix: &str, n: u32) -> String {
+    format!("{prefix}-0000-4000-8000-{n:012}")
+}
+
+fn structural_node(id: &str, name: &str, width: f64) -> Value {
+    json!({
+        "id": id,
+        "kind": "rectangle",
+        "name": name,
+        "width": width,
+        "height": 12,
+        "extra": {"label": name, "constants": [-0.0, 1.5, true, null]}
+    })
+}
+
+fn structural_document(with_assets: bool) -> Value {
+    let mut doc = document();
+    doc["extensions"]["unknown"] = json!("x".repeat(THRESHOLD + 128 * 1024));
+    if !with_assets {
+        doc["fonts"] = json!({});
+    }
+    doc["name"] = json!("base name");
+    let mut nodes = serde_json::Map::new();
+    let mut children = Vec::new();
+    for n in 0..6u32 {
+        let id = structural_id("30000000", n);
+        children.push(json!(id));
+        nodes.insert(
+            id.clone(),
+            structural_node(&id, &format!("node-{n}"), 10.0 + n as f64),
+        );
+    }
+    doc["nodes"] = Value::Object(nodes);
+    doc["pages"][0]["children"] = json!(children);
+    doc
+}
+
+async fn revision_fingerprint(store: &WorkspaceStore, revision: i64) -> String {
+    let pool = store.sqlite().await;
+    let header: String = sqlx::query_scalar(
+        "SELECT CAST(encoding AS TEXT) || ':' || hash || ':' || coalesce(hex(snapshot),'')
+         FROM revisions WHERE revision=?",
+    )
+    .bind(revision)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let blocks: String = sqlx::query_scalar(
+        "SELECT coalesce(group_concat(digest || ':' || hex(payload),'|'),'')
+         FROM (SELECT digest,payload FROM snapshot_blocks ORDER BY digest)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let revision_blocks: String = sqlx::query_scalar(
+        "SELECT coalesce(group_concat(CAST(ordinal AS TEXT) || ':' || digest,'|'),'')
+         FROM (SELECT ordinal,digest FROM revision_blocks WHERE revision=? ORDER BY ordinal)",
+    )
+    .bind(revision)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let ranges: String = sqlx::query_scalar(
+        "SELECT coalesce(group_concat(
+            first_id || ':' || CAST(ordinal AS TEXT) || ':' || CAST(in_block AS TEXT) || ':'
+            || CAST(byte_count AS TEXT) || ':' || hex(asset_refs) || ':' || proof,'|'),'')
+         FROM (SELECT * FROM revision_node_ranges WHERE revision=? ORDER BY first_id)",
+    )
+    .bind(revision)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    format!("{header}\n{blocks}\n{revision_blocks}\n{ranges}")
+}
+
+fn node_keys(document: &Value) -> Vec<String> {
+    document["nodes"]
+        .as_object()
+        .map(|nodes| nodes.keys().take(16).cloned().collect())
+        .unwrap_or_default()
+}
+
+async fn assert_same_revision(
+    warm: &WorkspaceStore,
+    cold: &WorkspaceStore,
+    id: &str,
+    revision: i64,
+    document: &Value,
+) {
+    assert_eq!(
+        revision_fingerprint(warm, revision).await,
+        revision_fingerprint(cold, revision).await
+    );
+    let warm_read = warm.read(id, Some(revision)).await.unwrap();
+    let cold_read = cold.read(id, Some(revision)).await.unwrap();
+    assert_eq!(warm_read.document, cold_read.document);
+    assert_eq!(&warm_read.document, document);
+    let keys = node_keys(document);
+    if !keys.is_empty() {
+        let warm_nodes = warm.read_nodes(id, revision, keys.clone()).await.unwrap();
+        let cold_nodes = cold.read_nodes(id, revision, keys).await.unwrap();
+        assert_eq!(warm_nodes["nodes"], cold_nodes["nodes"]);
+        assert_eq!(warm_nodes["nodes"], document["nodes"]);
+    }
+}
+
+async fn commit_pair(
+    warm: &WorkspaceStore,
+    cold: &WorkspaceStore,
+    id: &str,
+    expected: i64,
+    tag: &str,
+    mut payload: Value,
+    document: &mut Value,
+    expected_structural: Option<bool>,
+) -> crate::workspace::Entry {
+    let mut next = document.clone();
+    let mut applied: crate::workspace::WorkspaceDelta =
+        serde_json::from_value(payload.clone()).unwrap();
+    applied.apply(&mut next).unwrap();
+    let children: Vec<String> = next["nodes"]
+        .as_object()
+        .map(|nodes| nodes.keys().cloned().collect())
+        .unwrap_or_default();
+    next["pages"][0]["children"] = json!(children);
+    if next["pages"] != document["pages"] {
+        payload["pages"] = next["pages"].clone();
+    } else if let Some(object) = payload.as_object_mut() {
+        object.remove("pages");
+    }
+    *document = next;
+    cold.delta_head.lock().await.clear();
+    let warm_entry = warm
+        .commit_delta(
+            id,
+            expected,
+            tag,
+            serde_json::from_value(payload.clone()).unwrap(),
+        )
+        .await
+        .unwrap();
+    let cold_entry = cold
+        .commit_delta(id, expected, tag, serde_json::from_value(payload).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(warm_entry.id, cold_entry.id);
+    assert_eq!(warm_entry.revision, cold_entry.revision);
+    assert_eq!(warm_entry.hash, cold_entry.hash);
+    assert_eq!(warm_entry.name, cold_entry.name);
+    assert_eq!(warm_entry.hash, crate::document_digest(document).unwrap());
+    if let Some(expected) = expected_structural {
+        let cache = warm.delta_head.lock().await;
+        match cache
+            .entries
+            .iter()
+            .find(|slot| slot.id == id)
+            .and_then(|slot| slot.head.encoding.as_ref())
+        {
+            Some(cache) => assert_eq!(cache.last_structural, expected, "{tag}"),
+            None => assert!(!expected, "expected cached encoding for {tag}"),
+        }
+    }
+    assert_same_revision(warm, cold, id, warm_entry.revision, document).await;
+    warm_entry
+}
+
+#[tokio::test]
+async fn structural_deltas_match_cold_path_bytes_layout_and_read_nodes() {
+    let warm_fixture = Fixture::new();
+    let cold_fixture = Fixture::new();
+    let warm = warm_fixture.open().await;
+    let cold = cold_fixture.open().await;
+    let mut document = structural_document(false);
+    let initial = warm.commit(&document, None, "struct-init").await.unwrap();
+    cold.commit(&document, None, "struct-init").await.unwrap();
+    let mut revision = initial.revision;
+
+    // Seed a warm cached head with a non-structural variable-length edit.
+    let seed = json!({"name": "seed name 变长", "nodes": {}});
+    let entry = commit_pair(
+        &warm,
+        &cold,
+        ID,
+        revision,
+        "struct-seed",
+        seed,
+        &mut document,
+        Some(false),
+    )
+    .await;
+    revision = entry.revision;
+
+    let first = structural_id("10000000", 1);
+    let middle = structural_id("35000000", 1);
+    let last = structural_id("90000000", 1);
+    let later = structural_id("95000000", 1);
+    let cases = vec![
+        // Insert before first row.
+        json!({"nodes": {}, "upsertedNodes": {(first.clone()): structural_node(&first, "inserted first", 1.25)}}),
+        // Insert between rows.
+        json!({"nodes": {}, "upsertedNodes": {(middle.clone()): structural_node(&middle, "inserted middle 中文", 2.5)}}),
+        // Insert after last row.
+        json!({"nodes": {}, "upsertedNodes": {(last.clone()): structural_node(&last, "inserted last", 3.75)}}),
+        // Insert two adjacent keys at once, one before and one after.
+        json!({"nodes": {}, "upsertedNodes": {
+            (structural_id("08000000", 1)): structural_node(&structural_id("08000000", 1), "start pair", 4.0),
+            (later.clone()): structural_node(&later, "end pair", 5.0)
+        }}),
+        // Replace an existing row with a larger value.
+        json!({"nodes": {}, "upsertedNodes": {(middle.clone()): structural_node(&middle, "replaced longer value with unicode 长", 6.5)}}),
+        // Delete first row and replace another at the same time.
+        json!({"deletedNodes": [first.clone()], "nodes": {}, "upsertedNodes": {(last.clone()): structural_node(&last, "short", 7.0)}}),
+        // Delete a middle row.
+        json!({"deletedNodes": [middle.clone()], "nodes": {}}),
+        // Delete the last two rows with one operation (adjacent tail deletion).
+        json!({"deletedNodes": [last.clone(), later.clone()], "nodes": {}}),
+        // Upsert plus partial node deltas on the same id: final document value wins.
+        json!({"nodes": {(structural_id("30000000", 1)): {"name": "delta appended after upsert", "width": 9.25}}, "upsertedNodes": {
+            (structural_id("30000000", 1)): structural_node(&structural_id("30000000", 1), "upsert base", 8.0)
+        }}),
+        // Scalar and page changes mixed with a variable-length node edit.
+        json!({
+            "name": "mixed scalar",
+            "pages": [{"id": "10000000-0000-4000-8000-000000000002", "name": "page renamed longer", "background": "#ffffff", "children": []}],
+            "nodes": {(structural_id("30000000", 2)): {"name": "node batch 变长", "height": 22.5}},
+            "deletedNodes": [structural_id("30000000", 0)],
+            "upsertedNodes": {(structural_id("40000000", 2)): structural_node(&structural_id("40000000", 2), "insert alongside delete", 10.5)}
+        }),
+        // Replace via delete then upsert of the same row.
+        json!({
+            "nodes": {},
+            "deletedNodes": [structural_id("30000000", 3)],
+            "upsertedNodes": {(structural_id("30000000", 3)): structural_node(&structural_id("30000000", 3), "resurrected value 雪", 11.5)}
+        }),
+        // Multiple adjacent insertions in the same middle gap and after the
+        // tail, combined with a middle deletion.
+        json!({
+            "nodes": {},
+            "deletedNodes": [structural_id("30000000", 2)],
+            "upsertedNodes": {
+                (structural_id("31000000", 1)): structural_node(&structural_id("31000000", 1), "middle pair one", 13.0),
+                (structural_id("31000000", 2)): structural_node(&structural_id("31000000", 2), "middle pair two", 14.0),
+                (structural_id("99000000", 1)): structural_node(&structural_id("99000000", 1), "tail pair one", 15.0),
+                (structural_id("99000000", 2)): structural_node(&structural_id("99000000", 2), "tail pair two", 16.0)
+            }
+        }),
+        // Identical upsert leaves canonical bytes unchanged.
+        json!({"nodes": {}, "upsertedNodes": {(structural_id("30000000", 4)): document["nodes"][structural_id("30000000", 4)].clone()}}),
+    ];
+    for (index, case) in cases.into_iter().enumerate() {
+        let entry = commit_pair(
+            &warm,
+            &cold,
+            ID,
+            revision,
+            &format!("struct-case-{index}"),
+            case,
+            &mut document,
+            Some(true),
+        )
+        .await;
+        revision = entry.revision;
+    }
+
+    // Delete every remaining node so the nodes object becomes empty, then
+    // insert into the empty object through the structural cache path.
+    let remaining: Vec<String> = document["nodes"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert!(!remaining.is_empty());
+    let entry = commit_pair(
+        &warm,
+        &cold,
+        ID,
+        revision,
+        "struct-delete-all",
+        json!({"nodes": {}, "deletedNodes": remaining}),
+        &mut document,
+        Some(true),
+    )
+    .await;
+    revision = entry.revision;
+    assert!(document["nodes"].as_object().unwrap().is_empty());
+    let fresh = structural_id("50000000", 7);
+    let entry = commit_pair(
+        &warm,
+        &cold,
+        ID,
+        revision,
+        "struct-insert-empty",
+        json!({"nodes": {}, "upsertedNodes": {(fresh.clone()): structural_node(&fresh, "first in empty", 12.5)}}),
+        &mut document,
+        Some(true),
+    )
+    .await;
+    revision = entry.revision;
+
+    // Reopen the warm store and confirm exact recovered bytes and point reads.
+    warm.close().await;
+    let reopened = warm_fixture.open().await;
+    assert_same_revision(&reopened, &cold, ID, revision, &document).await;
+    reopened.close().await;
+    cold.close().await;
+}
+
+#[tokio::test]
+async fn structural_deltas_with_resources_or_unsupported_ids_fall_back_to_cold() {
+    for with_assets in [true, false] {
+        let warm_fixture = Fixture::new();
+        let cold_fixture = Fixture::new();
+        let warm = warm_fixture.open().await;
+        let cold = cold_fixture.open().await;
+        let mut document = structural_document(with_assets);
+        let initial = warm.commit(&document, None, "fallback-init").await.unwrap();
+        cold.commit(&document, None, "fallback-init").await.unwrap();
+        let mut revision = initial.revision;
+        let entry = commit_pair(
+            &warm,
+            &cold,
+            ID,
+            revision,
+            "fallback-seed",
+            json!({"name": "fallback seed", "nodes": {}}),
+            &mut document,
+            Some(false),
+        )
+        .await;
+        revision = entry.revision;
+
+        if with_assets {
+            let inserted = structural_id("45000000", 1);
+            let entry = commit_pair(
+                &warm,
+                &cold,
+                ID,
+                revision,
+                "fallback-assets",
+                json!({"nodes": {}, "upsertedNodes": {(inserted.clone()): structural_node(&inserted, "with assets fallback", 1.0)}}),
+                &mut document,
+                Some(false),
+            )
+            .await;
+            revision = entry.revision;
+        } else {
+            // A node that introduces a resource path must fall back so asset
+            // extraction and public/private bytes stay exact.
+            let mut png_bytes = Vec::new();
+            {
+                let mut encoder = png::Encoder::new(&mut png_bytes, 32, 32);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                let mut writer = encoder.write_header().unwrap();
+                let mut pixels = vec![0u8; 32 * 32 * 4];
+                for (index, byte) in pixels.iter_mut().enumerate() {
+                    *byte = (index % 251) as u8;
+                }
+                writer.write_image_data(&pixels).unwrap();
+            }
+            use base64::Engine as _;
+            let image = format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png_bytes)
+            );
+            let inserted = structural_id("45000000", 1);
+            let mut node = structural_node(&inserted, "image node", 20.0);
+            node["fills"] = json!([{"kind": "image", "color": "#000000", "image": image}]);
+            let entry = commit_pair(
+                &warm,
+                &cold,
+                ID,
+                revision,
+                "fallback-new-resource",
+                json!({"nodes": {}, "upsertedNodes": {(inserted.clone()): node}}),
+                &mut document,
+                Some(false),
+            )
+            .await;
+            revision = entry.revision;
+
+            // A shorter valid node id cannot be stored in the fixed cached row
+            // key layout and must take the cold path without changing results.
+            let short = "fig-1-2";
+            let entry = commit_pair(
+                &warm,
+                &cold,
+                ID,
+                revision,
+                "fallback-short-id",
+                json!({"nodes": {}, "upsertedNodes": {(short): structural_node(short, "short id", 2.0)}}),
+                &mut document,
+                Some(false),
+            )
+            .await;
+            revision = entry.revision;
+        }
+        warm.close().await;
+        cold.close().await;
+        drop((warm_fixture, cold_fixture));
+        let _ = revision;
+    }
+}
+
+#[tokio::test]
+async fn randomized_structural_and_variable_edits_match_cold_bytes_and_digest() {
+    let warm_fixture = Fixture::new();
+    let cold_fixture = Fixture::new();
+    let warm = warm_fixture.open().await;
+    let cold = cold_fixture.open().await;
+    let mut document = structural_document(false);
+    let initial = warm.commit(&document, None, "random-init").await.unwrap();
+    cold.commit(&document, None, "random-init").await.unwrap();
+    let mut revision = initial.revision;
+    let mut state = 0x1357_9bdf_u32;
+    let mut next = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state
+    };
+    for step in 0..24usize {
+        let keys: Vec<String> = document["nodes"]
+            .as_object()
+            .map(|nodes| nodes.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut payload = serde_json::Map::new();
+        let mode = next() % 5;
+        match mode {
+            0 => {
+                // Batch of variable-length partial node edits.
+                let mut deltas = serde_json::Map::new();
+                let count = if keys.is_empty() {
+                    0
+                } else {
+                    ((next() % 4) + 1) as usize
+                };
+                for _ in 0..count {
+                    let key = &keys[(next() as usize) % keys.len()];
+                    let repeat = ((next() % 12) + 1) as usize;
+                    let name = format!(
+                        "batch-{step}-{}",
+                        "变".repeat(repeat % 5) + &"x".repeat(repeat)
+                    );
+                    let width = f64::from(next() % 1000) / 10.0;
+                    deltas.insert(key.to_string(), json!({"name": name, "width": width}));
+                }
+                payload.insert("nodes".into(), Value::Object(deltas));
+            }
+            1 => {
+                // Upsert a new row, sometimes combined with a deletion.
+                let id = structural_id("60000000", next());
+                let name = format!("insert-{step}-{}", "y".repeat((next() % 30) as usize));
+                let mut upserted = serde_json::Map::new();
+                upserted.insert(
+                    id.clone(),
+                    structural_node(&id, &name, f64::from(next() % 300) / 4.0),
+                );
+                payload.insert("upsertedNodes".into(), Value::Object(upserted));
+                if keys.len() > 1 && next() % 2 == 0 {
+                    let victim = &keys[(next() as usize) % keys.len()];
+                    payload.insert("deletedNodes".into(), json!([victim]));
+                }
+                payload.insert("nodes".into(), Value::Object(serde_json::Map::new()));
+            }
+            2 if !keys.is_empty() => {
+                // Replace or delete/reinsert an existing row.
+                let victim = keys[(next() as usize) % keys.len()].clone();
+                let name = format!("replace-{step}-{}", "z".repeat((next() % 40) as usize));
+                let mut upserted = serde_json::Map::new();
+                upserted.insert(victim.clone(), structural_node(&victim, &name, 42.5));
+                payload.insert("upsertedNodes".into(), Value::Object(upserted));
+                if next() % 2 == 0 {
+                    payload.insert("deletedNodes".into(), json!([victim]));
+                }
+                payload.insert("nodes".into(), Value::Object(serde_json::Map::new()));
+            }
+            3 if keys.len() > 1 => {
+                // Delete a row, occasionally with a scalar edit.
+                let victim = keys[(next() as usize) % keys.len()].clone();
+                payload.insert("deletedNodes".into(), json!([victim]));
+                payload.insert("nodes".into(), Value::Object(serde_json::Map::new()));
+                if next() % 3 == 0 {
+                    payload.insert(
+                        "name".into(),
+                        json!(format!(
+                            "random name {step} {}",
+                            "变".repeat((next() % 4) as usize)
+                        )),
+                    );
+                }
+            }
+            _ => {
+                // Partial node edit plus scalar edit.
+                let mut deltas = serde_json::Map::new();
+                if !keys.is_empty() {
+                    let key = &keys[(next() as usize) % keys.len()];
+                    deltas.insert(
+                        key.to_string(),
+                        json!({"name": format!("mixed-{step}-{}", "w".repeat((next() % 20) as usize)), "opacity": 0.5, "visible": next() % 2 == 0}),
+                    );
+                }
+                payload.insert("nodes".into(), Value::Object(deltas));
+                payload.insert("name".into(), json!(format!("scalar-{step}")));
+            }
+        }
+        let payload = Value::Object(payload);
+        let entry = commit_pair(
+            &warm,
+            &cold,
+            ID,
+            revision,
+            &format!("random-{step}"),
+            payload,
+            &mut document,
+            None,
+        )
+        .await;
+        revision = entry.revision;
+    }
+    warm.close().await;
+    let reopened = warm_fixture.open().await;
+    assert_same_revision(&reopened, &cold, ID, revision, &document).await;
+    reopened.close().await;
+    cold.close().await;
+}

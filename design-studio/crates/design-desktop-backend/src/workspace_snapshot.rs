@@ -2,11 +2,13 @@
 //! interpreted only at schema-known asset leaves, never in arbitrary user text.
 use crate::digest_hex;
 use crate::{BackendError, Result, bounded_json, document_byte_limit, exact_json_value_len};
+use futureox_design_kernel::native_accel::Sha256Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Row, SqliteConnection};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 
 pub fn snapshot_byte_limit() -> usize {
     document_byte_limit().saturating_add(64 * 1024)
@@ -346,18 +348,129 @@ pub fn encode_owned_with_known(
     Ok(Encoded { bytes, assets })
 }
 
+pub(crate) const CHECKPOINT_STRIDE: usize = 256 * 1024;
+pub(crate) type Checkpoints = Vec<Sha256Stream>;
+
+/// Digest bytes and retain the prefix hashing states at every complete
+/// checkpoint stride, matching Cache::refresh's page boundaries.
+pub(crate) fn hash_with_checkpoints(bytes: &[u8]) -> (String, Checkpoints) {
+    let mut hasher = Sha256Stream::new();
+    let mut checkpoints = Vec::with_capacity(bytes.len() / CHECKPOINT_STRIDE);
+    for chunk in bytes.chunks(CHECKPOINT_STRIDE) {
+        hasher.update(chunk);
+        if chunk.len() == CHECKPOINT_STRIDE {
+            checkpoints.push(hasher.clone());
+        }
+    }
+    (digest_hex(&hasher.finalize()[..]), checkpoints)
+}
+
+struct PlainFrameWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+    embedded_limit: usize,
+    embedded_start: usize,
+    exceeded: bool,
+    hasher: Sha256Stream,
+    hashed: usize,
+    checkpoints: Checkpoints,
+}
+impl Write for PlainFrameWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() > self.limit.saturating_sub(self.bytes.len())
+            || buf.len()
+                > self
+                    .embedded_limit
+                    .saturating_sub(self.bytes.len() - self.embedded_start)
+        {
+            self.exceeded = true;
+            return Err(std::io::Error::other("JSON byte limit exceeded"));
+        }
+        if self.bytes.capacity().saturating_sub(self.bytes.len()) < buf.len() {
+            let target_extra = self.bytes.len().max(16 * 1024).max(buf.len());
+            let clamped_extra = target_extra.min(self.limit.saturating_sub(self.bytes.len()));
+            self.bytes
+                .try_reserve(clamped_extra)
+                .map_err(|_| std::io::Error::other("Document allocation failed"))?;
+        }
+        self.bytes.extend_from_slice(buf);
+        let mut remaining = buf;
+        while !remaining.is_empty() {
+            let room = CHECKPOINT_STRIDE - (self.hashed % CHECKPOINT_STRIDE);
+            let take = room.min(remaining.len());
+            self.hasher.update(&remaining[..take]);
+            self.hashed += take;
+            if self.hashed % CHECKPOINT_STRIDE == 0 {
+                self.checkpoints.push(self.hasher.clone());
+            }
+            remaining = &remaining[take..];
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// One-pass snapshot encoding for documents without extractable resources:
 /// the canonical document JSON is written exactly once inside the envelope,
-/// and its digest is computed from those same embedded bytes.
-pub(crate) fn encode_plain_with_digest(document: &Value) -> Result<(Encoded, String, usize)> {
-    let (bytes, digest, embedded_len) = crate::bounded_json_framed_with_hash(
-        b"{\"format\":\"forma-workspace-snapshot\",\"version\":2,\"document\":",
-        document,
-        b",\"resources\":[]}",
-        document_byte_limit(),
-        snapshot_byte_limit(),
-        futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
-    )?;
+/// and its digest plus checkpoint states are computed from those same embedded
+/// bytes.
+pub(crate) fn encode_plain_with_digest(
+    document: &Value,
+) -> Result<(Encoded, String, usize, Checkpoints)> {
+    let prefix = b"{\"format\":\"forma-workspace-snapshot\",\"version\":2,\"document\":";
+    let suffix = b",\"resources\":[]}";
+    let limit = snapshot_byte_limit();
+    let embedded_limit = document_byte_limit();
+    let code = futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE;
+    if prefix.len() > limit {
+        return Err(BackendError::new(code, "JSON byte limit exceeded"));
+    }
+    let mut bytes = Vec::with_capacity(prefix.len().min(limit));
+    bytes.extend_from_slice(prefix);
+    let embedded_start = bytes.len();
+    let mut writer = PlainFrameWriter {
+        bytes,
+        limit,
+        embedded_limit,
+        embedded_start,
+        exceeded: false,
+        hasher: Sha256Stream::new(),
+        hashed: 0,
+        checkpoints: Vec::new(),
+    };
+    let ser_res = {
+        let mut buffered = std::io::BufWriter::with_capacity(16 * 1024, &mut writer);
+        serde_json::to_writer(&mut buffered, document)
+            .map_err(std::io::Error::other)
+            .and_then(|()| buffered.flush())
+    };
+    if let Err(error) = ser_res {
+        return Err(BackendError::new(
+            if writer.exceeded {
+                code
+            } else {
+                "INVALID_DOCUMENT"
+            },
+            error.to_string(),
+        ));
+    }
+    let embedded_len = writer.bytes.len() - embedded_start;
+    if embedded_len > embedded_limit {
+        return Err(BackendError::new(code, "JSON byte limit exceeded"));
+    }
+    if suffix.len() > limit.saturating_sub(writer.bytes.len()) {
+        return Err(BackendError::new(code, "JSON byte limit exceeded"));
+    }
+    writer.bytes.extend_from_slice(suffix);
+    let PlainFrameWriter {
+        bytes,
+        hasher,
+        checkpoints,
+        ..
+    } = writer;
+    let digest = digest_hex(&hasher.finalize()[..]);
     crate::validate_document(document)?;
     Ok((
         Encoded {
@@ -366,6 +479,7 @@ pub(crate) fn encode_plain_with_digest(document: &Value) -> Result<(Encoded, Str
         },
         digest,
         embedded_len,
+        checkpoints,
     ))
 }
 
@@ -849,18 +963,70 @@ mod tests {
             )
             .unwrap()
             .0;
-            let (encoded, digest, embedded_len) = encode_plain_with_digest(&document).unwrap();
+            let (encoded, digest, embedded_len, checkpoints) =
+                encode_plain_with_digest(&document).unwrap();
             assert_eq!(encoded.bytes, expected.bytes);
             assert!(encoded.assets.is_empty());
             let (expected_len, expected_digest) =
                 crate::document_digest_and_bytes(&document).unwrap();
             assert_eq!(embedded_len, expected_len);
             assert_eq!(digest, expected_digest);
+            assert_eq!(checkpoints.len(), embedded_len / CHECKPOINT_STRIDE);
+            let prefix = b"{\"format\":\"forma-workspace-snapshot\",\"version\":2,\"document\":";
+            let body = &encoded.bytes[prefix.len()..prefix.len() + embedded_len];
+            let (streamed_digest, streamed_checkpoints) = hash_with_checkpoints(body);
+            assert_eq!(streamed_digest, digest);
+            assert_eq!(streamed_checkpoints.len(), checkpoints.len());
         }
         let with_image = serde_json::json!({
             "nodes": {"a": {"fills": [{"image": "data:image/png;base64,AAAA"}]}}
         });
         assert!(!resource_paths(&with_image).is_empty());
+    }
+
+    #[test]
+    fn streaming_plain_frame_matches_legacy_helper_and_prefix_checkpoints() {
+        let document = serde_json::json!({
+            "schemaVersion": 6,
+            "id": "20000000-0000-0000-0000-000000000001",
+            "name": "checkpointed",
+            "pages": [{
+                "id": "20000000-0000-0000-0000-000000000002",
+                "name": "Page",
+                "background": "#ffffff",
+                "children": []
+            }],
+            "nodes": {},
+            "extensions": {"unknown": "x".repeat(2 * CHECKPOINT_STRIDE + 33)}
+        });
+        assert!(resource_paths(&document).is_empty());
+        let (encoded, digest, embedded_len, checkpoints) =
+            encode_plain_with_digest(&document).unwrap();
+        let prefix = b"{\"format\":\"forma-workspace-snapshot\",\"version\":2,\"document\":";
+        let suffix = b",\"resources\":[]}";
+        let (legacy_bytes, legacy_digest, legacy_len) = crate::bounded_json_framed_with_hash(
+            prefix,
+            &document,
+            suffix,
+            document_byte_limit(),
+            snapshot_byte_limit(),
+            futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+        )
+        .unwrap();
+        assert_eq!(encoded.bytes, legacy_bytes);
+        assert_eq!(digest, legacy_digest);
+        assert_eq!(embedded_len, legacy_len);
+        assert_eq!(checkpoints.len(), embedded_len / CHECKPOINT_STRIDE);
+        assert!(checkpoints.len() >= 2);
+        let body = &encoded.bytes[prefix.len()..prefix.len() + embedded_len];
+        assert_eq!(hash_with_checkpoints(body).0, digest);
+        for (index, checkpoint) in checkpoints.iter().enumerate() {
+            let end = (index + 1) * CHECKPOINT_STRIDE;
+            assert_eq!(
+                digest_hex(&checkpoint.clone().finalize()[..]),
+                crate::hash(&body[..end])
+            );
+        }
     }
 
     #[test]

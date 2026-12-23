@@ -1,12 +1,14 @@
 #[cfg(test)]
 use super::lifetime_tests;
 use super::{AssetKind, BTreeMap, BTreeSet, Result, Value, blocks, invalid};
+use crate::workspace_snapshot::Checkpoints;
 
 pub(super) struct StagedRevision {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) digest: String,
     pub(super) snapshot: blocks::Snapshot,
+    pub(super) checkpoints: Checkpoints,
 }
 impl StagedRevision {
     pub(super) fn new(schema: i64, document: &Value, digest: String) -> Result<Self> {
@@ -26,6 +28,7 @@ impl StagedRevision {
                 schema,
                 crate::workspace_snapshot::encode(document)?,
             ),
+            checkpoints: Checkpoints::new(),
         })
     }
     pub(super) fn from_owned(schema: i64, document: Value, digest: String) -> Result<Self> {
@@ -51,6 +54,7 @@ impl StagedRevision {
                     |_| false,
                 )?,
             ),
+            checkpoints: Checkpoints::new(),
         })
     }
     pub(super) fn from_in_place_with_known(
@@ -91,6 +95,7 @@ impl StagedRevision {
                 name,
                 digest,
                 snapshot: blocks::Snapshot::encode(schema, snapshot),
+                checkpoints: Checkpoints::new(),
             },
             next_pointers,
         ))

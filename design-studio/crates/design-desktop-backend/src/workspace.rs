@@ -1801,6 +1801,7 @@ impl WorkspaceStore {
             name,
             digest,
             snapshot: encoded,
+            checkpoints: _,
         } = staged;
         let (id, name) = (id.as_str(), name.as_str());
         let revision = expected
@@ -2072,7 +2073,7 @@ impl WorkspaceStore {
             delta.apply(&mut base.document)?;
             let (staged, doc_bytes, next_pointers) = if let Some(cache) = encoding
                 .as_mut()
-                .filter(|cache| cache.handles(&base.entry, &delta))
+                .filter(|cache| cache.handles(&base.entry, &delta, &base.document))
             {
                 let (staged, size) =
                     cache.apply(schema, &base.document, &delta, &pointer_assets)?;
