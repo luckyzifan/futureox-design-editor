@@ -20,8 +20,9 @@ import {
   toggleSketchMaxRadius,
 } from './canvas-material-handles'
 import { shapeParameters, type Drag, type GradientStopKeyboardTarget } from './canvas-types'
+import { concentricParentRadius } from './concentric-parent'
 import type { Editor, EditorState } from './engine'
-import { apply, inverse, matrixString, regularShapeCountHandlePoint } from './geometry'
+import { apply, inverse, matrixString, regularShapeCountHandlePoint, type ParentMap } from './geometry'
 import { gradientCanvasEditing, selectGradientCanvasMeshPoint, selectGradientCanvasStop, type gradientCanvasEdit } from './gradient-canvas-edit'
 import { reconcilePaintRowBindings } from './paint-row-clipboard'
 import { meshPointToLocal } from './mesh-gradient'
@@ -48,24 +49,6 @@ function rotatedCursor(axis: 'x' | 'y', matrix: Matrix): string {
   if (angle < 67.5) return 'nwse-resize'
   if (angle < 112.5) return 'ns-resize'
   return 'nesw-resize'
-}
-
-function concentricParentRadius(doc: DesignDocument, id: string): number | undefined {
-  const node = doc.nodes[id]
-  if (!node) return undefined
-  let parent = doc.pages.find(page => page.children.includes(id))
-  if (!parent) {
-    for (const candidate of Object.values(doc.nodes)) {
-      if (candidate.children.includes(id)) {
-        parent = candidate as unknown as typeof parent
-        break
-      }
-    }
-  }
-  if (!parent || typeof (parent as unknown as DesignNode).kind !== 'string') return 0
-  const p = parent as unknown as DesignNode
-  if (p.kind === 'section' || p.instance) return 0
-  return Math.max(0, p.radii?.[0] ?? p.cornerRadius ?? 0)
 }
 
 export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndShapeHandlesSvg({
@@ -123,8 +106,11 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
   world: (event: { clientX: number; clientY: number }) => Point
   onStartParameter: (e: React.PointerEvent, handle: number | undefined, nodeId: string) => void
 }) {
+  // One parent index per render, however many layers draw the guide; the editor
+  // keeps it with the published snapshot.
+  let chromeParents: ParentMap | undefined
   const concentricReference = (entry: { id: string; matrix: Matrix }, node: DesignNode, keyPrefix = '') => {
-    const radius = Math.min(concentricParentRadius(chromeDocument, node.id) ?? 0, Math.min(node.width, node.height) / 2)
+    const radius = Math.min(concentricParentRadius(chromeDocument, node.id, chromeParents ??= editor.parentMap(chromeDocument)) ?? 0, Math.min(node.width, node.height) / 2)
     return <g key={`${keyPrefix}concentric-parent-reference-${node.id}`} data-testid="concentric-parent-reference" data-node-id={node.id} data-parent-radius={radius}
       transform={matrixString(entry.matrix)}>
       <rect x={0} y={0} width={Math.max(1, node.width)} height={Math.max(1, node.height)}
