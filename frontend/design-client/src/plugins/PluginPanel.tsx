@@ -24,6 +24,7 @@ import { openPlugin, openPluginParameterDiscovery, type PluginController } from 
 import { desktopSystemFontRead } from './rich-host/system-font-source'
 import type { PluginCodegenOutput, PluginPromptRequest, PluginPromptResult } from './rich-host/session'
 import { buildSketchPluginBundle, isSketchPluginManifest, parseSketchManifest } from './rich-host/sketch-plugin'
+import { SketchScriptCaseRepairRequiredError, type SketchScriptCaseRepair } from './rich-host/sketch-script-case-repair'
 import { createSketchSelectionListener, type SketchSelectionListener } from './rich-host/sketch-selection-listener'
 import { isNativePluginManifest, parseNativePluginManifest, type NativePluginManifest } from './rich-host/native-plugin'
 import { readNativeDocument, writeNativeDocument } from './native-plugin-rpc'
@@ -131,10 +132,17 @@ const copy = {
     catalogInstalling: (name: string) => `正在安装 ${name}…`,
     catalogInstallSuccess: (name: string) => `已安装插件：${name}`,
     folderInstalled: (name: string) => `已安装插件：${name}`,
+    sketchCaseRepairTitle: '修复 Sketch 脚本路径大小写',
+    sketchCaseRepairPrompt: '此 Sketch 插件清单中的脚本路径大小写与包内文件不一致。确认后将仅在导入的内存副本或安装副本中修正这些路径，原始插件包不会被修改。',
+    sketchCaseRepairPromptDesktop: '此 Sketch 插件清单中的脚本路径大小写与包内文件不一致。确认修复并重新选择同一个插件包后，将导入修正副本，原始插件包不会被修改。',
+    sketchCaseRepairConfirm: '确认修复并导入',
+    sketchCaseRepairMappings: '将修正的脚本路径',
     folderErrors: {
       invalid: '所选文件夹不是有效的插件，未安装插件，已有插件保持不变。',
       limit: '已达到本机插件数量上限，请先移除插件后再加载。',
       failed: '安装本机插件失败，已有插件保持不变。',
+      sketchCaseRepair: 'Sketch 插件清单中的脚本路径大小写与包内文件不一致。确认修复后将导入修正副本，原始插件包不会被修改。',
+      sketchCaseAmbiguous: 'Sketch 插件包含仅大小写不同的歧义脚本路径，已拒绝导入。',
     },
     catalogPage: '打开页面',
     catalogErrors: {
@@ -257,10 +265,17 @@ const copy = {
     catalogInstalling: (name: string) => `Installing ${name}…`,
     catalogInstallSuccess: (name: string) => `Installed plugin: ${name}`,
     folderInstalled: (name: string) => `Installed plugin: ${name}`,
+    sketchCaseRepairTitle: 'Repair Sketch script path case',
+    sketchCaseRepairPrompt: 'This Sketch plugin manifest declares script paths whose letter case differs from the package files. Confirming repairs only the imported in-memory or installed copy; the original package is not modified.',
+    sketchCaseRepairPromptDesktop: 'This Sketch plugin manifest declares script paths whose letter case differs from the package files. Confirm repair and choose the same package again to import a corrected copy; the original package is not modified.',
+    sketchCaseRepairConfirm: 'Confirm repair and import',
+    sketchCaseRepairMappings: 'Script paths to repair',
     folderErrors: {
       invalid: 'The selected folder is not a valid plugin. No plugin was installed and existing plugins were kept.',
       limit: 'The local plugin limit has been reached. Remove a plugin before loading another.',
       failed: 'Could not install the local plugin. Existing plugins were kept.',
+      sketchCaseRepair: 'The Sketch plugin manifest has case-mismatched script paths. Confirm repair to import a corrected copy; the original package is not modified.',
+      sketchCaseAmbiguous: 'The Sketch plugin contains ambiguous script paths that differ only by letter case. Import was refused.',
     },
     catalogPage: 'Page',
     catalogErrors: {
@@ -322,6 +337,8 @@ const FOLDER_INSTALL_ERROR_COPY: Record<string, keyof typeof copy.en.folderError
   PLUGIN_INSTALL_INVALID: 'invalid',
   PLUGIN_INSTALL_LIMIT: 'limit',
   PLUGIN_INSTALL_FAILED: 'failed',
+  PLUGIN_INSTALL_SKETCH_CASE_REPAIR: 'sketchCaseRepair',
+  PLUGIN_INSTALL_SKETCH_CASE_AMBIGUOUS: 'sketchCaseAmbiguous',
 }
 
 const REMOVE_ERROR_COPY: Record<string, keyof typeof copy.en.removeErrors> = {
@@ -496,6 +513,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   panelOpen.current = open
   useEffect(() => { if (!open) setSketchContinuation(null) }, [open])
   const [warnings, setWarnings] = useState<string[]>([])
+  const [sketchCaseRepair, setSketchCaseRepair] = useState<
+    | { kind: 'archive'; bytes: Uint8Array; repairs: readonly SketchScriptCaseRepair[] }
+    | { kind: 'desktop-folder' }
+    | { kind: 'desktop-archive' }
+    | null
+  >(null)
   const [running, setRunning] = useState(false)
   const runningRef = useRef(false)
   const [runningGrant, setRunningGrant] = useState<string | null>(null)
@@ -1732,12 +1755,14 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     if (sketchManifest) {
       let effectiveManifest = rawManifest
       const parsed = parseSketchManifest(rawManifest)
-      const paths = [...(sketchFiles && sketchFiles.length > 0
-        ? sketchFiles
-        : [...new Set([
-            ...parsed.commands.map(cmd => cmd.script),
-            ...(parsed.selectionFinished ? [parsed.selectionFinished.script] : []),
-          ])])]
+      // Host folder scans may cap the auxiliary sketchFiles list; always include
+      // declared command scripts authorized by the same grant so admission does
+      // not drop declared local commands.
+      const declaredPaths = [
+        ...parsed.commands.map(cmd => cmd.script),
+        ...(parsed.selectionFinished ? [parsed.selectionFinished.script] : []),
+      ]
+      const paths = [...new Set([...(sketchFiles ?? []), ...declaredPaths])]
       let effectiveSketchResources = sketchResources ?? []
       const files = new Map<string, string>()
       for (let first = 0; first < paths.length; first += 2) {
@@ -1882,20 +1907,45 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     return () => { live = false }
   }, [launch, enabled, desktop, mode, text.missing])
 
+  async function loadArchiveBytes(bytes: Uint8Array, repairSketchCase = false, existingRequest?: number) {
+    const request = existingRequest ?? beginLaunchRequest()
+    try {
+      const compileSource = desktop?.plugins?.compileSource
+      const compile = compileSource ? async (source: string) => {
+        const compiled = await compileSource({ source })
+        if (compiled.status === 'ok') return compiled.script
+        throw new PluginApiError('invalid_plugin', compiled.status === 'cancelled' ? 'Plugin source compilation cancelled' : compiled.message)
+      } : undefined
+      const options = repairSketchCase ? { repairSketchCase: true } : {}
+      const bundle = compile
+        ? await pluginBundleFromZip(bytes, compile, options)
+        : pluginBundleFromZip(bytes, options)
+      if (!isCurrentLaunchRequest(request)) return
+      setSketchCaseRepair(null)
+      await runBundle(bundle, [], undefined, undefined, mode, undefined, undefined, false, request)
+    } catch (cause) {
+      if (!isCurrentLaunchRequest(request)) return
+      if (!repairSketchCase && cause instanceof SketchScriptCaseRepairRequiredError) {
+        setSketchCaseRepair({ kind: 'archive', bytes, repairs: cause.repairs })
+        setError('')
+        return
+      }
+      setSketchCaseRepair(null)
+      setError(cause instanceof Error ? cause.message : String(cause))
+      if (!runningRef.current) {
+        setPending(null)
+        stop()
+      }
+    }
+  }
+
   async function loadArchive(file: File) {
     const request = beginLaunchRequest()
     try {
       if (file.size > PLUGIN_LIMITS.zipBytes) throw new PluginApiError('plugin_too_large', `Plugin archive exceeds ${Math.floor(PLUGIN_LIMITS.zipBytes / (1024 * 1024))} MB`)
       const bytes = new Uint8Array(await file.arrayBuffer())
       if (!isCurrentLaunchRequest(request)) return
-      const compileSource = desktop?.plugins?.compileSource
-      const bundle = compileSource ? await pluginBundleFromZip(bytes, async source => {
-        const compiled = await compileSource({ source })
-        if (compiled.status === 'ok') return compiled.script
-        throw new PluginApiError('invalid_plugin', compiled.status === 'cancelled' ? 'Plugin source compilation cancelled' : compiled.message)
-      }) : pluginBundleFromZip(bytes)
-      if (!isCurrentLaunchRequest(request)) return
-      await runBundle(bundle, [], undefined, undefined, mode, undefined, undefined, false, request)
+      await loadArchiveBytes(bytes, false, request)
     } catch (cause) {
       if (!isCurrentLaunchRequest(request)) return
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -1906,20 +1956,27 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }
   }
 
-  async function pickDesktopArchive() {
+  async function pickDesktopArchive(repairSketchCase = false) {
     const pickArchive = desktop?.plugins?.pickArchive
     if (!pickArchive) {
       archive.current?.click()
       return
     }
     const request = beginLaunchRequest()
-    const picked = await pickArchive()
+    const picked = repairSketchCase ? await pickArchive({ repairSketchCase: true }) : await pickArchive()
     if (!isCurrentLaunchRequest(request) || picked.status === 'cancelled') return
     if (picked.status !== 'ok') {
+      if (!repairSketchCase && picked.code === 'PLUGIN_INSTALL_SKETCH_CASE_REPAIR') {
+        setSketchCaseRepair({ kind: 'desktop-archive' })
+        setError('')
+        return
+      }
+      setSketchCaseRepair(null)
       const key = picked.code ? FOLDER_INSTALL_ERROR_COPY[picked.code] : undefined
       setError(key ? text.folderErrors[key] : picked.message)
       return
     }
+    setSketchCaseRepair(null)
     setRescan(value => value + 1)
     setStatus(text.folderInstalled(picked.displayName))
     try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources, false, request) }
@@ -2011,17 +2068,24 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }
   }
 
-  async function loadFolder() {
+  async function loadFolder(repairSketchCase = false) {
     const plugins = desktop?.plugins
     if (!plugins) return
     const request = beginLaunchRequest()
-    const picked = await plugins.pick()
+    const picked = repairSketchCase ? await plugins.pick({ repairSketchCase: true }) : await plugins.pick()
     if (!isCurrentLaunchRequest(request) || picked.status === 'cancelled') return
     if (picked.status !== 'ok') {
+      if (!repairSketchCase && picked.code === 'PLUGIN_INSTALL_SKETCH_CASE_REPAIR') {
+        setSketchCaseRepair({ kind: 'desktop-folder' })
+        setError('')
+        return
+      }
+      setSketchCaseRepair(null)
       const key = picked.code ? FOLDER_INSTALL_ERROR_COPY[picked.code] : undefined
       setError(key ? text.folderErrors[key] : picked.message)
       return
     }
+    setSketchCaseRepair(null)
     setRescan(value => value + 1)
     setStatus(text.folderInstalled(picked.displayName))
     try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources, false, request) }
@@ -2268,7 +2332,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             aria-labelledby="plugin-tab-installed"
             className="plugin-tab-panel"
           >
-          {(error || status || sketchContinuation || pending || promptState || confirmRemove) ? (
+          {(error || status || sketchContinuation || sketchCaseRepair || pending || promptState || confirmRemove) ? (
           <div ref={activeStepRef} className="plugin-panel-feedback" data-testid="plugin-panel-feedback">
           {error ? <p role="alert">{formatPluginError(error, locale)}</p> : null}
           {status ? (
@@ -2276,6 +2340,36 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               <p role="status">{status}</p>
             </div>
           ) : null}
+          {sketchCaseRepair ? <div className="dialog-card plugin-sketch-case-repair" data-testid="plugin-sketch-case-repair">
+            <h3>{text.sketchCaseRepairTitle}</h3>
+            <p>{sketchCaseRepair.kind === 'archive' ? text.sketchCaseRepairPrompt : text.sketchCaseRepairPromptDesktop}</p>
+            {sketchCaseRepair.kind === 'archive' && sketchCaseRepair.repairs.length ? <div>
+              <p>{text.sketchCaseRepairMappings}</p>
+              <ul data-testid="plugin-sketch-case-repair-mappings">
+                {sketchCaseRepair.repairs.map(item => <li key={`${item.declared}->${item.resolved}`}>
+                  <code>{item.declared}</code> → <code>{item.resolved}</code>
+                </li>)}
+              </ul>
+            </div> : null}
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className="plugin-panel-primary"
+                data-testid="plugin-sketch-case-repair-confirm"
+                onClick={() => {
+                  const current = sketchCaseRepair
+                  if (!current) return
+                  setSketchCaseRepair(null)
+                  if (current.kind === 'archive') void loadArchiveBytes(current.bytes, true)
+                  else if (current.kind === 'desktop-folder') void loadFolder(true)
+                  else void pickDesktopArchive(true)
+                }}
+              >
+                {text.sketchCaseRepairConfirm}
+              </button>
+              <button type="button" className="dialog-btn" data-testid="plugin-sketch-case-repair-cancel" onClick={() => setSketchCaseRepair(null)}>{text.cancel}</button>
+            </div>
+          </div> : null}
           {sketchContinuation && <button type="button" disabled={running} onClick={() => {
             const { bundle, source, documentId, generation: session, pageId, oldIds } = sketchContinuation
             if ((editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '') !== documentId || editor.sessionGeneration !== session || editor.state?.page !== pageId) {

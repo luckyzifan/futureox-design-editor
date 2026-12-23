@@ -7,6 +7,7 @@ import {
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiLimitBytes, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
 import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest } from './sketch-plugin'
+import type { SketchCaseRepairOptions } from './sketch-script-case-repair'
 import { admitSketchBundleResource, createSketchDebugSourceMapBudget, sketchBundleResourceName } from './sketch-resources'
 import { crc32Update } from '../../shared/checksums'
 
@@ -214,12 +215,15 @@ type CompileTypeScript = (source: string) => Promise<string>
 /** Read one Figma plugin folder from a .zip or .figma archive the user picked.
  * Other files in the archive are ignored. Paths that leave the folder reject. */
 export function pluginBundleFromZip(bytes: Uint8Array): PluginBundle
-export function pluginBundleFromZip(bytes: Uint8Array, compile: CompileTypeScript): Promise<PluginBundle>
-export function pluginBundleFromZip(bytes: Uint8Array, compile?: CompileTypeScript): PluginBundle | Promise<PluginBundle> {
-  return compile ? Promise.resolve().then(() => decodeArchive(bytes, compile)) : decodeArchive(bytes)
+export function pluginBundleFromZip(bytes: Uint8Array, options: SketchCaseRepairOptions): PluginBundle
+export function pluginBundleFromZip(bytes: Uint8Array, compile: CompileTypeScript, options?: SketchCaseRepairOptions): Promise<PluginBundle>
+export function pluginBundleFromZip(bytes: Uint8Array, compileOrOptions?: CompileTypeScript | SketchCaseRepairOptions, options: SketchCaseRepairOptions = {}): PluginBundle | Promise<PluginBundle> {
+  const compile = typeof compileOrOptions === 'function' ? compileOrOptions : undefined
+  const buildOptions = typeof compileOrOptions === 'object' && compileOrOptions !== null ? compileOrOptions : options
+  return compile ? Promise.resolve().then(() => decodeArchive(bytes, compile, buildOptions)) : decodeArchive(bytes, undefined, buildOptions)
 }
 
-function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBundle | Promise<PluginBundle> {
+function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript, options: SketchCaseRepairOptions = {}): PluginBundle | Promise<PluginBundle> {
   const files = extractZipBounded(bytes)
   const archiveFingerprint = imageContentId(bytes)
   const manifests = [...files.keys()].filter(path => path === 'manifest.json' || path.endsWith('/manifest.json'))
@@ -258,7 +262,7 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
       if (!isSketchBundleSourceFile(rel)) continue
       sketchFiles.set(rel, textFile(data, rel))
     }
-    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles, sketchResources)
+    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles, sketchResources, options)
     return { ...sketchBundle, sketchResources, storageScope: `zip:${archiveFingerprint}:${sketchBundle.manifest.id}` }
   }
   const read = (relative: string, limit: number, kind?: 'ui') => {

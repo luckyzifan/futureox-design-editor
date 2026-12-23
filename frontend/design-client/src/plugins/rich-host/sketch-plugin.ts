@@ -21,6 +21,7 @@ import { SKETCH_TEXT_BASELINE_SHIM } from './sketch-text-baseline'
 import { SKETCH_LEGACY_FRAME_RESIZE_SOURCE } from './sketch-legacy-frame-resize'
 import { buildSketchBundleFileMap, SKETCH_BUNDLE_DATA_SHIM } from './sketch-bundle-files'
 import { SKETCH_LEGACY_TOP_LEVEL_HELPER } from './sketch-legacy-entry'
+import { resolveSketchScriptPaths, type SketchCaseRepairOptions } from './sketch-script-case-repair'
 
 type SketchCommandSpec = {
   identifier: string
@@ -2585,8 +2586,9 @@ export function buildSketchPluginBundle(
   manifestRaw: unknown,
   scriptFiles: ReadonlyMap<string, string>,
   sketchResources: ReadonlyMap<string, Uint8Array> = new Map(),
+  options: SketchCaseRepairOptions = {},
 ): PluginBundle {
-  const parsed = parseSketchManifest(manifestRaw)
+  const parsedInput = parseSketchManifest(manifestRaw)
   const expandedScripts = new Map<string, string>()
   let totalBytes = 0
   const encoder = new TextEncoder()
@@ -2601,22 +2603,9 @@ export function buildSketchPluginBundle(
     expandedScripts.set(path, expanded)
   }
   scriptFiles = expandedScripts
-  for (const cmd of parsed.commands) {
-    if (!scriptFiles.has(cmd.script)) {
-      throw new PluginApiError(
-        'missing_source',
-        `Sketch plugin "${parsed.name}" is missing command script "${cmd.script}"`,
-      )
-    }
-  }
-  const selectionSpec = parsed.selectionFinished && scriptFiles.has(parsed.selectionFinished.script)
-    ? parsed.selectionFinished : null
-  if (parsed.selectionFinished && !selectionSpec) {
-    throw new PluginApiError(
-      'missing_source',
-      `Sketch plugin "${parsed.name}" is missing selection action script "${parsed.selectionFinished.script}"`,
-    )
-  }
+  const resolved = resolveSketchScriptPaths(parsedInput, scriptFiles, options.repairSketchCase === true)
+  const parsed = resolved.parsed
+  const selectionSpec = parsed.selectionFinished ?? null
 
   const moduleEntries: string[] = []
   for (const [relPath, source] of scriptFiles) {
@@ -2980,6 +2969,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       ...(parsed.selectionActionOnly ? { sketchSelectionActionOnly: true as const } : {}),
     } : {}),
     ...(sketchResources.size ? { sketchResources } : {}),
+    ...(resolved.repairs.length ? { sketchScriptCaseRepairs: resolved.repairs } : {}),
     sketchBundleFiles,
   }
 }

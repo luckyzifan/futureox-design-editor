@@ -9,6 +9,10 @@ export { pluginBundleFromZip } from './load-zip'
 export { isOfflineCodegenPluginManifest, parsePluginManifest, pluginUiLimitBytes, type PluginBundle, type PluginCommand, type PluginManifest, type PluginParameter } from './manifest'
 export { openPlugin, PluginController, type PluginHooks } from './runtime'
 export { buildSketchPluginBundle, isSketchPluginManifest, parseSketchManifest } from './sketch-plugin'
+export {
+  planSketchScriptCaseRepair, resolveSketchScriptPaths, SketchScriptCaseRepairRequiredError,
+  type SketchCaseRepairOptions, type SketchScriptCaseAmbiguity, type SketchScriptCaseDiagnosis, type SketchScriptCaseRepair,
+} from './sketch-script-case-repair'
 export { createAdaptedSketchSelectSimilarBundle } from './sketch-select-similar-adapted'
 export { createSketchSelectionListener, type SketchSelectionListener, type SketchSelectionListenerOptions, type SketchSelectionListenerStopReason } from './sketch-selection-listener'
 export type { PluginCodegenOutput, PluginCodegenSection, PluginPromptFormField, PluginPromptRequest, PluginPromptResult } from './session'

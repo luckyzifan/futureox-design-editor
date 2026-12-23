@@ -338,6 +338,108 @@ function parseSketchDeclaredManifest(value) {
   }
 }
 
+function normalizeSketchManifestScriptPath(value) {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().replaceAll('\\', '/').replace(/^\.\//, '')
+  if (!normalized || normalized.length > 180 || normalized.startsWith('/') || normalized.includes('\0')) return null
+  try { return pluginRelativeParts(normalized, false, true).join('/') } catch { return null }
+}
+
+function diagnoseSketchCasePlan(manifestText, manifestPath, availableFiles) {
+  let rawManifest
+  try { rawManifest = JSON.parse(manifestText) } catch { return null }
+  if (!isSketchPluginManifestObject(rawManifest, manifestPath)) return null
+  let parsed
+  try { parsed = parseDeclaredPluginManifest(manifestText, { manifestPath }) } catch { return null }
+  if (!parsed.sketch) return null
+  const candidates = new Set()
+  for (const file of availableFiles) {
+    if (typeof file === 'string' && normalizeSketchManifestScriptPath(file) === file) candidates.add(file)
+  }
+  const byFold = new Map()
+  for (const candidate of candidates) {
+    const key = candidate.toLowerCase()
+    const entries = byFold.get(key)
+    if (entries) entries.push(candidate)
+    else byFold.set(key, [candidate])
+  }
+  const repairs = []
+  const missing = []
+  const ambiguous = []
+  for (const declared of parsed.scripts) {
+    if (candidates.has(declared)) continue
+    const matches = [...(byFold.get(declared.toLowerCase()) ?? [])].sort()
+    if (matches.length === 1) repairs.push({ declared, resolved: matches[0] })
+    else if (matches.length > 1) ambiguous.push({ declared, matches })
+    else missing.push(declared)
+  }
+  return { rawManifest, repairs, missing, ambiguous }
+}
+
+function ambiguityError(pluginName, ambiguity) {
+  const listed = ambiguity.matches.slice(0, 4).map(match => `"${match}"`).join(', ')
+  const extra = ambiguity.matches.length > 4 ? ` (+${ambiguity.matches.length - 4} more)` : ''
+  return `Sketch plugin "${pluginName}" has ambiguous case-insensitive script path "${ambiguity.declared}" matching ${listed}${extra}`
+}
+
+function rewriteSketchManifestCase(manifestText, repairs) {
+  let raw
+  try { raw = JSON.parse(manifestText) } catch { return manifestText }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.commands)) return manifestText
+  const resolvedByDeclared = new Map(repairs.map(item => [item.declared, item.resolved]))
+  let changed = false
+  for (const item of raw.commands) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.script !== 'string') continue
+    const normalized = normalizeSketchManifestScriptPath(item.script)
+    const resolved = normalized ? resolvedByDeclared.get(normalized) : undefined
+    if (resolved && item.script !== resolved) {
+      item.script = resolved
+      changed = true
+    }
+  }
+  return changed ? `${JSON.stringify(raw, null, 2)}\n` : manifestText
+}
+
+function sketchCaseInstallError(code, message, repairs) {
+  const error = pluginFolderInstallError(code, message)
+  if (Array.isArray(repairs) && repairs.length) error.repairs = repairs.map(({ declared, resolved }) => ({ declared, resolved }))
+  return error
+}
+
+function sketchCaseRepairRequested(options) {
+  if (options === undefined) return false
+  if (!options || typeof options !== 'object' || Array.isArray(options) ||
+      Object.keys(options).some(key => key !== 'repairSketchCase') ||
+      (options.repairSketchCase !== undefined && typeof options.repairSketchCase !== 'boolean')) {
+    throw new TypeError('Invalid plugin repair option')
+  }
+  return options.repairSketchCase === true
+}
+
+const PLUGIN_SKETCH_CASE_REPAIR_MESSAGE = 'The Sketch plugin manifest has case-mismatched script paths. Confirm repair to import a corrected copy; the original package is not modified.'
+const PLUGIN_SKETCH_CASE_AMBIGUOUS_MESSAGE = 'The Sketch plugin contains ambiguous script paths that differ only by letter case. Import was refused.'
+
+async function prepareStagedSketchInstall(stagedFolder, repairSketchCase) {
+  const stagedReal = await resolvePackageRoot(stagedFolder)
+  const descriptor = await readLocalManifestDescriptor(stagedReal)
+  let parsed
+  try { parsed = parseDeclaredPluginManifest(descriptor.manifestText, { manifestPath: descriptor.manifestPath }) } catch { return }
+  if (!parsed.sketch) return
+  const sketchRoot = descriptor.sketchPrefix ? path.join(stagedReal, descriptor.sketchPrefix) : stagedReal
+  const available = await enumerateSketchFolderFiles(await resolvePackageRoot(sketchRoot))
+  const diagnosis = diagnoseSketchCasePlan(descriptor.manifestText, descriptor.manifestPath, available)
+  if (!diagnosis) return
+  if (diagnosis.ambiguous.length) {
+    throw sketchCaseInstallError('PLUGIN_INSTALL_SKETCH_CASE_AMBIGUOUS', ambiguityError(parsed.name, diagnosis.ambiguous[0]))
+  }
+  if (diagnosis.missing.length || !diagnosis.repairs.length) return
+  if (!repairSketchCase) {
+    throw sketchCaseInstallError('PLUGIN_INSTALL_SKETCH_CASE_REPAIR', PLUGIN_SKETCH_CASE_REPAIR_MESSAGE, diagnosis.repairs)
+  }
+  const target = path.join(stagedReal, ...descriptor.manifestPath.split('/'))
+  await writeFile(target, rewriteSketchManifestCase(descriptor.manifestText, diagnosis.repairs), { mode: 0o600 })
+}
+
 /** Same declaration rules as the client manifest parser. A valid manifest enables a plugin; it does not run it. */
 export function parseDeclaredPluginManifest(text, { manifestPath = 'manifest.json' } = {}) {
   if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > PLUGIN_MANIFEST_BYTES) throw new Error('Invalid plugin manifest')
@@ -466,6 +568,10 @@ function limitOption(value, max) {
 export async function scanDeclaredPlugins(root, options = {}) {
   const scanLimit = limitOption(options.scanLimit, LOCAL_PLUGIN_SCAN_LIMIT)
   const enableLimit = limitOption(options.enableLimit, LOCAL_PLUGIN_ENABLE_LIMIT)
+  if (options.repairSketchCase !== undefined && typeof options.repairSketchCase !== 'boolean') {
+    throw new TypeError('Invalid plugin repair option')
+  }
+  const repairSketchCase = options.repairSketchCase === true
   const empty = { plugins: [], skipped: 0, truncated: false }
   if (typeof root !== 'string' || root.length < 1) return empty
   let rootReal
@@ -517,19 +623,28 @@ export async function scanDeclaredPlugins(root, options = {}) {
           await watchSourceParent(folderReal, manifestPath, options.watchFolders, false)
         }
         const sketchRootReal = sketchPrefix ? await resolvePackageRoot(sketchRoot) : folderReal
+        const sketchFiles = await enumerateSketchFolderFiles(sketchRoot)
+        let effectiveManifestText = manifestText
+        let effectiveManifest = manifest
+        if (repairSketchCase) {
+          const diagnosis = diagnoseSketchCasePlan(manifestText, manifestPath, sketchFiles)
+          if (diagnosis && !diagnosis.ambiguous.length && !diagnosis.missing.length && diagnosis.repairs.length) {
+            effectiveManifestText = rewriteSketchManifestCase(manifestText, diagnosis.repairs)
+            effectiveManifest = parseDeclaredPluginManifest(effectiveManifestText, { manifestPath })
+          }
+        }
         let remaining = PLUGIN_SKETCH_SCRIPT_BYTES
-        for (const script of manifest.scripts) {
+        for (const script of effectiveManifest.scripts) {
           const { stat } = await resolvePackageFile(sketchRootReal, script, false, true)
           remaining -= stat.size
           if (remaining < 0) throw new Error('Sketch plugin scripts are too large')
         }
-        const sketchFiles = await enumerateSketchFolderFiles(sketchRoot)
         const sketchResources = await enumerateSketchFolderResources(folderReal, manifestPath)
-        seen.add(manifest.id)
+        seen.add(effectiveManifest.id)
         plugins.push({
-          id: manifest.id,
-          name: manifest.name,
-          manifestText,
+          id: effectiveManifest.id,
+          name: effectiveManifest.name,
+          manifestText: effectiveManifestText,
           manifestPath,
           sketchPrefix,
           sketchFiles,
@@ -720,8 +835,9 @@ async function copyPluginInstallFile(source, destination) {
  * their existing installed folder, while unrelated folders with the same name
  * receive a new suffix. Paths never leave the host.
  */
-export async function installLocalPluginFolder(sourcePath, { profileRoot } = {}) {
-  if (typeof sourcePath !== 'string' || !sourcePath || typeof profileRoot !== 'string' || !profileRoot.trim()) {
+export async function installLocalPluginFolder(sourcePath, { profileRoot, repairSketchCase = false } = {}) {
+  if (typeof sourcePath !== 'string' || !sourcePath || typeof profileRoot !== 'string' || !profileRoot.trim() ||
+      typeof repairSketchCase !== 'boolean') {
     throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
   }
   const root = path.resolve(profileRoot)
@@ -813,6 +929,7 @@ export async function installLocalPluginFolder(sourcePath, { profileRoot } = {})
         await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 })
         await copyPluginInstallFile(file, destination)
       }
+      await prepareStagedSketchInstall(stagedFolder, repairSketchCase)
     } catch (error) {
       if (isPluginFolderInstallError(error)) throw error
       throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
@@ -898,18 +1015,19 @@ function addArchiveInstallFile(files, relative, bytes, executable = false) {
   files.set(safe, { bytes: Buffer.from(bytes), executable })
 }
 
-function prepareLocalArchiveInstall(entries) {
+function prepareLocalArchiveInstall(entries, repairSketchCase = false) {
   const manifests = [...entries.keys()].filter(entry => entry === 'manifest.json' || entry.endsWith('/manifest.json'))
   if (manifests.length !== 1) throw new Error('Plugin archive must contain one manifest.json')
   const manifestPath = manifests[0]
   const manifestBuf = entries.get(manifestPath)
   if (manifestBuf.length > PLUGIN_MANIFEST_BYTES || manifestBuf.includes(0)) throw new Error('Invalid plugin manifest')
-  const manifestText = manifestBuf.toString('utf8')
-  const parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+  let manifestText = manifestBuf.toString('utf8')
+  let parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
   const archiveRoot = manifestPath.slice(0, -'manifest.json'.length)
   const sketchBundle = parsed.sketch && (manifestPath === 'Contents/Sketch/manifest.json' || manifestPath.endsWith('/Contents/Sketch/manifest.json'))
+  const manifestKey = sketchBundle ? 'Contents/Sketch/manifest.json' : 'manifest.json'
   const files = new Map()
-  addArchiveInstallFile(files, sketchBundle ? 'Contents/Sketch/manifest.json' : 'manifest.json', manifestBuf)
+  addArchiveInstallFile(files, manifestKey, manifestBuf)
   if (parsed.native) {
     const declaredPaths = new Set(Object.values(parsed.executables))
     for (const [fullPath, buf] of entries) {
@@ -929,6 +1047,7 @@ function prepareLocalArchiveInstall(entries) {
     const debugSourceMaps = createSketchDebugSourceMapBudget()
     let resourceCount = 0
     let resourceBytes = 0
+    const availableScripts = []
     for (const [fullPath, buf] of entries) {
       if (fullPath === manifestPath) continue
       const resource = sketchBundleResourceName(manifestPath, fullPath)
@@ -949,7 +1068,20 @@ function prepareLocalArchiveInstall(entries) {
       const rel = fullPath.slice(sketchPrefix.length)
       let normalized
       try { normalized = pluginRelativeParts(rel, false, true).join('/') } catch { continue }
+      availableScripts.push(normalized)
       addArchiveInstallFile(files, `${sketchBundle ? 'Contents/Sketch/' : ''}${normalized}`, buf)
+    }
+    const diagnosis = diagnoseSketchCasePlan(manifestText, manifestPath, availableScripts)
+    if (diagnosis?.ambiguous.length) {
+      throw sketchCaseInstallError('PLUGIN_INSTALL_SKETCH_CASE_AMBIGUOUS', ambiguityError(parsed.name, diagnosis.ambiguous[0]))
+    }
+    if (diagnosis && !diagnosis.missing.length && diagnosis.repairs.length) {
+      if (!repairSketchCase) {
+        throw sketchCaseInstallError('PLUGIN_INSTALL_SKETCH_CASE_REPAIR', PLUGIN_SKETCH_CASE_REPAIR_MESSAGE, diagnosis.repairs)
+      }
+      manifestText = rewriteSketchManifestCase(manifestText, diagnosis.repairs)
+      parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+      files.set(manifestKey, { bytes: Buffer.from(manifestText), executable: false })
     }
   } else {
     for (const [fullPath, buf] of entries) {
@@ -973,8 +1105,9 @@ function prepareLocalArchiveInstall(entries) {
  * atomically. The archive is validated and materialized into a bounded staging
  * folder before the same install/update commit path used by folder installs.
  */
-export async function installLocalPluginArchive(sourcePath, { profileRoot } = {}) {
-  if (typeof sourcePath !== 'string' || !sourcePath || typeof profileRoot !== 'string' || !profileRoot.trim()) {
+export async function installLocalPluginArchive(sourcePath, { profileRoot, repairSketchCase = false } = {}) {
+  if (typeof sourcePath !== 'string' || !sourcePath || typeof profileRoot !== 'string' || !profileRoot.trim() ||
+      typeof repairSketchCase !== 'boolean') {
     throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
   }
   const root = path.resolve(profileRoot)
@@ -985,7 +1118,7 @@ export async function installLocalPluginArchive(sourcePath, { profileRoot } = {}
     try {
       const archive = await readArchiveFileBytes(sourcePath)
       real = archive.real
-      prepared = prepareLocalArchiveInstall(extractPluginEntries(archive.bytes, true))
+      prepared = prepareLocalArchiveInstall(extractPluginEntries(archive.bytes, true), repairSketchCase)
     } catch (error) {
       if (isPluginFolderInstallError(error)) throw error
       throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
@@ -1009,7 +1142,7 @@ export async function installLocalPluginArchive(sourcePath, { profileRoot } = {}
         await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 })
         await writeFile(destination, file.bytes, { flag: 'wx', mode: file.executable ? 0o700 : 0o600 })
       }
-      return await installLocalPluginFolder(sourceFolder, { profileRoot })
+      return await installLocalPluginFolder(sourceFolder, { profileRoot, repairSketchCase: false })
     } catch (error) {
       if (isPluginFolderInstallError(error)) throw error
       throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
@@ -2011,11 +2144,14 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
   return {
     assertEnabled(id) { assertEnabled(grants.get(id)) },
     pluginId(grant) { return grants.get(grant)?.parsed.id },
-    async take(root) {
+    async take(root, options) {
+      const repairSketchCase = sketchCaseRepairRequested(options)
       const id = randomUUID()
       const rootReal = await resolvePackageRoot(root)
-      const { manifestText, manifestPath, sketchPrefix } = await readLocalManifestDescriptor(rootReal)
-      const parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+      const descriptor = await readLocalManifestDescriptor(rootReal)
+      const { manifestPath, sketchPrefix } = descriptor
+      let manifestText = descriptor.manifestText
+      let parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
       if (parsed.native) {
         const platformKey = nativePlatformKey()
         if (!platformKey) throw Object.assign(new Error('Native plugins are unsupported on this platform'), { code: 'NATIVE_PLATFORM_UNSUPPORTED' })
@@ -2023,6 +2159,16 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       }
       const sketchRoot = sketchPrefix ? path.join(rootReal, sketchPrefix) : rootReal
       const sketchFiles = parsed.sketch ? await enumerateSketchFolderFiles(sketchRoot) : undefined
+      if (parsed.sketch && sketchFiles && repairSketchCase) {
+        const diagnosis = diagnoseSketchCasePlan(manifestText, manifestPath, sketchFiles)
+        if (diagnosis?.ambiguous.length) {
+          throw sketchCaseInstallError('PLUGIN_INSTALL_SKETCH_CASE_AMBIGUOUS', ambiguityError(parsed.name, diagnosis.ambiguous[0]))
+        }
+        if (diagnosis && !diagnosis.missing.length && diagnosis.repairs.length) {
+          manifestText = rewriteSketchManifestCase(manifestText, diagnosis.repairs)
+          parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+        }
+      }
       const sketchResources = parsed.sketch ? await enumerateSketchFolderResources(rootReal, manifestPath) : undefined
       const meta = buildGrantMetadata(manifestText, manifestPath, sketchFiles ?? [], sketchResources ?? [])
       if (picked) grants.delete(picked)
@@ -2050,7 +2196,8 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
     /** Admit a user-picked .zip / .figma / .sketchplugin archive directly in main process.
      * Storage scope binds to canonical archive path + manifest.id (not archive byte digest),
      * so 1-byte plugin upgrades preserve user data while distinct archive files stay isolated. */
-    async takeArchive(filePath) {
+    async takeArchive(filePath, options) {
+      const repairSketchCase = sketchCaseRepairRequested(options)
       const id = randomUUID()
       const { real, bytes } = await readArchiveFileBytes(filePath)
       const entries = extractPluginEntries(bytes, true)
@@ -2059,6 +2206,22 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       if (manifestBuf.length > PLUGIN_MANIFEST_BYTES || manifestBuf.includes(0)) throw new Error('Invalid plugin manifest')
       let manifestText = manifestBuf.toString('utf8').replace(/^\uFEFF/, '')
       let parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+      if (parsed.sketch && repairSketchCase) {
+        const sketchPrefix = manifestPath.slice(0, -'manifest.json'.length)
+        const available = []
+        for (const [fullPath, buf] of entries) {
+          if (fullPath === manifestPath || !fullPath.startsWith(sketchPrefix) || buf.includes(0)) continue
+          try { available.push(pluginRelativeParts(fullPath.slice(sketchPrefix.length), false, true).join('/')) } catch { continue }
+        }
+        const diagnosis = diagnoseSketchCasePlan(manifestText, manifestPath, available)
+        if (diagnosis?.ambiguous.length) {
+          throw sketchCaseInstallError('PLUGIN_INSTALL_SKETCH_CASE_AMBIGUOUS', ambiguityError(parsed.name, diagnosis.ambiguous[0]))
+        }
+        if (diagnosis && !diagnosis.missing.length && diagnosis.repairs.length) {
+          manifestText = rewriteSketchManifestCase(manifestText, diagnosis.repairs)
+          parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+        }
+      }
       if (!parsed.sketch && !parsed.native) {
         let raw
         try { raw = JSON.parse(manifestText) } catch { throw new Error('Invalid plugin manifest') }
