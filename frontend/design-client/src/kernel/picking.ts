@@ -1647,6 +1647,17 @@ export function booleanPoseUnchanged(doc:DesignDocument,roots:ReadonlySet<string
   } catch { return false }
 }
 
+// A stroke edit can change the measured content size of a border-aware
+// stack. The general and non-component shortcuts must agree with pageEditScope.
+function changesStackMeasure(before: DesignDocument, after: DesignDocument, id: string) {
+  const old = before.nodes[id], next = after.nodes[id]
+  if (old.strokes === next.strokes && old.strokeWeights === next.strokeWeights) return false
+  const parent = snapshotParent(before, id)
+  const layout = parent ? after.nodes[parent]?.layout : undefined
+  return (layout?.bordersAffectLayout && layout.mode !== 'none') ||
+    (next.layout?.bordersAffectLayout && next.layout.mode !== 'none')
+}
+
 export function kernelLayout(input: DesignDocument, previous?: DesignDocument, residentDiff=false, pauseSmartLayout=false, activePage?: string, layoutOnly=false): DesignDocument {
   const paused = pauseSmartLayout && Object.values(input.nodes).some(node => hasSketchSmartLayout(input, node))
   // Cached receipts and layout islands use the live policy. A paused solve is stateless.
@@ -1820,7 +1831,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       changed.every(
         (id) =>
           previous.nodes[id] &&
-          independent(id) &&
+          independent(id) && !changesStackMeasure(previous, document, id) &&
           keys.every((key) => previous.nodes[id][key] === document.nodes[id][key]),
       )
     )
@@ -1876,7 +1887,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     if (
       changed.every(
         (id) =>
-          previous.nodes[id] &&
+          previous.nodes[id] && !changesStackMeasure(previous, document, id) &&
           layoutKeys.every((key) => previous.nodes[id][key] === document.nodes[id][key]),
       )
     )

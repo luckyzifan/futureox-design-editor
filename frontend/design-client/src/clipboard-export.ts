@@ -187,23 +187,28 @@ export async function renderSketchClipboardRepresentations(
   let svg: string | undefined
   let image: string | undefined
   try {
-    const { exportImage, exportRasterBatch } = await import('./export')
+    const { createExportSession } = await import('./export')
+    // SVG and PNG describe one immutable clipboard revision. Reuse its
+    // prepared page and release the worker after both representations.
+    const session = createExportSession(doc)
     try {
-      const svgAsset = await exportImage(doc, pageId, 'svg', 1, undefined, undefined, target)
-      const svgText = await readBlobText(svgAsset.blob)
-      if (svgText && svgText.length <= 8 * 1024 * 1024) svg = svgText
-    } catch { /* SVG is best-effort alongside internal forma */ }
-    if (allowsSdrClipboard(doc, selection)) {
       try {
-        const managedPng = !!doc.colorManagement
-        const pngAsset = managedPng
-          ? (await exportRasterBatch(doc, pageId, [2], target, { space: 'srgb', toneMap: 'clip' }, undefined, 'clipboard-png'))[0]
-          : await exportImage(doc, pageId, 'png', 2, undefined, undefined, target)
-        if (pngAsset?.blob && pngAsset.blob.size > 0 && pngAsset.blob.size <= 16 * 1024 * 1024) {
-          image = await dataUrl(pngAsset.blob)
-        }
-      } catch { /* 2× PNG is best-effort alongside internal forma */ }
-    }
+        const svgAsset = await session.exportImage(pageId, 'svg', 1, undefined, target)
+        const svgText = await readBlobText(svgAsset.blob)
+        if (svgText && svgText.length <= 8 * 1024 * 1024) svg = svgText
+      } catch { /* SVG is best-effort alongside internal forma */ }
+      if (allowsSdrClipboard(doc, selection)) {
+        try {
+          const managedPng = !!doc.colorManagement
+          const pngAsset = managedPng
+            ? (await session.exportRasterBatch(pageId, [2], target, { space: 'srgb', toneMap: 'clip' }, 'clipboard-png'))[0]
+            : await session.exportImage(pageId, 'png', 2, undefined, target)
+          if (pngAsset?.blob && pngAsset.blob.size > 0 && pngAsset.blob.size <= 16 * 1024 * 1024) {
+            image = await dataUrl(pngAsset.blob)
+          }
+        } catch { /* 2× PNG is best-effort alongside internal forma */ }
+      }
+    } finally { session.dispose() }
   } catch { /* ignore if export module unavailable */ }
   return { ...(svg ? { svg } : {}), ...(image ? { image } : {}) }
 }

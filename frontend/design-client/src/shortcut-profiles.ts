@@ -361,7 +361,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   const figmaDraw = layout.figmaDraw === true
   const figmaDev = layout.figmaDev === true
   const figmaMode = profile === 'figma-like' && (layout.profileExplicit || uiMode !== 'sketch')
-  const keyboardLayout = uiMode === 'sketch' ? 'us-qwerty' : context.keyboardLayout ?? (uiMode === 'figma' ? interfacePreference.getSnapshot().figmaKeyboardLayout : 'us-qwerty')
+  const keyboardLayout = uiMode === 'sketch' && !layout.profileExplicit ? 'us-qwerty' : context.keyboardLayout ?? (uiMode === 'figma' ? interfacePreference.getSnapshot().figmaKeyboardLayout : 'us-qwerty')
   const layoutSymbols = figmaLayoutSymbols(keyboardLayout, platform)
   // Sketch's hold-to-preview owns Backquote. Keep Toggle UI available
   // through the common chord when the UK Figma layout uses the same key.

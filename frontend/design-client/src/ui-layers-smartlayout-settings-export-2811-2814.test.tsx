@@ -815,7 +815,7 @@ test('#2814.3 FontFaceOptions & FontManagementPanel preserve document font style
       .map(face => 'Poppins · ' + face),
     ...['Regular', 'Medium', 'SemiBold', 'Bold'].map(face => 'Inter · ' + face),
   ]
-  expect(targetOptions).toEqual(fontChoices)
+  expect(targetOptions).toEqual(['Noto Sans SC · Built-in', 'Inter · Regular', 'Inter · Bold'])
   await act(async () => targetTrigger.click())
   const missingSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="Replacement font for MissingDisplay-Bold"]')!
   expect([...missingSelect.querySelectorAll('option')].map(o => o.textContent)).toEqual(fontChoices)

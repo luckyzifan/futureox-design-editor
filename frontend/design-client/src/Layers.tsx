@@ -414,9 +414,12 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     })
   }), [editor, renderSession, s.doc.id])
   const [search, setSearch] = useState(''),
-    [typeFilters, setTypeFilters] = useState<ReadonlySet<SketchLayerFilter>>(() => new Set()),
+    [sketchFilters, setSketchFilters] = useState<ReadonlySet<SketchLayerFilter>>(() => new Set()),
+    [figmaFilters, setFigmaFilters] = useState<ReadonlySet<SketchLayerFilter>>(() => new Set()),
     [scroll, setScroll] = useState(0),
     [height, setHeight] = useState(500)
+  const typeFilters = uiMode === 'sketch' ? sketchFilters : figmaFilters
+  const setTypeFilters = uiMode === 'sketch' ? setSketchFilters : setFigmaFilters
   const scrollFrame = useRef<number | null>(null)
   const pendingScroll = useRef<number | null>(null)
   const scrollValue = useRef(0)
@@ -836,7 +839,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     // Searches describe this page/workset. Carrying an old query into a newly
     // loaded source page can hide every layer and make a successful switch
     // look like data loss. Ordinary edits/camera changes keep the query.
-    setSearch(''); setTypeFilters(new Set()); setScroll(0)
+    setSearch(''); setSketchFilters(new Set()); setFigmaFilters(new Set()); setScroll(0)
     if (list.current) list.current.scrollTop = 0
   }, [editor, renderSession, s.doc.id, s.page])
   useEffect(() => {
@@ -990,7 +993,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const onRenamePage = useCallback((pageId: string) => renameIntendedPageRef.current(pageId), [])
   // A session owns one cache; unmount/editor replacement releases it.
   const rowCache = useMemo(() => new LayerRowsCache(), [editor, renderSession])
-  const activeTypeFilters = uiMode === 'sketch' && typeFilters.size > 0
+  const activeTypeFilters = typeFilters.size > 0
   // Rows can disappear through search/filter/virtualization without a
   // pointerleave; never leave the canvas painting a ghost layer hover.
   useEffect(() => {
