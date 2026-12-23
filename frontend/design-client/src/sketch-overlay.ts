@@ -1,4 +1,5 @@
 import type { Bounds, DesignDocument, DesignNode, Point } from './model'
+import type { PrototypeAction } from './prototype'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 
 // Preserve the native timing codes via the equivalent named Back families.
@@ -32,8 +33,32 @@ export function sketchOverlay(doc: DesignDocument, layer: DesignNode | undefined
 export function setSketchOverlay(doc: DesignDocument, id: string, interaction?: BackgroundInteraction) {
   const node = doc.nodes[id]
   if (node?.kind !== 'frame' || node.locked || node.instanceOrigin) return
-  if (interaction === undefined) deleteSketchNodeBinding(doc, node, key)
-  else setSketchNodeBinding(doc, node, key, JSON.stringify({ ...sketchOverlay(doc, node), interaction }))
+  if (interaction === undefined) {
+    if (!sketchOverlay(doc, node)) return
+    deleteSketchNodeBinding(doc, node, key)
+    // Keep incoming links, converting only those that previously opened
+    // this frame as an overlay. A source may also open a different overlay.
+    for (const [source, events] of Object.entries(doc.prototype?.interactions ?? {})) {
+      let changed = false, otherOverlay = false
+      const visit = (actions: PrototypeAction[]) => {
+        for (const action of actions) {
+          if (action.kind === 'overlay' || action.kind === 'swap-overlay') {
+            if (action.target === id) {
+              action.kind = 'navigate'
+              delete action.overlayPosition
+              changed = true
+            } else otherOverlay = true
+          }
+          if (action.thenActions) visit(action.thenActions)
+          if (action.elseActions) visit(action.elseActions)
+        }
+      }
+      for (const event of events) visit(event.actions)
+      const link = doc.nodes[source]
+      if (changed && !otherOverlay && link && sketchFlowOverlay(doc, link))
+        setSketchFlowOverlay(doc, link, undefined)
+    }
+  } else setSketchNodeBinding(doc, node, key, JSON.stringify({ ...sketchOverlay(doc, node), interaction }))
 }
 
 export type SketchOverlayAlignment = {

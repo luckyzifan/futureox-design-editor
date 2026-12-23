@@ -138,7 +138,7 @@ export function editSketchPrototype(editor: Editor, command: SketchPrototypeEdit
         case 'sketch-scroll-vertical': node.prototypeOverflow = 'vertical'; break
         case 'sketch-scroll-horizontal': node.prototypeOverflow = 'horizontal'; break
         case 'sketch-scroll-both': node.prototypeOverflow = 'both'; break
-        case 'sketch-scroll-fixed': assignFixedToViewport(node, pinned); break
+        case 'sketch-scroll-fixed': assignFixedToViewport(node, pinned, doc); break
         case 'sketch-viewport-frame': writeSketchViewport(doc, id); break
         case 'sketch-viewport-custom':
           if (!node.prototypeOverflow || node.prototypeOverflow === 'none') node.prototypeOverflow = 'vertical'

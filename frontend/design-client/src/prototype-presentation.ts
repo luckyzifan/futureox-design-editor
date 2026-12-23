@@ -59,12 +59,12 @@ export function writePrototypeScrollBehavior(
   behavior: PrototypeScrollBehavior,
 ) {
   if (behavior === 'fixed') {
-    assignFixedToViewport(node, true)
+    assignFixedToViewport(node, true, doc)
     setNodeBinding(doc, node, PROTOTYPE_SCROLL_BEHAVIOR_KEY, undefined)
     if (doc.schemaVersion < 37) doc.schemaVersion = 37
     return
   }
-  assignFixedToViewport(node, false)
+  assignFixedToViewport(node, false, doc)
   if (behavior === 'sticky') {
     setNodeBinding(doc, node, PROTOTYPE_SCROLL_BEHAVIOR_KEY, 'sticky')
   } else {

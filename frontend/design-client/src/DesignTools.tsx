@@ -570,7 +570,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         { value: 'sticky', label: locale === 'en' ? 'Sticky' : '吸顶' },
                       ]}
                       onChange={behavior => {
-                        editor.updateProperties([n.id], layer => { assignPrototypeScrollBehavior(layer, behavior) }, '设置滚动定位行为')
+                        editor.updateProperties([n.id], (layer, draft) => { assignPrototypeScrollBehavior(layer, behavior, draft) }, '设置滚动定位行为')
                       }}
                     />
                   </label>}

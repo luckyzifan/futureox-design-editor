@@ -2734,6 +2734,10 @@ export class Editor {
       }
       let onTarget = kernelHitWorld(n, p, e.matrix, viewZoom)
       const localBoxHit = () => pointInContours(p, [boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(e.matrix, point))])
+      // Sketch interaction regions are intentionally paintless. Apply the
+      // same transformed box test after the standard lock, clip and mask gates.
+      if (!onTarget && n.kind === 'rectangle' && readSketchNodeBinding(d, n, 'sketchSourceHotspot') === 'true' &&
+          interfacePreference.getSnapshot().uiMode === 'sketch') onTarget = localBoxHit()
       if (!onTarget && n.kind === 'frame' && !n.fills.some(paint => paint.visible) && !n.strokes.some(stroke => stroke.visible) && !n.network && !n.vectorGeometry && n.radii.every(radius => radius === 0) && n.smoothing === 0 && localBoxHit()) {
         frameFallback ??= e
         continue
