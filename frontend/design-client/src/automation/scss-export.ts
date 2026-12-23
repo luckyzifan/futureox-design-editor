@@ -30,6 +30,31 @@ export function createScssColorSession(
   const parent = new Map<string, string>()
   for (const node of Object.values(document.nodes)) for (const child of node.children) parent.set(child, node.id)
   const modeCache = new Map<string, Record<string, string>>()
+  // Match the kernel's bounded opacity alias traversal: any reachable mode
+  // above 1 selects percentage semantics for all modes of that binding.
+  const opacityScaleCache = new Map<string, boolean>()
+  const usesPercentOpacity = (id: string): boolean => {
+    const cached = opacityScaleCache.get(id)
+    if (cached !== undefined) return cached
+    const seen = new Set([id])
+    const pending: [string, number][] = [[id, 0]]
+    for (let index = 0; index < pending.length; index++) {
+      const [key, depth] = pending[index]
+      for (const raw of Object.values(system?.variables[key]?.values ?? {})) {
+        if (typeof raw === 'number' && Number.isFinite(raw) && raw > 1) {
+          opacityScaleCache.set(id, true)
+          return true
+        }
+        if (depth < 15 && raw && typeof raw === 'object' && 'alias' in raw && typeof raw.alias === 'string' && !seen.has(raw.alias)) {
+          seen.add(raw.alias)
+          pending.push([raw.alias, depth + 1])
+        }
+      }
+    }
+    opacityScaleCache.set(id, false)
+    return false
+  }
+
   const uses = new Map<string, TokenUse>()
   const referenced = new Set<string>()
   const paintUses = new Map<string, PaintUse>()
@@ -143,7 +168,12 @@ export function createScssColorSession(
       const modes = modesFor(node.id)
       let resolved: unknown
       try { resolved = variableValue(system, id, modes) } catch { resolved = undefined }
-      const formatted = typeof resolved === 'number' && Number.isFinite(resolved) ? formatNumber(resolved) : undefined
+      const opacity = path === 'opacity' || /^(?:fills\.\d+|strokes\.\d+\.paint)\.opacity$/.test(path)
+      const percent = opacity && typeof resolved === 'number' && (resolved > 1 || usesPercentOpacity(id))
+      const scaled = typeof resolved === 'number' ? (percent ? resolved / 100 : resolved) : undefined
+      // A clamped or otherwise non-equivalent value stays literal rather than
+      // exporting a token calculation that would change the active appearance.
+      const formatted = scaled !== undefined && Number.isFinite(scaled) ? formatNumber(scaled) : undefined
       if (formatted === undefined || formatted !== formatNumber(value) || expectedLiteral(value, unit, formatNumber) !== cssLiteral) {
         report.numberMismatch()
         return cssLiteral
@@ -151,7 +181,7 @@ export function createScssColorSession(
       const key = ensure(id, modes, 'number')
       if (!key) return cssLiteral
       markReferenced(key)
-      const prefix = { px: 'p', none: 'u', percent: 'r', 'inverse-percent': 'i' }[unit]
+      const prefix = percent ? { px: 'p', none: 'o', percent: 'a', 'inverse-percent': 'b' }[unit] : { px: 'p', none: 'u', percent: 'r', 'inverse-percent': 'i' }[unit]
       return `${MARKER}${prefix}:${key}${MARKER}`
     },
     boolean(node: DesignNode, path: string) {
@@ -243,6 +273,10 @@ export function createScssColorSession(
           replacements.set(`u:${key}`, `$${ident}`)
           replacements.set(`r:${key}`, `#{$${ident} * 100%}`)
           replacements.set(`i:${key}`, `#{(1 - $${ident}) * 100%}`)
+          replacements.set(`o:${key}`, `#{$${ident} * 0.01}`)
+          replacements.set(`a:${key}`, `#{$${ident} * 1%}`)
+          replacements.set(`b:${key}`, `#{(100 - $${ident}) * 1%}`)
+
         }
       }
       for (const [key, ident] of paintIdents) replacements.set(`s:${key}`, `$${ident}`)
