@@ -1024,3 +1024,37 @@ fn static_derived_rich_text_quantization_repaints_without_reloading_source() {
         }
     }
 }
+
+#[test]
+fn direct_rgba_off_bucket_admission_reuses_only_certified_stationary_bytes() {
+    let mut engine = viewport_engine();
+    let mut oracle = viewport_engine();
+    let options = off_bucket(-4.125, -3.25, 1.25, 160, 112);
+    let expected = oracle.render_unretained(&options).unwrap();
+    assert_eq!(engine.render_exact(&options).unwrap(), expected);
+    assert_eq!(engine.exact_viewport_bytes(), 0);
+    assert_eq!(engine.render_exact(&options).unwrap(), expected);
+    assert_eq!(engine.exact_viewport_bytes(), expected.len());
+    assert_eq!(engine.render_exact(&options).unwrap(), expected);
+    assert_eq!(engine.stats().allocated_layer_pixels, 0);
+    let cancelled = crate::render_cancellation::with_probe(|| true, || engine.render_exact(&options));
+    assert_eq!(cancelled.err().as_deref(), Some("PREVIEW_CANCELLED"));
+    assert_eq!(engine.render_exact(&options).unwrap(), expected);
+
+    for i in 1..8 {
+        let other = off_bucket(-4.125 + f64::from(i), -3.25, 1.25, 160, 112);
+        assert_eq!(engine.render_exact(&other).unwrap(), oracle.render_unretained(&other).unwrap());
+        assert_eq!(engine.exact_viewport_bytes(), expected.len());
+    }
+    assert_eq!(engine.render_exact(&options).unwrap(), expected);
+    assert_eq!(engine.stats().allocated_layer_pixels, 0);
+
+    engine.set_image_mips(true);
+    oracle.set_image_mips(true);
+    assert_eq!(engine.exact_viewport_bytes(), 0);
+    let expected_mips = oracle.render_unretained(&options).unwrap();
+    assert_eq!(engine.render_exact(&options).unwrap(), expected_mips);
+    assert_eq!(engine.exact_viewport_bytes(), 0);
+    assert_eq!(engine.render_exact(&options).unwrap(), expected_mips);
+    assert_eq!(engine.exact_viewport_bytes(), expected_mips.len());
+}
