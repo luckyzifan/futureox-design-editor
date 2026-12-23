@@ -27,6 +27,7 @@ import { multiFramePasteTargets } from './multi-edit'
 import { restoreSketchContainerFit } from './sketch-container-sizing'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, layoutCommandAdmission } from './commands/layout-command'
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
+import { clipboardRenderSnapshot, type ClipboardRenderSnapshot } from './clipboard-render-snapshot'
 import { SelectionCommandError, assertStructuralParent, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 
 import { absoluteSizing, clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
@@ -538,6 +539,7 @@ export class Editor {
     sourceParentPastedRoots?: Set<string>
     /** Last packet serialized by exportClipboard() for this in-memory session copy. */
     exportedPacket?: string
+    exportedSnapshot?: ClipboardRenderSnapshot
   } | null = null
   private readonly cameraState = new CameraState(undefined, () => interfacePreference.getSnapshot().rememberViewport)
   private readonly pageViews = new Map<string, View>()
@@ -934,6 +936,7 @@ export class Editor {
     patch: Partial<EditorState>,
     onSubscriberError?: (error: unknown) => void,
     cameraWrite?: 'command' | 'coalesced',
+    continueAfterSubscriberError = false,
   ) {
     let propertyNavigationCurrent: (() => boolean) | undefined
     if (this.transientPreview && !this.transientPreviewWrite) {
@@ -1095,9 +1098,18 @@ export class Editor {
     // Notification callbacks do not inherit the internal preview capability.
     const propertyWrite = this.propertyPreviewWrite
     this.propertyPreviewWrite = 0
-    try { for (const fn of this.listeners) fn() }
-    catch (error) { if (onSubscriberError) onSubscriberError(error); else throw error }
+    let deferredFailure: { error: unknown } | undefined
+    try {
+      for (const fn of this.listeners) {
+        try { fn() }
+        catch (error) {
+          if (!continueAfterSubscriberError) throw error
+          deferredFailure ??= { error }
+        }
+      }
+    } catch (error) { if (onSubscriberError) onSubscriberError(error); else throw error }
     finally { this.propertyPreviewWrite = propertyWrite }
+    if (deferredFailure) onSubscriberError?.(deferredFailure.error)
   }
   private publishCommittedState(patch: Partial<EditorState>) {
     let failure: { error: unknown } | undefined
@@ -1109,7 +1121,8 @@ export class Editor {
    * which snapshot that is without depending on when they read. */
   private publishCommittedRelease(patch: Partial<EditorState>) {
     const before = this.state
-    const failure = this.publishCommittedState(patch)
+    let failure: { error: unknown } | undefined
+    this.setState(patch, error => { failure = { error } }, undefined, true)
     this.panelReleaseState = this.state !== before ? this.state : undefined
     return failure
   }
@@ -3985,14 +3998,20 @@ export class Editor {
     }
     document.pages[0].children = [...content.roots]
     const exportedRoots = applyClipboardSemantics(document, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem, semantics, document.pages[0].id, 0)
+    const packetRoots = content.roots.map(id => exportedRoots.get(id)!)
     try {
       const prepared = prepareDocumentForEditing(document)
-      const packet = JSON.stringify({ format: 'forma-nodes', version: 1, document: prepared, roots: content.roots.map(id => exportedRoots.get(id)!), selection: content.roots, placements: Object.fromEntries(content.roots.map(id=>[exportedRoots.get(id)!,{...content.placements?.[id],transform:exportedRoots.get(id)===id?content.placements?.[id]?.transform:identity()}])) })
+      const packet = JSON.stringify({ format: 'forma-nodes', version: 1, document: prepared, roots: packetRoots, selection: content.roots, placements: Object.fromEntries(content.roots.map(id=>[exportedRoots.get(id)!,{...content.placements?.[id],transform:exportedRoots.get(id)===id?content.placements?.[id]?.transform:identity()}])) })
       if (this.clipboard?.sourceSession === this.sessionEpoch && this.clipboard.document.id === this.state.doc.id) {
         this.clipboard.exportedPacket = packet
+        this.clipboard.exportedSnapshot = clipboardRenderSnapshot(content.document, document, dependencies.nodeIds, packetRoots)
       }
       return packet
     } finally { activateDocumentFonts(this.state.doc) }
+  }
+  clipboardExportSnapshot() {
+    return this.clipboard?.exportedSnapshot && this.clipboard.sourceSession === this.sessionEpoch &&
+      this.clipboard.document.id === this.state.doc.id ? this.clipboard.exportedSnapshot : undefined
   }
   /** True only when `packet` matches the current same-session in-memory clipboard. */
   hasMatchingSessionClipboard(packet: string): boolean {
