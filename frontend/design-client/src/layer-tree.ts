@@ -3,6 +3,8 @@ import { immutableDocument, projectedIds, projectedNode, tableIdentity } from '.
 import { layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
 import type { DesignDocument, DesignNode } from './model'
 import { layerTransition, sameLayerChildren } from './layer-row-transition'
+import { isSketchHotspot } from './sketch-hotspot'
+import { dormantVariantSet } from './sketch-variants'
 
 /** Locale lowering allocates per node per keystroke; reuse it per immutable node object. */
 const loweredNameCache = new WeakMap<DesignNode, { name: string; lower: string }>()
@@ -12,6 +14,45 @@ export function loweredLayerName(node: DesignNode): string {
   const lower = node.name.toLocaleLowerCase()
   loweredNameCache.set(node, { name: node.name, lower })
   return lower
+}
+
+export type SketchLayerFilter = 'frame' | 'text' | 'shape' | 'image' | 'group' | 'symbol' | 'prototyping' | 'exportable'
+const LAYER_FILTER_BITS: Record<SketchLayerFilter, number> = {
+  frame: 1, text: 2, shape: 4, image: 8, group: 16, symbol: 32, prototyping: 64, exportable: 128,
+}
+
+export function isImageLayer(node: DesignNode): boolean {
+  return node.fills.some(fill => fill.visible !== false && (fill.kind === 'image' || !!fill.image || !!fill.video))
+}
+
+/** Bitmask of every layer filter `node` matches in `doc`. Computed once per
+ * flat index entry so typing only intersects masks and string queries. */
+function layerFilterMask(doc: DesignDocument, node: DesignNode): number {
+  const image = isImageLayer(node)
+  const component = !!node.component || !!node.instance || !!node.componentSet
+  let mask = 0
+  if ((node.kind === 'frame' || node.kind === 'section') && !component) mask |= LAYER_FILTER_BITS.frame
+  if (node.kind === 'text') mask |= LAYER_FILTER_BITS.text
+  if (image) mask |= LAYER_FILTER_BITS.image
+  if ((node.kind === 'rectangle' || node.kind === 'ellipse' || node.kind === 'polygon' ||
+      node.kind === 'star' || node.kind === 'line' || node.kind === 'vector' || !!node.booleanOperation) &&
+      !image && !component) mask |= LAYER_FILTER_BITS.shape
+  if (node.kind === 'group' && !component) mask |= LAYER_FILTER_BITS.group
+  if (component || dormantVariantSet(doc, node)) mask |= LAYER_FILTER_BITS.symbol
+  if (!!doc.prototype?.interactions?.[node.id]?.length || isSketchHotspot(doc, node) || !!node.fixedToViewport)
+    mask |= LAYER_FILTER_BITS.prototyping
+  if (node.kind === 'slice' || (node.exportSettings?.length ?? 0) > 0) mask |= LAYER_FILTER_BITS.exportable
+  return mask
+}
+
+export function matchesSketchLayerFilter(doc: DesignDocument, node: DesignNode, filter: SketchLayerFilter): boolean {
+  return (layerFilterMask(doc, node) & LAYER_FILTER_BITS[filter]) !== 0
+}
+
+function requestedLayerFilterMask(filters: Iterable<SketchLayerFilter>): number {
+  let mask = 0
+  for (const filter of filters) mask |= LAYER_FILTER_BITS[filter]
+  return mask
 }
 
 export type LayerExpansion = ReadonlySet<string> | {
@@ -127,12 +168,13 @@ export function relatedLayerRows(
  * Inputs follow the editor's immutable snapshot/Set contract.
  */
 type LayerRowsEntry = { doc: DesignDocument; page: string; expansion: LayerExpansion; query: string; figmaFlow: boolean; rows: ReturnType<typeof layerTreeRows> }
+type FilteredLayerRowsEntry = { doc: DesignDocument; page: string; filterMask: number; query: string; figmaFlow: boolean; rows: LayerTreeRow[] }
 const MAX_LAYER_ROW_CACHE_ENTRIES = 8
 
-/** Lightweight flat preorder for one page. Names are lowered once when the
- * index is built (per immutable node via the WeakMap above) so typing only
- * filters strings and never re-walks the document tree. */
-export type LayerTreeFlatEntry = { id: string; depth: number; parent: number; lower: string }
+/** Lightweight flat preorder for one page. Names and type-filter masks are
+ * precomputed once when the index is built (names per immutable node via the
+ * WeakMap above) so typing only intersects masks and string queries. */
+export type LayerTreeFlatEntry = { id: string; depth: number; parent: number; lower: string; mask: number }
 export type LayerTreeSearchIndex = { doc: DesignDocument; page: string; figmaFlow: boolean; entries: readonly LayerTreeFlatEntry[] }
 
 export function createLayerTreeSearchIndex(
@@ -145,7 +187,7 @@ export function createLayerTreeSearchIndex(
     const node = projectedNode(doc, id)
     if (!node) return
     const at = entries.length
-    entries.push({ id, depth, parent, lower: loweredLayerName(node) })
+    entries.push({ id, depth, parent, lower: loweredLayerName(node), mask: layerFilterMask(doc, node) })
     const children = node.children
     if (layerFlowOrder(node, figmaFlow)) {
       for (let i = 0; i < children.length; i++) visit(children[i], depth + 1, at)
@@ -191,12 +233,62 @@ function searchLayerTreeIndex(index: LayerTreeSearchIndex, search: string): Laye
   return rows
 }
 
+/** Type-filtered rows preserve the flat preorder of the index exactly: every
+ * matching entry becomes a depth-zero context-free row, without expansion. */
+function filterLayerTreeIndex(index: LayerTreeSearchIndex, filterMask: number, query: string): LayerTreeRow[] {
+  if (!filterMask) return []
+  const entries = index.entries, rows: LayerTreeRow[] = []
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]
+    if ((entry.mask & filterMask) === 0) continue
+    if (query && !entry.lower.includes(query)) continue
+    rows.push({ id: entry.id, depth: 0, context: false })
+  }
+  return rows
+}
+
+function sameFilterDocumentRoots(a: DesignDocument, b: DesignDocument): boolean {
+  const keys = Object.keys(a) as (keyof DesignDocument)[]
+  if (keys.length !== Object.keys(b).length) return false
+  for (const key of keys) {
+    if (key === 'nodes' || key === 'pages') continue
+    if (!Object.prototype.hasOwnProperty.call(b, key) || !Object.is(a[key], b[key])) return false
+  }
+  return true
+}
+
+/** Filtered rows depend on membership and order, not only children/name/flow.
+ * Compare the active mask as well because ordinary layer certificates do not
+ * record attribute changes such as fills, kinds, prototype flags or exports. */
+function sameFilteredLayerNode(
+  oldDoc: DesignDocument,
+  a: DesignNode | undefined,
+  doc: DesignDocument,
+  b: DesignNode | undefined,
+  filterMask: number,
+  query: string,
+  figmaFlow: boolean,
+): boolean {
+  if (!a || !b) return false
+  if (a === b) return true
+  return sameLayerChildren(a.children, b.children) &&
+    layerFlowOrder(a, figmaFlow) === layerFlowOrder(b, figmaFlow) &&
+    (!query || a.name === b.name) &&
+    (layerFilterMask(oldDoc, a) & filterMask) === (layerFilterMask(doc, b) & filterMask)
+}
+
 export class LayerRowsCache {
   private previous?: LayerRowsEntry
   private recent: LayerRowsEntry[] = []
+  private previousFiltered?: FilteredLayerRowsEntry
+  private recentFiltered: FilteredLayerRowsEntry[] = []
   private searchIndex?: LayerTreeSearchIndex
   readonly stats = { builds: 0, nodeChecks: 0, certificateHits: 0, rowAllocations: 0 }
-  clear() { this.previous = undefined; this.recent = []; this.searchIndex = undefined }
+  clear() {
+    this.previous = undefined; this.recent = []
+    this.previousFiltered = undefined; this.recentFiltered = []
+    this.searchIndex = undefined
+  }
   private indexFor(doc: DesignDocument, page: string, figmaFlow: boolean) {
     const current = this.searchIndex
     if (current && current.doc === doc && current.page === page && current.figmaFlow === figmaFlow) return current
@@ -205,7 +297,8 @@ export class LayerRowsCache {
   /** Warm the lowercase index while the unfiltered tree renders, so the first
    * search keystroke never pays the cold traversal/locale-lowering cost. */
   private prewarmIndex(doc: DesignDocument, page: string, figmaFlow: boolean) {
-    if (this.searchIndex && this.searchIndex.page === page && this.searchIndex.figmaFlow === figmaFlow) return
+    if (this.searchIndex && this.searchIndex.doc === doc &&
+      this.searchIndex.page === page && this.searchIndex.figmaFlow === figmaFlow) return
     this.searchIndex = createLayerTreeSearchIndex(doc, page, figmaFlow)
   }
   read(doc: DesignDocument, page: string, expansion: LayerExpansion, search: string, figmaFlow = usesFigmaLayerFlow(doc)) {
@@ -277,6 +370,87 @@ export class LayerRowsCache {
     this.previous = entry
     this.recent.push(entry)
     if (this.recent.length > MAX_LAYER_ROW_CACHE_ENTRIES) this.recent.shift()
+    return rows
+  }
+  /** Type-filtered flat rows do not depend on expansion. Membership is applied
+   * from precomputed masks; transitions reuse rows only when the active mask,
+   * query names, child order and flow are all proven unchanged. */
+  readFiltered(
+    doc: DesignDocument,
+    page: string,
+    filters: Iterable<SketchLayerFilter>,
+    search: string,
+    figmaFlow = usesFigmaLayerFlow(doc),
+  ): LayerTreeRow[] {
+    const filterMask = requestedLayerFilterMask(filters)
+    const query = search.trim().toLocaleLowerCase(), old = this.previousFiltered
+    if (old && old.doc === doc) {
+      const hitIndex = this.recentFiltered.findIndex(entry =>
+        entry.doc === doc && entry.page === page && entry.query === query &&
+        entry.figmaFlow === figmaFlow && entry.filterMask === filterMask)
+      if (hitIndex >= 0) {
+        const hit = this.recentFiltered[hitIndex]
+        if (hitIndex !== this.recentFiltered.length - 1) {
+          this.recentFiltered.splice(hitIndex, 1)
+          this.recentFiltered.push(hit)
+        }
+        this.previousFiltered = hit
+        return hit.rows
+      }
+    } else if (this.recentFiltered.length) {
+      this.recentFiltered = []
+    }
+    let reusable = !!old && old.doc.id === doc.id && old.page === page && old.query === query &&
+      old.figmaFlow === figmaFlow && old.filterMask === filterMask
+    if (reusable && old && old.doc !== doc) {
+      const roots = (d: DesignDocument) => d.pages.find(p => p.id === page)?.children || []
+      reusable = sameLayerChildren(roots(old.doc), roots(doc)) && sameFilterDocumentRoots(old.doc, doc)
+      if (reusable && tableIdentity(old.doc) !== tableIdentity(doc)) {
+        const certificate = layerTransition(old.doc, doc)
+        let certified = false
+        if (certificate) {
+          this.stats.certificateHits++
+          certified = true
+          reusable = !certificate.topology && !certificate.flow && (!query || !certificate.names)
+        }
+        if (reusable) {
+          const witnessed = immutableDocument(old.doc) && immutableDocument(doc)
+            ? documentTransitionNodeIds(old.doc, doc)
+            : undefined
+          if (witnessed) {
+            if (!certified) this.stats.certificateHits++
+            for (const id of witnessed) {
+              if (!reusable) break
+              reusable = sameFilteredLayerNode(old.doc, projectedNode(old.doc, id), doc, projectedNode(doc, id),
+                filterMask, query, figmaFlow)
+            }
+          } else {
+            // Without a complete transition witness, validate every current
+            // reference and active mask before reusing filtered membership.
+            const ids = projectedIds(doc)
+            reusable = ids.length === projectedIds(old.doc).length
+            for (const id of ids) {
+              if (!reusable) break
+              this.stats.nodeChecks++
+              reusable = sameFilteredLayerNode(old.doc, projectedNode(old.doc, id), doc, projectedNode(doc, id),
+                filterMask, query, figmaFlow)
+            }
+          }
+        }
+      }
+    }
+    let rows: LayerTreeRow[]
+    if (reusable && old) rows = old.rows
+    else if (!filterMask) rows = []
+    else {
+      this.searchIndex = this.indexFor(doc, page, figmaFlow)
+      rows = filterLayerTreeIndex(this.searchIndex, filterMask, query)
+    }
+    if (!reusable) { this.stats.builds++; this.stats.rowAllocations += rows.length }
+    const entry: FilteredLayerRowsEntry = { doc, page, filterMask, query, figmaFlow, rows }
+    this.previousFiltered = entry
+    this.recentFiltered.push(entry)
+    if (this.recentFiltered.length > MAX_LAYER_ROW_CACHE_ENTRIES) this.recentFiltered.shift()
     return rows
   }
 }
