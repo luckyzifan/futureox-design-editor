@@ -5,6 +5,9 @@ import { certifiedPixels, exactFrame, importLocal } from './window.mjs'
 
 const undo = process.platform === 'darwin' ? 'Meta+z' : 'Control+z'
 const targets = {
+  printIcon: [
+    { path: ['15_ToDo_Add_Task', 'Background', 'Products', 'Print', 'Print icon'], verifySteps: true },
+  ],
   sketch117: [
     { path: ['117', '组合 36', '组合 18', '椭圆 39'] },
     { path: ['117', '椭圆 7'], effect: 'background-blur' },
@@ -109,6 +112,7 @@ async function exercise({ page, expect, note }, canvas, target) {
   }
   await nextFrame()
   const releaseMs = []
+  const completed = [before]
   try {
     for (const action of ['move', 'rotate', 'move']) {
       note(action)
@@ -131,6 +135,12 @@ async function exercise({ page, expect, note }, canvas, target) {
       await nextFrame()
       releaseMs.push(Math.round(performance.now() - start))
       const after = await observer.evaluate(snapshot => snapshot(true))
+      if (target.verifySteps) {
+        await expect(canvas.getByTestId('canvas-selection-outline').first()).toBeVisible()
+        const frame = await certifiedPixels(canvas, page, original.zoom)
+        assert.notEqual(frame.hash, completed.at(-1).hash, 'CHILD_RENDER_ONE_STEP_BEHIND')
+        completed.push(frame)
+      }
       assert.ok(after.matrix.every(Number.isFinite), 'CHILD_INVALID_TRANSFORM')
       const changed = offset => Math.abs(after.matrix[offset] - prior.matrix[offset]) > 1e-5
       if (rotation) assert.ok([0, 1, 2, 3].some(changed), 'CHILD_ROTATION_MISSING')
@@ -144,12 +154,69 @@ async function exercise({ page, expect, note }, canvas, target) {
       await page.keyboard.press(undo)
       await expect.poll(async () => (await read()).restored).toBe(index)
       await nextFrame()
+      if (target.verifySteps) {
+        assert.deepEqual(await certifiedPixels(canvas, page, original.zoom), completed[index], 'CHILD_UNDO_INTERMEDIATE_PIXELS_DIFFER')
+      }
     }
     const restored = await certifiedPixels(canvas, page, original.zoom)
     assert.deepEqual(restored, before, 'CHILD_UNDO_PIXELS_DIFFER')
+    if (target.verifySteps) {
+      note('paste')
+      const pasteMs = await verifyIconPaste(page, expect, canvas, original.zoom, before, nextFrame)
+      return { releaseMs, zoom: original.zoom, pasteMs }
+    }
     return { releaseMs, zoom: original.zoom }
   } finally {
     await observer.dispose()
+  }
+}
+
+// The fixture contains several Print icons. Check parentage and the original
+// three children as well as the count, without exporting any identities.
+async function verifyIconPaste(page, expect, canvas, zoom, before, nextFrame) {
+  const snapshot = await canvas.evaluateHandle(element => {
+    let fiber = element[Object.keys(element).find(key => key.startsWith('__reactFiber$'))]
+    while (fiber && !fiber.memoizedProps?.editor) fiber = fiber.return
+    const editor = fiber.memoizedProps.editor
+    const original = editor.state.selection[0]
+    const parent = editor.parentMap(editor.state.doc).get(original)
+    const first = editor.state.doc.nodes[original]
+    if (first.width !== 16 || first.height !== 16 || first.children.length !== 3) throw Error('PRINT_ICON_FIXTURE_MISMATCH')
+    return () => {
+      const { doc, selection } = editor.state
+      const id = selection[0]
+      const node = doc.nodes[id]
+      return {
+        count: Object.keys(doc.nodes).length,
+        distinct: selection.length === 1 && id !== original,
+        sameParent: editor.parentMap(doc).get(id) === parent,
+        childCount: node?.children.length,
+      }
+    }
+  })
+  try {
+    const inspect = () => snapshot.evaluate(read => read())
+    const initial = await inspect()
+    const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+    await canvas.focus()
+    await page.keyboard.press(mod + '+c')
+    const started = performance.now()
+    await page.keyboard.press(mod + '+v')
+    await expect.poll(async () => (await inspect()).count, { timeout: 60_000 }).toBeGreaterThan(initial.count)
+    await nextFrame()
+    const pasteMs = Math.round(performance.now() - started)
+    assert.deepEqual(await inspect(), {
+      count: initial.count + 4, distinct: true, sameParent: true, childCount: 3,
+    }, 'PRINT_ICON_NESTED_PASTE')
+    assert.notEqual((await certifiedPixels(canvas, page, zoom)).hash, before.hash, 'PRINT_ICON_PASTE_NOT_PAINTED')
+    await canvas.focus()
+    await page.keyboard.press(undo)
+    await expect.poll(async () => (await inspect()).count).toBe(initial.count)
+    await nextFrame()
+    assert.deepEqual(await certifiedPixels(canvas, page, zoom), before, 'PRINT_ICON_PASTE_UNDO_PIXELS_DIFFER')
+    return pasteMs
+  } finally {
+    await snapshot.dispose()
   }
 }
 

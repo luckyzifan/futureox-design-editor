@@ -13,6 +13,7 @@ export const fixtureFiles = {
   topology: 'topology-verified-20261027.sketch',
   nativeFig: 'native-assets.fig',
   glass: 'ios26 liquid glass attempt (Community).fig',
+  printIcon: '01有料素材.fig',
 }
 
 const script = (id, file, options = {}) => ({
@@ -31,6 +32,10 @@ export const reviewCases = [
     id: 'child-edits-' + (kind === 'fig' ? 'fig' : '117') + '-' + mode.toLowerCase(),
     fixture: kind, timeoutMs: 240_000, run: (window, fixture) => childEdits(window, fixture, kind, mode),
   }))),
+  ...['Sketch', 'Figma'].map(mode => ({
+    id: 'child-edits-print-' + mode.toLowerCase(), explicitOnly: true,
+    fixture: 'printIcon', timeoutMs: 240_000, run: (window, fixture) => childEdits(window, fixture, 'printIcon', mode),
+  })),
   { id: 'child-edits-fig-glass', fixture: 'glass', explicitOnly: true, timeoutMs: 360_000,
     run: (window, fixture) => childEdits(window, fixture, 'glass', 'Figma') },
   { id: 'cold-111-forward', fixture: 'sketch111', benchmark: true, timeoutMs: 75_000,
