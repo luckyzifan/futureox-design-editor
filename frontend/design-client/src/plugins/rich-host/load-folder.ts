@@ -7,6 +7,7 @@ import {
 } from './manifest'
 import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest } from './sketch-plugin'
 import { admitSketchBundleResource, createSketchDebugSourceMapBudget, sketchBundleResourceName } from './sketch-resources'
+import { selectPluginManifestPath } from './manifest-selection'
 
 export type PluginFile = {
   name: string
@@ -32,15 +33,12 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
   })
   if (!list.length) throw new PluginApiError('invalid_plugin', 'Choose a plugin folder')
   if (list.length > 4096) throw new PluginApiError('invalid_plugin', 'A plugin folder can contain at most 4096 files')
-  const manifests = list.filter(file => relativePath(file).split('/').pop() === 'manifest.json')
-    .sort((a, b) => relativePath(a).split('/').length - relativePath(b).split('/').length || relativePath(a).localeCompare(relativePath(b)))
-  const topDepth = manifests[0] && relativePath(manifests[0]).split('/').length
-  const topManifests = manifests.filter(file => relativePath(file).split('/').length === topDepth)
-  if (topManifests.length !== 1) throw new PluginApiError('invalid_manifest', 'The folder must contain one manifest.json')
-  const manifestFile = topManifests[0]
+  const manifestRelPath = selectPluginManifestPath(list.map(relativePath))
+  if (!manifestRelPath) throw new PluginApiError('invalid_manifest', 'The folder must contain one manifest.json')
+  const manifestFile = list.find(file => relativePath(file) === manifestRelPath)
+  if (!manifestFile) throw new PluginApiError('invalid_manifest', 'The folder must contain one manifest.json')
   if (manifestFile.size > PLUGIN_LIMITS.manifestBytes)
     throw new PluginApiError('plugin_too_large', 'manifest.json is too large')
-  const manifestRelPath = relativePath(manifestFile)
   let rawManifest: unknown
   try {
     rawManifest = JSON.parse((await manifestFile.text()).replace(/^\uFEFF/, ''))

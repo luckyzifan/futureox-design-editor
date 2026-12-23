@@ -1809,6 +1809,60 @@ test('#5216 catalog keeps GitHub archive redirects on host-owned origins', async
   })
 })
 
+test('#5608 catalog GitHub repo archive selects unique built Sketch bundle over shallower src/manifest', async () => {
+  await withTempRoot(async (root) => {
+    const entries = [{
+      identifier: 'com.maxkonovalov.isometry',
+      homepage: 'https://github.com/maxkonovalov/Isometry',
+      version: '2.0.0',
+      title: 'Isometry',
+      description: 'Create isometric projections from layers',
+      author: 'Max Konovalov',
+    }]
+    const prefix = 'Isometry-20dbf2fbf83f43451cf1182596bb62c0c642dbc6/'
+    const sourceManifest = JSON.stringify({
+      ...sketchManifest('com.maxkonovalov.isometry', 'Isometry'),
+      commands: [{ name: 'Create Top', identifier: 'create-top', script: './plugin.js', handler: 'onCreateTop' }],
+    })
+    const builtScript = 'function onCreateTop() { figma.closePlugin() }\n'
+    const builtManifest = JSON.stringify({
+      name: 'Isometry',
+      identifier: 'com.maxkonovalov.isometry',
+      version: '2.0.0',
+      commands: [{ name: 'Create Top', identifier: 'create-top', script: './__plugin.js', handler: 'onCreateTop' }],
+    })
+    const icon = Buffer.from([0x89, 0x50, 0x4e, 0x47])
+    const archive = buildZip({
+      [`${prefix}src/manifest.json`]: sourceManifest,
+      [`${prefix}src/plugin.js`]: "import { project } from './transform'\nexport function onCreateTop() { project() }\n",
+      [`${prefix}src/transform.js`]: 'export function project() {}\n',
+      [`${prefix}Isometry.sketchplugin/Contents/Sketch/manifest.json`]: builtManifest,
+      [`${prefix}Isometry.sketchplugin/Contents/Sketch/__plugin.js`]: builtScript,
+      [`${prefix}Isometry.sketchplugin/Contents/Resources/icon.png`]: icon,
+    })
+    const archiveUrl = 'https://github.com/maxkonovalov/Isometry/archive/HEAD.zip'
+    const network = makeNetwork(input => {
+      if (input.url === SKETCH_URL) return Buffer.from(JSON.stringify(entries))
+      if (input.url === archiveUrl) return archive
+      throw new Error(`Unexpected URL ${input.url}`)
+    })
+    const catalog = createPluginCatalog({ profileRoot: root, network })
+    const item = (await catalog.list({ source: 'sketch' })).items[0]
+    const result = await catalog.install({ source: 'sketch', id: item.id })
+    assert.deepEqual(result, { source: 'sketch', id: item.id, pluginId: 'com.maxkonovalov.isometry', name: 'Isometry' })
+    const target = path.join(root, 'plugins', `catalog-sketch-${item.id.slice('sketch:'.length)}`)
+    assert.equal(await readFile(path.join(target, 'Contents', 'Sketch', '__plugin.js'), 'utf8'), builtScript)
+    assert.deepEqual(await readFile(path.join(target, 'Contents', 'Resources', 'icon.png')), icon)
+    await assert.rejects(() => lstat(path.join(target, 'manifest.json')))
+    await assert.rejects(() => lstat(path.join(target, 'plugin.js')))
+    const scanned = await scanDeclaredPlugins(path.join(root, 'plugins'))
+    assert.deepEqual(scanned.plugins.map(plugin => plugin.id), ['com.maxkonovalov.isometry'])
+    assert.deepEqual(scanned.plugins[0].sketchFiles, ['__plugin.js'])
+    assert.deepEqual(scanned.plugins[0].sketchResources, ['icon.png'])
+    assert.deepEqual((await readdir(root)).filter(name => name.startsWith('.plugin-catalog-')), [])
+  })
+})
+
 test('#5343 unresolved source fallback fails installation before replacing a working release', async () => {
   const manifest = { name: 'Unbuilt Source Controller', id: '5343.source-readiness', api: '1.0.0',
     main: 'dist/code.js', ui: 'dist/ui.html' }

@@ -8,6 +8,7 @@ import {
 } from './manifest'
 import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest } from './sketch-plugin'
 import { admitSketchBundleResource, createSketchDebugSourceMapBudget, sketchBundleResourceName } from './sketch-resources'
+import { selectPluginManifestPath } from './manifest-selection'
 import { crc32Update } from '../../shared/checksums'
 
 const EOCD_SIG = 0x06054b50
@@ -222,15 +223,10 @@ export function pluginBundleFromZip(bytes: Uint8Array, compile?: CompileTypeScri
 function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBundle | Promise<PluginBundle> {
   const files = extractZipBounded(bytes)
   const archiveFingerprint = imageContentId(bytes)
-  const manifests = [...files.keys()].filter(path => path === 'manifest.json' || path.endsWith('/manifest.json'))
-    .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))
-  // Prefer the outermost manifest when nested build outputs also ship one.
-  const topDepth = manifests[0]?.split('/').length
-  const topManifests = manifests.filter(path => path.split('/').length === topDepth)
-  if (topManifests.length !== 1)
-    throw new PluginApiError('invalid_manifest', 'The archive must contain one manifest.json')
-  const manifestPath = topManifests[0]
-  const manifestBytes = files.get(manifestPath)!
+  const manifestPath = selectPluginManifestPath(files.keys())
+  if (!manifestPath) throw new PluginApiError('invalid_manifest', 'The archive must contain one manifest.json')
+  const manifestBytes = files.get(manifestPath)
+  if (!manifestBytes) throw new PluginApiError('invalid_manifest', 'The archive must contain one manifest.json')
   if (manifestBytes.byteLength > PLUGIN_LIMITS.manifestBytes)
     throw new PluginApiError('plugin_too_large', 'manifest.json is too large')
   const root = manifestPath.slice(0, -'manifest.json'.length)
