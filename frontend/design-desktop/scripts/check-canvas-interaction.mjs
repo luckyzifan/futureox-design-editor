@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { buildInputs } from './build-inputs.mjs'
 import { createCanvasE2eDriver, installNativeInputObserver, verifyPackagedHostSecurity } from './lib/canvas-e2e-driver.mjs'
 import { verifyNodeExportPreview } from './lib/export-panel-controls.mjs'
+import { configureProgressiveLayerBlur } from './lib/blur-effect-controls.mjs'
+import { expandLayerRow, findLayerParent } from './lib/layer-tree-controls.mjs'
 import { sha256File as hash } from './lib/hash-file.mjs'
 import { requirePlatform } from './lib/runner-platform.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
@@ -178,13 +180,13 @@ try {
   current = await saveCount(2); assert.deepEqual(current.document, before.document)
   checked('real Electron Undo command restores the entire two-node drag in one transaction')
   await click('ellipse for Scale', page.getByTestId(`layer-${ellipse.id}`))
-  const reloadWorkspace = async () => {
+  const reloadWorkspace = async (name = authoredName, settleTimeout = 30000) => {
     await page.reload()
-    const resume = page.locator('.local-home').getByRole('button', {name: '继续编辑 · ' + authoredName, exact: true})
+    const resume = page.locator('.local-home').getByRole('button', {name: '继续编辑 · ' + name, exact: true})
     await expect(resume).toBeEnabled({timeout: 30000})
     await click('resume saved design', resume)
-    await expect(title).toHaveValue(authoredName, {timeout: 30000})
-    await settle()
+    await expect(title).toHaveValue(name, {timeout: 30000})
+    await settle(settleTimeout)
   }
   const scaleBefore = await stored(), originalScaleNode = scaleBefore.document.nodes[ellipse.id]
   await key('k')
@@ -403,16 +405,24 @@ try {
     await canvas.focus();await key('Meta+Z');await key('Meta+Z');await settle()
     await expect.poll(async()=>(await stored(fixture.name))?.document.nodes[first.id].layout?.mode).toBe('vertical')
     checked('native grid mode consumes solved Rust cells and Graph history restores the inferred layout')
-    await click('gradient blur target',page.getByTestId(`layer-${children[0].id}`))
-    await recordInput('click',{label:'添加效果'});await page.getByLabel('添加效果',{exact:true}).click()
-    await click('add layer blur effect',page.getByRole('menuitem',{name:'图层模糊',exact:true}))
-    await click('enable gradient blur',page.getByLabel('渐变模糊',{exact:true}))
-    await click('gradient end strength',page.getByLabel('终点强度',{exact:true}));await key('Meta+A');await recordInput('keyboard.type',{value:'3'});await page.keyboard.type('3');await key('Enter')
+    const layoutAfterUndo=await stored(fixture.name)
+    const currentParent=findLayerParent(layoutAfterUndo.document,children[0].id)
+    assert.equal(currentParent.id,first.id,'The gradient blur target must remain under the current auto-layout parent frame')
+    assert.equal(currentParent.kind,'frame')
+    await expandLayerRow(page,expect,click,{id:currentParent.id,name:currentParent.name})
+    const gradientBlurTarget=page.getByTestId(`layer-${children[0].id}`)
+    await expect(gradientBlurTarget).toBeVisible()
+    await click('gradient blur target',gradientBlurTarget)
+    const blurPanel=await configureProgressiveLayerBlur(page,expect,click,key,{
+      endCount:3,
+      type:async value=>{await recordInput('keyboard.type',{value});await page.keyboard.type(value)},
+    })
+    await expect(blurPanel.endStrength).toHaveValue('3')
     await expect.poll(async()=>(await stored(fixture.name))?.document.schemaVersion).toBe(9)
     await expect.poll(async()=>(await stored(fixture.name))?.document.nodes[children[0].id].effects[0].gradientBlur?.endCount).toBe(3)
     await settle(120000);await page.screenshot({path:path.join(output,'11-native-gradient-blur.png')})
     await key('Meta+S');kernelSaved=await stored(fixture.name)
-    await page.reload();await expect(title).toHaveValue(fixture.name,{timeout:30000});await settle(120000)
+    await reloadWorkspace(fixture.name,120000)
     assert.deepEqual((await stored(fixture.name)).document,kernelSaved.document)
     checked('schema 9 gradient blur is editable, renders, persists through real Rust SQLite and survives reload')
     await click('native prototype preview',page.getByRole('button',{name:'预览原型',exact:true}))
@@ -741,8 +751,7 @@ try {
     await key('Meta+S')
     saved = await waitSoftwareProfile('figmaSoftware')
     const beforeReload = saved
-    await page.reload()
-    await expect(title).toHaveValue(fixture.name, { timeout: 30000 })
+    await reloadWorkspace(fixture.name, 240000)
     saved = await waitSoftwareProfile('figmaSoftware')
     assert.deepEqual(saved.document, beforeReload.document)
     assert.equal(saved.revision, beforeReload.revision)
