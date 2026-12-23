@@ -135,6 +135,65 @@ test('#5185 unlocked selection clipboard matches the loupe readout format', asyn
   expect(written[0]?.text).toBe('#FF0000')
 })
 
+test('#5319 unselected eyedropper Tab cycles loupe readout formats and copies active format', async () => {
+  const written = clipboardMock()
+  const editor = track(new Editor(blank('Eyedropper Tab cycle')))
+  const initialDoc = structuredClone(editor.state.doc)
+  function Harness() {
+    const host = useRef<HTMLDivElement>(null)
+    const colorPick = useCanvasColorPicker(editor, host)
+    return (
+      <div ref={host} data-testid="tab-cycle-host">
+        <canvas data-frame-visible="true" width={100} height={100} />
+        {editor.state.tool === 'eyedropper' && colorPick && <p data-testid="color-sample-label">{colorPick.label}</p>}
+      </div>
+    )
+  }
+  await act(async () => root!.render(<Harness />))
+  const host = mount!.querySelector<HTMLDivElement>('[data-testid="tab-cycle-host"]')!
+  const canvas = host.querySelector('canvas')!
+  show(host)
+  show(canvas)
+  host.getBoundingClientRect = () => box(0, 0, 100, 100)
+  canvas.getBoundingClientRect = () => box(0, 0, 100, 100)
+  mockCanvasPixels(canvas, () => [245, 245, 245, 255])
+
+  const label = () => mount!.querySelector('[data-testid="color-sample-label"]')?.textContent ?? null
+  const tab = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+
+  const picked = pickSelectionColor(editor)
+  await act(async () => pointer(canvas, 'pointermove', 50, 50))
+  await settle()
+  expect(label()).toBe('#F5F5F5')
+
+  await act(async () => { tab() })
+  await settle()
+  expect(label()).toBe('RGB 245 245 245')
+
+  await act(async () => { acceptCanvasColor(editor, '#f5f5f5') })
+  await picked
+  await settle()
+  expect(written.map(entry => entry.text)).toEqual(['RGB 245 245 245'])
+  expect(editor.state.doc).toEqual(initialDoc)
+
+  await act(async () => editor.set({ tool: 'eyedropper' }))
+  await act(async () => pointer(canvas, 'pointermove', 50, 50))
+  await settle()
+  expect(label()).toBe('RGB 245 245 245')
+
+  await act(async () => { tab() })
+  await settle()
+  expect(label()).toBe('HSL 0° 0 96')
+
+  await act(async () => { tab() })
+  await settle()
+  expect(label()).toBe('HSB 0° 0 96')
+
+  await act(async () => { tab() })
+  await settle()
+  expect(label()).toBe('#F5F5F5')
+})
+
 test('#5185 locked layer clicks neither mutate the layer nor overwrite the clipboard', async () => {
   const written = clipboardMock()
   const doc = blank('Locked eyedropper')

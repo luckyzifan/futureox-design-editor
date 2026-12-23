@@ -200,6 +200,7 @@ export function schema38Node(n: DesignNode): boolean {
         const ovSizing = (ov as { sizing?: { columnStart?: unknown; rowStart?: unknown; justifySelf?: unknown } }).sizing
         if (
           Object.hasOwn(ov, 'strokeWeights') || Object.hasOwn(ov, 'cornerStyle') || Object.hasOwn(ov, 'cornerStyles') || Object.hasOwn(ov, 'autoCorners') ||
+          Object.hasOwn(ov, 'sketchFade') ||
           (Array.isArray(ovFills) && ovFills.some(paintRequires38)) ||
           (Array.isArray(ovStrokes) && ovStrokes.some(strokeHas38)) ||
           brushHas38((ov as { vectorBrush?: unknown }).vectorBrush) ||

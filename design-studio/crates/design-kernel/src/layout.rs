@@ -1928,8 +1928,15 @@ fn resize_graphic_member(
     // widths, shadows, type and nested Stack metrics.
     let style = (sx.abs() * sy.abs()).sqrt();
     if style.is_finite() && style > 0. {
-        node.radii = node.radii.map(|radius| radius * style);
-        node.corner_radius *= style;
+        let max = crate::interop::MAX_SKETCH_RADIUS;
+        node.radii = node.radii.map(|radius| {
+            if radius >= max { max } else { (radius * style).clamp(0., max) }
+        });
+        node.corner_radius = if node.corner_radius >= max {
+            max
+        } else {
+            (node.corner_radius * style).clamp(0., max)
+        };
         // A fixed text box follows the Graphic box without growing its type.
         // Hug text has no independent box, so its type participates in the
         // proportional scale.

@@ -5,10 +5,11 @@ import { emptySystem } from './design-system'
 import { interfacePreference } from './interface-preference'
 import { SKETCH_DATA_CATALOG_BYTES } from './sketch-data-contract'
 import { cloneValue } from './draft'
-import { paint, uid, type DesignDocument, type DesignNode } from './model'
+import { paint, uid, type DesignDocument, type DesignNode, type Paint } from './model'
 import { graphemeBoundarySnapDown } from './intl-text'
 import { bytesToBase64, utf8ByteLength } from './shared/encoding'
 import { adler32, crc32 } from './shared/checksums'
+import { sketchSourceDisabledFields } from './sketch-source-overrides'
 
 export type SketchDataKind = 'text' | 'json' | 'images'
 export type SketchDataOrder = 'sequential' | 'random'
@@ -759,48 +760,122 @@ function applyImageFillToNode(node: DesignNode, dataUrl: string) {
   }
 }
 
+type TemplateTextTarget = {
+  key: string
+  name: string
+  propId?: string
+  sourceRoots: DesignNode[]
+  sourceNode: DesignNode
+}
+type TemplateImageTarget = {
+  key: string
+  name: string
+  sourceRoots: DesignNode[]
+  sourceNode: DesignNode
+}
+
+function fieldMatchesLayer(field: string, layerName: string): boolean {
+  const name = layerName.trim().toLowerCase()
+  const key = field.trim().toLowerCase()
+  return !!key && name === key
+}
+
+function fieldContainsLayer(field: string, layerName: string): boolean {
+  const name = layerName.trim().toLowerCase()
+  const key = field.trim().toLowerCase()
+  return !!key && name.includes(key)
+}
+
 function collectTemplateTargets(doc: DesignDocument, componentId: string): {
-  textLayers: Array<{ key: string; name: string; propId?: string }>
-  imageLayers: Array<{ key: string; name: string }>
+  textLayers: TemplateTextTarget[]
+  imageLayers: TemplateImageTarget[]
 } {
   const root = doc.nodes[componentId]
-  const textLayers: Array<{ key: string; name: string; propId?: string }> = []
-  const imageLayers: Array<{ key: string; name: string }> = []
+  const textLayers: TemplateTextTarget[] = []
+  const imageLayers: TemplateImageTarget[] = []
   if (!root?.component) return { textLayers, imageLayers }
-  const propsByTarget = new Map<string, string>()
-  for (const [propId, prop] of Object.entries(root.component.properties)) {
-    if (prop.kind === 'text' && !prop.unbound && prop.targetKey) {
-      propsByTarget.set(prop.targetKey, propId)
+  const propertiesFor = (componentRoot: DesignNode) => {
+    const propsByTarget = new Map<string, string>()
+    for (const [propId, prop] of Object.entries(componentRoot.component?.properties ?? {})) {
+      if (prop.kind !== 'text' || prop.unbound) continue
+      for (const key of [prop.targetKey, ...(prop.alsoTargets ?? [])]) {
+        if (key) propsByTarget.set(key, propId)
+      }
     }
+    return propsByTarget
   }
-  const walk = (id: string) => {
-    const n = doc.nodes[id]
-    if (!n) return
-    for (const childId of n.children) {
-      const ch = doc.nodes[childId]
-      if (!ch) continue
-      const key = ch.componentKey || ch.id
-      if (ch.kind === 'text') {
-        textLayers.push({ key, name: ch.name, propId: propsByTarget.get(key) ?? propsByTarget.get(ch.id) })
-      } else if (['rectangle', 'ellipse', 'polygon', 'star', 'frame'].includes(ch.kind)) {
-        if (ch.fills.some(f => f.kind === 'image') || /avatar|photo|image|cover|thumb|头像|封面|图/i.test(ch.name)) {
-          imageLayers.push({ key, name: ch.name })
+  const visitComponent = (componentRoot: DesignNode, prefix: string, stack: Set<string>, roots: DesignNode[]) => {
+    const propsByTarget = propertiesFor(componentRoot)
+    const walk = (parentId: string) => {
+      const parent = doc.nodes[parentId]
+      if (!parent) return
+      for (const childId of parent.children) {
+        const child = doc.nodes[childId]
+        if (!child || child.instanceOrigin) continue
+        const localKey = child.componentKey || child.id
+        const key = prefix ? `${prefix}/${localKey}` : localKey
+        if (child.kind === 'text') {
+          textLayers.push({
+            key, name: child.name,
+            propId: propsByTarget.get(localKey) ?? propsByTarget.get(child.id) ?? propsByTarget.get(key),
+            sourceRoots: roots, sourceNode: child,
+          })
+        } else if (['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'group', 'vector'].includes(child.kind)) {
+          if (child.fills.some(fill => fill.kind === 'image') || /avatar|photo|image|cover|thumb|头像|封面|图/i.test(child.name)) {
+            imageLayers.push({ key, name: child.name, sourceRoots: roots, sourceNode: child })
+          }
+        }
+        if (child.instance) {
+          const nested = doc.nodes[child.instance.componentId]
+          if (nested?.component && !stack.has(nested.id) && stack.size < 32) {
+            const next = new Set(stack)
+            next.add(nested.id)
+            visitComponent(nested, key, next, [...roots, nested])
+          }
+        } else {
+          walk(child.id)
         }
       }
-      if (!ch.instance) walk(childId)
     }
+    walk(componentRoot.id)
   }
-  walk(componentId)
+  visitComponent(root, '', new Set([root.id]), [root])
   return { textLayers, imageLayers }
 }
 
-function matchRecordFieldForLayer(record: Record<string, string>, layerName: string, explicitField?: string): string | undefined {
-  if (explicitField && record[explicitField] !== undefined) return record[explicitField]
+function matchRecordFieldForLayer(record: Record<string, string>, layerName: string, excludeField?: string): string | undefined {
   const lower = layerName.trim().toLowerCase()
+  const excluded = excludeField?.trim().toLowerCase()
+  if (!lower) return undefined
   for (const [k, v] of Object.entries(record)) {
-    if (k.toLowerCase() === lower || lower.includes(k.toLowerCase())) return v
+    if (excluded && k.trim().toLowerCase() === excluded) continue
+    if (k.trim().toLowerCase() === lower) return v
+  }
+  for (const [k, v] of Object.entries(record)) {
+    const key = k.trim().toLowerCase()
+    if (excluded && key === excluded) continue
+    if (key && lower.includes(key)) return v
   }
   return undefined
+}
+
+function imageFillStack(base: readonly Paint[] | undefined, dataUrl: string): Paint[] {
+  const fills = cloneValue((base ?? []) as Paint[])
+  const existingIdx = fills.findIndex(fill => fill.kind === 'image')
+  if (existingIdx >= 0) {
+    const { video: _video, transform: _transform, tile: _tile, adjust: _adjust, mesh: _mesh, ...clean } = fills[existingIdx]
+    fills[existingIdx] = { ...clean, kind: 'image', image: dataUrl, fit: 'cover', visible: true }
+  } else {
+    const imgPaint = paint('#ffffff', 'image')
+    imgPaint.image = dataUrl
+    imgPaint.fit = 'cover'
+    fills.push(imgPaint)
+  }
+  return fills
+}
+
+function targetFieldDisabled(doc: DesignDocument, target: { sourceRoots: DesignNode[]; sourceNode: DesignNode }, field: string) {
+  return target.sourceRoots.some(root => sketchSourceDisabledFields(doc, root, target.sourceNode.id).has(field))
 }
 
 function applyDatasetItemToNode(
@@ -816,55 +891,74 @@ function applyDatasetItemToNode(
     : dataset.items[pickIndex % dataset.items.length]
 
   if (target.instance && !target.instanceOrigin) {
-    const { textLayers, imageLayers } = collectTemplateTargets(doc, target.instance.componentId)
+    const instance = target.instance
+    const { textLayers, imageLayers } = collectTemplateTargets(doc, instance.componentId)
+    const overrides = instance.overrides
+    const setText = (layer: TemplateTextTarget, value: string | undefined) => {
+      if (value === undefined || isImageDataUri(value) || targetFieldDisabled(doc, layer, 'stringValue')) return false
+      overrides[layer.key] = { ...overrides[layer.key], text: value }
+      if (layer.propId) instance.propertyValues[layer.propId] = value
+      return true
+    }
+    const setImage = (layer: TemplateImageTarget, dataUrl: string | undefined) => {
+      if (!isImageDataUri(dataUrl) || targetFieldDisabled(doc, layer, 'image')) return false
+      const existing = overrides[layer.key]
+      const seed = Array.isArray(existing?.fills) ? existing.fills as Paint[] : layer.sourceNode.fills
+      overrides[layer.key] = { ...existing, fills: imageFillStack(seed, dataUrl) }
+      return true
+    }
+    const explicitValue = explicitField ? record?.[explicitField] : rawItem
+    if (dataset.kind === 'images' || isImageDataUri(rawItem) || isImageDataUri(explicitValue)) {
+      const uri = isImageDataUri(explicitValue) ? explicitValue : rawItem
+      const candidates = imageLayers.filter(layer => !targetFieldDisabled(doc, layer, 'image'))
+      const chosen = (explicitField
+        ? candidates.find(layer => fieldMatchesLayer(explicitField, layer.name) || fieldContainsLayer(explicitField, layer.name))
+        : undefined) ?? candidates[0]
+      return chosen ? setImage(chosen, uri) : false
+    }
     let changed = false
-    if (dataset.kind === 'images' || isImageDataUri(rawItem)) {
-      const imgLayer = imageLayers[0]
-      if (imgLayer && isImageDataUri(rawItem)) {
-        const imgPaint = paint('#ffffff', 'image')
-        imgPaint.image = rawItem
-        imgPaint.fit = 'cover'
-        target.instance.overrides[imgLayer.key] = {
-          ...target.instance.overrides[imgLayer.key],
-          fills: [imgPaint],
-        }
-        changed = true
+    if (!record) {
+      const primary = textLayers.find(layer => !targetFieldDisabled(doc, layer, 'stringValue'))
+      if (primary && rawItem !== undefined) {
+        if (setText(primary, rawItem)) changed = true
       }
       return changed
     }
-    if (record && !explicitField) {
-      for (const tl of textLayers) {
-        const matched = matchRecordFieldForLayer(record, tl.name)
-        if (matched !== undefined && !isImageDataUri(matched)) {
-          target.instance.overrides[tl.key] = { ...target.instance.overrides[tl.key], text: matched }
-          if (tl.propId) target.instance.propertyValues[tl.propId] = matched
+    const assigned = new Set<string>()
+    if (explicitField) {
+      const value = record[explicitField]
+      if (value !== undefined && !isImageDataUri(value)) {
+        const candidates = textLayers.filter(layer => !targetFieldDisabled(doc, layer, 'stringValue'))
+        const primary = candidates.find(layer => fieldMatchesLayer(explicitField, layer.name))
+          ?? candidates.find(layer => fieldContainsLayer(explicitField, layer.name))
+          ?? candidates[0]
+        if (primary && setText(primary, value)) {
+          assigned.add(primary.key)
           changed = true
         }
       }
-      for (const il of imageLayers) {
-        const matchedImg = matchRecordFieldForLayer(record, il.name)
-        if (isImageDataUri(matchedImg)) {
-          const imgPaint = paint('#ffffff', 'image')
-          imgPaint.image = matchedImg
-          imgPaint.fit = 'cover'
-          target.instance.overrides[il.key] = { ...target.instance.overrides[il.key], fills: [imgPaint] }
-          changed = true
-        }
-      }
-      if (changed) return true
+    } else if (dataset.kind === 'text' || dataset.kind === 'json') {
+      // simple item datasets without records use the first text slot
+      const primary = textLayers.find(layer => !targetFieldDisabled(doc, layer, 'stringValue'))
+      if (primary && rawItem !== undefined && setText(primary, rawItem)) changed = true
     }
-    const primaryText = explicitField
-      ? textLayers.find(tl => tl.name.toLowerCase().includes(explicitField.toLowerCase())) ?? textLayers[0]
-      : textLayers[0]
-    if (primaryText && rawItem !== undefined && !isImageDataUri(rawItem)) {
-      target.instance.overrides[primaryText.key] = {
-        ...target.instance.overrides[primaryText.key],
-        text: rawItem,
-      }
-      if (primaryText.propId) target.instance.propertyValues[primaryText.propId] = rawItem
-      return true
+    for (const layer of textLayers) {
+      if (assigned.has(layer.key)) continue
+      const matched = matchRecordFieldForLayer(record, layer.name, explicitField)
+      if (matched !== undefined && !isImageDataUri(matched) && setText(layer, matched)) changed = true
     }
-    return false
+    for (const layer of imageLayers) {
+      const matched = matchRecordFieldForLayer(record, layer.name, explicitField)
+      if (isImageDataUri(matched) && setImage(layer, matched)) changed = true
+      else if (explicitField && fieldMatchesLayer(explicitField, layer.name) && isImageDataUri(record[explicitField])) {
+        if (setImage(layer, record[explicitField])) changed = true
+      }
+    }
+    if (!changed && !explicitField && rawItem !== undefined && !isImageDataUri(rawItem)) {
+      const primary = textLayers.find(layer => !targetFieldDisabled(doc, layer, 'stringValue'))
+      if (primary && setText(primary, rawItem)) changed = true
+    }
+    return changed
   }
 
   if (target.kind === 'text') {
@@ -883,26 +977,49 @@ function applyDatasetItemToNode(
     // image onto the frame itself made every child fill dead code.
     if (record && target.children.length > 0) {
       let childChanged = false
-      const visitCard = (id: string) => {
+      const textChildren: DesignNode[] = []
+      const imageChildren: DesignNode[] = []
+      const collect = (id: string) => {
         const ch = doc.nodes[id]
-        if (!ch || ch.instanceOrigin) return
-        if (ch.kind === 'text') {
-          const val = matchRecordFieldForLayer(record, ch.name, explicitField)
-          if (val !== undefined && !isImageDataUri(val)) {
-            ch.text = val
-            clampTextRuns(ch)
-            childChanged = true
-          }
-        } else if (['rectangle', 'ellipse', 'polygon', 'star'].includes(ch.kind)) {
-          const imgVal = matchRecordFieldForLayer(record, ch.name, explicitField)
-          if (isImageDataUri(imgVal)) {
-            applyImageFillToNode(ch, imgVal)
-            childChanged = true
-          }
+        if (!ch || ch.instanceOrigin || ch.locked) return
+        if (ch.kind === 'text') textChildren.push(ch)
+        else if (['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'group', 'vector'].includes(ch.kind)) {
+          if (ch.fills.some(fill => fill.kind === 'image') || /avatar|photo|image|cover|thumb|头像|封面|图/i.test(ch.name)) imageChildren.push(ch)
         }
-        if (!ch.instance) ch.children.forEach(visitCard)
+        if (!ch.instance) ch.children.forEach(collect)
       }
-      target.children.forEach(visitCard)
+      target.children.forEach(collect)
+      const explicitValue = explicitField ? record[explicitField] : undefined
+      const assigned = new Set<string>()
+      if (explicitField && explicitValue !== undefined && !isImageDataUri(explicitValue)) {
+        const primary = textChildren.find(ch => fieldMatchesLayer(explicitField, ch.name))
+          ?? textChildren.find(ch => fieldContainsLayer(explicitField, ch.name))
+          ?? textChildren[0]
+        if (primary) {
+          primary.text = explicitValue
+          clampTextRuns(primary)
+          assigned.add(primary.id)
+          childChanged = true
+        }
+      }
+      for (const ch of textChildren) {
+        if (assigned.has(ch.id)) continue
+        const val = matchRecordFieldForLayer(record, ch.name, explicitField)
+        if (val !== undefined && !isImageDataUri(val)) {
+          ch.text = val
+          clampTextRuns(ch)
+          childChanged = true
+        }
+      }
+      for (const ch of imageChildren) {
+        const viaName = matchRecordFieldForLayer(record, ch.name)
+        const viaExplicit = explicitField && fieldMatchesLayer(explicitField, ch.name) ? record[explicitField] : undefined
+        const imgVal = isImageDataUri(viaName) ? viaName : viaExplicit
+        if (isImageDataUri(imgVal)) {
+          applyImageFillToNode(ch, imgVal)
+          childChanged = true
+        }
+      }
       if (childChanged) return true
     }
     const imgCandidate = isImageDataUri(rawItem)

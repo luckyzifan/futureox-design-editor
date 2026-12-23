@@ -11,6 +11,29 @@ export type SizingEditOptions = { figma?: boolean; parentId?: string; wrapText?:
 /** One shared sizing contract for LayoutPanel, Inspector, MultiSelection and
  * Canvas Alt+double-click. Text width changes sync wrap, and in Figma a flow
  * child set to Fill switches a Hug parent axis to Fixed in the same edit. */
+/** Convert a fixed child axis to Sketch's relative percentage without changing
+ * its current resolved size. Stack children use the padded content capacity. */
+export function sketchRelativeRatio(
+  doc: DesignDocument,
+  node: DesignNode,
+  axis: SizingAxis,
+  parentId: string | undefined,
+): number | undefined {
+  const parent = parentId ? doc.nodes[parentId] : undefined
+  if (!parent) return undefined
+  const mode = parent.layout?.mode
+  const stack = mode === 'horizontal' || mode === 'vertical' || mode === 'grid'
+  const padding = stack && parent.layout
+    ? axis === 'width'
+      ? parent.layout.padding[1] + parent.layout.padding[3]
+      : parent.layout.padding[0] + parent.layout.padding[2]
+    : 0
+  const capacity = (stack ? parent[axis] - padding : parent[axis])
+  if (!(capacity > 0) || !Number.isFinite(capacity)) return undefined
+  const ratio = node[axis] / capacity
+  return Number.isFinite(ratio) && ratio >= 0 && ratio <= 100 ? ratio : undefined
+}
+
 export function applyNodeSizing(
   doc: DesignDocument,
   node: DesignNode,

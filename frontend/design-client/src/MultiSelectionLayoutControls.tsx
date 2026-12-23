@@ -10,8 +10,10 @@ import {
 } from './model'
 import { commonValue } from './selection-properties'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
+import { syncSketchUnpinnedAxes } from './layout-constraints'
 import {
-  applyLayoutMode, applyLayoutWrap, applyNodeSizing, notifySizingFixed, type SizingAxis, type SizingNotice,
+  applyLayoutMode, applyLayoutWrap, applyNodeSizing, notifySizingFixed, sketchRelativeRatio,
+  type SizingAxis, type SizingNotice,
 } from './layout-sizing'
 
 const packed = ['start', 'center', 'end'] as const
@@ -22,7 +24,7 @@ type BoundKey = 'minWidth' | 'minHeight' | 'maxWidth' | 'maxHeight'
 /** Figma multi-selection layout controls: bulk sizing/bounds, flow item
  * toggles/constraints and shared Auto Layout container properties. Every
  * change is one editor.updateProperties transaction so undo is atomic. */
-export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
+export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: { editor: Editor; nodes: DesignNode[]; sketch?: boolean }) {
   const { locale, tr } = usePropertyText()
   const doc = editor.state.doc
   const parents = editor.parentMap(doc)
@@ -49,12 +51,31 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
   const canFill = nodes.every(node => flowChild(node) && !node.sizing?.absolute)
   const hasRelative = (axis: SizingAxis) => sizing.some(item => item[axis] === 'relative')
   const modeOf = (axis: SizingAxis) => commonValue(sizing.map(item => item[axis]))
+  const relativePossible = sketch && nodes.every(node => {
+    if (node.sizing?.absolute) return false
+    const parent = parentOf(node)
+    return !!parent && parent.kind !== 'section' && !parent.graphic && !parent.instance && !parent.instanceOrigin &&
+      (parent.kind === 'frame' || parent.layout?.mode === 'horizontal' || parent.layout?.mode === 'vertical')
+  })
   const setMode = (axis: SizingAxis, mode: string) => {
-    if (mode !== 'fixed' && mode !== 'hug' && mode !== 'fill') return
-    commit('修改响应式尺寸', (target, draft) =>
-      applyNodeSizing(draft, target, { [axis]: mode } as Partial<Sizing>, {
-        figma: true, parentId: parents.get(target.id),
-      }))
+    if (!['fixed', 'hug', 'fill', 'relative'].includes(mode)) return
+    if (mode === 'relative' && !relativePossible) return
+    commit('修改响应式尺寸', (target, draft) => {
+      if (mode !== 'relative') {
+        return applyNodeSizing(draft, target, { [axis]: mode } as Partial<Sizing>, {
+          figma: !sketch, parentId: parents.get(target.id),
+        })
+      }
+      const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
+      const existing = target.sizing?.[axis] === 'relative' ? target.sizing[ratioKey] : undefined
+      const ratio = typeof existing === 'number' && Number.isFinite(existing)
+        ? existing
+        : sketchRelativeRatio(draft, target, axis, parents.get(target.id))
+      if (ratio === undefined) return
+      return applyNodeSizing(draft, target, { [axis]: mode, [ratioKey]: ratio } as Partial<Sizing>, {
+        figma: false, parentId: parents.get(target.id),
+      })
+    })
   }
   const modeOptions = (axis: SizingAxis): MenuSelectOption<string>[] => {
     const mode = modeOf(axis)
@@ -63,7 +84,9 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
     options.push({ value: 'fixed', label: tr('固定') })
     options.push({ value: 'hug', label: tr('内容自适应'), disabled: !canHug })
     options.push({ value: 'fill', label: tr('填满容器'), disabled: !canFill })
-    if (mode === 'relative' || hasRelative(axis)) options.push({ value: 'relative', label: tr('相对尺寸 (%)'), disabled: true })
+    if (mode === 'relative' || hasRelative(axis) || (sketch && relativePossible)) {
+      options.push({ value: 'relative', label: tr('相对尺寸 (%)'), disabled: sketch ? !relativePossible : true })
+    }
     return options
   }
   const boundField = (key: BoundKey, label: string, caption: string): ReactNode => {
@@ -91,7 +114,7 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
             const nextValue = trimmed === '' ? (isMin ? 0.01 : 1e7) : Number(trimmed) / targetScale
             const clamped = Math.max(0.01, Math.min(1e7, nextValue))
             return applyNodeSizing(draft, target, { [key]: clamped } as Partial<Sizing>, {
-              figma: true, parentId: parents.get(target.id),
+              figma: !sketch, parentId: parents.get(target.id),
             })
           })
         }} />
@@ -99,7 +122,13 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
   }
   const constraintsAvailable = nodes.every(node => {
     const parent = parentOf(node)
-    if (!parent || parent.graphic || parent.kind !== 'frame') return false
+    if (!parent || parent.graphic || parent.locked || node.locked) return false
+    if (sketch) {
+      if (parent.kind !== 'frame' && parent.kind !== 'group') return false
+      if (parent.instance || parent.instanceOrigin) return false
+      return !parent.layout || parent.layout.mode === 'none' || !!node.sizing?.absolute
+    }
+    if (parent.kind !== 'frame') return false
     return !parent.layout || parent.layout.mode === 'none' || !!node.sizing?.absolute
   })
   const allFrames = nodes.every(node => node.kind === 'frame')
@@ -138,8 +167,8 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
       const justify = vertical ? row : col
       const align = vertical ? col : row
       const autoGap = safeAlignment(layout.justify).startsWith('space-')
-      if (autoGap) setLayoutProperties(target, { align: figmaPacked(align) }, false)
-      else setLayoutProperties(target, { justify: figmaPacked(justify), align: figmaPacked(align) }, false)
+      if (autoGap) setLayoutProperties(target, { align: figmaPacked(align) }, sketch)
+      else setLayoutProperties(target, { justify: figmaPacked(justify), align: figmaPacked(align) }, sketch)
     })
   const sizingModes = <div className="field-grid figma-sizing-modes">
     {(['width', 'height'] as const).map(axis => <Fragment key={axis}>
@@ -195,8 +224,13 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
             value={value ?? ''} options={options}
             onChange={constraint => {
               if (!constraint) return
-              commit('修改约束', target => {
-                target.constraints = { horizontal: 'start', vertical: 'start', ...target.constraints, [axis]: constraint }
+              commit('修改约束', (target, draft) => {
+                const parent = draft.nodes[parents.get(target.id) ?? '']
+                target.constraints = {
+                  horizontal: 'start', vertical: 'start', ...target.constraints, [axis]: constraint,
+                  ...(sketch && parent ? { referenceWidth: parent.width, referenceHeight: parent.height } : {}),
+                }
+                if (sketch) syncSketchUnpinnedAxes(target)
               })
             }} />
         </label>
@@ -214,7 +248,7 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
           onChange={mode => {
             if (!mode) return
             commit('修改自动布局', target => {
-              if (target.layout) applyLayoutMode(target, mode as AutoLayout['mode'], false)
+              if (target.layout) applyLayoutMode(target, mode as AutoLayout['mode'], sketch)
             })
           }} />
       </label>
@@ -235,7 +269,7 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
                 event.stopPropagation()
                 commit('修改自动布局', target => {
                   if (!target.layout) return
-                  setLayoutProperties(target, { justify: autoGapAll ? 'start' : 'space-between' }, false)
+                  setLayoutProperties(target, { justify: autoGapAll ? 'start' : 'space-between' }, sketch)
                 })
               }} />
           }))}
@@ -247,7 +281,7 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
               if (!target.layout) return
               const units = readUnits(target.id)
               const scale = target.layout.mode === 'vertical' ? units.y : units.x
-              setLayoutProperties(target, { gap: gap / scale }, false)
+              setLayoutProperties(target, { gap: gap / scale }, sketch)
             })} />
         </div>
       </div>
@@ -259,7 +293,7 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
             const units = readUnits(target.id)
             const value = Math.max(0, padding / units.x)
             const [top, , bottom] = target.layout.padding
-            setLayoutProperties(target, { padding: [top, value, bottom, value] }, false)
+            setLayoutProperties(target, { padding: [top, value, bottom, value] }, sketch)
           })} />
         <MixedNumberField historyLabel="垂直内边距" diagnosticFamily={2} unit="length"
           label={tr('垂直内边距')} value={verticalPadding} min={0} max={1e5} clampMinimum
@@ -268,7 +302,7 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
             const units = readUnits(target.id)
             const value = Math.max(0, padding / units.y)
             const [, right, , left] = target.layout.padding
-            setLayoutProperties(target, { padding: [value, right, value, left] }, false)
+            setLayoutProperties(target, { padding: [value, right, value, left] }, sketch)
           })} />
       </div>
       <label className="check-row">
@@ -276,7 +310,7 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
           ref={element => { if (element) element.indeterminate = wrapCommon === undefined && wrapAllowed }}
           aria-checked={wrapCommon === undefined && wrapAllowed ? 'mixed' : wrapCommon === true}
           checked={wrapCommon === true} disabled={busy || !wrapAllowed}
-          onChange={event => commit('修改自动布局', target => applyLayoutWrap(target, event.target.checked, true))} />
+          onChange={event => commit('修改自动布局', target => applyLayoutWrap(target, event.target.checked, !sketch))} />
         <span>{tr('自动换行')}</span>
       </label>
     </>}

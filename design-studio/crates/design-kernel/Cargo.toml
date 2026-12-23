@@ -282,3 +282,7 @@ path = "tests/suite_text.rs"
 [[test]]
 name = "handbook_followup_1213"
 path = "tests/handbook_followup_1213.rs"
+
+[[test]]
+name = "issue_5151_sketch_hierarchy"
+path = "tests/issue_5151_sketch_hierarchy.rs"

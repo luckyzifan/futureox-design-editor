@@ -262,7 +262,7 @@ fn write_line_direction(direction: &str, line: &mut Map<String, Value>) {
 
 fn cut_corner_style_enum(style: Option<crate::scene::CornerStyle>) -> &'static str {
     match style {
-        None => "ROUNDED",
+        None | Some(crate::scene::CornerStyle::Rounded) => "ROUNDED",
         Some(crate::scene::CornerStyle::Angled) => "ANGLED",
         Some(crate::scene::CornerStyle::InsideSquare) => "INSIDE_SQUARE",
         Some(crate::scene::CornerStyle::InsideArc) => "INSIDE_ARC",

@@ -46,6 +46,7 @@ import { useSketchStyleOptions } from './StylePropertyRow'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
 import { isEffectivelyLocked } from './layer-lock'
 import { definitionOwner } from './components'
+import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
 import { dispatchEditorCommand } from './editor-commands'
 import { sketchSelectionCommands } from './canvas-menu-model'
 import { MultiSelectionCornerControls, MultiSelectionPrimitiveFields } from './MultiSelectionShapeControls'
@@ -335,6 +336,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
     <MultiSelectionPrimitiveFields nodes={nodes} readUnits={readUnits} tr={tr} update={update} />
   )
   const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
+  const sketchComponent = sketch ? sketchComponentAction(baseDoc, editor.topSelection(), parents) : undefined
   const quickCreateComponentDisabled = structureDisabled || nodes.some(node =>
     node.kind === 'section' || !!node.component || !!node.componentSet || !!node.instanceOrigin ||
     !!definitionOwner(editor.state.doc, node.id, parents))
@@ -498,6 +500,12 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       </fieldset>
       </fieldset>
       </fieldset>
+      {sketch && <fieldset className="sketch-locked-fieldset" disabled={sketch && anyLocked}>
+        <section data-property-section="layout" className="layout-panel">
+          <h3>{tr('布局')}</h3>
+          <MultiSelectionLayoutControls editor={editor} nodes={nodes} sketch />
+        </section>
+      </fieldset>}
       <section data-property-section="appearance">
         <h3>{tr('外观')}</h3>
         <fieldset className="sketch-locked-fieldset" disabled={sketch && (anyLocked || sketchLocked)}>
@@ -737,7 +745,10 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         {sketch && <button type="button" disabled={structureDisabled} onClick={() => editor.autoLayout()}>{en ? 'Add Stack' : '添加层叠'}</button>}
         {nodes.some(n => n.repeat !== undefined) && <button type="button" disabled={structureDisabled} onClick={() => editor.bakeSelectionRepeats()}>{tr("烘焙重复变换")}</button>}
         <button type="button" disabled={structureDisabled} onClick={() => editor.group()}>{tr("编组")}</button>
-        {sketch && <button type="button" disabled={structureDisabled} onClick={() => editor.createComponent()}>{tr("创建组件")}</button>}
+        {sketch && <button type="button" disabled={structureDisabled || !sketchComponent?.enabled}
+          onClick={() => void dispatchEditorCommand(editor, 'create-component')}>
+          {sketchComponent ? sketchComponentActionLabel(sketchComponent, locale) : tr("创建组件")}
+        </button>}
         {nodes.every((node) => node.component) && <button type="button" disabled={structureDisabled} onClick={() => editor.combineVariants()}>{tr("组合为变体")}</button>}
       </div></section>
       {sketch && nodes.every(node => node.component) && <SketchSourceOverrideSettings editor={editor} sources={nodes} />}

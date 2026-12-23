@@ -102,3 +102,17 @@ test('#5291 stopTestTree escalates to SIGKILL for a stubborn owned process group
   assert.ok(stubborn.exitCode !== null || stubborn.signalCode !== null)
   assert.ok(performance.now() - started < 5000)
 })
+
+test('#5319 check-local-tools verifies unselected eyedropper Tab cycling via color-sample-label', async () => {
+  const source = await readFile(script, 'utf8')
+  const helper = await readFile(path.join(path.dirname(script), 'lib/color-sample-readout.mjs'), 'utf8')
+  assert.doesNotMatch(source, /canvas-color-pick-hint/)
+  assert.doesNotMatch(source, /rgb\(245, 245, 245\)|hsl\(0, 0%, 96%\)|hsb\(0, 0%, 96%\)/)
+  assert.match(source, /verifyUnselectedColorSampling/)
+  assert.match(helper, /page\.getByTestId\('color-sample-label'\)/)
+  const { expectedSampleColorText } = await import('../scripts/lib/color-sample-readout.mjs')
+  assert.equal(expectedSampleColorText('#f5f5f5', 'HEX'), '#F5F5F5')
+  assert.equal(expectedSampleColorText('#f5f5f5', 'RGB'), 'RGB 245 245 245')
+  assert.equal(expectedSampleColorText('#f5f5f5', 'HSL'), 'HSL 0° 0 96')
+  assert.equal(expectedSampleColorText('#f5f5f5', 'HSB'), 'HSB 0° 0 96')
+})

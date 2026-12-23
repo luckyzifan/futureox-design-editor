@@ -1,4 +1,4 @@
-import { definitionOwner, detach, instanceReferences } from './components'
+import { definitionOwner, detach, effectiveComponentProperties, instanceReferences } from './components'
 import { cloneValue } from './draft'
 import { detachMissing } from './components'
 import type { Editor } from './engine'
@@ -6,6 +6,7 @@ import { allParents } from './geometry'
 import { interfacePreference } from './interface-preference'
 import type { ComponentInstance, DesignDocument, DesignNode } from './model'
 import { isEffectivelyLocked } from './layer-lock'
+import { variantOwner } from './sketch-variants'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 
 export type SketchDetachMode = 'instance' | 'contents'
@@ -19,7 +20,8 @@ function selectedRoots(editor: Editor, ids: readonly string[]) {
     const selected = doc.nodes[id]
     if (!selected?.instance && !selected?.component) return
     const root = doc.nodes[selected.instanceOrigin?.owner ?? id]
-    if (root.component && (doc.nodes[parents.get(id) ?? '']?.componentSet ||
+    if (root.component && (variantOwner(doc, id, parents)?.componentSet === true ||
+        doc.nodes[parents.get(id) ?? '']?.componentSet ||
         readSketchNodeBinding(doc,root,'sketchForeignLibraryID') ||
         Object.values(doc.designSystem?.libraries ?? {}).some(lib => lib.componentIds.includes(id)))) return
     for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at))
@@ -69,7 +71,10 @@ function promote(before: DesignDocument, owner: ComponentInstance, child: Design
     if (Object.keys(values).length)
       result.overrides[local] = {...result.overrides[local],...values}
   }
-  for (const [id,p] of Object.entries(before.nodes[owner.componentId].component!.properties)) {
+  const family = before.nodes[owner.componentId]?.component
+  if (!family) return result
+  const properties = effectiveComponentProperties(before, owner.componentId)
+  for (const [id,p] of Object.entries(properties)) {
     if (p.unbound) continue
     const field = p.kind === 'text' ? 'text' : p.kind === 'boolean' ? 'visible' : 'swapComponent'
     const value = owner.propertyValues[id] ?? p.defaultValue
