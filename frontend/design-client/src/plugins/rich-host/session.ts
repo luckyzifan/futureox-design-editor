@@ -25,7 +25,7 @@ import { produceDocumentDraft } from '../../document-patch'
 import { planSystemFont } from './system-font-import'
 import { capturePluginRegion, nodeInspectorCss } from '../../automation/export'
 import { AutomationError } from '../../automation/types'
-import { emptySystem, setEffectiveNodeVariableMode, setPageVariableMode, variableValue as resolveVariableValue } from '../../design-system'
+import { emptySystem, effectiveVariableModesForNode, setEffectiveNodeVariableMode, setPageVariableMode, variableValue as resolveVariableValue } from '../../design-system'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
 import { fitBounds } from '../../canvas-camera'
 import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-node-bindings'
@@ -1366,11 +1366,20 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           : Object.values(doc.nodes).find(candidate => candidate.componentSet && candidate.children.includes(component.id))
         const props = { ...(set?.componentSetProperties ?? {}), ...(component.component.properties ?? {}) }
         const out: Record<string, unknown> = {}
+        const rootBindings = instance.instance.overrides.$root?.bindings as Record<string, string> | undefined
+        let effectiveModes: Record<string, string> | undefined
         for (const [propertyId, prop] of Object.entries(props)) {
           const type = prop.kind === 'text' ? 'TEXT' : prop.kind === 'boolean' ? 'BOOLEAN' : 'INSTANCE_SWAP'
-          const value = Object.hasOwn(instance.instance.propertyValues, propertyId)
+          const literal = Object.hasOwn(instance.instance.propertyValues, propertyId)
             ? instance.instance.propertyValues[propertyId] : prop.defaultValue
-          out[`${prop.name}#${propertyId}`] = { type, value }
+          const path = `componentOverrides.${propertyId}`
+          const variableId = instance.bindings?.[path] ?? rootBindings?.[path]
+          const variable = variableId && doc.designSystem?.variables[variableId]
+          const compatible = variable && ((prop.kind === 'text' && variable.kind === 'string') || (prop.kind === 'boolean' && variable.kind === 'boolean'))
+          out[`${prop.name}#${propertyId}`] = compatible && variableId && doc.designSystem ? {
+            type, value: resolveVariableValue(doc.designSystem, variableId, (effectiveModes ??= effectiveVariableModesForNode(doc, id))),
+            boundVariables: { value: { type: 'VARIABLE_ALIAS', id: variableId } },
+          } : { type, value: literal }
         }
         return out
       }
@@ -1415,17 +1424,47 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           : Object.values(doc.nodes).find(candidate => candidate.componentSet && candidate.children.includes(component.id))
         const all = { ...(set?.componentSetProperties ?? {}), ...(component.component.properties ?? {}) }
         const ops: AutomationOp[] = []
+        const rootBindings = instance.instance.overrides.$root?.bindings as Record<string, string> | undefined
+        const nextRootBindings = rootBindings ? { ...rootBindings } : null
+        let rootBindingsChanged = false
+        let effectiveModes: Record<string, string> | undefined
         for (const [rawKey, value] of Object.entries(properties)) {
           const entry = Object.entries(all).find(([propertyId, prop]) =>
             rawKey === propertyId || rawKey === prop.name || rawKey === `${prop.name}#${propertyId}`)
           if (!entry) throw new PluginApiError('not_found', `Component property ${rawKey} does not exist`)
           const [propertyId, prop] = entry
+          const path = `componentOverrides.${propertyId}`
+          if (value && typeof value === 'object' && !Array.isArray(value) && (value as Record<string, unknown>).type === 'VARIABLE_ALIAS') {
+            if (instance.instanceOrigin)
+              throw new PluginApiError('unsupported_api', 'Variable aliases on nested component properties are not supported')
+            const variableId = shortText((value as Record<string, unknown>).id, `properties.${rawKey}.id`, 128)
+            const variable = doc.designSystem?.variables[variableId]
+            if (!variable || !((prop.kind === 'text' && variable.kind === 'string') || (prop.kind === 'boolean' && variable.kind === 'boolean')))
+              throw new PluginApiError('invalid_value', 'Variable/property type mismatch')
+            // Reuse the kernel's authored binding path. Set the current value
+            // through the ordinary component op to remove stale child overrides;
+            // the separate binding remains live across subsequent mode changes.
+            const valueAtMode = resolveVariableValue(doc.designSystem!, variableId, (effectiveModes ??= effectiveVariableModesForNode(doc, id)))
+            ops.push({ method: 'component.setProperty', params: { nodeId: id, propertyId, value: valueAtMode } })
+            ops.push({ method: 'variable.bind', params: { nodeId: id, path, variableId } })
+            if (nextRootBindings) {
+              nextRootBindings[path] = variableId
+              rootBindingsChanged = true
+            }
+            continue
+          }
+          if (nextRootBindings && Object.hasOwn(nextRootBindings, path)) {
+            if (instance.instanceOrigin) throw new PluginApiError('unsupported_api', 'Variable alias removal on nested component properties is unsupported')
+            delete nextRootBindings[path]; rootBindingsChanged = true
+          }
+          if (instance.bindings?.[path]) ops.push({ method: 'variable.unbind', params: { nodeId: id, path } })
           const typed = prop.kind === 'boolean' ? boolean(value, `properties.${rawKey}`)
             : prop.kind === 'instance-swap'
               ? shortText(value, `properties.${rawKey}`, 128)
               : shortText(value, `properties.${rawKey}`, 100_000)
           ops.push({ method: 'component.setProperty', params: { nodeId: id, propertyId, value: typed } })
         }
+        if (rootBindingsChanged) ops.push({ method: 'component.setOverride', params: { nodeId: id, targetKey: '$root', values: { bindings: nextRootBindings } } })
         if (ops.length) { syncQueued(); batch(ops) }
         return null
       }
