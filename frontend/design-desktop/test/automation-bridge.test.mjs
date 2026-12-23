@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { CAPTURE_EXPORT_TIMEOUT_MS, LocalAutomationBridge, REQUEST_TIMEOUT_MS, registerAutomationBridge } from '../src/automation-bridge.mjs'
+import { CAPTURE_EXPORT_TIMEOUT_MS, LocalAutomationBridge, MAX_AUTOMATION_FRAME_BYTES, REQUEST_TIMEOUT_MS, STANDARD_AUTOMATION_FRAME_BYTES, registerAutomationBridge } from '../src/automation-bridge.mjs'
 import { APP_URL, assertSender } from '../src/security.mjs'
 
 // Parser/security tests deliberately use an in-memory byte stream. Real socket
@@ -316,4 +316,62 @@ test('read-only editable delivery requires a revision and can use the large resp
   assert.equal((await f.send('execute', exportRequest)).error.code, 'REVISION_REQUIRED')
   const delivered = await f.send('execute', { ...exportRequest, expectedRevision: 1 })
   assert.equal(delivered.result.result.content.length, 9 * 1024 * 1024)
+})
+
+// Differential oracle for the reply encoder: every write must be exactly the
+// bytes of the old `JSON.stringify(message) + '\n'` string, and both reply
+// envelopes and the buffered-bytes guard must keep their old byte boundaries.
+const recorded = f => {
+  const raw = [], write = f.socket.write.bind(f.socket)
+  // The old encoder handed over a string; compare bytes either way.
+  f.socket.write = frame => { raw.push(Buffer.isBuffer(frame) ? frame : Buffer.from(frame, 'utf8')); return write(frame) }
+  return raw
+}
+const line = (id, result) => Buffer.from(JSON.stringify({ id, result }) + '\n', 'utf8')
+
+test('in-memory replies are the old UTF-8 JSON line across text classes, sizes and both envelopes', async t => {
+  let value
+  const f = fixture(t, { dispatch: async payload => payload.kind === 'capabilities' ? caps : { ok: true, value } })
+  f.state.editor.methods.push({ name: 'document.export', description: 'Export', inputSchema: {}, mutates: false })
+  await f.auth()
+  const raw = recorded(f)
+  for (const entry of ['', 'ASCII text', '中文画板', '🚀🎨', '\ud800x\udfff', '\u0000\u0001\u001f\u007f\n\t"\\', '\u2028\u2029\ufeff', {}, [], null, 0, false, undefined, NaN, -0, 'x'.repeat(64 * 1024), '中'.repeat(300_000), 'x'.repeat(1024 * 1024)]) {
+    value = entry
+    const reply = await f.send('execute', request())
+    assert.ok(raw.at(-1).equals(line(reply.id, { ok: true, value })))
+  }
+  const fitting = (id, limit) => 'x'.repeat(limit - Buffer.byteLength(JSON.stringify({ id, result: { ok: true, value: '' } })))
+  const replaced = async (method, id) => {
+    await f.send('execute', { ...request(), method }, id)
+    assert.equal(f.replies.at(-1).error.code, 'FRAME_TOO_LARGE')
+    assert.ok(raw.at(-1).equals(Buffer.from(JSON.stringify(f.replies.at(-1)) + '\n', 'utf8')))
+  }
+  // The ordinary envelope admits exactly STANDARD_AUTOMATION_FRAME_BYTES; one more byte becomes the error line.
+  value = fitting('exact', STANDARD_AUTOMATION_FRAME_BYTES)
+  await f.send('execute', request(), 'exact')
+  assert.equal(raw.at(-1).length, STANDARD_AUTOMATION_FRAME_BYTES + 1)
+  assert.ok(raw.at(-1).equals(line('exact', { ok: true, value })))
+  value = fitting('over', STANDARD_AUTOMATION_FRAME_BYTES) + 'x'
+  await replaced('document.get', 'over')
+  // document.export alone may fill MAX_AUTOMATION_FRAME_BYTES; one more byte is replaced the same way.
+  value = fitting('exact-large', MAX_AUTOMATION_FRAME_BYTES)
+  await f.send('execute', { ...request(), method: 'document.export' }, 'exact-large')
+  assert.equal(raw.at(-1).length, MAX_AUTOMATION_FRAME_BYTES + 1)
+  assert.ok(raw.at(-1).equals(line('exact-large', { ok: true, value })))
+  value = fitting('over-large', MAX_AUTOMATION_FRAME_BYTES) + 'x'
+  await replaced('document.export', 'over-large')
+  assert.equal(f.socket.destroyed, false)
+})
+
+test('the 40 MiB buffered-bytes guard keeps its old boundary on the reply size', async t => {
+  const size = Buffer.byteLength(JSON.stringify({ id: 'guard', result: { ok: true, result: request() } }))
+  for (const [writableLength, written] of [[40 * 1024 * 1024 - size, 1], [40 * 1024 * 1024 - size + 1, 0]]) {
+    const f = fixture(t); await f.auth()
+    const raw = recorded(f)
+    f.socket.writableLength = writableLength
+    void f.send('execute', request(), 'guard')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(raw.length, written)
+    assert.equal(f.socket.destroyed, written === 0)
+  }
 })

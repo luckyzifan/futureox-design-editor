@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { NativeRenderProcess, NATIVE_RENDER_MAX_PENDING } from '../src/native-render.mjs'
 import { DOCUMENT_MEMORY_BYTES } from '../src/document-capacity.mjs'
@@ -64,4 +64,15 @@ test('corrupt magic and invalid UTF-8 retire the child and release all pending o
   assert.equal(f.bridge.closed,true);assert.equal(f.bridge.pending,undefined);assert.equal(f.bridge.pendingBytes,0);assert.equal(f.bridge.queue.length,0);assert.equal(f.bridge.binaryFrame,undefined)
   assert.deepEqual(f.signals,['SIGTERM']);assert.equal(f.writes.length,1)
  }
+})
+// Differential oracle for the default protocol: every single frame must be the
+// old `JSON.stringify({...msg, session, id}) + '\n'` bytes and charge its length.
+test('default FRB1 single frames are the old UTF-8 JSON line and charge the old byte count',async t=>{
+ const f=fixture(t),raw=[];f.child.stdin.on('data',chunk=>raw.push(chunk))
+ const corpus=[{cmd:'stats'},{cmd:'frame',options:{label:'中文🚀\ud800\u0001'},pan:0},{cmd:'load',document:'中'.repeat(200000)},{cmd:'load',document:'x'.repeat(16*1024*1024)}]
+ for(const msg of corpus){const expected=Buffer.from(JSON.stringify({...msg,session:f.bridge.sessionId,id:f.bridge.nextId})+'\n','utf8')
+  const written=once(f.child.stdin,'data'),pending=f.bridge.request('stats',msg);await written
+  assert.ok(raw.at(-1).equals(expected));assert.equal(f.bridge.pending.bytes,expected.length);assert.equal(f.bridge.pendingBytes,expected.length)
+  f.reply({type:'stats',stats:{}});await pending;assert.equal(f.bridge.pendingBytes,0)}
+ assert.equal(raw.length,corpus.length)
 })

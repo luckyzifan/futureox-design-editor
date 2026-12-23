@@ -420,8 +420,14 @@ export class NativeRenderProcess {
         return buffer
       }
     } else {
-      frame = Buffer.from(JSON.stringify(command) + '\n', 'utf8')
-      bytes = frame.length
+      // Build the JSON line bytes once. A string chunk would be measured and
+      // UTF-8-encoded again by Writable.write (Buffer.from(chunk, encoding)).
+      // `${}` keeps a non-serializable command on its old `undefined` line.
+      const json = `${JSON.stringify(command)}`
+      bytes = Buffer.byteLength(json) + 1
+      frame = Buffer.allocUnsafe(bytes)
+      frame.write(json, 0, bytes - 1, 'utf8')
+      frame[bytes - 1] = 10
     }
     if (bytes - 1 > MAX_FRAME_BYTES)
       return Promise.reject(Object.assign(

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { NativeRenderProcess, NATIVE_RENDER_MAX_PENDING, NATIVE_RENDER_RESPONSE_BYTES } from '../src/native-render.mjs'
 import { MAX_FRAME_BYTES } from '../src/security.mjs'
@@ -169,4 +169,89 @@ test('queued requests start their per-request timer on dispatch and survive acti
   } finally {
     clearInterval(heartbeat)
   }
+})
+
+// Differential oracle for the single-frame encoder: stdin must receive exactly
+// the bytes of the old `JSON.stringify(command) + '\n'` string, and the byte
+// ledgers must charge exactly the old `Buffer.byteLength(...)` of that string.
+const singleFrameCorpus = [
+  { cmd: 'stats' },
+  { cmd: 'frame', options: {}, pan: 0 },
+  { cmd: 'frame', options: { label: '中文画板', title: '设计 🚀🎨', lone: '\ud800x\udbff', pair: '\ud83d\ude00', controls: '\u0000\u0001\u001f\u007f\n\t"\\' }, pan: -0 },
+  { cmd: 'load', document: '' },
+  { cmd: 'load', document: JSON.stringify({ name: '\u2028\u2029\ufeff', nested: { empty: '', list: [], object: {}, nothing: null } }) },
+  { cmd: 'frame', options: { fill: 'x'.repeat(64 * 1024) }, pan: 0 },
+  { cmd: 'frame', options: { fill: 'é'.repeat(1024 * 1024) }, pan: 0 },
+  { cmd: 'load', document: 'x'.repeat(1024 * 1024) },
+  { cmd: 'load', document: '中'.repeat(3 * 1024 * 1024) },
+  { cmd: 'load', document: 'x'.repeat(8 * 1024 * 1024) },
+  { cmd: 'load', document: 'x'.repeat(16 * 1024 * 1024) },
+]
+
+test('every single-frame write is the old UTF-8 JSON line and charges the old byte count', async t => {
+  const f = fixture(t)
+  const raw = []
+  f.child.stdin.on('data', chunk => raw.push(chunk))
+  for (const command of singleFrameCorpus) {
+    const expected = Buffer.from(JSON.stringify(command) + '\n', 'utf8')
+    const written = once(f.child.stdin, 'data')
+    const pending = f.bridge.request('stats', command)
+    await written
+    assert.ok(raw.at(-1).equals(expected), `wire bytes differ for ${JSON.stringify(command).slice(0, 40)}`)
+    assert.equal(f.bridge.pending.bytes, expected.length)
+    assert.equal(f.bridge.pendingBytes, expected.length)
+    f.reply({ type: 'stats', stats: {} })
+    await pending
+    assert.equal(f.bridge.pendingBytes, 0)
+  }
+  assert.equal(raw.length, singleFrameCorpus.length)
+})
+
+test('the 64 MiB bridge limit and the pending byte budget see the identical byte count', async t => {
+  const f = fixture(t)
+  const raw = []
+  f.child.stdin.on('data', chunk => raw.push(chunk))
+  // A JSON line of exactly MAX_FRAME_BYTES passes: the limit is `bytes - 1`.
+  const atLimit = { cmd: 'load', document: 'x'.repeat(MAX_FRAME_BYTES - JSON.stringify({ cmd: 'load', document: '' }).length) }
+  assert.equal(Buffer.byteLength(JSON.stringify(atLimit)), MAX_FRAME_BYTES)
+  const written = once(f.child.stdin, 'data')
+  const pending = f.bridge.request('stats', atLimit)
+  await written
+  assert.equal(raw.length, 1)
+  assert.equal(raw[0].length, MAX_FRAME_BYTES + 1)
+  assert.ok(raw[0].equals(Buffer.from(JSON.stringify(atLimit) + '\n', 'utf8')))
+  assert.equal(f.bridge.pendingBytes, MAX_FRAME_BYTES + 1)
+  // One more byte is refused before any write or charge.
+  await assert.rejects(f.bridge.request('stats', { cmd: 'load', document: atLimit.document + 'x' }),
+    { code: 'NATIVE_RENDER_TOO_LARGE', message: /64 MiB bridge limit/ })
+  // A second frame at the limit overflows the 96 MiB pending budget the same way.
+  await assert.rejects(f.bridge.request('stats', atLimit), { code: 'NATIVE_RENDER_BUSY', message: /byte budget exceeded/ })
+  assert.equal(raw.length, 1)
+  assert.equal(f.bridge.pendingBytes, MAX_FRAME_BYTES + 1)
+  f.reply({ type: 'stats', stats: {} })
+  await pending
+  assert.equal(f.bridge.pendingBytes, 0)
+})
+
+test('a non-serializable command keeps its old `undefined` line and byte charge', async t => {
+  const stdin = new PassThrough()
+  const child = Object.assign(new EventEmitter(), { stdin, stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null })
+  child.kill = signal => {
+    queueMicrotask(() => { child.signalCode = signal; child.emit('close') })
+    return true
+  }
+  const bridge = new NativeRenderProcess('/owned/design-render', undefined, 'cpu', { protocol: 'json', spawnProcess: () => child })
+  bridge.spawnProcess()
+  t.after(() => bridge.stop())
+  const raw = []
+  stdin.on('data', chunk => raw.push(chunk))
+  // An already-flowing PassThrough emits this write synchronously, so listen first.
+  const written = once(stdin, 'data')
+  const pending = assert.rejects(bridge.request('stats', undefined), /Bridge stopped/)
+  await written
+  assert.deepEqual(raw, [Buffer.from('undefined\n')])
+  assert.equal(bridge.pending.bytes, 10)
+  assert.equal(bridge.pendingBytes, 10)
+  await bridge.stop()
+  await pending
 })

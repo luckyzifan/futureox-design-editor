@@ -273,7 +273,11 @@ export class LocalAutomationBridge {
         size = Buffer.byteLength(json)
       }
       if (socket.writableLength + size > 40 * 1024 * 1024) { socket.destroy(); return }
-      socket.write(`${json}\n`)
+      // A Buffer keeps the stream from measuring and encoding the line again.
+      const frame = Buffer.allocUnsafe(size + 1)
+      frame.write(json, 0, size, 'utf8')
+      frame[size] = 10
+      socket.write(frame)
     }
     const dispatch = async (id, kind, request, bytes = 0) => {
       if (pending.size >= MAX_PENDING || state.pending.size >= MAX_PENDING * MAX_CONNECTIONS) throw fail('BUSY', 'Too many pending automation requests')
