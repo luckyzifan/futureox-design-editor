@@ -94,6 +94,14 @@ export const SKETCH_STYLE_SOURCE = `
     const list = figmaFillsToSketch(node.fills)
     for (let i = 0; i < list.length; i++) {
       const item = list[i]
+      if (item.fillType === 'Color') {
+        Object.defineProperty(item, 'color', {
+          enumerable: true,
+          get: function () { return sketchSolidSwatchPaintHex(node, i) },
+          set: function (value) { setSketchSolidSwatchColor(node, i, value) },
+        })
+        Object.defineProperty(item, 'sketchObject', { value: Object.freeze({ color: function () { return sketchNativeSwatchColor(node, i) } }) })
+      }
       Object.defineProperty(item, 'enabled', {
         enumerable: true,
         configurable: true,
@@ -185,12 +193,16 @@ export const SKETCH_STYLE_SOURCE = `
         }
         if (prop === 'textColor' && node.type === 'TEXT') {
           const fills = node.fills
-          return Array.isArray(fills) && fills[0] ? rgbaToSketchHex(fills[0].color, fills[0].opacity) : '#000000ff'
+          return sketchSolidSwatchPaintHex(node, 0) ?? (Array.isArray(fills) && fills[0] ? rgbaToSketchHex(fills[0].color, fills[0].opacity) : '#000000ff')
         }
         if (prop === 'immutableModelObject') return function () { return __makeLocalSketchModelObject(node, 'style') }
         return undefined
       },
       set: function (_t, prop, value) {
+        if (prop === 'textColor' && node.type === 'TEXT' && sketchSwatchReferenceIds.has(value)) {
+          setSketchSolidSwatchColor(node, 0, value)
+          return true
+        }
         const patch = {}
         patch[prop] = value
         applyStyleObject(node, patch)

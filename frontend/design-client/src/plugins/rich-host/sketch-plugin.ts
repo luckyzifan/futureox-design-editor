@@ -11,6 +11,7 @@ import { SKETCH_BUFFER_SHIM } from './sketch-buffer'
 import { SKETCH_QUERYSTRING_SHIM } from './sketch-querystring'
 import { SKETCH_BLENDING_SOURCE } from './sketch-style-blending'
 import { SKETCH_STYLE_SOURCE } from './sketch-style-runtime'
+import { SKETCH_SWATCH_SOURCE } from './sketch-swatch-runtime'
 import { SKETCH_FIND_SOURCE } from './sketch-find'
 import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
 import { SKETCH_COCOA_DIALOG_SHIM } from './sketch-cocoa-dialog'
@@ -743,7 +744,7 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
     })
   }
 
-${SKETCH_RECTANGLE_SOURCE}${SKETCH_BLENDING_SOURCE}${SKETCH_STYLE_SOURCE}    function unwrapParent(parent) {
+${SKETCH_RECTANGLE_SOURCE}${SKETCH_BLENDING_SOURCE}${SKETCH_SWATCH_SOURCE}${SKETCH_STYLE_SOURCE}    function unwrapParent(parent) {
     if (!parent) return figma.currentPage
     if (parent._figmaNode) return parent._figmaNode
     if (parent.id) return figma.getNodeById(parent.id) || figma.currentPage
@@ -816,6 +817,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       set hasClippingMask(value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
       setHasClippingMask: function (value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
       isClippingMask: function () { return host('readSketchMask', { id: node.id }).masksSiblings },
+      textColor: function () { return node.type === 'TEXT' ? sketchNativeSwatchColor(node, 0) : null },
       styleAttributes: function () { return __sketchTextStyleAttributes(node) },
       addAttribute_value_forRange: function (name, value, range) { __sketchAddAttributeForRange(node, name, value, range) },
       immutableModelObject: function () { return __makeLocalSketchModelObject(node, 'layer') },
@@ -1962,6 +1964,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
         return out
       },
+      get swatches() { __touchApi(); return makeSketchSwatches() },
       get sharedLayerStyles() { __touchApi(); return makeSketchSharedStyles(host('readSketchSharedStyles', {}).layerStyles) },
       get sharedTextStyles() { __touchApi(); return makeSketchSharedStyles(host('readSketchSharedStyles', {}).textStyles) },
     }

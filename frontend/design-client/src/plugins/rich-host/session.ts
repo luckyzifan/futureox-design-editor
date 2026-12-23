@@ -2333,6 +2333,20 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         queueInstanceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchInstanceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
       })
       if (sketchOverride.handled) return sketchOverride.value
+      if (op === 'readSketchSwatches') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const doc = stagedView().document, system = doc.designSystem
+        if (!system) return []
+        const page = doc.pages.find(item => item.id === currentPageId())
+        const modes = { ...system.activeModes, ...page?.variableModes }
+        return Object.entries(system.variables)
+          .filter(([id, variable]) => variable.kind === 'color' && !id.includes('/') && !variable.collection.includes('/'))
+          .map(([id, variable]) => {
+            const value = resolveVariableValue(system, id, modes)
+            if (typeof value !== 'string') throw new PluginApiError('invalid_value', 'Invalid Sketch color variable')
+            return { id, name: variable.name, color: hexToFigmaColor(value, figmaDocumentColorSpace(doc)) }
+          })
+      }
       if (op === 'readSketchTextSharedStyle' || op === 'readSketchLegacyTextStyles' || op === 'readSketchSharedStyles') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const doc = stagedView().document
