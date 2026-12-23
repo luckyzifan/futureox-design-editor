@@ -1019,7 +1019,7 @@ export function createPluginCatalogWatcher(profile, refresh, watchDirectory = wa
             const isPluginsDir = name == null || (process.platform === 'win32'
               ? String(name).toLowerCase() === 'plugins'
               : String(name) === 'plugins')
-            if (folder !== profile || isPluginsDir) changed()
+            if (folder !== profile || isPluginsDir || /^plugin-disabled-[a-f0-9]{64}$/.test(String(name))) changed()
           })
           watchers.set(folder, watcher)
           added = true
@@ -1684,11 +1684,18 @@ function buildGrantMetadata(manifestText, manifestPath, sketchFiles = [], sketch
   }
 }
 
-export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStoragePath = null, runSketchResource } = {}) {
+export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStoragePath = null, runSketchResource, isDisabled = () => false } = {}) {
   const grants = new Map()
   let declared = new Map()
   let picked = null
+  function assertEnabled(entry) {
+    if (entry && isDisabled(entry.parsed.id)) {
+      throw Object.assign(new Error('This plugin is disabled.'), { code: 'PLUGIN_DISABLED' })
+    }
+  }
   return {
+    assertEnabled(id) { assertEnabled(grants.get(id)) },
+    pluginId(grant) { return grants.get(grant)?.parsed.id },
     async take(root) {
       const id = randomUUID()
       const rootReal = await resolvePackageRoot(root)
@@ -1981,6 +1988,7 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
     },
     async read(id, paths) {
       const entry = grants.get(id)
+      assertEnabled(entry)
       if (!entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
       if (!Array.isArray(paths) || paths.length < 1 || paths.length > NAMED_UI_LIMIT + 1) throw new Error('Invalid plugin read')
       const files = {}
@@ -2020,11 +2028,13 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
           }
         }
       }
+      assertEnabled(entry)
       if (grants.get(id) !== entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
       return { files }
     },
     async readResources(id, paths) {
       const entry = grants.get(id)
+      assertEnabled(entry)
       if (!entry || !entry.parsed.sketch) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
       if (!Array.isArray(paths) || paths.length < 1 || paths.length > 64) throw new Error('Invalid plugin resource read')
       const files = {}
@@ -2039,6 +2049,7 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
         if (total > PLUGIN_SKETCH_RESOURCE_BYTES) throw new Error('Plugin resource response is too large')
         files[name] = Buffer.from(bytes).toString('base64')
       }
+      assertEnabled(entry)
       if (grants.get(id) !== entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
       return { files }
     },
@@ -2046,6 +2057,7 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
     // by the trusted desktop host can approve the exact bytes and arguments.
     exec(id, request) {
       const entry = grants.get(id)
+      assertEnabled(entry)
       const deny = () => { throw Object.assign(new Error('Plugin tool not authorized'), { code: 'PLUGIN_PROCESS_DENIED' }) }
       if (!entry?.parsed.sketch)
         throw Object.assign(new Error('A Sketch resource grant is required'), { code: 'PLUGIN_GRANT' })
@@ -2070,6 +2082,7 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
      * re-authorized from the host policy file and the exact executable bytes. */
     async runNative(id, input, services = {}) {
       const entry = grants.get(id)
+      assertEnabled(entry)
       if (!entry || !entry.parsed.native) throw Object.assign(new Error('Plugin is not an authorized native plugin'), { code: 'PLUGIN_GRANT' })
       const platformKey = nativePlatformKey()
       if (!platformKey) throw Object.assign(new Error('Native plugins are unsupported on this platform'), { code: 'NATIVE_PLATFORM_UNSUPPORTED' })
@@ -2095,12 +2108,14 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
     /** Host-owned network allowlist derived strictly from the admitted manifest. */
     allowedDomains(id) {
       const entry = grants.get(id)
+      assertEnabled(entry)
       if (!entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
       return [...entry.allowedDomains]
     },
     /** Host-owned UI byte limit derived strictly from the admitted manifest (#5136). */
     uiLimitBytes(id) {
       const entry = grants.get(id)
+      assertEnabled(entry)
       if (!entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
       return declaredPluginUiLimitBytes(entry.parsed)
     },

@@ -366,6 +366,7 @@ contextBridge.exposeInMainWorld(
       pickArchive: () => invoke('plugins-pick-archive'),
       list: () => invoke('plugins-list'),
       remove: value => invoke('plugins-remove', value),
+      setEnabled: value => invoke('plugins-set-enabled', value),
       showFolder: () => invoke('plugins-show-folder'),
       read: value => invoke('plugins-read', value),
       readResources: value => invoke('plugins-read-resources', value),

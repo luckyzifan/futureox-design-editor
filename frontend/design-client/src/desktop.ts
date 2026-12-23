@@ -62,6 +62,7 @@ export interface PluginBridge {
   /** Refreshes plugins declared in the desktop plugins folder. No filesystem paths. */
   list(): Promise<DesktopResult<{ plugins: DeclaredPlugin[] }>>
   /** Removes one installed local plugin folder and clears its host storage scope. */
+  setEnabled?(request: { grant: string; enabled: boolean }): Promise<DesktopResult<{ disabled: boolean }>>
   remove?(request: { grant: string }): Promise<DesktopResult<{ id: string; name: string }>>
   /** Opens the host-owned local plugins folder in the platform file manager. */
   showFolder?(): Promise<DesktopResult>

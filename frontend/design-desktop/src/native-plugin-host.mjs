@@ -423,6 +423,7 @@ async function invokeHostRequest(method, params, { manifest, grant, services }) 
   if (!grant.permissions.has(permission)) {
     throw nativePluginError('NATIVE_PERMISSION_DENIED', `Native plugin permission ${permission} was not granted by host policy`)
   }
+  services.assertEnabled?.()
   if (method.startsWith('storage.')) return handleNativeStorage(method, services.storagePath, manifest.id, params)
   if (method === 'network.fetch') {
     if (!grant.networkDomains.length) throw nativePluginError('NATIVE_NETWORK_DENIED', 'Native plugin network access is not authorized')
@@ -469,8 +470,9 @@ function validateResponse(response, protocol, grant) {
   return { messages, result: response.result === undefined ? null : response.result }
 }
 
-function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spawnImpl, sandbox = null) {
+function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spawnImpl, sandbox = null, signal = undefined) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(nativePluginError('NATIVE_PLUGIN_FAILED', 'Native plugin stopped')); return }
     let child
     try {
       child = spawnImpl(sandbox ? sandbox.command[0] : executable, sandbox ? [...sandbox.command.slice(1), executable] : [], {
@@ -489,14 +491,18 @@ function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spaw
       if (settled) return
       settled = true
       clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
       fn()
     }
     const fail = (code, message) => {
+      if (settled) return
       try { child.kill('SIGKILL') } catch { /* already gone */ }
       finish(() => reject(nativePluginError(code, message)))
     }
     const timer = setTimeout(() => fail('NATIVE_TIMEOUT', 'Native plugin timed out'), timeoutMs)
     timer.unref?.()
+    const abort = () => fail('NATIVE_PLUGIN_FAILED', 'Native plugin stopped')
+    signal?.addEventListener('abort', abort, { once: true })
     child.on('error', () => fail('NATIVE_PLUGIN_FAILED', 'Native plugin could not be started'))
     child.stdout.on('data', chunk => {
       outBytes += chunk.length
@@ -512,12 +518,14 @@ function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spaw
       finish(() => resolve({ code, signal, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) }))
     })
     child.stdin.on('error', () => {})
+    if (signal?.aborted) { abort(); return }
     child.stdin.end(request, 'utf8')
   })
 }
 
 function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, spawnImpl, { manifest, grant, services, sandbox = null }) {
   return new Promise((resolve, reject) => {
+    if (services.signal?.aborted) { reject(nativePluginError('NATIVE_PLUGIN_FAILED', 'Native plugin stopped')); return }
     let child
     try {
       child = spawnImpl(sandbox ? sandbox.command[0] : executable, sandbox ? [...sandbox.command.slice(1), executable] : [], {
@@ -538,14 +546,18 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
       if (settled) return
       settled = true
       clearTimeout(timer)
+      services.signal?.removeEventListener('abort', abort)
       fn()
     }
     const fail = (code, message) => {
+      if (settled) return
       try { child.kill('SIGKILL') } catch { /* already gone */ }
       finish(() => reject(nativePluginError(code, message)))
     }
     const timer = setTimeout(() => fail('NATIVE_TIMEOUT', 'Native plugin timed out'), timeoutMs)
     timer.unref?.()
+    const abort = () => fail('NATIVE_PLUGIN_FAILED', 'Native plugin stopped')
+    services.signal?.addEventListener('abort', abort, { once: true })
     const writeLine = (value) => {
       if (settled || !child.stdin?.writable) return false
       let text
@@ -643,6 +655,7 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
       finish(() => resolve({ code, response: finalResponse }))
     })
     child.stdin.on('error', () => {})
+    if (services.signal?.aborted) { abort(); return }
     try { child.stdin.write(request + '\n', 'utf8') } catch { fail('NATIVE_PLUGIN_FAILED', 'Native plugin input could not be written') }
   })
 }
@@ -701,14 +714,16 @@ export async function runNativePlugin({
     if (protocol === NATIVE_PLUGIN_PROTOCOL_V2) {
       const result = await runChildV2(executable, workDir, environment, request, grant.timeoutMs, grant.maxOutputBytes, spawnImpl, { manifest, grant, services, sandbox: grant.sandbox })
       if (result.code !== 0) throw nativePluginError('NATIVE_PLUGIN_FAILED', `Native plugin exited with code ${result.code ?? 'unknown'}`)
+      services.assertEnabled?.()
       return validateResponse(result.response, protocol, grant)
     }
-    const result = await runChild(executable, workDir, environment, request, grant.timeoutMs, grant.maxOutputBytes, spawnImpl, grant.sandbox)
+    const result = await runChild(executable, workDir, environment, request, grant.timeoutMs, grant.maxOutputBytes, spawnImpl, grant.sandbox, services.signal)
     if (result.code !== 0) throw nativePluginError('NATIVE_PLUGIN_FAILED', `Native plugin exited with code ${result.code ?? 'unknown'}`)
     let response
     try { response = JSON.parse(result.stdout.toString('utf8')) } catch {
       throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Native plugin returned invalid JSON')
     }
+    services.assertEnabled?.()
     return validateResponse(response, protocol, grant)
   } finally {
     rmSync(directory, { recursive: true, force: true })

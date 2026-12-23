@@ -51,13 +51,20 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const [plugins, setPlugins] = useState<DeclaredPlugin[]>([])
   useEffect(() => {
     let alive = true
-    const listPlugins = desktopBridge()?.plugins?.list
+    const host = desktopBridge()?.plugins
+    const listPlugins = host?.list
     if (!listPlugins || inserting) return
-    void listPlugins().then((res) => {
-      if (!alive || res.status !== 'ok') return
-      setPlugins(acceptedDeclaredPlugins(res.plugins, PLUGIN_HOST_EDITOR_TYPES))
-    }).catch(() => {})
-    return () => { alive = false }
+    let generation = 0
+    const refresh = () => {
+      const request = ++generation
+      void listPlugins().then(res => {
+        if (!alive || request !== generation) return
+        setPlugins(res.status === 'ok' ? acceptedDeclaredPlugins(res.plugins, PLUGIN_HOST_EDITOR_TYPES) : [])
+      }).catch(error => { if (alive && request === generation) setPlugins([]); void error })
+    }
+    refresh()
+    const off = host?.onChanged?.(refresh)
+    return () => { alive = false; off?.() }
   }, [inserting])
   const revision = useSyncExternalStore(editor.subscribe, () => [
     editor.sessionGeneration, editor.state.version, editor.state.selection.join('\n'), editor.state.tool, editor.state.page,
