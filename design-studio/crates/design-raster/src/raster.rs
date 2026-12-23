@@ -308,6 +308,22 @@ fn pixel_span(rect: Rect, row: u32, left: f64, right: f64) -> std::ops::Range<us
     base + (start - rect.x) as usize..base + (end - rect.x) as usize
 }
 
+/// Exact quantization for the dyadic 4-sample coverage domain. Zero/one and
+/// the three quarter values skip multiply/round/divide; other values (overlap,
+/// NaN, out-of-range) keep the original expression.
+#[inline]
+fn quantize_coverage(value: f32) -> f32 {
+    if value == 0. || value == 1. {
+        return value;
+    }
+    match value {
+        0.25 => 64. / 255.,
+        0.5 => 128. / 255.,
+        0.75 => 191. / 255.,
+        _ => (value * 255.).round_ties_even() / 255.,
+    }
+}
+
 impl RasterWorkspace {
     pub fn samples(
         &mut self,
@@ -377,7 +393,10 @@ impl RasterWorkspace {
             for chunk in mask.data.chunks_mut(4096) {
                 checkpoint()?;
                 for value in chunk {
-                    *value = (*value * 255.).round_ties_even() / 255.;
+                    let quantized = quantize_coverage(*value);
+                    if quantized != *value {
+                        *value = quantized;
+                    }
                 }
             }
         }
@@ -734,6 +753,39 @@ mod intersect_tests {
             let actual = a.intersect(&b);
             assert_eq!(actual.rect, expected.rect);
             assert_eq!(*actual.data, *expected.data);
+        }
+    }
+}
+
+#[cfg(test)]
+mod coverage_quantize_tests {
+    use super::quantize_coverage;
+
+    #[test]
+    fn dyadic_quantization_matches_original_formula_bit_for_bit() {
+        for value in [
+            0.0f32,
+            -0.0,
+            0.25,
+            0.5,
+            0.75,
+            1.0,
+            0.125,
+            0.3,
+            0.9,
+            1.25,
+            -0.25,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MIN_POSITIVE,
+        ] {
+            let expected = (value * 255.).round_ties_even() / 255.;
+            assert_eq!(
+                quantize_coverage(value).to_bits(),
+                expected.to_bits(),
+                "{value:?}"
+            );
         }
     }
 }

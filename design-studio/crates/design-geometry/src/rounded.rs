@@ -229,6 +229,26 @@ pub fn dequantized_smooth_rectangle(path: &Path) -> Option<Path> {
     if !path.coverage_bias.is_empty() || path.commands.len() > 48 {
         return None;
     }
+    // Allocation-free reject for paths that cannot decode to at most eight
+    // smooth corners (each corner is 1..=3 cubics; max 24 cubics). Ordinary
+    // polygons/arc/quad paths and dense cubic paths return None before
+    // contour_segments allocates its segment/run/corner vectors.
+    let mut cubic_count = 0usize;
+    for command in &path.commands {
+        match command {
+            Command::Move(_) | Command::Line(_) | Command::Close => {}
+            Command::Cubic(..) => {
+                cubic_count += 1;
+                if cubic_count > 24 {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if cubic_count == 0 {
+        return None;
+    }
     let cubics = smooth_rectangle_cubics(path)?;
     if cubics.is_empty() || cubics.len() > 8 {
         return None;

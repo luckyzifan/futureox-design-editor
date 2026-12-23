@@ -11,8 +11,33 @@ fn divideRN(a:f32,b:f32)->f32 {
  numerator=numerator<<sa;denominator=denominator<<sb;
  var exponent=i32(max(ae,1u))-i32(sa)-i32(max(be,1u))+i32(sb)+127;
  if(numerator<denominator){numerator=numerator*2u;exponent=exponent-1;}
- var remainder=numerator-denominator;var mantissa=0x800000u;
- for(var bit=22;bit>=0;bit=bit-1){remainder=remainder*2u;if(remainder>=denominator){remainder=remainder-denominator;mantissa=mantissa|(1u<<u32(bit));}}
+ // Hardware f32 division proposes the 24-bit quotient only. The exact
+ // 48-bit identity target = quotient*denominator + remainder certifies the
+ // estimate with bounded corrections (same scheme as prefix-int128.wgsl);
+ // any uncertified estimate falls back to the original bit-at-a-time loop.
+ // See arXiv:2404.00387 on correcting approximate divide/square-root results.
+ let scaled=wideMultiply(numerator,0x800000u);
+ let proposed=clamp(f32(numerator)/f32(denominator),1.0,2.0)*8388608.0;
+ var candidate=u32(clamp(proposed,0.0,16777215.0));
+ var product=wideMultiply(denominator,candidate);
+ var quotient_remainder=vec2<u32>(0u);
+ var certified=false;
+ for(var correction=0u;correction<=8u;correction=correction+1u){
+  if(product.y>scaled.y||(product.y==scaled.y&&product.x>scaled.x)){
+   if(correction==8u||candidate==0u){break;}
+   candidate=candidate-1u;product=add64(product,negate64(vec2<u32>(denominator,0u)));
+  }else{
+   let rest=add64(scaled,negate64(product));
+   if(rest.y==0u&&rest.x<denominator){quotient_remainder=rest;certified=true;break;}
+   if(correction==8u||candidate==0xffffffu){break;}
+   candidate=candidate+1u;product=add64(product,vec2<u32>(denominator,0u));
+  }
+ }
+ var remainder:u32;var mantissa:u32;
+ if(certified){remainder=quotient_remainder.x;mantissa=candidate;}else{
+  remainder=numerator-denominator;mantissa=0x800000u;
+  for(var bit=22;bit>=0;bit=bit-1){remainder=remainder*2u;if(remainder>=denominator){remainder=remainder-denominator;mantissa=mantissa|(1u<<u32(bit));}}
+ }
  if(exponent<=0){let shift=u32(1-exponent);if(shift>24u){return bitcast<f32>(sign);}
   let q=mantissa>>shift;let tail=mantissa&((1u<<shift)-1u);let halfway=1u<<(shift-1u);
   let up=tail>halfway||(tail==halfway&&(remainder!=0u||(q&1u)!=0u));return bitcast<f32>(sign|(q+select(0u,1u,up)));}
@@ -21,8 +46,6 @@ fn divideRN(a:f32,b:f32)->f32 {
  if(exponent>=255){return bitcast<f32>(sign|0x7f800000u);}
  return bitcast<f32>(sign|(u32(exponent)<<23u)|(mantissa&0x7fffffu));
 }
-// Signed 64-bit affine paint coordinates. Limbs remain exact integers; no
-// floating-point division, reassociation or contraction enters this path.
 fn wideMultiply(a:u32,b:u32)->vec2<u32>{let a0=a&65535u;let a1=a>>16u;let b0=b&65535u;let b1=b>>16u;let p0=a0*b0;let p1=a1*b0;let p2=a0*b1;let carry=(p0>>16u)+(p1&65535u)+(p2&65535u);return vec2<u32>((p0&65535u)|(carry<<16u),a1*b1+(p1>>16u)+(p2>>16u)+(carry>>16u));}
 fn add64(a:vec2<u32>,b:vec2<u32>)->vec2<u32>{let lo=a.x+b.x;return vec2<u32>(lo,a.y+b.y+select(0u,1u,lo<a.x));}
 fn negate64(a:vec2<u32>)->vec2<u32>{let lo=~a.x+1u;return vec2<u32>(lo,~a.y+select(0u,1u,lo==0u));}
@@ -89,9 +112,30 @@ fn sqrtRN(a:f32)->f32{
  let shift=23u-highestBit(m);m=m<<shift;
  var exponent=i32(max(ae,1u))-127-i32(shift);
  if((exponent&1)!=0){m=m<<1u;exponent=exponent-1;}
- let n=vec2<u32>(m<<23u,m>>9u);var lo=0x800000u;var hi=0x1000000u;
- for(var i=0;i<24;i=i+1){let mid=(lo+hi)>>1u;let sq=wideMultiply(mid,mid);
-  if(sq.y<n.y||(sq.y==n.y&&sq.x<=n.x)){lo=mid;}else{hi=mid;}}
+ let n=vec2<u32>(m<<23u,m>>9u);
+ // Hardware f32 sqrt proposes floor(sqrt(n)); exact 48-bit square products
+ // certify candidate^2 <= n < (candidate+1)^2 with bounded corrections. If the
+ // estimate is not certified, run the original 24-step exact binary search.
+ let estimate=f32(n.y)*4294967296.0+f32(n.x);
+ var candidate=u32(clamp(sqrt(estimate),8388608.0,16777215.0));
+ var lo=0x800000u;var certified=false;
+ for(var correction=0u;correction<=8u;correction=correction+1u){
+  let sq=wideMultiply(candidate,candidate);
+  if(sq.y>n.y||(sq.y==n.y&&sq.x>n.x)){
+   if(correction==8u||candidate<=0x800000u){break;}
+   candidate=candidate-1u;
+  }else{
+   let next=wideMultiply(candidate+1u,candidate+1u);
+   if(next.y>n.y||(next.y==n.y&&next.x>n.x)){lo=candidate;certified=true;break;}
+   if(correction==8u||candidate>=0xffffffu){break;}
+   candidate=candidate+1u;
+  }
+ }
+ if(!certified){
+  lo=0x800000u;var hi=0x1000000u;
+  for(var i=0;i<24;i=i+1){let mid=(lo+hi)>>1u;let sq=wideMultiply(mid,mid);
+   if(sq.y<n.y||(sq.y==n.y&&sq.x<=n.x)){lo=mid;}else{hi=mid;}}
+ }
  let sq=wideMultiply(lo,lo);let remainder=add64(n,negate64(sq));
  if(remainder.y!=0u||remainder.x>lo){lo=lo+1u;}
  exponent=exponent/2+127;if(lo==0x1000000u){lo=lo>>1u;exponent=exponent+1;}

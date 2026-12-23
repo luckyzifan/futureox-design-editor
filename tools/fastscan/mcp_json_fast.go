@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
+	"math/bits"
 )
 
 // rawJSONSpan is a half-open byte range within a JSON document.
@@ -124,22 +126,95 @@ func skipJSONSpace(data []byte, i int) int {
 	return i
 }
 
+const (
+	swarByteOnes  = uint64(0x0101010101010101)
+	swarQuoteByte = uint64(0x2222222222222222)
+	swarSlashByte = uint64(0x5c5c5c5c5c5c5c5c)
+)
+
 func scanJSONStringEnd(data []byte, start int) (int, bool) {
-	if start >= len(data) || data[start] != '"' {
+	n := len(data)
+	if start >= n || data[start] != '"' {
 		return 0, false
 	}
-	for i := start + 1; i < len(data); i++ {
+	// SIMD scan handles the plain prefix (the whole string when unescaped).
+	// If an escape appears, stop at the first backslash — never re-scan it.
+	var i int
+	for {
+		relQuote := bytes.IndexByte(data[start+1:], '"')
+		if relQuote < 0 {
+			return 0, false
+		}
+		from := start + 1
+		q := from + relQuote
+		relEscape := bytes.IndexByte(data[from:q], '\\')
+		if relEscape < 0 {
+			return q + 1, true
+		}
+		i = from + relEscape
+		break
+	}
+	// From the first escape onward, scan 8-byte SWAR words with hardware
+	// trailing-zero counting. Dense escapes skip pairs in O(1) without the
+	// function-call setup overhead of repeated tiny memchr windows.
+	for i+8 <= n {
+		word := binary.LittleEndian.Uint64(data[i : i+8])
+		a := word ^ swarQuoteByte
+		b := word ^ swarSlashByte
+		mask := ((a - swarByteOnes) &^ a & 0x8080808080808080) |
+			((b - swarByteOnes) &^ b & 0x8080808080808080)
+		if mask == 0 {
+			i += 8
+			continue
+		}
+		pos := i + (bits.TrailingZeros64(mask) >> 3)
+		if data[pos] == '"' {
+			return pos + 1, true
+		}
+		if pos+1 >= n {
+			return 0, false
+		}
+		i = pos + 2
+	}
+	for ; i < n; i++ {
 		switch data[i] {
 		case '"':
 			return i + 1, true
 		case '\\':
-			if i+1 >= len(data) {
+			if i+1 >= n {
 				return 0, false
 			}
 			i++
 		}
 	}
 	return 0, false
+}
+
+// nextJSONStructureByte returns the next byte among `"`, `{`, `}`, `[`, `]` or
+// -1. Each later SIMD search is capped at the best offset found so far, so long
+// non-structural runs (large strings are handled separately, numeric arrays or
+// whitespace runs) are scanned with short slices after an early hit.
+func nextJSONStructureByte(data []byte) int {
+	best := bytes.IndexByte(data, '"')
+	if best < 0 {
+		best = len(data)
+	}
+	if p := bytes.IndexByte(data[:best], '}'); p >= 0 {
+		best = p
+	}
+	if p := bytes.IndexByte(data[:best], ']'); p >= 0 {
+		best = p
+	}
+	if p := bytes.IndexByte(data[:best], '{'); p >= 0 {
+		best = p
+	}
+	if p := bytes.IndexByte(data[:best], '['); p >= 0 {
+		best = p
+	}
+	if best == len(data) {
+		return -1
+	}
+	return best
 }
 
 func scanJSONValueEnd(data []byte, start int) (int, bool) {
@@ -152,21 +227,29 @@ func scanJSONValueEnd(data []byte, start int) (int, bool) {
 		return scanJSONStringEnd(data, start)
 	case '{', '[':
 		depth := 0
-		for i := start; i < n; i++ {
+		for i := start; i < n; {
 			switch data[i] {
 			case '"':
 				end, ok := scanJSONStringEnd(data, i)
 				if !ok {
 					return 0, false
 				}
-				i = end - 1
+				i = end
 			case '{', '[':
 				depth++
+				i++
 			case '}', ']':
 				depth--
+				i++
 				if depth == 0 {
-					return i + 1, true
+					return i, true
 				}
+			default:
+				rel := nextJSONStructureByte(data[i:])
+				if rel < 0 {
+					return 0, false
+				}
+				i += rel
 			}
 		}
 		return 0, false
