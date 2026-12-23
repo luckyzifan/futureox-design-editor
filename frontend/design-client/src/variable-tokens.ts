@@ -343,26 +343,40 @@ function safeId(value: unknown) {
 }
 
 /** collectionId -> variable name -> ids in `Object.entries` order, so `hits[0]`
- * matches the linear scan it replaces. */
-type VariableNameIndex = Map<string, Map<string, string[]>>
+ * matches the linear scan it replaces. Dotted paths and collection names are
+ * indexed lazily on first lookup so a mode without aliases never validates
+ * unrelated variable names. */
+type VariableNameIndex = {
+  names: Map<string, Map<string, string[]>>
+  dotted: Map<string, Map<string, string[]>>
+  collections?: Map<string, string>
+}
 
 function addToNameIndex(index: VariableNameIndex, id: string, variable: DesignSystem['variables'][string]) {
-  let names = index.get(variable.collection)
-  if (!names) index.set(variable.collection, (names = new Map()))
+  let names = index.names.get(variable.collection)
+  if (!names) index.names.set(variable.collection, (names = new Map()))
   const ids = names.get(variable.name)
   if (ids) ids.push(id)
   else names.set(variable.name, [id])
+  const paths = index.dotted.get(variable.collection)
+  if (paths) addDottedId(paths, tokenParts(variable.name).join('.'), id)
+}
+
+function addDottedId(paths: Map<string, string[]>, path: string, id: string) {
+  const ids = paths.get(path)
+  if (ids) ids.push(id)
+  else paths.set(path, [id])
 }
 
 function variableNameIndex(system: DesignSystem): VariableNameIndex {
-  const index: VariableNameIndex = new Map()
+  const index: VariableNameIndex = { names: new Map(), dotted: new Map() }
   for (const [id, variable] of Object.entries(system.variables)) addToNameIndex(index, id, variable)
   return index
 }
 
 function findByName(system: DesignSystem, collectionId: string, name: string, index?: VariableNameIndex) {
   const hits = index
-    ? index.get(collectionId)?.get(name) ?? []
+    ? index.names.get(collectionId)?.get(name) ?? []
     : Object.entries(system.variables)
       .filter(([, variable]) => variable.collection === collectionId && variable.name === name)
       .map(([id]) => id)
@@ -412,7 +426,21 @@ function tokenValue(system: DesignSystem, collectionId: string, token: ModeToken
 
 /** Reverse `tokenParts(name).join('.')`. Blind dot→slash replacement broke
  * authored names that already contain a decimal point (`spacing/0.5`). */
-function findDotted(system: DesignSystem, collectionId: string, body: string) {
+function findDotted(system: DesignSystem, collectionId: string, body: string, index?: VariableNameIndex) {
+  if (index) {
+    let paths = index.dotted.get(collectionId)
+    if (!paths) {
+      paths = new Map()
+      for (const [id, variable] of Object.entries(system.variables)) {
+        if (variable.collection !== collectionId) continue
+        addDottedId(paths, tokenParts(variable.name).join('.'), id)
+      }
+      index.dotted.set(collectionId, paths)
+    }
+    const hits = paths.get(body) ?? []
+    if (hits.length > 1) throw new Error(`集合内有多个令牌路径为「${body}」的变量`)
+    return hits[0]
+  }
   const hits = Object.entries(system.variables)
     .filter(([, variable]) => variable.collection === collectionId && tokenParts(variable.name).join('.') === body)
     .map(([id]) => id)
@@ -420,16 +448,29 @@ function findDotted(system: DesignSystem, collectionId: string, body: string) {
   return hits[0]
 }
 
+function collectionIdByName(system: DesignSystem, name: string, index: VariableNameIndex) {
+  if (!index.collections) {
+    const collections = new Map<string, string>()
+    for (const [id, value] of Object.entries(system.collections)) {
+      if (!collections.has(value.name)) collections.set(value.name, id)
+    }
+    index.collections = collections
+  }
+  return index.collections.get(name)
+}
+
 function resolveAlias(system: DesignSystem, collectionId: string, body: string, index?: VariableNameIndex) {
-  const direct = findByName(system, collectionId, body, index) || findDotted(system, collectionId, body)
+  const direct = findByName(system, collectionId, body, index) || findDotted(system, collectionId, body, index)
   if (direct) return direct
   const dot = body.indexOf('.')
   if (dot <= 0) return
   const collectionName = body.slice(0, dot)
   const rest = body.slice(dot + 1)
-  const collection = Object.entries(system.collections).find(([, value]) => value.name === collectionName)?.[0]
+  const collection = index
+    ? collectionIdByName(system, collectionName, index)
+    : Object.entries(system.collections).find(([, value]) => value.name === collectionName)?.[0]
   if (!collection) return
-  return findByName(system, collection, rest, index) || findDotted(system, collection, rest)
+  return findByName(system, collection, rest, index) || findDotted(system, collection, rest, index)
 }
 
 /** W3C DTCG 2025.10 and Figma 126 native color values. */
