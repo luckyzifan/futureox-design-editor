@@ -1028,19 +1028,20 @@ export function createLinuxDialogFacade({
   // (a fresh [native code] function each read), so identity alone would send
   // every Linux save/open to the OS file picker. Electron 44 also exposes the
   // dialog module as plain JS wrappers around its linked binding
-  // (`function showSaveDialog(window, options) { ... return saveDialog(...) }`);
-  // recognize those built-in wrappers by source as well. Only an explicit plain
-  // JS replacement (tests or a host override) delegates away from the app dialog.
-  function isNativeDialogMethod(value, nativeValue) {
+  // (`function showSaveDialog(window, options) { ... return saveDialog(...) }`
+  // or a delegating `<binding>.showSaveDialog(...)` call); a host getter can
+  // recreate those wrappers on every read. Recognize built-in wrapper sources
+  // for the requested dialog kind as well. An explicit plain JS replacement
+  // (tests or a host override) keeps its own source and still receives the
+  // request instead of the app dialog.
+  function isNativeDialogMethod(value, nativeValue, kind) {
     if (value === nativeValue) return true
     if (typeof value !== 'function') return false
     const source = Function.prototype.toString.call(value)
     if (/\[native code\]/.test(source)) return true
-    const wrapper = /^\s*(?:async\s+)?function\s+(showSaveDialog|showOpenDialog)\s*\(/.exec(source)
-    if (!wrapper) return false
-    return wrapper[1] === 'showSaveDialog'
-      ? /\bsaveDialog\s*\(|\bdialogBinding\s*\.\s*showSaveDialog\s*\(/.test(source)
-      : /\bopenDialog\s*\(|\bdialogBinding\s*\.\s*showOpenDialog\s*\(/.test(source)
+    return kind === 'save'
+      ? /\bsaveDialog\s*\(|\.\s*showSaveDialog\s*\(/.test(source)
+      : /\bopenDialog\s*\(|\.\s*showOpenDialog\s*\(/.test(source)
   }
   let partition
   let active = null
@@ -1424,8 +1425,8 @@ export function createLinuxDialogFacade({
     if ((typeof BrowserWindow !== 'function' && typeof WebContentsView !== 'function') || !session?.fromPartition || !ipcMain?.handle) return false
     if (forceAppDialog) return true
     if (!process.versions?.electron) return false
-    if (kind === 'open') return isNativeDialogMethod(dialog?.showOpenDialog, nativeShowOpenDialog)
-    return isNativeDialogMethod(dialog?.showSaveDialog, nativeShowSaveDialog)
+    if (kind === 'open') return isNativeDialogMethod(dialog?.showOpenDialog, nativeShowOpenDialog, 'open')
+    return isNativeDialogMethod(dialog?.showSaveDialog, nativeShowSaveDialog, 'save')
   }
 
   return new Proxy(dialog, {

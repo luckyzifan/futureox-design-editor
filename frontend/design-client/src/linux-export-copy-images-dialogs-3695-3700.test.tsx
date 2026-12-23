@@ -6,7 +6,7 @@ import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { DesktopBridge } from './desktop'
+import type { DesktopBridge, DesktopResult } from './desktop'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import * as localStore from './local-store'
@@ -214,6 +214,59 @@ test('#3700 Figma Ctrl+Shift+S routes to the host save-as path; a real modal sti
   await pressSaveShortcut(false)
   await settle(() => saveDocument.mock.calls.length === 2)
   expect(saveDocument.mock.calls[1][0]).toEqual(expect.objectContaining({ saveAs: false }))
+})
+
+test('#3700/#3466 Linux Figma Ctrl+Shift+S and Sketch File > Export design copy request host save-as with the host dialog backdrop', async () => {
+  let emitDialogState: ((state: { active: boolean }) => void) | undefined
+  let resolveSave: ((result: DesktopResult<never>) => void) | undefined
+  const requests: Record<string, unknown>[] = []
+  const saveDocument = vi.fn((request: Record<string, unknown>) => {
+    requests.push(request)
+    return new Promise<DesktopResult<never>>(resolve => {
+      resolveSave = resolve
+      emitDialogState?.({ active: true })
+    })
+  })
+  const inputClick = vi.spyOn(dom.window.HTMLInputElement.prototype, 'click').mockImplementation(() => {})
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  const host = bridge({
+    saveDocument,
+    onFileDialogState: callback => {
+      emitDialogState = callback
+      return () => { emitDialogState = undefined }
+    },
+  } as Partial<DesktopBridge>)
+  await renderApp(host)
+
+  // #3466: Sketch File > Export design copy (.fd)… opens the host save-as flow.
+  await activate('文件', '导出设计副本 (.fd)…')
+  await settle(() => saveDocument.mock.calls.length === 1)
+  expect(requests[0]).toEqual(expect.objectContaining({ saveAs: true }))
+  expect(document.querySelector('.host-file-dialog-backdrop')).not.toBeNull()
+  expect(inputClick).not.toHaveBeenCalled()
+  await act(async () => {
+    emitDialogState?.({ active: false })
+    resolveSave?.({ status: 'cancelled' })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  })
+  expect(document.querySelector('.host-file-dialog-backdrop')).toBeNull()
+
+  // #3700: Figma Ctrl+Shift+S routes through the same host save-as modal.
+  await act(async () => {
+    interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  })
+  await pressSaveShortcut(true)
+  await settle(() => saveDocument.mock.calls.length === 2)
+  expect(requests[1]).toEqual(expect.objectContaining({ saveAs: true }))
+  expect(document.querySelector('.host-file-dialog-backdrop')).not.toBeNull()
+  expect(inputClick).not.toHaveBeenCalled()
+  await act(async () => {
+    emitDialogState?.({ active: false })
+    resolveSave?.({ status: 'cancelled' })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  })
+  expect(document.querySelector('.host-file-dialog-backdrop')).toBeNull()
 })
 
 test('#3695 negative control: an actual modal dialog blocks both File menu export actions', async () => {
