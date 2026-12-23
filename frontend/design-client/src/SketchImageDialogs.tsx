@@ -46,25 +46,31 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
     targetNodeIds?: string[]
   } | null>(null)
 
-  useEffect(() => subscribeReduceSizeDialog(req => {
-    if (req.editor !== editor) return
-    const doc = editor.state.doc
-    const epoch = editor.sessionGeneration
-    const version = editor.state.version
-    const targetNodeIds = req.scope === 'selection' ? [...editor.topSelection()] : undefined
-    let active = true
-    setReduceState({ scope: req.scope, loading: true, doc, epoch, version, targetNodeIds })
-    void analyzeImageSizeReduction(doc, targetNodeIds)
-      .then(plan => {
-        if (!active) return
-        setReduceState(prev => (prev ? { ...prev, loading: false, plan } : null))
-      })
-      .catch(error => {
-        if (!active) return
-        setReduceState(prev => (prev ? { ...prev, loading: false, error: error instanceof Error ? error.message : String(error) } : null))
-      })
-    return () => { active = false }
-  }), [editor])
+  const reduceRequest = useRef(0)
+  useEffect(() => {
+    const unsubscribe = subscribeReduceSizeDialog(req => {
+      if (req.editor !== editor) return
+      const doc = editor.state.doc
+      const epoch = editor.sessionGeneration
+      const version = editor.state.version
+      const targetNodeIds = req.scope === 'selection' ? [...editor.topSelection()] : undefined
+      const request = ++reduceRequest.current
+      setReduceState({ scope: req.scope, loading: true, doc, epoch, version, targetNodeIds })
+      void analyzeImageSizeReduction(doc, targetNodeIds)
+        .then(plan => {
+          if (request !== reduceRequest.current) return
+          setReduceState(prev => (prev ? { ...prev, loading: false, plan } : null))
+        })
+        .catch(error => {
+          if (request !== reduceRequest.current) return
+          setReduceState(prev => (prev ? { ...prev, loading: false, error: error instanceof Error ? error.message : String(error) } : null))
+        })
+    })
+    return () => {
+      reduceRequest.current += 1
+      unsubscribe()
+    }
+  }, [editor])
 
   // 3. Remove Background Sheet (cancellable progress UI, host-gated)
   const [bgState, setBgState] = useState<{
@@ -140,7 +146,9 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
           if (!file || !target) return
           if (editor.sessionGeneration !== target.session || editor.state.doc.id !== target.docId) return
           try {
-            const loaded = await imageData(file)
+            const doc = editor.state.doc
+            const maxPixels = doc.colorManagement ? 8_388_608 : 16_777_216
+            const loaded = await imageData(file, maxPixels, doc.colorManagement)
             if (editor.sessionGeneration !== target.session || editor.state.doc.id !== target.docId) return
             replaceImageLayerSource(editor, target.nodeId, loaded.data)
           } catch (error) {

@@ -13,6 +13,7 @@ import {
   SelectionResizeHandle,
 } from './CanvasChromePrimitives'
 import { editablePointNetwork } from './editable-network'
+import { embeddedRasterUri } from './raster-assets'
 import { useInterfacePreferences } from './interface-preference'
 import type { Editor, EditorState } from './engine'
 import { apply, boxPoints, cubicAt, edgeD, inverse, matrixString, networkD, type vertexIndex, worldMatrix } from './geometry'
@@ -452,7 +453,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
             node={activeCropNode}
             world={worldMatrix(state.doc, activeCropNode.id)}
             zoom={zoom}
-            imageHref={cropFill.image}
+            imageHref={embeddedRasterUri(state.doc, cropFill.image) ?? cropFill.image}
             transform={cropImageTransform}
             viewport={{
               x: -displayView.x / zoom,

@@ -299,52 +299,134 @@ export function resizeImageTransform(
 }
 
 /** Best-effort synchronous size read from a data-URL image header (PNG, GIF,
- * JPEG, WebP). Used by quarter-turn controls before an image decode completes. */
+ * JPEG, WebP, TIFF, HEIC). Decodes base64 incrementally so large EXIF/ICC
+ * headers before the SOF marker are scanned rather than truncated. */
 export function dataUrlImageSize(data: string): { width: number; height: number } | undefined {
   const comma = data.indexOf(',')
   if (comma < 0 || !/;base64/i.test(data.slice(0, comma)) || typeof atob !== 'function') return undefined
-  let binary: string
-  try {
-    const sample = data.slice(comma + 1).replace(/\s+/g, '').slice(0, 2048)
-    binary = atob(sample.slice(0, sample.length - (sample.length % 4)))
-  } catch {
-    return undefined
-  }
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
-  const u16be = (at: number) => ((bytes[at] << 8) | bytes[at + 1]) >>> 0
-  const u16le = (at: number) => ((bytes[at + 1] << 8) | bytes[at]) >>> 0
-  const u32be = (at: number) => ((bytes[at] * 0x1000000) + ((bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3])) >>> 0
-  const valid = (width: number, height: number) => width > 0 && height > 0 ? { width, height } : undefined
-  if (bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)
-    return valid(u32be(16), u32be(20))
-  if (bytes.length >= 10 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46)
-    return valid(u16le(6), u16le(8))
-  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-    for (let at = 2; at + 9 < bytes.length;) {
-      if (bytes[at] !== 0xff) { at++; continue }
-      const marker = bytes[at + 1]
-      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { at += 2; continue }
-      const length = u16be(at + 2)
-      if (length < 2) return undefined
-      if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) ||
-          (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf))
-        return valid(u16be(at + 7), u16be(at + 5))
-      at += 2 + length
+  const raw = data.slice(comma + 1)
+  const payload = /\s/.test(raw) ? raw.replace(/\s+/g, '') : raw
+  let bytes = new Uint8Array(0)
+  let offset = 0
+  const chunkChars = 16384
+  const parse = (available: Uint8Array, complete: boolean): { done: true; size?: { width: number; height: number } } | { done: false } => {
+    const b = available
+    const u16be = (at: number) => ((b[at] << 8) | b[at + 1]) >>> 0
+    const u16le = (at: number) => ((b[at + 1] << 8) | b[at]) >>> 0
+    const u32be = (at: number) => ((b[at] * 0x1000000) + ((b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3])) >>> 0
+    const u32le = (at: number) => ((b[at + 3] * 0x1000000) + ((b[at + 2] << 16) | (b[at + 1] << 8) | b[at])) >>> 0
+    const valid = (width: number, height: number) => width > 0 && height > 0 ? { width, height } : undefined
+    const done = (size?: { width: number; height: number }) => size ? { done: true as const, size } : complete ? { done: true as const } : { done: false as const }
+    if (b.length >= 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
+      if (b.length < 24) return done()
+      return done(valid(u32be(16), u32be(20)))
     }
-    return undefined
-  }
-  if (bytes.length >= 30 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
-      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
-    const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15])
-    if (chunk === 'VP8X') {
-      const width = 1 + bytes[24] + (bytes[25] << 8) + (bytes[26] << 16)
-      const height = 1 + bytes[27] + (bytes[28] << 8) + (bytes[29] << 16)
-      return valid(width, height)
+    if (b.length >= 4 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) {
+      if (b.length < 10) return done()
+      return done(valid(u16le(6), u16le(8)))
     }
-    if (chunk === 'VP8 ' && bytes.length >= 30) return valid(u16le(26) & 0x3fff, u16le(28) & 0x3fff)
+    if (b.length >= 2 && b[0] === 0xff && b[1] === 0xd8) {
+      let at = 2
+      for (;;) {
+        while (at < b.length && b[at] === 0xff) at++
+        if (at >= b.length) return done()
+        const marker = b[at++]
+        if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue
+        if (marker === 0xd9 || marker === 0xda) return done()
+        if (at + 2 > b.length) return done()
+        const length = u16be(at)
+        if (length < 2) return done()
+        if (at + length > b.length) return done()
+        if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) ||
+            (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
+          if (length < 7) return done()
+          return done(valid(u16be(at + 5), u16be(at + 3)))
+        }
+        at += length
+      }
+    }
+    if (b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+        b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) {
+      const chunk = String.fromCharCode(b[12], b[13], b[14], b[15])
+      if (chunk === 'VP8X') {
+        if (b.length < 30) return done()
+        return done(valid(1 + b[24] + (b[25] << 8) + (b[26] << 16), 1 + b[27] + (b[28] << 8) + (b[29] << 16)))
+      }
+      if (chunk === 'VP8L') {
+        if (b.length < 25) return done()
+        if (b[20] !== 0x2f) return done()
+        const b0 = b[21], b1 = b[22], b2 = b[23], b3 = b[24]
+        return done(valid(1 + (((b1 & 0x3f) << 8) | b0), 1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6))))
+      }
+      if (chunk === 'VP8 ') {
+        if (b.length < 30) return done()
+        if (b[23] !== 0x9d || b[24] !== 0x01 || b[25] !== 0x2a) return done()
+        return done(valid(u16le(26) & 0x3fff, u16le(28) & 0x3fff))
+      }
+      return done()
+    }
+    if (b.length >= 8 && ((b[0] === 0x49 && b[1] === 0x49 && b[2] === 0x2a && b[3] === 0x00) ||
+        (b[0] === 0x4d && b[1] === 0x4d && b[2] === 0x00 && b[3] === 0x2a))) {
+      const little = b[0] === 0x49
+      const u16 = (at: number) => little ? u16le(at) : u16be(at)
+      const u32 = (at: number) => little ? u32le(at) : u32be(at)
+      const ifd = u32(4)
+      if (ifd + 2 > b.length) return done()
+      const count = u16(ifd)
+      const entries = ifd + 2 + count * 12
+      if (entries > b.length) return done()
+      let width = 0, height = 0
+      for (let i = 0; i < count; i++) {
+        const entry = ifd + 2 + i * 12
+        const tag = u16(entry), type = u16(entry + 2), valueCount = u32(entry + 4)
+        if ((tag !== 256 && tag !== 257) || valueCount < 1) continue
+        const value = type === 3 ? u16(entry + 8) : type === 4 ? u32(entry + 8) : 0
+        if (!value) continue
+        if (tag === 256) width = value
+        else height = value
+      }
+      return done(valid(width, height))
+    }
+    if (b.length >= 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+      // ISO BMFF (HEIC/HEIF): locate the `ispe` image spatial extents box.
+      for (let i = 4; i + 16 <= b.length; i++) {
+        if (b[i] === 0x69 && b[i + 1] === 0x73 && b[i + 2] === 0x70 && b[i + 3] === 0x65) {
+          const width = u32be(i + 8), height = u32be(i + 12)
+          const size = valid(width, height)
+          if (size) return done(size)
+        }
+      }
+      return done()
+    }
+    if (b.length >= 32 || complete) return { done: true }
+    return { done: false }
   }
-  return undefined
+  for (;;) {
+    const end = Math.min(payload.length, offset + chunkChars)
+    if (end > offset) {
+      const aligned = end === payload.length ? end : offset + Math.floor((end - offset) / 4) * 4
+      const chunk = payload.slice(offset, aligned)
+      if (chunk.length % 4 !== 0 && aligned === payload.length) {
+        // Keep a trailing fragment for the next iteration if it is just whitespace-free base64.
+      }
+      try {
+        const binary = atob(chunk)
+        const next = new Uint8Array(bytes.length + binary.length)
+        next.set(bytes, 0)
+        for (let i = 0; i < binary.length; i++) next[bytes.length + i] = binary.charCodeAt(i)
+        bytes = next
+      } catch {
+        return undefined
+      }
+      offset = aligned > offset ? aligned : end
+    }
+    const result = parse(bytes, offset >= payload.length)
+    if (result.done) return result.size
+    if (offset >= payload.length) {
+      const final = parse(bytes, true)
+      return final.done ? final.size : undefined
+    }
+  }
 }
 
 /** Decode the natural pixel size of a stored data-URL image fill. */

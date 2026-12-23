@@ -101,6 +101,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'live',
       'clipboard',
       'designAi',
+      'imageSegmentation',
       'designAgent',
       'designSkills',
       'designKnowledge',
@@ -169,6 +170,8 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
   )
   assert.equal(Object.isFrozen(api.designAi),true)
   assert.deepEqual(Object.keys(api.designAi).sort(),['cancel','configure','run','status'])
+  assert.equal(Object.isFrozen(api.imageSegmentation),true)
+  assert.deepEqual(Object.keys(api.imageSegmentation).sort(),['cancel','removeBackground','status'])
   assert.equal(Object.isFrozen(api.assistantWindow), true)
   assert.deepEqual(Object.keys(api.assistantWindow).sort(), ['close', 'open', 'subscribe', 'update'])
   await api.assistantWindow.open({ locale: 'en' })

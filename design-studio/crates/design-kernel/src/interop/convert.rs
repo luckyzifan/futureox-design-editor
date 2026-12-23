@@ -526,6 +526,13 @@ impl<'a> Importer<'a> {
             .all(|v| v.is_finite() && *v > 0. && *v <= 1e7)
             .then_some(size)
     }
+    fn pattern_base_size(&self, part: &Value) -> Option<[f64; 2]> {
+        let scale = self.pattern_tile_scale(part)?;
+        if scale == 1. { return Some([0., 0.]); }
+        let cell = self.pattern_exact_size(part)?.map(f64::ceil);
+        let base = [cell[0] / scale, cell[1] / scale];
+        cell.iter().chain(base.iter()).all(|v| v.is_finite() && *v > 0. && *v <= 1e7).then_some(base)
+    }
     fn rehydrate_userinfo_archive_images(&self, value: &mut Value) {
         match value {
             Value::String(s) if s.starts_with("sketch-archive://") => {
@@ -795,14 +802,20 @@ impl<'a> Importer<'a> {
                     Some(2) => p.fit = "stretch".into(),
                     Some(3) => p.fit = "contain".into(),
                     Some(0) => {
+                        let scale = self.pattern_tile_scale(part).unwrap_or(1.);
+                        let (size, tile_scale) = self
+                            .pattern_base_size(part)
+                            .map(|base| (base, scale))
+                            .unwrap_or(([0., 0.], 1.));
                         p.tile = Some(crate::pattern_fill::PatternTile {
                             mode: crate::pattern_fill::GRID.into(),
-                            size: self.pattern_size(part).unwrap_or([0., 0.]),
+                            size,
                             offset: [0., 0.],
                             alignment: [
                                 crate::pattern_fill::ALIGN_START.into(),
                                 crate::pattern_fill::ALIGN_START.into(),
                             ],
+                            scale: tile_scale,
                             ..crate::pattern_fill::PatternTile::native()
                         })
                     }
@@ -1444,7 +1457,7 @@ impl<'a> Importer<'a> {
             && let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy)
         {
             node.bindings
-                .insert("sketchContainerCorners".into(), receipt.to_string());
+                .insert(SKETCH_CONTAINER_CORNERS.into(), receipt.to_string());
         }
         if let Some(fade) = sketch_fade(style) {
             node.sketch_fade = crate::sketch_fade::Fade::read(&fade);
@@ -1764,11 +1777,13 @@ impl<'a> Importer<'a> {
                             Some(exact) => {
                                 let cell = exact.map(f64::ceil);
                                 if cell != exact && self.pattern_size(part).is_some() {
-                                    // Whole-pixel cell is modeled; keep the authored
-                                    // scale for a byte-faithful unedited export.
+                                    // Whole-pixel cell is modeled as base * scale;
+                                    // keep the authored scale for a byte-faithful
+                                    // unedited export.
+                                    let base = [cell[0] / scale, cell[1] / scale];
                                     pattern_scale.insert(
                                         format!("{parts_key}-{admitted}"),
-                                        json!({"scale": scale, "size": cell}),
+                                        json!({"scale": scale, "size": cell, "base": base}),
                                     );
                                 }
                             }
@@ -3057,6 +3072,12 @@ impl<'a> Importer<'a> {
             "bitmap" => {
                 node.bindings
                     .insert(SKETCH_SOURCE_BITMAP.into(), "true".into());
+                for (wire, key) in [("fillReplacesImage", SKETCH_BITMAP_FILL_REPLACES_IMAGE), ("intendedDPI", SKETCH_BITMAP_INTENDED_DPI)] {
+                    if let Some(value) = layer.get(wire) { node.bindings.insert(key.into(), value.to_string()); }
+                }
+                if let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy) {
+                    node.bindings.insert(SKETCH_CONTAINER_CORNERS.into(), receipt.to_string());
+                }
                 if let Some(uri) = self.image_ref(layer) {
                     let mut p = blank_paint("image");
                     p.image = Some(uri.into());

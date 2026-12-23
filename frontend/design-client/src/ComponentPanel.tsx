@@ -18,6 +18,7 @@ import { SketchVariantEditor } from './SketchVariantEditor'
 import { VariantPropertyButton } from './SketchVariantProperty'
 import { useInterfacePreferences } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
+import { embeddedRasterUri } from './raster-assets'
 import { usePropertyText } from './property-interface-messages'
 import { dispatchEditorCommand } from './editor-commands'
 
@@ -182,7 +183,7 @@ function SketchImageSourceOverride({
           <img
             className="sketch-image-source-preview"
             data-testid={`sketch-image-override-preview-${child.id}`}
-            src={image}
+            src={embeddedRasterUri(doc, image) ?? image}
             alt={tr('图片预览')}
             draggable={false}
           />

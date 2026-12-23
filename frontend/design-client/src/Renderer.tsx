@@ -63,6 +63,9 @@ export function gradientLine(angle: number) {
   return { x1: 0.5 - x * half, y1: 0.5 - y * half, x2: 0.5 + x * half, y2: 0.5 + y * half }
 }
 function svgImageHref(source: string | undefined): string | undefined {
+  if (source && /^data:image\/hei[cf](?:;|,)/i.test(source)) {
+    throw new Error('SVG 无法可靠渲染 HEIC 图像，请使用 PNG 导出或原生文档导出')
+  }
   if (!source || !/^data:image\/(?:x-)?tiff(?:;|,)/i.test(source)) return source
   try {
     // The editor displays the first page of a standalone TIFF. Reuse its

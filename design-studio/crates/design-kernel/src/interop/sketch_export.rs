@@ -24,16 +24,27 @@ fn pattern_scale_splice(
     let size = record.get("size")?.as_array()?;
     let cell = [size.first()?.as_f64()?, size.get(1)?.as_f64()?];
     let paint = paint?;
-    if paint.tile.as_ref()?.size != cell {
-        return None;
-    }
-    // A replacement image can retain the old cell while changing its source
-    // dimensions. Replay only a scale that still produces that exact cell.
+    let tile = paint.tile.as_ref()?;
+    // A replacement image or edited base/scale can retain the old cell while
+    // changing the modeled tile. Replay only a scale that still produces that
+    // exact cell from the current modeled tile.
     let scale = record.get("scale")?;
     let factor = scale.as_f64()?;
     let extent = images.image_extent(paint.image.as_deref()?)?;
-    (factor.is_finite() && factor > 0. && extent.map(|v| (v * factor).ceil()) == cell)
-        .then(|| scale.clone())
+    if !(factor.is_finite() && factor > 0. && extent.map(|v| (v * factor).ceil()) == cell) {
+        return None;
+    }
+    if let Some(base) = record.get("base").and_then(Value::as_array) {
+        let base = [base.first()?.as_f64()?, base.get(1)?.as_f64()?];
+        if tile.size != base {
+            return None;
+        }
+        if (tile.scale - factor).abs() > factor.abs().max(1.) * 1e-12 {
+            return None;
+        }
+        return Some(scale.clone());
+    }
+    (tile.size == cell).then(|| scale.clone())
 }
 
 pub(super) fn export_sketch_layout_grids(
@@ -2549,10 +2560,9 @@ pub(super) fn export_prepared_layer(
         // Admission represents native bitmaps as ordinary image-filled
         // rectangles. Restore that native class while the geometry/paint can
         // still express it, otherwise Sketch ignores bitmap color controls.
-        if n.bindings.contains_key(SKETCH_SOURCE_BITMAP)
-            && matches!(n.kind.as_str(), "rectangle" | "image")
+        let source_bitmap = sketch_binding(doc, n, SKETCH_SOURCE_BITMAP) == Some("true");
+        if matches!(n.kind.as_str(), "rectangle" | "image")
             && n.children.is_empty()
-            && n.radii.iter().all(|r| *r == 0.)
             && let Some(p) = n.fills.first()
         {
             let extent = p.image.as_deref().and_then(|uri| images.image_extent(uri));
@@ -2564,13 +2574,21 @@ pub(super) fn export_prepared_layer(
                 .transform
                 .and_then(sketch_bitmap_clipping_mask_from_transform)
                 .is_some();
+            // Imported/duplicated native bitmaps retain the source marker in
+            // either node bindings or nodeMetadata. Newly cropped image layers
+            // may omit that marker but still map exactly to a Sketch bitmap
+            // with clippingMask; exporting them as shapes would refuse the
+            // transform instead of preserving it.
             if p.kind == "image"
                 && p.visible
                 && p.opacity == 1.
                 && p.blend == "normal"
                 && p.tile.is_none()
                 && p.adjust.is_none()
-                && ((p.transform.is_none() && (p.fit == "stretch" || same_aspect)) || crop_ok)
+                && ((source_bitmap
+                    && p.transform.is_none()
+                    && (p.fit == "stretch" || same_aspect))
+                    || crop_ok)
             {
                 class = "bitmap";
             }
@@ -3109,13 +3127,9 @@ pub(super) fn export_prepared_layer(
         // Pattern tile scales and dropped noise parts ride bindings; splice
         // them back so the exported parts byte-match the imported source
         // (indices address the admitted-paint sequence recorded on import).
-        let pattern_scale = n
-            .bindings
-            .get("sketchSourcePatternScale")
+        let pattern_scale = sketch_binding(doc, n, "sketchSourcePatternScale")
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
-        let noise_parts = n
-            .bindings
-            .get("sketchSourceNoiseFills")
+        let noise_parts = sketch_binding(doc, n, "sketchSourceNoiseFills")
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
         let mut fills = fills;
         if let Some(scales) = &pattern_scale {
@@ -3123,7 +3137,14 @@ pub(super) fn export_prepared_layer(
                 let Some(entry) = scales.get(format!("fills-{index}")) else {
                     continue;
                 };
-                let current = n.fills.get(index);
+                // A bitmap layer exports its image as the top-level `image`
+                // field, omitting n.fills[bitmap_paint]; map the admitted style
+                // fill index back to the original paint slot.
+                let source_index = match bitmap_paint {
+                    Some(bitmap) if bitmap <= index => index + 1,
+                    _ => index,
+                };
+                let current = n.fills.get(source_index);
                 if let Some(scale) = pattern_scale_splice(entry, current, images) {
                     part["patternTileScale"] = scale;
                 }
@@ -3451,8 +3472,9 @@ pub(super) fn export_prepared_layer(
         // relayout. A source symbol's radius cannot describe every instance.
         if (n.kind == "frame" && n.instance.is_none())
             || (class == "symbolInstance" && n.auto_corners)
+            || class == "bitmap"
         {
-            let original = sketch_binding(doc, n, "sketchContainerCorners")
+            let original = sketch_binding(doc, n, SKETCH_CONTAINER_CORNERS)
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
                 .filter(|corners| {
                     sketch_container_radii(corners) == Some(n.radii)
@@ -4676,6 +4698,16 @@ pub(super) fn export_prepared_layer(
                 );
             }
             "bitmap" => {
+                for (wire, key) in [
+                    ("fillReplacesImage", SKETCH_BITMAP_FILL_REPLACES_IMAGE),
+                    ("intendedDPI", SKETCH_BITMAP_INTENDED_DPI),
+                ] {
+                    if let Some(value) = sketch_binding(doc, n, key)
+                        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    {
+                        layer.insert(wire.into(), value);
+                    }
+                }
                 if let Some(paint) = bitmap_paint.and_then(|index| n.fills.get(index))
                     && let Some(uri) = paint.image.as_deref()
                     && let Some((member, _)) = images.image_reference(uri)?

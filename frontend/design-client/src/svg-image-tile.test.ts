@@ -20,7 +20,8 @@ function imagePaint(tile: Partial<PatternTile>, transform?: Matrix): Paint {
  * returned as the texture UV in [0,1]^2 or null inside the spacing gap. */
 function kernelUv(tile: PatternTile, point: { x: number; y: number }, fill: [number, number]): { x: number; y: number } | null {
   const spacing: [number, number] = [Math.max(0, tile.spacing?.[0] ?? 0), Math.max(0, tile.spacing?.[1] ?? 0)]
-  const content: [number, number] = [tile.size[0], tile.size[1]]
+  const scale = tile.scale ?? 1
+  const content: [number, number] = [tile.size[0] * scale, tile.size[1] * scale]
   const period: [number, number] = [content[0] + spacing[0], content[1] + spacing[1]]
   const radians = (-(tile.rotation ?? 0) * Math.PI) / 180
   const cos = Math.cos(radians), sin = Math.sin(radians)
@@ -67,6 +68,8 @@ const cases: PatternTile[] = [
   { mode: 'grid', size: [40, 30], offset: [7, -3], alignment: ['center', 'end'], scale: 1, rotation: 0, spacing: [4, 2] },
   { mode: 'grid', size: [40, 30], offset: [0, 0], alignment: ['end', 'center'], scale: 1, rotation: 33, spacing: [0, 0] },
   { mode: 'grid', size: [24, 18], offset: [5, 9], alignment: ['start', 'center'], scale: 1, rotation: -17, spacing: [6, 3] },
+  { mode: 'grid', size: [24, 18], offset: [5, 9], alignment: ['center', 'end'], scale: 1.5, rotation: 18, spacing: [6, 3] },
+  { mode: 'stagger_horizontal', size: [20, 12], offset: [3, -2], alignment: ['start', 'center'], scale: 2, rotation: -12, spacing: [4, 2] },
   { mode: 'stagger_horizontal', size: [40, 30], offset: [0, 0], alignment: ['start', 'start'], scale: 1, rotation: 0, spacing: [0, 0] },
   { mode: 'stagger_horizontal', size: [40, 30], offset: [11, 2], alignment: ['center', 'start'], scale: 1, rotation: 12, spacing: [4, 0] },
   { mode: 'stagger_vertical', size: [36, 26], offset: [-4, 6], alignment: ['start', 'start'], scale: 1, rotation: 0, spacing: [2, 5] },

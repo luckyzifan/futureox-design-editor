@@ -70,18 +70,39 @@ export function normalizePageSetup(raw: unknown): PageSetupConfig {
       ? (obj.scaleMode as PrintScaleMode)
       : DEFAULT_PAGE_SETUP.scaleMode
   const rawMargins = obj.marginsMm && typeof obj.marginsMm === 'object' ? (obj.marginsMm as Record<string, unknown>) : {}
+  const customWidthMm = clampNumber(obj.customWidthMm, 50, 1000, DEFAULT_PAGE_SETUP.customWidthMm)
+  const customHeightMm = clampNumber(obj.customHeightMm, 50, 1000, DEFAULT_PAGE_SETUP.customHeightMm)
+  const base =
+    paperSize === 'custom'
+      ? { widthMm: customWidthMm, heightMm: customHeightMm }
+      : PAPER_SIZES_MM[paperSize]
+  const pageWidth = orientation === 'landscape' ? base.heightMm : base.widthMm
+  const pageHeight = orientation === 'landscape' ? base.widthMm : base.heightMm
+  const margins = {
+    top: clampNumber(rawMargins.top, 0, 100, 10),
+    right: clampNumber(rawMargins.right, 0, 100, 10),
+    bottom: clampNumber(rawMargins.bottom, 0, 100, 10),
+    left: clampNumber(rawMargins.left, 0, 100, 10),
+  }
+  // Custom margins never consume the entire printable sheet. Keep at least
+  // 1 mm of content on each axis and clamp proportionally (negative printable
+  // sizes previously broke Chromium @page rendering).
+  const clampAxis = (first: number, second: number, page: number) => {
+    const limit = Math.max(0, page - 1)
+    const total = first + second
+    if (total <= limit || total <= 0) return [first, second] as const
+    const factor = limit / total
+    return [Number((first * factor).toFixed(4)), Number((second * factor).toFixed(4))] as const
+  }
+  const [left, right] = clampAxis(margins.left, margins.right, pageWidth)
+  const [top, bottom] = clampAxis(margins.top, margins.bottom, pageHeight)
   return {
     paperSize,
-    customWidthMm: clampNumber(obj.customWidthMm, 50, 1000, DEFAULT_PAGE_SETUP.customWidthMm),
-    customHeightMm: clampNumber(obj.customHeightMm, 50, 1000, DEFAULT_PAGE_SETUP.customHeightMm),
+    customWidthMm,
+    customHeightMm,
     orientation,
     marginPreset,
-    marginsMm: {
-      top: clampNumber(rawMargins.top, 0, 100, 10),
-      right: clampNumber(rawMargins.right, 0, 100, 10),
-      bottom: clampNumber(rawMargins.bottom, 0, 100, 10),
-      left: clampNumber(rawMargins.left, 0, 100, 10),
-    },
+    marginsMm: { top, right, bottom, left },
     scaleMode,
     scalePercent: Math.round(clampNumber(obj.scalePercent, 10, 400, 100)),
     printBackground: typeof obj.printBackground === 'boolean' ? obj.printBackground : true,
@@ -123,10 +144,28 @@ export function pageDimensionsMm(setup: PageSetupConfig): { widthMm: number; hei
 }
 
 export function resolvedMarginsMm(setup: PageSetupConfig): { top: number; right: number; bottom: number; left: number } {
-  if (setup.marginPreset === 'none') return { top: 0, right: 0, bottom: 0, left: 0 }
-  if (setup.marginPreset === 'minimum') return { top: 5, right: 5, bottom: 5, left: 5 }
-  if (setup.marginPreset === 'custom') return { ...setup.marginsMm }
-  return { top: 10, right: 10, bottom: 10, left: 10 }
+  const raw = setup.marginPreset === 'none'
+    ? { top: 0, right: 0, bottom: 0, left: 0 }
+    : setup.marginPreset === 'minimum'
+      ? { top: 5, right: 5, bottom: 5, left: 5 }
+      : setup.marginPreset === 'custom'
+        ? { ...setup.marginsMm }
+        : { top: 10, right: 10, bottom: 10, left: 10 }
+  const { widthMm, heightMm } = pageDimensionsMm(setup)
+  const clampAxis = (first: number, second: number, page: number) => {
+    const safe = (value: number) => Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0
+    let a = safe(first), b = safe(second)
+    const limit = Math.max(0, page - 1)
+    if (a + b > limit) {
+      const factor = limit / (a + b)
+      a = Number((a * factor).toFixed(4))
+      b = Number((b * factor).toFixed(4))
+    }
+    return [a, b] as const
+  }
+  const [left, right] = clampAxis(raw.left, raw.right, widthMm)
+  const [top, bottom] = clampAxis(raw.top, raw.bottom, heightMm)
+  return { top, right, bottom, left }
 }
 
 export type PrintableSheetPlan = {

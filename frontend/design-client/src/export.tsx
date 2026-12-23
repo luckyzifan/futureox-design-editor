@@ -19,6 +19,7 @@ import { svgTileExpressible } from './svg-image-tile'
 import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, intersectBounds, inverse, multiply, translate, worldMatrix, type SceneEntry } from './geometry'
 import { individualStrokeWeights } from './stroke-profile'
 import { maskChild, container, isIdentityImageAdjust, node as createDesignNode, paint as createPaint, stroke as createStroke, defaultTextStyle, type DesignDocument, type DesignNode, type Bounds, type Matrix, type Paint } from './model'
+import { materializeRasterReferences } from './raster-assets'
 import type { ColorOutput } from './color'
 import { KernelClient } from './kernel/client'
 import { clippedSiblingBounds, figmaSliceIncludesPageBackground, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, readLayerExportOptions, rotatedFrameViewport, selectionViewport, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, sliceExportTarget, supportsLayerRasterRegion, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
@@ -1069,7 +1070,7 @@ function expandConnectorLabelsForSvg(doc: DesignDocument): DesignDocument {
 }
 
 function svgSourceFromAuthored(
-  authored: DesignDocument,
+  authoredInput: DesignDocument,
   pageId: string,
   target: ExportTarget = { kind: 'page' },
   scale = 1,
@@ -1084,6 +1085,7 @@ function svgSourceFromAuthored(
   includeIds = false,
   simplifyStroke = true,
 ) {
+  const authored = materializeRasterReferences(authoredInput)
   if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
   if (targetRequiresSpatialRaster(authored, exportSpatialScope(authored, pageId, target)))
     throw new Error('3D 混色、挤出和投影描边请用 PNG 或保留视觉效果的 SVG 导出')
