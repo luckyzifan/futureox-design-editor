@@ -2,9 +2,8 @@ import { VectorEngine } from '../generated/design-kernel/design_kernel'
 export { ImageRowDecoder } from '../generated/design-kernel/design_kernel'
 
 /** One software-region PNG render through an owned engine realm. Shared by the
- * Home preview worker and its synchronous fallback. The bundled default font is
- * required by text layers (including missing-source-font fallbacks); callers
- * load it once and pass the same bytes here. */
+ * Home preview worker and its synchronous fallback without duplicating the
+ * kernel binding import in either caller. */
 export function renderRegionPngSync(documentJson: string, requestJson: string, defaultFont?: Uint8Array): Uint8Array {
   const engine = new VectorEngine()
   try {

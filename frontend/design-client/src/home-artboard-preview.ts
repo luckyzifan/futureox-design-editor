@@ -1,8 +1,8 @@
 import { documentCapacity } from './document-capacity'
 import { serializeDocumentJson } from './document-compact-json'
 import { initializeKernelModule, kernelModuleShareDescriptor } from './kernel/module'
-import { loadBundledKernelFont } from './kernel/kernel-resources'
 import { renderRegionPngSync } from './kernel/bitmap-codecs'
+import { readKernelAsset } from './kernel/initialization'
 import { postKernelModuleShare } from './kernel/module-sharing'
 import type { DesignDocument } from './model'
 import type { HomeEntry } from './local-home-source'
@@ -75,7 +75,7 @@ function previewScale(width: number, height: number) {
 }
 
 let previewWorkerSequence = 0
-function renderInWorker(documentJson: string, requestJson: string, signal?: AbortSignal): Promise<Uint8Array | undefined> {
+function renderInWorker(documentJson: string, requestJson: string, needsDefaultFont: boolean, signal?: AbortSignal): Promise<Uint8Array | undefined> {
   if (signal?.aborted) return Promise.resolve(undefined)
   return new Promise(resolve => {
     const id = `home-preview-${++previewWorkerSequence}-${Date.now()}`
@@ -110,7 +110,7 @@ function renderInWorker(documentJson: string, requestJson: string, signal?: Abor
       timer = setTimeout(() => finish(undefined), 120_000)
       postKernelModuleShare(worker, kernelModuleShareDescriptor())
       const request: HomeArtboardPreviewRequest = {
-        protocol: 1, id, documentJson, requestJson, memoryBytes: documentCapacity().memoryBytes,
+        protocol: 1, id, documentJson, requestJson, memoryBytes: documentCapacity().memoryBytes, needsDefaultFont,
       }
       worker.postMessage(request)
     } catch (error) {
@@ -120,10 +120,20 @@ function renderInWorker(documentJson: string, requestJson: string, signal?: Abor
   })
 }
 
-async function renderWithKernel(documentJson: string, requestJson: string, signal?: AbortSignal): Promise<Uint8Array | undefined> {
-  const [, font] = await Promise.all([initializeKernelModule(), loadBundledKernelFont()])
+async function renderWithKernel(documentJson: string, requestJson: string, needsDefaultFont: boolean, signal?: AbortSignal): Promise<Uint8Array | undefined> {
   if (signal?.aborted) return
-  return renderRegionPngSync(documentJson, requestJson, font)
+  const timeout = AbortSignal.timeout(30_000)
+  try {
+    const [, font] = await Promise.all([
+      initializeKernelModule(),
+      needsDefaultFont ? readKernelAsset('/fonts/NotoSansSC.ttf', 32 * 1024 * 1024, signal ? AbortSignal.any([signal, timeout]) : timeout) : undefined,
+    ])
+    if (signal?.aborted) return
+    return renderRegionPngSync(documentJson, requestJson, font)
+  } catch (error) {
+    if (signal?.aborted) return
+    throw error
+  }
 }
 
 /** One CPU PNG of the first artboard. The Electron renderer runs the software
@@ -151,9 +161,10 @@ export async function renderDocumentRegionPng(
     rasterProfile: document.rasterProfile ?? 'analytic',
     bitDepth: 8,
   })
+  const needsDefaultFont = Object.values(document.nodes).some(node => node.kind === 'text')
   const bytes = (typeof Worker === 'function'
-    ? await renderInWorker(documentJson, requestJson, signal)
-    : undefined) ?? (signal?.aborted ? undefined : await renderWithKernel(documentJson, requestJson, signal))
+    ? await renderInWorker(documentJson, requestJson, needsDefaultFont, signal)
+    : undefined) ?? (signal?.aborted ? undefined : await renderWithKernel(documentJson, requestJson, needsDefaultFont, signal))
   if (!bytes || signal?.aborted || bytes.byteLength < 32 || bytes.byteLength > 4_194_304) return
   return bytes
 }
@@ -176,9 +187,10 @@ export async function renderHomeArtboardPreview(document: DesignDocument, signal
     rasterProfile: document.rasterProfile ?? 'analytic',
     ...(target.nodeId ? { nodeIds: [target.nodeId] } : {}),
   })
-  const bytes = (typeof Worker === 'function'
-    ? await renderInWorker(documentJson, requestJson, signal)
-    : undefined) ?? (signal?.aborted ? undefined : await renderWithKernel(documentJson, requestJson, signal))
+  const needsDefaultFont = Object.values(document.nodes).some(node => node.kind === 'text')
+  const bytes = typeof Worker === 'function'
+    ? await renderInWorker(documentJson, requestJson, needsDefaultFont, signal)
+    : await renderWithKernel(documentJson, requestJson, needsDefaultFont, signal)
   if (!bytes || signal?.aborted || bytes.byteLength < 32 || bytes.byteLength > 1_048_576) return
   return new Blob([new Uint8Array(bytes).buffer], { type: 'image/png' })
 }
