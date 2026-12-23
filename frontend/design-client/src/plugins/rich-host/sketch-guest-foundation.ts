@@ -106,6 +106,19 @@ function __createSketchUtil() {
   return Object.freeze({ toArray: __sketchToArray, inspect: function (value) { try { return JSON.stringify(value) } catch (_e) { return String(value) } } })
 }
 
+// Restricted os / node:os compatibility for local Sketch plugins. Only fixed
+// virtual macOS Sketch platform values and EOL are exposed; no host paths,
+// environment, process, network, memory, CPU, or user data is read.
+function __createSketchOs() {
+  const os = Object.create(null)
+  os.EOL = '\n'
+  os.platform = function () { return 'darwin' }
+  os.type = function () { return 'Darwin' }
+  os.arch = function () { return 'arm64' }
+  os.release = function () { return '23.0.0' }
+  return Object.freeze(os)
+}
+
 function __sketchSplitProcessCommand(command) {
   const raw = String(command == null ? '' : command)
   const tokens = []

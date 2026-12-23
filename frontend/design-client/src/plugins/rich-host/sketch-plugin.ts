@@ -2558,6 +2558,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __fs = __createSketchFs(host)
   const __events = __createSketchEvents()
   const __buffer = __createSketchBuffer()
+  const __os = __createSketchOs()
   if (typeof globalThis.Buffer === 'undefined') globalThis.Buffer = __buffer.Buffer
   const __builtins = Object.assign(Object.create(null), {
     'sketch': __rt.sketch,
@@ -2569,6 +2570,8 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     'node:events': __events,
     'buffer': __buffer,
     'node:buffer': __buffer,
+    'os': __os,
+    'node:os': __os,
     'util': __createSketchUtil(),
     'path': __createSketchPath(),
     '@skpm/child_process': __childProcess,
