@@ -131,7 +131,10 @@ describe('PR 3 (#2113): Styles, Effects, Gradient, Glass & Plus-Darker parity', 
         onChange={apply => apply(fx)}
       />,
     )
-    act(() => { host.querySelector<HTMLButtonElement>('.glass-settings-trigger')!.click() })
+    const trigger = host.querySelector<HTMLButtonElement>('.glass-settings-trigger')!
+    // JSDOM has no layout. An empty anchor represents a dismissed inspector.
+    trigger.getBoundingClientRect = () => new DOMRect(24, 24, 28, 28)
+    act(() => { trigger.click() })
     const materialSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Glass material"]')!
     expect(materialSelect).toBeTruthy()
     expect(materialSelect.value).toBe('clear')
@@ -224,9 +227,10 @@ describe('PR 3 (#2114): Sketch Symbol Overrides, Variable Bindings, Component Au
     interfacePreference.set({ uiMode: 'figma', locale: 'en' })
     const { host } = mount(<Inspector editor={editor} />)
 
-    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Page variable mode Theme"]')!
+    const select = host.querySelector<HTMLButtonElement>('button[aria-label="Page variable mode Theme"]')!
     expect(select).toBeTruthy()
-    act(() => { setInputValue(select, 'mode:Dark') })
+    act(() => { select.click() })
+    act(() => { document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="Page variable mode Theme"] [role="option"][data-value="mode:Dark"]')!.click() })
     expect(editor.state.doc.pages[0].variableModes?.theme).toBe('Dark')
     expect(editor.state.doc.designSystem?.activeModes.theme).toBe('Light')
 
@@ -289,8 +293,11 @@ describe('PR 3 (#2114): Sketch Symbol Overrides, Variable Bindings, Component Au
     expect(toggle).toBeTruthy()
     expect(toggle.checked).toBe(false)
     expect(host.textContent).toContain('Primary action button')
-    const swapSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Instance Icon"]')!
-    expect(swapSelect.querySelector('optgroup[label="Preferred"]')).toBeTruthy()
+    const swapSelect = host.querySelector<HTMLButtonElement>('button[aria-label="Instance Icon"]')!
+    expect(swapSelect).toBeTruthy()
+    act(() => { swapSelect.click() })
+    expect(document.querySelector('[role="listbox"][aria-label="Instance Icon"] .app-select-group')?.textContent).toBe('Preferred')
+    act(() => { swapSelect.click() })
     expect(host.querySelector('[data-testid="exposed-nested-instances"]')).toBeTruthy()
 
     // 2. Sketch mode: nested overrides inspector lists Label text override and edits it cleanly

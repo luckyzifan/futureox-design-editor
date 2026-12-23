@@ -1,3 +1,4 @@
+import { selectionLocalBounds } from './canvas-view'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank, defaultLayout, defaultSizing, node } from './model'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, rotate, translate, worldMatrix, type ParentMap } from './geometry'
@@ -8,7 +9,8 @@ import { interfacePreference, type UiMode } from './interface-preference'
 import { produceDraft } from './draft'
 import { captureImmutable } from './immutable-document'
 import { canvasDropFrame, createCanvasDropIndex, type CanvasDropIndex } from './canvas-drop'
-import type { DesignDocument, DesignNode, Point } from './model'
+import { canReparentRoots } from './layer-drop'
+import type { DesignDocument, DesignNode, Matrix, Point } from './model'
 
 // Deterministic call counters wrap the exact-decision work so tests can assert
 // workload collapses with counts instead of noisy wall-clock timings.
@@ -31,9 +33,9 @@ vi.mock('./kernel/picking', async importOriginal => {
 })
 
 // ---------------------------------------------------------------------------
-// Verbatim copy of the pre-cull baseline implementation from 4f9caaff5
-// (frontend/design-client/src/canvas-drop.ts). It is the reference oracle for
-// bit-exact equivalence: identical inputs must produce identical returns.
+// Independent reference oracle for the culled canvas-drop implementation.
+// Identical inputs must produce identical returns; changed Sketch membership
+// and rotated page-root admission are mirrored deliberately (#5407).
 // Only the two exported names are suffixed with `Legacy`.
 // ---------------------------------------------------------------------------
 function createCanvasDropIndexLegacy(doc: DesignDocument, page: string, parents: ParentMap = allParents(doc)): CanvasDropIndex {
@@ -63,11 +65,33 @@ function canvasDropFrameLegacy(doc: DesignDocument, page: string, roots: readonl
   const uiMode = interfacePreference.getSnapshot().uiMode
   const sketchRoots = uiMode === 'sketch' ? roots.map(id => doc.nodes[id]) : undefined
   const figmaSections = uiMode === 'figma' && roots.some(id => doc.nodes[id]?.kind === 'section')
+  const eligibleFrame = (entry: CanvasDropIndex['frames'][number]) => {
+    const n=doc.nodes[entry.id]
+    if(!n || moving.has(n.id) || entry.ancestors.some(id=>moving.has(id)))return
+    if (sketchRoots && !canNestSketchRoots(n, sketchRoots)) return
+    if (figmaSections && n.kind !== 'section') return
+    const path=interactivePath(doc,page,n.id,false,parents)
+    if(!path.length || path.some(id=>doc.nodes[id].instance || doc.nodes[id].instanceOrigin))return
+    const world=worldMatrix(doc,n.id,parents),inv=inverse(world)
+    return { n, world, inv }
+  }
+  const memberFitsFrame = (n: DesignNode, inv: Matrix, id: string) => {
+    const child=doc.nodes[id], parent=parents.get(id)
+    if (!child) return false
+    if (uiMode === 'sketch' && parent === n.id) return false
+    const matrix=multiply(inv,worldMatrix(doc,id,parents))
+    const local = child.kind === 'group' ? selectionLocalBounds(doc, id) :
+      { x: 0, y: 0, width: child.width, height: child.height }
+    if (!parent || !doc.nodes[parent]) {
+      return Math.hypot(matrix[0], matrix[1]) * Math.abs(local.width) > n.width + 1e-9 ||
+        Math.hypot(matrix[2], matrix[3]) * Math.abs(local.height) > n.height + 1e-9
+    }
+    const size=bounds(boxPoints(local).map(p=>apply(matrix,p)))
+    return size.width>n.width+1e-9||size.height>n.height+1e-9
+  }
   let lastRoot: string | undefined, outsideRoot = false
   for(const entry of indexed.frames) {
     if (pruneClippedRoots) {
-      // The painter-ordered index keeps each page root's entries consecutive.
-      // Its own clip rejects every nested drop target outside it.
       const rootId = entry.ancestors[0] ?? entry.id
       if (rootId !== lastRoot) {
         lastRoot = rootId
@@ -76,25 +100,58 @@ function canvasDropFrameLegacy(doc: DesignDocument, page: string, roots: readonl
       }
       if (outsideRoot) continue
     }
-    const n=doc.nodes[entry.id]
-    if(!n || moving.has(n.id) || entry.ancestors.some(id=>moving.has(id)))continue
-    if (sketchRoots && !canNestSketchRoots(n, sketchRoots)) continue
-    if (figmaSections && n.kind !== 'section') continue
-    const path=interactivePath(doc,page,n.id,false,parents)
-    if(!path.length || path.some(id=>doc.nodes[id].instance || doc.nodes[id].instanceOrigin))continue
-    const world=worldMatrix(doc,n.id,parents),inv=inverse(world),local=apply(inv,point)
+    const target=eligibleFrame(entry)
+    if(!target)continue
+    const { n, world, inv } = target
+    const local=apply(inv,point)
     if(local.x<0||local.y<0||local.x>n.width||local.y>n.height)continue
     if(!kernelFillWorld(n,point,world,1))continue
     if(entry.ancestors.some(id=>doc.nodes[id].clip&&!kernelFillWorld(doc.nodes[id],point,worldMatrix(doc,id,parents),1)))continue
-    if(!force&&!allowOversize&&roots.some(id=>{
-      const child=doc.nodes[id],matrix=multiply(inv,worldMatrix(doc,id,parents))
-      const size=bounds(boxPoints({x:0,y:0,width:child.width,height:child.height}).map(p=>apply(matrix,p)))
-      return size.width>n.width+1e-9||size.height>n.height+1e-9
-    }))continue
+    if(!force&&roots.some(id=>(!allowOversize || doc.nodes[id].children.length > 0) && memberFitsFrame(n,inv,id)))continue
+    if(roots.length&&roots.every(id=>!!doc.nodes[id])&&!canReparentRoots(doc,n.id,roots,parents))continue
     return n.id
   }
+  if (uiMode === 'sketch' && !force && roots.length) {
+    let fallbackLastRoot: string | undefined, fallbackOutsideRoot = false
+    for (const entry of indexed.frames) {
+      const n = doc.nodes[entry.id]
+      if (!n || !roots.every(id => parents.get(id) === n.id)) continue
+      if (pruneClippedRoots) {
+        const rootId = entry.ancestors[0] ?? entry.id
+        if (rootId !== fallbackLastRoot) {
+          fallbackLastRoot = rootId
+          const root = doc.nodes[rootId]
+          fallbackOutsideRoot = moving.has(rootId) || !!root?.clip && !kernelFillWorld(root, point, worldMatrix(doc, rootId, parents), 1)
+        }
+        if (fallbackOutsideRoot) continue
+      }
+      const target = eligibleFrame(entry)
+      if (!target) continue
+      if (roots.every(id => !!doc.nodes[id]) && !canReparentRoots(doc,n.id,roots,parents)) continue
+      const { inv } = target
+      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
+      let valid = true
+      for (const id of roots) {
+        const child = doc.nodes[id]
+        if (!child) { valid = false; break }
+        const matrix = multiply(inv, worldMatrix(doc, id, parents))
+        for (const corner of boxPoints(child.kind === 'group' ? selectionLocalBounds(doc, id) : { x: 0, y: 0, width: child.width, height: child.height })) {
+          const p = apply(matrix, corner)
+          if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) { valid = false; break }
+          left = Math.min(left, p.x); right = Math.max(right, p.x)
+          top = Math.min(top, p.y); bottom = Math.max(bottom, p.y)
+        }
+        if (!valid) break
+      }
+      if (!valid) continue
+      if (!(right >= -1e-9 && left <= n.width + 1e-9 && bottom >= -1e-9 && top <= n.height + 1e-9)) continue
+      const local = apply(inv, point)
+      const slop = 8
+      if (local.x >= left - slop && local.x <= right + slop &&
+          local.y >= top - slop && local.y <= bottom + slop) return n.id
+    }
+  }
 }
-
 // ---------------------------------------------------------------------------
 // Randomized equivalence harness.
 // ---------------------------------------------------------------------------

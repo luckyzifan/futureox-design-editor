@@ -5,7 +5,7 @@ import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canva
 import { desktopPet } from './desktop-pet'
 import { useFigExportReview } from './FigExportReview'
 import { figPresetOmissionMessage } from './file-menu-messages'
-import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText } from './sketch-export-failure-text'
+import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText, sketchExportRefusalCode } from './sketch-export-failure-text'
 import { sketchBakedReadyText, sketchDedupedFontsReadyText, sketchExportPathsReadyText, sketchExportReadyBaseText, sketchImageAppearanceReadyText, sketchNoPageRasterizeError, sketchRasterizedPngText } from './sketch-compat-messages'
 import { DEFAULT_SKETCH_MESH_RASTER_SIZE, sketchExportMeshPresent, useSketchExportReview } from './SketchExportReview'
 import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
@@ -14,6 +14,7 @@ import { Editor } from './engine'
 import { saveSingleExportBytes } from './export-delivery'
 import { exportFigInWorker, exportFigRelaxedInWorker, exportSketchBakedInWorker, exportSketchImageAppearanceInWorker, exportSketchReportInWorker } from './import-file-worker'
 import { ExportOwner, commitExportEdits, type ExportRequest } from './export-ownership'
+import { exportFileName } from './export-names'
 
 import type { Dispatch, SetStateAction } from 'react'
 import type { useSketchLibraryWorkspace } from './SketchLibraryWorkspace'
@@ -89,7 +90,7 @@ export function createExportActions({
         }
       }
       const { bytes, notices } = report
-      const saved = await saveSingleExportBytes(`${request.document.name}.sketch`, bytes, { locale })
+      const saved = await saveSingleExportBytes(exportFileName(request.document.name, 'sketch'), bytes, { locale })
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
       if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
       if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
@@ -163,7 +164,7 @@ export function createExportActions({
       if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
       const {bytes, affectedLayers} = await exportSketchImageAppearanceInWorker(prompt.document, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-      const saved = await saveSingleExportBytes(`${prompt.document.name}.sketch`, bytes, { locale })
+      const saved = await saveSingleExportBytes(exportFileName(prompt.document.name, 'sketch'), bytes, { locale })
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
       if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
       if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
@@ -173,7 +174,12 @@ export function createExportActions({
       trace.result(ActionOutcome.observed)
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (request?.isCurrent()) await notifySketchExportFailure(error)
+      if (request?.isCurrent()) {
+        // A limited preserve-appearance bake is a terminal refusal: close the
+        // dialog so it cannot offer the same failing button again.
+        if (sketchExportRefusalCode(error) === 'preserve-appearance-limit') setSketchImageAppearance(null)
+        await notifySketchExportFailure(error)
+      }
       else if (request) notifyDiscardedExport(request.signal.aborted)
     } finally {
       if (request) exports.finish(request)
@@ -228,7 +234,7 @@ export function createExportActions({
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
         if (!approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
       }
-      const saved = await saveSingleExportBytes(`${request.document.name || 'design'}.fig`, bytes, { locale })
+      const saved = await saveSingleExportBytes(exportFileName(request.document.name, 'fig'), bytes, { locale })
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
       if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
       if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
@@ -284,7 +290,7 @@ export function createExportActions({
         const approved = await figReview.approve([...discardedFeatures, ...(fidelityNotes ?? [])], request.signal)
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
         if (!approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-        const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.fig`, bytes, { locale })
+        const saved = await saveSingleExportBytes(exportFileName(prompt.label, 'fig'), bytes, { locale })
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
         if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
         if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
@@ -300,7 +306,7 @@ export function createExportActions({
         const asset = await exportImage(prompt.document, pageId, 'png', 1, undefined, request.signal)
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
         const png = new Uint8Array(await asset.blob.arrayBuffer())
-        const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.png`, png, { locale, mimeType: 'image/png' })
+        const saved = await saveSingleExportBytes(exportFileName(prompt.label, 'png'), png, { locale, mimeType: 'image/png' })
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
         if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
         if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
@@ -325,7 +331,7 @@ export function createExportActions({
           }
         }
         const { bytes, baked, notices } = report
-        const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.sketch`, bytes, { locale })
+        const saved = await saveSingleExportBytes(exportFileName(prompt.label, 'sketch'), bytes, { locale })
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
         if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
         if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }

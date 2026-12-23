@@ -583,6 +583,7 @@ test('#4879 folder install errors and success status use localized copy', async 
 })
 
 test('the original Sketch tile command waits for explicit local selection confirmation', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
   const { readFileSync } = await import('node:fs')
   const { initializeKernelModule } = await import('../kernel/module')
   const { node, paint } = await import('../model')

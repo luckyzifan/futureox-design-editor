@@ -111,7 +111,7 @@ try {
   const verify = async (name, width, height, center = [255, 0, 0, 255], tolerance = 0) => {
     await panel.getByRole('button', { name: '预览并导出此图层', exact: true }).click()
     await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件')
-    await expect(panel.getByRole('link', { name, exact: true })).toBeVisible()
+    await expect(panel.getByRole('button', { name: '保存 ' + name + '…', exact: true })).toBeVisible()
     const observed = await panel.getByAltText('图层导出预览 1').evaluate(async img => {
       await img.decode()
       const { naturalWidth: width, naturalHeight: height } = img
@@ -124,7 +124,7 @@ try {
     assert.deepEqual([observed.width, observed.height], [width, height])
     assert.ok(observed.center.every((v,i) => Math.abs(v - center[i]) <= tolerance),
       name + ' center pixel ' + observed.center + ', expected ' + center)
-    if (name === 'Logo.png') assert.equal(observed.corner, width === 64 ? 0 : 255)
+    if (name.startsWith('Logo')) assert.equal(observed.corner, width === 64 ? 0 : 255)
     exports.push({ name, ...observed })
   }
 
@@ -142,14 +142,14 @@ try {
   // Native Sketch 238420 exports the same frame at 50w and 50h. Changing
   // only the unit must commit even if the displayed number is unchanged.
   await setSize('50w')
-  await verify('Logo.png', 50, 38)
+  await verify('Logo@50w.png', 50, 38)
   await setSize('50h')
-  await verify('Logo.png', 67, 50)
+  await verify('Logo@50h.png', 67, 50)
   await row(5).click()
   await expect(trim).not.toBeChecked()
   await expect(size).toHaveValue('80w')
   await expect(panel.locator('.sketch-export-warning')).toBeVisible()
-  await verify('Other.png', 80, 40)
+  await verify('Other@80w.png', 80, 40)
   await layout('Figma')
   await expect(trim).toHaveCount(0)
   await expect(panel.locator('.sketch-export-warning')).toHaveCount(0)
@@ -160,13 +160,25 @@ try {
   await setSize('2x')
   await verify('Logo@2x.png', 96, 72)
   await row(6).click()
-  const interpolation = page.getByLabel('渐变插值', { exact: true })
-  await expect(interpolation).toHaveValue('oklab')
+  const interpolation = page.getByRole('combobox', { name: '渐变插值', exact: true })
+  await expect(interpolation).toContainText('感知')
   await verify('Color.png', 48, 48, [138, 82, 164, 255], 3)
-  await interpolation.selectOption('oklch')
+  // The preview action scrolls the inspector to the bottom. Restore the
+  // trigger's position and let that scroll finish before opening the list.
+  await interpolation.evaluate(button => {
+    button.scrollIntoView({ block: 'center', behavior: 'instant' })
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  })
+  await interpolation.click()
+  await expect(interpolation).toHaveAttribute('aria-expanded', 'true')
+  const modes = page.getByTestId('gradient-interpolation-menu')
+  const vibrant = modes.locator('[role="option"][data-value="oklch"]')
+  await expect(vibrant).toContainText('鲜艳')
+  await vibrant.click()
+  await expect(interpolation).toContainText('鲜艳')
   await verify('Color.png', 48, 48, [183, 0, 196, 255], 3)
   await row(7).click()
-  const fadeToggle = page.getByLabel('启用淡化', { exact: true })
+  const fadeToggle = page.getByRole('switch', { name: '启用渐隐', exact: true })
   await expect(fadeToggle).toBeChecked()
   await verify('Fade.png', 48, 48, [255, 0, 0, 124], 5)
   await fadeToggle.uncheck()

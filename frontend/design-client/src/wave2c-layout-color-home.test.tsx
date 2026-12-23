@@ -406,14 +406,21 @@ describe('#2160 & #1891 — Eyedropper live drag/wide-gamut & color picker parit
     expect(() => canvasPixelAt(host, 5, 5)).toThrow(/WebGPU|像素缓冲/)
     host.remove()
 
-    // 2. Native EyeDropper capability check & sampling
+    // 2. Screen sampling requires an explicit app-owned host bridge; native EyeDropper is never used.
     expect(supportsScreenEyeDropper()).toBe(false)
     ;(window as unknown as { EyeDropper?: unknown }).EyeDropper = class {
-      async open() { return { sRGBHex: '#33aa77' } }
+      async open() { throw new Error('native EyeDropper must not be called') }
     }
+    expect(supportsScreenEyeDropper()).toBe(false)
+    await expect(requestScreenColor()).rejects.toThrow(/应用内屏幕取色|In-app screen sampling/)
+    Object.defineProperty(window, 'coreDesktop', { configurable: true, value: {
+      version: 1,
+      pickScreenColor: async () => ({ status: 'ok', sRGBHex: '#33aa77' }),
+    } })
     expect(supportsScreenEyeDropper()).toBe(true)
     const screenSample = await requestScreenColor()
     expect(screenSample).toEqual({ sRGBHex: '#33aa77' })
+    Reflect.deleteProperty(window, 'coreDesktop')
     delete (window as unknown as { EyeDropper?: unknown }).EyeDropper
 
     // 3. Gradient stop context updates only selected stop and preserves wide-gamut color

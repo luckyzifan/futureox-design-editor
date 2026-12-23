@@ -136,8 +136,8 @@ async function bootMainHost() {
   const src = new URL('../src/main.mjs', import.meta.url)
   let source = await readFile(src, 'utf8')
   source = source.replace(
-    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess \} from 'electron'/,
-    `const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } = globalThis[${JSON.stringify(key)}].electron`,
+    /import (\{ app, BrowserWindow, [^}\n]+\}) from 'electron'/,
+    `const $1 = globalThis[${JSON.stringify(key)}].electron`,
   )
   source = source.replace("import { spawn } from 'node:child_process'", `const { spawn } = globalThis[${JSON.stringify(key)}]`)
   source = source.replace("import { Sidecar } from './sidecar.mjs'", `const { Sidecar } = globalThis[${JSON.stringify(key)}]`)
@@ -154,58 +154,36 @@ async function bootMainHost() {
     state,
     async dispose() {
       delete globalThis[key]
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     },
   }
 }
 
-test('webContents context-menu ignores non-editable canvas clicks and opens native edit menu for editable inputs', async () => {
+test('webContents context-menu never opens native popups for editable inputs; the app-owned DOM menu handles edits', async () => {
   const { state, dispose } = await bootMainHost()
   try {
     assert.ok(state.window, 'main window should be created')
 
-    // 1. Non-editable canvas/panel right-click: NEVER pop a native menu
+    // 1. Non-editable canvas/panel right-click: never pop a native menu
     state.window.webContents.emit('context-menu', {}, { isEditable: false, editFlags: { canCopy: true } })
     assert.equal(state.popups.length, 0, 'non-editable clicks must remain untouched for custom DOM menus')
 
-    // 2. Editable input right-click: show Undo/Redo/Cut/Copy/Paste/Delete/Select All respecting editFlags
+    // 2. Editable input right-click: renderer-owned DOM menu (EditableContextMenuHost)
+    // handles undo/redo/cut/copy/paste/delete/select-all without an OS-native popup.
     state.window.webContents.emit('context-menu', {}, {
       isEditable: true,
       misspelledWord: '',
       dictionarySuggestions: [],
       editFlags: { canUndo: true, canRedo: false, canCut: true, canCopy: true, canPaste: true, canDelete: false, canSelectAll: true },
     })
-    assert.equal(state.popups.length, 1)
-    const { template, options } = state.popups[0]
-    assert.equal(options.window, state.window)
-    const roles = template.filter(item => item.role).map(item => [item.role, item.enabled])
-    assert.deepEqual(roles, [
-      ['undo', true],
-      ['redo', false],
-      ['cut', true],
-      ['copy', true],
-      ['paste', true],
-      ['delete', false],
-      ['selectAll', true],
-    ])
-
-    // 3. Editable input with misspelled word: surface spellcheck suggestions & Add to Dictionary
+    assert.equal(state.popups.length, 0)
     state.window.webContents.emit('context-menu', {}, {
       isEditable: true,
       misspelledWord: 'teh',
       dictionarySuggestions: ['the', 'tea'],
       editFlags: { canUndo: true, canRedo: true, canCut: true, canCopy: true, canPaste: true, canDelete: true, canSelectAll: true },
     })
-    assert.equal(state.popups.length, 2)
-    const spellTemplate = state.popups[1].template
-    assert.equal(spellTemplate[0].label, 'the')
-    assert.equal(spellTemplate[1].label, 'tea')
-    spellTemplate[0].click()
-    assert.deepEqual(state.replacedMisspellings, ['the'])
-    const addDictItem = spellTemplate.find(item => item.label === '添加到词典' || item.label === 'Add to Dictionary')
-    assert.ok(addDictItem)
-    addDictItem.click()
-    assert.deepEqual(state.addedDictionaryWords, ['teh'])
+    assert.equal(state.popups.length, 0)
   } finally {
     await dispose()
   }

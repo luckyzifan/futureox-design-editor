@@ -57,27 +57,25 @@ function toSampleResult(color: string): SampledColorResult {
   return { sRGBHex: fallbackHex, color: trimmed }
 }
 
-function nativeEyeDropperCtor(): (new () => { open(options?: { signal?: AbortSignal }): Promise<{ sRGBHex: string }> }) | null {
-  const g = (globalThis as unknown as { EyeDropper?: unknown }).EyeDropper
-  if (typeof g === 'function') return g as new () => { open(options?: { signal?: AbortSignal }): Promise<{ sRGBHex: string }> }
-  const w = typeof window !== 'undefined' ? (window as unknown as { EyeDropper?: unknown }).EyeDropper : undefined
-  return typeof w === 'function' ? w as new () => { open(options?: { signal?: AbortSignal }): Promise<{ sRGBHex: string }> } : null
-}
+type ScreenPickerBridge = { pickScreenColor?(): Promise<{ status: string; sRGBHex?: string; message?: string }> }
 
+/** Cross-window screen sampling must stay app-owned. Never instantiate the
+ * browser/OS native EyeDropper overlay; only an explicit host capability counts. */
 export function supportsScreenEyeDropper(): boolean {
-  return nativeEyeDropperCtor() !== null
+  return typeof (desktopBridge() as ScreenPickerBridge | null | undefined)?.pickScreenColor === 'function'
 }
 
-/** Invoke the browser/OS native EyeDropper API when supported, failing closed with an explicit error otherwise. */
 export async function requestScreenColor(signal?: AbortSignal): Promise<SampledColorResult> {
   if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
-  const NativeEyeDropper = nativeEyeDropperCtor()
-  if (!NativeEyeDropper) {
-    throw new Error('当前环境不支持跨窗口屏幕取色，请在画布内取色')
+  const pick = (desktopBridge() as ScreenPickerBridge | null | undefined)?.pickScreenColor
+  if (typeof pick !== 'function') {
+    throw new Error(pickerText('当前环境不支持应用内屏幕取色，请在画布内取色', 'In-app screen sampling is unavailable; sample from the canvas instead'))
   }
-  const result = await new NativeEyeDropper().open(signal ? { signal } : undefined)
-  if (!result?.sRGBHex || !isValidSampledColor(result.sRGBHex)) {
-    throw new Error('取样颜色无效')
+  const result = await pick()
+  if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
+  if (result?.status !== 'ok' || typeof result.sRGBHex !== 'string' || !isValidSampledColor(result.sRGBHex)) {
+    if (result?.status === 'cancelled' || result?.status === 'ok') throw new DOMException('Cancelled', 'AbortError')
+    throw new Error(result?.message || pickerText('屏幕取色不可用', 'Screen sampling is unavailable'))
   }
   const normalized = toSampleResult(result.sRGBHex)
   recentColorsStore.record(sampledColorValue(normalized))
@@ -100,6 +98,7 @@ export function sampleColorLabel(color: string, model: SampleColorModel): string
 let nextRequestId = 0
 type Request = {
   id: number
+  selectionApplied?: boolean
   session: number; page: string; version: number
   lease?: PropertyPreviewLease
   onPreview?: (color: string) => void
@@ -150,7 +149,7 @@ export function acceptCanvasColor(editor: Editor, color: string) {
 }
 
 /** A local picker reads the published canvas, not authored fill/stroke data.
- * Electron exposes EyeDropper in some builds without a working native chooser. */
+ * Screen sampling stays inside the app-owned host preview. */
 export function requestCanvasColor(
   editor: Editor,
   signal?: AbortSignal,
@@ -331,11 +330,15 @@ export async function pickSelectionColor(editor: Editor, signal?: AbortSignal, o
   const session=editor.sessionGeneration,version=editor.state.version,page=editor.state.page,
     ids=editor.topSelection(true),hasSelection=editor.state.selection.length>0,selection=editor.state.selection.join(',')
   const requestPromise = requestCanvasColor(editor, signal)
-  const requestId = pending.get(editor)?.id
+  const owner = pending.get(editor)
+  const requestId = owner?.id
   const result = await requestPromise
   const override = selectionTargetOverrides.get(editor)
   const claimed = override && override.requestId === requestId ? override : undefined
   if (override && override.requestId === requestId) selectionTargetOverrides.delete(editor)
+  // A pointer-drag preview already wrote and committed the edit. Resolve
+  // the pending caller without applying the same color a second time.
+  if (owner?.selectionApplied) return
   const picked = sampledColorValue(result)
   if(signal?.aborted||session!==editor.sessionGeneration||version!==editor.state.version||page!==editor.state.page||selection!==editor.state.selection.join(','))return
   const channel = claimed?.channel ?? options?.channel ?? rememberedPaintChannel(editor)
@@ -766,9 +769,18 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       }
       if (current.previewing) {
         if (commit) {
-          editor.commit()
-          if (current.request) cancelCanvasColorPickerFor(editor, current.request)
-          if (current.lastColor) {
+          const request = current.request
+          const valid = current.session === editor.sessionGeneration && current.page === editor.state.page
+          if (valid) editor.commit()
+          if (request && pending.get(editor) === request) {
+            if (valid && current.lastColor) {
+              request.selectionApplied = true
+              request.finish(current.lastColor)
+            } else {
+              cancelCanvasColorPickerFor(editor, request)
+            }
+          }
+          if (valid && current.lastColor) {
             recentColorsStore.record(current.lastColor)
             editor.notify(`已取样 ${HEX6.test(current.lastColor) ? current.lastColor.toUpperCase() : current.lastColor}`)
           }

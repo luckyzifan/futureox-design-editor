@@ -425,6 +425,42 @@ describe('#5261 Sketch text styles, inspector, override marker and rich paste', 
     }
   })
 
+  it('#5367 local detach preserves the shared definition, locked linked layer and source metadata', () => {
+    const doc = blank('Detach missing local font')
+    doc.schemaVersion = 40
+    doc.designSystem = emptySystem()
+    const textStyle = { ...defaultTextStyle(), fontId: 'default' }
+    doc.designSystem.styles.body = { name: 'Body', kind: 'text', value: { ...textStyle } }
+    const editable = node('text', 0, 0, 100, 30)
+    const locked = node('text', 0, 40, 100, 30)
+    for (const text of [editable, locked]) {
+      text.text = 'Missing'
+      text.textStyle = { ...textStyle }
+      text.styleRefs = { textStyle: 'body' }
+      doc.nodes[text.id] = text
+      doc.pages[0].children.push(text.id)
+    }
+    locked.locked = true
+    doc.designSystem.fontSources = {
+      [editable.id]: { style: 'Missing Shared' }, [locked.id]: { style: 'Missing Shared' },
+    }
+    doc.designSystem.sketchContainers = {
+      sharedStyleFidelity: { body: { model: { value: { ...textStyle, fontId: 'Missing Shared' } } } },
+      nonEmbeddedFontReferences: [{ _class: 'fontReference', fontFamilyName: 'Missing Shared', postscriptNames: ['Missing Shared'] }],
+    }
+    const styleBefore = structuredClone(doc.designSystem.styles.body)
+    const lockedBefore = structuredClone(locked)
+    const containersBefore = structuredClone(doc.designSystem.sketchContainers)
+    const applied = applyFontSubstitutions(doc, [{ name: 'Missing Shared', fontId: 'default', weight: 700 }], { detachSharedStyle: true })
+    expect(applied.changedNodes).toBe(1)
+    expect(editable.styleRefs?.textStyle).toBeUndefined()
+    expect(editable.textStyle?.weight).toBe(700)
+    expect(locked).toEqual(lockedBefore)
+    expect(doc.designSystem.styles.body).toEqual(styleBefore)
+    expect(doc.designSystem.sketchContainers).toEqual(containersBefore)
+    expect(unmatchedEditableSourceFonts(doc)).toContain('Missing Shared')
+  })
+
   it('detects/replaces shared-style missing fonts, clears variations and prunes nonEmbedded references', () => {
     const doc = blank('Missing shared font')
     doc.schemaVersion = 40
@@ -440,6 +476,12 @@ describe('#5261 Sketch text styles, inspector, override marker and rich paste', 
     }
     expect(unmatchedEditableSourceFonts(doc)).toContain('Missing Shared')
     const decision: FontDecision = { name: 'Missing Shared', fontId: 'default', weight: 700, italic: true }
+    const detached = structuredClone(doc)
+    const detachedResult = applyFontSubstitutions(detached, [decision], { detachSharedStyle: true })
+    expect(detachedResult.changedReferences).toBe(0)
+    expect(unmatchedEditableSourceFonts(detached)).toContain('Missing Shared')
+    expect(detached.designSystem?.styles.body.value).toEqual(doc.designSystem.styles.body.value)
+    expect(detached.designSystem?.sketchContainers).toEqual(doc.designSystem.sketchContainers)
     const applied = applyFontSubstitutions(doc, [decision])
     expect(applied.changedReferences).toBeGreaterThan(0)
     expect(unmatchedEditableSourceFonts(doc)).toEqual([])

@@ -11,11 +11,21 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use futureox_design_foundation::multi_call::{self, Role};
 
+fn report_failure(role: &str, code: &str) {
+    // Diagnostics stay opt-in and content-free; never echo OS error text.
+    if matches!(
+        std::env::var("CORE_DESKTOP_DIAGNOSTICS").as_deref(),
+        Ok("1")
+    ) {
+        eprintln!("Desktop backend: {role} {code}");
+    }
+}
+
 fn main() {
     let dispatch = match multi_call::resolve(std::env::args_os(), Role::Backend) {
         Ok(dispatch) => dispatch,
-        Err(error) => {
-            eprintln!("Desktop backend: {error}");
+        Err(_) => {
+            report_failure("dispatch", "invalid-launch");
             std::process::exit(2);
         }
     };
@@ -27,8 +37,8 @@ fn main() {
         Role::Prepare => {
             let args = match multi_call::string_args(dispatch.rest) {
                 Ok(args) => args,
-                Err(error) => {
-                    eprintln!("Desktop backend: {error}");
+                Err(_) => {
+                    report_failure("prepare", "invalid-launch");
                     std::process::exit(2);
                 }
             };
@@ -38,8 +48,8 @@ fn main() {
         Role::Render => {
             let args = match multi_call::string_args(dispatch.rest) {
                 Ok(args) => args,
-                Err(error) => {
-                    eprintln!("Desktop backend: {error}");
+                Err(_) => {
+                    report_failure("render", "invalid-launch");
                     std::process::exit(2);
                 }
             };
@@ -48,15 +58,12 @@ fn main() {
         }
         #[cfg(not(feature = "multi-call"))]
         role => {
-            eprintln!(
-                "Desktop backend: role '{}' is not linked into this binary",
-                role.as_str()
-            );
+            report_failure(role.as_str(), "role-unavailable");
             std::process::exit(2);
         }
     };
-    if let Err(error) = result {
-        eprintln!("Desktop backend: {error}");
+    if let Err(_error) = result {
+        report_failure("backend", "failed");
         std::process::exit(1);
     }
 }

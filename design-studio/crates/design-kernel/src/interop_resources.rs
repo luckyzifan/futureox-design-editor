@@ -12,13 +12,19 @@ fn invalid(message: impl Into<String>) -> Error {
 fn decode(data: &str) -> Result<Vec<u8>, Error> {
     let font_limit = crate::capacity::document_font_bytes_limit();
     if data.len() > crate::capacity::base64_input_limit(font_limit) {
-        return Err(invalid(format!("Sketch font exceeds {} MiB", font_limit / (1024 * 1024))));
+        return Err(invalid(format!(
+            "Sketch font exceeds {} MiB",
+            font_limit / (1024 * 1024)
+        )));
     }
     let bytes = STANDARD
         .decode(data)
         .map_err(|_| invalid("Invalid embedded Sketch font base64"))?;
     if bytes.len() > font_limit {
-        return Err(invalid(format!("Sketch font exceeds {} MiB", font_limit / (1024 * 1024))));
+        return Err(invalid(format!(
+            "Sketch font exceeds {} MiB",
+            font_limit / (1024 * 1024)
+        )));
     }
     Ok(bytes)
 }
@@ -98,7 +104,9 @@ pub(crate) fn export_fonts_with_compat(
 ) -> Result<(), Error> {
     let font_limit = crate::capacity::document_font_count_limit();
     if doc.fonts.len() > font_limit {
-        return Err(invalid(format!("Sketch export exceeds {font_limit} font resources")));
+        return Err(invalid(format!(
+            "Sketch export exceeds {font_limit} font resources"
+        )));
     }
     let mut refs = Vec::new();
     let mut identities = Vec::new();
@@ -120,7 +128,10 @@ pub(crate) fn export_fonts_with_compat(
         total += bytes.len();
         let total_limit = crate::capacity::document_font_total_bytes_limit();
         if total > total_limit {
-            return Err(invalid(format!("Sketch font resources exceed {} MiB", total_limit / (1024 * 1024))));
+            return Err(invalid(format!(
+                "Sketch font resources exceed {} MiB",
+                total_limit / (1024 * 1024)
+            )));
         }
         let face = ttf_parser::Face::parse(&bytes, font.index)
             .map_err(|_| invalid(format!("Invalid font resource `{id}` or face index")))?;
@@ -141,9 +152,7 @@ pub(crate) fn export_fonts_with_compat(
                     continue;
                 }
                 return Err(Error::SketchRefusal(
-                    crate::interop::SketchExportRefusal::FontConflict {
-                        name,
-                    },
+                    crate::interop::SketchExportRefusal::FontConflict { name },
                 ));
             }
             duplicate_ref = true;
@@ -197,16 +206,21 @@ pub(crate) fn export_fonts_with_compat(
         }
         // An installed declaration that now shares an embedded PostScript name
         // would conflict with the embedded fontReference on native re-import.
-        let embedded: std::collections::BTreeSet<&str> =
-            names.keys().map(String::as_str).collect();
-        refs.extend(installed.iter().filter(|entry| {
-            !entry["postscriptNames"].as_array().is_some_and(|postscripts| {
-                postscripts.iter().any(|name| {
-                    name.as_str()
-                        .is_some_and(|name| embedded.contains(name))
+        let embedded: std::collections::BTreeSet<&str> = names.keys().map(String::as_str).collect();
+        refs.extend(
+            installed
+                .iter()
+                .filter(|entry| {
+                    !entry["postscriptNames"]
+                        .as_array()
+                        .is_some_and(|postscripts| {
+                            postscripts.iter().any(|name| {
+                                name.as_str().is_some_and(|name| embedded.contains(name))
+                            })
+                        })
                 })
-            })
-        }).cloned());
+                .cloned(),
+        );
     }
     output["fontReferences"] = Value::Array(refs);
     if !identities.is_empty() {
@@ -244,7 +258,9 @@ pub(crate) fn import_fonts(
         .count()
         > font_limit
     {
-        return Err(invalid(format!("Sketch import exceeds {font_limit} embedded font resources")));
+        return Err(invalid(format!(
+            "Sketch import exceeds {font_limit} embedded font resources"
+        )));
     }
     let identities = source
         .pointer("/userInfo/com.futureox.design-kernel/fontIdentities")
@@ -299,7 +315,10 @@ pub(crate) fn import_fonts(
                     .get(path)
                     .ok_or_else(|| invalid("Sketch font archive entry is missing"))?;
                 if file.len() > crate::capacity::document_font_bytes_limit() {
-                    return Err(invalid(format!("Sketch font exceeds {} MiB", crate::capacity::document_font_bytes_limit() / (1024 * 1024))));
+                    return Err(invalid(format!(
+                        "Sketch font exceeds {} MiB",
+                        crate::capacity::document_font_bytes_limit() / (1024 * 1024)
+                    )));
                 }
                 if data.get("data").is_some() {
                     return Err(invalid("Ambiguous Sketch file-backed font data"));
@@ -315,7 +334,10 @@ pub(crate) fn import_fonts(
         total += bytes.len();
         let total_limit = crate::capacity::document_font_total_bytes_limit();
         if total > total_limit {
-            return Err(invalid(format!("Sketch font resources exceed {} MiB", total_limit / (1024 * 1024))));
+            return Err(invalid(format!(
+                "Sketch font resources exceed {} MiB",
+                total_limit / (1024 * 1024)
+            )));
         }
         let hash = crate::native_accel::sha1_digest(&bytes);
         let hex = futureox_design_foundation::hex::encode_lower(&hash);
@@ -402,6 +424,7 @@ pub(crate) fn import_fonts(
                 postscript: native
                     .map(|v| v["postscript"].as_str().map(str::to_owned))
                     .unwrap_or(ps),
+                style: None,
             };
             if let Some(existing) = doc.fonts.get(&id) {
                 if existing != &resource {
@@ -410,7 +433,9 @@ pub(crate) fn import_fonts(
             } else {
                 let font_limit = crate::capacity::document_font_count_limit();
                 if doc.fonts.len() >= font_limit {
-                    return Err(invalid(format!("Sketch import exceeds {font_limit} font faces")));
+                    return Err(invalid(format!(
+                        "Sketch import exceeds {font_limit} font faces"
+                    )));
                 }
                 doc.fonts.insert(id.clone(), resource);
             }
@@ -432,15 +457,17 @@ pub(crate) fn import_fonts(
         }
     }
     nonembedded.retain(|entry| {
-        !entry["postscriptNames"].as_array().is_some_and(|postscripts| {
-            postscripts.iter().any(|name| {
-                name.as_str().is_some_and(|name| {
-                    aliases
-                        .keys()
-                        .any(|embedded| embedded.eq_ignore_ascii_case(name))
+        !entry["postscriptNames"]
+            .as_array()
+            .is_some_and(|postscripts| {
+                postscripts.iter().any(|name| {
+                    name.as_str().is_some_and(|name| {
+                        aliases
+                            .keys()
+                            .any(|embedded| embedded.eq_ignore_ascii_case(name))
+                    })
                 })
             })
-        })
     });
     if !nonembedded.is_empty() {
         doc.design_system

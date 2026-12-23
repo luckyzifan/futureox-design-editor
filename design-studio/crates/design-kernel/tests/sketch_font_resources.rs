@@ -43,6 +43,7 @@ fn fixture() -> Document {
                 data: STANDARD.encode(data).into(),
                 index: 0,
                 postscript: Some(name(ttf_parser::name_id::POST_SCRIPT_NAME)),
+                style: None,
             },
         );
     }

@@ -315,7 +315,7 @@ export function sketchExportFallbackKind(error: unknown): SketchExportFallbackKi
   // persistent toast path instead of opening an export-decision dialog.
   if (/Sketch.*导出.*(?:处理超过|工作进程失败|响应无法读取|结果无效|损失提示无效|诊断无效)/.test(text)) return undefined
   if (sketchExportBakeableRefusal(error)) return 'bake'
-  const imageAppearance = /image transform\/adjust|edited-image-appearance/i.test(text)
+  const imageAppearance = /image transform\/adjust|edited-image-appearance|preserve-appearance-limit/i.test(text)
   if (imageAppearance) return undefined
   if (isKnownSketchRefusal(error)) return 'rasterize-png'
   return undefined

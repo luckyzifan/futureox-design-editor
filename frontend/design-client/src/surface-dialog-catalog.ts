@@ -643,7 +643,7 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "已自动保存到工作副本": "Autosaved to the working copy",
   "已自动保存到工作副本，磁盘文件未更新": "Autosaved to the working copy; the disk file is not updated",
   "源文件": "Source file",
-  "⌘S 写回该文件；编辑自动保存到工作副本": "⌘S writes back to this file; edits autosave to the working copy",
+  "写回该文件；编辑自动保存到工作副本": "writes back to this file; edits autosave to the working copy",
   "已保存到磁盘文件": "Saved to the disk file",
   "已恢复到上次保存的磁盘文件版本": "Reverted to the last saved disk file version",
   "当前设计未关联磁盘文件，没有可恢复的上次保存版本": "This design is not linked to a disk file, so there is no saved version to revert to.",

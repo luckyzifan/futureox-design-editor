@@ -117,12 +117,12 @@ it('exposes clone membership consistently and clones nodes in place while keepin
   const result = posted[0] as Record<string, any>
   try {
     expect(result.members).toEqual({
-      rect: [true, 'function', true, true, true],
+      rect: [true, 'function', true, false, true],
       component: [true, 'function'],
       frame: [true, 'function'],
       text: [true, 'function', true, false],
       instance: [true, 'function'],
-      page: [false, 'undefined'],
+      page: [true, 'function'],
       removed: [false],
       imaginary: [false],
     })

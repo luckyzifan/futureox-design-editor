@@ -148,6 +148,11 @@
 .local-home-batch, .local-home-folder-path, .local-home-folder-create { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 12px; }
 .local-home-folders, .local-home-libraries { display: grid; gap: 8px; }
 .local-home-templates { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+.local-home-template-save { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0; }
+.local-home-template-save input { min-height: 34px; padding: 4px 10px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); color: var(--workspace-text); font: inherit; }
+.local-home-template-save button { min-height: 34px; padding: 6px 12px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); color: var(--workspace-text); }
+.figma-template-library { margin-top: 20px; }
+.figma-template-library > h3 { margin: 0 0 10px; font-size: 13px; }
 .local-home-templates > button { display: flex; flex-direction: column; padding: 0; overflow: hidden; text-align: left; border: 1px solid var(--workspace-border); border-radius: 12px; background: var(--workspace-panel); color: inherit; }
 .local-home-folder { display: flex; gap: 8px; align-items: center; }
 .local-home-folder > button:first-child { display: flex; flex: 1; gap: 8px; align-items: center; min-height: 36px; padding: 8px 10px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-panel); color: inherit; text-align: left; }

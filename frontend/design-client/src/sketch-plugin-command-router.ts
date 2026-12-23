@@ -15,8 +15,8 @@ type PluginLaunchState = {
 }
 
 /** Runs the last locally remembered plugin in the active layout's plugin panel. */
-export function launchLastPlugin(options: PluginLaunchState): boolean {
-  const last = lastPluginLaunch()
+export function launchLastPlugin(options: PluginLaunchState & { uiMode?: UiMode }): boolean {
+  const last = lastPluginLaunch(options.uiMode)
   if (!last) return false
   options.pluginLaunchToken.current += 1
   options.setMenu(false)

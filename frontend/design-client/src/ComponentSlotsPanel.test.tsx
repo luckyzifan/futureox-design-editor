@@ -27,9 +27,12 @@ test('shared Web/Electron ComponentPanel assigns and resets arbitrary content vi
   try {
     const render = () => root.render(<ComponentPanel editor={editor} node={editor.state.doc.nodes[id]} ids={[id]} />)
     await act(async () => render())
-    const select = mount.querySelector('select[aria-label="向插槽 Body 添加内容"]') as HTMLSelectElement
-    expect(select).not.toBeNull()
-    await act(async () => { select.value = content.id; select.dispatchEvent(new dom.window.Event('change', { bubbles: true })); render() })
+    const trigger = mount.querySelector<HTMLButtonElement>('button[aria-label="向插槽 Body 添加内容"]')!
+    expect(trigger).not.toBeNull()
+    await act(async () => { trigger.click() })
+    const option = document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="向插槽 Body 添加内容"] [role="option"][data-value="${content.id}"]`)!
+    expect(option).not.toBeNull()
+    await act(async () => { option.click(); render() })
     expect(editor.state.doc.nodes[id].instance!.slotContents).toEqual({ body: [content.id] })
     const reset = [...mount.querySelectorAll('button')].find(b => b.textContent === '恢复默认')!
     await act(async () => { reset.click(); render() })

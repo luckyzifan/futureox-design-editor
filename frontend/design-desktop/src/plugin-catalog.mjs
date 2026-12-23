@@ -1,22 +1,27 @@
 // Host-owned official plugin catalog: fixed public sources, bounded list
 // metadata, pinned HTTPS downloads, and atomic installs into a stable folder.
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { renameWithRetry } from './atomic-replace.mjs'
+import { createSketchDebugSourceMapBudget } from './sketch-debug-sourcemap.mjs'
+import { adaptFigmaCatalogPackage } from './figma-catalog-adaptations.mjs'
 import {
   LOCAL_PLUGIN_ENABLE_LIMIT,
   PLUGIN_MANIFEST_BYTES,
   PLUGIN_ZIP_BYTES,
+  createPluginDirectoryHost,
   extractPluginArchiveBytes,
   materializePluginSourceFallback,
   parseDeclaredPluginManifest,
   pluginRelativeParts,
   scanDeclaredPlugins,
+  selectOutermostManifest,
   sketchBundleResourceName,
 } from './plugin-package.mjs'
 import { createPluginRuntimeNetwork, isPublicHttpsUrl } from './plugin-ui-network.mjs'
 import { normalizeSafeExternalUrl } from './security.mjs'
+import { applySketchCatalogAdaptation } from './sketch-catalog-adaptations.mjs'
 
 // Catalog entries and redirects are untrusted. Each catalog request is scoped
 // to the exact public HTTPS origin of the host-selected catalog/appcast/download
@@ -62,6 +67,7 @@ const CATALOG_MESSAGES = Object.freeze({
   PLUGIN_CATALOG_MANIFEST: 'The plugin archive must contain one valid plugin manifest.',
   PLUGIN_CATALOG_UNUSABLE: 'The plugin package does not contain the files its manifest requires.',
   PLUGIN_CATALOG_CONFLICT: 'Another installed plugin already uses the same plugin id.',
+  PLUGIN_CATALOG_BUSY: 'Stop the running plugin before updating it.',
   PLUGIN_CATALOG_LIMIT: 'The local plugin limit has been reached.',
 })
 
@@ -586,9 +592,8 @@ function selectArchiveSourcePath(entries, sourcePath) {
 
 function prepareArchive(entries, sourcePath) {
   const scoped = selectArchiveSourcePath(entries, sourcePath)
-  const manifests = [...scoped.keys()].filter(key => key === 'manifest.json' || key.endsWith('/manifest.json'))
-  if (manifests.length !== 1) throw catalogError('PLUGIN_CATALOG_MANIFEST')
-  const manifestPath = manifests[0]
+  let manifestPath
+  try { manifestPath = selectOutermostManifest(scoped.keys()) } catch { throw catalogError('PLUGIN_CATALOG_MANIFEST') }
   const manifestBuf = scoped.get(manifestPath)
   if (!manifestBuf || manifestBuf.length > PLUGIN_MANIFEST_BYTES || manifestBuf.includes(0)) {
     throw catalogError('PLUGIN_CATALOG_MANIFEST')
@@ -596,7 +601,7 @@ function prepareArchive(entries, sourcePath) {
   const sketchMarker = 'Contents/Sketch/manifest.json'
   const sketchLayout = manifestPath === sketchMarker || manifestPath.endsWith(`/${sketchMarker}`)
   const normalizedManifestPath = sketchLayout ? sketchMarker : 'manifest.json'
-  let manifestText = manifestBuf.toString('utf8')
+  let manifestText = manifestBuf.toString('utf8').replace(/^\uFEFF/, '')
   let rawManifest
   try { rawManifest = JSON.parse(manifestText) } catch { throw catalogError('PLUGIN_CATALOG_MANIFEST') }
   let parsed
@@ -609,18 +614,29 @@ function prepareArchive(entries, sourcePath) {
     try {
       parsed = parseDeclaredPluginManifest(manifestText, { manifestPath: normalizedManifestPath })
     } catch { throw catalogError('PLUGIN_CATALOG_MANIFEST') }
+  } else if (!parsed.sketch && !parsed.native &&
+      !(Object.hasOwn(rawManifest, 'id') && String(rawManifest.id ?? '').trim())) {
+    rawManifest = { ...rawManifest, id: parsed.id }
+    manifestText = JSON.stringify(rawManifest)
+    try {
+      parsed = parseDeclaredPluginManifest(manifestText, { manifestPath: normalizedManifestPath })
+    } catch { throw catalogError('PLUGIN_CATALOG_MANIFEST') }
   }
   const files = new Map()
   if (sketchLayout) {
     const archiveRoot = manifestPath.slice(0, -sketchMarker.length)
     const sketchPrefix = `${archiveRoot}${sketchMarker.slice(0, -'manifest.json'.length)}`
+    const debugSourceMaps = createSketchDebugSourceMapBudget()
     files.set(sketchMarker, manifestText)
     for (const [fullPath, buf] of scoped) {
       if (fullPath === manifestPath) continue
       const resource = sketchBundleResourceName(manifestPath, fullPath)
       if (resource) {
         const resourcePath = `Contents/Resources/${resource}`
-        if (files.has(resourcePath)) throw catalogError('PLUGIN_CATALOG_ARCHIVE')
+        if (files.has(resourcePath) || debugSourceMaps.has(resource)) throw catalogError('PLUGIN_CATALOG_ARCHIVE')
+        let excluded = false
+        try { excluded = debugSourceMaps.tryExclude(resource, buf) } catch { throw catalogError('PLUGIN_CATALOG_ARCHIVE') }
+        if (excluded) continue
         files.set(resourcePath, buf)
         continue
       }
@@ -879,7 +895,7 @@ export function createPluginCatalog({
     return downloadUrl
   }
 
-  async function install(input) {
+  async function installPackage(input, { beforeCommit, expectedManifestId = null, requireSketchResources = false } = {}) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw catalogError('PLUGIN_CATALOG_INVALID')
     const source = validateSource(input.source)
     const id = validateId(input.id)
@@ -905,9 +921,16 @@ export function createPluginCatalog({
       throw catalogError('PLUGIN_CATALOG_ARCHIVE')
     }
     let prepared = prepareArchive(entries, entry.githubRepo?.path)
+    if (entry.source === 'sketch' && prepared.parsed.sketch) {
+      applySketchCatalogAdaptation(prepared, { githubRepo: entry.githubRepo })
+    }
     if (!pluginPackageComplete(prepared.parsed, prepared.files) && entry.source === 'figma' && entry.githubRepo) {
       const release = await fetchPublishedRelease(entry.githubRepo, prepared.parsed.id)
       if (release) prepared = release
+    }
+    if (entry.source === 'figma' && !prepared.parsed.sketch && !prepared.parsed.native &&
+        !pluginPackageComplete(prepared.parsed, prepared.files)) {
+      adaptFigmaCatalogPackage(prepared.parsed, prepared.files)
     }
     if (entry.source === 'figma' && !prepared.parsed.sketch && !prepared.parsed.native &&
         !pluginPackageComplete(prepared.parsed, prepared.files)) {
@@ -918,8 +941,24 @@ export function createPluginCatalog({
       }
     }
     const { parsed, files } = prepared
+    if (expectedManifestId !== null && parsed.id !== expectedManifestId) {
+      throw catalogError('PLUGIN_CATALOG_CONFLICT')
+    }
+    if (requireSketchResources) {
+      if (!parsed.sketch || ![...files.keys()].some(key => key.startsWith('Contents/Resources/'))) {
+        return { repaired: false }
+      }
+    }
+    return commitPreparedPackage(folderName, parsed, files, source, id, requireSketchResources, beforeCommit)
+  }
+
+  async function commitPreparedPackage(folderName, parsed, files, source, id, requireSketchResources = false, beforeCommit) {
     const pluginsDir = path.join(root, 'plugins')
     await checkExistingPlugins(pluginsDir, folderName, parsed.id)
+    const targetPath = path.join(pluginsDir, folderName)
+    if (typeof beforeCommit === 'function') {
+      await beforeCommit({ source, id, folderName, pluginId: parsed.id, targetPath })
+    }
 
     let stagingRoot = null
     try {
@@ -936,9 +975,25 @@ export function createPluginCatalog({
           scanned.plugins[0].id !== parsed.id || path.basename(scanned.plugins[0].root) !== folderName) {
         throw catalogError('PLUGIN_CATALOG_UNUSABLE')
       }
+      if (requireSketchResources && (!scanned.plugins[0].sketchResources || scanned.plugins[0].sketchResources.length === 0)) {
+        return { repaired: false }
+      }
+      // A manifest scan can admit an unbuilt Figma source package even when
+      // its controller cannot run. Validate the same bounded fallback used at
+      // launch before replacing a previously installed package.
+      if (source === 'figma' && !parsed.sketch && !parsed.native && !files.has(parsed.main)) {
+        const host = createPluginDirectoryHost()
+        try {
+          const { grant } = await host.take(stagedFolder)
+          await host.read(grant, [parsed.main])
+        } catch {
+          throw catalogError('PLUGIN_CATALOG_UNUSABLE')
+        } finally {
+          host.clear()
+        }
+      }
       const pluginId = scanned.plugins[0].id
       const name = scanned.plugins[0].name
-      const targetPath = path.join(pluginsDir, folderName)
       let backupPath = null
       let movedOld = false
       try {
@@ -974,7 +1029,15 @@ export function createPluginCatalog({
           await rm(backupPath, { recursive: true, force: true }).catch(() => {})
           movedOld = false
         }
-        return { source, id, pluginId, name }
+        const canonicalRoot = await realpath(targetPath)
+        return {
+          repaired: true,
+          source,
+          id,
+          pluginId,
+          name,
+          plugin: { ...scanned.plugins[0], root: canonicalRoot },
+        }
       } catch (error) {
         if (isCatalogError(error)) throw error
         throw catalogError('PLUGIN_CATALOG_UNUSABLE')
@@ -987,5 +1050,60 @@ export function createPluginCatalog({
     }
   }
 
-  return { list, install }
+  async function install(input, { beforeCommit } = {}) {
+    const installed = await installPackage(input, { beforeCommit })
+    return {
+      source: installed.source,
+      id: installed.id,
+      pluginId: installed.pluginId,
+      name: installed.name,
+    }
+  }
+
+  // Host-owned one-shot repair for legacy catalog-sketch-<hash16> installs
+  // created before Contents/Resources preservation landed (#5344 #5345 #5346).
+  // Strictly keyed by the host-owned folder hash and verified against the
+  // already-installed manifest id before replacing on disk.
+  async function repairLegacySketchResources({ id, expectedManifestId } = {}) {
+    if (typeof id !== 'string' || !/^sketch:[0-9a-f]{16}$/.test(id) ||
+        typeof expectedManifestId !== 'string' || !expectedManifestId.trim()) {
+      return { repaired: false }
+    }
+    const result = await installPackage(
+      { source: 'sketch', id },
+      { expectedManifestId: expectedManifestId.trim(), requireSketchResources: true },
+    )
+    if (!result.repaired) return { repaired: false }
+    return { repaired: true, plugin: result.plugin }
+  }
+
+  // Host-owned one-shot repair for legacy unbuilt catalog-figma-<hash16>
+  // installs (for example Include installed before published release asset
+  // fetching landed, #5343). Keyed strictly by the host-owned folder hash and
+  // verified against the installed manifest id before atomic replacement.
+  async function repairLegacyFigmaBuiltBundle({ id, expectedManifestId } = {}) {
+    if (typeof id !== 'string' || !/^figma:[0-9a-f]{16}$/.test(id) ||
+        typeof expectedManifestId !== 'string' || !expectedManifestId.trim()) {
+      return { repaired: false }
+    }
+    let entry
+    try {
+      const loaded = await loadSource('figma')
+      entry = loaded.lookup.get(id)
+    } catch {
+      return { repaired: false }
+    }
+    if (!entry?.githubRepo) return { repaired: false }
+    const expectedId = expectedManifestId.trim()
+    const release = await fetchPublishedRelease(entry.githubRepo, expectedId)
+    if (!release || release.parsed.id !== expectedId || !pluginPackageComplete(release.parsed, release.files)) {
+      return { repaired: false }
+    }
+    const hash16 = id.slice('figma:'.length)
+    const folderName = `catalog-figma-${hash16}`
+    const committed = await commitPreparedPackage(folderName, release.parsed, release.files, 'figma', id)
+    return { repaired: true, plugin: committed.plugin }
+  }
+
+  return { list, install, repairLegacySketchResources, repairLegacyFigmaBuiltBundle }
 }

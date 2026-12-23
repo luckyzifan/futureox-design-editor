@@ -258,9 +258,10 @@ test('#4495-2 ComponentPanel style override applies on a child with conflicting 
       <ComponentPanel editor={editor} node={editor.state.doc.nodes[instanceId]} ids={[instanceId]} />
     </PendingEditContext.Provider>,
   )
-  const select = document.querySelector<HTMLSelectElement>(`select[aria-label="Text style override ${generated.name}"]`)!
+  const select = document.querySelector<HTMLButtonElement>(`button[aria-label="Text style override ${generated.name}"]`)!
   expect(select).toBeTruthy()
-  act(() => setInput(select, 'body'))
+  act(() => { select.click() })
+  act(() => { document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="body"]')!.click() })
   const updated = editor.state.doc.nodes[generated.id]
   expect(updated.styleRefs?.textStyle).toBe('body')
   expect(updated.fontSize).toBe(24)

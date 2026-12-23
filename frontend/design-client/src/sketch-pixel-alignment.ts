@@ -146,9 +146,30 @@ export function fitSelectionToPixelBounds(editor: Editor) {
     // without introducing permanent parallelogram shear (#4944, #4948).
     const rotated = Math.abs(matrix[0]) > 1e-9 && Math.abs(matrix[1]) > 1e-9
     if (rotated && Math.abs(sx - sy) > 1e-9) {
-      const uniform = Math.sqrt(sx * sy)
+      // Scale the two local basis vectors independently, keeping their
+      // directions. Solve the two projected spans for the new side lengths.
+      const [a, bAxis, c, d] = matrix
+      const determinant = Math.abs(a * d) - Math.abs(bAxis * c)
+      const magnitude = Math.hypot(a, bAxis) * Math.hypot(c, d)
+      if (layer.width > 0 && layer.height > 0 && !layer.network && !layer.vectorGeometry && !layer.textPath &&
+          !layer.pathOffset && Math.abs(determinant) > 1e-6 * magnitude) {
+        const width = ((r - x) * Math.abs(d) - (b - y) * Math.abs(c)) / determinant
+        const height = ((b - y) * Math.abs(a) - (r - x) * Math.abs(bAxis)) / determinant
+        // Near a diagonal an exact solve can turn a one-pixel correction
+        // into a drastic resize. Reject that solution.
+        if (width > 0 && height > 0 && Math.abs(width - layer.width) * Math.hypot(a, bAxis) <= 4 &&
+            Math.abs(height - layer.height) * Math.hypot(c, d) <= 4) {
+          const px = x - Math.min(0, a * width) - Math.min(0, c * height)
+          const py = y - Math.min(0, bAxis * width) - Math.min(0, d * height)
+          return [a * width / layer.width, bAxis * width / layer.width, c * height / layer.height, d * height / layer.height, px, py]
+        }
+      }
+      // Singular projections cannot fit both spans. Inscribe the result
+      // in the rounded box without expanding again on repeated invocation.
+      const uniform = Math.min(sx, sy)
       const cx = box.x + box.width / 2, cy = box.y + box.height / 2
       const targetCx = (x + r) / 2, targetCy = (y + b) / 2
+      if (stableEdge(uniform) === 1 && Math.abs(cx - targetCx) < 1e-9 && Math.abs(cy - targetCy) < 1e-9) return
       return multiply([uniform, 0, 0, uniform, targetCx - cx * uniform, targetCy - cy * uniform], matrix)
     }
     return multiply([sx, 0, 0, sy, x - box.x * sx, y - box.y * sy], matrix)

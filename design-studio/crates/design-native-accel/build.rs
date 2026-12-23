@@ -137,21 +137,6 @@ fn main() {
 
     c_build.compile("futureox_native_accel");
 
-    if aarch64_asm {
-        let mut asm_build = cc::Build::new();
-        asm_build
-            .include("csrc")
-            .file("csrc/aarch64_kernels.S")
-            .file("csrc/aarch64_diff_kernels.S")
-            .file("csrc/aarch64_scanline_kernels.S")
-            .file("csrc/aarch64_blur_pixel_kernels.S")
-            .file("csrc/aarch64_vector_color_kernels.S")
-            .file("csrc/aarch64_resample_tint_kernels.S")
-            .file("csrc/aarch64_dct_kernels.S")
-            .opt_level(3);
-        asm_build.compile("futureox_native_accel_asm");
-    }
-
     let mut cpp_build = cc::Build::new();
     cpp_build
         .cpp(true)
@@ -189,4 +174,22 @@ fn main() {
             .flag("-ffp-contract=off");
     }
     cpp_build.compile("futureox_native_accel_cpp");
+
+    if aarch64_asm {
+        // Static archives are resolved left-to-right by GNU ld, so the
+        // assembly library must follow every C/C++ archive that references
+        // its exported kernels.
+        let mut asm_build = cc::Build::new();
+        asm_build
+            .include("csrc")
+            .file("csrc/aarch64_kernels.S")
+            .file("csrc/aarch64_diff_kernels.S")
+            .file("csrc/aarch64_scanline_kernels.S")
+            .file("csrc/aarch64_blur_pixel_kernels.S")
+            .file("csrc/aarch64_vector_color_kernels.S")
+            .file("csrc/aarch64_resample_tint_kernels.S")
+            .file("csrc/aarch64_dct_kernels.S")
+            .opt_level(3);
+        asm_build.compile("futureox_native_accel_asm");
+    }
 }

@@ -6,8 +6,10 @@ import { DOCUMENT_BYTE_LIMIT } from './document-capacity.mjs'
 import { FD_EXPORT_BYTE_LIMIT, exportDialogName, normalizeExportChoice, publishAssetExportFolder, publishAssetsDirectory, publishPdfSet, publishProductExport, validateAssetDirectoryEntries, validatePdfSet, readAssetExportFolder, validateProductExport } from './product-export.mjs'
 import { buildDragExportIcon, commitFolderExport, folderExportFailure, exportFileByteLimit, inspectFolderExportTargets, normalizeSingleExportChoice, publishSingleExportFile, sanitizeDefaultExportName, stageDragExportFiles, startValidatedExportDrag, validateExportBytes, validateExportFilters, validateFolderExportFiles } from './export-save.mjs'
 import { applyWindowProgress } from './window-integration.mjs'
+import { createHostMessageBox } from './dialog-box.mjs'
 
-export function registerExports({ register, fileDialog, cancelled, app, dialog, nativeImage, shell, currentWindow, currentLocale }) {
+export function registerExports({ register, fileDialog, cancelled, app, dialog, messageBox, nativeImage, shell, currentWindow, currentLocale }) {
+  const showMessage = typeof messageBox === 'function' ? messageBox : createHostMessageBox({ dialog })
   const exportRevealTargets = new Map()
   function rememberExportReveal(targetPath) {
     const token = randomUUID()
@@ -19,6 +21,19 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
     return token
   }
   let productExportActive = false
+  async function confirmReplaceAppended(text, basename, extension) {
+    const answer = await showMessage(currentWindow(), {
+      type: 'warning',
+      title: text.exportReplaceTitle,
+      message: text.exportReplaceMessage(basename),
+      detail: text.exportReplaceDetail(extension),
+      buttons: [text.cancel, text.replace],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    })
+    return answer.response === 1
+  }
   function registerProductExport(name, action) {
     register(name, async value => {
       const text = desktopText[currentLocale()]
@@ -75,8 +90,14 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
         return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportExtension(actual, expected) }
       }
       applyWindowProgress(currentWindow(), 0.25)
-      try { await publishProductExport(choice, admitted) }
-      finally { applyWindowProgress(currentWindow(), -1) }
+      try {
+        await publishProductExport(choice, admitted, {
+          confirmReplace: () => confirmReplaceAppended(text, choice.basename, expected),
+        })
+      } catch (error) {
+        if (error?.code === 'PRODUCT_EXPORT_REJECTED' && error.reason === 'cancelled') return cancelled()
+        throw error
+      } finally { applyWindowProgress(currentWindow(), -1) }
       return { status: 'ok', displayName: choice.basename }
     } catch (error) {
       if (error?.code !== 'PRODUCT_EXPORT_REJECTED') throw error
@@ -168,9 +189,12 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
     }
     let writtenPath
     try {
-      writtenPath = await publishSingleExportFile(choice, safeBytes)
+      writtenPath = await publishSingleExportFile(choice, safeBytes, {
+        confirmReplace: () => confirmReplaceAppended(text, choice.basename, `.${safeName.ext}`),
+      })
     } catch (error) {
       if (error?.code === 'EXPORT_SAVE_REJECTED') {
+        if (error.reason === 'cancelled') return { status: 'cancelled', saved: false, cancelled: true }
         const message = error.reason === 'exists'
           ? text.exportAppendedExists(`.${safeName.ext}`)
           : text.exportSaveRejected
@@ -237,7 +261,7 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
     if (inspection.existingNames.length > 0) {
       const preview = inspection.existingNames.slice(0, 5).join(', ') +
         (inspection.existingNames.length > 5 ? ` (+${inspection.existingNames.length - 5})` : '')
-      const answer = await dialog.showMessageBox(currentWindow(), {
+      const answer = await showMessage(currentWindow(), {
         type: 'warning',
         title: text.exportFolderReplaceTitle,
         message: text.exportFolderReplaceMessage(inspection.existingNames.length),

@@ -429,6 +429,21 @@ impl Backend {
     pub fn recovery_remove(&self, id: &str) -> Result<bool> {
         self.recovery.remove(id)
     }
+
+    pub fn recovery_set_limit(&self, limit: usize) -> Result<usize> {
+        if !(1..=64).contains(&limit) {
+            return Err(BackendError::new(
+                "INVALID_REQUEST",
+                "Recovery snapshot limit must be between 1 and 64",
+            ));
+        }
+        self.recovery.set_limit(limit);
+        Ok(self.recovery.limit())
+    }
+
+    pub fn recovery_limit(&self) -> usize {
+        self.recovery.limit()
+    }
 }
 
 pub(crate) fn hash(bytes: &[u8]) -> String {

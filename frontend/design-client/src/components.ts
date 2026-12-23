@@ -397,6 +397,18 @@ export function stampKeys(d: DesignDocument, root: string) {
   }
   walk(root, true)
 }
+/** Copied layers become independent siblings instead of new template entries.
+ * Drop authored template keys so new node ids provide unique kernel keys;
+ * component/componentSet definitions keep their internal key tree. */
+export function stripCopiedComponentKeys(nodes: Record<string, DesignNode>, roots: readonly string[]) {
+  const visit = (id: string) => {
+    const n = nodes[id]
+    if (!n || n.component || n.componentSet) return
+    delete n.componentKey
+    for (const child of n.children) visit(child)
+  }
+  for (const root of roots) visit(root)
+}
 /** JSON-object key order is not identity. Arrays (including mode columns)
  * retain order. Used only to prove an exact design-system reference migration. */
 function equivalentJson(a: unknown, b: unknown): boolean {
@@ -1869,6 +1881,40 @@ export function defineProperty(
   return propId
 }
 
+/** Add a property directly on an isolated main component from its root inspector. */
+export function defineComponentProperty(
+  d: DesignDocument,
+  componentId: string,
+  kind: ComponentProperty['kind'],
+  name: string,
+  defaultValue: string | boolean,
+): string {
+  const owner = d.nodes[componentId]
+  if (!owner?.component) throw new Error('请选择主组件')
+  const trimmedName = name.trim()
+  if (!trimmedName) throw new Error('请输入属性名称')
+  if (kind === 'instance-swap') {
+    const only = typeof defaultValue === 'string' ? d.nodes[defaultValue] : undefined
+    if (!only?.component) throw new Error('实例替换默认组件不存在')
+    const ownFamily = family(d, componentId)
+    if (only.id === componentId || (ownFamily && family(d, only.id)?.id === ownFamily.id))
+      throw new Error('实例替换默认组件不能来自当前组件')
+  }
+  const props = (owner.component.properties ??= {})
+  if (Object.values(props).some(p => p.name === trimmedName)) throw new Error('属性名称已存在')
+  const matched = findMatchingLayerInVariant(d, componentId, kind, '', trimmedName)
+  const targetNode = matched ? d.nodes[templateMap(d, componentId).get(matched) || matched] : undefined
+  const propId = uid()
+  props[propId] = {
+    name: trimmedName,
+    kind,
+    targetKey: matched ?? '',
+    ...(!matched ? { unbound: true } : {}),
+    defaultValue: kind === 'text' && targetNode?.kind === 'text' ? targetNode.text : defaultValue,
+  }
+  return propId
+}
+
 /** Add a component property directly on a Component Set (from the Component Set inspector). */
 export function defineComponentSetProperty(
   d: DesignDocument,
@@ -2044,6 +2090,23 @@ export function remapReferences(
   templateKeyPolicy: 'clone' | 'source' = 'clone',
 ) {
   const mapped = (id: string) => ids.get(id) || id
+  const remapPaintSource = (paint: unknown) => {
+    if (!paint || typeof paint !== 'object' || Array.isArray(paint)) return
+    const sourceNodeId = (paint as { sourceNodeId?: unknown }).sourceNodeId
+    if (typeof sourceNodeId === 'string') (paint as { sourceNodeId?: string }).sourceNodeId = mapped(sourceNodeId)
+  }
+  const remapPaints = (paints: unknown) => {
+    if (!Array.isArray(paints)) return
+    for (const paint of paints) remapPaintSource(paint)
+  }
+  const remapStrokes = (strokes: unknown) => {
+    if (!Array.isArray(strokes)) return
+    for (const stroke of strokes) {
+      if (stroke && typeof stroke === 'object' && !Array.isArray(stroke)) remapPaintSource((stroke as { paint?: unknown }).paint)
+    }
+  }
+  remapPaints(n.fills)
+  remapStrokes(n.strokes)
   // Property values can be literal strings, including strings equal to a UUID.
   // Only instance-swap properties represent component references.
   const propertyCache = new Map<string, Record<string, ComponentProperty>>()
@@ -2102,6 +2165,10 @@ export function remapReferences(
     remapValues(n.instance.propertyValues, componentId)
     const remappedOverrides: typeof n.instance.overrides = {}
     for (const [path, fields] of Object.entries(n.instance.overrides)) {
+      if (fields && typeof fields === 'object' && !Array.isArray(fields)) {
+        remapPaints((fields as { fills?: unknown }).fills)
+        remapStrokes((fields as { strokes?: unknown }).strokes)
+      }
       if (fields.propertyValues && typeof fields.propertyValues === 'object') {
         const targetComponent = overrideComponents.get(path)
         remapValues(fields.propertyValues as Record<string, unknown>, targetComponent)

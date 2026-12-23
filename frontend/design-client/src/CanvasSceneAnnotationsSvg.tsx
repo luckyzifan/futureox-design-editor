@@ -250,7 +250,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
         <g key={`layout-grid-frame-${entry.id}`} pointerEvents="none">
           <defs>
             <clipPath id={clipId}>
-              <rect transform={matrixString(entry.matrix)} x={0} y={0} width={frame.width} height={frame.height} />
+              <rect transform={matrixString(rebasedMatrix(entry.matrix))} x={0} y={0} width={frame.width} height={frame.height} />
             </clipPath>
           </defs>
           <g clipPath={`url(#${clipId})`}>{bands}</g>
@@ -333,7 +333,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
           if (!node || (node.kind !== 'frame' && node.kind !== 'section') || selection.has(entry.id)) return null
           const pose = chromeScene === currentScene ? entry : (chromeScene.entry(entry.id) ?? entry)
           return (
-            <g key={`frame-outline-${entry.id}`} pointerEvents="none" transform={matrixString(pose.matrix)}>
+            <g key={`frame-outline-${entry.id}`} pointerEvents="none" transform={matrixString(rebasedMatrix(pose.matrix))}>
               <rect
                 data-testid="figma-frame-outline"
                 data-node-id={entry.id}

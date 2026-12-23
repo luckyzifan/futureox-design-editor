@@ -13,7 +13,11 @@ static_assert(sizeof(float[4]) == 16 && alignof(float[4]) == 4,
               "RGBA pixel layout must match Rust Pixel([f32; 4])");
 
 #if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
+#include <arm64_neon.h>
+#else
 #include <arm_neon.h>
+#endif
 #define FUTUREOX_TRANSPOSE_NEON 1
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>

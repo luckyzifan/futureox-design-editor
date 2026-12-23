@@ -531,11 +531,18 @@ test('dimension chord registry has no duplicate mac chord and does not expand un
   const group=resolveShortcut({key:'g',code:'KeyG',metaKey:true,ctrlKey:false,altKey:false,shiftKey:false,repeat:false,isComposing:false,defaultPrevented:false},{profile,platform:'mac',desktop});expect(group?.command).toBe('group')
  }
  for(const platform of ['windows','linux'] as const){
-  expect(shortcutBindings({profile:'figma-like',platform}).filter(b=>b.command.startsWith('resize-'))).toEqual([])
+  expect(shortcutBindings({profile:'figma-like',platform}).filter(b=>b.command.startsWith('resize-'))).toHaveLength(8)
   expect(shortcutBindings({profile:'sketch-like',platform}).filter(b=>b.command.startsWith('resize-'))).toHaveLength(8)
+  for(const [key,command] of [['ArrowRight','resize-width-increase'],['ArrowLeft','resize-width-decrease'],['ArrowDown','resize-height-increase'],['ArrowUp','resize-height-decrease']] as const){
+   expect(resolveShortcut({key,code:key,metaKey:false,ctrlKey:true,altKey:false,shiftKey:false,repeat:false,isComposing:false,defaultPrevented:false},{profile:'figma-like',platform})?.command).toBe(command)
+   expect(resolveShortcut({key,code:key,metaKey:false,ctrlKey:true,altKey:false,shiftKey:true,repeat:false,isComposing:false,defaultPrevented:false},{profile:'figma-like',platform})?.command).toBe(`${command}-large`)
+  }
   for(const key of ['ArrowRight','ArrowLeft','ArrowDown','ArrowUp']){
    const event={key,code:key,metaKey:false,ctrlKey:true,altKey:true,shiftKey:true,repeat:false,isComposing:false,defaultPrevented:false}
-   expect(resolveShortcut(event,{profile:'sketch-like',platform})).toBeNull()
+   const sketch = resolveShortcut(event,{profile:'sketch-like',platform})
+   // #5155 assigns the Up chord to Move to Parent on Linux/Windows.
+   if(key==='ArrowUp') expect(sketch?.command).toBe('sketch-move-up')
+   else expect(sketch).toBeNull()
    expect(resolveShortcut(event,{profile:'figma-like',platform})).toBeNull()
   }
  }

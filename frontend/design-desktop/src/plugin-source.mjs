@@ -3,6 +3,7 @@ import { Script } from 'node:vm'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 
 export const PLUGIN_SOURCE_BYTES = 256 * 1024
+export const PLUGIN_SCRIPT_BYTES = 2 * 1024 * 1024
 export const PLUGIN_BUNDLE_MAX_MODULES = 128
 export const PLUGIN_BUNDLE_MAX_FILES = 512
 export const PLUGIN_BUNDLE_INPUT_BYTES = 4 * 1024 * 1024
@@ -591,6 +592,23 @@ function rewriteModuleSource(moduleId, code, resolveSpecifier, dependencies) {
       continue
     }
     if (next.type === 'identifier' && next.value === 'default') {
+      // `export default function foo() {}` / `export default class Foo {}`
+      // keep the local binding so later exports (`export const bar = foo`)
+      // can still reference it.
+      let declaration = index + 2
+      if (tokens[declaration]?.type === 'identifier' && tokens[declaration].value === 'async') declaration++
+      const kind = tokens[declaration]
+      if (kind?.type === 'identifier' && (kind.value === 'function' || kind.value === 'class')) {
+        let nameAt = declaration + 1
+        if (tokens[nameAt]?.type === 'punct' && tokens[nameAt].value === '*') nameAt++
+        const nameToken = tokens[nameAt]
+        if (nameToken?.type === 'identifier') {
+          edits.push({ start: token.start, end: next.end, text: '' })
+          tail.push(`exports.default = ${nameToken.value};`)
+          index++
+          continue
+        }
+      }
       edits.push({ start: token.start, end: next.end, text: 'exports.default =' })
       index++
       continue
@@ -598,40 +616,94 @@ function rewriteModuleSource(moduleId, code, resolveSpecifier, dependencies) {
     if (next.type === 'identifier' && (next.value === 'const' || next.value === 'let' || next.value === 'var')) {
       edits.push({ start: token.start, end: next.start, text: '' })
       const names = []
-      let cursor = index + 2
-      let braceDepth = 0
-      let awaitingName = true
-      while (cursor < tokens.length) {
-        const current = tokens[cursor]
-        if (current.type === 'punct') {
-          if (current.value === '{' || current.value === '[' || current.value === '(') braceDepth++
-          else if (current.value === '}' || current.value === ']' || current.value === ')') braceDepth--
-          else if (braceDepth === 0 && current.value === ',') awaitingName = true
-          else if (braceDepth === 0 && current.value === ';') break
-          if (awaitingName && current.value === '{') {
-            // Simple destructuring export names.
-            let scan = cursor + 1
-            let innerDepth = 0
-            while (scan < tokens.length) {
-              const item = tokens[scan]
-              if (item.type === 'punct' && (item.value === '{' || item.value === '[')) innerDepth++
-              else if (item.type === 'punct' && (item.value === '}' || item.value === ']')) { if (innerDepth === 0) break; innerDepth-- }
-              else if (item.type === 'identifier' && item.value !== 'as') {
-                const nextItem = tokens[scan + 1]
-                if (nextItem?.type === 'identifier' && nextItem.value === 'as') scan++
-                else if (!names.includes(item.value)) names.push(item.value)
-              }
-              scan++
-            }
-            awaitingName = false
-            cursor = scan
-            continue
-          }
-        } else if (current.type === 'identifier' && awaitingName) {
-          if (!names.includes(current.value)) names.push(current.value)
-          awaitingName = false
+      const addName = name => { if (name && !names.includes(name)) names.push(name) }
+      const skipDefaultInitializer = cursor => {
+        let nested = 0
+        while (cursor < tokens.length) {
+          const item = tokens[cursor]
+          if (item.type === 'punct') {
+            if (item.value === '(' || item.value === '[' || item.value === '{') nested++
+            else if (item.value === ')' || item.value === ']' || item.value === '}') {
+              if (nested === 0) break
+              nested--
+            } else if (nested === 0 && (item.value === ',' || item.value === ';')) break
+          } else if (nested === 0 && item.type === 'identifier' && item.value === 'export') break
+          cursor++
         }
-        cursor++
+        return cursor
+      }
+      const isRest = cursor =>
+        tokens[cursor]?.type === 'punct' && tokens[cursor].value === '.' &&
+        tokens[cursor + 1]?.type === 'punct' && tokens[cursor + 1].value === '.' &&
+        tokens[cursor + 2]?.type === 'punct' && tokens[cursor + 2].value === '.'
+      const parsePattern = (cursor) => {
+        const current = tokens[cursor]
+        if (!current) return cursor
+        if (current.type === 'identifier') {
+          addName(current.value)
+          return cursor + 1
+        }
+        if (current.type === 'punct' && current.value === '{') {
+          cursor++
+          while (cursor < tokens.length && !(tokens[cursor].type === 'punct' && tokens[cursor].value === '}')) {
+            if (tokens[cursor].type === 'punct' && tokens[cursor].value === ',') { cursor++; continue }
+            if (isRest(cursor)) { cursor += 3; cursor = parsePattern(cursor); continue }
+            let shorthandName = null
+            if (tokens[cursor].type === 'punct' && tokens[cursor].value === '[') {
+              // Computed property key: skip to its matching bracket.
+              let depth = 0
+              while (cursor < tokens.length) {
+                if (tokens[cursor].type === 'punct' && tokens[cursor].value === '[') depth++
+                else if (tokens[cursor].type === 'punct' && tokens[cursor].value === ']') { depth--; if (depth === 0) { cursor++; break } }
+                cursor++
+              }
+            } else {
+              const key = tokens[cursor]
+              if (key.type === 'identifier') shorthandName = key.value
+              cursor++
+            }
+            if (tokens[cursor]?.type === 'punct' && tokens[cursor].value === ':') {
+              cursor++
+              cursor = parsePattern(cursor)
+            } else if (shorthandName) {
+              addName(shorthandName)
+            }
+            if (tokens[cursor]?.type === 'punct' && tokens[cursor].value === '=') {
+              cursor = skipDefaultInitializer(cursor + 1)
+            }
+          }
+          return cursor < tokens.length ? cursor + 1 : cursor
+        }
+        if (current.type === 'punct' && current.value === '[') {
+          cursor++
+          while (cursor < tokens.length && !(tokens[cursor].type === 'punct' && tokens[cursor].value === ']')) {
+            if (tokens[cursor].type === 'punct' && tokens[cursor].value === ',') { cursor++; continue }
+            if (isRest(cursor)) cursor += 3
+            cursor = parsePattern(cursor)
+            if (tokens[cursor]?.type === 'punct' && tokens[cursor].value === '=') {
+              cursor = skipDefaultInitializer(cursor + 1)
+            }
+          }
+          return cursor < tokens.length ? cursor + 1 : cursor
+        }
+        return cursor + 1
+      }
+      let cursor = index + 2
+      while (cursor < tokens.length) {
+        if (tokens[cursor].type === 'punct' && tokens[cursor].value === ';') break
+        if (tokens[cursor].type === 'punct' && tokens[cursor].value === ',') { cursor++; continue }
+        if (tokens[cursor].type === 'identifier' && tokens[cursor].value === 'export') break
+        const before = cursor
+        cursor = parsePattern(cursor)
+        if (cursor < tokens.length && tokens[cursor].type === 'punct' && tokens[cursor].value === '=') {
+          cursor = skipDefaultInitializer(cursor + 1)
+        }
+        if (cursor === before) cursor++
+        if (tokens[cursor]?.type === 'punct' && tokens[cursor].value === ',') {
+          cursor++
+          continue
+        }
+        if (tokens[cursor]?.type === 'punct' && tokens[cursor].value === ';') break
       }
       for (const name of names) tail.push(`exports[${JSON.stringify(name)}] = ${name};`)
       continue
@@ -690,12 +762,12 @@ function buildBundleSync({ entry, files, maxBytes }) {
     const paths = []
     const push = value => { if (value && !paths.includes(value)) paths.push(value) }
     push(candidate)
-    if (/\.(?:m?js)$/i.test(candidate)) {
-      push(candidate.replace(/\.(?:m?js)$/i, '.ts'))
-      push(candidate.replace(/\.(?:m?js)$/i, '.tsx'))
+    if (/\.(?:[cm]?js)$/i.test(candidate)) {
+      push(candidate.replace(/\.(?:[cm]?js)$/i, '.ts'))
+      push(candidate.replace(/\.(?:[cm]?js)$/i, '.tsx'))
     }
-    for (const ext of ['.ts', '.tsx', '.js', '.mjs', '.json', '.css']) push(`${candidate}${ext}`)
-    for (const ext of ['.ts', '.tsx', '.js', '.mjs']) push(`${candidate}/index${ext}`)
+    for (const ext of ['.ts', '.tsx', '.js', '.mjs', '.cjs', '.json', '.css']) push(`${candidate}${ext}`)
+    for (const ext of ['.ts', '.tsx', '.js', '.mjs', '.cjs']) push(`${candidate}/index${ext}`)
     for (const path of paths) {
       if (normalizedFiles.has(path)) return path
     }
@@ -780,7 +852,7 @@ function buildBundleSync({ entry, files, maxBytes }) {
       modules.set(id, 'module.exports = {};')
       return
     }
-    if (!/\.(?:ts|tsx|js|mjs)$/i.test(id)) throw bundleFailure('unresolved', `Plugin module ${id} has an unsupported file type`)
+    if (!/\.(?:ts|tsx|js|mjs|cjs)$/i.test(id)) throw bundleFailure('unresolved', `Plugin module ${id} has an unsupported file type`)
     let transformed = raw
     if (/\.tsx?$/i.test(id)) {
       try { transformed = transformPluginSource(raw) } catch {
@@ -874,13 +946,13 @@ async function runWorker(workerData, { accept, timeoutMessage }) {
   }
 }
 
-async function compilePluginSource(source, purpose, { limitMessage, unsupportedMessage }) {
-  if (typeof source !== 'string' || Buffer.byteLength(source, 'utf8') > PLUGIN_SOURCE_BYTES)
+async function compilePluginSource(source, purpose, { limitBytes = PLUGIN_SOURCE_BYTES, limitMessage, unsupportedMessage }) {
+  if (typeof source !== 'string' || Buffer.byteLength(source, 'utf8') > limitBytes)
     throw Object.assign(new Error(limitMessage), { code: 'PLUGIN_SOURCE_LIMIT' })
   const cached = cachedScript(purpose, source)
   if (cached !== undefined) return cached
   const compiled = await runWorker({ purpose, source }, {
-    accept: script => Buffer.byteLength(script, 'utf8') <= PLUGIN_SOURCE_BYTES,
+    accept: script => Buffer.byteLength(script, 'utf8') <= limitBytes,
     timeoutMessage: unsupportedMessage,
   })
   cacheScript(purpose, source, compiled)
@@ -889,6 +961,7 @@ async function compilePluginSource(source, purpose, { limitMessage, unsupportedM
 
 export function compilePluginTypeScript(source) {
   return compilePluginSource(source, PURPOSE, {
+    limitBytes: PLUGIN_SOURCE_BYTES,
     limitMessage: 'Plugin TypeScript entry exceeds the source limit',
     unsupportedMessage: 'TypeScript entry needs a built JavaScript bundle; JSX, runtime imports, decorators, and invalid syntax cannot be type-stripped',
   })
@@ -897,6 +970,7 @@ export function compilePluginTypeScript(source) {
 /** Syntax-check a plain JavaScript fallback source as a classic script without rewriting it. */
 export function validatePluginJavaScript(source) {
   return compilePluginSource(source, SCRIPT_PURPOSE, {
+    limitBytes: PLUGIN_SCRIPT_BYTES,
     limitMessage: 'Plugin source entry exceeds the source limit',
     unsupportedMessage: 'Plugin source entry needs a built JavaScript bundle; JSX, runtime imports, decorators, and invalid syntax cannot be executed directly',
   })

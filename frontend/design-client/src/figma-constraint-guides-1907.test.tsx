@@ -96,3 +96,35 @@ test('changing the constraint state redraws the dashed guides', async () => {
   }, '修改约束'))
   expect(edges()).toEqual(['h-left', 'h-right', 'v-center'])
 })
+
+test('#5427 guides in a rotated parent frame follow the parent axes and edges', async () => {
+  const frame = node('frame', 0, 0, 320, 200)
+  const angle = (35 * Math.PI) / 180
+  const cos = Math.cos(angle), sin = Math.sin(angle)
+  const tx = 120, ty = 80
+  frame.transform = [cos, sin, -sin, cos, tx, ty]
+  const child = node('rectangle', 40, 30, 100, 60)
+  child.constraints = { horizontal: 'start', vertical: 'start' }
+  frame.children = [child.id]
+  await renderCanvas([frame, child], [frame.id])
+  await act(async () => editor.select([child.id]))
+  const guides = [...document.querySelectorAll('[data-testid="figma-constraint-guide"]')]
+  expect(guides.map(guide => guide.getAttribute('data-constraint-edge'))).toEqual(['h-left', 'v-top'])
+  const expected = {
+    'h-left': { x1: 0, y1: 60, x2: 40, y2: 60 },
+    'v-top': { x1: 90, y1: 0, x2: 90, y2: 30 },
+  } as const
+  for (const guide of guides) {
+    const edge = guide.getAttribute('data-constraint-edge') as keyof typeof expected
+    const local = expected[edge]
+    const world = { x1: cos * local.x1 - sin * local.y1 + tx, y1: sin * local.x1 + cos * local.y1 + ty,
+      x2: cos * local.x2 - sin * local.y2 + tx, y2: sin * local.x2 + cos * local.y2 + ty }
+    expect(Number(guide.getAttribute('x1'))).toBeCloseTo(world.x1, 5)
+    expect(Number(guide.getAttribute('y1'))).toBeCloseTo(world.y1, 5)
+    expect(Number(guide.getAttribute('x2'))).toBeCloseTo(world.x2, 5)
+    expect(Number(guide.getAttribute('y2'))).toBeCloseTo(world.y2, 5)
+  }
+  const hLeft = guides[0]
+  expect(Number(hLeft.getAttribute('y2')) - Number(hLeft.getAttribute('y1')))
+    .toBeCloseTo((Number(hLeft.getAttribute('x2')) - Number(hLeft.getAttribute('x1'))) * Math.tan(angle), 5)
+})

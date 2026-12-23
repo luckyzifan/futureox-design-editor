@@ -695,4 +695,58 @@ describe('#5303/#5304/#5305 bounded Sketch NSPanel/WKWebView host panels', () =>
       editor.dispose()
     }
   })
+
+  it('#5426 keeps setShouldKeepAround(true) panels open, inlines local stylesheets, and returns evaluateJavaScript values', async () => {
+    const editor = new Editor(blank('Sketch panel 5426'))
+    const uis: Array<{ html: string; width: number; height: number; title: string; visible: boolean }> = []
+    const posts: unknown[] = []
+    const run = await openPlugin(editor, sketchBundle({
+      name: 'Panel 5426',
+      identifier: 'com.example.panel-5426',
+      commands: [{ name: 'Run', identifier: 'run', script: 'main.js', handler: 'onRun' }],
+    }, `
+      function onRun() {
+        COScript.currentCOScript().setShouldKeepAround(true)
+        const panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer(
+          NSMakeRect(0, 0, 320, 220),
+          NSTitledWindowMask | NSClosableWindowMask,
+          NSBackingStoreBuffered,
+          true,
+        )
+        const config = WKWebViewConfiguration.alloc().init()
+        const webview = WKWebView.alloc().initWithFrame_configuration(CGRectMake(0, 0, 320, 220), config)
+        panel.contentView().addSubview(webview)
+        webview.loadFileURL_allowingReadAccessToURL(
+          NSURL.URLWithString('file:///Contents/Resources/panel.html'),
+          NSURL.URLWithString('file:///'),
+        )
+        webview.evaluateJavaScript_completionHandler('1 + 1', function (result, error) {
+          figma.createRectangle().name = 'eval:' + String(result) + ':' + String(error)
+        })
+      }
+    `, {
+      'panel.html': '<!doctype html><html><head><link rel="stylesheet" href="styles/app.css"></head><body>Panel 5426</body></html>',
+      'styles/app.css': 'body { color: rgb(12, 34, 56); }',
+    }), { command: 'run', onUi: ui => { uis.push(ui) }, onPostMessage: message => { posts.push(message) } })
+    try {
+      expect(run.closed).toBe(false)
+      expect(uis.length).toBeGreaterThan(0)
+      const initial = uis[0]
+      expect(initial.html).toContain('body { color: rgb(12, 34, 56); }')
+      expect(initial.html).not.toContain('<link rel="stylesheet" href="styles/app.css">')
+      expect(initial.html).toContain('kind:"evalResult"')
+      const panelId = panelIdFrom(initial.html)
+      const evalPost = posts
+        .map(post => (post as { __futureoxSketchPanel?: { kind?: string; id?: string } })?.__futureoxSketchPanel)
+        .find(message => message?.kind === 'eval')
+      expect(evalPost?.id).toBeTruthy()
+      await run.deliver({
+        __futureoxSketchPanel: { panelId, kind: 'evalResult', id: evalPost!.id, value: JSON.stringify(2) },
+      })
+      expect(Object.values(editor.authoredDocument.nodes).some(node => node.name === 'eval:2:null')).toBe(true)
+    } finally {
+      run.close()
+      editor.dispose()
+    }
+  })
 })

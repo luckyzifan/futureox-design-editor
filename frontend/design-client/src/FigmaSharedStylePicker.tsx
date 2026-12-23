@@ -12,6 +12,10 @@ import {
 import { defaultTextStyle, uid, type DesignDocument, type DesignNode } from './model'
 import { isEffectivelyLocked } from './layer-lock'
 import { usePropertyText } from './property-interface-messages'
+import { AppSelect } from './AppSelect'
+import { ColorSwatchPicker } from './ColorInput'
+import { PendingEditContext } from './pending-edit-context'
+import { bodyPortalScale } from './menu-placement-scale'
 import { inspectorDockLeft } from './ColorPickerPopover'
 import {
   applySharedStyleInDraft,
@@ -182,6 +186,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   const [editingVarsId, setEditingVarsId] = useState<string | null>(null)
   const [pos, setPos] = useState({ left: 8, top: 8 })
   const doc = editor.state.doc
+  const parents = editor.parentMap()
   const styles = doc.designSystem?.styles ?? {}
   const variables = doc.designSystem?.variables ?? {}
   const collections = doc.designSystem?.collections ?? {}
@@ -211,10 +216,12 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   useLayoutEffect(() => {
     if (!open) return
     const place = () => {
+      const scale = bodyPortalScale()
       const anchor = triggerRef.current?.getBoundingClientRect()
-      const panel = popoverRef.current?.getBoundingClientRect()
-      const w = panel?.width || 256
-      const h = panel?.height || 240
+      const panel = popoverRef.current
+      const panelRect = panel?.getBoundingClientRect()
+      const w = (panel?.offsetWidth || panelRect?.width || 256) * scale
+      const h = (panel?.offsetHeight || panelRect?.height || 240) * scale
       const dockLeft = inspectorDockLeft(anchor?.left ?? 8, window.innerWidth)
       const preferredLeft = dockLeft === undefined ? (anchor?.right ?? 240) - w : dockLeft - 8 - w
       const left = Math.max(8, Math.min(preferredLeft, window.innerWidth - w - 8))
@@ -274,7 +281,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
 
   useEffect(() => () => { editor.clearTransientPreview() }, [editor])
 
-  const targetIds = targets.filter(target => !target.locked).map(target => target.id)
+  const targetIds = targets.filter(target => !isEffectivelyLocked(doc, target.id, parents)).map(target => target.id)
 
   const previewStyle = (styleId: string | null) => {
     if (!styleId) {
@@ -295,8 +302,9 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   const detachStyle = () => {
+    if (!targetIds.length) return
     editor.change('解除共享样式', draft => {
-      for (const id of targets.map(target => target.id)) {
+      for (const id of targetIds) {
         const target = draft.nodes[id]
         if (target) detachSharedStyleFieldInDraft(target, field, draft)
       }
@@ -393,7 +401,6 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   if (!node) return null
-  const parents = editor.parentMap()
   const locked = targets.some(target => isEffectivelyLocked(doc, target.id, parents))
   return (
     <span ref={controlRef} className="figma-shared-style-control">
@@ -516,20 +523,22 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                         {hasBoundVars && <Link2 size={10} className="figma-shared-style-var-indicator" aria-hidden="true" />}
                       </button>
                       <div className="figma-shared-style-row-actions">
-                        {style.kind === 'paint' && Array.isArray(style.value) && style.value[0]?.kind === 'solid' && (
-                          <input type="color" className="figma-shared-style-color-edit"
-                            aria-label={en ? `Edit ${style.name} color` : `编辑 ${style.name} 颜色`}
-                            value={/^#[0-9a-f]{6}$/i.test(style.value[0].color) ? style.value[0].color : '#000000'}
-                            style={{ width: 16, height: 16, padding: 0, border: 0, background: 'transparent', cursor: 'pointer' }}
-                            onChange={event => {
-                              const nextColor = event.currentTarget.value
-                              editor.change('编辑共享颜色样式', draft => {
-                                const targetStyle = draft.designSystem?.styles[id]
-                                if (targetStyle?.kind === 'paint' && Array.isArray(targetStyle.value) && targetStyle.value[0]) {
-                                  targetStyle.value[0].color = nextColor
-                                }
-                              })
-                            }} />
+                        {style.kind === 'paint' && Array.isArray(style.value) && style.value[0]?.kind === 'solid' && typeof style.value[0].color === 'string' && (
+                          <PendingEditContext.Provider value={editor}>
+                            <ColorSwatchPicker
+                              className="figma-shared-style-color-edit"
+                              label={en ? `Edit ${style.name} color` : `编辑 ${style.name} 颜色`}
+                              value={style.value[0].color}
+                              onChange={nextColor => {
+                                editor.change('编辑共享颜色样式', draft => {
+                                  const targetStyle = draft.designSystem?.styles[id]
+                                  if (targetStyle?.kind === 'paint' && Array.isArray(targetStyle.value) && targetStyle.value[0]) {
+                                    targetStyle.value[0].color = nextColor
+                                  }
+                                })
+                              }}
+                            />
+                          </PendingEditContext.Provider>
                         )}
                         {slots.length > 0 && Object.keys(variables).length > 0 && (
                           <button
@@ -580,21 +589,19 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                             return (
                               <label key={slot.path} className="labeled-select">
                                 <span>{en ? slot.labelEn : slot.labelZh}</span>
-                                <select
-                                  aria-label={en ? `${style.name} ${slot.labelEn} variable` : `${style.name} ${slot.labelZh}变量`}
+                                <AppSelect
+                                  ariaLabel={en ? `${style.name} ${slot.labelEn} variable` : `${style.name} ${slot.labelZh}变量`}
                                   value={bound}
-                                  onChange={event => bindStyleVariable(id, slot.path, event.currentTarget.value)}
-                                >
-                                  <option value="">{en ? 'Static value' : '静态值'}</option>
-                                  {matchingVars.map(([vid, v]) => {
-                                    const colName = collections[v.collection]?.name
-                                    return (
-                                      <option key={vid} value={vid}>
-                                        {colName ? `${colName} / ${v.name}` : v.name}
-                                      </option>
-                                    )
-                                  })}
-                                </select>
+                                  minMenuWidth={180}
+                                  options={[
+                                    { value: '', label: en ? 'Static value' : '静态值' },
+                                    ...matchingVars.map(([vid, v]) => {
+                                      const colName = collections[v.collection]?.name
+                                      return { value: vid, label: colName ? `${colName} / ${v.name}` : v.name }
+                                    }),
+                                  ]}
+                                  onChange={next => bindStyleVariable(id, slot.path, next)}
+                                />
                               </label>
                             )
                           })}

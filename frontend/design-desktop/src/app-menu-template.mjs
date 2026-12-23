@@ -1,8 +1,9 @@
 // Top-level application menu template assembly (pure platform-parameterized builder).
 import { buildViewMenu, editorMenuCommands, buildFigmaSecondaryMenus, buildSketchMenus, buildSketchSelectSubmenu, buildTrailingMenus, editHistoryMenuLabels } from './application-menu.mjs'
-import { crossPlatformAccelerator, nativeSettingsAccelerator } from './keyboard-shortcuts.mjs'
+import { crossPlatformAccelerator, nativeMenuShortcut, nativeSettingsAccelerator } from './keyboard-shortcuts.mjs'
 import { pendingNativeFileMenuLabel } from './linux-mime.mjs'
 import { localizeNativeMenu } from './native-locale.mjs'
+import { applyProfileMenuAccelerators } from './menu-shortcut-profiles.mjs'
 
 /** Settings is routed by the renderer, so the native item is display-only and
  * keeps its accelerator in the right-hand shortcut column (#3323). */
@@ -31,6 +32,7 @@ export function buildApplicationMenuTemplate({
   interfaceMode,
   interfaceLocale,
   figmaKeyboardLayout,
+  shortcutProfile,
   sketchMenu,
   figmaMenu,
   sketchView,
@@ -49,6 +51,7 @@ export function buildApplicationMenuTemplate({
   sketchThumbnailChecked = false,
   sketchStackState = null,
   sketchSharedStyleState = null,
+  shortcutOverrides = {},
   viewMenu,
   localPlugins,
   launchDeclaredPlugin,
@@ -60,7 +63,7 @@ export function buildApplicationMenuTemplate({
   onCloseWindow,
 }) {
   const historyLabels = editHistoryMenuLabels(interfaceLocale, editHistory)
-  return localizeNativeMenu([
+  const template = [
     ...(platform === 'darwin' ? [{
       role: 'appMenu',
       submenu: [
@@ -80,7 +83,7 @@ export function buildApplicationMenuTemplate({
     {
       label: 'File',
       submenu: [
-        { label: 'New', accelerator: 'CmdOrCtrl+N', click: () => sendCommand('new') },
+        { label: 'New', ...nativeMenuShortcut('new', 'CmdOrCtrl+N', { platform, shortcutOverrides }), click: () => sendCommand('new') },
         // Profile-specific page chords belong to the renderer, not a global accelerator.
         { label: 'New Page', click: () => sendCommand('new-page') },
         ...(sketchMenu ? [
@@ -121,7 +124,7 @@ export function buildApplicationMenuTemplate({
         }]),
         { type: 'separator' },
         { label: 'Edits are saved automatically', enabled: false },
-        { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => sendCommand('save') },
+        { label: 'Save', ...nativeMenuShortcut('save', 'CmdOrCtrl+S', { platform, shortcutOverrides }), click: () => sendCommand('save') },
         ...(figmaMenu || sketchMenu ? [
           { label: 'Show Version History', click: () => sendCommand('show-version-history') },
           ...(figmaMenu ? [
@@ -131,18 +134,18 @@ export function buildApplicationMenuTemplate({
         { label: 'Duplicate document', accelerator: interfaceMode === 'sketch' ? 'CmdOrCtrl+Shift+S' : undefined,
           click: () => sendCommand('duplicate-document') },
         { label: 'Revert to Saved', click: () => sendCommand('revert') },
-        { label: 'Export design copy (.fd)…', accelerator: interfaceMode === 'sketch' ? 'CmdOrCtrl+Alt+Shift+S' : 'CmdOrCtrl+Shift+S', click: () => sendCommand('saveAs') },
+        { label: 'Export design copy (.fd)…', ...(interfaceMode === 'sketch' ? {} : { accelerator: 'CmdOrCtrl+Shift+S' }), click: () => sendCommand('saveAs') },
         { label: 'Export…', accelerator: 'CmdOrCtrl+Shift+E', registerAccelerator: false, click: () => sendCommand('export-all-assets') },
         { label: 'Export Frames to PDF…', click: () => sendCommand('export-frames-pdf') },
         { label: 'Export PNG @2x', click: () => sendCommand('export-png') },
         ...(figmaMenu ? [
-          { label: 'Place Image…', accelerator: 'CmdOrCtrl+Shift+K', registerAccelerator: false, click: () => sendCommand('place-image') },
+          { label: 'Place Image…', ...nativeMenuShortcut('place-image', 'CmdOrCtrl+Shift+K', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('place-image') },
         ] : []),
         { label: 'Export Figma (.fig)', click: () => sendCommand('export-fig') },
         { label: 'Export Sketch (.sketch)', click: () => sendCommand('export-sketch') },
         { type: 'separator' },
         { label: 'Page Setup…', click: () => sendCommand('page-setup') },
-        { label: 'Print…', ...(sketchMenu ? {} : { accelerator: 'CmdOrCtrl+P', registerAccelerator: false }), click: () => sendCommand('print-document') },
+        { label: 'Print…', ...nativeMenuShortcut('print-document', sketchMenu ? undefined : 'CmdOrCtrl+P', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('print-document') },
         { type: 'separator' },
         ...(interfaceMode === 'sketch' ? [
           { label: 'Reduce File Size…', click: () => sendCommand('sketch-reduce-file-size') },
@@ -164,6 +167,10 @@ export function buildApplicationMenuTemplate({
           { label: 'Close Window', accelerator: 'CmdOrCtrl+Shift+W', click: (_item, focusedWindow) => {
             onCloseWindow(focusedWindow)
           } },
+          ...(platform === 'darwin' ? [] : [
+            { type: 'separator' },
+            { label: 'Quit', click: () => sendCommand('quit-app') },
+          ]),
         ] : [{ role: 'close' }]),
       ],
     },
@@ -173,15 +180,15 @@ export function buildApplicationMenuTemplate({
         { type: 'separator' },
       ] : []),
       { id: 'editor-undo', label: historyLabels.undo,
-        enabled: editHistory.canUndo, accelerator: 'CmdOrCtrl+Z', click: () => sendCommand('undo') },
+        enabled: editHistory.canUndo, ...nativeMenuShortcut('undo', 'CmdOrCtrl+Z', { platform, shortcutOverrides }), click: () => sendCommand('undo') },
       { id: 'editor-redo', label: historyLabels.redo,
-        enabled: editHistory.canRedo, accelerator: 'CmdOrCtrl+Shift+Z', click: () => sendCommand('redo') },
+        enabled: editHistory.canRedo, ...nativeMenuShortcut('redo', 'CmdOrCtrl+Shift+Z', { platform, shortcutOverrides }), click: () => sendCommand('redo') },
       { type: 'separator' },
-      { id: 'editor-cut', label: 'Cut', accelerator: 'CmdOrCtrl+X', click: () => sendCommand('cut') },
+      { id: 'editor-cut', label: 'Cut', ...nativeMenuShortcut('cut', 'CmdOrCtrl+X', { platform, shortcutOverrides }), click: () => sendCommand('cut') },
       ...(sketchMenu ? [
         { label: platform === 'linux' && interfaceLocale !== 'en' ? '拷贝' : 'Copy', preserveLabel: platform === 'linux', submenu: [
-          { id: 'editor-copy', label: platform === 'linux' && interfaceLocale !== 'en' ? '拷贝' : 'Copy', preserveLabel: platform === 'linux', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },
-          { id: 'editor-copy-properties', label: platform === 'linux' && interfaceLocale !== 'en' ? '拷贝属性' : 'Copy Properties', preserveLabel: platform === 'linux', accelerator: 'CmdOrCtrl+Alt+C', click: () => sendCommand('copy-properties') },
+          { id: 'editor-copy', label: platform === 'linux' && interfaceLocale !== 'en' ? '拷贝' : 'Copy', preserveLabel: platform === 'linux', ...nativeMenuShortcut('copy', 'CmdOrCtrl+C', { platform, shortcutOverrides }), click: () => sendCommand('copy') },
+          { id: 'editor-copy-properties', label: platform === 'linux' && interfaceLocale !== 'en' ? '拷贝属性' : 'Copy Properties', preserveLabel: platform === 'linux', ...nativeMenuShortcut('copy-properties', 'CmdOrCtrl+Alt+C', { platform, shortcutOverrides }), click: () => sendCommand('copy-properties') },
           { type: 'separator' },
           { id: 'sketch-copy-css', label: 'Copy CSS Code', click: () => sendCommand('sketch-copy-css') },
           { id: 'editor-copy-as-html', label: 'Copy as HTML', click: () => sendCommand('copy-as-html') },
@@ -192,13 +199,13 @@ export function buildApplicationMenuTemplate({
           { id: 'editor-copy-as-png', label: platform === 'linux' && interfaceLocale !== 'en' ? '拷贝为 PNG' : 'Copy as PNG', preserveLabel: platform === 'linux', registerAccelerator: false, click: () => sendCommand('copy-as-png') },
         ] },
         { label: 'Paste', submenu: [
-          { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
-          { label: 'Paste Over Selection', accelerator: 'CmdOrCtrl+Shift+V', click: () => sendCommand('paste-over-selection') },
-          { label: 'Paste and Replace', accelerator: 'CmdOrCtrl+Shift+R', registerAccelerator: false, click: () => sendCommand('paste-to-replace') },
+          { label: 'Paste', ...nativeMenuShortcut('paste', 'CmdOrCtrl+V', { platform, shortcutOverrides }), click: () => sendCommand('paste') },
+          { label: 'Paste Over Selection', ...nativeMenuShortcut('paste-over-selection', 'CmdOrCtrl+Shift+V', { platform, shortcutOverrides }), click: () => sendCommand('paste-over-selection') },
+          { label: 'Paste and Replace', ...nativeMenuShortcut('paste-to-replace', 'CmdOrCtrl+Shift+R', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('paste-to-replace') },
           { label: 'Paste as Rich Text', accelerator: crossPlatformAccelerator('Alt+Shift+Command+V', 'CmdOrCtrl+Alt+Shift+V', platform), registerAccelerator: false, click: () => sendCommand('paste-as-rich-text') },
           { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
           { type: 'separator' },
-          { label: 'Paste Style', accelerator: 'CmdOrCtrl+Alt+V', click: () => sendCommand('paste-properties') },
+          { label: 'Paste Style', ...nativeMenuShortcut('paste-properties', 'CmdOrCtrl+Alt+V', { platform, shortcutOverrides }), click: () => sendCommand('paste-properties') },
           { label: 'Paste Style without Corners', ...(platform === 'darwin' ? { accelerator: 'Control+Alt+Command+V' } : {}), registerAccelerator: false, click: () => sendCommand('paste-properties-no-corners') },
           { type: 'separator' },
           { label: 'Paste Fills', click: () => sendCommand('paste-fills') },
@@ -218,8 +225,8 @@ export function buildApplicationMenuTemplate({
           { label: 'Paste Interactions', click: () => sendCommand('paste-interactions') },
         ] },
         { label: 'Duplicate', submenu: [
-          { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
-          { label: 'Duplicate Behind', accelerator: 'CmdOrCtrl+Shift+D', registerAccelerator: false, click: () => sendCommand('duplicate-behind') },
+          { label: 'Duplicate', ...nativeMenuShortcut('duplicate', 'CmdOrCtrl+D', { platform, shortcutOverrides }), click: () => sendCommand('duplicate') },
+          { label: 'Duplicate Behind', ...nativeMenuShortcut('duplicate-behind', 'CmdOrCtrl+Shift+D', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('duplicate-behind') },
           { label: 'Duplicate Without Interactions', click: () => sendCommand('duplicate-without-interactions') },
         ] },
         // Display ⌫ in the macOS Edit menu without hijacking Backspace from focused inputs or canvas handlers.
@@ -231,11 +238,11 @@ export function buildApplicationMenuTemplate({
         { id: 'sketch-replace-library', label: 'Replace Library…',
           enabled: sketchLibrarySwap !== 'none', click: () => sendCommand('sketch-replace-library') },
       ] : [
-        { id: 'editor-copy', label: 'Copy', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },
+        { id: 'editor-copy', label: 'Copy', ...nativeMenuShortcut('copy', 'CmdOrCtrl+C', { platform, shortcutOverrides }), click: () => sendCommand('copy') },
         { id: 'editor-copy-as-png', label: 'Copy as PNG', accelerator: interfaceMode === 'figma' ? 'CmdOrCtrl+Shift+C' : undefined,
           registerAccelerator: false, click: () => sendCommand('copy-as-png') },
-        { id: 'editor-copy-properties', label: 'Copy Properties', accelerator: 'CmdOrCtrl+Alt+C', click: () => sendCommand('copy-properties') },
-        { label: 'Paste Properties', accelerator: 'CmdOrCtrl+Alt+V', click: () => sendCommand('paste-properties') },
+        { id: 'editor-copy-properties', label: 'Copy Properties', ...nativeMenuShortcut('copy-properties', 'CmdOrCtrl+Alt+C', { platform, shortcutOverrides }), click: () => sendCommand('copy-properties') },
+        { label: 'Paste Properties', ...nativeMenuShortcut('paste-properties', 'CmdOrCtrl+Alt+V', { platform, shortcutOverrides }), click: () => sendCommand('paste-properties') },
         { id: 'editor-copy-as-svg', label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
         ...(figmaMenu ? [
           { id: 'editor-copy-as-css', label: 'Copy as CSS', click: () => sendCommand('copy-as-css') },
@@ -245,29 +252,27 @@ export function buildApplicationMenuTemplate({
           { id: 'editor-copy-as-compose', label: 'Copy Compose Code', click: () => sendCommand('copy-as-compose') },
           { label: 'Copy as Text', click: () => sendCommand('copy-as-text') },
         ] : []),
-        { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
-        { label: 'Paste to Replace', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
-        { ...pasteOverSelectionMenuItem({ platform, interfaceLocale }), accelerator: 'CmdOrCtrl+Shift+V', click: () => sendCommand('paste-over-selection') },
+        { label: 'Paste', ...nativeMenuShortcut('paste', 'CmdOrCtrl+V', { platform, shortcutOverrides }), click: () => sendCommand('paste') },
+        { label: 'Paste to Replace', ...nativeMenuShortcut('paste-to-replace', 'CmdOrCtrl+Shift+R', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('paste-to-replace') },
+        { ...pasteOverSelectionMenuItem({ platform, interfaceLocale }), ...nativeMenuShortcut('paste-over-selection', 'CmdOrCtrl+Shift+V', { platform, shortcutOverrides }), click: () => sendCommand('paste-over-selection') },
         { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
-        { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
+        { label: 'Duplicate', ...nativeMenuShortcut('duplicate', 'CmdOrCtrl+D', { platform, shortcutOverrides }), click: () => sendCommand('duplicate') },
         { id: 'editor-delete', label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
         ...(figmaMenu ? [
-          { id: 'editor-rename', label: 'Rename', accelerator: 'CmdOrCtrl+R', registerAccelerator: false, click: () => sendCommand('rename') },
+          { id: 'editor-rename', label: 'Rename', ...nativeMenuShortcut('rename', 'CmdOrCtrl+R', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('rename') },
           { type: 'separator' },
           { label: 'Set Default Properties', click: () => sendCommand('set-default-properties') },
-          { label: 'Pick Color', accelerator: crossPlatformAccelerator('Control+C', 'Shift+I', platform), registerAccelerator: false, click: () => sendCommand('set-tool-eyedropper') },
+          { label: 'Pick Color', ...nativeMenuShortcut('set-tool-eyedropper', crossPlatformAccelerator('Control+C', 'Shift+I', platform), { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('set-tool-eyedropper') },
           { type: 'separator' },
-          { label: 'Find…', accelerator: 'CmdOrCtrl+F', registerAccelerator: false, click: () => sendCommand('open-layer-find') },
+          { label: 'Find…', ...nativeMenuShortcut('open-layer-find', 'CmdOrCtrl+F', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('open-layer-find') },
           { label: 'Find and Replace…', click: () => sendCommand('find-and-replace') },
         ] : []),
       ]),
       { type: 'separator' },
       ...(!sketchMenu ? [
-        { label: 'Select Matching', accelerator: figmaMenu ? 'CmdOrCtrl+Alt+A' : undefined,
-          registerAccelerator: platform !== 'darwin', click: () => sendCommand('select-matching') },
-        { label: 'Select Inverse', accelerator: 'CmdOrCtrl+Shift+A',
-          registerAccelerator: platform !== 'darwin', click: () => sendCommand('select-inverse') },
-        { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
+        { label: 'Select Matching', ...nativeMenuShortcut('select-matching', figmaMenu ? 'CmdOrCtrl+Alt+A' : undefined, { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('select-matching') },
+        { label: 'Select Inverse', ...nativeMenuShortcut('select-inverse', 'CmdOrCtrl+Shift+A', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('select-inverse') },
+        { label: 'Select All', ...nativeMenuShortcut('select-all', 'CmdOrCtrl+A', { platform, shortcutOverrides }), click: () => sendCommand('select-all') },
         ...(figmaMenu ? [{ label: 'Select None', click: () => sendCommand('select-none') }] : []),
         { label: 'Select All with', submenu: [
           { id: 'select-same-properties', label: 'Same Properties', click: () => sendCommand('select-properties') },
@@ -281,7 +286,7 @@ export function buildApplicationMenuTemplate({
         ] },
         { label: 'Select Children', accelerator: 'Enter', registerAccelerator: false, click: () => sendCommand('select-children') },
         { label: 'Select Parent', accelerator: '\\', registerAccelerator: false, click: () => sendCommand('select-parent') },
-      ] : buildSketchSelectSubmenu(sendCommand, sketchView.renameFormat, platform)),
+      ] : buildSketchSelectSubmenu(sendCommand, sketchView.renameFormat, platform, shortcutOverrides)),
     ] },
     ...(figmaMenu ? [viewMenu] : []),
     ...(sketchMenu ? buildSketchMenus({
@@ -296,6 +301,7 @@ export function buildApplicationMenuTemplate({
       sketchThumbnailChecked,
       sketchStackState,
       sketchSharedStyleState,
+      shortcutOverrides,
       sendCommand,
     }) : figmaMenu ? [{
       label: 'Object',
@@ -370,9 +376,12 @@ export function buildApplicationMenuTemplate({
       localPlugins,
       launchDeclaredPlugin,
       automationMenu,
+      shortcutOverrides,
       sendCommand,
     }),
-  ], interfaceLocale, interfaceMode)
+  ]
+  applyProfileMenuAccelerators(template, { interfaceMode, shortcutProfile, platform })
+  return localizeNativeMenu(template, interfaceLocale, interfaceMode)
 }
 
 /**
@@ -381,10 +390,10 @@ export function buildApplicationMenuTemplate({
  * recent file names, window handles, or the real automation menu.
  */
 export function linuxCommandMenu({
-  interfaceMode, interfaceLocale, figmaKeyboardLayout, sketchView, figmaView, figmaPropertyLabels,
+  interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchView, figmaView, figmaPropertyLabels,
   figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
   sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
-  sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, enabled,
+  sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides = {}, enabled,
 }) {
   const sketchMenu = interfaceMode === 'sketch', figmaMenu = interfaceMode === 'figma'
   const platform = 'linux'
@@ -392,15 +401,17 @@ export function linuxCommandMenu({
   const sendCommand = value => { command = value }
   const viewMenu = buildViewMenu({
     platform, guiTest: false, figmaMenu, sketchMenu, sketchView, figmaView,
-    figmaPropertyLabels, figmaReview, guidesLocked, sendCommand,
+    figmaPropertyLabels, figmaReview, guidesLocked, shortcutOverrides, sendCommand,
   })
   const menus = buildApplicationMenuTemplate({
-    platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sketchMenu, figmaMenu,
+    platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchMenu, figmaMenu,
     sketchView, pendingFiles: [], editHistory, sketchLibrarySwap, sketchPrototypeMenu,
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
-    sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, viewMenu,
+    sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides, viewMenu,
     localPlugins: [], automationMenu: { label: 'Automation', submenu: [] }, sendCommand,
-    openFromFileMenu: async () => sendCommand('open'), onCloseWindow: () => {},
+    openFromFileMenu: async () => sendCommand('open'),
+    onCloseTab: () => sendCommand('close-tab'),
+    onCloseWindow: () => sendCommand('close-window'),
   })
   const shortcut = value => (value || '').replace(/CmdOrCtrl|CommandOrControl|Control/g, 'Ctrl')
     .replace(/Comma/g, ',').replace(/Period/g, '.')

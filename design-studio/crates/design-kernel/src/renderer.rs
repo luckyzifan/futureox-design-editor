@@ -107,6 +107,7 @@ mod display_budget;
 use display_budget::{display_pressure, display_surface_pixel_cap};
 
 mod pan_pixels;
+mod world_support_cache;
 use pan_pixels::{copy_packed_rect, fill_rgba8};
 pub use pan_pixels::{pan_repaint_rects, shift_viewport_bytes, shift_viewport_bytes_in_place};
 
@@ -592,30 +593,62 @@ pub(crate) fn resolve_pattern_paint(
         sub_nodes.insert(id, cloned);
     }
 
-    let profile = if doc.color_management.is_some() { crate::fidelity::RasterProfile::Figma } else { crate::fidelity::RasterProfile::Analytic };
+    let profile = if doc.color_management.is_some() {
+        crate::fidelity::RasterProfile::Figma
+    } else {
+        crate::fidelity::RasterProfile::Analytic
+    };
     let mini_doc = Document {
-        fd_compatibility: None, reviews: Vec::new(), design_system: None, prototype: None,
-        schema_version: doc.schema_version.max(14), color_management: doc.color_management, raster_profile: Some(profile),
-        id: "pattern-source".into(), name: "pattern-source".into(),
+        fd_compatibility: None,
+        reviews: Vec::new(),
+        design_system: None,
+        prototype: None,
+        schema_version: doc.schema_version.max(14),
+        color_management: doc.color_management,
+        raster_profile: Some(profile),
+        id: "pattern-source".into(),
+        name: "pattern-source".into(),
         pages: vec![crate::scene::Page {
-            guides: Vec::new(), variable_modes: Default::default(), id: "pattern-page".into(),
-            name: "Pattern".into(), children: vec![source_id.to_owned()], background: "#ffffff".into(),
+            guides: Vec::new(),
+            variable_modes: Default::default(),
+            id: "pattern-page".into(),
+            name: "Pattern".into(),
+            children: vec![source_id.to_owned()],
+            background: "#ffffff".into(),
         }],
-        nodes: sub_nodes, fonts: doc.fonts.clone(), animations: Vec::new(),
+        nodes: sub_nodes,
+        fonts: doc.fonts.clone(),
+        animations: Vec::new(),
     };
     let mut engine = Engine::new();
     engine.install_document(mini_doc)?;
     let opts = RenderOptions {
-        animation: None, page_id: "pattern-page".into(), width, height,
-        view: View { x: 0., y: 0., zoom: raster_scale }, transparent: true, grid: false,
-        pixel_preview: None, raster_profile: profile, interactive_effects: false, checkerboard: false,
+        animation: None,
+        page_id: "pattern-page".into(),
+        width,
+        height,
+        view: View {
+            x: 0.,
+            y: 0.,
+            zoom: raster_scale,
+        },
+        transparent: true,
+        grid: false,
+        pixel_preview: None,
+        raster_profile: profile,
+        interactive_effects: false,
+        checkerboard: false,
     };
     let png_bytes = if let Some(cm) = doc.color_management {
-        let out = if cm.uses_encoded_p3() || cm.document_space == crate::color::ColorSpace::DisplayP3 {
-            crate::color::ColorOutput { space: crate::color::ColorSpace::DisplayP3, ..Default::default() }
-        } else {
-            crate::color::ColorOutput::default()
-        };
+        let out =
+            if cm.uses_encoded_p3() || cm.document_space == crate::color::ColorSpace::DisplayP3 {
+                crate::color::ColorOutput {
+                    space: crate::color::ColorSpace::DisplayP3,
+                    ..Default::default()
+                }
+            } else {
+                crate::color::ColorOutput::default()
+            };
         engine.render_color_png(&opts, out)?
     } else {
         let rgba = engine.render(&opts)?;
@@ -624,7 +657,11 @@ pub(crate) fn resolve_pattern_paint(
         info.color_type = png::ColorType::Rgba;
         info.bit_depth = png::BitDepth::Eight;
         info.srgb = Some(png::SrgbRenderingIntent::Perceptual);
-        png::Encoder::with_info(&mut bytes, info).map_err(|e| e.to_string())?.write_header().and_then(|mut w| w.write_image_data(&rgba)).map_err(|e| e.to_string())?;
+        png::Encoder::with_info(&mut bytes, info)
+            .map_err(|e| e.to_string())?
+            .write_header()
+            .and_then(|mut w| w.write_image_data(&rgba))
+            .map_err(|e| e.to_string())?;
         bytes
     };
     use base64::Engine as _;
@@ -4783,7 +4820,16 @@ impl Engine {
             oversized && (max_halo > 2048. || !regional_glass_page(doc, &page.children))
         };
         if !self.layout_dirty {
-            self.display_budget_cache = Some(((self.geo_revision, options.page_id.clone(), zoom_bits, options.width, options.height), result));
+            self.display_budget_cache = Some((
+                (
+                    self.geo_revision,
+                    options.page_id.clone(),
+                    zoom_bits,
+                    options.width,
+                    options.height,
+                ),
+                result,
+            ));
         }
         result
     }
@@ -5379,26 +5425,7 @@ impl Engine {
         {
             return Some(1);
         }
-        let mut halo = 1.0f64;
-        for node in doc.nodes.values() {
-            if !node.visible {
-                continue;
-            }
-            let mut outset = node.effect_outset(zoom);
-            if !include_backdrop {
-                for effect in &node.effects {
-                    if effect.visible && effect.sketch_backdrop {
-                        outset -= effect.backdrop_outset(zoom);
-                    }
-                }
-            }
-            if !outset.is_finite() || outset > 256. {
-                return None;
-            }
-            halo = halo.max(outset.max(0.));
-        }
-        let halo = halo.ceil() as i32;
-        (1..=256).contains(&halo).then_some(halo)
+        crate::spatial_blur::pan_edge_halo(doc, zoom, include_backdrop)
     }
     /// Device pixels that must be repainted for an integer pan to match a full
     /// frame. Backdrop readers that touch the moved edge widen the band by
@@ -5914,6 +5941,8 @@ impl Engine {
         // One cached per-revision scan replaces the effect-presence, zoom and
         // extended-target walks that each used to traverse every node.
         let scene = self.scene_features();
+        let world_support =
+            world_support_cache::ensure_render_world_support(self, &options.page_id)?;
         let coherent = synchronized && coverage_compatible;
         let cached_plain_roots = if plan.is_none() {
             self.plain_roots_for(&options.page_id)
@@ -6067,9 +6096,10 @@ impl Engine {
                     &mut self.stats.path_segments,
                     cache,
                     Some(&mut self.line_basis),
+                    world_support.as_deref(),
                 )?;
             } else {
-                crate::geometry_snapshot::prepare_node_geometry_with_lines(
+                crate::geometry_snapshot::prepare_node_geometry_indexed(
                     root,
                     camera,
                     context,
@@ -6077,6 +6107,8 @@ impl Engine {
                     &mut self.local_strokes,
                     &mut prepared,
                     &mut self.stats.path_segments,
+                    world_support.as_deref(),
+                    None,
                     Some(&mut self.line_basis),
                 )?;
             }
@@ -7342,7 +7374,10 @@ impl Engine {
     }
 
     /// Resolve layout/page assets before deriving instruction/revision.
-    fn prepared_instruction_for(&mut self, options: &RenderOptions) -> Result<crate::render_instruction::RenderInstruction, String> {
+    fn prepared_instruction_for(
+        &mut self,
+        options: &RenderOptions,
+    ) -> Result<crate::render_instruction::RenderInstruction, String> {
         let zoom = options.view.zoom;
         if !zoom.is_finite() || zoom <= 0. {
             return Err("Invalid camera zoom for a render instruction".into());
@@ -8663,46 +8698,8 @@ mod document_admission_tests;
 #[path = "renderer_tests/image_payload_owner_tests.rs"]
 mod image_payload_owner_tests;
 
-/// Page-root translations share one world delta. Device coverage can reuse
-/// the previous scanline program only when that delta lands on whole pixels
-/// of the camera that compiled those programs.
-fn integer_page_root_device_shift(
-    source: &Document,
-    transforms: &std::collections::BTreeMap<String, Transform>,
-    page_roots: &HashSet<String, foldhash::quality::RandomState>,
-    zoom: Option<f64>,
-) -> Option<(i32, i32)> {
-    let zoom = zoom.filter(|zoom| zoom.is_finite() && *zoom > 0.)?;
-    let mut delta: Option<(f64, f64)> = None;
-    for (id, next) in transforms {
-        if !page_roots.contains(id) {
-            return None;
-        }
-        let old = &source.nodes.get(id)?.transform;
-        let (dx, dy) = (next.0[4] - old.0[4], next.0[5] - old.0[5]);
-        if let Some((px, py)) = delta {
-            if (dx - px).abs() > 1e-9 || (dy - py).abs() > 1e-9 {
-                return None;
-            }
-        } else {
-            delta = Some((dx, dy));
-        }
-    }
-    let (dx, dy) = delta?;
-    let (sx, sy) = (dx * zoom, dy * zoom);
-    let (rx, ry) = (sx.round(), sy.round());
-    if !sx.is_finite()
-        || !sy.is_finite()
-        || (sx - rx).abs() > 1e-6
-        || (sy - ry).abs() > 1e-6
-        || rx.abs() > i32::MAX as f64
-        || ry.abs() > i32::MAX as f64
-    {
-        return None;
-    }
-    let shift = (rx as i32, ry as i32);
-    (shift != (0, 0)).then_some(shift)
-}
+mod root_translation;
+use root_translation::integer_page_root_device_shift;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "renderer_tests/source_load_measurement_tests.rs"]

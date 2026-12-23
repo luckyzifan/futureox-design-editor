@@ -1322,7 +1322,7 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   expect(source).toHaveLength(106)
   const bytes = geometryKernel.export_fig_json(JSON.stringify(document))
   // The native archive preserves six right-aligned layers, emits explicit
-  // line-height ratios in RAW units, and writes the inverted FIG transform
+  // fixed line heights in PIXELS units (#5261), and writes the inverted FIG transform
   // for 117.sketch's radial gradient (#2645). Pin the full canvas as well as those fields.
   // The hidden Sketch mask becomes an active FIG outline; vector endpoint
   // arrowheads remain native FIG vertex strokeCap styles (#2865).
@@ -1335,17 +1335,17 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // `inheritGridStyleID` (170) and `styleIdForGrid` (336) for executable
   // grid styles, growing only the embedded schema to 6214 deflated bytes
   // while keeping the message payload and all 575 blobs byte-identical.
-  // Pin the schema, message payload and blobs separately so a future move
-  // identifies which layer drifted.
+  // #5261 preserves fixed Sketch advances and #5445 emits only changed override
+  // fields. Pin each payload independently from the schema and image blobs.
   const canvas = figArchive(bytes)['canvas.fig']
   expect(createHash('sha256').update(canvas).digest('hex'))
-    .toBe('042f19ca99a365ed3b75418785bf73a27b82e2aadedd44ed4aac3e052c463fa4')
+    .toBe('a17104dd2eaeb9449d4cc92ff2f14ba38f5587374f7c0998e2f6516d1428d672')
   const schemaLength = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength).getUint32(12, true)
   expect(schemaLength).toBe(6214)
   expect(createHash('sha256').update(canvas.slice(16, 16 + schemaLength)).digest('hex'))
     .toBe('f31f7fefb9e9490d0d4da57c5934e0b2cfce514d0631e78b6e8fb43498e5bd51')
   expect(createHash('sha256').update(canvas.slice(16 + schemaLength)).digest('hex'))
-    .toBe('9f2e1715371a00b6bcc523ad2818bb35fe7ebd7436a4109e6c176e093828c991')
+    .toBe('1619cde5757cc6ee5953a4979e25b09ab14b0dcee0b7387c3fb867ebe3dfbb34')
   const message = decodeFig(bytes).data
   const constrained = message.nodeChanges.filter((n: { proportionsConstrained?: boolean }) =>
     n.proportionsConstrained === true)
@@ -1388,7 +1388,19 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   const output = message.nodeChanges.filter((n: { type: string }) => n.type === 'TEXT')
   expect(output.map((n: { textData: { characters: string } }) => n.textData.characters).sort()).toEqual(source)
   expect(output.filter((n: { textAlignHorizontal: string }) => n.textAlignHorizontal === 'RIGHT')).toHaveLength(6)
-  expect(output.every((n: { lineHeight: { units: string } }) => n.lineHeight.units === 'RAW')).toBe(true)
+  const nativePixelLines = (Object.values(document.nodes) as {
+    kind: string; name: string; text: string; textStyle?: { lineHeightPixels?: number }
+  }[]).filter(n => n.kind === 'text').map(n => {
+    expect(Number.isFinite(n.textStyle?.lineHeightPixels)).toBe(true)
+    return JSON.stringify([n.name, n.text, Math.fround(n.textStyle!.lineHeightPixels!)])
+  }).sort()
+  const figPixelLines = output.map((n: {
+    name: string; textData: { characters: string }; lineHeight: { units: string; value: number }
+  }) => {
+    expect(n.lineHeight.units).toBe('PIXELS')
+    return JSON.stringify([n.name, n.textData.characters, Math.fround(n.lineHeight.value)])
+  }).sort()
+  expect(figPixelLines).toEqual(nativePixelLines)
   expect(output.filter((n: { fontName?: { family?: string; style?: string; postscript?: string } }) =>
     n.fontName?.family === 'DINPro' && n.fontName?.style === 'Medium' && n.fontName?.postscript === 'DINPro-Medium')).toHaveLength(45)
 }, 30000)

@@ -510,7 +510,7 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
     'group', 'frame-selection', 'rename',
     'auto-layout',
     'create-component',
-    'flatten', 'outline-stroke', 'mask-selection',
+    'flatten', 'flatten-to-bitmap', 'outline-stroke', 'mask-selection',
     'hide-selection', 'lock-selection',
     'flip-horizontal', 'flip-vertical',
     'check-designs',

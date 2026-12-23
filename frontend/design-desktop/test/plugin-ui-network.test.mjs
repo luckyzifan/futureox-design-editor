@@ -45,7 +45,7 @@ test('the UI fetch broker pins the manifest-approved public DNS answer', async (
     status: 200, url, headers: { 'content-type': 'image/png' }, base64: Buffer.from('icon').toString('base64'),
   })
   await assert.rejects(() => service.fetch({ ...query, url: 'https://other.example.test/icon' }))
-  await assert.rejects(() => service.fetch({ ...query, method: 'POST' }))
+  await assert.rejects(() => service.fetch({ ...query, method: 'TRACE' }))
   assert.equal(opened, 1)
   service.close()
   await assert.rejects(() => service.fetch(query))

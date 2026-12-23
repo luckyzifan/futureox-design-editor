@@ -1,4 +1,5 @@
 import { useInterfaceText } from './interface-preference'
+import { HostFileInput } from './HostFileInput'
 import { sketchDatasetCountLabel, sketchDatasetOriginLabel } from './sketch-compat-messages'
 import { platformModifierText, type InterfaceMessageKey } from './interface-messages'
 import { shortcutPlatform } from './shortcut-profiles'
@@ -17,6 +18,7 @@ import { nudgePreference } from './nudge-preference'
 import { KeyboardProfileSettings } from './KeyboardProfileSettings'
 import { shortcutPreference } from './shortcut-preference'
 import { settingsPreference, useSettingsPersistence, type CanvasSetting } from './settings-preference'
+import { savingPreference, useSavingPreferences, AUTOSAVE_INTERVAL_MIN_MS, AUTOSAVE_INTERVAL_MAX_MS, RECOVERY_LIMIT_MIN, RECOVERY_LIMIT_MAX } from './saving-preferences'
 import { devUnitPreference, rulerUnitPreference } from './ruler-units'
 import { useSketchLayerPreferences, sketchLayerPreference, type SketchDistributionPolicy, type SketchFlattenScale } from './sketch-layer-preference'
 import { pageMemoryPreference, useRenderMemoryTier } from './page-memory-preference'
@@ -46,6 +48,7 @@ import { guidesLockedPreference } from './guides-preferences'
 import { resetSketchPreviewPreferences } from './SketchDesktopPreview'
 import { desktopBridge } from './desktop'
 import { hostHdrDisplay } from './kernel/host-display-policy'
+import { buildRenderFlagValue } from './kernel/render-build-flags'
 import {
   EXPERIMENTAL_OPT_IN_FLAGS,
   RUST_KERNEL_OPT_IN_FLAGS,
@@ -111,6 +114,8 @@ const SKETCH_SETTINGS_COPY = {
     atlasLockedBuild: 'Locked by build environment (VITE_DESIGN_IMAGE_ATLAS)',
     labsHeading: 'Sketch Labs (Opt-in Beta Features)',
     labsHelp: 'Experimental display options default to Off to preserve exact rendering. Local toggles apply on next reload; desktop host launch policy always takes precedence.',
+    labsScope: 'Experimental display settings · Saved in this app profile; render switches take effect after reloading the window.',
+    labReloadNote: 'Experimental render switches take effect after reloading the window.',
     labSaved: 'Saved. Reload the window for render policy changes to take effect.',
     labUnsaved: 'Storage unavailable; this opt-in toggle could not be saved.',
     hostFlagsHeading: (n: number) => `Host Opt-in Render Flags (${n})`,
@@ -118,6 +123,7 @@ const SKETCH_SETTINGS_COPY = {
     filterFlagsAria: 'Filter experimental flags',
     filterFlagsPlaceholder: 'Filter flag name…',
     flagEnabledHost: 'Enabled (host env)',
+    flagEnabledLocal: 'Enabled (local setting)',
     flagOffDefault: 'Off (default)',
   },
   'zh-CN': {
@@ -147,6 +153,8 @@ const SKETCH_SETTINGS_COPY = {
     atlasLockedBuild: '由构建环境变量锁定（VITE_DESIGN_IMAGE_ATLAS）',
     labsHeading: 'Sketch 实验室（可选 Beta 渲染功能）',
     labsHelp: '实验性显示选项默认关闭以保证渲染精确性。本地开关在下一次重载后生效；桌面宿主启动策略始终具有最高优先级。',
+    labsScope: '实验性显示设置 · 保存在当前应用配置；渲染开关需重新加载窗口后生效。',
+    labReloadNote: '实验性渲染开关需重新加载窗口后生效。',
     labSaved: '已保存，重新加载窗口后生效。',
     labUnsaved: '存储不可用，无法持久化该实验室开关。',
     hostFlagsHeading: (n: number) => `宿主环境可选渲染开关（共 ${n} 项）`,
@@ -154,6 +162,7 @@ const SKETCH_SETTINGS_COPY = {
     filterFlagsAria: '筛选实验性渲染开关',
     filterFlagsPlaceholder: '筛选开关名称…',
     flagEnabledHost: '已启用（宿主环境）',
+    flagEnabledLocal: '已启用（本地设置）',
     flagOffDefault: '默认关闭',
   },
 } as const
@@ -214,6 +223,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const persistence = useSettingsPersistence()
   const layerPreferences = useSketchLayerPreferences()
   const memoryTier = useRenderMemoryTier()
+  const savingPreferences = useSavingPreferences()
   const memoryPersistence = useSyncExternalStore(pageMemoryPreference.subscribe, pageMemoryPreference.getPersistenceSnapshot)
   const interfacePersistence = useSyncExternalStore(interfacePreference.subscribe, interfacePreference.getPersistenceSnapshot)
   const sketchPersistence = useSyncExternalStore(sketchLayerPreference.subscribe, sketchLayerPreference.getPersistenceSnapshot)
@@ -332,13 +342,12 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const restoreDefaults = () => {
     canvasActions(editor).event(CanvasAction.settings, ActionSource.properties, ActionOutcome.observed, undefined, { commandCode: 349 })
     const { uiMode: activeUiMode, locale: activeLocale } = interfacePreference.getSnapshot()
+    const savingSaved = savingPreference.reset()
     const memorySaved = pageMemoryPreference.reset()
     const petSaved = desktopPet.configure('off')
-    const interfaceResetSaved = interfacePreference.reset()
-    const afterReset = interfacePreference.getSnapshot()
-    const interfaceSaved = activeUiMode === afterReset.uiMode && activeLocale === afterReset.locale
-      ? interfaceResetSaved
-      : interfacePreference.set({ uiMode: activeUiMode, locale: activeLocale }) && interfaceResetSaved
+    // Reset presentation defaults in one atomic update; the active layout and
+    // language are not settings defaults to flip through transient states.
+    const interfaceSaved = interfacePreference.reset({ uiMode: activeUiMode, locale: activeLocale })
     const sketchLayerSaved = sketchLayerPreference.reset()
     const sketchGridSaved = resetSketchGridDefaults()
     const guidesLockedSaved = guidesLockedPreference.reset()
@@ -355,7 +364,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     const presetsSaved = exportPresetsPreference.reset()
     const wheelSaved = setWheel(false)
     setKeyboardReset(value => value + 1)
-    setMessage(memorySaved && petSaved && interfaceSaved && sketchLayerSaved && sketchGridSaved && guidesLockedSaved && previewSaved && dataResetSaved && labResetSaved && canvasSaved && keyboardSaved && nudgeSaved && presetsSaved && wheelSaved ? 'defaultsRestored' : 'defaultsTemporary')
+    setMessage(savingSaved && memorySaved && petSaved && interfaceSaved && sketchLayerSaved && sketchGridSaved && guidesLockedSaved && previewSaved && dataResetSaved && labResetSaved && canvasSaved && keyboardSaved && nudgeSaved && presetsSaved && wheelSaved ? 'defaultsRestored' : 'defaultsTemporary')
   }
 
   return createPortal(<div ref={backdrop} className="settings-backdrop"
@@ -378,7 +387,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
         }
       }}>
       <header className="settings-header">
-        <div><h2 id={`${id}-title`}>{text.settingsTitle}</h2><p id={`${id}-scope`}>{text.settingsScope}</p></div>
+        <div><h2 id={`${id}-title`}>{text.settingsTitle}</h2><p id={`${id}-scope`}>{section === 'labs' ? sketchCopy.labsScope : text.settingsScope}</p></div>
         <button ref={closeButton} type="button" aria-label={text.closeSettings} disabled={busy} onClick={dismiss}>×</button>
       </header>
       <div className="settings-layout">
@@ -740,16 +749,13 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <h3>{text.dataTab}</h3>
               <p className="settings-help">{text.dataSettingsHelp}</p>
               <div className="settings-btn-row" data-testid="sketch-data-settings-actions">
-                <input
+                <HostFileInput
                   ref={dataFileInput}
-                  type="file"
                   data-testid="sketch-data-settings-file-input"
                   accept=".json,.txt,application/json,text/plain"
                   multiple
                   hidden
-                  onChange={async event => {
-                    const files = event.currentTarget.files ? Array.from(event.currentTarget.files) : []
-                    event.currentTarget.value = ''
+                  onFiles={async files => {
                     if (!files.length) return
                     setDataError('')
                     setDataStatus('')
@@ -766,16 +772,13 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                     }
                   }}
                 />
-                <input
+                <HostFileInput
                   ref={dataImagesInput}
-                  type="file"
                   data-testid="sketch-data-settings-images-input"
                   accept="image/png,image/jpeg,image/webp"
                   multiple
                   hidden
-                  onChange={async event => {
-                    const files = event.currentTarget.files ? Array.from(event.currentTarget.files) : []
-                    event.currentTarget.value = ''
+                  onFiles={async files => {
                     if (!files.length) return
                     setDataError('')
                     setDataStatus('')
@@ -788,16 +791,14 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                     }
                   }}
                 />
-                <input
+                <HostFileInput
                   ref={dataDirInput}
-                  type="file"
                   data-testid="sketch-data-settings-dir-input"
                   accept="image/png,image/jpeg,image/webp"
                   multiple
+                  directory
                   hidden
-                  onChange={async event => {
-                    const files = event.currentTarget.files ? Array.from(event.currentTarget.files) : []
-                    event.currentTarget.value = ''
+                  onFiles={async files => {
                     if (!files.length) return
                     setDataError('')
                     setDataStatus('')
@@ -867,12 +868,21 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
           </section>}
           {uiMode === 'sketch' && <section role="tabpanel" id={`${id}-panel-labs`} aria-labelledby={`${id}-tab-labs`} hidden={section !== 'labs'} data-testid="sketch-labs-settings-panel">
             {(() => {
-              const env = import.meta.env as Record<string, unknown>
               const hostRenderPolicy = desktopBridge()?.renderPolicy
               const hostHdr = hostHdrDisplay(hostRenderPolicy)
-              const buildHdr = isOptInFlagEnabled(env, 'VITE_DESIGN_HDR')
-              const buildMips = env.VITE_DESIGN_MIPS === '1' || env.VITE_DESIGN_MIPS === '0'
-              const buildAtlas = env.VITE_DESIGN_IMAGE_ATLAS === '1' || env.VITE_DESIGN_IMAGE_ATLAS === '0'
+              const buildHdrValue = buildRenderFlagValue('VITE_DESIGN_HDR')
+              const buildHdr = buildHdrValue === '1'
+              const buildMipsValue = buildRenderFlagValue('VITE_DESIGN_MIPS')
+              const buildMips = buildMipsValue === '1' || buildMipsValue === '0'
+              const buildAtlasValue = buildRenderFlagValue('VITE_DESIGN_IMAGE_ATLAS')
+              const buildAtlas = buildAtlasValue === '1' || buildAtlasValue === '0'
+              const rustKernelFlags = hostRenderPolicy?.rustKernelFlags
+                ?? (hostRenderPolicy as { hostRenderFlags?: unknown } | undefined)?.hostRenderFlags
+              const rustFlagEnabled = (name: string) => Array.isArray(rustKernelFlags)
+                ? rustKernelFlags.includes(name)
+                : !!rustKernelFlags && typeof rustKernelFlags === 'object' &&
+                  (rustKernelFlags as Record<string, unknown>)[name] === true
+              const labEffectiveHdr = hostHdr !== undefined ? hostHdr : (buildHdr || labToggles['forma.render.hdr'])
               const localLabItems: {
                 key: LocalLabStorageKey
                 testId: string
@@ -888,7 +898,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   title: sketchCopy.hdrTitle,
                   help: sketchCopy.hdrHelp,
                   locked: hostHdr !== undefined || buildHdr,
-                  effective: hostHdr !== undefined ? hostHdr : (buildHdr || labToggles['forma.render.hdr']),
+                  effective: labEffectiveHdr,
                   sourceNote: hostHdr !== undefined ? sketchCopy.hdrLockedHost : buildHdr ? sketchCopy.hdrLockedBuild : '',
                 },
                 {
@@ -897,7 +907,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   title: sketchCopy.mipsTitle,
                   help: sketchCopy.mipsHelp,
                   locked: buildMips,
-                  effective: buildMips ? env.VITE_DESIGN_MIPS === '1' : labToggles['forma.render.mips'],
+                  effective: buildMips ? buildMipsValue === '1' : labToggles['forma.render.mips'],
                   sourceNote: buildMips ? sketchCopy.mipsLockedBuild : '',
                 },
                 {
@@ -906,7 +916,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   title: sketchCopy.atlasTitle,
                   help: sketchCopy.atlasHelp,
                   locked: buildAtlas,
-                  effective: buildAtlas ? env.VITE_DESIGN_IMAGE_ATLAS === '1' : labToggles['forma.render.atlas'],
+                  effective: buildAtlas ? buildAtlasValue === '1' : labToggles['forma.render.atlas'],
                   sourceNote: buildAtlas ? sketchCopy.atlasLockedBuild : '',
                 },
               ]
@@ -928,6 +938,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                           onChange={event => {
                             const next = event.currentTarget.checked
                             const saved = writeLocalLabFlag(item.key, next)
+                            setMessage('')
                             setLabToggles(prev => ({ ...prev, [item.key]: next }))
                             setLabStatus(saved ? sketchCopy.labSaved : sketchCopy.labUnsaved)
                           }}
@@ -953,14 +964,20 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   />
                   <ul className="sketch-labs-flag-list" data-testid="sketch-labs-flag-list">
                     {optInFlags.map(flag => {
-                      const active = isOptInFlagEnabled(env, flag)
+                      const buildActive = isOptInFlagEnabled({ [flag]: buildRenderFlagValue(flag) }, flag)
+                      const active = flag === 'VITE_DESIGN_HDR' ? labEffectiveHdr : buildActive
+                      const label = active
+                        ? flag === 'VITE_DESIGN_HDR' && hostHdr === undefined && !buildHdr
+                          ? sketchCopy.flagEnabledLocal
+                          : sketchCopy.flagEnabledHost
+                        : sketchCopy.flagOffDefault
                       return <li key={flag} data-flag={flag} data-enabled={active ? 'true' : 'false'}>
                         <code>{flag}</code>
-                        <span className="dialog-badge">{active ? sketchCopy.flagEnabledHost : sketchCopy.flagOffDefault}</span>
+                        <span className="dialog-badge">{label}</span>
                       </li>
                     })}
                     {rustFlags.map(flag => {
-                      const active = env[flag] === '1'
+                      const active = rustFlagEnabled(flag)
                       return <li key={flag} data-flag={flag} data-enabled={active ? 'true' : 'false'}>
                         <code>{flag}</code>
                         <span className="dialog-badge">{active ? sketchCopy.flagEnabledHost : sketchCopy.flagOffDefault}</span>
@@ -978,6 +995,47 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
           </section>
           <section role="tabpanel" id={`${id}-panel-saving`} aria-labelledby={`${id}-tab-saving`} hidden={section !== 'saving'}>
             {workspaceControls}
+            <div className="settings-card">
+              <h3>{locale === 'en' ? 'Autosave and recovery retention' : '自动保存与恢复保留'}</h3>
+              <div className="settings-select-row">
+                <label htmlFor={`${id}-autosave-interval`}>{locale === 'en' ? 'Autosave interval (seconds)' : '自动保存间隔（秒）'}</label>
+                <input
+                  id={`${id}-autosave-interval`}
+                  data-testid="autosave-interval-seconds"
+                  type="number"
+                  min={AUTOSAVE_INTERVAL_MIN_MS / 1000}
+                  max={AUTOSAVE_INTERVAL_MAX_MS / 1000}
+                  step={1}
+                  value={savingPreferences.autosaveIdleMs / 1000}
+                  onChange={event => {
+                    const seconds = Number(event.currentTarget.value)
+                    if (!Number.isFinite(seconds)) return
+                    setMessage('')
+                    savingPreference.set({ autosaveIdleMs: seconds * 1000 })
+                  }}
+                />
+              </div>
+              <p className="settings-help">{locale === 'en' ? 'Delay after the last accepted edit before autosave starts.' : '最后一次编辑提交后延迟多久开始自动保存。'}</p>
+              <div className="settings-select-row">
+                <label htmlFor={`${id}-recovery-retention`}>{locale === 'en' ? 'Recovery snapshots retained' : '保留的恢复快照数量'}</label>
+                <input
+                  id={`${id}-recovery-retention`}
+                  data-testid="recovery-retention-limit"
+                  type="number"
+                  min={RECOVERY_LIMIT_MIN}
+                  max={RECOVERY_LIMIT_MAX}
+                  step={1}
+                  value={savingPreferences.recoveryLimit}
+                  onChange={event => {
+                    const limit = Number(event.currentTarget.value)
+                    if (!Number.isFinite(limit)) return
+                    setMessage('')
+                    savingPreference.set({ recoveryLimit: limit })
+                  }}
+                />
+              </div>
+              <p className="settings-help">{locale === 'en' ? 'Older recovery snapshots remain available until this limit is reached.' : '恢复快照达到该数量后，需要先恢复或舍弃旧快照才能继续写入。'}</p>
+            </div>
             <div className="settings-card">
               <h3>{text.savingMode}</h3>
               {desktop ? <p>{text.savingDesktop}</p> : <p>{text.savingWeb}</p>}
@@ -1001,7 +1059,10 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
       </div>
       <footer className="settings-footer">
         <div className="settings-status" role="status" aria-live="polite">
-          {message ? text[message] : ((persistence === 'session-only' || nudgePersistence === 'session-only' || memoryPersistence === 'session-only' || !interfacePersistence || sketchPersistence === 'session-only' || wheelTemporary) ? text.preferencesTemporary : text.preferencesImmediate)}
+          {(() => {
+            const base = message ? text[message] : ((persistence === 'session-only' || nudgePersistence === 'session-only' || memoryPersistence === 'session-only' || !interfacePersistence || sketchPersistence === 'session-only' || wheelTemporary) ? text.preferencesTemporary : section === 'labs' ? sketchCopy.labReloadNote : text.preferencesImmediate)
+            return section === 'labs' && message ? `${base} ${sketchCopy.labReloadNote}` : base
+          })()}
         </div>
         <div className="settings-actions"><button type="button" className="secondary" disabled={busy} onClick={restoreDefaults}>{text.restoreDefaults}</button><button type="button" className="primary" disabled={busy} onClick={dismiss}>{text.done}</button></div>
       </footer>

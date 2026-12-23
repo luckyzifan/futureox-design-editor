@@ -71,6 +71,23 @@ test('a tall artboard that fits on screen still refines when its base thumbnail 
     images:new Map([[0,pngHeader(28,176)]]),finished:true,rendered:1}
   expect(visibleMaterialDetail(view,{x:600,y:40,zoom:0.066},1440,900,2,'S7')).toEqual([0])
 })
+test('dense pages request a native tile even for a one-pixel density deficit alongside a larger one', () => {
+  const items = Array.from({ length: 43 }, (_, i) => {
+    const box = { x: (i % 8) * 120, y: Math.floor(i / 8) * 120, width: 200, height: 200 }
+    return { ...source.items[0], key: 'detail-' + i, id: 'm' + i, source: box, placed: box }
+  })
+  const images = new Map(items.map((_, i) => [i, pngHeader(i === 0 ? 50 : i === 36 ? 99 : 100, i === 0 ? 50 : i === 36 ? 99 : 100)]))
+  const opening = { ...source, items, images, finished: true }
+  const view = { x: 0, y: 0, zoom: 0.5 }
+  const keys = new Set([items[0].key])
+  expect(viewportMaterialsMeetScreenDensity(opening, view, 1000, 800, 1, undefined, keys, items)).toBe(false)
+  const needed = visibleMaterialDetail(opening, view, 1000, 800, 1)
+  expect(needed).toContain(36)
+  expect(needed.length).toBeLessThanOrEqual(32)
+  for (const i of needed) keys.add(items[i].key)
+  expect(viewportMaterialsMeetScreenDensity(opening, view, 1000, 800, 1, undefined, keys, items)).toBe(true)
+})
+
 test('dense pages (>32 visible boards) prioritize missing and under-sampled boards up to 32',()=>{
   const dense=Array.from({length:48},(_,i)=>{
     const big=i<5

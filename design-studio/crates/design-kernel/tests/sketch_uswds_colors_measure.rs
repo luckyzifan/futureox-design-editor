@@ -43,6 +43,7 @@ fn resource(family: &str, bytes: &[u8]) -> FontResource {
             .into(),
         index: 0,
         postscript: Some(family.into()),
+        style: None,
     }
 }
 
@@ -190,9 +191,8 @@ fn fixed_line_box_baseline_matches_sketch_text_preview_and_keeps_fractional_x() 
 
 #[test]
 fn sketch_fixed_paragraphs_share_a_baseline_with_variable_heights_and_blank_lines() {
-    let source = include_bytes!(
-        "../../../../testing/fixtures/regression/sketch-text-layout-flow.sketch"
-    );
+    let source =
+        include_bytes!("../../../../testing/fixtures/regression/sketch-text-layout-flow.sketch");
     let doc = import_sketch_report(source).unwrap().document;
     let fonts = Fonts::new().with_resources(&doc.fonts).unwrap();
     let node = doc
@@ -285,61 +285,96 @@ fn native_uniform_indigo_run_matches_its_quartz_quarter_pixel_mask() {
     // 64ae57e92d8500e003334f5cdaeab37089af5d43e1f8825e180ae34eafbfe995.
     // The independent image is PDF page 23, rasterized once at 72 DPI.
     let layer = serde_json::from_str(include_str!("uswds-indigo-30v-native-layer.json")).unwrap();
-    let archive = archive_with_fonts(layer, vec![json!({
-        "_class":"fontReference", "fontFamilyName":"Public Sans", "postscriptNames":["PublicSans-Bold"],
-        "fontData":{"_class":"MSJSONOriginalDataReference","_ref_class":"MSFontData",
-            "data":{"_data":base64::engine::general_purpose::STANDARD.encode(BOLD)},
-            "sha1":{"_data":base64::engine::general_purpose::STANDARD.encode(sha1::Sha1::digest(BOLD))}}
-    })]);
+    let archive = archive_with_fonts(
+        layer,
+        vec![json!({
+            "_class":"fontReference", "fontFamilyName":"Public Sans", "postscriptNames":["PublicSans-Bold"],
+            "fontData":{"_class":"MSJSONOriginalDataReference","_ref_class":"MSFontData",
+                "data":{"_data":base64::engine::general_purpose::STANDARD.encode(BOLD)},
+                "sha1":{"_data":base64::engine::general_purpose::STANDARD.encode(sha1::Sha1::digest(BOLD))}}
+        })],
+    );
     let document = import_sketch_report(&archive).unwrap().document;
     let node = &document.nodes["6395B63A-41C0-42D1-A17B-706803E4A7A1"];
     assert_eq!(node.text_style.as_ref().unwrap().font_id, "PublicSans-Bold");
     assert_eq!(node.text_runs[0].color.as_deref(), Some("#2e2e2e"));
     assert_eq!([node.width, node.height], [61., 12.]);
-    assert!(node.effects.iter().any(|effect| effect.kind == "color-controls" && effect.visible
-        && effect.color_controls.is_some_and(|controls| controls.is_identity())));
+    assert!(node.effects.iter().any(|effect| {
+        effect.kind == "color-controls"
+            && effect.visible
+            && effect
+                .color_controls
+                .is_some_and(|controls| controls.is_identity())
+    }));
     let mut engine = Engine::new();
-    engine.load_document(&serde_json::to_string(&document).unwrap()).unwrap();
+    engine
+        .load_document(&serde_json::to_string(&document).unwrap())
+        .unwrap();
     let options = serde_json::from_value(json!({
         "pageId": "p", "width": 61, "height": 12, "view": {"x": 0, "y": -288, "zoom": 1},
         "rasterProfile": "analytic"
-    })).unwrap();
+    }))
+    .unwrap();
     let rgba = engine.render(&options).unwrap();
     let reference = image::load_from_memory(INDIGO_PREVIEW).unwrap().to_rgba8();
     assert_eq!(reference.dimensions(), (61, 12));
-    let different = rgba.chunks_exact(4).zip(reference.as_raw().chunks_exact(4))
-        .filter(|(actual, expected)| actual != expected).count();
+    let different = rgba
+        .chunks_exact(4)
+        .zip(reference.as_raw().chunks_exact(4))
+        .filter(|(actual, expected)| actual != expected)
+        .count();
     assert_eq!(different, 0, "source Indigo text has shifted mask pixels");
 }
 
 #[test]
 fn a_visible_color_adjustment_keeps_the_existing_outline_path_for_sketch_text() {
-    let mut layer: Value = serde_json::from_str(include_str!("uswds-50v-native-layer.json")).unwrap();
+    let mut layer: Value =
+        serde_json::from_str(include_str!("uswds-50v-native-layer.json")).unwrap();
     layer["style"]["colorControls"]["brightness"] = json!(0.2);
-    let mut doc = import_sketch_report(&archive_with_fonts(layer, uswds_faces())).unwrap().document;
+    let mut doc = import_sketch_report(&archive_with_fonts(layer, uswds_faces()))
+        .unwrap()
+        .document;
     let id = "9B93E834-A0B6-4B09-8383-3AE45E4D959C";
-    let adjustment = doc.nodes[id].effects.iter().find(|effect| effect.kind == "color-controls").unwrap();
+    let adjustment = doc.nodes[id]
+        .effects
+        .iter()
+        .find(|effect| effect.kind == "color-controls")
+        .unwrap();
     assert!(adjustment.visible && !adjustment.color_controls.unwrap().is_identity());
     let options: RenderOptions = serde_json::from_value(json!({
         "pageId": "p", "width": 22, "height": 12, "view": {"x": -453, "y": -113, "zoom": 1},
         "rasterProfile": "analytic"
-    })).unwrap();
+    }))
+    .unwrap();
     let mut engine = Engine::new();
-    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
     let adjusted = engine.render(&options).unwrap();
     let neutral = image::load_from_memory(PREVIEW).unwrap().to_rgba8();
     assert_ne!(adjusted.as_slice(), neutral.as_raw());
 
     // A disabled blur leaves every pixel unchanged and independently forces the
     // established outline path used for text with non-neutral effects.
-    doc.nodes.get_mut(id).unwrap().effects.push(serde_json::from_value(json!({
-        "kind": "gaussian-blur", "radius": 2, "color": "#000000", "visible": false
-    })).unwrap());
-    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    doc.nodes.get_mut(id).unwrap().effects.push(
+        serde_json::from_value(json!({
+            "kind": "gaussian-blur", "radius": 2, "color": "#000000", "visible": false
+        }))
+        .unwrap(),
+    );
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
     assert_eq!(engine.render(&options).unwrap(), adjusted);
 }
 
-fn render_imported_crop(layer: Value, width: u32, height: u32, view_x: f64, view_y: f64) -> (image::RgbaImage, String) {
+fn render_imported_crop(
+    layer: Value,
+    width: u32,
+    height: u32,
+    view_x: f64,
+    view_y: f64,
+) -> (image::RgbaImage, String) {
     let document = import_sketch_report(&archive_with_fonts(layer, uswds_faces()))
         .unwrap()
         .document;
@@ -690,9 +725,16 @@ fn fifty_v_crop_moves_closer_to_the_sketch_preview_without_raising_the_threshold
             // The FreeType mask is covered at its own byte, so this crop
             // matches Poppler's raster. The reference has no fully opaque
             // core; its darkest pixel is the match.
-            assert_eq!((over0, over1, over2, max), (0, 0, 0, 0), "analytic 50v crop");
+            assert_eq!(
+                (over0, over1, over2, max),
+                (0, 0, 0, 0),
+                "analytic 50v crop"
+            );
         } else {
-            assert_eq!(over0, 127, "figma delta>0 pixels {over0}, main was {previous}");
+            assert_eq!(
+                over0, 127,
+                "figma delta>0 pixels {over0}, main was {previous}"
+            );
             assert_eq!(darkest, [46, 46, 46, 255], "{name} text core color changed");
         }
     }
@@ -1248,7 +1290,11 @@ fn poppler_preview_pixel_sweep() {
         hist[4],
         by_tx[0],
         by_tx[1],
-        pages.iter().take(15).map(|p| p.2.as_str()).collect::<Vec<_>>()
+        pages
+            .iter()
+            .take(15)
+            .map(|p| p.2.as_str())
+            .collect::<Vec<_>>()
     );
     assert!(
         hot.is_empty(),

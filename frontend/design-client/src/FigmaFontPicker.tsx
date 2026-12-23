@@ -9,6 +9,7 @@ import {
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
+import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
 import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { desktopBridge } from './desktop'
@@ -1084,16 +1085,13 @@ export function FigmaFontPicker({
           <span className="figma-font-import-plus" aria-hidden="true">＋</span>
           <span className="figma-font-import-label">{tr('导入字体文件 (.ttf / .otf / .ttc，可多选)')}</span>
         </button>
-        <input
+        <HostFileInput
           ref={fileInputRef}
-          type="file"
           multiple
           accept={FONT_IMPORT_ACCEPT}
           hidden
           data-testid="figma-font-batch-file-input"
-          onChange={async (e) => {
-            const files = e.currentTarget.files ? Array.from(e.currentTarget.files) : []
-            e.currentTarget.value = ''
+          onFiles={async (files) => {
             if (files.length === 0 || busy) return
             cancelCatalog()
             setBusy(true)

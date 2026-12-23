@@ -98,3 +98,50 @@ test('constraint clicks match the Figma diagram, including shift for both edges'
   expect(nextConstraint('scale', 'start', false)).toBe('start')
   expect(nextConstraint('center', 'center', false)).toBe('center')
 })
+
+test('#5406 shift-snap under a mirrored parent lands the local angle on a 15° step', () => {
+  const parent = node('frame', 0, 0, 400, 300)
+  parent.transform = [-1, 0, 0, 1, 400, 0]
+  const child = node('rectangle', 40, 50, 80, 40)
+  const worldStart = multiply(parent.transform, child.transform)
+  const center = apply(worldStart, { x: 40, y: 20 })
+  const delta = around(center, rotate(10))
+  const localBefore = multiply(inverse(parent.transform), multiply(delta, worldStart))
+  expect(figmaRotationDegrees(localBefore)).toBeCloseTo(-10, 6)
+  const snapped = snapRotationDelta(parent.transform, worldStart, delta, center)
+  const localAfter = multiply(inverse(parent.transform), multiply(snapped, worldStart))
+  expect(figmaRotationDegrees(localAfter)).toBeCloseTo(-15, 6)
+  expect(apply(multiply(snapped, worldStart), { x: 40, y: 20 }).x).toBeCloseTo(center.x, 6)
+  expect(apply(multiply(snapped, worldStart), { x: 40, y: 20 }).y).toBeCloseTo(center.y, 6)
+})
+
+test('#5406 Rotate 90° uses the rotated layer rotation-frame center, not the world AABB center', async () => {
+  const doc = blank('Rotate 90 pivot')
+  const triangle = node('vector', 100, 100, 100, 100)
+  triangle.vectorGeometry = {
+    fillRule: 'nonzero', fill: [
+      { move: [0, 0] }, { line: [100, 0] }, { line: [0, 100] }, 'close',
+    ],
+  }
+  triangle.transform = around({ x: 100, y: 100 }, rotate(30))
+  doc.nodes[triangle.id] = triangle
+  doc.pages[0].children = [triangle.id]
+  const editor = new Editor(doc)
+  try {
+    editor.select([triangle.id])
+    const { selectionPivotWorld, selectionRotationCenterWorld, selectionRotationFrame } = await import('./selection-pivot')
+    const frame = selectionRotationFrame(editor.state.doc, editor.state.page, [triangle.id], editor.parentMap())
+    const expected = selectionRotationCenterWorld(editor)!
+    expect(selectionPivotWorld(editor)).toBeNull()
+    const boundsCenter = editor.selectionBounds()
+    const aabbCenter = { x: boundsCenter.x + boundsCenter.width / 2, y: boundsCenter.y + boundsCenter.height / 2 }
+    expect(Math.hypot(expected.x - aabbCenter.x, expected.y - aabbCenter.y)).toBeGreaterThan(1)
+    expect(frame.box.width).toBeCloseTo(100, 6)
+    const beforeCenter = apply(triangle.transform, { x: 50, y: 50 })
+    const { dispatchEditorCommand } = await import('./editor-commands')
+    await dispatchEditorCommand(editor, 'rotate-90-right')
+    const after = editor.state.doc.nodes[triangle.id]
+    expect(apply(after.transform, { x: 50, y: 50 }).x).toBeCloseTo(beforeCenter.x, 6)
+    expect(apply(after.transform, { x: 50, y: 50 }).y).toBeCloseTo(beforeCenter.y, 6)
+  } finally { editor.dispose() }
+})

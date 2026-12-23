@@ -1,6 +1,6 @@
 import { MessageChannel, MessagePort as ThreadMessagePort, Worker } from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
-import { documentChildEnvironment, DOCUMENT_TRANSFER_BYTES, assertDocumentSerialization } from './document-capacity.mjs'
+import { documentChildEnvironment, DOCUMENT_BYTE_LIMIT, DOCUMENT_TRANSFER_BYTES, assertDocumentSerialization, jsonStringBytes } from './document-capacity.mjs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { createRenderDiagnostics, PREFIX } from './render-terminal-diagnostics.mjs'
@@ -102,6 +102,12 @@ export class NativePreparation {
     return Promise.reject(Error('Invalid preparation cancellation owner'))
   }
   const id=this.sequence+1
+  // A string root has no compactable fields. Avoid cloning a payload that
+  // cannot fit even with no envelope, preserving normal codec error replies.
+  if(request.method==='serialize'&&request.args.length===1&&typeof request.args[0]==='string'){
+   try{jsonStringBytes(request.args[0],DOCUMENT_BYTE_LIMIT)}
+   catch(error){this.sequence=id;return Promise.resolve({id,error:error.message})}
+  }
   const input=request.diagnostics
   const diagnostic=this.diagnostics.enabled&&input&&Number.isSafeInteger(input.originChannelId)&&input.originChannelId>=0&&input.originChannelId<=0xffffffffffff&&Number.isSafeInteger(input.requestId)&&input.requestId>=0&&Number.isSafeInteger(input.preparationId)&&input.preparationId>0
    ?{originChannelId:input.originChannelId,requestId:input.requestId,preparationId:input.preparationId}:undefined

@@ -3,7 +3,8 @@ import { utf8ByteLength } from '../../shared/encoding'
 import { PLUGIN_LIMITS } from './limits'
 import { boolean } from './value-guards'
 
-export type PluginCommand = { name: string; command: string; parameters?: PluginParameter[] }
+export type PluginCommand = { name: string; command: string; parameters?: PluginParameter[]; parameterOnly?: boolean }
+export type PluginRelaunchButton = { command: string; name: string; multipleSelection?: boolean }
 /** Figma launch contexts this host can provide. `codegen` renders the code section. */
 export type PluginLaunchMode = 'default' | 'inspect' | 'codegen'
 export type PluginEditorType = 'figma' | 'figjam' | 'dev' | 'slides' | 'buzz'
@@ -33,7 +34,10 @@ export type PluginCodegenPreference = (
     })
 ) & { includedLanguages?: string[] }
 /** One quick-action parameter declared by the manifest. The host has no prompt; values may come from a launcher. */
-export type PluginParameter = { name: string; key: string; description?: string; type: 'string' | 'boolean' }
+export type PluginParameter = {
+  name: string; key: string; description?: string; type: 'string' | 'boolean'
+  optional?: boolean; allowFreeform?: boolean
+}
 export type PluginManifest = {
   name: string
   id: string
@@ -50,6 +54,8 @@ export type PluginManifest = {
   codegenPreferences?: PluginCodegenPreference[]
   /** Quick-action parameters from the manifest, validated but not prompted. */
   parameters: PluginParameter[]
+  parameterOnly?: boolean
+  relaunchButtons?: PluginRelaunchButton[]
   commands: PluginCommand[]
   /** True when the manifest asked for domains other than none. Fetch is limited to these origins. */
   networkIgnored: boolean
@@ -120,8 +126,8 @@ function defaultUiAssetPath(value: unknown): string {
 /** A manifest main entry: built JavaScript, or TypeScript the desktop host can strip. */
 export function pluginEntryPath(value: unknown): string {
   const path = pluginRelativeFile(value)
-  if (!/\.(?:m?js|tsx?)$/.test(path))
-    throw new PluginApiError('invalid_manifest', 'Plugin main must end with .js, .mjs, .ts, or .tsx')
+  if (!/\.(?:[cm]?js|tsx?)$/.test(path))
+    throw new PluginApiError('invalid_manifest', 'Plugin main must end with .js, .mjs, .ts, or .tsx (or .cjs)')
   return path
 }
 
@@ -131,7 +137,7 @@ function entryKind(path: string): EntryKind {
 }
 function stemOf(path: string): string {
   const base = path.slice(path.lastIndexOf('/') + 1)
-  return base.replace(/\.(?:m?js|tsx?)$/, '')
+  return base.replace(/\.(?:[cm]?js|tsx?)$/, '')
 }
 function dirOf(path: string): string {
   const index = path.lastIndexOf('/')
@@ -210,6 +216,7 @@ function menuCommands(value: unknown, into: PluginCommand[], depth: number) {
         name: text(entry.name, 'menu name', 80),
         command: text(entry.command, 'command', 80),
         ...(entry.parameters === undefined ? {} : { parameters: parameterList(entry.parameters) }),
+        ...(entry.parameterOnly === undefined ? {} : { parameterOnly: boolean(entry.parameterOnly, 'menu parameterOnly') }),
       })
     }
     if (into.length > 40) throw new PluginApiError('invalid_manifest', 'menu can list at most 40 commands')
@@ -340,8 +347,47 @@ function parameterList(value: unknown): PluginParameter[] {
     const type = entry.type === undefined ? 'string' : entry.type
     if (type !== 'string' && type !== 'boolean')
       throw new PluginApiError('invalid_manifest', 'parameter type must be string or boolean')
-    return { name, key, ...(description === undefined ? {} : { description }), type }
+    const optional = entry.optional === undefined ? undefined : boolean(entry.optional, 'parameter optional')
+    const allowFreeform = entry.allowFreeform === undefined ? undefined : boolean(entry.allowFreeform, 'parameter allowFreeform')
+    return {
+      name, key,
+      ...(description === undefined ? {} : { description }),
+      type,
+      ...(optional === undefined ? {} : { optional }),
+      ...(allowFreeform === undefined ? {} : { allowFreeform }),
+    }
   })
+}
+
+function relaunchButtonList(value: unknown): PluginRelaunchButton[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length > 64)
+    throw new PluginApiError('invalid_manifest', 'relaunchButtons must be an array of at most 64 entries')
+  return value.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item))
+      throw new PluginApiError('invalid_manifest', 'relaunchButtons entries must be objects')
+    const entry = item as Record<string, unknown>
+    const command = text(entry.command, 'relaunchButtons command', 80)
+    const name = text(entry.name, 'relaunchButtons name', 80)
+    const multipleSelection = entry.multipleSelection === undefined
+      ? undefined
+      : boolean(entry.multipleSelection, 'relaunchButtons multipleSelection')
+    return { command, name, ...(multipleSelection === undefined ? {} : { multipleSelection }) }
+  })
+}
+
+function localArchiveManifestId(record: Record<string, unknown>): string {
+  const source = JSON.stringify(record)
+  const hashes: string[] = []
+  for (const seed of [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35]) {
+    let hash = seed >>> 0
+    for (let index = 0; index < source.length; index++) {
+      hash ^= source.charCodeAt(index)
+      hash = Math.imul(hash, 0x01000193) >>> 0
+    }
+    hashes.push(hash.toString(16).padStart(8, '0'))
+  }
+  return `local.plugin:${hashes.join('')}`
 }
 
 function namedUiFiles(value: unknown) {
@@ -361,8 +407,10 @@ export function parsePluginManifest(value: unknown, { desktopFolder = false, all
     throw new PluginApiError('invalid_manifest', 'manifest.json must be an object')
   const record = value as Record<string, unknown>
   const name = text(record.name, 'name', 80)
-  const id = typeof record.id === 'number' && Number.isSafeInteger(record.id) && record.id > 0
-    ? String(record.id) : text(record.id, 'id', 128)
+  const id = record.id === undefined || record.id === null || record.id === ''
+    ? localArchiveManifestId(record)
+    : typeof record.id === 'number' && Number.isSafeInteger(record.id) && record.id > 0
+      ? String(record.id) : text(record.id, 'id', 128)
   if (id.startsWith(LOCAL_FOLDER_ID_PREFIX) && (!desktopFolder || !/^[0-9a-f]{64}$/.test(id.slice(LOCAL_FOLDER_ID_PREFIX.length))))
     throw new PluginApiError('invalid_manifest', 'This plugin id is reserved for an installed local folder')
   if (record.api !== '1.0.0') throw new PluginApiError('invalid_manifest', 'api must be "1.0.0"')
@@ -374,6 +422,8 @@ export function parsePluginManifest(value: unknown, { desktopFolder = false, all
   const codegenLanguages = codegenLanguageList(record.codegenLanguages, capabilities)
   const codegenPreferences = codegenPreferenceList(record.codegenPreferences, codegenLanguages)
   const parameters = parameterList(record.parameters)
+  const parameterOnly = record.parameterOnly === undefined ? undefined : boolean(record.parameterOnly, 'parameterOnly')
+  const relaunchButtons = relaunchButtonList(record.relaunchButtons)
   if (record.documentAccess !== undefined && typeof record.documentAccess !== 'string')
     throw new PluginApiError('invalid_manifest', 'documentAccess must be a string. The open document is already local.')
   let networkDomains: string[] = []
@@ -403,6 +453,8 @@ export function parsePluginManifest(value: unknown, { desktopFolder = false, all
   menuCommands(record.menu, commands, 0)
   return {
     name, id, api: '1.0.0', main, ui, ...(uiFiles ? { uiFiles } : {}), editorType, capabilities, codegenLanguages, parameters, commands,
+    ...(parameterOnly === undefined ? {} : { parameterOnly }),
+    ...(relaunchButtons ? { relaunchButtons } : {}),
     ...(codegenPreferences ? { codegenPreferences } : {}),
     networkIgnored, networkDomains, permissionsIgnored,
     ...(uiNetworkDomains.length ? { uiNetworkDomains } : {}),

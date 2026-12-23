@@ -1,4 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
 import { useEditorPanelSlice } from './editor-selectors'
 import { Crop, Frame, PenTool, Play, Plus, Gem, Shapes, PencilRuler, Paintbrush, TextCursor, Type, RotateCw, Scissors, Sparkles, ZoomIn, Database, MoreHorizontal } from 'lucide-react'
@@ -18,12 +19,12 @@ import { canvasMenuItems, lockedSelectionIds, sketchSelectionCommands } from './
 import { activateTool } from './tool-activation'
 import { canvasPhrase, canvasText } from './canvas-interface-messages'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
-import { formatShortcutCombo, shortcutLabel, shortcutPlatform, toolAriaShortcut, toolShortcutLabel } from './shortcut-profiles'
+import { shortcutLabel, shortcutPlatform, toolAriaShortcut, toolShortcutLabel } from './shortcut-profiles'
 import { commandSearchText } from './command-search-copy'
 import { requestCommandSearch } from './command-search-session'
 import { desktopBridge } from './desktop'
 import { useInterfacePreferences } from './interface-preference'
-import { useShortcutProfile } from './shortcut-preference'
+import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { localizedToolLabel } from './tool-registry'
 import { RASTER_FILE_ACCEPT, rasterMimeFromName } from './image-import'
 import { pickedFilesToFiles } from './host-picked-files'
@@ -95,7 +96,14 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
 }) {
   const { locale } = useInterfacePreferences(), text = canvasText[locale]
   const shortcutProfile = useShortcutProfile()
-  const menuShortcutContext = { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: 'sketch' as const }
+  const shortcutProfileMode = useShortcutProfileMode()
+  const menuShortcutContext = {
+    profile: shortcutProfile,
+    platform: shortcutPlatform(),
+    desktop: !!desktopBridge(),
+    uiMode: 'sketch' as const,
+    profileExplicit: shortcutProfileMode !== 'follow-layout',
+  }
   const agentDockOpen = useSyncExternalStore(subscribeAgentDock, () => getAgentDock().open, () => getAgentDock().open)
   const [open, setOpen] = useState<Menu | null>(null)
   const [toolbarMenu, setToolbarMenu] = useState<{ x: number; y: number } | null>(null)
@@ -287,6 +295,9 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     <span>{label('三角形', 'Triangle')}</span>
   </button>
   const placeImageKey = shortcutLabel('place-image', menuShortcutContext)
+  const commandSearchKey = shortcutLabel('open-command-search', menuShortcutContext)
+  const replaceTemplateKey = shortcutLabel('sketch-replace-with-component', menuShortcutContext)
+  const agentsKey = shortcutLabel('sketch-toggle-agents', menuShortcutContext)
   const insertMenuItems = sketchInsertTools
     .flatMap(id => id === 'rectangle' ? [menuTool(id), roundedRectItem]
       : id === 'ellipse' ? [menuTool(id), triangleItem]
@@ -303,7 +314,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   return <DesignToolbar className="sketch-window-tools" disabled={disabled}>
     <div className="tool-group">
       <button type="button" className="sketch-secondary-tool sketch-tier-1 command-search-trigger" aria-label={commandSearchText[locale].label}
-        data-tooltip={`${commandSearchText[locale].label} (${shortcutLabel('open-command-search', { profile: 'sketch-like', platform: shortcutPlatform() })})`} onClick={() => requestCommandSearch()}><Gem size={20} strokeWidth={1.7} fill="#ffc32d" color="#ae6500" /></button>
+        data-tooltip={`${commandSearchText[locale].label}${commandSearchKey ? ` (${commandSearchKey})` : ''}`} onClick={() => requestCommandSearch()}><Gem size={20} strokeWidth={1.7} fill="#ffc32d" color="#ae6500" /></button>
       {menu('insert', label('置入', 'Insert'), <Plus size={18} />, <>
         {insertMenuItems}
         {onInsertTextStyle && <button type="button" role="menuitem" tabIndex={-1}
@@ -323,8 +334,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
           onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data…')}</button>}
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onPresets() }}>{text.devicePresets}</button>
       </>, true, 'sketch-insert-tool')}
-      <input ref={imageInput} type="file" accept={RASTER_FILE_ACCEPT} multiple hidden onChange={event => {
-        const files = [...(event.target.files || [])]; event.target.value = ''
+      <HostFileInput ref={imageInput} accept={RASTER_FILE_ACCEPT} multiple hidden onFiles={files => {
         if (files.length) onImages(files)
       }} />
     </div>
@@ -364,7 +374,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {menuAction('zoom-100', label('实际大小', 'Actual Size'))}
       </>, true, 'sketch-tier-3')}
       {onReplaceTemplate && node?.kind === 'frame' && !node.graphic && <button type="button"
-        aria-label={replaceLabel} aria-haspopup="dialog" data-tooltip={`${replaceLabel} (${formatShortcutCombo('Mod+Alt+R', shortcutPlatform())})`}
+        aria-label={replaceLabel} aria-haspopup="dialog" data-tooltip={`${replaceLabel}${replaceTemplateKey ? ` (${replaceTemplateKey})` : ''}`}
         disabled={s.busy || frameSizePresetGate(s.doc, s.page, s.selection, editor.parentMap()) !== 'ready'}
         onClick={onReplaceTemplate}><Frame size={17} /></button>}
       {node && node.kind !== 'frame' && (() => {
@@ -409,7 +419,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
           data-testid="sketch-agents-toggle"
           aria-label={label('显示或隐藏代理', 'Show or Hide Agents')}
           aria-pressed={agentDockOpen}
-          data-tooltip={`${label('显示或隐藏代理', 'Show or Hide Agents')} (${shortcutLabel('sketch-toggle-agents', { profile: 'sketch-like', platform: shortcutPlatform(), uiMode: 'sketch' })})`}
+          data-tooltip={`${label('显示或隐藏代理', 'Show or Hide Agents')}${agentsKey ? ` (${agentsKey})` : ''}`}
           disabled={disabled}
           onClick={() => { setOpen(null); onToggleAgents() }}
         >

@@ -145,7 +145,7 @@ export function extractZipBounded(bytes: Uint8Array): Map<string, Uint8Array> {
     if (normalizedName.endsWith('/')) continue
     // Finder adds AppleDouble `._*` resource forks and `__MACOSX/` metadata.
     // They are binary sidecars, not plugin source.
-    if (normalizedName.startsWith('__MACOSX/') || normalizedName.split('/').some(part => part.startsWith('._')))
+    if (normalizedName.split('/').some(part => part === '__MACOSX' || part.startsWith('._')))
       continue
     if ((flags & 1) !== 0) {
       throw new PluginApiError('invalid_plugin', 'Encrypted plugin archives are not supported')

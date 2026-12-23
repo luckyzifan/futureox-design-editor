@@ -1,4 +1,5 @@
 import { Orbit, Scan, LayoutGrid, LibraryBig, List, Paintbrush, Plus, Search, SquarePen, Type } from 'lucide-react'
+import { HostFileInput } from './HostFileInput'
 import { reconcilePaintRowBindings } from './paint-row-clipboard'
 import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { formatAriaKeyShortcuts, formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
@@ -401,11 +402,10 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         })}
       </div>
       <div className="sketch-components-controls">
-        <input ref={libraryFileRef} hidden type="file" accept=".sketch,.fdlib,.fig,.fd"
+        <HostFileInput ref={libraryFileRef} hidden accept=".sketch,.fdlib,.fig,.fd"
           aria-label={tr('选择组件库文件')} data-testid="sketch-assets-library-input"
-          onChange={async event => {
-            const file = event.currentTarget.files?.[0]
-            event.currentTarget.value = ''
+          onFiles={async files => {
+            const file = files[0]
             if (!file || !activeEditor) return
             setLibraryBusy(true)
             try {

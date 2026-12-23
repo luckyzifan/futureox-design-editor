@@ -15,6 +15,7 @@ import { ReviewsPanel } from './ReviewsPanel'
 import { ShortcutReference } from './ShortcutReference'
 import { closeShortcutReference } from './shortcut-reference-session'
 import { interfacePreference } from './interface-preference'
+import { resetFigmaDevMode, setFigmaDevMode } from './figma-dev-mode'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -76,7 +77,7 @@ beforeEach(() => {
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
 })
 afterEach(async () => {
-  await act(async () => { closeShortcutReference(false); root.unmount() }); editor.dispose(); dom.window.close()
+  await act(async () => { resetFigmaDevMode(); closeShortcutReference(false); root.unmount() }); editor.dispose(); dom.window.close()
   vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
 })
 const host = () => mount.querySelector<HTMLElement>('[data-testid="canvas"]')!
@@ -177,8 +178,9 @@ for (const tool of ['comments', 'annotate'] as const) test(`set-tool-${tool}: ac
   const after = editor.state.doc; await act(async () => editor.undo()); expect(editor.state.doc).toEqual(before); expect(editor.canUndo).toBe(false)
   await act(async () => editor.redo()); expect(editor.state.doc).toEqual(after)
 })
-test('Figma Design Y activates annotation, preserves text editing and lists the shortcut', async () => {
+test('Figma Dev Mode Y activates annotation, preserves text editing and lists the shortcut', async () => {
   const n = node('rectangle', 100, 100, 200, 160); await render([n]); const before = editor.state.doc
+  await act(async () => setFigmaDevMode(true))
   await act(async () => { key('y'); for (let i = 0; i < 6; i++) await Promise.resolve() })
   expect(editor.state.tool).toBe('annotate'); expect(editor.state.doc).toBe(before)
   await act(async () => pointer('pointerdown', 140, 150)); await act(async () => pointer('pointerup', 140, 150))
@@ -232,6 +234,8 @@ test('set-tool-eyedropper: actual Canvas bounded published-pixel read applies co
   await act(async () => key('Escape')); unchanged(before)
   await act(async () => { await dispatchEditorCommand(editor, 'set-tool-eyedropper') })
   await act(async () => { pointer('pointerdown', 150, 150); for (let i = 0; i < 8; i++) await Promise.resolve() })
+  await act(async () => { pointer('pointerup', 150, 150) })
+  expect(editor.interactionActive).toBe(false)
   expect(editor.state.doc.nodes[n.id].fills[0].color).toBe('#123456')
   expect(editor.state.doc.nodes[n.id].transform).toEqual(before.nodes[n.id].transform)
   const after = editor.state.doc; await act(async () => editor.undo()); expect(editor.state.doc).toEqual(before); expect(editor.canUndo).toBe(false)

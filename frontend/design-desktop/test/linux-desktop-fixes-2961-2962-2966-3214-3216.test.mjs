@@ -233,17 +233,25 @@ test('#2961 & #2966: Linux app-owned file dialog replaces native GTK open/save d
     const dirRes = await listDialogDirectory(sub)
     assert.equal(dirRes.ok, true)
 
-    // 4. Non-Linux platform delegates directly to raw dialog
-    const macFacade = createLinuxDialogFacade({
-      dialog: rawDialog,
-      BrowserWindow: FakeBrowserWindow,
-      session,
-      ipcMain,
-      platform: 'darwin',
-      forceAppDialog: true,
-    })
-    await macFacade.showOpenDialog({})
-    assert.equal(nativeOpenCalls, 1)
+    // 4. macOS and Windows also use the app-owned dialog instead of OS-native panels
+    for (const platform of ['darwin', 'win32']) {
+      const appFacade = createLinuxDialogFacade({
+        dialog: rawDialog,
+        BrowserWindow: FakeBrowserWindow,
+        session,
+        ipcMain,
+        platform,
+        forceAppDialog: true,
+      })
+      const before = createdWindows.length
+      const pending = appFacade.showOpenDialog({ isDestroyed: () => false })
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(nativeOpenCalls, 0, `${platform} must not open the native dialog`)
+      assert.equal(createdWindows.length, before + 1, `${platform} should create an app-owned dialog window`)
+      assert.equal(createdWindows.at(-1).options.frame, false)
+      createdWindows.at(-1).emit('closed')
+      assert.deepEqual(await pending, { canceled: true, filePaths: [] })
+    }
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
@@ -329,7 +337,7 @@ test('#2961: isolated-session Blob downloads (.fig/.sketch) route through app-ow
 
 test('#2962 & #3399: Linux hides the OS native menu bar without Alt auto-hide reveal while keeping application-menu accelerators', async () => {
   const source = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
-  assert.match(source, /autoHideMenuBar:\s*process\.platform\s*===\s*'win32'/)
+  assert.match(source, /autoHideMenuBar:\s*false/)
   assert.match(source, /window\.setAutoHideMenuBar\?\.\(false\)/)
   assert.match(source, /window\.setMenuBarVisibility\?\.\(false\)/)
   assert.equal(/window\.setAutoHideMenuBar\?\.\(true\)/.test(source), false)

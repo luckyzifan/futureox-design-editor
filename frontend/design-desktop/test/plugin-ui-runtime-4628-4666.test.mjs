@@ -142,6 +142,8 @@ function loadPreloadInMockWindow({ readyState = 'loading', lang = 'en', onTimeou
     },
     onmessage: null,
     alert() { throw new Error('Native window.alert must not be called') },
+    confirm() { throw new Error('Native window.confirm must not be called') },
+    prompt() { throw new Error('Native window.prompt must not be called') },
     fetch: async (input, init) => {
       fetchCalls.push({ input, init })
       return new Response('blob-ok', { status: 200 })
@@ -812,6 +814,44 @@ test('#4780: hidden plugin UI preload flushes pending host messages when load ev
       'design-desktop:plugin-ui-message',
       { pluginMessage: { type: 'colors', colors: ['#112233'] } },
     ])
+  } finally {
+    env.restore()
+  }
+})
+
+
+test('#5436: plugin-ui-preload intercepts window.confirm/prompt with app-owned in-window modals and fails closed', async () => {
+  const env = loadPreloadInMockWindow({ readyState: 'loading', lang: 'en' })
+  try {
+    assert.equal(env.mockWindow.confirm('Apply this change?'), false)
+    assert.equal(env.mountedNodes.length, 1)
+    const confirmHost = env.mountedNodes[0]
+    assert.equal(confirmHost.getAttribute('data-futureox-plugin-alert'), '1')
+    assert.equal(confirmHost.getAttribute('data-futureox-plugin-dialog'), 'confirm')
+    const confirmCard = confirmHost._shadow.children[1].children[0]
+    assert.equal(confirmCard.getAttribute('role'), 'alertdialog')
+    assert.equal(confirmCard.children[0].textContent, 'Apply this change?')
+    const confirmActions = confirmCard.children[1]
+    assert.equal(confirmActions.children[0].textContent, 'Cancel')
+    assert.equal(confirmActions.children[1].textContent, 'OK')
+    assert.equal(confirmActions.children[0].focused, true)
+    confirmActions.children[1].click()
+    assert.equal(env.mountedNodes.length, 0)
+
+    assert.equal(env.mockWindow.prompt('Rename layer', 'Home'), null)
+    assert.equal(env.mountedNodes.length, 1)
+    const promptHost = env.mountedNodes[0]
+    assert.equal(promptHost.getAttribute('data-futureox-plugin-dialog'), 'prompt')
+    const promptCard = promptHost._shadow.children[1].children[0]
+    assert.equal(promptCard.getAttribute('role'), 'alertdialog')
+    assert.equal(promptCard.children[0].textContent, 'Rename layer')
+    assert.equal(promptCard.children[1].value, 'Home')
+    env.mockWindow.dispatchEvent('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} })
+    assert.equal(env.mountedNodes.length, 0)
+
+    // Text is bounded so a plugin cannot force unbounded DOM text.
+    env.mockWindow.confirm('x'.repeat(5000))
+    assert.equal(env.mountedNodes[0]._shadow.children[1].children[0].children[0].textContent.length, 2000)
   } finally {
     env.restore()
   }

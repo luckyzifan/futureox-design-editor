@@ -1,5 +1,5 @@
 import { isPluginParameterValue, type PluginParameterValue } from './parameter-values'
-import { newQuickJSWASMModuleFromVariant, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime, type QuickJSWASMModule } from 'quickjs-emscripten-core'
+import { DisposableResult, newQuickJSWASMModuleFromVariant, type ExecutePendingJobsResult, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime, type QuickJSWASMModule } from 'quickjs-emscripten-core'
 import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
 import { AutomationError } from '../../automation/types'
 import { bundleStorageScope, type PluginStorage, type PluginStorageRequest } from './client-storage'
@@ -26,6 +26,56 @@ let quickJsModule: Promise<QuickJSWASMModule> | null = null
 async function quickJs() {
   quickJsModule ??= newQuickJSWASMModuleFromVariant(RELEASE_SYNC)
   return quickJsModule
+}
+
+type RuntimePointer = Parameters<QuickJSContext['getMemory']>[0]
+type ValuePointer = Parameters<ReturnType<QuickJSContext['getMemory']>['heapValueHandle']>[0]
+type QuickJSRuntimeInternals = {
+  ffi: {
+    QTS_ExecutePendingJob(runtime: RuntimePointer, maxJobs: number, lastJobContext: number): ValuePointer
+    QTS_FreeValuePointerRuntime(runtime: RuntimePointer, value: ValuePointer): void
+  }
+  rt: { value: RuntimePointer }
+  module: { HEAPU8: Uint8Array }
+  memory: {
+    newMutablePointerArray(length: number): { value: { ptr: number }; alive: boolean; dispose(): void }
+  }
+  contextMap: Map<number, QuickJSContext>
+}
+
+/** quickjs-emscripten 0.32's executePendingJobs keeps a typed-array view over
+ * WASM heap memory across the FFI call. If executing a job grows WASM memory
+ * that view detaches, the context pointer reads as undefined, and the library
+ * allocates and drops an unowned extra QuickJS context that later aborts
+ * JS_FreeRuntime (#5366). Read the pointer from the current heap instead and
+ * fail closed if it does not match a context owned by this runtime. */
+function executePendingJobsSafely(runtime: QuickJSRuntime, maxJobsToExecute: number): ExecutePendingJobsResult {
+  const internal = runtime as unknown as QuickJSRuntimeInternals
+  const ctxPtrOut = internal.memory.newMutablePointerArray(1)
+  try {
+    const valuePtr = internal.ffi.QTS_ExecutePendingJob(internal.rt.value, maxJobsToExecute, ctxPtrOut.value.ptr)
+    const ptr = ctxPtrOut.value.ptr
+    const ctxPtr = new Int32Array(internal.module.HEAPU8.buffer, ptr, 1)[0]
+    if (ctxPtr === 0) {
+      internal.ffi.QTS_FreeValuePointerRuntime(internal.rt.value, valuePtr)
+      return DisposableResult.success(0)
+    }
+    const context = internal.contextMap.get(ctxPtr)
+    if (!context) {
+      internal.ffi.QTS_FreeValuePointerRuntime(internal.rt.value, valuePtr)
+      throw new Error('QuickJS pending job reported a context not owned by this runtime')
+    }
+    const resultValue = context.getMemory(internal.rt.value).heapValueHandle(valuePtr)
+    if (context.typeof(resultValue) === 'number') {
+      const executedJobs = context.getNumber(resultValue)
+      resultValue.dispose()
+      return DisposableResult.success(executedJobs)
+    }
+    const error = Object.assign(resultValue, { context })
+    return DisposableResult.fail(error, error2 => context.unwrapResult(error2))
+  } finally {
+    if (ctxPtrOut.alive) ctxPtrOut.dispose()
+  }
 }
 
 function guestText(context: QuickJSContext, handle: QuickJSHandle): string {
@@ -178,6 +228,8 @@ export type PluginHooks = {
   limits?: PluginHostLimitOverrides
   /** Optional host-owned interactive prompt handler (used by Sketch UI.getInputFromUser). */
   onPromptInput?: (request: PluginPromptRequest) => Promise<PluginPromptResult> | PluginPromptResult
+  /** Optional host-owned external URL opener (figma.openExternal). */
+  openExternal?: (url: string) => void | Promise<void>
   /** Optional host-owned process bridge; only executes admitted Sketch package resources. */
   runSketchCommand?: SketchProcessRunner
   /** Optional serializable Sketch action context for an action-launched command. */
@@ -195,7 +247,7 @@ const PARAMETER_DISCOVERY_OPS = new Set([
   'meta', 'listen', 'log', 'logClear', 'readDocument', 'readNode', 'readNodeSummaries', 'children',
   'viewportRead', 'styleList', 'styleRead', 'collectionList', 'collectionRead',
   'variableList', 'variableRead', 'showUI', 'uiHide', 'uiClose', 'postMessage',
-  'timerSchedule', 'timerCancel', 'networkFetch',
+  'timerSchedule', 'timerCancel', 'networkFetch', 'randomBytes', 'readExplicitVariableModes',
 ])
 
 
@@ -331,6 +383,7 @@ export class PluginController {
           viewport: hooks?.viewport,
           limits: hooks?.limits,
           onPromptInput: hooks?.onPromptInput,
+          openExternal: hooks?.openExternal,
           resolvedPrompts,
           runSketchCommand: hooks?.runSketchCommand,
           sketchActionContext: hooks?.sketchActionContext,
@@ -346,8 +399,9 @@ export class PluginController {
             ? Math.max(PLUGIN_LIMITS.payloadBytes, PLUGIN_LIMITS.sketchUiBytes * 2 + 65536)
             : PLUGIN_LIMITS.payloadBytes
         const host = context.newFunction('__host', (opHandle, payloadHandle) => {
+          let op = ''
           try {
-            const op = context.getString(opHandle)
+            op = context.getString(opHandle)
             if (parameterDiscovery && !PARAMETER_DISCOVERY_OPS.has(op))
               throw new PluginApiError('unsupported_api', 'Parameter suggestions can only read document context')
             if (hooks?.rejectOps?.has(op)) throw new PluginApiError('unsupported_api', `${op} is not supported by use_figma`)
@@ -372,7 +426,12 @@ export class PluginController {
             controller.refreshCpuBudget()
             return context.newString(JSON.stringify({ ok: true, result: result ?? null }))
           } catch (error) {
-            if (error instanceof PluginClosed) return context.newString(JSON.stringify({ ok: false, code: 'plugin_closed', message: error.message }))
+            if (error instanceof PluginClosed) {
+              // closePlugin stops the guest via the interrupt handler, not a
+              // catchable guest exception (#5446).
+              if (op === 'close') return context.newString(JSON.stringify({ ok: true, result: null }))
+              return context.newString(JSON.stringify({ ok: false, code: 'plugin_closed', message: error.message }))
+            }
             if (error instanceof PluginPromptSuspend) return context.newString(JSON.stringify({ ok: false, code: 'prompt_suspend', message: 'prompt_suspend' }))
             const code = error instanceof PluginApiError ? error.code : 'plugin_failed'
             const message = error instanceof Error ? error.message : String(error)
@@ -782,6 +841,17 @@ export class PluginController {
   private finishTurn() {
     const session = this.session
     if (!this.context || !session) return
+    // Guest-side appendChild moves are batched to amortize host calls; flush
+    // them at the end of every successful turn so nodes created and appended
+    // in the same script never remain detached or leak into the next UI turn.
+    if (!session.closed) {
+      try {
+        const flushed = this.evalGuest('globalThis.__flushPluginPendingMoves ? globalThis.__flushPluginPendingMoves() : undefined')
+        if (flushed && flushed.alive) flushed.dispose()
+      } catch (error) {
+        if (!session.closed) throw error
+      }
+    }
     session.flush()
     if (!this.parameterDiscovery && !session.closed && !session.uiShown && !session.listening && !session.nextInterval())
       session.complete()
@@ -858,7 +928,7 @@ export class PluginController {
     if (evaluated.error) {
       const message = guestText(context, evaluated.error)
       evaluated.dispose()
-      if (closedNotice(message) != null || isPromptSuspend(message)) return
+      if (this.session?.closed || closedNotice(message) != null || isPromptSuspend(message)) return
       throw this.guestError(message)
     }
     return evaluated.value
@@ -953,7 +1023,7 @@ export class PluginController {
     }
     const message = guestText(this.context, state.error)
     state.error.dispose()
-    if (closedNotice(message) != null || isPromptSuspend(message)) return false
+    if (this.session?.closed || closedNotice(message) != null || isPromptSuspend(message)) return false
     throw this.guestError(message)
   }
 
@@ -976,6 +1046,7 @@ export class PluginController {
 
   private shouldInterruptGuest(): boolean {
     if (this.signal?.aborted) return true
+    if (this.session?.closed) return true
     const now = performance.now()
     if (now > this.turnDeadline) {
       this.interruptReason = 'max'
@@ -1215,11 +1286,11 @@ export class PluginController {
   private drain() {
     if (!this.runtime || !this.context) return
     for (let guard = 0; guard < 100 && this.runtime.hasPendingJob(); guard++) {
-      const jobs = this.runtime.executePendingJobs(1000)
+      const jobs = executePendingJobsSafely(this.runtime, 1000)
       try {
         if (jobs.error) {
           const message = guestText(this.context, jobs.error)
-          if (closedNotice(message) == null && !isPromptSuspend(message)) throw this.guestError(message)
+          if (!this.session?.closed && closedNotice(message) == null && !isPromptSuspend(message)) throw this.guestError(message)
         }
       } finally { jobs.dispose() }
     }

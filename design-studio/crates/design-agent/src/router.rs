@@ -13,6 +13,17 @@ use serde::{Deserialize, Serialize};
 use crate::privacy::{PrivacyConfig, PrivacyConfigView};
 use crate::providers::{Provider, ProviderKind, ProviderSet};
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderQuotaLimit {
+    #[serde(default)]
+    pub token_limit: u64,
+    #[serde(default)]
+    pub usd_limit: f64,
+    #[serde(default)]
+    pub window_label: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewayConfig {
@@ -32,6 +43,10 @@ pub struct GatewayConfig {
     pub auto_compact_tokens: u64,
     #[serde(default)]
     pub privacy: PrivacyConfig,
+    /// Per-provider token/USD quota limits mirrored from the local settings
+    /// store. Zero means unlimited.
+    #[serde(default)]
+    pub quotas: HashMap<String, ProviderQuotaLimit>,
 }
 
 fn default_true() -> bool {
@@ -56,6 +71,7 @@ impl Default for GatewayConfig {
             default_permission_mode: default_permission(),
             auto_compact_tokens: default_compact_tokens(),
             privacy: PrivacyConfig::default(),
+            quotas: HashMap::new(),
         }
     }
 }
@@ -78,6 +94,7 @@ pub struct GatewayConfigView {
     pub auto_compact_tokens: u64,
     pub privacy: PrivacyConfigView,
     pub cooldowns: Vec<CooldownInfo>,
+    pub quotas: HashMap<String, ProviderQuotaLimit>,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -1,7 +1,7 @@
 import { allParents } from './geometry'
 import { uid, validFlowName, type DesignDocument, type DesignNode } from './model'
 
-export type PrototypeFlow = { id: string; name: string; startNode: string }
+export type PrototypeFlow = { id: string; name: string; startNode: string; description?: string }
 
 function ownerPage(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>) {
   let parent = parents.get(id)
@@ -82,19 +82,31 @@ export function addPrototypeFlow(doc: DesignDocument, pageId: string, startNode:
   ;(prototype.flows ??= []).push({ id: uid(), name: `Flow ${sequence}`, startNode })
 }
 
-export function updatePrototypeFlow(doc: DesignDocument, pageId: string, id: string, patch: Partial<Pick<PrototypeFlow, 'name' | 'startNode'>>) {
+export function updatePrototypeFlow(doc: DesignDocument, pageId: string, id: string, patch: Partial<Pick<PrototypeFlow, 'name' | 'startNode' | 'description'>>) {
   const flows = prototypeFlowsOnPage(doc, pageId)
   const flow = flows.find(flow => flow.id === id)
   if (!flow) throw new Error('原型流程已不存在')
-  const { name = flow.name, startNode = flow.startNode } = patch
+  const { name = flow.name, startNode = flow.startNode, description } = patch
   if (!validFlowName(name) || (startNode !== flow.startNode && (
     doc.nodes[startNode]?.locked || outerPrototypeFrame(doc, startNode) !== startNode ||
     ownerPage(doc, startNode, allParents(doc)) !== pageId || flows.some(candidate => candidate.startNode === startNode)
   ))) throw new Error('无效或重复的原型起点')
+  const trimmedDescription = typeof description === 'string' ? description.trim() : flow.description
+  if (trimmedDescription !== undefined && (trimmedDescription.length > 2000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(trimmedDescription)))
+    throw new Error('无效的流程描述')
   const prototype = doc.prototype!
-  if (id) Object.assign(prototype.flows!.find(item => item.id === id)!, { name: name.trim(), startNode })
-  else {
-    ;(prototype.flows ??= []).unshift({ id: uid(), name: name.trim(), startNode })
+  const assignDescription = (target: PrototypeFlow) => {
+    if (trimmedDescription) target.description = trimmedDescription
+    else delete target.description
+  }
+  if (id) {
+    const target = prototype.flows!.find(item => item.id === id)!
+    Object.assign(target, { name: name.trim(), startNode })
+    assignDescription(target)
+  } else {
+    const target: PrototypeFlow = { id: uid(), name: name.trim(), startNode }
+    assignDescription(target)
+    ;(prototype.flows ??= []).unshift(target)
     delete prototype.startNode
   }
 }

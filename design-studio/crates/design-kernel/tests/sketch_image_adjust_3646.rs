@@ -32,11 +32,16 @@ fn different_pixels(a: &[u8], b: &[u8]) -> usize {
         .count()
 }
 
-fn synthetic_document() -> Document {
-    synthetic_document_with_alpha(255)
+fn max_channel_difference(a: &[u8], b: &[u8]) -> u8 {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0)
 }
 
-fn synthetic_document_with_alpha(alpha: u8) -> Document {
+fn synthetic_image_uri(alpha: u8) -> String {
     let mut bytes = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut bytes, 4, 4);
@@ -54,7 +59,15 @@ fn synthetic_document_with_alpha(alpha: u8) -> Document {
             .write_image_data(&rgba)
             .unwrap();
     }
-    let image = interop::image_data_uri_public(&bytes);
+    interop::image_data_uri_public(&bytes)
+}
+
+fn synthetic_document() -> Document {
+    synthetic_document_with_alpha(255)
+}
+
+fn synthetic_document_with_alpha(alpha: u8) -> Document {
+    let image = synthetic_image_uri(alpha);
     serde_json::from_value(json!({
         "schemaVersion": 13,
         "id": "synthetic-3646",
@@ -178,15 +191,16 @@ fn synthetic_explicit_export_is_pixel_exact_and_other_adjust_guards_stay_closed(
 
     let mut transformed = document.clone();
     transformed.nodes.get_mut("n").unwrap().fills[0].transform =
-        Some(Transform([1., 0., 0., 1., 0.2, 0.]));
+        Some(Transform([0.5, 0., 0., 0.5, 0.25, 0.25]));
+    transformed.validate().unwrap();
     let transformed_before = transformed.clone();
-    let error = interop::export_sketch_preserve_image_appearance(&transformed)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("Sketch cannot preserve image transform/adjust"),
-        "{error}"
-    );
+    let expected = render(&transformed, 64, 52);
+    let (bytes, diagnostics) =
+        interop::export_sketch_preserve_image_appearance(&transformed).unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    let reopened = interop::import_sketch(&bytes).unwrap();
+    let reopened = minimal_document(&reopened, "n");
+    assert_eq!(different_pixels(&expected, &render(&reopened, 64, 52)), 0);
     assert_eq!(transformed, transformed_before);
 
     let mut carried_only = document.clone();
@@ -194,14 +208,15 @@ fn synthetic_explicit_export_is_pixel_exact_and_other_adjust_guards_stay_closed(
         detail: 0.2,
         ..ImageAdjust::default()
     });
+    carried_only.validate().unwrap();
     let carried_before = carried_only.clone();
-    let error = interop::export_sketch_preserve_image_appearance(&carried_only)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("Sketch cannot preserve image transform/adjust"),
-        "{error}"
-    );
+    let expected = render(&carried_only, 64, 52);
+    let (bytes, diagnostics) =
+        interop::export_sketch_preserve_image_appearance(&carried_only).unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    let reopened = interop::import_sketch(&bytes).unwrap();
+    let reopened = minimal_document(&reopened, "n");
+    assert_eq!(different_pixels(&expected, &render(&reopened, 64, 52)), 0);
     assert_eq!(carried_only, carried_before);
 
     let translucent = synthetic_document_with_alpha(128);
@@ -210,7 +225,8 @@ fn synthetic_explicit_export_is_pixel_exact_and_other_adjust_guards_stay_closed(
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("requires an opaque sampled image fill"),
+        error.contains("requires an opaque sampled image fill")
+            && error.contains("preserve-appearance-limit"),
         "{error}"
     );
     assert_eq!(translucent, translucent_before);
@@ -261,5 +277,294 @@ fn real_fig_explicit_export_diagnoses_every_adjusted_layer_and_keeps_editable_so
         "issue #3646 real FIG: {} appearance-baked layers, {} Sketch bytes",
         diagnostics.len(),
         bytes.len()
+    );
+}
+
+fn reopened_for_render(source: &Document, bytes: &[u8]) -> Document {
+    let mut reopened = interop::import_sketch_report(bytes).unwrap().document;
+    assert_eq!(reopened.pages.len(), 1);
+    reopened.pages[0].background = source.pages[0].background.clone();
+    reopened.validate().unwrap();
+    reopened
+}
+
+#[test]
+fn preserve_appearance_bakes_crop_adjust_stroke_shadow_rotation_and_multiple_fills() {
+    let image = synthetic_image_uri(255);
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 13,
+        "id": "decorated-5433",
+        "name": "decorated-5433",
+        "pages": [{"id": "p", "name": "Page", "children": ["n"], "background": "#ffffff"}],
+        "nodes": {"n": {
+            "id": "n", "name": "Decorated", "kind": "rectangle",
+            "width": 64, "height": 52,
+            "transform": [0., 1., -1., 0., 64., 0.],
+            "opacity": 0.8,
+            "fills": [
+                {"id": "image-fill", "kind": "image", "color": "#000000", "fit": "cover",
+                 "image": image, "opacity": 0.75,
+                 "transform": [0.5, 0., 0., 0.5, 0.25, 0.25],
+                 "adjust": {"exposure": 0.2}},
+                {"id": "solid-fill", "kind": "solid", "color": "#22aa44", "opacity": 0.5}
+            ],
+            "strokes": [{"id": "s", "width": 4, "align": "inside",
+                "paint": {"id": "sp", "kind": "solid", "color": "#ff0000"}}],
+            "effects": [{"id": "e", "kind": "shadow", "x": 3, "y": 4, "radius": 6,
+                "color": "#000000", "opacity": 0.4}]
+        }}
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+    let before = doc.clone();
+    let error = interop::export_sketch(&doc).unwrap_err().to_string();
+    assert!(
+        error.contains("Sketch cannot preserve image transform/adjust"),
+        "{error}"
+    );
+    let expected = render(&doc, 96, 80);
+    let (bytes, diagnostics) = interop::export_sketch_preserve_image_appearance(&doc).unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].layer_id, "n");
+    assert_eq!(diagnostics[0].paint_id, "image-fill");
+    assert_eq!(diagnostics[0].size, [64, 52]);
+    let reopened = reopened_for_render(&doc, &bytes);
+    let actual = render(&reopened, 96, 80);
+    let difference = max_channel_difference(&expected, &actual);
+    assert!(
+        difference <= 1,
+        "decorated layer appearance drifted by {difference} ({} pixels)",
+        different_pixels(&expected, &actual)
+    );
+    assert_eq!(doc, before);
+}
+
+#[test]
+fn preserve_appearance_materializes_fd_raster_assets_and_bakes_ellipse() {
+    let image = synthetic_image_uri(255);
+    let asset_ref = "fd-raster:00000000-0000-4000-8000-000000000001";
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 13,
+        "id": "fd-raster-5433",
+        "name": "fd-raster-5433",
+        "pages": [{"id": "p", "name": "Page", "children": ["n"], "background": "#ffffff"}],
+        "designSystem": {"rasterAssets": { (asset_ref): image }},
+        "nodes": {"n": {
+            "id": "n", "name": "Ellipse", "kind": "ellipse",
+            "width": 64, "height": 52,
+            "fills": [{"id": "f", "kind": "image", "color": "#000000", "fit": "cover",
+                "image": asset_ref, "transform": [0.5, 0., 0., 0.5, 0.25, 0.25],
+                "adjust": {"exposure": -0.1}}]
+        }}
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+    let before = doc.clone();
+    assert!(interop::export_sketch(&doc).is_err());
+    let expected = render(&doc, 64, 52);
+    let (bytes, diagnostics) = interop::export_sketch_preserve_image_appearance(&doc).unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].size, [64, 52]);
+    let reopened = reopened_for_render(&doc, &bytes);
+    assert!(
+        reopened.nodes["n"].fills[0]
+            .image
+            .as_deref()
+            .is_some_and(|uri| uri.starts_with("data:image/png;base64,"))
+    );
+    let actual = render(&reopened, 64, 52);
+    let difference = max_channel_difference(&expected, &actual);
+    assert!(
+        difference <= 1,
+        "ellipse appearance drifted by {difference} ({} pixels)",
+        different_pixels(&expected, &actual)
+    );
+    assert_eq!(doc, before);
+}
+
+#[test]
+fn preserve_appearance_bakes_color_managed_srgb_and_display_p3_images() {
+    let image = synthetic_image_uri(255);
+    for color_management in [
+        json!({"documentSpace": "srgb", "referenceWhiteNits": 203, "peakLuminanceNits": 1000}),
+        json!({"documentSpace": "display-p3", "referenceWhiteNits": 203, "peakLuminanceNits": 1000}),
+        json!({"documentSpace": "display-p3", "referenceWhiteNits": 203, "peakLuminanceNits": 1000,
+               "compositingSpace": "display-p3"}),
+    ] {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 13,
+            "id": "managed-5433",
+            "name": "managed-5433",
+            "colorManagement": color_management,
+            "pages": [{"id": "p", "name": "Page", "children": ["n"], "background": "#ffffff"}],
+            "nodes": {"n": {
+                "id": "n", "name": "Managed", "kind": "rectangle",
+                "width": 64, "height": 52,
+                "fills": [{"id": "f", "kind": "image", "color": "#000000", "fit": "cover",
+                    "image": image, "transform": [0.5, 0., 0., 0.5, 0.25, 0.25],
+                    "adjust": {"exposure": 0.2}}]
+            }}
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        let before = doc.clone();
+        assert!(interop::export_sketch(&doc).is_err());
+        let expected = render(&doc, 64, 52);
+        let (bytes, diagnostics) = interop::export_sketch_preserve_image_appearance(&doc).unwrap();
+        assert_eq!(diagnostics.len(), 1, "{color_management}");
+        let reopened = reopened_for_render(&doc, &bytes);
+        let actual = render(&reopened, 64, 52);
+        let difference = max_channel_difference(&expected, &actual);
+        assert!(
+            difference <= 1,
+            "{color_management}: managed appearance drifted by {difference} ({} pixels)",
+            different_pixels(&expected, &actual)
+        );
+        assert_eq!(doc, before);
+    }
+}
+
+#[test]
+fn preserve_appearance_refuses_unsupported_combinations_with_a_terminal_error() {
+    let image = synthetic_image_uri(255);
+    let mask: Document = serde_json::from_value(json!({
+        "schemaVersion": 13,
+        "id": "mask-5433",
+        "name": "mask-5433",
+        "pages": [{"id": "p", "name": "Page", "children": ["n"], "background": "#ffffff"}],
+        "nodes": {"n": {
+            "id": "n", "name": "Mask", "kind": "rectangle",
+            "mask": true, "maskType": "alpha", "width": 64, "height": 52,
+            "fills": [{"id": "f", "kind": "image", "color": "#000000", "fit": "cover",
+                "image": image, "adjust": {"exposure": 0.2}}]
+        }}
+    }))
+    .unwrap();
+    mask.validate().unwrap();
+    let before = mask.clone();
+    let error = interop::export_sketch_preserve_image_appearance(&mask)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("Preserve Appearance cannot bake the image")
+            && error.contains("preserve-appearance-limit")
+            && !error.contains("Sketch cannot preserve image transform/adjust"),
+        "{error}"
+    );
+    assert_eq!(mask, before);
+
+    let fractional: Document = serde_json::from_value(json!({
+        "schemaVersion": 13,
+        "id": "fractional-5433",
+        "name": "fractional-5433",
+        "pages": [{"id": "p", "name": "Page", "children": ["n"], "background": "#ffffff"}],
+        "nodes": {"n": {
+            "id": "n", "name": "Fractional", "kind": "rectangle",
+            "width": 64.5, "height": 52,
+            "fills": [{"id": "f", "kind": "image", "color": "#000000", "fit": "cover",
+                "image": image, "transform": [0.5, 0., 0., 0.5, 0.25, 0.25]}]
+        }}
+    }))
+    .unwrap();
+    fractional.validate().unwrap();
+    let error = interop::export_sketch_preserve_image_appearance(&fractional)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("preserve-appearance-limit")
+            && !error.contains("Sketch cannot preserve image transform/adjust"),
+        "{error}"
+    );
+
+    let shared: Document = serde_json::from_value(json!({
+        "schemaVersion": 13,
+        "id": "shared-5433",
+        "name": "shared-5433",
+        "pages": [{"id": "p", "name": "Page", "children": ["n"], "background": "#ffffff"}],
+        "designSystem": {"styles": {"s": {
+            "name": "Shared image", "kind": "paint",
+            "value": [{"kind": "image", "color": "#000000", "image": image,
+                "adjust": {"exposure": 0.2}}]
+        }}},
+        "nodes": {"n": {
+            "id": "n", "name": "Plain", "kind": "rectangle", "width": 64, "height": 52,
+            "fills": [{"kind": "solid", "color": "#ffffff"}]
+        }}
+    }))
+    .unwrap();
+    shared.validate().unwrap();
+    let before = shared.clone();
+    let error = interop::export_sketch_preserve_image_appearance(&shared)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("preserve-appearance-limit")
+            && !error.contains("Sketch cannot preserve image transform/adjust"),
+        "{error}"
+    );
+    assert_eq!(shared, before);
+}
+
+#[test]
+fn sketch_report_notices_dynamic_stroke_and_whiteboard_metadata() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 38,
+        "id": "metadata-5433",
+        "name": "metadata-5433",
+        "pages": [{"id": "p", "name": "Page", "children": ["wiggle", "sticky"], "background": "#ffffff"}],
+        "nodes": {
+            "wiggle": {
+                "id": "wiggle", "name": "DynamicStrokeBox", "kind": "rectangle",
+                "width": 80, "height": 60,
+                "fills": [{"kind": "solid", "color": "#eeeeee"}],
+                "strokes": [{"width": 4, "align": "center",
+                    "paint": {"kind": "solid", "color": "#000000"}}],
+                "dynamicStroke": {"frequency": 0.6, "wiggle": 0.7, "smoothen": 0.3}
+            },
+            "sticky": {
+                "id": "sticky", "name": "Sticky", "kind": "frame",
+                "width": 80, "height": 60, "board": {"kind": "sticky"}
+            }
+        }
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+    let before = doc.clone();
+    let (bytes, notes) = interop::export_sketch_report(&doc).unwrap();
+    assert!(
+        notes.contains(&"Sketch: dynamic-stroke-settings-omitted".to_string()),
+        "{notes:?}"
+    );
+    assert!(
+        notes.contains(&"Sketch: whiteboard-metadata-omitted".to_string()),
+        "{notes:?}"
+    );
+    assert_eq!(doc, before);
+    let reopened = interop::import_sketch_report(&bytes).unwrap();
+    assert!(
+        reopened
+            .warnings
+            .iter()
+            .any(|note| note == "Sketch: dynamic-stroke-settings-omitted"),
+        "{:?}",
+        reopened.warnings
+    );
+    assert!(
+        reopened
+            .warnings
+            .iter()
+            .any(|note| note == "Sketch: whiteboard-metadata-omitted"),
+        "{:?}",
+        reopened.warnings
+    );
+    let (_, _, baked_notes) =
+        interop::export_sketch_baked_report(&doc, interop::SketchExportOptions::default()).unwrap();
+    assert!(
+        baked_notes.contains(&"Sketch: dynamic-stroke-settings-omitted".to_string()),
+        "{baked_notes:?}"
+    );
+    assert!(
+        baked_notes.contains(&"Sketch: whiteboard-metadata-omitted".to_string()),
+        "{baked_notes:?}"
     );
 }

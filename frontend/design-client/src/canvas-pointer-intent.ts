@@ -42,6 +42,19 @@ export function selectedGroupDragIntent(
 const THIN_SELECTION_PX = 8
 const SELECTION_SLOP_PX = 6
 
+type PaintedNode = Pick<DesignNode, 'id' | 'visible' | 'locked'> & {
+  kind?: DesignNode['kind']
+  fills?: readonly { visible?: boolean; opacity?: number }[]
+  strokes?: readonly unknown[]
+}
+function hollowSelectedNode(node: PaintedNode): boolean {
+  const hasFills = Array.isArray(node.fills)
+  const hasStrokes = Array.isArray(node.strokes)
+  if (!hasFills && !hasStrokes) return false
+  const filled = hasFills && node.fills!.some(paint => paint && paint.visible !== false && (paint.opacity ?? 1) > 0)
+  return !filled
+}
+
 function screenThickness(corners: readonly Point[], zoom: number): number {
   if (corners.length < 2 || !(zoom > 0)) return Infinity
   const edge = (index: number) => {
@@ -78,13 +91,13 @@ export function selectedGroupHoverHit(
  * Deep, additive and read-only presses keep the normal hit. Groups use the
  * hollow-group rule instead. */
 export function selectedOwnedDragIntent(
-  node: Pick<DesignNode, 'id' | 'kind' | 'visible' | 'locked'> | null,
+  node: PaintedNode | null,
   hit: string | null,
   hitKind: string | null,
   corners: readonly Point[],
   point: Point,
   zoom: number,
-  options: { deep: boolean; additive: boolean; readOnly: boolean },
+  options: { deep: boolean; additive: boolean; readOnly: boolean; hitBehind?: boolean },
 ): SelectionPointerIntent | null {
   if (!node || node.kind === 'group' || !node.visible || node.locked || options.deep || options.additive || options.readOnly) return null
   if (corners.length < 4 || !(zoom > 0)) return null
@@ -96,7 +109,11 @@ export function selectedOwnedDragIntent(
   if (!inside && !near) return null
   if (hit === null || hit === node.id) return { selection: [node.id], clickSelection: null }
   const groupOverLeaf = hitKind === 'group' && node.kind !== 'frame' && node.kind !== 'section' && node.kind !== 'slice'
-  if (hitKind === 'text' || groupOverLeaf || thin) return { selection: [node.id], clickSelection: [hit] }
+  // Explicit paint order from Canvas owns the background-sibling case. Direct
+  // callers without a scene can still identify an unfilled/stroke-only target.
+  const backingHit = node.kind !== 'frame' && node.kind !== 'section' && node.kind !== 'slice' &&
+    (options.hitBehind === true || (options.hitBehind === undefined && hollowSelectedNode(node)))
+  if (hitKind === 'text' || groupOverLeaf || thin || backingHit) return { selection: [node.id], clickSelection: [hit] }
   return null
 }
 
@@ -104,13 +121,18 @@ export function selectedOwnedDragIntent(
  * its outline. A painted ancestor is only a deferred click target there;
  * foreground siblings and explicit deep/additive picking retain normal rules. */
 export function selectedChildDragIntent(
-  child: Pick<DesignNode, 'id' | 'visible' | 'locked'> | null,
+  child: (Pick<DesignNode, 'id' | 'visible' | 'locked'> & {
+    fills?: readonly { visible?: boolean; opacity?: number }[]
+    strokes?: readonly unknown[]
+  }) | null,
   hit: string | null,
   ancestors: readonly string[],
-  options: { inside: boolean; deep: boolean; additive: boolean; readOnly: boolean },
+  options: { inside: boolean; deep: boolean; additive: boolean; readOnly: boolean; hitBehind?: boolean },
 ): SelectionPointerIntent | null {
   if (!child || !child.visible || child.locked || !ancestors.length || !options.inside ||
-      options.deep || options.additive || options.readOnly || hit !== null && !ancestors.includes(hit)) return null
+      options.deep || options.additive || options.readOnly) return null
+  const backingHit = options.hitBehind === true || (options.hitBehind === undefined && hollowSelectedNode(child))
+  if (hit !== null && !ancestors.includes(hit) && !backingHit) return null
   return { selection: [child.id], clickSelection: hit ? [hit] : [] }
 }
 
@@ -158,4 +180,17 @@ export function dragThresholdPassed(start: Point, now: Point, alreadyMoved: bool
     ![start.x, start.y, now.x, now.y].every(Number.isFinite)) return false
   const distance = Math.hypot(now.x - start.x, now.y - start.y)
   return distance > 0 && distance >= threshold
+}
+
+/** Explicit paint-order comparison: a hit earlier in the scene is behind the
+ * selected layer and may only become a deferred click target. */
+export function selectedHitBehind(entries: readonly { id: string }[] | null | undefined, selectedId: string | null | undefined, hit: string | null): boolean {
+  if (!entries || !selectedId || !hit) return false
+  let selectedRank = -1, hitRank = -1
+  for (let index = 0; index < entries.length; index++) {
+    const id = entries[index].id
+    if (id === selectedId) selectedRank = index
+    if (id === hit) hitRank = index
+  }
+  return selectedRank >= 0 && hitRank >= 0 && hitRank < selectedRank
 }

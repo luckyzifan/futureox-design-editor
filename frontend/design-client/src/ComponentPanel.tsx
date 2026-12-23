@@ -1,4 +1,5 @@
 import { SketchLibraryActions } from './SketchLibraryActions'
+import { HostFileInput } from './HostFileInput'
 import { cloneValue } from './draft'
 import { readSharedStyleFade } from './sketch-shared-fade'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
@@ -6,13 +7,13 @@ import { sketchSourceDisabledFieldIndex, sketchSourcePropertyFilter } from './sk
 import { ChevronDown, ImagePlus, Orbit, RotateCcw } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
-import { memo, useId, useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './model'
 import { container, defaultPatternTile } from './model'
 import { imageData, RASTER_MIME_ACCEPT } from './image-import'
 import { definitionOwner, instanceOwner, instanceDescendantSource, family, effectiveComponentProperties, instanceHasChanges, bindLayerToComponentProperty, editInstanceOverride, pushInstanceChanges } from './components'
-import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, sketchComponentEntries, variantMembers, variantOwner, variantAxisOrder, sketchVariantChoices, toggleVariantValues } from './sketch-variants'
+import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, setVariantAxisOrder, sketchComponentEntries, variantMembers, variantOwner, variantAxisOrder, sketchVariantChoices, toggleVariantValues } from './sketch-variants'
 import { SketchVariantEditor } from './SketchVariantEditor'
 import { VariantPropertyButton } from './SketchVariantProperty'
 import { useInterfacePreferences } from './interface-preference'
@@ -89,38 +90,25 @@ function ValueInput({
   if (kind === 'instance-swap') {
     const preferredSet = new Set(preferredValues ?? [])
     const preferred = preferredSet.size ? components.filter(c => preferredSet.has(c.id)) : []
-    const others = preferred.length ? components.filter(c => !preferredSet.has(c.id)) : components
+    const others = preferred.length ? components.filter(c => !preferredSet.has(c.id)) : []
+    const swapLabel = { en: { preferred: 'Preferred', all: 'All components' }, 'zh-CN': { preferred: '首选组件', all: '全部组件' } }[locale ?? 'zh-CN']
+    const options = preferred.length > 0
+      ? [
+          ...preferred.map(c => ({ value: c.id, label: c.name, group: swapLabel.preferred })),
+          ...others.map(c => ({ value: c.id, label: c.name, group: swapLabel.all })),
+        ]
+      : components.map(c => ({ value: c.id, label: c.name }))
     return (
       <label className="labeled-select">
         {label}
-        <select aria-label={label} value={String(value)} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
-          {preferred.length > 0 ? (
-            <>
-              <optgroup label={locale === 'en' ? 'Preferred' : '首选组件'}>
-                {preferred.map((c) => (
-                  <option value={c.id} key={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </optgroup>
-              {others.length > 0 && (
-                <optgroup label={locale === 'en' ? 'All components' : '全部组件'}>
-                  {others.map((c) => (
-                    <option value={c.id} key={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </>
-          ) : (
-            components.map((c) => (
-              <option value={c.id} key={c.id}>
-                {c.name}
-              </option>
-            ))
-          )}
-        </select>
+        <AppSelect
+          ariaLabel={label}
+          value={String(value)}
+          disabled={disabled}
+          minMenuWidth={180}
+          options={options}
+          onChange={next => onChange(next)}
+        />
       </label>
     )
   }
@@ -217,17 +205,15 @@ function SketchImageSourceOverride({
         </button>
       </div>
       {error && <p role="alert" className="sketch-image-source-error">{error}</p>}
-      <input
+      <HostFileInput
         ref={fileInput}
-        type="file"
         accept={RASTER_MIME_ACCEPT}
         hidden
         data-testid={`sketch-image-override-input-${child.id}`}
         aria-label={en ? `Choose replacement image ${child.name}` : `选择替换图片 ${child.name}`}
         disabled={disabled || busy}
-        onChange={event => {
-          const picked = event.currentTarget.files?.[0]
-          event.currentTarget.value = ''
+        onFiles={files => {
+          const picked = files[0]
           void replace(picked)
         }}
       />
@@ -438,13 +424,16 @@ function SketchSymbolOverridesSection({
             {child.instance && !dis.has('symbolID') && (
               <label className="labeled-select">
                 <span>{child.name}</span>
-                <select
-                  aria-label={en ? `Symbol override ${child.name}` : `嵌套组件覆盖 ${child.name}`}
+                <AppSelect
+                  ariaLabel={en ? `Symbol override ${child.name}` : `嵌套组件覆盖 ${child.name}`}
                   value={child.visible ? child.instance.componentId : '__none__'}
                   disabled={locked}
-                  onChange={e => {
+                  options={[
+                    { value: '__none__', label: en ? 'None (Hidden)' : '无（隐藏）' },
+                    ...overrideState.catalogFor(child.instance.componentId).map(c => ({ value: c.id, label: c.name })),
+                  ]}
+                  onChange={next => {
                     if (locked || dis.has('symbolID')) return
-                    const next = e.currentTarget.value
                     if (next === '__none__') {
                       editor.updateProperties([child.id], node => { node.visible = false }, '隐藏嵌套组件')
                     } else {
@@ -452,25 +441,25 @@ function SketchSymbolOverridesSection({
                       editor.swapInstance(child.id, next, preserveSize)
                     }
                   }}
-                >
-                  <option value="__none__">{en ? 'None (Hidden)' : '无（隐藏）'}</option>
-                  {overrideState.catalogFor(child.instance.componentId).map(c => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
-                  ))}
-                </select>
+                />
               </label>
             )}
             {imageFill && (
               <div className="sketch-override-image" data-testid={`sketch-image-override-${child.id}`}>
                 <label className="labeled-select">
                   <span>{en ? `${child.name} resize` : `${child.name} 填充模式`}</span>
-                  <select
-                    aria-label={en ? `Image resize ${child.name}` : `图片填充模式 ${child.name}`}
+                  <AppSelect<'fill' | 'fit' | 'stretch' | 'tile'>
+                    ariaLabel={en ? `Image resize ${child.name}` : `图片填充模式 ${child.name}`}
                     value={resizeBehavior}
                     disabled={locked}
-                    onChange={e => {
+                    options={[
+                      { value: 'fill', label: en ? 'Fill' : '填充' },
+                      { value: 'fit', label: en ? 'Fit' : '适应' },
+                      { value: 'stretch', label: en ? 'Stretch' : '拉伸' },
+                      { value: 'tile', label: en ? 'Tile' : '平铺' },
+                    ]}
+                    onChange={mode => {
                       if (locked || dis.has('image')) return
-                      const mode = e.currentTarget.value as 'fill' | 'fit' | 'stretch' | 'tile'
                       editor.updateProperties([child.id], node => {
                         const targetFill = node.fills[imageFillIdx]
                         if (!targetFill) return
@@ -483,12 +472,7 @@ function SketchSymbolOverridesSection({
                         }
                       }, '覆盖实例图片填充模式')
                     }}
-                  >
-                    <option value="fill">{en ? 'Fill' : '填充'}</option>
-                    <option value="fit">{en ? 'Fit' : '适应'}</option>
-                    <option value="stretch">{en ? 'Stretch' : '拉伸'}</option>
-                    <option value="tile">{en ? 'Tile' : '平铺'}</option>
-                  </select>
+                  />
                 </label>
                 <SketchImageSourceOverride
                   editor={editor}
@@ -505,13 +489,16 @@ function SketchSymbolOverridesSection({
             {child.kind === 'text' && textStyles.length > 0 && !dis.has('textStyle') && (
               <label className="labeled-select">
                 <span>{en ? `${child.name} text style` : `${child.name} 文本样式`}</span>
-                <select
-                  aria-label={en ? `Text style override ${child.name}` : `文本样式覆盖 ${child.name}`}
+                <AppSelect
+                  ariaLabel={en ? `Text style override ${child.name}` : `文本样式覆盖 ${child.name}`}
                   value={child.styleRefs?.textStyle ?? ''}
                   disabled={locked}
-                  onChange={e => {
+                  options={[
+                    { value: '', label: en ? 'Default' : '默认' },
+                    ...textStyles.map(([id, style]) => ({ value: id, label: style.name })),
+                  ]}
+                  onChange={styleId => {
                     if (locked || dis.has('textStyle')) return
-                    const styleId = e.currentTarget.value
                     const sourceRefs = overrideObject(sourceChild?.styleRefs) ?? {}
                     const sourceBindings = overrideObject(sourceChild?.bindings) ?? {}
                     editOverride(child.id, '覆盖实例文本样式', fields => {
@@ -523,22 +510,22 @@ function SketchSymbolOverridesSection({
                       else restoreStyleBindings(fields, sourceBindings, textStyleBindingPaths)
                     })
                   }}
-                >
-                  <option value="">{en ? 'Default' : '默认'}</option>
-                  {textStyles.map(([id, style]) => <option key={id} value={id}>{style.name}</option>)}
-                </select>
+                />
               </label>
             )}
             {child.kind !== 'text' && !child.instance && layerStyles.length > 0 && !dis.has('layerStyle') && (
               <label className="labeled-select">
                 <span>{en ? `${child.name} layer style` : `${child.name} 图层样式`}</span>
-                <select
-                  aria-label={en ? `Layer style override ${child.name}` : `图层样式覆盖 ${child.name}`}
+                <AppSelect
+                  ariaLabel={en ? `Layer style override ${child.name}` : `图层样式覆盖 ${child.name}`}
                   value={child.styleRefs?.fills ?? ''}
                   disabled={locked}
-                  onChange={e => {
+                  options={[
+                    { value: '', label: en ? 'Default' : '默认' },
+                    ...layerStyles.map(([id, style]) => ({ value: id, label: style.name })),
+                  ]}
+                  onChange={styleId => {
                     if (locked || dis.has('layerStyle')) return
-                    const styleId = e.currentTarget.value
                     const sourceRefs = overrideObject(sourceChild?.styleRefs) ?? {}
                     const sourceBindings = overrideObject(sourceChild?.bindings) ?? {}
                     editOverride(child.id, '覆盖实例图层样式', fields => {
@@ -563,31 +550,28 @@ function SketchSymbolOverridesSection({
                       }
                     })
                   }}
-                >
-                  <option value="">{en ? 'Default' : '默认'}</option>
-                  {layerStyles.map(([id, style]) => <option key={id} value={id}>{style.name}</option>)}
-                </select>
+                />
               </label>
             )}
             {hasFillColorVar && (
               <label className="labeled-select">
                 <span>{en ? `${child.name} color variable` : `${child.name} 颜色变量`}</span>
-                <select
-                  aria-label={en ? `Color variable override ${child.name}` : `颜色变量覆盖 ${child.name}`}
+                <AppSelect
+                  ariaLabel={en ? `Color variable override ${child.name}` : `颜色变量覆盖 ${child.name}`}
                   value={child.bindings?.['fills.0.color'] ?? ''}
                   disabled={locked}
-                  onChange={e => {
+                  options={[
+                    { value: '', label: en ? 'Default' : '默认' },
+                    ...colorVariables.map(([id, variable]) => ({ value: id, label: variable.name })),
+                  ]}
+                  onChange={varId => {
                     if (locked || dis.has('fillColor') || dis.has('tintColor')) return
-                    const varId = e.currentTarget.value
                     const sourceBindings = overrideObject(sourceChild?.bindings) ?? {}
                     editOverride(child.id, '覆盖实例颜色变量', fields => {
                       updateOverrideMapEntry(fields, 'bindings', sourceBindings, 'fills.0.color', varId)
                     })
                   }}
-                >
-                  <option value="">{en ? 'Default' : '默认'}</option>
-                  {colorVariables.map(([id, variable]) => <option key={id} value={id}>{variable.name}</option>)}
-                </select>
+                />
               </label>
             )}
           </div>
@@ -596,28 +580,6 @@ function SketchSymbolOverridesSection({
     </div>
   )
 }
-
-const SlotCandidateOptions = memo(function SlotCandidateOptions({
-  candidates,
-  assigned,
-  placeholder,
-}: {
-  candidates: readonly DesignNode[]
-  assigned: readonly string[] | undefined
-  placeholder: string
-}) {
-  const assignedSet = useMemo(() => (assigned?.length ? new Set(assigned) : null), [assigned])
-  return (
-    <>
-      <option value="">{placeholder}</option>
-      {candidates.map(candidate =>
-        assignedSet?.has(candidate.id) ? null : (
-          <option key={candidate.id} value={candidate.id}>{candidate.name}</option>
-        ),
-      )}
-    </>
-  )
-})
 
 export function ComponentPanel({
   editor,
@@ -636,6 +598,7 @@ export function ComponentPanel({
     source = d.nodes[target?.instance?.componentId || ''],
     set = source ? family(d, source.id, parents) : undefined
   const { locale, tr } = usePropertyText()
+  const en = locale === 'en'
   const {uiMode,sketchPreserveInstanceSize} = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
   const locked = isEffectivelyLocked(d, n.id, parents)
@@ -709,7 +672,7 @@ export function ComponentPanel({
   const editableSet = n.componentSet ? n : sourceSet
   const members = editableSet ? variantMembers(d,editableSet) : []
   const setMemberIds = new Set(members)
-  const safeSwapDefault = masters.find(master => !setMemberIds.has(master.id))
+  const safeSwapDefault = masters.find(master => !setMemberIds.has(master.id) && master.id !== n.id && (!ownVariantSet || variantOwner(d, master.id, parents)?.id !== ownVariantSet.id))
   const siblings = set ? variantMembers(d,set) : []
   const choices = (axis:string) => editableSet
     ? sketchVariantChoices(d, editableSet, axis, members.map(id => d.nodes[id].component!.variants[axis])) : []
@@ -805,7 +768,7 @@ export function ComponentPanel({
           ))}
           {!sketch && variantConflict && (() => {
             const copy = { en: { warn: `Variant combination conflicts on "${variantConflict.axis}=${variantConflict.desired}".`, swap: 'Swap values' }, 'zh-CN': { warn: `变体组合「${variantConflict.axis}=${variantConflict.desired}」与已有变体冲突。`, swap: '与冲突变体交换值' } }[locale]
-            return <div className="variant-conflict-banner" role="alert" data-testid="variant-conflict-banner" style={{ background: '#fef3c7', color: '#92400e', padding: '6px 8px', borderRadius: 6, fontSize: 11, display: 'flex', flexDirection: 'column', gap: 4 }}>
+            return <div className="variant-conflict-banner" role="alert" data-testid="variant-conflict-banner">
               <span>{copy.warn}</span>
               <button type="button" data-testid="swap-conflicting-variant" onClick={() => {
                 const { axis, desired, rivalId, current } = variantConflict
@@ -1024,6 +987,44 @@ export function ComponentPanel({
               </button>
             </div>
           </details>
+          {!sketch && !ownVariantSet && (
+            <div className="component-set-properties" data-testid="component-properties">
+              <h4>{en ? 'Component properties' : '组件属性'}</h4>
+              <div className="component-actions" data-testid="add-component-property">
+                <input
+                  aria-label={en ? 'New component property name' : '新增组件属性名'}
+                  placeholder={en ? 'e.g. Label' : '例如：Label'}
+                  value={setPropName}
+                  disabled={locked}
+                  onChange={e => setSetPropName(e.currentTarget.value)}
+                />
+                <AppSelect<ComponentProperty['kind']>
+                  ariaLabel={en ? 'Component property kind' : '组件属性类型'}
+                  value={setPropKind}
+                  disabled={locked}
+                  options={[
+                    { value: 'text', label: en ? 'Text' : '文本' },
+                    { value: 'boolean', label: en ? 'Boolean' : '布尔' },
+                    { value: 'instance-swap', label: en ? 'Instance swap' : '实例替换', disabled: !masters.some(candidate => candidate.id !== n.id) },
+                  ]}
+                  onChange={kind => setSetPropKind(kind)}
+                />
+                <button
+                  type="button"
+                  data-testid="add-root-component-property"
+                  disabled={locked || !setPropName.trim() || (setPropKind === 'instance-swap' && !safeSwapDefault)}
+                  onClick={() => {
+                    const defaultVal = setPropKind === 'boolean' ? true : setPropKind === 'instance-swap' ? safeSwapDefault?.id : setPropName.trim()
+                    if (defaultVal === undefined) return
+                    editor.defineComponentProperty(n.id, setPropKind, setPropName.trim(), defaultVal)
+                    setSetPropName('')
+                  }}
+                >
+                  {en ? 'Add component property' : '新增组件属性'}
+                </button>
+              </div>
+            </div>
+          )}
         </>
       )}
       {definition && definition !== n.id && !n.instanceOrigin && container(n) && !n.instance && (
@@ -1036,7 +1037,10 @@ export function ComponentPanel({
         <>
           <button type="button" disabled={locked || !members.length || isEffectivelyLocked(d, members[0], parents)}
             onClick={() => editor.addVariant(members[0])}>{tr('添加变体')}</button>
-          {variantAxisOrder(d,n,d.nodes[members[0]]?.component?.variants ?? {}).map(axis => sketch ? variantAxis(axis) : (
+          {(() => {
+            const firstVariants = d.nodes[members[0]]?.component?.variants ?? {}
+            const axes = variantAxisOrder(d, n, firstVariants)
+            return axes.map((axis, axisIndex) => sketch ? variantAxis(axis) : (
             <div key={axis} className="figma-variant-axis-row" data-testid={`figma-variant-axis-${axis}`} style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
               <DraftInput
                 editor={editor}
@@ -1061,19 +1065,34 @@ export function ComponentPanel({
                     return !!memberVariants && Object.hasOwn(memberVariants, trimmed)
                   })) throw new Error('变体属性已存在')
                   editor.change('重命名变体属性', draft => {
-                    for (const mid of variantMembers(draft, draft.nodes[n.id])) {
+                    const set = draft.nodes[n.id]
+                    const members = variantMembers(draft, set)
+                    const first = members.length ? draft.nodes[members[0]]?.component?.variants : undefined
+                    const order = first ? variantAxisOrder(draft, set, first).map(name => name === axis ? trimmed : name) : []
+                    for (const mid of members) {
                       const comp = draft.nodes[mid]?.component
                       if (!comp || !Object.hasOwn(comp.variants, axis)) continue
                       const val = comp.variants[axis]
                       delete comp.variants[axis]
                       comp.variants[trimmed] = val
                     }
+                    if (order.length) setVariantAxisOrder(draft, set, order)
                   })
                 }}
               />
+              <button type="button" aria-label={en ? `Move variant property ${axis} up` : `上移变体属性 ${axis}`}
+                data-testid={`figma-variant-axis-up-${axis}`} disabled={locked || axisIndex === 0}
+                onClick={() => editor.reorderVariantAxis(n.id, axis, -1)}>↑</button>
+              <button type="button" aria-label={en ? `Move variant property ${axis} down` : `下移变体属性 ${axis}`}
+                data-testid={`figma-variant-axis-down-${axis}`} disabled={locked || axisIndex >= axes.length - 1}
+                onClick={() => editor.reorderVariantAxis(n.id, axis, 1)}>↓</button>
+              <button type="button" aria-label={en ? `Delete variant property ${axis}` : `删除变体属性 ${axis}`}
+                data-testid={`figma-variant-axis-delete-${axis}`} disabled={locked}
+                onClick={() => editor.removeVariantAxis(n.id, axis)}>×</button>
               <span className="muted" style={{ fontSize: 11 }}>{choices(axis).join(', ')}</span>
             </div>
-          ))}
+            ))
+          })()}
           <p className="muted">{locale === 'en' ? `${members.length} ${members.length === 1 ? 'variant' : 'variants'}` : `${members.length} 个变体`}</p>
           {!sketch && <div className="component-actions">
             <input
@@ -1196,22 +1215,23 @@ export function ComponentPanel({
               })}
               <div className="component-actions" data-testid="add-component-set-property">
                 <input
-                  aria-label={locale === 'en' ? 'New component property name' : '新增组件属性名'}
-                  placeholder={locale === 'en' ? 'e.g. Label' : '例如：Label'}
+                  aria-label={en ? 'New component property name' : '新增组件属性名'}
+                  placeholder={en ? 'e.g. Label' : '例如：Label'}
                   value={setPropName}
                   disabled={locked}
                   onChange={e => setSetPropName(e.currentTarget.value)}
                 />
-                <select
-                  aria-label={locale === 'en' ? 'Component property kind' : '组件属性类型'}
+                <AppSelect<ComponentProperty['kind']>
+                  ariaLabel={locale === 'en' ? 'Component property kind' : '组件属性类型'}
                   value={setPropKind}
                   disabled={locked}
-                  onChange={e => setSetPropKind(e.currentTarget.value as ComponentProperty['kind'])}
-                >
-                  <option value="text">{locale === 'en' ? 'Text' : '文本'}</option>
-                  <option value="boolean">{locale === 'en' ? 'Boolean' : '布尔'}</option>
-                  <option value="instance-swap" disabled={!masters.length}>{locale === 'en' ? 'Instance swap' : '实例替换'}</option>
-                </select>
+                  options={[
+                    { value: 'text', label: locale === 'en' ? 'Text' : '文本' },
+                    { value: 'boolean', label: locale === 'en' ? 'Boolean' : '布尔' },
+                    { value: 'instance-swap', label: locale === 'en' ? 'Instance swap' : '实例替换', disabled: !masters.length },
+                  ]}
+                  onChange={kind => setSetPropKind(kind)}
+                />
                 <button
                   type="button"
                   disabled={locked || !setPropName.trim() || (setPropKind === 'instance-swap' && !safeSwapDefault)}
@@ -1284,11 +1304,19 @@ export function ComponentPanel({
             return (
             <div className="component-property" key={id}>
               <span>{locale === 'en' ? `${slot.name} · ${assigned?.length ?? 'default'} ${assigned?.length === 1 ? 'content root' : 'content roots'}` : `${slot.name} · ${assigned?.length ?? '默认'} 个内容根`}</span>
-              <select aria-label={locale === 'en' ? `Add content to slot ${slot.name}` : `向插槽 ${slot.name} 添加内容`} value="" disabled={instanceLocked} onChange={event => {
-                if (event.target.value) editor.assignComponentSlot(target.id, id, [...(target.instance?.slotContents?.[id] || []), event.target.value])
-              }}>
-                <SlotCandidateOptions candidates={slotCandidates} assigned={assigned} placeholder={tr('选择现有内容子树…')} />
-              </select>
+              <AppSelect
+                ariaLabel={locale === 'en' ? `Add content to slot ${slot.name}` : `向插槽 ${slot.name} 添加内容`}
+                value=""
+                disabled={instanceLocked}
+                placeholder={tr('选择现有内容子树…')}
+                options={[
+                  { value: '', label: tr('选择现有内容子树…'), disabled: true },
+                  ...slotCandidates.filter(candidate => !assigned?.includes(candidate.id)).map(candidate => ({ value: candidate.id, label: candidate.name })),
+                ]}
+                onChange={next => {
+                  if (next) editor.assignComponentSlot(target.id, id, [...(target.instance?.slotContents?.[id] || []), next])
+                }}
+              />
               {!!assigned?.length && <button onClick={() => editor.select(assigned)}>{tr('选择插槽内容')}</button>}
               <button disabled={instanceLocked} onClick={() => editor.assignComponentSlot(target.id, id, [])}>{tr('清空')}</button>
               <button disabled={instanceLocked} onClick={() => editor.assignComponentSlot(target.id, id, null)}>{tr('恢复默认')}</button>
@@ -1318,7 +1346,7 @@ export function ComponentPanel({
               options={(sketch
                 ? sketchComponentEntries(d, target.instance.componentId).map(c => ({ value: c.id, label: c.name }))
                 : swapOptions
-                    .filter(item => !swapQuery.trim() || item.label.toLowerCase().includes(swapQuery.trim().toLowerCase()))
+                    .filter(item => item.value === target?.instance?.componentId || !swapQuery.trim() || item.label.toLowerCase().includes(swapQuery.trim().toLowerCase()))
               )}
               onChange={(next) => editor.swapInstance(target.id, next, sketch ? sketchPreserveInstanceSize : undefined)}
             />
@@ -1335,10 +1363,13 @@ export function ComponentPanel({
                 aria-label={label} disabled={instanceLocked} onChange={event=>
                   editor.switchVariant(target.id,axis,event.currentTarget.checked ? pair.on : pair.off)}/>
             </label> : <label className="labeled-select" key={axis}>
-              {axis}<select aria-label={label} value={value} disabled={instanceLocked}
-                onChange={e=>editor.switchVariant(target.id,axis,e.target.value)}>
-                {choices.filter(v=>live.includes(v)).map(v=><option key={v} value={v}>{v}</option>)}
-              </select>
+              {axis}<AppSelect
+                ariaLabel={label}
+                value={value}
+                disabled={instanceLocked}
+                options={choices.filter(v => live.includes(v)).map(v => ({ value: v, label: v }))}
+                onChange={next => editor.switchVariant(target.id, axis, next)}
+              />
             </label>
           })}
           {Object.entries(sourceProps).filter(([, property]) => allowedProperty(property)).map(([id, p]) => (
@@ -1372,6 +1403,7 @@ export function ComponentPanel({
                       <AppSelect
                         ariaLabel={`${nested.name} ${tr('替换组件')}`}
                         value={nested.instance.componentId}
+                        disabled={nestedLocked}
                         options={masters.map(c => {
                           const ownerSet = family(d, c.id, parents)
                           return { value: c.id, label: ownerSet ? `${ownerSet.name} / ${c.name}` : c.name }
@@ -1393,9 +1425,13 @@ export function ComponentPanel({
                       ) : (
                         <label className="labeled-select" key={axis}>
                           {axis}
-                          <select aria-label={lbl} value={val} disabled={nestedLocked} onChange={ev => editor.switchVariant(nested.id, axis, ev.currentTarget.value)}>
-                            {live.map(v => <option key={v} value={v}>{v}</option>)}
-                          </select>
+                          <AppSelect
+                            ariaLabel={lbl}
+                            value={val}
+                            disabled={nestedLocked}
+                            options={live.map(v => ({ value: v, label: v }))}
+                            onChange={next => editor.switchVariant(nested.id, axis, next)}
+                          />
                         </label>
                       )
                     })}
@@ -1456,15 +1492,20 @@ export function ComponentPanel({
           {compatibleProps.length > 0 && (
             <label className="labeled-select">
               <span>{bindCopy.label}</span>
-              <select data-testid="bind-existing-component-property" aria-label={bindCopy.label} value=""
-                onChange={event => {
-                  const propId = event.currentTarget.value
+              <AppSelect
+                triggerTestId="bind-existing-component-property"
+                ariaLabel={bindCopy.label}
+                value=""
+                placeholder={bindCopy.placeholder}
+                options={[
+                  { value: '', label: bindCopy.placeholder, disabled: true },
+                  ...compatibleProps.map(([pid, prop]) => ({ value: pid, label: `${prop.name} (${prop.kind})` })),
+                ]}
+                onChange={propId => {
                   if (!propId) return
                   editor.change('绑定组件属性', draft => { bindLayerToComponentProperty(draft, n.id, propId) })
-                }}>
-                <option value="">{bindCopy.placeholder}</option>
-                {compatibleProps.map(([pid, prop]) => <option key={pid} value={pid}>{prop.name} ({prop.kind})</option>)}
-              </select>
+                }}
+              />
             </label>
           )}
           <input

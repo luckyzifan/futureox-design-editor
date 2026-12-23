@@ -3,10 +3,11 @@ import { startLayerDragOut } from './export-drag'
 import { hasHiddenAncestor, hasLockedAncestor, isEffectivelyLocked } from './layer-lock'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { formatAriaKeyShortcuts, formatShortcutCombo, resolveShortcut, shortcutPlatform } from './shortcut-profiles'
+import { platformModifierText } from './interface-messages'
 import { allowSketchLayerRename, dormantVariantSet, sketchLayerRenameBlocked } from './sketch-variants'
 import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
-import { getShortcutProfile } from './shortcut-preference'
+import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
 import { SketchIcon, sketchLayerGlyph } from './SketchIcon'
 import { isSketchHotspot } from './sketch-hotspot'
 import { layerExpanded, LayerRowsCache, loweredLayerName, relatedLayerRows, visibleLayerBranch } from './layer-tree'
@@ -96,6 +97,7 @@ import { explicitVariableModeLabel } from './LayerVariableModes'
 import { kernelSvgPaths } from './kernel/picking'
 import { commitPendingEdits, hasPendingEdits } from './pending-edits'
 import { DraftInput } from './DraftInput'
+import { AppSelect } from './AppSelect'
 import { layerSelection } from './layer-selection'
 import { selectionFamilyIds } from './selection-hierarchy'
 import { layerDropPlan, layerDropPosition, orderedLayerRoots, orderedLayerRootsForTarget, pageMoveRoots, type LayerDropPosition } from './layer-drop'
@@ -324,6 +326,13 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => (typeof document === 'undefined' || (document.hasFocus?.() ?? true)), () => true)
   const optionStore = useMemo(createOptionActiveStore, [])
   const optionActiveRef = useRef(false)
+  // Only an Option gesture opts a layer row into native PDF drag-out.
+  // Keep the browser's drag recognizer out of ordinary pointer reordering.
+  const nativeDragRow = useRef<HTMLElement | null>(null)
+  const releaseNativeDrag = useCallback(() => {
+    nativeDragRow.current?.removeAttribute('draggable')
+    nativeDragRow.current = null
+  }, [])
   useEffect(() => {
     const update = (event: KeyboardEvent) => {
       const active = event.altKey && !event.getModifierState('AltGraph')
@@ -405,9 +414,12 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     })
   }), [editor, renderSession, s.doc.id])
   const [search, setSearch] = useState(''),
-    [typeFilters, setTypeFilters] = useState<ReadonlySet<SketchLayerFilter>>(() => new Set()),
+    [sketchFilters, setSketchFilters] = useState<ReadonlySet<SketchLayerFilter>>(() => new Set()),
+    [figmaFilters, setFigmaFilters] = useState<ReadonlySet<SketchLayerFilter>>(() => new Set()),
     [scroll, setScroll] = useState(0),
     [height, setHeight] = useState(500)
+  const typeFilters = uiMode === 'sketch' ? sketchFilters : figmaFilters
+  const setTypeFilters = uiMode === 'sketch' ? setSketchFilters : setFigmaFilters
   const scrollFrame = useRef<number | null>(null)
   const pendingScroll = useRef<number | null>(null)
   const scrollValue = useRef(0)
@@ -415,7 +427,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   // The controlled input echoes every keystroke immediately; flattening, filtering
   // and highlight matching consume the deferred value in an interruptible render.
   const deferredSearch = useDeferredValue(search)
-  const layerQuery = deferredSearch
+  // The Sketch footer owns these filters. Keep them for a return to
+  // Sketch without hiding Figma rows that have no matching clear control.
+  const layerQuery = uiMode === 'sketch' ? deferredSearch : ''
   const [relatedOnly, setRelatedOnly] = useState(false)
   const findGeneration = useSyncExternalStore(subscribeLayerFind, layerFindSnapshot)
   const findRefocus = useSyncExternalStore(subscribeLayerFind, layerFindRefocus)
@@ -825,7 +839,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     // Searches describe this page/workset. Carrying an old query into a newly
     // loaded source page can hide every layer and make a successful switch
     // look like data loss. Ordinary edits/camera changes keep the query.
-    setSearch(''); setTypeFilters(new Set()); setScroll(0)
+    setSearch(''); setSketchFilters(new Set()); setFigmaFilters(new Set()); setScroll(0)
     if (list.current) list.current.scrollTop = 0
   }, [editor, renderSession, s.doc.id, s.page])
   useEffect(() => {
@@ -1407,15 +1421,16 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     else if (pointerDrag.current) endLayerPointerAt(event.pointerId, event.clientX, event.clientY)
   }
   useEffect(() => {
-    const cancel = () => { cancelSweepRef.current(); cancelPointerDragRef.current() }
+    const cancel = () => { releaseNativeDrag(); cancelSweepRef.current(); cancelPointerDragRef.current() }
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && (pointerDrag.current || sweep.current)) {
         event.preventDefault(); event.stopImmediatePropagation(); cancel()
       }
     }
     const onMove = (event: PointerEvent) => windowPointerMoveRef.current(event)
-    const onUp = (event: PointerEvent) => windowPointerUpRef.current(event)
+    const onUp = (event: PointerEvent) => { releaseNativeDrag(); windowPointerUpRef.current(event) }
     const onCancel = (event: PointerEvent) => {
+      releaseNativeDrag()
       if (sweep.current?.pointer === event.pointerId) cancelSweepRef.current()
       if (pointerDrag.current?.pointer === event.pointerId) cancelPointerDragRef.current()
     }
@@ -1504,6 +1519,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     }
     const command = resolveShortcut(native, {
       profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: 'sketch',
+      profileExplicit: isShortcutProfileExplicit(),
     })?.command
     if (command !== 'zoom-fit' && command !== 'zoom-selection' && command !== 'zoom-top-level-frame') return
     event.preventDefault()
@@ -1536,16 +1552,22 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
           onClick={collapseAllLayers}><ChevronsDownUp size={14}/></button>
         {sections.length > 0 && <label className="sketch-section-jump" title={locale === 'en' ? 'Go to Section…' : '转到分区…'}>
           <List size={15} aria-hidden />
-          <select aria-label={locale === 'en' ? 'Go to Section…' : '转到分区…'} value="" disabled={s.busy}
-            onChange={event => {
-              const nodeId = event.target.value
+          <AppSelect
+            ariaLabel={locale === 'en' ? 'Go to Section…' : '转到分区…'}
+            value=""
+            disabled={s.busy}
+            placeholder={locale === 'en' ? 'Go to Section…' : '转到分区…'}
+            minMenuWidth={180}
+            options={[
+              { value: '', label: locale === 'en' ? 'Go to Section…' : '转到分区…', disabled: true },
+              ...sections.map(item => ({ value: item.id, label: item.name })),
+            ]}
+            onChange={nodeId => {
               if (!nodeId || !commitPendingEdits(editor)) return
               setSearch(''); setTypeFilters(new Set())
               void dispatchEditorCommand(editor, 'jump-to-node', { nodeId })
-            }}>
-            <option value="" disabled>{locale === 'en' ? 'Go to Section…' : '转到分区…'}</option>
-            {sections.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
+            }}
+          />
         </label>}
       </div>}
       {uiMode === 'figma' && <div className="layer-heading">
@@ -1565,15 +1587,21 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         </div>}
         {tab === 'layers' && sections.length > 0 && <label className="sketch-section-jump" title={locale === 'en' ? 'Go to Section…' : '转到分区…'}>
           <List size={14} aria-hidden />
-          <select aria-label={locale === 'en' ? 'Go to Section…' : '转到分区…'} value="" disabled={s.busy}
-            onChange={event => {
-              const nodeId = event.target.value
+          <AppSelect
+            ariaLabel={locale === 'en' ? 'Go to Section…' : '转到分区…'}
+            value=""
+            disabled={s.busy}
+            placeholder={locale === 'en' ? 'Go to Section…' : '转到分区…'}
+            minMenuWidth={180}
+            options={[
+              { value: '', label: locale === 'en' ? 'Go to Section…' : '转到分区…', disabled: true },
+              ...sections.map(item => ({ value: item.id, label: item.name })),
+            ]}
+            onChange={nodeId => {
               if (!nodeId || !commitPendingEdits(editor)) return
               void dispatchEditorCommand(editor, 'jump-to-node', { nodeId })
-            }}>
-            <option value="" disabled>{locale === 'en' ? 'Go to Section…' : '转到分区…'}</option>
-            {sections.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
+            }}
+          />
         </label>}
         {tab === 'layers' && <button type="button" ref={searchToggle} aria-label={text.searchLayers}
           title={text.searchLayers} aria-expanded={findOpen} onClick={() => {
@@ -1704,7 +1732,6 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               <div
                 key={id}
                 role="treeitem"
-                draggable={uiMode === 'sketch' && !devMode && !renaming ? true : undefined}
                 tabIndex={tabbableRowId === id ? 0 : -1}
                 aria-label={n.name}
                 aria-selected={selected}
@@ -1748,7 +1775,20 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                       if (next && (!expand || next.depth > depth)) choose(next.id, false, false, true)
                     }
                   }
-                  if (e.key === 'F2') { if (devMode) return; e.preventDefault(); e.stopPropagation(); if (selected && s.selection.length > 1) void dispatchEditorCommand(editor, 'rename'); else if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id) }
+                  if (e.key === 'F2') { if (devMode) return; e.preventDefault(); e.stopPropagation(); if (selected && s.selection.length > 1) void dispatchEditorCommand(editor, 'rename'); else if (commitPendingEdits(editor) && (uiMode !== 'sketch' || allowSketchLayerRename(editor,[id]))) setRenaming(id) }
+                  if (uiMode === 'figma' && plainKey && e.key === 'Enter' && n.children.length && selected && s.selection.length === 1) {
+                    e.preventDefault(); e.stopPropagation()
+                    const childIds = n.children.filter(childId => !!s.doc.nodes[childId])
+                    if (!e.repeat && childIds.length && commitPendingEdits(editor)) {
+                      editor.select(childIds)
+                      editor.requestReveal(editor.state.selection)
+                      selectionAnchor.current = id
+                      setFocused(childIds[0])
+                      if (!expanded && !layerQuery.trim() && !activeTypeFilters) setLayerExpanded(id, true)
+                      requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-testid="layer-${childIds[0]}"]`)?.focus())
+                    }
+                    return
+                  }
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
                     e.stopPropagation()
@@ -1795,7 +1835,12 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 data-layer-id={id}
                 onPointerDown={event => {
                   if (devMode || event.button !== 0 || (event.target as Element).closest('button,input,textarea,select,[data-layer-drag-export]') || renaming || !commitPendingEdits(editor) || editor.interactionActive) return
-                  if (uiMode === 'sketch' && event.altKey) return
+                  releaseNativeDrag()
+                  if (uiMode === 'sketch' && (event.altKey || optionActiveRef.current)) {
+                    nativeDragRow.current = event.currentTarget
+                    event.currentTarget.draggable = true
+                    return
+                  }
                   const selected = editor.state.selection.includes(id)
                   dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id,
                     ids: orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id)), revision: editor.state.version,
@@ -1837,7 +1882,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   e.dataTransfer.setData('application/x-forma-layer', id)
                   e.dataTransfer.effectAllowed = 'move'
                 }}
-                onDragEnd={() => { dragged.current = null; setDrop(null); setDragRow(null) }}
+                onDragEnd={() => { releaseNativeDrag(); dragged.current = null; setDrop(null); setDragRow(null) }}
                 onDragOver={(event) => {
                   const bounds = event.currentTarget.getBoundingClientRect(), position = layerDropPosition(!activeTypeFilters && container(n), (event.clientY - bounds.top) / bounds.height, !activeTypeFilters && (expanded || !!layerQuery.trim()))
                   event.preventDefault(); event.stopPropagation()
@@ -1935,7 +1980,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                     draggable
                     data-layer-drag-export=""
                     className="layer-drag-export-handle"
-                    title={locale === 'en' ? 'Drag to export (hold ⌥ for PDF)' : '拖出导出文件（按住 ⌥ 拖出 PDF）'}
+                    title={platformModifierText(locale === 'en' ? 'Drag to export (hold ⌥ for PDF)' : '拖出导出文件（按住 ⌥ 拖出 PDF）', shortcutPlatform())}
                     aria-label={locale === 'en' ? `Drag ${n.name} to export` : `拖出导出 ${n.name}`}
                     onPointerDown={event => event.stopPropagation()}
                     onClick={event => event.stopPropagation()}

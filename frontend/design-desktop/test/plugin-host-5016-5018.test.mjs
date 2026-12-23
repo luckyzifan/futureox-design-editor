@@ -217,7 +217,7 @@ test('#5016 plugin-ui host emits content-free network-wildcard-unsupported notic
     const opened = await handlers.get('plugins-ui-open')({ html: '<p>UI</p>', visible: false, grant })
     assert.deepEqual(opened, { status: 'ok', warning: 'PLUGIN_NETWORK_WILDCARD_UNSUPPORTED' })
     desktopHost.onWindowClosed()
-    desktopHost.closeWatcher()
+    await desktopHost.closeWatcher()
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
@@ -299,7 +299,7 @@ test('#5018 plugins-remove deletes installed folder, purges storage, and fails c
     assert.equal((await stat(path.join(outside, 'innocent'))).isDirectory(), true)
 
     desktopHost.onWindowClosed()
-    desktopHost.closeWatcher()
+    await desktopHost.closeWatcher()
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     await rm(outside, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
@@ -375,7 +375,7 @@ test('#5144 actual plugin removal handler reports a storage purge outage without
     assert.equal(bytes.includes('private plugin contents'), false)
   } finally {
     desktopHost?.onWindowClosed()
-    desktopHost?.closeWatcher()
+    await desktopHost?.closeWatcher()
     configureHostErrorLog({ enabled: false, sink: { warn() {}, error() {} } })
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }

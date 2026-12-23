@@ -161,7 +161,10 @@ async fn every_serialized_field_order_and_external_writes_are_authoritative() {
         "UPDATE revisions SET deleted=0 WHERE document_id LIKE '%001'",
         "UPDATE revisions SET updated_at=1000 WHERE document_id LIKE '%001'",
     ] {
-        sqlx::query(sql).execute(&writer.sqlite().await).await.unwrap();
+        sqlx::query(sql)
+            .execute(&writer.sqlite().await)
+            .await
+            .unwrap();
         let response = oracle(&store, &previous, presence(1)).await;
         assert_eq!(response["changed"], true);
         previous = response["viewHash"].as_str().unwrap().into();
@@ -326,9 +329,22 @@ async fn rollback_replay_unknown_outcome_trash_restore_and_restart() {
     store.trash(ID, 2, "trash", true).await.unwrap();
     let next = oracle(&store, next["viewHash"].as_str().unwrap(), presence(1)).await;
     assert_eq!(next["documents"], json!([]));
-    store.restore(ID, 1, 3, "restore").await.unwrap();
-    let next = oracle(&store, next["viewHash"].as_str().unwrap(), presence(1)).await;
-    assert_eq!(next["documents"][0]["revision"], 4);
+    assert_eq!(
+        store.restore(ID, 1, 3, "blocked").await.unwrap_err().code,
+        "WORKSPACE_DELETED"
+    );
+    let trash_hash = next["viewHash"].as_str().unwrap();
+    assert_eq!(
+        oracle(&store, trash_hash, presence(1)).await["changed"],
+        false
+    );
+    store.trash(ID, 3, "undelete", false).await.unwrap();
+    let visible = oracle(&store, trash_hash, presence(1)).await;
+    assert_eq!(visible["documents"][0]["revision"], 4);
+    assert_eq!(visible["documents"][0]["name"], "unknown until retry");
+    store.restore(ID, 1, 4, "restore").await.unwrap();
+    let next = oracle(&store, visible["viewHash"].as_str().unwrap(), presence(1)).await;
+    assert_eq!(next["documents"][0]["revision"], 5);
     assert_eq!(next["documents"][0]["name"], "first");
     store.close().await;
 }
@@ -355,7 +371,14 @@ async fn root_isolation_late_publication_and_failed_select_never_reuse_stale_dat
     a.observe_heads(old, "").unwrap(); // Delayed old query publishes after the new one.
     assert_eq!(oracle(&a, &newer.0, presence(1)).await["changed"], false);
     // The pool may replace its physical connection without replacing this store.
-    a.sqlite().await.acquire().await.unwrap().close().await.unwrap();
+    a.sqlite()
+        .await
+        .acquire()
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
     assert_eq!(oracle(&a, &newer.0, presence(1)).await["changed"], false);
     sqlx::query("ALTER TABLE revisions RENAME TO revisions_unavailable")
         .execute(&a.sqlite().await)
@@ -469,10 +492,15 @@ async fn overlapping_observes_and_poisoned_cache_keep_exact_hashes() {
 async fn second_window_cannot_commit_or_trash_until_it_claims_the_lease() {
     let f = Fixture::new();
     let store = WorkspaceStore::open(&f.db()).await.unwrap();
-    store.commit(&document("Design"), None, "create").await.unwrap();
+    store
+        .commit(&document("Design"), None, "create")
+        .await
+        .unwrap();
     let first = observe(&store, "", presence(1)).await.unwrap();
     assert_eq!(first["writable"], true);
-    let second = observe(&store, first["viewHash"].as_str().unwrap(), presence(2)).await.unwrap();
+    let second = observe(&store, first["viewHash"].as_str().unwrap(), presence(2))
+        .await
+        .unwrap();
     assert_eq!(second["writable"], false);
     assert_eq!(
         store
@@ -528,7 +556,11 @@ async fn unchanged_idle_presence_polls_avoid_wal_commits_but_keep_refresh_and_le
         }
     };
     let before = updated_at(presence(1).id).await;
-    let wal = || fs::metadata(f.0.join("workspace.sqlite3-wal")).map(|m| m.len()).unwrap_or(0);
+    let wal = || {
+        fs::metadata(f.0.join("workspace.sqlite3-wal"))
+            .map(|m| m.len())
+            .unwrap_or(0)
+    };
     let wal_before = wal();
     for _ in 0..20 {
         let out = observe(&a, &hash, presence(1)).await.unwrap();
@@ -536,7 +568,11 @@ async fn unchanged_idle_presence_polls_avoid_wal_commits_but_keep_refresh_and_le
         assert_eq!(out["peers"], json!([]));
         assert_eq!(out["changed"], false);
     }
-    assert_eq!(wal(), wal_before, "unchanged idle polls must not append WAL frames");
+    assert_eq!(
+        wal(),
+        wal_before,
+        "unchanged idle polls must not append WAL frames"
+    );
     assert_eq!(
         updated_at(presence(1).id).await,
         before,

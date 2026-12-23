@@ -677,7 +677,8 @@ pub(super) fn export_source_paint(
             if paint.video.is_some() || paint.video_settings.is_some() {
                 note_lossy(lossy, VIDEO_POSTER_NOTE);
             }
-            if paint.transform.is_some_and(|t| t != Transform::default()) || paint.adjust.is_some()
+            if paint.transform.is_some_and(|t| t != Transform::default())
+                || paint.adjust.is_some_and(|adjust| !adjust.is_identity())
             {
                 return Err(Error::SketchRefusal(
                     SketchExportRefusal::ImageTransformAdjust,
@@ -1079,6 +1080,8 @@ pub(super) fn export_style_parts(
                 let note = match e.kind.as_str() {
                     "noise" => NOISE_NOTE,
                     "texture" => TEXTURE_NOTE,
+                    "gradient-blur" => "effect-gradient-blur-omitted",
+                    _ if e.gradient_blur.is_some() => "effect-gradient-blur-omitted",
                     _ => "effect-omitted",
                 };
                 note_lossy(lossy, note);
@@ -1911,7 +1914,9 @@ pub(super) fn is_plain_style_font_descriptor(value: &Value) -> bool {
 }
 
 fn plain_style_font_descriptor(style: Option<&Value>) -> Option<&Value> {
-    style?.pointer("/textStyle/encodedAttributes/MSAttributedStringFontAttribute").filter(|d| is_plain_style_font_descriptor(d))
+    style?
+        .pointer("/textStyle/encodedAttributes/MSAttributedStringFontAttribute")
+        .filter(|d| is_plain_style_font_descriptor(d))
 }
 pub(super) fn native_style_font_descriptor(layer: &Value) -> Option<&Value> {
     plain_style_font_descriptor(layer.get("style"))
@@ -2524,6 +2529,12 @@ pub(super) fn export_prepared_layer(
     // must ride userInfo (written near the end of the node branch).
     let mut pending_user_prototype: Option<Value> = None;
     if let Some(n) = node {
+        if n.dynamic_stroke.is_some() {
+            note_lossy(&mut lossy, "dynamic-stroke-settings-omitted");
+        }
+        if n.board.is_some() {
+            note_lossy(&mut lossy, "whiteboard-metadata-omitted");
+        }
         if n.graphic
             || n.component_set
             || (n.kind == "frame"
@@ -4589,7 +4600,11 @@ pub(super) fn export_prepared_layer(
                             json!({"MSAttributedStringFontAttribute":descriptor});
                     }
                     if let Some(style) = n.text_style.as_deref()
-                        && (style.has_fixed_line_height() || !style.list.is_empty() || style.paragraph_spacing != 0. || style.paragraph_indent != 0. || !style.vertical_align.eq("top"))
+                        && (style.has_fixed_line_height()
+                            || !style.list.is_empty()
+                            || style.paragraph_spacing != 0.
+                            || style.paragraph_indent != 0.
+                            || !style.vertical_align.eq("top"))
                     {
                         let para = super::sketch_styles::native_paragraph_style(style, n.font_size);
                         text_style["encodedAttributes"]["paragraphStyle"] = Value::Object(para);
@@ -4923,7 +4938,8 @@ pub(super) fn export_prepared_layer(
                             && action.transition_should_smart_animate != Some(false))
                             || (action.kind == "back"
                                 && (action.transition_should_smart_animate == Some(true)
-                                    || (action.transition_should_smart_animate != Some(false)
+                                    || (action.transition_should_smart_animate
+                                        != Some(false)
                                         && (action.duration_ms > 0
                                             || action.easing_curve.is_some())))) =>
                             5,
@@ -5193,7 +5209,9 @@ pub(super) fn export_prepared_layer(
         if n.sketch_layer_style_overridden {
             user_info.insert("sketchLayerStyleOverridden".into(), json!(true));
         }
-        if n.sketch_text_style_overridden { user_info.insert("sketchTextStyleOverridden".into(), json!(true)); }
+        if n.sketch_text_style_overridden {
+            user_info.insert("sketchTextStyleOverridden".into(), json!(true));
+        }
         // Admission scales shapePath points only when this marker is set.
         // Native Sketch ignores the namespace; the coordinates themselves are
         // already frame-normalized strings.
@@ -5723,7 +5741,7 @@ pub(super) fn sketch_layer_edit(
             .any(|p| {
                 p.kind == "image"
                     && (p.transform.is_some_and(|t| t != Transform::default())
-                        || p.adjust.is_some()
+                        || p.adjust.is_some_and(|adjust| !adjust.is_identity())
                         || p.tile.as_ref().is_some_and(|t| t.is_active())
                             && sketch_pattern_scale(
                                 p,
@@ -5968,7 +5986,7 @@ pub fn export_sketch_baked_report(
         // mask shape itself paints nothing: Sketch renders a mask layer's own
         // style while Figma ignores it. Painted outline masks and luminance
         // masks keep the default refusal.
-        if node.mask_type.as_deref() == Some("outline") {
+        if node.mask && node.mask_type.as_deref() == Some("outline") {
             // Figma never renders an outline mask's own style; Sketch does.
             // Disabling the paints keeps both sides rendering identically
             // while the authored paint data survives as disabled entries.
@@ -6812,7 +6830,11 @@ fn encode_sketch(
                     object
                 }
                 "text" => super::sketch_styles::export_sketch_shared_text_style(
-                    doc, style_id, shared, system, &mut images,
+                    doc,
+                    style_id,
+                    shared,
+                    system,
+                    &mut images,
                 )?,
                 _ => continue,
             };

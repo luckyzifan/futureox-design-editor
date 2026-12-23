@@ -70,7 +70,6 @@ const NATIVE_RESERVED_SHORTCUTS: readonly ReservedShortcutRule[] = [
   { combo: 'Mod+.', command: 'toggle-ui', uiMode: 'sketch' },
   { combo: 'Mod+Alt+S', command: 'save-version-history', uiMode: 'figma' },
   { combo: 'Mod+T', command: 'new-tab', uiMode: 'figma', desktopOnly: true },
-  { combo: 'Mod+Alt+Shift+S', command: 'export-document', uiMode: 'sketch', desktopOnly: true },
 ]
 
 const RESERVED_SHORTCUT_LABELS: Readonly<Record<string, Readonly<Record<InterfaceLocale, string>>>> = {

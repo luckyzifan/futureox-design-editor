@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { DesktopBridge } from '../desktop'
 import { useInterfacePreferences } from '../interface-preference'
 import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
-import { acceptedDeclaredPlugins } from './catalog'
+import { acceptedDeclaredPlugins, pluginMatchesLayout } from './catalog'
 import './plugin-panel.css'
 
 const labels = {
@@ -32,18 +32,24 @@ export function WidgetCatalog({ desktop, onOpenPlugins, onRunWidget, onClose }: 
     const host = desktop?.plugins
     if (!host?.list) { setWidgets('unavailable'); return }
     let current = true
-    void host.list().then(result => {
-      if (!current) return
-      if (result.status !== 'ok') { setWidgets('unavailable'); return }
-      setWidgets(acceptedDeclaredPlugins(result.plugins).flatMap(plugin => {
-        try {
-          const manifest = JSON.parse(plugin.manifestText)
-          return manifest.containsWidget === true && typeof manifest.widgetApi === 'string' && manifest.widgetApi.length
-            ? [{ grant: plugin.grant, id: plugin.id, name: plugin.name }] : []
-        } catch { return [] }
-      }))
-    }).catch(() => { if (current) setWidgets('unavailable') })
-    return () => { current = false }
+    let generation = 0
+    const refresh = () => {
+      const request = ++generation
+      void host.list().then(result => {
+        if (!current || request !== generation) return
+        if (result.status !== 'ok') { setWidgets('unavailable'); return }
+        setWidgets(acceptedDeclaredPlugins(result.plugins).filter(plugin => pluginMatchesLayout(plugin, 'figma')).flatMap(plugin => {
+          try {
+            const manifest = JSON.parse(plugin.manifestText)
+            return manifest.containsWidget === true && typeof manifest.widgetApi === 'string' && manifest.widgetApi.length
+              ? [{ grant: plugin.grant, id: plugin.id, name: plugin.name }] : []
+          } catch { return [] }
+        }))
+      }).catch(() => { if (current && request === generation) setWidgets('unavailable') })
+    }
+    refresh()
+    const off = host.onChanged?.(refresh)
+    return () => { current = false; off?.() }
   }, [desktop])
 
   const filter = query.trim().toLocaleLowerCase(locale)

@@ -534,6 +534,23 @@ export function LayoutPanel({
                   updateLayout({ columns: nextCols, ...(resized ? { gridColumns: resized } : {}) })
                 }}
               />
+              <NumberField historyLabel="行数" diagnosticFamily={2} unit="number"
+                label={tr("行数")}
+                caption={uiMode === 'figma' ? (locale !== 'en' ? '行数' : 'Rows') : undefined}
+                value={layout.gridRows?.length ?? 1}
+                min={1}
+                max={64}
+                onChange={(rows) => {
+                  const nextRows = Math.round(rows)
+                  const existing = layout.gridRows
+                  const defaultTrack = () => layout.fillRows
+                    ? { mode: 'flex' as const, value: 1 }
+                    : { mode: 'hug' as const }
+                  const resized = Array.from({ length: nextRows }, (_, idx) =>
+                    existing?.[idx] ? { ...existing[idx] } : defaultTrack())
+                  updateLayout({ gridRows: resized })
+                }}
+              />
               <div className="field-grid">
                 <label className="number-field">
                   <span title={locale === 'en' ? 'Column tracks (e.g. repeat(3, 1fr), minmax(100px, 1fr))' : '列轨道模板（如 repeat(3, 1fr)、minmax(100px, 1fr)）'}>
@@ -628,17 +645,7 @@ export function LayoutPanel({
                   onChange={mode => setLayoutMode(mode as AutoLayout['mode'])}
                 />
               </label>}
-              {uiMode === 'figma' && layout.mode !== 'grid' && !layout.wrap && (
-                <UnitNumberField historyLabel="换行间距" unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.x : units.y}
-                  label={tr('换行间距')}
-                  caption="↵"
-                  value={layout.lineGap}
-                  min={lineGapMin}
-                  max={LAYOUT_GAP_LIMIT}
-                  clampMinimum={lineGapMin === 0}
-                  onChange={(lineGap) => updateLayout({ lineGap })}
-                />
-              )}
+
               {(layout.mode === 'horizontal' || layout.mode === 'vertical') &&
                 (uiMode === 'sketch' || layout.bordersAffectLayout || uiMode === 'figma') && <label className="check-row">
                   <input type="checkbox" checked={!!layout.bordersAffectLayout}

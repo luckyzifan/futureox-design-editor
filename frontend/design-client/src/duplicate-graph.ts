@@ -1,5 +1,5 @@
 import { cloneValue } from './draft'
-import { adoptDuplicatedVariant, insertInstance, remapReferences } from './components'
+import { adoptDuplicatedVariant, insertInstance, remapReferences, stripCopiedComponentKeys } from './components'
 import { allParents, apply, inverse, multiply, worldMatrix } from './geometry'
 import { defaultNodeNames, identity, node, uid, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
@@ -24,10 +24,21 @@ export type Duplication = { roots: string[]; ids: Map<string, string>; sourceRoo
  * Plain descendants become independent layers; an extracted nested instance
  * retains its component and inherits the outer instance's relative overrides. */
 export function liftGeneratedCopyRoots(nodes: Record<string, DesignNode>, roots: readonly string[], source: DesignDocument) {
+  let parents: ReturnType<typeof allParents> | undefined
+  const insideComponent = (id: string) => {
+    parents ??= allParents(source)
+    for (let at = parents.get(id); at && source.nodes[at]; at = parents.get(at))
+      if (source.nodes[at].component) return true
+    return false
+  }
   for (const root of roots) {
     const original = nodes[root],
       origin = original.instanceOrigin
-    if (!origin) continue
+    if (!origin) {
+      if (!original.component && !original.componentSet && insideComponent(root))
+        stripCopiedComponentKeys(nodes, [root])
+      continue
+    }
     if (original.instance) {
       // A generated nested root includes template/override modes. On lifting
       // it to an authored root retain only its source placement selections;
@@ -142,6 +153,31 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
   }
   const ids = new Map(Object.keys(content.nodes).map(id => [id, uid()]))
   const rootSet = new Set(content.roots)
+  // A copied descendant of a main component is an independent sibling layer,
+  // never another template node with the source layer's key. Deleting the key
+  // lets the kernel use the fresh copied node id as a unique template key.
+  const clearKeyIds = new Set<string>()
+  {
+    let sourceParents: ReturnType<typeof allParents> | undefined
+    for (const root of content.roots) {
+      const original = source.nodes[root]
+      if (!original || original.component || original.componentSet) continue
+      sourceParents ??= allParents(source)
+      let inside = false
+      for (let at = sourceParents.get(root); at && source.nodes[at]; at = sourceParents.get(at))
+        if (source.nodes[at].component) { inside = true; break }
+      if (!inside) continue
+      const stack = [root]
+      while (stack.length) {
+        const id = stack.pop()!
+        if (clearKeyIds.has(id)) continue
+        const sourceNode = content.nodes[id] ?? source.nodes[id]
+        if (!sourceNode || sourceNode.component || sourceNode.componentSet) continue
+        clearKeyIds.add(id)
+        for (const child of sourceNode.children ?? []) stack.push(child)
+      }
+    }
+  }
   const animated = new Set((source.animations || []).flatMap(clip => clip.tracks.map(track => track.nodeId)))
   for (const [id, value] of Object.entries(content.nodes)) {
     const copy = cloneValue(value)
@@ -153,6 +189,7 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     }
     copy.id = ids.get(id)!
     copy.children = copy.children.map(child => ids.get(child)!)
+    if (clearKeyIds.has(id)) delete copy.componentKey
     if (copy.instanceOrigin) copy.instanceOrigin.owner = ids.get(copy.instanceOrigin.owner) || copy.instanceOrigin.owner
     // Clipboard roots are in world coordinates; an in-document duplicate keeps
     // the original parent coordinate system, including animated ancestors.

@@ -93,8 +93,12 @@ export function snapRotationDelta(parent: Matrix, worldStart: Matrix, delta: Mat
   const snapped = Math.round(angle / 15) * 15
   const correction = snapped - angle
   if (Math.abs(correction) < 1e-6) return delta
-  // A positive correction is more clockwise, and rotate(+) is clockwise in y-down.
-  return multiply(around(center, rotate(correction)), delta)
+  // A positive correction is more clockwise in parent space. A reflected
+  // parent reverses the sense of world rotation, so conjugate the correction
+  // to make the stored local angle land on the snapped step.
+  const det = parent[0] * parent[3] - parent[1] * parent[2]
+  const worldTurn = det < 0 ? -correction : correction
+  return multiply(around(center, rotate(worldTurn)), delta)
 }
 
 export type LiveRotation = {

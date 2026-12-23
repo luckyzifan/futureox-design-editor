@@ -21,6 +21,10 @@ import { paintRowOwnsKeyboard } from './paint-row-keyboard'
 import { boardShortcutContext } from './board-tools'
 import { vectorEditShortcutActive } from './figma-vector-edit'
 import { beginSketchActualSizePreview } from './sketch-actual-size-preview'
+import { figmaDevMode, setFigmaDevMode } from './figma-dev-mode'
+import { figmaDrawMode, setFigmaDrawMode } from './figma-toolbelt'
+import { cancelToolActivation } from './tool-activation'
+import { cancelComponentPlacement } from './component-placement'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const state = editor.state
   const contextual: ShortcutContext = {
@@ -146,6 +150,34 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
   if (binding) opacityDigits.delete(editor)
   if (!binding) return false
   const action = binding.command
+  if (action === 'toggle-dev-mode') {
+    if (!event.repeat && !editor.interactionActive && !editor.state.busy && commitPendingEdits(editor)) {
+      const next = !figmaDevMode()
+      if (next) {
+        cancelComponentPlacement(editor)
+        cancelToolActivation(editor)
+        setFigmaDrawMode(false)
+        editor.set({ tool: 'select', frameCrop: null, editingVertex: null, editingVertices: [] })
+      }
+      setFigmaDevMode(next)
+      recordShortcutUse(binding)
+    }
+    event.preventDefault()
+    return true
+  }
+  if (action === 'toggle-figma-draw') {
+    if (!event.repeat && !editor.interactionActive && !editor.state.busy && commitPendingEdits(editor)) {
+      const next = !figmaDrawMode()
+      if (next) {
+        cancelComponentPlacement(editor)
+        setFigmaDevMode(false)
+      }
+      setFigmaDrawMode(next)
+      recordShortcutUse(binding)
+    }
+    event.preventDefault()
+    return true
+  }
   if (isFigmaTextCommand(action)) {
     if ((event.repeat && !figmaTextCommandRepeats(action)) || editor.state.busy || editor.interactionActive) {
       event.preventDefault()
@@ -205,6 +237,17 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
     if (!event.repeat && !editor.interactionActive && !editor.state.busy && commitPendingEdits(editor)) {
       openAgentDock({ pageId: editor.state.page, send: false })
     }
+    return true
+  }
+  if (action === 'sketch-show-comments' || action === 'sketch-include-resolved') {
+    if (!event.repeat && !editor.interactionActive && !editor.state.busy) {
+      const option = action === 'sketch-show-comments' ? 'sketchComments' : 'sketchResolved'
+      interfacePreference.set({ [option]: !interfacePreference.getSnapshot()[option] })
+    }
+    return true
+  }
+  if (action === 'sketch-focus-layers' || action === 'sketch-collapse-layers') {
+    if (!event.repeat && !editor.interactionActive && !editor.state.busy) requestSketchWorkspaceAction(editor, action)
     return true
   }
   if (action === 'sketch-toggle-agents' || action === 'sketch-start-agent-session' || action === 'sketch-show-prototyping') {

@@ -5,6 +5,7 @@ import { utf8ByteLength } from '../shared/encoding'
 
 export type DeclaredPlugin = {
   grant: string
+  disabled?: true
   manifestText: string
   displayName: string
   id: string
@@ -26,6 +27,27 @@ export const LOCAL_PLUGIN_ACCEPT_LIMIT = 64
 
 /** Editor types this host can enable. */
 export const PLUGIN_HOST_EDITOR_TYPES: readonly PluginEditorType[] = ['figma', 'figjam', 'dev', 'slides', 'buzz']
+
+export type PluginEcosystem = 'figma' | 'sketch'
+
+/** Host-owned layout ecosystem of a declared local plugin. Sketch manifests are
+ * adapted to the rich host with editorType ['figma']; use their manifest shape
+ * (and path) instead of that adapter field so the ecosystems never cross. */
+export function declaredPluginEcosystem(plugin: { manifestText?: unknown; manifestPath?: unknown } | null | undefined): PluginEcosystem {
+  if (!plugin || typeof plugin !== 'object') return 'figma'
+  const manifestPath = typeof plugin.manifestPath === 'string' ? plugin.manifestPath : ''
+  if (manifestPath.replaceAll('\\', '/').endsWith('Contents/Sketch/manifest.json')) return 'sketch'
+  if (typeof plugin.manifestText !== 'string') return 'figma'
+  try {
+    return isSketchPluginManifest(JSON.parse(plugin.manifestText), manifestPath) ? 'sketch' : 'figma'
+  } catch {
+    return 'figma'
+  }
+}
+
+export function pluginMatchesLayout(plugin: { manifestText?: unknown; manifestPath?: unknown } | null | undefined, uiMode: 'figma' | 'sketch'): boolean {
+  return declaredPluginEcosystem(plugin) === (uiMode === 'sketch' ? 'sketch' : 'figma')
+}
 
 function parseDeclaredPluginRecord(
   item: unknown,
@@ -54,6 +76,7 @@ function parseDeclaredPluginRecord(
     seen.add(grant)
     return {
       grant,
+      ...(record.disabled === true ? { disabled: true as const } : {}),
       id: native.id,
       name: native.name,
       displayName: native.name,
@@ -72,6 +95,7 @@ function parseDeclaredPluginRecord(
     seen.add(grant)
     return {
       grant,
+      ...(record.disabled === true ? { disabled: true as const } : {}),
       id: sketch.id,
       name: sketch.name,
       displayName: sketch.name,
@@ -90,6 +114,7 @@ function parseDeclaredPluginRecord(
   seen.add(grant)
   return {
     grant,
+    ...(record.disabled === true ? { disabled: true as const } : {}),
     id: manifest.id,
     name: manifest.name,
     displayName: manifest.name,
@@ -113,7 +138,7 @@ export function acceptedDeclaredPlugins(
   const seen = new Set<string>()
   for (const item of value) {
     const parsed = parseDeclaredPluginRecord(item, seen, wanted)
-    if (!parsed) continue
+    if (!parsed || parsed.disabled) continue
     plugins.push(parsed)
     if (plugins.length >= LOCAL_PLUGIN_ACCEPT_LIMIT) break
   }
@@ -147,4 +172,12 @@ export function acceptedDeclaredPluginsForHost(
     }
   }
   return plugins
+}
+
+/** The host editor type models the plugin API, not the editor's paper layout. */
+export function declaredPluginMatchesLayout(plugin: DeclaredPlugin, layout: 'figma' | 'sketch'): boolean {
+  if (plugin.native) return true
+  try {
+    return isSketchPluginManifest(JSON.parse(plugin.manifestText), plugin.manifestPath ?? '') === (layout === 'sketch')
+  } catch { return false }
 }

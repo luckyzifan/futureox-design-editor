@@ -166,29 +166,40 @@ impl MotionKernel {
 }
 
 fn sketch_effect<'a>(doc: &Document, node: &'a Node, matrix: Transform) -> Option<&'a Effect> {
-    if matrix.0[1] != 0. || matrix.0[2] != 0. || doc.color_management.is_some()
-        || node.kind != "rectangle" || node.mask || !node.render_children().is_empty()
+    if matrix.0[1] != 0.
+        || matrix.0[2] != 0.
+        || doc.color_management.is_some()
+        || node.kind != "rectangle"
+        || node.mask
+        || !node.render_children().is_empty()
         || node.strokes.iter().any(|stroke| stroke.visible)
     {
         return None;
     }
     let mut visible = node.effects.iter().filter(|effect| effect.visible);
-    let effect = visible.next().filter(|effect| effect.kind == "motion-blur")?;
-    (visible.next().is_none() && crate::interop::sketch_binding(doc, node, "sketchSourceBlur").is_some())
-        .then_some(effect)
+    let effect = visible
+        .next()
+        .filter(|effect| effect.kind == "motion-blur")?;
+    (visible.next().is_none()
+        && crate::interop::sketch_binding(doc, node, "sketchSourceBlur").is_some())
+    .then_some(effect)
 }
 
 pub(crate) fn sketch_output(doc: &Document, node: &Node, matrix: Transform) -> Option<Rect> {
     let effect = sketch_effect(doc, node, matrix)?;
-    let ([x, y], _) = direction_bounded(effect.radius, effect.motion_angle, matrix, MAX_LARGE_SIGMA).ok()?;
+    let ([x, y], _) =
+        direction_bounded(effect.radius, effect.motion_angle, matrix, MAX_LARGE_SIGMA).ok()?;
     let low = matrix.point(Point::new(0., 0.));
     let high = matrix.point(Point::new(node.width, node.height));
     let dx = (3. * effect.radius * x.abs()).ceil();
     let dy = (3. * effect.radius * y.abs()).ceil();
-    Some(Rect::from_points([
-        Point::new(low.x.min(high.x) - dx, low.y.min(high.y) - dy),
-        Point::new(low.x.max(high.x) + dx, low.y.max(high.y) + dy),
-    ].into_iter()))
+    Some(Rect::from_points(
+        [
+            Point::new(low.x.min(high.x) - dx, low.y.min(high.y) - dy),
+            Point::new(low.x.max(high.x) + dx, low.y.max(high.y) + dy),
+        ]
+        .into_iter(),
+    ))
 }
 
 pub(crate) fn read_outset(doc: &Document, node: &Node, matrix: Transform, scale: f64) -> f64 {
@@ -200,10 +211,13 @@ pub(crate) fn read_outset(doc: &Document, node: &Node, matrix: Transform, scale:
     }) {
         outset = outset.max(rotated.world_outset(fx));
     }
-    let Some(effect) = sketch_effect(doc, node, matrix).filter(|effect| effect.radius >= 0.5) else {
+    let Some(effect) = sketch_effect(doc, node, matrix).filter(|effect| effect.radius >= 0.5)
+    else {
         return outset;
     };
-    let Ok((_, sigma)) = direction_bounded(effect.radius, effect.motion_angle, matrix, MAX_LARGE_SIGMA) else {
+    let Ok((_, sigma)) =
+        direction_bounded(effect.radius, effect.motion_angle, matrix, MAX_LARGE_SIGMA)
+    else {
         return outset;
     };
     let (last, _) = terminal_stride(sigma * sigma);
@@ -211,12 +225,90 @@ pub(crate) fn read_outset(doc: &Document, node: &Node, matrix: Transform, scale:
 }
 
 pub(crate) fn world_read_outset(doc: &Document, node: &Node, matrix: Transform, scale: f64) -> f64 {
-    let outset = node.effect_outset(scale)
+    let mut outset = node.effect_outset(scale)
         + crate::sketch_shadow_optics::rotated_spread_extra_outset(node, matrix, scale);
+    if let Some((fx, rotated)) = node.backdrop_effect().and_then(|fx| {
+        crate::sketch_progressive_blur::RotatedBackdrop::for_node(doc, node, fx, matrix)
+            .map(|rotated| (fx, rotated))
+    }) {
+        outset = outset.max(rotated.world_outset(fx));
+    }
     // This index is reused across cameras. A linear bound encloses all
     // terminal-stride changes as the device scale crosses a power of two.
-    sketch_effect(doc, node, matrix).filter(|effect| effect.radius >= 0.5)
+    sketch_effect(doc, node, matrix)
+        .filter(|effect| effect.radius >= 0.5)
         .map_or(outset, |effect| outset.max(7. * effect.radius * scale + 2.))
+}
+
+/// One node's conservative device-pixel support for an in-place pan repair.
+pub(crate) fn pan_edge_halo(doc: &Document, zoom: f64, include_backdrop: bool) -> Option<i32> {
+    if doc.color_management.is_some() || !zoom.is_finite() || zoom <= 0. {
+        return None;
+    }
+    let parents = crate::render_index::Parents::new(doc);
+    let mut worlds: std::collections::HashMap<&str, Transform> =
+        std::collections::HashMap::with_capacity(doc.nodes.len());
+    for id in doc.nodes.keys() {
+        if worlds.contains_key(id.as_str()) {
+            continue;
+        }
+        let mut chain = Vec::new();
+        let mut cursor = Some(id.as_str());
+        while let Some(at) = cursor {
+            if worlds.contains_key(at) {
+                break;
+            }
+            chain.push(at);
+            if chain.len() > doc.nodes.len() {
+                return None;
+            }
+            cursor = parents.parent_of(at);
+        }
+        let mut base = cursor
+            .and_then(|at| worlds.get(at).copied())
+            .unwrap_or_default();
+        for at in chain.into_iter().rev() {
+            let Some(node) = doc.nodes.get(at) else {
+                return None;
+            };
+            base = base.concat(node.transform);
+            worlds.insert(at, base);
+        }
+    }
+    let mut halo = 1.0f64;
+    for (id, node) in &doc.nodes {
+        if !node.visible {
+            continue;
+        }
+        let world = *worlds.get(id.as_str())?;
+        let device = Transform([zoom, 0., 0., zoom, 0., 0.]).concat(world);
+        let scale = device.max_scale();
+        if !scale.is_finite() || scale < 0. {
+            return None;
+        }
+        let mut outset = node.effect_outset(scale)
+            + crate::sketch_shadow_optics::rotated_spread_extra_outset(node, device, scale);
+        if let Some((fx, rotated)) = node.backdrop_effect().and_then(|fx| {
+            crate::sketch_progressive_blur::RotatedBackdrop::for_node(doc, node, fx, device)
+                .map(|rotated| (fx, rotated))
+        }) && (include_backdrop || !fx.sketch_backdrop)
+        {
+            outset = outset.max(rotated.world_outset(fx));
+        }
+        if !include_backdrop {
+            for effect in &node.effects {
+                if effect.visible && effect.sketch_backdrop {
+                    outset -= effect.backdrop_outset(scale);
+                }
+            }
+        }
+        if !outset.is_finite() || outset > 256. {
+            return None;
+        }
+        halo = halo.max(outset.max(0.));
+    }
+    let halo = halo.ceil() as i32;
+    (1..=256).contains(&halo).then_some(halo)
 }
 
 pub(crate) enum MotionFilter {
@@ -234,11 +326,15 @@ impl MotionFilter {
         analytic: bool,
     ) -> Result<Self, String> {
         if let Some(clip) = analytic.then(|| sketch_output(doc, node, matrix)).flatten() {
-            return Ok(Self::Sketch(SketchMotion::new(effect.radius, effect.motion_angle, matrix)?, clip));
+            return Ok(Self::Sketch(
+                SketchMotion::new(effect.radius, effect.motion_angle, matrix)?,
+                clip,
+            ));
         }
         let sigma = motion_sigma(effect.radius, effect.motion_angle, matrix)?;
         if sigma > MAX_SIGMA {
-            return CascadeMotion::new(effect.radius, effect.motion_angle, matrix).map(Self::Cascade);
+            return CascadeMotion::new(effect.radius, effect.motion_angle, matrix)
+                .map(Self::Cascade);
         }
         MotionKernel::new(effect.radius, effect.motion_angle, matrix).map(Self::Standard)
     }
@@ -280,7 +376,13 @@ impl CascadeMotion {
             let taps = [-1., 1., -2., 2.].map(|index| {
                 let (dx, fx) = axis(ux * stride * index);
                 let (dy, fy) = axis(uy * stride * index);
-                Tap { x: dx, y: dy, fx, fy, weight: 0. }
+                Tap {
+                    x: dx,
+                    y: dy,
+                    fx,
+                    fy,
+                    weight: 0.,
+                }
             });
             passes.push(CascadeMotionPass {
                 taps,
@@ -356,21 +458,25 @@ impl CascadeMotion {
             let stride = rect.w as usize;
             let start = (min_y - rect.y) as usize * stride;
             let end = (max_y - rect.y + 1) as usize * stride;
-            crate::scanline_parallel::map_rows(&mut output.pixels[start..end], stride, |local, row| {
-                crate::render_cancellation::checkpoint()?;
-                let y = min_y + local as i32;
-                for x in min_x..=max_x {
-                    let base = source.at(x, y);
-                    let [left, right, far_left, far_right] =
-                        pass.taps.map(|tap| sample(source, x, y, tap));
-                    let channels = std::array::from_fn(|c| {
-                        (base.0[c] * center + (left.0[c] + right.0[c]) * near)
-                            + (far_left.0[c] + far_right.0[c]) * far
-                    });
-                    row[(x - rect.x) as usize] = Pixel(channels);
-                }
-                Ok::<(), String>(())
-            })?;
+            crate::scanline_parallel::map_rows(
+                &mut output.pixels[start..end],
+                stride,
+                |local, row| {
+                    crate::render_cancellation::checkpoint()?;
+                    let y = min_y + local as i32;
+                    for x in min_x..=max_x {
+                        let base = source.at(x, y);
+                        let [left, right, far_left, far_right] =
+                            pass.taps.map(|tap| sample(source, x, y, tap));
+                        let channels = std::array::from_fn(|c| {
+                            (base.0[c] * center + (left.0[c] + right.0[c]) * near)
+                                + (far_left.0[c] + far_right.0[c]) * far
+                        });
+                        row[(x - rect.x) as usize] = Pixel(channels);
+                    }
+                    Ok::<(), String>(())
+                },
+            )?;
             current = Some(output);
         }
         current.map_or_else(|| input.try_clone(), Ok)
@@ -412,7 +518,13 @@ impl SketchMotion {
             let taps = [-1., 1., -2., 2.].map(|index| {
                 let (x, fx) = axis(x / length * stride * index);
                 let (y, fy) = axis(y / length * stride * index);
-                Tap { x, y, fx, fy, weight: 0. }
+                Tap {
+                    x,
+                    y,
+                    fx,
+                    fy,
+                    weight: 0.,
+                }
             });
             passes.push(SketchMotionPass {
                 taps,
@@ -453,7 +565,12 @@ impl SketchMotion {
         self.passes.iter().map(|pass| {
             let [center, near, far] = pass.weights;
             let mut values = [0.; 20];
-            values[..4].copy_from_slice(&[center, near, far, if pass.intermediate { 2. } else { 1. }]);
+            values[..4].copy_from_slice(&[
+                center,
+                near,
+                far,
+                if pass.intermediate { 2. } else { 1. },
+            ]);
             for (target, tap) in values[4..].chunks_exact_mut(4).zip(&pass.taps) {
                 target.copy_from_slice(&[tap.x as f32, tap.y as f32, tap.fx, tap.fy]);
             }
@@ -468,28 +585,40 @@ impl SketchMotion {
             let source = current.as_ref().unwrap_or(input);
             let mut output = source.new_like(rect)?;
             let [center, near, far] = pass.weights;
-            let write = if pass.intermediate { rect } else { rect.intersect(clip) };
+            let write = if pass.intermediate {
+                rect
+            } else {
+                rect.intersect(clip)
+            };
             if write.w > 0 && write.h > 0 {
                 let stride = rect.w as usize;
                 let start = (write.y - rect.y) as usize * stride;
                 let end = (write.bottom() - rect.y) as usize * stride;
-                crate::scanline_parallel::map_rows(&mut output.pixels[start..end], stride, |local, row| {
-                    crate::render_cancellation::checkpoint()?;
-                    let y = write.y + local as i32;
-                    for x in write.x..write.right() {
-                        let base = source.at(x, y);
-                        let [left, right, far_left, far_right] =
-                            pass.taps.map(|tap| sample(source, x, y, tap));
-                        let channels = std::array::from_fn(|c| {
-                            let value = base.0[c] * center
-                                + (left.0[c] + right.0[c]) * near
-                                + (far_left.0[c] + far_right.0[c]) * far;
-                            if pass.intermediate { half_toward_zero(value) } else { value }
-                        });
-                        row[(x - rect.x) as usize] = Pixel(channels);
-                    }
-                    Ok::<(), String>(())
-                })?;
+                crate::scanline_parallel::map_rows(
+                    &mut output.pixels[start..end],
+                    stride,
+                    |local, row| {
+                        crate::render_cancellation::checkpoint()?;
+                        let y = write.y + local as i32;
+                        for x in write.x..write.right() {
+                            let base = source.at(x, y);
+                            let [left, right, far_left, far_right] =
+                                pass.taps.map(|tap| sample(source, x, y, tap));
+                            let channels = std::array::from_fn(|c| {
+                                let value = base.0[c] * center
+                                    + (left.0[c] + right.0[c]) * near
+                                    + (far_left.0[c] + far_right.0[c]) * far;
+                                if pass.intermediate {
+                                    half_toward_zero(value)
+                                } else {
+                                    value
+                                }
+                            });
+                            row[(x - rect.x) as usize] = Pixel(channels);
+                        }
+                        Ok::<(), String>(())
+                    },
+                )?;
             }
             current = Some(output);
         }
@@ -647,7 +776,11 @@ mod parallel_parity_tests {
     use crate::blend::{Pixel, Surface};
 
     fn bits(surface: &Surface) -> Vec<[u32; 4]> {
-        surface.pixels.iter().map(|p| p.0.map(f32::to_bits)).collect()
+        surface
+            .pixels
+            .iter()
+            .map(|p| p.0.map(f32::to_bits))
+            .collect()
     }
 
     fn field(rect: Rect) -> Surface {
@@ -656,8 +789,12 @@ mod parallel_parity_tests {
             for x in rect.x..rect.right() {
                 let fx = x as f32;
                 let fy = y as f32;
-                input.pixels[rect.index(x, y).unwrap()] =
-                    Pixel([((fx * 13.).sin() + 1.) * 0.4, ((fy * 7.).cos() + 1.) * 0.3, (fx + fy) / 2048., 1.]);
+                input.pixels[rect.index(x, y).unwrap()] = Pixel([
+                    ((fx * 13.).sin() + 1.) * 0.4,
+                    ((fy * 7.).cos() + 1.) * 0.3,
+                    (fx + fy) / 2048.,
+                    1.,
+                ]);
             }
         }
         input
@@ -673,7 +810,11 @@ mod parallel_parity_tests {
             let _force = crate::scanline_parallel::ForceSerial::new();
             standard.apply(&input).unwrap()
         };
-        assert_eq!(bits(&parallel), bits(&serial), "MotionKernel parallel parity");
+        assert_eq!(
+            bits(&parallel),
+            bits(&serial),
+            "MotionKernel parallel parity"
+        );
 
         let sketch = SketchMotion::new(3., 31., Transform::default()).unwrap();
         let parallel = sketch.apply(&input, rect).unwrap();
@@ -681,6 +822,10 @@ mod parallel_parity_tests {
             let _force = crate::scanline_parallel::ForceSerial::new();
             sketch.apply(&input, rect).unwrap()
         };
-        assert_eq!(bits(&parallel), bits(&serial), "SketchMotion parallel parity");
+        assert_eq!(
+            bits(&parallel),
+            bits(&serial),
+            "SketchMotion parallel parity"
+        );
     }
 }

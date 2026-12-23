@@ -13,6 +13,7 @@ export const fixtureFiles = {
   topology: 'topology-verified-20261027.sketch',
   nativeFig: 'native-assets.fig',
   glass: 'ios26 liquid glass attempt (Community).fig',
+  printIcon: '01有料素材.fig',
 }
 
 const script = (id, file, options = {}) => ({
@@ -31,11 +32,15 @@ export const reviewCases = [
     id: 'child-edits-' + (kind === 'fig' ? 'fig' : '117') + '-' + mode.toLowerCase(),
     fixture: kind, timeoutMs: 240_000, run: (window, fixture) => childEdits(window, fixture, kind, mode),
   }))),
+  ...['Sketch', 'Figma'].map(mode => ({
+    id: 'child-edits-print-' + mode.toLowerCase(), explicitOnly: true,
+    fixture: 'printIcon', timeoutMs: 240_000, run: (window, fixture) => childEdits(window, fixture, 'printIcon', mode),
+  })),
   { id: 'child-edits-fig-glass', fixture: 'glass', explicitOnly: true, timeoutMs: 360_000,
     run: (window, fixture) => childEdits(window, fixture, 'glass', 'Figma') },
-  { id: 'cold-111-forward', fixture: 'sketch111', benchmark: true, timeoutMs: 75_000,
+  { id: 'cold-111-forward', fixture: 'sketch111', closeUnsavedDraft: true, benchmark: true, timeoutMs: 75_000,
     run: (window, fixture) => cold111(window, fixture, false) },
-  { id: 'cold-111-reverse', fixture: 'sketch111', benchmark: true, timeoutMs: 75_000,
+  { id: 'cold-111-reverse', fixture: 'sketch111', closeUnsavedDraft: true, benchmark: true, timeoutMs: 75_000,
     run: (window, fixture) => cold111(window, fixture, true) },
   { id: 'cold-sketch', fixture: 'sketch117', benchmark: true, timeoutMs: 45_000,
     run: (window, fixture) => openAndNavigate(window, fixture, '117.sketch') },
@@ -54,7 +59,7 @@ export const reviewCases = [
     run: (window, fixture) => openingTransition(window, fixture) },
   { id: 'source-opening', fixture: 'images', timeoutMs: 95_000,
     run: (window, fixture) => openingTransition(window, fixture, 'source') },
-  { id: 'source-menu-opening', fixture: 'images', timeoutMs: 125_000,
+  { id: 'source-menu-opening', fixture: 'images', closeUnsavedDraft: true, timeoutMs: 125_000,
     run: (window, fixture) => openingTransition(window, fixture, 'source-menu') },
   { id: 'workspace-opening-figma', timeoutMs: 45_000, run: (window, _fixture, repeats) => workspaceOpening(window, 'Figma', repeats) },
   { id: 'workspace-opening-sketch', timeoutMs: 45_000, run: (window, _fixture, repeats) => workspaceOpening(window, 'Sketch', repeats) },
@@ -63,7 +68,7 @@ export const reviewCases = [
   script('compact-chrome', 'check-sketch-compact-window'),
   script('selection-colors', 'check-parity-find-color', { sketch: true, timeoutMs: 65_000 }),
   script('library-operations', 'check-parity-libraries', { sketch: true, timeoutMs: 75_000 }),
-  script('resource-actions', 'check-sketch-resource-actions'),
+  script('resource-actions', 'check-sketch-resource-actions', { sketch: true }),
   script('font-roundtrip', 'check-fonts-ui-e2e', { sketch: true, timeoutMs: 75_000, prerequisites: [] }),
   script('native-formats', 'check-parity-formats', { sketch: true, timeoutMs: 65_000 }),
   script('native-sketch-export', 'check-sketch26-export', { sketch: true, timeoutMs: 65_000 }),

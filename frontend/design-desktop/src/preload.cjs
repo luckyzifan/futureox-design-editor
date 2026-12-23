@@ -140,6 +140,23 @@ const displayDitherArguments = process.argv.filter(value => value === '--desktop
 if (displayDitherArguments.length > 1 || (displayDitherArguments.length === 1 && displayDitherArguments[0] !== '--desktop-display-dither'))
   throw new TypeError('--desktop-display-dither must occur at most once without a value')
 const displayDither = displayDitherArguments.length === 1
+// Host-owned Rust kernel opt-in flags. Only the canonical allowlisted bare
+// value form is accepted; duplicates or unknown names fail closed.
+const rustKernelFlagPrefix = '--desktop-rust-kernel-flag='
+const rustKernelFlagNames = ['FUTUREOX_CUDA_PREVIEW', 'FUTUREOX_LINE_BASIS_STRICT', 'FUTUREOX_PARALLEL_TILE_GEOMETRY']
+if (process.argv.includes('--desktop-rust-kernel-flag'))
+  throw new TypeError('--desktop-rust-kernel-flag must use the canonical value form')
+const rustKernelFlagArguments = process.argv.filter(value => value.startsWith(rustKernelFlagPrefix))
+const rustKernelEnabled = new Set()
+for (const argument of rustKernelFlagArguments) {
+  const name = argument.slice(rustKernelFlagPrefix.length)
+  if (!rustKernelFlagNames.includes(name) || rustKernelEnabled.has(name))
+    throw new TypeError('--desktop-rust-kernel-flag must name one allowlisted flag at most once')
+  rustKernelEnabled.add(name)
+}
+const rustKernelFlags = rustKernelEnabled.size
+  ? Object.freeze(Object.fromEntries(rustKernelFlagNames.map(name => [name, rustKernelEnabled.has(name)])))
+  : undefined
 // Host-reported window display capability. Advisory and fail-closed: malformed
 // entries are dropped so the renderer keeps its CSS media-query behavior, and
 // Host reported values are normalized again by the renderer, so a bad argument
@@ -248,6 +265,8 @@ contextBridge.exposeInMainWorld(
     getSystemAppearance: () => invoke('appearance-get'),
     onSystemAppearanceChange: callback => subscribe('design-desktop:appearance-updated', callback,
       value => typeof value?.shouldUseDarkColors === 'boolean' && ['system', 'light', 'dark'].includes(value.themeSource)),
+    onFileDialogState: callback => subscribe('design-desktop:file-dialog-state', callback,
+      value => !!value && typeof value === 'object' && typeof value.active === 'boolean'),
     prototypePreview: Object.freeze({
       open: value => invoke('prototype-open', value),
       update: value => invoke('prototype-update', value),
@@ -347,11 +366,13 @@ contextBridge.exposeInMainWorld(
       pickArchive: () => invoke('plugins-pick-archive'),
       list: () => invoke('plugins-list'),
       remove: value => invoke('plugins-remove', value),
+      setEnabled: value => invoke('plugins-set-enabled', value),
       showFolder: () => invoke('plugins-show-folder'),
       read: value => invoke('plugins-read', value),
       readResources: value => invoke('plugins-read-resources', value),
       execSync: value => ipcRenderer.sendSync('design-desktop:plugins-exec', value),
       runNative: value => invoke('plugins-native-run', value),
+      cancelNative: value => invoke('plugins-native-cancel', value),
       onNativeHostRequest: callback => subscribe('design-desktop:native-plugin-host-request', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) &&
           /^[0-9a-f-]{36}$/.test(value.token) && typeof value.id === 'string' && typeof value.method === 'string' &&
@@ -410,7 +431,15 @@ contextBridge.exposeInMainWorld(
       Number.isSafeInteger(value.reasonCode) && value.reasonCode >= 0 && value.reasonCode <= 8 &&
       Number.isSafeInteger(value.crashCount) && value.crashCount >= 0 && typeof value.gpuDisabled === 'boolean'),
     diagnostics: Object.freeze({ read: () => invoke('diagnostics-read'), write: value => invoke('diagnostics-write', value),
+      exportJSON: value => invoke('diagnostics-export', value),
       onError: callback => { if (typeof callback !== 'function') throw new TypeError('Expected a callback'); diagnosticListeners.add(callback); return () => diagnosticListeners.delete(callback) },
+      onRecord: callback => subscribe('design-desktop:diagnostics-record', callback,
+        value => !!value && typeof value === 'object' && !Array.isArray(value) &&
+          typeof value.time === 'number' && Number.isFinite(value.time) &&
+          ['error', 'warning'].includes(value.severity) &&
+          typeof value.component === 'string' && value.component.length <= 32 &&
+          typeof value.code === 'string' && value.code.length <= 64 &&
+          (value.operation === undefined || (typeof value.operation === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(value.operation)))),
     }),
     // Enabling always requires native confirmation; renderer requests cannot
     // grant external access without that per-document approval.
@@ -439,8 +468,12 @@ contextBridge.exposeInMainWorld(
     setInterfaceMode: (mode, layout) => invoke('set-interface-mode', layout === undefined ? mode : { mode, ...layout }),
     ...(process.platform === 'linux' ? {
       linuxMenuModel: () => invoke('linux-menu-model'),
-      linuxMenuPopup: index => invoke('linux-menu-popup', index),
     } : {}),
+    recentItems: () => invoke('recent-items'),
+    openRecent: index => invoke('open-recent', index),
+    clearRecentDocuments: () => invoke('clear-recent'),
+    requestWindowClose: intent => invoke('window-close', intent),
+    quitApplication: () => invoke('app-quit'),
     setEditorMenuState: state => invoke('set-editor-menu-state', state),
     setEditHistory: value => invoke('set-edit-history', value),
     setSketchViewOptions: value => invoke('set-sketch-view-options', value),
@@ -452,9 +485,12 @@ contextBridge.exposeInMainWorld(
     setFigmaPropertyLabels: visible => invoke('set-figma-property-labels', visible),
     setShortcutRecording: recording => invoke('set-shortcut-recording', recording),
     setShortcutOverrides: overrides => invoke('set-shortcut-overrides', overrides),
+    setShortcutProfile: profile => invoke('set-shortcut-profile', profile),
     setGuidesLocked: value => invoke('set-guides-locked', value),
+    setSavingPreferences: value => invoke('saving-preferences-set', value),
     setProgressBar: value => invoke('set-progress-bar', value),
     clearRepresentedFile: () => invoke('clear-represented-file'),
+    listPrinters: () => invoke('printers-list'),
     printDocument: value => invoke('print-document', value),
     cancelPrintDocument: requestId => invoke('print-cancel', requestId),
     rendererReady: locale => invoke('renderer-ready', locale),
@@ -518,6 +554,7 @@ contextBridge.exposeInMainWorld(
       // allowed to dither; texture passes (exports/readbacks) stay exact.
       ...(displayDither ? { displayDither: true } : {}),
       ...(Object.keys(displayCapability).length ? { display: displayCapability } : {}),
+      ...(rustKernelFlags ? { rustKernelFlags } : {}),
       ...(cpuTileWorkers === undefined ? {} : { cpuTileWorkers }),
       ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
       ...(gpuAdapterPreference === undefined ? {} : { gpuAdapterPreference }),
@@ -595,6 +632,7 @@ contextBridge.exposeInMainWorld(
     // Host-owned byte pickers for renderer import surfaces (#3412, #3430).
     pickImageFiles: () => invoke('pick-import-files', { kind: 'images' }),
     pickFontFiles: () => invoke('pick-import-files', { kind: 'fonts' }),
+    pickFiles: request => invoke('pick-files', request),
     // Only a genuine Chromium file-picker/drop File has a filesystem path.
     // The renderer cannot request arbitrary paths with this capability.
     openPickedFile: file => {
@@ -701,7 +739,7 @@ contextBridge.exposeInMainWorld(
       /^blob:design-app:\/\/app\/[0-9a-f-]{36}$/.test(value.url) && typeof value.completed === 'boolean'),
     onCommand: (callback) =>
       subscribe('design-desktop:command', callback, (value) =>
-        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'revert', 'export-all-assets', 'export-frames-pdf', 'export-png', 'export-fig', 'export-sketch', 'place-image', 'page-setup', 'print-document', 'sketch-reduce-file-size', 'recover', 'reopen-closed-tab', 'detach-tab-window', 'merge-all-windows', 'appearance-system', 'appearance-light', 'appearance-dark', 'interface-scale-in', 'interface-scale-out', 'interface-scale-reset', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties', 'paste-properties', 'paste-properties-no-corners', 'paste-as-rich-text',
+        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'revert', 'export-all-assets', 'export-frames-pdf', 'export-png', 'export-fig', 'export-sketch', 'place-image', 'page-setup', 'print-document', 'sketch-reduce-file-size', 'recover', 'reopen-closed-tab', 'close-tab', 'close-window', 'quit-app', 'detach-tab-window', 'merge-all-windows', 'appearance-system', 'appearance-light', 'appearance-dark', 'interface-scale-in', 'interface-scale-out', 'interface-scale-reset', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties', 'paste-properties', 'paste-properties-no-corners', 'paste-as-rich-text',
           'paste-fills', 'paste-replace-fills', 'paste-image-as-fill', 'paste-borders', 'paste-replace-borders', 'paste-shadows', 'paste-replace-shadows', 'paste-inner-shadows', 'paste-replace-inner-shadows', 'paste-effects', 'paste-position', 'paste-size', 'paste-layout', 'paste-interactions',
           'select-matching', 'select-inverse', 'select-properties', 'select-fill', 'select-stroke', 'select-effect', 'select-text', 'select-font', 'select-instance', 'copy-as-png', 'copy-as-svg', 'copy-as-css', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'duplicate-without-interactions', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',
           'align-left', 'align-horizontal-center', 'align-right', 'align-top', 'align-vertical-center', 'align-bottom', 'distribute-horizontal', 'distribute-vertical',

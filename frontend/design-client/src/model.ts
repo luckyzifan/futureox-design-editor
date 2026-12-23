@@ -99,7 +99,9 @@ export const defaultImageAdjust = (): ImageAdjust => ({
   highlightShadowThreshold: 0.5,
 })
 export const isIdentityImageAdjust = (a: ImageAdjust): boolean =>
-  !a.exposure && !a.contrast && !a.temperature && !a.tint && !a.highlights && !a.shadows && !a.color
+  !a.exposure && !a.contrast && !a.temperature && !a.tint && !a.highlights && !a.shadows && !a.color &&
+  !a.detail && !a.vignette && !a.brightness &&
+  (a.highlightShadowThreshold === undefined || a.highlightShadowThreshold === 0.5)
 export type PatternTileMode = 'none' | 'grid' | 'stagger_horizontal' | 'stagger_vertical'
 export type PatternTile = {
   mode: PatternTileMode
@@ -1255,7 +1257,8 @@ export function validatePrototypeFlows(doc: DesignDocument, value: unknown) {
   const ids = new Set<string>(), starts = new Set<string>()
   const bytes = new TextEncoder()
   for (const flow of value) {
-    if (!isObject(flow) || Object.keys(flow).some(key => !['id', 'name', 'startNode'].includes(key)) ||
+    if (!isObject(flow) || Object.keys(flow).some(key => !['id', 'name', 'startNode', 'description'].includes(key)) ||
+        (flow.description !== undefined && (typeof flow.description !== 'string' || !wellFormed(flow.description) || bytes.encode(flow.description).length > 2000)) ||
         typeof flow.id !== 'string' || !flow.id.trim() || !wellFormed(flow.id) || bytes.encode(flow.id).length > 128 || ids.has(flow.id) ||
         typeof flow.name !== 'string' || !validFlowName(flow.name) ||
         typeof flow.startNode !== 'string' || starts.has(flow.startNode) ||

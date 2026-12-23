@@ -15,7 +15,8 @@ function fixture() {
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
   const editor = new Editor(blank()), callback = vi.fn(), root = createRoot(document.getElementById('root')!)
-  const render = () => act(() => root.render(<CanvasScrollbars editor={editor} entries={[]} view={editor.state.view} size={{ width: 800, height: 600 }} onPanGestureChange={callback} />))
+  const entries = [{ id: 'frame', parent: 'page', matrix: [1, 0, 0, 1, 0, 0] as [number, number, number, number, number, number], bounds: { x: 0, y: 0, width: 2000, height: 1600 }, depth: 0, ancestors: [], locked: false }]
+  const render = () => act(() => root.render(<CanvasScrollbars editor={editor} entries={entries.map(entry => ({ ...entry }))} view={editor.state.view} size={{ width: 800, height: 600 }} onPanGestureChange={callback} />))
   render()
   const bar = document.querySelector('.horizontal') as HTMLElement
   const thumb = bar.querySelector('.canvas-scrollbar-thumb') as HTMLElement

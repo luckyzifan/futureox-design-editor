@@ -27,6 +27,21 @@ pub(super) fn attach_color_binding(
     }
 }
 
+/// Paint/effect bindings on an instance override are carried by the encoded
+/// paints and effects themselves; only scalar bindings need a consumption map.
+pub(super) fn override_bindings_attached(
+    bindings: &BTreeMap<String, String>,
+    fields: &BTreeMap<String, Value>,
+) -> bool {
+    !bindings.is_empty()
+        && bindings.keys().all(|key| {
+            (key.starts_with("effects.") && fields.contains_key("effects"))
+                || (key.starts_with("fills.") && fields.contains_key("fills"))
+                || (key.starts_with("strokes.")
+                    && (fields.contains_key("strokes") || fields.contains_key("strokeWeights")))
+        })
+}
+
 /// Attach paint-opacity and gradient-stop variables to an encoded FIG paint.
 /// `prefix` is the authored binding path prefix (`fills.0`, `strokes.0.paint`).
 pub(super) fn attach_paint_bindings(

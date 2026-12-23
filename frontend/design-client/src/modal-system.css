@@ -243,6 +243,9 @@ body[data-ui-mode="figma"] :is(
 .modal-backdrop[data-desktop-dialog]:has([role="alertdialog"]) {
   z-index: 1400;
 }
+.feature-backdrop.host-file-dialog-backdrop {
+  z-index: 1450;
+}
 
 /* Workspace / Header / Canvas / Menu / Popover deterministic z-index hierarchy:
    - Canvas region picker (45) > canvas panel toggles & help trigger (35) > floating toolbar (20)

@@ -60,7 +60,7 @@ function removeRoot(root) {
 
 async function disposeHost(entry) {
   entry.host.onWindowClosed()
-  entry.host.closeWatcher()
+  await entry.host.closeWatcher()
 }
 
 async function waitFor(predicate, timeout = 2000) {

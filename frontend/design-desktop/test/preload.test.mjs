@@ -83,10 +83,13 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'setFigmaKeyboardLayout',
       'setFigmaPropertyLabels',
       'setShortcutOverrides',
+      'setShortcutProfile',
       'setShortcutRecording',
       'setGuidesLocked',
+      'setSavingPreferences',
       'setProgressBar',
       'clearRepresentedFile',
+      'listPrinters',
       'printDocument',
       'cancelPrintDocument',
       'rendererReady',
@@ -118,6 +121,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'openFileDialog',
       'pickImageFiles',
       'pickFontFiles',
+      'pickFiles',
       'openPickedFile',
       'onSketchDownload',
       'inspectSketch',
@@ -130,6 +134,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'reloadDocument',
       'releaseDocument',
       'onFileAccess',
+      'onFileDialogState',
       'saveDocument',
       'saveDocumentDeflate',
       'exportProductFile',
@@ -146,6 +151,11 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'writeRecovery',
       'writeRecoveryDeflate',
       'clearRecovery',
+      'recentItems',
+      'openRecent',
+      'clearRecentDocuments',
+      'requestWindowClose',
+      'quitApplication',
       'setDirty',
       'acknowledgeClose',
       'respondToClose',
@@ -220,6 +230,17 @@ test('Figma keyboard layout updates use the fixed desktop IPC channel', async ()
   ])
 })
 
+test('shortcut profile updates use the fixed desktop IPC channel', async () => {
+  const { api, calls } = load()
+  for (const profile of ['figma-like', 'sketch-like']) {
+    assert.deepEqual(await api.setShortcutProfile(profile), { status: 'ok' })
+  }
+  assert.deepEqual(calls, [
+    ['design-desktop:set-shortcut-profile', 'figma-like'],
+    ['design-desktop:set-shortcut-profile', 'sketch-like'],
+  ])
+})
+
 test('Figma property label updates use the fixed desktop IPC channel', async () => {
   const { api, calls } = load()
   for (const visible of [true, false]) {
@@ -265,6 +286,7 @@ test('preload request methods map only to the fixed desktop IPC allowlist', asyn
     ['openCatalogFile', 'catalog-open', { directoryHandle: 'opaque', fileId: 'file' }],
     ['openDocument', 'open', undefined],
     ['openFileDialog', 'open-file-dialog', undefined],
+    ['pickFiles', 'pick-files', { filters: [{ name: 'Images', extensions: ['png'] }], multiple: true }],
     ['inspectSketch', 'sketch-inspect', undefined],
     ['openPendingDocument', 'open-pending', undefined],
     ['acceptDocument', 'document-accept', { handle: '10000000-0000-0000-0000-000000000001' }],

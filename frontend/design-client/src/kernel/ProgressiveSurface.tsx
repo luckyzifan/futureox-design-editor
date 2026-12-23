@@ -1,3 +1,4 @@
+import { displayOwner, Tile } from './ProgressiveTile'
 import { committedViewport, retiresNavigationPreview } from './committed-viewport'
 import { useLazyRef } from '../use-lazy-ref'
 import { isHardwareAdapterDescription } from './hardware-adapter-description'
@@ -98,260 +99,6 @@ const NATIVE_HISTORY_MIN_SETTLE_MS = 1000
 import { historyViewportMatches, nativeHistoryFrame, selectionSubtreeExceeds, tileWorldRect, type DisplayFrame, type PaintedTile } from './resident-frame-history'
 export { tileWorldRect }
 
-type DisplayOwner = {
-  acquire: (canvas: HTMLCanvasElement) => Promise<ColorPresenter>
-  dispose: () => void
-}
-function displayOwner(): DisplayOwner {
-  let root: Promise<ColorPresenter> | undefined,
-    disposed = false
-  return {
-    async acquire(canvas) {
-      if (disposed) throw new Error('Display closed')
-      root ??= import('./color-presenter').then(async ({ ColorPresenter }) => {
-        const presenter = await ColorPresenter.create(
-          document.createElement('canvas'),
-          renderExecutionPolicy.hdrCompositing,
-          renderExecutionPolicy.gpuAdapterPreference,
-        )
-        if (disposed) {
-          presenter.dispose()
-          throw new Error('Display closed')
-        }
-        return presenter
-      })
-      const pending = root
-      try {
-        return (await pending).fork(canvas)
-      } catch (error) {
-        // A rejected creation or lost shared device must not poison every
-        // later request. Published forks keep their own reference while this
-        // owner's failed root is retired; the current request still fails.
-        if (root === pending) root = undefined
-        void pending.then((presenter) => presenter.dispose(), () => {})
-        throw error
-      }
-    },
-    dispose() {
-      disposed = true
-      void root?.then(
-        (p) => p.dispose(),
-        () => {},
-      )
-    },
-  }
-}
-const Tile = memo(function Tile({
-  tile,
-  color,
-  owner,
-  onReady,
-  onGone,
-  onError,
-  onDisplayFailure,
-  frame,
-  active,
-  layer,
-  placement,
-  underlay,
-  publishLod,
-  locale,
-}: {
-  locale: InterfaceLocale
-  tile: PaintedTile
-  color: SurfaceProps['document']['colorManagement']
-  owner: DisplayOwner
-  onReady: (id: string, serial: number, managed: boolean) => void
-  onGone: (id: string, serial: number) => void
-  onError: (id: string, serial: number, message: string) => void
-  onDisplayFailure: (error: FloatDisplayError) => void
-  frame: DisplayFrame | null
-  active: boolean
-  /** Completed-frame base, coarse fill, and current precision respectively. */
-  layer?: number
-  /** Temporary CSS geometry for completed or refining pixels, computed from
-   * the live camera independently of the last committed exact frame. */
-  placement?: { left: number; top: number; width: number; height: number }
-  /** Per-tile coarse underlay (blitFromSourceTexture equivalent): the exact
-   * tile shows its covering coarse bitmap until its own bytes land. */
-  underlay?: { canvas: HTMLCanvasElement; sx: number; sy: number; sw: number; sh: number }
-  /** The owner copies this producer canvas synchronously into an immutable
-   * revision-scoped snapshot before the tile can unmount. */
-  publishLod?: (revision: number, key: string, canvas: HTMLCanvasElement) => void
-}) {
-  const sdr = useRef<HTMLCanvasElement>(null),
-    under = useRef<HTMLCanvasElement>(null),
-    hdr = useRef<HTMLCanvasElement>(null)
-  // Mipmap exact tiles carry pixels at their bucket scale, which can sit above
-  // the committed frame's camera: committed placement maps tile device pixels
-  // into the frame's CSS space by that ratio (identity when they match).
-  const frameRatio = frame ? (frame.view.zoom * frame.dpr) / tile.zoom : 1
-  const [ready, setReady] = useState<'sdr' | 'hdr' | null>(null)
-  useLayoutEffect(() => {
-    if (!underlay) return
-    const canvas = under.current
-    if (!canvas) return
-    if (canvas.width !== tile.width) canvas.width = tile.width
-    if (canvas.height !== tile.height) canvas.height = tile.height
-    // The underlay only ever carries SDR byte frames (encoded sRGB primaries),
-    // so it stays tagged `srgb`. The float presentation surface is the only one
-    // that encodes into the host's wide-gamut space.
-    const context = canvas.getContext('2d', { alpha: true, colorSpace: 'srgb' })
-    if (!context) return
-    context.imageSmoothingEnabled = false
-    context.drawImage(
-      underlay.canvas,
-      underlay.sx, underlay.sy, underlay.sw, underlay.sh,
-      0, 0, tile.width, tile.height,
-    )
-  }, [underlay, tile.width, tile.height])
-  useEffect(() => {
-    let alive = true,
-      presenter: ColorPresenter | undefined
-    const releasePresenter = () => {
-      presenter?.dispose()
-      presenter = undefined
-    }
-    void (async () => {
-      try {
-        let managed = false
-        if (color) {
-          if (!tile.linear) throw new Error('缺少浮点瓦片数据')
-          presenter = await owner.acquire(hdr.current!)
-          if (!alive) return
-          await presenter.present(tile.linear, tile.width, tile.height, color)
-          managed = true
-        }
-        if (!alive) return
-        if (!managed) {
-          const canvas = sdr.current!
-          if (canvas.width !== tile.width) canvas.width = tile.width
-          if (canvas.height !== tile.height) canvas.height = tile.height
-          // SDR byte frame only: the worker emits sRGB-encoded bytes unless the
-          // float/HDR presentation path produced this tile, in which case the
-          // ColorPresenter (above) owns the presentation-space canvas instead.
-          const context = canvas.getContext('2d', { alpha: true, colorSpace: 'srgb' })
-          if (!context) throw new Error('无法创建瓦片表面')
-          // Worker-decoded bitmaps keep the main thread to a GPU blit; the
-          // byte fallback covers workers without ImageBitmap decoding.
-          if (tile.bitmap) context.drawImage(tile.bitmap, 0, 0)
-          else
-            context.putImageData(rgba8ImageData(tile.bytes, tile.width, tile.height), 0, 0)
-        }
-        if (alive) {
-          if (tile.lod === true && !managed && publishLod)
-            publishLod(tile.revision, tile.key, sdr.current!)
-          setReady(managed ? 'hdr' : 'sdr')
-          onReady(tile.key, tile.serial, managed)
-        }
-      } catch (error) {
-        releasePresenter()
-        if (alive) {
-          if (color && error instanceof FloatDisplayError) onDisplayFailure(error)
-          else onError(tile.key, tile.serial, color ? '精确浮点瓦片绘制失败' : String(error))
-        }
-      } finally {
-        if (!alive) releasePresenter()
-      }
-    })()
-    return () => {
-      alive = false
-      onGone(tile.key, tile.serial)
-      releasePresenter()
-    }
-  }, [tile, color, owner, onReady, onGone, onError, onDisplayFailure, publishLod])
-  const displayed = color ? 'hdr' : 'sdr'
-  return (
-    <>
-      {underlay && (
-        <canvas
-          ref={under}
-          className="kernel-tile kernel-tile-underlay"
-          aria-hidden={ready !== null}
-          data-tile-underlay={tile.key}
-          style={{
-            position: 'absolute',
-            ...(placement ?? {
-              // Completed exact placement. Pending camera reprojection uses
-              // the explicit preview placement without changing raster input.
-              left: frame ? ((tile.x - (tile.phaseX || 0)) * frameRatio + frame.view.x * frame.dpr) / frame.dpr : 0,
-              top: frame ? ((tile.y - (tile.phaseY || 0)) * frameRatio + frame.view.y * frame.dpr) / frame.dpr : 0,
-              width: frame ? (tile.width * frameRatio) / frame.dpr : 0,
-              height: frame ? (tile.height * frameRatio) / frame.dpr : 0,
-            }),
-            zIndex: (layer ?? 1) - 0.5,
-            pointerEvents: 'none',
-            visibility: active && ready === null ? 'visible' : 'hidden',
-          }}
-        />
-      )}
-      <canvas
-        key={displayed}
-        ref={displayed === 'hdr' ? hdr : sdr}
-        className="kernel-tile"
-        aria-hidden={ready !== displayed}
-        aria-label={displayed === 'hdr'
-          ? (locale === 'en' ? 'Wide-gamut HDR tile' : '广色域 HDR 显示瓦片')
-          : (locale === 'en' ? 'Vector renderer tile' : '自研矢量渲染瓦片')}
-        data-tile-key={tile.key}
-        data-tile-revision={tile.revision}
-        data-tile-serial={tile.serial}
-        data-tile-zoom={tile.zoom}
-        data-tile-x={tile.x}
-        data-tile-y={tile.y}
-        data-tile-phase-x={tile.phaseX || 0}
-        data-tile-phase-y={tile.phaseY || 0}
-        data-renderer={tile.backend}
-        data-hybrid-effects={tile.hybridEffects || 0}
-        data-tile-ms={(tile.milliseconds || 0).toFixed(2)}
-        data-tile-compile-ms={tile.compileMs?.toFixed(2)}
-        data-tile-graph-ms={tile.graphMs?.toFixed(2)}
-        data-tile-finish-ms={tile.finishMs?.toFixed(2)}
-        data-tile-checkpoint-ms={tile.checkpointMs?.toFixed(2)}
-        data-lod={tile.lod ? 'coarse' : 'exact'}
-        data-frame-visible={String(active && ready === displayed)}
-        style={{
-          position: 'absolute',
-          // Explicit placement can temporarily rescale completed pixels.
-          // Final exact tiles retain the renderer's original camera input.
-          ...(placement ?? {
-            left: frame ? ((tile.x - (tile.phaseX || 0)) * frameRatio + frame.view.x * frame.dpr) / frame.dpr : 0,
-            top: frame ? ((tile.y - (tile.phaseY || 0)) * frameRatio + frame.view.y * frame.dpr) / frame.dpr : 0,
-            width: frame ? (tile.width * frameRatio) / frame.dpr : 0,
-            height: frame ? (tile.height * frameRatio) / frame.dpr : 0,
-          }),
-          zIndex: layer ?? (tile.lod ? 0 : 1),
-          pointerEvents: 'none',
-          visibility: active && ready === displayed ? 'visible' : 'hidden',
-        }}
-      />
-    </>
-  )
-}, (prev, next) => {
-  // Value comparison: tile objects are stable residents (mutated only to drop
-  // their CPU payload); placement/underlay are rebuilt per render, so their
-  // geometry fields and source identity are compared instead of identity.
-  if (
-    prev.locale !== next.locale || prev.tile !== next.tile || prev.color !== next.color || prev.owner !== next.owner ||
-    prev.onReady !== next.onReady || prev.onGone !== next.onGone ||
-    prev.onError !== next.onError || prev.onDisplayFailure !== next.onDisplayFailure || prev.publishLod !== next.publishLod ||
-    prev.active !== next.active || prev.layer !== next.layer
-  )
-    return false
-  const f = prev.frame, g = next.frame
-  const frameEqual =
-    (f === g) || (!!f && !!g && f.view.x === g.view.x && f.view.y === g.view.y &&
-      f.view.zoom === g.view.zoom && f.dpr === g.dpr &&
-      f.ids.has(next.tile.key) === g.ids.has(next.tile.key))
-  if (!frameEqual) return false
-  const p = prev.placement, q = next.placement
-  const placementEqual = (p === q) || (!!p && !!q && p.left === q.left && p.top === q.top &&
-    p.width === q.width && p.height === q.height)
-  if (!placementEqual) return false
-  const u = prev.underlay, v = next.underlay
-  return (u === v) || (!!u && !!v && u.canvas === v.canvas && u.sx === v.sx && u.sy === v.sy &&
-    u.sw === v.sw && u.sh === v.sh)
-})
 
 /** Keep an immutable completed frame as a camera-reprojected preview while
  * current tiles refine above it. Only a complete, synchronized plan certifies
@@ -504,6 +251,7 @@ export function ProgressiveSurfaceImpl(
     silentEvicted?: boolean
   } | null>(null)
   const pendingHistorySync = useRef<{ client: KernelClient; silentEvicted: boolean } | null>(null)
+  const pendingReconcileSync = useRef<{ client: KernelClient } | null>(null)
   const lastExactPlanTiles = useRef<{
     pageId: string
     camera: { x: number; y: number; zoom: number }
@@ -532,6 +280,8 @@ export function ProgressiveSurfaceImpl(
     syncDamageState?: NonNullable<typeof pendingLocalizedDamage.current> | null
     bufferedTiles: TileResult[]
     disposed: boolean
+    /** The mailbox turn already dispatched this scene to the worker. */
+    submitted?: boolean
     dispose: () => void
   }
   const preflightSync = useRef<PreflightSync | null>(null)
@@ -1126,6 +876,10 @@ export function ProgressiveSurfaceImpl(
     }
   }).current
   const damageHandler = useRef((damage: TileDamage) => {
+    // Returning to the already displayed document only levels the worker
+    // scene; its inverse patch damage must not evict those valid residents.
+    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+        pendingReconcileSync.current?.client === client.current) return
     const local = pendingLocalizedDamage.current
     const matchesLocal = !!local && client.current === local.client &&
       pageOwner.current.scope === local.scope && pageOwner.current.pageId === local.pageId
@@ -1211,6 +965,7 @@ export function ProgressiveSurfaceImpl(
       preflightSync.current?.dispose()
       preflightSync.current = null
       pendingHistorySync.current = null
+      pendingReconcileSync.current = null
       editHistoryFrame.current = null
       owner.dispose()
       lodSnapshots.clear()
@@ -1410,12 +1165,111 @@ export function ProgressiveSurfaceImpl(
           preflightSync.current || pageOwner.current.scope !== ctx.pageScope || pageOwner.current.pageId !== ctx.pageId) return
       client.current?.prepareStretch(geometry)
     }
+    const scheduleReconcile = (
+      target: SurfaceProps['document'],
+      ctx: typeof preflightContext.current,
+      c: KernelClient,
+    ): PreflightSync => {
+      const reconcileToken = { client: c }
+      pendingReconcileSync.current = reconcileToken
+      const entry: PreflightSync = {
+        kind: 'commit', client: c, doc: target, pageId: ctx.pageId, pageScope: ctx.pageScope,
+        epoch: ctx.presentationEpoch, backend: ctx.backend, rasterProfile: ctx.rasterProfile,
+        renderCamera: { ...ctx.renderCamera }, width: ctx.width, height: ctx.height, dpr: ctx.dpr,
+        syncDamageState: null, bufferedTiles: [], disposed: false, submitted: false,
+        job: Promise.resolve() as unknown as Promise<import('./client').KernelResult>,
+        dispose: () => {
+          entry.disposed = true
+          if (pendingReconcileSync.current === reconcileToken) pendingReconcileSync.current = null
+          for (const tile of entry.bufferedTiles.splice(0)) {
+            tile.bitmap?.close()
+            if (tile.gpuTile) c.releasePresented([tile.gpuTile])
+          }
+        },
+      }
+      entry.job = mailbox.runImmediate(() => !entry.disposed && !latestContext.current.paused && client.current === c, () => {
+        entry.submitted = true
+        lastSubmittedSyncDoc.current = target
+        const clearReconcile = () => {
+          if (pendingReconcileSync.current === reconcileToken) pendingReconcileSync.current = null
+        }
+        const job = c.render(target, {
+          pageId: ctx.pageId, width: Math.ceil(ctx.width * ctx.dpr), height: Math.ceil(ctx.height * ctx.dpr),
+          view: ctx.renderCamera, transparent: false, grid: ctx.grid, checkerboard: ctx.checkerboard,
+          pixelPreview: ctx.pixelPreview || undefined, rasterProfile: ctx.rasterProfile,
+          tileViewport: [], renderIntent: 'canvas',
+          ...(ctx.presentationEpoch === undefined ? {} : {
+            tileOwner: { documentId: target.id, sessionEpoch: ctx.presentationEpoch },
+          }),
+        }, false, ctx.backend, false, false, undefined, tile => {
+          if (entry.disposed) {
+            tile.bitmap?.close()
+            if (tile.gpuTile) c.releasePresented([tile.gpuTile])
+            return
+          }
+          entry.bufferedTiles.push(tile)
+        })
+        job.then(() => {
+          clearReconcile()
+          if (!entry.disposed && client.current === c && syncedDoc.current === null &&
+              lastSubmittedSyncDoc.current === target) syncedDoc.current = target
+        }, () => {
+          clearReconcile()
+          if (client.current === c && lastSubmittedSyncDoc.current === target) lastSubmittedSyncDoc.current = null
+        })
+        return job
+      })
+      const clearToken = () => {
+        if (pendingReconcileSync.current === reconcileToken) pendingReconcileSync.current = null
+        if (preflightSync.current === entry) preflightSync.current = null
+      }
+      void entry.job.then(clearToken, clearToken)
+      return entry
+    }
     const unsubscribe = props.subscribeDocumentCommits(event => {
       const c = client.current, ctx = preflightContext.current
       if (!c || !available(ctx)) return
       const nextDoc = event.document
-      if (event.pageId !== ctx.pageId || nextDoc.id !== ctx.doc.id || event.session !== (ctx.presentationEpoch || 0) ||
-          nextDoc === syncedDoc.current || nextDoc === lastSubmittedSyncDoc.current) return
+      if (event.pageId !== ctx.pageId || nextDoc.id !== ctx.doc.id || event.session !== (ctx.presentationEpoch || 0)) return
+      const pendingPreflight = preflightSync.current
+      if (nextDoc === syncedDoc.current) {
+        const stalePreflight = pendingPreflight && pendingPreflight.doc !== nextDoc ? pendingPreflight : undefined
+        const divergent = !!stalePreflight?.submitted || lastSubmittedSyncDoc.current !== nextDoc
+        if (stalePreflight) {
+          stalePreflight.dispose()
+          if (preflightSync.current === stalePreflight) preflightSync.current = null
+          pendingHistorySync.current = null
+        }
+        if (divergent) {
+          // A fast undo/redo returned to the scene the main thread already
+          // displays while a preflight may have advanced the worker elsewhere.
+          // Drop that result and level the worker back to this exact document.
+          if (pendingPreflight && preflightSync.current === pendingPreflight) {
+            pendingPreflight.dispose()
+            preflightSync.current = null
+          }
+          pendingHistorySync.current = null
+          syncedDoc.current = null
+          lastSubmittedSyncDoc.current = null
+          pendingLocalizedDamage.current = null
+          preflightSync.current = scheduleReconcile(nextDoc, ctx, c)
+        }
+        return
+      }
+      if (nextDoc === lastSubmittedSyncDoc.current) {
+        if (!pendingPreflight || pendingPreflight.doc === nextDoc) return
+        const submitted = !!pendingPreflight.submitted
+        pendingPreflight.dispose()
+        if (preflightSync.current === pendingPreflight) preflightSync.current = null
+        pendingHistorySync.current = null
+        if (submitted) {
+          syncedDoc.current = null
+          lastSubmittedSyncDoc.current = null
+          pendingLocalizedDamage.current = null
+          preflightSync.current = scheduleReconcile(nextDoc, ctx, c)
+        }
+        return
+      }
       preflightSync.current?.dispose()
       preflightSync.current = null
       pendingHistorySync.current = null
@@ -1446,6 +1300,7 @@ export function ProgressiveSurfaceImpl(
             },
           }
           entry.job = mailbox.runImmediate(() => !entry.disposed && !latestContext.current.paused && client.current === c, () => {
+            entry.submitted = true
             pendingHistorySync.current = historyToken
             const clearHistory = () => {
               if (pendingHistorySync.current === historyToken) pendingHistorySync.current = null
@@ -1508,6 +1363,7 @@ export function ProgressiveSurfaceImpl(
         job: Promise.resolve() as unknown as Promise<import('./client').KernelResult>,
         dispose: () => {
           entry.disposed = true
+          if (pendingLocalizedDamage.current === localState) pendingLocalizedDamage.current = null
           if (localState.silentEvicted) setTiles(new Map(tileRef.current))
           for (const tile of bufferedTiles.splice(0)) {
             tile.bitmap?.close()
@@ -1516,6 +1372,7 @@ export function ProgressiveSurfaceImpl(
         },
       }
       entry.job = mailbox.runImmediate(() => !entry.disposed && !latestContext.current.paused && client.current === c, () => {
+        entry.submitted = true
         pendingLocalizedDamage.current = localState
         lastSubmittedSyncDoc.current = nextDoc
         const clearPending = () => {

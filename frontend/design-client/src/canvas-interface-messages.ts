@@ -116,11 +116,12 @@ export const canvasCommandEnglish: Readonly<Record<string, string>> = {
   rename: 'Rename', duplicate: 'Duplicate', 'flip-horizontal': 'Flip horizontal', 'flip-vertical': 'Flip vertical',
   'bring-to-front': 'Bring to front', 'bring-forward': 'Bring forward', 'send-backward': 'Send backward', 'send-to-back': 'Send to back',
   group: 'Group selection', 'frame-selection': 'Frame selection', flatten: 'Flatten', 'create-component': 'Create component', 'detach-instance': 'Detach instance', 'mask-selection': 'Use as mask',
-  'auto-layout': 'Add auto layout', 'remove-auto-layout': 'Remove auto layout', 'convert-section': 'Convert to section', ungroup: 'Ungroup', 'convert-vector': 'Convert to vector', 'outline-stroke': 'Outline stroke',
+  'auto-layout': 'Add auto layout', 'remove-auto-layout': 'Remove auto layout', 'convert-section': 'Convert to section', ungroup: 'Ungroup', 'convert-vector': 'Convert to vector', 'outline-stroke': 'Outline stroke', 'flatten-to-bitmap': 'Flatten Selection to Bitmap',
   'unlock-selection': 'Unlock layers', 'lock-selection': 'Lock layers', 'hide-selection': 'Hide layers', 'show-selection': 'Show layers', 'zoom-selection': 'Zoom to selection', 'zoom-next-frame': 'Zoom to next frame', 'zoom-previous-frame': 'Zoom to previous frame', 'next-page': 'Next page', 'previous-page': 'Previous page', 'center-selection': 'Center selection', delete: 'Delete', 'select-all': 'Select all', 'zoom-fit': 'Zoom to all content',
 }
 
 const figmaCommandEnglish: Readonly<Record<string, string>> = {
+  'flatten-to-bitmap': 'Rasterize Selection',
   'select-matching': 'Select all with…',
   'select-properties': 'Select all with same properties',
   'select-fill': 'Select all with same fill',

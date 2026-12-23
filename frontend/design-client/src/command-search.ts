@@ -71,7 +71,7 @@ import {
   selectionAiReason,
   type SelectionAiAction,
 } from './design-ai/selection-ai-actions'
-import type { DeclaredPlugin } from './plugins/catalog'
+import { pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
 import { pinyinSearchVariants } from './pinyin-search'
 
 export { OPEN_PANEL_EVENT, requestOpenPanel, commandSearchText, commandSearchCopy, type CommandPanelTarget } from './command-search-copy'
@@ -300,7 +300,7 @@ const catalog: readonly Spec[] = [
   { command: 'frame-selection', zh: '创建选区画板', en: 'Frame selection', group: 'structure' },
   { command: 'ungroup', zh: '解除编组', en: 'Ungroup', group: 'structure' },
   { command: 'flatten', zh: '展平', en: 'Flatten', group: 'structure' },
-  { command: 'flatten-to-bitmap', layout: 'sketch', zh: '拼合选中图像', en: 'Flatten Selection to Bitmap', group: 'geometry', aliases: ['rasterize', 'bitmap', '栅格化', '位图'] },
+  { command: 'flatten-to-bitmap', zh: '光栅化所选内容', en: 'Rasterize Selection', group: 'geometry', aliases: ['rasterize', 'rasterize selection', 'rasterize selection to bitmap', 'flatten selection to bitmap', 'bitmap', '光栅化', '光栅化所选内容', 'Rasterize Selection', '拼合选中图像', '栅格化', '位图'] },
   { command: 'resize-to-original-size', zh: '原始尺寸', en: 'Resize to Original Size', group: 'transform', aliases: ['original size', 'bitmap size', '恢复原始尺寸', '还原原始尺寸'] },
   { command: 'edit-bitmap', zh: '编辑位图', en: 'Edit Bitmap', group: 'geometry', aliases: ['pixel edit', 'magic wand', 'marquee', '魔棒', '像素选区', '编辑图像'] },
   { command: 'auto-layout', zh: '添加自动布局', en: 'Add auto layout', group: 'layout' },
@@ -338,25 +338,25 @@ const catalog: readonly Spec[] = [
   { command: 'text-italic', zh: '斜体', en: 'Italic', group: 'text', aliases: ['italic', '文字斜体', '斜体'] },
   { command: 'text-underline', zh: '下划线', en: 'Underline', group: 'text', aliases: ['underline', '文字下划线', '下划线'] },
   { command: 'text-strikethrough', zh: '文字删除线', en: 'Strikethrough', group: 'text', aliases: ['strikethrough', '删除线'] },
-  { command: 'increase-font-size', layout: 'sketch', zh: '增大字号', en: 'Bigger', group: 'text', aliases: ['bigger', 'font size', '字号'] },
-  { command: 'decrease-font-size', layout: 'sketch', zh: '减小字号', en: 'Smaller', group: 'text', aliases: ['smaller', 'font size', '字号'] },
-  { command: 'text-kern-default', layout: 'sketch', zh: '字距：使用默认', en: 'Kern: Use Default', group: 'text', aliases: ['kern', '字距'] },
-  { command: 'decrease-letter-spacing', layout: 'sketch', zh: '收紧字距', en: 'Tighten', group: 'text', aliases: ['kern', 'tracking', '字距'] },
-  { command: 'increase-letter-spacing', layout: 'sketch', zh: '放宽字距', en: 'Loosen', group: 'text', aliases: ['kern', 'tracking', '字距'] },
-  { command: 'text-case-none', layout: 'sketch', zh: '大小写转换：无', en: 'Transformation: None', group: 'text', aliases: ['case', '大小写'] },
-  { command: 'text-case-upper', layout: 'sketch', zh: '全部大写', en: 'Uppercase', group: 'text', aliases: ['uppercase', '大写'] },
-  { command: 'text-case-lower', layout: 'sketch', zh: '全部小写', en: 'Lowercase', group: 'text', aliases: ['lowercase', '小写'] },
-  { command: 'text-list-none', layout: 'sketch', zh: '列表类型：无', en: 'List Type: None', group: 'text', aliases: ['list', '列表'] },
-  { command: 'text-numbered-list', layout: 'sketch', zh: '编号列表', en: 'Numbered', group: 'text', aliases: ['numbered', 'list', '编号', '列表'] },
-  { command: 'text-bullet-list', layout: 'sketch', zh: '符号列表', en: 'Bullet', group: 'text', aliases: ['bullet', 'list', '项目符号', '列表'] },
+  { command: 'increase-font-size', zh: '增大字号', en: 'Bigger', group: 'text', aliases: ['bigger', 'font size', '字号'] },
+  { command: 'decrease-font-size', zh: '减小字号', en: 'Smaller', group: 'text', aliases: ['smaller', 'font size', '字号'] },
+  { command: 'text-kern-default', zh: '字距：使用默认', en: 'Kern: Use Default', group: 'text', aliases: ['kern', '字距'] },
+  { command: 'decrease-letter-spacing', zh: '收紧字距', en: 'Tighten', group: 'text', aliases: ['kern', 'tracking', '字距'] },
+  { command: 'increase-letter-spacing', zh: '放宽字距', en: 'Loosen', group: 'text', aliases: ['kern', 'tracking', '字距'] },
+  { command: 'text-case-none', zh: '大小写转换：无', en: 'Transformation: None', group: 'text', aliases: ['case', '大小写'] },
+  { command: 'text-case-upper', zh: '全部大写', en: 'Uppercase', group: 'text', aliases: ['uppercase', '大写'] },
+  { command: 'text-case-lower', zh: '全部小写', en: 'Lowercase', group: 'text', aliases: ['lowercase', '小写'] },
+  { command: 'text-list-none', zh: '列表类型：无', en: 'List Type: None', group: 'text', aliases: ['list', '列表'] },
+  { command: 'text-numbered-list', zh: '编号列表', en: 'Numbered', group: 'text', aliases: ['numbered', 'list', '编号', '列表'] },
+  { command: 'text-bullet-list', zh: '符号列表', en: 'Bullet', group: 'text', aliases: ['bullet', 'list', '项目符号', '列表'] },
   { command: 'text-align-left', zh: '左对齐', en: 'Align Left', group: 'text', aliases: ['align left', 'Text align left', '文字左对齐', '左对齐'] },
   { command: 'text-align-center', zh: '居中对齐', en: 'Align Center', group: 'text', aliases: ['align center', 'Text align center', '文字居中对齐', '居中对齐'] },
   { command: 'text-align-right', zh: '右对齐', en: 'Align Right', group: 'text', aliases: ['align right', 'Text align right', '文字右对齐', '右对齐'] },
   { command: 'text-align-justify', zh: '两端对齐', en: 'Justify', group: 'text', aliases: ['justify', 'Text align justify', '文字两端对齐', '两端对齐'] },
-  { command: 'text-align-top', layout: 'sketch', zh: '顶部对齐', en: 'Align Top', group: 'text', aliases: ['align top', '顶部对齐'] },
-  { command: 'text-align-middle', layout: 'sketch', zh: '垂直居中', en: 'Align Middle', group: 'text', aliases: ['align middle', '垂直居中'] },
-  { command: 'text-align-bottom', layout: 'sketch', zh: '底部对齐', en: 'Align Bottom', group: 'text', aliases: ['align bottom', '底部对齐'] },
-  { command: 'toggle-text-direction', layout: 'sketch', zh: '反转书写方向', en: 'Reverse Writing Direction', group: 'text', aliases: ['writing direction', '书写方向'] },
+  { command: 'text-align-top', zh: '顶部对齐', en: 'Align Top', group: 'text', aliases: ['align top', '顶部对齐'] },
+  { command: 'text-align-middle', zh: '垂直居中', en: 'Align Middle', group: 'text', aliases: ['align middle', '垂直居中'] },
+  { command: 'text-align-bottom', zh: '底部对齐', en: 'Align Bottom', group: 'text', aliases: ['align bottom', '底部对齐'] },
+  { command: 'toggle-text-direction', zh: '反转书写方向', en: 'Reverse Writing Direction', group: 'text', aliases: ['writing direction', '书写方向'] },
   { command: 'convert-section', layout: 'figma', zh: '转换为分区', en: 'Convert to section', group: 'naming' },
   { command: 'select-matching', zh: '选择匹配图层', en: 'Select all with…', group: 'selection' },
   { command: 'select-properties', zh: '选择相同属性', en: 'Select same properties', group: 'selection' },
@@ -404,7 +404,7 @@ const catalog: readonly Spec[] = [
   { command: 'sketch-prototype-tab', layout: 'sketch', zh: '切换到原型面板', en: 'Switch to Prototype Tab', group: 'view', aliases: ['prototype tab', '原型面板', '原型'] },
   { command: 'minimize-ui', layout: 'figma', zh: '最小化界面', en: 'Minimize UI', group: 'view', aliases: ['minimize ui', '最小化界面', '最小化'] },
   { command: 'toggle-ui', layout: 'figma', zh: '显示/隐藏界面', en: 'Show/Hide UI', group: 'view', aliases: ['show ui', 'hide ui', '显示/隐藏界面', '隐藏界面'] },
-  { command: 'toggle-pixel-preview', layout: 'sketch', zh: '缩放时显示像素', en: 'Show Pixels on Zoom', group: 'view', aliases: ['pixel preview', '像素预览'] },
+  { command: 'toggle-pixel-preview', zh: '缩放时显示像素', en: 'Show Pixels on Zoom', group: 'view', aliases: ['pixel preview', '像素预览'] },
   { command: 'sketch-grid-settings', layout: 'sketch', zh: '网格设置…', en: 'Grid Settings…', group: 'view', aliases: ['grid settings', '网格设置'] },
   { command: 'sketch-layout-settings', layout: 'sketch', zh: '布局设置…', en: 'Layout Settings…', group: 'view', aliases: ['layout settings', '布局设置'] },
   { command: 'toggle-overview', zh: '显示迷你地图', en: 'Show Minimap', group: 'view', aliases: ['minimap', 'overview', '迷你地图', '小地图'] },
@@ -431,9 +431,13 @@ const FIGMA_DRAW_ONLY_TOOL_COMMANDS: ReadonlySet<EditorCommand> = new Set([
   'set-tool-cut', 'set-tool-offset-path', 'set-tool-text-path',
   'set-tool-vector-lasso', 'set-tool-multiselect',
 ])
+const FIGMA_DEV_TOOL_COMMANDS: ReadonlySet<string> = new Set([
+  'set-tool-default', 'set-tool-hand', 'set-tool-zoom', 'set-tool-comments', 'set-tool-annotate',
+])
 
-function supportsCatalogCommand(command: EditorCommand, mode: UiMode, profile: ShortcutContext['profile'], figmaDraw = false) {
+function supportsCatalogCommand(command: EditorCommand, mode: UiMode, profile: ShortcutContext['profile'], figmaDraw = false, figmaDev = false) {
   if (command.startsWith('set-tool-')) {
+    if (mode === 'figma' && figmaDev && !FIGMA_DEV_TOOL_COMMANDS.has(command)) return false
     const tool = toolForCommand(command) as Tool | null
     // The rounded-rectangle arm is a Sketch Insert preset; Figma's rectangle
     // tool carries its corner radius in the inspector.
@@ -1122,7 +1126,7 @@ export function commandSearchEntries(
     entries.push({ ...entry, ...state, order: entries.length })
   }
   for (const spec of catalog) {
-    if (!supportsCatalogCommand(spec.command, mode, layoutContext.profile, layoutContext.figmaDraw === true)) continue
+    if (!supportsCatalogCommand(spec.command, mode, layoutContext.profile, layoutContext.figmaDraw === true, layoutContext.figmaDev === true)) continue
     const presented = forms(spec, locale, mode, multiple, lockedParent)
     if (spec.command==='sketch-auto-link-right' && mode==='sketch') {
       presented.label=autoLinkLabel(locale)
@@ -1145,7 +1149,7 @@ export function commandSearchEntries(
   const otherLocale: InterfaceLocale = locale === 'en' ? 'zh-CN' : 'en'
   for (const item of localizedToolCommands(otherLocale, mode)) if (!otherTools.has(item.id)) otherTools.set(item.id, item)
   for (const tool of tools) {
-    if (seen.has(tool.id) || !supportsCatalogCommand(tool.id as EditorCommand, mode, layoutContext.profile, layoutContext.figmaDraw === true)) continue
+    if (seen.has(tool.id) || !supportsCatalogCommand(tool.id as EditorCommand, mode, layoutContext.profile, layoutContext.figmaDraw === true, layoutContext.figmaDev === true)) continue
     seen.add(tool.id)
     const other = otherTools.get(tool.id)?.label
     const aliases = other && other !== tool.label ? [other] : []
@@ -1303,6 +1307,7 @@ export function commandSearchEntries(
     })
   }
   for (const plugin of options?.plugins ?? []) {
+    if (!pluginMatchesLayout(plugin, mode)) continue
     push({
       id: `plugin-${plugin.grant}`,
       group: 'plugins',
@@ -1788,7 +1793,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     const command = entry.action.command
     const { uiMode, locale } = interfacePreference.getSnapshot()
     const layout = shortcutContextForLayout({ ...context, uiMode })
-    if (!supportsCatalogCommand(command, uiMode, layout.profile, layout.figmaDraw === true)) return
+    if (!supportsCatalogCommand(command, uiMode, layout.profile, layout.figmaDraw === true, layout.figmaDev === true)) return
     const menuItem = canvasMenuItems(editor, layout).find(item => item.command === command)
     if (availability(editor, entry.action, layout, locale, menuItem?.disabled).disabled) return
     // Shell chrome commands are owned by the mounted App, not the document.

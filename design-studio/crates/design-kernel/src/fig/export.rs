@@ -23,7 +23,7 @@ mod grid;
 mod retention;
 use bindings::{
     attach_color_binding, attach_effect_bindings, attach_paint_bindings,
-    has_unrepresentable_paint_binding,
+    has_unrepresentable_paint_binding, override_bindings_attached,
 };
 use grid::*;
 
@@ -1210,6 +1210,8 @@ struct FigExporter<'a> {
     fidelity_notes: BTreeSet<String>,
     /// Source line boxes retained per node guid key (`sessionID:localID`).
     retained_line_box_baselines: BTreeMap<String, String>,
+    /// Font source digests retained per node guid key (`sessionID:localID`).
+    retained_font_sources: BTreeMap<String, Value>,
     retention: retention::ExportRetention,
     /// Sketch re-export keeps the historical LINE records byte-for-byte; the
     /// legacy 117 fixture is a wire-compatibility oracle for that path.
@@ -1275,6 +1277,7 @@ impl<'a> FigExporter<'a> {
             omitted_preset_formats: BTreeSet::new(),
             fidelity_notes: BTreeSet::new(),
             retained_line_box_baselines: BTreeMap::new(),
+            retained_font_sources: BTreeMap::new(),
             retention: Default::default(),
             legacy_sketch_lines: doc.design_system.as_ref().is_some_and(|system| {
                 system
@@ -1289,12 +1292,16 @@ impl<'a> FigExporter<'a> {
         let (overlay_frames, overlay_conflicts) = overlay::collect_overlay_frame_settings(doc);
         exp.overlay_frame_settings = overlay_frames;
         exp.overlay_frame_conflicts = overlay_conflicts;
+        exp.note_unrepresentable_export_features();
         if doc
             .nodes
             .values()
             .any(|node| crate::interop::sketch_reserves_space(doc, node))
         {
             exp.note_fidelity("sketch-stack-preserve-space-when-hidden-not-expressible-in-fig");
+        }
+        if doc.reviews.iter().any(|review| review.kind == "comment") {
+            exp.note_fidelity("document-comments-not-expressible-in-fig");
         }
         let has_source_brushes = doc
             .nodes
@@ -1729,6 +1736,13 @@ impl<'a> FigExporter<'a> {
                 };
                 m.insert("imageScaleMode".into(), json!(scale_mode));
                 if let Some(adj) = &p.adjust {
+                    if adj.highlight_shadow_threshold
+                        != crate::image_adjust::ImageAdjust::mid_threshold()
+                    {
+                        self.note_fidelity(
+                            "image-adjust-highlight-shadow-threshold-not-expressible-in-fig",
+                        );
+                    }
                     let mut filter = json!({
                         "exposure": adj.exposure,
                         "contrast": adj.contrast,
@@ -2388,7 +2402,13 @@ impl<'a> FigExporter<'a> {
         node: &mut Map<String, Value>,
     ) -> Result<(), Error> {
         let face = self.selected_face(&style.font_id, None, None, style.weight, style.italic);
-        node.insert("fontName".into(), json!(face));
+        if !(style.font_id == "default"
+            && face.family == "Inter"
+            && face.style == "Regular"
+            && face.postscript.is_empty())
+        {
+            node.insert("fontName".into(), json!(face));
+        }
         node.insert("fontSize".into(), json!(16.0));
         let mut td = Map::new();
         td.insert("characters".into(), json!(""));
@@ -3233,10 +3253,27 @@ impl<'a> FigExporter<'a> {
         }
 
         // Export Settings
+        let preset_note = has_fig_node_untranslated(self.doc, n, "exportSettings")
+            || has_fig_node_untranslated(self.doc, n, "导出预设");
         if !n.export_settings.is_empty() {
             let format_fields: Option<Vec<Value>> =
                 crate::interop::sketch_binding(self.doc, n, "sketchExportFormatFields")
                     .and_then(|raw| serde_json::from_str(raw).ok());
+            let mut preset_options_omitted = preset_note;
+            if let Some(list) = format_fields.as_ref() {
+                for entry in list {
+                    if let Some(fields) = entry.get("fields").and_then(Value::as_object) {
+                        if fields.keys().any(|key| {
+                            !matches!(
+                                key.as_str(),
+                                "absoluteSize" | "visibleScaleType" | "useAbsoluteBounds"
+                            )
+                        }) {
+                            preset_options_omitted = true;
+                        }
+                    }
+                }
+            }
             let exps: Vec<Value> = n
                 .export_settings
                 .iter()
@@ -3293,6 +3330,11 @@ impl<'a> FigExporter<'a> {
             if !exps.is_empty() {
                 m.insert("exportSettings".into(), Value::Array(exps));
             }
+            if preset_options_omitted {
+                self.note_fidelity("export-preset-options-not-expressible-in-fig");
+            }
+        } else if preset_note {
+            self.note_fidelity("export-preset-options-not-expressible-in-fig");
         }
 
         // Spatial 3D effects (scene3d / transform3d / transformOrigin)
@@ -3862,6 +3904,54 @@ impl<'a> FigExporter<'a> {
             .as_ref()
             .and_then(|s| s.font_sources.get(&n.id))
             .or(retained_source.as_ref());
+        if let Some(key) = node_key.as_deref()
+            && let Some(source) = font_source
+        {
+            let valid_digest = |digest: &str| {
+                digest.len() == 40 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            };
+            let mut retained = Map::new();
+            if let Some(style) = source.style.as_deref() {
+                retained.insert("style".into(), json!(style));
+            }
+            if let Some(digest) = source
+                .digest
+                .as_deref()
+                .filter(|digest| valid_digest(digest))
+            {
+                retained.insert("digest".into(), json!(digest));
+            }
+            let runs: Map<String, Value> = source
+                .runs
+                .iter()
+                .filter(|(index, name)| {
+                    index.parse::<usize>().is_ok()
+                        && !name.trim().is_empty()
+                        && name.len() <= 200
+                        && !name.chars().any(char::is_control)
+                })
+                .map(|(index, name)| (index.clone(), json!(name)))
+                .collect();
+            if !runs.is_empty() {
+                retained.insert("runs".into(), Value::Object(runs));
+            }
+            let run_digests: Map<String, Value> = source
+                .run_digests
+                .iter()
+                .filter(|(index, digest)| index.parse::<usize>().is_ok() && valid_digest(digest))
+                .map(|(index, digest)| (index.clone(), json!(digest)))
+                .collect();
+            if !run_digests.is_empty() {
+                retained.insert("runDigests".into(), Value::Object(run_digests));
+            }
+            if !retained.is_empty()
+                && self.retained_font_sources.len() < 512
+                && !self.retained_font_sources.contains_key(key)
+            {
+                self.retained_font_sources
+                    .insert(key.to_owned(), Value::Object(retained));
+            }
+        }
         if retained_source.is_some() && unresolved_single_face_sketch_style(&style, n) {
             m.insert("futureoxFallbackWeight".into(), json!(style.weight));
             // The shortest decimal survives the archive without binary32
@@ -3881,7 +3971,24 @@ impl<'a> FigExporter<'a> {
             style.weight,
             style.italic,
         );
-        m.insert("fontName".into(), json!(base));
+        let source_identity_present = font_source.is_some_and(|source| {
+            source
+                .style
+                .as_deref()
+                .is_some_and(|style| !style.trim().is_empty())
+                || !source.runs.is_empty()
+                || source.digest.is_some()
+                || !source.run_digests.is_empty()
+        });
+        let default_inter_regular = style.font_id == "default"
+            && !source_identity_present
+            && weights.names.layer.is_none()
+            && base.family == "Inter"
+            && base.style == "Regular"
+            && base.postscript.is_empty();
+        if !default_inter_regular {
+            m.insert("fontName".into(), json!(base));
+        }
         m.insert("fontSize".into(), json!(n.font_size.max(1.)));
         write_text_alignment(&style, m);
         write_text_typography_fields(&style, m);
@@ -4041,7 +4148,17 @@ impl<'a> FigExporter<'a> {
                     } else {
                         self.selected_face(id, original, run_hint, run_weight, run.italic)
                     };
-                    entry.insert("fontName".into(), json!(name));
+                    let default_run = id == "default"
+                        && original.is_none()
+                        && run_hint.is_none()
+                        && !source_identity_present
+                        && weights.names.layer.is_none()
+                        && name.family == "Inter"
+                        && name.style == "Regular"
+                        && name.postscript.is_empty();
+                    if !default_run {
+                        entry.insert("fontName".into(), json!(name));
+                    }
                 }
                 let run_color_var = n
                     .bindings
@@ -4883,9 +5000,11 @@ impl<'a> FigExporter<'a> {
                         let bindings: BTreeMap<String, String> =
                             serde_json::from_value(value.clone()).map_err(|_| unsupported(key))?;
                         let mut bound = target.clone();
-                        bound.bindings = bindings;
+                        bound.bindings = bindings.clone();
                         self.encode_variable_bindings(&bound, &mut ov);
-                        if !ov.contains_key("variableConsumptionMap") {
+                        if !ov.contains_key("variableConsumptionMap")
+                            && !override_bindings_attached(&bindings, fields)
+                        {
                             return Err(unsupported(key));
                         }
                     }
@@ -5089,7 +5208,15 @@ impl<'a> FigExporter<'a> {
                 if target.kind != "text" {
                     return Err(unsupported("textStyle"));
                 }
-                self.encode_text_fields(&scratch, &mut ov)?;
+                let mut scratch_text = Map::new();
+                let mut target_text = Map::new();
+                self.encode_text_fields(scratch, &mut scratch_text)?;
+                self.encode_text_fields(target, &mut target_text)?;
+                for (key, value) in scratch_text {
+                    if target_text.get(&key) != Some(&value) {
+                        ov.insert(key, value);
+                    }
+                }
                 let scratch_style = scratch.text_style.as_deref().cloned().unwrap_or_default();
                 let target_style = target.text_style.as_deref().cloned().unwrap_or_default();
                 if scratch_style.wrap_style != target_style.wrap_style
@@ -6332,11 +6459,34 @@ fn has_fig_node_binding(doc: &Document, node: &Node, key: &str) -> bool {
 }
 
 fn has_fig_node_untranslated(doc: &Document, node: &Node, needle: &str) -> bool {
-    doc.design_system
+    let contains = |list: &[String]| list.iter().any(|item| item.contains(needle));
+    if node
+        .bindings
+        .get("figUntranslated")
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+        .is_some_and(|list| contains(&list))
+    {
+        return true;
+    }
+    let Some(entry) = doc
+        .design_system
         .as_ref()
         .and_then(|s| s.sketch_containers.get("nodeMetadata"))
         .and_then(|m| m.get(&node.id))
-        .and_then(|entry| entry.get("untranslated"))
+    else {
+        return false;
+    };
+    if entry
+        .get("bindings")
+        .and_then(|bindings| bindings.get("figUntranslated"))
+        .and_then(Value::as_str)
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+        .is_some_and(|list| contains(&list))
+    {
+        return true;
+    }
+    entry
+        .get("untranslated")
         .and_then(Value::as_array)
         .is_some_and(|list| {
             list.iter()
@@ -6434,6 +6584,7 @@ struct FigFiles {
     omitted_preset_formats: BTreeSet<String>,
     fidelity_notes: BTreeSet<String>,
     retained_line_box_baselines: BTreeMap<String, String>,
+    retained_font_sources: BTreeMap<String, Value>,
     retention: retention::ExportRetention,
 }
 
@@ -6512,300 +6663,8 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     encode_canvas_checked(doc, true)
 }
 
-fn encode_canvas_checked(doc: &Document, needs_validation: bool) -> Result<FigFiles, Error> {
-    export_checkpoint()?;
-    if needs_validation {
-        doc.validate().map_err(Error::Unsupported)?;
-    }
-    let mut resolved;
-    let doc = if doc.has_raster_assets() {
-        resolved = doc.clone();
-        resolved.materialize_rasters().map_err(Error::Unsupported)?;
-        &resolved
-    } else {
-        doc
-    };
-    export_checkpoint()?;
-    if doc
-        .color_management
-        .is_some_and(|settings| settings.compositing_space.is_some())
-    {
-        return Err(Error::Unsupported(
-            "FIG export cannot preserve explicit Display P3 compositing space; keep the native .fd file or discard it from the compatibility copy".into(),
-        ));
-    }
-    if doc.nodes.values().any(|n| n.sketch_fade.is_some()) {
-        return Err(Error::Unsupported(
-            "FIG export cannot preserve editable Sketch Fade".into(),
-        ));
-    }
-    if has_active_mask_break(doc) {
-        return Err(Error::Unsupported(
-            "FIG export cannot preserve Sketch Ignore Underlying Mask; wrap masked siblings in a Mask group before exporting".into(),
-        ));
-    }
-    if doc.nodes.values().any(|n| {
-        n.mask
-            && n.mask_type.as_deref() == Some("shape")
-            && !fig_hidden_sketch_outline(n)
-            && (!n.visible
-                || n.fills.iter().any(|p| p.visible && p.opacity > 0.)
-                || n.strokes
-                    .iter()
-                    .any(|s| s.visible && s.width > 0. && s.paint.visible && s.paint.opacity > 0.)
-                || n.effects.iter().any(|e| e.visible))
-    }) {
-        return Err(Error::Unsupported(
-            "FIG export cannot preserve a painted or hidden Sketch outline mask; hide its underpaint or switch to an outline/alpha mask before exporting".into(),
-        ));
-    }
-    if doc
-        .design_system
-        .as_ref()
-        .is_some_and(|system| !system.sketch_datasets.is_empty())
-        || doc.nodes.values().any(|node| node.sketch_data.is_some())
-    {
-        return Err(Error::Unsupported(
-            "FIG export cannot preserve editable Sketch Data bindings or datasets".into(),
-        ));
-    }
-    if let Some(node) = doc
-        .nodes
-        .values()
-        .find(|n| n.vector_brush.is_some() && !is_fig_source_vector_brush(doc, n))
-    {
-        return Err(Error::Unsupported(format!(
-            "FIG export cannot preserve editable vector brush on layer `{}`",
-            node.id
-        )));
-    }
-    if let Some(node) = doc
-        .nodes
-        .values()
-        .find(|n| n.text_path.is_some() && !is_fig_source_text_path(doc, n))
-    {
-        return Err(Error::Unsupported(format!(
-            "FIG export cannot preserve path text on layer `{}`",
-            node.id
-        )));
-    }
-    if let Some(node) = doc
-        .nodes
-        .values()
-        .find(|n| n.repeat.is_some() && !is_fig_source_repeat(doc, n))
-    {
-        return Err(Error::Unsupported(format!(
-            "FIG export cannot preserve repeat group on layer `{}`",
-            node.id
-        )));
-    }
-    if doc.nodes.values().any(|n| n.connector.is_some()) {
-        return Err(Error::Unsupported(
-            "FIG export cannot preserve editable connector".into(),
-        ));
-    }
-    if let Some(node) = doc.nodes.values().find(|n| n.board.is_some()) {
-        let kind = node
-            .board
-            .as_ref()
-            .map(|b| b.kind.as_str())
-            .unwrap_or("board");
-        return Err(Error::Unsupported(format!(
-            "FIG export cannot preserve whiteboard {kind} content"
-        )));
-    }
-
-    let mut exporter = FigExporter::new(doc);
-    exporter.prepare_styles()?;
-    let mut node_changes: Vec<Value> = Vec::new();
-    let mut document_node = json!({
-        "guid": guid_json((0, 0)),
-        "phase": "CREATED",
-        "type": "DOCUMENT",
-        "visible": true,
-        "opacity": 1.0,
-        "transform": matrix_json(Transform::default()),
-        "strokeWeight": 0.0,
-        "strokeAlign": "CENTER",
-        "strokeJoin": "BEVEL",
-        "documentColorProfile": if doc.color_management.is_some_and(|c| c.document_space == crate::color::ColorSpace::DisplayP3) { "DISPLAY_P3" } else { "SRGB" },
-        "name": if doc.name.trim().is_empty() { "Untitled" } else { &doc.name },
-    });
-    let categories = collect_fig_annotation_categories(doc);
-    if !categories.is_empty()
-        && let Some(obj) = document_node.as_object_mut()
-    {
-        obj.insert("annotationCategories".into(), Value::Array(categories));
-    }
-    node_changes.push(document_node);
-
-    // Both FIG readers keep the mapped page IDs. These canvases can own
-    // component masters or other dependencies, so never omit their nodes.
-    let internal: HashSet<&str> = doc
-        .design_system
-        .as_ref()
-        .and_then(|s| s.sketch_containers.get("figDocument"))
-        .filter(|r| r["source"] == "figma")
-        .and_then(|r| r["internalPages"].as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let mut has_internal_page = false;
-    let mut root_pos = 0usize;
-    let mut page_trees: Vec<((u32, u32), &crate::scene::Page)> =
-        Vec::with_capacity(doc.pages.len());
-    for page in &doc.pages {
-        export_checkpoint()?;
-        let canvas_gid = exporter.node_guids[&page.id];
-        let mut canvas = Map::new();
-        canvas.insert("guid".into(), guid_json(canvas_gid));
-        canvas.insert("phase".into(), json!("CREATED"));
-        let is_internal = internal.contains(page.id.as_str());
-        canvas.insert(
-            "parentIndex".into(),
-            json!({ "guid": guid_json((0, 0)), "position": figma_sort_position(root_pos) }),
-        );
-        root_pos += 1;
-        canvas.insert("type".into(), json!("CANVAS"));
-        canvas.insert("name".into(), json!(page.name));
-        // A page with a Figma divider name is a page-list separator. Keep the
-        // native flag alongside the name so round-trips do not turn it into a
-        // canvas.
-        if page.children.is_empty()
-            && !page.name.is_empty()
-            && page.name.chars().all(|c| {
-                matches!(c, '*' | '-' | '–' | '—' | '_' | '=' | '~' | '·' | '•')
-                    || c.is_whitespace()
-            })
-        {
-            canvas.insert("isPageDivider".into(), json!(true));
-        }
-        canvas.insert("opacity".into(), json!(1.0));
-        canvas.insert("transform".into(), matrix_json(Transform::default()));
-        canvas.insert("strokeWeight".into(), json!(0.0));
-        canvas.insert("strokeAlign".into(), json!("CENTER"));
-        canvas.insert("strokeJoin".into(), json!("BEVEL"));
-        if is_internal {
-            canvas.insert("internalOnly".into(), json!(true));
-            canvas.insert("visible".into(), json!(false));
-            has_internal_page = true;
-        } else {
-            canvas.insert("visible".into(), json!(true));
-            insert_page_background(&mut canvas, doc, &page.background)?;
-        }
-        if !page.guides.is_empty() {
-            let guides: Vec<Value> = page
-                .guides
-                .iter()
-                .map(|g| {
-                    let ggid = exporter.alloc_guid(2);
-                    json!({
-                        "axis": if g.axis == "y" { "Y" } else { "X" },
-                        "offset": g.position,
-                        "guid": guid_json(ggid),
-                    })
-                })
-                .collect();
-            canvas.insert("guides".into(), Value::Array(guides));
-        }
-        if let Some(device) = crate::fig_prototype::canvas_prototype_device(doc, page) {
-            canvas.insert("prototypeDevice".into(), device);
-        }
-        exporter.encode_variable_modes_map(&page.variable_modes, &mut canvas);
-        let page_annotations = exporter.annotations.as_deref().map_or_else(
-            || encode_fig_annotations(doc, Some(&page.id), None),
-            |index| index.page(&page.id),
-        );
-        if !page_annotations.is_empty() {
-            canvas.insert("annotations".into(), Value::Array(page_annotations));
-        }
-        node_changes.push(Value::Object(canvas));
-        page_trees.push((canvas_gid, page));
-    }
-
-    // Variable collections, variables, and shared style masters live directly on
-    // Figma's canonical `Internal Only Canvas` (`guid = (0, 2)`, `internalOnly = true`,
-    // `position = "~"`) emitted before user page layers so every local GUID is
-    // registered before any layer references it.
-    let has_source_brushes = doc
-        .nodes
-        .values()
-        .any(|n| is_fig_source_vector_brush(doc, n));
-    let wants_internal_assets = has_source_brushes
-        || doc
-            .design_system
-            .as_ref()
-            .is_some_and(|system| !system.collections.is_empty() || !system.styles.is_empty());
-    let carrier = if wants_internal_assets {
-        if let Some(page) = doc
-            .pages
-            .iter()
-            .rev()
-            .find(|page| internal.contains(page.id.as_str()))
-        {
-            Some((exporter.node_guids[&page.id], page.children.len()))
-        } else {
-            let gid = exporter
-                .internal_canvas_guid
-                .unwrap_or_else(|| exporter.alloc_guid(0));
-            let mut canvas = Map::new();
-            canvas.insert("guid".into(), guid_json(gid));
-            canvas.insert("phase".into(), json!("CREATED"));
-            canvas.insert(
-                "parentIndex".into(),
-                json!({ "guid": guid_json((0, 0)), "position": "~" }),
-            );
-            canvas.insert("type".into(), json!("CANVAS"));
-            canvas.insert("name".into(), json!(INTERNAL_CANVAS_NAME));
-            canvas.insert("internalOnly".into(), json!(true));
-            canvas.insert("visible".into(), json!(false));
-            canvas.insert("opacity".into(), json!(1.0));
-            canvas.insert("transform".into(), matrix_json(Transform::default()));
-            canvas.insert("strokeWeight".into(), json!(0.0));
-            canvas.insert("strokeAlign".into(), json!("CENTER"));
-            canvas.insert("strokeJoin".into(), json!("BEVEL"));
-            node_changes.push(Value::Object(canvas));
-            has_internal_page = true;
-            Some((gid, 0usize))
-        }
-    } else {
-        None
-    };
-    if let Some((gid, mut next_child)) = carrier {
-        exporter.build_variable_changes(&mut node_changes, gid, &mut next_child)?;
-        exporter.build_style_changes(&mut node_changes, gid, &mut next_child)?;
-        exporter.brush_carrier = Some((gid, next_child));
-    }
-    let brush_insert_pos = node_changes.len();
-    for (canvas_gid, page) in page_trees {
-        for (ci, child_id) in page.children.iter().enumerate() {
-            exporter.encode_node_tree(child_id, canvas_gid, ci, None, None, &mut node_changes)?;
-        }
-    }
-    if !exporter.brush_changes.is_empty() {
-        node_changes.splice(brush_insert_pos..brush_insert_pos, exporter.brush_changes);
-    }
-
-    export_checkpoint()?;
-    let canvas_fig = encode_snapshot(node_changes, &exporter.blobs, has_internal_page)?;
-    export_checkpoint()?;
-
-    let file_name = if doc.name.trim().is_empty() {
-        "Untitled"
-    } else {
-        doc.name.trim()
-    };
-    Ok(FigFiles {
-        canvas: canvas_fig,
-        images: exporter.images,
-        name: file_name.to_string(),
-        omitted_preset_formats: exporter.omitted_preset_formats,
-        fidelity_notes: exporter.fidelity_notes,
-        retained_line_box_baselines: exporter.retained_line_box_baselines,
-        retention: exporter.retention,
-    })
-}
+mod canvas;
+use canvas::encode_canvas_checked;
 
 mod archive;
 use archive::{archive_fig, page_thumbnail};

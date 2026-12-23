@@ -26,24 +26,15 @@ const { unzipSync, inflateSync, strFromU8 } = requireClient('fflate')
 const { decodeBinarySchema, compileSchema } = requireClient('kiwi-schema')
 const electronBinary = requireDesktop('electron')
 
-async function armDownloadCapture(app, ext, destinationPath) {
-  await app.evaluate(
-    ({ session, BrowserWindow }, { ext, destinationPath }) => {
-      const win = BrowserWindow.getAllWindows().find((item) =>
-        item.webContents.getURL().startsWith('design-app://app/'),
-      )
-      if (!win) throw new Error('Design BrowserWindow missing')
-      const part = session.fromPartition('persist:forma-desktop')
-      const listener = (event, item, contents) => {
-        if (event.defaultPrevented || contents !== win.webContents) return
-        if (!item.getFilename().toLowerCase().endsWith(ext)) return
-        part.removeListener('will-download', listener)
-        item.setSavePath(destinationPath)
-      }
-      part.on('will-download', listener)
-    },
-    { ext, destinationPath },
-  )
+async function armFontSave(app, ext, destinationPath) {
+  assert.equal(path.extname(destinationPath), ext)
+  await app.evaluate(({ dialog }, filePath) => {
+    const original = dialog.showSaveDialog
+    dialog.showSaveDialog = async () => {
+      dialog.showSaveDialog = original
+      return { canceled: false, filePath }
+    }
+  }, destinationPath)
 }
 
 function decodeFigTextNodes(figBytes) {
@@ -200,6 +191,7 @@ try {
     /\/fonts\/(?:jetbrainsmono|playfairdisplay|roboto|montserrat|plusjakartasans)\//i.test(r.url),
   )
   assert.deepEqual(eagerBundled, [], `Unexpected eager bundled font fetches: ${JSON.stringify(eagerBundled)}`)
+  console.log('Completed font check 1')
   checks.push('Step 1: fresh doc + real T-tool text authoring + lazy font loading verified (0 eager new TTFs)')
 
   const defaultDigest = await captureCanvasDigest()
@@ -225,6 +217,7 @@ try {
   assert.ok(jbResp, 'Expected HTTP 200 for /fonts/jetbrainsmono/')
   const jbRegularDigest = await captureCanvasDigest()
   assert.notEqual(jbRegularDigest, defaultDigest, 'Expected canvas pixels to change after applying JetBrains Mono')
+  console.log('Completed font check 2')
   checks.push('Step 2: Figma mode selected JetBrains Mono via searchable picker (HTTP 200 + visible pixel change)')
 
   // 3) Switch style to Bold Italic (700 italic) via FigmaFontStyleSelect
@@ -240,6 +233,7 @@ try {
   assert.equal(doc.fonts?.[jbFontId], undefined, 'Expected regular JetBrains Mono pruned when switching to Italic face')
   const jbBoldItalicDigest = await captureCanvasDigest()
   assert.notEqual(jbBoldItalicDigest, jbRegularDigest, 'Expected canvas pixels to change for Bold Italic')
+  console.log('Completed font check 3')
   checks.push('Step 3: Figma mode switched JetBrains Mono to Bold Italic (700 + Italic face + visible pixel change)')
 
   // 4) Switch to Playfair Display -> italic preserved + old bundled JetBrains Mono Italic pruned
@@ -261,6 +255,7 @@ try {
   assert.ok(fontResponses.some((r) => r.url.includes('/fonts/playfairdisplay/') && r.status === 200))
   const pfDigest = await captureCanvasDigest()
   assert.notEqual(pfDigest, jbBoldItalicDigest, 'Expected canvas pixels to change for Playfair Display')
+  console.log('Completed font check 4')
   checks.push('Step 4: Playfair Display preserved italic face, pruned unused JetBrains Mono, and updated canvas pixels')
 
   // 5) Undo restores JetBrains Mono Italic cleanly in both persisted doc and kernel renderer
@@ -273,6 +268,7 @@ try {
   })
   await settle()
   assert.equal(doc.fonts?.[pfFontId], undefined, 'Expected Playfair Display removed on undo')
+  console.log('Completed font check 5')
   checks.push('Step 5: Undo restored JetBrains Mono and re-activated kernel fonts cleanly (0 errors)')
 
   // 6) Sketch mode: unified searchable FigmaFontPicker + FigmaFontStyleSelect
@@ -301,21 +297,24 @@ try {
   await settle()
   const robotoResp = fontResponses.find((r) => r.url.includes('/fonts/roboto/') && r.status === 200)
   assert.ok(robotoResp, 'Expected HTTP 200 for /fonts/roboto/')
+  console.log('Completed font check 6')
   checks.push('Step 6: Sketch mode unified picker + style select applied Roboto Medium (500) cleanly')
 
   // Verify immutable cache header on versioned ?v= font preview fetch
   const versionedResp = fontResponses.find((r) => /\/fonts\/.+\.ttf\?v=[0-9a-f]{64}$/i.test(r.url))
   assert.ok(versionedResp, 'Expected at least one versioned ?v=<sha256> bundled font fetch')
   assert.match(versionedResp.cacheControl, /immutable/i, `Expected immutable Cache-Control, got: ${versionedResp.cacheControl}`)
+  console.log('Completed font check 7')
   checks.push('Step 7: versioned /fonts/*.ttf?v=<sha256> served with immutable Cache-Control header')
 
   // 8) Native .sketch and .fig export via real File menu + structural font parity + .fig re-import
   const sketchOut = path.join(exportsDir, 'fonts-e2e.sketch')
-  await armDownloadCapture(app, '.sketch', sketchOut)
-  await page.locator('.editor-header button.brand').click()
-  await page.getByRole('button', { name: /^(导出 Sketch（兼容格式）|Export Sketch \(compatibility\))$/i }).click()
+  await armFontSave(app, '.sketch', sketchOut)
+  await page.locator('button[aria-label="文件菜单"], button[aria-label="更多工作区操作"]').first().click()
+  await page.getByRole('menuitem', { name: /^(导出 Sketch（兼容格式）|Export Sketch \(compatibility\))$/i }).click()
   await expect.poll(() => existsSync(sketchOut) && statSync(sketchOut).size > 1000, { timeout: 45_000 }).toBe(true)
 
+  console.log('Saved Sketch font fixture')
   if (process.env.SKETCHTOOL) {
     const tool = process.env.SKETCHTOOL
     const version = execFileSync(tool, ['--version'], { encoding: 'utf8', timeout: 5000 })
@@ -331,11 +330,12 @@ try {
   await expect(page.locator('.editor-shell')).toHaveAttribute('data-ui-mode', 'figma')
 
   const figOut = path.join(exportsDir, 'fonts-e2e.fig')
-  await armDownloadCapture(app, '.fig', figOut)
-  await page.locator('.editor-header button.brand').click()
-  await page.getByRole('button', { name: /^(导出 Figma（原生 \.fig）|Export Figma \(native \.fig\))$/i }).click()
+  await armFontSave(app, '.fig', figOut)
+  await page.locator('button[aria-label="文件菜单"], button[aria-label="更多工作区操作"]').first().click()
+  await page.getByRole('menuitem', { name: /^(导出 Figma（原生 \.fig）|Export Figma \(native \.fig\))$/i }).click()
   await expect.poll(() => existsSync(figOut) && statSync(figOut).size > 1000, { timeout: 45_000 }).toBe(true)
 
+  console.log('Saved FIG font fixture')
   const figTextNodes = decodeFigTextNodes(await readFile(figOut))
   assert.equal(figTextNodes.length, 1)
   assert.equal(figTextNodes[0].fontName.family, 'Roboto')
@@ -345,7 +345,12 @@ try {
 
   // Re-import exported .fig through real file input and confirm Roboto + weight 500 survives
   const beforeReimportId = doc.id
-  await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(figOut)
+  await page.locator('input[type=file][accept*=".fd,"][accept*=".svgz"][accept*=".fig"]').setInputFiles(figOut)
+  // The fixture document was exported, but it has never been saved to
+  // a project file. Confirm replacement in the isolated acceptance profile.
+  const confirmation = page.locator('[data-desktop-dialog] [aria-labelledby="desktop-unsaved-title"]')
+  await confirmation.getByRole('button', { name: /^(不保存|Don[’']t save)$/i }).click()
+  await expect(confirmation).toBeHidden()
   const reimported = await waitSaved((d) => {
     if (d.id === beforeReimportId) return false
     const t = firstTextNode(d)
@@ -353,6 +358,7 @@ try {
   })
   await settle()
   assert.ok(reimported)
+  console.log('Completed font check 8')
   checks.push('Step 8: Real .sketch (Roboto fontReference) & .fig (Roboto Medium + wght=500) export and .fig UI re-import verified')
 
   const failedFonts = fontResponses.filter((r) => r.status !== 200)
@@ -375,6 +381,9 @@ try {
       2,
     ),
   )
+} catch (error) {
+  console.error('Font acceptance stopped', error.name, error.message?.slice(0, 240))
+  throw error
 } finally {
   await closeTestElectron(scratch, app)
 }

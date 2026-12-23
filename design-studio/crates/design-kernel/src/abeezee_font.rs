@@ -226,7 +226,9 @@ fn install_cut(document: &mut Document, cut: Cut) -> Option<PinnedFace> {
         return None;
     }
     let id = format!("{sha}-0");
-    if document.fonts.contains_key(&id) || document.fonts.len() >= crate::capacity::document_font_count_limit() {
+    if document.fonts.contains_key(&id)
+        || document.fonts.len() >= crate::capacity::document_font_count_limit()
+    {
         return None;
     }
     let family = face_family(bytes, 0).unwrap_or_else(|| "ABeeZee".into());
@@ -234,6 +236,7 @@ fn install_cut(document: &mut Document, cut: Cut) -> Option<PinnedFace> {
         id.clone(),
         crate::font::FontResource {
             family,
+            style: None,
             data: STANDARD.encode(bytes).into(),
             index: 0,
             postscript: Some(requested.into()),

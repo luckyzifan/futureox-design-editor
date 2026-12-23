@@ -126,6 +126,9 @@ export function useSourceOpening(bridge:LargeDocumentBridge, generation:number|u
 
 const MAX_BASE_THUMB_SIDE = 384
 const MAX_MATERIAL_DETAIL_ROOTS = 32
+// Scheduling must cover every board the hybrid sharpness check will reject.
+// Prefer larger deficits first, while still scheduling a one-pixel deficit.
+const MIN_SCREEN_DENSITY = 0.999
 const MIN_DETAIL_DEVICE_SIDE = 24
 const FALLBACK_OVERSIZED_PAGE_ROOTS = 16
 
@@ -183,7 +186,8 @@ export function visibleMaterialDetail(source: OpeningView, view: CanvasCamera, w
     // native WebGPU refinement back to a thumbnail.
     const baseScale=actualThumb!==undefined&&actualThumb>0?Math.min(actualThumb,expectedBase):expectedBase
     const blurRatio=screenScale/Math.max(1e-6,baseScale)
-    const undersampled=blurRatio>1.05&&screenSide>=MIN_DETAIL_DEVICE_SIDE
+    const undersampled = (actualThumb !== undefined && actualThumb > 0 && actualThumb < screenScale * MIN_SCREEN_DENSITY)
+      || (blurRatio > 1.05 && screenSide >= MIN_DETAIL_DEVICE_SIDE)
     const priority=(missing?1e12:0)+(undersampled?area*blurRatio:area)
     return {index,missing,undersampled,priority}
   })
@@ -225,7 +229,7 @@ export function viewportMaterialsMeetScreenDensity(
     const key = catalogue[i]?.key ?? item.key
     if (nativeKeys?.has(key)) continue
     const thumb = thumbnailScale(source.images.get(i), b)
-    if (thumb === undefined || thumb < screenScale * 0.999) return false
+    if (thumb === undefined || thumb < screenScale * MIN_SCREEN_DENSITY) return false
   }
   return anyVisible
 }
@@ -307,7 +311,7 @@ export function SourceOpeningSurface({source,view,width,height,pageId,focused,on
       onViewport?.({x:-view.x/view.zoom,y:-view.y/view.zoom,width:width/view.zoom,height:height/view.zoom},view.zoom*(window.devicePixelRatio||1))
       onDetail(visibleMaterialDetail(source,view,width,height,window.devicePixelRatio||1,pageId,focused))
     },SOURCE_DETAIL_SAMPLE_MS)
-  },[source.owner.documentId,source.owner.sessionEpoch,source.items,view.x,view.y,view.zoom,width,height,pageId,focused,onDetail,onViewport,source.finished,source.pageFinished])
+  },[source.owner.documentId,source.owner.sessionEpoch,source.items,view.x,view.y,view.zoom,width,height,pageId,focused,onDetail,onViewport,source.finished,source.pageFinished,source.images])
   const panRef=useRef(view)
   const panned=panRef.current.zoom===view.zoom&&(panRef.current.x!==view.x||panRef.current.y!==view.y)
   panRef.current=view

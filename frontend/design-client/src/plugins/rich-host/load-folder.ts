@@ -28,7 +28,7 @@ type CompileTypeScript = (source: string) => Promise<string>
 export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile?: CompileTypeScript): Promise<PluginBundle> {
   const list = [...files].filter(file => {
     const path = relativePath(file)
-    return !path.startsWith('__MACOSX/') && !path.split('/').some(part => part.startsWith('._'))
+    return !path.split('/').some(part => part === '__MACOSX' || part.startsWith('._'))
   })
   if (!list.length) throw new PluginApiError('invalid_plugin', 'Choose a plugin folder')
   if (list.length > 4096) throw new PluginApiError('invalid_plugin', 'A plugin folder can contain at most 4096 files')

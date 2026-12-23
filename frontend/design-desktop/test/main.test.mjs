@@ -350,6 +350,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
         state.documents.set(params.path, params.document)
         return { path: params.path, hash: 'saved-hash' }
       }
+      if (method === 'recovery.configure') return { limit: params.limit }
       if (method === 'recovery.list')
         return { entries: [...state.recoveries.values()], issues: state.recoveryIssues }
       if (method === 'recovery.read') return this.reply(state.recoveries.get(params.recoveryId))
@@ -376,8 +377,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   const src = new URL('../src/main.mjs', import.meta.url)
   let source = await readFile(src, 'utf8')
   source = source.replace(
-    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess \} from 'electron'/,
-    `const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } = globalThis[${JSON.stringify(key)}].electron`,
+    /import (\{ app, BrowserWindow, [^}\n]+\}) from 'electron'/,
+    `const $1 = globalThis[${JSON.stringify(key)}].electron`,
   )
   source = source.replace("from './render-terminal-diagnostics.mjs'", `from ${JSON.stringify(new URL('../src/render-terminal-diagnostics.mjs', import.meta.url).href)}`)
   source = source.replace("from './pet/host.mjs'", `from ${JSON.stringify(new URL('../src/pet/host.mjs', import.meta.url).href)}`)
@@ -874,6 +875,28 @@ test('Save As confirms the normalized existing .fd target and Cancel performs no
     const saved = state.requests.find((request) => request.method === 'save')
     assert.equal(saved.params.path, '/tmp/project.fd')
     assert.equal(saved.params.expectedHash, 'existing-hash')
+  } finally {
+    await state.dispose()
+  }
+})
+test('Save As appends .fd to a dotted name and confirms overwriting the appended target', async () => {
+  const state = await host()
+  try {
+    const dotted = path.join(state.root, 'Release v1.2')
+    const normalized = `${dotted}.fd`
+    state.documents.set(normalized, { old: true })
+    state.save.push({ canceled: false, filePath: dotted })
+    state.messages.push({ response: 0 })
+    const cancelled = await state.invoke('save', { documentJson: '{"name":"new"}', saveAs: true })
+    assert.equal(cancelled.status, 'cancelled')
+    assert.equal(state.requests.filter(request => request.method === 'save').length, 0)
+    assert.equal(state.prompts.at(-1).message.includes('Release v1.2.fd'), true)
+    state.save.push({ canceled: false, filePath: dotted })
+    state.messages.push({ response: 1 })
+    const saved = await state.invoke('save', { documentJson: '{"name":"new"}', saveAs: true })
+    assert.equal(saved.status, 'ok')
+    assert.equal(saved.displayName, 'Release v1.2.fd')
+    assert.equal(state.requests.findLast(request => request.method === 'save').params.path, normalized)
   } finally {
     await state.dispose()
   }
@@ -2337,7 +2360,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       const duplicateDocument = sketchFile.find(item => item.label === 'Duplicate document')
       const exportCopy = sketchFile.find(item => item.label === 'Export design copy (.fd)…')
       assert.equal(duplicateDocument.accelerator, 'CmdOrCtrl+Shift+S')
-      assert.equal(exportCopy.accelerator, 'CmdOrCtrl+Alt+Shift+S')
+      assert.equal(exportCopy.accelerator, undefined, 'the Sketch layout chord belongs to the layout switcher')
       state.sent = []; manualSave.click(); duplicateDocument.click(); exportCopy.click()
       assert.deepEqual(state.sent, ['save', 'duplicate-document', 'saveAs'].map(command => ['design-desktop:command', command]))
       const sketchArrange = state.menu.find(item => item.label === 'Arrange')?.submenu ?? []
@@ -2772,11 +2795,22 @@ test('product export channel writes validated FD and HTML ZIP only at the dialog
     assert.equal(appended.displayName, 'copy.zip')
     assert.deepEqual(await readFile(path.join(state.root, 'copy.zip')), Buffer.from(zip))
     state.save.push({ canceled: false, filePath: path.join(state.root, 'copy') })
+    state.messages.push({ response: 0 })
     const exists = await state.invoke('export-product-file', { kind: 'html-zip', filename: 'design-html.zip', bytes: zip })
-    assert.equal(exists.status, 'error')
-    assert.match(exists.message, /\.zip/)
-    assert.equal(exists.message.includes('.fd'), false)
+    assert.equal(exists.status, 'cancelled')
     assert.deepEqual(await readFile(path.join(state.root, 'copy.zip')), Buffer.from(zip))
+    const replacement = Uint8Array.from(productZip({ css: '.design-scene{position:relative;color:red}\n' }))
+    state.save.push({ canceled: false, filePath: path.join(state.root, 'copy') })
+    state.messages.push({ response: 1 })
+    const replaced = await state.invoke('export-product-file', { kind: 'html-zip', filename: 'design-html.zip', bytes: replacement })
+    assert.equal(replaced.status, 'ok')
+    assert.equal(replaced.displayName, 'copy.zip')
+    assert.deepEqual(await readFile(path.join(state.root, 'copy.zip')), Buffer.from(replacement))
+    state.save.push({ canceled: false, filePath: path.join(state.root, 'Release v1.2') })
+    const dotted = await state.invoke('export-product-file', { kind: 'html-zip', filename: 'design-html.zip', bytes: zip })
+    assert.equal(dotted.status, 'ok')
+    assert.equal(dotted.displayName, 'Release v1.2.zip')
+    assert.deepEqual(await readFile(path.join(state.root, 'Release v1.2.zip')), Buffer.from(zip))
 
     const kept = path.join(state.root, 'kept.txt')
     await writeFile(kept, 'keep')
@@ -2944,7 +2978,7 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
     assert.equal(dialogCalls.at(-1).title, '打开 Futureox Design 文件')
     assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('fd')))
     assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('heic') && filter.extensions.includes('heif')))
-    assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('*')))
+    assert.ok(!dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('*')))
     assert.ok(!dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('avif') || filter.extensions.includes('bmp')))
 
     nextPath = svgPath
@@ -3065,12 +3099,83 @@ test('pick-import-files (#3412 #3430) uses localized host dialog filters and ret
   }
 })
 
-test('#3399: Linux disables native menu auto-hide Alt reveal while keeping the application menu for accelerators', async () => {
+test('#5436 generic host picker returns bounded bytes and directory-relative names without leaking paths', async () => {
+  const state = await host()
+  const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-pick-files-')))
+  try {
+    const root = path.join(outside, 'root')
+    const nested = path.join(root, 'nested')
+    await mkdir(nested, { recursive: true })
+    const txtPath = path.join(outside, 'notes.txt')
+    const hiddenPath = path.join(root, '.secret.png')
+    const nestedImage = path.join(nested, 'photo.png')
+    const linkedImage = path.join(root, 'linked.png')
+    await writeFile(txtPath, 'plain text')
+    await writeFile(hiddenPath, Buffer.from([1, 2, 3]))
+    await writeFile(nestedImage, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    await symlink(nestedImage, linkedImage)
+
+    const dialogCalls = []
+    let response = { canceled: false, filePaths: [txtPath] }
+    state.electron.dialog.showOpenDialog = async (...args) => {
+      dialogCalls.push(args.at(-1))
+      return response
+    }
+    const picked = await state.invoke('pick-files', {
+      filters: [{ name: 'Text', extensions: ['txt'] }],
+    })
+    assert.equal(picked.status, 'ok')
+    assert.deepEqual(picked.files.map(file => file.displayName), ['notes.txt'])
+    assert.equal(Buffer.from(picked.files[0].bytes).toString('utf8'), 'plain text')
+    assert.ok(!('path' in picked.files[0]))
+    assert.equal(dialogCalls.at(-1).title, '选择文件')
+    assert.equal(dialogCalls.at(-1).buttonLabel, '打开')
+    assert.deepEqual(dialogCalls.at(-1).properties, ['openFile'])
+    assert.deepEqual(dialogCalls.at(-1).filters, [{ name: 'Text', extensions: ['txt'] }])
+
+    response = { canceled: false, filePaths: [root] }
+    const folder = await state.invoke('pick-files', {
+      directory: true,
+      filters: [{ name: 'Images', extensions: ['png'] }],
+    })
+    assert.equal(folder.status, 'ok')
+    assert.deepEqual(folder.files.map(file => file.relativePath), ['nested/photo.png'])
+    assert.equal(folder.files[0].displayName, 'photo.png')
+    assert.ok(folder.files.every(file => !('path' in file) && !file.displayName.startsWith('.')))
+    assert.deepEqual(dialogCalls.at(-1).properties, ['openDirectory'])
+
+    response = { canceled: false, filePaths: [txtPath] }
+    const invalidFilter = await state.invoke('pick-files', {
+      filters: [{ name: 'Bad', extensions: ['../escape'] }],
+    })
+    assert.equal(invalidFilter.status, 'error')
+
+    response = { canceled: false, filePaths: [linkedImage] }
+    const linked = await state.invoke('pick-files', {})
+    assert.equal(linked.status, 'error')
+    assert.equal(linked.code, 'INVALID_PATH')
+
+    response = { canceled: true, filePaths: [] }
+    assert.equal((await state.invoke('pick-files', { multiple: true })).status, 'cancelled')
+
+    await state.invoke('set-interface-locale', 'en')
+    response = { canceled: false, filePaths: [txtPath] }
+    await state.invoke('pick-files', { multiple: true })
+    assert.equal(dialogCalls.at(-1).title, 'Choose Files')
+    assert.equal(dialogCalls.at(-1).buttonLabel, 'Open')
+    assert.deepEqual(dialogCalls.at(-1).properties, ['openFile', 'multiSelections'])
+  } finally {
+    await rm(outside, { recursive: true, force: true })
+    await state.dispose()
+  }
+})
+
+test('#3399: Linux and Windows disable native menu Alt reveal while keeping the application menu for accelerators', async () => {
   for (const platform of ['linux', 'win32', 'darwin']) {
     const state = await host({ platform })
     try {
-      assert.equal(state.windows[0].options.autoHideMenuBar, platform === 'win32', platform)
-      if (platform === 'linux') {
+      assert.equal(state.windows[0].options.autoHideMenuBar, false, platform)
+      if (platform === 'linux' || platform === 'win32') {
         assert.equal(state.menuBarVisible, false)
         assert.deepEqual(state.menuBarVisibilityCalls, [false, false])
         assert.deepEqual(state.autoHideMenuBarCalls, [false, false])
@@ -3377,6 +3482,38 @@ test('save-export-file, save-export-folder, and reveal-export validate inputs, w
     assert.equal(savedSingle.displayName, 'hero.png')
     assert.ok(!('path' in savedSingle))
     assert.deepEqual(new Uint8Array(await readFile(singleTarget)), pngBytes)
+
+    // Dotted names append the output extension; an appended collision prompts
+    // for overwrite confirmation instead of silently replacing or rejecting.
+    state.save.push({ canceled: false, filePath: path.join(outDir, 'Release v1.2') })
+    const dottedSingle = await state.invoke('save-export-file', {
+      defaultName: 'Release v1.2.png',
+      bytes: pngBytes,
+      filters: [{ name: 'PNG', extensions: ['png'] }],
+    })
+    assert.equal(dottedSingle.status, 'ok')
+    assert.equal(dottedSingle.displayName, 'Release v1.2.png')
+    assert.deepEqual(new Uint8Array(await readFile(path.join(outDir, 'Release v1.2.png'))), pngBytes)
+    const replacementPng = Uint8Array.from(pngBytes)
+    replacementPng[replacementPng.length - 1] = 44
+    state.save.push({ canceled: false, filePath: path.join(outDir, 'Release v1.2') })
+    const declinedSingle = await state.invoke('save-export-file', {
+      defaultName: 'Release v1.2.png',
+      bytes: replacementPng,
+      filters: [{ name: 'PNG', extensions: ['png'] }],
+    })
+    assert.deepEqual(declinedSingle, { status: 'cancelled', saved: false, cancelled: true })
+    assert.deepEqual(new Uint8Array(await readFile(path.join(outDir, 'Release v1.2.png'))), pngBytes)
+    state.save.push({ canceled: false, filePath: path.join(outDir, 'Release v1.2') })
+    state.messages.push({ response: 1 })
+    const replacedSingle = await state.invoke('save-export-file', {
+      defaultName: 'Release v1.2.png',
+      bytes: replacementPng,
+      filters: [{ name: 'PNG', extensions: ['png'] }],
+    })
+    assert.equal(replacedSingle.status, 'ok')
+    assert.equal(replacedSingle.displayName, 'Release v1.2.png')
+    assert.deepEqual(new Uint8Array(await readFile(path.join(outDir, 'Release v1.2.png'))), replacementPng)
 
     // Reveal uses opaque token only; unknown token fails closed.
     const revealed = await state.invoke('reveal-export', { token: savedSingle.revealToken })
@@ -3790,6 +3927,41 @@ test('#4681 GIF downloads are allowed while unvalidated ZIP downloads stay rejec
     const badGif = await state.invoke('export-product-file', { kind: 'motion-gif', filename: 'clip.gif', bytes: Uint8Array.from([1, 2, 3, 4]) })
     assert.equal(badGif.status, 'error')
     assert.equal(badGif.code, 'PRODUCT_EXPORT_REJECTED')
+  } finally {
+    await state.dispose()
+  }
+})
+
+test('#5438 set-shortcut-overrides validates chords and rebuilds native menu accelerators', async () => {
+  const state = await host({ platform: 'linux' })
+  try {
+    await state.invoke('renderer-ready')
+    await state.invoke('set-interface-locale', 'en')
+    await state.invoke('set-interface-mode', 'sketch')
+    const before = state.menu
+    for (const value of [{ rename: 'not a chord' }, { rename: 'Mod+Alt+++' }, { 'bad id': 'Mod+Alt+R' }]) {
+      assert.equal((await state.invoke('set-shortcut-overrides', value)).status, 'error')
+    }
+    assert.equal(state.menu, before)
+    assert.equal((await state.invoke('set-shortcut-overrides', {
+      rename: 'Mod+Alt+R', 'edit-selection': 'Mod+Shift+Enter', 'toggle-pixel-preview': 'Mod+Shift+J',
+    })).status, 'ok')
+    assert.notEqual(state.menu, before)
+    const edit = state.menu.find(item => item.label === 'Edit').submenu
+    const rename = edit.find(item => item.label === 'Rename')
+    assert.equal(rename.accelerator, 'CmdOrCtrl+Alt+R')
+    assert.equal(rename.registerAccelerator, false)
+    const layer = state.menu.find(item => item.label === 'Layer').submenu
+    const editSelection = layer.find(item => item.label === 'Edit')
+    assert.equal(editSelection.accelerator, 'CmdOrCtrl+Shift+Enter')
+    assert.equal(editSelection.registerAccelerator, false)
+    const view = state.menu.find(item => item.label === 'View').submenu
+    const pixels = view.find(item => item.label === 'Show Pixels on Zoom')
+    assert.equal(pixels.accelerator, 'CmdOrCtrl+Shift+J')
+    assert.equal(pixels.registerAccelerator, false)
+    const plugins = state.menu.find(item => item.label === 'Plugins').submenu
+    assert.equal(plugins.find(item => item.label === 'Run Script…').accelerator, undefined)
+    assert.equal(plugins.find(item => item.label === 'Run Last Plugin').accelerator, undefined)
   } finally {
     await state.dispose()
   }

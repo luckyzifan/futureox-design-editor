@@ -1,3 +1,4 @@
+import { loadStoredSessions, saveStoredSessions, MAX_STORED_SESSIONS } from './agent-session-storage'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useEditorPanelSlice } from '../editor-selectors'
 import { createPortal } from 'react-dom'
@@ -30,6 +31,7 @@ import { userPages } from '../fig-document'
 import type { Editor } from '../engine'
 import type { DesktopBridge } from '../desktop'
 import { interfacePreference, useInterfacePreferences } from '../interface-preference'
+import { HostFileInput } from '../HostFileInput'
 import { agentAvailability, AGENT_CONNECTION_CHANGED, type AgentAvailability } from './agent-availability'
 import { applyAgentOperations, explainApplyFailure, summarizeAgentOperations, type AgentFence } from './apply-operations'
 import {
@@ -60,7 +62,6 @@ import {
   runDesignJuryCritique,
   runStreamingAgentTurn,
   sanitizeLlmMessages,
-  sliceRecentLlmMessages,
   type AgentToolRecord,
   type ContextCompactionInfo,
   type LlmMessage,
@@ -134,6 +135,7 @@ import {
   listDesignKnowledge,
   searchDesignKnowledge,
   searchDesignMemories,
+  checkProviderQuota, providerQuotaMessage,
 } from './local-ai-store'
 import './design-agent.css'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
@@ -172,7 +174,7 @@ type QueuedMessage = {
   skillNote?: string
 }
 
-type SavedSession = {
+export type SavedSession = {
   id: string
   title: string
   rows: Row[]
@@ -196,49 +198,6 @@ type LocalWritePrompt = {
   summary: string[]
   pageName: string
   resolve: (allowed: boolean) => void
-}
-
-const SESSION_STORAGE_KEY = 'futureox.design-agent.sessions.v1'
-const MAX_STORED_SESSIONS = 24
-
-function loadStoredSessions(): SavedSession[] {
-  try {
-    const raw = window.localStorage?.getItem(SESSION_STORAGE_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    // A stored conversation without a document owner cannot be assigned to a
-    // file safely. Drop it instead of showing another file's chat in this one.
-    return parsed
-      .filter((entry): entry is SavedSession => Boolean(
-        entry && typeof entry === 'object' &&
-        typeof entry.id === 'string' && typeof entry.documentId === 'string' && entry.documentId.length > 0 &&
-        Array.isArray(entry.rows) && Array.isArray(entry.llmMessages),
-      ))
-      .slice(0, MAX_STORED_SESSIONS)
-      .map(entry => ({
-        ...entry,
-        llmMessages: sanitizeLlmMessages(entry.llmMessages),
-      }))
-  } catch {
-    return []
-  }
-}
-
-function saveStoredSessions(sessions: SavedSession[]) {
-  try {
-    const compact = sessions.slice(0, MAX_STORED_SESSIONS).map(s => ({
-      ...s,
-      rows: s.rows.slice(-40).map(r => ({
-        ...r,
-        streaming: false,
-        images: undefined,
-        tools: r.tools?.map(t => ({ ...t, images: undefined, output: t.output?.slice(0, 600) })),
-      })),
-      llmMessages: sliceRecentLlmMessages(s.llmMessages, 24).map(m => ({ ...m, images: undefined })),
-    }))
-    window.localStorage?.setItem(SESSION_STORAGE_KEY, JSON.stringify(compact))
-  } catch {}
 }
 
 function rowsFrom(turn: AgentTurn, previous: Row[]): Row[] {
@@ -1307,6 +1266,14 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     if (!userPages(editor.state.doc).some(item => item.id === pageId)) {
       setError('指定的页面不在当前文档中')
       return
+    }
+
+    if (!options?.useLocalRules) {
+      const quotaViolation = await checkProviderQuota(activeProvider?.id, desktop)
+      if (quotaViolation) {
+        setError(providerQuotaMessage(quotaViolation, locale === 'en' ? 'en' : 'zh-CN'))
+        return
+      }
     }
 
     const ticket = generation.current
@@ -2394,8 +2361,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         <summary>{tr('导入导出与 Fig / Sketch 差距')}</summary>
         <label className="design-agent-file">
           <span>{tr('选择文件')}</span>
-          <input aria-label={tr('选择 Fig 或 Sketch')} type="file" accept=".fig,.sketch" disabled={busy}
-            onChange={event => setComparisonFile(event.currentTarget.files?.[0] ?? null)} />
+          <HostFileInput aria-label={tr('选择 Fig 或 Sketch')} accept=".fig,.sketch" disabled={busy}
+            onFiles={files => setComparisonFile(files[0] ?? null)} />
           <span className="design-agent-file-name">{comparisonFile?.name ?? tr('未选择文件')}</span>
         </label>
         <div className="design-ai-actions">
@@ -2600,15 +2567,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             </div>
           )}
 
-          <input
+          <HostFileInput
             ref={imageInput}
-            type="file"
             accept="image/png,image/jpeg,image/webp,image/gif"
             multiple
             hidden
-            onChange={event => {
-              if (event.target.files?.length) addImageFiles(event.target.files)
-              event.target.value = ''
+            onFiles={files => {
+              if (files.length) addImageFiles(files)
             }}
           />
 

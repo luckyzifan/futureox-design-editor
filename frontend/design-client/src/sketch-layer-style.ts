@@ -33,10 +33,11 @@ export function captureLayerStyle(node: DesignNode, name: string): LayerStyle {
 export function copyLayerStyle(node: DesignNode, style: LayerStyle, fade?: SketchFade, doc?: DesignDocument) {
   applySharedCorners(node, style.sketchCorners)
   node.fills = cloneValue(style.value as Paint[])
-  if (style.strokes?.length && !node.styleRefs?.strokes) node.strokes = cloneValue(style.strokes)
-  if (style.effects?.length) {
-    node.effects = cloneValue(style.effects)
-    if (node.styleRefs) delete node.styleRefs.effects
+  node.strokes = cloneValue(style.strokes ?? [])
+  node.effects = cloneValue(style.effects ?? [])
+  if (node.styleRefs) {
+    delete node.styleRefs.strokes
+    delete node.styleRefs.effects
   }
   if (fade !== undefined) applySharedFade(node, fade, doc)
   delete node.sketchLayerStyleOverridden

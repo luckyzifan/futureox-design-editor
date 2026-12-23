@@ -1,9 +1,12 @@
+import { layoutProfile } from './menu-shortcut-profiles.mjs'
+import { createNativeImportReader } from './native-import-reader.mjs'
 import { registerExports } from './register-exports.mjs'
 import { registerWorkspaceReads } from './workspace-reads.mjs'
 import { desktopText, detectSystemLocale, readInterfaceLocale, writeInterfaceLocale } from './native-locale.mjs'
+import { readInterfaceAppearance, writeInterfaceAppearance } from './appearance-preference.mjs'
 import { RecentDocumentsStore, recentMenuItemLabel } from './recent-documents.mjs'
 import { applyEditHistoryMenuLabels, applyFigmaMenuState, applySketchMenuState, buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
-import { parseEditHistory, parseFigmaReviewVisibility, parseFigmaViewOptions, parseInterfaceModeUpdate, parseSketchViewOptions, parseSmartLayoutPause, sameEditHistory } from './interface-menu-state.mjs'
+import { parseEditHistory, parseFigmaReviewVisibility, parseFigmaViewOptions, parseInterfaceModeUpdate, parseShortcutProfile, parseSketchViewOptions, parseSmartLayoutPause, sameEditHistory } from './interface-menu-state.mjs'
 import { buildApplicationMenuTemplate, linuxCommandMenu } from './app-menu-template.mjs'
 import { createDesktopPluginHost } from './ipc-plugin-handlers.mjs'
 import { runDesktopSmoke } from './smoke-runner.mjs'
@@ -23,7 +26,8 @@ import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from '
 import { createPetHost } from './pet/host.mjs'
 import { diagnosticFileAdapter } from './diagnostic-file.mjs'
 import { HOST_ERROR_LOG_DIRECTORY, configureHostErrorLog, hostErrorLogEnabled } from './host-error-log.mjs'
-import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout } from './keyboard-shortcuts.mjs'
+import { parseDiagnostics, sanitizeDiagnostic, DIAGNOSTIC_LIMIT } from './diagnostic-store.mjs'
+import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout, isNativeShortcutCombo } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'
 import { SketchSessionHost } from './sketch-session.mjs'
@@ -40,7 +44,10 @@ import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from './deep-li
 import { mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizePeerMergeDocuments, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
+import { createAppMessageDialog } from './app-message-dialog.mjs'
+import { createHostMessageBox } from './dialog-box.mjs'
+import { registerHostFilePicker } from './host-file-picker.mjs'
+import { app, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
 import path from 'node:path'
 import { constants as fsConstants, existsSync, mkdtempSync, realpathSync, statSync, watch } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -65,6 +72,7 @@ import { createWorkspaceSqliteCodec, SQLITE_OFFTHREAD_BYTES } from './workspace-
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES, STARTUP_MEMORY, assertDocumentSerialization, windowsDocumentChildEnvironment, useFileBackedSource } from './document-capacity.mjs'
 
 import { designCopyDefaultName, exportFileByteLimit } from './export-save.mjs'
+import { appendMissingExtension } from './save-filename.mjs'
 import { registerVideoEncode } from './ffmpeg-encode.mjs'
 import { registerNativeRender } from './native-render.mjs'
 import { registerNativePreparation } from './preparation.mjs'
@@ -101,6 +109,7 @@ import {
 import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectHdrDisplay, selectWindowDisplay, watchWindowDisplayFrequency } from './display-policy.mjs'
 import { probeHostDisplay } from './display-probe.mjs'
 import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
+import { hostRustKernelFlagArguments, selectHostRustKernelFlags } from './render-host-flags.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
 import { createAssistantWindow } from './assistant-window.mjs'
@@ -108,12 +117,17 @@ let interfaceLocale = detectSystemLocale(app)
 const fileDialog = createLinuxDialogFacade({
   dialog,
   BrowserWindow,
+  WebContentsView,
   session,
   ipcMain,
   nativeTheme,
   getLocale: () => interfaceLocale,
   getHomeDir: () => { try { return app.getPath('home') } catch { return homedir() } },
 })
+const appMessageDialog = createAppMessageDialog({
+  BrowserWindow, ipcMain, nativeTheme, getLocale: () => interfaceLocale,
+})
+const hostMessageBox = createHostMessageBox({ appDialog: appMessageDialog, dialog })
 let explicitInterfaceLocale = false
 let localeStateWrites = Promise.resolve()
 let interfaceMode = 'figma'
@@ -131,6 +145,7 @@ let figmaReview = { comments: true, annotations: true, maskOutlines: false, fram
 let figmaView = { pixelGrid: false, layoutGrids: false, rulers: false, outlines: false, pixelPreview: false }
 let figmaKeyboardLayout = 'us-qwerty'
 let figmaPropertyLabels = false
+let shortcutProfile = 'figma-like'
 let shortcutRecording = false
 let shortcutOverrides = {}
 let guidesLocked = false
@@ -230,6 +245,9 @@ const displayDither = !cpuOnly && selectDisplayDither({
   flag: process.argv.includes('--desktop-display-dither'),
   env: process.env.CORE_DISPLAY_DITHER,
 })
+// Host-owned Rust kernel opt-in flags, forwarded read-only so Settings > Labs
+// reports the same trusted environment the native sidecars inherit.
+const hostRustKernelFlags = selectHostRustKernelFlags(process.env)
 // Host-owned request bound for the native design-render sidecar. It is read only
 // from the trusted host environment: a renderer or document never selects it.
 const nativeRenderTimeoutMs = selectNativeRenderTimeoutMs(process.env.CORE_NATIVE_RENDER_TIMEOUT_MS, { platform: process.platform })
@@ -327,7 +345,46 @@ if(peerWindowId!==undefined){
 }
 const localChildren=new Set()
 let pendingPeerLaunches = 0
-const hostErrors = configureHostErrorLog({ enabled: hostErrorLogEnabled(process.env), directory: path.join(app.getPath('userData'), HOST_ERROR_LOG_DIRECTORY) })
+let window
+let rendererReady = false
+const diagnosticsProfileRoot = peerProfilePath && sharedProfileRoot === peerProfilePath ? primaryUserData : sharedProfileRoot
+const diagnosticFiles = diagnosticFileAdapter(path.join(diagnosticsProfileRoot, 'diagnostics'))
+let hostDiagnosticSequence = 0
+let hostDiagnosticChain = Promise.resolve()
+const hostDiagnosticSession = randomUUID().replaceAll('-', '').slice(0, 16)
+function writeHostDiagnostic(input) {
+  const now = Date.now()
+  const row = sanitizeDiagnostic({ ...input, requestId: `diag-${hostDiagnosticSession}-${++hostDiagnosticSequence}`, time: input?.time ?? now }, now)
+  if (!row) return
+  if (window && !window.isDestroyed?.() && rendererReady) {
+    try { window.webContents?.send?.('design-desktop:diagnostics-record', row) } catch {}
+  }
+  hostDiagnosticChain = hostDiagnosticChain.then(async () => {
+    let state = { schema: 1, dropped: 0, records: [] }
+    try {
+      const raw = await diagnosticFiles.read()
+      if (raw) state = parseDiagnostics(raw)
+    } catch {}
+    state.records.push(row)
+    if (state.records.length > DIAGNOSTIC_LIMIT) {
+      const drop = state.records.length - DIAGNOSTIC_LIMIT
+      state.dropped = Math.min(Number.MAX_SAFE_INTEGER - 1, state.dropped + drop)
+      state.records = state.records.slice(-DIAGNOSTIC_LIMIT)
+    }
+    await diagnosticFiles.write(JSON.stringify(state))
+  }).catch(() => {})
+}
+const hostErrors = configureHostErrorLog({
+  enabled: hostErrorLogEnabled(process.env),
+  directory: path.join(diagnosticsProfileRoot, HOST_ERROR_LOG_DIRECTORY),
+  onRecord: row => writeHostDiagnostic({
+    time: row.time,
+    severity: row.severity === 'warning' ? 'warning' : 'error',
+    component: 'desktop',
+    code: 'HOST_ERROR',
+    operation: row.operation,
+  }),
+})
 if (!desktopProfile && peerWindowId === undefined) {
   // 3917bba91 renamed the app (Forma* → futureox-desgin*), which re-homes every
   // durable store under the new productName. Carry the old profile's catalog,
@@ -338,7 +395,9 @@ if (!desktopProfile && peerWindowId === undefined) {
       appData: app.getPath('appData'),
       userData: app.getPath('userData'),
     }))
-    if (migrated) console.log(`LEGACY_USER_DATA_MIGRATED ${migrated.source} ${migrated.copied.length}`)
+    // Never print the legacy profile path (it contains the local home directory).
+    // Success metadata stays behind the explicit host diagnostics switch.
+    if (migrated && hostErrorLogEnabled(process.env)) console.log(`[design-desktop] Legacy user data migrated (${migrated.copied.length} files)`)
   } catch {
     hostErrors('legacy-user-data-migration')
   }
@@ -352,6 +411,16 @@ if (process.platform === 'darwin') app.setName('Futureox Design')
 // ignore `registerAccelerator: false` and fire a second Delete command (#5199).
 if (process.platform === 'linux') process.env.ELECTRON_FORCE_WINDOW_MENU_BAR = '1'
 const localePreferencePath = () => path.join(app.getPath('userData'), 'interface-locale-v1.json')
+const appearancePreferencePath = () => path.join(app.getPath('userData'), 'interface-appearance-v1.json')
+let appearanceStateWrites = Promise.resolve()
+const savingPreferencesPath = () => path.join(sharedProfileRoot, 'saving-preferences-v1.json')
+let savingPreferences = { autosaveIntervalMs: 3000, recoveryLimit: 16 }
+function normalizeSavingPreferences(value) {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  const interval = Number.isSafeInteger(raw.autosaveIntervalMs) && raw.autosaveIntervalMs >= 1000 && raw.autosaveIntervalMs <= 60000 ? raw.autosaveIntervalMs : 3000
+  const limit = Number.isSafeInteger(raw.recoveryLimit) && raw.recoveryLimit >= 1 && raw.recoveryLimit <= 64 ? raw.recoveryLimit : 16
+  return { autosaveIntervalMs: interval, recoveryLimit: limit }
+}
 const recentDocuments = new RecentDocumentsStore({
   // macOS uses the native role-based Open Recent menu and app.addRecentDocument;
   // the JSON mirror only feeds the Windows/Linux menus, so skip its startup read
@@ -409,7 +478,6 @@ const MIME = {
   '.ico': 'image/x-icon',
 }
 let smokeProtocolFailures = 0
-let window
 let backend
 let backendEpoch = 0
 const sqliteCodec = createWorkspaceSqliteCodec()
@@ -519,7 +587,7 @@ async function createSessionBackend(config) {
   }
 }
 const workspaceRoots = new WorkspaceRoots({
-  profileRoot: app.getPath('userData'), dialog: fileDialog, getWindow: () => window,
+  profileRoot: app.getPath('userData'), dialog: fileDialog, messageBox: hostMessageBox, getWindow: () => window,
   getLocale: () => interfaceLocale,
   canSwitch: () => peerWindowId === undefined && localChildren.size === 0 && pendingPeerLaunches === 0,
   // A workspace switch probes the candidate while the current session stays open.
@@ -541,7 +609,7 @@ const automationBridge = registerAutomationBridge({
     select: useDefault => workspaceRootTask(() => stageWorkspaceRoot(useDefault)),
     activate: selectionId => workspaceRootTask(() => activateWorkspaceRoot(selectionId)),
   },
-  ipcMain, getWindow: () => window, assertSender, dialog: fileDialog, clipboard,
+  ipcMain, getWindow: () => window, assertSender, dialog: fileDialog, messageBox: hostMessageBox, clipboard,
   getLocale: () => interfaceLocale,
   openPermissions: () => sendCommand('automation-settings'),
   figmaMcp: config => startDesktopFigmaMcp(config, app.isPackaged ? process.resourcesPath : undefined),
@@ -558,7 +626,7 @@ const automationBridge = registerAutomationBridge({
     ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
   }),
 })
-const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), fileDialog, () => window, () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('sketch', filePath))
+const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), fileDialog, () => window, () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('sketch', filePath), hostMessageBox)
 const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), fileDialog, () => window, () => backend.cancelLargeDocument(), () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('large', filePath), transferBudget)
 let detachMemoryWindow = () => {}
 const memoryCleaner = createElectronMemoryCleaner({
@@ -594,8 +662,13 @@ app.on('child-process-gone', (_event, details) => {
   const status = gpuCrashTracker.record(details.reason, quitRequested || permitClose)
   terminalDiagnostics.record('gpu-exit', { exitCode: details.exitCode, reasonCode: status.reasonCode, quitRequested, permitClose })
   terminalDiagnostics.flush()
+  if (details.reason !== 'clean-exit' && !quitRequested && !permitClose) {
+    writeHostDiagnostic({ component: 'render', code: 'GPU_CRASHED', severity: 'error' })
+  }
   if (window && !window.isDestroyed() && rendererReady) window.webContents.send('design-desktop:gpu-process-gone', status)
 })
+process.on('uncaughtExceptionMonitor', () => { writeHostDiagnostic({ component: 'runtime', code: 'UNCAUGHT_ERROR', severity: 'error' }) })
+process.on('unhandledRejection', () => { writeHostDiagnostic({ component: 'runtime', code: 'UNHANDLED_REJECTION', severity: 'error' }) })
 let hostReady = false
 let windowOpening
 let detachedOpenDialog = false
@@ -608,7 +681,7 @@ let windowCleanup = Promise.resolve()
 const pendingFiles = []
 const pendingDeepLinks = []
 const pendingCommands = []
-let rendererReady = false
+let requestWindowCloseForRenderer = intent => { if (window && !window.isDestroyed()) window.close() }
 let pendingOverflow = false
 let fontListing
 let fontListedAt = 0
@@ -642,7 +715,6 @@ const openFileFilters = () => [
   ...fileFilters(),
   { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
   { name: desktopText[interfaceLocale].imageFilesFilter, extensions: [...IMPORT_IMAGE_EXTENSIONS].map(ext => ext.slice(1)) },
-  { name: desktopText[interfaceLocale].allFilesFilter, extensions: ['*'] },
 ]
 const openDesignFileFilters = () => [
   { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
@@ -879,7 +951,7 @@ function refreshWindowsJumpList() {
 function reportPendingOverflow() {
   if (!pendingOverflow) return
   pendingOverflow = false
-  void dialog.showMessageBox({ type: 'warning', message: desktopText[interfaceLocale].tooManyPendingFiles })
+  void hostMessageBox(undefined, { type: 'warning', message: desktopText[interfaceLocale].tooManyPendingFiles })
 }
 // Finder can deliver files before Electron readiness. Only OS/main paths enter
 // this queue; the renderer cannot submit paths or consume one before accepting it.
@@ -1065,7 +1137,7 @@ const prototypeWindow = createPrototypeWindow({
   root: rendererRoot, preload: path.join(here, 'prototype-preload.cjs'), mime: MIME,
 })
 const assistantWindow = createAssistantWindow({
-  session, BrowserWindow, ipcMain, getWindow: () => window, root: rendererRoot,
+  session, BrowserWindow, ipcMain, getWindow: () => window, root: rendererRoot, nativeTheme,
   preload: path.join(here, 'assistant-preload.cjs'), mime: MIME,
 })
 register('assistant-open', value => assistantWindow.open(value), false)
@@ -1100,6 +1172,10 @@ register('set-interface-mode', value => {
     figmaView, figmaReview, editHistory,
   })
   const modeChanged = update.mode !== interfaceMode
+  // Older renderers only send a layout name. Use that layout's default on
+  // transitions, but retain an explicit user choice on same-mode updates.
+  const nextProfile = update.shortcutProfile ?? (modeChanged ? layoutProfile(update.mode) : shortcutProfile)
+  const profileChanged = nextProfile !== shortcutProfile
   if (modeChanged) {
     const layout = desktopWindowLayout()
     const constrain = layout && window && !window.isDestroyed()
@@ -1108,6 +1184,7 @@ register('set-interface-mode', value => {
       restoreLayoutWidth = true
     }
     interfaceMode = update.mode
+    pluginHost.onInterfaceModeChanged()
     if (constrain) { constrainEditorWindow(window); void saveWindowState(window) }
     if (update.mode !== 'sketch') prototypeWindow.close()
   }
@@ -1119,30 +1196,66 @@ register('set-interface-mode', value => {
   if (update.figmaView) figmaView = update.figmaView
   if (update.figmaReview) figmaReview = update.figmaReview
   if (update.editHistory) editHistory = update.editHistory
-  if (modeChanged || update.changed) rebuildApplicationMenu()
+  shortcutProfile = nextProfile
+  if (modeChanged || profileChanged || update.changed) rebuildApplicationMenu()
+  return { status: 'ok' }
+}, false)
+register('set-shortcut-profile', value => {
+  const next = parseShortcutProfile(value)
+  if (next !== shortcutProfile) {
+    shortcutProfile = next
+    rebuildApplicationMenu()
+  }
   return { status: 'ok' }
 }, false)
 // The custom menu can request display metadata, never a host action by id.
 register('linux-menu-model', value => {
   if (value !== undefined || process.platform !== 'linux') throw new Error('Invalid menu request')
   const groups = linuxCommandMenu({
-    interfaceMode, interfaceLocale, figmaKeyboardLayout, sketchView, figmaView, figmaPropertyLabels,
+    interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchView, figmaView, figmaPropertyLabels,
     figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause,
     sketchPathAction: sketchPathActionForMenu(true), sketchThumbnailChecked, sketchStackState,
-    sketchSharedStyleState, enabled: editorMenuState?.mode === interfaceMode ? editorMenuState.enabled : undefined,
+    sketchSharedStyleState, shortcutOverrides, enabled: editorMenuState?.mode === interfaceMode ? editorMenuState.enabled : undefined,
   })
   return { status: 'ok', mode: interfaceMode, locale: interfaceLocale, groups }
 }, false)
-// Recent files, plugin grants and window roles remain in an OS-owned popup.
-// Only the native menu itself can dispatch one of these actions.
-register('linux-menu-popup', value => {
-  if (process.platform !== 'linux' || !Number.isSafeInteger(value) || value < 0 || !window?.isFocused())
-    throw new Error('Invalid menu request')
-  const submenu = Menu.getApplicationMenu()?.items[value]?.submenu
-  if (!submenu) throw new Error('Menu unavailable')
-  submenu.popup({ window })
+register('recent-items', value => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  if (process.platform === 'darwin') return { status: 'ok', items: [] }
+  const paths = recentDocuments.list()
+  return {
+    status: 'ok',
+    items: paths.slice(0, 10).map((filePath, index) => ({
+      index, label: recentMenuItemLabel(filePath, paths, process.platform),
+    })),
+  }
+}, false)
+register('open-recent', value => {
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error('Invalid recent document')
+  const filePath = recentDocuments.list()[value]
+  if (!filePath || !enqueueNativeFile(filePath)) throw new Error('Recent document unavailable')
   return { status: 'ok' }
+}, false)
+register('clear-recent', value => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  clearRecentDocuments()
+  return { status: 'ok' }
+}, false)
+register('window-close', value => {
+  if (value !== 'tab' && value !== 'window') throw new Error('Invalid close request')
+  requestWindowCloseForRenderer(value)
+  return { status: 'ok' }
+}, false)
+register('app-quit', value => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  app.quit()
+  return { status: 'ok' }
+}, false)
+register('linux-menu-popup', () => {
+  // The Linux app menu is drawn entirely in the renderer; the native GTK menu
+  // is never popped up, including for recent files or window actions.
+  throw new Error('Menu unavailable')
 }, false)
 register('set-editor-menu-state', value => {
   const state = record(value, ['mode', 'enabled', 'sketchPathAction'])
@@ -1237,12 +1350,26 @@ register('set-shortcut-overrides', value => {
   if (entries.length > 128) throw new RangeError('Too many shortcut overrides')
   const next = {}
   for (const [command, combo] of entries) {
-    if (!/^[a-z][a-z0-9-]{1,64}$/.test(command) || typeof combo !== 'string' || combo.length === 0 || combo.length > 64) {
+    if (!/^[a-z][a-z0-9-]{1,64}$/.test(command) || typeof combo !== 'string' || !isNativeShortcutCombo(combo)) {
       throw new TypeError('Invalid shortcut override entry')
     }
     next[command] = combo
   }
+  const changed = Object.keys(next).length !== Object.keys(shortcutOverrides).length ||
+    Object.entries(next).some(([command, combo]) => shortcutOverrides[command] !== combo)
   shortcutOverrides = next
+  if (changed && hostReady) rebuildApplicationMenu()
+  return { status: 'ok' }
+}, false)
+register('saving-preferences-set', async value => {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some(key => !['autosaveIntervalMs', 'recoveryLimit'].includes(key)) ||
+      !Number.isSafeInteger(value.autosaveIntervalMs) || value.autosaveIntervalMs < 1000 || value.autosaveIntervalMs > 60000 ||
+      !Number.isSafeInteger(value.recoveryLimit) || value.recoveryLimit < 1 || value.recoveryLimit > 64)
+    throw new TypeError('Invalid saving preferences')
+  savingPreferences = normalizeSavingPreferences(value)
+  await writeFile(savingPreferencesPath(), JSON.stringify({ version: 1, ...savingPreferences }), { encoding: 'utf8', mode: 0o600 }).catch(() => { hostErrors('saving-preferences-save') })
+  if (backend) await backend.request('recovery.configure', { limit: savingPreferences.recoveryLimit }).catch(() => { hostErrors('saving-preferences-apply') })
   return { status: 'ok' }
 }, false)
 register('set-progress-bar', value => {
@@ -1253,6 +1380,19 @@ register('clear-represented-file', value => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   syncRepresentedFilename(window, '', process.platform)
   return { status: 'ok' }
+}, false)
+register('printers-list', async value => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  const contents = window?.webContents
+  if (!contents || typeof contents.getPrintersAsync !== 'function') return { status: 'ok', printers: [] }
+  const rows = await contents.getPrintersAsync().catch(() => [])
+  const printers = []
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const name = typeof row?.name === 'string' ? row.name.trim().slice(0, 256) : ''
+    if (!name || /[\u0000-\u001f\u007f]/.test(name)) continue
+    printers.push({ name, isDefault: row.isDefault === true })
+  }
+  return { status: 'ok', printers: printers.slice(0, 64) }
 }, false)
 register('print-document', async value => runHostPrint({
   BrowserWindow,
@@ -1292,12 +1432,19 @@ const broadcastAppearance = () => {
   return payload
 }
 register('appearance-get', () => ({ status: 'ok', ...appearanceState() }), false)
-register('appearance-set', value => {
+register('appearance-set', async value => {
   if (value !== 'light' && value !== 'dark' && value !== 'system')
     return resultError({ code: 'INVALID' }, interfaceLocale)
   nativeTheme.themeSource = value
   const payload = broadcastAppearance()
   rebuildApplicationMenu()
+  const persist = appearanceStateWrites
+    .then(async () => {
+      await writeInterfaceAppearance(appearancePreferencePath(), value)
+    })
+    .catch(() => { hostErrors('appearance-preference-save') })
+  appearanceStateWrites = persist
+  await persist
   return { status: 'ok', ...payload }
 }, false)
 // Host-owned AC/battery state for render budgets. Only powerMonitor (trusted
@@ -1395,13 +1542,30 @@ function sendCommand(command) {
   }
   deliver()
 }
-const diagnosticFiles = diagnosticFileAdapter(path.join(app.getPath('userData'), 'diagnostics'))
 let diagnosticWritePending = false
 register('diagnostics-read', async () => ({ok:true, data:await diagnosticFiles.read()}), false)
 register('diagnostics-write', async value => {
   if (diagnosticWritePending) return {ok:false, error:{code:'BUSY'}}
   diagnosticWritePending = true
   try { await diagnosticFiles.write(value); return {ok:true} } finally { diagnosticWritePending = false }
+}, false)
+register('diagnostics-export', async value => {
+  if (typeof value !== 'string') throw new TypeError('Invalid diagnostic export')
+  const parsed = parseDiagnostics(value)
+  const selection = await fileDialog.showSaveDialog(window, {
+    title: interfaceLocale === 'en' ? 'Export local error log' : '导出本地错误日志',
+    defaultPath: 'local-errors.json',
+    filters: [{ name: interfaceLocale === 'en' ? 'JSON document' : 'JSON 文档', extensions: ['json'] }],
+    properties: ['showOverwriteConfirmation', 'createDirectory'],
+  })
+  if (selection.canceled || !selection.filePath) return cancelled()
+  let target = selection.filePath
+  if (!path.extname(target)) target += '.json'
+  if (path.extname(target).toLowerCase() !== '.json') {
+    return resultError({ code: 'INVALID_PATH' }, interfaceLocale)
+  }
+  await writeFile(target, JSON.stringify(parsed, null, 2), 'utf8')
+  return { status: 'ok', displayName: path.basename(target) }
 }, false)
 let windowRefresh
 register('renderer-ready', (locale) => {
@@ -1902,78 +2066,11 @@ register('catalog-open', async (value) => {
     readonly: !!opened.readonly, immutable: !!opened.immutable, externalLock: !!opened.externalLock }
 })
 
-async function assertNoAncestorSymlinks(targetDir) {
-  let current = path.resolve(targetDir)
-  for (let depth = 0; depth < 128; depth++) {
-    const parent = path.dirname(current)
-    if (parent === current) break
-    const allowMacOsRootSymlink = process.platform === 'darwin' && (current === '/var' || current === '/tmp')
-    if (!allowMacOsRootSymlink) {
-      const info = await lstat(current)
-      if (info.isSymbolicLink() || !info.isDirectory()) {
-        throw Object.assign(new Error('Selected path traverses a symbolic link'), { code: 'INVALID_PATH' })
-      }
-    }
-    current = parent
-  }
-}
-function hasHiddenPathSegment(targetPath) {
-  const parsed = path.parse(targetPath)
-  const rest = targetPath.slice(parsed.root.length)
-  return rest.split(/[\\/]+/).some(segment => segment.startsWith('.'))
-}
-function isInsideDirectory(candidate, dir) {
-  if (!dir) return false
-  const rel = path.relative(dir, candidate)
-  return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel))
-}
-async function admitPickedFilePath(rawPath, allowedExtensions, { allowAncestorSymlinks = false } = {}) {
-  if (typeof rawPath !== 'string' || rawPath.length === 0 || rawPath.length > 32768 || rawPath.includes('\0') || !path.isAbsolute(rawPath)) {
-    throw Object.assign(new Error('Invalid selected file'), { code: 'INVALID_PATH' })
-  }
-  const ext = path.extname(rawPath).toLowerCase()
-  if (!allowedExtensions.has(ext)) {
-    throw Object.assign(new Error('Unsupported native file format'), { code: 'UNSUPPORTED_FORMAT' })
-  }
-  const leafInfo = await lstat(rawPath, { bigint: true }).catch(error => {
-    if (error?.code === 'ENOENT') throw Object.assign(new Error('Selected file not found'), { code: 'NOT_FOUND' })
-    throw Object.assign(new Error('Invalid selected file'), { code: 'INVALID_PATH' })
-  })
-  if (leafInfo.isSymbolicLink() || !leafInfo.isFile()) {
-    throw Object.assign(new Error('Symbolic links and non-regular files are not supported'), { code: 'INVALID_PATH' })
-  }
-  if (!allowAncestorSymlinks) {
-    await assertNoAncestorSymlinks(path.dirname(rawPath))
-  }
-  const resolvedParent = await realpath(path.dirname(rawPath)).catch(error => {
-    if (error?.code === 'ENOENT') throw Object.assign(new Error('Selected file not found'), { code: 'NOT_FOUND' })
-    throw Object.assign(new Error('Invalid selected file'), { code: 'INVALID_PATH' })
-  })
-  const parentInfo = await lstat(resolvedParent).catch(() => null)
-  if (!parentInfo || parentInfo.isSymbolicLink() || !parentInfo.isDirectory()) {
-    throw Object.assign(new Error('Invalid selected file'), { code: 'INVALID_PATH' })
-  }
-  const resolved = path.join(resolvedParent, path.basename(rawPath))
-  const recheck = await lstat(resolved, { bigint: true })
-  if (recheck.isSymbolicLink() || !recheck.isFile() || recheck.dev !== leafInfo.dev || recheck.ino !== leafInfo.ino) {
-    throw Object.assign(new Error('Selected file changed during admission'), { code: 'INVALID_PATH' })
-  }
-  if (hasHiddenPathSegment(rawPath) || hasHiddenPathSegment(resolved)) {
-    throw Object.assign(new Error('Hidden files and directories cannot be opened directly'), { code: 'INVALID_PATH' })
-  }
-  const privateRoots = new Set()
-  for (const candidate of [app.getPath('userData'), sharedProfileRoot, workspaceRoot, workspaceRoots.current?.storagePath]) {
-    if (typeof candidate === 'string' && candidate) {
-      privateRoots.add(await realpath(candidate).catch(() => path.resolve(candidate)))
-    }
-  }
-  for (const dir of privateRoots) {
-    if (isInsideDirectory(resolved, dir)) {
-      throw Object.assign(new Error('Application profile files cannot be opened directly'), { code: 'INVALID_PATH' })
-    }
-  }
-  return resolved
-}
+const { admitPickedFilePath, readNativeImport, readPickedFontFile } = createNativeImportReader({
+  app, workspaceRoots, largeDocuments, getWindow: () => window, profileRoots: () => [sharedProfileRoot, workspaceRoot],
+  IMPORT_INPUT_MAX_BYTES, IMPORT_IMAGE_EXTENSIONS, IMPORT_DESIGN_EXTENSIONS,
+  RASTER_IMPORT_BYTE_LIMIT, SVG_IMPORT_BYTE_LIMIT, IMPORT_FONT_EXTENSIONS, IMPORT_FONT_BYTE_LIMIT,
+})
 
 registerMethods('large-document', largeDocuments, [
   'status', 'open', 'read', 'children',
@@ -2076,110 +2173,6 @@ register('open-file-dialog', async (value) => {
   }
   return opened
 })
-async function readNativeImport(selected, { allowAncestorSymlinks = false, imageBytesRemaining = IMPORT_INPUT_MAX_BYTES } = {}) {
-  const extension = path.extname(typeof selected === 'string' ? selected : '').toLowerCase()
-  const isImage = IMPORT_IMAGE_EXTENSIONS.has(extension)
-  const allowedExtensions = isImage ? IMPORT_IMAGE_EXTENSIONS : IMPORT_DESIGN_EXTENSIONS
-  const verified = await admitPickedFilePath(selected, allowedExtensions, { allowAncestorSymlinks })
-  const info = await lstat(verified, { bigint: true })
-  if (info.isSymbolicLink() || !info.isFile()) {
-    throw Object.assign(new Error('Selected path is not a regular file'), { code: 'INVALID_PATH' })
-  }
-  const fileSize = Number(info.size)
-  if (useFileBackedSource(extension, fileSize)) {
-    const opened = await largeDocuments.open(undefined, verified)
-    if (opened?.status === 'ok') return { status: 'ok', kind: 'large', displayName: path.basename(verified), large: opened, resolvedPath: verified }
-    return opened
-  }
-  const limit = isImage
-    ? RASTER_IMPORT_BYTE_LIMIT
-    : extension === '.svg' || extension === '.svgz'
-      ? SVG_IMPORT_BYTE_LIMIT
-      : extension === '.fig' || extension === '.jam' || extension === '.deck' || extension === '.pdf'
-        ? Math.min(IMPORT_INPUT_MAX_BYTES, DOCUMENT_MEMORY_BYTES)
-        : DOCUMENT_BYTE_LIMIT
-  if (fileSize > limit) {
-    if (isImage) {
-      throw Object.assign(new Error('Selected image exceeds the 8 MB import limit'), { code: 'IMAGE_TOO_LARGE' })
-    }
-    throw Object.assign(new Error('Selected file exceeds the current working-memory allowance'), { code: 'DOCUMENT_TOO_LARGE' })
-  }
-  if (isImage && fileSize > imageBytesRemaining) {
-    throw Object.assign(new Error('Selected images exceed the total import limit'), { code: 'IMPORT_INPUT_LIMIT' })
-  }
-  const openFlags = fsConstants.O_RDONLY | (process.platform === 'win32' ? 0 : (fsConstants.O_NOFOLLOW || 0))
-  const file = await open(verified, openFlags).catch(error => {
-    if (error?.code === 'ENOENT') throw Object.assign(new Error('Selected file not found'), { code: 'NOT_FOUND' })
-    if (error?.code === 'EACCES' || error?.code === 'EPERM') throw Object.assign(new Error('Selected file is not readable'), { code: 'EACCES' })
-    throw error
-  })
-  const changed = () => Object.assign(new Error('Selected file changed while opening'), { code: 'FILE_CHANGED' })
-  const trackProgress = fileSize >= 1024 * 1024
-  if (trackProgress) applyWindowProgress(window, 0.05)
-  try {
-    const sameFile = current => current.isFile() && current.dev === info.dev && current.ino === info.ino &&
-      current.size === info.size && current.mtimeNs === info.mtimeNs
-    if (!sameFile(await file.stat({ bigint: true }))) throw changed()
-    const bytes = new Uint8Array(fileSize)
-    let offset = 0
-    while (offset < bytes.byteLength) {
-      const { bytesRead } = await file.read(bytes, offset, bytes.byteLength - offset, offset)
-      if (!bytesRead) throw changed()
-      offset += bytesRead
-      if (trackProgress && bytes.byteLength > 0) {
-        applyWindowProgress(window, Math.min(1, offset / bytes.byteLength))
-      }
-    }
-    if (!sameFile(await file.stat({ bigint: true }))) throw changed()
-    return {
-      status: 'ok',
-      kind: isImage ? 'image' : 'import',
-      displayName: path.basename(verified),
-      bytes,
-      resolvedPath: verified,
-    }
-  } finally {
-    if (trackProgress) applyWindowProgress(window, -1)
-    await file.close()
-  }
-}
-async function readPickedFontFile(selected) {
-  const verified = await admitPickedFilePath(selected, IMPORT_FONT_EXTENSIONS, { allowAncestorSymlinks: true })
-  const info = await lstat(verified, { bigint: true })
-  if (info.isSymbolicLink() || !info.isFile()) {
-    throw Object.assign(new Error('Selected font path is not a regular file'), { code: 'INVALID_PATH' })
-  }
-  const fileSize = Number(info.size)
-  if (!Number.isSafeInteger(fileSize) || fileSize <= 0) {
-    throw Object.assign(new Error('Invalid font file size'), { code: 'INVALID_PATH' })
-  }
-  if (fileSize > IMPORT_FONT_BYTE_LIMIT) {
-    throw Object.assign(new Error(`Selected font exceeds the ${Math.round(IMPORT_FONT_BYTE_LIMIT / 1024 / 1024)} MB import limit`), { code: 'FONT_TOO_LARGE' })
-  }
-  const openFlags = fsConstants.O_RDONLY | (process.platform === 'win32' ? 0 : (fsConstants.O_NOFOLLOW || 0))
-  const file = await open(verified, openFlags).catch(error => {
-    if (error?.code === 'ENOENT') throw Object.assign(new Error('Selected font file not found'), { code: 'NOT_FOUND' })
-    if (error?.code === 'EACCES' || error?.code === 'EPERM') throw Object.assign(new Error('Selected font file is not readable'), { code: 'EACCES' })
-    throw error
-  })
-  const changed = () => Object.assign(new Error('Selected font file changed while opening'), { code: 'FILE_CHANGED' })
-  try {
-    const sameFile = current => current.isFile() && current.dev === info.dev && current.ino === info.ino &&
-      current.size === info.size && current.mtimeNs === info.mtimeNs
-    if (!sameFile(await file.stat({ bigint: true }))) throw changed()
-    const bytes = new Uint8Array(fileSize)
-    let offset = 0
-    while (offset < bytes.byteLength) {
-      const { bytesRead } = await file.read(bytes, offset, bytes.byteLength - offset, offset)
-      if (!bytesRead) throw changed()
-      offset += bytesRead
-    }
-    if (!sameFile(await file.stat({ bigint: true }))) throw changed()
-    return { displayName: path.basename(verified), bytes }
-  } finally {
-    await file.close()
-  }
-}
 // Host-owned picker for renderer import surfaces (Sketch Insert > Image… #3412,
 // Text inspector Import TTF/OTF #3430). The Linux app-owned file dialog replaces
 // Chromium's hidden file input; every platform gets localized title/button and
@@ -2235,6 +2228,10 @@ register('pick-import-files', async (value) => {
     files.push({ displayName: opened.displayName, bytes: opened.bytes })
   }
   return { status: 'ok', files }
+})
+registerHostFilePicker({
+  register, fileDialog, getWindow: () => window, getLocale: () => interfaceLocale,
+  getText: locale => desktopText[locale], record, cancelled, admitPickedFilePath,
 })
 register('open-picked-fd', async (value) => {
   const verified = await admitPickedFilePath(record(value, ['path']).path, new Set(['.fd']))
@@ -2355,13 +2352,13 @@ register('save', async (value) => {
       properties: ['showOverwriteConfirmation', 'createDirectory'],
     })
     if (selection.canceled || !selection.filePath) return cancelled()
-    let selected = selection.filePath
-    if (!path.extname(selected)) selected += '.fd'
+    const normalizedName = appendMissingExtension(selection.filePath, 'fd')
+    let selected = normalizedName.path
     requireFd(selected)
     await assertIndependentExport(selected,sourcePath)
     const current = await backend.request('stat', { path: selected })
-    if (selected !== selection.filePath && current.hash !== null) {
-      const overwrite = await dialog.showMessageBox(window, {
+    if (normalizedName.appended && current.hash !== null) {
+      const overwrite = await hostMessageBox(window, {
         type: 'warning',
         title: desktopText[interfaceLocale].replaceTitle,
         message: desktopText[interfaceLocale].replaceMessage(path.basename(selected)),
@@ -2460,7 +2457,7 @@ register('source-reveal', async (value) => {
 // Run outside the document exclusive lock so an open export save dialog never
 // blocks background recovery writes or workspace saves with BUSY.
 registerExports({
-  register, fileDialog, cancelled, app, dialog, nativeImage, shell,
+  register, fileDialog, cancelled, app, dialog, messageBox: hostMessageBox, nativeImage, shell,
   currentWindow: () => window, currentLocale: () => interfaceLocale,
 })
 
@@ -2515,7 +2512,7 @@ register('recovery-read', async (value) => {
     : ''
   // Read-only recovery selection. Never reattach an original writable capability.
   for (const candidate of entries) {
-    const answer = await dialog.showMessageBox(window, {
+    const answer = await hostMessageBox(window, {
       type: 'question',
       title: desktopText[interfaceLocale].recoverTitle,
       message: desktopText[interfaceLocale].recoverMessage(String(candidate.name).slice(0, 160)),
@@ -2640,7 +2637,7 @@ async function commitWorkspaceSwitch() {
     return true
   } catch (error) {
     quitRequested = false
-    await dialog.showMessageBox(window, { type: 'error', title: desktopText[interfaceLocale].workspaceNotChanged, message: workspaceRootError(error, interfaceLocale).message, buttons: [desktopText[interfaceLocale].keepWorkspace], noLink: true })
+    await hostMessageBox(window, { type: 'error', title: desktopText[interfaceLocale].workspaceNotChanged, message: workspaceRootError(error, interfaceLocale).message, buttons: [desktopText[interfaceLocale].keepWorkspace], noLink: true })
     return false
   }
 }
@@ -2650,7 +2647,7 @@ async function closeFallback(expectedRequestId = closeRequestId) {
   const requestId = closeRequestId
   const requestWindow = window
   // A renderer that failed to load/crashed cannot approve discarding work implicitly.
-  const answer = await dialog.showMessageBox(requestWindow, {
+  const answer = await hostMessageBox(requestWindow, {
     type: 'warning',
     title: desktopText[interfaceLocale].unresponsiveTitle,
     message: desktopText[interfaceLocale].closeUnsavedMessage,
@@ -2721,6 +2718,7 @@ async function buildWindow() {
   if (!sessionConfigured) {
     await configureIsolatedSession({
       isolated,
+      messageBox: hostMessageBox,
       appUrl: APP_URL,
       csp: CSP,
       mimeTypes: MIME,
@@ -2754,11 +2752,11 @@ async function buildWindow() {
     show: false,
     backgroundColor: windowBackgroundColor(nativeTheme),
     // The editor draws its own top bar; hide the OS native menu bar on Windows
-    // and Linux (#2962) instead of rendering a permanent second menu row above
-    // the app-owned Figma/Sketch chrome. Windows keeps the native menu reachable
-    // with Alt (#2023). Linux disables auto-hide so Alt cannot reveal the native
-    // menu; the renderer draws its own app-owned top menu bar instead (#3399).
-    autoHideMenuBar: process.platform === 'win32',
+    // and Linux (#2962, #5450) instead of rendering a permanent second menu row
+    // above the app-owned Figma/Sketch chrome. Both platforms disable auto-hide
+    // so Alt cannot reveal the native menu; the renderer draws its own app-owned
+    // top menu bar instead (#3399).
+    autoHideMenuBar: false,
     // macOS only. hiddenInset draws the traffic lights in the web content, so
     // they sit in the single editor bar (Figma 38px, Sketch 53px) instead of a
     // system title bar plus a second 48–64px header. Linux and Windows skip
@@ -2781,6 +2779,7 @@ async function buildWindow() {
         ...(gpuPreference === undefined || cpuOnly ? [] : [`--core-gpu-adapter-preference=${gpuPreference}`]),
         ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
         ...(displayDither ? ['--desktop-display-dither'] : []),
+        ...hostRustKernelFlagArguments(hostRustKernelFlags),
         ...displayCapabilityArguments(windowDisplay),
         ...displayFrequencyArgument(windowDisplay),
         ...(tileFrameBudgetMs === undefined ? [] : [`--core-tile-frame-budget-ms=${tileFrameBudgetMs}`]),
@@ -2844,6 +2843,13 @@ async function buildWindow() {
   window.webContents.on('render-process-gone', (_event, details) => {
     terminalDiagnostics.record('renderer-exit',{exitCode:details.exitCode,reasonCode:processExitReason(details.reason),quitRequested,permitClose})
     terminalDiagnostics.flush()
+    if (!quitRequested && !permitClose && details?.reason !== 'clean-exit') {
+      writeHostDiagnostic({
+        component: 'render',
+        code: details?.reason === 'oom' ? 'OUT_OF_MEMORY' : 'RENDERER_CRASHED',
+        severity: 'error',
+      })
+    }
   })
   window.webContents.on('before-input-event', (event, input) => {
     forwardNativeEditorShortcut(event, input, {
@@ -2851,43 +2857,8 @@ async function buildWindow() {
       setIgnoreMenuShortcuts: (ignore) => ownedWindow.webContents.setIgnoreMenuShortcuts(ignore),
     })
   })
-  window.webContents.on('context-menu', (_event, params) => {
-    if (!params?.isEditable || ownedWindow.isDestroyed()) return
-    const en = interfaceLocale === 'en'
-    const editFlags = params.editFlags ?? {}
-    const template = []
-    if (typeof params.misspelledWord === 'string' && params.misspelledWord.length > 0) {
-      const suggestions = Array.isArray(params.dictionarySuggestions) ? params.dictionarySuggestions.slice(0, 6) : []
-      for (const suggestion of suggestions) {
-        if (typeof suggestion !== 'string' || !suggestion.length) continue
-        template.push({
-          label: suggestion,
-          click: () => {
-            if (!ownedWindow.isDestroyed()) ownedWindow.webContents.replaceMisspelling?.(suggestion)
-          },
-        })
-      }
-      template.push({
-        label: en ? 'Add to Dictionary' : '添加到词典',
-        click: () => {
-          if (!ownedWindow.isDestroyed()) ownedWindow.webContents.session?.addWordToSpellCheckerDictionary?.(params.misspelledWord)
-        },
-      })
-      template.push({ type: 'separator' })
-    }
-    template.push(
-      { role: 'undo', label: en ? 'Undo' : '撤销', enabled: editFlags.canUndo ?? true },
-      { role: 'redo', label: en ? 'Redo' : '重做', enabled: editFlags.canRedo ?? true },
-      { type: 'separator' },
-      { role: 'cut', label: en ? 'Cut' : '剪切', enabled: editFlags.canCut ?? true },
-      { role: 'copy', label: en ? 'Copy' : '复制', enabled: editFlags.canCopy ?? true },
-      { role: 'paste', label: en ? 'Paste' : '粘贴', enabled: editFlags.canPaste ?? true },
-      { role: 'delete', label: en ? 'Delete' : '删除', enabled: editFlags.canDelete ?? true },
-      { type: 'separator' },
-      { role: 'selectAll', label: en ? 'Select All' : '全选', enabled: editFlags.canSelectAll ?? true },
-    )
-    Menu.buildFromTemplate(template).popup({ window: ownedWindow })
-  })
+  // Editable context menus are rendered by the app-owned DOM menu (EditableContextMenuHost),
+  // never as an OS-native Menu.popup.
   window.webContents.on('will-navigate', (event) => event.preventDefault())
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault())
   window.webContents.on('will-redirect', (event) => event.preventDefault())
@@ -2921,12 +2892,15 @@ async function buildWindow() {
         smoke || inactiveAcceptance || renderCheck) return
     oomRecoveryPrompted = true
     const text = desktopText[interfaceLocale]
-    const choice = dialog.showMessageBoxSync(window, {
+    void hostMessageBox(window, {
       type: 'warning', buttons: [text.reload, text.closeWindow], defaultId: 0, cancelId: 1, noLink: true,
       message: text.rendererOutOfMemoryMessage, detail: text.rendererOutOfMemoryDetail,
       title: text.rendererOutOfMemoryTitle,
-    })
-    if (choice === 0) window.webContents.reload()
+    }).then(choice => {
+      if (choice.response === 0 && window === ownedWindow && window && !window.isDestroyed()) {
+        window.webContents.reload()
+      }
+    }).catch(() => {})
   })
   window.once('ready-to-show', () => {
     if (smoke || inactiveAcceptance) return
@@ -2947,6 +2921,13 @@ async function buildWindow() {
     ownedWindow.webContents.send('design-desktop:close-request',
       intent === 'tab' ? { requestId, intent } : { requestId })
     closeTimer = setTimeout(() => void closeFallback(requestId), 20_000)
+  }
+  requestWindowCloseForRenderer = intent => {
+    if (window === ownedWindow && !ownedWindow.isDestroyed() && rendererReady && !permitClose) {
+      requestRendererClose(intent === 'tab' ? 'tab' : undefined)
+      return
+    }
+    if (window === ownedWindow && !ownedWindow.isDestroyed()) ownedWindow.close()
   }
   window.on('close', (event) => {
     void saveWindowState(ownedWindow)
@@ -3054,6 +3035,7 @@ async function buildWindow() {
       figmaReview,
       guidesLocked,
       appearance: appearanceState().themeSource,
+      shortcutOverrides,
       sendCommand,
     })
     const menu = Menu.buildFromTemplate(buildApplicationMenuTemplate({
@@ -3061,6 +3043,7 @@ async function buildWindow() {
       interfaceMode,
       interfaceLocale,
       figmaKeyboardLayout,
+      shortcutProfile,
       sketchMenu,
       figmaMenu,
       sketchView,
@@ -3079,6 +3062,7 @@ async function buildWindow() {
       sketchThumbnailChecked,
       sketchStackState,
       sketchSharedStyleState,
+      shortcutOverrides,
       viewMenu,
       localPlugins: pluginHost.getLocalPlugins(),
       launchDeclaredPlugin: pluginHost.launchDeclaredPlugin,
@@ -3100,15 +3084,15 @@ async function buildWindow() {
     refreshEditorMenu(focused)
     const applied = Menu.setApplicationMenu(menu)
     applicationMenu = menu
-    if (process.platform === 'linux' && window && !window.isDestroyed()) {
+    if ((process.platform === 'linux' || process.platform === 'win32') && window && !window.isDestroyed()) {
       // Keep the application menu for its accelerators, but never let the
-      // hidden native GTK menu bar return on Alt (#3399).
+      // hidden native menu bar return on Alt (#3399, #5450).
       window.setAutoHideMenuBar?.(false)
       window.setMenuBarVisibility?.(false)
     }
     return applied
   }
-  if (process.platform === 'linux') {
+  if (process.platform === 'linux' || process.platform === 'win32') {
     window.setAutoHideMenuBar?.(false)
     window.setMenuBarVisibility?.(false)
   }
@@ -3184,6 +3168,12 @@ else {
       } else if (!explicitInterfaceLocale) {
         interfaceLocale = detectSystemLocale(app, interfaceLocale)
       }
+      const savedAppearance = await readInterfaceAppearance(appearancePreferencePath())
+      if (savedAppearance) nativeTheme.themeSource = savedAppearance
+      try {
+        const rawSaving = await readFile(savingPreferencesPath(), 'utf8')
+        if (rawSaving.length <= 1024) savingPreferences = normalizeSavingPreferences(JSON.parse(rawSaving))
+      } catch { /* Missing or invalid preference keeps defaults. */ }
       await recentDocuments.load()
       let verifiedBackend
       if (peerWindowId === undefined) {
@@ -3216,6 +3206,7 @@ else {
       workspaceCacheScope = createHash('sha256').update(workspaceDb).digest('hex')
       await mkdir(recoveryDir, { recursive: true, mode: 0o700 })
       backend ??= await createSessionBackend(config)
+      await backend.request('recovery.configure', { limit: savingPreferences.recoveryLimit }).catch(() => { hostErrors('saving-preferences-apply') })
       const backendCheck = verifiedBackend ? null : checkWorkspaceBackend(backend).then(() => null, error => error)
       hostReady = true
       const constrainWindow = () => constrainEditorWindow(window)
@@ -3239,7 +3230,7 @@ else {
       reportPendingOverflow()
       const startupError = await backendCheck
       if (startupError)
-        await dialog.showMessageBox(window, {
+        await hostMessageBox(window, {
           type: 'error',
           title: desktopText[interfaceLocale].backendUnavailableTitle,
           message:
@@ -3254,10 +3245,11 @@ else {
     })
     .catch(async () => {
       hostErrors('startup')
-      pluginHost.closeWatcher()
+      await pluginHost.closeWatcher()
       await backend?.stop()
       await sqliteCodec.close()
       if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
+      await hostDiagnosticChain
       app.exit(1)
     })
 }
@@ -3267,12 +3259,13 @@ async function shutdown() {
   if (!shutdownPromise)
     shutdownPromise = (async () => {
       await activePluginLoadPromise
-      pluginHost.closeWatcher()
+      await pluginHost.closeWatcher()
       petHost?.dispose()
       powerHost?.dispose()
       await automationBridge.close()
       await windowStateWrites
       await localeStateWrites
+      await appearanceStateWrites
       await recentDocuments.flush()
       await windowCleanup
       await closeNativeRender()
@@ -3293,6 +3286,7 @@ async function shutdown() {
       recoveredSources.clear()
       if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
       else sweepOrphanedLocalWindowProfiles(workspaceRoot)
+      await hostDiagnosticChain
       shutdownComplete = true
       app.quit()
     })()

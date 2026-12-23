@@ -16,6 +16,28 @@ use futureox_design_kernel::{
 
 const SPIRV_MAGIC: u32 = 0x0723_0203;
 
+#[test]
+fn vector_material_glass_dispersion_avoids_dynamic_vector_writes_for_fxc() {
+    // FXC SM 5.1 rejects dynamic component writes such as `val[ch] = ray[ch]`
+    // (X3500/X3511). The packet shader feeds every native backend, and the
+    // DX12 override is compiled by FXC by default, so both must keep the
+    // select-based per-channel write that preserves the exact tap values.
+    let packet = include_str!("../../design-gpu-packet/shaders/vector.wgsl");
+    let dx12 = include_str!("../src/dx12/vector.wgsl");
+    for (label, source) in [("packet", packet), ("dx12", dx12)] {
+        assert!(
+            !source.contains("val[ch]=ray[ch]"),
+            "{label} vector.wgsl must not dynamically write vector components"
+        );
+        assert!(
+            source.contains(
+                "val=select(val,vec4<f32>(ray[ch]),vec4<bool>(ch==0u,ch==1u,ch==2u,ch==3u));val.w=max(val.w,ray.w);"
+            ),
+            "{label} vector.wgsl must keep the FXC-safe select workaround"
+        );
+    }
+}
+
 fn parse_and_validate(label: &str, source: &str) -> (naga::Module, naga::valid::ModuleInfo) {
     let module = naga::front::wgsl::parse_str(source)
         .unwrap_or_else(|err| panic!("{label} WGSL parse failed: {err:?}"));
@@ -189,7 +211,7 @@ fn all_native_and_webgpu_shaders_compile_to_msl_hlsl_and_spirv() {
 
     let (dx12_vec_raw, dx12_vec_info) = parse_and_validate("dx12-vector", &dx12.vector);
     let (dx12_byte_raw, dx12_byte_info) = parse_and_validate("dx12-byte-vector", &dx12.byte_vector);
-    for mode in [0, 3, 11, 14, 22, 34, 46, 61, 62, 98] {
+    for mode in [0, 3, 11, 14, 22, 34, 46, 60, 61, 62, 98] {
         let overrides = [("COMPOSITOR_MODE", f64::from(mode))];
         let vec_label = format!("dx12-vector-mode-{mode}");
         let (vec_mod, vec_vinfo) =

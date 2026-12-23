@@ -434,6 +434,7 @@ export function createPluginUiHost({
   const navigatedAway = new WeakSet()
   const ready = new WeakSet()
   const pendingPosts = new WeakMap()
+  const uiPluginIds = new WeakMap()
   const loadCancels = new WeakMap()
   const networkNoticeSent = new WeakSet()
   const wildcardDomains = new WeakSet()
@@ -529,7 +530,8 @@ export function createPluginUiHost({
     pendingPosts.set(target, [])
     for (const pluginMessage of queue) {
       if (target.isDestroyed() || child !== target) break
-      target.webContents.send('design-desktop:plugin-ui-deliver', { pluginMessage })
+      const pluginId = uiPluginIds.get(target)
+      target.webContents.send('design-desktop:plugin-ui-deliver', { pluginMessage, ...(pluginId ? { pluginId } : {}) })
     }
   }
 
@@ -772,7 +774,7 @@ export function createPluginUiHost({
     })
   }
   return {
-    open({ html, width, height, title, visible = true, parent, allowedDomains, themeColors = false, theme = 'light', maxUiBytes = PLUGIN_UI_BYTES }) {
+    open({ html, width, height, title, visible = true, parent, allowedDomains, themeColors = false, theme = 'light', maxUiBytes = PLUGIN_UI_BYTES, pluginId = undefined }) {
       ensure()
       this.close()
       const size = pluginUiSize(width, height)
@@ -851,6 +853,7 @@ export function createPluginUiHost({
       urls.set(opened, url)
       navigationPolicies.set(opened, navigation)
       pendingPosts.set(opened, [])
+      if (typeof pluginId === 'string' && pluginId && pluginId.length <= 128) uiPluginIds.set(opened, pluginId)
       opened.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       let pendingAuthorizedNavigation = false
       let settleLoad = null
@@ -1002,9 +1005,10 @@ export function createPluginUiHost({
           })
       })
     },
-    post(pluginMessage) {
+    post(pluginMessage, pluginId = undefined) {
       if (!child || child.isDestroyed() || navigatedAway.has(child)) return
       const safe = jsonPluginMessage(pluginMessage)
+      if (typeof pluginId === 'string' && pluginId && pluginId.length <= 128) uiPluginIds.set(child, pluginId)
       if (!ready.has(child)) {
         const queue = pendingPosts.get(child)
         if (queue) {
@@ -1013,7 +1017,8 @@ export function createPluginUiHost({
           return
         }
       }
-      child.webContents.send('design-desktop:plugin-ui-deliver', { pluginMessage: safe })
+      const effectiveId = uiPluginIds.get(child)
+      child.webContents.send('design-desktop:plugin-ui-deliver', { pluginMessage: safe, ...(effectiveId ? { pluginId: effectiveId } : {}) })
     },
     resize(width, height) {
       if (!child || child.isDestroyed()) return

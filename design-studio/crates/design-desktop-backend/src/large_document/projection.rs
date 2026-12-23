@@ -1254,6 +1254,53 @@ pub(super) fn raw_object_units(
         if source_field_equal(before, after, key, normalized_source)? {
             continue;
         }
+        // The codec supplies originalId even for native Sketch layers that
+        // never had our namespace. Persist only changes to the namespace, so
+        // an add/remove layout cycle leaves no synthetic identifier behind.
+        if key == "userInfo"
+            && before.get("_class").is_some()
+            && let (Some(b), Some(a)) = (before.get(key), after.get(key))
+            && b.is_object()
+            && a.is_object()
+        {
+            const NS: &str = "com.futureox.design-kernel";
+            let raw = fields.get(key).map_or("{}", |field| field.get());
+            let original: Value = serde_json::from_str(raw).map_err(issue)?;
+            if original.is_object()
+                && original.get(NS).is_none_or(Value::is_object)
+                && b.get(NS).is_some_and(Value::is_object)
+                && a.get(NS).is_some_and(Value::is_object)
+                && b[NS].get("originalId").is_some()
+                && b[NS].get("originalId") == a[NS].get("originalId")
+                && original
+                    .get(NS)
+                    .and_then(|info| info.get("originalId"))
+                    .is_none()
+            {
+                let mut edited = a.clone();
+                let info = edited[NS].as_object_mut().unwrap();
+                info.remove("originalId");
+                if info.is_empty()
+                    && original
+                        .get(NS)
+                        .and_then(Value::as_object)
+                        .is_none_or(|saved| saved.keys().all(|k| b[NS].get(k).is_some()))
+                {
+                    edited.as_object_mut().unwrap().remove(NS);
+                }
+                let merged = raw_object(raw.as_bytes(), b, &edited)?;
+                if merged == b"{}" {
+                    fields.remove(key);
+                } else {
+                    fields.insert(
+                        key.into(),
+                        RawValue::from_string(String::from_utf8(merged).map_err(issue)?)
+                            .map_err(issue)?,
+                    );
+                }
+                continue;
+            }
+        }
         if key == "points"
             && before.get("_class").and_then(Value::as_str) == Some("shapePath")
             && after.get("_class").and_then(Value::as_str) == Some("shapePath")
@@ -2303,6 +2350,23 @@ mod tests {
             assert_eq!(actual.policy(), (!private).then_some(component));
         }
     }
+    #[test]
+    fn reversible_layout_preserves_source_identity_and_unmodeled_plugin_keys() {
+        let plain = json!({"_class":"artboard", "userInfo":{"com.futureox.design-kernel":{"originalId":"n"}}});
+        let mut stack = plain.clone();
+        stack["userInfo"]["com.futureox.design-kernel"]["stackAlignment"] =
+            json!({"figmaStack":true});
+        for source in [
+            json!({"_class":"artboard"}),
+            json!({"_class":"artboard","userInfo":{"plugin":{"value":42},"com.futureox.design-kernel":{"unknown":true}}}),
+            json!({"_class":"artboard","userInfo":{"com.futureox.design-kernel":{"originalId":"n"}}}),
+        ] {
+            let saved = raw_object(&serde_json::to_vec(&source).unwrap(), &plain, &stack).unwrap();
+            let restored = raw_object(&saved, &stack, &plain).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&restored).unwrap(), source);
+        }
+    }
+
     #[test]
     fn source_point_edits_keep_normalized_units_unknown_fields_and_inactive_handles() {
         let original=br#"{"_class":"shapePath","do_objectID":"n","frame":{"width":20,"height":10},"points":[{"_class":"curvePoint","point":"{0, 0}","hasCurveFrom":false,"hasCurveTo":false,"curveFrom":"{99, 88}","private":-0.0},{"_class":"curvePoint","point":"{1, 0}","hasCurveFrom":false,"hasCurveTo":false,"curveFrom":"{77, 66}","private":123}]}"#;

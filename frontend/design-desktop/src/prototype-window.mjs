@@ -171,10 +171,9 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
     checkSnapshot(input, true)
     close()
     const child = new BrowserWindow({
-      width: 800, height: 680, minWidth: 340, minHeight: 260, show: false, autoHideMenuBar: true,
-      // #3208: Preview renders its own header bar and close button; avoid
-      // stacking a system native titlebar and OS window buttons on Linux.
-      ...(platform === 'linux' ? { frame: false } : {}),
+      width: 800, height: 680, minWidth: 340, minHeight: 260, show: false, frame: false, autoHideMenuBar: true,
+      // Preview renders its own header bar and close button on every platform;
+      // avoid stacking a system native titlebar and OS window buttons.
       title: input.locale === 'en' ? 'Preview' : '预览', alwaysOnTop: input.floating,
       backgroundColor: previewBackgroundColor(input.sketchAppearance, nativeTheme), webPreferences: {
         session: configureSession(), preload, sandbox: true, contextIsolation: true, webSecurity: true,
@@ -182,6 +181,7 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
         v8CacheOptions: 'bypassHeatCheck',
       },
     })
+    child.setMenuBarVisibility?.(false)
     const state = { ...input, parent: getWindow(), child, ready: false, playbackRequest: 0 }
     active = state
     const contents = child.webContents

@@ -150,9 +150,18 @@ function storedRenderFlag(key: string): string | null {
  * selection changes minified image bytes, so it ships behind the same
  * precedence chain as HDR: build-time env for gated checks, localStorage
  * for host toggles, pinned once per page load. */
+function storedSketchLayout(): boolean {
+  try {
+    const raw = localStorage.getItem('forma.interface-preferences.v1')
+    return !!raw && JSON.parse(raw)?.uiMode === 'sketch'
+  } catch {
+    return false
+  }
+}
 function imageMipsSetting(): boolean {
   if (import.meta.env.VITE_DESIGN_MIPS === '1') return true
   if (import.meta.env.VITE_DESIGN_MIPS === '0') return false
+  if (!storedSketchLayout()) return false
   try {
     return localStorage.getItem('forma.render.mips') === '1'
   } catch {
@@ -166,6 +175,7 @@ function imageMipsSetting(): boolean {
 function imageAtlasSetting(): boolean {
   if (import.meta.env.VITE_DESIGN_IMAGE_ATLAS === '1') return true
   if (import.meta.env.VITE_DESIGN_IMAGE_ATLAS === '0') return false
+  if (!storedSketchLayout()) return false
   try {
     return localStorage.getItem('forma.render.atlas') === '1'
   } catch {
@@ -538,7 +548,17 @@ declare global {
     __damageLog?: DamageLogEntry[]
   }
 }
+function damageDiagnosticsEnabled(): boolean {
+  try {
+    return (window as unknown as { coreDesktop?: { renderDiagnostics?: unknown } }).coreDesktop?.renderDiagnostics === true
+  } catch {
+    return false
+  }
+}
 function recordDamage(damage: TileDamage) {
+  // Opt-in only: default production builds must not allocate or populate a
+  // global damage ring when render diagnostics are disabled.
+  if (!damageDiagnosticsEnabled()) return
   const log = (window.__damageLog ??= [])
   log.push({ full: damage.full, reason: damage.reason, bounds: damage.bounds, rects: damage.rects })
   if (log.length > 50) log.splice(0, log.length - 50)

@@ -124,6 +124,22 @@ test('FIG review explains lost Sketch reserve-space-when-hidden behavior', () =>
   expect(figExportReviewMessage('unknown-note', true)).toBe('Some settings cannot be preserved in FIG.')
 })
 
+test('#5433 dynamic-stroke and whiteboard notices localize without leaking tokens', () => {
+  for (const [token, zh, en] of [
+    ['dynamic-stroke-settings-omitted', '动态描边', 'Dynamic stroke'],
+    ['whiteboard-metadata-omitted', '白板', 'Whiteboard'],
+  ]) {
+    const notice = `Sketch: ${token}`
+    expect(sketchExportNoticeText(notice, 'zh-CN')).toContain(zh)
+    expect(sketchExportNoticeText(notice, 'en')).toContain(en)
+    expect(sketchExportNoticeText(notice, 'zh-CN')).not.toContain(token)
+  }
+  const terminal = 'unsupported lossless conversion: Preserve Appearance cannot bake the image (image adjustments on mask layers are not baked) [sketch-refusal:preserve-appearance-limit]'
+  expect(sketchExportFailureText(terminal, 'zh-CN')).toContain('保留外观副本')
+  expect(sketchExportFailureText(terminal, 'en')).toContain('preserve-appearance copy')
+  expect(sketchExportFailureText(terminal, 'zh-CN')).not.toContain('保留外观并导出')
+})
+
 test('named Sketch pass-through notices identify the group and affected blend modes', () => {
   const raw = 'Sketch: group-pass-through-isolated-in-sketch:blends=difference,multiply,screen:group=Passing group'
   const zh = sketchExportNoticeText(raw, 'zh-CN')

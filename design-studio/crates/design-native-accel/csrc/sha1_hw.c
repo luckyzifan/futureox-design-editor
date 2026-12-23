@@ -3,8 +3,15 @@
 #include <string.h>
 
 #if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
+#include <arm64_neon.h>
+#else
 #include <arm_neon.h>
+#endif
 #define FUTUREOX_SHA1_ARM64 1
+#if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
+#define FUTUREOX_SHA1_ARM64_HARDWARE 1
+#endif
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #define FUTUREOX_SHA1_X86_64 1
@@ -78,10 +85,10 @@ static void sha1_blocks_scalar(uint32_t state[5], const uint8_t* data, size_t nu
     }
 }
 
-#if defined(FUTUREOX_SHA1_ARM64) && (defined(__GNUC__) || defined(__clang__))
+#if defined(FUTUREOX_SHA1_ARM64_HARDWARE)
 #if defined(__clang__)
 __attribute__((target("crypto")))
-#else
+#elif defined(__GNUC__)
 __attribute__((target("+crypto")))
 #endif
 static void sha1_blocks_arm64(uint32_t state[5], const uint8_t* data, size_t num_blocks) {
@@ -354,7 +361,7 @@ static void sha1_blocks_dispatch(
     size_t num_blocks,
     int use_hw
 ) {
-#if defined(FUTUREOX_SHA1_ARM64) && (defined(__GNUC__) || defined(__clang__))
+#if defined(FUTUREOX_SHA1_ARM64_HARDWARE)
     if (use_hw) {
         sha1_blocks_arm64(state, data, num_blocks);
     } else {

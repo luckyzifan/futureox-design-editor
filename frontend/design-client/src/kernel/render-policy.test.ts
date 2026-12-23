@@ -414,7 +414,9 @@ test('render-layer adapter requests carry only the host-mapped preference', () =
   // main-thread presenter owners pass it so one process uses one preference.
   const worker = readFileSync(new URL('./render-worker.ts', import.meta.url), 'utf8')
   assert.match(worker, /executionPolicy\??\.gpuAdapterPreference/)
-  for (const name of ['./Surface.tsx', './ProgressiveSurface.tsx']) {
+  const progressive = readFileSync(new URL('./ProgressiveSurface.tsx', import.meta.url), 'utf8')
+  assert.match(progressive, /import \{ displayOwner, Tile \} from '.\/ProgressiveTile'/)
+  for (const name of ['./Surface.tsx', './ProgressiveTile.tsx']) {
     const source = readFileSync(new URL(name, import.meta.url), 'utf8')
     assert.match(source, /ColorPresenter\.create\(/, name)
     assert.match(source, /renderExecutionPolicy\.gpuAdapterPreference/, name)

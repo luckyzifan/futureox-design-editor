@@ -31,12 +31,11 @@ import { consumeDocumentJsonSyntaxFailure } from './document-admission'
 import { consumeDocumentPreparationSourceFailure } from './document-preparation-worker-client'
 import { documentPreparationRuntime } from './document-preparation-identity'
 import { ensureKernelLayoutEngine, kernelLayoutReady } from './kernel/picking'
-import { AUTOSAVE_IDLE_MS, BufferedAutosave } from './buffered-autosave'
+import { BufferedAutosave } from './buffered-autosave'
+import { currentAutosaveIdleMs } from './saving-preferences'
 import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from './workspace-pager'
 import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
-function localizedSessionText(zh: string, en: string) {
-  return interfacePreference.getSnapshot().locale === 'en' ? en : zh
-}
+const localizedSessionText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'history' | 'close' | 'tab'
 export type DesktopStatus = {
@@ -2924,7 +2923,7 @@ export class DesktopSession {
     this.scheduleRecovery(delay)
   }
 
-  private scheduleRecovery(delay = AUTOSAVE_IDLE_MS) {
+  private scheduleRecovery(delay = currentAutosaveIdleMs()) {
     if (this.pristineBlankGeneration === this.generation) { this.recoverySave.cancel(); return }
     this.recoverySave.schedule(delay)
   }

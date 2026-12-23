@@ -106,7 +106,7 @@ const menuLabels = {
   'Offset…': '偏移…', 'Convert Groups to Frames…': '将编组转换为画框…',
   'Fill Rule': '填充规则', 'Even-Odd': '奇偶', 'Non-Zero': '非零',
   'Edit': '编辑', 'Settings… / 设置': '设置…', 'Undo': '撤销', 'Redo': '重做', 'Cut': '剪切', 'Copy': '复制',
-  'Copy as PNG': '复制为 PNG', 'Copy as CSS': '复制为 CSS', 'Copy as HTML': '复制为 HTML', 'Copy Tailwind CSS': '复制 Tailwind CSS',
+  'Copy as PNG': '复制为 PNG', 'Copy as HTML': '复制为 HTML', 'Copy Tailwind CSS': '复制 Tailwind CSS',
   'Copy SwiftUI Code': '复制 SwiftUI 代码', 'Copy Compose Code': '复制 Compose 代码',
   'Copy Properties': '复制属性', 'Paste Properties': '粘贴属性', 'Copy Style': '拷贝样式', 'Paste Style': '粘贴样式', 'Copy as SVG': '复制为 SVG',
   'Paste': '粘贴', 'Paste to Replace': '粘贴并替换', 'Paste Over Selection': '粘贴到所选图层上方', 'Paste in Place': '原位粘贴',
@@ -158,7 +158,7 @@ const menuLabels = {
   'Insert Text': '插入文本', 'Run Command…': '运行命令…', 'Keyboard Shortcuts': '键盘快捷键',
   'About Futureox Design': '关于 Futureox Design', 'Services': '服务',
   'Hide Futureox Design': '隐藏 Futureox Design', 'Hide Others': '隐藏其他', 'Show All': '全部显示',
-  'Quit Futureox Design': '退出 Futureox Design', 'Minimize': '最小化', 'Zoom': '缩放', 'Bring All to Front': '前置全部窗口',
+  'Quit Futureox Design': '退出 Futureox Design', 'Quit': '退出', 'Minimize': '最小化', 'Zoom': '缩放', 'Bring All to Front': '前置全部窗口',
   'Align Left': '左对齐', 'Align Horizontal Center': '水平居中', 'Align Right': '右对齐',
   'Align Top': '顶部对齐', 'Align Vertical Center': '垂直居中', 'Align Bottom': '底部对齐',
   'Distribute Horizontally': '水平分布', 'Distribute Vertically': '垂直分布',
@@ -287,6 +287,7 @@ export function localizeNativeMenu(template, locale, uiMode = 'sketch') {
 const en = {
   designFileFilter: 'Futureox Design file', allDesignFilesFilter: 'Design files', importFilesFilter: 'Sketch / Figma / SVG / PDF', imageFilesFilter: 'Images', allFilesFilter: 'All Files', sketchFileFilter: 'Sketch native document', exportFileFilter: 'Design export',
   fontFilesFilter: 'Font files', insertImagesTitle: 'Insert Images', insertImagesAction: 'Place', importFontsTitle: 'Import Fonts', importFontsAction: 'Import',
+  chooseFileTitle: 'Choose File', chooseFilesTitle: 'Choose Files', chooseFolderTitle: 'Choose Folder', chooseFileAction: 'Open', chooseFilesAction: 'Open', chooseFolderAction: 'Select Folder', dialogOk: 'OK', dialogClose: 'Close',
   openDesign: 'Open Futureox Design file', saveDesign: 'Save Futureox Design file',
   chooseProjectFolder: 'Choose a local Futureox Design project folder', inspectSketch: 'Inspect native Sketch document (editing unavailable)',
   replaceTitle: 'Replace existing Futureox Design file?', replaceMessage: name => `Replace “${name}”?`,
@@ -338,6 +339,9 @@ const en = {
   productExportExtension: (actual, expected) => actual
     ? `The selected file is ${actual}; this export only writes ${expected}.`
     : `This export only writes ${expected}; the selected location is not a usable file path.`,
+  exportReplaceTitle: 'Replace existing file?',
+  exportReplaceMessage: name => `Replace “${name}”?`,
+  exportReplaceDetail: extension => `The ${extension} extension was added. The existing file will be replaced.`,
   exportAppendedExists: extension => `Adding ${extension} would replace an existing file. Choose that file in the save dialog to confirm replacement.`,
   exportUnknownSize: 'The export has an unknown or invalid size and was not written.',
   exportInterrupted: 'The export was interrupted and was not completed. Please export again.',
@@ -426,6 +430,7 @@ const en = {
 const zhCN = {
   designFileFilter: 'Futureox Design 设计文件', allDesignFilesFilter: '设计文件', importFilesFilter: 'Sketch / Figma / SVG / PDF', imageFilesFilter: '图片文件', allFilesFilter: '全部文件', sketchFileFilter: 'Sketch 原生文档', exportFileFilter: '设计导出文件',
   fontFilesFilter: '字体文件', insertImagesTitle: '插入图片', insertImagesAction: '置入', importFontsTitle: '导入字体', importFontsAction: '导入',
+  chooseFileTitle: '选择文件', chooseFilesTitle: '选择文件', chooseFolderTitle: '选择文件夹', chooseFileAction: '打开', chooseFilesAction: '打开', chooseFolderAction: '选择文件夹', dialogOk: '确定', dialogClose: '关闭',
   openDesign: '打开 Futureox Design 文件', saveDesign: '保存 Futureox Design 文件',
   chooseProjectFolder: '选择本机 Futureox Design 项目文件夹', inspectSketch: '查看原生 Sketch 文档（暂不支持编辑）',
   replaceTitle: '替换现有的 Futureox Design 文件？', replaceMessage: name => `替换“${name}”？`,
@@ -477,6 +482,9 @@ const zhCN = {
   productExportExtension: (actual, expected) => actual
     ? `所选文件是 ${actual}，此导出只能写入 ${expected}。`
     : `此导出只能写入 ${expected}，所选位置不是可用的文件路径。`,
+  exportReplaceTitle: '替换已有文件？',
+  exportReplaceMessage: name => `替换“${name}”？`,
+  exportReplaceDetail: extension => `已补充 ${extension} 扩展名，现有文件将被替换。`,
   exportAppendedExists: extension => `补充 ${extension} 后会替换已有文件。请在保存对话框中直接选择该文件以确认替换。`,
   exportUnknownSize: '导出大小未知或无效，未写入文件。',
   exportInterrupted: '导出中断，尚未完成。请重新导出。',

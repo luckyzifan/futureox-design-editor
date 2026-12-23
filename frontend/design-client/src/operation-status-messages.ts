@@ -2,6 +2,8 @@ import type { InterfaceLocale } from './interface-preference'
 import { localizedToolCommands, unavailableReason } from './tool-registry'
 /** Ephemeral UI metadata only. Never serialize into a document or history label. */
 export type OperationStatus =
+  | { key: 'flattenSameParent' | 'flattenUnsupported' | 'flattenNoShapes' | 'flattenNoOutline' | 'geometrySelection' | 'geometrySameParent' }
+  | { key: 'flattenLimit'; limit: number }
   | { key: 'confirmChanged' | 'librarySaved' | 'revisionRestoredWithChanges' | 'revisionRestoredCanvasKept' | 'localCopySavedWithChanges' | 'readChanged' | 'openHandleUnavailable' | 'copyRecovered' | 'closePendingCalculation' | 'closeChanged' | 'fileOperationBusy' | 'saveDuringDrag' | 'diskFileChanged' | 'noDiskVersion' | 'restoreDuringDrag' | 'diskRestored' | 'switchDuringDrag' }
   | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' | 'eyedropperLockedTarget' | 'eyedropperUnsupportedTarget' | 'saveBlockedObserver' | 'detachTabWindowUnavailable' | 'detachTabWindowSaveBlocked' | 'detachTabWindowClosePending' | 'mergeWindowsUnavailable' | 'mergeWindowsBusy' | 'mergeWindowsCancelled' | 'mergeWindowsTabsIncomplete' | 'textPathRequiresContinuousPath' | 'bitmapEditLayerRequired' }
   | { key: 'importedGroupsAppended'; count: number }
@@ -21,6 +23,13 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
   if (locale !== 'en' || !presentation || presentation.raw !== raw) return raw
   const status = presentation.status
   switch (status?.key) {
+    case 'flattenSameParent': return 'Select layers in the same container to flatten them.'
+    case 'flattenUnsupported': return 'Slices and components cannot be flattened.'
+    case 'flattenNoShapes': return 'Select a shape to flatten.'
+    case 'flattenNoOutline': return 'Flattening produced no outline.'
+    case 'geometrySelection': return 'Select a shape or vector layer.'
+    case 'geometrySameParent': return 'Select layers in the same container for this operation.'
+    case 'flattenLimit': return `Flatten up to ${status.limit} shapes at a time.`
     case 'confirmChanged': return 'The design changed during confirmation. The current canvas was kept. Try again.'
     case 'librarySaved': return 'Saved to the local library'
     case 'revisionRestoredWithChanges': return 'The version was restored to the library. Your newer changes were kept. Reopen to view the restored version.'

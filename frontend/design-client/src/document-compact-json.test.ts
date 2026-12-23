@@ -145,7 +145,7 @@ test('raw sketch containers stay untouched while measured text signatures and fi
   }
   const compact = serializeDocumentJson(doc)
   expect(compact).toContain('"customRaw":{"kind":"solid","color":"#fff","opacity":1,"visible":true,"stops":[],"nested":{"id":"n","kind":"rectangle","width":1,"height":1,"opacity":1}}')
-  expect(compact).not.toContain('"format":"fig","width":100')
+  expect(compact).toContain('"format":"fig","width":100')
   expect(compact).not.toContain('"weight":400')
   expect(compact).not.toContain('"minWidth":0.01')
   expect(compact).not.toContain('"textRuns":[]')

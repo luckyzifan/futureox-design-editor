@@ -167,7 +167,7 @@ test('#4404 Rust WASM relaxed export downgrades imported features with notes', (
   const byName = (name: string) => Object.values(reopened.document.nodes).find(n => n.name === name)!
   expect(byName('Path text').textPath).toBeUndefined()
   expect(byName('Repeated').repeat).toBeUndefined()
-  expect(byName('Sticky').board).toBeUndefined()
+  expect(Object.values(reopened.document.nodes).some(node => node.name === 'Sticky' || node.board)).toBe(false)
   const overlayAction = Object.values(reopened.document.prototype?.interactions || {}).flat()[0].actions[0]
   expect(overlayAction.kind).toBe('overlay')
   const resolvedOverlay = resolveFigOverlayPosition(reopened.document, overlayAction.target!, overlayAction.overlayPosition)

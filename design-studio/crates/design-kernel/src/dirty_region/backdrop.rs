@@ -3,7 +3,7 @@ use super::{
     cached_subtree_bounds, subtree_retemplates, union_box,
 };
 
-fn world_scale(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) -> Option<f64> {
+fn world_matrix(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) -> Option<Transform> {
     let mut chain = Vec::new();
     let mut cursor = id;
     for _ in 0..doc.nodes.len().saturating_add(1) {
@@ -20,8 +20,22 @@ fn world_scale(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) -> Opti
     for id in chain.into_iter().rev() {
         matrix = matrix.concat(doc.nodes[id].transform);
     }
+    Some(matrix)
+}
+
+/// Conservative node effect support including rotated shadow-spread miters
+/// and rotated Sketch progressive backdrop capture reach.
+pub(super) fn effect_reach(doc: &Document, node: &Node, matrix: Transform) -> f64 {
     let scale = matrix.max_scale();
-    (scale.is_finite() && scale >= 0.).then_some(scale)
+    let mut reach = node.effect_outset(scale)
+        + crate::sketch_shadow_optics::rotated_spread_extra_outset(node, matrix, scale);
+    if let Some((fx, rotated)) = node.backdrop_effect().and_then(|fx| {
+        crate::sketch_progressive_blur::RotatedBackdrop::for_node(doc, node, fx, matrix)
+            .map(|rotated| (fx, rotated))
+    }) {
+        reach = reach.max(rotated.world_outset(fx));
+    }
+    reach
 }
 
 fn intersect_corners(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
@@ -43,10 +57,11 @@ fn intersect_corners(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 /// reached again through a later one. Propagate their complete footprints so
 /// one activation per reader remains conservative regardless of walk order.
 pub(super) fn affected_outputs(
+    doc: &Document,
     node: &Node,
     output: [f64; 4],
     seeds: Option<&[[f64; 4]]>,
-    scale: impl FnOnce() -> Option<f64>,
+    world: impl FnOnce() -> Option<Transform>,
 ) -> Option<Vec<[f64; 4]>> {
     let Some(rects) = seeds.filter(|_| {
         node.children.is_empty()
@@ -56,7 +71,12 @@ pub(super) fn affected_outputs(
     }) else {
         return Some(vec![output]);
     };
-    let reach = node.effect_outset(scale()?);
+    let matrix = world()?;
+    let scale = matrix.max_scale();
+    if !scale.is_finite() || scale < 0. {
+        return None;
+    }
+    let reach = effect_reach(doc, node, matrix);
     if !reach.is_finite() || reach < 0. {
         return None;
     }
@@ -88,7 +108,8 @@ pub(super) fn paint_backdrop_read(
     let Some(node) = doc.nodes.get(id) else {
         return false;
     };
-    let Some(hits) = affected_outputs(node, output, seeds, || world_scale(doc, parents, id)) else {
+    let Some(hits) = affected_outputs(doc, node, output, seeds, || world_matrix(doc, parents, id))
+    else {
         return false;
     };
     for hit in hits {

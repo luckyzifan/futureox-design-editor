@@ -1,3 +1,4 @@
+import { GeometryCancelled, applyGeometry, flattenSelection } from './editor-geometry-actions'
 import { materializeGroupContent, applyInferredFrame, applyInferredHierarchyToFrame, autoLayoutWrapperName, type InferredHierarchyNode } from './inferred-frame-layout'
 import { utf8ByteLength } from './shared/encoding'
 import { freehandRecipe } from './freehand-placement'; import { resourceLimits } from './resource-budget'
@@ -20,16 +21,17 @@ import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake
 import { pastePlacementOffset } from './paste-placement'
 import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, repeatMatches, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
-import { sketchComponentAction } from './sketch-variants'
+import { sketchComponentAction, setVariantAxisOrder, variantAxisOrder } from './sketch-variants'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
 import { multiFramePasteTargets } from './multi-edit'
 import { restoreSketchContainerFit } from './sketch-container-sizing'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, layoutCommandAdmission } from './commands/layout-command'
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
-import { SelectionCommandError, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
+import { SelectionCommandError, assertStructuralParent, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 
 import { absoluteSizing, clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
 import { uprightTransformPatches } from './text-transform'
+import { flipAxisFromLocalDelta, mirrorAutoLayoutNode } from './figma-flip'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { layerExpanded } from './layer-tree'
@@ -103,7 +105,8 @@ import { breakOpenPageMaskChain, creationToolStaysArmed } from './shape-creation
 import { isEmptyLeafAlphaMask } from './mask-coverage'
 import { deeperSelectionHit, interactivePath, navigateSelection, shallowSelectionHit, sketchDeleteSuccessor } from './selection-hierarchy'
 import * as Components from './components'
-import { allParents, worldMatrix, multiply, inverse, translate, apply, scene, unionBounds, boxPoints, bounds, contours, contoursToNetwork, SpatialIndex, type SceneEntry, type ParentMap, contains, pointInContours } from './geometry'
+import { allParents, worldMatrix, multiply, inverse, translate, apply, scene, unionBounds, boxPoints, bounds, contours, contoursToNetwork, SpatialIndex, hiddenActiveMaskSelectionEntry, type SceneEntry, type ParentMap, contains, pointInContours } from './geometry'
+import { restorePreservedMoveParents } from './canvas-preserved-parent'
 import {
   kernelSpatialDocument,
   kernelBounds,
@@ -247,7 +250,6 @@ type CanvasMoveIntent = {
   preserveParent: boolean
   allowOversize?: boolean
 }
-class GeometryCancelled extends Error {}
 export type EditorEditEvent = { documentId: string; session: number; revision: number; source: 'user' | 'automation'; kind: 'edit' | 'undo' | 'redo'; summary: string }
 export class Editor {
   private mutationRestriction?:string
@@ -273,6 +275,8 @@ export class Editor {
   }
   /** Single-object source editing keeps page-root paste inside the edited container. */
   setPasteRootContainer(id?:string){this.pasteRootContainer=id}
+  /** Any stacked host/session read-only restriction blocks creative tools. */
+  get readOnly() { return !!this.mutationRestriction }
   private restricted(label?:string){
     if(!this.mutationRestriction)return false
     const keys=[...this.mutationReasons.keys()]
@@ -530,6 +534,8 @@ export class Editor {
     placements?: Record<string, { transform: Matrix; outsideX: boolean; outsideY: boolean }>
     /** Internal capability; never accepted from serialized clipboard payloads. */
     sourceSession?: number
+    /** Root ids created by pasteUnderSourceParents() from this clipboard. */
+    sourceParentPastedRoots?: Set<string>
     /** Last packet serialized by exportClipboard() for this in-memory session copy. */
     exportedPacket?: string
   } | null = null
@@ -2550,7 +2556,13 @@ export class Editor {
     const list = this.publishedScene?.entriesFor(this.state.doc, this.state.page, this.sessionGeneration)
       ?? scene(this.state.doc, this.state.page)
     const boxes = []
-    for (const entry of list) if (ids.has(entry.id)) boxes.push(entry.bounds)
+    const found = new Set<string>()
+    for (const entry of list) if (ids.has(entry.id)) { boxes.push(entry.bounds); found.add(entry.id) }
+    for (const id of ids) {
+      if (found.has(id)) continue
+      const hidden = hiddenActiveMaskSelectionEntry(this.state.doc, this.state.page, id)
+      if (hidden) boxes.push(hidden.bounds)
+    }
     return unionBounds(boxes)
   }
   /** Canvas press and the hover outline use the Mac Figma rule. Child paint
@@ -3165,10 +3177,11 @@ export class Editor {
     const ids = this.topSelection()
     const figma = interfacePreference.getSnapshot().uiMode === 'figma'
     let root = ''
+    const selected: string[] = []
     this.change('创建主组件', (d) => {
       root = Components.createMain(d, ids, this.state.page, figma)
-    })
-    if (this.state.doc.nodes[root]?.component) this.select([root])
+      if (d.nodes[root]?.component) selected.push(root)
+    }, selected)
     return root
   }
   createSelectedComponents(asSet: boolean) {
@@ -3176,7 +3189,7 @@ export class Editor {
     const figma = interfacePreference.getSnapshot().uiMode === 'figma'
     const ids = this.topSelection(true)
     const parents = this.parentMap(doc)
-    let created: string[] = []
+    const selected: string[] = []
     const result = this.change(asSet ? '创建组件集' : '分别创建组件', draft => {
       if (ids.length < 2 || ids.length !== selection.length || ids.some(id => {
         const node = doc.nodes[id]
@@ -3188,7 +3201,7 @@ export class Editor {
       }))
         throw new Error('请选择可编辑且未嵌套在组件中的普通图层')
       const roots = ids.map(id => Components.createMain(draft, [id], page, figma))
-      if (!asSet) { created = roots; return }
+      if (!asSet) { selected.push(...roots); return }
       const set = Components.variantSet(draft, roots, page, undefined, { uiLocale: interfacePreference.getSnapshot().locale })
       const used = new Set<string>()
       for (const id of roots) {
@@ -3198,23 +3211,23 @@ export class Editor {
         used.add(value)
         draft.nodes[id].component!.variants = { 'Property 1': value }
       }
-      created = [set]
-    })
-    if (result.status === 'committed') this.select(created)
+      selected.push(set)
+    }, selected)
     return result
   }
   insertComponent(componentId: string, position?: Point, parent?: string) {
     let id = ''
     const v = this.state.view,
       p = position || { x: (160 - v.x) / v.zoom, y: (140 - v.y) / v.zoom }
+    const selected: string[] = []
     this.change('插入组件实例', (d) => {
       let targetParent = parent ?? autoLayoutInsertionParent(d, this.state.page, p, position ? undefined : this.state.selection)
       if (!targetParent && position) targetParent = Components.findComponentDropHost(d, this.state.page, p)
       id = Components.insertInstance(d, componentId, this.state.page, p, targetParent)
       const set = Components.family(d, componentId)
       if (set) d.nodes[id].name = set.name
-    })
-    if (this.state.doc.nodes[id]?.instance) this.select([id])
+      if (d.nodes[id]?.instance) selected.push(id)
+    }, selected)
     return id
   }
   private isInstanceLocked(id: string | undefined, owner?: string, doc = this.state.doc) {
@@ -3283,6 +3296,46 @@ export class Editor {
       Components.defineComponentSetProperty(d, setId, kind, name, defaultValue),
     )
   }
+  defineComponentProperty(
+    componentId: string,
+    kind: ComponentProperty['kind'],
+    name: string,
+    defaultValue: string | boolean,
+  ) {
+    this.change('添加组件属性', (d) =>
+      Components.defineComponentProperty(d, componentId, kind, name, defaultValue),
+    )
+  }
+  removeVariantAxis(setId: string, axis: string) {
+    this.change('删除变体属性', (d) => {
+      const set = d.nodes[setId]
+      if (!set?.componentSet) throw new Error('请选择组件集')
+      const members = Components.variantMembers(d, set)
+      const firstVariants = members.length ? d.nodes[members[0]]?.component?.variants : undefined
+      const order = firstVariants ? variantAxisOrder(d, set, firstVariants).filter(name => name !== axis) : []
+      for (const id of members) {
+        const comp = d.nodes[id]?.component
+        if (!comp || !Object.hasOwn(comp.variants, axis)) continue
+        delete comp.variants[axis]
+      }
+      if (interfacePreference.getSnapshot().uiMode !== 'sketch') setVariantAxisOrder(d, set, order)
+    })
+  }
+  reorderVariantAxis(setId: string, axis: string, delta: -1 | 1) {
+    this.change('调整变体属性顺序', (d) => {
+      const set = d.nodes[setId]
+      if (!set?.componentSet) throw new Error('请选择组件集')
+      const members = Components.variantMembers(d, set)
+      const firstVariants = members.length ? d.nodes[members[0]]?.component?.variants : undefined
+      const order = firstVariants ? variantAxisOrder(d, set, firstVariants) : []
+      const at = order.indexOf(axis)
+      const to = at + delta
+      if (at < 0 || to < 0 || to >= order.length) return
+      const [moved] = order.splice(at, 1)
+      order.splice(to, 0, moved)
+      if (interfacePreference.getSnapshot().uiMode !== 'sketch') setVariantAxisOrder(d, set, order)
+    })
+  }
   setSketchTextOverride(childId: string, value: string, options?: { explicitBlank?: boolean }) {
     if (this.isInstanceLocked(childId)) return
     const { uiMode, locale } = interfacePreference.getSnapshot()
@@ -3345,13 +3398,21 @@ export class Editor {
         ['__proto__', 'constructor', 'prototype'].includes(name)
       )
         throw new Error('变体属性名称无效')
-      for (const id of Components.variantMembers(d,set)) {
+      const members = Components.variantMembers(d, set)
+      const figma = interfacePreference.getSnapshot().uiMode !== 'sketch'
+      const firstVariants = members.length ? d.nodes[members[0]]?.component?.variants : undefined
+      const order = firstVariants ? variantAxisOrder(d, set, firstVariants) : []
+      for (const id of members) {
         const variants = d.nodes[id].component!.variants
         if (Object.hasOwn(variants, name)) throw new Error('变体属性已存在')
         const { uiMode, locale } = interfacePreference.getSnapshot()
         const defaultVal = { en: uiMode === 'sketch' ? 'Value 1' : 'Default', 'zh-CN': uiMode === 'sketch' ? '值 1' : '默认' }[locale]
         variants[name] = defaultVal
         if (uiMode === 'sketch') d.nodes[id].name = Object.values(variants).join('/')
+      }
+      if (figma) {
+        const nextOrder = order.includes(name) ? order : [...new Set([...order, ...Object.keys(firstVariants ?? {}), name])]
+        setVariantAxisOrder(d, d.nodes[setId]!, nextOrder)
       }
     })
   }
@@ -3963,9 +4024,62 @@ export class Editor {
         }
         placements=cloneValue(value.placements)
       }
-      this.clipboard = { nodes, roots, document, placements, selection: value.selection ? [...new Set(value.selection as string[])] : undefined }
+      const previous = this.clipboard
+      const remembered = previous && previous.document.id === document.id &&
+        previous.roots.length === roots.length && previous.roots.every((id, index) => id === roots[index])
+        ? previous.sourceParentPastedRoots : undefined
+      this.clipboard = { nodes, roots, document, placements, selection: value.selection ? [...new Set(value.selection as string[])] : undefined, sourceParentPastedRoots: remembered }
       this.duplicateOffset = 10
     } finally { activateDocumentFonts(this.state.doc) }
+  }
+  /** Build a detached structural probe of the clipboard roots so paste targets
+   * reuse canReparentRoots without mutating authored documents. A single main
+   * component root is inserted as an instance (matching paste's component
+   * branch), so a component set still rejects it as a non-component child. */
+  private pasteStructureProbe(before: DesignDocument, content: {
+    nodes: Record<string, DesignNode>
+    roots: string[]
+    document: DesignDocument
+  }) {
+    const firstRoot = content.roots.length === 1 ? content.nodes[content.roots[0]] : undefined
+    const promoteComponent = !!firstRoot?.component && !firstRoot.componentSet
+    const used = new Set<string>()
+    let next = 0
+    const fresh = (tag: string) => {
+      let id = ''
+      do { id = `__paste_probe_${tag}_${++next}` } while (Object.hasOwn(before.nodes, id) || used.has(id))
+      used.add(id)
+      return id
+    }
+    const nodes: Record<string, DesignNode> = { ...before.nodes }
+    const build = (sourceId: string): string => {
+      const source = content.nodes[sourceId] ?? content.document.nodes[sourceId]
+      if (!source) return sourceId
+      const id = fresh('n')
+      const children = source.children.map(child => content.nodes[child] || content.document.nodes[child] ? build(child) : child)
+      nodes[id] = { ...source, id, children }
+      return id
+    }
+    const roots: string[] = []
+    for (const root of content.roots) {
+      const id = build(root)
+      if (promoteComponent && root === content.roots[0]) {
+        const definition = nodes[id]
+        const instanceId = fresh('inst')
+        nodes[instanceId] = {
+          ...definition,
+          id: instanceId,
+          component: undefined,
+          componentSet: undefined,
+          componentKey: undefined,
+          children: [],
+          instance: { componentId: id, overrides: {}, propertyValues: {} },
+        }
+        roots.push(instanceId)
+      } else roots.push(id)
+    }
+    const doc = { ...before, nodes } as DesignDocument
+    return { doc, roots, parents: allParents(doc) }
   }
   pasteToSelection(replace = false, inPlace = false) {
     const action = beginEditorAction(this, CanvasAction.paste, ActionSource.unknown, 225)
@@ -3978,14 +4092,15 @@ export class Editor {
     const content=this.clipboard, before=this.state.doc, parents=this.parentMap(), selected=this.topSelection()
     if(this.topSelection(true).length!==selected.length) {this.notify('粘贴目标包含锁定图层，请先解锁');return}
     const shared = selected.length && selected.every(id => parents.get(id) === parents.get(selected[0])) ? parents.get(selected[0]) : undefined
+    const sourceParentPasted = (id: string) => !!content.sourceParentPastedRoots?.has(id)
     const selectedContainers = !!selected.length && selected.every(id => {
       const n = before.nodes[id]
-      return container(n) && !n.instance && !n.instanceOrigin && !content.roots.includes(id)
+      return container(n) && !n.instance && !n.instanceOrigin && !content.roots.includes(id) && !sourceParentPasted(id)
     })
-    const copiedSelection = !!selected.length && selected.every(id => content.roots.includes(id) || !!content.selection?.includes(id))
+    const copiedSelection = !!selected.length && selected.every(id => content.roots.includes(id) || !!content.selection?.includes(id) || sourceParentPasted(id))
     const multiFrames = !replace && !inPlace && !selectedContainers && !copiedSelection
       ? multiFramePasteTargets(before, selected, parents).filter(id => !content.roots.includes(id)) : []
-    const targets=replace?selected:selectedContainers ? selected : multiFrames.length ? multiFrames
+    let targets=replace?selected:selectedContainers ? selected : multiFrames.length ? multiFrames
       : !inPlace && shared && before.nodes[shared] && !content.roots.includes(shared) ? [shared] : []
     if(!targets.length){
       if(replace){this.notify('请选择要替换的图层');return}
@@ -4003,6 +4118,25 @@ export class Editor {
       for(let id:string|undefined=target;id && before.nodes[id];id=parents.get(id)) {
         const n=before.nodes[id]
         if(n.locked || n.instanceOrigin || (n.instance && (!replace || id!==target))){this.notify('不能向锁定图层或组件实例内部粘贴新结构');return}
+      }
+    }
+    const structure = this.pasteStructureProbe(before, content)
+    if (replace) {
+      for (const target of targets) {
+        const destination = parents.get(target)
+        if (!destination || !canReparentRoots(structure.doc, destination, structure.roots, structure.parents)) {
+          this.notify(interfacePreference.getSnapshot().locale === 'en' ? 'These layers cannot be nested here.' : '此处无法嵌套这些图层。')
+          return
+        }
+      }
+    } else {
+      const allowed = targets.filter(target => !!before.nodes[target] && canReparentRoots(structure.doc, target, structure.roots, structure.parents))
+      if (allowed.length !== targets.length) {
+        if (!allowed.length) {
+          if (inPlace) { this.paste(true, undefined, false); return }
+          this.paste(false, undefined, false); return
+        }
+        targets = allowed
       }
     }
     if(replace) {
@@ -4027,7 +4161,7 @@ export class Editor {
     try {
       for(const target of targets) {
         const page=this.state.doc.pages.find(p=>p.id===this.state.page)!,existing=new Set(page.children)
-        this.paste(true, undefined, false)
+        this.paste(true, undefined, false, true)
         const roots=this.state.doc.pages.find(p=>p.id===this.state.page)!.children.filter(id=>!existing.has(id))
         if(!roots.length)throw new Error(this.state.message || '未能粘贴图层')
         const destination=replace?parents.get(target)!:target,box=before.nodes[target]
@@ -4056,9 +4190,15 @@ export class Editor {
           const localBounds=unionBounds(roots.map(id=>measure(id,identity())))
           const targetBounds=replace?bounds(boxPoints({x:0,y:0,width:box.width,height:box.height}).map(p=>apply(box.transform,p))):null
           const outsideX=content.roots.some(id=>content.placements?.[id]?.outsideX),outsideY=content.roots.some(id=>content.placements?.[id]?.outsideY)
-          const { dx, dy } = pastePlacementOffset({ centerBox, replace, targetBounds, outsideX, outsideY, localBounds, box })
+          const { dx, dy } = pastePlacementOffset({ centerBox, replace, targetBounds, outsideX, outsideY, localBounds, box, step })
+          const destinationNode = before.nodes[destination]
+          const destinationHasLayout = !!destinationNode?.layout && destinationNode.layout.mode !== 'none'
           for(const id of roots) {
             const n=d.nodes[id];n.transform[4]+=dx;n.transform[5]+=dy
+            if (!replace && !destinationHasLayout && n.sizing) {
+              const sizing = clearNonLayoutSizing(n.sizing)
+              if (sizing) n.sizing = sizing
+            }
             if(replace){
               n.constraints=cloneValue(box.constraints)
               const canHug=n.kind==='text'||!!(n.layout&&n.layout.mode!=='none')
@@ -4084,6 +4224,10 @@ export class Editor {
               }
             }
           }
+          let insideComponent = false
+          for (let at: string | undefined = destination; at && before.nodes[at]; at = parents.get(at))
+            if (before.nodes[at].component) { insideComponent = true; break }
+          if (insideComponent) Components.stripCopiedComponentKeys(d.nodes, roots)
           if (sketch && !replace && !inPlace) tileSketchSection(d, destination, roots, parents)
           if (!replace && !sketch) numberFigmaSiblingCopies(d, content.roots, roots)
         },roots)
@@ -4114,7 +4258,7 @@ export class Editor {
    * Each copy stays in that source's parent. `step` is parent-space X/Y;
    * paste-in-place passes 0. A single shared parent, a chosen container, or a
    * foreign clipboard keeps the existing destination. */
-  private pasteUnderSourceParents(content: { roots: string[]; placements?: Record<string, { transform: Matrix }> }, before: DesignDocument, step = this.duplicateOffset, advanceStep = true): boolean {
+  private pasteUnderSourceParents(content: { roots: string[]; placements?: Record<string, { transform: Matrix }>; sourceParentPastedRoots?: Set<string> }, before: DesignDocument, step = this.duplicateOffset, advanceStep = true): boolean {
     if (content.roots.length < 2) return false
     const parents = allParents(before)
     const owningPage = (parentId: string): string | undefined => {
@@ -4151,7 +4295,7 @@ export class Editor {
     try {
       const page = this.state.doc.pages.find(p => p.id === this.state.page)!
       const existing = new Set(page.children)
-      this.paste(true, undefined, false)
+      this.paste(true, undefined, false, true)
       const created = this.state.doc.pages.find(p => p.id === this.state.page)!.children.filter(id => !existing.has(id))
       if (created.length !== content.roots.length) throw new Error(this.state.message || '未能粘贴图层')
       this.change('放置粘贴图层', d => {
@@ -4166,6 +4310,11 @@ export class Editor {
           const parentWorld = d.nodes[parent] ? worldMatrix(d, parent) : identity()
           const local = placement ? cloneValue(placement.transform) : multiply(inverse(parentWorld), d.nodes[id].transform)
           d.nodes[id].transform = multiply(translate(step, step), local)
+          const destinationNode = d.nodes[parent]
+          if (!(destinationNode?.layout && destinationNode.layout.mode !== 'none') && d.nodes[id].sizing) {
+            const sizing = clearNonLayoutSizing(d.nodes[id].sizing)
+            if (sizing) d.nodes[id].sizing = sizing
+          }
         }
         if (interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, created)
       }, created)
@@ -4175,6 +4324,9 @@ export class Editor {
         this.undo()
         throw new Error('粘贴父级无效')
       }
+      const remembered = content.sourceParentPastedRoots ??= new Set<string>()
+      for (const id of remembered) if (!this.state.doc.nodes[id]) remembered.delete(id)
+      for (const id of created) remembered.add(id)
       if (advanceStep) this.duplicateOffset += 10
       this.select(created)
       return true
@@ -4235,7 +4387,7 @@ export class Editor {
         (!paintedPath || paintedPath.includes(id))
     })
   }
-  paste(inPlace = false, position?: Point, nestInSelection = true) {
+  paste(inPlace = false, position?: Point, nestInSelection = true, deferSizingCleanup = false) {
     const action = beginEditorAction(this, CanvasAction.paste, ActionSource.unknown, 226)
     try {
     if (!this.clipboard) {
@@ -4293,6 +4445,13 @@ export class Editor {
           const placedNode = d.nodes[created]
           if (page && placedNode && !placedNode.mask && placedNode.maskChain === undefined) {
             breakOpenPageMaskChain(d, page.children, placedNode)
+          }
+        }
+        if (!deferSizingCleanup) {
+          const destinationNode = placeIn ? d.nodes[placeIn] : undefined
+          if (!(destinationNode?.layout && destinationNode.layout.mode !== 'none') && d.nodes[created].sizing) {
+            const sizing = clearNonLayoutSizing(d.nodes[created].sizing)
+            if (sizing) d.nodes[created].sizing = sizing
           }
         }
         if (!d.colorManagement) sanitizeDocumentColorsForUnmanaged(d, false)
@@ -4354,6 +4513,24 @@ export class Editor {
             breakOpenPageMaskChain(d, page.children, first)
           }
         }
+        if (!deferSizingCleanup) {
+          const destinationNode = placeIn ? d.nodes[placeIn] : undefined
+          const destinationHasLayout = !!destinationNode?.layout && destinationNode.layout.mode !== 'none'
+          if (!destinationHasLayout) for (const id of placed) {
+            const n = d.nodes[id]
+            if (n?.sizing) {
+              const sizing = clearNonLayoutSizing(n.sizing)
+              if (sizing) n.sizing = sizing
+            }
+          }
+          if (placeIn) {
+            const draftParents = allParents(d as DesignDocument)
+            let insideComponent = false
+            for (let at: string | undefined = placeIn; at && d.nodes[at]; at = draftParents.get(at))
+              if (d.nodes[at].component) { insideComponent = true; break }
+            if (insideComponent) Components.stripCopiedComponentKeys(d.nodes, placed)
+          }
+        }
         if (nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, roots)
         if (!d.colorManagement) sanitizeDocumentColorsForUnmanaged(d, false)
       },
@@ -4363,10 +4540,47 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
+  /** Figma pastes design layers at the visible viewport center when every
+   * copied root lies outside the current viewport. Foreign payloads without
+   * source placements keep their existing centering/placement behavior. */
+  pasteAtViewportCenterIfOffscreen(size: { width: number; height: number }): boolean {
+    const content = this.clipboard
+    if (!content?.roots.length || !content.placements ||
+        content.roots.some(id => !content.nodes[id] || !content.placements![id])) return false
+    if (!(size.width > 0) || !(size.height > 0) || !Number.isFinite(size.width) || !Number.isFinite(size.height)) return false
+    const view = this.flushPendingView()
+    const zoom = Number.isFinite(view.zoom) && view.zoom > 0 ? view.zoom : 1
+    if (!Number.isFinite(view.x) || !Number.isFinite(view.y)) return false
+    const viewport = { x: -view.x / zoom, y: -view.y / zoom, width: size.width / zoom, height: size.height / zoom }
+    const box = unionBounds(content.roots.map(id => {
+      const n = content.nodes[id]
+      return (n.network ? kernelBounds(n, n.transform) : null) ||
+        bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(n.transform, point)))
+    }))
+    const outside = box.x + box.width <= viewport.x || box.x >= viewport.x + viewport.width ||
+      box.y + box.height <= viewport.y || box.y >= viewport.y + viewport.height
+    if (!outside) return false
+    const point = {
+      x: viewport.x + viewport.width / 2 - box.width / 2,
+      y: viewport.y + viewport.height / 2 - box.height / 2,
+    }
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return false
+    this.paste(false, point, false)
+    return true
+  }
   /** Re-evaluate Option during a move without publishing intermediate history. */
   moveDuplication(enabled: boolean, originals: string[]): string[] {
     const transaction = this.transaction
     if (!transaction) return originals
+    if (enabled) {
+      const parents = allParents(transaction.doc)
+      for (const id of originals) {
+        const parent = parents.get(id)
+        if (parent) assertStructuralParent(transaction.doc, parent, parents)
+        if (transaction.doc.nodes[id]?.instanceOrigin)
+          throw new SelectionCommandError('instance_structure', 'Duplicate the complete instance, not a generated internal node')
+      }
+    }
     if (enabled && !transaction.copy) {
       const content = this.copyGraph(originals, transaction.doc)
       let roots: string[] = []
@@ -4475,11 +4689,14 @@ export class Editor {
       poses[id]={transform}
     }
     if(!cache.translation.accepts(poses))return
-    return {patches:poses}
+    // A reparented preview is already published in target-local space. Panels
+    // still receive the gesture's source-space patches, so name the target.
+    return {patches:poses,...(plan.moving.length?{moveTarget:{target:plan.target,moving:plan.moving}}:{})}
   }
   canvasMovePreview(patches:Record<string,Partial<DesignNode>>,move:CanvasMoveIntent,pruneClippedRoots=false){
     const cached=this.cachedMovePreview(patches,move,pruneClippedRoots)
-    if(cached)return {patches:cached.patches,retainsParents:true}
+    if(cached)return {patches:cached.patches,retainsParents:true,
+      ...(cached.moveTarget&&interfacePreference.getSnapshot().uiMode==='sketch'?{moveTarget:cached.moveTarget}:{})}
     const tx=this.transaction;if(!tx)return {patches,retainsParents:true}
     const base=tx.previewBase||tx.doc
     // Ordinary moves of stationary group members keep their container.
@@ -4508,9 +4725,27 @@ export class Editor {
     const retained=tx&&!preserveParent?this.retainContainedMoveParents(source, ids, point, force, allowOversize, projectionBase, index):null
     const frame=tx&&!preserveParent&&!retained?canvasDropFrame(source, this.state.page, ids, point, force, index, { pruneClippedRoots, allowOversize, retainMembership: true }):undefined,target=frame||this.state.page
     let moving=tx&&!preserveParent&&!retained?ids.filter(id=>!canvasMoveKeepsContainer(source,id,force,parents)&&(frame?containingFrame(source,id,parents)!==frame:!!containingFrame(source,id,parents))&&parents.get(id)!==target):[]
+    if(frame&&!force&&ids.length>1&&moving.length&&interfacePreference.getSnapshot().uiMode==='sketch')moving=this.membersReachingFrame(source,frame,moving,parents)
     const animated=new Set(source.animations?.flatMap(c=>c.tracks.map(t=>t.nodeId))||[])
     if(moving.some(id=>{for(let at:string|undefined=id;at&&source.nodes[at];at=parents.get(at))if(animated.has(at)||source.nodes[at].instanceOrigin||(at!==id&&source.nodes[at].instance))return true;return false}))moving=[]
     return {parents,target,moving,retained,key:JSON.stringify(ids.map(id=>[id,moving.includes(id)?target:parents.get(id)]))}
+  }
+  /** Sketch: a multi-selection follows one pointer, but a member of another
+   * container adopts the pointer's frame only when its own moved bounds reach
+   * that frame. A distant page layer keeps its page root. */
+  private membersReachingFrame(source: DesignDocument, frame: string, ids: readonly string[], parents: ParentMap): string[] {
+    const target = source.nodes[frame]
+    if (!target) return []
+    const basis = inverse(worldMatrix(source, frame, parents))
+    return ids.filter(id => {
+      const n = source.nodes[id]
+      if (!n) return false
+      const box = bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
+        .map(corner => apply(multiply(basis, worldMatrix(source, id, parents)), corner)))
+      // A non-finite pose proves nothing; such a member keeps its container.
+      return [box.x, box.y, box.width, box.height].every(Number.isFinite) &&
+        box.x <= target.width && box.x + box.width >= 0 && box.y <= target.height && box.y + box.height >= 0
+    })
   }
   /** Narrow observed contract: separate free-frame leaves that remain wholly in
    * their own original frames must not all adopt the frame under one pointer.
@@ -4596,6 +4831,13 @@ export class Editor {
           if (constraints && draft.nodes[id].constraints) draft.nodes[id].constraints = {
             ...draft.nodes[id].constraints!, referenceWidth: constraints.referenceWidth, referenceHeight: constraints.referenceHeight,
           }
+          const originalNode = tx.doc.nodes[id]
+          const restoredNode = draft.nodes[id]
+          restoredNode.mask = originalNode.mask
+          if (originalNode.maskType === undefined) delete restoredNode.maskType
+          else restoredNode.maskType = originalNode.maskType
+          if (originalNode.maskChain === undefined) delete restoredNode.maskChain
+          else restoredNode.maskChain = originalNode.maskChain
         }
       }
     })
@@ -4625,7 +4867,11 @@ export class Editor {
         if(d.nodes[target]?.layout && d.nodes[target].layout!.mode!=='none') {
           tx.placementSizing??=new Map()
           if(!tx.placementSizing.has(id))tx.placementSizing.set(id,cloneValue(d.nodes[id].sizing))
-          d.nodes[id].sizing={...defaultSizing(),...d.nodes[id].sizing,absolute:true,width:'fixed',height:'fixed'}
+          d.nodes[id].sizing = absoluteSizing(d.nodes[id].sizing)
+        } else {
+          // The release can reuse this preview without calling reparentMany.
+          const clean = clearNonLayoutSizing(d.nodes[id].sizing)
+          if (clean) d.nodes[id].sizing = clean
         }
       }
     })
@@ -4638,6 +4884,7 @@ export class Editor {
     const transaction = this.transaction
     if (!transaction) return
     const roots = this.topSelection(), session = this.sessionGeneration, page = this.state.page
+    const originalParents = transaction.dropIndex?.parents || allParents(transaction.previewBase || transaction.doc)
     const retained = preserveParent ? null : this.retainContainedMoveParents(this.state.doc, roots, point, force, allowOversize)
     if (retained && retained !== this.state.doc) {
       this.set({ doc: retained })
@@ -4646,7 +4893,17 @@ export class Editor {
       if (this.transaction !== transaction || this.sessionGeneration !== session ||
           this.state.page !== page || this.state.doc !== retained) return
     }
-    const doc = this.state.doc, parents = this.parentMap(doc)
+    let doc = this.state.doc
+    if (preserveParent) {
+      const restored = restorePreservedMoveParents(doc, roots, transaction.doc, originalParents, this.parentMap(doc))
+      if (restored !== doc) {
+        this.set({ doc: restored })
+        if (this.transaction !== transaction || this.sessionGeneration !== session ||
+            this.state.page !== page || this.state.doc !== restored) return
+        doc = restored
+      }
+    }
+    const parents = this.parentMap(doc)
     // Canvas flushes the release pose through preview before finishing. Commit
     // that exact placement, rather than hit-testing its already reparented tree
     // again (layout can resize targets and change which overlapping frame wins).
@@ -4658,12 +4915,12 @@ export class Editor {
     const frame = previewed ? undefined : canvasDropFrame(doc, this.state.page, roots, point, force,
       releaseDropIndex(transaction.dropIndex, doc, this.state.page), { allowOversize, retainMembership: true })
     const target = frame || this.state.page
-    const relocating = previewed || preserveParent || retained ? [] : roots.filter(id => {
+    let relocating = previewed || preserveParent || retained ? [] : roots.filter(id => {
       const currentFrame = containingFrame(doc,id,parents)
       return !canvasMoveKeepsContainer(doc,id,force,parents)&&
         (frame ? currentFrame !== frame : !!currentFrame) && parents.get(id) !== target
     })
-    const originalParents=transaction.dropIndex?.parents||allParents(transaction.previewBase||transaction.doc)
+    if(frame&&!force&&roots.length>1&&relocating.length&&interfacePreference.getSnapshot().uiMode==='sketch')relocating=this.membersReachingFrame(doc,frame,relocating,parents)
     const placed=previewed?roots.filter(id=>originalParents.get(id)!==parents.get(id)):relocating
     const animated = new Set(doc.animations?.flatMap(c=>c.tracks.map(t=>t.nodeId)) || [])
     const blocked = relocating.some(id => {
@@ -4671,7 +4928,7 @@ export class Editor {
         if (animated.has(at) || doc.nodes[at].instanceOrigin || (at!==id && doc.nodes[at].instance)) return true
       return false
     })
-    if (!blocked && relocating.length) this.reparentMany(relocating,target)
+    if (!blocked && relocating.length) this.reparentMany(relocating, target, undefined, roots)
     const restore = new Map([...(transaction.placementSizing || []), ...(transaction.flow?.sizing || []), ...(transaction.copy?.flowSizing || [])])
     const copy = transaction.copy && interfacePreference.getSnapshot().uiMode === 'figma' &&
       transaction.copy.roots.some(id => doc.nodes[id]) ? transaction.copy : undefined
@@ -4685,6 +4942,18 @@ export class Editor {
     for (const id of [...roots].reverse()) {
       this.previewLayoutOrder(id,point)
       transaction.previewBase = this.state.doc
+    }
+    if (!blocked && placed.length && interfacePreference.getSnapshot().uiMode === 'sketch') {
+      const current = this.state.doc
+      const currentParents = this.parentMap(current)
+      const expanded = new Set<string>()
+      for (const id of placed) {
+        for (let at = currentParents.get(id); at && current.nodes[at] && !expanded.has(at); at = currentParents.get(at)) {
+          if (this.state.doc !== current || this.sessionGeneration !== session || this.state.page !== page) return
+          expanded.add(at)
+          if (!this.isLayerExpanded(at, 'sketch')) this.setLayerExpanded(at, true, 'sketch')
+        }
+      }
     }
     return blocked ? '动画或实例内部图层的层级已保留；请选择完整的动画容器或实例移动' : undefined
   }
@@ -4737,7 +5006,7 @@ export class Editor {
         sketch && duplicatePreference.duplicateOffset && !hasRepeat ? { kind: 'world-offset', x: 10, y: 10 } : { kind: 'default' },
         { fresh: true, singleStep: true, mutable: false, repeat: activeRepeat,
           canvas: duplicationCanvas(uiMode), copySuffix: locale === 'en' ? ' Copy' : '备份',
-          renameCopies: !sketch || duplicatePreference.renameDuplicates })
+          renameCopies: !sketch || duplicatePreference.renameDuplicates, sketchOffset: sketch && duplicatePreference.duplicateOffset })
       const parents = this.parentMap(base)
       const selected: string[] = []
       let reference = new Map<string, Matrix>()
@@ -4794,15 +5063,29 @@ export class Editor {
     if (this.selectionSplitsLocked()) return
     const doc = this.state.doc, ids = this.topSelection(), parents = this.parentMap()
     const keepFramesUpright = interfacePreference.getSnapshot().uiMode === 'figma' && (m[0] * m[3] - m[1] * m[2]) < 0
-    const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worldMatrix(doc, id, parents)) })), parents, { keepFramesUpright })
+    const worlds = new Map(ids.map(id => [id, worldMatrix(doc, id, parents)]))
+    const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worlds.get(id)!) })), parents, { keepFramesUpright })
     const targetIds = Object.keys(patches)
-    if (!targetIds.length) return
+    const flips = new Map<string, import('./figma-flip').FlipAxis>()
+    if (keepFramesUpright) for (const id of ids) {
+      const node = doc.nodes[id], world = worlds.get(id)
+      if (!world || node?.kind !== 'frame' || node.instance || node.instanceOrigin || !node.layout ||
+          (node.layout.mode !== 'horizontal' && node.layout.mode !== 'vertical')) continue
+      const local = multiply(inverse(world), multiply(m, world))
+      const axis = flipAxisFromLocalDelta(local)
+      if (axis) flips.set(id, axis)
+    }
+    if (!targetIds.length && !flips.size) return
     this.change(label, (d) => {
       for (const id of targetIds) {
         const target = d.nodes[id]
         if (!target) continue
         if (target.repeat) target.repeat = repeatAfterLocalTransform(target.transform, patches[id], target.repeat)
         target.transform = patches[id]
+      }
+      for (const [id, axis] of flips) {
+        const target = d.nodes[id]
+        if (target) mirrorAutoLayoutNode(target, axis, d)
       }
     })
   }
@@ -4815,7 +5098,8 @@ export class Editor {
         locale === 'en' ? 'The selection does not share a top-level frame.' : '选区不在同一个顶层画框内。')
       return prepareSelectionArrangement(doc, selection, axis, mode, { fresh: true }, { kind: 'frame', id: frame })
     }
-    const target = alignmentReference ? { kind: 'layer' as const, id: alignmentReference } : undefined
+    const target = uiMode === 'sketch' && alignmentReference
+      ? { kind: 'layer' as const, id: alignmentReference } : undefined
     return prepareSelectionArrangement(doc, selection, axis, mode, { fresh: true }, target, fitPixels)
   }
   align(axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false,
@@ -4882,247 +5166,20 @@ export class Editor {
       '转换为矢量',
     )
   }
-  private containsBoolean(doc: DesignDocument, id: string): boolean {
-    const n = doc.nodes[id]
-    if (!n) return false
-    if (n.booleanOperation) return true
-    return n.children.some(child => this.containsBoolean(doc, child))
-  }
-  /** Bake the selection into one vector. A single boolean uses its own
-   * operation, and a boolean nested inside it is baked first. A boolean mixed
-   * with other layers is baked with its own operation, then unioned. */
-  async flattenSelection(stack: 'back' | 'front' = 'back') {
-    if (this.disposed || this.state.busy || this.interactionActive) return
-    const ids = this.topSelection()
-    if (!ids.length) return
-    const doc = this.state.doc
-    const parents = allParents(doc)
-    const parent = parents.get(ids[0])
-    if (!parent || ids.some(id => parents.get(id) !== parent)) {
-      this.notify('展平需要选择同一容器内的图层')
-      return
-    }
-    if (ids.some(id => {
-      const n = doc.nodes[id]
-      return !n || n.kind === 'slice' || !!n.instance || !!n.component || !!n.componentSet
-    })) {
-      this.notify('切片和组件不能展平')
-      return
-    }
-    const siblings = doc.nodes[parent]?.children || doc.pages.find(page => page.id === parent)?.children
-    if (!siblings) return
-    const ordered = [...ids].sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
-    const mixed = ordered.length > 1 && ordered.some(id => !!doc.nodes[id].booleanOperation)
-    const { sources, preserved, preservedSet, preservedTransforms, operation, only } = collectFlattenTargets(doc, ordered, parent, parents)
-    if (!sources.length || sources.length > resourceLimits().maxShapeBuilderSources) {
-      this.notify(sources.length > resourceLimits().maxShapeBuilderSources ? `一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状` : '没有可展平的形状')
-      return
-    }
-    const named = doc.nodes[ordered[ordered.length - 1]]
-    const front = doc.nodes[sources[sources.length - 1]]
-    const before = doc
-    const epoch = this.sessionEpoch
-    const current = () => !this.disposed && this.sessionEpoch === epoch
-    this.set({ busy: true, message: '正在展平…' })
-    try {
-      if (!current()) return
-      const nestedSingle = !!only?.booleanOperation && only.children.some(child => this.containsBoolean(doc, child))
-      let results: Point[][][]
-      if (!mixed && !nestedSingle && !only?.booleanOperation) {
-        const flattened = flattenEditableNetworks(doc, sources, parent, parents, named, front)
-        if ('message' in flattened) { this.notify(flattened.message); return }
-        const vector = flattened.vector
-        const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
-        this.change('展平', next => {
-          const removeTree = (id: string) => {
-            if (preservedSet.has(id)) return
-            for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)
-            delete next.nodes[id]
-          }
-          const list = next.nodes[parent]?.children || next.pages.find(page => page.id === parent)!.children
-          next.nodes[vector.id] = vector
-          for (const pid of preserved) {
-            const pnode = next.nodes[pid]
-            const t = preservedTransforms.get(pid)
-            if (pnode && t) pnode.transform = t
-          }
-          list.splice(Math.max(position, 0), 0, vector.id, ...preserved)
-          for (const id of ordered) {
-            const at = list.indexOf(id)
-            if (at >= 0) list.splice(at, 1)
-            removeTree(id)
-          }
-        }, [vector.id])
-        return
-      }
-      if (mixed || nestedSingle) {
-        const inputs = await flattenMixedOperands(doc, ordered, parents, payload => this.runGeometry(payload), parent)
-        if (!current()) return
-        if (!inputs.length || inputs.length > resourceLimits().maxShapeBuilderSources) {
-          this.notify(inputs.length > resourceLimits().maxShapeBuilderSources ? `一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状` : '没有可展平的形状')
-          return
-        }
-        results = await this.runGeometry({ operation: 'union', nodes: inputs })
-      } else {
-        const operands = sources
-          .map(id => flattenOperandNode(doc, id, parents, parent))
-          .filter((item): item is DesignNode => item !== null)
-        if (!operands.length) {
-          this.notify('没有可展平的形状')
-          return
-        }
-        results = await this.runGeometry({ operation, nodes: operands })
-      }
-      if (!current()) return
-      if (this.state.doc !== before) throw new Error('文档已发生变化，请重新展平')
-      const contours = results[0] || []
-      if (!contours.length) {
-        this.notify('展平没有产生轮廓')
-        return
-      }
-      const box = bounds(contours.flat())
-      if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0) {
-        this.notify('展平没有产生轮廓')
-        return
-      }
-      const vector = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
-      vector.name = named.name
-      vector.network = contoursToNetwork(contours.map(ring => ring.map(point => ({ x: point.x - box.x, y: point.y - box.y }))))
-      // A live boolean owns its appearance: subtracting a blue hole from a red
-      // base must stay red. For an ordinary mixed selection the front-most
-      // operand keeps the historical style source.
-      const styled = only?.booleanOperation && only.children.length ? only : undefined
-      const fillDonor = styled && styled.fills.length ? styled : (front.fills.length ? front : named)
-      const strokeDonor = styled && styled.strokes.length ? styled : (front.strokes.length ? front : named)
-      vector.fills = bakePaintsForTarget(doc, parent, parents, fillDonor, fillDonor.fills, vector)
-      vector.strokes = bakeStrokesForTarget(doc, parent, parents, strokeDonor, strokeDonor.strokes, vector)
-      vector.opacity = named.opacity
-      vector.blend = named.blend
-      vector.effects = cloneValue(named.effects)
-      copyFlattenStyleMetadata(vector, named)
-      const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
-      this.change('展平', next => {
-        const removeTree = (id: string) => {
-          if (preservedSet.has(id)) return
-          for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)
-          delete next.nodes[id]
-        }
-        const list = next.nodes[parent]?.children || next.pages.find(page => page.id === parent)!.children
-        // Insert at the original sibling slot before removing the selected
-        // layers, as with a selection wrapper.
-        next.nodes[vector.id] = vector
-        for (const pid of preserved) {
-          const pnode = next.nodes[pid]
-          const t = preservedTransforms.get(pid)
-          if (pnode && t) pnode.transform = t
-        }
-        list.splice(Math.max(position, 0), 0, vector.id, ...preserved)
-        for (const id of ordered) {
-          const at = list.indexOf(id)
-          if (at >= 0) list.splice(at, 1)
-          removeTree(id)
-        }
-      }, [vector.id])
-    } catch (error) {
-      if (current()) this.notify(error instanceof Error ? error.message : String(error))
-    } finally {
-      if (current()) this.set({ busy: false })
+  private geometryActions() {
+    return {
+      editor: this,
+      disposed: () => this.disposed,
+      runGeometry: (payload: unknown) => this.runGeometry(payload),
     }
   }
-  async geometry(operation: NonNullable<DesignNode['booleanOperation']> | 'outline' | 'divide') {
-    if (this.disposed) return
-    if (operation !== 'outline' && operation !== 'divide') {
-      this.group(false, operation)
-      return
-    }
-    if (this.state.busy) return
-    if (operation === 'outline') {
-      await runOutlineCommand({
-        doc: () => this.state.doc,
-        selection: () => this.topSelection(),
-        page: () => this.state.page,
-        disposed: () => this.disposed,
-        epoch: () => this.sessionEpoch,
-        busy: message => this.set({ busy: true, message }),
-        idle: () => this.set({ busy: false }),
-        notify: message => this.notify(message),
-        runGeometry: payload => this.runGeometry(payload),
-        commit: (label, mutate, selection) => {
-          this.change(label, draft => { mutate(draft) }, selection)
-        },
-      })
-      return
-    }
-    const ids = this.topSelection(),
-      d = this.state.doc
-    if (ids.length < 2) return
-    if (ids.some((id) => container(d.nodes[id]) || d.nodes[id].kind === 'text')) {
-      this.notify('请选择形状或矢量图层')
-      return
-    }
-    const parents = allParents(d),
-      parent = parents.get(ids[0])!
-    if (ids.some((id) => !parents.get(id))) return
-    if (ids.some((id) => parents.get(id) !== parent)) {
-      this.notify('几何运算需要选择同一容器内的图层')
-      return
-    }
-    const siblings = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
-    ids.sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
-    const position = Math.min(...ids.map((id) => siblings.indexOf(id)))
-    const parentMatrix = worldMatrix(d, parent, parents)
-    const before = d, epoch = this.sessionEpoch
-    const current = () => !this.disposed && this.sessionEpoch === epoch
-    this.set({ busy: true, message: '正在计算几何…' })
-    try {
-      if (!current()) return
-      const payload = {
-        operation,
-        nodes: ids.map((id) => ({ ...d.nodes[id], transform: worldMatrix(d, id) })),
-      }
-      const results = await this.runGeometry(payload)
-      if (!current()) return
-      if (this.state.doc !== before) throw new Error('文档已发生变化，请重新执行几何操作')
-      const replacements: DesignNode[] = []
-      for (const result of results) {
-        if (!result.length) continue
-        const box = bounds(result.flat())
-        const n = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
-        n.name = operation === 'divide'
-          ? '构建区域'
-          : ({ union: '联合', subtract: '减去顶层', intersect: '交集', exclude: '排除交集' } as const)[operation]
-        n.network = contoursToNetwork(result.map((ps) => ps.map((p) => ({ x: p.x - box.x, y: p.y - box.y }))))
-        n.fills = cloneValue(d.nodes[ids[0]].fills)
-        n.strokes = cloneValue(d.nodes[ids[0]].strokes)
-        n.opacity = d.nodes[ids[0]].opacity
-        n.blend = d.nodes[ids[0]].blend
-        n.effects = cloneValue(d.nodes[ids[0]].effects)
-        n.transform = multiply(inverse(parentMatrix), n.transform)
-        replacements.push(n)
-      }
-      this.change(
-        '矢量几何运算',
-        (next) => {
-          const nextParents = allParents(next)
-          for (const id of ids) {
-            const idParent = nextParents.get(id)!
-            const list = next.nodes[idParent]?.children || next.pages.find((p) => p.id === idParent)!.children
-            list.splice(list.indexOf(id), 1)
-            delete next.nodes[id]
-          }
-          const list = next.nodes[parent]?.children || next.pages.find((p) => p.id === parent)!.children
-          for (const n of replacements) next.nodes[n.id] = n
-          list.splice(position, 0, ...replacements.map((n) => n.id))
-        },
-        replacements.map((n) => n.id),
-      )
-    } catch (e) {
-      if (current() && !(e instanceof GeometryCancelled)) {
-        this.notify(e instanceof Error ? e.message : String(e))
-      }
-    } finally {
-      if (current()) this.set({ busy: false })
-    }
+
+  flattenSelection(stack: 'back' | 'front' = 'back') {
+    return flattenSelection(this.geometryActions(), stack)
+  }
+
+  geometry(operation: NonNullable<DesignNode['booleanOperation']> | 'outline' | 'divide') {
+    return applyGeometry(this.geometryActions(), operation)
   }
 
   /** Save the same round offset geometry the kernel paints in a live preview. */

@@ -153,3 +153,58 @@ test('a staged sidecar must carry the architecture the build targets', async t =
   await installSidecar(script, staged, { expectedArch: 'x64' })
   assert.equal(await readFile(staged, 'utf8'), 'console.log(1)\n')
 })
+
+test('staged sidecars validate ELF and Mach-O formats and target architectures', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-sidecar-native-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const elf = arch => {
+    const header = Buffer.alloc(64)
+    header.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1], 0)
+    header.writeUInt16LE(arch === 'arm64' ? 183 : 62, 18)
+    return header
+  }
+  const macho = cpu => {
+    const header = Buffer.alloc(32)
+    header.writeUInt32LE(0xfeedfacf, 0)
+    header.writeUInt32LE(cpu, 4)
+    return header
+  }
+  const universal = Buffer.alloc(8 + 20 * 2)
+  universal.write('cafebabe', 0, 'hex')
+  universal.writeUInt32BE(2, 4)
+  universal.writeUInt32BE(0x0100000c, 8)
+  universal.writeUInt32BE(0x01000007, 8 + 20)
+
+  const x64Elf = path.join(root, 'x64-linux')
+  const armElf = path.join(root, 'arm-linux')
+  const x64Macho = path.join(root, 'x64-mac')
+  const armMacho = path.join(root, 'arm-mac')
+  const universalMacho = path.join(root, 'universal-mac')
+  const script = path.join(root, 'tool.mjs')
+  await writeFile(x64Elf, elf('x64'))
+  await writeFile(armElf, elf('arm64'))
+  await writeFile(x64Macho, macho(0x01000007))
+  await writeFile(armMacho, macho(0x0100000c))
+  await writeFile(universalMacho, universal)
+  await writeFile(script, 'console.log(1)\n')
+
+  await installSidecar(x64Elf, path.join(root, 'linux-out'), { expectedArch: 'x64', expectedPlatform: 'linux' })
+  await assert.rejects(
+    installSidecar(armElf, path.join(root, 'linux-bad-arch'), { expectedArch: 'x64', expectedPlatform: 'linux' }),
+    /is a arm64 image, expected x64/,
+  )
+  await assert.rejects(
+    installSidecar(x64Elf, path.join(root, 'mac-bad-format'), { expectedArch: 'x64', expectedPlatform: 'darwin' }),
+    /not a valid Mach-O image/,
+  )
+  await assert.rejects(
+    installSidecar(x64Macho, path.join(root, 'mac-bad-arch'), { expectedArch: 'arm64', expectedPlatform: 'darwin' }),
+    /is a x64 image, expected arm64/,
+  )
+  await installSidecar(armMacho, path.join(root, 'mac-arm'), { expectedArch: 'arm64', expectedPlatform: 'darwin' })
+  await installSidecar(universalMacho, path.join(root, 'mac-universal'), { expectedArch: 'arm64', expectedPlatform: 'darwin' })
+  await assert.rejects(
+    installSidecar(script, path.join(root, 'script-sidecar'), { expectedArch: 'x64', expectedPlatform: 'linux' }),
+    /not a valid ELF image/,
+  )
+})

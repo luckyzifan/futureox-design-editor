@@ -1,4 +1,4 @@
-import { DEFAULT_SKETCH_COMMAND_BAR, interfacePreference, sketchCommandBarCombo, useInterfacePreferences, useInterfaceText } from './interface-preference'
+import { DEFAULT_SKETCH_COMMAND_BAR, FIGMA_KEYBOARD_LAYOUTS, interfacePreference, isFigmaKeyboardLayout, sketchCommandBarCombo, useInterfacePreferences, useInterfaceText, type DocumentedFigmaKeyboardLayout } from './interface-preference'
 import { platformModifierText } from './interface-messages'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
@@ -16,6 +16,8 @@ const copy = {
     sketchLike: 'Sketch 风格',
     independent: (layout: string, profile: string) => `已独立启用：${layout} 布局 + ${profile} 快捷键。`,
     commandBar: '命令栏',
+    keyboardLayout: '键盘布局',
+    keyboardLayoutHelp: '选择与系统键盘一致的布局后，Figma 快捷键会按该布局映射。',
     pressShortcut: '按下快捷键',
     reset: '恢复默认',
     commandBarInvalid: '请使用未被占用的 Command 组合键。',
@@ -37,6 +39,8 @@ const copy = {
     sketchLike: 'Sketch-like',
     independent: (layout: string, profile: string) => `Independent shortcuts active: ${layout} layout with ${profile} shortcuts.`,
     commandBar: 'Command Bar',
+    keyboardLayout: 'Keyboard layout',
+    keyboardLayoutHelp: 'Choose the layout matching your system keyboard; Figma shortcuts remap for that layout.',
     pressShortcut: 'Press shortcut',
     reset: 'Reset',
     commandBarInvalid: 'Use an available Command combination.',
@@ -178,6 +182,21 @@ export function KeyboardProfileSettings() {
     {decoupled && <small className="keyboard-profile-decoupled" data-testid="shortcut-decoupled-note">
       {local.independent(layoutName, profileName)}
     </small>}
+    {uiMode === 'figma' && <div className="keyboard-layout-setting">
+      <label htmlFor={`${id}-layout`}>{local.keyboardLayout}</label>
+      <AppSelect<DocumentedFigmaKeyboardLayout>
+        id={`${id}-layout`}
+        value={figmaKeyboardLayout}
+        ariaLabel={local.keyboardLayout}
+        ariaDescribedBy={`${id}-layout-help`}
+        triggerTestId="settings-keyboard-layout"
+        menuTestId="settings-keyboard-layout-menu"
+        minMenuWidth={220}
+        options={FIGMA_KEYBOARD_LAYOUTS.map(({ id: layoutId, label }) => ({ value: layoutId, label }))}
+        onChange={layout => { if (isFigmaKeyboardLayout(layout)) setTemporary(!interfacePreference.set({ figmaKeyboardLayout: layout })) }}
+      />
+      <small id={`${id}-layout-help`} className="settings-help">{local.keyboardLayoutHelp}</small>
+    </div>}
     <small id={`${id}-help`}>{platformModifierText(text.shortcutHelp, platform)}</small>
     <small>{text.pen} {toolShortcutLabel('pen', context)} · {text.pencil} {toolShortcutLabel('pencil', context)} · {text.slice} {toolShortcutLabel('slice', context)} · {text.fitAll} {shortcutLabel('zoom-fit', context)} · {text.rename} {shortcutLabel('rename', context)}</small>
     {profile === 'sketch-like' && platform === 'mac' && <div className="sketch-command-pref">

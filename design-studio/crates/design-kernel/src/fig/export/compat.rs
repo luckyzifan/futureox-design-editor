@@ -6,7 +6,8 @@ use super::{
     is_fig_source_vector_brush,
 };
 use crate::prototype::Action;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 fn discard_unresolved_instance_overrides(doc: &mut Document) -> bool {
     let mut to_remove: Vec<(String, Vec<String>)> = Vec::new();
@@ -116,6 +117,120 @@ fn discard_actions(actions: &mut Vec<Action>, note: &mut bool, discarded: &mut B
     });
 }
 
+fn discarded_effect_note(kind: &str) -> Option<&'static str> {
+    match kind {
+        "motion-blur" => Some("discarded-motion-blur-effect"),
+        "zoom-blur" => Some("discarded-zoom-blur-effect"),
+        "color-controls" => Some("discarded-color-controls-effect"),
+        _ => None,
+    }
+}
+
+fn discard_typed_effects(
+    effects: &mut Vec<crate::scene::Effect>,
+    discarded: &mut BTreeSet<String>,
+) -> Vec<Option<usize>> {
+    let mut mapping = Vec::with_capacity(effects.len());
+    let mut next = 0usize;
+    effects.retain(|effect| {
+        if let Some(note) = discarded_effect_note(&effect.kind) {
+            discarded.insert(note.to_owned());
+            mapping.push(None);
+            false
+        } else {
+            mapping.push(Some(next));
+            next += 1;
+            true
+        }
+    });
+    mapping
+}
+
+fn discard_json_effects(
+    effects: &mut Vec<Value>,
+    discarded: &mut BTreeSet<String>,
+) -> Vec<Option<usize>> {
+    let mut mapping = Vec::with_capacity(effects.len());
+    let mut next = 0usize;
+    effects.retain(|effect| {
+        if let Some(note) = effect
+            .get("kind")
+            .and_then(Value::as_str)
+            .and_then(discarded_effect_note)
+        {
+            discarded.insert(note.to_owned());
+            mapping.push(None);
+            false
+        } else {
+            mapping.push(Some(next));
+            next += 1;
+            true
+        }
+    });
+    mapping
+}
+
+fn remap_effect_binding_key(key: &str, old_to_new: &[Option<usize>]) -> Option<String> {
+    let Some(rest) = key.strip_prefix("effects.") else {
+        return Some(key.to_owned());
+    };
+    let (index, suffix) = match rest.split_once('.') {
+        Some((index, suffix)) => (index, format!(".{suffix}")),
+        None => (rest, String::new()),
+    };
+    if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Some(key.to_owned());
+    }
+    let Ok(old) = index.parse::<usize>() else {
+        return Some(key.to_owned());
+    };
+    let Some(entry) = old_to_new.get(old) else {
+        return Some(key.to_owned());
+    };
+    entry.map(|new| format!("effects.{new}{suffix}"))
+}
+
+fn remap_effect_bindings(bindings: &mut BTreeMap<String, String>, old_to_new: &[Option<usize>]) {
+    if old_to_new
+        .iter()
+        .enumerate()
+        .all(|(index, next)| *next == Some(index))
+    {
+        return;
+    }
+    let previous = std::mem::take(bindings);
+    for (key, value) in previous {
+        if let Some(next) = remap_effect_binding_key(&key, old_to_new) {
+            bindings.insert(next, value);
+        }
+    }
+}
+
+fn remap_json_effect_bindings(fields: &mut BTreeMap<String, Value>, old_to_new: &[Option<usize>]) {
+    if old_to_new
+        .iter()
+        .enumerate()
+        .all(|(index, next)| *next == Some(index))
+    {
+        return;
+    }
+    let empty = {
+        let Some(Value::Object(bindings)) = fields.get_mut("bindings") else {
+            return;
+        };
+        let previous = std::mem::take(bindings);
+        for (key, value) in previous {
+            if let Some(next) = remap_effect_binding_key(&key, old_to_new) {
+                bindings.insert(next, value);
+            }
+        }
+        bindings.is_empty()
+    };
+    if empty {
+        fields.remove("bindings");
+    }
+}
+
 /// Explicit compatibility copy: discard only the authored features a caller
 /// may continue without (#3717 painted outline masks, #3786 motion/zoom blur,
 /// #3760 set-visibility prototype actions, #3823 color-controls effects, #3912 stale component overrides
@@ -131,22 +246,18 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
     {
         discarded.insert("discarded-display-p3-compositing-space".to_owned());
     }
-    let discard_effects = |effects: &mut Vec<crate::scene::Effect>,
-                           discarded: &mut BTreeSet<String>| {
-        effects.retain(|effect| {
-            let note = match effect.kind.as_str() {
-                "motion-blur" => "discarded-motion-blur-effect",
-                "zoom-blur" => "discarded-zoom-blur-effect",
-                "color-controls" => "discarded-color-controls-effect",
-                _ => return true,
-            };
-            discarded.insert(note.to_owned());
-            false
-        });
-    };
     if let Some(system) = &mut doc.design_system {
         for style in system.styles.values_mut() {
-            discard_effects(&mut style.effects, &mut discarded);
+            if style.kind == "effect" && style.value.as_array().is_some() {
+                if let Some(effects) = style.value.as_array_mut() {
+                    let mapping = discard_json_effects(effects, &mut discarded);
+                    remap_effect_bindings(&mut style.bindings, &mapping);
+                }
+                let _ = discard_typed_effects(&mut style.effects, &mut discarded);
+            } else {
+                let mapping = discard_typed_effects(&mut style.effects, &mut discarded);
+                remap_effect_bindings(&mut style.bindings, &mapping);
+            }
         }
     }
     let keep_draw_brushes: HashSet<String> = doc
@@ -167,8 +278,10 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
         .filter(|(_, n)| is_fig_source_repeat(doc, n))
         .map(|(id, _)| id.clone())
         .collect();
+    let mut removed_roots = Vec::new();
     for node in doc.nodes.values_mut() {
-        discard_effects(&mut node.effects, &mut discarded);
+        let mapping = discard_typed_effects(&mut node.effects, &mut discarded);
+        remap_effect_bindings(&mut node.bindings, &mapping);
         if !keep_draw_brushes.contains(&node.id) && node.vector_brush.take().is_some() {
             discarded.insert("discarded-vector-brush".to_owned());
         }
@@ -180,16 +293,30 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
         }
         if node.connector.take().is_some() {
             discarded.insert("discarded-connector".to_owned());
+            removed_roots.push(node.id.clone());
         }
         if node.board.take().is_some() {
             discarded.insert("discarded-whiteboard".to_owned());
+            removed_roots.push(node.id.clone());
         }
-        if let Some(instance) = node.instance.as_mut()
-            && !instance.slot_contents.is_empty()
-        {
-            instance.slot_contents.clear();
-            discarded.insert("discarded-slot-content".to_owned());
+        if let Some(instance) = node.instance.as_mut() {
+            if !instance.slot_contents.is_empty() {
+                instance.slot_contents.clear();
+                discarded.insert("discarded-slot-content".to_owned());
+            }
+            for fields in instance.overrides.values_mut() {
+                let mut mapping = None;
+                if let Some(effects) = fields.get_mut("effects").and_then(Value::as_array_mut) {
+                    mapping = Some(discard_json_effects(effects, &mut discarded));
+                }
+                if let Some(mapping) = mapping {
+                    remap_json_effect_bindings(fields, &mapping);
+                }
+            }
         }
+    }
+    if !removed_roots.is_empty() {
+        remove_node_subtrees(doc, &removed_roots);
     }
     for node in doc.nodes.values_mut() {
         if node.mask
@@ -279,5 +406,102 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
             discarded.insert("discarded-set-visibility-action".to_owned());
         }
     }
+    discard_conflicting_overlay_positions(doc, &mut discarded);
     discarded
+}
+
+fn remove_node_subtrees(doc: &mut Document, roots: &[String]) -> HashSet<String> {
+    let mut removed = HashSet::new();
+    let mut pending: Vec<String> = roots.to_vec();
+    while let Some(id) = pending.pop() {
+        if !removed.insert(id.clone()) {
+            continue;
+        }
+        if let Some(node) = doc.nodes.get(&id) {
+            pending.extend(node.children.iter().cloned());
+        }
+    }
+    doc.nodes.retain(|id, _| !removed.contains(id));
+    for page in doc.pages.iter_mut() {
+        page.children.retain(|id| !removed.contains(id));
+    }
+    for node in doc.nodes.values_mut() {
+        node.children.retain(|id| !removed.contains(id));
+    }
+    if let Some(prototype) = doc.prototype.as_mut() {
+        prototype.interactions.retain(|id, _| !removed.contains(id));
+        if prototype
+            .start_node
+            .as_ref()
+            .is_some_and(|id| removed.contains(id))
+        {
+            prototype.start_node = None;
+        }
+        if let Some(flows) = prototype.flows.as_mut() {
+            flows.retain(|flow| !removed.contains(&flow.start_node));
+        }
+    }
+    doc.reviews.retain(|review| {
+        review
+            .node_id
+            .as_deref()
+            .is_none_or(|id| !removed.contains(id))
+    });
+    if let Some(system) = doc.design_system.as_mut() {
+        system.font_sources.retain(|id, _| !removed.contains(id));
+    }
+    removed
+}
+
+/// A FIG archive stores an overlay destination's placement on the target
+/// frame. Two actions that place the same destination differently cannot both
+/// be encoded; the compatibility copy keeps the first placement and drops the
+/// conflicting per-action position instead of failing the whole export.
+fn discard_conflicting_overlay_positions(doc: &mut Document, discarded: &mut BTreeSet<String>) {
+    let Some(mut prototype) = doc.prototype.take() else {
+        return;
+    };
+    let mut chosen: HashMap<String, serde_json::Map<String, serde_json::Value>> = HashMap::new();
+    fn visit(
+        actions: &mut [Action],
+        doc: &Document,
+        chosen: &mut HashMap<String, serde_json::Map<String, serde_json::Value>>,
+        discarded: &mut BTreeSet<String>,
+    ) {
+        for action in actions.iter_mut() {
+            if matches!(action.kind.as_str(), "overlay" | "swap-overlay")
+                && let (Some(target), Some(position)) =
+                    (action.target.clone(), action.overlay_position.as_ref())
+                && super::overlay::overlay_position_representable(position)
+            {
+                if let Some(fields) = super::overlay::derive_overlay_frame_fields(doc, position) {
+                    match chosen.get(&target) {
+                        Some(existing) if existing != &fields => {
+                            action.overlay_position = None;
+                            discarded.insert("discarded-overlay-position".to_owned());
+                        }
+                        Some(_) => {}
+                        None => {
+                            chosen.insert(target, fields);
+                        }
+                    }
+                }
+            }
+            if let Some(then) = action.then_actions.as_mut() {
+                visit(then, doc, chosen, discarded);
+            }
+            if let Some(alternative) = action.else_actions.as_mut() {
+                visit(alternative, doc, chosen, discarded);
+            }
+        }
+    }
+    for interactions in prototype.interactions.values_mut() {
+        for interaction in interactions.iter_mut() {
+            visit(&mut interaction.actions, doc, &mut chosen, discarded);
+            if let Some(end) = interaction.end_actions.as_mut() {
+                visit(end, doc, &mut chosen, discarded);
+            }
+        }
+    }
+    doc.prototype = Some(prototype);
 }

@@ -105,7 +105,9 @@ test('#3030/#3260 the ungroup row keeps the CJK label and all three chords on on
   const panel = await open()
   const row = panel.querySelector<HTMLElement>('[data-shortcut-command="ungroup"]')!
   expect(row).not.toBeNull()
-  expect(row.querySelector('dt')!.textContent).toBe('解除编组')
+  // Sketch now names the command 取消编组 in its menus; the four-CJK-character
+  // label and three-chord row contract below are unchanged (#5388).
+  expect(row.querySelector('dt')!.textContent).toBe('取消编组')
   const keys = [...row.querySelectorAll('dd kbd')].map(kbd => kbd.textContent!)
   // Three desktop chords are what over-filled the row.
   expect(keys).toEqual(['Ctrl+Shift+G', 'Ctrl+Backspace', 'Ctrl+Delete'])
@@ -154,7 +156,7 @@ test('#3260 at the reported panel width the label and three chords fit one row w
   const columnWidth = (listWidth - gap) / 2
   expect(columnWidth).toBeCloseTo(339.5, 5)
 
-  const labelWidth = textWidth('解除编组', 12)
+  const labelWidth = textWidth('取消编组', 12)
   const keysWidth = ['Ctrl+Shift+G', 'Ctrl+Backspace', 'Ctrl+Delete']
     .reduce((sum, key) => sum + textWidth(key, KBD_FONT_SIZE) + 2 * KBD_PADDING_X, 0) + 2 * KBD_GAP
   // The conservative metrics now fit the label and all three chords on the

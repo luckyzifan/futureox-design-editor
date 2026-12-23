@@ -84,7 +84,7 @@ describe('#5192 multi-selection export', () => {
     const presets = document.querySelector<HTMLButtonElement>('[data-testid="multi-export-presets"]')!
     const scale = document.querySelector<HTMLButtonElement>('[data-testid="multi-export-scale"]')!
 
-    expect(run.disabled).toBe(true)
+    expect(run.disabled).toBe(false)
     expect(add.disabled).toBe(true)
     expect(suffix.disabled).toBe(true)
     expect(format.disabled).toBe(true)

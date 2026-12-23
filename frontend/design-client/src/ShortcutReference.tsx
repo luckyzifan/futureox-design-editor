@@ -9,12 +9,13 @@ import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type Sh
 import { closeShortcutReference, shortcutReferenceOpen, shortcutUseKey, subscribeShortcutReference, subscribeUsedShortcuts, usedShortcutSnapshot } from './shortcut-reference-session'
 import { localizedToolCommands } from './tool-registry'
 import { useFigmaDrawMode } from './figma-toolbelt'
+import { useFigmaDevMode } from './figma-dev-mode'
 
 const allTabs = ['tools', 'edit', 'view', 'file', 'layout'] as const
 type Tab = typeof allTabs[number]
 const copy = {
-  'zh-CN': { title: '键盘快捷键', close: '关闭快捷键一览', tools: '工具', edit: '编辑与选区', view: '视图', file: '文件与窗口', layout: '布局', keyboard: '键盘布局', profile: '快捷键方案', follow: '跟随布局', figmaProfile: 'Figma 风格', sketchProfile: 'Sketch 风格', used: '已使用', unsupported: '暂不支持', search: '搜索快捷键', searchPlaceholder: '搜索名称或按键…', empty: '没有匹配的快捷键', layoutNote: '仅标记为可用的布局会改变快捷键映射；其余布局按 Figma 文档列出，但尚未映射，暂不可选。' },
-  en: { title: 'Keyboard shortcuts', close: 'Close keyboard shortcuts', tools: 'Tools', edit: 'Edit and selection', view: 'View', file: 'File and window', layout: 'Layout', keyboard: 'Keyboard layout', profile: 'Shortcut profile', follow: 'Follow Layout', figmaProfile: 'Figma-like', sketchProfile: 'Sketch-like', used: 'Used', unsupported: 'not supported', search: 'Search shortcuts', searchPlaceholder: 'Search names or keys…', empty: 'No matching shortcuts', layoutNote: 'Only the mapped layouts change shortcut chords. Other documented layouts are listed but not mapped yet, so they stay disabled.' },
+  'zh-CN': { title: '键盘快捷键', close: '关闭快捷键一览', tools: '工具', edit: '编辑与选区', view: '视图', file: '文件与窗口', layout: '布局', keyboard: '键盘布局', profile: '快捷键方案', follow: '跟随布局', figmaProfile: 'Figma 风格', sketchProfile: 'Sketch 风格', used: '已使用', unsupported: '暂不支持', search: '搜索快捷键', searchPlaceholder: '搜索名称或按键…', empty: '没有匹配的快捷键', layoutNote: '选择与系统键盘一致的布局后，快捷键映射会立即更新；所有 15 种 Figma 文档布局均已映射。' },
+  en: { title: 'Keyboard shortcuts', close: 'Close keyboard shortcuts', tools: 'Tools', edit: 'Edit and selection', view: 'View', file: 'File and window', layout: 'Layout', keyboard: 'Keyboard layout', profile: 'Shortcut profile', follow: 'Follow Layout', figmaProfile: 'Figma-like', sketchProfile: 'Sketch-like', used: 'Used', unsupported: 'not supported', search: 'Search shortcuts', searchPlaceholder: 'Search names or keys…', empty: 'No matching shortcuts', layoutNote: 'Choose the layout matching your system keyboard to update shortcut mappings immediately. All 15 documented Figma layouts are mapped.' },
 } as const
 
 type ExtraRow = { command: string; zh: string; en: string; combos: readonly string[] }
@@ -83,6 +84,8 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'toggle-pixel-preview': ['像素预览', 'Pixel preview'],
   'toggle-pixel-snapping': ['吸附到像素网格', 'Snap to pixel grid'],
   'toggle-outlines': ['显示轮廓', 'Show outlines'],
+  'toggle-dev-mode': ['切换开发模式', 'Toggle Dev Mode'],
+  'toggle-figma-draw': ['切换 Figma Draw 模式', 'Toggle Figma Draw mode'],
   'toggle-rulers': ['显示或隐藏标尺', 'Toggle rulers'],
   'toggle-grid': ['显示或隐藏网格', 'Toggle grid'],
   'toggle-overview': ['显示或隐藏小地图', 'Toggle minimap'],
@@ -188,6 +191,10 @@ const sketchTitles: Partial<Record<ShortcutAction, readonly [string, string]>> =
   'paste-properties': ['粘贴样式', 'Paste Style'],
   'paste-properties-no-corners': ['粘贴样式而不保留角', 'Paste Style without Corners'],
   'sketch-replace-with-component': ['替换组件…', 'Replace Component…'],
+  'sketch-focus-layers': ['聚焦图层列表', 'Focus layer list'],
+  'sketch-collapse-layers': ['折叠所有编组', 'Collapse all groups'],
+  'sketch-show-comments': ['显示或隐藏评论', 'Show or hide comments'],
+  'sketch-include-resolved': ['包括已解决项目', 'Include resolved'],
   'sketch-ignore-stack': ['忽略层叠', 'Ignore Stack'],
   'swap-fills-and-strokes': ['交换填充和边框', 'Swap Fills and Borders'],
   'auto-layout': ['添加层叠布局', 'Add Stack Layout'],
@@ -234,6 +241,10 @@ const VIEW_COMMANDS = new Set<string>([
   'figma-show-comments',
   'figma-run-last-plugin',
   'sketch-show-prototyping',
+  'sketch-show-comments',
+  'sketch-include-resolved',
+  'sketch-focus-layers',
+  'sketch-collapse-layers',
   'sketch-grid-settings',
   'sketch-layout-settings',
   'sketch-design-tab',
@@ -277,6 +288,7 @@ function ShortcutDock() {
   const profileMode = useShortcutProfileMode()
   const profile = useShortcutProfile()
   const figmaDraw = useFigmaDrawMode()
+  const figmaDev = useFigmaDevMode()
   const used = useSyncExternalStore(subscribeUsedShortcuts, usedShortcutSnapshot)
   const visibleTabs: readonly Tab[] = uiMode === 'sketch' ? ['tools', 'edit', 'view', 'file'] : allTabs
   const [tab, setTab] = useState<Tab>('tools')
@@ -314,7 +326,7 @@ function ShortcutDock() {
   }, [locale, uiMode])
   const bindings = shortcutBindings({ profile, uiMode, platform,
     desktop: !!desktopBridge(), keyboardLayout: figmaKeyboardLayout, figmaDraw: uiMode === 'figma' && figmaDraw,
-    profileExplicit: profileMode !== 'follow-layout' })
+    figmaDev: uiMode === 'figma' && figmaDev, profileExplicit: profileMode !== 'follow-layout' })
   const extraRows = useMemo(() => extraRowsFor(uiMode, platform), [uiMode, platform])
   const extraTitle = new Map(visibleTabs.flatMap(value =>
     value === 'layout' ? [] : (extraRows[value] ?? []).map(row => [row.command, en ? row.en : row.zh] as const)))
@@ -407,11 +419,7 @@ function ShortcutDock() {
           triggerTestId="shortcut-reference-keyboard-layout"
           menuTestId="shortcut-reference-keyboard-layout-menu"
           minMenuWidth={220}
-          options={FIGMA_KEYBOARD_LAYOUTS.map(({ id, label, mapped }) => ({
-            value: id,
-            label: mapped ? label : `${label} (${text.unsupported})`,
-            disabled: !mapped,
-          }))}
+          options={FIGMA_KEYBOARD_LAYOUTS.map(({ id, label }) => ({ value: id, label }))}
           onChange={layout => {
             if (isFigmaKeyboardLayout(layout)) interfacePreference.set({ figmaKeyboardLayout: layout })
           }}

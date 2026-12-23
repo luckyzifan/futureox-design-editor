@@ -8,6 +8,7 @@ import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rename, rm, rmdir } fr
 import path from 'node:path'
 import { crc32, inflateRawSync } from 'node:zlib'
 import { hostResourceLimits } from './resource-budget.mjs'
+import { fileExtension, hasKnownFileExtension } from './save-filename.mjs'
 
 const hostLimits = hostResourceLimits()
 export const FD_EXPORT_BYTE_LIMIT = hostLimits.maxProductFdBytes
@@ -493,9 +494,12 @@ export function normalizeExportChoice(kind, filePath) {
   if (typeof filePath !== 'string' || !filePath || filePath.includes('\0') || !path.isAbsolute(filePath)) reject('path', { actual: '' })
   let selected = filePath
   let appended = false
-  if (!path.extname(selected)) {
-    selected += expected
-    appended = true
+  const current = fileExtension(selected)
+  if (current !== expected.slice(1)) {
+    if (!current || !hasKnownFileExtension(selected)) {
+      selected += expected
+      appended = true
+    }
   }
   const actual = path.extname(selected).toLowerCase()
   if (actual !== expected) reject('extension', { actual })
@@ -566,7 +570,7 @@ async function writeProductExportFile(target, bytes) {
   await syncExportDirectory(path.dirname(target))
 }
 
-export async function publishProductExport(choice, bytes) {
+export async function publishProductExport(choice, bytes, { confirmReplace } = {}) {
   const directory = await realpath(choice.directory)
   const directoryInfo = await lstat(directory)
   if (!directoryInfo.isDirectory()) reject('path')
@@ -576,7 +580,14 @@ export async function publishProductExport(choice, bytes) {
   try { existing = await lstat(target) }
   catch (error) { if (error?.code !== 'ENOENT') throw error }
   if (existing && !existing.isFile()) reject('path')
-  if (existing && choice.appended) reject('exists')
+  if (existing && choice.appended) {
+    if (typeof confirmReplace !== 'function') reject('exists')
+    if (!(await confirmReplace())) reject('cancelled')
+    existing = null
+    try { existing = await lstat(target) }
+    catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (existing && !existing.isFile()) reject('path')
+  }
   await writeProductExportFile(target, bytes)
   return target
 }

@@ -1,4 +1,5 @@
 import { type PluginParameterValue } from './rich-host/parameter-values'
+import { HostFileInput } from '../HostFileInput'
 import { bindLocalPngDrop } from './local-png-drop'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { initialPromptFormValues, PluginPromptDialog, type PluginPromptFormValues } from './PluginPromptDialog'
@@ -7,7 +8,7 @@ import { desktopBridge, type DesktopBridge, type NativePluginHostRequest, type P
 import { interfacePreference, useInterfacePreferences } from '../interface-preference'
 import { figmaDevMode, useFigmaDevMode } from '../figma-dev-mode'
 import { modalKeyDown, modalOwnsKeyboard } from '../modal-keyboard'
-import { acceptedDeclaredPluginsForHost, type DeclaredPlugin } from './catalog'
+import { acceptedDeclaredPluginsForHost, declaredPluginMatchesLayout, type DeclaredPlugin } from './catalog'
 import { PLUGIN_API_COVERAGE, pluginApiNotes } from './rich-host/coverage'
 import { PluginApiError } from './rich-host/errors'
 import { pluginBundleFromZip } from './rich-host/load-zip'
@@ -27,8 +28,8 @@ import { createSketchSelectionListener, type SketchSelectionListener } from './r
 import { isNativePluginManifest, parseNativePluginManifest, type NativePluginManifest } from './rich-host/native-plugin'
 import { readNativeDocument, writeNativeDocument } from './native-plugin-rpc'
 import { pluginEditorEvents } from './rich-host/ui-document'
-import { samplePlugin } from './sample-plugin'
-import { clearLastPlugin, lastPluginLaunch, rememberLastPlugin } from './last-plugin'
+import { samplePlugin, upgradeLegacyBundledSampleFiles } from './sample-plugin'
+import { clearLastPlugin, rememberLastPlugin } from './last-plugin'
 import './plugin-panel.css'
 
 const copy = {
@@ -67,6 +68,12 @@ const copy = {
     path: '示例文件夹：frontend/design-client/plugins/labeled-rectangles',
     enabled: '本机插件',
     run: '运行',
+    enablePlugin: '启用',
+    disablePlugin: '禁用',
+    pluginDisabled: '此插件已禁用。',
+    enableBusy: '请先停止正在运行的插件，再更改其启用状态。',
+    enableFailed: '无法更改本机插件启用状态。',
+    enableChanged: (name: string, enabled: boolean) => `已${enabled ? '启用' : '禁用'}插件：${name}`,
     remove: '移除',
     removing: '移除中…',
     confirmRemoveTitle: '移除本机插件',
@@ -115,6 +122,7 @@ const copy = {
     install: '安装',
     installing: '安装中…',
     installed: '已安装',
+    update: '更新',
     unavailable: '不可下载',
     catalogBy: (author: string) => `作者：${author}`,
     catalogVersion: (version: string) => `版本 ${version}`,
@@ -145,6 +153,7 @@ const copy = {
       manifest: '插件压缩包必须包含一个有效的插件清单',
       unusable: '插件包缺少清单所需的文件，无法加载',
       conflict: '已安装其他使用相同插件 ID 的插件，请先移除',
+      busy: '请先停止正在运行的插件，再更新该插件',
       limit: '已达到本机插件数量上限，请先移除插件',
       installFailed: '安装插件失败，请重试',
       generic: '插件目录请求失败',
@@ -185,6 +194,12 @@ const copy = {
     path: 'Sample folder: frontend/design-client/plugins/labeled-rectangles',
     enabled: 'Local plugins',
     run: 'Run',
+    enablePlugin: 'Enable',
+    disablePlugin: 'Disable',
+    pluginDisabled: 'This plugin is disabled.',
+    enableBusy: 'Stop the running plugin before changing its enabled state.',
+    enableFailed: 'Could not change the local plugin enabled state.',
+    enableChanged: (name: string, enabled: boolean) => `${enabled ? 'Enabled' : 'Disabled'} plugin: ${name}`,
     remove: 'Remove',
     removing: 'Removing…',
     confirmRemoveTitle: 'Remove local plugin',
@@ -233,6 +248,7 @@ const copy = {
     install: 'Install',
     installing: 'Installing…',
     installed: 'Installed',
+    update: 'Update',
     unavailable: 'Unavailable',
     catalogBy: (author: string) => `By ${author}`,
     catalogVersion: (version: string) => `Version ${version}`,
@@ -263,6 +279,7 @@ const copy = {
       manifest: 'The plugin archive must contain one valid plugin manifest.',
       unusable: 'The plugin package does not contain the files its manifest requires.',
       conflict: 'Another installed plugin already uses the same plugin id. Remove it before installing this catalog plugin.',
+      busy: 'Stop the running plugin before updating it.',
       limit: 'The local plugin limit has been reached. Remove a plugin before installing another.',
       installFailed: 'Could not install the plugin. Try again.',
       generic: 'The plugin catalog request failed.',
@@ -298,6 +315,7 @@ const CATALOG_ERROR_COPY: Record<string, CatalogErrorKey> = {
   PLUGIN_CATALOG_MANIFEST: 'manifest',
   PLUGIN_CATALOG_UNUSABLE: 'unusable',
   PLUGIN_CATALOG_CONFLICT: 'conflict',
+  PLUGIN_CATALOG_BUSY: 'busy',
 }
 
 const FOLDER_INSTALL_ERROR_COPY: Record<string, keyof typeof copy.en.folderErrors> = {
@@ -311,6 +329,17 @@ const REMOVE_ERROR_COPY: Record<string, keyof typeof copy.en.removeErrors> = {
   PLUGIN_REMOVE_NOT_FOUND: 'notFound',
   PLUGIN_REMOVE_BUSY: 'busy',
   PLUGIN_REMOVE_FAILED: 'failed',
+}
+
+function declaredPluginHasCommands(plugin: DeclaredPlugin): boolean {
+  try {
+    const raw = JSON.parse(plugin.manifestText)
+    if (isNativePluginManifest(raw)) return false
+    if (isSketchPluginManifest(raw, plugin.manifestPath ?? '')) return parseSketchManifest(raw).commands.length > 0
+    return parseRichManifest(raw).commands.length > 0
+  } catch {
+    return false
+  }
 }
 
 function manifestDeclaresWildcardNetwork(manifestText: string): boolean {
@@ -367,6 +396,36 @@ function readInstalledCatalogMap(): Record<string, string> {
 function writeInstalledCatalogMap(map: Record<string, string>) {
   try {
     if (typeof window !== 'undefined') window.localStorage?.setItem(INSTALLED_CATALOG_KEY, JSON.stringify(map))
+  } catch { return }
+}
+
+function normalizeCatalogPluginName(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+const INSTALLED_CATALOG_META_KEY = 'futureox.plugin-catalog.installed-meta.v1'
+type InstalledCatalogMeta = { pluginId?: string; version?: string; updated?: string }
+function readInstalledCatalogMeta(): Record<string, InstalledCatalogMeta> {
+  try {
+    const raw = typeof window === 'undefined' ? null : window.localStorage?.getItem(INSTALLED_CATALOG_META_KEY)
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, InstalledCatalogMeta> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof key !== 'string' || key.length > 200 || !value || typeof value !== 'object' || Array.isArray(value)) continue
+      const entry = value as Record<string, unknown>
+      out[key] = {
+        ...(typeof entry.pluginId === 'string' && entry.pluginId.length <= 200 ? { pluginId: entry.pluginId } : {}),
+        ...(typeof entry.version === 'string' && entry.version.length <= 200 ? { version: entry.version } : {}),
+        ...(typeof entry.updated === 'string' && entry.updated.length <= 200 ? { updated: entry.updated } : {}),
+      }
+    }
+    return out
+  } catch { return {} }
+}
+function writeInstalledCatalogMeta(map: Record<string, InstalledCatalogMeta>) {
+  try {
+    if (typeof window !== 'undefined') window.localStorage?.setItem(INSTALLED_CATALOG_META_KEY, JSON.stringify(map))
   } catch { return }
 }
 type CatalogLoadState =
@@ -439,9 +498,14 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const [warnings, setWarnings] = useState<string[]>([])
   const [running, setRunning] = useState(false)
   const runningRef = useRef(false)
-  const changeRunning = (value: boolean) => {
+  const [runningGrant, setRunningGrant] = useState<string | null>(null)
+  const runningGrantRef = useRef<string | null>(null)
+  const changeRunning = (value: boolean, grant: string | null = null) => {
     runningRef.current = value
     setRunning(value)
+    const nextGrant = value ? grant : null
+    runningGrantRef.current = nextGrant
+    setRunningGrant(nextGrant)
   }
   const [activeSelectionGrant, setActiveSelectionGrant] = useState<string | null>(null)
   const [pending, setPending] = useState<{
@@ -449,6 +513,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     source?: PluginStorageOrigin
     launch?: PluginLaunchMode
     command?: string
+    notes: string[]
     step: 'commands' | 'parameters' | 'selection-action'
   } | null>(null)
   const [paramValues, setParamValues] = useState<Record<string, PluginParameterValue>>({})
@@ -485,7 +550,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     : undefined
 
   useEffect(() => {
-    if (!open || !parameterDialog || parameterDialog.bundle.sketchAdapter) return
+    // Do not start parameter discovery for a queued plugin while another
+    // plugin is running: the desktop host owns one plugin UI window and one
+    // message bridge, so discovery would observe or close the active run.
+    if (!open || !parameterDialog || parameterDialog.bundle.sketchAdapter || running) return
     const abort = new AbortController()
     const grant = parameterDialog.source && 'folderGrant' in parameterDialog.source ? parameterDialog.source.folderGrant : undefined
     let activeDiscovery: Awaited<ReturnType<typeof openPluginParameterDiscovery>> | null = null
@@ -538,10 +606,14 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           visible: false,
           ...(ui.themeColors ? { themeColors: true } : {}),
           ...(grant ? { grant } : {}),
+          ...(parameterDialog.bundle.manifest.id ? { pluginId: parameterDialog.bundle.manifest.id } : {}),
         }).catch(error => { void error })
       },
       onPostMessage: message => {
-        if (!cleaned && !abort.signal.aborted) void desktop?.plugins?.postUi?.({ pluginMessage: message })
+        if (!cleaned && !abort.signal.aborted) void desktop?.plugins?.postUi?.({
+          pluginMessage: message,
+          ...(parameterDialog.bundle.manifest.id ? { pluginId: parameterDialog.bundle.manifest.id } : {}),
+        })
       },
     }).then(context => {
       if (cleaned || abort.signal.aborted) { context.close(); return null }
@@ -562,7 +634,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       cleanup()
       void handle.then(context => context?.close())
     }
-  }, [desktop, editor, open, parameterDialog])
+  }, [desktop, editor, open, parameterDialog, running])
 
   async function lookupParam(key: string, query: string, values: Record<string, PluginParameterValue>) {
     const sequence = ++discoverySequence.current
@@ -604,7 +676,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     // plugin cannot stay stuck hidden with every Run button disabled. Plugins
     // with their own sandbox UI keep running when the manager closes (#5211).
     try {
-      if (promptState || promptResolveRef.current) stop()
+      if (promptState || promptResolveRef.current) {
+        setPending(null)
+        stop()
+      }
     } finally {
       setConfirmRemove(null)
       onClose()
@@ -637,7 +712,33 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const [installError, setInstallError] = useState<{ code?: string; message: string } | null>(null)
   const [installSuccessName, setInstallSuccessName] = useState<string | null>(null)
   const installedCatalogRef = useRef<Record<string, string>>(readInstalledCatalogMap())
+  const installedCatalogMetaRef = useRef<Record<string, InstalledCatalogMeta>>(readInstalledCatalogMeta())
   const [installedKeys, setInstalledKeys] = useState<Set<string>>(() => new Set(Object.keys(installedCatalogRef.current)))
+  const installedCatalogNames = useMemo(() => {
+    const names = new Set<string>()
+    for (const plugin of enabled ?? []) {
+      for (const value of [plugin.id, plugin.name, plugin.displayName]) {
+        if (typeof value === 'string' && value.trim()) names.add(normalizeCatalogPluginName(value))
+      }
+    }
+    return names
+  }, [enabled])
+  function reconcileInstalledCatalog(plugins: DeclaredPlugin[]) {
+    const live = new Set<string>()
+    for (const plugin of plugins) {
+      if (plugin.id) live.add(plugin.id)
+      if (plugin.name) live.add(plugin.name)
+      if (plugin.displayName) live.add(plugin.displayName)
+    }
+    const current = installedCatalogRef.current
+    const entries = Object.entries(current).filter(([, value]) => live.has(value))
+    if (entries.length !== Object.keys(current).length) {
+      const next = Object.fromEntries(entries)
+      installedCatalogRef.current = next
+      writeInstalledCatalogMap(next)
+    }
+    setInstalledKeys(new Set(Object.keys(installedCatalogRef.current)))
+  }
   const catalogRequests = useRef<Record<PluginCatalogSource, number>>({ figma: 0, sketch: 0 })
   const catalogAlive = useRef(true)
   const catalogAvailable = Boolean(desktop?.plugins?.catalog)
@@ -658,13 +759,35 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   // The panel lists the plugins this editor context can launch. Every granted
   // declaration stays in the catalog so a menu launch can still explain a
   // FigJam, Slides, or Buzz manifest.
-  const visible = enabled?.filter(plugin => plugin.editorType.includes(editorType)) ?? null
+  const visible = enabled?.filter(plugin => plugin.editorType.includes(editorType) && declaredPluginMatchesLayout(plugin, uiMode)) ?? null
+  const activePluginId = useRef<string | undefined>(undefined)
   const controller = useRef<PluginController | null>(null)
   const selectionListener = useRef<SketchSelectionListener | null>(null)
   const runAbort = useRef<AbortController | null>(null)
+  const nativeRun = useRef<{ grant: string } | null>(null)
   const endStorage = useRef<(() => void) | null>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const panelBodyRef = useRef<HTMLElement>(null)
+  const activeStepRef = useRef<HTMLDivElement>(null)
+  const promptRequest = promptState?.request ?? null
+  const pendingStep = pending?.step ?? null
+  // Keep in-panel command pickers, parameter forms, prompts, remove dialogs,
+  // and errors visibly revealed at the top even if the user scrolled down a
+  // long installed plugin list (#5348, #5349, #5350).
+  useEffect(() => {
+    if (!open || showDiscover) return
+    if (!pending && !promptRequest && !confirmRemove && !error) return
+    if (panelBodyRef.current) panelBodyRef.current.scrollTop = 0
+    activeStepRef.current?.scrollIntoView?.({ block: 'nearest' })
+    if (pendingStep === 'commands') {
+      activeStepRef.current?.querySelector<HTMLButtonElement>('.plugin-command-list ul button:not(:disabled)')?.focus({ preventScroll: true })
+    } else if (pendingStep === 'parameters') {
+      activeStepRef.current?.querySelector<HTMLInputElement>('[data-testid="plugin-parameters-form"] input:not(:disabled)')?.focus({ preventScroll: true })
+    } else if (pendingStep === 'selection-action') {
+      activeStepRef.current?.querySelector<HTMLButtonElement>('[data-testid="plugin-selection-action-start"]:not(:disabled)')?.focus({ preventScroll: true })
+    }
+  }, [open, showDiscover, pending, pendingStep, promptRequest, confirmRemove, error])
   // The manager floats beside the canvas: it must not inert the page while a
   // plugin watches selection, document changes or codegen.
   useEffect(() => {
@@ -744,15 +867,24 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }, [open])
   const archive = useRef<HTMLInputElement>(null)
   const launchSeen = useRef<number | null>(null)
-  const runListedRef = useRef<(plugin: DeclaredPlugin, launch?: PluginLaunchMode, command?: string) => Promise<void>>(async () => {})
+  const runListedRef = useRef<(plugin: DeclaredPlugin, launch?: PluginLaunchMode, command?: string, request?: number) => Promise<void>>(async () => {})
   const generation = useRef(0)
+  // Tracks the latest user/menu launch intent across async manifest/archive
+  // reads and pending command/parameter choices. It is intentionally separate
+  // from `generation` (the active plugin run token): stopping or finishing the
+  // currently running plugin must not silently swallow a queued launch request.
+  const launchRequests = useRef(0)
+  const beginLaunchRequest = () => ++launchRequests.current
+  const isCurrentLaunchRequest = (request: number) => request === launchRequests.current
+  const cancelLaunchRequests = () => { launchRequests.current += 1 }
   const uiOpen = useRef(false)
   const uiRequest = useRef(0)
   const uiState = useRef<{ html: string; width: number; height: number; visible: boolean; closed?: boolean } | null>(null)
   const unlisten = useRef<(() => void) | null>(null)
   const unbindDrop = useRef<(() => void) | null>(null)
-  const stopRef = useRef<() => void>(() => {})
-  const lastMode = useRef(mode)
+  const nativeCleanup = useRef<(() => void) | null>(null)
+  const stopRef = useRef<(clearStatus?: boolean) => void>(() => {})
+  const lastMode = useRef({ mode, uiMode })
   const lastEditor = useRef(editor)
   const lastOpen = useRef(open)
 
@@ -766,6 +898,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   function stop(clearStatus = false) {
     setSketchContinuation(null)
     generation.current += 1
+    activePluginId.current = undefined
     // Reset the manager immediately; cleanup below must never leave every row
     // disabled if a host/runtime teardown fails or races a late promise.
     changeRunning(false)
@@ -777,6 +910,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     promptResolveRef.current = null
     const abortController = runAbort.current
     runAbort.current = null
+    const activeNative = nativeRun.current
+    nativeRun.current = null
     const releaseStorage = endStorage.current
     endStorage.current = null
     const releaseDrop = unbindDrop.current
@@ -790,6 +925,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     unlisten.current = null
     const releaseDiscovery = discoveryCleanup.current
     discoveryCleanup.current = null
+    const releaseNative = nativeCleanup.current
+    nativeCleanup.current = null
     uiOpen.current = false
     uiState.current = null
     try { abortController?.abort() } catch (error) { void error }
@@ -803,10 +940,16 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try { activeSelection?.stop('user') } catch (error) { void error }
     try { releaseListeners?.() } catch (error) { void error }
     try { releaseDiscovery?.() } catch (error) { void error }
+    try { releaseNative?.() } catch (error) { void error }
     // No-UI plugins (for example layout-kit) never created a sandbox window;
     // do not send a spurious closeUi request through the desktop host.
     if (hadUi) closeUiQuietly()
-    setPending(null)
+    if (activeNative) {
+      try {
+        const pending = desktop?.plugins?.cancelNative?.({ grant: activeNative.grant })
+        if (pending && typeof pending.catch === 'function') void pending.catch(error => { void error })
+      } catch (error) { void error }
+    }
     setCodegen([])
     if (clearStatus) {
       setStatus('')
@@ -815,7 +958,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }
   }
 
-  useEffect(() => () => { stop() }, [desktop])
+  useEffect(() => () => { cancelLaunchRequests(); stop() }, [desktop])
   useEffect(() => {
     const offNotice = desktop?.plugins?.onUiNotice?.(notice => {
       if (notice.kind === 'download-saved') {
@@ -850,17 +993,21 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }, [desktop, open, text])
   stopRef.current = stop
   useEffect(() => {
-    if (lastMode.current === mode) return
-    lastMode.current = mode
+    if (lastMode.current.mode === mode && lastMode.current.uiMode === uiMode) return
+    lastMode.current = { mode, uiMode }
+    cancelLaunchRequests()
     setPending(null)
     setStatus('')
     setError('')
-    stopRef.current()
-  }, [mode])
+    setWarnings([])
+    setSketchContinuation(null)
+    stopRef.current(true)
+  }, [mode, uiMode])
 
   useEffect(() => {
     if (lastEditor.current === editor) return
     lastEditor.current = editor
+    cancelLaunchRequests()
     setPending(null)
     setStatus('')
     setError('')
@@ -875,7 +1022,14 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     // earlier run instead of leaving a previous NSPanel error on screen (#5305).
     setError('')
     setStatus('')
+    if (!open && promptResolveRef.current) stopRef.current()
   }, [open])
+  const lastLayoutMode = useRef(uiMode)
+  useEffect(() => {
+    if (lastLayoutMode.current === uiMode) return
+    lastLayoutMode.current = uiMode
+    if (promptResolveRef.current) stopRef.current()
+  }, [uiMode])
 
   useEffect(() => {
     if (typeof editor.subscribe !== 'function') return
@@ -894,6 +1048,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       watch = next
       const active = controller.current
       if (next.documentId !== previous.documentId || next.session !== previous.session) {
+        cancelLaunchRequests()
         if (active || discovery.current || selectionListener.current || runAbort.current || promptResolveRef.current || runningRef.current) stopRef.current()
         setError('')
         setStatus('')
@@ -932,24 +1087,26 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const list = desktop?.plugins?.list
     if (!list) return
     let live = true
-    const refresh = () => void list().then(result => {
-      if (!live) return
-      if (result.status === 'ok') {
-        const accepted = acceptedDeclaredPluginsForHost(result.plugins, editorType)
-        setEnabled(accepted)
-        const ids = new Set(accepted.map(plugin => plugin.id))
-        const stored = installedCatalogRef.current
-        const storedKeys = Object.keys(stored).filter(key => ids.has(stored[key]))
-        setInstalledKeys(previous => new Set([
-          ...[...previous].filter(key => !Object.hasOwn(stored, key) || storedKeys.includes(key)),
-          ...storedKeys,
-        ]))
-      }
-      else if (result.status === 'error' || result.status === 'conflict') { setEnabled([]); setError(result.message) }
-      else setEnabled([])
-    }).catch(cause => {
-      if (live) { setEnabled([]); setError(cause instanceof Error ? cause.message : String(cause)) }
-    })
+    let requestGeneration = 0
+    const refresh = () => {
+      const request = ++requestGeneration
+      void list().then(result => {
+        if (!live || request !== requestGeneration) return
+        if (result.status === 'ok') {
+          const accepted = acceptedDeclaredPluginsForHost(result.plugins, editorType)
+          setEnabled(accepted)
+          if (activePluginId.current && accepted.some(plugin => plugin.id === activePluginId.current && plugin.disabled)) {
+            stop()
+            setError(text.pluginDisabled)
+          }
+          reconcileInstalledCatalog(accepted)
+        }
+        else if (result.status === 'error' || result.status === 'conflict') { setEnabled([]); setError(result.message) }
+        else setEnabled([])
+      }).catch(cause => {
+        if (live && request === requestGeneration) { setEnabled([]); setError(cause instanceof Error ? cause.message : String(cause)) }
+      })
+    }
     refresh()
     const off = desktop.plugins?.onChanged?.(refresh)
     return () => { live = false; off?.() }
@@ -1023,6 +1180,15 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         const name = result.name || item.title || item.id
         installedCatalogRef.current = { ...installedCatalogRef.current, [key]: result.pluginId || name }
         writeInstalledCatalogMap(installedCatalogRef.current)
+        installedCatalogMetaRef.current = {
+          ...installedCatalogMetaRef.current,
+          [key]: {
+            pluginId: result.pluginId || name,
+            ...(item.version ? { version: item.version } : {}),
+            ...(item.updated ? { updated: item.updated } : {}),
+          },
+        }
+        writeInstalledCatalogMeta(installedCatalogMetaRef.current)
         setInstalledKeys(prev => new Set(prev).add(key))
         setInstallSuccessName(name)
         setRescan(value => value + 1)
@@ -1044,18 +1210,24 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       await runBundle({ manifest, main: mainSource, ui: uiHtml || null }, notes, { sample: true }, command)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
-      stop()
+      if (!runningRef.current) {
+        setPending(null)
+        stop()
+      }
     }
   }
 
   async function startSelectionListener(bundle: PluginBundle, source?: PluginStorageOrigin) {
     stop()
+    setPending(null)
     const token = generation.current
+    const launchUiMode = interfacePreference.getSnapshot().uiMode
     setError('')
     setWarnings([])
     try {
       pluginLaunchContext(bundle.manifest, 'default')
       const grant = source && 'folderGrant' in source ? source.folderGrant : undefined
+      activePluginId.current = bundle.manifest.id
       const nativeStorage = desktop?.plugins?.storage
       let storageRequest: PluginStorageRequest | undefined
       if (nativeStorage) {
@@ -1084,7 +1256,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           if (reply.status !== 'ok') throw new PluginApiError(reply.code === 'PLUGIN_PROCESS_DENIED' ? 'process_denied' : 'process_failed', reply.message)
           return reply.result
         } : undefined,
-        isModeCurrent: () => mode === (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
+        isModeCurrent: () => interfacePreference.getSnapshot().uiMode === launchUiMode &&
+          mode === (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
         onNotify: message => { if (token === generation.current) setStatus(message) },
         onError: failure => {
           if (token !== generation.current) return
@@ -1108,7 +1281,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       selectionListener.current = listener
       setActiveSelectionGrant(grant ?? '__archive__')
       setPending(null)
-      changeRunning(true)
+      changeRunning(true, grant ?? null)
       setStatus(text.selectionListenerActive(bundle.manifest.name))
     } catch (cause) {
       if (token === generation.current) {
@@ -1127,39 +1300,45 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     parameters?: Record<string, PluginParameterValue>,
     sketchSelection?: NonNullable<Parameters<typeof openPlugin>[2]>['sketchSelection'],
     explicitStart = false,
+    request?: number,
   ) {
-    stop()
-    const token = generation.current
-    const initialSelection = { documentId: editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '', generation: editor.sessionGeneration,
-      pageId: editor.state?.page ?? '', oldIds: [...(editor.state?.selection ?? [])] }
-    setError('')
-    setStatus('')
+    const requestToken = request ?? beginLaunchRequest()
+    if (!isCurrentLaunchRequest(requestToken)) return
+    if (Boolean(bundle.sketchAdapter) !== (uiMode === 'sketch')) { setError(text.missing); return }
+    if (enabled?.some(plugin => plugin.id === bundle.manifest.id && plugin.disabled)) { setError(text.pluginDisabled); return }
+    const launchUiMode = interfacePreference.getSnapshot().uiMode
     const hasWildcardNetwork = bundle.manifest.networkDomains.some(domain => domain.trim() === '*')
     const initialWarnings = hasWildcardNetwork && !notes.includes(text.uiNetworkWildcardUnsupported)
       ? [...notes, text.uiNetworkWildcardUnsupported]
       : notes
-    setWarnings(initialWarnings)
     try { pluginLaunchContext(bundle.manifest, launch, command) }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); return }
+    // A pending command/parameter/selection choice is not a running plugin yet.
+    // Keep any currently running plugin (and its UI/storage) alive until the
+    // user actually confirms the choice and the new run starts.
+    const queued = runningRef.current
+    if (!queued) {
+      setError('')
+      setWarnings(initialWarnings)
+    }
     // Action-only Sketch SelectionChanged plugins NEVER auto-run on discovery,
     // install, or archive load (#5137). Start only on explicit user action.
     if (!sketchSelection && bundle.sketchSelectionActionOnly) {
       if (explicitStart) {
+        if (!isCurrentLaunchRequest(requestToken)) return
         await startSelectionListener(bundle, source)
         return
       }
-      setPending({ bundle, source, launch, step: 'selection-action' })
-      setStatus(text.selectionListenerReady(bundle.manifest.name))
-      changeRunning(false)
+      setPending({ bundle, source, launch, notes, step: 'selection-action' })
+      if (!queued) setStatus(text.selectionListenerReady(bundle.manifest.name))
       return
     }
     // A manifest menu is a choice. Loading the file must not run commands[0].
     // Dev Mode codegen launches the plugin's codegen handler directly rather than
     // presenting standard interactive menu commands.
     if (!sketchSelection && command === undefined && launch !== 'codegen' && bundle.manifest.commands.length > 0) {
-      setPending({ bundle, source, launch, step: 'commands' })
-      setStatus('')
-      changeRunning(false)
+      setPending({ bundle, source, launch, notes, step: 'commands' })
+      if (!queued) setStatus('')
       return
     }
     // Collect manifest parameters in the panel before starting the plugin.
@@ -1172,13 +1351,20 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       setParamValues(defaults)
       setParamLabels({})
       setParamChoices(null)
-      setPending({ bundle, source, launch, command, step: 'parameters' })
-      setStatus('')
-      changeRunning(false)
+      setPending({ bundle, source, launch, command, notes, step: 'parameters' })
+      if (!queued) setStatus('')
       return
     }
+    if (!isCurrentLaunchRequest(requestToken)) return
+    stop()
+    const token = generation.current
+    const initialSelection = { documentId: editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '', generation: editor.sessionGeneration,
+      pageId: editor.state?.page ?? '', oldIds: [...(editor.state?.selection ?? [])] }
     setPending(null)
-    changeRunning(true)
+    setError('')
+    setStatus('')
+    setWarnings(initialWarnings)
+    changeRunning(true, source && 'folderGrant' in source ? source.folderGrant : null)
     const abort = new AbortController()
     runAbort.current = abort
     const failed = (failure: unknown) => {
@@ -1190,7 +1376,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try {
       const manifest = bundle.manifest
       const grant = source && 'folderGrant' in source ? source.folderGrant : undefined
-      if (grant) rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) })
+      activePluginId.current = manifest.id
+      if (grant) rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) }, launchUiMode)
       const nativeStorage = desktop?.plugins?.storage
       let storageRequest: PluginStorageRequest | undefined
       if (nativeStorage) {
@@ -1301,7 +1488,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                 : request.initialValue ?? ''
             setPromptState({ request, value: initial, formValues: initialPromptFormValues(request.fields) })
           }),
-        isModeCurrent: () => mode === (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
+        isModeCurrent: () => interfacePreference.getSnapshot().uiMode === launchUiMode &&
+          mode === (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
         onCodegen: output => { if (token === generation.current) setCodegen([output]) },
         signal: abort.signal,
         onError: failed,
@@ -1312,6 +1500,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           list: async () => { const fonts = desktop.fonts!; let listed = await fonts.list(); for (let pages = 0; listed.status === 'ok' && listed.complete === false && pages < 64; pages++) listed = await fonts.list(); return listed.status === 'ok' ? listed.fonts : null },
           read: async request => { const read = await desktop.fonts!.read(request); return read.status === 'ok' ? desktopSystemFontRead(read) : null },
         } : undefined,
+        openExternal: url => {
+          const pending = desktop?.openExternalLink?.({ url })
+          if (pending && typeof pending.then === 'function') void pending.catch(() => {})
+        },
         onNotify: message => { if (token === generation.current) { notified = true; setStatus(message) } },
         onUi: ui => {
           if (token !== generation.current) return
@@ -1349,6 +1541,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             ...(!visible ? { visible: false } : {}),
             ...(ui.themeColors ? { themeColors: true } : {}),
             ...(grant ? { grant } : {}),
+            ...(manifest.id ? { pluginId: manifest.id } : {}),
           }).then(opened => {
             if (token !== generation.current) {
               // The run was stopped while Electron was opening the sandbox
@@ -1368,7 +1561,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           }).catch(failed)
         },
         onPostMessage: message => {
-          if (token === generation.current) void desktop?.plugins?.postUi({ pluginMessage: message })
+          if (token === generation.current) void desktop?.plugins?.postUi({ pluginMessage: message, ...(manifest.id ? { pluginId: manifest.id } : {}) })
         },
         onClose: message => {
           // closePlugin runs inside a guest host call; finalize the panel only
@@ -1410,26 +1603,31 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }
 
   async function runNativeGrant(grant: string, manifest: NativePluginManifest, command?: string) {
-    stop()
-    const token = generation.current
-    setError('')
-    setWarnings([])
-    setStatus('')
     const plugins = desktop?.plugins
     const runNative = plugins?.runNative
     if (!runNative) { setError(text.nativeUnavailable); return }
+    stop()
+    setPending(null)
+    const token = generation.current
+    const launchUiMode = interfacePreference.getSnapshot().uiMode
+    setError('')
+    setWarnings([])
+    setStatus('')
     let uiUnsubscribe: (() => void) | null = null
+    let offRequest: (() => void) | null = null
     let uiOpened = false
     let nativeToken = ''
     const cleanupNative = () => {
       uiUnsubscribe?.()
       uiUnsubscribe = null
+      offRequest?.()
+      offRequest = null
       if (uiOpened) { uiOpened = false; closeUiQuietly() }
     }
     const handleRequest = async (request: NativePluginHostRequest) => {
       const respond = plugins?.respondNativeHostRequest
       if (!respond) return
-      if (token !== generation.current) {
+      if (token !== generation.current || interfacePreference.getSnapshot().uiMode !== launchUiMode) {
         try { await respond({ token: request.token, id: request.id, ok: false, error: 'Plugin stopped' }) }
         catch (error) { void error }
         return
@@ -1448,7 +1646,13 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           const width = typeof raw.width === 'number' && Number.isFinite(raw.width) ? Math.max(80, Math.min(2400, Math.floor(raw.width))) : 300
           const height = typeof raw.height === 'number' && Number.isFinite(raw.height) ? Math.max(40, Math.min(1600, Math.floor(raw.height))) : 200
           const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 120) : manifest.name
-          const opened = await plugins.openUi({ html, width, height, title, ...(raw.visible === false ? { visible: false } : {}), grant })
+          const opened = await plugins.openUi({ html, width, height, title, ...(raw.visible === false ? { visible: false } : {}), grant, ...(manifest.id ? { pluginId: manifest.id } : {}) })
+          if (token !== generation.current || interfacePreference.getSnapshot().uiMode !== launchUiMode) {
+            // The layout switched while Electron was opening the window. Close
+            // the late native UI so it cannot survive into the other layout.
+            closeUiQuietly()
+            throw new Error('Plugin stopped')
+          }
           if (opened.status === 'cancelled') throw new Error('Plugin UI opening was cancelled')
           if (opened.status !== 'ok') throw new Error(opened.message)
           if (!uiUnsubscribe && plugins.onUiMessage) {
@@ -1462,7 +1666,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         } else if (request.method === 'ui.post') {
           const raw = request.params && typeof request.params === 'object' && !Array.isArray(request.params)
             ? request.params as Record<string, unknown> : {}
-          const posted = await plugins?.postUi?.({ pluginMessage: raw.message ?? null })
+          const posted = await plugins?.postUi?.({ pluginMessage: raw.message ?? null, ...(manifest.id ? { pluginId: manifest.id } : {}) })
           if (posted && posted.status === 'error') throw new Error(posted.message)
           result = { posted: true }
         } else if (request.method === 'ui.close') {
@@ -1481,9 +1685,13 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         catch (error) { if (token === generation.current) setError(error instanceof Error ? error.message : 'Native plugin host request failed') }
       }
     }
-    const offRequest = plugins?.onNativeHostRequest?.(request => { void handleRequest(request) })
-    changeRunning(true)
-    rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) })
+    offRequest = plugins?.onNativeHostRequest?.(request => { void handleRequest(request) }) ?? null
+    nativeCleanup.current = cleanupNative
+    changeRunning(true, grant)
+    activePluginId.current = manifest.id
+    const activeNative = { grant }
+    nativeRun.current = activeNative
+    rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) }, launchUiMode)
     try {
       const reply = await runNative({ grant, input: command === undefined ? {} : { command } })
       if (token !== generation.current) return
@@ -1494,9 +1702,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     } catch (cause) {
       if (token === generation.current) setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
-      offRequest?.()
+      if (nativeCleanup.current === cleanupNative) nativeCleanup.current = null
       cleanupNative()
-      if (token === generation.current) changeRunning(false)
+      if (nativeRun.current === activeNative) nativeRun.current = null
+      if (token === generation.current) { activePluginId.current = undefined; changeRunning(false) }
     }
   }
 
@@ -1509,42 +1718,57 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     command?: string,
     sketchResources?: string[],
     explicitStart = false,
+    request: number = beginLaunchRequest(),
   ) {
     const plugins = desktop?.plugins
-    if (!plugins) return
-    const request = generation.current
+    if (!plugins || !isCurrentLaunchRequest(request)) return
     const rawManifest = JSON.parse(manifestText)
     if (isNativePluginManifest(rawManifest)) {
       await runNativeGrant(grant, parseNativePluginManifest(rawManifest), command)
       return
     }
-    if (isSketchPluginManifest(rawManifest, manifestPath ?? '')) {
+    const sketchManifest = isSketchPluginManifest(rawManifest, manifestPath ?? '')
+    if (sketchManifest !== (uiMode === 'sketch')) { setError(text.missing); return }
+    if (sketchManifest) {
+      let effectiveManifest = rawManifest
       const parsed = parseSketchManifest(rawManifest)
-      const paths = sketchFiles && sketchFiles.length > 0
+      const paths = [...(sketchFiles && sketchFiles.length > 0
         ? sketchFiles
         : [...new Set([
             ...parsed.commands.map(cmd => cmd.script),
             ...(parsed.selectionFinished ? [parsed.selectionFinished.script] : []),
-          ])]
+          ])])]
+      let effectiveSketchResources = sketchResources ?? []
       const files = new Map<string, string>()
       for (let first = 0; first < paths.length; first += 2) {
         const requested = paths.slice(first, first + 2)
         const read = await plugins.read({ grant, paths: requested })
-        if (request !== generation.current || read.status === 'cancelled') return
-        if (read.status !== 'ok') { setError(read.message); return }
+        if (!isCurrentLaunchRequest(request) || read.status === 'cancelled') return
+        if (read.status !== 'ok') { setPending(null); setError(read.message); return }
+        if (typeof read.manifestText === 'string') {
+          try { effectiveManifest = JSON.parse(read.manifestText) } catch { /* keep initial manifest */ }
+        }
+        if (Array.isArray(read.sketchResources)) {
+          effectiveSketchResources = read.sketchResources
+        }
+        if (Array.isArray(read.sketchFiles)) {
+          for (const candidate of read.sketchFiles) {
+            if (typeof candidate === 'string' && !paths.includes(candidate)) paths.push(candidate)
+          }
+        }
         for (const path of requested) {
           const content = read.files[path]
           if (typeof content === 'string') files.set(path, content)
         }
       }
       const resources = new Map<string, Uint8Array>()
-      const resourcePaths = sketchResources ?? []
+      const resourcePaths = effectiveSketchResources
       if (resourcePaths.length && plugins.readResources) {
         for (let first = 0; first < resourcePaths.length; first += 16) {
           const requested = resourcePaths.slice(first, first + 16)
           const read = await plugins.readResources({ grant, paths: requested })
-          if (request !== generation.current || read.status === 'cancelled') return
-          if (read.status !== 'ok') { setError(read.message); return }
+          if (!isCurrentLaunchRequest(request) || read.status === 'cancelled') return
+          if (read.status !== 'ok') { setPending(null); setError(read.message); return }
           for (const path of requested) {
             const encoded = read.files[path]
             if (typeof encoded !== 'string') continue
@@ -1555,9 +1779,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           }
         }
       }
-      if (request !== generation.current) return
-      const bundle = buildSketchPluginBundle(rawManifest, files, resources)
-      await runBundle(bundle, [], { folderGrant: grant }, command, launch, undefined, undefined, explicitStart)
+      if (!isCurrentLaunchRequest(request)) return
+      const bundle = buildSketchPluginBundle(effectiveManifest, files, resources)
+      await runBundle(bundle, [], { folderGrant: grant }, command, launch, undefined, undefined, explicitStart, request)
       return
     }
     const manifest = parseRichManifest(rawManifest, { desktopFolder: true })
@@ -1567,8 +1791,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     for (let first = 0; first < paths.length; first += 2) {
       const requested = paths.slice(first, first + 2)
       const read = await plugins.read({ grant, paths: requested })
-      if (request !== generation.current || read.status === 'cancelled') return
-      if (read.status !== 'ok') { setError(read.message); return }
+      if (!isCurrentLaunchRequest(request) || read.status === 'cancelled') return
+      if (read.status !== 'ok') { setPending(null); setError(read.message); return }
       for (const path of requested) {
         const content = read.files[path]
         if (typeof content !== 'string') throw missingPluginSource(manifest, path)
@@ -1576,26 +1800,33 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         files.set(path, content)
       }
     }
-    if (request !== generation.current) return
-    await runBundle(pluginBundleFromSources(manifest, files), [], { folderGrant: grant }, command, launch)
+    if (!isCurrentLaunchRequest(request)) return
+    await runBundle(pluginBundleFromSources(manifest, upgradeLegacyBundledSampleFiles(manifest, files)), [], { folderGrant: grant }, command, launch, undefined, undefined, false, request)
   }
 
-  async function runListed(plugin: DeclaredPlugin, launch: PluginLaunchMode = mode, command?: string) {
-    const request = generation.current
-    setError('')
-    setStatus('')
-    setWarnings([])
+  async function runListed(plugin: DeclaredPlugin, launch: PluginLaunchMode = mode, command?: string, request: number = beginLaunchRequest()) {
+    if (!isCurrentLaunchRequest(request)) return
+    if (!runningRef.current) {
+      setError('')
+      setStatus('')
+      setWarnings([])
+    }
+    if (!declaredPluginMatchesLayout(plugin, uiMode)) { setError(text.missing); return }
+    if (plugin.disabled) { setError(text.pluginDisabled); return }
     try {
       if (plugin.native) {
         await runNativeGrant(plugin.grant, parseNativePluginManifest(JSON.parse(plugin.manifestText)), command)
         return
       }
-      await runManifest(plugin.grant, plugin.manifestText, launch, plugin.sketchFiles, plugin.manifestPath, command, plugin.sketchResources, true)
+      await runManifest(plugin.grant, plugin.manifestText, launch, plugin.sketchFiles, plugin.manifestPath, command, plugin.sketchResources, true, request)
     }
     catch (cause) {
-      if (request !== generation.current) return
+      if (!isCurrentLaunchRequest(request)) return
       setError(cause instanceof Error ? cause.message : String(cause))
-      stop()
+      if (!runningRef.current) {
+        setPending(null)
+        stop()
+      }
     }
   }
   runListedRef.current = runListed
@@ -1605,20 +1836,23 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     if (launch.grant && enabled === null) return
     if (!launch.grant && launch.pluginId && enabled === null && desktop?.plugins?.list) return
     launchSeen.current = launch.token
+    const request = beginLaunchRequest()
     const findPlugin = (plugins: DeclaredPlugin[]) => (launch.pluginId
       ? plugins.find(plugin => {
           try {
             const raw = JSON.parse(plugin.manifestText) as { id?: unknown }
             const id = typeof raw.id === 'string'
               ? raw.id
-              : isSketchPluginManifest(raw, plugin.manifestPath ?? '') ? parseSketchManifest(raw).id : ''
+              : typeof raw.id === 'number' && Number.isSafeInteger(raw.id) && raw.id > 0
+                ? String(raw.id)
+                : isSketchPluginManifest(raw, plugin.manifestPath ?? '') ? parseSketchManifest(raw).id : ''
             return id === launch.pluginId
           } catch { return false }
         })
       : undefined) ?? (launch.grant ? plugins.find(plugin => plugin.grant === launch.grant) : undefined)
     const entry = enabled ? findPlugin(enabled) : undefined
     if (entry) {
-      void runListedRef.current(entry, mode, launch.command)
+      void runListedRef.current(entry, mode, launch.command, request)
       return
     }
     const list = desktop?.plugins?.list
@@ -1628,7 +1862,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }
     let live = true
     void list().then(result => {
-      if (!live) return
+      if (!live || !isCurrentLaunchRequest(request)) return
       if (result.status !== 'ok') {
         if (result.status === 'error' || result.status === 'conflict') setError(result.message)
         else setError(text.missing)
@@ -1641,31 +1875,34 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         setError(launch.pluginId ? `${text.missing} (${launch.pluginId}${launch.command ? ` · ${launch.command}` : ''})` : text.missing)
         return
       }
-      void runListedRef.current(refreshed, mode, launch.command)
+      void runListedRef.current(refreshed, mode, launch.command, request)
     }).catch(cause => {
-      if (live) setError(cause instanceof Error ? cause.message : String(cause))
+      if (live && isCurrentLaunchRequest(request)) setError(cause instanceof Error ? cause.message : String(cause))
     })
     return () => { live = false }
   }, [launch, enabled, desktop, mode, text.missing])
 
   async function loadArchive(file: File) {
-    const request = generation.current
+    const request = beginLaunchRequest()
     try {
       if (file.size > PLUGIN_LIMITS.zipBytes) throw new PluginApiError('plugin_too_large', `Plugin archive exceeds ${Math.floor(PLUGIN_LIMITS.zipBytes / (1024 * 1024))} MB`)
       const bytes = new Uint8Array(await file.arrayBuffer())
-      if (request !== generation.current) return
+      if (!isCurrentLaunchRequest(request)) return
       const compileSource = desktop?.plugins?.compileSource
       const bundle = compileSource ? await pluginBundleFromZip(bytes, async source => {
         const compiled = await compileSource({ source })
         if (compiled.status === 'ok') return compiled.script
         throw new PluginApiError('invalid_plugin', compiled.status === 'cancelled' ? 'Plugin source compilation cancelled' : compiled.message)
       }) : pluginBundleFromZip(bytes)
-      if (request !== generation.current) return
-      await runBundle(bundle, [], undefined)
+      if (!isCurrentLaunchRequest(request)) return
+      await runBundle(bundle, [], undefined, undefined, mode, undefined, undefined, false, request)
     } catch (cause) {
-      if (request !== generation.current) return
+      if (!isCurrentLaunchRequest(request)) return
       setError(cause instanceof Error ? cause.message : String(cause))
-      stop()
+      if (!runningRef.current) {
+        setPending(null)
+        stop()
+      }
     }
   }
 
@@ -1675,22 +1912,58 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       archive.current?.click()
       return
     }
-    const request = generation.current
+    const request = beginLaunchRequest()
     const picked = await pickArchive()
-    if (request !== generation.current || picked.status === 'cancelled') return
-    if (picked.status !== 'ok') { setError(picked.message); return }
-    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources) }
-    catch (cause) {
-      if (request !== generation.current) return
-      setError(cause instanceof Error ? cause.message : String(cause))
-      stop()
+    if (!isCurrentLaunchRequest(request) || picked.status === 'cancelled') return
+    if (picked.status !== 'ok') {
+      const key = picked.code ? FOLDER_INSTALL_ERROR_COPY[picked.code] : undefined
+      setError(key ? text.folderErrors[key] : picked.message)
+      return
     }
+    setRescan(value => value + 1)
+    setStatus(text.folderInstalled(picked.displayName))
+    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources, false, request) }
+    catch (cause) {
+      if (!isCurrentLaunchRequest(request)) return
+      setStatus('')
+      setError(cause instanceof Error ? cause.message : String(cause))
+      if (!runningRef.current) {
+        setPending(null)
+        stop()
+      }
+    }
+  }
+
+  async function toggleInstalledPlugin(plugin: DeclaredPlugin) {
+    const setEnabledOnHost = desktop?.plugins?.setEnabled
+    if (!setEnabledOnHost || removingGrant !== null) return
+    if (running) { setError(text.enableBusy); return }
+    // Cancel pending command/parameter discovery and selection listeners
+    // before disabling; host also rejects any active execution/storage lease.
+    stop()
+    setRemovingGrant(plugin.grant)
+    setError('')
+    try {
+      const enabled = plugin.disabled === true
+      const result = await setEnabledOnHost({ grant: plugin.grant, enabled })
+      if (result.status === 'cancelled') return
+      if (result.status !== 'ok') { setError(result.message); return }
+      setEnabled(current => current?.map(item => item.id === plugin.id
+        ? { ...item, disabled: result.disabled ? true : undefined } : item) ?? null)
+      if (!enabled) {
+        clearLastPlugin({ grant: plugin.grant, pluginId: plugin.id })
+      }
+      setStatus(text.enableChanged(plugin.name, enabled))
+      setRescan(value => value + 1)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : text.enableFailed)
+    } finally { setRemovingGrant(current => current === plugin.grant ? null : current) }
   }
 
   async function removeInstalledPlugin(plugin: DeclaredPlugin) {
     const remove = desktop?.plugins?.remove
     if (!remove || removingGrant !== null) return
-    if (running) {
+    if (runningRef.current && runningGrantRef.current === plugin.grant) {
       setError(text.removeErrors.busy)
       setConfirmRemove(null)
       return
@@ -1709,16 +1982,15 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       if (pending?.source && 'folderGrant' in pending.source && pending.source.folderGrant === plugin.grant) {
         setPending(null)
       }
-      const remembered = lastPluginLaunch()
-      if (remembered && (remembered.grant === plugin.grant || remembered.pluginId === plugin.id)) {
-        clearLastPlugin()
-      }
-      const nextStored = Object.fromEntries(
-        Object.entries(installedCatalogRef.current).filter(([, installedId]) => installedId !== plugin.id),
+      clearLastPlugin({ grant: plugin.grant, pluginId: plugin.id })
+      reconcileInstalledCatalog((enabled ?? []).filter(entry => entry.id !== plugin.id))
+      const nextStored = installedCatalogRef.current
+      const nextMeta = Object.fromEntries(
+        Object.entries(installedCatalogMetaRef.current).filter(([key, meta]) =>
+          Object.hasOwn(nextStored, key) && meta.pluginId !== plugin.id),
       )
-      installedCatalogRef.current = nextStored
-      writeInstalledCatalogMap(nextStored)
-      setInstalledKeys(new Set(Object.keys(nextStored)))
+      installedCatalogMetaRef.current = nextMeta
+      writeInstalledCatalogMeta(nextMeta)
       setStatus(text.pluginRemoved(removed.name || plugin.name))
       setRescan(value => value + 1)
     } catch (cause) {
@@ -1742,9 +2014,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   async function loadFolder() {
     const plugins = desktop?.plugins
     if (!plugins) return
-    const request = generation.current
+    const request = beginLaunchRequest()
     const picked = await plugins.pick()
-    if (request !== generation.current || picked.status === 'cancelled') return
+    if (!isCurrentLaunchRequest(request) || picked.status === 'cancelled') return
     if (picked.status !== 'ok') {
       const key = picked.code ? FOLDER_INSTALL_ERROR_COPY[picked.code] : undefined
       setError(key ? text.folderErrors[key] : picked.message)
@@ -1752,12 +2024,15 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }
     setRescan(value => value + 1)
     setStatus(text.folderInstalled(picked.displayName))
-    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources) }
+    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources, false, request) }
     catch (cause) {
-      if (request !== generation.current) return
+      if (!isCurrentLaunchRequest(request)) return
       setStatus('')
       setError(cause instanceof Error ? cause.message : String(cause))
-      stop()
+      if (!runningRef.current) {
+        setPending(null)
+        stop()
+      }
     }
   }
 
@@ -1862,7 +2137,16 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                   {visibleCatalog.map(({ item }) => {
                     const key = `${item.source}:${item.id}`
                     const activeInstall = installing?.key === key
-                    const installed = installedKeys.has(key)
+                    const normalizedTitle = normalizeCatalogPluginName(item.title)
+                    const installed = installedKeys.has(key) ||
+                      installedCatalogNames.has(normalizedTitle) ||
+                      installedCatalogNames.has(normalizeCatalogPluginName(item.id))
+                    const installedMeta = installedCatalogMetaRef.current[key]
+                    const updateAvailable = installed && item.downloadable && (
+                      (item.version !== undefined && item.version !== installedMeta?.version) ||
+                      (item.updated !== undefined && item.updated !== installedMeta?.updated) ||
+                      ((item.version !== undefined || item.updated !== undefined) && installedMeta === undefined)
+                    )
                     const pageUrl = safeCatalogExternalUrl(item.homepage) ?? safeCatalogExternalUrl(item.communityUrl)
                     return (
                       <li
@@ -1898,11 +2182,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                             type="button"
                             className="plugin-catalog-install"
                             data-testid={`plugin-catalog-install-${item.id}`}
-                            disabled={!item.downloadable || installing !== null || installed}
+                            data-update={updateAvailable ? 'true' : undefined}
+                            disabled={!item.downloadable || installing !== null || (installed && !updateAvailable)}
                             aria-busy={activeInstall}
                             onClick={() => void installCatalogItem(item)}
                           >
-                            {activeInstall ? text.installing : installed ? text.installed : item.downloadable ? text.install : text.unavailable}
+                            {activeInstall ? text.installing : !item.downloadable ? text.unavailable : installed ? (updateAvailable ? text.update : text.installed) : text.install}
                           </button>
                         </div>
                       </li>
@@ -1947,7 +2232,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           </div>
           <button ref={closeButton} type="button" className="dialog-close-btn" onClick={closePanel}>{text.close}</button>
         </header>
-        <section>
+        <section ref={panelBodyRef}>
           <div className="plugin-panel-tabs" role="tablist" aria-label={text.tabsLabel}>
             <button
               type="button"
@@ -1983,6 +2268,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             aria-labelledby="plugin-tab-installed"
             className="plugin-tab-panel"
           >
+          {(error || status || sketchContinuation || pending || promptState || confirmRemove) ? (
+          <div ref={activeStepRef} className="plugin-panel-feedback" data-testid="plugin-panel-feedback">
           {error ? <p role="alert">{formatPluginError(error, locale)}</p> : null}
           {status ? (
             <div className="plugin-running-bar">
@@ -2013,8 +2300,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                 type="button"
                 className="plugin-panel-primary"
                 data-testid="plugin-selection-action-start"
-                disabled={running}
-                onClick={() => void startSelectionListener(pending.bundle, pending.source)}
+                onClick={() => { beginLaunchRequest(); void startSelectionListener(pending.bundle, pending.source) }}
               >
                 {text.startSelectionListener}
               </button>
@@ -2025,9 +2311,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               <h3>{text.commands}</h3>
               <button type="button" className="dialog-btn" onClick={() => setPending(null)}>{text.cancelCommands}</button>
             </div>
+            <p className="plugin-pending-plugin">{pending.bundle.manifest.name}</p>
             <ul className="plugin-local-list" aria-label={text.commands}>
               {pending.bundle.manifest.commands.map((item, index) => <li key={`${index}:${item.command}`}>
-                <button type="button" style={{ width: '100%', textAlign: 'left', justifyContent: 'flex-start' }} disabled={running} onClick={() => void runBundle(pending.bundle, warnings, pending.source, item.command, pending.launch)}>{item.name}</button>
+                <button type="button" style={{ width: '100%', textAlign: 'left', justifyContent: 'flex-start' }} onClick={() => void runBundle(pending.bundle, pending.notes, pending.source, item.command, pending.launch)}>{item.name}</button>
               </li>)}
             </ul>
           </div>}
@@ -2036,10 +2323,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             data-testid="plugin-parameters-form"
             onSubmit={event => {
               event.preventDefault()
-              void runBundle(pending.bundle, warnings, pending.source, pending.command, pending.launch, paramValues)
+              void runBundle(pending.bundle, pending.notes, pending.source, pending.command, pending.launch, paramValues)
             }}
           >
             <h3>{text.parameters}</h3>
+            <p className="plugin-pending-plugin">{pending.bundle.manifest.name}</p>
             {pluginParametersForCommand(pending.bundle.manifest, pending.command).map(param => (
               <label key={param.key} style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
                 <span>{param.name}</span>
@@ -2091,10 +2379,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               </div>
             )}
             <div style={{ display: 'flex', gap: 8 }}>
-              <button type="submit" className="plugin-panel-primary" data-testid="plugin-parameters-submit" disabled={running}>
+              <button type="submit" className="plugin-panel-primary" data-testid="plugin-parameters-submit">
                 {text.runWithParams}
               </button>
-              <button type="button" data-testid="plugin-parameters-cancel" disabled={running} onClick={() => setPending(null)}>
+              <button type="button" data-testid="plugin-parameters-cancel" onClick={() => setPending(null)}>
                 {text.cancel}
               </button>
             </div>
@@ -2132,7 +2420,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                   type="button"
                   className="plugin-remove-danger"
                   data-testid="plugin-remove-confirm"
-                  disabled={running || removingGrant !== null}
+                  disabled={removingGrant !== null || (running && runningGrant === confirmRemove.grant)}
                   onClick={() => void removeInstalledPlugin(confirmRemove)}
                 >
                   {removingGrant === confirmRemove.grant ? text.removing : text.confirmRemoveAction}
@@ -2148,12 +2436,17 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               </div>
             </div>
           ) : null}
+          </div>
+          ) : null}
           {visible && visible.length > 0 ? (
-            <div>
+            <div className="plugin-local-section">
               <h3>{text.enabled}</h3>
-              <ul className="plugin-local-list" aria-label={text.enabled}>
+              <div className="plugin-local-scroll" data-testid="plugin-local-scroll">
+                <ul className="plugin-local-list" aria-label={text.enabled}>
                 {visible.map(plugin => {
                   const hasWildcard = manifestDeclaresWildcardNetwork(plugin.manifestText)
+                  const canQueueCommandChoice = !plugin.sketchSelectionActionOnly && declaredPluginHasCommands(plugin)
+                  const isRunningPlugin = running && runningGrant === plugin.grant
                   return (
                     <li key={plugin.grant}>
                       <div className="plugin-local-meta">
@@ -2175,7 +2468,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                               type="button"
                               data-testid={`plugin-selection-stop-${plugin.id}`}
                               disabled={removingGrant !== null}
-                              onClick={() => stop(true)}
+                              onClick={() => { setPending(null); stop(true) }}
                             >
                               {text.stopSelectionListener}
                             </button>
@@ -2183,24 +2476,34 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                             <button
                               type="button"
                               data-testid={`plugin-selection-start-${plugin.id}`}
-                              disabled={running || removingGrant !== null}
+                              disabled={plugin.disabled || running || removingGrant !== null}
                               onClick={() => void runListed(plugin)}
                             >
                               {text.startSelectionListener}
                             </button>
                           )
                         ) : (
-                          <button type="button" disabled={running || removingGrant !== null} onClick={() => void runListed(plugin)}>{text.run}</button>
+                          <button type="button" disabled={plugin.disabled || removingGrant !== null || (running && !canQueueCommandChoice)} onClick={() => void runListed(plugin)}>{text.run}</button>
                         )}
                         {mode !== 'default' && plugin.capabilities.includes('codegen')
-                          ? <button type="button" disabled={running || removingGrant !== null} onClick={() => void runListed(plugin, 'codegen')}>{text.generate}</button>
+                          ? <button type="button" disabled={plugin.disabled || running || removingGrant !== null} onClick={() => void runListed(plugin, 'codegen')}>{text.generate}</button>
                           : null}
+                        {desktop?.plugins?.setEnabled ? (
+                          <button
+                            type="button"
+                            data-testid={`plugin-toggle-enabled-${plugin.id}`}
+                            disabled={running || removingGrant !== null}
+                            onClick={() => void toggleInstalledPlugin(plugin)}
+                          >
+                            {plugin.disabled ? text.enablePlugin : text.disablePlugin}
+                          </button>
+                        ) : null}
                         {desktop?.plugins?.remove ? (
                           <button
                             type="button"
                             className="plugin-remove-btn"
                             data-testid={`plugin-remove-${plugin.id}`}
-                            disabled={running || removingGrant !== null}
+                            disabled={removingGrant !== null || isRunningPlugin}
                             onClick={() => setConfirmRemove(plugin)}
                           >
                             {removingGrant === plugin.grant ? text.removing : text.remove}
@@ -2210,7 +2513,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                     </li>
                   )
                 })}
-              </ul>
+                </ul>
+              </div>
             </div>
           ) : visible ? <div className="dialog-card plugin-empty-state">
             <p>{text.none}</p>
@@ -2280,20 +2584,19 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         </section>
         <footer>
           <div className="dialog-footer-start">
-            {desktop?.plugins ? <button type="button" disabled={running} onClick={() => void loadFolder()}>{text.load}</button> : null}
-            <button type="button" disabled={running} onClick={() => void pickDesktopArchive()}>{text.archive}</button>
+            {desktop?.plugins ? <button type="button" onClick={() => void loadFolder()}>{text.load}</button> : null}
+            <button type="button" onClick={() => void pickDesktopArchive()}>{text.archive}</button>
             {desktop?.plugins?.showFolder ? (
               <button type="button" data-testid="plugin-show-folder" onClick={() => void openPluginsFolder()}>{text.showFolder}</button>
             ) : null}
-            <input ref={archive} hidden type="file" accept=".zip,.figma,.sketchplugin,application/zip" data-testid="plugin-archive" onChange={event => {
-              const file = event.target.files?.[0]
-              event.target.value = ''
+            <HostFileInput ref={archive} hidden accept=".zip,.figma,.sketchplugin,application/zip" data-testid="plugin-archive" onFiles={files => {
+              const file = files[0]
               if (file) void loadArchive(file)
             }} />
           </div>
           <div className="dialog-footer-end">
-            <button type="button" disabled={!running} onClick={() => stop(true)}>{text.stop}</button>
-            <button type="button" className="plugin-panel-primary" disabled={running || mode === 'inspect'} onClick={() => void runSample()}>{text.sample}</button>
+            <button type="button" disabled={!running} onClick={() => { setPending(null); stop(true) }}>{text.stop}</button>
+            {uiMode === 'figma' ? <button type="button" className="plugin-panel-primary" disabled={mode === 'inspect'} onClick={() => void runSample()}>{text.sample}</button> : null}
           </div>
         </footer>
       </section>

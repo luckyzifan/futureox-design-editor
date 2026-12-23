@@ -294,6 +294,8 @@ pub struct TextRun {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct FontResource {
     pub family: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
     pub data: Arc<str>,
     #[serde(default)]
     pub index: u32,
@@ -376,10 +378,11 @@ impl TextStyle {
             || !["horizontal", "vertical"].contains(&self.writing_mode.as_str())
             || self.features.len() > 16
             || !valid_run_variations(&self.variations)
-            || self
-                .features
-                .iter()
-                .any(|f| f.len() > 32 || f.chars().any(|c| !c.is_ascii_graphic()) || futureox_design_text::Feature::from_str(f).is_err())
+            || self.features.iter().any(|f| {
+                f.len() > 32
+                    || f.chars().any(|c| !c.is_ascii_graphic())
+                    || futureox_design_text::Feature::from_str(f).is_err()
+            })
             || !valid_list(&self.list, self.list_level, false)
             || !["", "standard", "cap-height"].contains(&self.leading_trim.as_str())
         {

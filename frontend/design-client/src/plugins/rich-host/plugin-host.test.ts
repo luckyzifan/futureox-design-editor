@@ -171,7 +171,7 @@ describe('Figma plugin host', () => {
     expect(inflated).toBe(true)
   })
 
-  it('runs the layout-kit fixture through storage, layout, a local instance, ungroup, and an image', async () => {
+  it('runs the layout-kit fixture through storage, layout, a local instance, ungroup, an image, and interactive UI', async () => {
     const current = editor()
     const root = new URL('../../../plugins/layout-kit/', import.meta.url)
     const manifest = parsePluginManifest(JSON.parse(readFileSync(new URL('manifest.json', root), 'utf8')))
@@ -187,6 +187,16 @@ describe('Figma plugin host', () => {
     expect(named(current, 'Chip instance')?.instance?.componentId).toBe(named(current, 'Chip')?.id)
     expect(named(current, 'Pair')).toBeUndefined()
     expect(named(current, 'Swatch')?.fills[0]?.kind).toBe('image')
+    expect(run.closed).toBe(false)
+    expect(run.ui?.closed).toBeFalsy()
+    expect(run.ui?.visible).toBe(true)
+    expect(run.ui?.title).toBe('Layout kit')
+    expect(run.notifications).toContain('Layout kit 1')
+    await run.deliver({ type: 'create', title: 'Custom kit', chip: 'Badge' })
+    expect(named(current, 'Board 2')).toBeTruthy()
+    expect(nodes(current).some(node => node.kind === 'text' && node.text === 'Custom kit')).toBe(true)
+    expect(run.notifications).toContain('Layout kit 2')
+    await run.deliver({ type: 'close' })
     expect(run.closeMessage).toBe('layout-kit')
     run.close()
   })
@@ -509,11 +519,9 @@ describe('Figma plugin host', () => {
           [{vertices,segments:[{...a,tangentEnd:{x:1,y:Infinity}}]}, 'invalid_value'],
           [{vertices,segments:[a,b,c],regions:[{...region,loops:[[0,1,1]]}]}, 'invalid_value'],
           [{vertices,segments:[a,b,c],regions:[{...region,loops:[[0,1]]}]}, 'invalid_value'],
-          [{vertices,segments:[a,b,c]}, 'unsupported_api'],
           [{vertices,segments:[a,b,c,{start:1,end:3}],regions:[region]}, 'unsupported_api'],
           [{vertices,segments:[a,b,c],regions:[{...region,fills:[]}]}, 'unsupported_api'],
-          [{vertices,segments:[a,b,c],regions:[{...region,loops:[[0,1,2],[0,1,2]]}]}, 'unsupported_api'],
-          [{vertices:[{x:0,y:0,cornerRadius:2}],segments:[]}, 'unsupported_api'],
+          [{vertices,segments:[a,b,c],regions:[{...region,loops:[[0,1,2],[0,1,2]]}]}, 'invalid_value'],
           [{vertices:Array(2049).fill(vertices[0]),segments:[]}, 'plugin_limit'],
         ]) {
           try { await v.setVectorNetworkAsync(value); throw new Error('Accepted a rejected network') }
@@ -1239,8 +1247,10 @@ describe('Figma plugin host', () => {
         clearTimeout(cancelled)
         const label = await new Promise(function (resolve) { setTimeout(resolve, 15, 'Later') })
         figma.createRectangle().name = label
+        const longTimer = setTimeout(function () {}, 10000)
+        clearTimeout(longTimer)
         var blocked = false
-        try { setTimeout(function () {}, 10000) } catch (error) { blocked = String(error).indexOf('invalid_value') >= 0 }
+        try { setTimeout(function () {}, Infinity) } catch (error) { blocked = String(error).indexOf('invalid_value') >= 0 }
         if (!blocked) throw new Error('unbounded delay')
         blocked = false
         try { await fetch('https://example.com/secret') } catch (error) { blocked = String(error).indexOf('network_denied') >= 0 }

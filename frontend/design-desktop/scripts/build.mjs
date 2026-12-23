@@ -49,6 +49,8 @@ if (ifStale && !triple && !hasExplicitOutDir) {
     expectedProfile: profile,
     expectedRendererSourceMaps: rendererSourceMaps,
     expectedTarget: null,
+    expectedPlatform: process.platform,
+    expectedArch: process.arch,
     expectedNativeFeatures: nativeFeatures,
     expectedRenderExperiments: experiments,
     expectedInputs: inputs,
@@ -66,7 +68,7 @@ if (targetHost.platform === 'win32') {
 }
 const bundledFfmpeg = await installBundledFfmpeg({ desktop, output, platform: targetHost.platform, arch: targetHost.arch })
 if (bundledFfmpeg.installed) console.log(`Bundled FFmpeg (${bundledFfmpeg.triple}) -> ${bundledFfmpeg.dest}`)
-else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video export stays unavailable (only win32-x64 vendors a binary: run scripts/ffmpeg-fetch.mjs --download on a win32/x64 host)`)
+else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video export stays unavailable (vendor a verified binary under vendor/ffmpeg/${bundledFfmpeg.triple} with its license notices; win32-x64 can run frontend/design-desktop/scripts/ffmpeg-fetch.mjs --download)`)
 // Locate the design-noise LUT resource in cargo's build-script output. Build
 // scripts run for the host, but cargo files their OUT_DIR under the active
 // target's profile directory; search both the host and cross-target roots and
@@ -195,13 +197,16 @@ const targetRoot = process.env.CARGO_TARGET_DIR
   : path.join(design, 'target')
 const nativeDir = cargoArtifactDirectory(targetRoot, triple, profile)
 const executable = targetHost.windows ? '.exe' : ''
-// A cross target builds another architecture; every PE image we stage must carry
-// that architecture, and the manifest records it rather than the host's.
-const expectedArch = targetHost.windows ? targetHost.arch : null
+// A cross target builds another platform or architecture; every staged native
+// image must carry that target's format and architecture, and the manifest
+// records it rather than the host's.
+const expectedArch = targetHost.arch
+const expectedPlatform = targetHost.platform
+const sidecarTarget = { expectedArch, expectedPlatform }
 const binary = `futureox-design-desktop-backend${executable}`
 const installedSidecar = path.join(output, 'sidecar', binary)
 await mkdir(path.join(output, 'sidecar'), { recursive: true })
-await installSidecar(path.join(nativeDir, binary), installedSidecar, { expectedArch })
+await installSidecar(path.join(nativeDir, binary), installedSidecar, sidecarTarget)
 // Native render loop (item ④): the design-render serve-mode binary and the
 // CJK text font land where the main process resolves them (dist in dev,
 // process.resourcesPath when packaged — see src/native-render.mjs).
@@ -210,15 +215,15 @@ await installSidecar(path.join(nativeDir, binary), installedSidecar, { expectedA
 const renderBinary = `design-render${executable}`
 await mkdir(path.join(output, 'bin'), { recursive: true })
 if (separateBinaries) {
-  await installSidecar(path.join(nativeDir, renderBinary), path.join(output, 'bin', renderBinary), { expectedArch })
+  await installSidecar(path.join(nativeDir, renderBinary), path.join(output, 'bin', renderBinary), sidecarTarget)
 } else {
-  await installSidecarLink(installedSidecar, path.join(output, 'bin', renderBinary), { expectedArch })
+  await installSidecarLink(installedSidecar, path.join(output, 'bin', renderBinary), sidecarTarget)
 }
 const prepareBinary = `design-prepare${executable}`
 if (separateBinaries) {
-  await installSidecar(path.join(nativeDir, prepareBinary), path.join(output, 'bin', prepareBinary), { expectedArch })
+  await installSidecar(path.join(nativeDir, prepareBinary), path.join(output, 'bin', prepareBinary), sidecarTarget)
 } else {
-  await installSidecarLink(installedSidecar, path.join(output, 'bin', prepareBinary), { expectedArch })
+  await installSidecarLink(installedSidecar, path.join(output, 'bin', prepareBinary), sidecarTarget)
 }
 // The design-noise build script packages the 11 numeric LUTs into one
 // read-only resource file with a SHA-256 manifest. Every native role maps this
@@ -239,12 +244,12 @@ try {
   await rm(lutStage, { recursive: true, force: true })
 }
 const agentBinary = `futureox-design-agent${executable}`
-await installSidecar(path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), { expectedArch })
+await installSidecar(path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), sidecarTarget)
 // Trusted display capability probe (issue #2237). The host runs it once at
 // startup; it is non-Windows too (a completed "unsupported" report) so the host
 // never branches on a missing resource.
 const displayProbeBinary = `design-display-probe${executable}`
-await installSidecar(path.join(nativeDir, displayProbeBinary), path.join(output, 'bin', displayProbeBinary), { expectedArch })
+await installSidecar(path.join(nativeDir, displayProbeBinary), path.join(output, 'bin', displayProbeBinary), sidecarTarget)
 if (targetHost.windows && crtContract.crt === 'static-msvc') {
   for (const relative of [
     `sidecar/${binary}`,

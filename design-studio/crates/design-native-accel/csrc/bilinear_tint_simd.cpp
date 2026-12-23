@@ -8,15 +8,32 @@
 #include <cstring>
 
 #if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
+#include <arm64_neon.h>
+#else
 #include <arm_neon.h>
+#endif
 #define FUTUREOX_BT_NEON 1
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
-#if defined(__GNUC__) || defined(__clang__)
 #include <immintrin.h>
+#if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
 #define FUTUREOX_BT_X86_RUNTIME 1
 #endif
 #define FUTUREOX_BT_SSE2 1
+#endif
+
+#if defined(FUTUREOX_BT_X86_RUNTIME)
+#if defined(__clang__)
+#define FUTUREOX_BT_TARGET_AVX __attribute__((target("avx")))
+#define FUTUREOX_BT_TARGET_SSE41 __attribute__((target("sse4.1")))
+#elif defined(__GNUC__)
+#define FUTUREOX_BT_TARGET_AVX __attribute__((target("avx")))
+#define FUTUREOX_BT_TARGET_SSE41 __attribute__((target("sse4.1")))
+#else
+#define FUTUREOX_BT_TARGET_AVX
+#define FUTUREOX_BT_TARGET_SSE41
+#endif
 #endif
 
 #if defined(FUTUREOX_HAVE_AARCH64_ASM)
@@ -240,7 +257,7 @@ inline uint32_t bilinear_certified_neon(
 #endif
 
 #if defined(FUTUREOX_BT_X86_RUNTIME)
-__attribute__((target("avx")))
+FUTUREOX_BT_TARGET_AVX
 uint32_t bilinear_certified_avx(
     const float p0[4],
     const float p1[4],
@@ -298,7 +315,7 @@ uint32_t bilinear_certified_avx(
     return static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(cert)));
 }
 
-__attribute__((target("avx")))
+FUTUREOX_BT_TARGET_AVX
 size_t bilinear_row_certified_avx(
     const float* top_row,
     const float* bot_row,
@@ -380,7 +397,7 @@ size_t bilinear_row_certified_avx(
     return retries;
 }
 
-__attribute__((target("sse4.1")))
+FUTUREOX_BT_TARGET_SSE41
 void apply_tint_sse41(
     float* pixels_f32x4,
     size_t pixel_count,

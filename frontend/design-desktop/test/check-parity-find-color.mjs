@@ -1,3 +1,4 @@
+import { exportSketch } from './desktop-review/export-controls.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
@@ -82,17 +83,7 @@ await withGhentWindow(async ({page,app,client,scratch,inspector,expect,camera,na
   await expect(inspector.locator('.linked-color').first()).toContainText('Brand/Sky')
   await camera()
   const destination=path.join(scratch.root,'Local.sketch')
-  await app.evaluate(({BrowserWindow},dest)=>{
-    globalThis.localSwatchDownload=new Promise((resolve,reject)=>{
-      BrowserWindow.getAllWindows()[0].webContents.session.once('will-download',(_,item)=>{
-        item.setSavePath(dest)
-        item.once('done',(_,status)=>status==='completed'?resolve():reject(Error(status)))
-      })
-    })
-  },destination)
-  await page.locator('button[aria-label="文件菜单"],button[aria-label="更多工作区操作"]').first().click()
-  await page.getByRole('button',{name:/导出 Sketch（兼容格式）/}).click()
-  await app.evaluate(()=>globalThis.localSwatchDownload)
+  await exportSketch({ app, scratch, expect }, page, destination)
   execFileSync(process.env.SKETCHTOOL,['migrate',destination],{timeout:60000})
   const files=client('fflate').unzipSync(await readFile(destination))
   const get=name=>JSON.parse(Buffer.from(files[name]))

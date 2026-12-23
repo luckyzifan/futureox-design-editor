@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createHash, createPublicKey, randomUUID, timingSafeEqual, verify } from 'node:crypto'
+import { renameWithRetrySync } from './atomic-replace.mjs'
 
 export const NATIVE_PLUGIN_SCHEMA = 'futureox.native-plugin@1'
 export const NATIVE_PLUGIN_PROTOCOL = 1
@@ -350,11 +351,61 @@ function saveNativeStorage(storagePath, data) {
   const temp = `${storagePath}.${randomUUID()}.tmp`
   try {
     writeFileSync(temp, text, { mode: 0o600 })
-    renameSync(temp, storagePath)
+    renameWithRetrySync(temp, storagePath)
   } catch {
     try { rmSync(temp, { force: true }) } catch { /* best effort */ }
     throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin storage could not be saved')
   }
+}
+
+function purgePluginEntryFromState(filePath, pluginId, limit) {
+  if (typeof filePath !== 'string' || !filePath) return false
+  let stat
+  try { stat = lstatSync(filePath) } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin state is unavailable')
+  }
+  if (!stat.isFile() || stat.isSymbolicLink()) {
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin state is invalid')
+  }
+  let bytes
+  try {
+    bytes = readBoundedBytes(filePath, limit, { missingCode: 'NATIVE_STORAGE_DENIED', sizeCode: 'NATIVE_STORAGE_DENIED' })
+  } catch {
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin state is invalid')
+  }
+  let value
+  try { value = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, '')) } catch {
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin state is invalid')
+  }
+  if (!plainRecord(value) || value.version !== 1 || !plainRecord(value.plugins)) {
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin state is invalid')
+  }
+  if (!Object.hasOwn(value.plugins, pluginId)) return false
+  const plugins = { ...value.plugins }
+  delete plugins[pluginId]
+  const text = JSON.stringify({ ...value, plugins })
+  if (Buffer.byteLength(text, 'utf8') > limit) {
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin state limit exceeded')
+  }
+  const temp = `${filePath}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temp, text, { mode: 0o600 })
+    renameWithRetrySync(temp, filePath)
+  } catch {
+    try { rmSync(temp, { force: true }) } catch { /* best effort */ }
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin state could not be saved')
+  }
+  return true
+}
+
+/** Remove one plugin's state/policy entries during uninstall without touching other plugins. */
+export function purgeNativePluginState(pluginId, { storagePath = null, policyPath = null } = {}) {
+  if (typeof pluginId !== 'string' || !idPattern.test(pluginId)) return false
+  let changed = false
+  if (storagePath) changed = purgePluginEntryFromState(storagePath, pluginId, NATIVE_PLUGIN_STORAGE_FILE_BYTES) || changed
+  if (policyPath) changed = purgePluginEntryFromState(policyPath, pluginId, NATIVE_PLUGIN_POLICY_BYTES) || changed
+  return changed
 }
 
 function storageEntryBytes(entry) {
@@ -423,6 +474,7 @@ async function invokeHostRequest(method, params, { manifest, grant, services }) 
   if (!grant.permissions.has(permission)) {
     throw nativePluginError('NATIVE_PERMISSION_DENIED', `Native plugin permission ${permission} was not granted by host policy`)
   }
+  services.assertEnabled?.()
   if (method.startsWith('storage.')) return handleNativeStorage(method, services.storagePath, manifest.id, params)
   if (method === 'network.fetch') {
     if (!grant.networkDomains.length) throw nativePluginError('NATIVE_NETWORK_DENIED', 'Native plugin network access is not authorized')
@@ -469,8 +521,12 @@ function validateResponse(response, protocol, grant) {
   return { messages, result: response.result === undefined ? null : response.result }
 }
 
-function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spawnImpl, sandbox = null) {
+function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spawnImpl, sandbox = null, signal = null) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(nativePluginError('NATIVE_CANCELLED', 'Native plugin was stopped'))
+      return
+    }
     let child
     try {
       child = spawnImpl(sandbox ? sandbox.command[0] : executable, sandbox ? [...sandbox.command.slice(1), executable] : [], {
@@ -485,18 +541,24 @@ function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spaw
     let errBytes = 0
     const stdout = []
     const stderr = []
+    let onAbort = null
     const finish = (fn) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (onAbort) signal?.removeEventListener('abort', onAbort)
       fn()
     }
     const fail = (code, message) => {
+      if (settled) return
       try { child.kill('SIGKILL') } catch { /* already gone */ }
       finish(() => reject(nativePluginError(code, message)))
     }
     const timer = setTimeout(() => fail('NATIVE_TIMEOUT', 'Native plugin timed out'), timeoutMs)
     timer.unref?.()
+    onAbort = () => fail('NATIVE_CANCELLED', 'Native plugin was stopped')
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (signal?.aborted) { onAbort(); return }
     child.on('error', () => fail('NATIVE_PLUGIN_FAILED', 'Native plugin could not be started'))
     child.stdout.on('data', chunk => {
       outBytes += chunk.length
@@ -516,8 +578,12 @@ function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spaw
   })
 }
 
-function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, spawnImpl, { manifest, grant, services, sandbox = null }) {
+function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, spawnImpl, { manifest, grant, services, sandbox = null, signal = null }) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(nativePluginError('NATIVE_CANCELLED', 'Native plugin was stopped'))
+      return
+    }
     let child
     try {
       child = spawnImpl(sandbox ? sandbox.command[0] : executable, sandbox ? [...sandbox.command.slice(1), executable] : [], {
@@ -534,18 +600,24 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
     let finalResponse = null
     let requestCount = 0
     const seenIds = new Set()
+    let onAbort = null
     const finish = (fn) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (onAbort) signal?.removeEventListener('abort', onAbort)
       fn()
     }
     const fail = (code, message) => {
+      if (settled) return
       try { child.kill('SIGKILL') } catch { /* already gone */ }
       finish(() => reject(nativePluginError(code, message)))
     }
     const timer = setTimeout(() => fail('NATIVE_TIMEOUT', 'Native plugin timed out'), timeoutMs)
     timer.unref?.()
+    onAbort = () => fail('NATIVE_CANCELLED', 'Native plugin was stopped')
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (signal?.aborted) { onAbort(); return }
     const writeLine = (value) => {
       if (settled || !child.stdin?.writable) return false
       let text
@@ -660,7 +732,9 @@ export async function runNativePlugin({
   spawnImpl = spawn,
   env = process.env,
   services = {},
+  signal = null,
 }) {
+  if (signal?.aborted) throw nativePluginError('NATIVE_CANCELLED', 'Native plugin was stopped')
   if (!platformKey) throw nativePluginError('NATIVE_PLATFORM_UNSUPPORTED', 'Native plugins are unsupported on this platform')
   if (!executableBytes || typeof executableBytes.byteLength !== 'number' || executableBytes.byteLength <= 0 ||
       executableBytes.byteLength > NATIVE_PLUGIN_EXECUTABLE_BYTES) {
@@ -699,16 +773,18 @@ export async function runNativePlugin({
     writeFileSync(executable, bytes, { mode: 0o700 })
     const environment = cleanNativeEnv(manifest, platformKey, env)
     if (protocol === NATIVE_PLUGIN_PROTOCOL_V2) {
-      const result = await runChildV2(executable, workDir, environment, request, grant.timeoutMs, grant.maxOutputBytes, spawnImpl, { manifest, grant, services, sandbox: grant.sandbox })
+      const result = await runChildV2(executable, workDir, environment, request, grant.timeoutMs, grant.maxOutputBytes, spawnImpl, { manifest, grant, services, sandbox: grant.sandbox, signal })
       if (result.code !== 0) throw nativePluginError('NATIVE_PLUGIN_FAILED', `Native plugin exited with code ${result.code ?? 'unknown'}`)
+      services.assertEnabled?.()
       return validateResponse(result.response, protocol, grant)
     }
-    const result = await runChild(executable, workDir, environment, request, grant.timeoutMs, grant.maxOutputBytes, spawnImpl, grant.sandbox)
+    const result = await runChild(executable, workDir, environment, request, grant.timeoutMs, grant.maxOutputBytes, spawnImpl, grant.sandbox, signal)
     if (result.code !== 0) throw nativePluginError('NATIVE_PLUGIN_FAILED', `Native plugin exited with code ${result.code ?? 'unknown'}`)
     let response
     try { response = JSON.parse(result.stdout.toString('utf8')) } catch {
       throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Native plugin returned invalid JSON')
     }
+    services.assertEnabled?.()
     return validateResponse(response, protocol, grant)
   } finally {
     rmSync(directory, { recursive: true, force: true })

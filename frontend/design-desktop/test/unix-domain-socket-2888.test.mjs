@@ -101,7 +101,7 @@ test('the host gates the single-instance lock and the automation bridge on the A
   const lock = main.indexOf('app.requestSingleInstanceLock()')
   assert.ok(probe >= 0 && lock > probe, 'the AF_UNIX preflight must precede the Chromium single-instance lock')
   assert.match(main, /singleInstanceTransport\.available && !app\.requestSingleInstanceLock\(\)/)
-  assert.match(main, /console\.warn\(`\[design-desktop\] Single-instance lock skipped: AF_UNIX sockets are unavailable on this host \(\$\{singleInstanceTransport\.code\}\)`\)/)
+  assert.match(main, /if \(!singleInstanceTransport\.available\) hostErrors\('single-instance-lock'\)/)
   const bridge = await readFile(new URL('../src/automation-bridge.mjs', import.meta.url), 'utf8')
   assert.ok(bridge.indexOf('await this.probeUnixSockets()') < bridge.indexOf('net.createServer('), 'the bridge probes AF_UNIX before binding its socket')
   assert.match(bridge, /fail\('UNIX_SOCKET_UNAVAILABLE', 'Local automation is unavailable because this environment blocks Unix domain sockets \(AF_UNIX\)'\)/)

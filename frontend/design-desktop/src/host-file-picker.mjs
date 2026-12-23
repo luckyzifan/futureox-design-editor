@@ -1,0 +1,147 @@
+// Host-owned generic bounded file picker. Only bounded bytes, display names
+// and optional relative paths cross back to the renderer.
+import { constants as fsConstants } from 'node:fs'
+import { lstat, open, readdir, realpath } from 'node:fs/promises'
+import path from 'node:path'
+
+const PICK_FILES_MAX_COUNT = 16
+const PICK_FILES_MAX_TOTAL_BYTES = 128 * 1024 * 1024
+const PICK_DIRECTORY_MAX_FILES = 128
+const PICK_DIRECTORY_MAX_DEPTH = 4
+function normalizePickFilters(value, text) {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > 8) throw new Error('Invalid file picker filters')
+  const filters = []
+  let total = 0
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) ||
+        Object.keys(entry).some(key => key !== 'name' && key !== 'extensions')) {
+      throw new Error('Invalid file picker filters')
+    }
+    if (!Array.isArray(entry.extensions) || entry.extensions.length === 0 || entry.extensions.length > 64) {
+      throw new Error('Invalid file picker filters')
+    }
+    const extensions = []
+    for (const extension of entry.extensions) {
+      if (typeof extension !== 'string' || !/^(?:\*|[A-Za-z0-9][A-Za-z0-9.+_-]{0,31})$/.test(extension)) {
+        throw new Error('Invalid file picker filters')
+      }
+      if (extension === '*' && entry.extensions.length !== 1) throw new Error('Invalid file picker filters')
+      if (!extensions.includes(extension)) extensions.push(extension)
+    }
+    total += extensions.length
+    if (total > 128) throw new Error('Invalid file picker filters')
+    const name = typeof entry.name === 'string'
+      ? entry.name.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80)
+      : ''
+    filters.push({ name: name || text.allFilesFilter, extensions })
+  }
+  return filters
+}
+async function readPickedGenericFile(admitPickedFilePath, rawPath, remainingBytes) {
+  if (remainingBytes <= 0) throw Object.assign(new Error('Selected files exceed the import limit'), { code: 'IMPORT_INPUT_LIMIT' })
+  if (typeof rawPath !== 'string' || !rawPath || rawPath.length > 32768 || rawPath.includes('\0') || !path.isAbsolute(rawPath)) {
+    throw Object.assign(new Error('Invalid selected file'), { code: 'INVALID_PATH' })
+  }
+  const extension = path.extname(rawPath).toLowerCase() || '.'
+  const verified = await admitPickedFilePath(rawPath, new Set([extension]), { allowAncestorSymlinks: true })
+  const info = await lstat(verified, { bigint: true })
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw Object.assign(new Error('Selected path is not a regular file'), { code: 'INVALID_PATH' })
+  }
+  const size = Number(info.size)
+  if (!Number.isSafeInteger(size) || size < 0 || size > remainingBytes) {
+    throw Object.assign(new Error('Selected files exceed the import limit'), { code: 'IMPORT_INPUT_LIMIT' })
+  }
+  const openFlags = fsConstants.O_RDONLY | (process.platform === 'win32' ? 0 : (fsConstants.O_NOFOLLOW || 0))
+  const file = await open(verified, openFlags)
+  const changed = () => Object.assign(new Error('Selected file changed while reading'), { code: 'FILE_CHANGED' })
+  try {
+    const sameFile = current => current.isFile() && current.dev === info.dev && current.ino === info.ino &&
+      current.size === info.size && current.mtimeNs === info.mtimeNs
+    if (!sameFile(await file.stat({ bigint: true }))) throw changed()
+    const bytes = new Uint8Array(size)
+    let offset = 0
+    while (offset < bytes.byteLength) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.byteLength - offset, offset)
+      if (!bytesRead) throw changed()
+      offset += bytesRead
+    }
+    if (!sameFile(await file.stat({ bigint: true }))) throw changed()
+    return { displayName: path.basename(verified), bytes }
+  } finally {
+    await file.close()
+  }
+}
+async function readPickedDirectoryFiles(admitPickedFilePath, selected, filters) {
+  if (typeof selected !== 'string' || !selected || selected.length > 32768 || selected.includes('\0') || !path.isAbsolute(selected)) {
+    throw Object.assign(new Error('Invalid selected folder'), { code: 'INVALID_PATH' })
+  }
+  let root
+  try { root = await realpath(selected) } catch { throw Object.assign(new Error('Selected folder was not found'), { code: 'NOT_FOUND' }) }
+  const rootInfo = await lstat(root)
+  if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
+    throw Object.assign(new Error('Selected path is not a folder'), { code: 'INVALID_PATH' })
+  }
+  const allowed = filters.length ? new Set(filters.flatMap(filter => filter.extensions)) : null
+  const files = []
+  let remaining = PICK_FILES_MAX_TOTAL_BYTES
+  async function walk(directory, prefix, depth) {
+    if (files.length >= PICK_DIRECTORY_MAX_FILES || depth > PICK_DIRECTORY_MAX_DEPTH) return
+    const entries = await readdir(directory, { withFileTypes: true })
+    entries.sort((left, right) => left.name.localeCompare(right.name))
+    for (const entry of entries) {
+      if (files.length >= PICK_DIRECTORY_MAX_FILES) return
+      if (!entry.name || entry.name.startsWith('.') || entry.name === 'node_modules') continue
+      const full = path.join(directory, entry.name)
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+      const info = await lstat(full)
+      if (info.isSymbolicLink()) continue
+      if (info.isDirectory()) {
+        await walk(full, relative, depth + 1)
+        continue
+      }
+      if (!info.isFile()) continue
+      const extension = path.extname(entry.name).toLowerCase().slice(1)
+      if (allowed && !allowed.has('*') && !allowed.has(extension)) continue
+      const read = await readPickedGenericFile(admitPickedFilePath, full, remaining)
+      remaining -= read.bytes.byteLength
+      files.push({ ...read, relativePath: relative })
+    }
+  }
+  await walk(root, '', 0)
+  return { status: 'ok', files }
+}
+export function registerHostFilePicker({
+  register, fileDialog, getWindow, getLocale, getText, record, cancelled, admitPickedFilePath,
+}) {
+  register('pick-files', async (value) => {
+    const params = value === undefined ? {} : record(value, ['filters', 'multiple', 'directory'])
+    const text = getText(getLocale())
+    const filters = normalizePickFilters(params.filters, text)
+    if (params.multiple !== undefined && typeof params.multiple !== 'boolean') throw new Error('Invalid file picker options')
+    if (params.directory !== undefined && typeof params.directory !== 'boolean') throw new Error('Invalid file picker options')
+    const directory = params.directory === true
+    const multiple = directory || params.multiple === true
+    const selection = await fileDialog.showOpenDialog(getWindow(), {
+      title: directory ? text.chooseFolderTitle : multiple ? text.chooseFilesTitle : text.chooseFileTitle,
+      buttonLabel: directory ? text.chooseFolderAction : multiple ? text.chooseFilesAction : text.chooseFileAction,
+      properties: directory ? ['openDirectory'] : ['openFile', ...(multiple ? ['multiSelections'] : [])],
+      ...(filters.length ? { filters } : {}),
+    })
+    if (selection.canceled || !selection.filePaths?.length) return cancelled()
+    if (directory) return readPickedDirectoryFiles(admitPickedFilePath, selection.filePaths[0], filters)
+    if (!multiple && selection.filePaths.length > 1) throw new Error('Only one file may be selected')
+    if (selection.filePaths.length > PICK_FILES_MAX_COUNT) {
+      throw Object.assign(new Error('Too many files selected'), { code: 'IMPORT_COUNT_LIMIT' })
+    }
+    const files = []
+    let remaining = PICK_FILES_MAX_TOTAL_BYTES
+    for (const selected of selection.filePaths) {
+      const read = await readPickedGenericFile(admitPickedFilePath, selected, remaining)
+      remaining -= read.bytes.byteLength
+      files.push(read)
+    }
+    return { status: 'ok', files }
+  })
+}

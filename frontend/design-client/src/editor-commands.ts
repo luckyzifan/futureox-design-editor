@@ -77,7 +77,7 @@ import { requestImageAssistant } from './design-ai/image-assistant-session'
 import { desktopBridge } from './desktop'
 import { assertClipboardSize as assertSize, CLIPBOARD_TEXT_PREFIX as TEXT_PREFIX, readEditorClipboard as readClipboard, writeWebGraphClipboard } from './clipboard-adapter'
 import { internalPageIds, pageDivider } from './fig-document'
-import { commitPendingEdits } from './pending-edits'
+import { commitPendingEdits, pendingEditOwnsTarget } from './pending-edits'
 import { refreshSketchData } from './sketch-data'
 import { requestQuadTransform } from './quad-transform-session'
 import { canvasText } from './canvas-interface-messages'
@@ -107,22 +107,27 @@ import { editSketchPrototype, isSketchPrototypeEdit, sketchPrototypeEditIds, typ
 import { editSketchStack, isSketchStackCommand, sketchStackCommandIds, type SketchStackCommand } from './sketch-stack-commands'
 import { fitSelectedBounds, fitSelectionWithHandles, fitSketchTopLevelFrameBounds, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { animateCanvasCamera } from './canvas-camera-animation'
+export { cancelCanvasCameraAnimation } from './canvas-camera-animation'
 import { recordSketchCanvasPosition, takeSketchCanvasPosition } from './sketch-zoom-back'
 import { jumpFrame, stepSketchFrame, jumpPage, jumpToNode, selectedTopLevelFrameBounds } from './canvas-navigation'
 import { togglePrototypeTab } from './prototype-chrome'
-import { allParents, around, apply, bounds, boxPoints, inverse, multiply, unionBounds, worldMatrix, type SceneEntry } from './geometry'
+import { allParents, around, apply, bounds, boxPoints, hiddenActiveMaskSelectionEntry, intersectBounds, inverse, multiply, scene, unionBounds, worldMatrix, type SceneEntry } from './geometry'
 import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
 import { selectionHandles } from './selection-handles'
 import { SELECTION_HANDLE_PX } from './selection-blue'
 import { selectionChromeChipWidth } from './canvas-measurements'
 import { selectionSizeLabel } from './selection-size-label'
-import { selectionParentBounds } from './canvas-view'
-import { selectionPivotWorld } from './selection-pivot'
+import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
+import { selectionPivotWorld, selectionRotationCenterWorld } from './selection-pivot'
 import { sketchAutoPin } from './sketch-auto-pin'
 import { syncSketchUnpinnedAxes } from './layout-constraints'
 import { swapSelectionPaints, toggleSketchPaintVisibility } from './sketch-paint-commands'
 import { canFitFrameContents, editableFrameCrop, frameCropPatches } from './selection-properties'
 import { interfacePreference, type UiMode } from './interface-preference'
+import { figmaDevMode } from './figma-dev-mode'
+import { isActiveSiblingMask } from './mask-crop'
+import { hasSketchSmartLayout } from './page-edit-scope'
+import { SKETCH_RULER_SIZE } from './sketch-layout-metrics'
 import { interactivePath } from './selection-hierarchy'
 import { applySelectionUnwrap, applySelectionWrap, configureSelectionWrapper, prepareSelectionUnwrap, prepareSelectionWrap } from './commands/selection-command'
 import {querySelection,type SelectionQuery} from './selection-queries'
@@ -291,6 +296,7 @@ function nodeWorldBox(editor: Editor, id: string, parents = allParents(editor.st
   const node = editor.state.doc.nodes[id]
   if (!node || !node.visible) return
   const matrix = worldMatrix(editor.state.doc, id, parents)
+  if (node.kind === 'group') return bounds(boxPoints(fitSelectionLocalBounds(editor.state.doc, id)).map(point => apply(matrix, point)))
   return bounds([{ x: 0, y: 0 }, { x: node.width, y: 0 }, { x: 0, y: node.height }, { x: node.width, y: node.height }].map(point => apply(matrix, point)))
 }
 /** World bounds of the selection. Scene entries are the usual source. A box
@@ -305,7 +311,15 @@ export function selectionCameraBox(editor: Editor): Bounds | undefined {
   if (!ids.length) return
   const selected = new Set(ids)
   const entries = editor.entries().filter(entry => selected.has(entry.id))
-  const sceneBox = entries.length ? unionBounds(entries.map(entry => entry.bounds)) : undefined
+  if (entries.length < selected.size) {
+    const found = new Set(entries.map(entry => entry.id))
+    for (const id of ids) {
+      if (found.has(id)) continue
+      const entry = hiddenActiveMaskSelectionEntry(editor.state.doc, editor.state.page, id, parents)
+      if (entry) { entries.push(entry); found.add(id) }
+    }
+  }
+  const sceneBox = entries.length ? unionBounds(entries.map(entry => entryFitBounds(editor.state.doc, entry))) : undefined
   const directBoxes = ids.flatMap(id => {
     const box = nodeWorldBox(editor, id, parents)
     return box ? [box] : []
@@ -349,12 +363,51 @@ function sketchToolbarInset(mode: UiMode) {
   if (!canvas || !header) return 0
   return Math.max(0, header.getBoundingClientRect().bottom - canvas.getBoundingClientRect().top)
 }
+/** A mask group's visible region is clipped to its active sibling mask.
+ * Scene/group bounds intentionally retain clipped-away overflow for hit tests,
+ * so camera fitting intersects the clipped siblings instead. */
+function maskedGroupVisibleLocalBounds(doc: DesignDocument, id: string): Bounds | null {
+  const node = doc.nodes[id]
+  if (!node || node.kind !== 'group' || node.booleanOperation || hasSketchSmartLayout(doc, node)) return null
+  let mask: Bounds | undefined, result: Bounds | undefined, hasMask = false
+  for (const childId of node.children) {
+    const child = doc.nodes[childId]
+    if (!child) continue
+    if (isActiveSiblingMask(child)) {
+      mask = bounds(boxPoints(selectionLocalBounds(doc, child.id)).map(point => apply(child.transform, point)))
+      hasMask = true
+      if (child.visible) result = result ? unionBounds([result, mask]) : mask
+      continue
+    }
+    if (child.maskChain === 'break') mask = undefined
+    if (!child.visible) continue
+    let box: Bounds | null = bounds(boxPoints(selectionLocalBounds(doc, child.id)).map(point => apply(child.transform, point)))
+    if (mask) box = intersectBounds(box, mask)
+    if (box) result = result ? unionBounds([result, box]) : box
+  }
+  return hasMask && result ? result : null
+}
+
+function fitSelectionLocalBounds(doc: DesignDocument, id: string): Bounds {
+  return maskedGroupVisibleLocalBounds(doc, id) ?? selectionLocalBounds(doc, id)
+}
+
+function entryFitBounds(doc: DesignDocument, entry: SceneEntry): Bounds {
+  const local = maskedGroupVisibleLocalBounds(doc, entry.id)
+  return local ? bounds(boxPoints(local).map(point => apply(entry.matrix, point))) : entry.bounds
+}
+
 function fitSelectionCorners(doc: DesignDocument, selected: readonly SceneEntry[]) {
   const spatial = selected.some(entry => [entry.id, ...entry.ancestors].some(id =>
     doc.nodes[id]?.spatial?.pose?.visible || doc.nodes[id]?.spatial?.preserve3d))
-  const oriented = spatial ? null : selected.length === 1
-    ? selectionMemberCorners(doc, selected[0].id, selected[0].matrix)
-    : sharedRotationFrame(selectionOutlineMembers(doc, selected))?.corners
+  let oriented: Point[] | null = null
+  if (!spatial && selected.length === 1) {
+    const entry = selected[0], local = fitSelectionLocalBounds(doc, entry.id)
+    oriented = entry.matrix.every(Number.isFinite) && [local.x, local.y, local.width, local.height].every(Number.isFinite)
+      ? boxPoints(local).map(point => apply(entry.matrix, point)) : null
+  } else if (!spatial) {
+    oriented = sharedRotationFrame(selectionOutlineMembers(doc, selected))?.corners ?? null
+  }
   return oriented ?? boxPoints(unionBounds(selected.map(entry => entry.bounds)))
 }
 function fitFigmaEditorCamera(editor: Editor, box: Bounds, size: { width: number; height: number }, selected: readonly SceneEntry[]) {
@@ -396,8 +449,9 @@ function fitSketchEditorSelection(editor: Editor, box: Bounds, size: { width: nu
   const rect = canvas?.getBoundingClientRect()
   if (!canvas || !window || !rect?.width || !rect.height) return view
 
-  const x = Math.max(0, -rect.left)
-  const y = Math.max(0, -rect.top, toolbarInset)
+  const ruler = editor.state.rulers ? SKETCH_RULER_SIZE : 0
+  const x = Math.max(0, -rect.left) + ruler
+  const y = Math.max(0, -rect.top, toolbarInset + ruler)
   const vertical = canvas.querySelector('.canvas-scrollbar.vertical')?.getBoundingClientRect()
   const horizontal = canvas.querySelector('.canvas-scrollbar.horizontal')?.getBoundingClientRect()
   const right = Math.min(size.width, window.innerWidth - rect.left, vertical?.width ? vertical.left - rect.left : Infinity)
@@ -433,10 +487,21 @@ function fitSketchEditorSelection(editor: Editor, box: Bounds, size: { width: nu
 
 export function fitEditorCamera(editor: Editor, size: { width: number; height: number }, onlySelection: boolean, uiMode: UiMode, animate = false) {
   const selected = new Set(editor.state.selection)
-  const scene = editor.entries()
-  const entries = scene.filter(entry => onlySelection ? selected.has(entry.id) : entry.depth === 0)
+  const sceneEntries = editor.entries()
+  const visibleSelection = onlySelection ? scene(editor.state.doc, editor.state.page, undefined, true).filter(entry => selected.has(entry.id)) : []
+  const entries = onlySelection ? visibleSelection : sceneEntries.filter(entry => entry.depth === 0)
+  if (onlySelection) {
+    const found = new Set(entries.map(entry => entry.id))
+    for (const id of selected) {
+      if (found.has(id)) continue
+      const entry = hiddenActiveMaskSelectionEntry(editor.state.doc, editor.state.page, id)
+      if (entry) { entries.push(entry); found.add(id) }
+    }
+  }
   if (!entries.length) return
-  const box = unionBounds(entries.map(entry => entry.bounds))
+  const box = onlySelection
+    ? unionBounds(entries.map(entry => entryFitBounds(editor.state.doc, entry)))
+    : unionBounds(entries.map(entry => entry.bounds))
   const apply = (target: CanvasCamera) => {
     if (onlySelection) {
       // A tiny backdrop can sample far outside its geometry. Keep its three-radius
@@ -459,7 +524,7 @@ export function fitEditorCamera(editor: Editor, size: { width: number; height: n
     editor.setViewFromCommand(target)
   }
   if (uiMode === 'figma') {
-    apply(fitFigmaEditorCamera(editor, box, size, onlySelection ? entries : scene.filter(entry => selected.has(entry.id))))
+    apply(fitFigmaEditorCamera(editor, box, size, onlySelection ? entries : []))
     return
   }
   const inset = sketchToolbarInset(uiMode)
@@ -533,7 +598,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   const action = beginEditorAction(editor, category, options.actionSource ?? ActionSource.unknown, editorCommands.indexOf(command) + 1)
   try {
   const active = typeof document === 'undefined' ? null : document.activeElement
-  const editable = editableOwnsKeyboard(active)
+  const numericHistory = (command === 'undo' || command === 'redo') && active?.hasAttribute?.('data-document-number') &&
+    !pendingEditOwnsTarget(editor, active) && !modalOwnsKeyboard(active)
+  const editable = !numericHistory && editableOwnsKeyboard(active)
   if (editable && !modalOwnsKeyboard(active) && command === 'paste-as-rich-text') {
     const beforeDoc = editor.state.doc, beforePage = editor.state.page, beforeGeneration = editor.sessionGeneration
     const beforeSelection = editor.state.selection.join('\n')
@@ -656,6 +723,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'toggle-show-slices') {
+    if (interfacePreference.getSnapshot().uiMode !== 'figma') return
     const preferences = interfacePreference.getSnapshot()
     if (!editor.interactionActive && !editor.state.busy) {
       const next = !preferences.figmaShowSlices
@@ -667,6 +735,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'toggle-frame-outlines') {
+    if (interfacePreference.getSnapshot().uiMode !== 'figma') return
     const preferences = interfacePreference.getSnapshot()
     if (!editor.interactionActive && !editor.state.busy) {
       const next = !preferences.figmaFrameOutlines
@@ -678,6 +747,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'toggle-keep-tool-selected') {
+    if (interfacePreference.getSnapshot().uiMode !== 'figma') return
     const preferences = interfacePreference.getSnapshot()
     if (!editor.interactionActive && !editor.state.busy) {
       const next = !preferences.figmaKeepToolSelected
@@ -689,6 +759,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'toggle-right-click-pan') {
+    if (interfacePreference.getSnapshot().uiMode !== 'figma') return
     const preferences = interfacePreference.getSnapshot()
     if (!editor.interactionActive && !editor.state.busy) {
       const next = !preferences.figmaRightClickDragToPan
@@ -833,6 +904,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   }
   if (typeof command === 'string' && command.startsWith('set-tool-')) {
     const tool = toolForCommand(command)
+    if (tool && (editor.readOnly || interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode()) &&
+        !['select', 'hand', 'zoom', 'comments', 'annotate'].includes(tool)) {
+      action.result(ActionOutcome.blocked, ActionReason.wrongOwner)
+      return
+    }
     if (tool) {
       if (tool === 'marquee' && interfacePreference.getSnapshot().uiMode !== 'sketch') {
         action.result(ActionOutcome.unsupported, ActionReason.unsupported)
@@ -1352,6 +1428,13 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           })()
         editor.paste(false, point, false)
         return
+      }
+      if (command === 'paste' && interfacePreference.getSnapshot().uiMode === 'figma') {
+        const host = typeof document === 'undefined' ? null : document.querySelector('[data-testid=canvas]')
+        if (editor.pasteAtViewportCenterIfOffscreen({ width: host?.clientWidth || 800, height: host?.clientHeight || 600 })) {
+          if (importedWarnings?.length && editor.state.version !== versionBeforePaste) reportImportWarnings(editor, importedWarnings, importedDroppedOccurrences)
+          return
+        }
       }
       if(command==='paste' || command==='paste-to-replace') editor.pasteToSelection(command==='paste-to-replace')
       else if (command === 'paste-in-place' && interfacePreference.getSnapshot().uiMode === 'sketch') editor.pasteToSelection(false, true)
@@ -2414,6 +2497,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             delete nextSizing.heightRatio
           }
           target.sizing = nextSizing
+          if (axis === 'width' && target.kind === 'text') applyWholeTextStyle(target, { wrap: nextSizing.width !== 'hug' })
         }, axis === 'width' ? '修改宽度模式' : '修改高度模式')
         break
       }
@@ -2493,7 +2577,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const box = editor.selectionBounds()
         if (!box) break
         // A custom rotation origin owns every rotation of the current selection.
-        const center = selectionPivotWorld(editor) ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        const center = selectionPivotWorld(editor) ?? selectionRotationCenterWorld(editor) ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
         const matrix: DesignNode['transform'] = command === 'rotate-180'
           ? [-1, 0, 0, -1, 0, 0]
           : command === 'rotate-90-right'
@@ -2508,6 +2592,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         setSelectionFillRule(editor, command === 'fill-rule-evenodd' ? 'evenodd' : 'nonzero')
         break
       case 'sketch-add-fade': {
+        if (interfacePreference.getSnapshot().uiMode !== 'sketch') break
         const ids = editor.state.selection.filter(id => editor.state.doc.nodes[id])
         if (!ids.length || lockedSelectionIds(editor).length) break
         editor.updateProperties(ids, (target, draft) => {

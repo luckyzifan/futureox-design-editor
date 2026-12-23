@@ -384,6 +384,7 @@ impl Builder {
                     .encode(bytes)
                     .into(),
                 index: 0,
+                style: None,
             },
         );
         self.helvetica_loaded = true;
@@ -447,6 +448,7 @@ impl Builder {
                 );
                 let resource = FontResource {
                     family,
+                    style: None,
                     postscript,
                     data: base64::engine::general_purpose::STANDARD.encode(raw).into(),
                     index: 0,

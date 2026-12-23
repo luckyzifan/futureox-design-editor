@@ -631,7 +631,10 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     setExportingKey(row.key)
     setExportStatus(null)
     try {
-      const [{ exportImage, filename }, { formatLayerExportStem, layerPresetTarget, readSketchExportAffixMode, SKETCH_EPS_REASON }, { layerExportEncoder }] =
+      const [{ exportImage, filename, layerExportTarget, rasterExportBounds }, {
+        fitSketchExport, formatLayerExportStem, layerExportColorOutput, readLayerExportOptions,
+        readSketchExportAffixMode, readSketchExportSize, SKETCH_EPS_REASON, sketchExportScale,
+      }, { layerExportEncoder, layerExportNamingSetting }] =
         await Promise.all([
           import('./export'),
           import('./export-metadata'),
@@ -639,11 +642,26 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         ])
       const encoder = layerExportEncoder(row.setting.format, true)
       if (encoder === 'eps') throw new Error(SKETCH_EPS_REASON)
-      const target = layerPresetTarget(document, row.layer, row.setting, true)
-      const scale = encoder === 'svg' || encoder === 'pdf-vector' ? 1 : (row.setting.scale > 0 ? row.setting.scale : 1)
-      const asset = await exportImage(document, page, encoder, scale, undefined, undefined, target)
+      const isVector = encoder === 'svg' || encoder === 'pdf-vector'
+      const rowOptions = readLayerExportOptions(document, row.layer, row.settingIndex)
+      const presetTarget = layerExportTarget(document, page, row.layer, row.settingIndex, true)
+      const size = readSketchExportSize(document, row.layer, row.settingIndex)
+      const bounds = rasterExportBounds(document, page, presetTarget, encoder)
+      const scale = isVector ? 1 : sketchExportScale(size, bounds)
+      if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
+      const target = isVector ? presetTarget : fitSketchExport(presetTarget, size, 64_000_000)
+      const encoding = rowOptions.colorProfile === 'DISPLAY_P3' ? 'display-p3'
+        : rowOptions.colorProfile === 'SRGB' ? 'srgb' : ''
+      const colorOutput = layerExportColorOutput(document, row.layer.id, encoding)
+      const runOptions = {
+        jpegQuality: encoder === 'jpeg' ? rowOptions.jpegQuality : undefined,
+        svgIncludeId: encoder === 'svg' ? rowOptions.svgIncludeId : undefined,
+        svgOutlineText: encoder === 'svg' ? rowOptions.svgOutlineText : undefined,
+        svgSimplifyStroke: encoder === 'svg' ? rowOptions.svgSimplifyStroke : undefined,
+      }
+      const asset = await exportImage(document, page, encoder, scale, colorOutput, undefined, target, runOptions)
       const affixMode = readSketchExportAffixMode(document, row.layer, row.settingIndex)
-      const naming = encoder === 'svg' || encoder === 'pdf-vector' ? { ...row.setting, scale: 1 } : row.setting
+      const naming = layerExportNamingSetting(row.setting, size, true, encoder, affixMode)
       const ext = row.setting.format === 'jpeg' ? 'jpg' : row.setting.format === 'pdf-vector' ? 'pdf' : row.setting.format
       const outName = ensureExportExtension(filename(formatLayerExportStem(row.layer.name, naming, affixMode)), ext)
       const saved = await saveSingleExport(outName, asset.blob, en ? 'en' : 'zh-CN')

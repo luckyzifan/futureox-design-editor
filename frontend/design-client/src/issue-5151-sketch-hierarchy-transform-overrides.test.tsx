@@ -84,9 +84,11 @@ async function render(root: Root, element: React.ReactElement) {
   await act(async () => { root.render(element) })
 }
 
-function setSelect(select: HTMLSelectElement, value: string) {
-  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, value)
-  select.dispatchEvent(new Event('change', { bubbles: true }))
+async function setSelect(trigger: HTMLElement, value: string) {
+  await act(async () => { trigger.click() })
+  const option = document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${value}"]`)!
+  expect(option).not.toBeNull()
+  await act(async () => { option.click() })
 }
 
 test('#5151.1 Scale K preserves the Sketch Max radius sentinel and clamps ordinary radii', () => {
@@ -283,8 +285,8 @@ test('#5151.3 style override Default removes the override and restores inheritan
   const host = mount(<PendingEditContext.Provider value={editor}><ComponentPanel editor={editor} node={editor.state.doc.nodes[instanceId]} ids={[instanceId]} /></PendingEditContext.Provider>)
   const textChild = childBySource(label.id)
   const bgChild = childBySource(bg.id)
-  const textSelect = host.querySelector<HTMLSelectElement>(`select[aria-label="Text style override ${textChild.name}"]`)!
-  await act(async () => { setSelect(textSelect, 'body') })
+  const textSelect = host.querySelector<HTMLButtonElement>(`button[aria-label="Text style override ${textChild.name}"]`)!
+  await setSelect(textSelect, 'body')
   const textOverride = editor.state.doc.nodes[instanceId].instance!.overrides[textChild.instanceOrigin!.key]
   expect((textOverride.styleRefs as Record<string, string>).textStyle).toBe('body')
   let reopened = editorFor(JSON.parse(JSON.stringify(editor.authoredDocument)))
@@ -293,7 +295,7 @@ test('#5151.3 style override Default removes the override and restores inheritan
   expect(reopenedText.fontSize).toBe(24)
   expect(reopenedText.textStyle?.weight).toBe(700)
 
-  await act(async () => { setSelect(textSelect, '') })
+  await setSelect(textSelect, '')
   const cleared = editor.state.doc.nodes[instanceId].instance!.overrides[textChild.instanceOrigin!.key]
   expect(cleared?.styleRefs).toBeUndefined()
   reopened = editorFor(JSON.parse(JSON.stringify(editor.authoredDocument)))
@@ -302,8 +304,8 @@ test('#5151.3 style override Default removes the override and restores inheritan
   expect(reopenedText.fontSize).toBe(16)
   expect(reopenedText.textStyle?.weight).toBe(400)
 
-  const layerSelect = host.querySelector<HTMLSelectElement>(`select[aria-label="Layer style override ${bgChild.name}"]`)!
-  await act(async () => { setSelect(layerSelect, 'fancy') })
+  const layerSelect = host.querySelector<HTMLButtonElement>(`button[aria-label="Layer style override ${bgChild.name}"]`)!
+  await setSelect(layerSelect, 'fancy')
   const layerOverride = editor.state.doc.nodes[instanceId].instance!.overrides[bgChild.instanceOrigin!.key]
   expect((layerOverride.styleRefs as Record<string, string>).fills).toBe('fancy')
   expect((layerOverride.sketchFade as { enabled?: boolean } | null)?.enabled).toBe(true)
@@ -313,7 +315,7 @@ test('#5151.3 style override Default removes the override and restores inheritan
   expect(reopenedBg.radii).toEqual([4, 8, 12, 16])
   expect(reopenedBg.sketchFade?.enabled).toBe(true)
 
-  await act(async () => { setSelect(layerSelect, '') })
+  await setSelect(layerSelect, '')
   const resetLayer = editor.state.doc.nodes[instanceId].instance!.overrides[bgChild.instanceOrigin!.key]
   expect(resetLayer?.styleRefs).toBeUndefined()
   expect(resetLayer?.sketchFade).toBeUndefined()
@@ -350,11 +352,11 @@ test('#5151.3 color variable Default removes the override and restores inherited
   expect(child().fills[0].color).toBe('#112233')
   editor.select([instanceId])
   const host = mount(<PendingEditContext.Provider value={editor}><ComponentPanel editor={editor} node={editor.state.doc.nodes[instanceId]} ids={[instanceId]} /></PendingEditContext.Provider>)
-  const select = host.querySelector<HTMLSelectElement>(`select[aria-label="Color variable override ${child().name}"]`)!
-  await act(async () => { setSelect(select, 'altVar') })
+  const select = host.querySelector<HTMLButtonElement>(`button[aria-label="Color variable override ${child().name}"]`)!
+  await setSelect(select, 'altVar')
   expect(child().fills[0].color).toBe('#445566')
   expect(editor.state.doc.nodes[instanceId].instance!.overrides[child().instanceOrigin!.key].bindings).toEqual({ 'fills.0.color': 'altVar' })
-  await act(async () => { setSelect(select, '') })
+  await setSelect(select, '')
   expect(editor.state.doc.nodes[instanceId].instance!.overrides[child().instanceOrigin!.key]).toBeUndefined()
   expect(child().fills[0].color).toBe('#112233')
 })

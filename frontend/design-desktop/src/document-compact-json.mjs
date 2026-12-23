@@ -172,12 +172,12 @@ function isDefaultOmission(mode, key, value, holder) {
       if (key === 'minWidth' || key === 'minHeight') return value === 0.01
       if (key === 'maxWidth' || key === 'maxHeight') return value === 1e7
       if (key === 'absolute') return value === false
-      if (key === 'alignSelf' || key === 'justifySelf') return value === null
+      if (key === 'alignSelf') return value === null
       if (key === 'columnSpan' || key === 'rowSpan') return value === 1
       return false
     case 'layout':
       if (key === 'padding') return Array.isArray(value) && value.length === 4 && value.every(entry => entry === 16)
-      if (key === 'wrap' || key === 'fillRows' || key === 'reverseFlow' || key === 'bordersAffectLayout') return value === false
+      if (key === 'wrap' || key === 'fillRows') return value === false
       if (key === 'justify' || key === 'align') return value === 'start'
       if (key === 'columns') return value === 3
       return false
@@ -188,7 +188,7 @@ function isDefaultOmission(mode, key, value, holder) {
       if (key === 'fallbacks') return Array.isArray(value) && value.length === 0
       if (key === 'weight') return value === 400
       if (key === 'lineHeight') return value === 1.35
-      if (key === 'letterSpacing' || key === 'paragraphSpacing' || key === 'paragraphIndent') return value === 0
+      if (key === 'letterSpacing') return value === 0
       if (key === 'wrap') return value === false
       if (key === 'align') return value === 'start'
       if (key === 'direction') return value === 'auto'
@@ -210,9 +210,8 @@ function isDefaultOmission(mode, key, value, holder) {
     case 'fontSource':
       return key === 'runs' && isPlainEmptyObject(value)
     case 'nodeMetadataEntry':
-      return key === 'format' && value === 'fig'
     case 'textSourceLayoutEntry':
-      return key === 'format' && value === 'fig' && !!holder && 'signature' in holder
+      return false
     default:
       return false
   }
@@ -220,8 +219,8 @@ function isDefaultOmission(mode, key, value, holder) {
 
 // Host admission always verifies plain data, including toJSON and prototype
 // checks. A second caller argument must never weaken these checks.
-export function serializeDocumentJson(value) {
-  return encode(value, assertPlainHolderValue)
+export function serializeDocumentJson(value, validateSize) {
+  return encode(value, assertPlainHolderValue, undefined, undefined, false, validateSize)
 }
 
 export function serializeEditorDocument(value) {
@@ -241,7 +240,7 @@ export function serializeLayoutDocument(value) {
   return encode(value, undefined, undefined, undefined, true)
 }
 
-function encode(value, validate, initialMode, fig, layout = false) {
+function encode(value, validate, initialMode, fig, layout = false, validateSize) {
   // Only the first call is the synthetic root. Raw metadata may also use an empty key.
   // Pasted FIG text boxes can live in a document without FIG provenance.
   const figSource = fig ?? (value?.designSystem?.sketchContainers?.figDocument?.source === 'figma')
@@ -254,7 +253,11 @@ function encode(value, validate, initialMode, fig, layout = false) {
     if (typeof toJSON === 'function') rootValue = toJSON.call(rootValue, '')
   }
   const mode = initialMode ?? rootCompactMode(rootValue)
-  const json = JSON.stringify(projectValue(rootValue, mode, options, new Set()))
+  const projected = projectValue(rootValue, mode, options, new Set())
+  // Check the compact projection. Valid documents may omit large default
+  // fields, but an out-of-budget projection must never reach V8 stringify.
+  validateSize?.(projected)
+  const json = JSON.stringify(projected)
   if (typeof json !== 'string') throw new TypeError('Design document cannot be serialized as JSON')
   return json
 }
@@ -309,8 +312,7 @@ function projectChild(holder, key, parentMode, options, ancestors) {
     validateRawSubtree(value, options.validate, ancestors)
     return value
   }
-  if ((key !== 'format' || options.figSource) &&
-    isDefaultOmission(parentMode, key, value, holder)) return undefined
+  if (isDefaultOmission(parentMode, key, value, holder)) return undefined
   const childMode = compactChildMode(parentMode, key, value, holder)
   return projectValue(value, childMode, options, ancestors)
 }

@@ -160,7 +160,7 @@ fn materialGlass(p:vec2<f32>)->vec4<f32>{
  let sketch:bool=u(10).w>1.5;
  var shift:f32=0.;
  if(sketch){
-  let center=u(11).zw;
+  let center:vec2<f32>=u(11).zw;
   let rx:f32=addRN(p.x,-center.x);let ry:f32=addRN(p.y,-center.y);
   let rlen:f32=sqrtRN(addRN(mulRN(rx,rx),mulRN(ry,ry)));
   if(rlen>0.){nx=divideRN(-rx,rlen);ny=divideRN(-ry,rlen);}else{nx=0.;ny=0.;}
@@ -194,7 +194,7 @@ fn materialGlass(p:vec2<f32>)->vec4<f32>{
     let phase:f32=addRN(tt,addRN(0.5,-mulRN(f32(ch),0.5)));
     let s:f32=mulRN(shift,addRN(1.,mulRN(phase,disp)));
     let ray:vec4<f32>=materialSample(p,vec2<f32>(mulRN(nx,s),mulRN(ny,s)));
-    val[ch]=ray[ch];val.w=max(val.w,ray.w);
+    val=select(val,vec4<f32>(ray[ch]),vec4<bool>(ch==0u,ch==1u,ch==2u,ch==3u));val.w=max(val.w,ray.w);
    }
    result=addRN4(result,mulRN4(val,vec4<f32>(weight)));
    weights=addRN(weights,weight);

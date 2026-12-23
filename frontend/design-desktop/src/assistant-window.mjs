@@ -124,7 +124,7 @@ function bundled(url) {
     /^\/assets\/[A-Za-z0-9_.-]+\.(js|css|wasm|woff2?|ttf|png|svg)$/.test(pathname)
 }
 
-export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, preload, mime, getWindow }) {
+export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, preload, mime, getWindow, nativeTheme }) {
   let active
   let partition
   function configureSession() {
@@ -231,15 +231,18 @@ export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, p
       active.child.focus()
       return { status: 'ok' }
     }
+    const requestedAppearance = next.appearance ?? next.sketchAppearance ?? next.theme
+    const dark = requestedAppearance === 'dark' || (requestedAppearance !== 'light' && nativeTheme?.shouldUseDarkColors === true)
     const childWindow = new BrowserWindow({
-      width: 430, height: 660, minWidth: 340, minHeight: 420, show: false, autoHideMenuBar: true,
+      width: 430, height: 660, minWidth: 340, minHeight: 420, show: false, frame: false, autoHideMenuBar: true,
       title: next.locale === 'en' ? 'Design assistant' : '设计助手',
-      backgroundColor: '#f5f5f5', webPreferences: {
+      backgroundColor: dark ? '#1e1e1e' : '#f5f5f5', webPreferences: {
         session: configureSession(), preload, sandbox: true, contextIsolation: true, webSecurity: true,
         nodeIntegration: false, webviewTag: false, navigateOnDragDrop: false, devTools: false,
         v8CacheOptions: 'bypassHeatCheck',
       },
     })
+    childWindow.setMenuBarVisibility?.(false)
     const state = { parent: win, child: childWindow, snapshot: next }
     active = state
     const contents = childWindow.webContents

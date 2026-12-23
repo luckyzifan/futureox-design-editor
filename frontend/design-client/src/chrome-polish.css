@@ -222,8 +222,9 @@ body > * *::-webkit-scrollbar-button {
   border-radius: 99px;
   background-clip: padding-box;
 }
-.canvas-scrollbar.horizontal .canvas-scrollbar-thumb { height: 10px; border-radius: 50%; }
-.canvas-scrollbar.vertical .canvas-scrollbar-thumb { width: 10px; border-radius: 50%; }
+.canvas-scrollbar.horizontal .canvas-scrollbar-thumb { height: 10px; }
+.canvas-scrollbar.vertical .canvas-scrollbar-thumb { width: 10px; }
+.canvas-scrollbar-thumb-fill { border-radius: 999px; background: var(--canvas-scrollbar-thumb-color); }
 .canvas-scrollbar:hover,
 .canvas-scrollbar:focus-visible { background: transparent; --canvas-scrollbar-thumb-color: #3c4658d0; }
 .canvas-scrollbar:active { --canvas-scrollbar-thumb-color: #3c4658d0; }
@@ -232,13 +233,24 @@ body > * *::-webkit-scrollbar-button {
 /* Controlled layout-switch entrance (#5258). layout-transition.ts sets
    data-layout-transition only after the complete mode/store/menu/theme switch
    commits, so every surface enters the same final state together. */
+/* A transform here would turn the workspace into the containing block
+   for its viewport-fixed palettes. Separate names restart rapid switches
+   even when the browser coalesces attribute removal and insertion. */
 @keyframes layout-switch-enter {
-  from { opacity: .78; transform: translateY(3px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: .78; }
+  to { opacity: 1; }
+}
+@keyframes layout-switch-enter-sketch {
+  from { opacity: .78; }
+  to { opacity: 1; }
 }
 .editor-shell[data-layout-transition] > :is(.editor-header, nav[data-workspace-tabs], .app-menu-bar, .local-home),
 .editor-shell[data-layout-transition] .editor-workspace > :is(.adaptive-layers-shell, .canvas-workspace, .properties-workspace) {
   animation: layout-switch-enter 180ms var(--workspace-ease, ease-out);
+}
+.editor-shell[data-layout-transition="sketch"] > :is(.editor-header, nav[data-workspace-tabs], .app-menu-bar, .local-home),
+.editor-shell[data-layout-transition="sketch"] .editor-workspace > :is(.adaptive-layers-shell, .canvas-workspace, .properties-workspace) {
+  animation-name: layout-switch-enter-sketch;
 }
 @media (prefers-reduced-motion: reduce) {
   .activity-track i, .canvas-empty, .local-home[aria-busy="true"]::before { animation: none; }

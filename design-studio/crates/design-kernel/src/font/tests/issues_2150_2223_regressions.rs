@@ -801,6 +801,7 @@ fn fallback_style_duplicates_default_and_empty_candidates_stay_stable() {
                 data: encode(&abeezee),
                 index: 0,
                 postscript: Some("ABeeZee-Regular".into()),
+                style: None,
             },
         ),
         (
@@ -810,6 +811,7 @@ fn fallback_style_duplicates_default_and_empty_candidates_stay_stable() {
                 data: encode(&lato),
                 index: 0,
                 postscript: Some("Lato-Regular".into()),
+                style: None,
             },
         ),
     ]);

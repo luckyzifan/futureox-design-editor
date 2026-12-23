@@ -1,4 +1,5 @@
 import { createExportActions } from './app-export-actions'
+import { HostFileInput } from './HostFileInput'
 import { serializeDocumentJson } from './document-compact-json'
 import { webPath } from './web-path'
 import { pageDivider } from './fig-document'
@@ -45,7 +46,7 @@ import { localHomeSource, admitHomeDocumentCommand, type HomeEntry } from './loc
 import { localHomeMetaStore, openDroppedHomeFiles, type HomeDesignFormat } from './local-home-meta'
 import { offerLocalPngDrop } from './plugins/local-png-drop'
 import { interactivePath } from './selection-hierarchy'
-import { documentFromHomeTemplate } from './home-templates'
+import { documentFromTemplate, saveCustomTemplate } from './figma-templates'
 import { loadHomeArtboardPreview } from './home-artboard-preview'
 import { classifyEditorDrop } from './editor-drop'
 import { appendDroppedFiles, dropWorldPoint } from './append-drop-files'
@@ -93,6 +94,7 @@ import { inlinePrototypePreviewChord, pageHasFrame, presentPrototypeChord, proto
 import { resolveInitialFigmaStartNode } from './prototype-preview-layout'
 import { allParents } from './geometry'
 import { shortcutPlatform, toolShortcutLabel, shortcutLabel, shortcutLabels, formatShortcutCombo, resolveShortcut } from './shortcut-profiles'
+import { platformModifierText } from './interface-messages'
 import { useNativeEditorMenu } from './native-editor-menu'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { NativeAutomationDialog } from './AutomationPanelLauncher'
@@ -133,6 +135,8 @@ import { bindExportSelectedRequest } from './export-request'
 import { bindCheckDesignsRequest, type DesignCheckScope, type DesignCheckVisual } from './check-designs-request'
 import { WorkspaceRail, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import { AppMenuBar } from './AppMenuBar'
+import { EditableContextMenuHost } from './EditableContextMenuHost'
+import { savingPreference } from './saving-preferences'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
 import { SketchDesktopPreview } from './SketchDesktopPreview'
 import { loadPrototypePlayer } from './design-tools-loaders'
@@ -283,7 +287,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const figmaDrawState = useFigmaDrawMode()
   const figmaDraw = uiMode === 'figma' && figmaDrawState
   useEffect(() => () => setFigmaDrawMode(false), [])
-  const shortcutContext = useMemo(() => ({ profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw, profileExplicit: shortcutProfileMode !== 'follow-layout' }), [shortcutProfile, shortcutProfileMode, uiMode, figmaDraw])
+  const shortcutContext = useMemo(() => ({ profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw, figmaDev, profileExplicit: shortcutProfileMode !== 'follow-layout' }), [shortcutProfile, shortcutProfileMode, uiMode, figmaDraw, figmaDev])
   const sourceBrowsing = !!source && !source.showLayers
   const tools = useMemo(() => toolItems.map(tool => ({ ...tool, label: localizedToolLabel(tool.id, locale, tool.label), key: toolShortcutLabel(tool.id, shortcutContext) })), [shortcutContext, locale])
   const utilityTools = useMemo(() => utilityToolItems.map(tool => ({ ...tool, label: localizedToolLabel(tool.id, locale, tool.label), key: toolShortcutLabel(tool.id, shortcutContext) })), [shortcutContext, locale])
@@ -402,6 +406,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   // #2696 / #4679: Electron native chrome (titlebar, menus, system dialogs) follows
   // the same Light/Dark/System choice and feeds nativeTheme state back for System mode.
   const nativeAppearance = adaptivePanels.preferences.sketchAppearance
+  useEffect(() => {
+    const setSavingPreferences = desktop?.setSavingPreferences
+    if (!setSavingPreferences) return
+    const sync = () => {
+      const { autosaveIdleMs, recoveryLimit } = savingPreference.getSnapshot()
+      void Promise.resolve(setSavingPreferences({ autosaveIntervalMs: autosaveIdleMs, recoveryLimit })).catch(error => { recordLocalError('desktop', error) })
+    }
+    sync()
+    return savingPreference.subscribe(sync)
+  }, [desktop])
   useEffect(() => {
     if (!desktop?.setAppearance) return
     let cancelled = false
@@ -1264,7 +1278,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [uiMode])
   const sketchPause = uiMode === 'sketch' && ready && !showHome && !sourceBrowsing ? !!s.sketchSmartLayoutPaused : null
   useDesktopInterfaceSync({
-    desktop, editor, uiMode, locale,
+    desktop, editor, uiMode, shortcutProfile, locale,
     sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping,
     sketchCommandBar, sketchFrameOrder, sketchPause, librarySwap, libraryEdit, shortcutOverrides,
     snapPixels: !!s.snapPixels, grid: s.grid, rulers: !!s.rulers, showOverview: !!s.showOverview,
@@ -2009,6 +2023,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setWorkspaceSection,
     setShowLayers,
     setSketchCategory,
+    sketchLayersAction,
   })
   useEffect(() => {
     if (uiMode !== 'sketch') return
@@ -2312,6 +2327,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         void mergeAllWindows()
         return
       }
+      if (name === 'close-tab') { setMenu(false); void desktop?.requestWindowClose?.('tab'); return }
+      if (name === 'close-window') { setMenu(false); void desktop?.requestWindowClose?.('window'); return }
+      if (name === 'quit-app') { setMenu(false); void desktop?.quitApplication?.(); return }
       if (name === 'export-sketch' && source) { if (source.busy || source.locked) editor.notify('无法导出：请先结束当前操作或等待当前任务完成后再试', { key: 'exportBlocked' }); else { setMenu(false); void source.exportFile() } return }
       if (largeDocument || source || menu) {
         if (name === 'export-png' || name === 'export-fig' || name === 'export-sketch')
@@ -2578,7 +2596,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     desktopCommandRef.current = command
     const layout = (e: KeyboardEvent) => {
-      if (!editor.interactionActive && !editor.state.busy && !hasPendingEdits(editor)) applyInterfaceLayoutShortcut(e)
+      if (!editor.state.busy && !hasPendingEdits(editor)) applyInterfaceLayoutShortcut(e, editor)
     }
     const shortcut = (e: KeyboardEvent) => {
       if (largeDocument || source) return
@@ -2587,12 +2605,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         e.preventDefault(); openSettings(); return
       }
       const sketchWorkspace = uiMode === 'sketch' && desktopSession?.supportsWorkspace
-      const sketchExport = sketchWorkspace && e.altKey && e.shiftKey && e.code === 'KeyS' && !e.getModifierState('AltGraph')
       const figmaSaveVersion = uiMode === 'figma' && e.altKey && !e.shiftKey && e.code === 'KeyS' && !e.getModifierState('AltGraph')
-      const key = sketchExport || figmaSaveVersion ? 's' : e.key.toLowerCase()
+      const key = figmaSaveVersion ? 's' : e.key.toLowerCase()
       const propertySave = key === 's' && ownedPropertyPreviewTarget(editor, e.target)
       if (!ready || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat ||
-          (e.altKey && !sketchExport && !figmaSaveVersion) || (shortcutTargetOwnsKeyboard(e.target) && !propertySave)) return
+          (e.altKey && !figmaSaveVersion) || (shortcutTargetOwnsKeyboard(e.target) && !propertySave)) return
       if (shortcutPlatform() === 'mac' ? (!e.metaKey || e.ctrlKey) : (!e.ctrlKey || e.metaKey)) return
       if (key === 's') {
         e.preventDefault()
@@ -2601,7 +2618,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         else saveCurrentDesign()
       } else if (uiMode === 'sketch' && settingsMod && e.code === 'Comma' && e.shiftKey) {
         e.preventDefault(); command('sketch-document-settings')
-      } else if (sketchWorkspace && key === 'o' && (shortcutPlatform() === 'mac' || e.shiftKey)) {
+      } else if (sketchWorkspace && key === 'o' && !e.altKey) {
         e.preventDefault(); command(e.shiftKey ? 'open' : 'sketch-open-workspace')
       } else if (desktopSession && key === 'o' && !e.shiftKey) {
         e.preventDefault(); command('open')
@@ -3079,6 +3096,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (source?.busy) source.cancel()
     settleOpening(openingActivity.token, 'failed')
   }, [openingActivity, fileImports, source, settleOpening])
+  const [hostFileDialogOpen, setHostFileDialogOpen] = useState(false)
+  useEffect(() => {
+    if (!desktop?.onFileDialogState) { setHostFileDialogOpen(false); return }
+    const unsubscribe = desktop.onFileDialogState(state => setHostFileDialogOpen(Boolean(state.active)))
+    return () => { unsubscribe(); setHostFileDialogOpen(false) }
+  }, [desktop])
+  const hostFileDialogBackdrop = hostFileDialogOpen ? (
+    <div className="feature-backdrop host-file-dialog-backdrop" role="dialog" aria-modal="true"
+      aria-label={locale === 'en' ? 'File dialog' : '文件对话框'}
+      onPointerDown={e => { e.preventDefault(); e.stopPropagation() }}
+      onClick={e => { e.preventDefault(); e.stopPropagation() }} />
+  ) : null
   const openingOverlay = <DocumentOpening activity={openingActivity} english={locale === 'en'} onCancel={cancelOpeningOverlay} />
   const showFileActivity = !openingActivity && !source?.onOpeningStatus && !showHome && !source?.openingPreview &&
     (!ready || switching || (transitionBlocksInput && !desktopPrompt && !desktopStatus.managedOpening))
@@ -3117,7 +3146,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const saveStatusHelp = source || desktopSession
     ? translateProfessional(
         saveStatusDetail || (desktopStatus.sourceName
-          ? `${translateProfessional('源文件', locale)}：${desktopStatus.sourceName} · ${translateProfessional('⌘S 写回该文件；编辑自动保存到工作副本', locale)}`
+          ? `${translateProfessional('源文件', locale)}：${desktopStatus.sourceName} · ${platformModifierText('⌘S', shortcutPlatform())} ${translateProfessional('写回该文件；编辑自动保存到工作副本', locale)}`
           : saveStatusPristine && desktopSession?.supportsWorkspace
             ? '编辑后将自动保存到本机文档库'
             : '编辑自动保存到独立工作副本，原文件保持不变'),
@@ -3146,6 +3175,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (showHome || source) return 0
     return unmatchedEditableSourceFontUsage(s.doc).length
   }, [showHome, source, s.doc])
+  // A large source workspace still owns the parent document's leave
+  // handshake. Keep its confirmation reachable while the main shell is hidden.
+  const leaveDialog = desktopPrompt && <DesktopLeaveDialog name={desktopPrompt.targetName ?? s.doc.name} reason={desktopPrompt.reason} targetRevision={desktopPrompt.targetRevision} onDecision={(decision) => {
+        desktopPrompt.resolve(decision)
+        setDesktopPrompt(null)
+      }} />
   if (largeDocument && desktop?.largeDocument) return <><ErrorBoundary variant="panel" label="大文档工作区" onClose={() => { closeOrphanLargeResult(largeDocument.initialResult); setLargeDocument(null) }}><Suspense fallback={null}><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
     onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
     outerOpeningOverlayActive={documentOpeningSuppressesCanvasLoading(openingActivity)}
@@ -3166,7 +3201,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const allow=!!desktopSession?.closeReady
       const response=await desktop.respondToClose({allow,requestId})
       if(!allow||!response.accepted)desktopSession?.cancelClose()
-    }}/></Suspense></ErrorBoundary>{openingOverlay}</>
+    }}/></Suspense></ErrorBoundary>{hostFileDialogBackdrop}{openingOverlay}{leaveDialog}</>
   const checkVisual = showDesignCheck && designCheckVisual?.base === s.doc ? designCheckVisual : undefined
   const agentLauncher = <DesignAgentLauncher editor={editor} desktop={desktop} disabled={!ready || switching || s.busy}
     onImport={(file, mode) => void importDesignFile(file, mode)} />
@@ -3404,12 +3439,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     </button>}
   </>
   return (<>
-    <input ref={placeVideoInput} type="file" hidden multiple data-testid="place-video-input"
+    <HostFileInput ref={placeVideoInput} hidden multiple data-testid="place-video-input"
       accept={LOCAL_VIDEO_ACCEPT}
       aria-label={english ? 'Place video' : '置入视频'}
-      onChange={event => {
-        const chosen = [...(event.currentTarget.files ?? [])]
-        event.currentTarget.value = ''
+      onFiles={chosen => {
         if (chosen.length) void placeVideoFiles(chosen)
       }} />
     <div
@@ -3571,7 +3604,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
         onNew={() => openWebDesign(() => createNewDocument(newBlankDocument()))}
         onNewSpecification={uiMode === 'figma' && !source && !largeDocument ? openNewSpecification : undefined}
-        onCreateTemplate={(id) => openWebDesign(() => createNewDocument(documentFromHomeTemplate(id, interfacePreference.getSnapshot().locale)))}
+        onCreateTemplate={(id) => openWebDesign(() => createNewDocument(documentFromTemplate(id, interfacePreference.getSnapshot().locale)))}
+        onSaveTemplate={async name => {
+          try {
+            saveCustomTemplate(s.doc, name, interfacePreference.getSnapshot().locale)
+            return true
+          } catch (error) {
+            editor.notify(error instanceof Error ? error.message : String(error))
+            return false
+          }
+        }}
         libraries={Object.entries(s.doc.designSystem?.libraries ?? {}).flatMap(([id, library]) => typeof library?.name === 'string' ? [{ id, name: library.name }] : [])}
         onOpenLibrary={desktopSession?.supportsWorkspace ? id => libraryWorkspace.openLibrary(id) : undefined}
         onManageLibraries={() => { resumeEditor(); openLibraries() }}
@@ -3800,7 +3842,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                   else void switchDocument({ ...structuredClone(s.doc), id: uid(), name: duplicateName(s.doc.name, locale === 'en' ? 'en' : 'zh-CN') }, undefined, false)
                 }}>
                   <Plus size={15} />{source ? menuText.exportFull : menuText.exportCopy}
-                  {desktopSession?.supportsWorkspace && !source && <kbd>{formatShortcutCombo(uiMode === 'sketch' ? 'Mod+Alt+Shift+S' : 'Mod+Shift+S', shortcutContext.platform)}</kbd>}
+                  {desktopSession?.supportsWorkspace && !source && uiMode === 'figma' && <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>}
                 </button>
                 <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void triggerImportFile('open') }}><FolderOpen size={15} />{menuText.importFormats}</button>
                 <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void dispatchEditorCommand(editor, 'place-image') }}><ImagePlus size={15} />{menuText.placeImage}<kbd>{formatShortcutCombo('Mod+Shift+K', shortcutContext.platform)}</kbd></button>
@@ -3827,14 +3869,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               </> : fileActions
             })()}
       </WorkspaceFileMenu>}
-      <input
+      <HostFileInput
         ref={file}
-        type="file"
         accept={`.fd,.json,.svg,.svgz,.fig,.jam,.deck,.sketch,.pdf,${RASTER_FILE_ACCEPT}`}
         hidden
-        onChange={async (e) => {
-          const f = e.currentTarget.files?.[0]
-          e.currentTarget.value = ''
+        onFiles={async (files) => {
+          const f = files[0]
           if (!f) return
           if (/\.fd$/i.test(f.name) && importMode.current === 'open' && desktopSession && desktop?.openPickedFile) {
             setHomeImportError('')
@@ -3868,10 +3908,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           } else await importDesignFile(f, importMode.current)
         }}
       />
-      {desktopPrompt && <DesktopLeaveDialog name={desktopPrompt.targetName ?? s.doc.name} reason={desktopPrompt.reason} targetRevision={desktopPrompt.targetRevision} onDecision={(decision) => {
-        desktopPrompt.resolve(decision)
-        setDesktopPrompt(null)
-      }} />}
+      {leaveDialog}
       {!desktopPrompt && (desktopStatus.fileReadonly || desktopStatus.externalChange || (desktopStatus.workspaceObserver && !desktopStatus.fileReadonly) || desktopStatus.sourceChanged || (desktopStatus.conflict && !desktopStatus.externalChange)) && (
         <div className="desktop-conflict-stack" data-testid="desktop-conflict-stack">
           {desktopStatus.fileReadonly && <div className="desktop-conflict" role="status" data-testid="file-readonly-banner">
@@ -4124,10 +4161,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             onClose: returnFromVariables }}
           fallback={<div className="variables-workspace"><p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p></div>} />}
       </main>
-      <input ref={placeImageInput} type="file" accept={RASTER_FILE_ACCEPT} multiple hidden data-testid="place-image-input"
-        onChange={e => {
-          const files = [...(e.currentTarget.files || [])]
-          e.currentTarget.value = ''
+      <HostFileInput ref={placeImageInput} accept={RASTER_FILE_ACCEPT} multiple hidden data-testid="place-image-input"
+        onFiles={files => {
           if (files.length) void queuePlacedImageFiles(files)
         }} />
       <BatchRenameDialog editor={editor} />
@@ -4252,12 +4287,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>
       )}
       {showAutomation && desktop?.automation && !source && !largeDocument && <NativeAutomationDialog editor={editor} desktop={desktop} onDismiss={()=>setShowAutomation(false)} onHistory={()=>setShowHistory(true)} />}
+      <EditableContextMenuHost />
       <AppStatusFooter editor={editor} uiMode={uiMode} locale={locale} figmaScreenReader={figmaScreenReader} />
       {exportAsset && (
         <ExportAssetPreviewModal asset={exportAsset} locale={locale} onClose={() => exports.close()} />
       )}
 
     </div>
+    {hostFileDialogBackdrop}
     {openingOverlay}
   </>)
 }

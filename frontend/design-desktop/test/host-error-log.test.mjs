@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
@@ -187,4 +187,34 @@ test('plugin storage purge failures are reported with fixed warning vocabulary a
     { time: 100, severity: 'warn', operation: 'plugin-storage-purge', suppressed: 0 },
     { time: 5100, severity: 'warn', operation: 'plugin-storage-purge', suppressed: 1 },
   ] })
+})
+
+
+test('pre-existing non-owner-only directory is tightened and transient write failures recover (#5436)', { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t)
+  await mkdir(f.directory, { mode: 0o755 })
+  await chmod(f.directory, 0o755)
+  const report = createHostErrorReporter({ ...f, enabled: true, now: () => 500 })
+  report('window-state-save')
+  assert.equal((await stat(f.directory)).mode & 0o777, 0o700)
+  assert.equal((await stat(f.log)).mode & 0o777, 0o600)
+  assert.deepEqual(JSON.parse(await readFile(f.log, 'utf8')).entries.map(e => e.operation), ['window-state-save'])
+
+  // A transient directory collision (file where the log dir belongs) must not
+  // permanently silence later reports once the path becomes usable again.
+  const blockedRoot = path.join(f.root, 'transient')
+  const blockedDir = path.join(blockedRoot, 'log')
+  await mkdir(blockedRoot, { mode: 0o700 })
+  await writeFile(blockedDir, 'temporary obstruction')
+  const retry = createHostErrorReporter({ ...f, directory: blockedDir, enabled: true, now: () => 900 })
+  retry('startup')
+  await rm(blockedDir, { force: true })
+  await mkdir(blockedDir, { mode: 0o700 })
+  retry('shutdown')
+  const recovered = JSON.parse(await readFile(path.join(blockedDir, HOST_ERROR_LOG_FILENAME), 'utf8'))
+  assert.deepEqual(recovered.entries.map(e => e.operation), ['startup', 'shutdown'])
+  assert.deepEqual(f.calls.slice(-2).map(c => c[1]), [
+    '[design-desktop] Desktop startup failed',
+    '[design-desktop] Backend termination did not complete within the timeout',
+  ])
 })

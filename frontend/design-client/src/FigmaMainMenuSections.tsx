@@ -1,4 +1,9 @@
+import { useSyncExternalStore } from 'react'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
+import { canvasMenuItems, lockedSelectionIds } from './canvas-menu-model'
+import { selectionCommandAdmission } from './commands/selection-command'
+import { useInterfacePreferences } from './interface-preference'
+import { canReverseSelectionOrder } from './sketch-path-commands'
 import type { Editor } from './engine'
 import type { InterfaceLocale } from './interface-preference'
 import { requestLayerFind } from './layer-find-session'
@@ -9,7 +14,7 @@ type MenuActionCommand = EditorCommand | 'find-and-replace'
 type SectionDef = {
   id: string
   label: { en: string; 'zh-CN': string }
-  items: { command: MenuActionCommand; label: { en: string; 'zh-CN': string }; shortcut?: string }[]
+  items: { command: MenuActionCommand; label: { en: string; 'zh-CN': string }; shortcut?: string; toggle?: boolean }[]
 }
 
 const FIGMA_MENU_SECTIONS: SectionDef[] = [
@@ -29,12 +34,12 @@ const FIGMA_MENU_SECTIONS: SectionDef[] = [
     id: 'view',
     label: { en: 'View', 'zh-CN': '视图' },
     items: [
-      { command: 'toggle-pixel-grid', label: { en: 'Pixel grid', 'zh-CN': '像素网格' }, shortcut: 'toggle-pixel-grid' },
-      { command: 'toggle-layout-grids', label: { en: 'Layout guides', 'zh-CN': '布局网格' }, shortcut: 'toggle-layout-grids' },
-      { command: 'toggle-rulers', label: { en: 'Rulers', 'zh-CN': '标尺' }, shortcut: 'toggle-rulers' },
-      { command: 'toggle-outlines', label: { en: 'Show outlines', 'zh-CN': '显示轮廓' }, shortcut: 'toggle-outlines' },
-      { command: 'toggle-frame-outlines', label: { en: 'Frame outlines', 'zh-CN': '画框轮廓' } },
-      { command: 'toggle-show-slices', label: { en: 'Slices', 'zh-CN': '显示切片' } },
+      { command: 'toggle-pixel-grid', label: { en: 'Pixel grid', 'zh-CN': '像素网格' }, shortcut: 'toggle-pixel-grid', toggle: true },
+      { command: 'toggle-layout-grids', label: { en: 'Layout guides', 'zh-CN': '布局网格' }, shortcut: 'toggle-layout-grids', toggle: true },
+      { command: 'toggle-rulers', label: { en: 'Rulers', 'zh-CN': '标尺' }, shortcut: 'toggle-rulers', toggle: true },
+      { command: 'toggle-outlines', label: { en: 'Show outlines', 'zh-CN': '显示轮廓' }, shortcut: 'toggle-outlines', toggle: true },
+      { command: 'toggle-frame-outlines', label: { en: 'Frame outlines', 'zh-CN': '画框轮廓' }, toggle: true },
+      { command: 'toggle-show-slices', label: { en: 'Slices', 'zh-CN': '显示切片' }, toggle: true },
       { command: 'zoom-100', label: { en: 'Zoom to 100%', 'zh-CN': '缩放到 100%' }, shortcut: 'zoom-100' },
       { command: 'zoom-fit', label: { en: 'Zoom to fit', 'zh-CN': '缩放以适应' }, shortcut: 'zoom-fit' },
       { command: 'zoom-selection', label: { en: 'Zoom to selection', 'zh-CN': '缩放至选区' }, shortcut: 'zoom-selection' },
@@ -112,6 +117,58 @@ export function FigmaMainMenuSections({
   openShortcuts?: () => void
 }) {
   const copy = PREFS_COPY[locale]
+  const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
+  const prefs = useInterfacePreferences()
+  const doc = state.doc
+  const selection = state.selection
+  const nodes = selection.map(id => doc.nodes[id]).filter(Boolean)
+  const page = doc.pages.find(item => item.id === state.page)
+  const blocked = state.busy || editor.interactionActive
+  const mutable = !blocked && nodes.length > 0 && lockedSelectionIds(editor).length === 0
+  const menu = new Map(canvasMenuItems(editor, shortcutContext).map(item => [item.command, item]))
+  const disableFor = (command: MenuActionCommand): boolean => {
+    if (command === 'find-and-replace') return blocked
+    if (command === 'select-all') return blocked || !page?.children.length
+    if (command === 'undo') return blocked || !editor.canUndo
+    if (command === 'redo') return blocked || !editor.canRedo
+    if (command === 'zoom-100' || command === 'zoom-fit') return blocked || (command === 'zoom-fit' && !page?.children.length)
+    if (command === 'zoom-selection') return blocked || selection.length === 0
+    if (command.startsWith('toggle-')) return blocked
+    if (command === 'reverse-order') return blocked || !canReverseSelectionOrder(editor)
+    if (['text-bold', 'text-italic', 'text-underline', 'text-strikethrough', 'text-bullet-list', 'text-numbered-list'].includes(command))
+      return blocked || !mutable || !nodes.some(node => node.kind === 'text')
+    if (command === 'toggle-lock') {
+      const item = menu.get('lock-selection') ?? menu.get('unlock-selection')
+      return !item || !!item.disabled
+    }
+    if (command === 'toggle-visibility') {
+      const item = menu.get('hide-selection') ?? menu.get('show-selection')
+      return !item || !!item.disabled
+    }
+    if (command === 'ungroup') {
+      return !mutable || !selectionCommandAdmission(doc, selection, 'unwrap', editor.parentMap()).ok
+    }
+    if (command === 'auto-layout') {
+      const item = menu.get('auto-layout')
+      if (item) return !!item.disabled
+      return menu.has('remove-auto-layout') ? true : !mutable
+    }
+    if (command === 'group' || command === 'frame-selection') {
+      const item = menu.get(command)
+      return item ? !!item.disabled : !mutable
+    }
+    const item = menu.get(command)
+    return item ? !!item.disabled : true
+  }
+  const checkedFor = (command: MenuActionCommand): boolean | undefined => {
+    if (command === 'toggle-pixel-grid') return !!state.pixelGrid
+    if (command === 'toggle-layout-grids') return state.showAuthoredLayout !== false
+    if (command === 'toggle-rulers') return !!state.rulers
+    if (command === 'toggle-outlines') return !!state.outlines
+    if (command === 'toggle-frame-outlines') return !!prefs.figmaFrameOutlines
+    if (command === 'toggle-show-slices') return prefs.figmaShowSlices !== false
+    return undefined
+  }
   return <>
     {FIGMA_MENU_SECTIONS.map(section => (
       <details key={section.id} className="figma-menu-group" data-figma-menu-section={section.id}>
@@ -119,12 +176,19 @@ export function FigmaMainMenuSections({
         <div className="figma-menu-group-items">
           {section.items.map(item => {
             const keyText = item.shortcut ? shortcutLabels(item.shortcut as never, shortcutContext) : ''
+            const disabled = disableFor(item.command)
+            const checked = item.toggle ? checkedFor(item.command) : undefined
             return (
-              <button key={item.command} type="button" onClick={() => {
-                close()
-                if (item.command === 'find-and-replace') requestLayerFind(null, 'replace')
-                else void dispatchEditorCommand(editor, item.command)
-              }}>
+              <button key={item.command} type="button" disabled={disabled}
+                role={item.toggle ? 'menuitemcheckbox' : 'menuitem'}
+                aria-checked={item.toggle ? !!checked : undefined}
+                data-menu-command={item.command}
+                onClick={() => {
+                  if (disabled) return
+                  close()
+                  if (item.command === 'find-and-replace') requestLayerFind(null, 'replace')
+                  else void dispatchEditorCommand(editor, item.command)
+                }}>
                 <span>{item.label[locale]}</span>
                 {keyText && <kbd>{keyText}</kbd>}
               </button>

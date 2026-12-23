@@ -11,6 +11,7 @@ import { isVectorEditableNode } from './vector-editing-depth'
 /** Editor and session state owned by one interface layout is cleared atomically
  * when the shell switches layouts. Document content and history stay intact. */
 export function resetUiModeRuntime(editor: Editor) {
+  if (editor.interactionActive) editor.cancel()
   resetInterfaceModeSessions()
   clearSketchShapePreset(editor)
   if (quadTransformSnapshot()) cancelQuadTransform(editor)
@@ -19,19 +20,23 @@ export function resetUiModeRuntime(editor: Editor) {
   editor.setMutationRestriction(undefined, 'figma-dev')
   const state = editor.state
   if (state.commentDraft !== undefined || state.commentSelection !== undefined ||
-      state.sketchFadeEdit !== undefined || state.message !== '就绪' || state.messagePresentation !== undefined)
+      state.sketchFadeEdit !== undefined || state.alignmentReference !== undefined ||
+      state.message || state.messagePresentation !== undefined)
     editor.set({
       commentDraft: undefined, commentSelection: undefined, sketchFadeEdit: undefined,
-      message: '就绪', messagePresentation: undefined,
+      alignmentReference: undefined, message: '', messagePresentation: undefined,
     })
 }
 
 /** The active tool must be valid in the destination layout. Sketch shape presets
  * are cleared first; a live vector edit keeps anchor editing for Sketch. */
 export function reconcileUiModeTool(editor: Editor, uiMode: UiMode) {
+  if (editor.interactionActive) editor.cancel()
   const { tool } = editor.state
-  const fallback = vectorEditFallbackTool(tool, uiMode)
-  if (fallback && editor.state.selection.length === 1 && isVectorEditableNode(editor.state.doc.nodes[editor.state.selection[0]])) {
+  const editable = editor.state.selection.length === 1 && isVectorEditableNode(editor.state.doc.nodes[editor.state.selection[0]])
+  if (editable && tool === 'vector') return
+  const fallback = uiMode === 'figma' && tool === 'cut' ? 'vector' : vectorEditFallbackTool(tool, uiMode)
+  if (fallback && editable) {
     editor.set({ tool: fallback, frameCrop: null })
     return
   }

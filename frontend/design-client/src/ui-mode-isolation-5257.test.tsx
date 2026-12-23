@@ -507,3 +507,37 @@ test('SketchRunScriptDialog itself refuses to render outside Sketch', async () =
   expect(document.querySelector('[data-testid="sketch-run-script-input"]')).toBeNull()
   expect(sketchRunScriptOpen()).toBe(false)
 })
+
+test('#5429 Sketch alignment reference is cleared on switch and cannot hijack Figma alignment', async () => {
+  applyInterfaceLayout('sketch')
+  const editor = await renderApp()
+  const doc = blank('Alignment reference isolation')
+  const a = node('rectangle', 100, 20, 60, 40)
+  const b = node('rectangle', 250, 20, 60, 40)
+  const c = node('rectangle', 400, 20, 60, 40)
+  for (const shape of [a, b, c]) doc.nodes[shape.id] = shape
+  doc.pages[0].children = [a.id, b.id, c.id]
+  const ids = [a.id, b.id, c.id]
+  const alignedX = () => {
+    const plan = editor.selectionAlignmentPlan('x', 'start')
+    const patches = new Map(plan.patches.map(({ id, transform }) => [id, transform[4]]))
+    return ids.map(id => patches.get(id) ?? editor.state.doc.nodes[id].transform[4])
+  }
+  await act(async () => {
+    editor.load(doc)
+    editor.select(ids)
+    editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false, alignmentReference: b.id })
+  })
+  expect(editor.state.alignmentReference).toBe(b.id)
+  expect(alignedX()).toEqual([250, 250, 250])
+
+  await switchMode('Figma')
+  expect(editor.state.alignmentReference).toBeUndefined()
+  expect(editor.state.selection).toEqual(ids)
+  expect(alignedX()).toEqual([100, 100, 100])
+
+  // Defense in depth: even a stale reference set directly in Figma cannot redirect alignment.
+  await act(async () => { editor.set({ alignmentReference: b.id }) })
+  expect(editor.state.alignmentReference).toBe(b.id)
+  expect(alignedX()).toEqual([100, 100, 100])
+})

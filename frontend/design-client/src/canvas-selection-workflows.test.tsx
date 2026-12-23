@@ -119,9 +119,11 @@ test('Sketch canvas Tab starts at the page edges, cycles siblings, and stays off
   await press('Enter', [second.id, first.id])
   await press('Tab', [second.id])
   await press('Tab', [first.id])
-  await press('Escape', [back.id])
+  await press('Escape', []) // #5047: top-level ordinary group child clears on Escape.
+  await press('Tab', [back.id])
   await press('Enter', [second.id, first.id])
   await press('Tab', [first.id], true)
+  await press('Enter', [back.id], true) // Shift+Enter still returns to the parent.
   await act(async () => editor.select([front.id, middle.id]))
   await press('Tab', [middle.id, back.id])
   unchanged(doc)
@@ -184,15 +186,19 @@ test.each(['MacIntel', 'Win32', 'Linux x86_64'])('Sketch Shift primary-modifier 
   expect(ordered(editor.state.selection)).toEqual(ordered([a.id, outside.id])); unchanged(doc)
 })
 
-test('deep contained marquee excludes hidden and locked ancestor paths while preserving mask selection AABB policy', async () => {
+test('deep contained marquee excludes hidden, locked and fully masked-out paths while retaining visible mask area', async () => {
   const frame = node('frame', 100, 100, 250, 250), group = node('group', 10, 10, 150, 100), a = node('rectangle', 10, 10, 30, 30)
   const hidden = node('group', 50, 10, 80, 80), h = node('rectangle', 0, 0, 20, 20), locked = node('group', 90, 10, 80, 80), l = node('rectangle', 0, 0, 20, 20)
-  const mask = node('rectangle', 10, 70, 20, 20), clipped = node('rectangle', 40, 70, 20, 20)
+  const mask = node('rectangle', 10, 70, 20, 20), partial = node('rectangle', 20, 70, 20, 20), clipped = node('rectangle', 40, 70, 20, 20)
   hidden.visible = false; locked.locked = true; mask.mask = true
-  frame.children = [group.id]; group.children = [a.id, hidden.id, locked.id, mask.id, clipped.id]; hidden.children = [h.id]; locked.children = [l.id]
-  const doc = await render([frame, group, a, hidden, h, locked, l, mask, clipped], [frame.id])
+  frame.children = [group.id]; group.children = [a.id, hidden.id, locked.id, mask.id, partial.id, clipped.id]; hidden.children = [h.id]; locked.children = [l.id]
+  const doc = await render([frame, group, a, hidden, h, locked, l, mask, partial, clipped], [frame.id])
   await marquee([80, 80], [270, 230], { metaKey: true, altKey: true })
-  expect(ordered(editor.state.selection)).toEqual(ordered([a.id, mask.id, clipped.id])); unchanged(doc)
+  expect(ordered(editor.state.selection)).toEqual(ordered([a.id, mask.id, partial.id]))
+  expect(editor.state.selection).not.toContain(clipped.id)
+  expect(editor.state.selection).not.toContain(h.id)
+  expect(editor.state.selection).not.toContain(l.id)
+  unchanged(doc)
 })
 
 test('held X overrides an occupied frame, reaches nested children, and preserves the current drawing tool', async () => {
@@ -297,7 +303,7 @@ test('Sketch Escape cancels an active move and drawing tool before parent naviga
   await act(async () => key('Escape')); expect(editor.state.selection).toEqual([frame.id])
 })
 
-test('Figma Option marquee intersects and Shift toggles the covered selection; Sketch drag keeps its initial layout rules', async () => {
+test('Figma Option marquee intersects and Shift toggles the covered selection; switching layouts cancels the pending Sketch marquee', async () => {
   const a = node('rectangle', 100, 100, 30, 30), b = node('rectangle', 145, 100, 30, 30), doc = await render([a, b])
   await act(async () => { applyInterfaceLayout('figma'); editor.select([a.id]) })
   await marquee([80, 80], [160, 150], { altKey: true, shiftKey: true })
@@ -306,7 +312,7 @@ test('Figma Option marquee intersects and Shift toggles the covered selection; S
   await act(async () => pointer('pointerdown', 80, 80))
   await act(async () => applyInterfaceLayout('figma'))
   await act(async () => pointer('pointerup', 160, 150, { altKey: true }))
-  expect(editor.state.selection).toEqual([a.id]); unchanged(doc)
+  expect(editor.state.selection).toEqual([]); unchanged(doc)
 })
 
 test('Figma click stays on the frame, Shift during the marquee adds, and a short drag does not select', async () => {

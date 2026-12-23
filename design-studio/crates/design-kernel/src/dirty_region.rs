@@ -1110,14 +1110,15 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
                         && dirty[1] + dirty[3] >= read[1]
                 }) {
                     let node = doc.nodes.get(*blur_id)?;
-                    let hits = backdrop::affected_outputs(node, *read, seeds.as_deref(), || {
-                        let chain: Vec<_> = parents.ancestors(blur_id).collect();
-                        let mut m = Transform::default();
-                        for id in chain.into_iter().rev() {
-                            m = m.concat(doc.nodes.get(id)?.transform);
-                        }
-                        Some(m.concat(node.transform).max_scale())
-                    })?;
+                    let hits =
+                        backdrop::affected_outputs(doc, node, *read, seeds.as_deref(), || {
+                            let chain: Vec<_> = parents.ancestors(blur_id).collect();
+                            let mut m = Transform::default();
+                            for id in chain.into_iter().rev() {
+                                m = m.concat(doc.nodes.get(id)?.transform);
+                            }
+                            Some(m.concat(node.transform))
+                        })?;
                     for hit in hits {
                         push_rect(&mut rects, &mut union, hit);
                     }
@@ -1169,7 +1170,11 @@ fn backdrop_reads_edited_scope(
     let mut root = backdrop;
     let scope = loop {
         if let Some(parent) = parents.get(root).copied() {
-            if doc.nodes.get(parent).is_none_or(|n| !doc.node_passes_backdrop(n)) {
+            if doc
+                .nodes
+                .get(parent)
+                .is_none_or(|n| !doc.node_passes_backdrop(n))
+            {
                 break Some(parent);
             }
             root = parent;
@@ -1983,8 +1988,8 @@ fn parent_map(doc: &Document) -> BTreeMap<&str, &str> {
 
 /// Effect support in page units, using the compiler's existing halo policy.
 /// Effects consume the completed subtree, not just the node's own geometry.
-fn effect_margin(n: &Node, m: Transform) -> f64 {
-    n.effect_outset(m.max_scale())
+fn effect_margin(doc: &Document, n: &Node, m: Transform) -> f64 {
+    backdrop::effect_reach(doc, n, m)
 }
 
 /// Stroke allowance belongs only to this node's paths. Keep it separate from
@@ -2144,7 +2149,7 @@ fn subtree_bounds_node_observed<F: FnMut(&str, Option<([f64; 4], Transform)>) ->
         m.point(crate::math::Point::new(0., node.height)),
         m.point(crate::math::Point::new(node.width, node.height)),
     ];
-    let halo = effect_margin(node, m);
+    let halo = effect_margin(doc, node, m);
     // Preserve the original operation order for this node's geometry,
     // including leaves: p +/- ((halo + strokes) + 2).
     let margin = if device {
@@ -2358,7 +2363,7 @@ pub(crate) fn page_background_can_sample(
             continue;
         }
         let m = camera.concat(node.transform);
-        let halo = effect_margin(node, m);
+        let halo = effect_margin(doc, node, m);
         let margin = halo.ceil() + stroke_margin(node, m).ceil() + 4.;
         if !halo.is_finite() || halo < 0. || !margin.is_finite() {
             continue;
@@ -3061,31 +3066,8 @@ pub(crate) fn clipped_translation_damage(
     clipped_root_patch_damage(doc, rects, ids, fonts, Some(true))
 }
 
-/// Ops that can move siblings inside an autolayout parent.
-fn relayouts_siblings(op: &Op) -> bool {
-    matches!(
-        op,
-        Op::ApplyFacet { .. } | Op::ClearFacet { .. } | Op::Resize { .. }
-    )
-}
-
-fn op_targets(op: &Op) -> Vec<&str> {
-    match op {
-        Op::SetName { .. } => Vec::new(), // names do not rasterize
-        Op::SetVisible { id, .. }
-        | Op::SetOpacity { id, .. }
-        | Op::SetTransform { id, .. }
-        | Op::Resize { id, .. }
-        | Op::ApplyFacet { id, .. }
-        | Op::ClearFacet { id, .. } => vec![id],
-        Op::InsertNode { node, .. } => vec![node.id.as_str()],
-        Op::RemoveNode { id } => vec![id],
-        Op::ReorderChild { parent, .. } => vec![parent],
-        // Same footprint as the node itself. Parent lists are not rewritten,
-        // so this is not a structural reorder of siblings.
-        Op::UpdateNodeContent { id, .. } => vec![id],
-    }
-}
+mod operation_targets;
+use operation_targets::{op_targets, relayouts_siblings};
 
 /// Derive the dirty region for applying `ops` to `before`, producing `after`.
 ///

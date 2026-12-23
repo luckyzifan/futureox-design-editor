@@ -153,7 +153,7 @@ export function createPluginStorageHost({
       }
       touchKnownScope(scope)
       void persistRegistry()
-      active = { scope, token: randomUUID() }
+      active = { scope, token: randomUUID(), ...(Object.hasOwn(source, 'folderGrant') ? { folderGrant: source.folderGrant } : {}) }
       return active.token
     },
     async call(token, operation) {
@@ -208,7 +208,15 @@ export function createPluginStorageHost({
     isScopeActive(scope) {
       return typeof scope === 'string' && active?.scope === scope
     },
+    activeGrant() {
+      return active?.folderGrant ?? null
+    },
     end(token) { if (active?.token === token) active = undefined },
     clear() { active = undefined },
+    async flush() {
+      await reconciles
+      await Promise.all(pendingCleanups.values())
+      await registryWrites
+    },
   }
 }

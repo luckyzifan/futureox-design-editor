@@ -156,14 +156,18 @@ test('Figma Libraries creates and persists a named local color style from the cu
   const after = editor.authoredDocument
   const [style] = Object.values(after.designSystem!.styles)
   expect(style).toMatchObject({ name: 'Badge Blue', kind: 'paint', value: [{ kind: 'solid', color: '#123456', opacity: .6 }] })
-  expect(after.nodes[id]).toEqual(before.nodes[id])
+  // Creating from the picker also links the new local style to the active fill.
+  expect(after.nodes[id].styleRefs?.fills).toBe(Object.keys(after.designSystem!.styles)[0])
   expect(editor.state.version).toBe(version + 1)
   const reopened = validateDocument(decodeDocumentBinary(encodeDocumentBinary(after)))
   expect(reopened.designSystem!.styles).toEqual(after.designSystem!.styles)
-  await click(button('颜色'))
-  await click(button('资料库'))
-  expect(dialog()!.querySelector('[title="Badge Blue"]')).toBeTruthy()
-  await click(button('关闭颜色编辑'))
+  const boundColor = button('颜色')
+  expect(boundColor.getAttribute('data-style-bound')).toBe('true')
+  await click(boundColor)
+  // A linked shared paint style owns the fill; the swatch reports the route and
+  // does not open a second editor that could bypass the style.
+  expect(dialog()).toBeNull()
+  expect(boundColor.getAttribute('aria-description')).toContain('共享样式')
   await act(async () => editor.undo())
   expect(editor.authoredDocument).toEqual(before)
   expect(editor.canUndo).toBe(false)
@@ -287,8 +291,10 @@ test('HDR representation switches and paint-only alpha edits retain exact raw st
   const base = editor.state.doc, version = editor.state.version
   await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
   await click(button('颜色'))
-  const model = document.querySelector<HTMLSelectElement>('[aria-label="颜色显示方式"]')!
-  await act(async () => { model.value = 'hex'; model.dispatchEvent(new Event('change', { bubbles: true })) })
+  const model = document.querySelector<HTMLButtonElement>('button[aria-label="颜色显示方式"]')!
+  await act(async () => model.click())
+  const hexOption = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="颜色显示方式"] [role="option"][data-value="hex"]')!
+  await act(async () => hexOption.click())
   expect(field('填充颜色值').value).toBe(raw); expect(editor.state.doc).toBe(base); expect(editor.state.version).toBe(version)
   await type(field('填充不透明度 %'), '18'); expect(editor.state.doc.nodes[id].fills[0].color).toBe(raw)
   await key(field('填充不透明度 %'), 'Escape'); expect(dialog()).toBe(null)

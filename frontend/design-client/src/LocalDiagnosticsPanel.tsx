@@ -1,8 +1,10 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import { localDiagnostics } from './local-diagnostics'
+import { desktopBridge, type DesktopBridge } from './desktop'
+import { AppSelect } from './AppSelect'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
-type DiagnosticDisplayRow = { time: number; severity: string; component: string; code: string }
+type DiagnosticDisplayRow = { time: number; severity: string; component: string; code: string; operation?: string }
 
 const severityZh: Readonly<Record<string, string>> = { error: '错误', warning: '警告' }
 const componentZh: Readonly<Record<string, string>> = {
@@ -36,6 +38,9 @@ const codeZh: Readonly<Record<string, string>> = {
   PLUGIN_UI_NAVIGATION_BLOCKED: '插件界面跳转被阻止',
   PLUGIN_UI_LOAD_TIMEOUT: '插件界面加载超时',
   PLUGIN_UI_TOO_LARGE: '插件界面文件过大',
+  RENDERER_CRASHED: '渲染进程崩溃',
+  GPU_CRASHED: '图形进程崩溃',
+  HOST_ERROR: '宿主机错误',
 }
 
 /** Localized display for the bounded diagnostic row. Stored codes stay machine-readable. */
@@ -60,13 +65,45 @@ export function LocalDiagnosticsPanel() {
   const { locale, tr } = useProfessionalDialogText()
   const {records, dropped, status} = useSyncExternalStore(localDiagnostics.subscribe, localDiagnostics.snapshot)
   const [exportStatus, setExportStatus] = useState('')
-  const exportLogs = () => {
+  const [query, setQuery] = useState('')
+  const [severityFilter, setSeverityFilter] = useState('all')
+  const [componentFilter, setComponentFilter] = useState('all')
+  const [codeFilter, setCodeFilter] = useState('all')
+  const en = locale === 'en'
+  const components = useMemo(() => [...new Set(records.map(row => row.component))].sort(), [records])
+  const codes = useMemo(() => [...new Set(records.map(row => row.code))].sort(), [records])
+  const needle = query.trim().toLowerCase()
+  const visible = useMemo(() => records.slice().reverse().filter(row => {
+    if (severityFilter !== 'all' && row.severity !== severityFilter) return false
+    if (componentFilter !== 'all' && row.component !== componentFilter) return false
+    if (codeFilter !== 'all' && row.code !== codeFilter) return false
+    if (!needle) return true
+    const shown = diagnosticDisplay(row, locale)
+    return [shown.severity, shown.component, shown.code, row.severity, row.component, row.code, row.operation ?? '', shown.time]
+      .some(value => value.toLowerCase().includes(needle))
+  }), [records, severityFilter, componentFilter, codeFilter, needle, locale])
+  const componentLabel = (value: string) => diagnosticDisplay({ time: 0, severity: 'error', component: value, code: 'OPERATION_FAILED' }, locale).component
+  const codeLabel = (value: string) => diagnosticDisplay({ time: 0, severity: 'error', component: 'runtime', code: value }, locale).code
+  const exportLogs = async () => {
+    const exportJSON = desktopBridge()?.diagnostics?.exportJSON
+      ?? (globalThis as typeof globalThis & { coreDesktop?: { diagnostics?: DesktopBridge['diagnostics'] } }).coreDesktop?.diagnostics?.exportJSON
+    if (exportJSON) {
+      try {
+        const result = await exportJSON(localDiagnostics.exportJSON())
+        if (result.status === 'ok') setExportStatus(en ? `Exported local log: ${result.displayName ?? 'local-errors.json'}` : `已导出本地日志：${result.displayName ?? 'local-errors.json'}`)
+        else if (result.status === 'cancelled') setExportStatus(en ? 'Export cancelled.' : '已取消导出。')
+        else setExportStatus(result.message || (en ? 'Export failed.' : '导出失败。'))
+      } catch {
+        setExportStatus(en ? 'Export failed.' : '导出不可用，请稍后重试。')
+      }
+      return
+    }
     let url: string | undefined
     try {
       url = URL.createObjectURL(new Blob([localDiagnostics.exportJSON()], {type:'application/json'}))
       const link = document.createElement('a'); link.href = url; link.download = 'local-errors.json'; link.click()
-      setExportStatus('已请求下载本地日志。')
-    } catch { setExportStatus('导出不可用，请稍后重试。') }
+      setExportStatus(en ? 'Local log download requested.' : '已请求下载本地日志。')
+    } catch { setExportStatus(en ? 'Export failed.' : '导出不可用，请稍后重试。') }
     finally { if (url) { const released = url; setTimeout(() => URL.revokeObjectURL(released), 1000) } }
   }
   const retention = locale === 'en'
@@ -76,18 +113,35 @@ export function LocalDiagnosticsPanel() {
     <div className="dialog-row">
       <h3>{tr('本地错误日志')}</h3>
       <div className="design-ai-actions">
-        <button type="button" onClick={exportLogs}>{tr('导出本地错误 JSON')}</button>
-        <button type="button" disabled={!records.length} onClick={() => localDiagnostics.clear()}>{tr('清空日志')}</button>
+        <button type="button" onClick={() => void exportLogs()}>{tr('导出本地错误 JSON')}</button>
+        <button type="button" disabled={!records.length && !dropped} onClick={() => localDiagnostics.clear()}>{tr('清空日志')}</button>
       </div>
     </div>
     <p className="settings-help" role="status">{tr(status === 'saved' ? '日志已保存到本地。' : status === 'loading' ? '正在读取本地日志。' : status === 'pending' ? '日志等待写入本地。' : '本地存储不可用，当前日志仅在本次会话保留。')} {retention}</p>
-    {exportStatus && <p className="settings-help" role="status">{tr(exportStatus)}</p>}
-    {records.length > 0 ? <ol style={{ maxHeight: 220, overflow: 'auto', margin: 0, padding: '8px 12px 8px 28px', border: '1px solid var(--workspace-border)', borderRadius: 6, background: 'var(--workspace-field)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11 }}>{records.slice().reverse().map((row, index) => {
+    <div className="settings-help" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBlock: 8 }}>
+      <input type="search" aria-label={en ? 'Search local error log' : '搜索本地错误日志'}
+        placeholder={en ? 'Filter level, module or error code…' : '筛选级别、模块或错误码…'}
+        value={query} onChange={event => setQuery(event.currentTarget.value)} />
+      <AppSelect value={severityFilter} ariaLabel={en ? 'Log level' : '日志级别'}
+        triggerTestId="diagnostics-level-filter" menuTestId="diagnostics-level-menu" minMenuWidth={150}
+        options={[{ value: 'all', label: en ? 'All levels' : '全部级别' }, { value: 'error', label: en ? 'Error' : '错误' }, { value: 'warning', label: en ? 'Warning' : '警告' }]}
+        onChange={setSeverityFilter} />
+      <AppSelect value={componentFilter} ariaLabel={en ? 'Log module' : '日志模块'}
+        triggerTestId="diagnostics-module-filter" menuTestId="diagnostics-module-menu" minMenuWidth={170}
+        options={[{ value: 'all', label: en ? 'All modules' : '全部模块' }, ...components.map(component => ({ value: component, label: componentLabel(component) }))]}
+        onChange={setComponentFilter} />
+      <AppSelect value={codeFilter} ariaLabel={en ? 'Error code' : '错误码'}
+        triggerTestId="diagnostics-code-filter" menuTestId="diagnostics-code-menu" minMenuWidth={190}
+        options={[{ value: 'all', label: en ? 'All error codes' : '全部错误码' }, ...codes.map(code => ({ value: code, label: codeLabel(code) }))]}
+        onChange={setCodeFilter} />
+    </div>
+    {exportStatus && <p className="settings-help" role="status">{exportStatus}</p>}
+    {visible.length > 0 ? <ol style={{ maxHeight: 220, overflow: 'auto', margin: 0, padding: '8px 12px 8px 28px', border: '1px solid var(--workspace-border)', borderRadius: 6, background: 'var(--workspace-field)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11 }}>{visible.map((row, index) => {
       const shown = diagnosticDisplay(row, locale)
       return <li key={`${row.requestId}-${index}`} style={{ paddingBlock: 3 }} data-code={row.code}>
-        <time dateTime={new Date(row.time).toISOString()}>{shown.time}</time> · <strong>{shown.severity}</strong> · {shown.component} · <span>{shown.code}</span> <span style={{ color: 'var(--workspace-muted)', whiteSpace: 'nowrap' }}>({row.requestId})</span>
+        <time dateTime={new Date(row.time).toISOString()}>{shown.time}</time> · <strong>{shown.severity}</strong> · {shown.component} · <span>{shown.code}</span>{row.operation && <span> · {row.operation}</span>} {row.requestId && <span style={{ color: 'var(--workspace-muted)', whiteSpace: 'nowrap' }}>({row.requestId})</span>}
       </li>
-    })}</ol> : <p className="settings-help">{tr('尚无已记录错误。')}</p>}
+    })}</ol> : <p className="settings-help">{records.length ? (en ? 'No records match these filters.' : '没有符合筛选条件的记录。') : tr('尚无已记录错误。')}</p>}
     <details className="dialog-details">
       <summary>{tr('隐私与保留说明')}</summary>
       <div className="dialog-details-body">

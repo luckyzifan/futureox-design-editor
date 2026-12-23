@@ -1,7 +1,5 @@
-// Host-owned app-styled Linux file dialog (#2961, #2966).
-// Replaces the system native GTK file chooser on Linux with a frameless,
-// localized, themed modal BrowserWindow owned exclusively by the main process.
-// The editor renderer never receives filesystem browsing IPCs.
+// Host-owned file dialog. Linux embeds a WebContentsView when a parent is available.
+// The standalone dialog stays in an isolated BrowserWindow. The editor receives no browsing IPCs.
 import { existsSync } from 'node:fs'
 import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
@@ -57,6 +55,7 @@ const DIALOG_TEXT = {
     back: '返回',
     folderExists: '文件夹已存在或无法创建',
     closeLabel: '关闭',
+    brand: 'Futureox Design',
   },
   en: {
     openTitle: 'Open File',
@@ -99,6 +98,7 @@ const DIALOG_TEXT = {
     back: 'Back',
     folderExists: 'Folder already exists or could not be created',
     closeLabel: 'Close',
+    brand: 'Futureox Design',
   },
 }
 
@@ -114,7 +114,7 @@ const DIALOG_HTML = `<!doctype html>
   <div class="shell" id="shell" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
     <header class="titlebar">
       <div class="titlebar-drag">
-        <span class="titlebar-dot" aria-hidden="true"></span>
+        <span class="titlebar-brand" id="dialog-brand"><span class="titlebar-dot" aria-hidden="true"></span><span id="dialog-brand-text">Futureox Design</span></span>
         <h1 class="title" id="dialog-title"></h1>
       </div>
       <button type="button" class="icon-btn close-btn" id="close-btn" aria-label="Close">×</button>
@@ -190,9 +190,13 @@ const DIALOG_CSS = `:root{color-scheme:light;--bg:#f7f7f8;--surface:#ffffff;--su
 html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;font-family:system-ui,-apple-system,"Noto Sans SC","PingFang SC",sans-serif;font-size:13px;background:var(--bg);color:var(--text);user-select:none}
 .hidden{display:none!important}
 .shell{display:flex;flex-direction:column;width:100%;height:100%;border:1px solid var(--border);background:var(--bg)}
-.titlebar{display:flex;align-items:center;justify-content:space-between;height:40px;padding:0 10px 0 14px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0}
-.titlebar-drag{display:flex;align-items:center;gap:8px;flex:1;height:100%;-webkit-app-region:drag;min-width:0}
-.titlebar-dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex-shrink:0}
+[data-embedded="true"] .shell{border-radius:12px;overflow:hidden;border-color:rgba(15,23,42,.18)}
+[data-theme="dark"][data-embedded="true"] .shell{border-color:rgba(255,255,255,.14)}
+.titlebar{display:flex;align-items:center;justify-content:space-between;height:44px;padding:0 12px 0 14px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0}
+.titlebar-drag{display:flex;align-items:center;gap:10px;flex:1;height:100%;-webkit-app-region:drag;min-width:0}
+[data-embedded="true"] .titlebar-drag{-webkit-app-region:no-drag}
+.titlebar-brand{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:11px;font-weight:600;letter-spacing:.01em;flex-shrink:0}
+.titlebar-dot{width:7px;height:7px;border-radius:50%;background:var(--accent);flex-shrink:0}
 .title{margin:0;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .icon-btn{width:28px;height:28px;border:none;border-radius:6px;background:transparent;color:var(--muted);font-size:18px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;-webkit-app-region:no-drag}
 .icon-btn:hover{background:var(--subtle);color:var(--text)}
@@ -217,7 +221,8 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;font-family:
 .crumb-sep{color:var(--muted);font-size:11px}
 .path-input,.search-input,.text-input,.dropdown-trigger{height:28px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-size:12px;padding:0 8px;outline:none}
 .path-input{width:100%;border:none;background:transparent;padding:0 2px}
-.search-input{width:150px}
+.search-input{width:150px;appearance:none;-webkit-appearance:none}
+.search-input::-webkit-search-decoration,.search-input::-webkit-search-cancel-button,.search-input::-webkit-search-results-button,.search-input::-webkit-search-results-decoration{-webkit-appearance:none;appearance:none;display:none}
 .text-input:focus,.dropdown-trigger:focus,.dropdown.open .dropdown-trigger,.search-input:focus{border-color:var(--accent)}
 .dropdown{position:relative;display:flex;align-items:center}
 .dropdown-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:180px;max-width:420px;cursor:pointer;text-align:left;white-space:nowrap}
@@ -233,7 +238,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;font-family:
 .dropdown-check{display:inline-flex;align-items:center;justify-content:center;width:14px;flex-shrink:0;font-size:11px;color:var(--accent);visibility:hidden}
 .dropdown-option.selected .dropdown-check{visibility:visible}
 .dropdown-option-label{overflow:hidden;text-overflow:ellipsis}
-.hidden-toggle{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);white-space:nowrap;cursor:pointer}
+.hidden-toggle{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);white-space:nowrap;cursor:pointer}
+#show-hidden{appearance:none;-webkit-appearance:none;width:15px;height:15px;margin:0;border:1.5px solid var(--border);border-radius:4px;background:var(--surface);display:inline-grid;place-content:center;cursor:pointer;flex-shrink:0;transition:background-color .12s,border-color .12s}
+#show-hidden:hover{border-color:var(--accent)}
+#show-hidden:focus-visible{outline:2px solid var(--accent-soft);outline-offset:1px;border-color:var(--accent)}
+#show-hidden:checked{background:var(--accent);border-color:var(--accent)}
+#show-hidden:checked::after{content:"";width:4px;height:8px;border:solid #fff;border-width:0 1.8px 1.8px 0;transform:rotate(45deg) translate(-0.5px,-0.5px)}
 .new-folder-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--subtle);border-bottom:1px solid var(--border);flex-shrink:0}
 .new-folder-bar .text-input{flex:1}
 .main{display:flex;flex:1;min-height:0}
@@ -599,6 +609,9 @@ const DIALOG_JS = `(() => {
     if (!config) return
     document.documentElement.lang = config.locale === 'en' ? 'en' : 'zh-CN'
     if (config.dark) document.documentElement.dataset.theme = 'dark'
+    if (config.embedded) document.documentElement.dataset.embedded = 'true'
+    const brandText = el('dialog-brand-text')
+    if (brandText && config.text?.brand) brandText.textContent = config.text.brand
     el('dialog-title').textContent = config.title
     document.title = config.title
     el('close-btn').setAttribute('aria-label', config.text.closeLabel)
@@ -979,9 +992,27 @@ export function resolveSaveTargetFilename(filename, extensions = []) {
   return `${cleaned}.${usable[0]}`
 }
 
+export function computeEmbeddedDialogBounds(parentWindow) {
+  const raw = parentWindow?.getContentSize?.()
+  const parentW = Array.isArray(raw) && Number.isFinite(raw[0]) && raw[0] > 0 ? raw[0] : 1024
+  const parentH = Array.isArray(raw) && Number.isFinite(raw[1]) && raw[1] > 0 ? raw[1] : 720
+  const margin = parentW < 640 || parentH < 480 ? 12 : 32
+  const maxW = Math.max(280, parentW - margin * 2)
+  const maxH = Math.max(240, parentH - margin * 2)
+  const width = Math.min(780, maxW)
+  const height = Math.min(540, maxH)
+  return {
+    x: Math.max(0, Math.round((parentW - width) / 2)),
+    y: Math.max(0, Math.round((parentH - height) / 2)),
+    width: Math.round(width),
+    height: Math.round(height),
+  }
+}
+
 export function createLinuxDialogFacade({
   dialog,
   BrowserWindow,
+  WebContentsView,
   session,
   ipcMain,
   nativeTheme,
@@ -1050,8 +1081,8 @@ export function createLinuxDialogFacade({
 
   function assertDialogSender(event) {
     const state = active
-    if (!state || state.child.isDestroyed?.() || event.sender !== state.child.webContents ||
-        !event.senderFrame || event.senderFrame !== state.child.webContents.mainFrame ||
+    if (!state || state.isDisposed() || event.sender !== state.webContents ||
+        !event.senderFrame || event.senderFrame !== state.webContents.mainFrame ||
         event.senderFrame.url !== DIALOG_HTML_URL) {
       throw new Error('Unauthorized dialog sender')
     }
@@ -1062,8 +1093,8 @@ export function createLinuxDialogFacade({
     const state = active
     if (!state) return
     active = null
-    state.cleanupParentFocus?.()
-    if (!state.child.isDestroyed?.()) state.child.destroy()
+    state.cleanup?.()
+    state.dispose()
     state.resolve(result)
   }
 
@@ -1077,7 +1108,7 @@ export function createLinuxDialogFacade({
     ipcMain.handle('design-linux-dialog:list', async (event, targetPath) => {
       const state = assertDialogSender(event)
       const res = await listDialogDirectory(targetPath)
-      if (active === state && !state.child.isDestroyed?.()) state.child.moveTop?.()
+      if (active === state && !state.isDisposed()) state.raise?.()
       if (!res.ok) return { ok: false, error: state.text.unreadableDir }
       return res
     })
@@ -1182,6 +1213,143 @@ export function createLinuxDialogFacade({
           ? text.save
           : directoryOnly ? text.selectFolder : text.open
       const dark = nativeTheme?.shouldUseDarkColors === true
+      const hasParent = !!parent && !parent.isDestroyed?.()
+      const canEmbed = hasParent &&
+        platform === 'linux' && typeof WebContentsView === 'function' &&
+        typeof parent.contentView?.addChildView === 'function' &&
+        typeof parent.contentView?.removeChildView === 'function' &&
+        typeof parent.getContentSize === 'function'
+      const dialogWebPreferences = {
+        session: configureSession(),
+        preload,
+        sandbox: true,
+        contextIsolation: true,
+        webSecurity: true,
+        nodeIntegration: false,
+        nodeIntegrationInWorker: false,
+        nodeIntegrationInSubFrames: false,
+        webviewTag: false,
+        navigateOnDragDrop: false,
+        devTools: false,
+        v8CacheOptions: 'bypassHeatCheck',
+      }
+      const cancelResult = mode === 'save' ? { canceled: true } : { canceled: true, filePaths: [] }
+      const notifyParentModal = activeState => {
+        if (!hasParent || parent.isDestroyed?.()) return
+        try {
+          parent.webContents?.send?.('design-desktop:file-dialog-state', { active: activeState })
+        } catch {}
+      }
+      const initPayload = {
+        mode,
+        locale,
+        dark,
+        embedded: canEmbed,
+        title,
+        buttonLabel,
+        directoryOnly,
+        multi,
+        allowCreateDirectory,
+        initialDir,
+        defaultFilename,
+        filters,
+        places: buildSidebarPlaces({ homeDir, locale }),
+        text,
+      }
+      let state
+      let contents
+      if (canEmbed) {
+        const view = new WebContentsView({ webPreferences: dialogWebPreferences })
+        view.setBackgroundColor?.(dark ? '#1c1d21' : '#f7f7f8')
+        view.setBorderRadius?.(12)
+        view.setVisible?.(false)
+        contents = view.webContents
+        const syncBounds = () => {
+          if (active !== state || parent.isDestroyed?.() || contents.isDestroyed?.()) return
+          view.setBounds?.(computeEmbeddedDialogBounds(parent))
+        }
+        const focusEmbedded = () => {
+          if (active === state && !contents.isDestroyed?.()) contents.focus?.()
+        }
+        const onParentClosed = () => {
+          if (active === state) finishActive(cancelResult)
+        }
+        const onParentInput = (event, input) => {
+          if (active !== state || contents.isDestroyed?.()) return
+          if (input?.type === 'keyDown') {
+            event.preventDefault?.()
+            if (input.key === 'Escape') {
+              finishActive(cancelResult)
+              return
+            }
+            contents.focus?.()
+          } else if (input?.type === 'mouseDown') {
+            contents.focus?.()
+          }
+        }
+        const resizeEvents = ['resize', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']
+        for (const ev of resizeEvents) parent.on?.(ev, syncBounds)
+        parent.on?.('focus', focusEmbedded)
+        parent.on?.('closed', onParentClosed)
+        parent.webContents?.on?.('before-input-event', onParentInput)
+        state = {
+          attempt: 0,
+          mode,
+          embedded: true,
+          view,
+          webContents: contents,
+          text,
+          resolve,
+          initPayload,
+          isDisposed: () => contents.isDestroyed?.() === true || parent.isDestroyed?.() === true,
+          raise: () => focusEmbedded(),
+          cleanup: () => {
+            for (const ev of resizeEvents) {
+              parent.removeListener?.(ev, syncBounds)
+              parent.off?.(ev, syncBounds)
+            }
+            parent.removeListener?.('focus', focusEmbedded)
+            parent.off?.('focus', focusEmbedded)
+            parent.removeListener?.('closed', onParentClosed)
+            parent.off?.('closed', onParentClosed)
+            parent.webContents?.removeListener?.('before-input-event', onParentInput)
+            parent.webContents?.off?.('before-input-event', onParentInput)
+            notifyParentModal(false)
+          },
+          dispose: () => {
+            try {
+              if (!parent.isDestroyed?.()) parent.contentView.removeChildView(view)
+            } catch {}
+            try {
+              if (!contents.isDestroyed?.()) contents.close?.()
+            } catch {}
+            try {
+              if (!parent.isDestroyed?.()) parent.webContents?.focus?.()
+            } catch {}
+          },
+        }
+        active = state
+        notifyParentModal(true)
+        parent.contentView.addChildView(view)
+        view.setBounds?.(computeEmbeddedDialogBounds(parent))
+        contents.setWindowOpenHandler?.(() => ({ action: 'deny' }))
+        contents.setIgnoreMenuShortcuts?.(true)
+        for (const name of ['will-navigate', 'will-frame-navigate', 'will-redirect', 'will-attach-webview']) {
+          contents.on?.(name, event => event.preventDefault())
+        }
+        contents.on?.('render-process-gone', () => { if (active === state) finishActive(cancelResult) })
+        contents.on?.('destroyed', () => { if (active === state) finishActive(cancelResult) })
+        Promise.resolve(contents.loadURL(DIALOG_HTML_URL)).then(() => {
+          if (active === state && !state.isDisposed()) {
+            syncBounds()
+            view.setVisible?.(true)
+            contents.focus?.()
+          }
+        }).catch(() => {
+          if (active === state) finishActive(cancelResult)
+        })
+        return
+      }
       const child = new BrowserWindow({
         width: 780,
         height: 540,
@@ -1190,70 +1358,50 @@ export function createLinuxDialogFacade({
         show: false,
         frame: false,
         autoHideMenuBar: true,
-        modal: !!parent && !parent.isDestroyed?.(),
-        ...(parent && !parent.isDestroyed?.() ? { parent } : {}),
+        modal: hasParent,
+        ...(hasParent ? { parent } : {}),
         title,
         backgroundColor: dark ? '#1c1d21' : '#f7f7f8',
-        webPreferences: {
-          session: configureSession(),
-          preload,
-          sandbox: true,
-          contextIsolation: true,
-          webSecurity: true,
-          nodeIntegration: false,
-          nodeIntegrationInWorker: false,
-          nodeIntegrationInSubFrames: false,
-          webviewTag: false,
-          navigateOnDragDrop: false,
-          devTools: false,
-          v8CacheOptions: 'bypassHeatCheck',
-        },
+        webPreferences: dialogWebPreferences,
       })
       child.setMenuBarVisibility?.(false)
-      const hasParent = !!parent && !parent.isDestroyed?.()
+      contents = child.webContents
       const raiseChild = () => {
         if (active === state && !child.isDestroyed?.()) {
           child.moveTop?.()
           child.focus?.()
         }
       }
-      const state = {
+      state = {
         attempt: 0,
         mode,
+        embedded: false,
         child,
+        webContents: contents,
         text,
         resolve,
-        cleanupParentFocus: hasParent && typeof parent.on === 'function'
-          ? () => {
-              parent.removeListener?.('focus', raiseChild)
-              parent.off?.('focus', raiseChild)
-            }
-          : null,
-        initPayload: {
-          mode,
-          locale,
-          dark,
-          title,
-          buttonLabel,
-          directoryOnly,
-          multi,
-          allowCreateDirectory,
-          initialDir,
-          defaultFilename,
-          filters,
-          places: buildSidebarPlaces({ homeDir, locale }),
-          text,
+        initPayload,
+        isDisposed: () => child.isDestroyed?.() === true,
+        raise: () => { if (!child.isDestroyed?.()) child.moveTop?.() },
+        cleanup: () => {
+          if (hasParent && typeof parent.on === 'function') {
+            parent.removeListener?.('focus', raiseChild)
+            parent.off?.('focus', raiseChild)
+          }
+          notifyParentModal(false)
+        },
+        dispose: () => {
+          if (!child.isDestroyed?.()) child.destroy()
         },
       }
       if (hasParent && typeof parent.on === 'function') parent.on('focus', raiseChild)
       active = state
-      const contents = child.webContents
+      notifyParentModal(true)
       contents.setWindowOpenHandler?.(() => ({ action: 'deny' }))
       contents.setIgnoreMenuShortcuts?.(true)
       for (const name of ['will-navigate', 'will-frame-navigate', 'will-redirect', 'will-attach-webview']) {
         contents.on?.(name, event => event.preventDefault())
       }
-      const cancelResult = mode === 'save' ? { canceled: true } : { canceled: true, filePaths: [] }
       child.on?.('closed', () => { if (active === state) finishActive(cancelResult) })
       contents.on?.('render-process-gone', () => { if (active === state) finishActive(cancelResult) })
       Promise.resolve(child.loadURL(DIALOG_HTML_URL)).then(() => {
@@ -1272,8 +1420,8 @@ export function createLinuxDialogFacade({
   }
 
   function shouldUseAppDialog(kind) {
-    if (platform !== 'linux') return false
-    if (typeof BrowserWindow !== 'function' || !session?.fromPartition || !ipcMain?.handle) return false
+    if (platform !== 'linux' && platform !== 'darwin' && platform !== 'win32') return false
+    if ((typeof BrowserWindow !== 'function' && typeof WebContentsView !== 'function') || !session?.fromPartition || !ipcMain?.handle) return false
     if (forceAppDialog) return true
     if (!process.versions?.electron) return false
     if (kind === 'open') return isNativeDialogMethod(dialog?.showOpenDialog, nativeShowOpenDialog)

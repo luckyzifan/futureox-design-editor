@@ -446,14 +446,15 @@ describe('#4452 eyedropper regressions', () => {
     }
   })
 
-  test('screen pick is restricted to valid canvas surfaces and still expands group leaves', async () => {
+  test('screen pick uses the app-owned host bridge and still expands group leaves', async () => {
     const opened: string[] = []
-    eyeWindow.EyeDropper = class {
-      async open() {
+    Object.defineProperty(window, 'coreDesktop', { configurable: true, value: {
+      version: 1,
+      pickScreenColor: async () => {
         opened.push('open')
-        return { sRGBHex: '#abcdef' }
-      }
-    }
+        return { status: 'ok', sRGBHex: '#abcdef' }
+      },
+    } })
     const doc = blank('Screen Pick Leaves #4452')
     const group = node('group', 0, 0, 120, 80)
     const first = node('rectangle', 0, 0, 60, 60)
@@ -476,12 +477,16 @@ describe('#4452 eyedropper regressions', () => {
     show(canvas)
     host.getBoundingClientRect = () => box(0, 0, 100, 100)
     canvas.getBoundingClientRect = () => box(0, 0, 100, 100)
-    await act(async () => editor.set({ tool: 'eyedropper' }))
-    await act(async () => pointer(canvas, 'pointerdown', -10, 50))
-    await settle()
-    expect(opened).toEqual(['open'])
-    expect(editor.state.doc.nodes[group.id].fills).toEqual([])
-    expect(editor.state.doc.nodes[first.id].fills[0].color).toBe('#abcdef')
-    expect(editor.state.tool).toBe('select')
+    try {
+      await act(async () => editor.set({ tool: 'eyedropper' }))
+      await act(async () => pointer(canvas, 'pointerdown', -10, 50))
+      await settle()
+      expect(opened).toEqual(['open'])
+      expect(editor.state.doc.nodes[group.id].fills).toEqual([])
+      expect(editor.state.doc.nodes[first.id].fills[0].color).toBe('#abcdef')
+      expect(editor.state.tool).toBe('select')
+    } finally {
+      Reflect.deleteProperty(window, 'coreDesktop')
+    }
   })
 })

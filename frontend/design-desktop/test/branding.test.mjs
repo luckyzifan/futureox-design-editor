@@ -76,7 +76,7 @@ test('development and packaged windows use owned assets on every platform', asyn
   assert.doesNotMatch(main, /icon:\s*[^\n]*(electron\.(png|ico|icns)|default_app)/i)
   const pack=await text('scripts/package.mjs')
   assert.match(pack, /cp\(path.join\(root, 'assets'\), path.join\(staging, 'assets'\)/)
-  assert.match(pack, /icon: path.join\(root, 'assets\/branding', `futureox-desgin\.\$\{process.platform === 'darwin' \? 'icns' : process.platform === 'win32' \? 'ico' : 'png'\}`\)/)
+  assert.match(pack, /icon: path.join\(root, 'assets\/branding', `futureox-desgin\.\$\{targetPlatform === 'darwin' \? 'icns' : targetPlatform === 'win32' \? 'ico' : 'png'\}`\)/)
   const inputs=await text('scripts/build-inputs.mjs')
   assert.ok(inputs.includes("'frontend/design-desktop/assets'"))
   const verify=await text('scripts/verify-package.mjs')

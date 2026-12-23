@@ -14,6 +14,13 @@ const warnings = {
   'stack-line-group-alignment-not-expressible-in-fig': ['换行布局无法保留独立的行组对齐方式，行的位置可能变化。', 'Wrapped rows may shift because FIG cannot keep separate row group alignment.'],
   'sketch-stack-preserve-space-when-hidden-not-expressible-in-fig': ['Sketch「隐藏时保留空间」无法在 FIG 中保留；隐藏项将不再占位，布局可能变化。', 'Sketch “preserve space when hidden” cannot be kept in FIG; hidden stack items will stop reserving space and the layout may change.'],
   'display-p3-compositing-space-not-expressible-in-fig': ['FIG 会保留 Display P3 色彩配置，但无法保留原混合方式，重叠的半透明颜色可能变化。要保留原外观，请使用 FD 或 Sketch。', 'FIG keeps the Display P3 color profile, but overlapping translucent colors may change. Use FD or Sketch to keep the original appearance.'],
+  'glass-material-not-expressible-in-fig': ['FIG 无法保留液态玻璃材质设置，导出副本将使用默认玻璃材质。', 'FIG cannot preserve the liquid glass material; the copy will use the default glass material.'],
+  'glass-tint-not-expressible-in-fig': ['FIG 无法保留液态玻璃染色设置，导出副本将移除该染色。', 'FIG cannot preserve the liquid glass tint; the copy will omit that tint.'],
+  'color-controls-not-expressible-in-fig': ['FIG 无法保留附加在效果上的颜色调整设置，导出副本将移除该颜色调整。', 'FIG cannot preserve color controls attached to this effect; the copy will omit them.'],
+  'texture-noise-not-expressible-in-fig': ['FIG 无法保留纹理的噪声变体设置，导出副本将使用默认噪声。', 'FIG cannot preserve the grain texture noise variant; the copy will use the default noise.'],
+  'extended-variable-collection-not-expressible-in-fig': ['FIG 无法保留扩展变量集合的继承关系，导出副本中的集合将不再继承父集合。', 'FIG cannot preserve extended variable collection inheritance; collections in the copy will not inherit from their parent.'],
+  'variable-collection-overrides-not-expressible-in-fig': ['FIG 无法保留扩展变量集合的稀疏覆盖值，导出副本将移除这些覆盖。', 'FIG cannot preserve sparse overrides on extended variable collections; the copy will omit those overrides.'],
+  'document-animation-tracks-not-expressible-in-fig': ['FIG 无法保留文档动画轨道，导出副本将不包含动画。', 'FIG cannot preserve document animation tracks; the copy will omit animations.'],
   'text-line-box-retention-truncated': ['部分文字的首行基线信息无法保留。', 'Some first-line baselines cannot be preserved.'],
   'text-segment-and-paragraph-line-height-not-both-expressible-in-fig': ['局部行高将被段落行高替代。', 'Paragraph line height will replace line heights on individual text runs.'],
   'text-paragraph-line-height-range-not-expressible-in-fig': ['段落行高的上下限无法保留。', 'Paragraph line height limits cannot be preserved.'],
@@ -33,6 +40,9 @@ const warnings = {
   'discarded-prototype-action': ['兼容副本将移除无法保存的原型动作。', 'Prototype actions that cannot be saved will be removed from the copy.'],
   'discarded-prototype-easing': ['兼容副本将无法保留自定义原型缓动，过渡动画可能变化。', 'The copy cannot keep custom prototype easing; transition animation may change.'],
   'discarded-unsupported-feature': ['兼容副本将移除此 .fig 无法保留的功能。', 'A feature that .fig cannot preserve will be removed from the copy.'],
+  'image-adjust-highlight-shadow-threshold-not-expressible-in-fig': ['FIG 无法保存图片调整的高光/阴影阈值。', 'FIG cannot keep the image adjustment highlight/shadow threshold.'],
+  'document-comments-not-expressible-in-fig': ['评论未写入 FIG 副本；请保留 .fd 文件以保留评论。', 'Comments were not written to the FIG copy; keep the .fd file to retain comments.'],
+  'export-preset-options-not-expressible-in-fig': ['部分导出预设选项无法在 FIG 中保留。', 'Some export preset options cannot be preserved in FIG.'],
 } as const
 
 type Review = { messages: string[]; finish: (accepted: boolean) => void }

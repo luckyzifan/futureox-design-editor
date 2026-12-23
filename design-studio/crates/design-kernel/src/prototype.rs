@@ -26,6 +26,8 @@ pub struct Flow {
     pub id: String,
     pub name: String,
     pub start_node: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 impl Prototype {
     pub fn default_start(&self) -> Option<&str> {
@@ -712,6 +714,10 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 || !ids.insert(&flow.id)
                 || flow.name.trim().is_empty()
                 || flow.name.chars().count() > 200
+                || flow
+                    .description
+                    .as_ref()
+                    .is_some_and(|description| description.len() > 2000)
                 || !starts.insert(&flow.start_node)
                 || !doc
                     .nodes
@@ -890,7 +896,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                     }
                     "swap-with" => {
                         if doc.schema_version < 38 {
-                            return Err("Prototype swap-with action requires document schema 38".into());
+                            return Err(
+                                "Prototype swap-with action requires document schema 38".into()
+                            );
                         }
                         if !a.target.as_ref().is_some_and(|t| doc.nodes.contains_key(t)) {
                             return Err("Missing prototype destination".into());
@@ -898,7 +906,10 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                     }
                     "play-animation" | "pause-animation" | "stop-animation" => {
                         if doc.schema_version < 38 {
-                            return Err("Prototype animation bridge action requires document schema 38".into());
+                            return Err(
+                                "Prototype animation bridge action requires document schema 38"
+                                    .into(),
+                            );
                         }
                         if a.target.is_some() {
                             return Err("Prototype animation action cannot target a node".into());
@@ -1134,11 +1145,13 @@ mod tests {
                 id: "one".into(),
                 name: "Onboarding".into(),
                 start_node: "a".into(),
+                description: None,
             },
             Flow {
                 id: "two".into(),
                 name: "Checkout".into(),
                 start_node: "o".into(),
+                description: None,
             },
         ]);
         assert!(validate(&d).unwrap_err().contains("schema 35"));
@@ -1531,15 +1544,36 @@ mod tests {
         });
         assert!(validate(&d).is_ok());
 
-        for style in ["move-in-right", "move-out-top", "slide-out-bottom", "push-top"] {
+        for style in [
+            "move-in-right",
+            "move-out-top",
+            "slide-out-bottom",
+            "push-top",
+        ] {
             act.transition_style = Some(style.into());
-            d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[0].actions[0] = act.clone();
+            d.prototype
+                .as_mut()
+                .unwrap()
+                .interactions
+                .get_mut("a")
+                .unwrap()[0]
+                .actions[0] = act.clone();
             assert!(validate(&d).is_ok(), "style {style} should validate");
         }
 
         // Reject out-of-bounds spring params (fail closed)
-        act.spring_params = Some(SpringParams { mass: 0.0, stiffness: 600.0, damping: 15.0 });
-        d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[0].actions[0] = act;
+        act.spring_params = Some(SpringParams {
+            mass: 0.0,
+            stiffness: 600.0,
+            damping: 15.0,
+        });
+        d.prototype
+            .as_mut()
+            .unwrap()
+            .interactions
+            .get_mut("a")
+            .unwrap()[0]
+            .actions[0] = act;
         assert!(validate(&d).is_err());
     }
 }

@@ -260,6 +260,7 @@ fn prototype_media_and_visibility_actions_validate_and_roundtrip_binfmt() {
             id: "flow-main".into(),
             name: "Main".into(),
             start_node: "frame-1".into(),
+            description: None,
         }]),
         interactions: BTreeMap::from([(
             "frame-1".into(),
@@ -379,7 +380,8 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
                 variant_values: BTreeMap::new(),
                 default_value: json!("Submit"),
             },
-        )]).into(),
+        )])
+        .into(),
         ..Default::default()
     }));
     let mut comp_label = sample_node("comp-label-node", "text");
@@ -701,6 +703,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
             id: "f1".into(),
             name: "Checkout".into(),
             start_node: "hero-frame".into(),
+            description: None,
         }]),
         interactions: BTreeMap::from([(
             "btn-inst-1".into(),

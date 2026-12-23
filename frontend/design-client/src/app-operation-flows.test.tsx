@@ -1965,8 +1965,9 @@ test('Sketch stack percentage modes persist, reflow with the parent and undo wit
   await act(async () => { editor!.load(doc); editor!.select([child.id]) })
   const initial = editor!.authoredDocument
   await choose('宽度模式', 'relative')
-  expect(patch().sizing).toMatchObject({ width: 'relative', widthRatio: 1 })
-  expect(patch().width).toBeCloseTo(179.99, 8)
+  // Switching modes starts at the current width within the padded frame.
+  expect(patch().sizing).toMatchObject({ width: 'relative', widthRatio: 40 / (300 - 30 - 20) })
+  expect(patch().width).toBeCloseTo(40, 8)
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(initial)
   expect(editor!.canUndo).toBe(false)
@@ -2165,6 +2166,11 @@ test('Sketch rich-text shortcuts format the selected range and later input at a 
   expect(editor!.authoredDocument.schemaVersion).toBe(27)
   expect(editor!.authoredDocument.nodes[text.id].textRuns).toEqual([{ start: 0, end: 6, weight: 700, italic: true, underline: true }])
   expect(parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(editor!.authoredDocument))))).toEqual(editor!.authoredDocument)
+  // Every formatting command records one step, separate from typed text.
+  await act(async () => editor!.undo())
+  expect(editor!.authoredDocument.nodes[text.id].textRuns).toEqual([{ start: 0, end: 6, weight: 700, italic: true }])
+  await act(async () => editor!.undo())
+  expect(editor!.authoredDocument.nodes[text.id].textRuns).toEqual([{ start: 0, end: 6, weight: 700 }])
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(before)
   expect(editor!.canUndo).toBe(false)
@@ -2805,7 +2811,11 @@ test('Sketch releases Figma-only key events before dispatch, even with a shape s
     return event.defaultPrevented
   }
   const modifiers = { metaKey: true, shiftKey: true }
-  expect(await press('O', 'KeyO', { shiftKey: true })).toBe(false)
+  // Outline view is shared. Check both transitions before probing the
+  // Figma-only code tool and PNG copy shortcut.
+  expect(await press('O', 'KeyO', { shiftKey: true })).toBe(true)
+  expect(editorInstance.state.outlines).toBe(true)
+  expect(await press('O', 'KeyO', { shiftKey: true })).toBe(true)
   expect(await press('b', 'KeyB')).toBe(false)
   expect(await press('C', 'KeyC', modifiers)).toBe(false)
   expect(editorInstance.state.tool).toBe('select')
@@ -2960,7 +2970,9 @@ for (const layout of ['figma', 'sketch'] as const) test(`${layout} file menu own
     expect(document.activeElement).toBe(items[0])
     await press('ArrowDown'); expect(document.activeElement).toBe(items[1])
     await press('ArrowUp'); expect(document.activeElement).toBe(items[0])
-    await press('Tab', { shiftKey: true }); expect(document.activeElement).toBe(items.at(-1))
+    const focusable = [...menu.querySelectorAll<HTMLElement>('button:not(:disabled), summary')].filter(item =>
+      item.tagName === 'SUMMARY' || !item.closest('details:not([open])'))
+    await press('Tab', { shiftKey: true }); expect(document.activeElement).toBe(focusable.at(-1))
     await press('Tab'); expect(document.activeElement).toBe(items[0])
     for (const [key, options] of [['Backspace'], ['ArrowRight'], ['r'], ['c', { metaKey: true }], ['v', { metaKey: true }], ['z', { metaKey: true }], [',', { metaKey: true }]] as const) {
       expect(await press(key, options)).toBe(true)
@@ -3125,13 +3137,15 @@ test('Figma shortcut reference stays interactive, reflects used keys and remaps 
   const options = [...layoutMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
   expect(options).toHaveLength(15)
   expect(options.filter(option => !option.disabled).map(option => option.dataset.value))
-    .toEqual(['de-qwertz', 'uk-qwerty', 'us-qwerty'])
-  expect(options.find(option => option.dataset.value === 'fr-azerty')?.textContent).toContain('暂不支持')
-  expect(options.find(option => option.dataset.value === 'fr-azerty')?.disabled).toBe(true)
-  expect(dock()!.querySelector('.shortcut-reference-layout-note')?.textContent).toContain('尚未映射')
+    .toEqual(['zh-pinyin', 'da-danish', 'fi-finnish', 'fr-azerty', 'de-qwertz', 'it-italian', 'ja-kana', 'ko-korean', 'nb-norwegian', 'pt-portuguese', 'es-spanish', 'es-latam', 'sv-swedish', 'uk-qwerty', 'us-qwerty'])
+  expect(options.find(option => option.dataset.value === 'fr-azerty')?.textContent).toBe('French AZERTY')
+  expect(options.find(option => option.dataset.value === 'fr-azerty')?.disabled).toBe(false)
+  expect(dock()!.querySelector('.shortcut-reference-layout-note')?.textContent).toContain('所有 15 种 Figma 文档布局均已映射')
   await act(async () => options.find(option => option.dataset.value === 'fr-azerty')!.click())
-  expect(interfacePreference.getSnapshot().figmaKeyboardLayout).toBe('us-qwerty')
-  await act(async () => options.find(option => option.dataset.value === 'de-qwertz')!.click())
+  expect(interfacePreference.getSnapshot().figmaKeyboardLayout).toBe('fr-azerty')
+  await act(async () => layoutTrigger.click())
+  const reopened = document.body.querySelector<HTMLElement>('[role="listbox"][aria-label="键盘布局"]')!
+  await act(async () => reopened.querySelector<HTMLButtonElement>('[role="option"][data-value="de-qwertz"]')!.click())
   expect(interfacePreference.getSnapshot().figmaKeyboardLayout).toBe('de-qwertz')
   expect(document.body.querySelector('[role="listbox"][aria-label="键盘布局"]')).toBeNull()
   await act(async () => tab('编辑与选区').click())
@@ -3280,9 +3294,15 @@ test('Figma Command+K opens Quick Actions without taking keys from Find, text or
   })))
   await shortcut(canvas())
   expect(dock()?.querySelector('h2')?.textContent).toBe('快速操作')
+  const search = dock()!.querySelector('input')!
+  // Quick Actions now virtualizes the list. Search for the command to mount
+  // its actual result before checking that it can be reached.
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(search, '转换为分区')
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+  })
   expect(dock()?.querySelector('[data-command="convert-section"]')).not.toBeNull()
   expect(dock()?.querySelector('[data-command="set-tool-graphic"]')).toBeNull()
-  const search = dock()!.querySelector('input')!
   expect(document.activeElement).toBe(search)
   await act(async () => search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
   expect(dock()).toBeNull()
@@ -3425,7 +3445,10 @@ test('native Sketch Prototype commands edit through history and open the documen
   expect(current.state.doc.prototype?.startNode).toBeUndefined()
   await act(async () => { current.select([frame.id]); command('set-prototype-start') })
   // The player loads on first use; draining the queued work mounts it.
-  await act(async () => { command('preview-prototype'); for (let i = 0; i < 40; i++) await Promise.resolve() })
+  act(() => command('preview-prototype'))
+  for (let frame = 0; frame < 100 && !document.querySelector('.prototype-player'); frame++) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+  }
   expect(document.querySelector('.prototype-player')).not.toBeNull()
   await act(async () => {
     [...document.querySelectorAll<HTMLButtonElement>('.prototype-player button')].find(item => item.textContent?.includes('关闭预览'))!.click()

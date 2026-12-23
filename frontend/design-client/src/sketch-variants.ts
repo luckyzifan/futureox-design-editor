@@ -246,8 +246,26 @@ function catalog(doc:DesignDocument,set:DesignNode):Axis[] {
   } catch {return []}
 }
 
+export const FIGMA_VARIANT_AXIS_ORDER = 'figmaVariantAxisOrder'
+
+function figmaAxisOrder(doc: DesignDocument, set: DesignNode): string[] {
+  const raw = readSketchNodeBinding(doc, set, FIGMA_VARIANT_AXIS_ORDER)
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((name): name is string => typeof name === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+export function setVariantAxisOrder(doc: DesignDocument, set: DesignNode, order: readonly string[]) {
+  setSketchNodeBinding(doc, set, FIGMA_VARIANT_AXIS_ORDER, JSON.stringify(order))
+}
+
 export function variantAxisOrder(doc:DesignDocument,set:DesignNode,props:Record<string,string>) {
-  const order=catalog(doc,set).map(p=>p.name).filter(name=>Object.hasOwn(props,name))
+  const catalogOrder = catalog(doc,set).map(p=>p.name)
+  const order=(catalogOrder.length ? catalogOrder : figmaAxisOrder(doc,set)).filter(name=>Object.hasOwn(props,name))
   return [...new Set([...order,...Object.keys(props)])]
 }
 

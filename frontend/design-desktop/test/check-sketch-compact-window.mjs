@@ -85,7 +85,7 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press, shot, came
     assert.ok(middle.width >= 280, 'Keep an interactive canvas with both panels open')
     await selected()
     await hittable(assetsButton)
-    await hittable(shell.locator('.sketch-window-zoom summary'))
+    await hittable(shell.locator('.sketch-window-zoom').getByTestId('zoom-readout'))
     await hittable(shell.locator('.sketch-insert-tool'))
     await hittable(shell.locator('#sketch-show-prototype'))
     await hittable(shell.locator('button.workspace-export'))

@@ -94,6 +94,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
     copy: !!nodes.length,
     cut: mutable,
     delete: mutable,
+    rename: mutable && nodes.length > 0,
     group: mutable,
     ungroup: mutable && canUngroupMenuNodes(nodes),
     'detach-instance': mode === 'sketch' ? sketchDetach : mutable && canDetachFigmaMenuNodes(nodes),
@@ -110,7 +111,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
     'split-vector': splitVectorPaths(splitNode) !== null,
   }
 }
-export function canvasMenuItems(editor: Editor, context: ShortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: interfacePreference.getSnapshot().uiMode, figmaDraw: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDrawMode(), profileExplicit: isShortcutProfileExplicit() }): CanvasMenuItem[] {
+export function canvasMenuItems(editor: Editor, context: ShortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: interfacePreference.getSnapshot().uiMode, figmaDraw: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDrawMode(), figmaDev: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode(), profileExplicit: isShortcutProfileExplicit() }): CanvasMenuItem[] {
   const { doc, selection, busy, nodes, roots, parents, locks, mutable } = menuSelection(editor)
   const devReadOnly = context.uiMode === 'figma' && figmaDevMode()
   // Desktop Figma order: clipboard, copy/paste as, stacking, group/frame,
@@ -176,8 +177,11 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
   if (canResizeBitmapToOriginalSize(editor)) {
     items.push({ command: 'resize-to-original-size', label: '原始尺寸', group: 'transform', disabled: !mutable })
   }
-  if (canEditBitmapSelection(editor)) {
+  if (context.uiMode === 'sketch' && canEditBitmapSelection(editor)) {
     items.push({ command: 'edit-bitmap', label: '编辑位图', group: 'geometry', disabled: !mutable })
+  }
+  if (context.uiMode === 'figma' && canFlattenSelectionToBitmap(editor)) {
+    items.push({ command: 'flatten-to-bitmap', label: '光栅化所选内容', group: 'geometry', disabled: !mutable })
   }
   const singleImage = nodes.length === 1 && nodes[0].fills.filter(fill => fill.visible && fill.kind === 'image' && typeof fill.image === 'string').length === 1
   if (singleImage) items.push(
@@ -332,8 +336,8 @@ const contextOrder: EditorCommand[] = [
   'auto-layout', 'remove-auto-layout', 'suggest-auto-layout',
   'create-component', 'detach-instance', 'go-to-main-component', 'reset-instance', 'push-instance-changes', 'combine-variants',
   'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude',
-  'flatten', 'outline-stroke', 'split-vector', 'mask-selection',
-  'resize-to-original-size', 'edit-bitmap',
+  'flatten', 'flatten-to-bitmap', 'outline-stroke', 'split-vector', 'mask-selection',
+  'resize-to-original-size',
   'hide-selection', 'show-selection', 'lock-selection', 'unlock-selection',
   'flip-horizontal', 'flip-vertical',
   'check-designs',
@@ -400,6 +404,7 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'create-component': ['创建组件', 'Create Component'],
   'sketch-replace-with-component': ['替换组件…', 'Replace Component…'],
   'flatten': ['合并', 'Flatten'],
+  'flatten-to-bitmap': ['拼合选中图像', 'Flatten Selection to Bitmap'],
   'duplicate-behind': ['在后面复制', 'Duplicate Behind'],
   'duplicate-without-interactions': ['复制但不含交互', 'Duplicate Without Interactions'],
   'toggle-pixel-snapping': ['将图层对齐到像素边缘', 'Fit Layers to Pixel Bounds'],

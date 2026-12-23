@@ -108,3 +108,36 @@ test('queued catalog scans await LRU eviction cleanup before persisting the late
     assert.deepEqual(requests, ['a', 'b'])
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+test('#5374 terminal storage drain waits for queued reconcile and registry persistence', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-drain-'))
+  const registryPath = path.join(root, 'registry.json')
+  let release, started
+  const entered = new Promise(resolve => { started = resolve })
+  const host = createPluginStorageHost({
+    folderScope: value => value, registryPath,
+    async request(method, params) {
+      if (method === 'plugin.storage.read' && params.scope === scopes[0]) {
+        started()
+        await new Promise(resolve => { release = resolve })
+      }
+      return []
+    },
+  })
+  try {
+    await host.reconcileDeclaredScopes([scopes[0]])
+    const next = host.reconcileDeclaredScopes([scopes[1]])
+    await entered
+    let finished = false
+    const draining = host.flush().then(() => { finished = true })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(finished, false)
+    release()
+    await next
+    await draining
+    const saved = JSON.parse(await readFile(registryPath, 'utf8'))
+    assert.deepEqual(saved.declared, [scopes[1]])
+    assert.deepEqual(saved.known, [scopes[1]])
+    assert.equal(finished, true)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})

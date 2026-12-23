@@ -162,7 +162,7 @@ onMessage(message=>{
  try{
   if(message.method==='serialize'){
    if(stopped||message.args.length!==1)throw Error('Invalid serialization request')
-   const value=serializeDocumentJson(message.args[0])
+   const value=serializeDocumentJson(message.args[0], assertDocumentSerialization)
    if(typeof value!=='string'||Buffer.byteLength(value)>DOCUMENT_BYTE_LIMIT)throw Error('Serialized document exceeds the available working-memory allowance')
    post({id:message.id,reply:{id:message.id,value}});return
   }

@@ -4,7 +4,7 @@ use crate::font::{TextParagraph, TextStyle};
 use crate::math::Point;
 use crate::scene::{Effect, Network};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Default)]
 pub(super) struct ExportRetention {
@@ -40,7 +40,103 @@ pub(super) fn predicted_entry_weight(entry: &Value) -> Option<f32> {
     predicted
 }
 
+fn note_effect_fidelity(notes: &mut BTreeSet<String>, effect: &Effect) {
+    if effect.kind != "color-controls"
+        && effect
+            .color_controls
+            .as_ref()
+            .is_some_and(|controls| !controls.is_identity())
+    {
+        super::insert_fidelity_note(notes, "color-controls-not-expressible-in-fig");
+    }
+    if effect.kind == "glass"
+        && let Some(glass) = &effect.glass
+    {
+        if glass.material.is_some() {
+            super::insert_fidelity_note(notes, "glass-material-not-expressible-in-fig");
+        }
+        if glass.tint_color.is_some() {
+            super::insert_fidelity_note(notes, "glass-tint-not-expressible-in-fig");
+        }
+    }
+    if effect.kind == "texture"
+        && effect
+            .texture
+            .as_ref()
+            .is_some_and(|texture| texture.noise.is_some())
+    {
+        super::insert_fidelity_note(notes, "texture-noise-not-expressible-in-fig");
+    }
+}
+
+fn note_json_effect_fidelity(notes: &mut BTreeSet<String>, effect: &Value) {
+    if let Ok(parsed) = serde_json::from_value::<Effect>(effect.clone()) {
+        note_effect_fidelity(notes, &parsed);
+    }
+}
+
 impl FigExporter<'_> {
+    /// Record authored effect and document properties the FIG wire cannot
+    /// carry so they are never omitted without a fidelity note.
+    pub(super) fn note_unrepresentable_export_features(&mut self) {
+        let mut notes = BTreeSet::new();
+        for node in self.doc.nodes.values() {
+            for effect in &node.effects {
+                note_effect_fidelity(&mut notes, effect);
+            }
+            if let Some(instance) = &node.instance {
+                for fields in instance.overrides.values() {
+                    if let Some(effects) = fields.get("effects").and_then(Value::as_array) {
+                        for effect in effects {
+                            note_json_effect_fidelity(&mut notes, effect);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(system) = &self.doc.design_system {
+            for style in system.styles.values() {
+                for effect in &style.effects {
+                    note_effect_fidelity(&mut notes, effect);
+                }
+                if style.kind == "effect"
+                    && let Some(effects) = style.value.as_array()
+                {
+                    for effect in effects {
+                        note_json_effect_fidelity(&mut notes, effect);
+                    }
+                }
+            }
+            if system
+                .collections
+                .values()
+                .any(|collection| collection.extends_collection_id.is_some())
+            {
+                super::insert_fidelity_note(
+                    &mut notes,
+                    "extended-variable-collection-not-expressible-in-fig",
+                );
+            }
+            if system
+                .collections
+                .values()
+                .any(|collection| !collection.overrides.is_empty())
+            {
+                super::insert_fidelity_note(
+                    &mut notes,
+                    "variable-collection-overrides-not-expressible-in-fig",
+                );
+            }
+        }
+        if !self.doc.animations.is_empty() {
+            super::insert_fidelity_note(
+                &mut notes,
+                "document-animation-tracks-not-expressible-in-fig",
+            );
+        }
+        self.fidelity_notes.extend(notes);
+    }
+
     pub(super) fn retain_paragraph(
         &mut self,
         node_key: Option<&str>,
@@ -117,7 +213,9 @@ impl FigExporter<'_> {
             let mut values = Vec::with_capacity(node.text_runs.len() + 1);
             values.push(Some(style.weight));
             values.extend(node.text_runs.iter().map(|run| run.weight));
-            self.retention.text_weights.insert(node_key.to_owned(), values);
+            self.retention
+                .text_weights
+                .insert(node_key.to_owned(), values);
         } else {
             self.note_fidelity("text-weight-retention-truncated");
         }
@@ -125,8 +223,7 @@ impl FigExporter<'_> {
 
     pub(super) fn retain_effect_flags(&mut self, gid: (u32, u32), effects: &[Effect]) {
         for (index, effect) in effects.iter().enumerate() {
-            let sketch_shadow =
-                effect.kind == "shadow" && effect.show_shadow_behind_node.is_none();
+            let sketch_shadow = effect.kind == "shadow" && effect.show_shadow_behind_node.is_none();
             if !(effect.sketch_backdrop
                 || effect.shadow_knockout
                 || effect.sketch_shadow_offset

@@ -2,7 +2,9 @@
 // Keep platform explicit via arguments so unit tests mocking process.platform
 // inside main.mjs continue to exercise darwin, win32, and linux branches.
 
-import { crossPlatformAccelerator } from './keyboard-shortcuts.mjs'
+import { crossPlatformAccelerator, nativeAcceleratorFromShortcut, nativeMenuShortcut } from './keyboard-shortcuts.mjs'
+import { pixelPreviewShortcut, sketchPluginAccelerator } from './shortcut-platform.mjs'
+import { declaredPluginEcosystem, pluginEcosystemForInterfaceMode } from './plugin-ecosystem.mjs'
 
 function sendIfEnabled(sendCommand, command) {
   return function (menuItem) {
@@ -208,7 +210,7 @@ export function applyFigmaMenuState(menu, state = {}) {
   return matched > 0
 }
 
-export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', pixelPreview, sendCommand }) {
+export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', pixelPreview, shortcutOverrides = {}, sendCommand }) {
   const review = { comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true, ...figmaReview }
   const figmaState = figmaView ?? {}
   const showPixels = pixelPreview ?? (figmaMenu && figmaView ? !!figmaState.pixelPreview : sketchView?.pixelPreview ?? false)
@@ -251,7 +253,9 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Show/Hide Sidebar', click: () => sendCommand('toggle-left-sidebar') },
         { label: 'Show/Hide Inspector', click: () => sendCommand('toggle-right-inspector') },
         { label: 'Show Minimap', click: () => sendCommand('toggle-overview') },
-        { id: 'figma-view-pixel-preview', label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels, click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
+        { id: 'figma-view-pixel-preview', label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels,
+          ...nativeMenuShortcut('toggle-pixel-preview', nativeAcceleratorFromShortcut(pixelPreviewShortcut(platform), platform), { platform, shortcutOverrides, registerAccelerator: false }),
+          click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
         { label: 'Minimize UI', accelerator: 'Shift+\\', registerAccelerator: false, click: () => sendCommand('minimize-ui') },
         { label: 'Switch to Dev Mode', accelerator: 'Shift+D', registerAccelerator: false, click: () => sendCommand('toggle-dev-mode') },
@@ -267,8 +271,8 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
           click: item => { if (item) item.checked = sketchView.prototyping; sendCommand('sketch-show-prototyping') } },
         { label: 'Sidebar', submenu: [
           { label: 'Show/Hide Sidebar', accelerator: crossPlatformAccelerator('Alt+Command+1', 'CmdOrCtrl+Alt+1', platform), registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
-          { label: 'Focus Layer List', ...(platform === 'darwin' ? { accelerator: 'Control+F' } : {}), registerAccelerator: false, click: () => sendCommand('sketch-focus-layers') },
-          { label: 'Collapse All Groups', ...(platform === 'darwin' ? { accelerator: 'Control+Command+C' } : {}), registerAccelerator: false, click: () => sendCommand('sketch-collapse-layers') },
+          { label: 'Focus Layer List', accelerator: crossPlatformAccelerator('Control+F', 'Alt+Shift+F', platform), registerAccelerator: false, click: () => sendCommand('sketch-focus-layers') },
+          { label: 'Collapse All Groups', accelerator: crossPlatformAccelerator('Control+Command+C', 'CmdOrCtrl+Alt+Shift+C', platform), registerAccelerator: false, click: () => sendCommand('sketch-collapse-layers') },
           { label: 'Reveal Selection in Layer List', accelerator: crossPlatformAccelerator('Shift+Command+J', 'CmdOrCtrl+Shift+J', platform), registerAccelerator: false, click: () => sendCommand('sketch-reveal-layer') },
         ] },
         { label: 'Canvas Display', submenu: [
@@ -278,22 +282,22 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
           { label: 'Lock Guides', type: 'checkbox', checked: guidesLocked, click: item => { if (item) item.checked = guidesLocked; sendCommand('toggle-lock-guides') } },
           { label: 'Reset Ruler Origin', click: () => sendCommand('reset-ruler-origin') },
           { type: 'separator' },
-          { id: 'sketch-view-rulers', label: 'Rulers', type: 'checkbox', checked: !!sketchView.rulers, ...(platform === 'darwin' ? { accelerator: 'Control+R' } : {}), registerAccelerator: false,
+          { id: 'sketch-view-rulers', label: 'Rulers', type: 'checkbox', checked: !!sketchView.rulers, accelerator: crossPlatformAccelerator('Control+R', 'Alt+R', platform), registerAccelerator: false,
             click: item => { if (item) item.checked = !!sketchView.rulers; sendCommand('toggle-rulers') } },
-          { id: 'sketch-view-grid', label: 'Show Grid', type: 'checkbox', checked: !!sketchView.grid, ...(platform === 'darwin' ? { accelerator: 'Control+G' } : {}), registerAccelerator: false,
+          { id: 'sketch-view-grid', label: 'Show Grid', type: 'checkbox', checked: !!sketchView.grid, accelerator: crossPlatformAccelerator('Control+G', 'Alt+G', platform), registerAccelerator: false,
             click: item => { if (item) item.checked = !!sketchView.grid; sendCommand('toggle-grid') } },
-          { label: 'Grid Settings…', ...(platform === 'darwin' ? { accelerator: 'Control+Command+G' } : {}), registerAccelerator: false, click: () => sendCommand('sketch-grid-settings') },
-          { id: 'sketch-view-layout', label: 'Show Layout', type: 'checkbox', checked: !!sketchView.layout, ...(platform === 'darwin' ? { accelerator: 'Control+L' } : {}), registerAccelerator: false,
+          { label: 'Grid Settings…', accelerator: crossPlatformAccelerator('Control+Command+G', 'CmdOrCtrl+Alt+Shift+G', platform), registerAccelerator: false, click: () => sendCommand('sketch-grid-settings') },
+          { id: 'sketch-view-layout', label: 'Show Layout', type: 'checkbox', checked: !!sketchView.layout, accelerator: crossPlatformAccelerator('Control+L', 'Alt+L', platform), registerAccelerator: false,
             click: item => { if (item) item.checked = !!sketchView.layout; sendCommand('toggle-layout-guides') } },
-          { label: 'Layout Settings…', ...(platform === 'darwin' ? { accelerator: 'Control+Command+L' } : {}), registerAccelerator: false, click: () => sendCommand('sketch-layout-settings') },
+          { label: 'Layout Settings…', accelerator: crossPlatformAccelerator('Control+Command+L', 'CmdOrCtrl+Alt+Shift+P', platform), registerAccelerator: false, click: () => sendCommand('sketch-layout-settings') },
           { label: 'Hide All Grids and Layouts', click: () => sendCommand('sketch-hide-grids') },
-          { id: 'sketch-view-minimap', label: 'Show Minimap', type: 'checkbox', checked: !!sketchView.minimap, ...(platform === 'darwin' ? { accelerator: 'Control+M' } : {}), registerAccelerator: false,
+          { id: 'sketch-view-minimap', label: 'Show Minimap', type: 'checkbox', checked: !!sketchView.minimap, accelerator: crossPlatformAccelerator('Control+M', 'Alt+M', platform), registerAccelerator: false,
             click: item => { if (item) item.checked = !!sketchView.minimap; sendCommand('toggle-overview') } },
         ] },
         { label: 'Comments', submenu: [
-          { id: 'sketch-view-comments', label: 'Show Comments', type: 'checkbox', checked: sketchView.comments, ...(platform === 'darwin' ? { accelerator: 'Control+N' } : {}), registerAccelerator: false,
+          { id: 'sketch-view-comments', label: 'Show Comments', type: 'checkbox', checked: sketchView.comments, accelerator: crossPlatformAccelerator('Control+N', 'Alt+N', platform), registerAccelerator: false,
             click: item => { if (item) item.checked = sketchView.comments; sendCommand('sketch-show-comments') } },
-          { id: 'sketch-view-resolved', label: 'Include Resolved', type: 'checkbox', checked: sketchView.resolved, ...(platform === 'darwin' ? { accelerator: 'Control+Shift+N' } : {}), registerAccelerator: false,
+          { id: 'sketch-view-resolved', label: 'Include Resolved', type: 'checkbox', checked: sketchView.resolved, accelerator: crossPlatformAccelerator('Control+Shift+N', 'Alt+Shift+N', platform), registerAccelerator: false,
             click: item => { if (item) item.checked = sketchView.resolved; sendCommand('sketch-include-resolved') } },
         ] },
         { label: 'Show/Hide Inspector', accelerator: crossPlatformAccelerator('Alt+Command+2', 'CmdOrCtrl+Alt+2', platform), registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
@@ -311,7 +315,9 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { type: 'separator' },
         { label: 'Fit Canvas', accelerator: crossPlatformAccelerator('CmdOrCtrl+1', 'Shift+1', platform), registerAccelerator: false, click: () => sendCommand('zoom-fit') },
         { label: 'Zoom to Selection', accelerator: crossPlatformAccelerator('CmdOrCtrl+2', 'Shift+2', platform), registerAccelerator: false, click: () => sendCommand('zoom-selection') },
-        { id: 'sketch-view-pixel-preview', label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels, accelerator: 'Control+P', registerAccelerator: false, click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
+        { id: 'sketch-view-pixel-preview', label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels,
+          ...nativeMenuShortcut('toggle-pixel-preview', nativeAcceleratorFromShortcut(pixelPreviewShortcut(platform), platform), { platform, shortcutOverrides, registerAccelerator: false }),
+          click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
         // Sketch 2026.4 Control+X is Cut on Linux and Windows, so the pixel grid
         // takes the Alt form there, which the renderer also binds.
         { label: 'Toggle Pixel Grid', accelerator: crossPlatformAccelerator('Control+X', 'Alt+X', platform), registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
@@ -353,7 +359,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
   }
 }
 
-export function buildSketchSelectSubmenu(sendCommand, renameFormat = false, platform = 'darwin') {
+export function buildSketchSelectSubmenu(sendCommand, renameFormat = false, platform = 'darwin', shortcutOverrides = {}) {
   return [
     { label: 'Select', submenu: [
       { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
@@ -370,7 +376,7 @@ export function buildSketchSelectSubmenu(sendCommand, renameFormat = false, plat
       { label: 'Find Layer', accelerator: crossPlatformAccelerator('Alt+Command+F', 'CmdOrCtrl+Alt+F', platform), registerAccelerator: false, click: () => sendCommand('sketch-find-layer') },
     ] },
     { type: 'separator' },
-    { label: 'Rename', accelerator: 'CmdOrCtrl+R', click: () => sendCommand('rename') },
+    { label: 'Rename', ...nativeMenuShortcut('rename', 'CmdOrCtrl+R', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('rename') },
     // Sketch 2026 opens the batch sheet for one or many layers.
     { label: 'Rename All…', click: () => sendCommand('rename-all') },
     { id: 'sketch-rename-last-format', label: 'Rename with Last Format', enabled: renameFormat, click: sendIfEnabled(sendCommand, 'rename-with-last-format') },
@@ -389,6 +395,7 @@ export function buildSketchMenus({
   sketchThumbnailChecked = false,
   sketchStackState = null,
   sketchSharedStyleState = null,
+  shortcutOverrides = {},
   sendCommand,
 }) {
   const prototypeItems = family => Object.entries(sketchPrototypeMenu)
@@ -428,7 +435,9 @@ export function buildSketchMenus({
     label: 'Layer',
     submenu: [
       { id: 'sketch-edit-source', label: sketchLibraryEdit === 'none' ? 'Edit' : 'Edit in Library',
-        enabled: sketchLibraryEdit !== 'unavailable', accelerator: 'CmdOrCtrl+Enter', click: sendIfEnabled(sendCommand, 'edit-selection') },
+        enabled: sketchLibraryEdit !== 'unavailable',
+        ...nativeMenuShortcut('edit-selection', 'CmdOrCtrl+Enter', { platform, shortcutOverrides, registerAccelerator: false }),
+        click: sendIfEnabled(sendCommand, 'edit-selection') },
       { label: 'Size to Fit', accelerator: 'CmdOrCtrl+Shift+F', registerAccelerator: false, click: () => sendCommand('fit-frame-content') },
       { label: 'Size to Fill', click: () => sendCommand('size-to-fill') },
       { label: 'Width', submenu: [
@@ -548,7 +557,7 @@ export function buildSketchMenus({
       ] },
       { label: 'Transform', submenu: [
         { label: 'Transform', accelerator: crossPlatformAccelerator('Control+Command+T', 'CmdOrCtrl+Alt+T', platform), registerAccelerator: false, click: () => sendCommand('sketch-transform') },
-        { label: 'Rotate', ...(platform === 'darwin' ? { accelerator: 'Control+Command+R' } : {}), registerAccelerator: false, click: () => sendCommand('toggle-rotation-origin') },
+        { label: 'Rotate', accelerator: crossPlatformAccelerator('Control+Command+R', 'Alt+Shift+R', platform), registerAccelerator: false, click: () => sendCommand('toggle-rotation-origin') },
         { label: 'Rotate 90° Left', click: () => sendCommand('rotate-90-left') },
         { label: 'Rotate 90° Right', click: () => sendCommand('rotate-90-right') },
         { label: 'Scale…', accelerator: 'K', registerAccelerator: false, click: () => sendCommand('set-tool-scale') },
@@ -679,7 +688,9 @@ export function buildSketchMenus({
   }, {
     label: 'Prototype',
     submenu: [
-      { label: 'Preview Prototype…', accelerator: 'CmdOrCtrl+P', registerAccelerator: false, click: () => sendCommand('preview-prototype') },
+      { label: 'Preview Prototype…',
+        ...nativeMenuShortcut('preview-prototype', 'CmdOrCtrl+P', { platform, shortcutOverrides, aliases: ['sketch-preview'], registerAccelerator: false }),
+        click: () => sendCommand('preview-prototype') },
       { label: 'Interaction', submenu: [
         { label: 'Create Interaction', accelerator: 'I', registerAccelerator: false, click: () => sendCommand('sketch-create-interaction') },
         { label: 'Link to Previous Frame', click: () => sendCommand('sketch-link-back') },
@@ -795,7 +806,7 @@ export function buildSketchMenus({
       { type: 'separator' },
       { label: 'Hide/Show Layers', accelerator: 'CmdOrCtrl+Shift+H', registerAccelerator: false, click: () => sendCommand('toggle-visibility') },
       { label: 'Lock/Unlock Layers', accelerator: 'CmdOrCtrl+Shift+L', registerAccelerator: false, click: () => sendCommand('toggle-lock') },
-      { label: 'Ignore Stack', ...(platform === 'darwin' ? { accelerator: 'CmdOrCtrl+Shift+I' } : {}), registerAccelerator: false, click: () => sendCommand('sketch-ignore-stack') },
+      { label: 'Ignore Stack', accelerator: 'CmdOrCtrl+Shift+I', registerAccelerator: false, click: () => sendCommand('sketch-ignore-stack') },
       { label: 'Container', submenu: [
         { label: 'Frame', click: () => sendCommand('sketch-container-frame') },
         { label: 'Graphic', click: () => sendCommand('sketch-container-graphic') },
@@ -807,7 +818,7 @@ export function buildSketchMenus({
           click: item => { if (item) item.checked = sketchThumbnailChecked; sendCommand('sketch-set-thumbnail') } },
       ] },
       { id: 'sketch-view-pixel-fitting', label: 'Fit Layers to Pixel Bounds', type: 'checkbox', checked: !!sketchView?.pixelFitting,
-        ...(platform === 'darwin' ? { accelerator: 'Control+Command+X' } : {}), registerAccelerator: false,
+        accelerator: crossPlatformAccelerator('Control+Command+X', 'CmdOrCtrl+Alt+Shift+X', platform), registerAccelerator: false,
         click: item => { if (item) item.checked = !!sketchView?.pixelFitting; sendCommand('toggle-pixel-snapping') } },
       { type: 'separator' },
       { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', registerAccelerator: false, click: sendIfEnabled(sendCommand, 'group') },
@@ -913,10 +924,12 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
   }]
 }
 
-export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, localPlugins, launchDeclaredPlugin, automationMenu, sendCommand }) {
-  const localPluginItems = localPlugins.length ? [
+export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, localPlugins = [], launchDeclaredPlugin, automationMenu, shortcutOverrides = {}, sendCommand }) {
+  const ecosystem = pluginEcosystemForInterfaceMode(sketchMenu ? 'sketch' : 'figma')
+  const visiblePlugins = localPlugins.filter(plugin => (plugin.pluginLayout ?? declaredPluginEcosystem(plugin)) === ecosystem)
+  const localPluginItems = visiblePlugins.length ? [
     { type: 'separator' },
-    ...localPlugins.map(plugin => ({
+    ...visiblePlugins.map(plugin => ({
       label: plugin.name,
       preserveLabel: true,
       click: () => launchDeclaredPlugin(plugin.grant),
@@ -925,8 +938,8 @@ export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, 
   const pluginsMenu = sketchMenu ? {
     label: 'Plugins',
     submenu: [
-      { label: 'Run Script…', accelerator: 'Control+Shift+K', click: () => sendCommand('sketch-run-script') },
-      { label: 'Run Last Plugin', accelerator: 'Control+Shift+R', click: () => sendCommand('sketch-run-last-plugin') },
+      { label: 'Run Script…', ...nativeMenuShortcut('sketch-run-script', sketchPluginAccelerator(platform, 'sketch-run-script'), { platform, shortcutOverrides }), click: () => sendCommand('sketch-run-script') },
+      { label: 'Run Last Plugin', ...nativeMenuShortcut('sketch-run-last-plugin', sketchPluginAccelerator(platform, 'sketch-run-last-plugin'), { platform, shortcutOverrides }), click: () => sendCommand('sketch-run-last-plugin') },
       { type: 'separator' },
       { label: 'Manage Plugins…', click: () => sendCommand('plugins') },
       { label: 'Show Plugins Folder', click: () => sendCommand('sketch-show-plugins-folder') },
@@ -946,7 +959,9 @@ export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, 
     label: 'Plugins',
     submenu: [
       { label: 'Open plugin host…', click: () => sendCommand('plugins') },
-      { label: 'Run Last Plugin', accelerator: crossPlatformAccelerator('Alt+Command+P', 'Alt+Ctrl+P', platform), registerAccelerator: false, click: () => sendCommand('figma-run-last-plugin') },
+      { label: 'Run Last Plugin',
+        ...nativeMenuShortcut('figma-run-last-plugin', crossPlatformAccelerator('Alt+Command+P', 'Alt+Ctrl+P', platform), { platform, shortcutOverrides, registerAccelerator: false }),
+        click: () => sendCommand('figma-run-last-plugin') },
       { label: 'Show Plugins Folder', click: () => sendCommand('figma-show-plugins-folder') },
       ...localPluginItems,
     ],

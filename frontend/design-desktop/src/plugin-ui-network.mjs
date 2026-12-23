@@ -253,17 +253,47 @@ function matchesPatterns(url, patterns) {
   })
 }
 
-function checkedRequest(input, patterns, { hasWildcard = false } = {}) {
-  const { url: address, method, accept } = record(input, ['url', 'method', 'accept'])
-  if (typeof address !== 'string' || address.length > 2000 || !['GET', 'HEAD'].includes(method) ||
-      typeof accept !== 'string' || accept.length > 240 || /[\u0000-\u001f\u007f]/.test(accept)) throw denial()
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
+const FORBIDDEN_UI_HEADERS = new Set([...FORBIDDEN_REQ_HEADERS, 'origin', 'referer'])
+
+function checkedRequestHeaders(rawHeaders, accept) {
+  const headers = {}
+  if (rawHeaders !== undefined && rawHeaders !== null) {
+    if (typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) throw denial()
+    for (const [rawKey, rawValue] of Object.entries(rawHeaders)) {
+      if (Object.keys(headers).length >= 20) throw denial()
+      const key = rawKey.toLowerCase()
+      if (!HEADER_NAME.test(rawKey) || FORBIDDEN_UI_HEADERS.has(key)) continue
+      if (typeof rawValue !== 'string' || rawValue.length > 4000 || /[\u0000-\u001f\u007f]/.test(rawValue)) throw denial()
+      headers[key] = rawValue
+    }
+  }
+  const normalizedAccept = headers.accept ?? accept ?? '*/*'
+  if (typeof normalizedAccept !== 'string' || normalizedAccept.length > 240 || /[\u0000-\u001f\u007f]/.test(normalizedAccept)) throw denial()
+  headers.accept = normalizedAccept
+  return headers
+}
+
+function checkedUiRequest(input, patterns, maxBodyBytes = MAX_BODY_BYTES, { hasWildcard = false } = {}) {
+  const body = record(input, ['url', 'method', 'accept', 'headers', 'body', 'redirect'])
+  const address = body.url
+  const method = typeof body.method === 'string' ? body.method.toUpperCase() : 'GET'
+  if (typeof address !== 'string' || address.length > 2000 || !RUNTIME_METHODS.has(method)) throw denial()
+  const redirect = body.redirect === undefined ? 'follow' : body.redirect
+  if (redirect !== 'follow' && redirect !== 'error' && redirect !== 'manual') throw denial()
   let url
   try { url = new URL(address) } catch { throw denial() }
   if (!matchesPatterns(url, patterns)) {
     throw hasWildcard && isPublicHttpsUrl(url) ? wildcardDenial() : denial()
   }
   url.hash = ''
-  return { url, method, accept }
+  const headers = checkedRequestHeaders(body.headers, body.accept)
+  let requestBody = null
+  if (body.body !== undefined && body.body !== null) {
+    if (typeof body.body !== 'string' || Buffer.byteLength(body.body, 'utf8') > maxBodyBytes) throw denial()
+    if (method !== 'GET' && method !== 'HEAD') requestBody = body.body
+  }
+  return { url, method, headers, accept: headers.accept, body: requestBody, redirect }
 }
 
 function checkedRuntimeRequest(input, patterns, maxBodyBytes = MAX_BODY_BYTES, { hasWildcard = false } = {}) {
@@ -277,17 +307,7 @@ function checkedRuntimeRequest(input, patterns, maxBodyBytes = MAX_BODY_BYTES, {
     throw hasWildcard && isPublicHttpsUrl(url) ? wildcardDenial() : denial()
   }
   url.hash = ''
-  const headers = {}
-  if (body.headers !== undefined && body.headers !== null) {
-    if (typeof body.headers !== 'object' || Array.isArray(body.headers)) throw denial()
-    for (const [rawKey, rawValue] of Object.entries(body.headers)) {
-      if (Object.keys(headers).length >= 20) throw denial()
-      const key = rawKey.toLowerCase()
-      if (FORBIDDEN_REQ_HEADERS.has(key)) continue
-      if (typeof rawValue !== 'string' || rawValue.length > 4000 || /[\u0000-\u001f\u007f]/.test(rawKey) || /[\u0000-\u001f\u007f]/.test(rawValue)) throw denial()
-      headers[key] = rawValue
-    }
-  }
+  const headers = checkedRequestHeaders(body.headers, undefined)
   let requestBody = null
   if (body.body !== undefined && body.body !== null) {
     if (typeof body.body !== 'string' || Buffer.byteLength(body.body, 'utf8') > maxBodyBytes) throw denial()
@@ -314,9 +334,9 @@ function oversizeResponse(maxBodyBytes) {
 function fetchPublicHttps(request, address, family, signal, open, { requireCors = true, allowRedirect = false, maxBodyBytes = MAX_BODY_BYTES } = {}) {
   return new Promise((resolve, reject) => {
     const outgoingHeaders = requireCors
-      ? { accept: request.accept, 'accept-encoding': 'identity', origin: 'null' }
+      ? { ...request.headers, accept: request.accept ?? request.headers?.accept ?? '*/*', 'accept-encoding': 'identity', origin: 'null' }
       : { ...request.headers, 'accept-encoding': 'identity' }
-    if (!requireCors && request.body != null) {
+    if (request.body != null) {
       outgoingHeaders['content-length'] = String(Buffer.byteLength(request.body, 'utf8'))
     }
     const outgoing = open(request.url, {
@@ -334,13 +354,18 @@ function fetchPublicHttps(request, address, family, signal, open, { requireCors 
       const cors = response.headers['access-control-allow-origin']
       const encoding = response.headers['content-encoding']
       const redirect = status >= 300 && status < 400
+      const publicResponse = !requireCors || cors === '*' || cors === 'null'
       if (redirect && allowRedirect) {
+        if (requireCors && !publicResponse) {
+          response.destroy()
+          reject(new Error('The plugin UI response is unavailable under its network policy'))
+          return
+        }
         const location = typeof response.headers.location === 'string' ? response.headers.location : ''
         response.destroy()
         resolve({ redirect: true, status, location })
         return
       }
-      const publicResponse = !requireCors || cors === '*' || cors === 'null'
       if (status < 200 || status > 599 || redirect || !publicResponse || encoding && encoding !== 'identity' ||
           Number(response.headers['content-length']) > maxBodyBytes) {
         response.destroy()
@@ -358,19 +383,23 @@ function fetchPublicHttps(request, address, family, signal, open, { requireCors 
       })
       response.on('aborted', () => reject(new Error('The plugin UI response was interrupted')))
       response.on('end', () => {
-        const headers = Object.fromEntries(['content-type', 'cache-control', 'etag'].flatMap(key =>
+        const headers = Object.fromEntries(['content-type', 'cache-control', 'etag', 'location', 'content-language'].flatMap(key =>
           typeof response.headers[key] === 'string' ? [[key, response.headers[key]]] : []))
-        resolve({ redirect: false, status, headers, url: request.url.href, base64: Buffer.concat(chunks).toString('base64') })
+        resolve({
+          redirect: false, status, headers, url: request.url.href,
+          base64: request.method === 'HEAD' || status === 204 || status === 205 || status === 304
+            ? '' : Buffer.concat(chunks).toString('base64'),
+        })
       })
     })
     outgoing.on('error', reject)
     outgoing.on('upgrade', (_response, socket) => { socket.destroy(); reject(denial()) })
-    if (!requireCors && request.body != null) outgoing.write(request.body)
+    if (request.body != null) outgoing.write(request.body)
     outgoing.end()
   })
 }
 
-export function createPluginUiNetwork(domains, { lookup = systemLookup, request = httpsRequest } = {}) {
+export function createPluginUiNetwork(domains, { allowWrites = false, lookup = systemLookup, request = httpsRequest, maxRedirects = 3 } = {}) {
   const patterns = allowedPatterns(domains)
   const hasWildcard = hasWildcardAllowedDomain(domains)
   const owner = new AbortController()
@@ -381,15 +410,58 @@ export function createPluginUiNetwork(domains, { lookup = systemLookup, request 
     async fetch(input) {
       if (owner.signal.aborted || pending >= 4 || used >= 32) throw denial()
       used += 1
-      const checked = checkedRequest(input, patterns, { hasWildcard })
+      const initial = checkedUiRequest(input, patterns, MAX_BODY_BYTES, { hasWildcard })
+      // A UI manifest can restrict origins. Only the desktop host can enable writes.
+      if (allowWrites !== true && initial.method !== 'GET' && initial.method !== 'HEAD') throw denial()
       pending += 1
       try {
         const signal = AbortSignal.any([owner.signal, AbortSignal.timeout(5000)])
-        const addresses = await untilAbort(lookup(checked.url.hostname, { family: 4, all: true }), signal)
-        if (!addresses.length || addresses.some(({ address, family }) => family !== 4 || !isAllowedResolvedAddress(address, 4))) throw denial()
-        signal.throwIfAborted()
-        const result = await fetchPublicHttps(checked, addresses[0].address, 4, signal, request, { requireCors: true, allowRedirect: false })
-        return { status: result.status, headers: result.headers, url: result.url, base64: result.base64 }
+        let current = initial
+        let redirected = false
+        for (let hop = 0; hop <= maxRedirects; hop++) {
+          const addresses = await untilAbort(lookup(current.url.hostname, { family: 4, all: true }), signal)
+          if (!addresses.length || addresses.some(({ address, family }) => family !== 4 || !isAllowedResolvedAddress(address, 4))) throw denial()
+          signal.throwIfAborted()
+          const result = await fetchPublicHttps(current, addresses[0].address, 4, signal, request, {
+            requireCors: true, allowRedirect: true, maxBodyBytes: MAX_BODY_BYTES,
+          })
+          if (!result.redirect) {
+            return { status: result.status, headers: result.headers, url: result.url, base64: result.base64, ...(redirected ? { redirected: true } : {}) }
+          }
+          if (current.redirect === 'error') throw denial()
+          if (current.redirect === 'manual') {
+            return {
+              status: result.status,
+              headers: result.location ? { ...result.headers, location: result.location } : result.headers,
+              url: current.url.href, base64: '',
+            }
+          }
+          if (hop === maxRedirects || !result.location) throw denial()
+          redirected = true
+          let nextUrl
+          try { nextUrl = new URL(result.location, current.url) } catch { throw denial() }
+          nextUrl.hash = ''
+          if (!matchesPatterns(nextUrl, patterns)) {
+            throw hasWildcard && isPublicHttpsUrl(nextUrl) ? wildcardDenial() : denial()
+          }
+          const nextHeaders = { ...current.headers }
+          if (nextUrl.origin !== current.url.origin) {
+            delete nextHeaders.authorization
+            delete nextHeaders['proxy-authorization']
+            delete nextHeaders.cookie
+          }
+          const dropBody = result.status === 303 || ((result.status === 301 || result.status === 302) && current.method === 'POST')
+          if (dropBody) delete nextHeaders['content-type']
+          current = {
+            url: nextUrl,
+            method: dropBody ? 'GET' : current.method,
+            headers: nextHeaders,
+            accept: nextHeaders.accept,
+            body: dropBody ? null : current.body,
+            redirect: current.redirect,
+          }
+        }
+        throw denial()
       } finally { pending -= 1 }
     },
   }

@@ -11,6 +11,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sha256File } from './lib/hash-file.mjs'
+import { assertBinaryTargetBuffer, readBinaryHeader } from './install-sidecar.mjs'
+import { ffmpegNoticeManifest } from './ffmpeg-bundle.mjs'
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const VENDOR_DIR = path.join(desktop, 'vendor/ffmpeg/win32-x64')
@@ -37,8 +39,8 @@ export function readFfmpegSource(sourcePath = SOURCE_PATH) {
   return source
 }
 
-export function ffmpegState({ vendorDir = VENDOR_DIR } = {}) {
-  const binary = path.join(vendorDir, 'ffmpeg.exe')
+export function ffmpegState({ vendorDir = VENDOR_DIR, binaryName = 'ffmpeg.exe' } = {}) {
+  const binary = path.join(vendorDir, binaryName)
   return { binary, present: existsSync(binary), bytes: existsSync(binary) ? statSync(binary).size : 0 }
 }
 
@@ -53,8 +55,10 @@ export async function fetchWindowsFfmpeg({
   fetchArchive,
   extract,
   platform = process.platform,
+  arch = 'x64',
 } = {}) {
   if (platform !== 'win32') throw new Error('The Windows FFmpeg archive only applies to win32 hosts')
+  if (arch !== 'x64') throw new Error('The pinned Windows FFmpeg archive is only recorded for win32-x64')
   const source = readFfmpegSource(path.join(vendorDir, 'source.json'))
   const work = await mkdtemp(path.join(tmpdir(), 'futureox-ffmpeg-'))
   const archive = path.join(work, 'ffmpeg.zip')
@@ -84,6 +88,11 @@ export async function fetchWindowsFfmpeg({
     if (!root) throw new Error('The FFmpeg archive contains no build directory')
     const binary = path.join(payload, root, 'bin', 'ffmpeg.exe')
     if (!existsSync(binary)) throw new Error('The FFmpeg archive does not contain bin/ffmpeg.exe')
+    assertBinaryTargetBuffer(await readBinaryHeader(binary), {
+      platform: 'win32',
+      arch,
+      label: 'ffmpeg.exe',
+    })
     if (source.exeSha256) {
       const exeDigest = await sha256File(binary)
       if (exeDigest !== source.exeSha256) throw new Error('Extracted ffmpeg.exe does not match exeSha256 in the source record')
@@ -92,6 +101,11 @@ export async function fetchWindowsFfmpeg({
     for (const [from, to] of [['LICENSE', 'LICENSE.txt'], ['LICENSE.txt', 'LICENSE.txt'], ['GPLv3.txt', 'COPYING.GPLv3'], ['COPYING.GPLv3', 'COPYING.GPLv3']]) {
       const candidate = path.join(payload, root, from)
       if (existsSync(candidate) && !existsSync(path.join(vendorDir, to))) await cp(candidate, path.join(vendorDir, to))
+    }
+    for (const [fromName] of ffmpegNoticeManifest('win32')) {
+      if (!existsSync(path.join(vendorDir, fromName))) {
+        throw new Error(`The FFmpeg archive is missing required notice ${fromName}`)
+      }
     }
     const observed = {
       version: source.version,
@@ -115,51 +129,73 @@ function listDirectories(directory) {
 
 export function ffmpegResolution({ vendorDir, platform = process.platform, arch = process.arch } = {}) {
   const triple = `${platform}-${arch}`
-  // The committed source.json pins the Windows x64 archive. Without an
-  // explicit vendorDir, macOS/Linux hosts must resolve their own host binary
-  // instead of reporting the Windows executable as their default.
-  if (!vendorDir && platform !== 'win32') {
-    const directory = path.join(desktop, 'vendor/ffmpeg', triple)
-    if (platform === 'darwin') {
+  const binary = platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
+  const explicitDirectory = vendorDir ? path.resolve(vendorDir) : null
+  if (explicitDirectory) {
+    const sourcePath = path.join(explicitDirectory, 'source.json')
+    if (!existsSync(sourcePath)) {
       return {
         triple,
-        binary: 'ffmpeg',
-        present: existsSync(path.join(directory, 'ffmpeg')),
-        standardHostPaths: ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg'],
-        instruction: 'install Homebrew ffmpeg (`brew install ffmpeg`) or set trusted host env FUTUREOX_FFMPEG_PATH',
+        binary,
+        present: existsSync(path.join(explicitDirectory, binary)),
+        instruction: 'vendor a verified GPL FFmpeg binary with its license notices under vendor/ffmpeg/<triple>',
       }
     }
+    const source = readFfmpegSource(sourcePath)
+    const state = ffmpegState({ vendorDir: explicitDirectory, binaryName: binary })
+    return {
+      triple,
+      version: source.version,
+      url: source.url,
+      archiveSha256: source.archiveSha256,
+      archiveBytes: source.archiveBytes,
+      license: source.license,
+      binary,
+      present: state.present,
+      binaryBytes: state.bytes,
+      instruction: state.present ? 'already vendored' : 'run: node frontend/design-desktop/scripts/ffmpeg-fetch.mjs --download',
+    }
+  }
+  if (platform === 'win32' && arch === 'x64') {
+    const source = readFfmpegSource(SOURCE_PATH)
+    const state = ffmpegState({ vendorDir: VENDOR_DIR })
+    return {
+      triple,
+      version: source.version,
+      url: source.url,
+      archiveSha256: source.archiveSha256,
+      archiveBytes: source.archiveBytes,
+      license: source.license,
+      binary: 'ffmpeg.exe',
+      present: state.present,
+      binaryBytes: state.bytes,
+      instruction: state.present ? 'already vendored' : 'run: node frontend/design-desktop/scripts/ffmpeg-fetch.mjs --download',
+    }
+  }
+  const directory = path.join(desktop, 'vendor/ffmpeg', triple)
+  if (platform === 'darwin') {
+    return {
+      triple,
+      binary: 'ffmpeg',
+      present: existsSync(path.join(directory, 'ffmpeg')),
+      standardHostPaths: ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg'],
+      instruction: 'install Homebrew ffmpeg (`brew install ffmpeg`) or set trusted host env FUTUREOX_FFMPEG_PATH; for release packaging vendor darwin/arm64 or darwin/x64 ffmpeg with LICENSE.txt, COPYING.GPLv3 and source.json',
+    }
+  }
+  if (platform === 'linux') {
     return {
       triple,
       binary: 'ffmpeg',
       present: existsSync(path.join(directory, 'ffmpeg')),
       standardHostPaths: ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg'],
-      instruction: 'install ffmpeg from your package manager or set trusted host env FUTUREOX_FFMPEG_PATH',
+      instruction: 'install ffmpeg from your package manager or set trusted host env FUTUREOX_FFMPEG_PATH; vendor linux-x64 from the checked-in source tarballs',
     }
   }
-  const resolvedVendorDir = vendorDir ?? VENDOR_DIR
-  const sourcePath = path.join(resolvedVendorDir, 'source.json')
-  if (!existsSync(sourcePath) && platform === 'darwin') {
-    return {
-      triple,
-      binary: 'ffmpeg',
-      present: existsSync(path.join(resolvedVendorDir, 'ffmpeg')),
-      standardHostPaths: ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg'],
-      instruction: 'install Homebrew ffmpeg (`brew install ffmpeg`) or set trusted host env FUTUREOX_FFMPEG_PATH',
-    }
-  }
-  const source = readFfmpegSource(sourcePath)
-  const state = ffmpegState({ vendorDir: resolvedVendorDir })
   return {
-    version: source.version,
-    url: source.url,
-    archiveSha256: source.archiveSha256,
-    archiveBytes: source.archiveBytes,
-    license: source.license,
-    binary: 'ffmpeg.exe',
-    present: state.present,
-    binaryBytes: state.bytes,
-    instruction: state.present ? 'already vendored' : 'run: node frontend/design-desktop/scripts/ffmpeg-fetch.mjs --download',
+    triple,
+    binary,
+    present: existsSync(path.join(directory, binary)),
+    instruction: `no pinned FFmpeg archive or committed binary exists for ${triple}; vendor a verified GPL build with its license notices under vendor/ffmpeg/${triple}`,
   }
 }
 

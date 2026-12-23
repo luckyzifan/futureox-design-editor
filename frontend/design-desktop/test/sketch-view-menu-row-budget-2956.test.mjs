@@ -26,7 +26,8 @@ function measure(rows) {
 
 test('the Linux Sketch View menu stays inside a 940 px window at the reported row pitch', () => {
   const { items, separators, height } = measure(sketchViewMenu('linux'))
-  assert.equal(items, 24)
+  assert.equal(items, 25)
+  assert.ok(sketchViewMenu('linux').find(row => row.label === 'Canvas Display')?.submenu.some(row => row.label === 'Lock Guides'))
   assert.equal(separators, 4)
   assert.ok(height <= WINDOW_HEIGHT, `${items} items and ${separators} separators draw ${height} px including the menu bar`)
 })

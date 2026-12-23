@@ -205,7 +205,10 @@ export function imageAdjustActive(a: ImageAdjust | undefined): a is ImageAdjust 
       a.tint !== 0 ||
       a.highlights !== 0 ||
       a.shadows !== 0 ||
-      a.color !== 0)
+      a.color !== 0 ||
+      !!a.detail ||
+      !!a.vignette ||
+      !!a.brightness)
   )
 }
 
