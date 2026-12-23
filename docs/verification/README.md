@@ -19,6 +19,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-23 同心圆角参考线的父级查找不再扫描整张节点表](CONCENTRIC_PARENT_LOOKUP_20261223.zh-CN.md)（`concentricParentRadius` 改读 `editor.parentMap(chromeDocument)` 的父级索引，每次渲染取一次；页面 id 与节点 id 相同的文档能通过校验，故加一行守卫；与旧首中扫描差分：700 份随机文档 18 333 次加 277 份同 id 文档 7 521 次查找 0 差异，真实 `Editor` 的 10 个发布快照上索引等于 `allParents`，9 处注入缺陷全部被捕获；共享高负载 Apple M2 Pro Node V8 两遍：选中 500 个图层的一次渲染在 5 000 / 20 000 / 100 000 节点上由扫描 1.0–1.1 s / 3.5–9.3 s / 69–77 s 降到索引实测 0.07–0.48 ms；定向 Vitest、typecheck、契约与 ratchet 通过；未做 Electron 实窗、真实文档或帧时验收）
 - [2026-12-22 `fast-rgba8` 行编码器在 Apple M4 上的实测与启用](FAST_RGBA8_M4_20261222.zh-CN.md)（C++ NEON 与 Rust 行编码器 11 个用例输出逐字节相同；高负载下按进程 CPU 时间配对共 22 轮，半透明与带步幅行 Rust 每调用少 23–25% 且 22/22 更低，不透明行约 −2%，`outside` 与 `png` 两个未改动路径略慢约 0.04–0.15 ms 且未定位；桌面构建只为 `aarch64-apple-darwin` 目标传入该特性，`design-color` 带/不带特性各 84 项通过；无空闲机器墙钟数据，无其他机型与其他平台数据）
 - [2026-12-22 通用编辑入口按记录起草](RECORD_DRAFT_PRODUCER_20261222.zh-CN.md)（`produceDocumentDraft` 在已有分页节点表的文档上逐条起草记录、只复制受影响的一页：Apple M4 Node V8 合成夹具上单条记录编辑 5 000 节点 170 µs → 9 µs、108 000 节点 5.3 ms → 5 µs，真实 `Editor.update` 改名 1.5–1.8×；与旧实现差分 8 万余例 0 差异，全量 vitest 失败名单与 main 相同；一条配方里展开复制大量已有记录慢 5–19%；未做 Electron 实窗与真实文档验收）
 - [2026-12-22 第四轮多层优化：CPU 精确滤波、归档/FIG 导入、WASM 导出单次校验、GPU 着色器与前端热路径](ROUND4_CPU_GPU_IMPORT_FRONTEND_20261222.zh-CN.md)（精确区间/通道前缀融合、噪声双通道单遍历与旋转三角缓存、WASM 单次解析校验、FIG 延时索引/零克隆、Sketch 脏页保存、着色器位运算与四采样 helper、前缀 128 位展开、前端 dataset/缓存/校验热路径；定向单测、Naga 编译、渲染契约与仓库契约通过；保留既有失败项，未做真实 GPU/Electron 帧时）
