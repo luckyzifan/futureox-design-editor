@@ -13,6 +13,9 @@ function resolveExpr(text: string, vars: Map<string, string>): string {
     return resolved
   }
   const interpolated = text
+    .replaceAll(/#\{\$([A-Za-z_][A-Za-z0-9_-]*) \* 0\.01\}/g, (_match, name: string) => String(Math.round(Number(lookup(name)) * 0.01 * 1e6) / 1e6))
+    .replaceAll(/#\{\$([A-Za-z_][A-Za-z0-9_-]*) \* 1%\}/g, (_match, name: string) => lookup(name) + '%')
+    .replaceAll(/#\{\(100 - \$([A-Za-z_][A-Za-z0-9_-]*)\) \* 1%\}/g, (_match, name: string) => String(100 - Number(lookup(name))) + '%')
     .replaceAll(/#\{\(1 - \$([A-Za-z_][A-Za-z0-9_-]*)\) \* 100%\}/g, (_match, name: string) => {
       const value = Number(lookup(name))
       if (!Number.isFinite(value)) throw new Error(`Sass number expected for $${name}`)
@@ -321,7 +324,7 @@ describe('selection SCSS color variables', () => {
     expect(result.css).toBe(plain.css)
     expect(result.scss).toContain('$One: 1;')
     expect(result.scss).not.toContain('$One: 1px')
-    expect(result.scss).toContain('opacity:$One')
+    expect(result.scss).toContain('opacity:#{$One * 0.01}')
     expect(result.scss).toContain('font-size:#{$One}px')
     expect(result.scss).toContain('$Fade: 0.5;')
     expect(result.scss).toContain('#{$Fade * 100%}')
@@ -423,3 +426,27 @@ describe('selection SCSS color variables', () => {
     expectCompiles(result)
   })
 })
+
+for (const active of ['low', 'high'] as const) {
+  it(`percent opacity aliases and legacy ratios preserve SCSS references in ${active} mode`, () => {
+    const { document, system } = themed(['low', 'high'], active)
+    system.variables.percent = { name: 'Percent', kind: 'number', collection: 'theme', values: { low: 1, high: 50 } }
+    system.variables.percentAlias = { name: 'PercentAlias', kind: 'number', collection: 'theme', values: { low: { alias: 'percent' }, high: { alias: 'percent' } } }
+    system.variables.legacy = { name: 'Legacy', kind: 'number', collection: 'theme', values: { low: 0.25, high: 0.8 } }
+    system.variables.legacyAlias = { name: 'LegacyAlias', kind: 'number', collection: 'theme', values: { low: { alias: 'legacy' }, high: { alias: 'legacy' } } }
+    const text = add(document, node('text', 0, 0, 100, 60)); text.text = 'Bound'; text.fills = [paint('#123456')]
+    text.bindings = { opacity: 'percentAlias', fontSize: 'percentAlias', 'fills.0.opacity': 'percentAlias' }
+    const ratio = add(document, node('rectangle', 120, 0, 80, 40)); ratio.bindings = { opacity: 'legacyAlias' }
+    const plain = exportDesignCode(document), out = exportDesignCode(document, { syntax: 'scss' })
+    expect(out.css).toBe(plain.css)
+    expect(out.html).toBe(plain.html)
+    expect(out.scss).toContain('opacity:#{$PercentAlias * 0.01}')
+    expect(out.scss).toContain('font-size:#{$PercentAlias}px')
+    expect(out.scss).toContain('#{$PercentAlias * 1%}')
+    expect(out.scss).toContain('opacity:$LegacyAlias')
+    expect(out.css).toContain(active === 'low' ? 'opacity:0.01' : 'opacity:0.5')
+    expect(out.css).toContain(active === 'low' ? 'opacity:0.25' : 'opacity:0.8')
+    expect(out.warnings.some(w => w.code === 'SCSS_NUMBER_MISMATCH')).toBe(false)
+    expectCompiles(out)
+  })
+}
