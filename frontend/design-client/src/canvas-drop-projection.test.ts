@@ -8,6 +8,7 @@ import { interfacePreference, type UiMode } from './interface-preference'
 import { produceDraft } from './draft'
 import { captureImmutable } from './immutable-document'
 import { canvasDropFrame, createCanvasDropIndex, type CanvasDropIndex } from './canvas-drop'
+import { canReparentRoots } from './layer-drop'
 import type { DesignDocument, DesignNode, Point } from './model'
 
 // Deterministic call counters wrap the exact-decision work so tests can assert
@@ -91,6 +92,7 @@ function canvasDropFrameLegacy(doc: DesignDocument, page: string, roots: readonl
       const size=bounds(boxPoints({x:0,y:0,width:child.width,height:child.height}).map(p=>apply(matrix,p)))
       return size.width>n.width+1e-9||size.height>n.height+1e-9
     }))continue
+    if(roots.length&&roots.every(id=>!!doc.nodes[id])&&!canReparentRoots(doc,n.id,roots,parents))continue
     return n.id
   }
 }

@@ -6,7 +6,8 @@ import { parentBounds, selectionLocalBounds } from './canvas-view'
 import { interactivePath } from './selection-hierarchy'
 import { activateDocumentFonts, prepareDocumentForEditing } from './kernel/picking'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, hasClipboardSemantics } from './clipboard-semantics'
-import { importClipboardDependencies, importDefinitions, insertInstance, remapReferences } from './components'
+import { importClipboardDependencies, importDefinitions, insertInstance, remapReferences, stripCopiedComponentKeys } from './components'
+import { clearNonLayoutSizing } from './layout-sizing'
 import { remapDesignDependencies } from './design-system'
 import { copyReferencedRasterAssets } from './raster-assets'
 import { sanitizeDocumentColorsForUnmanaged } from './unmanaged-colors'
@@ -89,6 +90,10 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
       const destination = pasteIntoFrame ? target : parents.get(target)!
       const parent = before.nodes[destination]
       const basis = parent ? inverse(worldMatrix(before, destination, parents)) : [1, 0, 0, 1, 0, 0] as const
+      let enclosingComponent = false
+      for (let at: string | undefined = destination; at && before.nodes[at]; at = parents.get(at))
+        if (before.nodes[at].component) { enclosingComponent = true; break }
+      if (enclosingComponent) stripCopiedComponentKeys(d.nodes, output)
       for (const id of output) d.nodes[id].transform = multiply([...basis], d.nodes[id].transform)
       activateDocumentFonts(d)
       const sourceBox = unionBounds(output.map(id => bounds(boxPoints(selectionLocalBounds(d, id)).map(point => apply(d.nodes[id].transform, point)))))
@@ -102,6 +107,9 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
           if (!preservesFlowSizing) {
             n.sizing = { ...defaultSizing(), ...n.sizing, absolute: true, width: 'fixed', height: 'fixed' }
           }
+        } else if (n.sizing) {
+          const sizing = clearNonLayoutSizing(n.sizing)
+          if (sizing) n.sizing = sizing
         }
       }
       page.children = page.children.filter(id => !output.includes(id))

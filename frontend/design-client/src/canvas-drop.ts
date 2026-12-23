@@ -4,7 +4,8 @@ import { interfacePreference } from './interface-preference'
 import { canNestSketchRoots } from './sketch-sections'
 import { interactivePath } from './selection-hierarchy'
 import type { DesignDocument, DesignNode, Matrix, Point } from './model'
-import { immutableDocument } from './immutable-document'
+import { immutableDocument, projectedNode } from './immutable-document'
+import { canReparentRoots } from './layer-drop'
 import { poseDocumentSource } from './pose-document'
 
 export type CanvasDropIndex = { document: string; page: string; parents: ParentMap; frames: { id:string; ancestors:string[] }[] }
@@ -82,6 +83,12 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
   // directly so a pointer release never has to copy the document node map.
   const rootNode = (id: string) => detachedRoot?.id === id ? detachedRoot : doc.nodes[id]
   const sketchRoots = uiMode === 'sketch' ? roots.map(rootNode) : undefined
+  // Published moving roots obey the same structural invariants as layer-tree
+  // drops and Editor.reparentMany: never extract generated instance children,
+  // create cyclic component dependencies, or nest components illegally.
+  // Unpublished detached roots and rootless drops (files/images) keep geometry
+  // placement only because they have no authored hierarchy yet.
+  const checkStructure = roots.length > 0 && roots.every(id => !!projectedNode(doc, id))
   // Figma Sections sit on the page or inside another Section; they never
   // become children of a frame.
   const figmaSections = uiMode === 'figma' && roots.some(id => rootNode(id)?.kind === 'section')
@@ -102,6 +109,7 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     if(!n || n.componentSet || moving.has(n.id) || entry.ancestors.some(id=>moving.has(id)))continue
     if (figmaSections && n.kind !== 'section') continue
     if (sketchRoots && !canNestSketchRoots(n, sketchRoots)) continue
+    if (checkStructure && !canReparentRoots(doc, n.id, roots, parents)) continue
     const geometry = dropFrameGeometry(doc, page, n, parents, gesture ? entry : undefined)
     if (!geometry) continue
     const { world, inv } = geometry
