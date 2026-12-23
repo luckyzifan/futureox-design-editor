@@ -1016,14 +1016,26 @@ pub fn export_svg_with_fonts(
 ) -> Result<String, String> {
     // Compound brushes are authored as one colored guide; their per-layer
     // geometry lives in disposable derived children. Resolve on a private copy
-    // so the caller's document is untouched.
+    // so the caller's document is untouched. Embedded fd-raster references are
+    // materialized before SVG href emission so the output never leaks an
+    // internal document reference.
     let mut resolved = None;
+    if doc.has_raster_assets() {
+        let mut copy = doc.clone();
+        copy.materialize_rasters()?;
+        resolved = Some(copy);
+    }
     if crate::vector_brush::has_layered_brushes(doc) || crate::connectors::has_connector_labels(doc)
     {
-        let mut copy = doc.clone();
-        crate::vector_brush::resolve_layers(&mut copy)?;
-        crate::connectors::resolve_labels(&mut copy, None)?;
-        resolved = Some(copy);
+        let copy = match resolved.as_mut() {
+            Some(copy) => copy,
+            None => {
+                resolved = Some(doc.clone());
+                resolved.as_mut().unwrap()
+            }
+        };
+        crate::vector_brush::resolve_layers(copy)?;
+        crate::connectors::resolve_labels(copy, None)?;
     }
     let doc = resolved.as_ref().unwrap_or(doc);
     let page = doc

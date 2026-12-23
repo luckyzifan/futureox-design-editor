@@ -1,7 +1,8 @@
 import { base64ToBytes, bytesToDataUrl } from './shared/encoding'
 import type { Editor } from './engine'
 import { multiply, translate } from './geometry'
-import { imageNaturalSize } from './image-crop'
+import { imageNaturalSize, imagePixelMatrix, imageUvTransform } from './image-crop'
+import { embeddedRasterUri } from './raster-assets'
 import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference } from './interface-preference'
 import { container, type DesignNode, type Paint } from './model'
@@ -171,7 +172,9 @@ export async function resizeSelectionToOriginalSize(
     const layer = before.nodes[id]
     const fill = primaryImageFill(layer)
     if (!fill?.image) continue
-    const size = await resolver(fill.image)
+    const sourceUri = embeddedRasterUri(before, fill.image)
+    if (!sourceUri) throw new Error('缺少文档内嵌图片')
+    const size = await resolver(sourceUri)
     if (
       !Number.isFinite(size.width) ||
       !Number.isFinite(size.height) ||
@@ -682,16 +685,53 @@ export function commitEditedBitmapToLayer(
       const fill = layer.fills.find(item => item.id === target.paintId && item.kind === 'image')
       if (!fill) return
       fill.image = nextDataUrl
+      const natural = crop && crop.sourceWidth > 0 && crop.sourceHeight > 0
+        ? { width: crop.sourceWidth, height: crop.sourceHeight }
+        : undefined
+      let pixels: ReturnType<typeof imagePixelMatrix> | undefined
+      if (natural) {
+        try {
+          pixels = imagePixelMatrix(
+            imageUvTransform(
+              { fit: fill.fit === 'contain' ? 'contain' : fill.fit === 'stretch' ? 'stretch' : 'cover', transform: fill.transform },
+              Math.max(1, layer.width),
+              Math.max(1, layer.height),
+              natural,
+            ),
+            Math.max(1, layer.width),
+            Math.max(1, layer.height),
+          )
+        } catch {
+          pixels = undefined
+        }
+      }
       delete fill.transform
       delete fill.tile
-      if (crop && crop.sourceWidth > 0 && crop.sourceHeight > 0) {
-        const sx = layer.width / crop.sourceWidth
-        const sy = layer.height / crop.sourceHeight
-        const dx = crop.rect.x * sx
-        const dy = crop.rect.y * sy
-        layer.transform = multiply(layer.transform, translate(dx, dy))
-        layer.width = Math.max(1, Number((crop.rect.width * sx).toFixed(4)))
-        layer.height = Math.max(1, Number((crop.rect.height * sy).toFixed(4)))
+      if (crop && natural) {
+        // Map the crop rect from source pixels through the actual Fill/Fit/Crop
+        // placement instead of assuming stretch, so cropped pixels stay pinned.
+        const diagonal = !pixels || (Math.abs(pixels[1]) < 1e-9 && Math.abs(pixels[2]) < 1e-9)
+        if (pixels && diagonal) {
+          const mapX = (x: number) => pixels![4] + (pixels![0] * x) / natural.width
+          const mapY = (y: number) => pixels![5] + (pixels![3] * y) / natural.height
+          const left = mapX(crop.rect.x)
+          const top = mapY(crop.rect.y)
+          const right = mapX(crop.rect.x + crop.rect.width)
+          const bottom = mapY(crop.rect.y + crop.rect.height)
+          const width = Math.max(1, right - left)
+          const height = Math.max(1, bottom - top)
+          layer.transform = multiply(layer.transform, translate(left, top))
+          layer.width = Number(width.toFixed(4))
+          layer.height = Number(height.toFixed(4))
+        } else {
+          const sx = layer.width / crop.sourceWidth
+          const sy = layer.height / crop.sourceHeight
+          const dx = crop.rect.x * sx
+          const dy = crop.rect.y * sy
+          layer.transform = multiply(layer.transform, translate(dx, dy))
+          layer.width = Math.max(1, Number((crop.rect.width * sx).toFixed(4)))
+          layer.height = Math.max(1, Number((crop.rect.height * sy).toFixed(4)))
+        }
         if (interfacePreference.getSnapshot().uiMode === 'figma') {
           if (fill.fit === 'stretch') fill.fit = 'cover'
         } else {

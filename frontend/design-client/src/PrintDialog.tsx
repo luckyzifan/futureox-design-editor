@@ -190,7 +190,11 @@ export function PrintDialog({
   const renderAllSheets = useCallback(async (
     signal: AbortSignal,
     onProgress?: (ratio: number) => void,
-    options: { scale?: number | 'preview'; onSheet?: (sheet: RenderedPrintSheet) => void } = {},
+    options: {
+      scale?: number | 'preview'
+      onSheet?: (sheet: RenderedPrintSheet) => void
+      transparentBackground?: boolean
+    } = {},
   ): Promise<RenderedPrintSheet[]> => {
     if (!plans.length) throw new Error(tx('当前范围没有可打印内容', 'No printable content in the selected scope.'))
     const rendered: RenderedPrintSheet[] = []
@@ -211,7 +215,7 @@ export function PrintDialog({
     const { createExportSession } = await import('./export')
     if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
     const colorOutput = s.doc.colorManagement
-      ? { space: 'srgb' as const, toneMap: 'none' as const }
+      ? { space: 'srgb' as const, toneMap: 'clip' as const, bitDepth: 8 as const }
       : undefined
     // One session per run reuses the worker's loaded document across sheets.
     // A fresh KernelClient per sheet would resend the full document N times.
@@ -222,12 +226,17 @@ export function PrintDialog({
         // Exact CPU/vector rendering, never a low-res canvas capture. Preview
         // cards use a bounded edge; actual printing keeps 2x print density.
         const scale = options.scale === 'preview' ? printPreviewScale(plan) : options.scale ?? 2
+        // Unchecked "Print backgrounds" must also omit frame/artboard fills
+        // from the rendered sheet raster, not only the HTML page background.
+        const exportTarget = options.transparentBackground
+          ? { ...plan.target, transparentBackground: true }
+          : plan.target
         const asset = await session.exportImage(
           plan.pageId,
           'png',
           scale,
           colorOutput,
-          plan.target,
+          exportTarget,
         )
         if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
         if (!asset.blob.size) throw new Error(tx(`无法渲染「${plan.title}」`, `Could not render "${plan.title}".`))
@@ -273,6 +282,7 @@ export function PrintDialog({
       try {
         await renderAllSheets(controller.signal, undefined, {
           scale: 'preview',
+          transparentBackground: !setup.printBackground,
           onSheet: sheet => {
             if (!alive || controller.signal.aborted) return
             setPreviews(previous => [...previous.filter(item => item.id !== sheet.id), sheet])
@@ -293,7 +303,7 @@ export function PrintDialog({
       controller.abort()
       if (previewAbortRef.current === controller) previewAbortRef.current = null
     }
-  }, [mode, plans, renderAllSheets, previewNonce, locale])
+  }, [mode, plans, renderAllSheets, previewNonce, locale, setup.printBackground])
 
   const closeDialog = useCallback(() => {
     abortRef.current?.abort()
@@ -346,6 +356,7 @@ export function PrintDialog({
       const sheets = await withDesktopProgress(async report => {
         let prepared = 0
         const rendered = await renderAllSheets(controller.signal, report, {
+          transparentBackground: !printSetup.printBackground,
           onSheet: () => {
             if (controller.signal.aborted || documentChanged()) return
             prepared += 1

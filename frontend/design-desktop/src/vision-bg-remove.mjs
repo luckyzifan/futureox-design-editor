@@ -25,14 +25,19 @@ const SWIFT_VISION_SCRIPT = String.raw`
 import Foundation
 import Vision
 import CoreImage
+import CoreVideo
 import ImageIO
 import UniformTypeIdentifiers
 
-guard CommandLine.arguments.count == 3 else {
+guard CommandLine.arguments.count == 4 else {
     exit(2)
 }
 let inUrl = URL(fileURLWithPath: CommandLine.arguments[1])
 let outUrl = URL(fileURLWithPath: CommandLine.arguments[2])
+let mode = CommandLine.arguments[3]
+guard mode == "people" || mode == "object" else {
+    exit(11)
+}
 
 guard let ciInput = CIImage(contentsOf: inUrl, options: [.applyOrientationProperty: true]) else {
     exit(3)
@@ -44,43 +49,68 @@ guard width > 0, height > 0, width <= 8192, height <= 8192, width * height <= 36
     exit(4)
 }
 
+func writePng(_ output: CIImage) -> Never {
+    let colorSpace = ciInput.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+    let context = CIContext(options: [.workingColorSpace: colorSpace, .outputColorSpace: colorSpace])
+    guard let cgImage = context.createCGImage(
+        output,
+        from: extent,
+        format: .RGBA8,
+        colorSpace: colorSpace
+    ) else {
+        exit(6)
+    }
+    guard let dest = CGImageDestinationCreateWithURL(
+        outUrl as CFURL,
+        UTType.png.identifier as CFString,
+        1,
+        nil
+    ) else {
+        exit(7)
+    }
+    CGImageDestinationAddImage(dest, cgImage, nil)
+    guard CGImageDestinationFinalize(dest) else {
+        exit(8)
+    }
+    exit(0)
+}
+
 if #available(macOS 14.0, *) {
-    let request = VNGenerateForegroundInstanceMaskRequest()
     let handler = VNImageRequestHandler(ciImage: ciInput, options: [:])
     do {
-        try handler.perform([request])
-        guard let observation = request.results?.first, !observation.allInstances.isEmpty else {
-            exit(5)
+        if mode == "people" {
+            let request = VNGeneratePersonSegmentationRequest()
+            request.qualityLevel = .accurate
+            request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+            try handler.perform([request])
+            guard let observation = request.results?.first else {
+                exit(5)
+            }
+            let maskImage = CIImage(cvPixelBuffer: observation.pixelBuffer)
+            let background = CIImage(color: .clear).cropped(to: extent)
+            guard let filter = CIFilter(name: "CIBlendWithMask") else {
+                exit(9)
+            }
+            filter.setValue(ciInput, forKey: kCIInputImageKey)
+            filter.setValue(background, forKey: kCIInputBackgroundImageKey)
+            filter.setValue(maskImage, forKey: kCIInputMaskImageKey)
+            guard let output = filter.outputImage else {
+                exit(9)
+            }
+            writePng(output.cropped(to: extent))
+        } else {
+            let request = VNGenerateForegroundInstanceMaskRequest()
+            try handler.perform([request])
+            guard let observation = request.results?.first, !observation.allInstances.isEmpty else {
+                exit(5)
+            }
+            let maskedBuffer = try observation.generateMaskedImage(
+                ofInstances: observation.allInstances,
+                from: handler,
+                croppedToInstancesExtent: false
+            )
+            writePng(CIImage(cvPixelBuffer: maskedBuffer))
         }
-        let maskedBuffer = try observation.generateMaskedImage(
-            ofInstances: observation.allInstances,
-            from: handler,
-            croppedToInstancesExtent: false
-        )
-        let maskedCI = CIImage(cvPixelBuffer: maskedBuffer)
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-        let context = CIContext(options: [.workingColorSpace: colorSpace, .outputColorSpace: colorSpace])
-        guard let cgImage = context.createCGImage(
-            maskedCI,
-            from: maskedCI.extent,
-            format: .RGBA8,
-            colorSpace: colorSpace
-        ) else {
-            exit(6)
-        }
-        guard let dest = CGImageDestinationCreateWithURL(
-            outUrl as CFURL,
-            UTType.png.identifier as CFString,
-            1,
-            nil
-        ) else {
-            exit(7)
-        }
-        CGImageDestinationAddImage(dest, cgImage, nil)
-        guard CGImageDestinationFinalize(dest) else {
-            exit(8)
-        }
-        exit(0)
     } catch {
         exit(9)
     }
@@ -186,15 +216,57 @@ function parseJpegHeader(bytes) {
   return { width: null, height: null }
 }
 
+function parseWebpHeader(bytes) {
+  if (
+    bytes.length < 30 ||
+    bytes.toString('ascii', 0, 4) !== 'RIFF' ||
+    bytes.toString('ascii', 8, 12) !== 'WEBP'
+  ) {
+    throw fail('DESIGN_AI_INVALID', 'WebP 图片内容无效。')
+  }
+  const chunk = bytes.toString('ascii', 12, 16)
+  let width = null
+  let height = null
+  if (chunk === 'VP8X') {
+    width = 1 + bytes[24] + (bytes[25] << 8) + (bytes[26] << 16)
+    height = 1 + bytes[27] + (bytes[28] << 8) + (bytes[29] << 16)
+  } else if (chunk === 'VP8L' && bytes[20] === 0x2f) {
+    const b0 = bytes[21], b1 = bytes[22], b2 = bytes[23], b3 = bytes[24]
+    width = 1 + (((b1 & 0x3f) << 8) | b0)
+    height = 1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6))
+  } else if (chunk === 'VP8 ' && bytes.length >= 30) {
+    width = bytes.readUInt16LE(26) & 0x3fff
+    height = bytes.readUInt16LE(28) & 0x3fff
+  }
+  if (width !== null && height !== null) {
+    if (width < 1 || height < 1 || width > MAX_VISION_SIDE || height > MAX_VISION_SIDE || width * height > MAX_VISION_IMAGE_PIXELS) {
+      throw fail('DESIGN_AI_INVALID', '图片尺寸超出本机离线抠图限制（最大 8192px 且不超过 36MP）。')
+    }
+  }
+  return { width, height }
+}
+
+function parseHeicHeader(bytes) {
+  if (bytes.length < 12 || bytes.toString('ascii', 4, 8) !== 'ftyp') {
+    throw fail('DESIGN_AI_INVALID', 'HEIC 图片内容无效。')
+  }
+  const brand = bytes.toString('ascii', 8, 12)
+  const known = new Set(['heic', 'heix', 'hevc', 'hevx', 'heif', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1'])
+  if (!known.has(brand)) {
+    throw fail('DESIGN_AI_INVALID', 'HEIC 图片内容无效。')
+  }
+  return { width: null, height: null }
+}
+
 export function validateVisionInputImage(dataUrl) {
   if (typeof dataUrl !== 'string') {
-    throw fail('DESIGN_AI_INVALID', '请选择已嵌入文档的 PNG 或 JPEG 原图。')
+    throw fail('DESIGN_AI_INVALID', '请选择已嵌入文档的 PNG、JPEG、WebP 或 HEIC 原图。')
   }
-  const match = /^data:image\/(png|jpeg);base64,(.*)$/.exec(dataUrl)
+  const match = /^data:image\/(png|jpeg|webp|heic|heif);base64,(.*)$/.exec(dataUrl)
   if (!match) {
-    throw fail('DESIGN_AI_INVALID', '请选择已嵌入文档的 PNG 或 JPEG 原图。')
+    throw fail('DESIGN_AI_INVALID', '请选择已嵌入文档的 PNG、JPEG、WebP 或 HEIC 原图。')
   }
-  const format = match[1]
+  const format = match[1] === 'heif' ? 'heic' : match[1]
   const encoded = match[2]
   if (
     !encoded.length ||
@@ -208,7 +280,13 @@ export function validateVisionInputImage(dataUrl) {
   if (bytes.length > MAX_VISION_IMAGE_BYTES || bytes.toString('base64') !== encoded) {
     throw fail('DESIGN_AI_INVALID', '图片编码无效或超过 20 MiB 上限。')
   }
-  const header = format === 'png' ? parsePngHeader(bytes) : parseJpegHeader(bytes)
+  const header = format === 'png'
+    ? parsePngHeader(bytes)
+    : format === 'jpeg'
+      ? parseJpegHeader(bytes)
+      : format === 'webp'
+        ? parseWebpHeader(bytes)
+        : parseHeicHeader(bytes)
   return { format, bytes, width: header.width, height: header.height }
 }
 
@@ -226,6 +304,8 @@ function mapExitCode(code) {
       return fail('LOCAL_VISION_NO_FOREGROUND', '未在图片中识别出可分离的前景主体。')
     case 10:
       return fail('LOCAL_VISION_UNAVAILABLE', '本机离线抠图需要 macOS 14 (Sonoma) 或更高版本。')
+    case 11:
+      return fail('DESIGN_AI_INVALID', '不支持的背景移除模式。')
     default:
       return fail('LOCAL_VISION_FAILED', '本机 Vision 抠图执行失败，原图未改动。')
   }
@@ -235,6 +315,7 @@ export async function removeBackgroundWithLocalVision(
   dataUrl,
   {
     signal,
+    mode = 'object',
     timeoutMs = DEFAULT_VISION_TIMEOUT_MS,
     platform = process.platform,
     release = os.release(),
@@ -248,6 +329,9 @@ export async function removeBackgroundWithLocalVision(
   if (!probe.available) {
     throw fail('LOCAL_VISION_UNAVAILABLE', probe.reason)
   }
+  if (mode !== 'people' && mode !== 'object') {
+    throw fail('DESIGN_AI_INVALID', '不支持的背景移除模式。')
+  }
   const input = validateVisionInputImage(dataUrl)
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError')
@@ -256,7 +340,7 @@ export async function removeBackgroundWithLocalVision(
   const effectiveTimeoutMs = clampTimeout(timeoutMs)
   const tmpDir = await mkdtemp(path.join(tmpRoot, 'fo-vision-bg-'))
   try {
-    const ext = input.format === 'png' ? 'png' : 'jpg'
+    const ext = input.format === 'png' ? 'png' : input.format === 'jpeg' ? 'jpg' : input.format === 'webp' ? 'webp' : 'heic'
     const inPath = path.join(tmpDir, `input.${ext}`)
     const outPath = path.join(tmpDir, 'output.png')
     const scriptPath = path.join(tmpDir, 'mask.swift')
@@ -280,7 +364,7 @@ export async function removeBackgroundWithLocalVision(
         fn()
       }
 
-      const child = spawnImpl(swiftPath, ['-suppress-warnings', scriptPath, inPath, outPath], {
+      const child = spawnImpl(swiftPath, ['-suppress-warnings', scriptPath, inPath, outPath, mode], {
         stdio: ['ignore', 'ignore', 'ignore'],
         env: {
           PATH: '/usr/bin:/bin',

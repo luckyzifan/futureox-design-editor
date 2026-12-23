@@ -16,6 +16,7 @@ import { ensureLinuxFdMimeRegistered } from './linux-mime.mjs'
 import { probeUnixDomainSocket } from './unix-domain-socket.mjs'
 import { jumpListCommandFromArgv, windowBackgroundColor, windowsJumpListTasks } from './windows-shell.mjs'
 import { createDesignAiHost } from './design-ai.mjs'
+import { createImageSegmentationHost } from './image-segmentation.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
 import { createExternalMcpHost } from './external-mcp-host.mjs'
 import { formatDesktopWindowTitle, sanitizeWindowDocumentTitle } from './window-title.mjs'
@@ -1052,6 +1053,10 @@ function registerMethods(prefix, target, specs, exclusiveOperation = false) {
 // Renderer may choose presentation only. register retains current-window sender validation.
 const designAi = createDesignAiHost()
 registerMethods('design-ai', designAi, [['status', 'status', true], 'configure', 'run', 'cancel'])
+const imageSegmentation = createImageSegmentationHost()
+registerMethods('image-segmentation', imageSegmentation, [
+  ['status', 'status', true], ['remove-background', 'removeBackground'], 'cancel',
+])
 const designAgentBin = resolveDesignAgentBinary({
   resourcesRoot: app.isPackaged ? process.resourcesPath : assets,
 })
@@ -2965,6 +2970,7 @@ async function buildWindow() {
     prototypeWindow.close()
     assistantWindow.close()
     designAi.dispose()
+    imageSegmentation.dispose()
     designAgent.dispose()
     externalMcp.dispose()
     pluginHost.onWindowClosed()

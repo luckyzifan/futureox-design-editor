@@ -59,7 +59,8 @@ export function svgImageTile(
   if (paint.kind !== 'image' || !svgTileExpressible(tile)) return null
   const pattern = tile!
   const spacing: [number, number] = [Math.max(0, pattern.spacing?.[0] ?? 0), Math.max(0, pattern.spacing?.[1] ?? 0)]
-  const content: [number, number] = [pattern.size[0], pattern.size[1]]
+  const scale = pattern.scale ?? 1
+  const content: [number, number] = [pattern.size[0] * scale, pattern.size[1] * scale]
   const period: [number, number] = [content[0] + spacing[0], content[1] + spacing[1]]
   const fill: [number, number] = [node.width, node.height]
   const [fillX, imageX] = pin(pattern.alignment?.[0], fill[0], content[0])

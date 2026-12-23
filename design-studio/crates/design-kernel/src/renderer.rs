@@ -677,10 +677,10 @@ pub(crate) fn resolve_pattern_paint(
         tile.mode = crate::pattern_fill::GRID.into();
     }
     if tile.size[0] <= 0. {
-        tile.size[0] = logical_w * tile.scale.max(1e-6);
+        tile.size[0] = logical_w;
     }
     if tile.size[1] <= 0. {
-        tile.size[1] = logical_h * tile.scale.max(1e-6);
+        tile.size[1] = logical_h;
     }
     let mut resolved = paint.clone();
     resolved.kind = "image".into();

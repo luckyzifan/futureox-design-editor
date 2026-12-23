@@ -3805,10 +3805,10 @@ fn sketch_pattern_scale_changes_pixels_and_edited_period_round_trips() {
     let mut doc = import_sketch_report(&write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap())
         .unwrap()
         .document;
-    assert_eq!(
-        doc.nodes["pattern"].fills[0].tile.as_ref().unwrap().size,
-        [10., 5.]
-    );
+    let imported_tile = doc.nodes["pattern"].fills[0].tile.as_ref().unwrap();
+    assert_eq!(imported_tile.size, [4., 2.]);
+    assert_eq!(imported_tile.scale, 2.5);
+    assert_eq!(imported_tile.resolve([4., 2.]), [10., 5.]);
     assert!(
         !doc.nodes["pattern"]
             .bindings
@@ -3836,7 +3836,7 @@ fn sketch_pattern_scale_changes_pixels_and_edited_period_round_trips() {
         .tile
         .as_mut()
         .unwrap()
-        .size = [0., 0.];
+        .scale = 1.;
     assert_ne!(
         before,
         render(&native),
@@ -3860,6 +3860,11 @@ fn sketch_pattern_scale_changes_pixels_and_edited_period_round_trips() {
         .as_mut()
         .unwrap()
         .size = [16., 8.];
+    doc.nodes.get_mut("pattern").unwrap().fills[0]
+        .tile
+        .as_mut()
+        .unwrap()
+        .scale = 1.;
     let edited = render(&doc);
     assert_ne!(before, edited);
     let exported = export_sketch(&doc).unwrap();
@@ -3912,7 +3917,10 @@ fn sketch_tile_cells_ceil_to_native_whole_pixels_and_round_trip() {
         .unwrap()
         .document;
     let node = &doc.nodes["pattern"];
-    assert_eq!(node.fills[0].tile.as_ref().unwrap().size, [4., 3.]);
+    let tile = node.fills[0].tile.as_ref().unwrap();
+    assert_eq!(tile.size, [16., 12.]);
+    assert_eq!(tile.scale, 0.25);
+    assert_eq!(tile.resolve([16., 9.]), [4., 3.]);
     assert!(
         !import_lossy_of(node)
             .iter()
@@ -3925,14 +3933,13 @@ fn sketch_tile_cells_ceil_to_native_whole_pixels_and_round_trip() {
         0.25
     );
     let reopened = import_sketch_report(&exported).unwrap().document;
-    assert_eq!(
-        reopened.nodes["pattern"].fills[0]
-            .tile
-            .as_ref()
-            .unwrap()
-            .size,
-        [4., 3.]
-    );
+    let reopened_tile = reopened.nodes["pattern"].fills[0]
+        .tile
+        .as_ref()
+        .unwrap();
+    assert_eq!(reopened_tile.size, [16., 12.]);
+    assert_eq!(reopened_tile.scale, 0.25);
+    assert_eq!(reopened_tile.resolve([16., 9.]), [4., 3.]);
 
     // Asset replacement must not resurrect the old 0.25 scale.
     let mut larger = Vec::new();
@@ -3958,7 +3965,7 @@ fn sketch_tile_cells_ceil_to_native_whole_pixels_and_round_trip() {
             .tile
             .as_ref()
             .unwrap()
-            .size,
+            .resolve([32., 18.]),
         [4., 3.]
     );
 
@@ -3969,6 +3976,11 @@ fn sketch_tile_cells_ceil_to_native_whole_pixels_and_round_trip() {
         .as_mut()
         .unwrap()
         .size = [8., 5.];
+    edited.nodes.get_mut("pattern").unwrap().fills[0]
+        .tile
+        .as_mut()
+        .unwrap()
+        .scale = 1.;
     let exported = export_sketch(&edited).unwrap();
     let page = first_exported_page(&read_zip(&exported).unwrap());
     let scale = page["layers"][0]["style"]["fills"][0]["patternTileScale"]
@@ -3981,9 +3993,125 @@ fn sketch_tile_cells_ceil_to_native_whole_pixels_and_round_trip() {
             .tile
             .as_ref()
             .unwrap()
-            .size,
+            .resolve([16., 9.]),
         [8., 5.]
     );
+}
+
+#[test]
+fn sketch_bitmap_metadata_binding_and_new_crop_export_as_bitmap() {
+    let image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 20, "id": "doc", "name": "Doc",
+        "pages": [{"id": "p", "name": "Page", "children": ["b1", "b2"], "background": "#ffffff"}],
+        "nodes": {
+            "b1": {"id": "b1", "kind": "rectangle", "name": "Imported", "width": 10., "height": 10.,
+                "fills": [{"kind": "image", "color": "#000000", "image": image, "fit": "stretch"}]},
+            "b2": {"id": "b2", "kind": "rectangle", "name": "Cropped", "width": 10., "height": 10.,
+                "transform": [1., 0., 0., 1., 20., 0.],
+                "fills": [{"kind": "image", "color": "#000000", "image": image, "fit": "cover",
+                    "transform": [2., 0., 0., 2., -0.5, -0.5]}]}
+        },
+        "designSystem": {"sketchContainers": {"nodeMetadata": {
+            "b1": {"bindings": {"sketchSourceBitmap": "true"}}
+        }}}
+    }))
+    .unwrap();
+    let exported = export_sketch(&doc).unwrap();
+    let page = first_exported_page(&read_zip(&exported).unwrap());
+    let layers = page["layers"].as_array().unwrap();
+    assert_eq!(layers[0]["_class"], json!("bitmap"));
+    assert_eq!(layers[1]["_class"], json!("bitmap"));
+    assert_eq!(layers[1]["clippingMask"], json!("{{0.25, 0.25}, {0.5, 0.5}}"));
+}
+
+#[test]
+fn sketch_bitmap_alpha_dpi_and_style_corners_round_trip() {
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 2, 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(&[255; 16]).unwrap();
+    }
+    let encoded = gap_test_files(
+        json!([{
+            "_class": "bitmap", "do_objectID": "b1", "name": "Tinted", "fillReplacesImage": true,
+            "intendedDPI": 144, "frame": {"x": 0, "y": 0, "width": 10, "height": 10},
+            "image": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": "tex"},
+            "style": {"corners": {"_class": "MSImmutableStyleCorners", "radii": [4, 4, 4, 4], "style": 0, "smoothing": 0}}
+        }]),
+        json!({}),
+    );
+    let mut files = read_zip(&encoded).unwrap();
+    files.insert("images/tex".into(), png);
+    let doc = import_sketch_report(&write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap())
+        .unwrap()
+        .document;
+    let node = &doc.nodes["b1"];
+    assert_eq!(node.radii, [4., 4., 4., 4.]);
+    let exported = export_sketch(&doc).unwrap();
+    let page = first_exported_page(&read_zip(&exported).unwrap());
+    let layer = &page["layers"][0];
+    assert_eq!(layer["_class"], json!("bitmap"));
+    assert_eq!(layer["fillReplacesImage"], json!(true));
+    assert_eq!(layer["intendedDPI"], json!(144));
+    assert_eq!(layer["style"]["corners"]["radii"], json!([4, 4, 4, 4]));
+}
+
+#[test]
+fn sketch_imported_tile_scale_drives_inspector_and_export() {
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 10, 10);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let row: Vec<u8> = (0..10)
+            .flat_map(|x| if x % 2 == 0 { [255u8, 0, 0, 255] } else { [0u8, 0, 255, 255] })
+            .collect();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&row.repeat(10))
+            .unwrap();
+    }
+    let encoded = gap_test_files(
+        json!([{
+            "_class":"rectangle", "do_objectID":"pattern", "frame":{"x":0,"y":0,"width":40,"height":40},
+            "style":{"fills":[{"isEnabled":true,"fillType":4,"image":{"_ref":"checker"},
+                "patternFillType":0,"patternTileScale":0.5}]}
+        }]),
+        json!({}),
+    );
+    let mut files = read_zip(&encoded).unwrap();
+    files.insert("images/checker".into(), png);
+    let mut doc = import_sketch_report(&write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap())
+        .unwrap()
+        .document;
+    let tile = doc.nodes["pattern"].fills[0].tile.as_ref().unwrap();
+    assert_eq!(tile.scale, 0.5);
+    assert_eq!(tile.size, [10., 10.]);
+    assert_eq!(tile.resolve([10., 10.]), [5., 5.]);
+
+    // The Inspector scale % writes tile.scale; 50% -> 200% must change both
+    // rendered period and exported patternTileScale.
+    doc.nodes.get_mut("pattern").unwrap().fills[0]
+        .tile
+        .as_mut()
+        .unwrap()
+        .scale = 2.;
+    let tile = doc.nodes["pattern"].fills[0].tile.as_ref().unwrap();
+    assert_eq!(tile.resolve([10., 10.]), [20., 20.]);
+    let exported = export_sketch(&doc).unwrap();
+    let page = first_exported_page(&read_zip(&exported).unwrap());
+    assert_eq!(
+        page["layers"][0]["style"]["fills"][0]["patternTileScale"],
+        2.
+    );
+    let reopened = import_sketch_report(&exported).unwrap().document;
+    let reopened_tile = reopened.nodes["pattern"].fills[0].tile.as_ref().unwrap();
+    assert_eq!(reopened_tile.scale, 2.);
+    assert_eq!(reopened_tile.resolve([10., 10.]), [20., 20.]);
 }
 
 #[test]

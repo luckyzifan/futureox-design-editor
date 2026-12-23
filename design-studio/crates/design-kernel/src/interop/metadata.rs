@@ -48,6 +48,9 @@ pub(crate) fn restore_legacy_sketch_line_box(node: &mut Node, metadata: Option<&
 /// Sketch draws it from `backgroundColor`, and instances include it only when
 /// `includeBackgroundColorInInstance` is set.
 pub(crate) const SKETCH_SOURCE_BITMAP: &str = "sketchSourceBitmap";
+pub(crate) const SKETCH_CONTAINER_CORNERS: &str = "sketchContainerCorners";
+pub(crate) const SKETCH_BITMAP_FILL_REPLACES_IMAGE: &str = "sketchBitmapFillReplacesImage";
+pub(crate) const SKETCH_BITMAP_INTENDED_DPI: &str = "sketchBitmapIntendedDPI";
 pub(crate) const SKETCH_SOURCE_HOTSPOT: &str = "sketchSourceHotspot";
 pub(crate) const SKETCH_MISSING_IMAGE_ASSETS: &str = "sketch-missing-image-assets";
 pub(crate) const SKETCH_SYMBOL_BACKGROUND: &str = "sketch-symbol-background";

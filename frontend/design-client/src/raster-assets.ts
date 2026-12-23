@@ -1,5 +1,6 @@
 import type { DesignDocument, DesignNode, Paint } from './model'
 import type { DesignSystem } from './design-system'
+import { isEmbeddedRasterUri } from './embedded-raster'
 
 // Internal to one document. Never a URL to fetch or a host resource grant.
 export const RASTER_REF = 'fd-raster:'
@@ -14,6 +15,131 @@ export function rasterUri(doc: Pick<DesignDocument, 'designSystem'>, value: stri
   const table = doc.designSystem?.rasterAssets
   if (!table || !validRef.test(value) || !Object.hasOwn(table, value)) throw Error('缺少文档内嵌图片')
   return table[value]
+}
+
+/** Resolve a paint image URI (inline data URL or document-local `fd-raster:`
+ * reference) to the embedded data URL. Returns undefined for remote/missing
+ * values so callers fail closed without throwing from UI eligibility checks. */
+export function embeddedRasterUri(
+  doc: Pick<DesignDocument, 'designSystem'>,
+  value: string | undefined,
+): string | undefined {
+  if (!value) return undefined
+  if (isEmbeddedRasterUri(value)) return value
+  if (!value.startsWith(RASTER_REF) || !validRef.test(value)) return undefined
+  const table = doc.designSystem?.rasterAssets
+  if (!table || !Object.hasOwn(table, value)) return undefined
+  return isEmbeddedRasterUri(table[value]) ? table[value] : undefined
+}
+
+/** True when the image URI is an embedded raster after resolving fd-raster. */
+export function isDocumentEmbeddedRaster(
+  doc: Pick<DesignDocument, 'designSystem'>,
+  value: string | undefined,
+): boolean {
+  return embeddedRasterUri(doc, value) !== undefined
+}
+
+/** Resolve every paint image reference in a disposable document copy for
+ * read-only consumers (SVG export, thumbnails) that cannot emit fd-raster. */
+export function materializeRasterReferences(doc: DesignDocument): DesignDocument {
+  const table = doc.designSystem?.rasterAssets
+  if (!table || !Object.keys(table).length) return doc
+  const resolvePaint = <T extends Paint>(paint: T): T => {
+    if (paint?.kind !== 'image' || typeof paint.image !== 'string' || !paint.image.startsWith(RASTER_REF)) return paint
+    return { ...paint, image: rasterUri(doc, paint.image) }
+  }
+  const resolvePaints = (paints: unknown): unknown => {
+    if (!Array.isArray(paints)) return paints
+    let changed = false
+    const next = paints.map(item => {
+      if (!item || typeof item !== 'object') return item
+      const paint = item as Paint
+      if (paint.kind === 'image' && typeof paint.image === 'string' && paint.image.startsWith(RASTER_REF)) {
+        changed = true
+        return resolvePaint(paint)
+      }
+      return item
+    })
+    return changed ? next : paints
+  }
+  const resolveStrokes = (strokes: unknown): unknown => {
+    if (!Array.isArray(strokes)) return strokes
+    let changed = false
+    const next = strokes.map(stroke => {
+      if (!stroke || typeof stroke !== 'object' || !('paint' in stroke)) return stroke
+      const s = stroke as { paint?: Paint }
+      if (!s.paint || s.paint.kind !== 'image' || typeof s.paint.image !== 'string' || !s.paint.image.startsWith(RASTER_REF)) return stroke
+      changed = true
+      return { ...stroke, paint: resolvePaint(s.paint) }
+    })
+    return changed ? next : strokes
+  }
+  let nodesChanged = false
+  const nodes: Record<string, DesignNode> = {}
+  for (const [id, node] of Object.entries(doc.nodes)) {
+    let next = node
+    const fills = resolvePaints(node.fills)
+    const strokes = resolveStrokes(node.strokes)
+    if (fills !== node.fills || strokes !== node.strokes) {
+      next = { ...next, fills: fills as Paint[], strokes: strokes as DesignNode['strokes'] }
+    }
+    if (node.instance?.overrides) {
+      let overridesChanged = false
+      const overrides: typeof node.instance.overrides = {}
+      for (const [key, fields] of Object.entries(node.instance.overrides)) {
+        if (!fields || typeof fields !== 'object') {
+          overrides[key] = fields
+          continue
+        }
+        const overrideFills = resolvePaints((fields as { fills?: unknown }).fills)
+        const overrideStrokes = resolveStrokes((fields as { strokes?: unknown }).strokes)
+        if (overrideFills !== (fields as { fills?: unknown }).fills || overrideStrokes !== (fields as { strokes?: unknown }).strokes) {
+          overridesChanged = true
+          overrides[key] = {
+            ...fields,
+            ...(overrideFills !== (fields as { fills?: unknown }).fills ? { fills: overrideFills } : {}),
+            ...(overrideStrokes !== (fields as { strokes?: unknown }).strokes ? { strokes: overrideStrokes } : {}),
+          }
+        } else {
+          overrides[key] = fields
+        }
+      }
+      if (overridesChanged) next = { ...next, instance: { ...node.instance, overrides } }
+    }
+    if (next !== node) {
+      nodesChanged = true
+      nodes[id] = next
+    } else {
+      nodes[id] = node
+    }
+  }
+  let system = doc.designSystem
+  if (system?.styles) {
+    let stylesChanged = false
+    const styles = { ...system.styles }
+    for (const [id, style] of Object.entries(styles)) {
+      if (style.kind === 'paint') {
+        const value = resolvePaints(style.value)
+        const strokes = resolveStrokes(style.strokes)
+        if (value !== style.value || strokes !== style.strokes) {
+          stylesChanged = true
+          styles[id] = {
+            ...style,
+            value: value as Paint[],
+            strokes: strokes as typeof style.strokes,
+          }
+        }
+      }
+    }
+    if (stylesChanged) system = { ...system, styles }
+  }
+  if (!nodesChanged && system === doc.designSystem) return doc
+  return {
+    ...doc,
+    ...(nodesChanged ? { nodes } : {}),
+    ...(system === doc.designSystem ? {} : { designSystem: system }),
+  }
 }
 
 export function validateRasterAssets(table: DesignSystem['rasterAssets'], valid: (uri: string) => boolean) {

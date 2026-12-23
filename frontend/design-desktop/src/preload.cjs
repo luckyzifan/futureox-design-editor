@@ -287,6 +287,11 @@ contextBridge.exposeInMainWorld(
       run: value => invoke('design-ai-run', value),
       cancel: value => invoke('design-ai-cancel', value),
     }),
+    imageSegmentation: Object.freeze({
+      status: () => invoke('image-segmentation-status'),
+      removeBackground: value => invoke('image-segmentation-remove-background', value),
+      cancel: value => invoke('image-segmentation-cancel', value),
+    }),
     designAgent: Object.freeze({
       status: () => invoke('design-agent-status'),
       turn: value => invoke('design-agent-turn', value),

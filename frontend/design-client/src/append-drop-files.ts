@@ -7,7 +7,7 @@ import { rewriteDocumentColorsForSpace } from './color-field'
 import { cloneValue } from './draft'
 import { VECTOR_DROP_EXTENSION } from './editor-drop'
 import type { Editor } from './engine'
-import { inverse, multiply, worldMatrix } from './geometry'
+import { apply, inverse, worldMatrix } from './geometry'
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
 import { assertImportInputBytes } from './import-input-policy'
 import { GIF_FIRST_FRAME_RULE, WEBP_FIRST_FRAME_RULE, isGifImportFile } from './image-import'
@@ -83,7 +83,16 @@ function nestDroppedLayer(doc: DesignDocument, pageId: string, nodeId: string, p
   if (!containerId) return
   const container = doc.nodes[containerId]
   if (!container || container.children.includes(nodeId)) return
-  created.transform = multiply(inverse(worldMatrix(doc, containerId)), created.transform)
+  // Keep the dropped layer authored upright in container-local axes; only
+  // project its drop origin through the frame transform. Multiplying the
+  // full inverse frame matrix here baked reverse rotation and negative scale
+  // into children of rotated/flipped frames.
+  const localOrigin = apply(inverse(worldMatrix(doc, containerId)), {
+    x: created.transform[4],
+    y: created.transform[5],
+  })
+  const [a, b, c, d] = created.transform
+  created.transform = [a, b, c, d, localOrigin.x, localOrigin.y]
   page.children = page.children.filter(id => id !== nodeId)
   container.children.push(nodeId)
 }

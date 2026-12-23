@@ -36,8 +36,9 @@ pub struct PatternTile {
     /// `none` renders exactly like an absent field.
     #[serde(default = "grid_mode")]
     pub mode: String,
-    /// Cell period in node-local pixels per axis. `0` on an axis selects the
-    /// image's native extent for that axis (`patternTexSizePixels`).
+    /// Base cell period in node-local pixels per axis before `scale`. `0` on
+    /// an axis selects the image's native extent for that axis
+    /// (`patternTexSizePixels`); the uniform `scale` multiplies either base.
     #[serde(default)]
     pub size: [f64; 2],
     /// `offsetPixels` in node-local pixels (`patternBoundsOffsetPixels`
@@ -50,9 +51,10 @@ pub struct PatternTile {
     /// the pin, so a start-aligned pattern still turns around the fill origin.
     #[serde(default = "default_alignment")]
     pub alignment: [String; 2],
-    /// Uniform scale of the image inside the cell. `1` with `size: 0` is the
-    /// image's native extent. Explicit `size` already is the cell period and
-    /// is not multiplied again.
+    /// Uniform scale of the image cell. `1` with `size: 0` is the image's
+    /// native extent. Explicit `size` is the base period and is multiplied by
+    /// this scale, so the Inspector's scale % remains effective for imported
+    /// Sketch tiles too.
     #[serde(default = "default_scale")]
     pub scale: f64,
     /// Pattern rotation in degrees, applied before the repeat.
@@ -108,16 +110,17 @@ impl PatternTile {
         ]
     }
     fn content(&self, image: [f64; 2]) -> [f64; 2] {
+        let scale = self.scale.max(1e-6);
         [
             if self.size[0] > 0. {
-                self.size[0]
+                self.size[0] * scale
             } else {
-                image[0].max(1.) * self.scale.max(1e-6)
+                image[0].max(1.) * scale
             },
             if self.size[1] > 0. {
-                self.size[1]
+                self.size[1] * scale
             } else {
-                image[1].max(1.) * self.scale.max(1e-6)
+                image[1].max(1.) * scale
             },
         ]
     }

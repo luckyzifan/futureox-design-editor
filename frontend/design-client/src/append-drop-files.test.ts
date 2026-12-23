@@ -117,3 +117,25 @@ test('a large SVG keeps the shared admission MIME rule instead of a raw parse', 
   await expect(appendDroppedFiles(editor, [file], { x: 40, y: 40 }, decode)).rejects.toThrow('大型 SVG 文件 MIME 类型无效')
   expect(editor.state.doc).toBe(before)
 })
+
+test('dropped images in rotated and flipped frames keep local axes without inverse rotation or negative scale (#5361)', async () => {
+  for (const transform of [[0, 1, -1, 0, 200, 0], [-1, 0, 0, 1, 200, 0]] as const) {
+    const doc = blank('drop-rotated-frame')
+    const frame = node('frame', 0, 0, 100, 100)
+    frame.transform = [...transform]
+    doc.nodes[frame.id] = frame
+    doc.pages[0].children = [frame.id]
+    const editor = new Editor(doc)
+    editors.push(editor)
+    const result = await appendDroppedFiles(editor, [new File(['x'], 'photo.png', { type: 'image/png' })], { x: 150, y: 50 }, decode)
+    expect(result).toEqual({ count: 1, status: 'committed' })
+    const childId = editor.state.doc.nodes[frame.id].children[0]
+    const child = editor.state.doc.nodes[childId]
+    expect(child.transform.slice(0, 4)).toEqual([1, 0, 0, 1])
+    const worldX = transform[0] * child.transform[4] + transform[2] * child.transform[5] + transform[4]
+    const worldY = transform[1] * child.transform[4] + transform[3] * child.transform[5] + transform[5]
+    expect(worldX).toBeCloseTo(150, 6)
+    expect(worldY).toBeCloseTo(50, 6)
+    editor.undo()
+  }
+})

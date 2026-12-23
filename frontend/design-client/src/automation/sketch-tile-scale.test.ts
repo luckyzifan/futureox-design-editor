@@ -42,6 +42,8 @@ function roundTrip(doc: DesignDocument) {
 
 const native: PatternTile = { mode: 'grid', size: [0, 0], offset: [0, 0] }
 const tileOf = (doc: DesignDocument) => Object.values(doc.nodes).find(n => n.fills.some(f => f.tile))!.fills.find(f => f.tile)!.tile!
+const periodOf = (tile: PatternTile, image: [number, number]) =>
+  tile.size.map((value, axis) => (value > 0 ? value : image[axis]) * (tile.scale ?? 1))
 
 test.each([0.5, 1, 2])('FIG to FD and Sketch keep native image tile scale %s (#3751)', scale => {
   const original = tiled({ ...native, scale })
@@ -50,7 +52,11 @@ test.each([0.5, 1, 2])('FIG to FD and Sketch keep native image tile scale %s (#3
   const doc = validateDocument(decodeDocumentBinary(encodeDocumentBinary(fromFig)))
   const { reopened, exported, scale: stored } = roundTrip(doc)
   expect(stored).toBe(scale)
-  expect(tileOf(reopened).size).toEqual(scale === 1 ? [0, 0] : [8 * scale, 4 * scale])
+  // Imported Sketch tiles retain the authored scale and store the unscaled
+  // base cell, so Inspector scale % and exported patternTileScale agree.
+  expect(tileOf(reopened).scale).toBe(scale)
+  expect(tileOf(reopened).size).toEqual(scale === 1 ? [0, 0] : [8, 4])
+  expect(periodOf(tileOf(reopened), [8, 4])).toEqual([8 * scale, 4 * scale])
   expect(render(reopened)).toEqual(render(doc))
   expect(exported.warnings.some(w => w.message.includes('pattern-tile-'))).toBe(false)
 })
@@ -58,8 +64,32 @@ test.each([0.5, 1, 2])('FIG to FD and Sketch keep native image tile scale %s (#3
 test('explicit 9 by 27 cell on a 7 by 21 bitmap survives cold reopen (#3752)', () => {
   const doc = tiled({ ...native, size: [9, 27] }, 7, 21)
   const { reopened } = roundTrip(doc)
-  expect(tileOf(reopened).size).toEqual([9, 27])
+  expect(periodOf(tileOf(reopened), [7, 21])).toEqual([9, 27])
   expect(render(reopened)).toEqual(render(doc))
+})
+
+test('Sketch imported 50% tile keeps Inspector scale and exports edited 200% (#5361)', () => {
+  const source = tiled({ ...native, scale: 0.5 }, 10, 10)
+  const first = exportSketchDocument(source)
+  const archive = Buffer.from(first.base64, 'base64')
+  const imported: DesignDocument = parseDocumentJson(import_sketch_json(archive)).document
+  const tile = tileOf(imported)
+  expect(tile.scale).toBe(0.5)
+  expect(tile.size).toEqual([10, 10])
+  expect(periodOf(tile, [10, 10])).toEqual([5, 5])
+  expect(render(imported)).toEqual(render(source))
+
+  tile.scale = 2
+  expect(periodOf(tile, [10, 10])).toEqual([20, 20])
+  const second = exportSketchDocument(imported)
+  const archive2 = Buffer.from(second.base64, 'base64')
+  const files = unzipSync(archive2)
+  const page = JSON.parse(strFromU8(files[Object.keys(files).find(k => k.startsWith('pages/') && k.endsWith('.json'))!]))
+  expect(page.layers[0].style.fills[0].patternTileScale).toBe(2)
+  const reopened: DesignDocument = parseDocumentJson(import_sketch_json(archive2)).document
+  expect(tileOf(reopened).scale).toBe(2)
+  expect(periodOf(tileOf(reopened), [10, 10])).toEqual([20, 20])
+  expect(render(reopened)).toEqual(render(imported))
 })
 
 test.each(['spacing', 'rotation'] as const)('report unsupported tile %s separately (#3751)', field => {

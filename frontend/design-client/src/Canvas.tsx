@@ -148,6 +148,7 @@ import { currentPreparedDocumentJson } from './prepared-document'
 import { cropImageNode, flipImageTransform, imageFrameSize, imageNaturalSize, materializedImageTransform, rotateImageTransform } from './image-crop'
 import { cancelImageCropEdit, cancelImageCropSession, clearPlaceImageQueue, commitImageCropEdit, finishImageCropEdit, imageCropEditOwned, imageCropSnapshot, isPlaceQueueCurrent, placeImageSnapshot, previewImageCrop, requestImageCrop, subscribeImageCrop, subscribePlaceImage } from './image-editing'
 import { BitmapEditOverlay } from './BitmapEditOverlay'
+import { embeddedRasterUri } from './raster-assets'
 import {
   bitmapEditSnapshot,
   closeBitmapEdit,
@@ -1255,9 +1256,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return
     }
     let cancelled = false
-    const uri = cropFill.image
+    const resolved = embeddedRasterUri(state.doc, cropFill.image)
     setCropNatural(null)
-    imageNaturalSize(uri).then(
+    if (!resolved) {
+      editor.notify('缺少文档内嵌图片')
+      return () => { cancelled = true }
+    }
+    imageNaturalSize(resolved).then(
       size => { if (!cancelled) setCropNatural(size) },
       error => { if (!cancelled) editor.notify(error instanceof Error ? error.message : String(error)) },
     )
@@ -5796,7 +5801,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const source = editor.state.doc.nodes[id]
       const fill = source?.fills.find(f => f.kind === 'image' && f.visible && f.image && (paintId === undefined || f.id === paintId))
       if (!source || !fill?.image) return
-      const natural = !fill.transform && fill.fit !== 'stretch' ? await imageNaturalSize(fill.image) : undefined
+      const resolvedImage = embeddedRasterUri(editor.state.doc, fill.image)
+      if (!resolvedImage) throw new Error('缺少文档内嵌图片')
+      const natural = !fill.transform && fill.fit !== 'stretch' ? await imageNaturalSize(resolvedImage) : undefined
       if (!mounted.current || editor.sessionGeneration !== generation || editor.state.version !== version || editor.state.page !== page || pendingOperationEpoch(editor) !== epoch) return
       const live = editor.state.doc.nodes[id]
       const liveFill = live?.fills.find(f => f.id === fill.id && f.kind === 'image' && f.visible && f.image)
@@ -6739,7 +6746,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           editor={editor}
           node={activeBitmapEditNode}
           paintId={activeBitmapEditFill.id}
-          imageUri={activeBitmapEditFill.image}
+          imageUri={embeddedRasterUri(state.doc, activeBitmapEditFill.image) ?? activeBitmapEditFill.image}
           onClose={() => host.current?.focus({ preventScroll: true })}
         />
       )}
