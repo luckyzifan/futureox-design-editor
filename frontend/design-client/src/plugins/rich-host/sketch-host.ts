@@ -1,3 +1,4 @@
+import { nudgePreference } from '../../nudge-preference'
 import type { Editor } from '../../engine'
 import { rasterizePdfFirstPagePng } from '../../pdf-first-page-png'
 import { validatePluginImageDataUrl } from '../../import-design-bytes'
@@ -138,6 +139,11 @@ export function createSketchHostSupport(options: HostSupportOptions) {
 
   return {
     handle(op: string, body: Record<string, unknown>): { handled: boolean; value?: unknown } {
+      if (op === 'sketchNudgeDefaults') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const nudge = nudgePreference.getSnapshot()
+        return { handled: true, value: { nudgeDistanceSmall: nudge.small, nudgeDistanceBig: nudge.big, tryToFitToPixelBounds: options.editor.state.snapPixels } }
+      }
       if (op === 'sketchTextSupplyPrepare' || op === 'sketchTextSupplyApply')
         return { handled: true, value: supplier(op, body) }
       if (op === 'sketchResourceUrl' || op === 'sketchResourceImage' || op === 'sketchResourceRead') {
