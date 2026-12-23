@@ -727,5 +727,100 @@ function __installSketchCocoaDialog(options) {
     alloc: function () { return { init: makeAlert } },
     new: makeAlert,
   })
+
+  function makeLegacyCocoaTextValue(raw) {
+    const text = String(raw == null ? '' : raw)
+    const value = {
+      __sketchText: text,
+      length: function () { return text.length },
+      UTF8String: function () { return text },
+      isEqualToString: function (other) { return text === textOf(other) },
+      isEqual: function (other) { return text === textOf(other) },
+      isKindOfClass: function (cls) {
+        const target = typeof cls === 'string' ? cls : cls && cls.__sketchClass ? cls.__sketchClass : ''
+        return target === 'NSString' || target === 'NSMutableString' || target === 'NSObject'
+      },
+      isMemberOfClass: function (cls) {
+        const target = typeof cls === 'string' ? cls : cls && cls.__sketchClass ? cls.__sketchClass : ''
+        return target === 'NSString'
+      },
+      toString: function () { return text },
+      valueOf: function () { return text },
+    }
+    value[Symbol.toPrimitive] = function () { return text }
+    return Object.freeze(value)
+  }
+
+  function makeCOSAlertWindow() {
+    const alert = makeAlert()
+    const accessory = makeView()
+    const views = []
+    let row = 0
+    let hasLabel = false
+    let hasField = false
+    let attachedAccessory = false
+    function ensureAccessory() {
+      if (!attachedAccessory) {
+        alert.setAccessoryView(accessory)
+        attachedAccessory = true
+      }
+      return accessory
+    }
+    function nextRow() {
+      if (hasLabel || hasField) row += 1
+      hasLabel = false
+      hasField = false
+    }
+    function wrapStringValue(view) {
+      view.stringValue = function () {
+        return makeLegacyCocoaTextValue(view.__sketchDialogState ? view.__sketchDialogState.value : '')
+      }
+      return view
+    }
+    alert.addTextLabelWithValue = function (value) {
+      if (views.length >= MAX_SUBVIEWS) throw new Error('plugin_limit: COSAlertWindow exceeds maximum view count')
+      if (hasLabel || hasField) nextRow()
+      const label = makeTextField()
+      label.setEditable(false)
+      label.setStringValue(clampText(value, 200))
+      label.frame = { x: 0, y: row * 24, width: 100, height: 20 }
+      ensureAccessory().addSubview(label)
+      hasLabel = true
+      views.push(wrapStringValue(label))
+      return label
+    }
+    alert.addTextFieldWithValue = function (value) {
+      if (views.length >= MAX_SUBVIEWS) throw new Error('plugin_limit: COSAlertWindow exceeds maximum view count')
+      if (hasField) nextRow()
+      const field = makeTextField()
+      field.setStringValue(clampText(value, 2000))
+      field.frame = { x: 110, y: row * 24, width: 240, height: 20 }
+      ensureAccessory().addSubview(field)
+      hasField = true
+      if (hasLabel) nextRow()
+      views.push(wrapStringValue(field))
+      return field
+    }
+    alert.addAccessoryView = function (view) {
+      if (views.length) throw new Error('unsupported_api: COSAlertWindow.addAccessoryView cannot be combined with text fields in this host')
+      if (!view || typeof view !== 'object') throw new Error('invalid_value: COSAlertWindow.addAccessoryView requires a view')
+      alert.setAccessoryView(view)
+      attachedAccessory = true
+      return alert
+    }
+    alert.viewAtIndex = function (index) {
+      const idx = Math.trunc(Number(index))
+      if (!Number.isFinite(idx) || idx < 0 || idx >= views.length) {
+        throw new RangeError('invalid_value: COSAlertWindow viewAtIndex index is out of range')
+      }
+      return views[idx]
+    }
+    return alert
+  }
+
+  globalThis.COSAlertWindow = makeClassToken('COSAlertWindow', {
+    alloc: function () { return { init: makeCOSAlertWindow } },
+    new: makeCOSAlertWindow,
+  })
 }
 `
