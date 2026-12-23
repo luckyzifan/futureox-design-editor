@@ -11,6 +11,7 @@ import { selectionMetric } from './selection-properties'
 import { applyPasteOverPlan, planPasteOverSelection } from './paste-over-selection'
 import { dispatchEditorCommand } from './editor-commands'
 import { dispatchEditorShortcut } from './editor-shortcuts'
+import { resolveShortcut } from './shortcut-profiles'
 import { canvasMenuItems } from './canvas-menu-model'
 import { createClip } from './animation'
 import { emptySystem } from './design-system'
@@ -214,10 +215,34 @@ test('real DOM input owns shifted paste; native menu uses text paste, modal/IME/
     input.focus();await dispatchEditorCommand(f.e,'paste-over-selection');expect(performTextCommand).toHaveBeenCalledWith('paste');expect(f.e.state.doc).toBe(before)
     const listener=(event:KeyboardEvent)=>{void dispatchEditorShortcut(f.e,event,{profile:'sketch-like',platform:'windows',desktop:true})};dom.window.addEventListener('keydown',listener)
     for(const target of [input,canvas]) { target.focus();const event=new dom.window.KeyboardEvent('keydown',{key:'v',ctrlKey:true,shiftKey:true,isComposing:target===canvas,bubbles:true,cancelable:true});target.dispatchEvent(event);expect(event.defaultPrevented).toBe(false) }
-    canvas.focus();for(const extra of [{altKey:true},{metaKey:true}]){const event=new dom.window.KeyboardEvent('keydown',{key:'v',ctrlKey:true,shiftKey:true,...extra,bubbles:true,cancelable:true});canvas.dispatchEvent(event);expect(event.defaultPrevented).toBe(false)}
+    canvas.focus();const extra=new dom.window.KeyboardEvent('keydown',{key:'v',ctrlKey:true,shiftKey:true,metaKey:true,bubbles:true,cancelable:true});canvas.dispatchEvent(extra);expect(extra.defaultPrevented).toBe(false)
+    // Alt+Shift+Ctrl+V is now Sketch's Paste as Rich Text, not an unbound modifier.
+    const rich=new dom.window.KeyboardEvent('keydown',{key:'v',code:'KeyV',ctrlKey:true,shiftKey:true,altKey:true,bubbles:true,cancelable:true})
+    expect(resolveShortcut(rich,{profile:'sketch-like',platform:'windows',desktop:true})?.command).toBe('paste-as-rich-text')
     const modal=dom.window.document.createElement('div');modal.setAttribute('aria-modal','true');dom.window.document.body.append(modal);await dispatchEditorCommand(f.e,'paste-over-selection');expect(f.e.state.doc).toBe(before)
     dom.window.removeEventListener('keydown',listener)
   } finally {dom.window.close()}
+})
+test('Windows Sketch rich-text paste shortcut creates rich text, not a paste-over-selection edit',async()=>{
+  const f=fixture(),dom=new JSDOM('<!doctype html><div id="canvas" tabindex="0"></div>',{url:'https://design.invalid'})
+  vi.stubGlobal('window',dom.window);vi.stubGlobal('document',dom.window.document);vi.stubGlobal('DOMParser',dom.window.DOMParser)
+  const clipboardRead=vi.fn(async()=>[{types:['text/html','text/plain'],getType:async(type:string)=>new Blob([type==='text/html'?'<b>Rich</b><i> text</i>':'Rich text'],{type})}])
+  vi.stubGlobal('navigator',{clipboard:{read:clipboardRead}})
+  const canvas=dom.window.document.querySelector<HTMLElement>('#canvas')!,before=f.e.authoredDocument
+  try{
+    canvas.focus()
+    let execution:Promise<boolean>|undefined
+    const listener=(event:KeyboardEvent)=>{execution=dispatchEditorShortcut(f.e,event,{profile:'sketch-like',platform:'windows',desktop:true})}
+    canvas.addEventListener('keydown',listener)
+    const event=new dom.window.KeyboardEvent('keydown',{key:'v',code:'KeyV',ctrlKey:true,shiftKey:true,altKey:true,bubbles:true,cancelable:true})
+    canvas.dispatchEvent(event)
+    expect(await execution).toBe(true);expect(event.defaultPrevented).toBe(true);expect(clipboardRead).toHaveBeenCalled()
+    const pasted=Object.values(f.e.authoredDocument.nodes).find(n=>n.kind==='text'&&n.text==='Rich text')
+    expect(pasted).toBeTruthy()
+    expect(pasted?.textRuns).toEqual(expect.arrayContaining([expect.objectContaining({weight:700}),expect.objectContaining({italic:true})]))
+    expect(f.e.authoredDocument.nodes[f.a.id]).toEqual(before.nodes[f.a.id])
+    f.e.undo();expect(f.e.authoredDocument).toEqual(before)
+  }finally{dom.window.close()}
 })
 test('copied embedded fonts remain active after successful paste, Undo and Redo',async()=>{
   const bytes=readFileSync(new URL('../public/fonts/NotoSansSC.ttf',import.meta.url)).toString('base64'),f=fixture(),d=blank(),text=node('text',10,20,100,30)
