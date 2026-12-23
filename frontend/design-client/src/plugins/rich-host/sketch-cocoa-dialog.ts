@@ -740,10 +740,41 @@ function __installSketchCocoaDialog(options) {
     new: makeAlert,
   })
 
+  function makeLegacyCocoaTextValue(raw) {
+    const text = String(raw == null ? '' : raw)
+    const value = {
+      __sketchText: text,
+      length: function () { return text.length },
+      UTF8String: function () { return text },
+      isEqualToString: function (other) { return text === textOf(other) },
+      isEqual: function (other) { return text === textOf(other) },
+      isKindOfClass: function (cls) {
+        const target = typeof cls === 'string' ? cls : cls && cls.__sketchClass ? cls.__sketchClass : ''
+        return target === 'NSString' || target === 'NSMutableString' || target === 'NSObject'
+      },
+      isMemberOfClass: function (cls) {
+        const target = typeof cls === 'string' ? cls : cls && cls.__sketchClass ? cls.__sketchClass : ''
+        return target === 'NSString'
+      },
+      toString: function () { return text },
+      valueOf: function () { return text },
+    }
+    value[Symbol.toPrimitive] = function () { return text }
+    return Object.freeze(value)
+  }
+
   function makeCOSAlertWindow() {
     const alert = makeAlert()
     const items = []
+    const views = []
     const root = makeView({ x: 0, y: 0, width: 360, height: 0 })
+
+    function wrapStringValue(view) {
+      view.stringValue = function () {
+        return makeLegacyCocoaTextValue(view.__sketchDialogState ? view.__sketchDialogState.value : '')
+      }
+      return view
+    }
 
     function layoutItems() {
       let y = 0
@@ -765,8 +796,8 @@ function __installSketchCocoaDialog(options) {
           labelState.frame = normalizeRect({ x: 0, y: y, width: labelWidth, height: 17 })
           x = labelWidth + 10
         }
-        const width = state.frame.width > 0 ? state.frame.width : 120
-        const height = state.frame.height > 0 ? state.frame.height : 24
+        const width = state.frame.width > 0 ? state.frame.width : (item.kind === 'field' ? 240 : 120)
+        const height = state.frame.height > 0 ? state.frame.height : (item.kind === 'field' ? 20 : 24)
         state.frame = normalizeRect({ x: x, y: y, width: width, height: height })
         y += Math.max(height, 24) + 10
       }
@@ -793,18 +824,37 @@ function __installSketchCocoaDialog(options) {
         if (!view || typeof view !== 'object') return window
         if (items.length >= MAX_SUBVIEWS) throw new Error('plugin_limit: COSAlertWindow exceeds maximum accessory count')
         items.push({ kind: 'view', node: view })
+        views.push(view)
         return window
       },
       addTextLabelWithValue: function (value) {
         if (items.length >= MAX_SUBVIEWS) throw new Error('plugin_limit: COSAlertWindow exceeds maximum accessory count')
         const label = makeTextField({ x: 0, y: 0, width: 120, height: 17 })
-        label.setStringValue(value == null ? '' : value)
+        label.setStringValue(value == null ? '' : clampText(value, 200))
         label.setEditable(false)
         label.setSelectable(false)
         label.setBezeled(false)
         label.setDrawsBackground(false)
+        wrapStringValue(label)
         items.push({ kind: 'label', node: label })
+        views.push(label)
         return label
+      },
+      addTextFieldWithValue: function (value) {
+        if (items.length >= MAX_SUBVIEWS) throw new Error('plugin_limit: COSAlertWindow exceeds maximum accessory count')
+        const field = makeTextField({ x: 0, y: 0, width: 240, height: 20 })
+        field.setStringValue(value == null ? '' : clampText(value, 2000))
+        wrapStringValue(field)
+        items.push({ kind: 'field', node: field })
+        views.push(field)
+        return field
+      },
+      viewAtIndex: function (index) {
+        const idx = Math.trunc(Number(index))
+        if (!Number.isFinite(idx) || idx < 0 || idx >= views.length) {
+          throw new RangeError('invalid_value: COSAlertWindow viewAtIndex index is out of range')
+        }
+        return views[idx]
       },
       addButtonWithTitle: function (title) { return alert.addButtonWithTitle(title) },
       alert: function () { return alert },

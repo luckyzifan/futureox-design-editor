@@ -2,7 +2,8 @@ import { SKETCH_GUEST_FOUNDATION } from './sketch-guest-foundation'
 import { SKETCH_RECTANGLE_SOURCE, SKETCH_SCALE_SOURCE } from './sketch-geometry-runtime'
 import { PluginApiError } from './errors'
 import { PLUGIN_LIMITS } from './limits'
-import { detectCocoaScriptObjCSyntax } from './sketch-syntax'
+import { translateCocoaScriptObjCSyntax, type CocoaScriptObjCSyntax } from './sketch-syntax'
+import { SKETCH_COCOA_SELECTORS_SOURCE } from './sketch-cocoa-selectors'
 import type { PluginBundle, PluginCommand, PluginManifest } from './manifest'
 import { expandSketchCocoaImports } from './sketch-cocoa-imports'
 import { SKETCH_EVENTS_SHIM } from './sketch-events'
@@ -605,7 +606,7 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
     })
   }
 
-${SKETCH_RECTANGLE_SOURCE}${SKETCH_BLENDING_SOURCE}${SKETCH_STYLE_SOURCE}    function unwrapParent(parent) {
+${SKETCH_RECTANGLE_SOURCE}${SKETCH_BLENDING_SOURCE}${SKETCH_STYLE_SOURCE}${SKETCH_COCOA_SELECTORS_SOURCE}    function unwrapParent(parent) {
     if (!parent) return figma.currentPage
     if (parent._figmaNode) return parent._figmaNode
     if (parent.id) return figma.getNodeById(parent.id) || figma.currentPage
@@ -1669,6 +1670,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       obj.deselectAllLayers = function () {
         if (figma.currentPage.id === node.id) figma.currentPage.selection = []
       }
+      obj.removeLayer = function (layer) { __touchApi(); const target = layer && layer._figmaNode; if (!target || target.removed || !(node.children || []).some(function (child) { return child.id === target.id })) throw new Error('invalid_value: Sketch Page.removeLayer requires a live child layer'); detachedLegacyNodes.set(target.id, target); return layer }
       obj.exportableLayers = function () {
         const ids = host('readSketchExportableLayers', { id: node.id })
         return legacyList(ids.map(function (id) { return figma.getNodeById(id) }).filter(Boolean).map(legacyLayer))
@@ -2431,6 +2433,7 @@ ${SKETCH_MODEL_ARCHIVE_SHIM}${SKETCH_TEXT_BASELINE_SHIM}${SKETCH_PATH_SHIM}${SKE
     makeList: legacyList,
     makeNSString: __cocoaBridge.makeNSString,
     legacyCommandMethods: __legacyCompat.commandMethods,
+    cocoaSendSelector: __sketchCocoaSend,
     resolveDynamicClass: function (name) { return __resolveSketchNativeClass(name) || __cocoaPanel.resolveDynamicClass(name) },
     hydrateSettings: hydrateSettings,
     waitUntilDone: function () {
@@ -2458,7 +2461,7 @@ const NATIVE_COCOA_SELECTOR_CLASSES = new Set([
   'NSPasteboard',
 ])
 
-function cocoaScriptCompatibilityReason(relPath: string, objc: NonNullable<ReturnType<typeof detectCocoaScriptObjCSyntax>>) {
+function cocoaScriptCompatibilityReason(relPath: string, objc: CocoaScriptObjCSyntax) {
   const base = `unsupported_api: Original Sketch CocoaScript package is not compatible with this isolated JavaScript host: script "${relPath}" uses CocoaScript Objective-C selector syntax (${objc.snippet} at line ${objc.line})`
   if (!objc.receiver || !NATIVE_COCOA_SELECTOR_CLASSES.has(objc.receiver)) return base
   const detail = objc.receiver === 'NSOpenPanel'
@@ -2560,27 +2563,28 @@ export function buildSketchPluginBundle(
 
   const moduleEntries: string[] = []
   const lazyModules: string[] = []
-  for (const [relPath, source] of scriptFiles) {
+  for (const [relPath, scriptSource] of scriptFiles) {
     const isJson = /\.json$/i.test(relPath)
     if (isJson) {
       try {
-        JSON.parse(source)
+        JSON.parse(scriptSource)
       } catch {
         // A package may contain unrelated JSONC (tsconfig.json, editor
         // settings). Do not abort the whole plugin; JSON modules that the
         // plugin actually imports are still validated when parsed.
         continue
       }
-      moduleEntries.push(`${JSON.stringify(relPath)}: function(module) { module.exports = ${source}; }`)
+      moduleEntries.push(`${JSON.stringify(relPath)}: function(module) { module.exports = ${scriptSource}; }`)
     } else {
-      const objc = detectCocoaScriptObjCSyntax(source)
-      if (objc) {
-        const reason = cocoaScriptCompatibilityReason(relPath, objc)
+      const translation = translateCocoaScriptObjCSyntax(scriptSource)
+      if (!translation.ok) {
+        const reason = cocoaScriptCompatibilityReason(relPath, translation.unsupported)
         moduleEntries.push(
           `${JSON.stringify(relPath)}: function() { throw new Error(${JSON.stringify(reason)}); }`,
         )
         continue
       }
+      const source = translation.code
       // Lexical exports take precedence over the selected script's receiver.
       // Never read arbitrary properties of the receiver during module initialization.
       const handlerNames = runtimeCommands
@@ -2619,6 +2623,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
 (async function() {
   let __entryTracker = null
   const __rt = __createSketchRuntime(figma, function () { if (__entryTracker) __entryTracker.markApiActivity() }, ${sketchMetaJson})
+  const __sketchCocoaSend = __rt.cocoaSendSelector
   await __rt.hydrateSettings()
   const __childProcess = __createSketchChildProcess(host)
   const __fs = __createSketchFs(host)
