@@ -8,7 +8,7 @@ import { applyLineHeightStyle, figmaLineHeight, letterSpacingOf, parseFigmaTextC
 import { figmaColorToDocumentColor, hexToFigmaColor } from './colors'
 import { figmaDocumentColorSpace } from './document-color-profile'
 import { boolean, finite, record, shortText } from './value-guards'
-import { BLEND_TO_FIGMA, blankStroke, mapEffects, mapFills, toFigmaEffects, toFigmaFills } from './figma-paints'
+import { BLEND_TO_FIGMA, blankStroke, mapEffects, mapFills, toFigmaEffects, toFigmaFills, isImplicitGradient, preserveImplicitGradientOrigins } from './figma-paints'
 import { PluginApiError } from './errors'
 import { formatFontStyle } from './system-font-style'
 import { figmaType, supportsBackgrounds } from './node-type'
@@ -374,7 +374,7 @@ export function createSessionViews(context: SessionViewContext) {
     const paintList =
       style.kind === 'paint'
         ? Array.isArray(style.value) && style.value.length > 0
-          ? toFigmaFills(style.value as Paint[], images, imageUrls, undefined, figmaDocumentColorSpace(stagedView().document))
+          ? (style.value as Paint[]).flatMap(paint => toFigmaFills([paint], images, imageUrls, !style.strokes?.length && isImplicitGradient(paint) ? style.id : undefined, figmaDocumentColorSpace(stagedView().document)))
           : Array.isArray(style.strokes) && style.strokes.length > 0
             ? toFigmaFills(style.strokes.map(s => s.paint), images, imageUrls, undefined, figmaDocumentColorSpace(stagedView().document))
             : []
@@ -430,7 +430,11 @@ export function createSessionViews(context: SessionViewContext) {
       return null
     }
     if (current.kind === 'paint' && body.paints !== undefined) {
-      const mapped = mapFills(body.paints, images, figmaDocumentColorSpace(stagedView().document))
+      const colorSpace = figmaDocumentColorSpace(stagedView().document)
+      const literal = mapFills(body.paints, images, colorSpace)
+      const mapped = !current.strokes?.length && Array.isArray(current.value)
+        ? preserveImplicitGradientOrigins(body.paints, literal, current.value as Paint[], id, colorSpace)
+        : literal
       const existing = Array.isArray(current.strokes) && current.strokes.length > 0 ? current.strokes : null
       let strokes: Stroke[] | undefined
       if (existing) {
