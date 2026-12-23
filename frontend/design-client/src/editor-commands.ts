@@ -1353,6 +1353,13 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         editor.paste(false, point, false)
         return
       }
+      if (command === 'paste' && interfacePreference.getSnapshot().uiMode === 'figma') {
+        const host = typeof document === 'undefined' ? null : document.querySelector('[data-testid=canvas]')
+        if (editor.pasteAtViewportCenterIfOffscreen({ width: host?.clientWidth || 800, height: host?.clientHeight || 600 })) {
+          if (importedWarnings?.length && editor.state.version !== versionBeforePaste) reportImportWarnings(editor, importedWarnings, importedDroppedOccurrences)
+          return
+        }
+      }
       if(command==='paste' || command==='paste-to-replace') editor.pasteToSelection(command==='paste-to-replace')
       else if (command === 'paste-in-place' && interfacePreference.getSnapshot().uiMode === 'sketch') editor.pasteToSelection(false, true)
       else editor.paste(command === 'paste-in-place', command === 'paste-here' ? options.worldPoint : undefined)

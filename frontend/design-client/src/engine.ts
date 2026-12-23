@@ -3967,6 +3967,55 @@ export class Editor {
       this.duplicateOffset = 10
     } finally { activateDocumentFonts(this.state.doc) }
   }
+  /** Build a detached structural probe of the clipboard roots so paste targets
+   * reuse canReparentRoots without mutating authored documents. A single main
+   * component root is inserted as an instance (matching paste's component
+   * branch), so a component set still rejects it as a non-component child. */
+  private pasteStructureProbe(before: DesignDocument, content: {
+    nodes: Record<string, DesignNode>
+    roots: string[]
+    document: DesignDocument
+  }) {
+    const firstRoot = content.roots.length === 1 ? content.nodes[content.roots[0]] : undefined
+    const promoteComponent = !!firstRoot?.component && !firstRoot.componentSet
+    const used = new Set<string>()
+    let next = 0
+    const fresh = (tag: string) => {
+      let id = ''
+      do { id = `__paste_probe_${tag}_${++next}` } while (Object.hasOwn(before.nodes, id) || used.has(id))
+      used.add(id)
+      return id
+    }
+    const nodes: Record<string, DesignNode> = { ...before.nodes }
+    const build = (sourceId: string): string => {
+      const source = content.nodes[sourceId] ?? content.document.nodes[sourceId]
+      if (!source) return sourceId
+      const id = fresh('n')
+      const children = source.children.map(child => content.nodes[child] || content.document.nodes[child] ? build(child) : child)
+      nodes[id] = { ...source, id, children }
+      return id
+    }
+    const roots: string[] = []
+    for (const root of content.roots) {
+      const id = build(root)
+      if (promoteComponent && root === content.roots[0]) {
+        const definition = nodes[id]
+        const instanceId = fresh('inst')
+        nodes[instanceId] = {
+          ...definition,
+          id: instanceId,
+          component: undefined,
+          componentSet: undefined,
+          componentKey: undefined,
+          children: [],
+          instance: { componentId: id, overrides: {}, propertyValues: {} },
+        }
+        roots.push(instanceId)
+      } else roots.push(id)
+    }
+    const doc = { ...before, nodes } as DesignDocument
+    return { doc, roots, parents: allParents(doc) }
+  }
   pasteToSelection(replace = false, inPlace = false) {
     const action = beginEditorAction(this, CanvasAction.paste, ActionSource.unknown, 225)
     try {
@@ -3985,7 +4034,7 @@ export class Editor {
     const copiedSelection = !!selected.length && selected.every(id => content.roots.includes(id) || !!content.selection?.includes(id))
     const multiFrames = !replace && !inPlace && !selectedContainers && !copiedSelection
       ? multiFramePasteTargets(before, selected, parents).filter(id => !content.roots.includes(id)) : []
-    const targets=replace?selected:selectedContainers ? selected : multiFrames.length ? multiFrames
+    let targets=replace?selected:selectedContainers ? selected : multiFrames.length ? multiFrames
       : !inPlace && shared && before.nodes[shared] && !content.roots.includes(shared) ? [shared] : []
     if(!targets.length){
       if(replace){this.notify('请选择要替换的图层');return}
@@ -4003,6 +4052,25 @@ export class Editor {
       for(let id:string|undefined=target;id && before.nodes[id];id=parents.get(id)) {
         const n=before.nodes[id]
         if(n.locked || n.instanceOrigin || (n.instance && (!replace || id!==target))){this.notify('不能向锁定图层或组件实例内部粘贴新结构');return}
+      }
+    }
+    const structure = this.pasteStructureProbe(before, content)
+    if (replace) {
+      for (const target of targets) {
+        const destination = parents.get(target)
+        if (!destination || !canReparentRoots(structure.doc, destination, structure.roots, structure.parents)) {
+          this.notify(interfacePreference.getSnapshot().locale === 'en' ? 'These layers cannot be nested here.' : '此处无法嵌套这些图层。')
+          return
+        }
+      }
+    } else {
+      const allowed = targets.filter(target => !!before.nodes[target] && canReparentRoots(structure.doc, target, structure.roots, structure.parents))
+      if (allowed.length !== targets.length) {
+        if (!allowed.length) {
+          if (inPlace) { this.paste(true, undefined, false); return }
+          this.paste(false, undefined, false); return
+        }
+        targets = allowed
       }
     }
     if(replace) {
@@ -4027,7 +4095,7 @@ export class Editor {
     try {
       for(const target of targets) {
         const page=this.state.doc.pages.find(p=>p.id===this.state.page)!,existing=new Set(page.children)
-        this.paste(true, undefined, false)
+        this.paste(true, undefined, false, true)
         const roots=this.state.doc.pages.find(p=>p.id===this.state.page)!.children.filter(id=>!existing.has(id))
         if(!roots.length)throw new Error(this.state.message || '未能粘贴图层')
         const destination=replace?parents.get(target)!:target,box=before.nodes[target]
@@ -4056,9 +4124,15 @@ export class Editor {
           const localBounds=unionBounds(roots.map(id=>measure(id,identity())))
           const targetBounds=replace?bounds(boxPoints({x:0,y:0,width:box.width,height:box.height}).map(p=>apply(box.transform,p))):null
           const outsideX=content.roots.some(id=>content.placements?.[id]?.outsideX),outsideY=content.roots.some(id=>content.placements?.[id]?.outsideY)
-          const { dx, dy } = pastePlacementOffset({ centerBox, replace, targetBounds, outsideX, outsideY, localBounds, box })
+          const { dx, dy } = pastePlacementOffset({ centerBox, replace, targetBounds, outsideX, outsideY, localBounds, box, step })
+          const destinationNode = before.nodes[destination]
+          const destinationHasLayout = !!destinationNode?.layout && destinationNode.layout.mode !== 'none'
           for(const id of roots) {
             const n=d.nodes[id];n.transform[4]+=dx;n.transform[5]+=dy
+            if (!replace && !destinationHasLayout && n.sizing) {
+              const sizing = clearNonLayoutSizing(n.sizing)
+              if (sizing) n.sizing = sizing
+            }
             if(replace){
               n.constraints=cloneValue(box.constraints)
               const canHug=n.kind==='text'||!!(n.layout&&n.layout.mode!=='none')
@@ -4084,6 +4158,10 @@ export class Editor {
               }
             }
           }
+          let insideComponent = false
+          for (let at: string | undefined = destination; at && before.nodes[at]; at = parents.get(at))
+            if (before.nodes[at].component) { insideComponent = true; break }
+          if (insideComponent) Components.stripCopiedComponentKeys(d.nodes, roots)
           if (sketch && !replace && !inPlace) tileSketchSection(d, destination, roots, parents)
           if (!replace && !sketch) numberFigmaSiblingCopies(d, content.roots, roots)
         },roots)
@@ -4151,7 +4229,7 @@ export class Editor {
     try {
       const page = this.state.doc.pages.find(p => p.id === this.state.page)!
       const existing = new Set(page.children)
-      this.paste(true, undefined, false)
+      this.paste(true, undefined, false, true)
       const created = this.state.doc.pages.find(p => p.id === this.state.page)!.children.filter(id => !existing.has(id))
       if (created.length !== content.roots.length) throw new Error(this.state.message || '未能粘贴图层')
       this.change('放置粘贴图层', d => {
@@ -4166,6 +4244,11 @@ export class Editor {
           const parentWorld = d.nodes[parent] ? worldMatrix(d, parent) : identity()
           const local = placement ? cloneValue(placement.transform) : multiply(inverse(parentWorld), d.nodes[id].transform)
           d.nodes[id].transform = multiply(translate(step, step), local)
+          const destinationNode = d.nodes[parent]
+          if (!(destinationNode?.layout && destinationNode.layout.mode !== 'none') && d.nodes[id].sizing) {
+            const sizing = clearNonLayoutSizing(d.nodes[id].sizing)
+            if (sizing) d.nodes[id].sizing = sizing
+          }
         }
         if (interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, created)
       }, created)
@@ -4235,7 +4318,7 @@ export class Editor {
         (!paintedPath || paintedPath.includes(id))
     })
   }
-  paste(inPlace = false, position?: Point, nestInSelection = true) {
+  paste(inPlace = false, position?: Point, nestInSelection = true, deferSizingCleanup = false) {
     const action = beginEditorAction(this, CanvasAction.paste, ActionSource.unknown, 226)
     try {
     if (!this.clipboard) {
@@ -4293,6 +4376,13 @@ export class Editor {
           const placedNode = d.nodes[created]
           if (page && placedNode && !placedNode.mask && placedNode.maskChain === undefined) {
             breakOpenPageMaskChain(d, page.children, placedNode)
+          }
+        }
+        if (!deferSizingCleanup) {
+          const destinationNode = placeIn ? d.nodes[placeIn] : undefined
+          if (!(destinationNode?.layout && destinationNode.layout.mode !== 'none') && d.nodes[created].sizing) {
+            const sizing = clearNonLayoutSizing(d.nodes[created].sizing)
+            if (sizing) d.nodes[created].sizing = sizing
           }
         }
         if (!d.colorManagement) sanitizeDocumentColorsForUnmanaged(d, false)
@@ -4354,6 +4444,24 @@ export class Editor {
             breakOpenPageMaskChain(d, page.children, first)
           }
         }
+        if (!deferSizingCleanup) {
+          const destinationNode = placeIn ? d.nodes[placeIn] : undefined
+          const destinationHasLayout = !!destinationNode?.layout && destinationNode.layout.mode !== 'none'
+          if (!destinationHasLayout) for (const id of placed) {
+            const n = d.nodes[id]
+            if (n?.sizing) {
+              const sizing = clearNonLayoutSizing(n.sizing)
+              if (sizing) n.sizing = sizing
+            }
+          }
+          if (placeIn) {
+            const draftParents = allParents(d as DesignDocument)
+            let insideComponent = false
+            for (let at: string | undefined = placeIn; at && d.nodes[at]; at = draftParents.get(at))
+              if (d.nodes[at].component) { insideComponent = true; break }
+            if (insideComponent) Components.stripCopiedComponentKeys(d.nodes, placed)
+          }
+        }
         if (nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, roots)
         if (!d.colorManagement) sanitizeDocumentColorsForUnmanaged(d, false)
       },
@@ -4362,6 +4470,34 @@ export class Editor {
     if (!inPlace && !position) this.duplicateOffset += 10
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
+  }
+  /** Figma pastes design layers at the visible viewport center when every
+   * copied root lies outside the current viewport. Foreign payloads without
+   * source placements keep their existing centering/placement behavior. */
+  pasteAtViewportCenterIfOffscreen(size: { width: number; height: number }): boolean {
+    const content = this.clipboard
+    if (!content?.roots.length || !content.placements ||
+        content.roots.some(id => !content.nodes[id] || !content.placements![id])) return false
+    if (!(size.width > 0) || !(size.height > 0) || !Number.isFinite(size.width) || !Number.isFinite(size.height)) return false
+    const view = this.flushPendingView()
+    const zoom = Number.isFinite(view.zoom) && view.zoom > 0 ? view.zoom : 1
+    if (!Number.isFinite(view.x) || !Number.isFinite(view.y)) return false
+    const viewport = { x: -view.x / zoom, y: -view.y / zoom, width: size.width / zoom, height: size.height / zoom }
+    const box = unionBounds(content.roots.map(id => {
+      const n = content.nodes[id]
+      return (n.network ? kernelBounds(n, n.transform) : null) ||
+        bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(n.transform, point)))
+    }))
+    const outside = box.x + box.width <= viewport.x || box.x >= viewport.x + viewport.width ||
+      box.y + box.height <= viewport.y || box.y >= viewport.y + viewport.height
+    if (!outside) return false
+    const point = {
+      x: viewport.x + viewport.width / 2 - box.width / 2,
+      y: viewport.y + viewport.height / 2 - box.height / 2,
+    }
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return false
+    this.paste(false, point, false)
+    return true
   }
   /** Re-evaluate Option during a move without publishing intermediate history. */
   moveDuplication(enabled: boolean, originals: string[]): string[] {

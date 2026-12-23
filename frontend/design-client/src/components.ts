@@ -397,6 +397,18 @@ export function stampKeys(d: DesignDocument, root: string) {
   }
   walk(root, true)
 }
+/** Copied layers become independent siblings instead of new template entries.
+ * Drop authored template keys so new node ids provide unique kernel keys;
+ * component/componentSet definitions keep their internal key tree. */
+export function stripCopiedComponentKeys(nodes: Record<string, DesignNode>, roots: readonly string[]) {
+  const visit = (id: string) => {
+    const n = nodes[id]
+    if (!n || n.component || n.componentSet) return
+    delete n.componentKey
+    for (const child of n.children) visit(child)
+  }
+  for (const root of roots) visit(root)
+}
 /** JSON-object key order is not identity. Arrays (including mode columns)
  * retain order. Used only to prove an exact design-system reference migration. */
 function equivalentJson(a: unknown, b: unknown): boolean {

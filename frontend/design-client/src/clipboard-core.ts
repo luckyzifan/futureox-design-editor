@@ -45,7 +45,17 @@ export function captureNodeGraph(source:DesignDocument,nodeIds:string[]){
     for (const root of roots) {
       const original = nodes[root],
         origin = original.instanceOrigin
-      if (!origin) continue
+      if (!origin) {
+        if (!original.component && !original.componentSet) {
+          let at = parents.get(root), inside = false
+          while (at && source.nodes[at]) {
+            if (source.nodes[at].component) { inside = true; break }
+            at = parents.get(at)
+          }
+          if (inside) Components.stripCopiedComponentKeys(nodes, [root])
+        }
+        continue
+      }
       if (original.instance) {
         if (!byOriginOwner) {
           byOriginOwner = new Map()
