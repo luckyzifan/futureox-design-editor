@@ -27,6 +27,7 @@ import { multiFramePasteTargets } from './multi-edit'
 import { restoreSketchContainerFit } from './sketch-container-sizing'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, layoutCommandAdmission } from './commands/layout-command'
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
+import { clipboardRenderSnapshot, type ClipboardRenderSnapshot } from './clipboard-render-snapshot'
 import { SelectionCommandError, assertStructuralParent, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 
 import { absoluteSizing, clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
@@ -539,6 +540,7 @@ export class Editor {
     sourceParentPastedRoots?: Set<string>
     /** Last packet serialized by exportClipboard() for this in-memory session copy. */
     exportedPacket?: string
+    exportedSnapshot?: ClipboardRenderSnapshot
   } | null = null
   private readonly cameraState = new CameraState(undefined, () => interfacePreference.getSnapshot().rememberViewport)
   private readonly pageViews = new Map<string, View>()
@@ -4020,14 +4022,20 @@ export class Editor {
     }
     document.pages[0].children = [...content.roots]
     const exportedRoots = applyClipboardSemantics(document, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem, semantics, document.pages[0].id, 0)
+    const packetRoots = content.roots.map(id => exportedRoots.get(id)!)
     try {
       const prepared = prepareDocumentForEditing(document)
-      const packet = JSON.stringify({ format: 'forma-nodes', version: 1, document: prepared, roots: content.roots.map(id => exportedRoots.get(id)!), selection: content.roots, placements: Object.fromEntries(content.roots.map(id=>[exportedRoots.get(id)!,{...content.placements?.[id],transform:exportedRoots.get(id)===id?content.placements?.[id]?.transform:identity()}])) })
+      const packet = JSON.stringify({ format: 'forma-nodes', version: 1, document: prepared, roots: packetRoots, selection: content.roots, placements: Object.fromEntries(content.roots.map(id=>[exportedRoots.get(id)!,{...content.placements?.[id],transform:exportedRoots.get(id)===id?content.placements?.[id]?.transform:identity()}])) })
       if (this.clipboard?.sourceSession === this.sessionEpoch && this.clipboard.document.id === this.state.doc.id) {
         this.clipboard.exportedPacket = packet
+        this.clipboard.exportedSnapshot = clipboardRenderSnapshot(content.document, document, dependencies.nodeIds, packetRoots)
       }
       return packet
     } finally { activateDocumentFonts(this.state.doc) }
+  }
+  clipboardExportSnapshot() {
+    return this.clipboard?.exportedSnapshot && this.clipboard.sourceSession === this.sessionEpoch &&
+      this.clipboard.document.id === this.state.doc.id ? this.clipboard.exportedSnapshot : undefined
   }
   /** True only when `packet` matches the current same-session in-memory clipboard. */
   hasMatchingSessionClipboard(packet: string): boolean {
