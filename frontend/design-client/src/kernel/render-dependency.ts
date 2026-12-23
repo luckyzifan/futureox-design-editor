@@ -1,14 +1,91 @@
 import type { Effect } from '../model'
 import type { GpuNode } from './gpu/types'
 
+const frozenOrPrimitive = (value: unknown): boolean =>
+  value === null || typeof value !== 'object' || Object.isFrozen(value)
+const verifiedFrozenData = new WeakSet<object>()
+/** Plain JSON-compatible data whose complete reachable graph is frozen and
+ * accessor-free. Only these values can safely reuse serialized/derived keys. */
+export function isDeepFrozenData(root: unknown): boolean {
+  if (root === null || typeof root !== 'object') return true
+  if (verifiedFrozenData.has(root)) return true
+  if (!Object.isFrozen(root)) return false
+  const seen = new Set<object>(), stack: object[] = [root]
+  while (stack.length) {
+    const value = stack.pop()
+    if (!value || verifiedFrozenData.has(value)) continue
+    if (!Object.isFrozen(value)) return false
+    if (seen.has(value)) continue
+    seen.add(value)
+    if (Array.isArray(value)) {
+      if (Object.getPrototypeOf(value) !== Array.prototype) return false
+      for (let index = 0; index < value.length; index++) {
+        const desc = Object.getOwnPropertyDescriptor(value, index)
+        if (!desc) continue
+        if (!('value' in desc)) return false
+        if (desc.value && typeof desc.value === 'object') stack.push(desc.value)
+      }
+    } else {
+      const proto = Object.getPrototypeOf(value)
+      if (proto !== Object.prototype && proto !== null) return false
+      if ('toJSON' in value) return false
+      for (const key of Object.keys(value)) {
+        const desc = Object.getOwnPropertyDescriptor(value, key)
+        if (!desc || !('value' in desc)) return false
+        if (desc.value && typeof desc.value === 'object') stack.push(desc.value)
+      }
+    }
+  }
+  for (const value of seen) verifiedFrozenData.add(value)
+  return true
+}
+const frozenJsonCache = new WeakMap<object, string>()
+export function cachedFrozenJson(value: object | undefined): string {
+  if (!value || typeof value !== 'object' || !isDeepFrozenData(value)) return JSON.stringify(value)
+  let json = frozenJsonCache.get(value)
+  if (json === undefined) {
+    json = JSON.stringify(value)
+    frozenJsonCache.set(value, json)
+  }
+  return json
+}
 /** Capability classification only, not a kernel dependency certificate. Never
  * infer effect support from its radius: an unknown visible effect blocks reuse. */
-export function effectsAreKnown(effects: readonly Effect[]): boolean {
+const knownEffectCache = new WeakMap<readonly Effect[], boolean>()
+function computeEffectsAreKnown(effects: readonly Effect[]): boolean {
   return effects.every(effect => !effect.visible ||
     ['shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture', 'color-controls', 'gaussian-blur', 'motion-blur', 'zoom-blur'].includes(effect.kind))
 }
+function frozenEffectList(effects: readonly Effect[]): boolean {
+  if (!Object.isFrozen(effects)) return false
+  for (let index = 0; index < effects.length; index++) {
+    if (!(index in effects)) continue
+    const effect = effects[index]
+    if (!effect || typeof effect !== 'object' || !Object.isFrozen(effect)) return false
+  }
+  return true
+}
+export function effectsAreKnown(effects: readonly Effect[]): boolean {
+  const cached = knownEffectCache.get(effects)
+  if (cached !== undefined) return cached
+  const known = computeEffectsAreKnown(effects)
+  if (frozenEffectList(effects)) knownEffectCache.set(effects, known)
+  return known
+}
 
-export function backdropEffect(effects: Effect[]) {
+const backdropCache = new WeakMap<readonly Effect[], { effect: Effect | undefined }>()
+function frozenBackdropInputs(effects: readonly Effect[]): boolean {
+  if (!Object.isFrozen(effects)) return false
+  for (let index = 0; index < effects.length; index++) {
+    if (!(index in effects)) return false
+    const effect = effects[index]
+    if (!effect || typeof effect !== 'object' || !Object.isFrozen(effect)) return false
+    if (!frozenOrPrimitive(effect.glass) || !frozenOrPrimitive(effect.colorControls) ||
+        !frozenOrPrimitive(effect.gradientBlur)) return false
+  }
+  return true
+}
+function findBackdropEffect(effects: Effect[]) {
   return effects.find(
     (e) => e.visible && (e.kind === 'glass' || e.kind === 'background-blur') &&
       (backdropRadius(e) > 0 ||
@@ -21,6 +98,13 @@ export function backdropEffect(effects: Effect[]) {
             : e.amount !== 0 || e.opacity !== 0))),
   )
 }
+export function backdropEffect(effects: Effect[]) {
+  const cached = backdropCache.get(effects)
+  if (cached) return cached.effect
+  const effect = findBackdropEffect(effects)
+  if (frozenBackdropInputs(effects)) backdropCache.set(effects, { effect })
+  return effect
+}
 /** Mirror Rust `Effect::evaluated_glass()` so legacy zero-refraction glass matches CPU/GPU. */
 export function evaluatedGlass(effect: Effect): Effect['glass'] {
   if (effect.kind !== 'glass') return undefined
@@ -31,10 +115,16 @@ export function evaluatedGlass(effect: Effect): Effect['glass'] {
   return undefined
 }
 
+const backdropRadiusCache = new WeakMap<Effect, number>()
 export function backdropRadius(effect: Effect) {
-  if (effect.sketchBackdrop && effect.kind === 'glass') return effect.radius
-  if (evaluatedGlass(effect)) return Math.max(1, effect.radius)
-  return effect.radius * Math.max(1, effect.gradientBlur?.startCount ?? 1, effect.gradientBlur?.endCount ?? 1)
+  const cached = backdropRadiusCache.get(effect)
+  if (cached !== undefined) return cached
+  const radius = effect.sketchBackdrop && effect.kind === 'glass' ? effect.radius
+    : evaluatedGlass(effect) ? Math.max(1, effect.radius)
+    : effect.radius * Math.max(1, effect.gradientBlur?.startCount ?? 1, effect.gradientBlur?.endCount ?? 1)
+  if (effect && typeof effect === 'object' && Object.isFrozen(effect) &&
+      frozenOrPrimitive(effect.gradientBlur)) backdropRadiusCache.set(effect, radius)
+  return radius
 }
 
 export type SourceReuseReason = 'isolated' | 'missing' | 'dynamic' | 'mask' |
