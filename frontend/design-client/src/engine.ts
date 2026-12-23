@@ -4523,11 +4523,14 @@ export class Editor {
       poses[id]={transform}
     }
     if(!cache.translation.accepts(poses))return
-    return {patches:poses}
+    // A reparented preview is already published in target-local space. Panels
+    // still receive the gesture's source-space patches, so name the target.
+    return {patches:poses,...(plan.moving.length?{moveTarget:{target:plan.target,moving:plan.moving}}:{})}
   }
   canvasMovePreview(patches:Record<string,Partial<DesignNode>>,move:CanvasMoveIntent,pruneClippedRoots=false){
     const cached=this.cachedMovePreview(patches,move,pruneClippedRoots)
-    if(cached)return {patches:cached.patches,retainsParents:true}
+    if(cached)return {patches:cached.patches,retainsParents:true,
+      ...(cached.moveTarget&&interfacePreference.getSnapshot().uiMode==='sketch'?{moveTarget:cached.moveTarget}:{})}
     const tx=this.transaction;if(!tx)return {patches,retainsParents:true}
     const base=tx.previewBase||tx.doc
     // Ordinary moves of stationary group members keep their container.
@@ -4556,9 +4559,27 @@ export class Editor {
     const retained=tx&&!preserveParent?this.retainContainedMoveParents(source, ids, point, force, allowOversize, projectionBase, index):null
     const frame=tx&&!preserveParent&&!retained?canvasDropFrame(source, this.state.page, ids, point, force, index, { pruneClippedRoots, allowOversize, retainMembership: true }):undefined,target=frame||this.state.page
     let moving=tx&&!preserveParent&&!retained?ids.filter(id=>!canvasMoveKeepsContainer(source,id,force,parents)&&(frame?containingFrame(source,id,parents)!==frame:!!containingFrame(source,id,parents))&&parents.get(id)!==target):[]
+    if(frame&&!force&&ids.length>1&&moving.length&&interfacePreference.getSnapshot().uiMode==='sketch')moving=this.membersReachingFrame(source,frame,moving,parents)
     const animated=new Set(source.animations?.flatMap(c=>c.tracks.map(t=>t.nodeId))||[])
     if(moving.some(id=>{for(let at:string|undefined=id;at&&source.nodes[at];at=parents.get(at))if(animated.has(at)||source.nodes[at].instanceOrigin||(at!==id&&source.nodes[at].instance))return true;return false}))moving=[]
     return {parents,target,moving,retained,key:JSON.stringify(ids.map(id=>[id,moving.includes(id)?target:parents.get(id)]))}
+  }
+  /** Sketch: a multi-selection follows one pointer, but a member of another
+   * container adopts the pointer's frame only when its own moved bounds reach
+   * that frame. A distant page layer keeps its page root. */
+  private membersReachingFrame(source: DesignDocument, frame: string, ids: readonly string[], parents: ParentMap): string[] {
+    const target = source.nodes[frame]
+    if (!target) return []
+    const basis = inverse(worldMatrix(source, frame, parents))
+    return ids.filter(id => {
+      const n = source.nodes[id]
+      if (!n) return false
+      const box = bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
+        .map(corner => apply(multiply(basis, worldMatrix(source, id, parents)), corner)))
+      // A non-finite pose proves nothing; such a member keeps its container.
+      return [box.x, box.y, box.width, box.height].every(Number.isFinite) &&
+        box.x <= target.width && box.x + box.width >= 0 && box.y <= target.height && box.y + box.height >= 0
+    })
   }
   /** Narrow observed contract: separate free-frame leaves that remain wholly in
    * their own original frames must not all adopt the frame under one pointer.
@@ -4706,11 +4727,12 @@ export class Editor {
     const frame = previewed ? undefined : canvasDropFrame(doc, this.state.page, roots, point, force,
       releaseDropIndex(transaction.dropIndex, doc, this.state.page), { allowOversize, retainMembership: true })
     const target = frame || this.state.page
-    const relocating = previewed || preserveParent || retained ? [] : roots.filter(id => {
+    let relocating = previewed || preserveParent || retained ? [] : roots.filter(id => {
       const currentFrame = containingFrame(doc,id,parents)
       return !canvasMoveKeepsContainer(doc,id,force,parents)&&
         (frame ? currentFrame !== frame : !!currentFrame) && parents.get(id) !== target
     })
+    if(frame&&!force&&roots.length>1&&relocating.length&&interfacePreference.getSnapshot().uiMode==='sketch')relocating=this.membersReachingFrame(doc,frame,relocating,parents)
     const originalParents=transaction.dropIndex?.parents||allParents(transaction.previewBase||transaction.doc)
     const placed=previewed?roots.filter(id=>originalParents.get(id)!==parents.get(id)):relocating
     const animated = new Set(doc.animations?.flatMap(c=>c.tracks.map(t=>t.nodeId)) || [])
