@@ -221,6 +221,40 @@ fn hug_fill_cycle_keeps_the_authored_hug_and_resolves_as_fixed() {
     close(d.nodes["p"].height, 40.);
 }
 #[test]
+fn hug_fill_cycle_grows_to_content_and_padding_without_collapsing_fill_child() {
+    let w = 33.44486618041992;
+    let h = 19.43405914306641;
+    let mut p = parent(100., h, "horizontal");
+    p["layout"]["padding"] = json!([16., 16., 16., 16.]);
+    p["layout"]["gap"] = json!(12.);
+    p["sizing"] = json!({"width": "hug", "height": "hug"});
+    let mut fill = shape("fill", w, h);
+    fill["sizing"] = json!({"width": "fixed", "height": "fill", "minHeight": 0.01});
+    fill["transform"] = json!([-1, 0, 0, 1, 100., 0.]);
+    let mut d = doc(p, vec![shape("fixed", w, h), fill]);
+    solve(&mut d);
+    close(d.nodes["p"].width, 2. * w + 12. + 32.);
+    close(d.nodes["p"].height, h + 32.);
+    close(d.nodes["fill"].height, h);
+    close(d.nodes["fill"].transform.0[4], 16. + w + 12. + w);
+    close(d.nodes["fixed"].transform.0[5], 16.);
+    close(d.nodes["fill"].transform.0[5], 16.);
+
+    // Switching the same Hug frame to vertical keeps both heights and grows
+    // the main (height) axis over both children, gap and padding.
+    d.nodes.get_mut("p").unwrap().layout.as_mut().unwrap().mode = layout::Flow::Vertical;
+    solve(&mut d);
+    close(d.nodes["p"].width, w + 32.);
+    close(d.nodes["p"].height, 2. * h + 12. + 32.);
+    close(d.nodes["fill"].height, h);
+    close(d.nodes["fixed"].transform.0[5], 16.);
+    close(d.nodes["fill"].transform.0[5], 16. + h + 12.);
+    let settled = d.clone();
+    solve(&mut d);
+    assert_eq!(d, settled, "hug/fill cycle remains idempotent");
+}
+
+#[test]
 fn horizontal_wrap_and_vertical_wrap() {
     for vertical in [false, true] {
         let mut p = parent(
