@@ -440,8 +440,38 @@ function paintBindingsMatch(raw: Record<string, unknown>, bindings: Record<strin
     expected ? alias?.type === 'VARIABLE_ALIAS' && alias.id === expected : alias === undefined
   return matches(colorAlias, color) && matches(opacityAlias, opacity)
 }
+/** Keep the authored angle-only representation when a guest returns its own
+ * projected matrix unchanged. An explicit or edited matrix is always mapped
+ * normally; the protected paint origin prevents matching a different paint. */
+export function isImplicitGradient(paint: Paint): boolean {
+  return !paint.transform && ['linear', 'radial', 'angular', 'diamond'].includes(paint.kind)
+}
+export function preserveImplicitGradientOrigins(value: unknown, mapped: Paint[], previous: Paint[], originId: string | undefined, colorSpace: FigmaColorSpace): Paint[] {
+  if (!originId || !Array.isArray(value)) return mapped
+  const used = new Set<string>()
+  return mapped.map((next, index) => {
+    const raw = value[index] as Record<string, unknown>
+    if (!raw || typeof raw.__futureoxPaintOrigin !== 'string') return next
+    const origin = previous.find(p => originId + ':' + p.id === raw.__futureoxPaintOrigin && isImplicitGradient(p) && p.kind === next.kind)
+    if (!origin || !next.transform) return next
+    const [a,b] = angleToGradientTransform(origin.angle)
+    const projectedMatrix = [a[0], b[0], a[1], b[1], a[2], b[2]]
+    if (!next.transform.every((n, i) => n === projectedMatrix[i])) return next
+    const duplicate = used.has(origin.id)
+    used.add(origin.id)
+    // Keep an unchanged read/show/write round trip byte-exact. If the guest
+    // changes stops or paint properties, retain its actual edits and only
+    // preserve the unchanged implicit geometry.
+    const projected = toFigmaFills([origin], undefined, undefined, undefined, colorSpace)[0] as Record<string, unknown>
+    if (!duplicate && JSON.stringify(raw.gradientStops) === JSON.stringify(projected.gradientStops) &&
+        (raw.opacity ?? 1) === projected.opacity && (raw.visible ?? true) === projected.visible &&
+        (raw.blendMode ?? 'NORMAL') === projected.blendMode) return origin
+    const { transform: _projection, ...angleOnly } = next
+    return { ...angleOnly, angle: origin.angle }
+  })
+}
 export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, id: string | undefined, previous: Paint[], colorSpace: FigmaColorSpace = 'srgb', variableAlphas?: ColorVariableAlphaResolver, bindings?: Record<string, string>): Paint[] {
-  const next = mapFills(value, images, colorSpace, variableAlphas)
+  const next = preserveImplicitGradientOrigins(value, mapFills(value, images, colorSpace, variableAlphas), previous, id, colorSpace)
   if (!id) return next
   const source = value as Array<Record<string, unknown>>
   const used = new Set<string>()
@@ -528,6 +558,7 @@ export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, 
       gradientTransform: item.transform
         ? [[item.transform[0], item.transform[2], item.transform[4]], [item.transform[1], item.transform[3], item.transform[5]]]
         : angleToGradientTransform(item.angle),
+      ...(nodeId && isImplicitGradient(item) ? { __futureoxPaintOrigin: nodeId + ':' + item.id } : {}),
       gradientStops: item.stops.map(stop => {
         const c = hexToFigmaColor(stop.color, colorSpace)
         return { position: stop.offset, color: { r: c.r, g: c.g, b: c.b, a: c.a ?? 1 } }
