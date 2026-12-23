@@ -1647,3 +1647,36 @@ fn fixed_gradient_certified_samples_skip_the_affine_mapping() {
     assert!(outside.x.abs() > limit);
     assert_eq!(coordinates.locate(outside), None);
 }
+
+#[test]
+fn decoded_copy_samples_like_its_sampler() {
+    let uri = png_uri(24, 16);
+    let node: crate::scene::Node = serde_json::from_value(serde_json::json!({
+        "id": "n", "kind": "rectangle", "width": 12.0, "height": 8.0,
+        "fills": [{ "kind": "image", "color": "#000000", "image": uri, "fit": "stretch", "opacity": 0.7 }]
+    }))
+    .unwrap();
+    let paint = node.fills[0].clone();
+    let mut images = Images::default();
+    let matrix = Transform([1., 0., 0., 1., 3.25, -1.5]);
+    let rect = Rect::new(-3, -2, 28, 20);
+    let mut sampler = Sampler::new(&paint, &node, matrix, rect, &mut images).unwrap();
+    sampler.prepare_sampled(&paint, rect, true).unwrap();
+    assert!(sampler.decoded_bitmap());
+    let copy = sampler.decoded_copy().expect("decoded bitmap");
+    for y in -4..24 {
+        for x in -4..30 {
+            let point = Point::new(x as f64 + 0.375, y as f64 + 0.625);
+            assert_eq!(
+                bits(sampler.at(point)),
+                bits(copy.at(point)),
+                "at {point:?}"
+            );
+            assert_eq!(
+                bits(sampler.at_rgba8(point)),
+                bits(copy.at_rgba8(point)),
+                "bytes at {point:?}"
+            );
+        }
+    }
+}

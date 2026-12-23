@@ -913,6 +913,7 @@ fn contain_coordinate_outside(q: f64, extent: f64, lower: f64) -> bool {
     }
 }
 
+#[derive(Clone)]
 struct ImageCoordinates {
     inverse: Transform,
     projection: Option<crate::spatial::PaintProjection>,
@@ -2204,6 +2205,7 @@ pub fn image_byte_sampling_field_placed(
     }
     Ok(values)
 }
+#[derive(Clone)]
 enum GradientShape {
     LinearPlane,
     Linear { sin: f64, cos: f64, norm: f64 },
@@ -2212,6 +2214,7 @@ enum GradientShape {
     Radial,
 }
 
+#[derive(Clone)]
 pub(crate) struct GradientCoordinates {
     shape: GradientShape,
     inverse: Transform,
@@ -3627,6 +3630,7 @@ pub fn solid_rgba8(color: &str, opacity: f32) -> Result<Pixel, String> {
     Ok(premultiply_byte_color(Pixel::hex(color, 1.)?, opacity))
 }
 mod byte_color;
+mod decoded_copy;
 use byte_color::premultiply_byte_color;
 
 #[cfg(test)]
