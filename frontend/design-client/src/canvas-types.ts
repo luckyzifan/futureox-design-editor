@@ -151,6 +151,8 @@ export type Drag = {
   lastInput?: CanvasPointerInput
   lastScreen?: Point
   lastModifiers?: { shift: boolean; alt: boolean; ctrl: boolean; meta: boolean }
+  /** Space preserve-parent state at the last sampled pointer move. */
+  lastSpace?: boolean
   sampledMovement?: boolean
   followPlan?: ReturnType<typeof retainedBoardPlan>
   /** Nested leaf bitmap. Null means this drag already proved it cannot use one. */

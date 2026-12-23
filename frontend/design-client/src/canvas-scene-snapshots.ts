@@ -1,5 +1,5 @@
 import type { Bounds, DesignDocument, DesignNode } from './model'
-import { scene, scenePoseChanges, sceneRootId, SpatialIndex, unionBounds, type SceneEntry } from './geometry'
+import { hiddenActiveMaskSelectionEntry, scene, scenePoseChanges, sceneRootId, SpatialIndex, unionBounds, type SceneEntry } from './geometry'
 import { pickingGeometryEpoch } from './kernel/picking'
 import { documentPatch, equalValue, MAX_TRANSITION_IDS } from './document-patch'
 import { immutableDocument, tableIdentity, projectedNode } from './immutable-document'
@@ -212,7 +212,7 @@ class CanvasSceneSnapshot {
     return this.islands.get(root)?.[rank - start]
   }
   selected(ids: readonly string[]) {
-    const out: SceneEntry[] = []
+    const out: SceneEntry[] = [], hiddenMasks: SceneEntry[] = []
     const seen = ids.length > 1 ? new Set<string>() : undefined
     for (const id of ids) {
       if (seen) {
@@ -221,6 +221,10 @@ class CanvasSceneSnapshot {
       }
       const entry = this.entry(id)
       if (entry) out.push(entry)
+      else {
+        const hidden = hiddenActiveMaskSelectionEntry(this.key.document, this.key.pageId, id)
+        if (hidden) hiddenMasks.push(hidden)
+      }
     }
     const rank = (id: string) => {
       const value = this.ranks.get(id)
@@ -228,6 +232,7 @@ class CanvasSceneSnapshot {
       return value
     }
     if (out.length > 1) out.sort((a, b) => rank(a.id) - rank(b.id))
+    if (hiddenMasks.length) out.push(...hiddenMasks)
     return out
   }
   get index() { return this.spatialIndex ??= new SpatialIndex(this.entries, undefined, undefined, this.ranks) }

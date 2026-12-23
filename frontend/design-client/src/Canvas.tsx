@@ -112,7 +112,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayCells, gridOverlayPlan } from './grid-overlay'
 import { canvasDropFrame, insideParentFrame } from './canvas-drop'
-import { clearSketchRoundedRectangleMode, clearSketchTriangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode, isSketchTriangleMode } from './editor-commands'
+import { cancelCanvasCameraAnimation, clearSketchRoundedRectangleMode, clearSketchTriangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode, isSketchTriangleMode } from './editor-commands'
 import { opensDirectLayerPicker } from './layer-lock'
 import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pendingEditsChanged } from './pending-edits'
 
@@ -177,7 +177,7 @@ import { selectAllVectorAnchors, vectorEditChrome } from './figma-vector-edit'
 import { pointNetworkPatch } from './vector-point-corners'
 import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
 
-import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedGroupHoverHit, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit, frameTitleTargetId } from './canvas-pointer-intent'
+import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedGroupHoverHit, selectedChildDragIntent, selectedOwnedDragIntent, selectedHitBehind, selectionPointerDown, frameTitleHit, frameTitleTargetId } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { clampRotationHintPosition, formatRotationHint, mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
@@ -3778,7 +3778,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     host.current!.setPointerCapture(e.pointerId)
     const releaseCapture = () => { if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId) }
     actionTrace.event(CanvasAction.grab, ActionSource.pointer, ActionOutcome.observed, ActionReason.none, { modifiers: modifierBits(e), lockedCount: actionTrace.enabled ? editor.state.selection.filter(id => editor.state.doc.nodes[id]?.locked).length : 0 })
-    const capturedView = { ...displayViewRef.current }
+    cancelCanvasCameraAnimation(editor); const capturedView = { ...displayViewRef.current }
     const screen = screenPoint(e), p = screenToWorld(capturedView, screen), s = editor.state
     if (!kind && !navigation && e.button === 0 && selectionFeedback.locked && (s.tool === 'select' || s.tool === 'multiselect' || s.tool === 'scale') && blocksLockedSelectionPointer(s.doc, s.selection, p, selectionChromeCorners, displayedHoverHit(p, true, true), editor.parentMap(s.doc))) { releaseCapture(); return }
     if (rotationShortcut.current) {
@@ -4037,7 +4037,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const selectedNode = s.selection.length === 1 && ids.length === 1 ? s.doc.nodes[ids[0]] : null
       const intentOptions = { inside: pointInContours(p, [selectionChromeCorners]), deep: deepChord,
         additive: e.shiftKey || s.tool === 'multiselect',
-        readOnly: selectionFeedback.readOnly || !['select', 'scale'].includes(s.tool) }
+        readOnly: selectionFeedback.readOnly || !['select', 'scale'].includes(s.tool),
+        hitBehind: selectedHitBehind(getDisplayedIndex()?.entries, selectedNode?.id, hit) }
       const hitNode = hit ? s.doc.nodes[hit] : null
       const sectionIntent = uiMode === 'sketch' && selectedNode?.kind === 'section'
       const groupIntent = sectionIntent
@@ -4181,7 +4182,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         marqueeFrameScope,
       } : {}),
       originSelection: [...s.selection],
-      clickSelection, moved: false,
+      clickSelection, moved: false, lastSpace: space.current,
       ...(dragKind === 'rotate' ? { rotateHotspotClickThrough: !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey } : {}),
       alignmentReferenceClick,
       frameTitleHitId,
@@ -4780,7 +4781,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     d.lastInput = e
     d.lastScreen = pointerScreen
-    d.lastModifiers = { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey }
+    d.lastModifiers = { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey }; d.lastSpace = space.current
     d.sampledMovement ||= d.lastScreen.x !== d.screen.x || d.lastScreen.y !== d.screen.y
     edgeAutoScroll.current.sync(EDGE_SCROLL_DRAG_KINDS.has(d.kind) && !!edgeAutoScrollDelta(pointerScreen, size))
     if (d.actionToken) actionTrace.sample(d.actionToken, { inputSamples: d.actionSamples = (d.actionSamples || 0) + 1, motionObserved: !!d.sampledMovement, modifiers: modifierBits(e) })
@@ -5185,7 +5186,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         constraintChanged: !!visual.constraintChanged, intentResolvedComparison: visual.intentResolvedComparison ?? 1,
       })
     } else if (d.kind === 'rotate' || d.kind === 'resize' || d.kind === 'scale') {
-      const visual = gestureVisualMatrix(d, e, p, pointerScreen)
+      if (d.kind === 'rotate') d.moved = dragThresholdPassed(d.screen, pointerScreen, !!d.moved); const visual = gestureVisualMatrix(d, e, p, pointerScreen)
       if (!visual) return
       const traced = visual.resizeArgs ?? ((d.kind === 'resize' || d.kind === 'scale') ? resizeGestureArgs(editor, d, e, p) : null)
       transform = traced ? resizeWithTrace(d, ...traced) : visual.matrix
@@ -5480,8 +5481,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     measureCpuStage(CpuStage.releaseFlush, () => {
       // Every gesture must consume the release position when a final move was
       // coalesced or absent. A no-motion handle click must remain a no-op.
-      const changedModifiers = modifiers && (modifiers.shift !== e.shiftKey || modifiers.alt !== e.altKey ||
-        modifiers.ctrl !== e.ctrlKey || modifiers.meta !== e.metaKey)
+      const changedModifiers = (modifiers && (modifiers.shift !== e.shiftKey || modifiers.alt !== e.altKey ||
+        modifiers.ctrl !== e.ctrlKey || modifiers.meta !== e.metaKey)) || d.kind === 'move' && (!!d.lastSpace) !== space.current
       const skipUnchangedMove = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
         d.kind === 'move' && !!d.moved && release.x === last.x && release.y === last.y && !changedModifiers
       if (d.kind !== 'create' && !skipUnchangedMove && (d.kind === 'move' || release.x !== last.x || release.y !== last.y ||

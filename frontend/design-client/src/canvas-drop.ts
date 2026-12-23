@@ -2,6 +2,7 @@ import { allParents, apply, bounds, boxPoints, inverse, multiply, worldMatrix, t
 import { kernelFillWorld } from './kernel/picking'
 import { interfacePreference } from './interface-preference'
 import { canNestSketchRoots } from './sketch-sections'
+import { isActiveSiblingMask } from './mask-crop'
 import { interactivePath } from './selection-hierarchy'
 import type { DesignDocument, DesignNode, Matrix, Point } from './model'
 import { immutableDocument } from './immutable-document'
@@ -85,6 +86,32 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
   // Figma Sections sit on the page or inside another Section; they never
   // become children of a frame.
   const figmaSections = uiMode === 'figma' && roots.some(id => rootNode(id)?.kind === 'section')
+  const eligibleFrame = (entry: CanvasDropIndex['frames'][number]) => {
+    const n=doc.nodes[entry.id]
+    if(!n || n.componentSet || moving.has(n.id) || entry.ancestors.some(id=>moving.has(id)))return
+    if (figmaSections && n.kind !== 'section') return
+    if (sketchRoots && !canNestSketchRoots(n, sketchRoots)) return
+    const geometry = dropFrameGeometry(doc, page, n, parents, gesture ? entry : undefined)
+    return geometry ? { n, ...geometry } : undefined
+  }
+  const memberFitsFrame = (n: DesignNode, inv: Matrix, id: string) => {
+    const child = rootNode(id), parent = parents.get(id)
+    if (!child) return false
+    // An existing child can be larger than its frame after rotation or because
+    // it is clipped. Keeping it selected/dragged inside that frame must not
+    // eject it to the page.
+    if (!detachedRoot && parent === n.id) return false
+    const matrix = multiply(inv, child === detachedRoot ? child.transform : worldMatrix(doc, id, parents))
+    // Rotating a page-level layer must not make its authored size look
+    // oversized when it is dragged back into a frame. Linear axis lengths keep
+    // scale/mirroring without inflating the admission test by rotation.
+    if (!parent || !doc.nodes[parent]) {
+      return Math.hypot(matrix[0], matrix[1]) * Math.abs(child.width) > n.width + 1e-9 ||
+        Math.hypot(matrix[2], matrix[3]) * Math.abs(child.height) > n.height + 1e-9
+    }
+    const size = bounds(boxPoints({x:0,y:0,width:child.width,height:child.height}).map(p=>apply(matrix,p)))
+    return size.width>n.width+1e-9||size.height>n.height+1e-9
+  }
   let lastRoot: string | undefined, outsideRoot = false
   for(const entry of indexed.frames) {
     if (pruneClippedRoots) {
@@ -98,27 +125,59 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
       }
       if (outsideRoot) continue
     }
-    const n=doc.nodes[entry.id]
-    if(!n || n.componentSet || moving.has(n.id) || entry.ancestors.some(id=>moving.has(id)))continue
-    if (figmaSections && n.kind !== 'section') continue
-    if (sketchRoots && !canNestSketchRoots(n, sketchRoots)) continue
-    const geometry = dropFrameGeometry(doc, page, n, parents, gesture ? entry : undefined)
-    if (!geometry) continue
-    const { world, inv } = geometry
+    const target = eligibleFrame(entry)
+    if (!target) continue
+    const { n, world, inv } = target
     const local = apply(inv, point)
     if(local.x<0||local.y<0||local.x>n.width||local.y>n.height)continue
     if(!kernelFillWorld(n,point,world,1))continue
     if(entry.ancestors.some(id=>doc.nodes[id].clip&&!kernelFillWorld(doc.nodes[id],point,worldMatrix(doc,id,parents),1)))continue
-    if(!force&&!allowOversize&&roots.some(id=>{
-      // Size restricts admission into *another* frame. An existing child
-      // can be larger than its frame after rotation or because it is clipped.
-      // A drag still inside that frame must not eject the child to the page.
-      if (retainMembership && !detachedRoot && parents.get(id) === n.id) return false
-      const child = rootNode(id), matrix = multiply(inv, child === detachedRoot ? child.transform : worldMatrix(doc, id, parents))
-      const size=bounds(boxPoints({x:0,y:0,width:child.width,height:child.height}).map(p=>apply(matrix,p)))
-      return size.width>n.width+1e-9||size.height>n.height+1e-9
-    }))continue
+    if(!force&&!allowOversize&&roots.some(id=>memberFitsFrame(n,inv,id)))continue
     return n.id
+  }
+  // Sketch keeps a layer in its frame while its bounding box still intersects
+  // that frame, even when the pointer itself has just crossed the edge. Only
+  // while the pointer remains on the grabbed layer (or explicit membership
+  // retention is requested) so a synthetic drop far from a stationary shape
+  // still targets the frame under the pointer.
+  if (!force && roots.length) {
+    let fallbackLastRoot: string | undefined, fallbackOutsideRoot = false
+    for (const entry of indexed.frames) {
+      const n = doc.nodes[entry.id]
+      if (!n || !roots.every(id => parents.get(id) === n.id)) continue
+      if (pruneClippedRoots) {
+        const rootId = entry.ancestors[0] ?? entry.id
+        if (rootId !== fallbackLastRoot) {
+          fallbackLastRoot = rootId
+          const root = doc.nodes[rootId]
+          fallbackOutsideRoot = moving.has(rootId) || !!root?.clip && !kernelFillWorld(root, point, worldMatrix(doc, rootId, parents), 1)
+        }
+        if (fallbackOutsideRoot) continue
+      }
+      const target = eligibleFrame(entry)
+      if (!target) continue
+      const { inv } = target
+      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
+      let valid = true
+      for (const id of roots) {
+        const child = rootNode(id)
+        if (!child) { valid = false; break }
+        const matrix = multiply(inv, child === detachedRoot ? child.transform : worldMatrix(doc, id, parents))
+        for (const corner of boxPoints({ x: 0, y: 0, width: child.width, height: child.height })) {
+          const p = apply(matrix, corner)
+          if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) { valid = false; break }
+          left = Math.min(left, p.x); right = Math.max(right, p.x)
+          top = Math.min(top, p.y); bottom = Math.max(bottom, p.y)
+        }
+        if (!valid) break
+      }
+      if (!valid) continue
+      if (!(right >= -1e-9 && left <= n.width + 1e-9 && bottom >= -1e-9 && top <= n.height + 1e-9)) continue
+      const local = apply(inv, point)
+      const slop = 8
+      if (local.x >= left - slop && local.x <= right + slop &&
+          local.y >= top - slop && local.y <= bottom + slop) return n.id
+    }
   }
 }
 export function containingFrame(doc: DesignDocument,id:string,parents:ParentMap=allParents(doc)):string|undefined {
@@ -129,7 +188,12 @@ export function containingFrame(doc: DesignDocument,id:string,parents:ParentMap=
  * Explicit forced placement and dragging a whole container still use frame drops. */
 export function canvasMoveKeepsContainer(doc:DesignDocument,id:string,force:boolean,parents:ParentMap):boolean {
   const parent=doc.nodes[parents.get(id)!]
-  return !force && !!parent && parent.kind!=='frame' && parent.kind!=='section'
+  if (!parent || parent.kind==='frame' || parent.kind==='section') return false
+  if (!force) return true
+  // Sketch deep-select (⌘-drag) edits a member in place. Boolean operands and
+  // mask-group members cannot be extracted without destroying their container.
+  if (interfacePreference.getSnapshot().uiMode !== 'sketch') return false
+  return !!parent.booleanOperation || parent.children.some(childId => isActiveSiblingMask(doc.nodes[childId]))
 }
 /** The pointer and source geometry are fixed for one sample. Siblings share
  * the same frame fill test, even when nested in different groups. */

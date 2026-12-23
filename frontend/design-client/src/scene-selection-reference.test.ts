@@ -94,7 +94,13 @@ function referenceScene(doc: DesignDocument, pageId: string, roots?: ReadonlySet
       if (result.length > start) childBounds.push(result[start].bounds)
     })
     if (n.kind === 'group' && !n.booleanOperation && !hasSketchSmartLayout(doc, n)) {
-      if (childBounds.length) entry.bounds = unionBounds(childBounds)
+      if (childBounds.length) {
+        entry.bounds = unionBounds(childBounds)
+        entry.hitBounds = {
+          x: entry.bounds.x - padding, y: entry.bounds.y - padding,
+          width: entry.bounds.width + 2 * padding, height: entry.bounds.height + 2 * padding,
+        }
+      }
     }
   }
   const page = doc.pages.find((p) => p.id === pageId)

@@ -5,6 +5,7 @@ import { maximumStrokeWidth } from './stroke-profile'
 import { kernelBounds, kernelGeometryNetwork, kernelHit, kernelSpatialDocument, kernelSvgPaths } from './kernel/picking'
 import { documentTransition } from './document-patch'
 import { hasSketchSmartLayout } from './page-edit-scope'
+import { isActiveSiblingMask } from './mask-crop'
 import {
   type Point,
   type Matrix,
@@ -610,12 +611,77 @@ function sceneVisitor(d: DesignDocument, result: SceneEntry[], includeHidden: bo
         visit(n.children[i], id, wm, childLineage, childLocked, hidden)
         if (result.length > start) (childBounds ??= []).push(result[start].bounds)
       }
-      if (childBounds?.length) entry.bounds = unionBounds(childBounds)
+      if (childBounds?.length) {
+        entry.bounds = unionBounds(childBounds)
+        entry.hitBounds = {
+          x: entry.bounds.x - padding,
+          y: entry.bounds.y - padding,
+          width: entry.bounds.width + 2 * padding,
+          height: entry.bounds.height + 2 * padding,
+        }
+      }
     } else {
       for (let i = 0; i < n.children.length; i++) visit(n.children[i], id, wm, childLineage, childLocked, hidden)
     }
   }
   return visit
+}
+
+function hiddenActiveMaskPath(doc: DesignDocument, page: string, id: string, parents: ParentMap): string[] | undefined {
+  const node = projectedNode(doc, id)
+  if (!node || node.visible || !isActiveSiblingMask(node)) return
+  const path: string[] = [], seen = new Set<string>()
+  let at: string | undefined = id
+  while (at && at !== page) {
+    if (seen.has(at)) return
+    const current = projectedNode(doc, at)
+    if (!current || (at !== id && !current.visible)) return
+    seen.add(at)
+    path.unshift(at)
+    at = parents.get(at)
+  }
+  if (at !== page || !path.length) return
+  return path
+}
+
+/** A hidden Sketch shape mask still clips its siblings and remains locatable
+ * from the layer tree even though the regular scene omits hidden layers. */
+export function isHiddenActiveMaskSelection(doc: DesignDocument, page: string, id: string, parents: ParentMap = allParents(doc)): boolean {
+  return hiddenActiveMaskPath(doc, page, id, parents) !== undefined
+}
+
+export function hiddenActiveMaskSelectionEntry(doc: DesignDocument, page: string, id: string, parents: ParentMap = allParents(doc)): SceneEntry | undefined {
+  const path = hiddenActiveMaskPath(doc, page, id, parents)
+  if (!path) return
+  const node = projectedNode(doc, id)!
+  const wm = worldMatrix(doc, id, parents)
+  let b: Bounds | null
+  if (node.network || node.vectorGeometry || node.textPath || node.pathOffset) {
+    b = kernelBounds(node, wm)
+    if (!b) {
+      const localPoints = node.network
+        ? [...node.network.vertices, ...node.network.edges.flatMap(edge => [edge.c1, edge.c2].filter((point): point is Point => !!point))]
+        : boxPoints({ x: 0, y: 0, width: node.width, height: node.height })
+      b = bounds((localPoints.length ? localPoints : [{ x: 0, y: 0 }]).map(point => apply(wm, point)))
+    }
+  } else {
+    b = transformedBoxBounds(wm, node.width, node.height)
+  }
+  let maxStroke = 0
+  if (node.strokes.length) {
+    const supportsIndividual = (node.kind === 'rectangle' || node.kind === 'frame' || node.kind === 'section') && !node.network
+    for (const stroke of node.strokes) {
+      if (!stroke.visible) continue
+      const weights = supportsIndividual ? stroke.sideWeights ?? node.strokeWeights : undefined
+      maxStroke = Math.max(maxStroke, weights ? Math.max(...weights) : maximumStrokeWidth(stroke))
+    }
+  }
+  const padding = maxStroke * 4 * Math.hypot(wm[0], wm[1], wm[2], wm[3])
+  let lineage: SceneLineage | undefined
+  for (let i = 0; i < path.length - 1; i++)
+    lineage = { id: path[i], parent: lineage, depth: i + 1, rootId: path[0] }
+  const locked = path.some(parentId => !!projectedNode(doc, parentId)?.locked)
+  return sceneEntry(id, parents.get(id) ?? page, wm, lineage, b, padding, locked, true)
 }
 
 export function scene(d: DesignDocument, pageId: string, roots?: ReadonlySet<string>, includeHidden = false): SceneEntry[] {
@@ -655,7 +721,7 @@ export function scenePoseChanges(before: DesignDocument, after: DesignDocument, 
     bounds.set(id, changes[start].bounds)
     while (parent && !groups.has(parent)) {
       const node = projectedNode(after,parent.id)
-      if (node.kind !== 'group' || hasSketchSmartLayout(after, node)) break
+      if (node.kind !== 'group' || node.booleanOperation || hasSketchSmartLayout(after, node)) break
       groups.add(parent)
       parent = parent.depth ? previous(parent.parent) : undefined
     }
@@ -666,9 +732,13 @@ export function scenePoseChanges(before: DesignDocument, after: DesignDocument, 
       const child = bounds.get(id) ?? previous(id)?.bounds
       if (child) children.push(child)
     }
-    // Only bounds is the child union. hitBounds remains the group's own
-    // stroke-padded geometry, just as in the full traversal above.
-    const updated = { ...group, bounds: unionBounds(children) }
+    const padX = group.hitBounds ? Math.max(0, group.bounds.x - group.hitBounds.x) : 0
+    const padY = group.hitBounds ? Math.max(0, group.bounds.y - group.hitBounds.y) : 0
+    const next = unionBounds(children)
+    const updated = { ...group, bounds: next, hitBounds: {
+      x: next.x - padX, y: next.y - padY,
+      width: next.width + 2 * padX, height: next.height + 2 * padY,
+    } }
     changes.push(updated)
     bounds.set(group.id, updated.bounds)
   }

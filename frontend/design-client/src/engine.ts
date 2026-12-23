@@ -103,7 +103,8 @@ import { breakOpenPageMaskChain, creationToolStaysArmed } from './shape-creation
 import { isEmptyLeafAlphaMask } from './mask-coverage'
 import { deeperSelectionHit, interactivePath, navigateSelection, shallowSelectionHit, sketchDeleteSuccessor } from './selection-hierarchy'
 import * as Components from './components'
-import { allParents, worldMatrix, multiply, inverse, translate, apply, scene, unionBounds, boxPoints, bounds, contours, contoursToNetwork, SpatialIndex, type SceneEntry, type ParentMap, contains, pointInContours } from './geometry'
+import { allParents, worldMatrix, multiply, inverse, translate, apply, scene, unionBounds, boxPoints, bounds, contours, contoursToNetwork, SpatialIndex, hiddenActiveMaskSelectionEntry, type SceneEntry, type ParentMap, contains, pointInContours } from './geometry'
+import { restorePreservedMoveParents } from './canvas-preserved-parent'
 import {
   kernelSpatialDocument,
   kernelBounds,
@@ -2550,7 +2551,13 @@ export class Editor {
     const list = this.publishedScene?.entriesFor(this.state.doc, this.state.page, this.sessionGeneration)
       ?? scene(this.state.doc, this.state.page)
     const boxes = []
-    for (const entry of list) if (ids.has(entry.id)) boxes.push(entry.bounds)
+    const found = new Set<string>()
+    for (const entry of list) if (ids.has(entry.id)) { boxes.push(entry.bounds); found.add(entry.id) }
+    for (const id of ids) {
+      if (found.has(id)) continue
+      const hidden = hiddenActiveMaskSelectionEntry(this.state.doc, this.state.page, id)
+      if (hidden) boxes.push(hidden.bounds)
+    }
     return unionBounds(boxes)
   }
   /** Canvas press and the hover outline use the Mac Figma rule. Child paint
@@ -4596,6 +4603,13 @@ export class Editor {
           if (constraints && draft.nodes[id].constraints) draft.nodes[id].constraints = {
             ...draft.nodes[id].constraints!, referenceWidth: constraints.referenceWidth, referenceHeight: constraints.referenceHeight,
           }
+          const originalNode = tx.doc.nodes[id]
+          const restoredNode = draft.nodes[id]
+          restoredNode.mask = originalNode.mask
+          if (originalNode.maskType === undefined) delete restoredNode.maskType
+          else restoredNode.maskType = originalNode.maskType
+          if (originalNode.maskChain === undefined) delete restoredNode.maskChain
+          else restoredNode.maskChain = originalNode.maskChain
         }
       }
     })
@@ -4638,6 +4652,7 @@ export class Editor {
     const transaction = this.transaction
     if (!transaction) return
     const roots = this.topSelection(), session = this.sessionGeneration, page = this.state.page
+    const originalParents = transaction.dropIndex?.parents || allParents(transaction.previewBase || transaction.doc)
     const retained = preserveParent ? null : this.retainContainedMoveParents(this.state.doc, roots, point, force, allowOversize)
     if (retained && retained !== this.state.doc) {
       this.set({ doc: retained })
@@ -4646,7 +4661,17 @@ export class Editor {
       if (this.transaction !== transaction || this.sessionGeneration !== session ||
           this.state.page !== page || this.state.doc !== retained) return
     }
-    const doc = this.state.doc, parents = this.parentMap(doc)
+    let doc = this.state.doc
+    if (preserveParent) {
+      const restored = restorePreservedMoveParents(doc, roots, transaction.doc, originalParents, this.parentMap(doc))
+      if (restored !== doc) {
+        this.set({ doc: restored })
+        if (this.transaction !== transaction || this.sessionGeneration !== session ||
+            this.state.page !== page || this.state.doc !== restored) return
+        doc = restored
+      }
+    }
+    const parents = this.parentMap(doc)
     // Canvas flushes the release pose through preview before finishing. Commit
     // that exact placement, rather than hit-testing its already reparented tree
     // again (layout can resize targets and change which overlapping frame wins).
@@ -4663,7 +4688,6 @@ export class Editor {
       return !canvasMoveKeepsContainer(doc,id,force,parents)&&
         (frame ? currentFrame !== frame : !!currentFrame) && parents.get(id) !== target
     })
-    const originalParents=transaction.dropIndex?.parents||allParents(transaction.previewBase||transaction.doc)
     const placed=previewed?roots.filter(id=>originalParents.get(id)!==parents.get(id)):relocating
     const animated = new Set(doc.animations?.flatMap(c=>c.tracks.map(t=>t.nodeId)) || [])
     const blocked = relocating.some(id => {
