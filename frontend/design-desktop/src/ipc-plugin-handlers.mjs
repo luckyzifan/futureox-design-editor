@@ -14,6 +14,7 @@ import { createPluginUiHost } from './plugin-ui.mjs'
 import { record, resultError } from './security.mjs'
 import { SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
 import { createHostErrorReporter } from './host-error-log.mjs'
+import { declaredPluginEcosystem, pluginEcosystemForInterfaceMode } from './plugin-ecosystem.mjs'
 
 const reportHostError = createHostErrorReporter()
 
@@ -677,7 +678,9 @@ export function createDesktopPluginHost({
   }
 
   function launchDeclaredPlugin(grant) {
-    if (!localPlugins.some(plugin => plugin.grant === grant && !isDisabled(plugin.id) && (plugin.native || plugin.pluginLayout === getInterfaceMode()))) return
+    const plugin = localPlugins.find(entry => entry.grant === grant)
+    if (!plugin || isDisabled(plugin.id)) return
+    if ((plugin.pluginLayout ?? declaredPluginEcosystem(plugin)) !== pluginEcosystemForInterfaceMode(getInterfaceMode?.())) return
     if (isClosingOrQuitting()) return
     pendingPluginLaunch = grant
     sendCommand('plugins')
@@ -705,6 +708,11 @@ export function createDesktopPluginHost({
     loadDeclaredPlugins,
     flushPluginLaunch,
     launchDeclaredPlugin,
+    onInterfaceModeChanged() {
+      pendingPluginLaunch = null
+      activeUiGrant = null
+      if (pluginUi) pluginUi.close()
+    },
     clearStorage: () => { activeStorageGrant = null; pluginStorage.clear() },
     onWindowClosed() {
       for (const session of nativeSessions.values()) {

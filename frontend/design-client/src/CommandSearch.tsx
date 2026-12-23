@@ -3,7 +3,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { commandSearchEntries, commandSearchCopy, commandSearchGroupLabel, filterCommandSearch, quickInsertEntries, quickInsertSwapTarget, runCommandSearch, type CommandSearchEntry } from './command-search'
 import { closeCommandSearch, commandSearchReturnTarget, commandSearchScope, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch, type CommandSearchScope } from './command-search-session'
 import { desktopBridge } from './desktop'
-import { acceptedDeclaredPlugins, PLUGIN_HOST_EDITOR_TYPES, type DeclaredPlugin } from './plugins/catalog'
+import { acceptedDeclaredPlugins, PLUGIN_HOST_EDITOR_TYPES, pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
@@ -59,13 +59,13 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
       const request = ++generation
       void listPlugins().then(res => {
         if (!alive || request !== generation) return
-        setPlugins(res.status === 'ok' ? acceptedDeclaredPlugins(res.plugins, PLUGIN_HOST_EDITOR_TYPES) : [])
+        setPlugins(res.status === 'ok' ? acceptedDeclaredPlugins(res.plugins, PLUGIN_HOST_EDITOR_TYPES).filter(plugin => pluginMatchesLayout(plugin, uiMode)) : [])
       }).catch(error => { if (alive && request === generation) setPlugins([]); void error })
     }
     refresh()
     const off = host?.onChanged?.(refresh)
     return () => { alive = false; off?.() }
-  }, [inserting])
+  }, [inserting, uiMode])
   const revision = useSyncExternalStore(editor.subscribe, () => [
     editor.sessionGeneration, editor.state.version, editor.state.selection.join('\n'), editor.state.tool, editor.state.page,
     editor.state.busy, editor.interactionActive, editor.canUndo, editor.canRedo,

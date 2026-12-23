@@ -81,10 +81,12 @@ test('#4852 Alt+Ctrl+P resolves to Figma Run Last Plugin on Windows/Linux and Op
   } finally { editor.dispose() }
 })
 
-test('#4852 Figma and Sketch Run Last Plugin launch the remembered local plugin only in their layout', () => {
+test('#4852 Figma and Sketch Run Last Plugin keep separate per-layout records', () => {
   const grant = '11111111-1111-4111-8111-111111111111'
-  rememberLastPlugin({ grant, pluginId: 'com.example.last', command: 'run' })
-  expect(lastPluginLaunch()).toEqual({ grant, pluginId: 'com.example.last', command: 'run' })
+  const sketchGrant = '22222222-2222-4222-8222-222222222222'
+  rememberLastPlugin({ grant, pluginId: 'com.example.last', command: 'run' }, 'figma')
+  expect(lastPluginLaunch('figma')).toEqual({ grant, pluginId: 'com.example.last', command: 'run' })
+  expect(lastPluginLaunch('sketch')).toBeNull()
   const editor = new Editor(blank('Run Last Plugin commands'))
   try {
     const figma = launchOptions('figma', editor)
@@ -102,10 +104,20 @@ test('#4852 Figma and Sketch Run Last Plugin launch the remembered local plugin 
     expect(handleSketchPluginCommand('figma-run-last-plugin', sketchWithFigmaCommand)).toBe(true)
     expect(sketchWithFigmaCommand.setPluginLaunch).not.toHaveBeenCalled()
 
+    // A Figma launch must not become Sketch's Run Last Plugin target.
+    const sketchWithoutRecord = launchOptions('sketch', editor)
+    expect(handleSketchPluginCommand('sketch-run-last-plugin', sketchWithoutRecord)).toBe(true)
+    expect(sketchWithoutRecord.setPluginLaunch).not.toHaveBeenCalled()
+
+    rememberLastPlugin({ grant: sketchGrant, pluginId: 'com.example.sketch', command: 'ask' }, 'sketch')
     const sketch = launchOptions('sketch', editor)
     expect(handleSketchPluginCommand('sketch-run-last-plugin', sketch)).toBe(true)
     expect(sketch.setMenu).toHaveBeenCalledWith(false)
     expect(sketch.setPluginPanelView).toHaveBeenCalledWith('plugins')
-    expect(sketch.setPluginLaunch).toHaveBeenCalledWith({ grant, pluginId: 'com.example.last', command: 'run', token: 1 })
+    expect(sketch.setPluginLaunch).toHaveBeenCalledWith({ grant: sketchGrant, pluginId: 'com.example.sketch', command: 'ask', token: 1 })
+
+    const figmaStillOwnRecord = launchOptions('figma', editor)
+    expect(handleSketchPluginCommand('figma-run-last-plugin', figmaStillOwnRecord)).toBe(true)
+    expect(figmaStillOwnRecord.setPluginLaunch).toHaveBeenCalledWith({ grant, pluginId: 'com.example.last', command: 'run', token: 1 })
   } finally { editor.dispose() }
 })

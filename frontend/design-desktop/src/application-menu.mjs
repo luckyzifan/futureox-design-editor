@@ -4,6 +4,7 @@
 
 import { crossPlatformAccelerator, nativeAcceleratorFromShortcut, nativeMenuShortcut } from './keyboard-shortcuts.mjs'
 import { pixelPreviewShortcut, sketchPluginAccelerator } from './shortcut-platform.mjs'
+import { declaredPluginEcosystem, pluginEcosystemForInterfaceMode } from './plugin-ecosystem.mjs'
 
 function sendIfEnabled(sendCommand, command) {
   return function (menuItem) {
@@ -923,12 +924,12 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
   }]
 }
 
-export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, localPlugins, launchDeclaredPlugin, automationMenu, shortcutOverrides = {}, sendCommand }) {
-  const pluginLayout = sketchMenu ? 'sketch' : 'figma'
-  const layoutPlugins = localPlugins.filter(plugin => plugin.native || (plugin.pluginLayout ?? 'figma') === pluginLayout)
-  const localPluginItems = layoutPlugins.length ? [
+export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, localPlugins = [], launchDeclaredPlugin, automationMenu, shortcutOverrides = {}, sendCommand }) {
+  const ecosystem = pluginEcosystemForInterfaceMode(sketchMenu ? 'sketch' : 'figma')
+  const visiblePlugins = localPlugins.filter(plugin => (plugin.pluginLayout ?? declaredPluginEcosystem(plugin)) === ecosystem)
+  const localPluginItems = visiblePlugins.length ? [
     { type: 'separator' },
-    ...layoutPlugins.map(plugin => ({
+    ...visiblePlugins.map(plugin => ({
       label: plugin.name,
       preserveLabel: true,
       click: () => launchDeclaredPlugin(plugin.grant),

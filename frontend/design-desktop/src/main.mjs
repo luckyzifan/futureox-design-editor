@@ -1179,6 +1179,7 @@ register('set-interface-mode', value => {
       restoreLayoutWidth = true
     }
     interfaceMode = update.mode
+    pluginHost.onInterfaceModeChanged()
     if (constrain) { constrainEditorWindow(window); void saveWindowState(window) }
     if (update.mode !== 'sketch') prototypeWindow.close()
   }

@@ -71,7 +71,7 @@ import {
   selectionAiReason,
   type SelectionAiAction,
 } from './design-ai/selection-ai-actions'
-import type { DeclaredPlugin } from './plugins/catalog'
+import { pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
 import { pinyinSearchVariants } from './pinyin-search'
 
 export { OPEN_PANEL_EVENT, requestOpenPanel, commandSearchText, commandSearchCopy, type CommandPanelTarget } from './command-search-copy'
@@ -1307,6 +1307,7 @@ export function commandSearchEntries(
     })
   }
   for (const plugin of options?.plugins ?? []) {
+    if (!pluginMatchesLayout(plugin, mode)) continue
     push({
       id: `plugin-${plugin.grant}`,
       group: 'plugins',
