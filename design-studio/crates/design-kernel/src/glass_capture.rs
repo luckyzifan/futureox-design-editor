@@ -123,6 +123,11 @@ pub fn recipe(
         return Ok(None);
     };
     if doc.color_management.is_some()
+        // The capture plan implements Figma's tent/spectral arithmetic. Sketch
+        // glass uses its own Gaussian sigma and backdrop tone controls, so it
+        // stays on the direct backdrop path.
+        || effect.sketch_backdrop
+        || effect.color_controls.is_some()
         || node.kind == "vector"
         || node.opacity != 1.
         || node.mask

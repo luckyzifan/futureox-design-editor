@@ -934,3 +934,271 @@ fn sketch_glass_material_keeps_radial_uniform_rim_optics_on_non_rect_and_smoothe
         }
     }
 }
+
+fn sketch_glass_2676_native_samples() -> Vec<(i32, i32, [u8; 4])> {
+    vec![
+        (100, 39, [222, 99, 127, 255]),
+        (100, 40, [243, 81, 92, 255]),
+        (100, 45, [119, 86, 168, 255]),
+        (100, 48, [117, 86, 168, 255]),
+        (100, 52, [155, 85, 146, 255]),
+        (100, 60, [236, 82, 99, 255]),
+        (100, 70, [220, 83, 108, 255]),
+        (48, 70, [236, 96, 125, 255]),
+        (49, 70, [218, 79, 108, 255]),
+        (50, 70, [218, 80, 110, 255]),
+        (52, 70, [217, 80, 111, 255]),
+        (54, 70, [216, 80, 111, 255]),
+        (58, 70, [215, 80, 112, 255]),
+        (62, 70, [215, 80, 112, 255]),
+        (151, 70, [255, 127, 87, 255]),
+        (150, 70, [255, 114, 65, 255]),
+        (148, 70, [255, 118, 64, 255]),
+        (146, 70, [255, 119, 64, 255]),
+        (142, 70, [255, 120, 64, 255]),
+        (100, 100, [253, 98, 118, 255]),
+        (100, 99, [192, 82, 128, 255]),
+        (100, 94, [57, 88, 203, 255]),
+        (100, 90, [58, 88, 203, 255]),
+        (52, 42, [223, 95, 126, 255]),
+        (148, 42, [239, 164, 79, 255]),
+        (148, 97, [239, 171, 90, 255]),
+        (70, 60, [232, 80, 102, 255]),
+        (70, 85, [59, 79, 204, 255]),
+        (110, 50, [185, 115, 122, 255]),
+        (130, 70, [255, 119, 64, 255]),
+        (135, 90, [255, 203, 61, 255]),
+        (120, 80, [244, 162, 79, 255]),
+    ]
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[test]
+fn sketch_glass_2676_export_backdrop_matches_native_samples_and_controls() {
+    use futureox_design_kernel::export::RegionRequest;
+    let mut doc = glass_2676_document();
+    doc["schemaVersion"] = json!(25);
+    let glass = &mut doc["nodes"]["glass"]["effects"][0];
+    glass["sketchBackdrop"] = json!(true);
+    glass["colorControls"] = json!({
+        "space": "srgb", "brightness": 0.18, "contrast": 1., "saturation": 1.22, "hue": 0.,
+    });
+    glass["glass"]["material"] = json!("custom");
+    let render = |document: &Value, profile: &str| {
+        let opts: RenderOptions = serde_json::from_value(json!({
+            "pageId": "p", "width": 200, "height": 140,
+            "view": {"x": 0, "y": 0, "zoom": 1}, "rasterProfile": profile
+        }))
+        .unwrap();
+        let mut engine = Engine::new();
+        engine.load_document(&document.to_string()).unwrap();
+        engine.render(&opts).unwrap()
+    };
+    let samples = sketch_glass_2676_native_samples();
+    let expected_hashes = [
+        (
+            "analytic",
+            "ffb92b1352ea9b0c4eb791a2c0094db961e61aacef4df52651405b7e5ef0363d",
+        ),
+        (
+            "figma",
+            "759611a46a2f11cad0d06db386e3a2a477855ff6539a41a53f9badf01c570b92",
+        ),
+        (
+            "figmaSubpixel",
+            "b132a2b79325e369cf2a3e96f792514ecf2bd757ce76eb51dabb81c7a611c801",
+        ),
+        (
+            "figmaSoftware",
+            "759611a46a2f11cad0d06db386e3a2a477855ff6539a41a53f9badf01c570b92",
+        ),
+    ];
+    let mut rendered = std::collections::BTreeMap::new();
+    for (profile, digest) in expected_hashes {
+        let rgba = render(&doc, profile);
+        assert_eq!(sha256_hex(&rgba), digest, "{profile} full-frame digest");
+        let mut max = 0i32;
+        let mut worst = None;
+        for &(x, y, expected) in &samples {
+            let index = ((y * 200 + x) * 4) as usize;
+            let actual = [
+                rgba[index],
+                rgba[index + 1],
+                rgba[index + 2],
+                rgba[index + 3],
+            ];
+            let delta = (0..4)
+                .map(|c| (i32::from(actual[c]) - i32::from(expected[c])).abs())
+                .max()
+                .unwrap();
+            if delta > max {
+                max = delta;
+                worst = Some((x, y, expected, actual));
+            }
+        }
+        assert!(
+            max <= 24,
+            "{profile} native Sketch sample differs by {max}: {worst:?}"
+        );
+        let index = ((44 * 200 + 55) * 4) as usize;
+        let corner = (0..4)
+            .map(|c| (i32::from(rgba[index + c]) - [216, 78, 112, 255][c]).abs())
+            .max()
+            .unwrap();
+        assert!(corner <= 96, "{profile} corner arc residual {corner}");
+        rendered.insert(profile, rgba);
+    }
+    assert_eq!(rendered["figma"], rendered["figmaSoftware"]);
+    assert_ne!(rendered["figma"], rendered["analytic"]);
+
+    // Real software PNG export decodes to the same RGBA as the figmaSoftware
+    // render path, and all four export profiles stay bounded to the native
+    // Sketch samples instead of falling through the Figma tent capture.
+    let request: RegionRequest = serde_json::from_value(json!({
+        "pageId": "p", "bounds": {"x": 0, "y": 0, "width": 200, "height": 140},
+        "scale": 1, "rasterProfile": "figmaSoftware"
+    }))
+    .unwrap();
+    let mut engine = Engine::new();
+    engine.load_document(&doc.to_string()).unwrap();
+    let png = engine.render_region_png(&request).unwrap();
+    let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(decoded.dimensions(), (200, 140));
+    assert!(decoded.pixels().all(|pixel| pixel.0[3] == 255));
+    assert_eq!(decoded.as_raw(), &rendered["figmaSoftware"]);
+
+    // Control group: removing the glass leaves every backdrop pixel and every
+    // profile byte-identical, and glass changes only its own silhouette.
+    let mut without = doc.clone();
+    without["nodes"]["glass"]["effects"] = json!([]);
+    for profile in ["analytic", "figma", "figmaSubpixel", "figmaSoftware"] {
+        let control = render(&without, profile);
+        assert_eq!(
+            sha256_hex(&control),
+            "be41b8a778f263ac2028de54c50cf5ff2741347347bfd3eeb4203f94a1fae6d1",
+            "{profile} no-glass control"
+        );
+        let full = &rendered[profile];
+        let mut changed_inside = 0usize;
+        let mut changed_outside = 0usize;
+        for y in 0..140usize {
+            for x in 0..200usize {
+                let at = (y * 200 + x) * 4;
+                if full[at..at + 4] == control[at..at + 4] {
+                    continue;
+                }
+                if (48..=152).contains(&x) && (39..=101).contains(&y) {
+                    changed_inside += 1;
+                } else {
+                    changed_outside += 1;
+                }
+            }
+        }
+        assert_eq!(changed_outside, 0, "{profile} glass escaped its silhouette");
+        assert!(
+            changed_inside > 2_000,
+            "{profile} glass affected {changed_inside}"
+        );
+    }
+    let control_request: RegionRequest = serde_json::from_value(json!({
+        "pageId": "p", "bounds": {"x": 0, "y": 0, "width": 200, "height": 140},
+        "scale": 1, "nodeIds": ["frame"], "rasterProfile": "figmaSoftware"
+    }))
+    .unwrap();
+    let mut control_engine = Engine::new();
+    control_engine.load_document(&without.to_string()).unwrap();
+    let control_png = control_engine.render_region_png(&control_request).unwrap();
+    let control_decoded = image::load_from_memory(&control_png).unwrap().to_rgba8();
+    assert_eq!(
+        sha256_hex(control_decoded.as_raw()),
+        "be41b8a778f263ac2028de54c50cf5ff2741347347bfd3eeb4203f94a1fae6d1"
+    );
+
+    // Isolated transparent-glass control group: no page backdrop is embedded,
+    // alpha stays strictly transparent, and the bytes are stable per profile.
+    for (profile, digest) in [
+        (
+            "analytic",
+            "7f5dae0d6326dce36be455d2bcd91608a80404b5cf32a462bd216dee0e9275b4",
+        ),
+        (
+            "figma",
+            "264c9877bc12b9d25b738926b504a6555da43e5bb1de139b95371b857b80574f",
+        ),
+        (
+            "figmaSoftware",
+            "264c9877bc12b9d25b738926b504a6555da43e5bb1de139b95371b857b80574f",
+        ),
+    ] {
+        let request: RegionRequest = serde_json::from_value(json!({
+            "pageId": "p", "bounds": {"x": 48, "y": 39, "width": 104, "height": 62},
+            "scale": 1, "nodeIds": ["glass"], "rasterProfile": profile
+        }))
+        .unwrap();
+        let mut engine = Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let bytes = engine.render_region_png(&request).unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        assert_eq!(decoded.dimensions(), (104, 62));
+        assert!(decoded.pixels().all(|pixel| pixel.0[3] < 255));
+        assert_eq!(
+            sha256_hex(decoded.as_raw()),
+            digest,
+            "{profile} isolated glass"
+        );
+    }
+
+    // Capture replay stays enabled for the Figma backdrop it was calibrated
+    // for, but Sketch backdrops and color controls stay on the direct path.
+    let replay = |document: &Value| {
+        let opts: RenderOptions = serde_json::from_value(json!({
+            "pageId": "p", "width": 200, "height": 140,
+            "view": {"x": 0, "y": 0, "zoom": 1}, "rasterProfile": "figma"
+        }))
+        .unwrap();
+        let mut engine = Engine::new();
+        engine.load_document(&document.to_string()).unwrap();
+        engine.compile_gpu(&opts).unwrap().nodes["glass"]
+            .capture_replay
+            .is_some()
+    };
+    assert!(
+        !replay(&doc),
+        "Sketch backdrop with controls must not use capture replay"
+    );
+    let mut no_controls = doc.clone();
+    no_controls["nodes"]["glass"]["effects"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("colorControls");
+    assert!(
+        !replay(&no_controls),
+        "Sketch backdrop must not use capture replay"
+    );
+    let mut no_sketch = doc.clone();
+    no_sketch["nodes"]["glass"]["effects"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("sketchBackdrop");
+    assert!(
+        !replay(&no_sketch),
+        "Backdrop color controls must not use capture replay"
+    );
+    let mut figma_glass = doc.clone();
+    let effect = figma_glass["nodes"]["glass"]["effects"][0]
+        .as_object_mut()
+        .unwrap();
+    effect.remove("sketchBackdrop");
+    effect.remove("colorControls");
+    effect["glass"].as_object_mut().unwrap().remove("material");
+    assert!(
+        replay(&figma_glass),
+        "plain Figma glass keeps capture replay"
+    );
+}
