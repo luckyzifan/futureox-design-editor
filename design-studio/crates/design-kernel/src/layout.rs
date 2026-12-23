@@ -621,12 +621,16 @@ pub(crate) fn text_anchor_factor(n: &Node) -> f64 {
     if style.writing_mode == "vertical" {
         return 0.;
     }
-    let rtl = style.direction == "rtl"
-        || (style.direction == "auto"
-            && unicode_bidi::BidiInfo::new(&n.text, None)
-                .paragraphs
-                .first()
-                .is_some_and(|paragraph| paragraph.level.is_rtl()));
+    // Only start and end read the paragraph direction. Other anchors skip
+    // the UAX#9 pass; layout asks for the anchor of every Hug text box.
+    let start_or_end = matches!(style.align.as_str(), "start" | "end");
+    let rtl = start_or_end
+        && (style.direction == "rtl"
+            || (style.direction == "auto"
+                && unicode_bidi::BidiInfo::new(&n.text, None)
+                    .paragraphs
+                    .first()
+                    .is_some_and(|paragraph| paragraph.level.is_rtl())));
     match style.align.as_str() {
         "center" => 0.5,
         "end" if !rtl => 1.,
@@ -643,7 +647,14 @@ fn resize(n: &mut Node, width: f64, height: f64) {
     // subsequently place the box explicitly; standalone text retains its
     // actual start/center/end anchor, also under rotation or shear.
     let shift = if n.kind == "text" && n.text_path.is_none() && s.width == SizeMode::Hug {
-        (n.width - w) * text_anchor_factor(n)
+        // A zero width delta shifts by a signed zero at most, so the anchor
+        // and its bidi pass are skipped without changing the arithmetic.
+        let delta = n.width - w;
+        if delta == 0. {
+            0.
+        } else {
+            delta * text_anchor_factor(n)
+        }
     } else {
         0.
     };
@@ -658,7 +669,12 @@ pub(crate) fn would_resize_noop(n: &Node, width: f64, height: f64) -> bool {
     let w = width.clamp(s.min_width, s.max_width);
     let h = height.clamp(s.min_height, s.max_height);
     let shift = if n.kind == "text" && n.text_path.is_none() && s.width == SizeMode::Hug {
-        (n.width - w) * text_anchor_factor(n)
+        let delta = n.width - w;
+        if delta == 0. {
+            0.
+        } else {
+            delta * text_anchor_factor(n)
+        }
     } else {
         0.
     };
