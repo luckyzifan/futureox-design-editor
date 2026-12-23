@@ -177,7 +177,7 @@ import { selectAllVectorAnchors, vectorEditChrome } from './figma-vector-edit'
 import { pointNetworkPatch } from './vector-point-corners'
 import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
 
-import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit, frameTitleTargetId } from './canvas-pointer-intent'
+import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedGroupHoverHit, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit, frameTitleTargetId } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { clampRotationHintPosition, formatRotationHint, mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
@@ -615,8 +615,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }, [editor, endGpuMove])
   useEffect(() => editor.subscribeEdits(event => {
     if ((event.kind === 'undo' || event.kind === 'redo') && event.session === editor.sessionGeneration) {
-      restoreGpuOverlays()
-      clearFallbackMove()
+      restoreGpuOverlays(); clearFallbackMove(); editor.hoverLayer(null, 'canvas')
       if (gestureFollow.current) dropGestureFollow()
       gpuMove.current?.applyHistoryDocument?.(paperDocument(editor.state.doc, editor.state.page, paper))
       setRefineDocument(editor.state.doc)
@@ -1786,14 +1785,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     return uiMode === 'sketch' && !!doc && sketchSectionCoversViewport(doc, id, editor.parentMap(doc), displayViewRef.current, size)
   }
   // Same target as the click: group until entered, frame child, or empty frame.
-  const displayedHoverHit = (point: Point, deep = measureKeys.deep, includeLocked = false) => {
+  const displayedHoverHit = (point: Point, deep = measureKeys.deep, includeLocked = false, hover = false) => {
     if (outlineScene) return hitOutline(point, deep, undefined, includeLocked) || null
     if (!displayedSnapshot) return null
     const index = getDisplayedIndex()
     const hit = index ? editor.selectionHit(point, deep, index, displayViewRef.current.zoom, displayedSnapshot, includeLocked) : null
     if (uiMode === 'sketch' && hit && displayedSnapshot.document.nodes[hit]?.kind === 'section' &&
         (!deep || sectionFillsView(hit))) return null
-    return hit
+    return hover ? selectedGroupHoverHit(state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : null, hit,
+      { inside: pointInContours(point, [selectionChromeCorners]), deep }) : hit
   }
   const adjacentEdges = (id: string) => {
     const frame = state.doc.nodes[id], parents = editor.parentMap(state.doc)
@@ -1880,7 +1880,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       HOVER_TOOLS.has(editor.state.tool)
       ? (() => {
           const world = screenToWorld(displayedSnapshot.view, point)
-          let hit = displayedHoverHit(world, measureKeys.deep || (devInspect && state.tool === 'select'))
+          let hit = displayedHoverHit(world, measureKeys.deep || (devInspect && state.tool === 'select'), false, true)
           if (!hit && typeof document !== 'undefined') {
             const titleEl = document.elementFromPoint?.(client.x, client.y) ?? null
             hit = frameTitleHit(state.doc, state.page, frameTitleTargetId(titleEl)) ?? null
@@ -4775,7 +4775,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       editor.hoverLayer(performance.now() >= navigationUntil.current && !textEdit && !space.current && HOVER_TOOLS.has(editor.state.tool)
         // Inspect and vector edit use the leaf. Design selection follows the
         // click unless Command or Ctrl is held.
-        ? selectedHandleHover(p) ?? retainSmartHandleHover(displayedHoverHit(p, deep || editor.state.tool === 'vector' || (devInspect && editor.state.tool === 'select')), p) : null, 'canvas')
+        ? selectedHandleHover(p) ?? retainSmartHandleHover(displayedHoverHit(p, deep || editor.state.tool === 'vector' || (devInspect && editor.state.tool === 'select'), false, true), p) : null, 'canvas')
       return
     }
     d.lastInput = e

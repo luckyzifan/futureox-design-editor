@@ -58,6 +58,19 @@ function screenDistanceToQuad(corners: readonly Point[], point: Point, zoom: num
   return nearest
 }
 
+/** A selected group owns its selection box for hover as well as presses. A
+ * backing layer visible through its transparent interior is only a deferred
+ * click target, never a hover outline around the selection. */
+export function selectedGroupHoverHit(
+  group: Pick<DesignNode, 'id' | 'kind' | 'visible' | 'locked'> | null,
+  hit: string | null,
+  options: { inside: boolean; deep: boolean },
+): string | null {
+  if (!group || group.kind !== 'group' || !group.visible || group.locked ||
+      !options.inside || options.deep || !hit || hit === group.id) return hit
+  return group.id
+}
+
 /** An already selected layer keeps the drag. Overlapping text, and any hit
  * within the slop of a thin bar, is only applied if the pointer never moves.
  * A shallow pick over a selected leaf may resolve to an unrelated group

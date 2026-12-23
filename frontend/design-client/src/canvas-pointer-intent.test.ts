@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { dragThresholdPassed, selectedChildDragIntent, selectedGroupDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
+import { dragThresholdPassed, selectedChildDragIntent, selectedGroupDragIntent, selectedGroupHoverHit, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
 import { boxPoints, contains } from './geometry'
 import { Editor } from './engine'
 import { blank, node } from './model'
@@ -39,6 +39,19 @@ test('a selected group retains transparent interior drag ownership but defers or
   expect(selectedGroupDragIntent({ ...group, locked: true }, 'background', options)).toBeNull()
   expect(selectedGroupDragIntent({ ...group, visible: false }, 'background', options)).toBeNull()
   expect(selectedGroupDragIntent({ ...group, kind: 'frame' }, 'background', options)).toBeNull()
+})
+
+test('a selected group keeps hover ownership over its transparent interior', () => {
+  const group = node('group', 100, 100, 100, 100)
+  const options = { inside: true, deep: false }
+  expect(selectedGroupHoverHit(group, 'background', options)).toBe(group.id)
+  expect(selectedGroupHoverHit(group, null, options)).toBeNull()
+  expect(selectedGroupHoverHit(group, group.id, options)).toBe(group.id)
+  expect(selectedGroupHoverHit(group, 'background', { ...options, inside: false })).toBe('background')
+  expect(selectedGroupHoverHit(group, 'child', { ...options, deep: true })).toBe('child')
+  expect(selectedGroupHoverHit({ ...group, kind: 'frame' }, 'background', options)).toBe('background')
+  expect(selectedGroupHoverHit({ ...group, locked: true }, 'background', options)).toBe('background')
+  expect(selectedGroupHoverHit(null, 'background', options)).toBe('background')
 })
 
 test('real picking behind a selected hollow group cannot redirect its drag to the page-sized backing layer', () => {
