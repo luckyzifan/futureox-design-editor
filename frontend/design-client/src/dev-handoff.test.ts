@@ -109,6 +109,23 @@ test('#4446 devBoxModel ignores hidden/removed strokes and reports Grid gap', ()
   expect(devBoxModel(frame).gap).toBe(8)
 })
 
+test('#5585 CSS handoff converts physical pt at 96 DPI while mobile handoff keeps logical units', () => {
+  const doc = blank('CSS pt handoff')
+  const frame = node('frame', 0, 0, 100, 40)
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  const css = devHandoffCode(doc, doc.pages[0].id, [frame.id], 'css', 'pt')
+  expect(css.error).toBeUndefined()
+  expect(css.text).toContain('width:75pt')
+  expect(css.text).toContain('height:30pt')
+  expect(css.text).not.toContain('width:100pt')
+  const swift = devHandoffCode(doc, doc.pages[0].id, [frame.id], 'swiftui', 'pt').text
+  expect(swift).toContain('.frame(width: 100, height: 40)')
+  expect(swift).not.toContain('.frame(width: 75')
+  const compose = devHandoffCode(doc, doc.pages[0].id, [frame.id], 'compose', 'dp').text
+  expect(compose).toContain('.size(100.dp, 40.dp)')
+})
+
 test('mobile snippets preserve quotes, interpolation characters and line breaks as literals', () => {
   const doc = blank('Text literal')
   const text = node('text', 0, 0, 160, 80)

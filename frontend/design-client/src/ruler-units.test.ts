@@ -1,5 +1,14 @@
 import { expect, test } from 'vitest'
-import { formatDevNumber, pxToRulerUnit, RULER_UNITS, rulerPxPerUnit, rulerUnitToPx } from './ruler-units'
+import {
+  convertCssLength,
+  convertDevLength,
+  formatDevCssLength,
+  formatDevNumber,
+  pxToRulerUnit,
+  RULER_UNITS,
+  rulerPxPerUnit,
+  rulerUnitToPx,
+} from './ruler-units'
 
 const expectedFactor: Record<string, number> = {
   px: 1,
@@ -27,4 +36,14 @@ test('formatDevNumber matches locale formatting with cached formatters', () => {
     }
     expect(formatDevNumber(Number.NaN, locale)).toBe('0')
   }
+})
+
+test('#5585 physical CSS pt uses 96 DPI while Dev Mode logical pt stays 1:1', () => {
+  expect(convertCssLength(100, 'pt')).toBe(75)
+  expect(formatDevCssLength(100, 'pt')).toBe('75pt')
+  expect(formatDevCssLength(Number.NaN, 'pt')).toBe('0pt')
+  expect(convertDevLength(100, 'pt')).toBe(100)
+  expect(formatDevCssLength(100, 'px')).toBe('100px')
+  expect(formatDevCssLength(100, 'rem')).toBe('6.25rem')
+  expect(formatDevCssLength(100, 'dp')).toBe('100dp')
 })

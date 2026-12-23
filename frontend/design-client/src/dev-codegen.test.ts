@@ -373,6 +373,10 @@ describe('deep multi-platform recursive Dev Mode codegen', () => {
     const pageId = doc.pages[0].id
 
     expect(formatUnitValue(100, 'pt')).toBe('75pt')
+    expect(formatUnitValue(100, 'pt', 2)).toBe('150pt')
+    expect(formatUnitValue(100, 'px')).toBe('100px')
+    expect(formatUnitValue(100, 'rem')).toBe('6.25rem')
+    expect(formatUnitValue(100, 'dp')).toBe('100.dp')
     const tailwindDp = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'tailwind', unit: 'dp' })
     expect(tailwindDp).not.toContain('.dp')
     expect(tailwindDp).toContain('w-25')
@@ -385,11 +389,22 @@ describe('deep multi-platform recursive Dev Mode codegen', () => {
 
     const tailwindPt = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'tailwind', unit: 'pt' })
     expect(tailwindPt).toContain('w-[75pt]')
+    expect(tailwindPt).toContain('h-[30pt]')
     const cssPt = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'css', unit: 'pt' })
     expect(cssPt).toContain('width:75pt')
+    expect(cssPt).toContain('height:30pt')
+    expect(cssPt).not.toContain('width:100pt')
+    const cssPtScaled = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'css', unit: 'pt', unitScale: 2 })
+    expect(cssPtScaled).toContain('width:150pt')
+    const scssPt = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'scss', unit: 'pt' })
+    expect(scssPt).toContain('width:75pt')
+    expect(scssPt).not.toContain('width:100pt')
     const scssRem = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'scss', unit: 'rem', unitScale: 1 })
     expect(scssRem).toContain('6.25rem')
     expect(scssRem).not.toContain('100px')
+    const swiftPt = generateDevCode(doc, { pageId, nodeIds: [frame.id], platform: 'swiftui', unit: 'pt', unitScale: 1 })
+    expect(swiftPt).toContain('.frame(width: 100, height: 40)')
+    expect(swiftPt).not.toContain('width: 75')
   })
 
   test('#4445 SwiftUI frames use one valid overload and gradients follow kernel angle', () => {

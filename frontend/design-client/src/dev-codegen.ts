@@ -1,6 +1,6 @@
 import { exportDesignCode } from './automation/export'
 import type { AutoLayout, DesignDocument, DesignNode, Effect, GridTrack, Paint, Stroke } from './model'
-import { convertDevLength } from './ruler-units'
+import { convertCssLength } from './ruler-units'
 import { decomposeLayerMatrix } from './rotation-field'
 import {
   twCornerClass,
@@ -58,8 +58,8 @@ function webUnit(unit: DevCodeUnit): DevCodeUnit {
 export function formatUnitValue(pxValue: number, unit: DevCodeUnit, scale = 1, remBase = 16): string {
   const scaled = pxValue * scale
   if (!Number.isFinite(scaled)) return unit === 'rem' ? '0rem' : unit === 'pt' ? '0pt' : unit === 'dp' ? '0.dp' : '0px'
-  if (unit === 'rem') return `${round(convertDevLength(scaled, 'rem', Math.max(1, remBase)), 4)}rem`
-  if (unit === 'pt') return `${round(convertDevLength(scaled, 'pt'), 2)}pt`
+  if (unit === 'rem') return `${round(convertCssLength(scaled, 'rem', Math.max(1, remBase)), 4)}rem`
+  if (unit === 'pt') return `${round(convertCssLength(scaled, 'pt'), 2)}pt`
   if (unit === 'dp') return `${round(scaled, 2)}.dp`
   return `${round(scaled, 2)}px`
 }
