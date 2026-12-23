@@ -21,6 +21,7 @@ function currentFindLimit() {
 const cache = new Map()
 const nodeSummaries = new Map()
 const missingSummaries = new Set()
+const deferredSummaryLists = new Map()
 let documentCache = null
 const dead = new Set()
 const proxies = new Map()
@@ -32,6 +33,7 @@ function clearDocumentSnapshots() {
   cache.clear()
   nodeSummaries.clear()
   missingSummaries.clear()
+  deferredSummaryLists.clear()
   documentCache = null
 }
 function bridgeCall(op, payload) {
@@ -137,12 +139,29 @@ function ensureNodeSummaries(ids) {
     for (let i = 0; i < chunk.length; i++) if (!returned.has(chunk[i])) missingSummaries.add(chunk[i])
   }
 }
+function deferNodeSummaries(ids) {
+  // Returning children only needs identities; preserve batch reads if a caller
+  // subsequently asks for lightweight properties (e.g. Document Statistics).
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i]
+    if (!nodeSummaries.has(id) && !missingSummaries.has(id) && !deferredSummaryLists.has(id))
+      deferredSummaryLists.set(id, ids)
+  }
+}
+function ensureDeferredSummary(id) {
+  const deferred = deferredSummaryLists.get(id)
+  if (!deferred) return ensureNodeSummaries([id])
+  for (let i = 0; i < deferred.length; i++) {
+    if (deferredSummaryLists.get(deferred[i]) === deferred) deferredSummaryLists.delete(deferred[i])
+  }
+  ensureNodeSummaries(deferred)
+}
 function summaryOf(id) {
   if (dead.has(id)) throw new Error('Node has been removed')
   flushPendingMoves()
   let info = nodeSummaries.get(id)
   if (!info) {
-    ensureNodeSummaries([id])
+    ensureDeferredSummary(id)
     info = nodeSummaries.get(id)
   }
   return info || null
@@ -199,7 +218,7 @@ function pageProxy(id) {
     set documentColorProfile(value) { rejectDocumentColorProfileWrite() },
     get children() {
       const childIds = pageRecord(id).childIds
-      ensureNodeSummaries(childIds)
+      deferNodeSummaries(childIds)
       return childIds.map(wrap)
     },
     get background() { return pageRecord(id).background },
@@ -266,7 +285,7 @@ function childIdsOf(id) {
   flushPendingMoves()
   let info = nodeSummaries.get(id)
   if (!info) {
-    ensureNodeSummaries([id])
+    ensureDeferredSummary(id)
     info = nodeSummaries.get(id)
   }
   if (info) {
@@ -622,7 +641,7 @@ function wrap(id) {
       if (prop === 'children') {
         const snap = summaryOf(nodeId) || read(nodeId)
         if (!__pluginMeta.sketchCompatibility && !CONTAINER_TYPES[snap.type]) return undefined
-        ensureNodeSummaries(snap.childIds)
+        deferNodeSummaries(snap.childIds)
         return snap.childIds.map(wrap)
       }
       if (prop === 'defaultVariant') {
