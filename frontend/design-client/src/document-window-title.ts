@@ -21,11 +21,13 @@ export function useDocumentWindowTitle(
   locale: InterfaceLocale,
   documentName: string,
   desktop: DesktopBridge | undefined,
+  enabled = true,
 ) {
   const clean = sanitizeDocumentTitle(documentName)
   useEffect(() => {
+    if (!enabled) return
     document.documentElement.lang = locale
     document.title = formatDocumentWindowTitle(clean, locale)
     void desktop?.setWindowTitle?.(clean)?.catch?.(() => undefined)
-  }, [locale, clean, desktop])
+  }, [enabled, locale, clean, desktop])
 }

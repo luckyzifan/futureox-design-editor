@@ -262,7 +262,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const workspaceCanvas = useRef<HTMLDivElement>(null)
   const previewCanvas = source?.canvas ?? workspaceCanvas
   const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices, figmaEnhancedContrast, figmaScreenReader, shortcutOverrides } = useInterfacePreferences()
-  useLayoutTransition(uiMode)
   const figmaDevState = useFigmaDevMode()
   const figmaDev = uiMode === 'figma' && figmaDevState
   const [devSyntax, setDevSyntax] = useState<DevSyntax>('css')
@@ -404,6 +403,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const appMenuBarVisible = desktop?.platform === 'linux'
   const insetWindowControls = !!desktop && /Mac OS X/.test(navigator.userAgent)
   const adaptivePanels = useAdaptivePanels(insetWindowControls)
+  const ownsWorkspaceShell = !(largeDocument && desktop?.largeDocument)
+  useLayoutTransition(uiMode, ownsWorkspaceShell)
   // #2696 / #4679: Electron native chrome (titlebar, menus, system dialogs) follows
   // the same Light/Dark/System choice and feeds nativeTheme state back for System mode.
   const nativeAppearance = adaptivePanels.preferences.sketchAppearance
@@ -418,7 +419,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return savingPreference.subscribe(sync)
   }, [desktop])
   useEffect(() => {
-    if (!desktop?.setAppearance) return
+    if (!desktop?.setAppearance || !ownsWorkspaceShell) return
     let cancelled = false
     void desktop.setAppearance(nativeAppearance).then(
       result => {
@@ -427,7 +428,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       () => undefined,
     )
     return () => { cancelled = true }
-  }, [desktop, nativeAppearance])
+  }, [desktop, nativeAppearance, ownsWorkspaceShell])
   const showLayers = adaptivePanels.leftOpen
   const setShowLayers = adaptivePanels.setLeftOpen
   const panelText = interfaceText[adaptivePanels.preferences.locale]
@@ -552,7 +553,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return true
   }, [])
   useEffect(() => {
-    if (!desktop?.setInterfaceLocale) return
+    if (!desktop?.setInterfaceLocale || !ownsWorkspaceShell) return
     let disposed = false, previous: string | undefined
     const synchronize = () => {
       if (!interfacePreference.hasSavedLocale()) return
@@ -566,36 +567,36 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     synchronize()
     const unsubscribe = interfacePreference.subscribe(synchronize)
     return () => { disposed = true; unsubscribe() }
-  }, [desktop, editor])
+  }, [desktop, editor, ownsWorkspaceShell])
   useEffect(() => {
     if (figmaEnhancedContrast) document.documentElement.setAttribute('data-enhanced-contrast', 'true')
     else document.documentElement.removeAttribute('data-enhanced-contrast')
     return () => { document.documentElement.removeAttribute('data-enhanced-contrast') }
   }, [figmaEnhancedContrast])
   useEffect(() => {
-    if (!desktop?.setFigmaKeyboardLayout) return
+    if (!desktop?.setFigmaKeyboardLayout || !ownsWorkspaceShell) return
     let active = true
     void desktop.setFigmaKeyboardLayout(figmaKeyboardLayout).then(result => {
       if (active && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (active) editor.notify(String(error)) })
     return () => { active = false }
-  }, [desktop, editor, figmaKeyboardLayout])
+  }, [desktop, editor, figmaKeyboardLayout, ownsWorkspaceShell])
   useEffect(() => {
-    if (!desktop?.setShortcutOverrides) return
+    if (!desktop?.setShortcutOverrides || !ownsWorkspaceShell) return
     let active = true
     void desktop.setShortcutOverrides(shortcutOverrides).then(result => {
       if (active && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (active) editor.notify(String(error)) })
     return () => { active = false }
-  }, [desktop, editor, shortcutOverrides])
+  }, [desktop, editor, shortcutOverrides, ownsWorkspaceShell])
   useEffect(() => {
-    if (!desktop?.setFigmaPropertyLabels) return
+    if (!desktop?.setFigmaPropertyLabels || !ownsWorkspaceShell) return
     let active = true
     void desktop.setFigmaPropertyLabels(figmaPropertyLabels).then(result => {
       if (active && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (active) editor.notify(String(error)) })
     return () => { active = false }
-  }, [desktop, editor, figmaPropertyLabels])
+  }, [desktop, editor, figmaPropertyLabels, ownsWorkspaceShell])
   useEffect(() => desktopPet.bind(editor), [editor])
   useEffect(() => bindEditorSettings(editor), [editor])
   const [exports] = useState(() => new ExportOwner())
@@ -1060,7 +1061,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     [uiMode, figmaDev, figmaDraw],
   )
   const activeDocumentTitle = showHome ? '' : (source?.name === '正在打开文件' ? translateProfessional(source.name, locale) : (source?.name || s.doc.name))
-  useDocumentWindowTitle(locale, activeDocumentTitle, desktop)
+  useDocumentWindowTitle(locale, activeDocumentTitle, desktop, ownsWorkspaceShell)
   const handleLiveAnimationSample = useCallback((sample: AnimationSample | null) => {
     publishLiveAnimationSample(editor, sample)
   }, [editor])
@@ -1087,7 +1088,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   // Body-portaled backdrops read the shell's mode attributes through <body>
   // instead of document-wide body:has(...) selectors.
   useBodyWorkspaceState({ uiMode, insetWindowControls, colorPicking: s.tool === 'eyedropper' },
-    !largeDocument || !desktop?.largeDocument)
+    ownsWorkspaceShell)
   const workspaceFramePending = desktopSession?.workspaceFramePending(s.doc)
   const onOpeningStatus = useCallback((status: 'ready' | 'failed') => {
     if (status === 'ready' && desktopSession?.workspaceFramePending(editor.state.doc)) {
@@ -1279,7 +1280,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [uiMode])
   const sketchPause = uiMode === 'sketch' && ready && !showHome && !sourceBrowsing ? !!s.sketchSmartLayoutPaused : null
   useDesktopInterfaceSync({
-    desktop, editor, uiMode, shortcutProfile, locale,
+    desktop, editor, uiMode, shortcutProfile, locale, enabled: ownsWorkspaceShell,
     sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping,
     sketchCommandBar, sketchFrameOrder, sketchPause, librarySwap, libraryEdit, shortcutOverrides,
     snapPixels: !!s.snapPixels, grid: s.grid, rulers: !!s.rulers, showOverview: !!s.showOverview,

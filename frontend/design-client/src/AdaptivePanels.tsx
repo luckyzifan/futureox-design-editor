@@ -32,25 +32,60 @@ function measurePanelViewport() {
   return { density: shellDensityFromWindow(window), canDockSketch: window.innerWidth >= 800, width: window.innerWidth }
 }
 
+const rootEffectOwners = new Map<string, number>()
+const rootEffectPrevious = new Map<string, unknown>()
+function acquireRootEffect<T>(key: string, capture: () => T) {
+  const owners = (rootEffectOwners.get(key) ?? 0) + 1
+  rootEffectOwners.set(key, owners)
+  if (owners === 1) rootEffectPrevious.set(key, capture())
+}
+function releaseRootEffect<T>(key: string, restore: (previous: T) => void) {
+  const owners = (rootEffectOwners.get(key) ?? 1) - 1
+  if (owners > 0) {
+    rootEffectOwners.set(key, owners)
+    return
+  }
+  rootEffectOwners.delete(key)
+  const previous = rootEffectPrevious.get(key)
+  rootEffectPrevious.delete(key)
+  restore(previous as T)
+}
+function restoreRootAttribute(root: HTMLElement, name: string, value: string | null) {
+  if (value === null) root.removeAttribute(name)
+  else root.setAttribute(name, value)
+}
+
 /** Document-independent shell preferences: never change editor history or input drafts. */
 export function useAdaptivePanels(macDesktop = false) {
   const preferences = useInterfacePreferences()
   const { sketchDark, figmaDark } = useSketchAppearance()
+  // The large-document workspace mounts a second App while the outer App stays
+  // mounted. Root tokens belong to the document, so only the last mounted owner
+  // may restore them; one App unmounting must not strip the other's theme/zoom.
   useLayoutEffect(() => {
     if (typeof document === 'undefined') return
     const root = document.documentElement
+    acquireRootEffect('appearance', () => ({
+      sketch: root.getAttribute('data-sketch-appearance'),
+      figma: root.getAttribute('data-figma-appearance'),
+    }))
     if (sketchDark) root.setAttribute('data-sketch-appearance', 'dark')
     else root.removeAttribute('data-sketch-appearance')
     if (figmaDark) root.setAttribute('data-figma-appearance', 'dark')
     else root.removeAttribute('data-figma-appearance')
-    return () => {
-      root.removeAttribute('data-sketch-appearance')
-      root.removeAttribute('data-figma-appearance')
-    }
+    return () => releaseRootEffect<{ sketch: string | null; figma: string | null }>('appearance', previous => {
+      if (typeof document === 'undefined') return
+      restoreRootAttribute(document.documentElement, 'data-sketch-appearance', previous.sketch)
+      restoreRootAttribute(document.documentElement, 'data-figma-appearance', previous.figma)
+    })
   }, [sketchDark, figmaDark])
   useLayoutEffect(() => {
     if (typeof document === 'undefined') return
     const root = document.documentElement
+    acquireRootEffect('interface-scale', () => ({
+      attribute: root.getAttribute('data-interface-scale'),
+      value: root.style.getPropertyValue('--workspace-ui-scale'),
+    }))
     const scale = preferences.interfaceScale ?? 1
     if (scale !== 1) {
       root.style.setProperty('--workspace-ui-scale', String(scale))
@@ -59,10 +94,13 @@ export function useAdaptivePanels(macDesktop = false) {
       root.style.removeProperty('--workspace-ui-scale')
       root.removeAttribute('data-interface-scale')
     }
-    return () => {
-      root.style.removeProperty('--workspace-ui-scale')
-      root.removeAttribute('data-interface-scale')
-    }
+    return () => releaseRootEffect<{ attribute: string | null; value: string }>('interface-scale', previous => {
+      if (typeof document === 'undefined') return
+      const currentRoot = document.documentElement
+      restoreRootAttribute(currentRoot, 'data-interface-scale', previous.attribute)
+      if (previous.value) currentRoot.style.setProperty('--workspace-ui-scale', previous.value)
+      else currentRoot.style.removeProperty('--workspace-ui-scale')
+    })
   }, [preferences.interfaceScale])
   const [viewport, setViewport] = useState(measurePanelViewport)
   // Interface scale zooms the shell, so the effective layout width available
@@ -94,17 +132,25 @@ export function useAdaptivePanels(macDesktop = false) {
       for (const query of queries) query.removeEventListener?.('change', apply)
     }
   }, [])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (typeof document === 'undefined') return
-    const root = document.documentElement, previous = root.getAttribute('data-reduced-motion')
+    const root = document.documentElement
+    acquireRootEffect('reduced-motion', () => root.getAttribute('data-reduced-motion'))
     root.setAttribute('data-reduced-motion', String(preferences.reducedMotion))
-    return () => { if (previous === null) root.removeAttribute('data-reduced-motion'); else root.setAttribute('data-reduced-motion', previous) }
+    return () => releaseRootEffect<string | null>('reduced-motion', previous => {
+      if (typeof document === 'undefined') return
+      restoreRootAttribute(document.documentElement, 'data-reduced-motion', previous)
+    })
   }, [preferences.reducedMotion])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (typeof document === 'undefined') return
-    const root = document.documentElement, previous = root.getAttribute('lang')
+    const root = document.documentElement
+    acquireRootEffect('lang', () => root.getAttribute('lang'))
     root.setAttribute('lang', preferences.locale)
-    return () => { if (previous === null) root.removeAttribute('lang'); else root.setAttribute('lang', previous) }
+    return () => releaseRootEffect<string | null>('lang', previous => {
+      if (typeof document === 'undefined') return
+      restoreRootAttribute(document.documentElement, 'lang', previous)
+    })
   }, [preferences.locale])
   // Compact screens start with panels closed; opening one never hides the other's pending fields.
   const mode = preferences.uiMode

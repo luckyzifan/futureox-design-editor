@@ -393,15 +393,16 @@ export function linuxCommandMenu({
   interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchView, figmaView, figmaPropertyLabels,
   figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
   sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
-  sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides = {}, enabled,
+  sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides = {}, enabled, appearance,
 }) {
   const sketchMenu = interfaceMode === 'sketch', figmaMenu = interfaceMode === 'figma'
   const platform = 'linux'
+  const appearanceState = appearance === 'light' || appearance === 'dark' ? appearance : 'system'
   let command
   const sendCommand = value => { command = value }
   const viewMenu = buildViewMenu({
     platform, guiTest: false, figmaMenu, sketchMenu, sketchView, figmaView,
-    figmaPropertyLabels, figmaReview, guidesLocked, shortcutOverrides, sendCommand,
+    figmaPropertyLabels, figmaReview, guidesLocked, appearance: appearanceState, shortcutOverrides, sendCommand,
   })
   const menus = buildApplicationMenuTemplate({
     platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchMenu, figmaMenu,

@@ -5331,7 +5331,8 @@ input[type="checkbox"][role="switch"]:disabled {
   opacity: .45;
   cursor: not-allowed;
 }
-:root[data-sketch-appearance="dark"] input[type="checkbox"][role="switch"]:not(:checked):not(:indeterminate) {
+:root[data-sketch-appearance="dark"] input[type="checkbox"][role="switch"]:not(:checked):not(:indeterminate),
+:root[data-figma-appearance="dark"] input[type="checkbox"][role="switch"]:not(:checked):not(:indeterminate) {
   background: #525258;
 }
 .color-swatch-trigger:focus-visible {
@@ -5700,7 +5701,8 @@ summary:focus-visible, .nomi-model-popover-search input:focus-visible {
   opacity: 1;
 }
 /* Dark scrollbar thumbs lighten on hover, matching macOS overlay scrollers. */
-:root[data-sketch-appearance="dark"] .editor-shell *::-webkit-scrollbar-thumb:hover {
+:root[data-sketch-appearance="dark"] .editor-shell *::-webkit-scrollbar-thumb:hover,
+:root[data-figma-appearance="dark"] .editor-shell *::-webkit-scrollbar-thumb:hover {
   background-color: #6a6a72;
 }
 

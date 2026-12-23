@@ -160,7 +160,7 @@ function sketchPathActionForMenu(focused) {
   return (focused || process.platform === 'linux') && rendererReady && editorMenuState?.mode === 'sketch' ? editorMenuState.sketchPathAction : 'none'
 }
 
-function refreshEditorMenu(focused = window?.isFocused?.() === true) {
+function refreshEditorMenu(focused = window?.isFocused?.() === true, notify = false) {
   if (interfaceMode === 'sketch' &&
       installedSketchPathAction !== sketchPathActionForMenu(focused) &&
       window && !window.isDestroyed()) {
@@ -173,6 +173,7 @@ function refreshEditorMenu(focused = window?.isFocused?.() === true) {
     const available = enabled?.[command] === true
     if (item.enabled !== available) item.enabled = available
   }
+  if (notify) notifyLinuxMenuUpdated()
 }
 
 function clearEditorMenuState() {
@@ -182,14 +183,22 @@ function clearEditorMenuState() {
   refreshEditorMenu(false)
 }
 
+function notifyLinuxMenuUpdated() {
+  if (process.platform !== 'linux' || !rendererReady || !window || window.isDestroyed?.()) return
+  window.webContents?.send?.('design-desktop:menu-updated', { mode: interfaceMode, locale: interfaceLocale })
+}
 function refreshSketchViewMenu() {
-  return applySketchMenuState(applicationMenu, {
+  const matched = applySketchMenuState(applicationMenu, {
     sketchView, sketchThumbnailChecked, sketchStackState, sketchSharedStyleState,
     sketchLibrarySwap, sketchLibraryEdit, sketchFrameOrder, interfaceLocale,
   })
+  if (matched) notifyLinuxMenuUpdated()
+  return matched
 }
 function refreshFigmaViewMenu() {
-  return applyFigmaMenuState(applicationMenu, { figmaView, figmaReview })
+  const matched = applyFigmaMenuState(applicationMenu, { figmaView, figmaReview })
+  if (matched) notifyLinuxMenuUpdated()
+  return matched
 }
 const sketchViewMenuState = () => ({
   sketchView, sketchThumbnailChecked, sketchStackState, sketchSharedStyleState,
@@ -1174,7 +1183,7 @@ register('set-edit-history', value => {
   if (sameEditHistory(next, editHistory)) return { status: 'ok' }
   editHistory = next
   if (hostReady) {
-    if (applyEditHistoryMenuLabels(editorMenuItems, interfaceLocale, editHistory)) refreshEditorMenu()
+    if (applyEditHistoryMenuLabels(editorMenuItems, interfaceLocale, editHistory)) refreshEditorMenu(undefined, true)
     else rebuildApplicationMenu()
   }
   return { status: 'ok' }
@@ -1230,6 +1239,7 @@ register('linux-menu-model', value => {
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause,
     sketchPathAction: sketchPathActionForMenu(true), sketchThumbnailChecked, sketchStackState,
     sketchSharedStyleState, shortcutOverrides, enabled: editorMenuState?.mode === interfaceMode ? editorMenuState.enabled : undefined,
+    appearance: appearanceState().themeSource,
   })
   return { status: 'ok', mode: interfaceMode, locale: interfaceLocale, groups }
 }, false)
@@ -1274,7 +1284,7 @@ register('set-editor-menu-state', value => {
       !editorMenuCommands.every(command => Object.hasOwn(enabled, command) && typeof enabled[command] === 'boolean'))
     throw new TypeError('Invalid editor menu state')
   editorMenuState = { mode: state.mode, enabled, sketchPathAction }
-  refreshEditorMenu()
+  refreshEditorMenu(undefined, true)
   return { status: 'ok' }
 }, false)
 register('set-sketch-view-options', value => {
@@ -3099,6 +3109,7 @@ async function buildWindow() {
       window.setAutoHideMenuBar?.(false)
       window.setMenuBarVisibility?.(false)
     }
+    notifyLinuxMenuUpdated()
     return applied
   }
   if (process.platform === 'linux' || process.platform === 'win32') {

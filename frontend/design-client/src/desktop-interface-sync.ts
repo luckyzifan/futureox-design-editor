@@ -54,6 +54,7 @@ export type DesktopInterfaceSyncInput = {
   figmaMaskOutlines: boolean
   figmaFrameOutlines: boolean
   figmaShowSlices: boolean
+  enabled?: boolean
 }
 
 function readEditHistory(editor: Editor, locale: InterfaceLocale, uiMode: UiMode): DesktopEditHistory {
@@ -71,7 +72,7 @@ function readEditHistory(editor: Editor, locale: InterfaceLocale, uiMode: UiMode
  * the native menu once. */
 export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
   const {
-    desktop, editor, uiMode, locale,
+    desktop, editor, uiMode, locale, enabled = true,
     sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder,
     sketchPause, librarySwap, libraryEdit, shortcutOverrides,
     snapPixels, grid, rulers, showOverview, pixelPreview, pixelGrid, showAuthoredLayout, outlines, doc, selection,
@@ -128,7 +129,10 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
   })
 
   useLayoutEffect(() => {
-    if (!desktop) return
+    if (!desktop || !enabled) {
+      synced.current.mode = null
+      return
+    }
     let active = true
     const { sketchView, sketchPause, figmaView, figmaReview, editHistory } = latest.current
     const notify = (result: DesktopResult | undefined) => {
@@ -195,10 +199,10 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
       if (uiMode === 'figma' && desktop.setFigmaViewOptions) send(desktop.setFigmaViewOptions(figmaView))
     }
     return () => { active = false }
-  }, [desktop, editor, uiMode, shortcutProfile, locale, sketchViewKey, sketchPause, figmaViewKey, figmaReviewKey, editHistoryKey])
+  }, [desktop, enabled, editor, uiMode, shortcutProfile, locale, sketchViewKey, sketchPause, figmaViewKey, figmaReviewKey, editHistoryKey])
 
   useEffect(() => {
-    const setEditHistory = desktop?.setEditHistory
+    const setEditHistory = enabled ? desktop?.setEditHistory : undefined
     if (!setEditHistory) return
     let disposed = false
     const publish = () => {
@@ -213,5 +217,5 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
     }
     const unsubscribe = editor.subscribe(publish)
     return () => { disposed = true; unsubscribe() }
-  }, [desktop, editor, locale, uiMode])
+  }, [desktop, enabled, editor, locale, uiMode])
 }
