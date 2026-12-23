@@ -1,6 +1,7 @@
 import { textAutoResizeOf, axisSizing } from './session-compiler'
 import { rotationOf } from './figma-geometry'
 import { variableValue as resolveVariableValue } from '../../design-system'
+import { materializePaintStyleStrokes } from '../../shared-style-apply'
 import { allParents, apply, bounds, worldMatrix } from '../../geometry'
 import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-node-bindings'
 import { defaultTextStyle, uid, type DesignDocument, type DesignNode, type Effect, type LayoutGrid, type Matrix, type Paint, type Stroke, type TextStyle } from '../../model'
@@ -122,7 +123,17 @@ export function createSessionViews(context: SessionViewContext) {
     const textFont = node.kind === 'text' ? textNodeFontName(node, { familyOf }) : null
     const align = (value: string | undefined, fallback: string) => ALIGN_TO_FIGMA[value || ''] || fallback
     const prefs = workingPreview.get(id)?.strokePrefs ?? committedStrokePrefs.get(id)
-    const firstStroke = node.strokes[0]
+    // Paint-only style writes can be pending in the plugin draft when read back.
+    // Reuse the established style materializer for ordinary local consumers so
+    // an empty stroke collection or stale palette is never presented as current.
+    const style = node.styleRefs?.strokes ? doc.designSystem?.styles[node.styleRefs.strokes] : undefined
+    let visibleStrokes = node.strokes
+    if (style?.kind === 'paint' && !style.strokes?.length && !Object.keys(style.bindings ?? {}).length &&
+        !node.instance && !node.instanceOrigin && !Object.keys(node.bindings ?? {}).some(key => key.startsWith('strokes.'))) {
+      const projected = { ...node }
+      if (materializePaintStyleStrokes(projected, style)) visibleStrokes = projected.strokes
+    }
+    const firstStroke = visibleStrokes[0]
     const parentNode = parentId && parentId !== pageId ? doc.nodes[parentId] : undefined
     const parentVertical = parentNode?.layout?.mode === 'vertical'
     const storedPluginData = context.pluginStoreDirty ? context.pluginStore : readPluginData(doc)
@@ -203,7 +214,7 @@ export function createSessionViews(context: SessionViewContext) {
       absoluteBoundingBox: absoluteBox(id, node, doc, absolute),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL', isMask: node.mask, maskType: figmaMaskType(node),
       fills: attachFillBindings(toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)), node.bindings), ...(supportsBackgrounds(type) ? { backgrounds: attachFillBindings(toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)), node.bindings) } : {}),
-      strokes: node.strokes.map((item, index) => {
+      strokes: visibleStrokes.map((item, index) => {
         const paint = toFigmaFills([item.paint], images, imageUrls, undefined, figmaDocumentColorSpace(doc))[0]
         const color = node.bindings?.[`strokes.${index}.paint.color`]
         const opacity = node.bindings?.[`strokes.${index}.paint.opacity`]
