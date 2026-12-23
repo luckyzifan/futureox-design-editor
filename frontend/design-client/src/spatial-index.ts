@@ -365,6 +365,18 @@ export class SpatialIndex<T extends Entry = SceneEntry> {
     return found.sort((a, b) => (this.ranks.get(a.id) ?? -1) - (this.ranks.get(b.id) ?? -1))
   }
 
+  /** Read-only O(1) entry lookup. Duplicate ids keep their last entry in
+   * `entries`, matching a Map built from `entries.map((entry, rank) => ...)`. */
+  entryFor(id: string): T | undefined {
+    const rank = this.ranks.get(id)
+    return rank === undefined ? undefined : this.entries[rank]
+  }
+
+  /** Read-only O(1) paint rank, with the same last-wins rule for duplicate ids. */
+  rankFor(id: string): number | undefined {
+    return this.ranks.get(id)
+  }
+
   /** Buckets can overlap. Track ranks in a bitset, sorting only nonempty
    * word addresses rather than all hits. Ascending set bits restore painter
    * order and prevent the same tile-spanning node from appearing twice. */

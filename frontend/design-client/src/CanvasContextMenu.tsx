@@ -1,6 +1,6 @@
 import { useInterfacePreferences } from './interface-preference'
 import { canvasText } from './canvas-interface-messages'
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronRight, Lock } from 'lucide-react'
 import type { Editor } from './engine'
@@ -28,8 +28,9 @@ import { requestOpenDesignAssistant, requestSelectionAi, selectionAiLabel, selec
 import { selectedDesignAiImage } from './design-ai/import-layers'
 import { sketchSelectivePasteCommandIds } from './sketch-selective-paste'
 import { bodyPortalScale } from './menu-placement-scale'
+import type { CanvasLayerCandidate } from './canvas-layer-candidates'
 
-export type CanvasLayerCandidate = { id: string; name: string; locked: boolean; hidden?: boolean }
+export type { CanvasLayerCandidate } from './canvas-layer-candidates'
 export type VectorContextTarget = { nodeId: string; vertexId?: string; edgeId?: string }
 export type CanvasContextMenuProps = {
   editor: Editor
@@ -214,13 +215,14 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   }
   const items = layerPickerOnly ? [] : canvasContextItems(editor, { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: profileMode !== 'follow-layout' }, uiMode, origin)
   const parents = editor.parentMap(state.doc), locked = !layerPickerOnly && !!lockedSelectionIds(editor).length
-  const visible = candidates.filter((candidate) => {
+  const visible = useMemo(() => candidates.filter((candidate) => {
     let id: string | undefined = candidate.id
     if (!state.doc.nodes[id]) return false
     if (candidate.hidden && figma && state.outlines && state.outlineHiddenLayers !== false) return true
     while (id && state.doc.nodes[id]) { if (!state.doc.nodes[id].visible) return false; id = parents.get(id) }
     return true
-  })
+  }), [candidates, figma, parents, state.doc, state.outlineHiddenLayers, state.outlines])
+  const pickerRows = useMemo(() => sketchPickerRows(visible, parents), [visible, parents])
   const selected = state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : undefined
 
   useLayoutEffect(() => {
@@ -435,9 +437,8 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         <kbd>{toggleUiShortcut}</kbd>
       </button>}
     </>
-    const rows = sketchPickerRows(visible, parents)
     return <>
-      {name === 'layers' ? rows.map(candidate => <button type="button" role="menuitem" key={candidate.id}
+      {name === 'layers' ? pickerRows.map(candidate => <button type="button" role="menuitem" key={candidate.id}
         data-layer-candidate={candidate.id} style={{ paddingLeft: 6 + 14 * Math.min(candidate.depth, 8) }}
         aria-label={`${text.selectLayer} ${candidate.name}${candidate.locked ? text.lockedSuffix : ''}`}
         onPointerEnter={() => onLayerPreview?.(candidate.id)} onFocus={() => onLayerPreview?.(candidate.id)} onBlur={() => onLayerPreview?.(null)}
