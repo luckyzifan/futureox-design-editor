@@ -1,7 +1,7 @@
 import { EXPORT_LIMITS, exportDevCssCode as exportDesignCode } from './automation/export'
 import type { DesignDocument, DesignNode } from './model'
 import { allParents, type ParentMap } from './geometry'
-import { propertyUnits } from './property-units'
+import { propertyUnitReader, propertyUnits, type PropertyUnitReader } from './property-units'
 import { convertDevLength, formatDevCssLength, type DevUnit } from './ruler-units'
 import { maximumStrokeWidth } from './stroke-profile'
 import { decomposeLayerMatrix } from './rotation-field'
@@ -24,8 +24,8 @@ export type DevTokenRow = {
   android?: string
 }
 
-export function devBoxModel(node: DesignNode, document?: DesignDocument, parents?: ParentMap): DevBoxModel {
-  const units = document && document.nodes[node.id] ? propertyUnits(document, node.id, parents) : { x: 1, y: 1, style: 1 }
+export function devBoxModel(node: DesignNode, document?: DesignDocument, parents?: ParentMap, precomputedUnits?: { x: number; y: number; style: number }): DevBoxModel {
+  const units = precomputedUnits ?? (document && document.nodes[node.id] ? propertyUnits(document, node.id, parents) : { x: 1, y: 1, style: 1 })
   const rawPadding = node.layout && node.layout.mode !== 'none' ? node.layout.padding : [0, 0, 0, 0] as [number, number, number, number]
   const padding: [number, number, number, number] = [
     rawPadding[0] * units.y,
@@ -122,10 +122,13 @@ function parseSolid(color: string): SolidRgba | undefined {
 }
 
 function topSolid(node: DesignNode): { paint: DesignNode['fills'][number]; rgba: SolidRgba } | undefined {
-  const paint = [...node.fills].reverse().find(item =>
-    item.visible && item.opacity > 0 && item.kind === 'solid' && parseSolid(item.color))
-  const rgba = paint && parseSolid(paint.color)
-  return paint && rgba ? { paint, rgba } : undefined
+  for (let index = node.fills.length - 1; index >= 0; index--) {
+    const paint = node.fills[index]
+    if (!paint.visible || !(paint.opacity > 0) || paint.kind !== 'solid') continue
+    const rgba = parseSolid(paint.color)
+    if (rgba) return { paint, rgba }
+  }
+  return undefined
 }
 
 function swiftColor(color: SolidRgba, opacity = 1) {
@@ -146,7 +149,11 @@ function composeColor(color: SolidRgba, opacity = 1) {
 }
 
 function paintFill(document: DesignDocument, node: DesignNode, syntax: 'swiftui' | 'compose'): string | undefined {
-  const paint = [...node.fills].reverse().find(item => item.visible && item.opacity > 0)
+  let paint: DesignNode['fills'][number] | undefined
+  for (let index = node.fills.length - 1; index >= 0; index--) {
+    const candidate = node.fills[index]
+    if (candidate.visible && candidate.opacity > 0) { paint = candidate; break }
+  }
   if (!paint) return undefined
   const color = paint.kind === 'solid' ? parseSolid(paint.color) : undefined
   if (color) return syntax === 'swiftui' ? swiftColor(color, paint.opacity) : composeColor(color, paint.opacity)
@@ -184,6 +191,11 @@ function composeShape(node: DesignNode, radii: [number, number, number, number],
   return `RoundedCornerShape(topStart = ${convert(radii[0])}.dp, topEnd = ${convert(radii[1])}.dp, bottomEnd = ${convert(radii[2])}.dp, bottomStart = ${convert(radii[3])}.dp)`
 }
 
+function readDevUnits(document: DesignDocument, node: DesignNode, parents?: ParentMap, unitsFor?: PropertyUnitReader) {
+  if (!document.nodes[node.id]) return { x: 1, y: 1, style: 1 }
+  return unitsFor ? unitsFor(node.id) : propertyUnits(document, node.id, parents)
+}
+
 function transformOf(node: DesignNode) {
   const { rotation, flipH, flipV } = decomposeLayerMatrix(node.transform)
   return {
@@ -200,7 +212,7 @@ function tokenComments(document: DesignDocument, node: DesignNode, syntax: 'swif
   })
 }
 
-function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit, parents?: ParentMap, depth = 0): string[] {
+function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit, parents?: ParentMap, depth = 0, unitsFor?: PropertyUnitReader): string[] {
   const children = node.children.flatMap(id => document.nodes[id] && document.nodes[id].visible ? [document.nodes[id]] : [])
   if (!children.length) return []
   const flow = node.layout && (node.layout.mode === 'horizontal' || node.layout.mode === 'vertical')
@@ -214,12 +226,12 @@ function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit
         : (horizontal ? '.top' : '.leading')
     if (node.layout!.wrap) lines.push('// Wrap requires a custom SwiftUI Layout; this stack is a non-wrapping approximation.')
     lines.push(`${stack}(alignment: ${align}, spacing: ${num(gap)}) {`)
-    for (const child of children) lines.push(...swiftSnippet(document, child, unit, parents, depth + 1).split('\n').map(line => '    ' + line))
+    for (const child of children) lines.push(...swiftSnippet(document, child, unit, parents, depth + 1, unitsFor).split('\n').map(line => '    ' + line))
     lines.push('}')
   } else {
     lines.push('ZStack(alignment: .topLeading) {')
     for (const child of children) {
-      const nested = swiftSnippet(document, child, unit, parents, depth + 1).split('\n')
+      const nested = swiftSnippet(document, child, unit, parents, depth + 1, unitsFor).split('\n')
       const last = nested.length - 1
       const offsetX = num(convertDevLength(child.transform[4], unit))
       const offsetY = num(convertDevLength(child.transform[5], unit))
@@ -231,15 +243,15 @@ function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit
   return lines
 }
 
-function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit = 'px', parents?: ParentMap, depth = 0) {
+function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit = 'px', parents?: ParentMap, depth = 0, unitsFor?: PropertyUnitReader) {
   const lines = [`// ${layerName(node.name)}`]
-  const units = document.nodes[node.id] ? propertyUnits(document, node.id, parents) : { x: 1, y: 1, style: 1 }
+  const units = readDevUnits(document, node, parents, unitsFor)
   const convert = (px: number) => convertDevLength(px, unit)
-  const box = devBoxModel(node, document, parents)
+  const box = devBoxModel(node, document, parents, units)
   const radii = cornerRadii(node, units)
   const shape = swiftShape(node, radii, unit)
   const fill = paintFill(document, node, 'swiftui')
-  const children = swiftChildren(document, node, unit, parents, depth)
+  const children = swiftChildren(document, node, unit, parents, depth, unitsFor)
   const container = children.length > 0
   const paddingLine = box.padding.some(value => value > 0)
     ? `    .padding(EdgeInsets(top: ${num(convert(box.padding[0]))}, leading: ${num(convert(box.padding[3]))}, bottom: ${num(convert(box.padding[2]))}, trailing: ${num(convert(box.padding[1]))}))`
@@ -304,7 +316,7 @@ function composeWrapArrangement(alignment: string, gap: number, horizontal: bool
   return `Arrangement.spacedBy(${num(gap)}.dp${suffix})`
 }
 
-function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUnit, parents?: ParentMap, depth = 0): string[] {
+function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUnit, parents?: ParentMap, depth = 0, unitsFor?: PropertyUnitReader): string[] {
   const children = node.children.flatMap(id => document.nodes[id] && document.nodes[id].visible ? [document.nodes[id]] : [])
   if (!children.length) return []
   const flow = node.layout && (node.layout.mode === 'horizontal' || node.layout.mode === 'vertical')
@@ -334,14 +346,14 @@ function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUn
     } else if (horizontal) lines.push(`Row(horizontalArrangement = Arrangement.spacedBy(${num(gap)}.dp)) {`)
     else lines.push(`Column(verticalArrangement = Arrangement.spacedBy(${num(gap)}.dp)) {`)
     for (const child of children) {
-      const nested = composeSnippet(document, child, unit, parents, depth + 1).split('\n')
+      const nested = composeSnippet(document, child, unit, parents, depth + 1, unitsFor).split('\n')
       lines.push(...nested.map(line => '    ' + line))
     }
     lines.push('}')
   } else {
     lines.push('Box {')
     for (const child of children) {
-      const nested = composeSnippet(document, child, unit, parents, depth + 1, {
+      const nested = composeSnippet(document, child, unit, parents, depth + 1, unitsFor, {
         x: convertDevLength(child.transform[4], unit),
         y: convertDevLength(child.transform[5], unit),
       }).split('\n')
@@ -352,13 +364,13 @@ function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUn
   return lines
 }
 
-function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit = 'px', parents?: ParentMap, depth = 0, offset?: { x: number; y: number }) {
-  const units = document.nodes[node.id] ? propertyUnits(document, node.id, parents) : { x: 1, y: 1, style: 1 }
+function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit = 'px', parents?: ParentMap, depth = 0, unitsFor?: PropertyUnitReader, offset?: { x: number; y: number }) {
+  const units = readDevUnits(document, node, parents, unitsFor)
   const convert = (px: number) => convertDevLength(px, unit)
-  const box = devBoxModel(node, document, parents)
+  const box = devBoxModel(node, document, parents, units)
   const shape = composeShape(node, cornerRadii(node, units), unit)
   const fill = paintFill(document, node, 'compose')
-  const children = composeChildren(document, node, unit, parents, depth)
+  const children = composeChildren(document, node, unit, parents, depth, unitsFor)
   const container = children.length > 0
   const padding = box.padding.some(value => value > 0)
     ? `\n    .padding(start = ${num(convert(box.padding[3]))}.dp, top = ${num(convert(box.padding[0]))}.dp, end = ${num(convert(box.padding[1]))}.dp, bottom = ${num(convert(box.padding[2]))}.dp)`
@@ -527,5 +539,6 @@ export function devHandoffCode(document: DesignDocument, pageId: string, nodeIds
   }
   if (nodes.length > EXPORT_LIMITS.nodes || nodes.some(node => node.kind === 'text' && node.text.length > 4096))
     return { text: '', error: 'Select fewer layers or shorter text to generate a bounded snippet.' }
-  return { text: nodes.map(node => syntax === 'swiftui' ? swiftSnippet(document, node, unit, parents) : composeSnippet(document, node, unit, parents)).join('\n\n') }
+  const unitsFor = propertyUnitReader(document, parents)
+  return { text: nodes.map(node => syntax === 'swiftui' ? swiftSnippet(document, node, unit, parents, 0, unitsFor) : composeSnippet(document, node, unit, parents, 0, unitsFor)).join('\n\n') }
 }

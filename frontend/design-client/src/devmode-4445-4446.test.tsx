@@ -153,6 +153,43 @@ test('#4446 annotation property labels keep checkbox and text together', async (
   expect(nowrap).toBe(true)
 })
 
+test('#4446 pinned annotation properties keep scaled frame units exact', async () => {
+  const doc = blank('Scaled annotation')
+  doc.schemaVersion = 10
+  const group = node('group', 0, 0, 200, 200)
+  group.transform = [1.2, 0.3, -0.1, 2.5, 40, 50]
+  const frame = node('frame', 0, 0, 120, 60)
+  frame.name = 'Scaled Card'
+  frame.radii = [10, 10, 10, 10]
+  frame.layout = { ...defaultLayout(), mode: 'vertical', gap: 8, padding: [4, 4, 4, 4] }
+  frame.fills = [paint('#ffffff')]
+  frame.strokes = [stroke('#000000', 2)]
+  group.children = [frame.id]
+  doc.nodes = { [group.id]: group, [frame.id]: frame }
+  doc.pages[0].children = [group.id]
+  doc.reviews = [{
+    id: 'annotation-scaled', pageId: doc.pages[0].id, nodeId: frame.id,
+    position: { x: 0, y: 0 }, kind: 'annotation', resolved: false,
+    pinnedProperties: ['width', 'height', 'cornerRadius', 'gap', 'strokes', 'fills', 'opacity'],
+    messages: [{ id: 'message-scaled', author: 'Designer', text: 'Check scaled values', createdAt: 1 }],
+  }]
+  const current = new Editor(doc)
+  current.select([frame.id])
+  const view = await mount(current)
+  const pinned = view.querySelector<HTMLElement>('[data-testid="annotation-pinned-properties"]')
+  if (!pinned) throw new Error('pinned properties missing')
+  const chips = [...pinned.querySelectorAll('.annotation-property-chip')].map(chip => chip.textContent)
+  expect(chips).toEqual([
+    'width: 148.432px',
+    'height: 150.12px',
+    'cornerRadius: 25.184px',
+    'gap: 20.016px',
+    'strokes: 5.037px',
+    'fills: #ffffff',
+    'opacity: 100%',
+  ])
+})
+
 test('#4446 DevInspector shows Figma blur, Grid gap, and no ghost border from hidden strokes', async () => {
   const doc = blank('Inspector properties')
   doc.schemaVersion = 38
