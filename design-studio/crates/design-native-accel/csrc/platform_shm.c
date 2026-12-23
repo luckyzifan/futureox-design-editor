@@ -200,6 +200,16 @@ size_t futureox_os_page_size(void) {
     return info.dwPageSize > 0 ? (size_t)info.dwPageSize : 4096u;
 }
 
+uint64_t futureox_host_available_memory_bytes(void) {
+    MEMORYSTATUSEX status;
+    memset(&status, 0, sizeof(status));
+    status.dwLength = sizeof(status);
+    if (!GlobalMemoryStatusEx(&status)) {
+        return 0;
+    }
+    return (uint64_t)status.ullAvailPhys;
+}
+
 static size_t futureox_windows_logical_core_count(void) {
     SYSTEM_INFO info;
     GetSystemInfo(&info);

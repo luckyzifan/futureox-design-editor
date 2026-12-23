@@ -210,8 +210,12 @@ export function sameResidentFrame(a: ResidentFrame | undefined, b: ResidentFrame
   }
   if (!sameNumberTuple4(a.backgroundLinear, b.backgroundLinear)) return false
   const qa = terminalQualityMessage(a.terminalQuality), qb = terminalQualityMessage(b.terminalQuality)
-  if (qa !== qb && (!qa || !qb || qa.qualitySequence !== qb.qualitySequence ||
-      qa.qualityRevision !== qb.qualityRevision || qa.pageToken !== qb.pageToken)) return false
+  if (qa?.qualitySequence !== qb?.qualitySequence ||
+      qa?.qualityRevision !== qb?.qualityRevision ||
+      qa?.pageToken !== qb?.pageToken ||
+      qa?.documentRevision !== qb?.documentRevision ||
+      qa?.generation !== qb?.generation ||
+      qa?.fillGeneration !== qb?.fillGeneration) return false
   if (!sameNumberTuple4(opaqueByteClear(a.pageBackground), opaqueByteClear(b.pageBackground))) return false
   if (!sameJsonField(a.input?.guides, b.input?.guides)) return false
   if (!sameJsonField(a.overlay, b.overlay)) return false

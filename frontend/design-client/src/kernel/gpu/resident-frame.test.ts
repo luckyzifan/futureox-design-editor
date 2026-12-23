@@ -208,4 +208,10 @@ test('sameResidentFrame matches residentFrameSignature across camera, items, can
   expect(sameResidentFrame(base, { ...base, diagnosticSequence: 42 })).toBe(true)
   expect(sameResidentFrame(base, cases[2]!)).toBe(true)
   expect(sameResidentFrame(base, cases[3]!)).toBe(false)
+  const quality = { qualitySequence: 1, qualityRevision: 2, pageToken: 3 }
+  const withQuality = { ...base, terminalQuality: quality }
+  expect(sameResidentFrame(withQuality, { ...withQuality, terminalQuality: { ...quality, documentRevision: 4 } })).toBe(false)
+  expect(sameResidentFrame(withQuality, { ...withQuality, terminalQuality: { ...quality, generation: 5 } })).toBe(false)
+  expect(sameResidentFrame(withQuality, { ...withQuality, terminalQuality: { ...quality, fillGeneration: 6 } })).toBe(false)
+  expect(sameResidentFrame(withQuality, { ...withQuality, terminalQuality: { ...quality } })).toBe(true)
 })

@@ -219,41 +219,60 @@ impl Projection {
 
     fn basis(&self, taps: &BoxLattice, band: std::ops::Range<usize>) -> Result<Vec<f64>, String> {
         let mut basis = Vec::with_capacity(self.output_count * band.len());
+        let step = self.step.abs();
         for index in 0..self.output_count {
             crate::render_cancellation::checkpoint()?;
             let center = self.origin + self.step * index as f64;
-            let step = self.step.abs();
+            if self.texels == 1 {
+                for _ in band.clone() {
+                    basis.push(1.);
+                }
+                continue;
+            }
+            if step == 0. {
+                let clamped = center.clamp(0., (self.texels - 1) as f64);
+                for texel in band.clone() {
+                    basis.push((1. - (clamped - texel as f64).abs()).clamp(0., 1.));
+                }
+                continue;
+            }
+            if band.is_empty() {
+                continue;
+            }
+            // Adjacent texels share the interval boundary before `at` and
+            // `at + 1`, so carry the inclusion-exclusion pair instead of
+            // querying the lattice three times per texel.
+            let boundary = |coordinate: f64| {
+                ((coordinate - center) / step)
+                    .ceil()
+                    .clamp(-taps.support as f64, (taps.support + 1) as f64)
+                    as i64
+            };
+            let first = band.start as f64;
+            let mut middle = taps.before(boundary(first));
+            let mut lo = if band.start == 0 {
+                middle
+            } else {
+                taps.before(boundary(first - 1.))
+            };
             for texel in band.clone() {
-                let weight = if self.texels == 1 {
-                    1.
-                } else if step == 0. {
-                    1. - (center.clamp(0., (self.texels - 1) as f64) - texel as f64).abs()
+                let at = texel as f64;
+                let last = texel + 1 == self.texels;
+                let left = if texel == 0 {
+                    middle[0]
                 } else {
-                    // A reflected image uses the same symmetric taps.
-                    let at = texel as f64;
-                    let boundary = |coordinate: f64| {
-                        ((coordinate - center) / step)
-                            .ceil()
-                            .clamp(-taps.support as f64, (taps.support + 1) as f64)
-                            as i64
-                    };
-                    let middle = taps.before(boundary(at));
-                    let last = texel + 1 == self.texels;
-                    let left = if texel == 0 {
-                        middle[0]
-                    } else {
-                        let lo = taps.before(boundary(at - 1.));
-                        (center - at + 1.) * (middle[0] - lo[0]) + step * (middle[1] - lo[1])
-                    };
-                    let right = if last {
-                        1. - middle[0]
-                    } else {
-                        let hi = taps.before(boundary(at + 1.));
-                        (at + 1. - center) * (hi[0] - middle[0]) - step * (hi[1] - middle[1])
-                    };
-                    left + right
+                    (center - at + 1.) * (middle[0] - lo[0]) + step * (middle[1] - lo[1])
                 };
-                basis.push(weight.clamp(0., 1.));
+                if last {
+                    let right = 1. - middle[0];
+                    basis.push((left + right).clamp(0., 1.));
+                    continue;
+                }
+                let hi = taps.before(boundary(at + 1.));
+                let right = (at + 1. - center) * (hi[0] - middle[0]) - step * (hi[1] - middle[1]);
+                basis.push((left + right).clamp(0., 1.));
+                lo = middle;
+                middle = hi;
             }
         }
         Ok(basis)
@@ -357,12 +376,38 @@ pub(crate) fn pixels(
     }
     let [w, h] = [x.output_count, y.output_count];
     let mut result = vec![[0.; 4]; w * h];
+    // The x projection does not depend on the y band; keep its weights across
+    // multiple y batches when the bounded cache is small enough.
+    const X_BASIS_CACHE_BYTES: usize = 4 * 1024 * 1024;
+    let cache_x = ys.len() > SOURCE_TEXEL_BATCH
+        && w.checked_mul(xs.len())
+            .and_then(|count| count.checked_mul(std::mem::size_of::<f64>()))
+            .is_some_and(|bytes| bytes <= X_BASIS_CACHE_BYTES);
+    let mut x_cache = Vec::new();
+    if cache_x {
+        let mut x_start = xs.start;
+        while x_start < xs.end {
+            let x_band = x_start..(x_start + SOURCE_TEXEL_BATCH).min(xs.end);
+            x_cache.push(x.basis(&taps, x_band)?);
+            x_start += SOURCE_TEXEL_BATCH;
+        }
+    }
     for y_start in ys.clone().step_by(SOURCE_TEXEL_BATCH) {
         let y_band = y_start..(y_start + SOURCE_TEXEL_BATCH).min(ys.end);
         let mut horizontal = vec![[0.; 4]; w * y_band.len()];
-        for x_start in xs.clone().step_by(SOURCE_TEXEL_BATCH) {
+        let mut x_start = xs.start;
+        let mut cached_index = 0;
+        while x_start < xs.end {
             let x_band = x_start..(x_start + SOURCE_TEXEL_BATCH).min(xs.end);
-            let weights = x.basis(&taps, x_band.clone())?;
+            let mut computed = Vec::new();
+            let weights: &[f64] = if cache_x {
+                let weights = &x_cache[cached_index];
+                cached_index += 1;
+                weights
+            } else {
+                computed = x.basis(&taps, x_band.clone())?;
+                &computed
+            };
             for (row, result_row) in y_band.clone().zip(horizontal.chunks_exact_mut(w)) {
                 crate::render_cancellation::checkpoint()?;
                 let base = ((row - top) * width + x_start - left) * 4;
@@ -383,6 +428,7 @@ pub(crate) fn pixels(
                     }
                 }
             }
+            x_start += SOURCE_TEXEL_BATCH;
         }
         let weights = y.basis(&taps, y_band.clone())?;
         for (row, weights) in result
@@ -633,5 +679,82 @@ mod tests {
         )
         .unwrap();
         assert!(actual.chunks_exact(4).all(|pixel| pixel == color));
+    }
+    #[test]
+    fn streamed_basis_matches_direct_reference_bit_for_bit() {
+        fn reference(
+            projection: &Projection,
+            taps: &BoxLattice,
+            band: std::ops::Range<usize>,
+        ) -> Vec<f64> {
+            let mut basis = Vec::new();
+            for index in 0..projection.output_count {
+                let center = projection.origin + projection.step * index as f64;
+                let step = projection.step.abs();
+                for texel in band.clone() {
+                    let weight = if projection.texels == 1 {
+                        1.
+                    } else if step == 0. {
+                        1. - (center.clamp(0., (projection.texels - 1) as f64) - texel as f64).abs()
+                    } else {
+                        let at = texel as f64;
+                        let boundary = |coordinate: f64| {
+                            ((coordinate - center) / step)
+                                .ceil()
+                                .clamp(-taps.support as f64, (taps.support + 1) as f64)
+                                as i64
+                        };
+                        let middle = taps.before(boundary(at));
+                        let last = texel + 1 == projection.texels;
+                        let left = if texel == 0 {
+                            middle[0]
+                        } else {
+                            let lo = taps.before(boundary(at - 1.));
+                            (center - at + 1.) * (middle[0] - lo[0])
+                                + step * (middle[1] - lo[1])
+                        };
+                        let right = if last {
+                            1. - middle[0]
+                        } else {
+                            let hi = taps.before(boundary(at + 1.));
+                            (at + 1. - center) * (hi[0] - middle[0])
+                                - step * (hi[1] - middle[1])
+                        };
+                        left + right
+                    };
+                    basis.push(weight.clamp(0., 1.));
+                }
+            }
+            basis
+        }
+        let taps = BoxLattice::new([2, 3, 4]);
+        for (origin, step, output_count, texels) in [
+            (-7.25, 1.37, 9, 13),
+            (3.5, -0.73, 7, 13),
+            (2.0, 0.0, 4, 9),
+            (1.0, 1.0, 3, 1),
+            (0.0, 4.0, 6, 13),
+        ] {
+            let projection = Projection {
+                origin,
+                step,
+                output_count,
+                texels,
+            };
+            for band in [
+                0..texels,
+                0..1,
+                texels.saturating_sub(1)..texels,
+                1..texels.min(5),
+                texels.min(2)..texels.min(9),
+            ] {
+                let expected = reference(&projection, &taps, band.clone());
+                let actual = projection.basis(&taps, band).unwrap();
+                assert_eq!(
+                    actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+                );
+            }
+        }
     }
 }

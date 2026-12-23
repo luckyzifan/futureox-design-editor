@@ -83,9 +83,7 @@ fn sample(input: &Surface, x: i32, y: i32, tap: Tap) -> Pixel {
         input.at(x, y + 1),
         input.at(x + 1, y + 1),
     ];
-    Pixel(std::array::from_fn(|channel| {
-        crate::sampling::bilinear(pixels.map(|p| p.0[channel]), tap.fx, tap.fy)
-    }))
+    crate::blend::sample_bilinear_texels(pixels, tap.fx, tap.fy)
 }
 
 impl MotionKernel {

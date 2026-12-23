@@ -32,23 +32,22 @@ unsafe extern "C" {
     ) -> i32;
     fn futureox_os_page_size() -> usize;
     fn futureox_host_perf_core_count() -> usize;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn futureox_host_available_memory_bytes() -> u64;
 }
 
-/// Reclaimable free + inactive physical memory on macOS via a direct Mach
-/// `host_statistics64` query. Matches `/usr/bin/vm_stat` accounting without
-/// spawning a subprocess at native process startup. Returns `None` when the
-/// kernel query fails or on other targets.
+/// Available physical memory from the platform OS query: Mach free + inactive
+/// bytes on macOS, or `GlobalMemoryStatusEx` available physical bytes on
+/// Windows. Returns `None` when the kernel query fails or on other targets.
 #[inline]
 pub fn host_available_memory_bytes() -> Option<u64> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
-        // SAFETY: Read-only Mach VM statistics query with no pointer arguments.
+        // SAFETY: Read-only OS memory statistics query with no pointer arguments.
         let bytes = unsafe { futureox_host_available_memory_bytes() };
         (bytes > 0).then_some(bytes)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         None
     }
@@ -195,8 +194,8 @@ mod tests {
 
     #[test]
     fn host_available_memory_matches_platform_support() {
-        if cfg!(target_os = "macos") {
-            let bytes = host_available_memory_bytes().expect("Mach VM statistics are readable");
+        if cfg!(any(target_os = "macos", windows)) {
+            let bytes = host_available_memory_bytes().expect("OS memory statistics are readable");
             assert!(bytes > 0);
         } else {
             assert_eq!(host_available_memory_bytes(), None);

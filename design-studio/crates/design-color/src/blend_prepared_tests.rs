@@ -192,3 +192,80 @@ fn byte_composite_and_interpolation_rows_keep_exact_offset_arithmetic() {
         assert_eq!(target.pixels.iter().map(|p|p.0.map(f32::to_bits)).collect::<Vec<_>>(),expected.pixels.iter().map(|p|p.0.map(f32::to_bits)).collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn finite_bilinear_helper_matches_per_channel_reference_bit_for_bit() {
+    fn next(state: &mut u32) -> u32 {
+        *state ^= *state << 13;
+        *state ^= *state >> 17;
+        *state ^= *state << 5;
+        *state
+    }
+    fn unit(state: &mut u32) -> f32 {
+        (next(state) >> 8) as f32 / 16_777_216.0
+    }
+    fn channel(state: &mut u32) -> f32 {
+        unit(state) * 4.0 - 1.5
+    }
+    let specials = [
+        0.0f32,
+        -0.0,
+        1.0,
+        -0.25,
+        1e-12,
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        0.999_999_94,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    let fractions = [
+        0.0f32,
+        1.0,
+        0.25,
+        0.5,
+        0.999_999_94,
+        -0.0,
+        -1e-20,
+        1.000_000_1,
+        f32::NAN,
+    ];
+    let mut state = 0x9E37_79B9u32;
+    for index in 0..4096usize {
+        let corners = std::array::from_fn(|c| {
+            if index % 7 == 0 {
+                Pixel([0; 4].map(|_| specials[next(&mut state) as usize % specials.len()]))
+            } else {
+                let _ = c;
+                Pixel([0; 4].map(|_| channel(&mut state)))
+            }
+        });
+        let (u, v) = if index % 5 == 0 {
+            (
+                fractions[next(&mut state) as usize % fractions.len()],
+                fractions[next(&mut state) as usize % fractions.len()],
+            )
+        } else {
+            (unit(&mut state), unit(&mut state))
+        };
+        let expected = Pixel(std::array::from_fn(|channel| {
+            crate::sampling::bilinear_finite(
+                corners.map(|pixel| pixel.0[channel]),
+                u,
+                v,
+            )
+        }));
+        let actual = super::sample_bilinear_finite_texels(corners, u, v);
+        assert_eq!(actual.0.map(f32::to_bits), expected.0.map(f32::to_bits));
+    }
+    // Corner and constant-color fast paths retain exact sign/zero bits.
+    let constant = [Pixel([-0.0, 0.0, 1.0, -0.5]); 4];
+    for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5)] {
+        let expected = Pixel(std::array::from_fn(|channel| {
+            crate::sampling::bilinear_finite(constant.map(|pixel| pixel.0[channel]), u, v)
+        }));
+        let actual = super::sample_bilinear_finite_texels(constant, u, v);
+        assert_eq!(actual.0.map(f32::to_bits), expected.0.map(f32::to_bits));
+    }
+}

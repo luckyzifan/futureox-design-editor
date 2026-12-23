@@ -1,4 +1,7 @@
 /** Bounded, newline-delimited UTF-8 framing. Does not implement an HTTP transport. */
+const RETAINED_FRAME_FLOOR = 64 * 1024
+const RETAINED_FRAME_LIMIT = 256 * 1024
+
 export class JsonLineReader {
   constructor({ onLine, onError, maxBytes = 8 * 1024 * 1024 }) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 256) throw new TypeError('Invalid frame limit')
@@ -55,7 +58,10 @@ export class JsonLineReader {
           try { line = this.decoder.decode(this.buffer.subarray(0, this.length)) }
           catch { this.onError(new Error('Message is not valid UTF-8'), 'parse') }
           this.length = 0
+          this.releaseOversizedBuffer()
           if (line !== undefined) this.onLine(line, frameBytes)
+        } else {
+          this.releaseOversizedBuffer()
         }
         this.discarding = false
       }
@@ -67,6 +73,12 @@ export class JsonLineReader {
     if (this.length) this.onError(new Error('Unterminated message at end of input'), 'parse')
     this.length = 0
     this.discarding = false
+    this.releaseOversizedBuffer()
+  }
+
+  releaseOversizedBuffer() {
+    if (this.buffer.length > RETAINED_FRAME_LIMIT)
+      this.buffer = Buffer.allocUnsafe(Math.min(RETAINED_FRAME_FLOOR, this.maxBytes))
   }
 }
 

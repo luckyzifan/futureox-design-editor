@@ -147,9 +147,9 @@ beforeEach(()=>{
   schedulers.add(this);trace('scheduler-fill',{tiles:tiles.length});return schedulerFill.call(this,tiles)
  })
  observedPresentations=[];resolutions=[]
- const resolvePresentation=ResidentPresentation.prototype.resolve
- vi.spyOn(ResidentPresentation.prototype,'resolve').mockImplementation(function(this:ResidentPresentation,actual){
-  const resolved=resolvePresentation.call(this,actual);resolutions.push({actual,resolved});return resolved
+ const claimPresentation=ResidentPresentation.prototype.claim
+ vi.spyOn(ResidentPresentation.prototype,'claim').mockImplementation(function(this:ResidentPresentation,actual){
+  const claimed=claimPresentation.call(this,actual);resolutions.push({actual,resolved:claimed?.frame});return claimed
  })
  overlayCalls=[]
  const originalOverlay=InteractionRenderer.prototype.capturedOverlay

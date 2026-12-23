@@ -32,7 +32,10 @@ const emptyNames = (): NameContext => ({
 })
 function recordNames(map: Map<string, string>, catalog: unknown) {
   if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) return
-  for (const [id, value] of Object.entries(catalog as Record<string, unknown>)) {
+  const entries = catalog as Record<string, unknown>
+  for (const id in entries) {
+    if (!Object.hasOwn(entries, id)) continue
+    const value = entries[id]
     if (!value || typeof value !== 'object') continue
     const name = (value as { name?: unknown }).name
     if (typeof name === 'string' && name.trim()) map.set(id, name.trim())
@@ -40,7 +43,9 @@ function recordNames(map: Map<string, string>, catalog: unknown) {
 }
 function collectNames(document: DesignDocument): NameContext {
   const names = emptyNames()
-  recordNames(names.pages, Object.fromEntries(document.pages.map(page => [page.id, { name: page.name }])))
+  for (const page of document.pages) {
+    if (typeof page.name === 'string' && page.name.trim()) names.pages.set(page.id, page.name.trim())
+  }
   recordNames(names.nodes, document.nodes)
   const system = document.designSystem
   if (system) {
@@ -305,6 +310,12 @@ function movedIds(oldParents: ParentIndex, newParents: ParentIndex): Set<string>
   for (const parentId of parentIds) {
     const oldChildren = oldParents.children.get(parentId) ?? [], newChildren = newParents.children.get(parentId) ?? []
     if (oldChildren.length === 0 || newChildren.length === 0) continue
+    if (oldChildren === newChildren) continue
+    if (oldChildren.length === newChildren.length) {
+      let sameOrder = true
+      for (let i = 0; i < oldChildren.length; i++) if (oldChildren[i] !== newChildren[i]) { sameOrder = false; break }
+      if (sameOrder) continue
+    }
     const stable = stabilizedIds(oldChildren, newChildren)
     for (const id of newChildren) {
       if (oldParents.parentIds.get(id) === parentId && newParents.parentIds.get(id) === parentId && !stable.has(id))

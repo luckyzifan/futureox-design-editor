@@ -95,12 +95,23 @@ export class ResidentPresentation {
     const suffix=id.slice(this.prefix.length+1),serial=Number(suffix)
     return /^[1-9]\d*$/.test(suffix)&&Number.isSafeInteger(serial)&&serial<this.acknowledged
   }
-  resolve(actual: ResidentAcknowledgement): PresentedFrame | undefined {
+  /** Claim a valid acknowledgement without retiring older contexts yet.
+   * Call `commit` only after every display-side acceptance gate passed. */
+  claim(actual: ResidentAcknowledgement): { serial: number; frame: PresentedFrame } | undefined {
     const record = actual.presentationId ? this.pending.get(actual.presentationId) : undefined
     if (!record || record.serial < this.acknowledged || !captureMatches(record.frame, actual)) return undefined
-    this.acknowledged = record.serial
-    for (const [id, value] of this.pending) if (value.serial < record.serial) this.pending.delete(id)
-    return capturedFrame(record.frame, actual)
+    return { serial: record.serial, frame: capturedFrame(record.frame, actual) }
+  }
+  commit(claim: { serial: number; frame: PresentedFrame }) {
+    if (claim.serial < this.acknowledged) return
+    this.acknowledged = claim.serial
+    for (const [id, value] of this.pending) if (value.serial < claim.serial) this.pending.delete(id)
+  }
+  resolve(actual: ResidentAcknowledgement): PresentedFrame | undefined {
+    const claim = this.claim(actual)
+    if (!claim) return undefined
+    this.commit(claim)
+    return claim.frame
   }
   /** Call immediately before posting a capture command. Messages to the same
    * worker are ordered, and the worker tags the copy before its first await.
