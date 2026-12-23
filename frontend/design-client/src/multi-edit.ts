@@ -1,6 +1,8 @@
 import type { Bounds, DesignDocument, DesignNode, Matrix } from './model'
 import type { Editor } from './engine'
 import { allParents, apply, around, bounds, boxPoints, inverse, multiply, scene, translate, worldMatrix } from './geometry'
+import { repeatAfterLocalTransform } from './repeat-transforms'
+import { flipAxisFromLocalDelta, mirrorAutoLayoutNode } from './figma-flip'
 import type { AlignCommand } from './align-engine'
 import { interfacePreference } from './interface-preference'
 import { uprightTransformPatches, type WorldTransformTarget } from './text-transform'
@@ -152,6 +154,10 @@ export function multiFrameLocalTransform(
             : '向左旋转 90°'
 
   const targets: WorldTransformTarget[] = []
+  const flips = new Map<string, import('./figma-flip').FlipAxis>()
+  const keepFramesUpright =
+    interfacePreference.getSnapshot().uiMode === 'figma' &&
+    (mode === 'flip-horizontal' || mode === 'flip-vertical')
   for (const id of ids) {
     const node = doc.nodes[id]
     if (!node || node.locked || node.instanceOrigin || node.kind === 'section') continue
@@ -176,17 +182,26 @@ export function multiFrameLocalTransform(
       worldOp = around({ x: cx, y: cy }, rot)
     }
     targets.push({ id, world: multiply(worldOp, wm) })
+    if (keepFramesUpright && node.kind === 'frame' && !node.instance && node.layout &&
+        (node.layout.mode === 'horizontal' || node.layout.mode === 'vertical')) {
+      const axis = flipAxisFromLocalDelta(multiply(inverse(wm), multiply(worldOp, wm)))
+      if (axis) flips.set(id, axis)
+    }
   }
   if (!targets.length) return false
-  const keepFramesUpright =
-    interfacePreference.getSnapshot().uiMode === 'figma' &&
-    (mode === 'flip-horizontal' || mode === 'flip-vertical')
   const patches = uprightTransformPatches(doc, targets, parents, { keepFramesUpright })
   const targetIds = Object.keys(patches)
-  if (!targetIds.length) return true
+  if (!targetIds.length && !flips.size) return true
   editor.change(label, (draft) => {
     for (const id of targetIds) {
-      if (draft.nodes[id]) draft.nodes[id].transform = patches[id]
+      const target = draft.nodes[id]
+      if (!target) continue
+      if (target.repeat) target.repeat = repeatAfterLocalTransform(target.transform, patches[id], target.repeat)
+      target.transform = patches[id]
+    }
+    for (const [id, axis] of flips) {
+      const target = draft.nodes[id]
+      if (target) mirrorAutoLayoutNode(target, axis, draft)
     }
   })
   return true

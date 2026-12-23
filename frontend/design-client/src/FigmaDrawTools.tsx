@@ -30,8 +30,8 @@ export function FigmaToolbeltMode({ mode, disabled, onChange }: {
     {modes.map(([value, label, Icon]) => (
       <button type="button" key={value} role="radio" aria-checked={mode === value} aria-label={label}
         data-testid={value === 'dev' ? 'dev-mode-toggle' : undefined}
-        aria-keyshortcuts={value === 'dev' ? 'Shift+D' : undefined}
-        data-tooltip={value === 'dev' ? label + ' (Shift+D)' : label}
+        aria-keyshortcuts={value === 'dev' ? 'Shift+D' : value === 'draw' ? 'Alt+Shift+D' : undefined}
+        data-tooltip={value === 'dev' ? label + ' (Shift+D)' : value === 'draw' ? label + ' (Alt+Shift+D)' : label}
         disabled={disabled} tabIndex={mode === value ? 0 : -1} onClick={() => onChange(value === 'motion' && mode === 'motion' ? 'design' : value)}>
         <Icon size={18} aria-hidden="true" />
       </button>

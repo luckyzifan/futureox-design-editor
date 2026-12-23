@@ -5,8 +5,8 @@ import { sketchBooleanCommands, sketchBooleanCommandIds } from './sketch-boolean
 
 export type ShortcutProfile = 'figma-like' | 'sketch-like'
 export type ShortcutPlatform = 'mac' | 'windows' | 'linux'
-export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'open-layer-find-replace' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list' | 'sketch-toggle-agents' | 'sketch-start-agent-session' | 'sketch-show-prototyping' | 'open-agent-entry' | 'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' | 'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'preview-actual-size' | 'figma-run-last-plugin'
-export type ShortcutContext = { profile: ShortcutProfile; platform: ShortcutPlatform; desktop?: boolean; uiMode?: UiMode; keyboardLayout?: FigmaKeyboardLayout; figmaDraw?: boolean; /** Figma vector edit: B paints vector regions instead of inserting code. */ vectorEdit?: boolean; /** FigJam/whiteboard context: S arms Sticky note instead of Slice. */ figjam?: boolean; profileExplicit?: boolean }
+export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'open-layer-find-replace' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list' | 'sketch-toggle-agents' | 'sketch-start-agent-session' | 'sketch-show-prototyping' | 'open-agent-entry' | 'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' | 'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'preview-actual-size' | 'figma-run-last-plugin' | 'toggle-dev-mode' | 'toggle-figma-draw'
+export type ShortcutContext = { profile: ShortcutProfile; platform: ShortcutPlatform; desktop?: boolean; uiMode?: UiMode; keyboardLayout?: FigmaKeyboardLayout; figmaDraw?: boolean; /** Figma Dev Mode read-only inspector: creative tool shortcuts are disabled. */ figmaDev?: boolean; /** Figma vector edit: B paints vector regions instead of inserting code. */ vectorEdit?: boolean; /** FigJam/whiteboard context: S arms Sticky note instead of Slice. */ figjam?: boolean; profileExplicit?: boolean }
 export type ShortcutBinding = { command: ShortcutAction; combo: string; repeat?: boolean; preserveFrameContents?: true; physicalCode?: string }
 export type ShortcutKey = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing' | 'defaultPrevented'> & { keyCode?: number; getModifierState?: (key: string) => boolean }
 export function shortcutProfileForUiMode(mode: UiMode): ShortcutProfile {
@@ -175,6 +175,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   const { profile, platform, desktop = false, uiMode } = layout
   // Design is the default Figma toolbelt. Draw is the documented exception that keeps B on the brush.
   const figmaDraw = layout.figmaDraw === true
+  const figmaDev = layout.figmaDev === true
+  const figmaMode = profile === 'figma-like' && (layout.profileExplicit || uiMode !== 'sketch')
   const keyboardLayout = context.keyboardLayout ?? (uiMode === 'figma' ? interfacePreference.getSnapshot().figmaKeyboardLayout : 'us-qwerty')
   const layoutSymbols = figmaLayoutSymbols(keyboardLayout, platform)
   // Sketch's hold-to-preview owns Backquote. Keep Toggle UI available
@@ -186,7 +188,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     ? preferences.sketchCommandBar : 'Mod+K'
   const overrideSignature = Object.entries(preferences.shortcutOverrides).sort(([a], [b]) => a.localeCompare(b))
     .map(([command, combo]) => `${command}=${combo}`).join(',')
-  const cacheKey = `${commandBar}:${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}:${layout.vectorEdit ? 'vector-edit' : 'design'}:${layout.figjam ? 'figjam' : 'design'}:${layout.profileExplicit ? 'explicit' : 'layout'}:${overrideSignature}`
+  const cacheKey = `${commandBar}:${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}:${figmaDev ? 'dev' : 'design'}:${layout.vectorEdit ? 'vector-edit' : 'design'}:${layout.figjam ? 'figjam' : 'design'}:${layout.profileExplicit ? 'explicit' : 'layout'}:${overrideSignature}`
   const cached = bindingCache.get(cacheKey)
   if (cached) return cached
   const tools = new Map<string, string | undefined>(TOOL_COMMANDS.filter(c => c.tool && c.shortcut).map(c => [c.id, c.shortcut]))
@@ -218,20 +220,36 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   // Figma Design: B selects Code (the code-block tool). The same account's Draw mode still uses B for the brush.
   // https://help.figma.com/hc/en-us/articles/44193259600535-Code-layers-in-Figma-Design
   // Inside vector edit B is the Paint bucket, matching Figma's vector toolbelt.
-  if (profile === 'figma-like' && (layout.profileExplicit || uiMode !== 'sketch') && layout.vectorEdit) {
+  if (figmaMode) {
+    // Standard Figma Design has no bare Q (Draw lasso), E (desktop Figma has
+    // no eraser chord), or Y (Dev Mode annotation) tools.
+    tools.delete('set-tool-vector-lasso')
+    tools.delete('set-tool-eraser')
+    tools.delete('set-tool-annotate')
+  }
+  if (figmaMode && layout.vectorEdit) {
     tools.delete('set-tool-brush')
     tools.delete('set-tool-code-block')
     tools.set('set-tool-paint-bucket', 'B')
-  } else if (profile === 'figma-like' && (layout.profileExplicit || uiMode !== 'sketch') && !figmaDraw) {
+  } else if (figmaMode && !figmaDraw) {
     tools.delete('set-tool-brush')
     tools.set('set-tool-code-block', 'B')
   }
-  if (profile === 'figma-like' && (layout.profileExplicit || uiMode !== 'sketch') && figmaDraw) {
+  if (figmaMode && figmaDraw) {
     tools.set('set-tool-shape-builder', 'M')
     tools.set('set-tool-vector-lasso', 'Q')
+    tools.set('set-tool-eraser', 'E')
     // Figma Draw's Width tool edits a variable-width stroke profile on
     // the canvas. It stays out of the Design layout, which has no such tool.
     tools.set('set-tool-width', 'Shift+W')
+  }
+  if (figmaMode && figmaDev) {
+    tools.set('set-tool-annotate', 'Y')
+    for (const command of [...tools.keys()]) {
+      if (!['set-tool-default', 'set-tool-hand', 'set-tool-zoom', 'set-tool-comments', 'set-tool-annotate'].includes(command)) {
+        tools.delete(command)
+      }
+    }
   }
   // Figma keeps S = Slice in Design. Only the explicit FigJam/whiteboard
   // context (a board tool armed or a board layer selected) remaps S to the
@@ -396,6 +414,12 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     }
   } else {
     if (platform === 'mac') bindings.unshift({ command: 'toggle-outlines', combo: 'Mod+Shift+O' })
+    if (uiMode !== 'sketch' && (profile === 'figma-like' || uiMode === 'figma')) {
+      bindings.push(
+        { command: 'toggle-dev-mode', combo: 'Shift+D', physicalCode: 'KeyD' },
+        { command: 'toggle-figma-draw', combo: 'Alt+Shift+D', physicalCode: 'KeyD' },
+      )
+    }
     bindings.push(
       { command: 'open-agent-entry', combo: 'Mod+Enter' },
       { command: 'auto-layout', combo: 'Shift+A' }, { command: 'remove-auto-layout', combo: 'Alt+Shift+A' },
@@ -471,22 +495,19 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     bindings.unshift({ command: 'bring-to-front', combo: ']' }, { command: 'send-to-back', combo: '[' })
     if (desktop) bindings.push({ command: 'zoom-100', combo: 'Mod+0' })
   }
-  // Actual macOS Figma dimension chords share the existing resize commands.
-  // Keep Sketch's established non-Mac mapping; no new Figma non-Mac mapping is
-  // inferred from the observed macOS keyboard behavior.
-  if (profile === 'sketch-like' || platform === 'mac') {
-    for (const [key, dimension, direction] of [['ArrowRight', 'width', 'increase'], ['ArrowLeft', 'width', 'decrease'], ['ArrowDown', 'height', 'increase'], ['ArrowUp', 'height', 'decrease']] as const) {
-      const command = `resize-${dimension}-${direction}` as const
-      bindings.push({ command, combo: `Mod+${key}`, repeat: true },
-        { command: `resize-${dimension}-${direction}-large`, combo: `Mod+Shift+${key}`, repeat: true })
-      // Mac Sketch Option keeps contents fixed while resizing. Shift uses
-      // the large increment for a container.
-      if (profile === 'sketch-like' && platform === 'mac') {
-        bindings.push(
-          { command, combo: `Mod+Alt+${key}`, repeat: true, preserveFrameContents: true },
-          { command: `resize-${dimension}-${direction}-large`, combo: `Mod+Shift+Alt+${key}`, repeat: true, preserveFrameContents: true },
-        )
-      }
+  // Figma desktop and Sketch both expose Mod+Arrow dimension nudges on every
+  // platform (Ctrl+Arrow / Ctrl+Shift+Arrow on Windows and Linux).
+  for (const [key, dimension, direction] of [['ArrowRight', 'width', 'increase'], ['ArrowLeft', 'width', 'decrease'], ['ArrowDown', 'height', 'increase'], ['ArrowUp', 'height', 'decrease']] as const) {
+    const command = `resize-${dimension}-${direction}` as const
+    bindings.push({ command, combo: `Mod+${key}`, repeat: true },
+      { command: `resize-${dimension}-${direction}-large`, combo: `Mod+Shift+${key}`, repeat: true })
+    // Mac Sketch Option keeps contents fixed while resizing. Shift uses
+    // the large increment for a container.
+    if (profile === 'sketch-like' && platform === 'mac') {
+      bindings.push(
+        { command, combo: `Mod+Alt+${key}`, repeat: true, preserveFrameContents: true },
+        { command: `resize-${dimension}-${direction}-large`, combo: `Mod+Shift+Alt+${key}`, repeat: true, preserveFrameContents: true },
+      )
     }
   }
   if (desktop) bindings.push({ command: 'ungroup', combo: 'Mod+Backspace' }, { command: 'ungroup', combo: 'Mod+Delete' })
@@ -512,7 +533,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   if (profile === 'figma-like' && platform === 'mac')
     bindings.push({ command: 'flatten', combo: 'Alt+Shift+F', physicalCode: 'KeyF' })
   for (const [command, combo] of tools) if (combo) bindings.push({ command: command as EditorCommand, combo })
-  bindings.push({ command: 'set-tool-frame', combo: 'A' })
+  if (!(figmaMode && figmaDev)) bindings.push({ command: 'set-tool-frame', combo: 'A' })
   if (profile === 'sketch-like' && uiMode !== 'figma') bindings.push({ command: 'set-tool-hotspot', combo: 'W' })
   if (profile === 'sketch-like' && !uiMode) bindings.push({ command: 'open-sketch-components', combo: 'C' })
   if (profile === 'figma-like') bindings.push(
@@ -534,8 +555,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     bindings.push({ command: 'open-layer-find', combo: 'Mod+F' })
     bindings.push({ command: 'open-layer-find-replace', combo: 'Alt+Mod+F', physicalCode: 'KeyF' })
   }
-  if (profile === 'figma-like' && platform === 'mac') bindings.push({ command: 'set-tool-eyedropper', combo: 'Ctrl+C' })
-  if (profile === 'figma-like') bindings.push({ command: 'set-tool-pencil', combo: 'Alt+P' })
+  if (profile === 'figma-like' && platform === 'mac' && !figmaDev) bindings.push({ command: 'set-tool-eyedropper', combo: 'Ctrl+C' })
+  if (profile === 'figma-like' && !figmaDev) bindings.push({ command: 'set-tool-pencil', combo: 'Alt+P' })
   // Figma's layout table uses comma/period for Generic and ß/´ for German.
   // Underline is documented separately and uses the same letter in both.
   if (profile === 'figma-like') {

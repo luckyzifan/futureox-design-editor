@@ -3,6 +3,8 @@ import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canva
 import type {Editor,Tool} from './engine'
 import type {DesignDocument} from './model'
 import { clearSketchShapePreset } from './sketch-shape-tool-presets'
+import { interfacePreference } from './interface-preference'
+import { figmaDevMode } from './figma-dev-mode'
 import {desktopBridge} from './desktop'
 import {commitPendingEdits} from './pending-edits'
 import {resourceLimits} from './resource-budget'
@@ -35,6 +37,7 @@ export async function activateTool(editor:Editor,tool:Tool){
  const action=beginEditorAction(editor,CanvasAction.tool,ActionSource.unknown)
  try {
  if(owners.has(editor))cancelToolActivation(editor)
+ if((editor.readOnly || (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode())) && !['select','hand','zoom','comments','annotate'].includes(tool)){action.result(ActionOutcome.blocked,ActionReason.wrongOwner);return}
  if(!editor.settleOwnedPropertyPreview('tool')||editor.interactionActive||editor.state.busy||!commitPendingEdits(editor)){action.result(ActionOutcome.blocked,editor.state.busy?ActionReason.busy:ActionReason.wrongOwner);return}
  // Any tool activation retires an armed shape-menu preset; arming sets it
  // again after this activation succeeds.

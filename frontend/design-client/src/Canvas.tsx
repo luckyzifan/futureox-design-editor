@@ -55,7 +55,7 @@ import { sketchComponentAction } from './sketch-variants'
 import { frameTitleShown, visibleTitleEntries } from './page-frame-chrome'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { editableInstancePath } from './sketch-instance-path'
-import { figmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
+import { figmaDevMode, useFigmaDevMode } from './figma-dev-mode'
 import { figmaDrawMode } from './figma-toolbelt'
 import { recordCanvasGrid } from './kernel/grid-measurements'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome, ActionReason, modifierBits, type ActionReasonCode, type ActionOutcomeCode } from './canvas-action-diagnostics'
@@ -419,9 +419,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     : undefined
   const zoomFocusCanvas = view.zoom >= 32 && state.doc.rasterProfile === 'analytic' &&
     !state.doc.colorManagement && !!focusEffect?.visible && (focusEffect.zoomBlur?.amount || 0) > 0
+  const rotationDomFallbackActive = drag.current?.kind === 'rotate' && !gestureFollow.current
   const residentWebgpuEditSync = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
     renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
-    presentationScopeMatches && presented.computeBackend === 'webgpu'
+    presentationScopeMatches && presented.computeBackend === 'webgpu' && !rotationDomFallbackActive
   const progressiveBlurCanvas = renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
     presentationScopeMatches && presented.computeBackend === 'webgpu' && state.doc.rasterProfile === 'analytic' &&
     !state.doc.colorManagement && !!focusEffect?.visible && !!focusEffect.gradientBlur?.sketch && focusEffect.kind === 'background-blur'
@@ -985,22 +986,25 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if ((event.kind === 'undo' || event.kind === 'redo') && gestureFollow.current && isGroupDragLayer(gestureFollow.current))
       dropGestureFollow()
   }), [editor])
+  const canvasUiMode = useRef(uiMode)
   useLayoutEffect(() => {
     const previous = drag.current
-    if (previous && (previous.session !== editor.sessionGeneration || previous.page !== state.page)) {
-      // The replacement document owns its own transaction. Retire only the
-      // obsolete pointer/preview owner, never cancel the new editor state.
+    const layoutChanged = canvasUiMode.current !== uiMode
+    canvasUiMode.current = uiMode
+    if (previous && (previous.session !== editor.sessionGeneration || previous.page !== state.page || layoutChanged)) {
+      // The replacement document/layout owns its own transaction. Retire only
+      // the obsolete pointer/preview owner, never cancel a newer editor state.
       // Cancel the old gesture only if the document session still owns it.
       if (previous.session === editor.sessionGeneration) editor.cancel()
       cancelQueuedMove(); if (previous.gestureCursor && host.current?.style) host.current.style.cursor = ''
-      finishDragTrace(previous, ActionOutcome.cancelled, ActionReason.staleSession)
-      drag.current = null; pendingBoardMove.current = null
+      finishDragTrace(previous, ActionOutcome.cancelled, layoutChanged ? ActionReason.none : ActionReason.staleSession)
+      drag.current = null; pendingBoardMove.current = null; pendingSourceDrag.current = null
       setActiveTransformKind(null); setShapePreview(null); setHeldCreation(null)
       dropGestureFollow(); restoreGpuOverlays(); retainedMove.current?.restore(); setPanning(false); setRubber(null); clearMoveGuides()
       if (host.current?.hasPointerCapture(previous.pointerId)) host.current.releasePointerCapture(previous.pointerId)
     }
     return () => { cancelQueuedMove(); clearMouseCaptureRecovery() }
-  }, [editor, editor.sessionGeneration, state.page])
+  }, [editor, editor.sessionGeneration, state.page, uiMode])
   const queuePointerMove = (event: React.PointerEvent) => actionTrace.cpu.run(CpuStage.pointerQueue, () => queuePointerMoveImpl(event), drag.current?.actionToken)
   const queuePointerMoveImpl = (event: React.PointerEvent) => {
     // The two finger camera is frame-exact: it must not be deferred behind
@@ -2686,13 +2690,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       if (shortcutTargetOwnsKeyboard(e.target)) { nudge.finish(); return }
-      if (interfacePreference.getSnapshot().uiMode === 'figma' && e.code === 'KeyD' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.repeat) {
-        if (drag.current || pencil.current || penRef.current || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
-        e.preventDefault()
-        if (!figmaDevMode()) cancelComponentPlacement(editor)
-        setFigmaDevMode(!figmaDevMode())
-        return
-      }
       if ((e.key === ' ' || e.code === 'Space') && !e.repeat && !e.metaKey && !e.ctrlKey && !e.shiftKey && cursorPoint.current) {
         const readout = measureReadoutRef.current
         const text = readoutAtPoint(readout.lines, readout.pills, cursorPoint.current, readout.zoom, undefined, devUnitPreference.getSnapshot())
@@ -2723,7 +2720,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (nudge.active && !arrows.includes(e.key) && !['Shift', 'Alt', 'Control', 'Meta'].includes(e.key)) nudge.finish()
       if(e.key==='Escape')cancelToolActivation(editor)
       const mode = interfacePreference.getSnapshot().uiMode
-      const shortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: mode, figmaDraw: mode === 'figma' && figmaDrawMode(), profileExplicit: isShortcutProfileExplicit() }
+      const shortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: mode, figmaDraw: mode === 'figma' && figmaDrawMode(), figmaDev: mode === 'figma' && figmaDevMode(), profileExplicit: isShortcutProfileExplicit() }
       if (e.key === 'Escape' && rotationShortcut.current && !drag.current) {
         e.preventDefault()
         setRotationShortcut(false)
@@ -3046,7 +3043,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         restoreCancelledMarqueeSelection(cancelledDraft)
         return
       }
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault()
         if (shortcut?.command === 'edit-selection' || shortcut?.command === 'edit-parent-component') {
           if (!e.repeat) void dispatchEditorCommand(editor, shortcut.command)
@@ -4334,11 +4331,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // absolute 15° grid, not to a relative delta from zero.
       const rotation = selectionRotation(center, d.start, p, d.initialRotation ?? 0, e.shiftKey && !snapLocal)
       let matrix = rotation.matrix
-      if (snapLocal) matrix = snapLocalClockwise(parent, worldStart, matrix, center)
+      if (snapLocal) matrix = snapLocalClockwise(parent, worldStart, matrix, center, single)
       const samples = d.ids.flatMap(id => {
         const owner = d.parentMatrices?.[id], base = d.matrices[id]
         if (!owner || !base) return []
-        const local = localClockwiseAfter(owner, base, matrix)
+        const local = localClockwiseAfter(owner, base, matrix, id)
         return local === null ? [] : [local]
       })
       const cwDegrees = samples.length === d.ids.length && samples.every(value => Math.abs(value - samples[0]) < 1e-4)
@@ -5725,8 +5722,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       if(d.kind==='move'||d.kind==='rotate')gpuMove.current?.releaseInput?.(d.kind)
       const releaseWorld = screenToWorld(d.view, release)
+      const deepSelect = !d.moveFromAnywhere && deepSelectChord(e, shortcutPlatform())
       const notice = d.kind === 'move' ? editor.finishCanvasMove(d.movePlacementPoint ?? releaseWorld,
-        !d.moveFromAnywhere && deepSelectChord(e, shortcutPlatform()), shortcutPlatform() === 'mac' && e.ctrlKey, space.current,
+        deepSelect, deepSelect, space.current,
         uiMode === 'figma') : undefined
       const commitResult = editor.commit()
       committedPointerEdit = commitResult?.status === 'committed'

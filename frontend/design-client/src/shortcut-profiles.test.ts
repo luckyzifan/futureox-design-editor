@@ -109,7 +109,7 @@ describe('bounded keyboard presets', () => {
   test.each(contexts)('$profile $platform desktop=$desktop has unique chords and existing commands only', context => {
     const bindings = shortcutBindings(context)
     expect(new Set(bindings.map(binding => binding.combo)).size).toBe(bindings.length)
-    for (const binding of bindings) expect([...editorCommands, 'opacity-digit', 'toggle-lock', 'toggle-visibility', 'open-command-search', 'open-quick-insert', 'open-sketch-components', 'open-layer-find', 'open-layer-find-replace', 'toggle-layout-guides', 'toggle-pixel-grid', 'toggle-pixel-snapping', 'select-parent', 'open-shortcut-reference', 'toggle-ui', 'minimize-ui', 'keyboard-box-select', 'decrease-font-size', 'increase-font-size', 'decrease-font-weight', 'increase-font-weight', 'decrease-letter-spacing', 'increase-letter-spacing', 'decrease-line-height', 'increase-line-height', 'toggle-text-underline', 'text-bullet-list', 'text-numbered-list', 'open-agent-entry', 'show-layers-panel', 'show-assets-panel', 'show-libraries-panel', 'show-design-panel', 'show-prototype-panel', 'show-inspect-panel', 'interface-scale-in', 'interface-scale-out', 'interface-scale-reset', 'preview-actual-size', 'figma-run-last-plugin']).toContain(binding.command)
+    for (const binding of bindings) expect([...editorCommands, 'opacity-digit', 'toggle-lock', 'toggle-visibility', 'open-command-search', 'open-quick-insert', 'open-sketch-components', 'open-layer-find', 'open-layer-find-replace', 'toggle-layout-guides', 'toggle-pixel-grid', 'toggle-pixel-snapping', 'select-parent', 'open-shortcut-reference', 'toggle-ui', 'minimize-ui', 'keyboard-box-select', 'decrease-font-size', 'increase-font-size', 'decrease-font-weight', 'increase-font-weight', 'decrease-letter-spacing', 'increase-letter-spacing', 'decrease-line-height', 'increase-line-height', 'toggle-text-underline', 'text-bullet-list', 'text-numbered-list', 'open-agent-entry', 'show-layers-panel', 'show-assets-panel', 'show-libraries-panel', 'show-design-panel', 'show-prototype-panel', 'show-inspect-panel', 'interface-scale-in', 'interface-scale-out', 'interface-scale-reset', 'preview-actual-size', 'figma-run-last-plugin', 'toggle-dev-mode', 'toggle-figma-draw']).toContain(binding.command)
     const layoutGuides = bindings.filter(binding => binding.command === 'toggle-layout-guides').map(binding => binding.combo)
     expect(layoutGuides).toEqual(context.profile === 'figma-like' ? ['Shift+G'] : context.platform === 'mac' ? ['Ctrl+L'] : [])
     const search = bindings.filter(binding => binding.command === 'open-command-search').map(binding => binding.combo).sort()
@@ -140,9 +140,12 @@ describe('bounded keyboard presets', () => {
   test('profile switches alter V/P/E/N without changing the document', async () => {
     const { editor } = fixture(), before = editor.state.doc
     const context: ShortcutContext = { profile: 'figma-like', platform: 'windows' }
-    for (const [letter, expected] of [['v', 'select'], ['p', 'pen'], ['e', 'eraser'], ['c', 'comments']]) {
+    for (const [letter, expected] of [['v', 'select'], ['p', 'pen']]) {
       await dispatchEditorShortcut(editor, key(letter), context); expect(editor.state.tool).toBe(expected)
     }
+    // Standard Figma Design no longer leaks bare E to the Sketch/utility eraser.
+    await dispatchEditorShortcut(editor, key('e'), context); expect(editor.state.tool).toBe('pen')
+    await dispatchEditorShortcut(editor, key('c'), context); expect(editor.state.tool).toBe('comments')
     context.profile = 'sketch-like'
     for (const [letter, expected] of [['v', 'pen'], ['p', 'pencil'], ['e', 'slice'], ['n', 'comments']]) {
       await dispatchEditorShortcut(editor, key(letter), context); expect(editor.state.tool).toBe(expected)
@@ -154,7 +157,7 @@ describe('bounded keyboard presets', () => {
     expect(resolveShortcut(key('c', { code: 'KeyC', ctrlKey: true }), { profile: 'figma-like', platform: 'mac' })?.command).toBe('set-tool-eyedropper')
     expect(resolveShortcut(key('c', { code: 'KeyC', ctrlKey: true }), { profile: 'figma-like', platform: 'linux' })?.command).toBe('copy')
     expect(resolveShortcut(key('E', { code: 'KeyE', shiftKey: true }), { profile: 'figma-like', platform: 'mac', desktop: true })?.command).toBe('eraser-or-prototype')
-    expect(shortcutLabel('set-tool-eraser', { profile: 'figma-like', platform: 'mac', desktop: true })).toBe('E')
+    expect(shortcutLabel('set-tool-eraser', { profile: 'figma-like', platform: 'mac', desktop: true })).toBeUndefined()
     expect(shortcutLabel('bring-to-front', { ...context, profile: 'figma-like' })).toBe(']')
   })
   test('Figma Design uses B for the code tool and Draw keeps the brush', async () => {
@@ -289,7 +292,8 @@ describe('bounded keyboard presets', () => {
     expect(resolveShortcut(key('π', { code: 'KeyP', altKey: true }), context)?.command).toBe('set-tool-pencil')
     expect(resolveShortcut(key('“', { code: 'BracketLeft', metaKey: true, altKey: true }), context)?.command).toBe('send-to-back')
     expect(resolveShortcut(key('‘', { code: 'BracketRight', metaKey: true, altKey: true }), context)?.command).toBe('bring-to-front')
-    expect(resolveShortcut(key('q', { code: 'KeyA' }), context)?.command).toBe('set-tool-vector-lasso')
+    expect(resolveShortcut(key('q', { code: 'KeyA' }), context)).toBeNull()
+    expect(resolveShortcut(key('q', { code: 'KeyQ' }), { ...context, uiMode: 'figma', figmaDraw: true })?.command).toBe('set-tool-vector-lasso')
     expect(resolveShortcut(key('q', { code: 'KeyG', metaKey: true, altKey: true }), context)).toBeNull()
     expect(resolveShortcut(key('©', { code: 'KeyA', metaKey: true, altKey: true }), context)).toBeNull()
     expect(resolveShortcut(key('Ω', { code: 'KeyG', metaKey: true, altKey: true }), context)).toBeNull()

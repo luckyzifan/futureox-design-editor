@@ -718,11 +718,10 @@ describe('#2777 Click Popovers 1:1 Parity & Zero Native <input type="color">', (
     expect(addEffectTrigger).not.toBeNull()
     await act(async () => addEffectTrigger.click())
     const effectItems = [...document.querySelectorAll<HTMLButtonElement>('.figma-effects-menu [role="menuitem"]')]
-    expect(effectItems.map(item => item.dataset.effectKind)).toContain('fade')
-    const fadeItem = effectItems.find(item => item.dataset.effectKind === 'fade')!
-    expect(fadeItem.textContent).toBe('Fade')
-    await act(async () => fadeItem.click())
-    expect(editor.state.doc.nodes[r.id].sketchFade).toBeDefined()
+    // Sketch-only Fade (unreachable canvas handles) is not offered in Figma.
+    expect(effectItems.map(item => item.dataset.effectKind)).not.toContain('fade')
+    expect(editor.state.doc.nodes[r.id].sketchFade).toBeUndefined()
+    await act(async () => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
     expect(document.querySelector('.figma-effects-menu')).toBeNull()
   })
 

@@ -431,9 +431,13 @@ const FIGMA_DRAW_ONLY_TOOL_COMMANDS: ReadonlySet<EditorCommand> = new Set([
   'set-tool-cut', 'set-tool-offset-path', 'set-tool-text-path',
   'set-tool-vector-lasso', 'set-tool-multiselect',
 ])
+const FIGMA_DEV_TOOL_COMMANDS: ReadonlySet<string> = new Set([
+  'set-tool-default', 'set-tool-hand', 'set-tool-zoom', 'set-tool-comments', 'set-tool-annotate',
+])
 
-function supportsCatalogCommand(command: EditorCommand, mode: UiMode, profile: ShortcutContext['profile'], figmaDraw = false) {
+function supportsCatalogCommand(command: EditorCommand, mode: UiMode, profile: ShortcutContext['profile'], figmaDraw = false, figmaDev = false) {
   if (command.startsWith('set-tool-')) {
+    if (mode === 'figma' && figmaDev && !FIGMA_DEV_TOOL_COMMANDS.has(command)) return false
     const tool = toolForCommand(command) as Tool | null
     // The rounded-rectangle arm is a Sketch Insert preset; Figma's rectangle
     // tool carries its corner radius in the inspector.
@@ -1122,7 +1126,7 @@ export function commandSearchEntries(
     entries.push({ ...entry, ...state, order: entries.length })
   }
   for (const spec of catalog) {
-    if (!supportsCatalogCommand(spec.command, mode, layoutContext.profile, layoutContext.figmaDraw === true)) continue
+    if (!supportsCatalogCommand(spec.command, mode, layoutContext.profile, layoutContext.figmaDraw === true, layoutContext.figmaDev === true)) continue
     const presented = forms(spec, locale, mode, multiple, lockedParent)
     if (spec.command==='sketch-auto-link-right' && mode==='sketch') {
       presented.label=autoLinkLabel(locale)
@@ -1145,7 +1149,7 @@ export function commandSearchEntries(
   const otherLocale: InterfaceLocale = locale === 'en' ? 'zh-CN' : 'en'
   for (const item of localizedToolCommands(otherLocale, mode)) if (!otherTools.has(item.id)) otherTools.set(item.id, item)
   for (const tool of tools) {
-    if (seen.has(tool.id) || !supportsCatalogCommand(tool.id as EditorCommand, mode, layoutContext.profile, layoutContext.figmaDraw === true)) continue
+    if (seen.has(tool.id) || !supportsCatalogCommand(tool.id as EditorCommand, mode, layoutContext.profile, layoutContext.figmaDraw === true, layoutContext.figmaDev === true)) continue
     seen.add(tool.id)
     const other = otherTools.get(tool.id)?.label
     const aliases = other && other !== tool.label ? [other] : []
@@ -1788,7 +1792,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     const command = entry.action.command
     const { uiMode, locale } = interfacePreference.getSnapshot()
     const layout = shortcutContextForLayout({ ...context, uiMode })
-    if (!supportsCatalogCommand(command, uiMode, layout.profile, layout.figmaDraw === true)) return
+    if (!supportsCatalogCommand(command, uiMode, layout.profile, layout.figmaDraw === true, layout.figmaDev === true)) return
     const menuItem = canvasMenuItems(editor, layout).find(item => item.command === command)
     if (availability(editor, entry.action, layout, locale, menuItem?.disabled).disabled) return
     // Shell chrome commands are owned by the mounted App, not the document.

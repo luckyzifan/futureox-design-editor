@@ -9,6 +9,7 @@ import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type Sh
 import { closeShortcutReference, shortcutReferenceOpen, shortcutUseKey, subscribeShortcutReference, subscribeUsedShortcuts, usedShortcutSnapshot } from './shortcut-reference-session'
 import { localizedToolCommands } from './tool-registry'
 import { useFigmaDrawMode } from './figma-toolbelt'
+import { useFigmaDevMode } from './figma-dev-mode'
 
 const allTabs = ['tools', 'edit', 'view', 'file', 'layout'] as const
 type Tab = typeof allTabs[number]
@@ -83,6 +84,8 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'toggle-pixel-preview': ['像素预览', 'Pixel preview'],
   'toggle-pixel-snapping': ['吸附到像素网格', 'Snap to pixel grid'],
   'toggle-outlines': ['显示轮廓', 'Show outlines'],
+  'toggle-dev-mode': ['切换开发模式', 'Toggle Dev Mode'],
+  'toggle-figma-draw': ['切换 Figma Draw 模式', 'Toggle Figma Draw mode'],
   'toggle-rulers': ['显示或隐藏标尺', 'Toggle rulers'],
   'toggle-grid': ['显示或隐藏网格', 'Toggle grid'],
   'toggle-overview': ['显示或隐藏小地图', 'Toggle minimap'],
@@ -277,6 +280,7 @@ function ShortcutDock() {
   const profileMode = useShortcutProfileMode()
   const profile = useShortcutProfile()
   const figmaDraw = useFigmaDrawMode()
+  const figmaDev = useFigmaDevMode()
   const used = useSyncExternalStore(subscribeUsedShortcuts, usedShortcutSnapshot)
   const visibleTabs: readonly Tab[] = uiMode === 'sketch' ? ['tools', 'edit', 'view', 'file'] : allTabs
   const [tab, setTab] = useState<Tab>('tools')
@@ -314,7 +318,7 @@ function ShortcutDock() {
   }, [locale, uiMode])
   const bindings = shortcutBindings({ profile, uiMode, platform,
     desktop: !!desktopBridge(), keyboardLayout: figmaKeyboardLayout, figmaDraw: uiMode === 'figma' && figmaDraw,
-    profileExplicit: profileMode !== 'follow-layout' })
+    figmaDev: uiMode === 'figma' && figmaDev, profileExplicit: profileMode !== 'follow-layout' })
   const extraRows = useMemo(() => extraRowsFor(uiMode, platform), [uiMode, platform])
   const extraTitle = new Map(visibleTabs.flatMap(value =>
     value === 'layout' ? [] : (extraRows[value] ?? []).map(row => [row.command, en ? row.en : row.zh] as const)))
