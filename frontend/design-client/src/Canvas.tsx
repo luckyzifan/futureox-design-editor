@@ -2060,7 +2060,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     domEditPreviewActive ||
     liveRotationChrome ||
     (!!gestureFollow.current && !gestureFollow.current.holding)
-  const chromeDocument = !domPreviewShowsLiveDoc && shownPixelDocument !== null && shownPixelDocument !== state.doc &&
+  // A slow CPU reference frame can describe an earlier revision after a command
+  // or undo. Unless an interaction holds that legacy chrome, selection bounds
+  // and the size label must follow the live authored document immediately.
+  const staleCpuCommitFrame = presented?.computeBackend === 'cpu' && shownPixelDocument !== null && shownPixelDocument !== state.doc &&
+    !ownedDrag && !editor.interactionActive && !fallbackMove.current && !heldGpuRelease.current && !gestureFollow.current
+  const chromeDocument = !domPreviewShowsLiveDoc && !staleCpuCommitFrame && shownPixelDocument !== null && shownPixelDocument !== state.doc &&
     shownPixelDocument.pages.some(page => page.id === state.page) &&
     selectionFeedback.ids.every(id => !!shownPixelDocument.nodes[id])
     ? shownPixelDocument
