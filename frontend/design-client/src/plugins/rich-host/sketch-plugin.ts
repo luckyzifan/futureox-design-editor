@@ -11,6 +11,7 @@ import { SKETCH_BUFFER_SHIM } from './sketch-buffer'
 import { SKETCH_QUERYSTRING_SHIM } from './sketch-querystring'
 import { SKETCH_BLENDING_SOURCE } from './sketch-style-blending'
 import { SKETCH_STYLE_SOURCE } from './sketch-style-runtime'
+import { SKETCH_SWATCH_SOURCE } from './sketch-swatch-runtime'
 import { SKETCH_FIND_SOURCE } from './sketch-find'
 import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
 import { SKETCH_COCOA_DIALOG_SHIM } from './sketch-cocoa-dialog'
@@ -692,8 +693,11 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
         }),
       }
     }
-    const c = parseSketchColor(item.color || '#000000ff')
-    return { type: 'SOLID', visible: enabled, opacity: c.a, color: { r: c.r, g: c.g, b: c.b } }
+    const swatchId = sketchFillSwatchId(item)
+    const c = parseSketchColor(sketchFillColorInput(item))
+    const solid = { type: 'SOLID', visible: enabled, opacity: c.a, color: { r: c.r, g: c.g, b: c.b } }
+    if (swatchId) solid.boundVariables = { color: { type: 'VARIABLE_ALIAS', id: swatchId } }
+    return solid
   }
 
   const sketchGradientTransforms = new WeakMap()
@@ -743,7 +747,7 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
     })
   }
 
-${SKETCH_RECTANGLE_SOURCE}${SKETCH_BLENDING_SOURCE}${SKETCH_STYLE_SOURCE}    function unwrapParent(parent) {
+${SKETCH_RECTANGLE_SOURCE}${SKETCH_BLENDING_SOURCE}${SKETCH_STYLE_SOURCE}${SKETCH_SWATCH_SOURCE}    function unwrapParent(parent) {
     if (!parent) return figma.currentPage
     if (parent._figmaNode) return parent._figmaNode
     if (parent.id) return figma.getNodeById(parent.id) || figma.currentPage
@@ -1964,6 +1968,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       get sharedLayerStyles() { __touchApi(); return makeSketchSharedStyles(host('readSketchSharedStyles', {}).layerStyles) },
       get sharedTextStyles() { __touchApi(); return makeSketchSharedStyles(host('readSketchSharedStyles', {}).textStyles) },
+      get swatches() { __touchApi(); return makeSketchSwatches() },
+      set swatches(value) { __touchApi(); throw new Error('unsupported_api: Sketch document.swatches array assignment is not supported in this local host') },
     }
   }
 
@@ -2435,6 +2441,7 @@ ${SKETCH_FIND_SOURCE}
     SymbolMaster: SymbolMaster,
     SymbolInstance: SymbolInstance,
     Style: Style,
+    Swatch: makeSketchSwatchConstructor(),
     ScaleOrigin: ScaleOrigin,
     find: findLayers,
     export: exportLayers,

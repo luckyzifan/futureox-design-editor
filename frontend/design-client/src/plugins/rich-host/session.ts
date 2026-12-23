@@ -14,6 +14,7 @@ import { createPluginLayoutTracker } from './plugin-draft-layout'
 import { sketchTextFragments } from './sketch-text-fragments'
 import { readSketchBoundTextStyle, readSketchLegacyTextStyles } from './sketch-legacy-text-styles'
 import { readSketchSharedStyles } from './sketch-shared-styles'
+import { readSketchSwatches, sketchSwatchWrite } from './sketch-swatches'
 import { buildPluginPromptRequest, type PluginPromptRequest, type PluginPromptResult, type PluginPromptJob, type PluginSystemFontFace, type PluginSystemFonts, type PluginFontJob, type PluginExportJob, type PluginUiState, type PluginCodegenSection, type PluginCodegenOutput, type PluginCodegenTarget } from './session-jobs'
 export type { PluginPromptFormField, PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
 import { requireSketchTextSpacing, sketchTextSpacing, sketchTextSpacingExtension, sketchTextSpacingStyle } from './sketch-text-spacing'
@@ -2338,6 +2339,21 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const doc = stagedView().document
         if (op === 'readSketchSharedStyles') return readSketchSharedStyles(doc)
         return op === 'readSketchLegacyTextStyles' ? readSketchLegacyTextStyles(doc) : readSketchBoundTextStyle(doc, shortText(body.id, 'id', 80))
+      }
+      if (op === 'readSketchSwatches' || op === 'updateSketchSwatch') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const doc = stagedView(false).document
+        if (op === 'readSketchSwatches') return readSketchSwatches(doc)
+        requireDesignWrite()
+        const plan = sketchSwatchWrite(doc, record(body, 'Sketch swatch update'))
+        const added: Command[] = []
+        if (plan.name !== undefined) added.push({ type: 'variableUpdateMeta', id: plan.id, name: plan.name })
+        if (plan.color !== undefined && plan.mode !== undefined) added.push({ type: 'variableSet', id: plan.id, mode: plan.mode, value: plan.color })
+        ensureRoom(added.length)
+        previewDraftOps(compile([...commands, ...added], currentPageId()))
+        commands.push(...added)
+        markCommandsDirty()
+        return null
       }
       const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, ensureRoom, queueTextResult })
       if (sketchTextBaseline.handled) return sketchTextBaseline.value

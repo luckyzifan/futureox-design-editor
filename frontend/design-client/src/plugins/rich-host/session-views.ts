@@ -107,9 +107,9 @@ export function createSessionViews(context: SessionViewContext) {
     if (!initial) return null
     if (draft && (initial.instance || initial.instanceOrigin) && context.laidOutDraft !== draft.document) {
       resolveDraftLayout(true)
-      doc = draft.document
+      doc = context.draft?.document ?? doc
     } else if (draft && draftLayout.needsLayout && draftLayout.affectsNode(doc, id, findParentInDoc(doc, id).parents)) {
-      resolveDraftLayout(); doc = draft.document
+      resolveDraftLayout(); doc = context.draft?.document ?? doc
     }
     const node = doc.nodes[id]
     if (!node) return null
