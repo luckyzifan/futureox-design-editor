@@ -204,7 +204,7 @@ test('geometric clip checks retain exact frame edges without the object selectio
   expect(editor.hit({ x: 10.001, y: 5 }, true)).not.toBe(child.id)
 })
 
-test('group and text masks retain the preexisting bounds proxy pending alpha-compositing picking', () => {
+test('empty group masks exclude children while nonempty text keeps the alpha-compositing fallback', () => {
   for (const kind of ['group', 'text'] as const) {
     const parent = node('group'),
       mask = node(kind, 0, 0, 100, 100),
@@ -212,7 +212,8 @@ test('group and text masks retain the preexisting bounds proxy pending alpha-com
     mask.mask = true
     mask.locked = true
     const editor = new Editor(fixture(parent, [mask, child]))
-    expect(editor.hit({ x: 50, y: 50 }, true)).toBe(child.id)
+    expect(editor.hit({ x: 50, y: 50 }, true)).toBe(kind === 'group' ? null : child.id)
+    editor.dispose()
   }
 })
 
