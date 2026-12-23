@@ -1127,6 +1127,7 @@ function storageCompletion(result) {
   })
 }
 globalThis.__finishPluginStorage = function (id, payload) {
+  clearDocumentSnapshots()
   const waiter = storageWaiters.get(id)
   storageWaiters.delete(id)
   if (!waiter) return
@@ -1670,6 +1671,7 @@ rawFigma.util = trackMissingApi(rawFigma.util, 'figma.util')
 rawFigma.clientStorage = trackMissingApi(rawFigma.clientStorage, 'figma.clientStorage')
 const figma = trackMissingApi(rawFigma, 'figma')
 globalThis.__deliverPluginMessage = function (rawMessage) {
+  clearDocumentSnapshots()
   const message = unpackBinaryMessage(rawMessage)
   if (message && typeof message === 'object' && Object.prototype.hasOwnProperty.call(message, '__futureoxSketchPanel') &&
       typeof globalThis.__deliverSketchPanelBridge === 'function') {
@@ -1695,6 +1697,7 @@ globalThis.__deliverPluginMessage = function (rawMessage) {
   if (promises.length > 1) return Promise.all(promises)
 }
 globalThis.__deliverPluginRun = function () {
+  clearDocumentSnapshots()
   const list = listeners.run.slice()
   for (let i = 0; i < list.length; i++) {
     const event = { command: __pluginMeta.command == null ? undefined : __pluginMeta.command }
@@ -1703,6 +1706,7 @@ globalThis.__deliverPluginRun = function () {
   }
 }
 globalThis.__deliverPluginParameterInput = function (key, query, parameters) {
+  clearDocumentSnapshots()
   const entries = parameterListeners.slice()
   const out = { suggestions: [], error: null, loadingMessage: null }
   if (!entries.length) return JSON.stringify(out)
@@ -1747,6 +1751,7 @@ globalThis.__sketchPromptInput = function (message, options) {
   })
 }
 globalThis.__finishPromptInput = function (id, payload) {
+  clearDocumentSnapshots()
   const waiter = promptWaiters[id]
   delete promptWaiters[id]
   if (!waiter) return
@@ -1757,6 +1762,7 @@ globalThis.__finishPromptInput = function (id, payload) {
   }
 }
 globalThis.__deliverPluginCodegen = function () {
+  clearDocumentSnapshots()
   const entries = codegenListeners.generate.slice()
   if (!entries.length) return
   const target = host('codegenTarget', null)
@@ -1815,6 +1821,7 @@ globalThis.__deliverPluginCodegen = function () {
 // A manifest-declared codegenPreferences action runs only in this plugin's own
 // sandbox; the host never dispatches it to another plugin or editor context.
 globalThis.__deliverPluginPreferencesChange = function (propertyName) {
+  clearDocumentSnapshots()
   const entries = codegenListeners.preferenceschange.slice()
   if (!entries.length) return
   const promises = []
@@ -1830,8 +1837,7 @@ globalThis.__deliverPluginPreferencesChange = function (propertyName) {
 globalThis.__deliverPluginPngDrop = function (name, base64, x, y) {
   const list = listeners.drop.slice()
   if (!list.length) return false
-  cache.clear()
-  documentCache = null
+  clearDocumentSnapshots()
   const file = { name: name, type: 'image/png',
     getBytesAsync: async function () { return base64DecodeLocal(base64) },
     getTextAsync: async function () { return utf8DecodeBytes(base64DecodeLocal(base64)) },
@@ -1845,8 +1851,7 @@ globalThis.__deliverPluginPngDrop = function (name, base64, x, y) {
 globalThis.__deliverPluginUiDrop = function (items, files, x, y, dropMetadata) {
   const list = listeners.drop.slice()
   if (!list.length) return false
-  cache.clear()
-  documentCache = null
+  clearDocumentSnapshots()
   const safeItems = Array.isArray(items)
     ? items.map(function (item) { return { type: String(item.type), data: String(item.data) } })
     : []
@@ -1878,8 +1883,7 @@ globalThis.__deliverPluginUiDrop = function (items, files, x, y, dropMetadata) {
 globalThis.__deliverPluginEvent = function (type, changes) {
   const list = (listeners[type] || []).slice()
   if (!list.length) return
-  cache.clear()
-  documentCache = null
+  clearDocumentSnapshots()
   let event
   if (type === 'documentchange') {
     dead.clear()
@@ -1907,6 +1911,7 @@ globalThis.console = {
 const fetchWaiters = {}
 const exportWaiters = {}
 globalThis.__finishExport = function (id, payload) {
+  clearDocumentSnapshots()
   const waiter = exportWaiters[id]
   delete exportWaiters[id]
   if (!waiter) return
@@ -1916,6 +1921,7 @@ globalThis.__finishExport = function (id, payload) {
 let fetchSerial = 1
 const fontWaiters = {}
 globalThis.__finishFont = function (id, payload) {
+  clearDocumentSnapshots()
   const waiter = fontWaiters[id]
   delete fontWaiters[id]
   if (!waiter) return
@@ -1924,6 +1930,7 @@ globalThis.__finishFont = function (id, payload) {
 }
 const fontCatalogWaiters = {}
 globalThis.__finishFontCatalog = function (id, payload) {
+  clearDocumentSnapshots()
   const waiter = fontCatalogWaiters[id]
   delete fontCatalogWaiters[id]
   if (!waiter) return
@@ -1953,6 +1960,7 @@ globalThis.fetch = function (input, init) {
   })
 }
 globalThis.__finishFetch = function (id, payload) {
+  clearDocumentSnapshots()
   const waiter = fetchWaiters[id]
   delete fetchWaiters[id]
   if (!waiter) return
@@ -1999,6 +2007,7 @@ globalThis.clearInterval = clearPluginTimer
 globalThis.__deliverPluginTimer = function (id) {
   const timer = pluginTimers.get(id)
   if (!timer) return
+  clearDocumentSnapshots()
   if (!timer.repeat) pluginTimers.delete(id)
   return timer.callback.apply(undefined, timer.args)
 }
