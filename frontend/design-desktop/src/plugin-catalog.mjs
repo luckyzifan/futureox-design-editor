@@ -17,6 +17,7 @@ import {
 } from './plugin-package.mjs'
 import { createPluginRuntimeNetwork, isPublicHttpsUrl } from './plugin-ui-network.mjs'
 import { normalizeSafeExternalUrl } from './security.mjs'
+import { applySketchCatalogAdaptation } from './sketch-catalog-adaptations.mjs'
 
 // Catalog entries and redirects are untrusted. Each catalog request is scoped
 // to the exact public HTTPS origin of the host-selected catalog/appcast/download
@@ -905,6 +906,9 @@ export function createPluginCatalog({
       throw catalogError('PLUGIN_CATALOG_ARCHIVE')
     }
     let prepared = prepareArchive(entries, entry.githubRepo?.path)
+    if (entry.source === 'sketch' && prepared.parsed.sketch) {
+      applySketchCatalogAdaptation(prepared, { githubRepo: entry.githubRepo })
+    }
     if (!pluginPackageComplete(prepared.parsed, prepared.files) && entry.source === 'figma' && entry.githubRepo) {
       const release = await fetchPublishedRelease(entry.githubRepo, prepared.parsed.id)
       if (release) prepared = release
