@@ -13,7 +13,7 @@ import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -128,48 +128,82 @@ function renderDeterministicDocumentSvg(document, pageId, kernelEngine, width, h
   return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">\n  ${elements.join('\n  ')}\n</svg>\n`
 }
 
+function electronExecutableInDist(parent, platform) {
+  if (platform === 'darwin') return path.join(parent, 'Electron.app/Contents/MacOS/Electron')
+  if (platform === 'win32') return path.join(parent, 'electron.exe')
+  return path.join(parent, 'electron')
+}
+
 export function locateStagedArtifacts({
   root = defaultRepoRoot,
+  bundleDir = null,
+  electronDist = null,
   sidecarPath = process.env.FUTUREOX_BACKEND_TEST_BINARY || process.env.CORE_DESKTOP_SIDECAR || null,
   kernelWasmPath = null,
   kernelJsPath = null,
   platform = process.platform,
 } = {}) {
   const exe = platform === 'win32' ? '.exe' : ''
-  const sidecarCandidates = [
-    sidecarPath,
-    path.join(root, `frontend/design-desktop/dist/sidecar/futureox-design-desktop-backend${exe}`),
-    path.join(root, `design-studio/target/release/futureox-design-desktop-backend${exe}`),
-    path.join(root, `design-studio/target/desktop-dev/futureox-design-desktop-backend${exe}`),
-    path.join(root, `design-studio/target/debug/futureox-design-desktop-backend${exe}`),
-  ].filter(Boolean)
+  const bundleSidecar = bundleDir
+    ? path.join(bundleDir, `sidecar/futureox-design-desktop-backend${exe}`)
+    : null
+  const sidecarCandidates = (
+    bundleDir
+      ? [sidecarPath, bundleSidecar]
+      : [
+          sidecarPath,
+          path.join(root, `frontend/design-desktop/dist/sidecar/futureox-design-desktop-backend${exe}`),
+          path.join(root, `design-studio/target/release/futureox-design-desktop-backend${exe}`),
+          path.join(root, `design-studio/target/desktop-dev/futureox-design-desktop-backend${exe}`),
+          path.join(root, `design-studio/target/debug/futureox-design-desktop-backend${exe}`),
+        ]
+  ).filter(Boolean)
   const resolvedSidecar = sidecarCandidates.find(candidate => existsSync(candidate)) ?? null
 
-  const wasmCandidates = [
-    kernelWasmPath,
-    path.join(root, 'frontend/design-desktop/dist/renderer/kernel/design_kernel_bg.wasm'),
-    path.join(root, 'frontend/design-client/public/kernel/design_kernel_bg.wasm'),
-    path.join(root, 'frontend/design-client/src/generated/design-kernel/design_kernel_bg.wasm'),
-  ].filter(Boolean)
+  const wasmCandidates = (
+    bundleDir
+      ? [kernelWasmPath, path.join(bundleDir, 'renderer/kernel/design_kernel_bg.wasm')]
+      : [
+          kernelWasmPath,
+          path.join(root, 'frontend/design-desktop/dist/renderer/kernel/design_kernel_bg.wasm'),
+          path.join(root, 'frontend/design-client/public/kernel/design_kernel_bg.wasm'),
+          path.join(root, 'frontend/design-client/src/generated/design-kernel/design_kernel_bg.wasm'),
+        ]
+  ).filter(Boolean)
   const resolvedWasm = wasmCandidates.find(candidate => existsSync(candidate)) ?? null
 
   const jsCandidates = [
     kernelJsPath,
+    bundleDir ? path.join(bundleDir, 'renderer/kernel/design_kernel.js') : null,
     path.join(root, 'frontend/design-client/src/generated/design-kernel/design_kernel.js'),
   ].filter(Boolean)
   const resolvedKernelJs = jsCandidates.find(candidate => existsSync(candidate)) ?? null
 
+  const explicitElectronDist = electronDist || process.env.FUTUREOX_ELECTRON_DIST || null
   let electronExecutable = null
   let electronKind = 'node_fallback'
-  try {
-    const req = createRequire(path.join(root, 'frontend/design-desktop/package.json'))
-    const candidate = req('electron')
-    if (typeof candidate === 'string' && existsSync(candidate)) {
-      electronExecutable = candidate
-      electronKind = 'unpacked_electron_runtime'
+  if (explicitElectronDist) {
+    const resolvedDist = path.resolve(explicitElectronDist)
+    if (!existsSync(resolvedDist) || !statSync(resolvedDist).isDirectory()) {
+      throw new Error(`Explicit Electron distribution directory does not exist: ${explicitElectronDist}`)
     }
-  } catch {
-    // Unpacked Electron binary is optional in minimal environments.
+    const candidate = electronExecutableInDist(resolvedDist, platform)
+    if (!existsSync(candidate)) {
+      throw new Error(`Explicit Electron distribution has no executable for ${platform}: ${candidate}`)
+    }
+    electronExecutable = candidate
+    electronKind = 'unpacked_electron_runtime'
+  } else {
+    try {
+      const req = createRequire(path.join(root, 'frontend/design-desktop/package.json'))
+      const candidate = req('electron')
+      if (typeof candidate === 'string' && existsSync(candidate)) {
+        electronExecutable = candidate
+        electronKind = 'unpacked_electron_runtime'
+      }
+    } catch {
+      // Unpacked Electron binary is optional in minimal environments.
+    }
   }
 
   return {
@@ -211,12 +245,14 @@ export async function verifySourceFixturesImmutable(fixturesRecord) {
 
 export async function runStagedReleaseAcceptance({
   root = defaultRepoRoot,
+  bundleDir = null,
+  electronDist = null,
   sidecarPath,
   kernelWasmPath,
   kernelJsPath,
   requireArtifacts = false,
 } = {}) {
-  const artifacts = locateStagedArtifacts({ root, sidecarPath, kernelWasmPath, kernelJsPath })
+  const artifacts = locateStagedArtifacts({ root, bundleDir, electronDist, sidecarPath, kernelWasmPath, kernelJsPath })
   const missing = []
   if (!artifacts.sidecarBinary) missing.push('sidecarBinary (futureox-design-desktop-backend)')
   if (!artifacts.kernelWasm) missing.push('kernelWasm (design_kernel_bg.wasm)')
@@ -665,10 +701,13 @@ export async function runStagedReleaseAcceptanceCli(argv = process.argv.slice(2)
   const findOpt = name => {
     const prefix = `--${name}=`
     const hit = argv.find(arg => arg.startsWith(prefix))
+    if (hit && hit.length === prefix.length) throw new Error(`Missing path for --${name}`)
     return hit ? hit.slice(prefix.length) : undefined
   }
   const requireArtifacts = argv.includes('--require-artifacts')
   const report = await runStagedReleaseAcceptance({
+    bundleDir: findOpt('bundle-dir') ?? null,
+    electronDist: findOpt('electron-dist') ?? null,
     sidecarPath: findOpt('sidecar'),
     kernelWasmPath: findOpt('kernel-wasm'),
     kernelJsPath: findOpt('kernel-js'),
