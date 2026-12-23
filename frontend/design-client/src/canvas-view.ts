@@ -122,15 +122,16 @@ export function rotationDegrees(n: DesignNode) {
   return figmaRotationDegrees(n.transform, n.id)
 }
 /** Local clockwise angle after `delta` is applied in world space. Null when
- * the parent cannot be inverted. The canvas hint and the inspector both use it. */
-export function localClockwiseAfter(parent: Matrix, worldStart: Matrix, delta: Matrix) {
-  try { return figmaRotationDegrees(multiply(inverse(parent), multiply(delta, worldStart))) }
+ * the parent cannot be inverted. The canvas hint and the inspector both use it.
+ * `nodeId` keeps a reflected layer on its remembered flip axis, like the inspector. */
+export function localClockwiseAfter(parent: Matrix, worldStart: Matrix, delta: Matrix, nodeId?: string) {
+  try { return figmaRotationDegrees(multiply(inverse(parent), multiply(delta, worldStart)), nodeId) }
   catch { return null }
 }
 /** Shift-snap that local angle onto 15° steps. A reflected parent conjugates
  * the correction so the number the inspector stores still lands on the step. */
-export function snapLocalClockwise(parent: Matrix, worldStart: Matrix, delta: Matrix, center: Point): Matrix {
-  const angle = localClockwiseAfter(parent, worldStart, delta)
+export function snapLocalClockwise(parent: Matrix, worldStart: Matrix, delta: Matrix, center: Point, nodeId?: string): Matrix {
+  const angle = localClockwiseAfter(parent, worldStart, delta, nodeId)
   if (angle === null) return delta
   const snapped = Math.round(angle / 15) * 15
   const correction = snapped - angle

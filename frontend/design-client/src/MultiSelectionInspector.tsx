@@ -220,7 +220,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const metric = (field: SelectionMetric, input: number | string) => update('修改所选图层属性', (node, units) => {
     const resolved = field === 'rotation' || field === 'opacity' ? undefined : units(node.id)
     const base = field === 'rotation'
-      ? panelRotationDegrees(node.transform, uiMode)
+      ? panelRotationDegrees(node.transform, uiMode, node.id)
       : selectionMetric(node, field, editor.state.doc, resolved)
     const value = typeof input === 'string' ? propertyExpression(input, base, field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length') : input
     if (field === 'x' || field === 'y') setNodePosition(node, field, value, editor.state.doc, resolved)
@@ -281,7 +281,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
     const values = liveNodes.map(node => {
       const liveValue = liveOn ? live.textById[node.id] : undefined
       if (liveValue !== undefined) return Number(liveValue)
-      if (rotation) return panelRotationDegrees(node.transform, uiMode)
+      if (rotation) return panelRotationDegrees(node.transform, uiMode, node.id)
       return selectionMetric(node, field, geometryDocument, opacity ? undefined : readUnits(node.id))
     })
     const shared = rotation ? commonValue(values.map(value => Number(formatAngleDegrees(value)))) : commonValue(values)
