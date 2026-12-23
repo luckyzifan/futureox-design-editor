@@ -86,6 +86,210 @@
     "referenceSha256": "1a1f2433e9b67de9fad1406deb08f49759ecd88b46d0dafc3d451b51823683fe"
   },
   {
+    "id": "TextureRamp-x-8",
+    "strictComparable": true,
+    "mappingNote": "Texture control document authored from frontend/design-client/scripts/check-grain-reference.ts (radius 64, noiseSize 8×8, unclipped); reference pin verified from provenance.json.",
+    "document": {
+      "schemaVersion": 10,
+      "id": "TextureRamp-x-8",
+      "name": "TextureRamp-x-8",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "frame"
+          ]
+        }
+      ],
+      "nodes": {
+        "frame": {
+          "id": "frame",
+          "kind": "frame",
+          "width": 256,
+          "height": 256,
+          "clip": true,
+          "fills": [],
+          "children": [
+            "a"
+          ]
+        },
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 256,
+          "height": 256,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1,
+              "transform": [
+                1,
+                0,
+                0,
+                1,
+                0,
+                0
+              ],
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "#000000"
+                },
+                {
+                  "offset": 1,
+                  "color": "#ffffff"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "kind": "texture",
+              "radius": 64,
+              "amount": 0,
+              "opacity": 1,
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  8,
+                  8
+                ],
+                "clipToShape": false
+              }
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 256,
+      "height": 256,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": true
+    },
+    "reference": "TextureRamp-x-8.png",
+    "referenceSha256": "a4883d5d78a8d72960f10064b0d2d464d77a62a427f10a7501f2ff8f6fcd78af"
+  },
+  {
+    "id": "TextureRamp-x-16",
+    "strictComparable": true,
+    "mappingNote": "Texture control document authored from frontend/design-client/scripts/check-grain-reference.ts (radius 64, noiseSize 16×16, unclipped); reference pin verified from provenance.json.",
+    "document": {
+      "schemaVersion": 10,
+      "id": "TextureRamp-x-16",
+      "name": "TextureRamp-x-16",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "frame"
+          ]
+        }
+      ],
+      "nodes": {
+        "frame": {
+          "id": "frame",
+          "kind": "frame",
+          "width": 256,
+          "height": 256,
+          "clip": true,
+          "fills": [],
+          "children": [
+            "a"
+          ]
+        },
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 256,
+          "height": 256,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1,
+              "transform": [
+                1,
+                0,
+                0,
+                1,
+                0,
+                0
+              ],
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "#000000"
+                },
+                {
+                  "offset": 1,
+                  "color": "#ffffff"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "kind": "texture",
+              "radius": 64,
+              "amount": 0,
+              "opacity": 1,
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  16,
+                  16
+                ],
+                "clipToShape": false
+              }
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 256,
+      "height": 256,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": true
+    },
+    "reference": "TextureRamp-x-16.png",
+    "referenceSha256": "6c0a655372049c33042a146ec1f3702ce52c3d2317de9d650ab78c7902358cff"
+  },
+  {
     "id": "TextureRamp-y-0",
     "strictComparable": true,
     "mappingNote": "Zero-texture linear ramp baseline authored from frontend/design-client/scripts/check-grain-reference.ts.",
@@ -170,5 +374,209 @@
     },
     "reference": "TextureRamp-y-0.png",
     "referenceSha256": "b18c84b9f5ccac3418428f69d0753f9b09561d3c51a89402deadaec978857ae2"
+  },
+  {
+    "id": "TextureRamp-y-8",
+    "strictComparable": true,
+    "mappingNote": "Texture control document authored from frontend/design-client/scripts/check-grain-reference.ts (radius 64, noiseSize 8×8, unclipped); reference pin verified from provenance.json.",
+    "document": {
+      "schemaVersion": 10,
+      "id": "TextureRamp-y-8",
+      "name": "TextureRamp-y-8",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "frame"
+          ]
+        }
+      ],
+      "nodes": {
+        "frame": {
+          "id": "frame",
+          "kind": "frame",
+          "width": 256,
+          "height": 256,
+          "clip": true,
+          "fills": [],
+          "children": [
+            "a"
+          ]
+        },
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 256,
+          "height": 256,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1,
+              "transform": [
+                0,
+                1,
+                -1,
+                0,
+                1,
+                0
+              ],
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "#000000"
+                },
+                {
+                  "offset": 1,
+                  "color": "#ffffff"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "kind": "texture",
+              "radius": 64,
+              "amount": 0,
+              "opacity": 1,
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  8,
+                  8
+                ],
+                "clipToShape": false
+              }
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 256,
+      "height": 256,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": true
+    },
+    "reference": "TextureRamp-y-8.png",
+    "referenceSha256": "024aa76574127ce96559270f6da44bddf3729f0b49d6c32f8670a56afb345e3f"
+  },
+  {
+    "id": "TextureRamp-y-16",
+    "strictComparable": true,
+    "mappingNote": "Texture control document authored from frontend/design-client/scripts/check-grain-reference.ts (radius 64, noiseSize 16×16, unclipped); reference pin verified from provenance.json.",
+    "document": {
+      "schemaVersion": 10,
+      "id": "TextureRamp-y-16",
+      "name": "TextureRamp-y-16",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "frame"
+          ]
+        }
+      ],
+      "nodes": {
+        "frame": {
+          "id": "frame",
+          "kind": "frame",
+          "width": 256,
+          "height": 256,
+          "clip": true,
+          "fills": [],
+          "children": [
+            "a"
+          ]
+        },
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 256,
+          "height": 256,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1,
+              "transform": [
+                0,
+                1,
+                -1,
+                0,
+                1,
+                0
+              ],
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "#000000"
+                },
+                {
+                  "offset": 1,
+                  "color": "#ffffff"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "kind": "texture",
+              "radius": 64,
+              "amount": 0,
+              "opacity": 1,
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  16,
+                  16
+                ],
+                "clipToShape": false
+              }
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 256,
+      "height": 256,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": true
+    },
+    "reference": "TextureRamp-y-16.png",
+    "referenceSha256": "6b94e7ca6e68578d1fb11f85bb276e35e9166f6da62f34830af623a74a42c36f"
   }
 ]

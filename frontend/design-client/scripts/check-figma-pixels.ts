@@ -1,13 +1,12 @@
 /** Headless exact RGBA comparison of pinned Figma reference files. */
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFile, readdir, realpath } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { pythonCommand } from './lib/resolve-tools'
 import { figmaFixture, referenceScale, referenceSize, type ReferenceCase } from '../src/figma-fixtures'
 import { applyFixtureOrigin, fixtureView, mcpReferenceCases, type PixelOrigin } from './lib/figma-pixel-cases'
 import { initSync, VectorEngine } from '../src/generated/design-kernel/design_kernel'
+import { decodePngRgba8 } from './lib/png-rgba'
 
 type Size = { width: number; height: number }
 type ManifestCase = {
@@ -35,17 +34,6 @@ type Row = { pack: string; manifest?: string; id: string; reference?: string; re
 const comparisons = new Map<string, PixelComparison>()
 const sha256 = (value: Uint8Array) => createHash('sha256').update(value).digest('hex')
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
-const decode = `
-import io, sys
-from PIL import Image
-data = sys.stdin.buffer.read()
-with Image.open(io.BytesIO(data)) as image:
-    if image.format != 'PNG':
-        raise ValueError('Expected a PNG image')
-    image.verify()
-with Image.open(io.BytesIO(data)) as image:
-    sys.stdout.buffer.write(image.convert('RGBA').tobytes())
-`
 const reason = (error: unknown) => error instanceof Error ? error.message : String(error)
 const missing = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
 const inside = (scope: string, file: string) => {
@@ -132,13 +120,8 @@ async function compareCase(pack: Pack, manifest: string, entry: ManifestCase, fo
   const prior = comparisons.get(key)
   if (prior) return { ...row, ...prior, reused: true }
   let expected: Buffer
-  try {
-    const bytes = size.width * size.height * 4
-    expected = execFileSync(pythonCommand(), ['-c', decode], { input: png, maxBuffer: bytes + 65536, stdio: ['pipe', 'pipe', 'pipe'] })
-    if (expected.length !== bytes) throw Error('Decoded PNG differs from the pinned dimensions')
-  } catch (error) {
-    return { ...row, status: 'invalid', reason: reason(error) }
-  }
+  try { expected = decodePngRgba8(png, size) }
+  catch (error) { return { ...row, status: 'invalid', reason: reason(error) } }
   const engine = new VectorEngine()
   try {
     engine.load_font(font)
