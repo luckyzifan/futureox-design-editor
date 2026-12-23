@@ -45,7 +45,7 @@ import { localHomeSource, admitHomeDocumentCommand, type HomeEntry } from './loc
 import { localHomeMetaStore, openDroppedHomeFiles, type HomeDesignFormat } from './local-home-meta'
 import { offerLocalPngDrop } from './plugins/local-png-drop'
 import { interactivePath } from './selection-hierarchy'
-import { documentFromHomeTemplate } from './home-templates'
+import { documentFromTemplate, saveCustomTemplate } from './figma-templates'
 import { loadHomeArtboardPreview } from './home-artboard-preview'
 import { classifyEditorDrop } from './editor-drop'
 import { appendDroppedFiles, dropWorldPoint } from './append-drop-files'
@@ -3571,7 +3571,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
         onNew={() => openWebDesign(() => createNewDocument(newBlankDocument()))}
         onNewSpecification={uiMode === 'figma' && !source && !largeDocument ? openNewSpecification : undefined}
-        onCreateTemplate={(id) => openWebDesign(() => createNewDocument(documentFromHomeTemplate(id, interfacePreference.getSnapshot().locale)))}
+        onCreateTemplate={(id) => openWebDesign(() => createNewDocument(documentFromTemplate(id, interfacePreference.getSnapshot().locale)))}
+        onSaveTemplate={async name => {
+          try {
+            saveCustomTemplate(s.doc, name, interfacePreference.getSnapshot().locale)
+            return true
+          } catch (error) {
+            editor.notify(error instanceof Error ? error.message : String(error))
+            return false
+          }
+        }}
         libraries={Object.entries(s.doc.designSystem?.libraries ?? {}).flatMap(([id, library]) => typeof library?.name === 'string' ? [{ id, name: library.name }] : [])}
         onOpenLibrary={desktopSession?.supportsWorkspace ? id => libraryWorkspace.openLibrary(id) : undefined}
         onManageLibraries={() => { resumeEditor(); openLibraries() }}

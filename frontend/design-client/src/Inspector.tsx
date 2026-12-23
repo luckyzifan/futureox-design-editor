@@ -288,19 +288,18 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       return (
         <label key={collectionId} className="labeled-select">
           <span title={collection.name}>{collection.name}</span>
-          <select
-            aria-label={locale === 'en' ? `Page variable mode ${collection.name}` : `页面变量模式 ${collection.name}`}
+          <AppSelect
+            ariaLabel={locale === 'en' ? `Page variable mode ${collection.name}` : `页面变量模式 ${collection.name}`}
             value={currentMode ? `mode:${currentMode}` : 'inherit'}
-            onChange={event => {
-              const mode = event.currentTarget.value === 'inherit' ? undefined : event.currentTarget.value.slice(5)
+            options={[
+              { value: 'inherit', label: locale === 'en' ? 'Auto' : '自动（跟随文档）' },
+              ...collection.modes.map(mode => ({ value: `mode:${mode}`, label: mode })),
+            ]}
+            onChange={next => {
+              const mode = next === 'inherit' ? undefined : next.slice(5)
               editor.change('设置页面变量模式', draft => setPageVariableMode(draft, s.page, collectionId, mode))
             }}
-          >
-            <option value="inherit">{locale === 'en' ? 'Auto' : '自动（跟随文档）'}</option>
-            {collection.modes.map(mode => (
-              <option key={mode} value={`mode:${mode}`}>{mode}</option>
-            ))}
-          </select>
+          />
         </label>
       )
     })
@@ -662,7 +661,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     setNodePosition(node, axis, displayLocal, doc, freshUnits)
   })
   const sketchPoints = sketchStyles && (s.tool === 'vector' || s.tool === 'paint-bucket' || s.tool === 'cut') && ids.length === 1 && vectorPointKinds.includes(n.kind)
-  const figmaVectorPoints = !sketchStyles && s.tool === 'vector' && ids.length === 1 && vectorPointKinds.includes(n.kind)
+  const figmaVectorPoints = !sketchStyles && ['vector', 'pen', 'bend'].includes(s.tool) && ids.length === 1 && vectorPointKinds.includes(n.kind)
   const booleanParentId = parents.get(n.id)
   const booleanParent = booleanParentId ? s.doc.nodes[booleanParentId] : undefined
   const insideBooleanParent = booleanParent?.booleanOperation ? booleanParent : undefined
@@ -1113,7 +1112,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           </div>
         )}
         {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
-        {uiMode === 'figma' && s.tool === 'vector' && <FigmaVectorPointControls editor={editor} node={n} styleScale={units.style} />}
+        {uiMode === 'figma' && figmaVectorPoints && <FigmaVectorPointControls editor={editor} node={n} styleScale={units.style} />}
         {sketchPoints ? <SketchPointControls editor={editor} node={n} /> : <>
         <section className="geometry-position-section" data-property-section="position">
           {sketchStyles ? <div className="sketch-position-fields">
@@ -1971,20 +1970,16 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           blurToOpen={blurToOpen} setBlurToOpen={setBlurToOpen} /> : <section data-property-section="effects">
           <h3>{tr("效果")}<span className="inspector-heading-actions">{quick3DButton}{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="effects" />}{removeStacks ? stackButton('effects') : uiMode === 'figma'
             ? <EffectsAddMenu items={effectAddItems} onChoose={addEffectChoice} label={tr("添加效果")} />
-            : <select
-              aria-label={tr("添加效果")}
-              title={tr("添加效果")}
+            : <AppSelect
+              ariaLabel={tr("添加效果")}
               value=""
-              onChange={(e) => {
-                addEffectChoice(e.currentTarget.value)
-                e.currentTarget.value = ''
-              }}
-            >
-              <option value="">{tr("＋ 添加")}</option>
-              {effectAddItems.map(item => <option key={item.value} value={item.value} disabled={item.disabled}>
-                {item.label}
-              </option>)}
-            </select>}</span>
+              placeholder={tr("＋ 添加")}
+              options={[
+                { value: '', label: tr("＋ 添加"), disabled: true },
+                ...effectAddItems.map(item => ({ value: item.value, label: item.label, disabled: item.disabled })),
+              ]}
+              onChange={next => { if (next) addEffectChoice(next) }}
+            />}</span>
           </h3>
 
           {n.effects.map((fx, i) => <PaintRowShell key={`${uiMode}:${fx.id}`} {...paintRowProps('effects', i, fx.id)}>
@@ -2103,22 +2098,22 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   <div className="noise-effect-controls" data-testid="noise-effect-controls">
                     <label className="labeled-select">
                       <span>{locale === 'en' ? 'Noise type' : '噪点模式'}</span>
-                      <select
-                        aria-label={locale === 'en' ? 'Noise type' : '噪点模式'}
+                      <AppSelect<'monotone' | 'duotone' | 'multitone'>
+                        ariaLabel={locale === 'en' ? 'Noise type' : '噪点模式'}
                         value={noise.mode}
-                        onChange={event => {
-                          const mode = event.currentTarget.value as 'monotone' | 'duotone' | 'multitone'
+                        options={[
+                          { value: 'monotone', label: locale === 'en' ? 'Mono' : '单色' },
+                          { value: 'duotone', label: locale === 'en' ? 'Duo' : '双色' },
+                          { value: 'multitone', label: locale === 'en' ? 'Multi' : '多色' },
+                        ]}
+                        onChange={mode => {
                           patchNoise(t => {
                             t.mode = mode
                             if (mode === 'duotone' && !t.secondaryColor) t.secondaryColor = '#ffffff'
                             else if (mode !== 'duotone') delete t.secondaryColor
                           }, '修改噪点模式')
                         }}
-                      >
-                        <option value="monotone">{locale === 'en' ? 'Mono' : '单色'}</option>
-                        <option value="duotone">{locale === 'en' ? 'Duo' : '双色'}</option>
-                        <option value="multitone">{locale === 'en' ? 'Multi' : '多色'}</option>
-                      </select>
+                      />
                     </label>
                     <div className="field-grid effect-fields">
                       <NumberField
@@ -2188,20 +2183,16 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               {['shadow', 'inner-shadow', 'noise', 'texture'].includes(fx.kind) && (
                 <label className="labeled-select" data-testid="effect-blend-select">
                   <span>{locale === 'en' ? 'Blend' : '效果混合模式'}</span>
-                  <select
-                    aria-label={locale === 'en' ? 'Effect blend mode' : '效果混合模式'}
+                  <AppSelect
+                    ariaLabel={locale === 'en' ? 'Effect blend mode' : '效果混合模式'}
                     value={fx.blend ?? 'normal'}
-                    onChange={event => {
-                      const blend = event.currentTarget.value as import('./model').Blend
+                    options={blends.map(mode => ({ value: mode, label: blendModeLabel(mode, locale) }))}
+                    onChange={blend => {
                       update(node => {
-                        if (node.effects[i]) node.effects[i].blend = blend
+                        if (node.effects[i]) node.effects[i].blend = blend as import('./model').Blend
                       }, '修改效果混合模式')
                     }}
-                  >
-                    {blends.map(mode => (
-                      <option key={mode} value={mode}>{blendModeLabel(mode, locale)}</option>
-                    ))}
-                  </select>
+                  />
                 </label>
               )}
               {backdropFillNotice(fx)}
@@ -2245,14 +2236,16 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <>
                   <label className="labeled-select">
                     <span>{tr("纹理样式")}</span>
-                    <select aria-label={tr("纹理样式")} value={fx.texture.noise ?? 'figma'} onChange={event => {
-                      const noise = event.target.value as 'figma' | 'gabor' | 'perlin'
-                      update(n => { const t = n.effects[i]?.texture; if (t) t.noise = noise })
-                    }}>
-                      <option value="figma">{tr("颗粒")}</option>
-                      <option value="gabor">Gabor</option>
-                      <option value="perlin">Perlin</option>
-                    </select>
+                    <AppSelect<'figma' | 'gabor' | 'perlin'>
+                      ariaLabel={tr("纹理样式")}
+                      value={fx.texture.noise ?? 'figma'}
+                      options={[
+                        { value: 'figma', label: tr("颗粒") },
+                        { value: 'gabor', label: 'Gabor' },
+                        { value: 'perlin', label: 'Perlin' },
+                      ]}
+                      onChange={noise => update(n => { const t = n.effects[i]?.texture; if (t) t.noise = noise })}
+                    />
                   </label>
                   <div className="field-grid effect-fields">
                     {([0, 1] as const).map((axis) => (

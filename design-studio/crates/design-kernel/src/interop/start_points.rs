@@ -101,6 +101,7 @@ pub(super) fn read(doc: &Document, archive: &Value, homes: &[String]) -> Prototy
             id,
             name,
             start_node: home.clone(),
+            description: None,
         });
     }
     if !flows.is_empty() {

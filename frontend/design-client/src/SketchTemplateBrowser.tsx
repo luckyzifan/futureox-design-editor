@@ -4,6 +4,7 @@ import { createPresetFrame, filterFramePresets, frameCategories, sketchFrameCate
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { usePropertyText } from './property-interface-messages'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
+import { figmaTemplateSectionLabels, figmaTemplateSummaries, insertFigmaTemplate } from './figma-templates'
 import './sketch-variants.css'
 
 export function SketchTemplateBrowser({editor,graphic,query='',swap=false,children}:{editor:Editor;graphic:boolean;query?:string;swap?:boolean;children:ReactNode}) {
@@ -46,6 +47,13 @@ export function SketchFrameTemplates({editor}:{editor:Editor}) {
   const {tr:category}=useProfessionalDialogText()
   const [query,setQuery]=useState(''), [swap,setSwap]=useState(false)
   const en = locale === 'en'
+  const figmaTemplates = uiMode === 'figma'
+    ? figmaTemplateSummaries(locale).filter(item => {
+        const needle = query.trim().toLocaleLowerCase()
+        return !needle || item.name.toLocaleLowerCase().includes(needle) || item.description.toLocaleLowerCase().includes(needle)
+      })
+    : []
+  const figmaLabels = figmaTemplateSectionLabels(locale)
   const presets = filterFramePresets(query, 'all', uiMode)
   const categories = uiMode === 'sketch' ? sketchFrameCategories : frameCategories
   const lists = Object.entries(categories).flatMap(([id,label])=>{
@@ -70,7 +78,19 @@ export function SketchFrameTemplates({editor}:{editor:Editor}) {
       </div>
       {uiMode === 'sketch'
         ? <SketchTemplateBrowser editor={editor} graphic={false} query={query} swap={swap}>{lists}</SketchTemplateBrowser>
-        : lists}
+        : <>
+          {lists}
+          {figmaTemplates.length > 0 && <section className="sketch-frame-template-list figma-template-library" data-testid="figma-template-browser" data-frame-category="templates">
+            <h3>{figmaLabels.library}</h3>
+            {figmaTemplates.map(item => <button key={item.id} type="button" data-figma-template={item.id}
+              onClick={() => {
+                if (!insertFigmaTemplate(editor, item.id, { locale })) editor.notify(tr('模板未创建'))
+                else editor.set({ tool: 'select' })
+              }}>
+              <span>{item.name}</span><small>{item.description}</small>
+            </button>)}
+          </section>}
+        </>}
     </div>
   </aside>
 }

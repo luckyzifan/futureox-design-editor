@@ -222,8 +222,9 @@ body > * *::-webkit-scrollbar-button {
   border-radius: 99px;
   background-clip: padding-box;
 }
-.canvas-scrollbar.horizontal .canvas-scrollbar-thumb { height: 10px; border-radius: 50%; }
-.canvas-scrollbar.vertical .canvas-scrollbar-thumb { width: 10px; border-radius: 50%; }
+.canvas-scrollbar.horizontal .canvas-scrollbar-thumb { height: 10px; }
+.canvas-scrollbar.vertical .canvas-scrollbar-thumb { width: 10px; }
+.canvas-scrollbar-thumb-fill { border-radius: 999px; background: var(--canvas-scrollbar-thumb-color); }
 .canvas-scrollbar:hover,
 .canvas-scrollbar:focus-visible { background: transparent; --canvas-scrollbar-thumb-color: #3c4658d0; }
 .canvas-scrollbar:active { --canvas-scrollbar-thumb-color: #3c4658d0; }

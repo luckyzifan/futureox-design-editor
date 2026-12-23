@@ -86,7 +86,8 @@ test('#4393.1 drop shadow and inner shadow render blend mode and show-behind con
     editor.select([rect.id])
     const container = mount(<Inspector editor={editor} />)
     const section = container.querySelector<HTMLElement>('[data-property-section="effects"]')!
-    expect(section.querySelectorAll('select[aria-label="效果混合模式"]'), kind).toHaveLength(1)
+    expect(section.querySelectorAll('button[aria-label="效果混合模式"]'), kind).toHaveLength(1)
+    expect(section.querySelectorAll('select[aria-label="效果混合模式"]'), kind).toHaveLength(0)
     expect(section.querySelectorAll('[data-testid="effect-blend-select"]'), kind).toHaveLength(1)
     expect(section.querySelectorAll('[data-testid="shadow-behind-node-toggle"]'), kind).toHaveLength(kind === 'shadow' ? 1 : 0)
     expect(section.querySelectorAll('input[aria-label="透明区域后显示"]'), kind).toHaveLength(kind === 'shadow' ? 1 : 0)
@@ -115,7 +116,8 @@ test('#4393.1 drop shadow and inner shadow render blend mode and show-behind con
   editor.select([rect.id])
   const container = mount(<Inspector editor={editor} />)
   const section = container.querySelector<HTMLElement>('[data-property-section="effects"]')!
-  expect(section.querySelectorAll('select[aria-label="效果混合模式"]')).toHaveLength(2)
+  expect(section.querySelectorAll('button[aria-label="效果混合模式"]')).toHaveLength(2)
+  expect(section.querySelectorAll('select[aria-label="效果混合模式"]')).toHaveLength(0)
   expect(section.querySelectorAll('[data-testid="shadow-behind-node-toggle"]')).toHaveLength(1)
 })
 

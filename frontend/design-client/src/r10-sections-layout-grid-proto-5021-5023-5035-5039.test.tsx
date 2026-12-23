@@ -357,10 +357,14 @@ describe('#5022 Layers & Pages Panel fixes', () => {
     })
 
     // Go to section excludes componentSet
-    const sectionSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="转到分区…"]')!
-    const sectionLabels = [...sectionSelect.options].map(opt => opt.textContent)
+    const sectionTrigger = mount.querySelector<HTMLButtonElement>('button[aria-label="转到分区…"]')!
+    expect(mount.querySelector('select[aria-label="转到分区…"]')).toBeNull()
+    await act(async () => { sectionTrigger.click() })
+    const sectionLabels = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"][aria-label="转到分区…"] [role="option"]')]
+      .map(opt => opt.textContent)
     expect(sectionLabels).toContain('RealSec')
     expect(sectionLabels).not.toContain('ButtonSet')
+    await act(async () => { sectionTrigger.click() })
 
     // Wrap auto-layout gets distinct auto-layout-wrap icon kind
     const wrapIcon = mount.querySelector(`[data-testid="layer-${wrapAL.id}"] [data-layer-icon-kind]`)
@@ -584,6 +588,9 @@ describe('#5035 Prototype interaction popover, flow starting points, and overlay
     const urlInput = popover()!.querySelector<HTMLInputElement>('input[type="url"]')!
     expect(urlInput).not.toBeNull()
     await act(async () => { setInputValue(urlInput, 'https://futureox.dev') })
+    // Draft-first URL commits on Enter/blur as one undoable edit.
+    expect(editor.state.doc.prototype?.interactions[f1.id]?.[0]?.actions[0]?.url).toBe('https://example.com')
+    await act(async () => { urlInput.blur() })
     expect(editor.state.doc.prototype?.interactions[f1.id]?.[0]?.actions[0]).toMatchObject({
       kind: 'open-link',
       url: 'https://futureox.dev',

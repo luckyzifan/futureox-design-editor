@@ -51,6 +51,7 @@ export function ColorSwatchPicker({
   closeSignal,
   onBeforeOpen,
   onOpenChange,
+  testId,
 }: {
   value: string
   onChange: (value: string) => void
@@ -63,6 +64,7 @@ export function ColorSwatchPicker({
   closeSignal?: number
   onBeforeOpen?: () => void
   onOpenChange?: (open: boolean) => void
+  testId?: string
 }) {
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
@@ -89,6 +91,7 @@ export function ColorSwatchPicker({
         ref={trigger}
         type="button"
         className={className ? `color-swatch-trigger ${className}` : 'color-swatch-trigger'}
+        data-testid={testId}
         data-color={hex}
         aria-label={label}
         title={title ?? label}

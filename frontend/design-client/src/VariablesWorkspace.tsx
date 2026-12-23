@@ -61,7 +61,7 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
         [...document.querySelectorAll('[role="menu"]')].some(el => !el.closest('details:not([open])'))
       ) return
       const target = event.target
-      if (target instanceof Element && target.closest('#variables-workspace :is(input, textarea, select, [contenteditable="true"])')) return
+      if (target instanceof Element && target.closest('#variables-workspace input, #variables-workspace textarea, #variables-workspace select, #variables-workspace button[role="combobox"], #variables-workspace [contenteditable="true"]')) return
       if (target instanceof Element && editableOwnsKeyboard(target) && !host.current?.contains(target)) return
       if (!commitPendingEdits(editor)) return
       event.preventDefault()

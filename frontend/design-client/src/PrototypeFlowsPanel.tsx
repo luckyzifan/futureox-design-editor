@@ -1,4 +1,5 @@
 import { Crosshair, Play, Trash2 } from 'lucide-react'
+import { AppSelect } from './AppSelect'
 import { useId, useMemo } from 'react'
 import { jumpToNode } from './canvas-navigation'
 import { DraftInput } from './DraftInput'
@@ -57,15 +58,22 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
         value={flow.name} normalize={value => value.trim()} validate={validFlowName} onCommit={value => {
           editor.change('重命名原型流程', draft => updatePrototypeFlow(draft, pageId, flow.id, { name: value }))
         }} />
+      <DraftInput editor={editor} aria-label={en ? `Flow description · ${flow.name}` : `流程描述 · ${flow.name}`}
+        value={flow.description ?? ''} placeholder={en ? 'Flow description' : '流程描述'}
+        normalize={value => value.trim()} validate={value => value.length <= 2000}
+        onCommit={value => {
+          editor.change('更新原型流程描述', draft => updatePrototypeFlow(draft, pageId, flow.id, { description: value || undefined }))
+        }} />
       <label className="prototype-flow-start">
         {en ? 'Start' : '起点'}
-        <select aria-label={en ? `Starting frame · ${flow.name}` : `流程起点 · ${flow.name}`} value={flow.startNode}
-          onChange={event => {
-            const startNode = event.currentTarget.value
+        <AppSelect
+          ariaLabel={en ? `Starting frame · ${flow.name}` : `流程起点 · ${flow.name}`}
+          value={flow.startNode}
+          options={[flow.startNode, ...freeFrames].map(frame => ({ value: frame, label: doc.nodes[frame].name }))}
+          onChange={startNode => {
             run(() => editor.change('移动原型流程起点', draft => updatePrototypeFlow(draft, pageId, flow.id, { startNode })))
-          }}>
-          {[flow.startNode, ...freeFrames].map(frame => <option key={frame} value={frame}>{doc.nodes[frame].name}</option>)}
-        </select>
+          }}
+        />
       </label>
       <div className="prototype-flow-actions">
         <button type="button" aria-label={en ? `Preview ${flow.name}` : `预览 ${flow.name}`}

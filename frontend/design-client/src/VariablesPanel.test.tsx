@@ -135,7 +135,7 @@ test('keyboard duplication reveals the copy on its sorted variable page', async 
     expect(reopened.state.doc).toEqual(expected)
     await act(async () => root.render(<VariablesPanel key="reopened" editor={reopened} />))
     expect(label('Spacing/base Night').value).toBe('1.23456789012345')
-    expect(label<HTMLSelectElement>('新boolean变量 Light').value).toBe('false')
+    expect(label<HTMLButtonElement>('新boolean变量 Light').querySelector('.app-select-label')?.textContent).toBe('false')
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 

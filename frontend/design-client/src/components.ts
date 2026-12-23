@@ -1869,6 +1869,40 @@ export function defineProperty(
   return propId
 }
 
+/** Add a property directly on an isolated main component from its root inspector. */
+export function defineComponentProperty(
+  d: DesignDocument,
+  componentId: string,
+  kind: ComponentProperty['kind'],
+  name: string,
+  defaultValue: string | boolean,
+): string {
+  const owner = d.nodes[componentId]
+  if (!owner?.component) throw new Error('请选择主组件')
+  const trimmedName = name.trim()
+  if (!trimmedName) throw new Error('请输入属性名称')
+  if (kind === 'instance-swap') {
+    const only = typeof defaultValue === 'string' ? d.nodes[defaultValue] : undefined
+    if (!only?.component) throw new Error('实例替换默认组件不存在')
+    const ownFamily = family(d, componentId)
+    if (only.id === componentId || (ownFamily && family(d, only.id)?.id === ownFamily.id))
+      throw new Error('实例替换默认组件不能来自当前组件')
+  }
+  const props = (owner.component.properties ??= {})
+  if (Object.values(props).some(p => p.name === trimmedName)) throw new Error('属性名称已存在')
+  const matched = findMatchingLayerInVariant(d, componentId, kind, '', trimmedName)
+  const targetNode = matched ? d.nodes[templateMap(d, componentId).get(matched) || matched] : undefined
+  const propId = uid()
+  props[propId] = {
+    name: trimmedName,
+    kind,
+    targetKey: matched ?? '',
+    ...(!matched ? { unbound: true } : {}),
+    defaultValue: kind === 'text' && targetNode?.kind === 'text' ? targetNode.text : defaultValue,
+  }
+  return propId
+}
+
 /** Add a component property directly on a Component Set (from the Component Set inspector). */
 export function defineComponentSetProperty(
   d: DesignDocument,

@@ -704,19 +704,19 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
     expect(mount.querySelector('[data-testid="noise-effect-controls"]')?.textContent).not.toContain('Secondary noise color')
 
     // Switch to Duo -> shows both primary and secondary
-    const setSelect = (sel: HTMLSelectElement, val: string) => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
-      setter.call(sel, val)
-      sel.dispatchEvent(new Event('change', { bubbles: true }))
+    const choose = async (label: string, val: string) => {
+      const trigger = mount.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+      await act(async () => { trigger.click() })
+      const option = document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="${label}"] [role="option"][data-value="${val}"]`)!
+      await act(async () => { option.click() })
     }
-    const modeSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="Noise type"]')!
-    await act(async () => { setSelect(modeSelect, 'duotone') })
+    await choose('Noise type', 'duotone')
     await renderInspector()
     expect(mount.querySelector('[data-testid="noise-effect-controls"]')?.textContent).toContain('Noise color')
     expect(mount.querySelector('[data-testid="noise-effect-controls"]')?.textContent).toContain('Secondary noise color')
 
     // Switch to Multi -> hides BOTH primary and secondary color controls (no no-op swatch), selectionColors ignores it!
-    await act(async () => { setSelect(mount.querySelector<HTMLSelectElement>('select[aria-label="Noise type"]')!, 'multitone') })
+    await choose('Noise type', 'multitone')
     await renderInspector()
     const noiseControlsText = mount.querySelector('[data-testid="noise-effect-controls"]')?.textContent ?? ''
     expect(noiseControlsText).not.toContain('Noise color')
@@ -845,17 +845,15 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
     expect(mount.querySelector('[data-testid="pattern-select-source"]')).not.toBeNull()
 
     // Choose source object + Horizontal hexagonal tile type
-    const sourceSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="Pattern source"]')!
-    await act(async () => {
-      sourceSelect.value = src.id
-      sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    const chooseFill = async (label: string, value: string) => {
+      const trigger = mount.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+      await act(async () => { trigger.click() })
+      const option = document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="${label}"] [role="option"][data-value="${value}"]`)!
+      await act(async () => { option.click() })
+    }
+    await chooseFill('Pattern source', src.id)
     await renderFillEditor()
-    const tileSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="Tile type"]')!
-    await act(async () => {
-      tileSelect.value = 'stagger_horizontal'
-      tileSelect.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await chooseFill('Tile type', 'stagger_horizontal')
     await renderFillEditor()
     expect(latestFill.kind).toBe('pattern')
     expect(latestFill.sourceNodeId).toBe(src.id)

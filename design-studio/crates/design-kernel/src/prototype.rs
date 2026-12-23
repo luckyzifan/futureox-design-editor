@@ -26,6 +26,8 @@ pub struct Flow {
     pub id: String,
     pub name: String,
     pub start_node: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 impl Prototype {
     pub fn default_start(&self) -> Option<&str> {
@@ -712,6 +714,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 || !ids.insert(&flow.id)
                 || flow.name.trim().is_empty()
                 || flow.name.chars().count() > 200
+                || flow.description.as_ref().is_some_and(|description| description.len() > 2000)
                 || !starts.insert(&flow.start_node)
                 || !doc
                     .nodes
@@ -1134,11 +1137,13 @@ mod tests {
                 id: "one".into(),
                 name: "Onboarding".into(),
                 start_node: "a".into(),
+                description: None,
             },
             Flow {
                 id: "two".into(),
                 name: "Checkout".into(),
                 start_node: "o".into(),
+                description: None,
             },
         ]);
         assert!(validate(&d).unwrap_err().contains("schema 35"));

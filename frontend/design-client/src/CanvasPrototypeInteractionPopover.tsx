@@ -1,9 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
+import { PrototypeOpenLinkEditor } from './PrototypeOpenLinkEditor'
+import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
+import { validatePrototype } from './automation/interactions'
+import { hasLogic } from './prototype-logic'
+import { hasExtendedPrototypeTriggers, type DesignDocument } from './model'
+import { normalizePrototypeKey } from './prototype-triggers'
+import { prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
+import { prototypeNeedsSchema38 } from './schema-features'
 import { worldToScreen, type CanvasCamera } from './canvas-camera'
 import type { PrototypeLink } from './canvas-navigation'
 import type { Editor } from './engine'
-import type { DesignDocument } from './model'
 import {
   PROTOTYPE_TRANSITION_STYLES, prototypeCanvasInteractions, removePrototypeCanvasAction,
   type Interaction,
@@ -102,10 +109,14 @@ const WIRE_ACTION_OPTIONS: readonly PrototypeAction['kind'][] = [
   'overlay',
   'swap-overlay',
   'change-to',
-  'scroll-to',
+  'open-link',
   'back',
   'close-overlay',
-  'open-link',
+  'scroll-to',
+  'set-visibility',
+  'media',
+  'set-variable',
+  'if',
 ]
 
 const DESTINATION_ACTION_KINDS = new Set<PrototypeAction['kind']>([
@@ -194,6 +205,105 @@ const TRANSITION_LABELS_ZH: Record<PrototypeTransitionStyle, string> = {
 const TRANSITION_KINDS = new Set<PrototypeAction['kind']>(['navigate', 'swap-with', 'back', 'swap-overlay', 'change-to', 'overlay'])
 const WRITABLE_TRANSITION_KINDS = new Set<PrototypeAction['kind']>(['navigate', 'swap-with', 'back', 'overlay', 'swap-overlay', 'change-to'])
 
+function DraftNumberInput({ label, value, min, max, integer = false, onCommit }: {
+  label: string; value: number; min: number; max: number; integer?: boolean; onCommit: (value: number) => void
+}) {
+  const [draft, setDraft] = useState(String(value))
+  const committed = useRef(value)
+  useEffect(() => {
+    committed.current = value
+    setDraft(String(value))
+  }, [value])
+  const commit = (raw: string) => {
+    const trimmed = raw.trim()
+    const parsed = trimmed === '' ? NaN : Number(trimmed)
+    if (!Number.isFinite(parsed)) { setDraft(String(committed.current)); return }
+    const clamped = Math.max(min, Math.min(max, integer ? Math.round(parsed) : parsed))
+    setDraft(String(clamped))
+    if (clamped === committed.current) return
+    committed.current = clamped
+    onCommit(clamped)
+  }
+  return <input
+    type="number"
+    aria-label={label}
+    min={min}
+    max={max}
+    step={integer ? 1 : 0.5}
+    value={draft}
+    onChange={event => setDraft(event.currentTarget.value)}
+    onBlur={event => commit(event.currentTarget.value)}
+    onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        event.stopPropagation()
+        commit(event.currentTarget.value)
+        event.currentTarget.blur()
+      } else if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setDraft(String(committed.current))
+        event.currentTarget.blur()
+      }
+    }}
+  />
+}
+
+function DraftTextInput({ label, value, normalize, onCommit }: {
+  label: string; value: string; normalize?: (value: string) => string | undefined; onCommit: (value: string) => void
+}) {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => setDraft(value), [value])
+  const commit = (raw: string) => {
+    const trimmed = raw.trim()
+    const next = normalize ? normalize(trimmed) : trimmed || undefined
+    if (next === undefined) { setDraft(value); return }
+    setDraft(next)
+    if (next !== value) onCommit(next)
+  }
+  return <input
+    type="text"
+    aria-label={label}
+    value={draft}
+    onChange={event => setDraft(event.currentTarget.value)}
+    onBlur={event => commit(event.currentTarget.value)}
+    onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        event.stopPropagation()
+        commit(event.currentTarget.value)
+        event.currentTarget.blur()
+      } else if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setDraft(value)
+        event.currentTarget.blur()
+      }
+    }}
+  />
+}
+
+function VariableValueInput({ kind, value, label, en, onCommit }: {
+  kind: string; value: string | number | boolean | undefined; label: string; en: boolean; onCommit: (value: string | number | boolean) => void
+}) {
+  if (kind === 'boolean') {
+    return <AppSelect
+      ariaLabel={label}
+      value={value === true ? 'true' : 'false'}
+      minMenuWidth={140}
+      options={[{ value: 'true', label: en ? 'True' : '真' }, { value: 'false', label: en ? 'False' : '假' }]}
+      onChange={next => onCommit(next === 'true')}
+    />
+  }
+  if (kind === 'number' || kind === 'timing') {
+    return <DraftNumberInput label={label} value={typeof value === 'number' && Number.isFinite(value) ? value : 0}
+      min={-1e6} max={1e6} onCommit={next => onCommit(next)} />
+  }
+  return <DraftTextInput label={label} value={typeof value === 'string' ? value : ''} onCommit={next => onCommit(next)} />
+}
+
 export function CanvasPrototypeInteractionPopover({
   editor,
   link,
@@ -230,7 +340,12 @@ export function CanvasPrototypeInteractionPopover({
   const document = editor.state.doc ?? documentProp
   const liveInteractions = prototypeCanvasInteractions(document, sourceId, uiMode === 'figma')
   const interaction = liveInteractions?.[eventIdx] ?? interactionProp
-  const action = interaction.actions[actionIdx] ?? actionProp
+  const [activeIdx, setActiveIdx] = useState(actionIdx)
+  useEffect(() => { setActiveIdx(actionIdx) }, [sourceId, eventIdx, actionIdx])
+  useEffect(() => {
+    if (activeIdx >= interaction.actions.length) setActiveIdx(Math.max(0, Math.min(actionIdx, interaction.actions.length - 1)))
+  }, [activeIdx, actionIdx, interaction.actions.length])
+  const action = interaction.actions[activeIdx] ?? interaction.actions[actionIdx] ?? actionProp
   const popoverRef = useRef<HTMLDivElement>(null)
   const [measuredHeight, setMeasuredHeight] = useState(300)
   const midWorld = { x: (link.from.x + link.to.x) / 2, y: (link.from.y + link.to.y) / 2 }
@@ -248,6 +363,8 @@ export function CanvasPrototypeInteractionPopover({
   const actionOptions = WIRE_ACTION_OPTIONS.includes(action.kind)
     ? WIRE_ACTION_OPTIONS
     : [...WIRE_ACTION_OPTIONS, action.kind]
+  const system = document.designSystem
+  const variables = Object.entries(system?.variables ?? {})
   const page = document.pages.find(p => p.id === editor.state.page) ?? document.pages[0]
   const parents = editor.parentMap(document)
   const findVariantSet = (nodeId: string): string | undefined => {
@@ -323,14 +440,49 @@ export function CanvasPrototypeInteractionPopover({
     ? EASING_OPTIONS
     : [...EASING_OPTIONS, { value: currentEasing, en: currentEasing, zh: currentEasing }]
   const labels = en ? TRANSITION_LABELS_EN : TRANSITION_LABELS_ZH
+  const ensurePrototypeSchema = (draft: DesignDocument) => {
+    if (draft.prototype) validatePrototype(draft, draft.prototype)
+    if (prototypeNeedsSchema38(draft)) draft.schemaVersion = Math.max(draft.schemaVersion, 38) as DesignDocument['schemaVersion']
+    if (hasExtendedPrototypeTriggers(draft)) draft.schemaVersion = Math.max(draft.schemaVersion, 37) as DesignDocument['schemaVersion']
+    if (Object.values(draft.prototype?.interactions ?? {}).some(events =>
+      events.some(event => hasLogic(event.actions) || (event.endActions ? hasLogic(event.endActions) : false))))
+      draft.schemaVersion = Math.max(draft.schemaVersion, 15) as DesignDocument['schemaVersion']
+    if (prototypeNeedsSchema12(draft)) draft.schemaVersion = Math.max(draft.schemaVersion, 12) as DesignDocument['schemaVersion']
+    if (prototypeNeedsSchema39(draft)) draft.schemaVersion = Math.max(draft.schemaVersion, 39) as DesignDocument['schemaVersion']
+  }
   const updateInteraction = (label: string, fn: (ev: Interaction, act: PrototypeAction) => void) => {
-    editor.change(label, draft => {
+    const result = editor.change(label, draft => {
       const ev = prototypeCanvasInteractions(draft, sourceId, uiMode === 'figma')?.[eventIdx]
-      const act = ev?.actions[actionIdx]
-      if (!ev || !act) return
+      const act = ev?.actions[activeIdx]
+      if (!ev || !act) throw new Error('Interaction not found')
       fn(ev, act)
+      ensurePrototypeSchema(draft)
     })
-    bumpRevision(value => value + 1)
+    if (result.status === 'committed') bumpRevision(value => value + 1)
+    return result
+  }
+  const addAction = () => {
+    const result = editor.change(en ? 'Add prototype action' : '添加原型动作', draft => {
+      const ev = prototypeCanvasInteractions(draft, sourceId, uiMode === 'figma')?.[eventIdx]
+      if (!ev) throw new Error('Interaction not found')
+      if (ev.actions.length >= 32) throw new Error('Prototype action limit reached')
+      ev.actions.push({ kind: 'back' })
+      ensurePrototypeSchema(draft)
+    })
+    if (result.status === 'committed') {
+      bumpRevision(value => value + 1)
+      setActiveIdx(interaction.actions.length)
+    }
+  }
+  const replaceActions = (actions: PrototypeAction[]) => {
+    const result = editor.change(en ? 'Edit prototype logic' : '编辑原型逻辑', draft => {
+      const ev = prototypeCanvasInteractions(draft, sourceId, uiMode === 'figma')?.[eventIdx]
+      if (!ev) throw new Error('Interaction not found')
+      ev.actions = JSON.parse(JSON.stringify(actions)) as PrototypeAction[]
+      ensurePrototypeSchema(draft)
+    })
+    if (result.status === 'committed') bumpRevision(value => value + 1)
+    return result
   }
   const durationValueRef = useRef(action.durationMs ?? 300)
   const [durationDraft, setDurationDraft] = useState(() => String(action.durationMs ?? 300))
@@ -439,6 +591,16 @@ export function CanvasPrototypeInteractionPopover({
       <strong>{en ? 'Interaction Details' : '交互详情'}</strong>
       <button type="button" aria-label={en ? 'Close' : '关闭'} onClick={onClose}>×</button>
     </header>
+    {interaction.actions.length > 1 && <div className="prototype-action-list" role="tablist" aria-label={en ? 'Actions' : '动作列表'}>
+      {interaction.actions.map((entry, index) => <button
+        key={index}
+        type="button"
+        role="tab"
+        aria-selected={index === activeIdx}
+        aria-label={`${en ? 'Action' : '动作'} ${index + 1}: ${actionLabels[entry.kind]}`}
+        onClick={() => setActiveIdx(index)}
+      >{`${index + 1}. ${actionLabels[entry.kind]}`}</button>)}
+    </div>}
     <div className="prototype-interaction-fields">
       <label>
         <span>{en ? 'Trigger' : '触发'}</span>
@@ -463,6 +625,21 @@ export function CanvasPrototypeInteractionPopover({
           }}
         />
       </label>
+      {interaction.trigger === 'after-delay' && <label>
+        <span>{en ? 'Delay (ms)' : '延迟 (ms)'}</span>
+        <DraftNumberInput label={en ? 'Delay (ms)' : '延迟 (ms)'} value={interaction.delayMs ?? 300} min={0} max={1000000} integer
+          onCommit={next => updateInteraction(en ? 'Change delay trigger' : '修改延迟触发', ev => { ev.delayMs = next })} />
+      </label>}
+      {interaction.trigger === 'key' && <label>
+        <span>{en ? 'Key' : '按键'}</span>
+        <DraftTextInput label={en ? 'Key' : '按键'} value={interaction.key ?? 'Enter'} normalize={normalizePrototypeKey}
+          onCommit={next => updateInteraction(en ? 'Change key trigger' : '修改按键触发', ev => { ev.key = next })} />
+      </label>}
+      {interaction.trigger === 'on-media-hit' && <label>
+        <span>{en ? 'Media time (ms)' : '媒体时间点 (ms)'}</span>
+        <DraftNumberInput label={en ? 'Media time (ms)' : '媒体时间点 (ms)'} value={interaction.mediaHitTimeMs ?? 0} min={0} max={1000000} integer
+          onCommit={next => updateInteraction(en ? 'Change media trigger time' : '修改媒体触发时间', ev => { ev.mediaHitTimeMs = next })} />
+      </label>}
       <label>
         <span>{en ? 'Action' : '动作'}</span>
         <AppSelect
@@ -472,10 +649,28 @@ export function CanvasPrototypeInteractionPopover({
           options={actionSelectOptions}
           onChange={nextKind => {
             updateInteraction(en ? 'Change prototype action' : '修改原型动作', (_, targetAction) => {
+              const previousKind = targetAction.kind
               targetAction.kind = nextKind
+              if (previousKind !== nextKind) {
+                delete targetAction.target
+                delete targetAction.value
+                delete targetAction.expression
+                delete targetAction.thenActions
+                delete targetAction.elseActions
+                delete targetAction.targetVariable
+                delete targetAction.targetVariableModeId
+                delete targetAction.targetVariableSetId
+                delete targetAction.targetVariableSetKey
+                delete targetAction.targetVariableData
+                delete targetAction.mediaAction
+                delete targetAction.mediaSkipByAmount
+                delete targetAction.mediaSkipToTime
+                delete targetAction.clipId
+                if (previousKind === 'set-variable' || previousKind === 'if') delete targetAction.transitionStyle
+              }
               if (nextKind === 'overlay') {
                 targetAction.overlayPosition ??= { origin: 'center', padding: 0, background: true }
-              } else {
+              } else if (nextKind !== 'swap-overlay') {
                 delete targetAction.overlayPosition
               }
               if (!WRITABLE_TRANSITION_KINDS.has(nextKind)) {
@@ -497,7 +692,23 @@ export function CanvasPrototypeInteractionPopover({
                 delete targetAction.url
                 delete targetAction.openInNewTab
               }
-              if (nextKind === 'back' || nextKind === 'close-overlay' || nextKind === 'open-link') {
+              if (nextKind === 'media') {
+                targetAction.mediaAction = targetAction.mediaAction || 'toggle'
+              }
+              if (nextKind === 'set-variable') {
+                const first = variables[0]
+                if (first) {
+                  const [variableId, variable] = first
+                  targetAction.target = variableId
+                  targetAction.value = variable.kind === 'boolean' ? true : variable.kind === 'number' || variable.kind === 'timing' ? 0 : variable.kind === 'color' ? '#000000' : ''
+                }
+              }
+              if (nextKind === 'if') {
+                targetAction.expression = { kind: 'literal', value: true }
+                targetAction.thenActions = []
+                targetAction.elseActions = []
+              }
+              if (nextKind === 'back' || nextKind === 'close-overlay' || nextKind === 'open-link' || nextKind === 'if') {
                 delete targetAction.target
               } else if (DESTINATION_ACTION_KINDS.has(nextKind)) {
                 const candidates = destinationsForKind(nextKind)
@@ -506,25 +717,34 @@ export function CanvasPrototypeInteractionPopover({
                   if (fallbackTarget) targetAction.target = fallbackTarget
                   else delete targetAction.target
                 }
+              } else if (nextKind === 'set-visibility' || nextKind === 'media') {
+                const candidate = sourceId
+                if (document.nodes[candidate]) targetAction.target = candidate
               }
             })
           }}
         />
       </label>
-      {action.kind === 'open-link' && <label>
-        <span>{en ? 'URL' : '链接'}</span>
-        <input
-          type="url"
-          aria-label={en ? 'URL' : '链接'}
-          value={action.url ?? ''}
-          onChange={event => {
-            const url = event.currentTarget.value
-            updateInteraction(en ? 'Change prototype link URL' : '修改原型链接', (_, targetAction) => {
-              targetAction.url = url
+      {action.kind === 'open-link' && <div className="prototype-interaction-url">
+        <PrototypeOpenLinkEditor
+          url={action.url}
+          openInNewTab={action.openInNewTab}
+          urlLabel={en ? 'URL' : '链接'}
+          newTabLabel={en ? 'Open in new tab' : '在新标签页打开'}
+          tr={tr => tr}
+          onCommit={nextUrl => {
+            const result = updateInteraction(en ? 'Change prototype link URL' : '修改原型链接', (_, targetAction) => {
+              targetAction.url = nextUrl
+            })
+            return result.status === 'rejected' ? result.message : undefined
+          }}
+          onOpenInNewTabChange={checked => {
+            updateInteraction(en ? 'Change open link target' : '修改链接打开方式', (_, targetAction) => {
+              targetAction.openInNewTab = checked
             })
           }}
         />
-      </label>}
+      </div>}
       {showDestination && <label>
         <span>{en ? 'Destination' : '目标'}</span>
         <AppSelect
@@ -540,6 +760,108 @@ export function CanvasPrototypeInteractionPopover({
           }}
         />
       </label>}
+      {action.kind === 'set-variable' && <>
+        <label>
+          <span>{en ? 'Variable' : '变量'}</span>
+          <AppSelect
+            ariaLabel={en ? 'Variable' : '变量'}
+            value={action.target ?? ''}
+            minMenuWidth={160}
+            options={variables.length ? variables.map(([id, variable]) => ({ value: id, label: variable.name }))
+              : [{ value: '', label: en ? 'No variables' : '没有变量' }]}
+            onChange={nextTarget => {
+              updateInteraction(en ? 'Change variable target' : '修改变量目标', (_, targetAction) => {
+                targetAction.target = nextTarget || undefined
+                const kind = system?.variables[nextTarget]?.kind
+                targetAction.value = kind === 'boolean' ? true : kind === 'number' || kind === 'timing' ? 0 : kind === 'color' ? '#000000' : ''
+              })
+            }}
+          />
+        </label>
+        {action.target && system?.variables[action.target] && <label>
+          <span>{en ? 'Value' : '值'}</span>
+          <VariableValueInput
+            kind={system.variables[action.target].kind}
+            value={action.value}
+            label={en ? 'Variable value' : '变量值'}
+            en={en}
+            onCommit={nextValue => updateInteraction(en ? 'Change variable value' : '修改变量值', (_, targetAction) => {
+              targetAction.value = nextValue
+              delete targetAction.expression
+            })}
+          />
+        </label>}
+      </>}
+      {action.kind === 'media' && <>
+        <label>
+          <span>{en ? 'Media command' : '媒体命令'}</span>
+          <AppSelect
+            ariaLabel={en ? 'Media command' : '媒体命令'}
+            value={action.mediaAction ?? 'toggle'}
+            minMenuWidth={160}
+            options={[
+              ['play', en ? 'Play' : '播放'], ['pause', en ? 'Pause' : '暂停'], ['toggle', en ? 'Play / pause' : '播放 / 暂停'],
+              ['stop', en ? 'Stop' : '停止'], ['seek', en ? 'Seek' : '跳转到时间'], ['forward', en ? 'Fast forward' : '快进'],
+              ['rewind', en ? 'Rewind' : '快退'], ['mute', en ? 'Mute' : '静音'], ['unmute', en ? 'Unmute' : '取消静音'],
+              ['toggle-mute', en ? 'Toggle mute' : '切换静音'], ['previous', en ? 'Previous' : '上一个'], ['next', en ? 'Next' : '下一个'],
+            ].map(([value, label]) => ({ value, label }))}
+            onChange={nextAction => updateInteraction(en ? 'Change media command' : '修改媒体命令', (_, targetAction) => {
+              targetAction.mediaAction = nextAction as NonNullable<PrototypeAction['mediaAction']>
+            })}
+          />
+        </label>
+        <label>
+          <span>{en ? 'Media layer' : '媒体图层'}</span>
+          <AppSelect
+            ariaLabel={en ? 'Media layer' : '媒体图层'}
+            value={action.target ?? ''}
+            minMenuWidth={160}
+            options={[{ value: '', label: en ? 'None' : '无' }, ...Object.values(document.nodes).filter(node => !node.instanceOrigin && node.kind !== 'slice').map(node => ({ value: node.id, label: node.name || node.id }))]}
+            onChange={nextTarget => updateInteraction(en ? 'Change media target' : '修改媒体目标', (_, targetAction) => {
+              if (nextTarget) targetAction.target = nextTarget
+              else delete targetAction.target
+            })}
+          />
+        </label>
+      </>}
+      {action.kind === 'set-visibility' && <>
+        <label>
+          <span>{en ? 'Layer' : '图层'}</span>
+          <AppSelect
+            ariaLabel={en ? 'Visibility layer' : '显隐图层'}
+            value={action.target ?? ''}
+            minMenuWidth={160}
+            options={Object.values(document.nodes).filter(node => !node.instanceOrigin && node.kind !== 'slice' && node.kind !== 'section').map(node => ({ value: node.id, label: node.name || node.id }))}
+            onChange={nextTarget => updateInteraction(en ? 'Change visibility target' : '修改显隐目标', (_, targetAction) => {
+              targetAction.target = nextTarget
+            })}
+          />
+        </label>
+        <label>
+          <span>{en ? 'Visibility' : '显隐'}</span>
+          <AppSelect
+            ariaLabel={en ? 'Visibility mode' : '显隐模式'}
+            value={action.value === true || action.value === 'show' ? 'show' : action.value === false || action.value === 'hide' ? 'hide' : 'toggle'}
+            minMenuWidth={140}
+            options={[
+              { value: 'toggle', label: en ? 'Toggle' : '切换' },
+              { value: 'show', label: en ? 'Show' : '显示' },
+              { value: 'hide', label: en ? 'Hide' : '隐藏' },
+            ]}
+            onChange={nextValue => updateInteraction(en ? 'Change visibility mode' : '修改显隐模式', (_, targetAction) => {
+              targetAction.value = nextValue
+            })}
+          />
+        </label>
+      </>}
+      {action.kind === 'if' && <div className="prototype-interaction-condition">
+        <PrototypeLogicBuilder
+          doc={document}
+          event={interaction}
+          pageId={editor.state.page}
+          onChange={actions => { replaceActions(actions) }}
+        />
+      </div>}
       {showOverlay && <label>
         <span>{en ? 'Position' : '浮层位置'}</span>
         <AppSelect
@@ -566,6 +888,47 @@ export function CanvasPrototypeInteractionPopover({
           }}
         />
       </label>}
+      {showOverlay && (() => {
+        const origin = action.overlayPosition?.origin ?? (action.kind === 'swap-overlay' ? '' : 'center')
+        if (origin === '') return null
+        const updateOverlay = (fn: (position: NonNullable<PrototypeAction['overlayPosition']>) => void) =>
+          updateInteraction(en ? 'Change overlay settings' : '修改浮层设置', (_, targetAction) => {
+            targetAction.overlayPosition ??= { origin: 'center', padding: 0, background: true }
+            fn(targetAction.overlayPosition)
+          })
+        return <>
+          {origin === 'manual' && <>
+            <label>
+              <span>{en ? 'Overlay X' : '浮层 X'}</span>
+              <DraftNumberInput label={en ? 'Overlay X' : '浮层 X'} value={action.overlayPosition?.x ?? 0} min={-100000} max={100000}
+                onCommit={x => updateOverlay(position => { position.x = x })} />
+            </label>
+            <label>
+              <span>{en ? 'Overlay Y' : '浮层 Y'}</span>
+              <DraftNumberInput label={en ? 'Overlay Y' : '浮层 Y'} value={action.overlayPosition?.y ?? 0} min={-100000} max={100000}
+                onCommit={y => updateOverlay(position => { position.y = y })} />
+            </label>
+          </>}
+          <label>
+            <span>{en ? 'Background' : '背景遮罩'}</span>
+            <input
+              type="checkbox"
+              aria-label={en ? 'Overlay background' : '覆盖层背景'}
+              checked={action.overlayPosition?.background ?? true}
+              onChange={event => updateOverlay(position => { position.background = event.currentTarget.checked })}
+            />
+          </label>
+          <label>
+            <span>{en ? 'Close outside' : '点击外部关闭'}</span>
+            <input
+              type="checkbox"
+              aria-label={en ? 'Close when clicking outside' : '点击外部关闭'}
+              checked={action.overlayPosition?.closeOnOutsideClick !== false}
+              onChange={event => updateOverlay(position => { position.closeOnOutsideClick = event.currentTarget.checked })}
+            />
+          </label>
+        </>
+      })()}
       {showTransition && <label>
         <span>{en ? 'Animation' : '过渡动画'}</span>
         <AppSelect
@@ -630,9 +993,12 @@ export function CanvasPrototypeInteractionPopover({
       </>}
     </div>
     <div className="prototype-interaction-actions">
+      <button type="button" data-testid="prototype-action-add" disabled={interaction.actions.length >= 32} onClick={addAction}>
+        {en ? 'Add action' : '添加动作'}
+      </button>
       <button type="button" data-testid="prototype-interaction-delete" onClick={() => {
         editor.change(en ? 'Remove prototype link' : '删除原型连线', draft => {
-          removePrototypeCanvasAction(draft, sourceId, eventIdx, actionIdx, uiMode === 'figma')
+          removePrototypeCanvasAction(draft, sourceId, eventIdx, activeIdx, uiMode === 'figma')
         })
         onClose()
       }}>{en ? 'Remove interaction' : '删除交互'}</button>

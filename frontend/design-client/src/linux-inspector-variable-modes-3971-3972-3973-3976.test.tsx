@@ -139,8 +139,18 @@ test('#3972/#3976 page variable mode rows stack long collection labels above a f
     })
   }
   for (const selector of [
-    '.page-variable-fields > .labeled-select > select',
-    '.page-variable-modes > .labeled-select > select',
+    '.page-variable-fields > .labeled-select > .app-select',
+    '.page-variable-modes > .labeled-select > .app-select',
+  ]) {
+    expect(declarations(styles, selector)).toMatchObject({
+      width: '100%',
+      'min-width': '0',
+      'max-width': '100%',
+    })
+  }
+  for (const selector of [
+    '.page-variable-fields > .labeled-select > .app-select > .app-select-trigger',
+    '.page-variable-modes > .labeled-select > .app-select > .app-select-trigger',
   ]) {
     expect(declarations(styles, selector)).toMatchObject({
       width: '100%',
@@ -162,8 +172,9 @@ test('#3972/#3976 page variable mode rows stack long collection labels above a f
     expect(migrated, uiMode).toBeDefined()
     const label = migrated.querySelector<HTMLSpanElement>(':scope > span')!
     expect(label.getAttribute('title')).toBe('Migrated Global Colors')
-    const select = migrated.querySelector<HTMLSelectElement>(':scope > select')!
-    expect(select.options[select.selectedIndex].textContent).toBe('自动（跟随文档）')
+    const select = migrated.querySelector<HTMLButtonElement>('button[aria-label^="页面变量模式"]')!
+    expect(select).not.toBeNull()
+    expect(select.textContent).toContain('自动（跟随文档）')
     await act(async () => root!.unmount())
     root = undefined
     editor?.dispose()

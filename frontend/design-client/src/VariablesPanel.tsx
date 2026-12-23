@@ -6,6 +6,8 @@ import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { desktopBridge } from './desktop'
 import { DraftInput } from './DraftInput'
+import { ColorSwatchPicker } from './ColorInput'
+import { PendingEditContext } from './pending-edit-context'
 import { gamutMark, paintReadout } from './color-field'
 import type { InterfaceLocale } from './interface-preference'
 import { bindingHeading, collectionModeLabel, copyModeOption, deleteModeLabel, deleteVariableLabel, exportModeLabel, layerModeLabel, modeCapacity, modePageStatus, removalMore, removalReferences, removalTitle, renameModeLabel, translateProfessional, useProfessionalDialogText, variableCountStatus, variableDetailsLabel, variablePageStatus, variableQualifiedLabel } from './professional-dialog-messages'
@@ -113,57 +115,81 @@ const VariableCell = memo(function VariableCell({
     }
   }
   return <div className="variables-cell" data-override-source={overrideState}>
-    <select aria-label={variableQualifiedLabel(variable.name, mode, '值类型', locale)} value={alias || choosing ? 'alias' : 'literal'} onChange={e => {
-      if (!commitPendingEdits(editor)) return
-      if (e.target.value === 'literal') {
-        if (!alias || change('将变量别名转为值', doc => {
-          if (inherited) {
-            const s = doc.designSystem!
-            const resolved = variableValue(s, id, { ...s.activeModes, [collectionId]: mode }, new Set(), collectionId)
-            setCollectionOverride(doc, collectionId, id, mode, resolved)
-          } else {
-            materializeVariableCell(doc, id, mode)
-          }
-        })) setChoosing(false)
-      } else setChoosing(true)
-    }}>
-      <option value="literal">{tr('值')}</option><option value="alias" disabled={!candidates.some(([key]) => key !== id)}>{tr('别名')}</option>
-    </select>
+    <AppSelect
+      ariaLabel={variableQualifiedLabel(variable.name, mode, '值类型', locale)}
+      value={alias || choosing ? 'alias' : 'literal'}
+      options={[
+        { value: 'literal', label: tr('值') },
+        { value: 'alias', label: tr('别名'), disabled: !candidates.some(([key]) => key !== id) },
+      ]}
+      onChange={next => {
+        if (!commitPendingEdits(editor)) return
+        if (next === 'literal') {
+          if (!alias || change('将变量别名转为值', doc => {
+            if (inherited) {
+              const s = doc.designSystem!
+              const resolved = variableValue(s, id, { ...s.activeModes, [collectionId]: mode }, new Set(), collectionId)
+              setCollectionOverride(doc, collectionId, id, mode, resolved)
+            } else {
+              materializeVariableCell(doc, id, mode)
+            }
+          })) setChoosing(false)
+        } else setChoosing(true)
+      }}
+    />
     {alias || choosing ? <>
       <input aria-label={variableQualifiedLabel(variable.name, mode, '搜索别名', locale)} placeholder={tr('搜索同类型变量')} value={query} onChange={e => setQuery(e.target.value)} />
-      <select aria-label={variableQualifiedLabel(variable.name, mode, '别名', locale)} value={alias || ''} onChange={e => {
-        if (e.target.value && run('设置变量别名', doc => writeValue(doc, { alias: e.target.value }))) setChoosing(false)
-      }}>
-        {!alias && <option value="">{tr('选择同类型变量…')}</option>}
-        {options.map(([key, v]) => {
-          const colLabel = editor.state.doc.designSystem?.collections[v.collection]?.name
-          return <option key={key} value={key}>{colLabel ? `${colLabel} / ${v.name}` : v.name}</option>
-        })}
-      </select>
+      <AppSelect
+        ariaLabel={variableQualifiedLabel(variable.name, mode, '别名', locale)}
+        value={alias || ''}
+        options={[
+          ...(!alias ? [{ value: '', label: tr('选择同类型变量…'), disabled: true }] : []),
+          ...options.map(([key, v]) => {
+            const colLabel = editor.state.doc.designSystem?.collections[v.collection]?.name
+            return { value: key, label: colLabel ? `${colLabel} / ${v.name}` : v.name }
+          }),
+        ]}
+        onChange={next => {
+          if (next && run('设置变量别名', doc => writeValue(doc, { alias: next }))) setChoosing(false)
+        }}
+      />
       {matches.length > 60 && <small>{tr('显示前 60 项，请搜索缩小范围')}</small>}
     </> : variable.kind === 'boolean' ?
-      <select aria-label={`${variable.name} ${mode}`} value={String(value)} onChange={e => run('修改变量值', doc => writeValue(doc, e.target.value === 'true'))}>
-        <option value="true">true</option><option value="false">false</option>
-      </select> : variable.kind === 'easing' ? <>
-        <select aria-label={`${variable.name} ${mode}`} value={easingPresets.some(([key]) => key === value) ? String(value) : 'custom'} onChange={e => {
-          const next = e.target.value === 'custom' ? 'cubic-bezier(0.42, 0, 1, 1)' : e.target.value
-          run('修改变量值', doc => writeValue(doc, next))
-        }}>
-          {easingPresets.map(([key, zh, en]) => <option key={key} value={key}>{locale === 'en' ? en : zh}</option>)}
-          <option value="custom">{locale === 'en' ? 'Custom curve' : '自定义曲线'}</option>
-        </select>
+      <AppSelect
+        ariaLabel={`${variable.name} ${mode}`}
+        value={String(value)}
+        options={[{ value: 'true', label: 'true' }, { value: 'false', label: 'false' }]}
+        onChange={next => run('修改变量值', doc => writeValue(doc, next === 'true'))}
+      /> : variable.kind === 'easing' ? <>
+        <AppSelect
+          ariaLabel={`${variable.name} ${mode}`}
+          value={easingPresets.some(([key]) => key === value) ? String(value) : 'custom'}
+          options={[
+            ...easingPresets.map(([key, zh, en]) => ({ value: key, label: locale === 'en' ? en : zh })),
+            { value: 'custom', label: locale === 'en' ? 'Custom curve' : '自定义曲线' },
+          ]}
+          onChange={next => {
+            const resolved = next === 'custom' ? 'cubic-bezier(0.42, 0, 1, 1)' : next
+            run('修改变量值', doc => writeValue(doc, resolved))
+          }}
+        />
         {!easingPresets.some(([key]) => key === value) && <DraftInput editor={editor}
           aria-label={locale === 'en' ? `${variable.name} ${mode} curve` : `${variable.name} ${mode} 曲线`}
           value={String(value)} normalize={text => text.trim()} validate={literalValid}
           onCommit={text => change('修改变量值', doc => writeValue(doc, text))} />}
       </> : <div className="variable-literal-wrap" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-        {variable.kind === 'color' && (() => {
-          const hex = typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value.trim()) ? value.trim()
-            : typeof value === 'string' && /^color\(/i.test(value.trim()) ? `#${paintReadout(value).slice(0, 6).toLowerCase()}` : '#000000'
-          return <input type="color" className="variable-color-swatch" data-testid={`variable-color-swatch-${id}-${mode}`}
-            aria-label={`${variable.name} ${mode} color`} value={/^#[0-9a-f]{6}$/i.test(hex) ? hex : '#000000'}
-            style={{ width: 18, height: 18, padding: 0, border: '1px solid var(--workspace-border, #ccc)', borderRadius: 3, cursor: 'pointer', flex: 'none' }}
-            onChange={e => change('修改变量值', doc => writeValue(doc, e.currentTarget.value))} />
+        {variable.kind === 'color' && typeof value === 'string' && (() => {
+          const colorValue = value.trim() || '#000000'
+          return <PendingEditContext.Provider value={editor}>
+            <ColorSwatchPicker
+              className="variable-color-swatch"
+              testId={`variable-color-swatch-${id}-${mode}`}
+              label={`${variable.name} ${mode} color`}
+              value={colorValue}
+              disabled={inherited && overrideState !== 'override'}
+              onChange={next => change('修改变量值', doc => writeValue(doc, next))}
+            />
+          </PendingEditContext.Provider>
         })()}
         <DraftInput editor={editor} aria-label={`${variable.name} ${mode}`} value={variable.kind === 'timing' ? `${value}ms` : variable.kind === 'color' && typeof value === 'string' && !gamutMark(value) && /^color\(/i.test(value.trim()) ? `#${paintReadout(value).toLowerCase()}` : String(value ?? '')} validate={literalValid}
           normalize={text => { if (variable.kind !== 'number') return text; try { return String(parseVariableLiteral('number', text)) } catch { return text } }}
@@ -572,7 +598,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       return
     }
     const target = event.target instanceof Element ? event.target : null
-    if (target?.closest('input, textarea, select, [contenteditable="true"]')) {
+    if (target?.closest('input, textarea, select, button[role="combobox"], [contenteditable="true"]')) {
       event.preventDefault()
       event.stopPropagation()
       if (target === searchInputRef.current && query) {
@@ -714,33 +740,37 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             </div>
           )}
           <div className="variables-mode-settings">
-            <label>{tr('当前模式')}<select aria-label={collectionModeLabel(collection.name, '当前模式', locale)} value={system.activeModes[collectionId] ?? collection.defaultMode} onChange={e => run('切换主题', d => setVariableMode(d, collectionId, e.target.value))}>{collection.modes.map(mode => <option key={mode}>{mode}</option>)}</select></label>
-            <label>{locale === 'en' ? 'Page mode' : '当前页模式'}<select
-              aria-label={locale === 'en' ? `${collection.name} page mode` : `${collection.name} 当前页模式`}
+            <label>{tr('当前模式')}<AppSelect ariaLabel={collectionModeLabel(collection.name, '当前模式', locale)} value={system.activeModes[collectionId] ?? collection.defaultMode} options={collection.modes.map(mode => ({ value: mode, label: mode }))} onChange={next => run('切换主题', d => setVariableMode(d, collectionId, next))} /></label>
+            <label>{locale === 'en' ? 'Page mode' : '当前页模式'}<AppSelect
+              ariaLabel={locale === 'en' ? `${collection.name} page mode` : `${collection.name} 当前页模式`}
               value={doc.pages.find(p => p.id === editor.state.page)?.variableModes?.[collectionId] ?? '__inherit__'}
-              onChange={e => {
-                const mode = e.target.value === '__inherit__' ? undefined : e.target.value
+              options={[
+                { value: '__inherit__', label: locale === 'en' ? 'Auto (Document)' : '跟随文档' },
+                ...collection.modes.map(mode => ({ value: mode, label: mode })),
+              ]}
+              onChange={next => {
+                const mode = next === '__inherit__' ? undefined : next
                 run('设置页面变量模式', d => setPageVariableMode(d, editor.state.page, collectionId, mode))
-              }}>
-              <option value="__inherit__">{locale === 'en' ? 'Auto (Document)' : '跟随文档'}</option>
-              {collection.modes.map(mode => <option key={mode} value={mode}>{mode}</option>)}
-            </select></label>
-            <label>{tr('默认模式')}<select aria-label={collectionModeLabel(collection.name, '默认模式', locale)} value={collection.defaultMode} onChange={e => run('设置默认变量模式', d => setVariableDefaultMode(d, collectionId, e.target.value))}>{collection.modes.map(mode => <option key={mode}>{mode}</option>)}</select></label>
+              }}
+            /></label>
+            <label>{tr('默认模式')}<AppSelect ariaLabel={collectionModeLabel(collection.name, '默认模式', locale)} value={collection.defaultMode} options={collection.modes.map(mode => ({ value: mode, label: mode }))} onChange={next => run('设置默认变量模式', d => setVariableDefaultMode(d, collectionId, next))} /></label>
             <small>{tr('未指定当前模式时使用默认模式；页面与图层局部模式优先。')}</small>
           </div>
           <div className="variables-add-mode"><input aria-label={tr('新增模式名称')} placeholder={tr('新增模式')} value={newMode} onChange={e => setNewMode(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); addMode() } }} />
-            <select aria-label={tr('复制模式值来源')} value={copyFrom !== null && collection.modes.includes(copyFrom) ? copyFrom : collection.defaultMode} onChange={e => setCopyFrom(e.target.value)}>{collection.modes.map(mode => <option key={mode} value={mode}>{copyModeOption(mode, locale)}</option>)}</select>
+            <AppSelect ariaLabel={tr('复制模式值来源')} value={copyFrom !== null && collection.modes.includes(copyFrom) ? copyFrom : collection.defaultMode} options={collection.modes.map(mode => ({ value: mode, label: copyModeOption(mode, locale) }))} onChange={next => setCopyFrom(next)} />
             <button type="button" disabled={!validVariableName(newMode.trim()) || collection.modes.includes(newMode.trim()) || collection.modes.length >= resourceLimits().maxVariableModes} onClick={addMode}>{tr('添加模式')}</button><small>{modeCapacity(collection.modes.length, locale)}</small></div>
           <div className="variables-search"><input ref={searchInputRef} type="search" aria-label={tr('搜索变量')} placeholder={tr('搜索变量名称或分组')} value={query} onChange={e => navigate(() => { setQuery(e.target.value); setRowPage(0) })} />
-            <select aria-label={tr('变量类型筛选')} value={kind} onChange={e => navigate(() => { setKind(e.target.value); setRowPage(0) })}><option value="all">{tr('全部类型')}</option>{variableKinds.map(kind => <option key={kind} value={kind}>{kindName(kind, locale)}</option>)}</select>
+            <AppSelect ariaLabel={tr('变量类型筛选')} value={kind} options={[{ value: 'all', label: tr('全部类型') }, ...variableKinds.map(kind => ({ value: kind, label: kindName(kind, locale) }))]} onChange={next => navigate(() => { setKind(next); setRowPage(0) })} />
             <span role="status">{variableCountStatus(filtered.length, variables.length, locale)}</span></div>
           <div className="variables-add">
-            {onReturnToCanvas ? <select value="" aria-label={locale === 'en' ? 'Create variable' : '创建变量'}
-              onChange={event => create(event.currentTarget.value as VariableKind)}>
-              <option value="" disabled>{locale === 'en' ? '+ Create variable' : '+ 创建变量'}</option>
-              {variableKinds.map(kind => <option key={kind} value={kind}>{kindName(kind, locale)}</option>)}
-            </select> : variableKinds.map(kind => <button type="button" key={kind} onClick={() => create(kind)}>+ {kindName(kind, locale)}</button>)}
+            {onReturnToCanvas ? <AppSelect value="" ariaLabel={locale === 'en' ? 'Create variable' : '创建变量'}
+              placeholder={locale === 'en' ? '+ Create variable' : '+ 创建变量'}
+              options={[
+                { value: '', label: locale === 'en' ? '+ Create variable' : '+ 创建变量', disabled: true },
+                ...variableKinds.map(kind => ({ value: kind, label: kindName(kind, locale) })),
+              ]}
+              onChange={next => { if (next) create(next as VariableKind) }} /> : variableKinds.map(kind => <button type="button" key={kind} onClick={() => create(kind)}>+ {kindName(kind, locale)}</button>)}
             <button type="button" disabled={!selectedRows.size} aria-keyshortcuts="Shift+Enter"
               onClick={duplicate}>{locale === 'en' ? 'Duplicate selected' : '复制所选变量'}</button>
           </div>

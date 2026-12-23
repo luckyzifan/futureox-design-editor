@@ -151,6 +151,7 @@ pub fn install_fig_prototype(
             id: format!("fig-flow-{}", start.node),
             name,
             start_node: start.node.clone(),
+            description: None,
         });
     }
 
@@ -2021,23 +2022,27 @@ pub(crate) fn prototype_starting_points(doc: &Document) -> BTreeMap<String, Valu
     let mut out = BTreeMap::new();
     for page in &doc.pages {
         let nodes = page_frame_set(doc, page);
-        let mut starts: Vec<(&str, &str)> = Vec::new();
+        let mut starts: Vec<(&str, &str, &str)> = Vec::new();
         if let Some(flows) = &proto.flows {
             for flow in flows {
                 if nodes.contains(&flow.start_node) {
-                    starts.push((&flow.start_node, &flow.name));
+                    starts.push((
+                        &flow.start_node,
+                        &flow.name,
+                        flow.description.as_deref().unwrap_or(""),
+                    ));
                 }
             }
         } else if let Some(start) = &proto.start_node
             && nodes.contains(start)
         {
-            starts.push((start, "Flow 1"));
+            starts.push((start, "Flow 1", ""));
         }
-        for (index, (node, name)) in starts.into_iter().enumerate() {
+        for (index, (node, name, flow_description)) in starts.into_iter().enumerate() {
             out.entry(node.to_string()).or_insert_with(|| {
                 json!({
                     "name": name,
-                    "description": "",
+                    "description": flow_description,
                     "position": figma_flow_position(index),
                 })
             });
