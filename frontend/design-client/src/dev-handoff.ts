@@ -212,6 +212,7 @@ function swiftChildren(document: DesignDocument, node: DesignNode, unit: DevUnit
     const align = node.layout!.align === 'center' ? '.center'
       : node.layout!.align === 'end' ? (horizontal ? '.bottom' : '.trailing')
         : (horizontal ? '.top' : '.leading')
+    if (node.layout!.wrap) lines.push('// Wrap requires a custom SwiftUI Layout; this stack is a non-wrapping approximation.')
     lines.push(`${stack}(alignment: ${align}, spacing: ${num(gap)}) {`)
     for (const child of children) lines.push(...swiftSnippet(document, child, unit, parents, depth + 1).split('\n').map(line => '    ' + line))
     lines.push('}')
@@ -290,6 +291,19 @@ function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit 
   return lines.join('\n')
 }
 
+/** Compose separates in-line item spacing from arrangement of the wrapped lines. */
+function composeWrapArrangement(alignment: string, gap: number, horizontal: boolean): string {
+  if (alignment === 'space-between') return 'Arrangement.SpaceBetween'
+  if (alignment === 'space-around') return 'Arrangement.SpaceAround'
+  if (alignment === 'space-evenly') return 'Arrangement.SpaceEvenly'
+  const suffix = alignment === 'center' || alignment === 'unsafe-center'
+    ? horizontal ? ', Alignment.CenterHorizontally' : ', Alignment.CenterVertically'
+    : alignment === 'end' || alignment === 'unsafe-end'
+      ? horizontal ? ', Alignment.End' : ', Alignment.Bottom'
+      : ''
+  return `Arrangement.spacedBy(${num(gap)}.dp${suffix})`
+}
+
 function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUnit, parents?: ParentMap, depth = 0): string[] {
   const children = node.children.flatMap(id => document.nodes[id] && document.nodes[id].visible ? [document.nodes[id]] : [])
   if (!children.length) return []
@@ -297,7 +311,27 @@ function composeChildren(document: DesignDocument, node: DesignNode, unit: DevUn
   const gap = node.layout && flow ? convertDevLength(node.layout.gap, unit) : 0
   const lines: string[] = []
   if (flow) {
-    if (node.layout!.mode === 'horizontal') lines.push(`Row(horizontalArrangement = Arrangement.spacedBy(${num(gap)}.dp)) {`)
+    const layout = node.layout!
+    const horizontal = layout.mode === 'horizontal'
+    if (layout.wrap) {
+      const linesAlign = layout.alignContent ?? layout.sketchWrapAlignment ?? layout.align
+      const crossGap = convertDevLength(layout.lineGap, unit)
+      const main = composeWrapArrangement(layout.justify, gap, horizontal)
+      const cross = composeWrapArrangement(linesAlign, crossGap, !horizontal)
+      const center = layout.align === 'center' || layout.align === 'unsafe-center'
+      const end = layout.align === 'end' || layout.align === 'unsafe-end'
+      const align = horizontal
+        ? center ? 'Alignment.CenterVertically' : end ? 'Alignment.Bottom' : 'Alignment.Top'
+        : center ? 'Alignment.CenterHorizontally' : end ? 'Alignment.End' : 'Alignment.Start'
+      if (layout.reverseFlow || layout.align === 'baseline' || layout.align === 'stretch' ||
+          children.some(child => child.sizing?.absolute || child.sizing?.alignSelf || (child.sizing?.width ?? 'fixed') !== 'fixed' || (child.sizing?.height ?? 'fixed') !== 'fixed')) {
+        lines.push('// Review responsive sizing, absolute, reverse flow and baseline/stretch alignment in this Compose approximation.')
+      }
+      const arrangement = horizontal
+        ? `horizontalArrangement = ${main}, verticalArrangement = ${cross}, itemVerticalAlignment = ${align}`
+        : `verticalArrangement = ${main}, horizontalArrangement = ${cross}, itemHorizontalAlignment = ${align}`
+      lines.push(`${horizontal ? 'FlowRow' : 'FlowColumn'}(modifier = Modifier.fillMaxSize(), ${arrangement}) {`)
+    } else if (horizontal) lines.push(`Row(horizontalArrangement = Arrangement.spacedBy(${num(gap)}.dp)) {`)
     else lines.push(`Column(verticalArrangement = Arrangement.spacedBy(${num(gap)}.dp)) {`)
     for (const child of children) {
       const nested = composeSnippet(document, child, unit, parents, depth + 1).split('\n')
