@@ -80,7 +80,7 @@ function editTab(panel: HTMLElement) {
 
 test('#3383 shortcut keycaps inherit the UI font so multi-chord rows stay right-aligned with separation', async () => {
   // The UA <kbd> monospace fallback made Ctrl+Shift+G / Ctrl+Backspace /
-  // Ctrl+Delete fill the 339.5px row and sit against 解除编组. Inheriting the UI
+  // Ctrl+Delete fill the 339.5px row and sit against 取消编组. Inheriting the UI
   // font like every other shortcut list shrinks the key group while the row
   // keeps its right-aligned, no-wrap contract (#3260).
   expect(declarations('.shortcut-reference kbd')).toMatchObject({
@@ -100,7 +100,7 @@ test('#3383 shortcut keycaps inherit the UI font so multi-chord rows stay right-
     await act(async () => { editTab(panel).click() })
     const row = panel.querySelector<HTMLElement>('[data-shortcut-command="ungroup"]')!
     expect(row).not.toBeNull()
-    expect(row.querySelector('dt')!.textContent).toBe('解除编组')
+    expect(row.querySelector('dt')!.textContent).toBe(uiMode === 'figma' ? '解除编组' : '取消编组')
     expect([...row.querySelectorAll('dd kbd')].map(kbd => kbd.textContent))
       .toEqual(['Ctrl+Shift+G', 'Ctrl+Backspace', 'Ctrl+Delete'])
     await unmount()
