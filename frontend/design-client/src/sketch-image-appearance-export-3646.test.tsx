@@ -130,3 +130,24 @@ test('default refusal requires confirmation and reports affected layers without 
   await act(async () => button('完成').click())
   expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
+
+test('terminal preserve-appearance limitation closes the dialog instead of looping', async () => {
+  await render()
+  vi.mocked(exportSketchReportInWorker).mockRejectedValue(new Error(
+    'unsupported lossless conversion: Sketch cannot preserve image transform/adjust; save FD or explicitly bake the image',
+  ))
+  vi.mocked(exportSketchImageAppearanceInWorker).mockClear()
+  vi.mocked(download).mockClear()
+  vi.mocked(exportSketchImageAppearanceInWorker).mockRejectedValueOnce(new Error(
+    'unsupported lossless conversion: Preserve Appearance cannot bake the image (image adjustments on mask layers are not baked) [sketch-refusal:preserve-appearance-limit]',
+  ))
+  const before = JSON.stringify(editor!.state.doc)
+  await exportSketchFromMenu()
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('默认导出已拒绝'))
+  await act(async () => button('保留外观并导出').click())
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull())
+  expect(exportSketchImageAppearanceInWorker).toHaveBeenCalledTimes(1)
+  expect(download).not.toHaveBeenCalled()
+  expect(editor!.state.message).toContain('保留外观副本')
+  expect(JSON.stringify(editor!.state.doc)).toBe(before)
+})

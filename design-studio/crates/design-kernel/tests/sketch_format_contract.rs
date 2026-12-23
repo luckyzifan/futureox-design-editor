@@ -111,6 +111,45 @@ fn baked_export_propagates_container_scale_losslessly(){
 }
 
 #[test]
+fn baked_export_keeps_non_mask_outline_metadata_styles() {
+ let doc: futureox_design_kernel::scene::Document = serde_json::from_value(json!({
+   "schemaVersion": 38,
+   "id": "issue-5433-mask-baked",
+   "name": "issue-5433-mask-baked",
+   "pages": [{"id": "p", "name": "Page", "children": ["ordinary", "mask", "skew"], "background": "#ffffff"}],
+   "nodes": {
+     "ordinary": {"id": "ordinary", "name": "OrdinaryOutlineMeta", "kind": "rectangle",
+       "width": 40, "height": 30, "mask": false, "maskType": "outline",
+       "fills": [{"id": "f", "kind": "solid", "color": "#0000ff"}],
+       "strokes": [{"id": "s", "width": 4, "align": "inside",
+         "paint": {"id": "sp", "kind": "solid", "color": "#ff0000"}}]},
+     "mask": {"id": "mask", "name": "RealOutlineMask", "kind": "rectangle",
+       "width": 20, "height": 20, "mask": true, "maskType": "outline",
+       "fills": [{"kind": "solid", "color": "#00ff00"}]},
+     "skew": {"id": "skew", "name": "Skew", "kind": "rectangle",
+       "width": 40, "height": 40, "transform": [1.0, 0.0, 0.5, 1.0, 10.0, 10.0],
+       "fills": [{"kind": "solid", "color": "#cccccc"}]}
+   }
+ })).unwrap();
+ doc.validate().unwrap();
+ let (bytes, baked) = interop::export_sketch_baked(&doc).expect("baked export");
+ assert!(baked >= 1);
+ let page = {
+   let files = interop::read_zip_public(&bytes).unwrap();
+   let page = files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap();
+   serde_json::from_slice::<Value>(page.1).unwrap()
+ };
+ let ordinary = page["layers"].as_array().unwrap().iter()
+   .find(|layer| layer["name"] == "OrdinaryOutlineMeta").expect("ordinary layer");
+ assert_eq!(ordinary["style"]["fills"][0]["isEnabled"], json!(true));
+ assert_eq!(ordinary["style"]["borders"][0]["isEnabled"], json!(true));
+ let mask = page["layers"].as_array().unwrap().iter()
+   .find(|layer| layer["name"] == "RealOutlineMask").expect("mask layer");
+ assert_eq!(mask["hasClippingMask"], json!(true));
+ assert_eq!(mask["style"]["fills"][0]["isEnabled"], json!(false));
+}
+
+#[test]
 fn fig_compatible_export_keeps_a_separate_painted_stroke_on_its_own_path() {
     use futureox_design_kernel::{Engine, RenderOptions, scene::Document};
     let mut doc: Document = serde_json::from_value(json!({
