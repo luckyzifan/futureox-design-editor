@@ -19,6 +19,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod exact_rgba;
 mod linear_shadow;
 mod painter;
 #[cfg(not(target_arch = "wasm32"))]
@@ -4992,57 +4993,6 @@ impl Engine {
         } else {
             Err(last_error)
         }
-    }
-    /// Byte display. An integer analytic camera used to rebuild world tiles
-    /// even when a pan missed most of them. On real 117.sketch that cold batch
-    /// disagreed with the exact viewport by one channel, so the exact frame is
-    /// the certified display. Recent cameras stay cached within one shared
-    /// byte budget, so a repeat or a reversal copies them. A later analytic
-    /// camera with the same sample phase and an integer device-pixel
-    /// translation reuses that frame and rasters only the exposed band plus
-    /// effect support. Figma subpixel keeps the tiled batch. Export profiles
-    /// and screen-anchored checkerboards keep their own sampling. Analytic
-    /// pressure falls through to that batch.
-    pub(crate) fn render_exact(&mut self, options: &RenderOptions) -> Result<Vec<u8>, String> {
-        if self.analytic_exact_display(options) {
-            crate::render_cancellation::checkpoint()?;
-            if let Some(bytes) = self.recall_exact_viewport(options) {
-                crate::render_cancellation::checkpoint()?;
-                // Replaying RGBA bytes does no painter work for this frame.
-                self.stats = Stats::default();
-                return Ok(bytes);
-            }
-            if let Ok(Some(bytes)) = self.shift_exact_pan(options) {
-                crate::render_cancellation::checkpoint()?;
-                self.remember_exact_viewport(options, &bytes)?;
-                return Ok(bytes);
-            }
-            match self.render_unretained(options) {
-                Ok(bytes) => {
-                    crate::render_cancellation::checkpoint()?;
-                    self.remember_exact_viewport(options, &bytes)?;
-                    return Ok(bytes);
-                }
-                Err(error)
-                    if error == crate::export::BACKDROP_PADDING_BUDGET_ERROR
-                        || display_pressure(&error) =>
-                {
-                    crate::render_cancellation::checkpoint()?;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        if self.integer_bucket_residency(options) {
-            match self.assemble_tiled_frame(options, None, TiledAssembly::BudgetFallback) {
-                Ok(frame) => return Ok(frame.rgba),
-                // The tiled route must admit the support of complete world
-                // tiles. The existing viewport renderer can still paint a
-                // smaller certified dependency region and keeps its own cap.
-                Err(error) if error == crate::export::BACKDROP_PADDING_BUDGET_ERROR => {}
-                Err(error) => return Err(error),
-            }
-        }
-        self.render_unretained(options)
     }
     /// Assemble one exact device frame from world-tile residency.
     ///
