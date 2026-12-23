@@ -530,6 +530,8 @@ export class Editor {
     placements?: Record<string, { transform: Matrix; outsideX: boolean; outsideY: boolean }>
     /** Internal capability; never accepted from serialized clipboard payloads. */
     sourceSession?: number
+    /** Root ids created by pasteUnderSourceParents() from this clipboard. */
+    sourceParentPastedRoots?: Set<string>
     /** Last packet serialized by exportClipboard() for this in-memory session copy. */
     exportedPacket?: string
   } | null = null
@@ -3963,7 +3965,11 @@ export class Editor {
         }
         placements=cloneValue(value.placements)
       }
-      this.clipboard = { nodes, roots, document, placements, selection: value.selection ? [...new Set(value.selection as string[])] : undefined }
+      const previous = this.clipboard
+      const remembered = previous && previous.document.id === document.id &&
+        previous.roots.length === roots.length && previous.roots.every((id, index) => id === roots[index])
+        ? previous.sourceParentPastedRoots : undefined
+      this.clipboard = { nodes, roots, document, placements, selection: value.selection ? [...new Set(value.selection as string[])] : undefined, sourceParentPastedRoots: remembered }
       this.duplicateOffset = 10
     } finally { activateDocumentFonts(this.state.doc) }
   }
@@ -3978,11 +3984,12 @@ export class Editor {
     const content=this.clipboard, before=this.state.doc, parents=this.parentMap(), selected=this.topSelection()
     if(this.topSelection(true).length!==selected.length) {this.notify('粘贴目标包含锁定图层，请先解锁');return}
     const shared = selected.length && selected.every(id => parents.get(id) === parents.get(selected[0])) ? parents.get(selected[0]) : undefined
+    const sourceParentPasted = (id: string) => !!content.sourceParentPastedRoots?.has(id)
     const selectedContainers = !!selected.length && selected.every(id => {
       const n = before.nodes[id]
-      return container(n) && !n.instance && !n.instanceOrigin && !content.roots.includes(id)
+      return container(n) && !n.instance && !n.instanceOrigin && !content.roots.includes(id) && !sourceParentPasted(id)
     })
-    const copiedSelection = !!selected.length && selected.every(id => content.roots.includes(id) || !!content.selection?.includes(id))
+    const copiedSelection = !!selected.length && selected.every(id => content.roots.includes(id) || !!content.selection?.includes(id) || sourceParentPasted(id))
     const multiFrames = !replace && !inPlace && !selectedContainers && !copiedSelection
       ? multiFramePasteTargets(before, selected, parents).filter(id => !content.roots.includes(id)) : []
     const targets=replace?selected:selectedContainers ? selected : multiFrames.length ? multiFrames
@@ -4114,7 +4121,7 @@ export class Editor {
    * Each copy stays in that source's parent. `step` is parent-space X/Y;
    * paste-in-place passes 0. A single shared parent, a chosen container, or a
    * foreign clipboard keeps the existing destination. */
-  private pasteUnderSourceParents(content: { roots: string[]; placements?: Record<string, { transform: Matrix }> }, before: DesignDocument, step = this.duplicateOffset, advanceStep = true): boolean {
+  private pasteUnderSourceParents(content: { roots: string[]; placements?: Record<string, { transform: Matrix }>; sourceParentPastedRoots?: Set<string> }, before: DesignDocument, step = this.duplicateOffset, advanceStep = true): boolean {
     if (content.roots.length < 2) return false
     const parents = allParents(before)
     const owningPage = (parentId: string): string | undefined => {
@@ -4175,6 +4182,9 @@ export class Editor {
         this.undo()
         throw new Error('粘贴父级无效')
       }
+      const remembered = content.sourceParentPastedRoots ??= new Set<string>()
+      for (const id of remembered) if (!this.state.doc.nodes[id]) remembered.delete(id)
+      for (const id of created) remembered.add(id)
       if (advanceStep) this.duplicateOffset += 10
       this.select(created)
       return true
