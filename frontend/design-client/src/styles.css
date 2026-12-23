@@ -2278,6 +2278,7 @@ footer button {
 
 /* Native lifecycle UI keeps the same editor shell and modal treatment. */
 [data-desktop-dialog] { z-index: 1000; }
+.host-file-dialog-backdrop { z-index: 1400; }
 .desktop-conflict-stack { position: fixed; top: calc(58px + var(--editor-app-menu-row, 0px)); left: 50%; transform: translateX(-50%); z-index: 90; display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 90vw; pointer-events: none; }
 .desktop-conflict { pointer-events: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 10px 14px; max-width: 100%; border: 1px solid #e5a33d; border-radius: 8px; background: #fff8e6; color: #684100; box-shadow: 0 5px 22px #0002; }
 .desktop-conflict button { white-space: nowrap; }

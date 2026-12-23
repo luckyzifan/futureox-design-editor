@@ -3096,6 +3096,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (source?.busy) source.cancel()
     settleOpening(openingActivity.token, 'failed')
   }, [openingActivity, fileImports, source, settleOpening])
+  const [hostFileDialogOpen, setHostFileDialogOpen] = useState(false)
+  useEffect(() => {
+    if (!desktop?.onFileDialogState) { setHostFileDialogOpen(false); return }
+    const unsubscribe = desktop.onFileDialogState(state => setHostFileDialogOpen(Boolean(state.active)))
+    return () => { unsubscribe(); setHostFileDialogOpen(false) }
+  }, [desktop])
+  const hostFileDialogBackdrop = hostFileDialogOpen ? (
+    <div className="feature-backdrop host-file-dialog-backdrop" role="dialog" aria-modal="true"
+      aria-label={locale === 'en' ? 'File dialog' : '文件对话框'}
+      onPointerDown={e => { e.preventDefault(); e.stopPropagation() }}
+      onClick={e => { e.preventDefault(); e.stopPropagation() }} />
+  ) : null
   const openingOverlay = <DocumentOpening activity={openingActivity} english={locale === 'en'} onCancel={cancelOpeningOverlay} />
   const showFileActivity = !openingActivity && !source?.onOpeningStatus && !showHome && !source?.openingPreview &&
     (!ready || switching || (transitionBlocksInput && !desktopPrompt && !desktopStatus.managedOpening))
@@ -3183,7 +3195,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const allow=!!desktopSession?.closeReady
       const response=await desktop.respondToClose({allow,requestId})
       if(!allow||!response.accepted)desktopSession?.cancelClose()
-    }}/></Suspense></ErrorBoundary>{openingOverlay}</>
+    }}/></Suspense></ErrorBoundary>{hostFileDialogBackdrop}{openingOverlay}</>
   const checkVisual = showDesignCheck && designCheckVisual?.base === s.doc ? designCheckVisual : undefined
   const agentLauncher = <DesignAgentLauncher editor={editor} desktop={desktop} disabled={!ready || switching || s.busy}
     onImport={(file, mode) => void importDesignFile(file, mode)} />
@@ -4285,6 +4297,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       )}
 
     </div>
+    {hostFileDialogBackdrop}
     {openingOverlay}
   </>)
 }
