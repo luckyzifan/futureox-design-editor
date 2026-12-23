@@ -12,6 +12,7 @@ import {
   parseDeclaredPluginManifest,
   pluginRelativeParts,
   scanDeclaredPlugins,
+  sketchBundleResourceName,
 } from './plugin-package.mjs'
 import { createPluginRuntimeNetwork, isPublicHttpsUrl } from './plugin-ui-network.mjs'
 import { normalizeSafeExternalUrl } from './security.mjs'
@@ -614,7 +615,15 @@ function prepareArchive(entries, sourcePath) {
     const sketchPrefix = `${archiveRoot}${sketchMarker.slice(0, -'manifest.json'.length)}`
     files.set(sketchMarker, manifestText)
     for (const [fullPath, buf] of scoped) {
-      if (fullPath === manifestPath || !fullPath.startsWith(sketchPrefix) || buf.includes(0)) continue
+      if (fullPath === manifestPath) continue
+      const resource = sketchBundleResourceName(manifestPath, fullPath)
+      if (resource) {
+        const resourcePath = `Contents/Resources/${resource}`
+        if (files.has(resourcePath)) throw catalogError('PLUGIN_CATALOG_ARCHIVE')
+        files.set(resourcePath, buf)
+        continue
+      }
+      if (!fullPath.startsWith(sketchPrefix) || buf.includes(0)) continue
       const rel = fullPath.slice(sketchPrefix.length)
       let normalized
       try { normalized = pluginRelativeParts(rel, false, true).join('/') } catch { continue }

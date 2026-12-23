@@ -463,4 +463,236 @@ describe('#5303/#5304/#5305 bounded Sketch NSPanel/WKWebView host panels', () =>
     })
     editor.dispose()
   })
+
+  it('#5323/#5324/#5325 loads IMVIA, Glyph Palette, and color-blindless package resource layouts', async () => {
+    const editor = new Editor(blank('Sketch real package layouts'))
+    try {
+      const imviaUis: Array<{ html: string; width: number; height: number; title: string; visible: boolean }> = []
+      const imvia = await openPlugin(editor, sketchBundle({
+        name: 'IMVIA Creative Bridge',
+        identifier: 'com.imvia.creative-bridge.sketch',
+        commands: [{ name: 'Open IMVIA Creative Bridge', identifier: 'open-imvia-creative-bridge', script: 'main.js', handler: 'onRun' }],
+      }, `
+        function onRun() {
+          const win = createTestBrowserWindow({ width: 300, height: 533, show: false })
+          win.webContents.on('did-finish-load', function () { win.show() })
+          const url = 'file://' + __command.pluginBundle().urlForResourceNamed('ui.html').path()
+          if (/^file:\\/\\/.*\\.html?$/.test(url)) {
+            const encoded = NSString.alloc().initWithString(url)
+              .stringByAddingPercentEncodingWithAllowedCharacters(NSCharacterSet.URLQueryAllowedCharacterSet())
+            win.webview.loadFileURL_allowingReadAccessToURL(
+              NSURL.URLWithString(encoded),
+              NSURL.URLWithString('file:///'),
+            )
+          }
+        }
+      `, {
+        'ui.html': '<!doctype html><html><head><title>IMVIA</title></head><body><div>IMVIA Creative Bridge</div><script src="ui/panel.js?cache=1"></script></body></html>',
+        'ui/panel.js': 'window.__imviaPanelLoaded = true',
+      }), { command: 'open-imvia-creative-bridge', onUi: ui => { imviaUis.push(ui) }, onPostMessage: () => {} })
+      try {
+        expect(imviaUis.length).toBeGreaterThan(0)
+        expect(imviaUis[0].html).toContain('IMVIA Creative Bridge')
+        expect(imviaUis[0].html).toContain('window.__imviaPanelLoaded = true')
+        expect(imviaUis[0].html).not.toContain('src="ui/panel.js')
+        const panelId = panelIdFrom(imviaUis[0].html)
+        await imvia.deliver({ __futureoxSketchPanel: { panelId, kind: 'ready' } })
+        expect(imviaUis.some(ui => ui.visible && ui.html === imviaUis[0].html)).toBe(true)
+      } finally { imvia.close() }
+
+      const glyphUis: Array<{ html: string; width: number; height: number; title: string; visible: boolean }> = []
+      const glyph = await openPlugin(editor, sketchBundle({
+        name: 'Glyph Palette',
+        identifier: 'studio.workingon.glyph-palette',
+        commands: [{ name: 'Open Plugin', identifier: 'openPlugin', script: 'main.js', handler: 'onOpen' }],
+      }, `
+        function onOpen(context) {
+          const win = createTestBrowserWindow({ width: 512, height: 516, show: false })
+          win.once('ready-to-show', function () { win.show() })
+          const pluginPath = context.scriptPath.split('/Contents/Sketch/')[0]
+          const htmlPath = pluginPath + '/Contents/Resources/ui/dist/index.html'
+          win.webview.loadFileURL_allowingReadAccessToURL(
+            NSURL.URLWithString('file://' + htmlPath),
+            NSURL.URLWithString('file:///'),
+          )
+        }
+      `, {
+        'ui/dist/index.html': '<!doctype html><html><head><title>Glyph Palette</title></head><body><div data-glyph-root>Glyph Palette</div><script src="./assets/icons.js?v=2"></script></body></html>',
+        'ui/dist/assets/icons.js': 'window.__glyphPaletteMounted = true',
+      }), { command: 'openPlugin', onUi: ui => { glyphUis.push(ui) }, onPostMessage: () => {} })
+      try {
+        expect(glyphUis.length).toBeGreaterThan(0)
+        expect(glyphUis[0].html).toContain('Glyph Palette')
+        expect(glyphUis[0].html).toContain('window.__glyphPaletteMounted = true')
+        expect(glyphUis[0].html).not.toContain('src="./assets/icons.js')
+        const panelId = panelIdFrom(glyphUis[0].html)
+        await glyph.deliver({ __futureoxSketchPanel: { panelId, kind: 'ready' } })
+        expect(glyphUis.some(ui => ui.visible && ui.html === glyphUis[0].html)).toBe(true)
+      } finally { glyph.close() }
+
+      const colorUis: Array<{ html: string; width: number; height: number; title: string; visible: boolean }> = []
+      const color = await openPlugin(editor, sketchBundle({
+        name: 'color-blindless',
+        identifier: 'color-blindless',
+        commands: [{ name: 'Preview', identifier: 'color-blindless.my-command-identifier', script: 'main.js', handlers: { run: 'onRun' } }],
+      }, `
+        function onRun() {
+          const win = createTestBrowserWindow({ width: 1350, height: 520, show: false })
+          win.once('ready-to-show', function () { win.show() })
+          win.webContents.on('colorBlindness', function () { figma.createRectangle().name = 'color-preview-requested' })
+          const pluginPath = String(context.scriptPath).split('.sketchplugin/Contents/Sketch')[0]
+          const url = 'file://' + pluginPath + '.sketchplugin/Contents/Resources/_webpack_resources/d61bf5fd90bff2b5823a452c005015db.html'
+          win.webview.loadFileURL_allowingReadAccessToURL(
+            NSURL.URLWithString(url),
+            NSURL.URLWithString('file:///'),
+          )
+        }
+      `, {
+        '_webpack_resources/d61bf5fd90bff2b5823a452c005015db.html': '<!doctype html><html><head><title>Color Blindness</title></head><body><div id="root"></div><script src="../resources_index.js?v=1#hash"></script><script src="/Contents/Resources/shared.js"></script><script src="https://example.invalid/external.js"></script></body></html>',
+        'resources_index.js': 'window.__colorBundleLoaded = true',
+        'shared.js': 'window.__sharedPanelLoaded = true',
+      }), { command: 'color-blindless.my-command-identifier', onUi: ui => { colorUis.push(ui) }, onPostMessage: () => {} })
+      try {
+        expect(colorUis.length).toBeGreaterThan(0)
+        expect(colorUis[0].html).toContain('Color Blindness')
+        expect(colorUis[0].html).toContain('window.__colorBundleLoaded = true')
+        expect(colorUis[0].html).toContain('window.__sharedPanelLoaded = true')
+        expect(colorUis[0].html).not.toContain('src="../resources_index.js')
+        expect(colorUis[0].html).toContain('src="https://example.invalid/external.js"')
+        const panelId = panelIdFrom(colorUis[0].html)
+        await color.deliver({ __futureoxSketchPanel: { panelId, kind: 'ready' } })
+        await color.deliver({
+          __futureoxSketchPanel: { panelId, kind: 'bridge', body: JSON.stringify(['color-1', 'colorBlindness', '']) },
+        })
+        expect(Object.values(editor.authoredDocument.nodes).some(node => node.name === 'color-preview-requested')).toBe(true)
+      } finally { color.close() }
+    } finally {
+      editor.dispose()
+    }
+  })
+
+  it('#5323/#5324 handles encoded, case-varied, relative, and root-relative packaged UI URLs', async () => {
+    const editor = new Editor(blank('Sketch encoded panel resources'))
+    const manifest = {
+      name: 'Encoded Panel Resource',
+      identifier: 'com.example.encoded-panel',
+      commands: [{ name: 'Run', identifier: 'run', script: 'main.js', handler: 'onRun' }],
+    }
+    try {
+      const encodedUis: Array<{ html: string; title: string }> = []
+      const encoded = await openPlugin(editor, sketchBundle(manifest, `
+        function onRun() {
+          const win = createTestBrowserWindow({ width: 300, height: 200, show: false })
+          win.webview.loadFileURL_allowingReadAccessToURL(
+            NSURL.URLWithString('FILE:///tmp/My%20Plugin.sketchplugin/Contents%2FResources%2FUI%2Fpanel%20view.HTML?v=1#frag'),
+            NSURL.URLWithString('file:///'),
+          )
+        }
+      `, {
+        'UI/panel view.HTML': '<!doctype html><html><body>Encoded UI</body></html>',
+      }), { command: 'run', onUi: ui => { encodedUis.push(ui) }, onPostMessage: () => {} })
+      try {
+        expect(encodedUis.length).toBe(1)
+        expect(encodedUis[0].html).toContain('Encoded UI')
+      } finally { encoded.close() }
+
+      const relativeUis: Array<{ html: string; title: string }> = []
+      const relative = await openPlugin(editor, sketchBundle(manifest, `
+        function onRun() {
+          const win = createTestBrowserWindow({ width: 300, height: 200, show: false })
+          win.webview.loadFileURL_allowingReadAccessToURL(
+            NSURL.URLWithString('ui.html'),
+            NSURL.URLWithString('file:///'),
+          )
+        }
+      `, {
+        'ui.html': '<!doctype html><html><body>Relative UI</body></html>',
+      }), { command: 'run', onUi: ui => { relativeUis.push(ui) }, onPostMessage: () => {} })
+      try {
+        expect(relativeUis.length).toBe(1)
+        expect(relativeUis[0].html).toContain('Relative UI')
+      } finally { relative.close() }
+
+      const rootUis: Array<{ html: string; title: string }> = []
+      const root = await openPlugin(editor, sketchBundle(manifest, `
+        function onRun() {
+          const win = createTestBrowserWindow({ width: 300, height: 200, show: false })
+          win.webview.loadFileURL_allowingReadAccessToURL(
+            NSURL.URLWithString('/Contents/Resources/nested/panel.html'),
+            NSURL.URLWithString('file:///'),
+          )
+        }
+      `, {
+        'nested/panel.html': '<!doctype html><html><body><script src="/Contents/Resources/shared.js"></script>Root UI</body></html>',
+        'nested/shared.js': 'window.__wrongBaseDir = true',
+        'shared.js': 'window.__rightBaseDir = true',
+      }), { command: 'run', onUi: ui => { rootUis.push(ui) }, onPostMessage: () => {} })
+      try {
+        expect(rootUis.length).toBe(1)
+        expect(rootUis[0].html).toContain('Root UI')
+        expect(rootUis[0].html).toContain('window.__rightBaseDir = true')
+        expect(rootUis[0].html).not.toContain('window.__wrongBaseDir')
+      } finally { root.close() }
+    } finally {
+      editor.dispose()
+    }
+  })
+
+  it('#5323/#5324/#5325 rejects missing or escaping panel resources while preserving the 2 MiB panel budget', async () => {
+    const editor = new Editor(blank('Sketch panel resource failures'))
+    const manifest = {
+      name: 'Panel Resource Failures',
+      identifier: 'com.example.panel-failures',
+      commands: [{ name: 'Run', identifier: 'run', script: 'main.js', handler: 'onRun' }],
+    }
+    const loadUrl = (url: string) => `
+      function onRun() {
+        const win = createTestBrowserWindow({ width: 300, height: 200, show: false })
+        win.webview.loadFileURL_allowingReadAccessToURL(
+          NSURL.URLWithString(${JSON.stringify(url)}),
+          NSURL.URLWithString('file:///'),
+        )
+      }
+    `
+    try {
+      await expect(openPlugin(editor, sketchBundle(manifest, loadUrl('file:///Contents/Resources/missing.html'), {
+        'panel.html': '<p>ok</p>',
+      }))).rejects.toMatchObject({
+        code: 'not_found',
+        message: expect.stringContaining('Sketch package resource is missing'),
+      })
+      await expect(openPlugin(editor, sketchBundle(manifest, loadUrl('file:///Contents/Resources/%2e%2e/secret.html'), {
+        'secret.html': '<p>secret</p>',
+        'panel.html': '<p>ok</p>',
+      }))).rejects.toMatchObject({
+        code: 'invalid_value',
+        message: expect.stringContaining('Contents/Resources'),
+      })
+      await expect(openPlugin(editor, sketchBundle(manifest, loadUrl('file:///Contents/Resources/nested/panel.html'), {
+        'nested/panel.html': '<!doctype html><html><body><script src="../../secret.js"></script></body></html>',
+        'secret.js': 'window.__escaped = true',
+      }))).rejects.toMatchObject({
+        code: 'invalid_value',
+        message: expect.stringContaining('Contents/Resources'),
+      })
+      await expect(openPlugin(editor, sketchBundle(manifest, loadUrl('data:text/html,<p>inline</p>')))).rejects.toMatchObject({
+        code: 'unsupported_api',
+        message: expect.stringContaining('Contents/Resources'),
+      })
+      await expect(openPlugin(editor, sketchBundle(manifest, loadUrl('file:///etc/passwd')))).rejects.toMatchObject({
+        code: 'unsupported_api',
+        message: expect.stringContaining('Contents/Resources'),
+      })
+      const oversized = 'x'.repeat(2 * 1024 * 1024 + 64)
+      await expect(openPlugin(editor, sketchBundle(manifest, loadUrl('file:///Contents/Resources/panel.html'), {
+        'panel.html': '<!doctype html><html><body><script src="huge.js"></script></body></html>',
+        'huge.js': oversized,
+      }))).rejects.toMatchObject({
+        code: 'plugin_limit',
+        message: expect.stringContaining('Sketch panel'),
+      })
+    } finally {
+      editor.dispose()
+    }
+  })
 })

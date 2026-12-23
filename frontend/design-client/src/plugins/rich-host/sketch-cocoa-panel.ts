@@ -356,17 +356,50 @@ function __installSketchCocoaPanel(options) {
     return bytes
   }
 
+  function resourceMarkerEnd(text) {
+    const lower = text.toLowerCase()
+    const marker = 'contents/resources/'
+    let index = lower.lastIndexOf(marker)
+    while (index >= 0) {
+      if (index === 0 || text[index - 1] === '/') {
+        const prefix = text.slice(0, index)
+        if (/(?:^|\/)\.\.(?:\/|$)/.test(prefix) || /(?:^|\/)(?:__MACOSX|\._)/.test(prefix)) {
+          throw new Error('invalid_value: Sketch panel resource path leaves Contents/Resources')
+        }
+        return index + marker.length
+      }
+      index = lower.lastIndexOf(marker, index - 1)
+    }
+    return -1
+  }
+
+  function decodeResourceReference(raw, label) {
+    let text = raw.trim().replace(/\\/g, '/')
+    if (!text || text.length > 512 || text.startsWith('//')) return null
+    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(text)
+    let fileUrl = false
+    if (scheme) {
+      if (scheme[1].toLowerCase() !== 'file') return null
+      fileUrl = true
+      text = /^file:\/\//i.test(text) ? text.replace(/^file:\/\//i, '') : text.replace(/^file:/i, '')
+    }
+    const queryAt = text.search(/[?#]/)
+    if (queryAt >= 0) text = text.slice(0, queryAt)
+    if (!text) return null
+    try { text = decodeURIComponent(text) } catch (error) { void error; throw new Error('invalid_value: ' + label) }
+    if (!text || /[\u0000-\u001f\u007f]/.test(text)) return null
+    return { text: text, fileUrl: fileUrl }
+  }
+
   function normalizeResourceName(raw) {
     if (typeof raw !== 'string') return null
-    let text = raw.trim().replace(/\\/g, '/')
+    const text = raw.trim().replace(/\\/g, '/')
     if (!text || text.length > 512) return null
-    const hash = text.search(/[?#]/)
-    if (hash >= 0) text = text.slice(0, hash)
-    try { text = decodeURIComponent(text) } catch (error) { void error; throw new Error('invalid_value: Sketch panel resource path is invalid') }
+    if (/[\u0000-\u001f\u007f]/.test(text)) throw new Error('invalid_value: Sketch panel resource path is invalid')
     const out = []
     for (const part of text.split('/')) {
       if (!part || part === '.') continue
-      if (part === '..' || part === '__MACOSX' || part.startsWith('._') || part === '__proto__' || part === 'constructor' || part === 'prototype' || /[\u0000-\u001f\u007f]/.test(part)) {
+      if (part === '..' || part === '__MACOSX' || part.startsWith('._') || part === '__proto__' || part === 'constructor' || part === 'prototype') {
         throw new Error('invalid_value: Sketch panel resource path leaves Contents/Resources')
       }
       out.push(part)
@@ -384,37 +417,38 @@ function __installSketchCocoaPanel(options) {
     }
     raw = String(raw == null ? '' : raw).trim()
     if (!raw || raw.length > MAX_PANEL_URL_CHARS || /[\u0000-\u001f\u007f]/.test(raw)) return null
-    if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^file:/i.test(raw)) return null
-    raw = raw.replace(/^file:\/\//i, '')
-    const marker = 'Contents/Resources/'
-    const markerAt = raw.lastIndexOf(marker)
-    if (markerAt >= 0) raw = raw.slice(markerAt + marker.length)
-    else if (raw.startsWith('/')) return null
-    const name = normalizeResourceName(raw)
+    const decoded = decodeResourceReference(raw, 'Sketch panel resource path is invalid')
+    if (!decoded) return null
+    let resourcePath = decoded.text
+    const markerEnd = resourceMarkerEnd(resourcePath)
+    if (markerEnd >= 0) resourcePath = resourcePath.slice(markerEnd)
+    else if (decoded.fileUrl || resourcePath.startsWith('/')) return null
+    const name = normalizeResourceName(resourcePath)
     if (!name || !/\.html?$/i.test(name)) return null
     return name
   }
 
   function resolveRelativeResourceName(baseName, reference) {
-    let raw = String(reference == null ? '' : reference).trim().replace(/\\/g, '/')
-    if (!raw || raw.length > 512 || raw.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(raw)) return null
-    const marker = 'Contents/Resources/'
-    const markerAt = raw.lastIndexOf(marker)
-    if (markerAt >= 0) raw = raw.slice(markerAt + marker.length)
-    else if (raw.startsWith('/')) return null
-    const queryAt = raw.search(/[?#]/)
-    if (queryAt >= 0) raw = raw.slice(0, queryAt)
-    if (!raw) return null
-    try { raw = decodeURIComponent(raw) } catch (error) { void error; throw new Error('invalid_value: Sketch panel resource reference is invalid') }
-    const parts = baseName.split('/').slice(0, -1)
-    for (const segment of raw.split('/')) {
+    const decoded = decodeResourceReference(String(reference == null ? '' : reference), 'Sketch panel resource reference is invalid')
+    if (!decoded) return null
+    let resourcePath = decoded.text
+    let parts
+    const markerEnd = resourceMarkerEnd(resourcePath)
+    if (markerEnd >= 0) {
+      resourcePath = resourcePath.slice(markerEnd)
+      parts = []
+    } else {
+      if (decoded.fileUrl || resourcePath.startsWith('/')) return null
+      parts = baseName.split('/').slice(0, -1)
+    }
+    for (const segment of resourcePath.split('/')) {
       if (!segment || segment === '.') continue
       if (segment === '..') {
         if (!parts.length) throw new Error('invalid_value: Sketch panel resource reference leaves Contents/Resources')
         parts.pop()
         continue
       }
-      if (segment === '__MACOSX' || segment.startsWith('._') || segment === '__proto__' || segment === 'constructor' || segment === 'prototype' || /[\u0000-\u001f\u007f]/.test(segment)) {
+      if (segment === '__MACOSX' || segment.startsWith('._') || segment === '__proto__' || segment === 'constructor' || segment === 'prototype') {
         throw new Error('invalid_value: Sketch panel resource reference is invalid')
       }
       parts.push(segment)
