@@ -104,7 +104,7 @@ test('#3054 every mapped layout keeps unique chords on every platform', () => {
     }
 })
 
-test('#3054 layout remapping preserves Sketch-specific shortcuts when Sketch explicitly uses the Figma profile on macOS', () => {
+test('#3054 Sketch keeps its own chords and US layout when it explicitly uses the Figma profile on macOS', () => {
   const layouts: readonly (FigmaKeyboardLayout | undefined)[] = [
     undefined,
     ...FIGMA_KEYBOARD_LAYOUTS.map(layout => layout.id as FigmaKeyboardLayout),
@@ -138,15 +138,8 @@ test('#3054 layout remapping preserves Sketch-specific shortcuts when Sketch exp
     expect(bindings).toContainEqual({ command: 'boolean-subtract', combo: 'Mod+Alt+S', physicalCode: 'KeyS' })
     expect(bindings).toContainEqual({ command: 'boolean-intersect', combo: 'Mod+Alt+I', physicalCode: 'KeyI' })
     expect(bindings).toContainEqual({ command: 'boolean-exclude', combo: 'Mod+Alt+X', physicalCode: 'KeyX' })
-    // Figma's own layout-remapped pixel-snapping chord remains available too.
-    const expectedFigmaSnapping: Record<string, string> = {
-      'us-qwerty': "Mod+Shift+'", 'zh-pinyin': "Mod+Shift+'", 'de-qwertz': 'Shift+#',
-      'uk-qwerty': "Mod+Shift+'", 'da-danish': 'Mod+Shift+′', 'sv-swedish': 'Mod+Shift+′',
-      'fi-finnish': 'Mod+Shift+′', 'fr-azerty': 'Shift+Mod+£', 'it-italian': 'Mod+Shift+Ù',
-      'ja-kana': 'Mod+Shift+￥', 'ko-korean': "Mod+Shift+'", 'nb-norwegian': 'Mod+Shift+@',
-      'pt-portuguese': 'Mod+Shift+\\', 'es-spanish': 'Mod+Shift+`', 'es-latam': 'Mod+Shift+´',
-    }
-    expect(snappingCombos, `keyboardLayout=${String(keyboardLayout)}`)
-      .toContain(expectedFigmaSnapping[keyboardLayout ?? 'us-qwerty'])
+    // Sketch hides the Figma keyboard-layout control, so Sketch always uses
+    // the US/Generic mapping even when a stale Figma layout is supplied.
+    expect(snappingCombos, `keyboardLayout=${String(keyboardLayout)}`).toContain("Mod+Shift+'")
   }
 })

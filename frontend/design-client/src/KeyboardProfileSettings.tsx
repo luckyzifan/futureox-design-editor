@@ -74,7 +74,11 @@ export function KeyboardProfileSettings() {
   const [error, setError] = useState<ShortcutError>(null)
   const editReturn = useRef<HTMLElement | null>(null)
   const platform = shortcutPlatform()
-  const context = { profile, platform, desktop: !!desktopBridge(), uiMode, keyboardLayout: figmaKeyboardLayout, profileExplicit: mode !== 'follow-layout' }
+  const context = {
+    profile, platform, desktop: !!desktopBridge(), uiMode,
+    ...(uiMode === 'figma' ? { keyboardLayout: figmaKeyboardLayout } : {}),
+    profileExplicit: mode !== 'follow-layout',
+  }
   const commandBarValue = sketchCommandBarCombo(shortcutOverrides['open-command-search'] ?? sketchCommandBar)
   const layoutName = uiMode === 'sketch' ? 'Sketch' : 'Figma'
   const profileName = profile === 'sketch-like' ? local.sketchLike : local.figmaLike

@@ -15,8 +15,15 @@ export function ActionContextMenu({ point, label, className, returnFocus, onClos
   const root = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   const restore = useRef(false)
+  const previousUiMode = useRef(uiMode)
   const [position, setPosition] = useState(point)
   close.current = onClose
+
+  useEffect(() => {
+    if (previousUiMode.current === uiMode) return
+    previousUiMode.current = uiMode
+    close.current()
+  }, [uiMode])
 
   useLayoutEffect(() => {
     const menu = root.current

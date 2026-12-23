@@ -2040,7 +2040,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           profile: activeProfile,
           platform: shortcutPlatform(),
           uiMode,
-          keyboardLayout: interfacePreference.getSnapshot().figmaKeyboardLayout,
           profileExplicit: isShortcutProfileExplicit(),
         })
         if (matched && Object.prototype.hasOwnProperty.call(overrides, matched.command)) return
@@ -2644,7 +2643,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       openExportPanel('assets')
     }
     window.addEventListener('keydown', allAssetsShortcut, true)
-    window.addEventListener('keydown', layout)
+    window.addEventListener('keydown', layout, true)
     window.addEventListener('keydown', shortcut)
     const offCommand = desktop?.onCommand(command)
     const offLaunch = desktop?.plugins?.onLaunch?.(({ grant }) => {
@@ -2732,7 +2731,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
       })().catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
     })
-    return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.(); offDeepLink?.() }
+    return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout, true); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.(); offDeepLink?.() }
   }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale, requestSketchPreview, sketchComponentsVisible])
   useEffect(() => {
     const live = desktop?.live

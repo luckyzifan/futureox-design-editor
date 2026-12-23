@@ -910,7 +910,13 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       return
     }
     if (tool) {
-      if (tool === 'marquee' && interfacePreference.getSnapshot().uiMode !== 'sketch') {
+      const uiMode = interfacePreference.getSnapshot().uiMode
+      if (tool === 'marquee' && uiMode !== 'sketch') {
+        action.result(ActionOutcome.unsupported, ActionReason.unsupported)
+        return
+      }
+      if ((command === 'set-tool-rounded-rectangle' && uiMode !== 'sketch') ||
+          (uiMode === 'figma' && (tool === 'graphic' || tool === 'hotspot'))) {
         action.result(ActionOutcome.unsupported, ActionReason.unsupported)
         return
       }
@@ -1965,7 +1971,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       }
       case 'sketch-detach-all-contents':
-        detachSketchSymbols(editor,'contents')
+        if (interfacePreference.getSnapshot().uiMode === 'sketch') detachSketchSymbols(editor,'contents')
         break
       case 'detach-instance':
         if (interfacePreference.getSnapshot().uiMode === 'sketch') detachSketchSymbols(editor,'instance')

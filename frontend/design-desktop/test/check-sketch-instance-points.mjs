@@ -67,7 +67,7 @@ try {
     await app.evaluate(({Menu,dialog},dest)=>{
       const walk=menu=>{
         for(const item of menu.items) {
-          if(item.accelerator==='CmdOrCtrl+Alt+Shift+S') return item
+          if(['导出设计副本 (.fd)…','Export design copy (.fd)…'].includes(item.label)) return item
           if(item.submenu) {
             const found=walk(item.submenu)
             if(found) return found
