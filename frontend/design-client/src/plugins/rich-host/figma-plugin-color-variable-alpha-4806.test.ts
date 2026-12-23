@@ -165,7 +165,7 @@ describe('#4806 semi-transparent color variable binding', () => {
   })
 
   it('keeps fully transparent, opaque and mode-switched color variables exact once', async () => {
-    for (const alpha of [0, 1]) {
+    for (const alpha of [0, 0.5, 1]) {
       const { doc } = seedPair(alpha)
       const editor = makeEditor(doc)
       const beforePixels = render(editor.authoredDocument)
@@ -176,7 +176,15 @@ describe('#4806 semi-transparent color variable binding', () => {
       expect(report.returnedOpacity).toBeCloseTo(alpha, 2)
       expect(report.readOpacity).toBeCloseTo(alpha, 2)
       expect(render(editor.authoredDocument)).toEqual(beforePixels)
-      expect(render(roundtrip(editor.authoredDocument))).toEqual(beforePixels)
+      const cold = roundtrip(editor.authoredDocument)
+      expect(render(cold)).toEqual(beforePixels)
+      const coldRead = await startPlugin(makeEditor(cold), `
+        const rectangle = figma.currentPage.findOne(n => n.name === 'Target')
+        figma.ui.postMessage({ opacity: rectangle.fills[0].opacity })
+      `)
+      expect(coldRead.errors).toEqual([])
+      coldRead.run.close()
+      expect((coldRead.messages[0] as { opacity: number }).opacity).toBeCloseTo(alpha, 2)
     }
 
     const { doc } = seedPair(0.5)
@@ -258,7 +266,20 @@ describe('#4806 semi-transparent color variable binding', () => {
     const after = render(editor.authoredDocument)
     expect(pixel(after, 120, 25, 20)).toEqual(beforeTarget)
     expect(pixel(after, 120, 25, 20)).toEqual(pixel(after, 120, 75, 20))
-    expect(render(roundtrip(editor.authoredDocument))).toEqual(after)
+    const cold = roundtrip(editor.authoredDocument)
+    expect(render(cold)).toEqual(after)
+    const coldRun = await startPlugin(makeEditor(cold), `
+      const rectangle = figma.currentPage.findOne(n => n.name === 'Target')
+      figma.ui.postMessage({ opacity: rectangle.fills[0].opacity, boundId: rectangle.fills[0].boundVariables.color.id, color: rectangle.fills[0].color })
+    `)
+    expect(coldRun.errors).toEqual([])
+    coldRun.run.close()
+    const coldReport = coldRun.messages[0] as { opacity: number; boundId: string; color: { r: number; g: number; b: number } }
+    expect(coldReport.opacity).toBeCloseTo(0.5, 2)
+    expect(coldReport.boundId).toBe(report.aliasId)
+    expect(coldReport.color.r).toBeCloseTo(1, 2)
+    expect(coldReport.color.g).toBeCloseTo(0, 2)
+    expect(coldReport.color.b).toBeCloseTo(0, 2)
   })
 
   it('keeps explicit opacity bindings separate and preserves Display P3 colors', async () => {
@@ -342,5 +363,113 @@ describe('#4806 semi-transparent color variable binding', () => {
     expect(p3ReadReport.color.r).toBeCloseTo(1, 2)
     expect(p3ReadReport.color.g).toBeCloseTo(0, 2)
     expect(p3ReadReport.color.b).toBeCloseTo(0, 2)
+  })
+
+  it('keeps color alpha and explicit opacity variable bindings independent', async () => {
+    const doc = blank('Color and opacity bindings')
+    const target = node('rectangle', 10, 10, 30, 20)
+    target.name = 'Target'
+    target.fills = [paint('#ff0000')]
+    target.fills[0].opacity = 0.25
+    const control = node('rectangle', 60, 10, 30, 20)
+    control.name = 'Control'
+    control.fills = [paint('#ff0000')]
+    control.fills[0].opacity = 0.25
+    const eighthControl = node('rectangle', 90, 10, 30, 20)
+    eighthControl.name = 'Eighth control'
+    eighthControl.fills = [paint('#ff0000')]
+    eighthControl.fills[0].opacity = 0.125
+    doc.nodes[target.id] = target
+    doc.nodes[control.id] = control
+    doc.nodes[eighthControl.id] = eighthControl
+    doc.pages[0].children = [target.id, control.id, eighthControl.id]
+    const editor = makeEditor(doc)
+    const before = render(editor.authoredDocument)
+    const beforeTarget = pixel(before, 120, 25, 20)
+    expect(beforeTarget).toEqual(pixel(before, 120, 75, 20))
+    expect(beforeTarget).not.toEqual(pixel(before, 120, 105, 20))
+    const { run, messages, errors } = await startPlugin(editor, `
+      const target = figma.currentPage.findOne(n => n.name === 'Target')
+      const collection = figma.variables.createVariableCollection('Dual')
+      const red = figma.variables.createVariable('red', collection, 'COLOR')
+      red.setValueForMode(collection.defaultModeId, { r: 1, g: 0, b: 0, a: 0.5 })
+      const fade = figma.variables.createVariable('fade', collection, 'FLOAT')
+      fade.setValueForMode(collection.defaultModeId, 0.5)
+      const source = target.fills[0]
+      const withColor = figma.variables.setBoundVariableForPaint(source, 'color', red)
+      const both = figma.variables.setBoundVariableForPaint(withColor, 'opacity', fade)
+      target.fills = [both]
+      const readback = figma.currentPage.findOne(n => n.name === 'Target').fills[0]
+      figma.ui.postMessage({
+        opacity: readback.opacity,
+        color: readback.color,
+        bound: readback.boundVariables,
+        nodeBound: figma.currentPage.findOne(n => n.name === 'Target').boundVariables,
+        redId: red.id,
+        fadeId: fade.id,
+        modeId: collection.defaultModeId,
+      })
+    `)
+    expect(errors).toEqual([])
+    run.close()
+    const report = messages[0] as {
+      opacity: number
+      color: { r: number; g: number; b: number }
+      bound: { color: { type: string; id: string }; opacity: { type: string; id: string } }
+      nodeBound: Record<string, unknown>
+      redId: string
+      fadeId: string
+      modeId: string
+    }
+    expect(report.opacity).toBeCloseTo(0.25, 2)
+    expect(report.color).toMatchObject({ r: 1, g: 0, b: 0 })
+    expect(report.bound.color).toEqual({ type: 'VARIABLE_ALIAS', id: report.redId })
+    expect(report.bound.opacity).toEqual({ type: 'VARIABLE_ALIAS', id: report.fadeId })
+    expect(report.nodeBound['fills.0.color']).toEqual({ type: 'VARIABLE_ALIAS', id: report.redId })
+    expect(report.nodeBound['fills.0.opacity']).toEqual({ type: 'VARIABLE_ALIAS', id: report.fadeId })
+    expect(editor.authoredDocument.nodes[target.id].bindings).toEqual({
+      'fills.0.color': report.redId,
+      'fills.0.opacity': report.fadeId,
+    })
+    const after = render(editor.authoredDocument)
+    expect(pixel(after, 120, 25, 20)).toEqual(beforeTarget)
+    expect(pixel(after, 120, 25, 20)).toEqual(pixel(after, 120, 75, 20))
+    expect(pixel(after, 120, 25, 20)).not.toEqual(pixel(after, 120, 105, 20))
+
+    const cold = roundtrip(editor.authoredDocument)
+    expect(render(cold)).toEqual(after)
+    const coldRead = await startPlugin(makeEditor(cold), `
+      const rectangle = figma.currentPage.findOne(n => n.name === 'Target')
+      figma.ui.postMessage({ opacity: rectangle.fills[0].opacity, bound: rectangle.fills[0].boundVariables })
+    `)
+    expect(coldRead.errors).toEqual([])
+    coldRead.run.close()
+    const coldReport = coldRead.messages[0] as { opacity: number; bound: typeof report.bound }
+    expect(coldReport.opacity).toBeCloseTo(0.25, 2)
+    expect(coldReport.bound).toEqual(report.bound)
+
+    editor.change('Fade variable', draft => {
+      draft.designSystem!.variables[report.fadeId].values[report.modeId] = 0.25
+    })
+    const faded = render(editor.authoredDocument)
+    expect(pixel(faded, 120, 25, 20)).toEqual(pixel(faded, 120, 105, 20))
+    editor.undo()
+    expect(pixel(render(editor.authoredDocument), 120, 25, 20)).toEqual(beforeTarget)
+    editor.redo()
+    expect(pixel(render(editor.authoredDocument), 120, 25, 20)).toEqual(pixel(faded, 120, 105, 20))
+
+    const detached = await startPlugin(editor, `
+      const rectangle = figma.currentPage.findOne(n => n.name === 'Target')
+      const source = rectangle.fills[0]
+      rectangle.fills = [figma.variables.setBoundVariableForPaint(source, 'opacity', null)]
+      figma.ui.postMessage({ opacity: rectangle.fills[0].opacity, bound: rectangle.fills[0].boundVariables })
+    `)
+    expect(detached.errors).toEqual([])
+    detached.run.close()
+    const detachedReport = detached.messages[0] as { opacity: number; bound: { color: { type: string; id: string } } }
+    expect(detachedReport.opacity).toBeCloseTo(0.125, 2)
+    expect(detachedReport.bound).toEqual({ color: { type: 'VARIABLE_ALIAS', id: report.redId } })
+    expect(editor.authoredDocument.nodes[target.id].bindings).toEqual({ 'fills.0.color': report.redId })
+    expect(pixel(render(editor.authoredDocument), 120, 25, 20)).toEqual(pixel(faded, 120, 105, 20))
   })
 })
