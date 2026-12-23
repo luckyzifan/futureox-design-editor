@@ -596,21 +596,54 @@ function __installSketchCocoaDialog(options) {
   globalThis.NSModalResponseOK = 1
   globalThis.NSModalResponseCancel = 0
 
+  function makeSuppressionButton() {
+    const state = { title: '', state: 0 }
+    const button = {
+      __sketchClass: 'NSButton',
+      __sketchDialogState: state,
+      setTitle: function (value) { state.title = clampText(value, 200); return button },
+      setState: function (value) { state.state = normalizeBoolState(value); return button },
+    }
+    const defineDualProperty = function (name) {
+      Object.defineProperty(button, name, {
+        configurable: true,
+        enumerable: true,
+        get: function () {
+          const value = function () { return state[name] }
+          value.toString = function () { return String(state[name]) }
+          value.valueOf = function () { return state[name] }
+          return value
+        },
+        set: function (value) {
+          if (name === 'title') state.title = clampText(value, 200)
+          else state.state = normalizeBoolState(value)
+        },
+      })
+    }
+    defineDualProperty('title')
+    defineDualProperty('state')
+    return button
+  }
+
   function makeAlert() {
     const windowStub = {
       setInitialFirstResponder: function () {},
     }
+    const suppressionButton = makeSuppressionButton()
     return {
       messageText: '',
       informativeText: '',
       icon: null,
       accessoryView: null,
       alertStyle: 0,
+      showsSuppressionButton: false,
       _buttons: [],
       setMessageText: function (v) { this.messageText = clampText(v, 240); return this },
       setInformativeText: function (v) { this.informativeText = clampText(v, 500); return this },
       setIcon: function (v) { this.icon = v; return this },
       setAccessoryView: function (v) { this.accessoryView = v; return this },
+      setShowsSuppressionButton: function (v) { this.showsSuppressionButton = Boolean(v); return this },
+      suppressionButton: function () { return suppressionButton },
       addButtonWithTitle: function (title) {
         const label = clampText(title, 80)
         if (this._buttons.length < MAX_BUTTONS) this._buttons.push(label)
