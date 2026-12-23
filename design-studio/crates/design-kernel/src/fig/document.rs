@@ -1651,50 +1651,6 @@ fn text_content_node_field(entry: &Value) -> bool {
     }
 }
 
-fn executable_variable_field(field: &str) -> Option<&'static str> {
-    Some(match field {
-        "WIDTH" => "width",
-        "HEIGHT" => "height",
-        "OPACITY" => "opacity",
-        "VISIBLE" => "visible",
-        "TEXT_DATA" | "CHARACTERS" => "text",
-        "FONT_SIZE" => "fontSize",
-        "STACK_SPACING" | "ITEM_SPACING" | "GRID_COLUMN_GAP" => "layout.gap",
-        "STACK_COUNTER_SPACING" | "GRID_ROW_GAP" => "layout.lineGap",
-        "LINE_HEIGHT" => "textStyle.lineHeight",
-        "LETTER_SPACING" => "textStyle.letterSpacing",
-        "FONT_WEIGHT" => "textStyle.weight",
-        "BORDER_TOP_WEIGHT" => "strokeWeights.0",
-        "BORDER_RIGHT_WEIGHT" => "strokeWeights.1",
-        "BORDER_BOTTOM_WEIGHT" => "strokeWeights.2",
-        "BORDER_LEFT_WEIGHT" => "strokeWeights.3",
-        _ => return None,
-    })
-}
-
-fn executable_variable_paths(
-    field: &str,
-    node: Option<&crate::scene::Node>,
-) -> Option<Vec<String>> {
-    if field == "STROKE_WEIGHT" {
-        let count = node.map(|n| n.strokes.len().min(16)).unwrap_or(0);
-        return (count > 0).then(|| {
-            (0..count)
-                .map(|index| format!("strokes.{index}.width"))
-                .collect()
-        });
-    }
-    let path = executable_variable_field(field)?;
-    if path.starts_with("strokeWeights.") {
-        let ready = node.is_some_and(|n| {
-            crate::individual_stroke::supports_node(n)
-                && (!n.strokes.is_empty() || n.stroke_weights.is_some())
-        });
-        return ready.then(|| vec![path.to_string()]);
-    }
-    Some(vec![path.to_string()])
-}
-
 fn bind_map_entries(
     doc: &Document,
     id: &str,
@@ -1706,7 +1662,10 @@ fn bind_map_entries(
     unsupported: &mut bool,
     updates: &mut Vec<(String, String, String)>,
 ) {
-    for entry in entries {
+    let mut ordered: Vec<&Value> = entries.iter().collect();
+    // A uniform corner radius fills every corner; a later per-corner entry replaces one.
+    ordered.sort_by_key(|entry| super::components::consumption_order_key(entry));
+    for entry in ordered {
         // parameterConsumptionMap also carries component-property refs.
         // Those are not variable aliases and must not count as a dropped binding.
         if component_property_reference(entry)
@@ -1717,21 +1676,18 @@ fn bind_map_entries(
             continue;
         }
         let field = consumption_field_name(entry);
-        let Some(paths) = executable_variable_paths(field, doc.nodes.get(id)) else {
-            if !field.is_empty() {
-                *unsupported = true;
+        let paths = match super::components::node_consumption_paths(field, doc.nodes.get(id)) {
+            super::components::Consumption::Paths(paths) => paths,
+            super::components::Consumption::NotReady => continue,
+            super::components::Consumption::Unsupported => {
+                if !field.is_empty() {
+                    *unsupported = true;
+                }
+                continue;
             }
-            continue;
         };
-        if let Some(node) = doc.nodes.get(id)
-            && paths.iter().any(|path| {
-                (path.starts_with("layout.") && node.layout.is_none())
-                    || (path.starts_with("textStyle.") && node.text_style.is_none())
-            })
-        {
-            continue;
-        }
-        if paths.iter().all(|path| seen.contains(path)) {
+        let replace_corner = super::components::replaces_corner_radius(field);
+        if !replace_corner && paths.iter().all(|path| seen.contains(path)) {
             continue;
         }
         let allow_stringify = paths.iter().all(|path| path == "text");
@@ -1761,9 +1717,11 @@ fn bind_map_entries(
             continue;
         }
         for path in paths {
-            if seen.insert(path.clone()) {
-                updates.push((id.to_string(), path, target.clone()));
+            if seen.contains(&path) && !replace_corner {
+                continue;
             }
+            seen.insert(path.clone());
+            updates.push((id.to_string(), path, target.clone()));
         }
     }
 }
