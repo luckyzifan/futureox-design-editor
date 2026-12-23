@@ -3552,6 +3552,14 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
+  /** Record the active page after the latest committed edit for redo restoration. */
+  recordLastEditAfterPage(page: string) {
+    if (!this.state.doc.pages.some(item => item.id === page)) return false
+    const entry = this.undoStack.at(-1)
+    if (!entry) return false
+    entry.afterPage = page
+    return true
+  }
   /** Filter a selection to ids that still live under `pageId` in `doc`. */
   private selectionOnPage(doc: DesignDocument, pageId: string, ids: readonly string[]): string[] {
     if (!ids.length) return []

@@ -368,7 +368,10 @@ function formatExtendedPickerColor(space: PickerSpace, rgb: readonly [number, nu
 
 export function pickerCss(parsed: PickerColor) {
   if (!parsed.editable || parsed.space === 'display-p3' || parsed.alpha !== undefined || inferChannelDepth(parsed.rgb) === 16) {
-    return `color(${parsed.space} ${parsed.rgb.map(formatUnit).join(' ')})`
+    const channels = parsed.rgb.map(formatUnit).join(' ')
+    return parsed.alpha === undefined
+      ? `color(${parsed.space} ${channels})`
+      : `color(${parsed.space} ${channels} / ${formatUnit(parsed.alpha)})`
   }
   return formatHex([parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255])
 }

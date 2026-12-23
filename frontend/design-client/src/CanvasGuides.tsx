@@ -257,7 +257,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     editor.change('移动参考线',d=>{const guide=guideOwner(d,a.owner)?.guides?.find(g=>g.id===a.id);if(guide)guide.position=position})
   }
   const end=(e:React.PointerEvent)=>{
-    if(originDrag.current===e.pointerId){originDrag.current=null;return}
+    if(originDrag.current===e.pointerId){originDrag.current=null;if(editor.interactionActive)editor.commit();return}
     const a=active.current;if(!a||a.pointer!==e.pointerId)return;move(e);active.current=null
     const b=host.current!.getBoundingClientRect()
     // Sketch pushes its horizontal ruler below the scaled window toolbar and
@@ -330,6 +330,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     e.preventDefault();e.stopPropagation()
     host.current?.setPointerCapture(e.pointerId)
     originDrag.current=e.pointerId
+    editor.begin('调整标尺原点')
     const p=location(e)
     if(Number.isFinite(p.x)&&Number.isFinite(p.y))setRulerOrigin(editor, { x: e.ctrlKey ? p.x : Math.round(p.x), y: e.ctrlKey ? p.y : Math.round(p.y) })
   }
@@ -341,7 +342,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const topSelection = editor.topSelection()
   const selectedFrame=topSelection.length===1?doc.nodes[topSelection[0]]:null
   const owner=selectedFrame&&['frame','section'].includes(selectedFrame.kind)&&!selectedFrame.instance&&!selectedFrame.instanceOrigin&&!selectedFrame.locked?selectedFrame.id:page
-  return <div ref={host} tabIndex={-1} className="canvas-guide-layer" onPointerMove={move} onPointerUp={end} onPointerCancel={()=>{originDrag.current=null;cancel()}} onLostPointerCapture={()=>{originDrag.current=null;if(active.current)cancel()}}>
+  return <div ref={host} tabIndex={-1} className="canvas-guide-layer" onPointerMove={move} onPointerUp={end} onPointerCancel={()=>{if(originDrag.current!==null){originDrag.current=null;if(editor.interactionActive)editor.cancel();return}cancel()}} onLostPointerCapture={()=>{if(originDrag.current!==null){originDrag.current=null;if(editor.interactionActive)editor.cancel();return}if(active.current)cancel()}}>
     <svg className="ruler-guide-lines" width={size.width} height={size.height}>
       {guides.map(g=>{const a=g.page?(g.guide.axis==='x'?{x:g.from.x,y:-view.y/view.zoom}:{x:-view.x/view.zoom,y:g.from.y}):g.from,b=g.page?(g.guide.axis==='x'?{x:g.to.x,y:(size.height-view.y)/view.zoom}:{x:(size.width-view.x)/view.zoom,y:g.to.y}):g.to
         const key=g.owner+'/'+g.guide.id,isSelected=selected?.owner===g.owner&&selected.id===g.guide.id

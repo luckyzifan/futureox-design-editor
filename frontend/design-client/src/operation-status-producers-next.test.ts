@@ -10,6 +10,7 @@ const commands = readFileSync(new URL('./editor-commands.ts', import.meta.url), 
 const fonts = readFileSync(new URL('./font-management.ts', import.meta.url), 'utf8')
 const libraryOperations = readFileSync(new URL('./sketch-library-operations.ts', import.meta.url), 'utf8')
 const libraryWorkspace = readFileSync(new URL('./SketchLibraryWorkspace.tsx', import.meta.url), 'utf8')
+const sketchDetach = readFileSync(new URL('./sketch-detach.ts', import.meta.url), 'utf8')
 // Explicit producer allowlist. These checks are wiring contracts, not twenty
 // independently mounted workflows or twenty claimed Electron GUI operations.
 const geometry = readFileSync(new URL('./editor-geometry-actions.ts', import.meta.url), 'utf8')
@@ -54,6 +55,7 @@ const sources: Record<OperationStatus['key'], string> = {
  sketchLibrarySourceUnavailable: libraryWorkspace, sketchLibraryWorkspaceUnavailable: libraryWorkspace,
  sketchLibraryImported: libraryOperations, sketchLibraryUpdated: libraryOperations,
  sketchLibraryImportFailed: libraryOperations, sketchLibraryUninstallFailed: libraryOperations,
+ sketchPageDeleteConfirmationUnavailable: sketchDetach, sketchPageDeleteChanged: sketchDetach, sketchPageDependencyChanged: sketchDetach,
  sizingSetToFixed: readFileSync(new URL('./layout-sizing.ts', import.meta.url), 'utf8'),
  pdfFramesExported: readFileSync(new URL('./ExportFramesPdfDialog.tsx', import.meta.url), 'utf8'),
  textPathRequiresContinuousPath: readFileSync(new URL('./utility-tools.tsx', import.meta.url), 'utf8'),

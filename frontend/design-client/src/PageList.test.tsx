@@ -6,7 +6,9 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { PageList } from './PageList'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
-import { blank } from './model'
+import { blank, uid } from './model'
+import { componentFixture } from './component-fixtures'
+import { bindSketchDetachPrompt, type SketchDetachPrompt } from './sketch-detach'
 import { pageDivider, userPages } from './fig-document'
 import { bindExportSelectedRequest } from './export-request'
 import { registerPendingEdit } from './pending-edits'
@@ -208,6 +210,41 @@ test('a single Sketch page lists Duplicate then Rename without ineffective moves
   await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 36, clientY: 72, button: 2 })) })
   const menu = document.querySelector<HTMLElement>('.page-menu')!
   expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['复制页面', '重命名页面', '添加分隔线', '导出页面…'])
+})
+
+test('deleting the Symbols page asks before detaching cross-page component instances', async () => {
+  const fixture = componentFixture()
+  const doc = fixture.doc
+  const symbols = { id: uid(), name: 'Symbols', background: '#ffffff', children: [fixture.ids.button, fixture.ids.iconA, fixture.ids.iconB] }
+  const moved = new Set(symbols.children)
+  doc.pages[0].children = doc.pages[0].children.filter(id => !moved.has(id))
+  doc.pages.push(symbols)
+  editor.dispose()
+  editor = new Editor(doc)
+  let prompt: SketchDetachPrompt | undefined
+  const close = bindSketchDetachPrompt(editor, next => { prompt = next })
+  try {
+    await renderPages()
+    const row = document.querySelector<HTMLElement>(`[data-layer-drop-page="${symbols.id}"]`)!
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 36, clientY: 72, button: 2 }))
+    })
+    const before = editor.state.doc
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-page-menu-action="delete"]')!.click() })
+    expect(prompt).toBeTruthy()
+    expect(prompt!.body).toContain('个实例')
+    expect(prompt!.body).toContain('1 个其他页面')
+    expect(editor.state.doc).toBe(before)
+    expect(editor.state.doc.pages.some(page => page.id === symbols.id)).toBe(true)
+    await act(async () => { prompt!.remove() })
+    expect(editor.state.doc.pages.some(page => page.id === symbols.id)).toBe(false)
+    for (const id of [fixture.ids.a, fixture.ids.b]) expect(editor.state.doc.nodes[id].instance).toBeUndefined()
+    await act(async () => { editor.undo() })
+    expect(editor.state.doc.pages.some(page => page.id === symbols.id)).toBe(true)
+    expect(editor.state.doc.nodes[fixture.ids.a].instance?.componentId).toBe(fixture.ids.button)
+  } finally {
+    close()
+  }
 })
 
 test('Escape closes the page menu and returns focus to its page row', async () => {

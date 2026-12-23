@@ -25,7 +25,8 @@ import { interfacePreference } from './interface-preference'
 import { blank, node, type DesignDocument, type DesignNode } from './model'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits, hasPendingEdits } from './pending-edits'
-import { registerLibrarySource } from './sketch-library-links'
+import { registerLibrarySource, visitSketchSource } from './sketch-library-links'
+import { componentFixture, originNode } from './component-fixtures'
 import {
   registerSketchLibrary,
   resetSketchLibraryRegistry,
@@ -260,6 +261,48 @@ describe('Issue #5020: Figma local libraries full lifecycle', () => {
     expect(document.querySelector('.sketch-library-trail')).not.toBeNull()
     imports.dispose()
     session.dispose()
+  })
+
+  test('Back to Instance restores nested materialized component instance selections', async () => {
+    interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+    const fixture = componentFixture()
+    const editor = makeEditor(fixture.doc)
+    const materialized = editor.state.doc
+    const nested = originNode(materialized, fixture.ids.a, materialized.nodes[fixture.ids.slot].componentKey!)
+    const authoredSnapshot = structuredClone(materialized)
+    delete authoredSnapshot.nodes[nested.id]
+    Object.defineProperty(editor, 'authoredDocument', { configurable: true, get: () => authoredSnapshot })
+    expect(editor.state.doc.nodes[nested.id]).toBeDefined()
+    expect(editor.authoredDocument.nodes[nested.id]).toBeUndefined()
+    expect(nested.instance?.componentId).toBe(fixture.ids.iconA)
+    editor.select([nested.id])
+    const imports = new ImportOwner()
+    imports.activate()
+    function Harness() {
+      const api = useSketchLibraryWorkspace({
+        editor,
+        imports,
+        ready: () => true,
+        open: async () => true,
+        show: () => {},
+      })
+      return <div>{api.bar}</div>
+    }
+    try {
+      await act(async () => { root?.render(<Harness />); await Promise.resolve() })
+      await act(async () => {
+        expect(visitSketchSource(editor, fixture.ids.button, fixture.ids.a)).toBe(true)
+        await Promise.resolve()
+      })
+      expect(editor.state.selection).toEqual([fixture.ids.button])
+      const back = [...document.querySelectorAll<HTMLButtonElement>('.sketch-library-trail button')]
+        .find(button => button.textContent?.includes('返回到实例'))!
+      expect(back).toBeTruthy()
+      await act(async () => { back.click(); await Promise.resolve() })
+      expect(editor.state.selection).toEqual([nested.id])
+    } finally {
+      imports.dispose()
+    }
   })
 
   test('5020.4: LocalHome Libraries section reads persisted registry and renders actionable open/manage controls', async () => {

@@ -15,6 +15,7 @@ export type OperationStatus =
   | { key: 'codeCopied'; format: 'tailwind' | 'swiftui' | 'compose' }
   | { key: 'sketchLibrarySourceUnavailable' | 'sketchLibraryWorkspaceUnavailable' | 'sketchLibraryImported' | 'sketchLibraryUpdated' }
   | { key: 'sketchLibraryImportFailed' | 'sketchLibraryUninstallFailed'; error?: string }
+  | { key: 'sketchPageDeleteConfirmationUnavailable' | 'sketchPageDeleteChanged' | 'sketchPageDependencyChanged' }
   | { key: 'sizingSetToFixed'; axis: 'width' | 'height'; layerName: string }
   | { key: 'pdfFramesExported'; delivered: string; output: 'book' | 'separate'; count: number; rasterCount: number; rasterScale: number }
 export type MessagePresentation = Readonly<{ raw: string; status: OperationStatus }>
@@ -55,6 +56,9 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'sketchLibraryUpdated': return 'Library updated'
     case 'sketchLibraryImportFailed': return status.error ? `Library import failed: ${status.error}` : 'Library import failed'
     case 'sketchLibraryUninstallFailed': return status.error ? `Library uninstall failed: ${status.error}` : 'Library uninstall failed'
+    case 'sketchPageDeleteConfirmationUnavailable': return 'The delete confirmation could not be shown. Select the page again.'
+    case 'sketchPageDeleteChanged': return 'The document changed. Select the page again.'
+    case 'sketchPageDependencyChanged': return 'The component dependency changed. Select the page again.'
     case 'sizingSetToFixed': return `${status.axis === 'width' ? 'Width' : 'Height'} set to Fixed for ${status.layerName}`
     case 'pdfFramesExported': {
       const countText = status.output === 'book'

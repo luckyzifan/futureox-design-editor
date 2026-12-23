@@ -1,7 +1,13 @@
 import * as designKernel from './generated/design-kernel/design_kernel'
 import { smart_guides_snap, SmartGuidesIndex } from './generated/design-kernel/design_kernel'
 import { kernelModuleReady } from './kernel/module'
-import { movingSubtreeIds, type SceneEntry } from './geometry'
+import { movingSubtreeIds, worldMatrix, type SceneEntry } from './geometry'
+import {
+  layoutColumns,
+  sketchGridFor,
+  sketchGridMap,
+  type SketchLayoutGrid,
+} from './sketch-canvas-grids'
 import type { Bounds, DesignDocument } from './model'
 import { layoutGridGuideLines } from './grid-overlay'
 
@@ -216,17 +222,75 @@ export function smartGuideTargets(
   return { parent, siblings, spacingTargets: matched === sources?.size ? spacingTargets : undefined, excluded }
 }
 
-/** Column/row boundaries of visible authored frame layout grids as zero-width
- * or zero-height world rectangles, matching ruler-guide snap targets. The
- * frame grid of a moving frame travels with it and is excluded. */
+function sketchLayoutGuideLines(
+  layout: SketchLayoutGrid,
+  ownerId: string,
+  doc: DesignDocument,
+): Bounds[] {
+  const page = doc.pages.find(item => item.id === ownerId)
+  const vertical: Bounds[] = [], horizontal: Bounds[] = []
+  if (page) {
+    if (layout.columnsEnabled) for (const column of layoutColumns(layout)) {
+      vertical.push({ x: column.x, y: 0, width: 0, height: 1 })
+      vertical.push({ x: column.x + column.width, y: 0, width: 0, height: 1 })
+    }
+    if (layout.rowsEnabled) {
+      const period = layout.rowHeight + layout.gutterHeight
+      if (Number.isFinite(period) && period > 0) for (let index = 0; index < 512; index++) {
+        const top = index * period
+        horizontal.push({ x: 0, y: top, width: 1, height: 0 })
+        horizontal.push({ x: 0, y: top + layout.rowHeight, width: 1, height: 0 })
+      }
+    }
+    return [...vertical, ...horizontal]
+  }
+  const frame = doc.nodes[ownerId]
+  if (!frame || frame.kind !== 'frame' || !frame.visible) return []
+  const matrix = worldMatrix(doc, ownerId)
+  const [a, b, c, d] = matrix
+  if (Math.abs(b) > 1e-9 || Math.abs(c) > 1e-9) return []
+  const mapX = (x: number) => a * x + matrix[4]
+  const mapY = (y: number) => d * y + matrix[5]
+  if (layout.columnsEnabled) for (const column of layoutColumns(layout)) {
+    const y0 = mapY(0), y1 = mapY(frame.height)
+    vertical.push({ x: mapX(column.x), y: Math.min(y0, y1), width: 0, height: Math.abs(y1 - y0) })
+    vertical.push({ x: mapX(column.x + column.width), y: Math.min(y0, y1), width: 0, height: Math.abs(y1 - y0) })
+  }
+  if (layout.rowsEnabled) {
+    const period = layout.rowHeight + layout.gutterHeight
+    const x0 = mapX(0), x1 = mapX(frame.width)
+    if (Number.isFinite(period) && period > 0) for (let index = 0; index < 512; index++) {
+      const top = index * period
+      if (top > frame.height + 1e-9) break
+      horizontal.push({ x: Math.min(x0, x1), y: mapY(top), width: Math.abs(x1 - x0), height: 0 })
+      const bottom = top + layout.rowHeight
+      if (bottom <= frame.height + 1e-9) {
+        horizontal.push({ x: Math.min(x0, x1), y: mapY(bottom), width: Math.abs(x1 - x0), height: 0 })
+      }
+    }
+  }
+  return [...vertical, ...horizontal]
+}
+
+/** Column/row boundaries of visible authored frame or page layout grids as
+ * zero-width or zero-height world rectangles, matching ruler-guide snap
+ * targets. Sketch canvas layouts take precedence over legacy frame grids,
+ * which their overlays hide. The frame grid of a moving frame travels with
+ * it and is excluded. */
 export function layoutGridSnapTargets(
   doc: DesignDocument,
   frameIds: Iterable<string>,
   excluded?: ReadonlySet<string>,
 ): Bounds[] {
   const targets: Bounds[] = []
+  const sketchGrids = sketchGridMap(doc)
   for (const id of frameIds) {
     if (excluded?.has(id)) continue
+    const layout = sketchGridFor(sketchGrids, id).layout
+    if (layout) {
+      targets.push(...sketchLayoutGuideLines(layout, id, doc))
+      continue
+    }
     const frame = doc.nodes[id]
     if (!frame || frame.kind !== 'frame' || !frame.visible) continue
     const grids = frame.layoutGrids ?? (frame.layoutGrid ? [frame.layoutGrid] : [])

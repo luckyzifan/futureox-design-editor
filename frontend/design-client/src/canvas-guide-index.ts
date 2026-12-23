@@ -1,6 +1,7 @@
 import type { Drag } from './canvas-types'
 import type { Editor } from './engine'
 import type { SceneEntry } from './geometry'
+import { interfacePreference } from './interface-preference'
 import { worldGuides } from './ruler-guides'
 import {
   createSmartGuidesIndex,
@@ -24,14 +25,20 @@ export function createCanvasGuideIndex(
   const { parent, siblings, spacingTargets, excluded } = smartGuideTargets(
     targetEntries, d.ids, d.originalIds, spacing, peerOnly,
   )
+  // Resize dimension matching only compares real peer bounds, never the
+  // zero-width/height guide targets appended below.
+  const dimensionTargets = peerOnly ? [...siblings] : undefined
   if (layoutGuides) {
     const frameIds = targetEntries
       .filter(entry => targetDocument.nodes[entry.id]?.kind === 'frame' && !excluded.has(entry.id))
       .map(entry => entry.id)
+    const pageId = editor.state.page
+    if (uiMode === 'sketch' && pageId && !excluded.has(pageId)) frameIds.push(pageId)
     siblings.push(...layoutGridSnapTargets(targetDocument, frameIds, excluded))
   }
-  const dimensionTargets = peerOnly ? [...siblings] : undefined
-  if (editor.state.rulers) {
+  const rulersVisible = !!editor.state.rulers &&
+    (uiMode !== 'sketch' || interfacePreference.getSnapshot().sketchGuides !== false)
+  if (rulersVisible) {
     for (const guide of worldGuides(targetDocument, editor.state.page, targetEntries)) {
       if (excluded.has(guide.owner)) continue
       if (Math.abs(guide.to.x - guide.from.x) < 1e-9) {
@@ -53,7 +60,7 @@ export function createCanvasGuideIndex(
     }
   }
   return {
-    rulers: editor.state.rulers,
+    rulers: rulersVisible,
     ids: d.ids,
     spacing,
     peerOnly,

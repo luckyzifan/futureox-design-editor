@@ -89,6 +89,7 @@ export function removePagesAtomic(editor: Editor, ids: readonly string[]): boole
     const nextPage = firstRealPageId(editor.state.doc)
     editor.set({ page: nextPage })
   }
+  editor.recordLastEditAfterPage(editor.state.page)
   return true
 }
 

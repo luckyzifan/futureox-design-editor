@@ -154,7 +154,7 @@ export function detachSketchSymbols(editor: Editor, mode: SketchDetachMode, ids 
       for (const n of Object.values(doc.nodes))
         if (n.instanceOrigin && n.instance && sources.has(n.instance.componentId)) delete n.instance
       for (const id of sources) clearSymbol(doc,doc.nodes[id])
-      detachMissing(doc, before)
+      detachMissing(before, doc)
     }
   },roots)
   if (!sources.size) return apply()
@@ -281,6 +281,75 @@ export function deleteSketchSelection(editor: Editor) {
         return
       }
       editor.remove()
+    },
+  })
+}
+
+/** Sketch page deletion shares the component-source confirmation dialog.
+ * Deleting a page that owns sources still referenced by surviving instances
+ * would silently detach them, so keep the page (and every dependency) until
+ * the user confirms. */
+export function deleteSketchPages(editor: Editor, pageIds: readonly string[], remove: () => void) {
+  const ids = [...new Set(pageIds)]
+  const before = editor.state.doc
+  const roots = ids.flatMap(id => before.pages.find(page => page.id === id)?.children ?? [])
+  const impact = sketchDeleteImpact(before, roots)
+  const en = interfacePreference.getSnapshot().locale === 'en'
+  if (interfacePreference.getSnapshot().uiMode !== 'sketch' || !impact.sources.length || !impact.instances.length) {
+    remove()
+    return
+  }
+  const show = prompts.get(editor)
+  if (!show) {
+    editor.notify(
+      en ? 'The delete confirmation could not be shown. Select the page again.' : '无法显示删除确认，请重新选择页面。',
+      { key: 'sketchPageDeleteConfirmationUnavailable' },
+    )
+    return
+  }
+  const { version, page, selection } = editor.state
+  const session = editor.sessionGeneration
+  const count = impact.instances.length
+  const otherPages = new Set(impact.instances
+    .map(instance => instance.page)
+    .filter(pageId => pageId && !ids.includes(pageId))).size
+  const locked = impact.instances.filter(instance => instance.locked).length
+  const scopes = [
+    otherPages ? (en ? `${otherPages} other page${otherPages === 1 ? '' : 's'}` : `${otherPages} 个其他页面`) : '',
+    locked ? (en ? `${locked} locked` : `${locked} 个锁定实例`) : '',
+  ].filter(Boolean)
+  const singular = ids.length === 1
+  const message = en
+    ? `${singular ? 'Deleting this page detaches' : 'Deleting these pages detaches'} ${count} instance${count === 1 ? '' : 's'}${scopes.length ? ` (${scopes.join(', ')})` : ''}. They will no longer stay linked to the component source.`
+    : `删除后，${count} 个实例将分离${scopes.length ? `（${scopes.join('，')}）` : ''}，不再与组件来源联动。`
+  show({
+    title: singular
+      ? (en ? 'Delete this page?' : '您确定要删除这个页面吗？')
+      : (en ? 'Delete these pages?' : '您确定要删除这些页面吗？'),
+    body: singular ? message
+      : (en ? `These pages will be deleted. ${message}` : `这些页面将被删除。${message}`),
+    confirm: en ? 'Delete' : '删除',
+    remove() {
+      const now = editor.state
+      if (editor.sessionGeneration !== session || now.version !== version || now.doc !== before ||
+          now.page !== page || now.selection.length !== selection.length ||
+          now.selection.some((id, index) => id !== selection[index]) ||
+          interfacePreference.getSnapshot().uiMode !== 'sketch') {
+        editor.notify(
+          en ? 'The document changed. Select the page again.' : '文档已变化，请重新选择页面。',
+          { key: 'sketchPageDeleteChanged' },
+        )
+        return
+      }
+      const current = sketchDeleteImpact(now.doc, roots)
+      if (!current.sources.length || !current.instances.length) {
+        editor.notify(
+          en ? 'The component dependency changed. Select the page again.' : '组件依赖已变化，请重新选择页面。',
+          { key: 'sketchPageDependencyChanged' },
+        )
+        return
+      }
+      remove()
     },
   })
 }

@@ -446,6 +446,12 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (uiMode !== 'sketch') setFilterPopoverOpen(false)
   }, [uiMode, editor.sessionGeneration])
   useEffect(() => {
+    if (!findOpen) return
+    const details = filterDetailsRef.current
+    if (details?.open) details.open = false
+    setFilterPopoverOpen(false)
+  }, [findOpen])
+  useEffect(() => {
     if (!filterPopoverOpen) return
     const close = (focusSummary: boolean) => {
       const details = filterDetailsRef.current
@@ -898,10 +904,14 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         setSearch('')
         setTypeFilters(new Set())
         setRevealSerial(value => value + 1)
+        if (layerFindSnapshot() > 0) closeLayerFind()
         if (document.activeElement === searchField.current) searchField.current?.blur()
       } else {
-        searchField.current?.focus({ preventScroll: true })
-        searchField.current?.select()
+        if (layerFindSnapshot() > 0) requestLayerFind(document.activeElement)
+        else {
+          searchField.current?.focus({ preventScroll: true })
+          searchField.current?.select()
+        }
       }
     }
     if (sketchLayersAction) sketchLayersAction.current = perform
@@ -918,7 +928,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       const focusList = isMac && event.code === 'KeyF' && event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey
       const revealSelection = event.code === 'KeyJ' && event.shiftKey && !event.altKey && (isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)
       if (!focusList && !revealSelection && !sketchLayerFindOwnsChord(event, getShortcutProfile(), uiMode)) return
-      if (event.target !== searchField.current && shortcutTargetOwnsKeyboard(event.target)) return
+      const findPanelTarget = layerFindSnapshot() > 0 && event.target instanceof Element &&
+        !!event.target.closest('[data-layer-find="open"]')
+      if (event.target !== searchField.current && shortcutTargetOwnsKeyboard(event.target) && !(revealSelection && findPanelTarget)) return
       if (revealSelection && !editor.state.selection.length) return
       event.preventDefault()
       event.stopPropagation()
@@ -2051,9 +2063,15 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
           <span data-layer-path-id={item.id} aria-current={index === sketchBreadcrumb.length - 1 ? 'true' : undefined}>{item.name}</span>
         </Fragment>)}
       </nav>}
-      {uiMode === 'sketch' && <div className="sketch-layer-search" role="search" aria-label={text.searchLayers}>
+      {uiMode === 'sketch' && <div className="sketch-layer-search" role="search" aria-label={text.searchLayers}
+        data-find-active={findOpen || undefined} aria-disabled={findOpen || undefined}>
         <div className="layer-search">
           <details ref={filterDetailsRef} className="sketch-layer-filters" onToggle={event => {
+            if (findOpen) {
+              event.currentTarget.open = false
+              setFilterPopoverOpen(false)
+              return
+            }
             setFilterPopoverOpen(event.currentTarget.open)
           }} onBlur={event => {
             // Clicking the popover's own padding blurs to the document body.
@@ -2070,11 +2088,12 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
             setFilterPopoverOpen(false)
             event.currentTarget.querySelector('summary')?.focus()
           }}>
-            <summary aria-label={filterLabel} title={filterLabel} data-active={activeTypeFilters || undefined}>
+            <summary aria-label={filterLabel} title={filterLabel} data-active={activeTypeFilters || undefined}
+              aria-disabled={findOpen || undefined} onClick={event => { if (findOpen) event.preventDefault() }}>
               <ListFilter size={14} />
             </summary>
             <div className="sketch-layer-filter-options" role="group" aria-label={filterLabel}>
-              {SKETCH_LAYER_FILTERS.map(([key, zh, en]) => <button key={key} type="button"
+              {SKETCH_LAYER_FILTERS.map(([key, zh, en]) => <button key={key} type="button" disabled={findOpen}
                 className="sketch-layer-filter-pill" data-layer-filter={key} aria-pressed={typeFilters.has(key)}
                 onClick={event => {
                   event.currentTarget.focus({ preventScroll: true })
@@ -2089,14 +2108,14 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 }}>{locale === 'en' ? en : zh}</button>)}
             </div>
           </details>
-          <input ref={searchField} data-sketch-layer-search="" aria-label={text.searchLayers} aria-keyshortcuts={formatAriaKeyShortcuts('Mod+Alt+F', shortcutPlatform())} placeholder={locale === 'en' ? 'Search layers…' : '搜索图层…'} value={search}
+          <input ref={searchField} data-sketch-layer-search="" aria-label={text.searchLayers} aria-keyshortcuts={formatAriaKeyShortcuts('Mod+Alt+F', shortcutPlatform())} placeholder={locale === 'en' ? 'Search layers…' : '搜索图层…'} value={search} disabled={findOpen}
             onChange={event => {
               setSearch(event.target.value); setScroll(0)
               if (list.current) list.current.scrollTop = 0
             }}
             onKeyDown={layerSearchKeyDown} />
           {(activeTypeFilters || !!search) && <button type="button" className="sketch-layer-filter-clear"
-            data-testid="clear-layer-filters" aria-label={clearLabel} title={clearLabel} onClick={() => {
+            data-testid="clear-layer-filters" disabled={findOpen} aria-label={clearLabel} title={clearLabel} onClick={() => {
               setSearch('')
               setTypeFilters(new Set())
               setScroll(0)
@@ -2105,7 +2124,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
             }}>×</button>}
         </div>
         <button type="button" className="sketch-focus-list" aria-label={relatedLabel} aria-pressed={relatedOnly}
-          aria-keyshortcuts="Control+F" title={relatedLabel + ' (Ctrl+F)'} disabled={s.busy}
+          aria-keyshortcuts="Control+F" title={relatedLabel + ' (Ctrl+F)'} disabled={findOpen || s.busy}
           onClick={() => setRelatedOnly(value => !value)}><SketchIcon name="focus" size={16}/></button>
       </div>}
       {context && s.doc.nodes[context.id] && <CanvasContextMenu editor={editor} x={context.x} y={context.y}

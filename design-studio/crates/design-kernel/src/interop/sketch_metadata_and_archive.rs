@@ -356,6 +356,11 @@ pub(super) fn sketch_page_metadata(page: &Value) -> Map<String, Value> {
     if let Some((spelling, value)) = sketch_archived_field(page, "paddingSelection", true) {
         fields.insert(spelling, value);
     }
+    for key in ["layout", "grid"] {
+        if let Some(value) = page.get(key).filter(|value| value.is_object()) {
+            fields.insert(key.into(), value.clone());
+        }
+    }
     fields
 }
 
@@ -610,6 +615,7 @@ pub(super) fn overlay_sketch_page_metadata(
     page_id: &str,
     page: &mut Map<String, Value>,
 ) {
+    let grid_overridden = super::sketch_canvas_grids::entry(doc, page_id).is_some();
     let Some(fields) = doc
         .design_system
         .as_ref()
@@ -630,7 +636,9 @@ pub(super) fn overlay_sketch_page_metadata(
                 | "style"
                 | "userInfo"
                 | "canvasColor"
-        ) {
+        ) || page.contains_key(key)
+            || (grid_overridden && matches!(key.as_str(), "layout" | "grid"))
+        {
             continue;
         }
         page.insert(key.clone(), value.clone());
@@ -732,17 +740,26 @@ pub(super) fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec
                 alignment: None,
                 section_size: None,
             });
-            imported.push(crate::scene::LayoutGrid {
-                axis: "row".into(),
-                count,
-                gutter: row_gutter,
-                margin,
-                color: "#ff0000".into(),
-                visible: true,
-                opacity: 0.1,
-                alignment: None,
-                section_size: None,
-            });
+            let row_height = row_gutter
+                * lg.get("rowHeightMultiplication")
+                    .and_then(Value::as_f64)
+                    .filter(|value| value.is_finite() && *value > 0.)
+                    .unwrap_or(1.);
+            if row_height > 0. {
+                let row_count =
+                    ((node.height / (row_height + row_gutter)).floor() as u32).clamp(1, 64);
+                imported.push(crate::scene::LayoutGrid {
+                    axis: "row".into(),
+                    count: row_count,
+                    gutter: row_gutter,
+                    margin: 0.,
+                    color: "#ff0000".into(),
+                    visible: true,
+                    opacity: 0.1,
+                    alignment: Some("start".into()),
+                    section_size: Some(row_height),
+                });
+            }
         } else {
             imported.push(crate::scene::LayoutGrid {
                 axis: if row { "row".into() } else { "column".into() },
@@ -1256,6 +1273,7 @@ pub(super) fn import_sketch_parts(
         page_node.children = children.clone();
         let guides = crate::sketch::rulers::import(
             &mut page_node,
+            &kernel_id,
             file_id,
             page_json,
             &mut importer.ruler_data,
@@ -1630,6 +1648,7 @@ pub(super) fn import_sketch_parts(
     if let Some(ids) = document.pointer("/userInfo/com.futureox.design-kernel/sharedStyleIds") {
         sketch_containers.insert("sharedStyleIds".into(), ids.clone());
     }
+    super::sketch_canvas_grids::restore(document, &mut sketch_containers);
     let mut imported_sketch_datasets: crate::sketch_data::Catalog = BTreeMap::new();
     if let Some(datasets) = document
         .pointer("/userInfo/com.futureox.design-kernel/sketchDatasets")

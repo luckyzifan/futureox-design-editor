@@ -106,6 +106,7 @@ function drag({ delta = { x: 10, y: 2 }, shift = true, alt = false, ctrl = false
       moved: true, duplicating: alt, view: { zoom }, screen: { x: 0, y: 0 } },
     p: { x: 30 + delta.x, y: 40 + delta.y },
     e: { shiftKey: shift, altKey: alt, ctrlKey: ctrl }, entries, zoom, guideIndex, uiMode: 'sketch',
+    interfacePreference: { getSnapshot: () => ({ sketchGuides: true }) },
     editor: { state: { snap, snapPixels: pixels, doc: { nodes: { selected: { kind } } } },
       previewLayoutOrder: () => reorder, previewFreeMove: () => {} },
     dragThresholdPassed, screenPoint: () => ({ x: 30 + delta.x, y: 40 + delta.y }),

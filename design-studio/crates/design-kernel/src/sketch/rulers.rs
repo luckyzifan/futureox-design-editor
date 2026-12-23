@@ -7,6 +7,7 @@ const AXES: [(&str, &str); 2] = [("horizontalRulerData", "x"), ("verticalRulerDa
 
 pub(crate) fn import(
     node: &mut Node,
+    owner: &str,
     wire_id: &str,
     layer: &Value,
     retained: &mut Map<String, Value>,
@@ -58,7 +59,7 @@ pub(crate) fn import(
             .insert("sketchGuidesTruncated".into(), excess.to_string());
     }
     if !raw.is_empty() {
-        retained.insert(node.id.clone(), Value::Object(raw));
+        retained.insert(owner.to_owned(), Value::Object(raw));
     }
     guides
 }

@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
+import * as Components from './components'
 import { Editor } from './engine'
 import { componentFixture, originNode } from './component-fixtures'
 import { interfacePreference } from './interface-preference'
@@ -124,4 +125,30 @@ test('converting an inner source detaches its placements and keeps the containin
   editor.undo()
   expect(state()).toEqual(before)
   close()
+})
+
+test('source removal passes detachMissing the pre-edit snapshot before the draft',()=>{
+  const {editor,ids,state}=setup()
+  editor.select([ids.iconA])
+  const before=state(), snapshot=structuredClone(before)
+  const close=bindSketchDetachPrompt(editor,p=>p.remove())
+  const original=Components.detachMissing
+  let seen: { previous: unknown; sameDocument: boolean; draftClearedSource: boolean } | undefined
+  const spy=vi.spyOn(Components,'detachMissing').mockImplementation((previous,draft)=>{
+    seen={ previous, sameDocument: draft===before, draftClearedSource: !draft.nodes[ids.iconA].component }
+    return original(previous,draft)
+  })
+  try {
+    detachSketchSymbols(editor,'instance')
+    expect(spy).toHaveBeenCalled()
+    expect(seen?.previous).toBe(before)
+    expect(seen?.sameDocument).toBe(false)
+    expect(seen?.draftClearedSource).toBe(true)
+    expect(before).toEqual(snapshot)
+    expect(state().nodes[ids.iconA].component).toBeUndefined()
+    expect(state().nodes[ids.button].component?.properties[ids.icon]).toBeUndefined()
+  } finally {
+    spy.mockRestore()
+    close()
+  }
 })

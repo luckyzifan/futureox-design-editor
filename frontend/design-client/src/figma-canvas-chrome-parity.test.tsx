@@ -19,7 +19,7 @@ import { selectionMemberCorners, sharedRotationFrame } from './selection-outline
 import { HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_SELECTION_PINK, MARQUEE_FILL, SELECTION_BLUE, SELECTION_UNION_STROKE_PX, SKETCH_SELECTION } from './selection-blue'
 import { SPACING_RED } from './canvas-measurements'
 import { resetFigmaDevMode } from './figma-dev-mode'
-import { kernelTextLayout } from './kernel/picking'
+import { kernelTextLayout, kernelTextVerticalMeasurement } from './kernel/picking'
 
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
@@ -466,6 +466,53 @@ test('Sketch Control+Option measures the first cap above text and the last basel
   expect(editor.authoredDocument).toBe(before)
   expect(editor.state.version).toBe(revision)
   expect(editor.canUndo).toBe(false)
+})
+
+test('Sketch Control+Option text cap and baseline metrics survive a rotated frame', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const frame = node('frame', 0, 0, 400, 400)
+  const turn = Math.SQRT1_2
+  frame.transform = [turn, turn, -turn, turn, 120, 80]
+  const above = node('rectangle', 80, 40, 60, 20)
+  const below = node('rectangle', 80, 300, 60, 20)
+  const text = node('text', 80, 110, 150, 110)
+  text.text = 'H\nH'
+  text.fontSize = 20
+  text.textStyle = { ...defaultTextStyle(), verticalAlign: 'center' }
+  frame.children = [above.id, text.id, below.id]
+  await render([frame, above, text, below], [frame.id], 20)
+  const actual = editor.state.doc.nodes[text.id]
+  const metrics = kernelTextVerticalMeasurement(actual, editor.state.doc.fonts)
+  expect(metrics?.capY).not.toBeNull()
+  if (!metrics || metrics.capY === null) throw new Error('text metrics unavailable')
+  const capY = 110 + metrics.capY
+  const baselineY = 110 + metrics.baselineY
+  const hoverLocal = async (x: number, y: number, ctrlKey = false) => {
+    const p = apply(frame.transform, { x, y })
+    await act(async () => pointer('pointermove', p.x, p.y, { altKey: true, ctrlKey }))
+    await flush()
+  }
+  const distance = () => Number(mount.querySelector('[data-testid="canvas-measurement"] [data-measure="gap"]')?.getAttribute('data-distance'))
+  const ctrl = async (pressed: boolean) => {
+    await act(async () => key('Control', { altKey: true, ctrlKey: pressed }, pressed ? 'keydown' : 'keyup'))
+  }
+  await act(async () => editor.select([above.id]))
+  await hoverLocal(110, 150)
+  expect(distance()).toBeCloseTo(50, 6)
+  await ctrl(true)
+  expect(distance()).toBeCloseTo(capY - 60, 6)
+  await ctrl(false)
+  expect(distance()).toBeCloseTo(50, 6)
+
+  await act(async () => editor.select([below.id]))
+  await hoverLocal(110, 150)
+  expect(distance()).toBeCloseTo(80, 6)
+  await hoverLocal(110, 150, true)
+  expect(distance()).toBeCloseTo(300 - baselineY, 6)
+
+  await act(async () => editor.select([text.id]))
+  await hoverLocal(110, 50, true)
+  expect(distance()).toBeCloseTo(capY - 60, 6)
 })
 
 test('Alt inside an empty frame reports the four paddings around the selection', async () => {
