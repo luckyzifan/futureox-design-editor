@@ -96,86 +96,10 @@ impl Drop for Painter<'_> {
         self.stats.peak_compositing_bytes = self.stats.peak_compositing_bytes.max(usage.peak_bytes);
     }
 }
-struct SharedShade {
-    blend_mode: crate::blend::BlendMode,
-    software: bool,
-    compatible: bool,
-    sample: Option<usize>,
-    direct_constant: Option<Pixel>,
-    quantized_solid: Option<Pixel>,
-    solid: Option<Pixel>,
-}
-
+mod row_bands;
 mod solid;
-use solid::{fill_opaque_row, shade_normal_row};
-
-fn shade_shared_row(
-    mask: &(impl Coverage + Sync),
-    shared: &crate::paint::SharedPaint<'_>,
-    flags: &SharedShade,
-    y: i32,
-    origin_x: i32,
-    row: &mut [Pixel],
-) -> usize {
-    if !flags.compatible
-        && flags.blend_mode == crate::blend::BlendMode::Normal
-        && let Some(color) = flags.solid
-    {
-        return shade_normal_row(mask, y, origin_x, row, color);
-    }
-    let mut shaded = 0usize;
-    for (local, pixel) in row.iter_mut().enumerate() {
-        let x = origin_x + local as i32;
-        let alpha = mask.at(x, y);
-        if alpha <= 0. {
-            continue;
-        }
-        if (0. ..=1.).contains(&alpha)
-            && let Some(source) = flags.direct_constant
-        {
-            let source = source.opacity(alpha);
-            if flags.software {
-                *pixel = Pixel(crate::software_raster::over(pixel.0, source.0));
-            } else {
-                let factor = 1. - source.0[3];
-                *pixel = Pixel(std::array::from_fn(|c| {
-                    let value = pixel.0[c].mul_add(factor, source.0[c]);
-                    f32::from(crate::figma_sampling::encode_unorm8(value.clamp(0., 1.))) / 255.
-                }));
-            }
-            shaded += 1;
-            continue;
-        }
-        let painted = if let Some(painted) = flags.quantized_solid.filter(|_| alpha == 1.) {
-            painted
-        } else {
-            let (sx, sy) = flags
-                .sample
-                .map_or((0.5, 0.5), |i| crate::fidelity::SAMPLE_OFFSETS[i]);
-            let mut painted = if let Some(solid) = flags.solid {
-                solid
-            } else {
-                let point = Point::new(x as f64 + sx, y as f64 + sy);
-                if flags.compatible && flags.sample.is_some() && alpha == 1. {
-                    shared.at_rgba8(point)
-                } else {
-                    shared.at(point)
-                }
-            }
-            .opacity(alpha);
-            if flags.compatible && flags.sample.is_some() {
-                painted = painted.rgba8_quantized();
-            }
-            painted
-        };
-        *pixel = crate::blend::over_mode(*pixel, painted, flags.blend_mode);
-        if flags.compatible {
-            *pixel = pixel.rgba8_quantized();
-        }
-        shaded += 1;
-    }
-    shaded
-}
+use row_bands::SharedShade;
+use solid::fill_opaque_row;
 
 impl Painter<'_> {
     fn clipped_backdrop_base(&self, node: &Node) -> Option<Pixel> {
@@ -2149,21 +2073,12 @@ impl Painter<'_> {
             let area = window.rect;
             if unit_extra
                 && measured_gradient.is_none()
-                && area.w > 0
-                && area.h > 0
-                && let Some(shared) = sampler.shared_paint()
-            {
-                let stride = layer.rect.w as usize;
-                let y0 = (area.y - layer.rect.y) as usize;
-                let x_off = (area.x - layer.rect.x) as usize;
-                let width = area.w as usize;
-                let height = area.h as usize;
-                let end = y0
-                    .saturating_mul(stride)
-                    .saturating_add(height.saturating_mul(stride));
-                if stride > 0 && x_off + width <= stride && end <= layer.pixels.len() {
-                    let shaded = std::sync::atomic::AtomicUsize::new(0);
-                    let flags = SharedShade {
+                && self.paint_row_bands(
+                    &sampler,
+                    mask,
+                    layer,
+                    area,
+                    SharedShade {
                         blend_mode,
                         software: self.profile.is_software(),
                         compatible: self.compatible,
@@ -2171,24 +2086,10 @@ impl Painter<'_> {
                         direct_constant,
                         quantized_solid,
                         solid,
-                    };
-                    let rows = &mut layer.pixels[y0 * stride..end];
-                    crate::scanline_parallel::map_rows(rows, stride, |local, row| {
-                        let y = area.y + local as i32;
-                        let count = shade_shared_row(
-                            mask,
-                            &shared,
-                            &flags,
-                            y,
-                            area.x,
-                            &mut row[x_off..x_off + width],
-                        );
-                        shaded.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
-                        Ok::<(), String>(())
-                    })?;
-                    self.stats.shaded_pixels += shaded.load(std::sync::atomic::Ordering::Relaxed);
-                    continue;
-                }
+                    },
+                )?
+            {
+                continue;
             }
             for y in area.y..area.bottom() {
                 for x in area.x..area.right() {
@@ -2657,9 +2558,13 @@ impl Painter<'_> {
                 let resolved = self.resolve_effect_planes(&shadow_basis)?;
                 let inner = fx.kind == "inner-shadow";
                 let knock_out = n.knock_out_outer_shadow(fx);
-                let paint_alpha = if knock_out || (!inner && fx.show_shadow_behind_node == Some(true) && n.has_visible_fill()) {
+                let paint_alpha = if knock_out
+                    || (!inner && fx.show_shadow_behind_node == Some(true) && n.has_visible_fill())
+                {
                     n.effective_shadow_paint_alpha(self.doc.color_management)
-                } else { 1. };
+                } else {
+                    1.
+                };
                 let geometric_knockout = knock_out
                     && !inner
                     && !silhouette_blurred
@@ -3199,7 +3104,11 @@ impl Painter<'_> {
         }
         let (working, _) = self.regional_children(n.render_children(), output)?;
         let working = working.intersect(basis);
-        let input = if self.doc.node_passes_backdrop(n) { working } else { output };
+        let input = if self.doc.node_passes_backdrop(n) {
+            working
+        } else {
+            output
+        };
         if let Some(fx) = n.backdrop_effect() {
             let resolved = fx.evaluated_glass();
             let samples = if let Some((shape, glass)) =
@@ -3551,7 +3460,11 @@ impl Painter<'_> {
                     // Replace the covered backdrop. Source-over would leave the
                     // original pixels under a semi-transparent blurred backdrop.
                     let cov = coverage.at(x, y);
-                    let bg_cov = if squared_coverage && !self.compatible { cov * cov } else { cov };
+                    let bg_cov = if squared_coverage && !self.compatible {
+                        cov * cov
+                    } else {
+                        cov
+                    };
                     let extra = (bg_cov * opacity - src.0[3]).max(0.);
                     for c in 0..4 {
                         value.0[c] -= dst.0[c] * extra;
@@ -3587,7 +3500,14 @@ impl Painter<'_> {
         window: NodeWindow,
         original_target: Rect,
         inherited_outline: bool,
-    ) -> Result<Option<(Surface, Option<(AccountedMask, bool)>, Vec<(Surface, String)>)>, String> {
+    ) -> Result<
+        Option<(
+            Surface,
+            Option<(AccountedMask, bool)>,
+            Vec<(Surface, String)>,
+        )>,
+        String,
+    > {
         let original = &self.doc.nodes[id];
         let geometric =
             inherited_outline || original.mask && original.mask_type.as_deref() == Some("outline");
@@ -3915,12 +3835,17 @@ impl Painter<'_> {
                     let sigma = fx.sketch_backdrop_sigma(scale);
                     let copy = match window {
                         NodeWindow::OwnedBackdrop { viewport, .. } => {
-                            let capture = std::mem::replace(target, effects::copy_region(target, viewport)?);
+                            let capture =
+                                std::mem::replace(target, effects::copy_region(target, viewport)?);
                             effects::copy_region(&capture, r)?
                         }
                         _ => effects::copy_region(target, r)?,
                     };
-                    if sigma > 0. { effects::gaussian_backdrop(copy, sigma, self.compatible)? } else { copy }
+                    if sigma > 0. {
+                        effects::gaussian_backdrop(copy, sigma, self.compatible)?
+                    } else {
+                        copy
+                    }
                 } else if let NodeWindow::OwnedBackdrop { viewport, samples } = window {
                     // Keep the original destination pixels. The reverse pass
                     // proved the full Gaussian boundary and every ray's input.
@@ -3964,7 +3889,10 @@ impl Painter<'_> {
                     crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref())
                 {
                     let shade = nonzero_coverage_bounds(&fill).unwrap_or(r);
-                    let (domain, output) = if bounded && frost.is_none() && !(fx.sketch_backdrop && fx.kind == "glass") {
+                    let (domain, output) = if bounded
+                        && frost.is_none()
+                        && !(fx.sketch_backdrop && fx.kind == "glass")
+                    {
                         (basis, shade)
                     } else {
                         (blurred.rect, shade.intersect(blurred.rect))
@@ -4323,9 +4251,15 @@ impl Painter<'_> {
                     }
                     let basis = shadow_basis.as_ref().unwrap_or(&layer);
                     let knock_out = n.knock_out_outer_shadow(fx);
-                    let paint_alpha = if knock_out || (fx.kind == "shadow" && fx.show_shadow_behind_node == Some(true) && n.has_visible_fill()) {
+                    let paint_alpha = if knock_out
+                        || (fx.kind == "shadow"
+                            && fx.show_shadow_behind_node == Some(true)
+                            && n.has_visible_fill())
+                    {
                         n.effective_shadow_paint_alpha(self.doc.color_management)
-                    } else { 1. };
+                    } else {
+                        1.
+                    };
                     let geometric_knockout = knock_out
                         && fx.kind == "shadow"
                         && !silhouette_blurred

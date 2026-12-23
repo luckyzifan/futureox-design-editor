@@ -108,6 +108,25 @@ where
     E: Send,
     F: Fn(usize, &mut [crate::blend::Pixel]) -> Result<(), E> + Sync + Send,
 {
+    map_rows_with(pixels, stride, || (), |start, (), row| f(start, row))
+}
+
+/// [`map_rows`] with state that every band owns alone. `make` runs on the
+/// calling thread once per band and `f` receives that band's state by
+/// reference, so nothing is shared between helpers. Use it when one row needs
+/// sampling state that cannot be shared across threads.
+pub fn map_rows_with<T, E, M, F>(
+    pixels: &mut [crate::blend::Pixel],
+    stride: usize,
+    make: M,
+    f: F,
+) -> Result<(), E>
+where
+    T: Send,
+    E: Send,
+    M: Fn() -> T,
+    F: Fn(usize, &T, &mut [crate::blend::Pixel]) -> Result<(), E> + Sync + Send,
+{
     if stride == 0 || pixels.is_empty() {
         return Ok(());
     }
@@ -115,9 +134,9 @@ where
     if height == 0 || pixels.len() != height * stride {
         return Ok(());
     }
-    let apply_rows = |start, band: &mut [crate::blend::Pixel]| {
+    let apply_rows = |start, state: &T, band: &mut [crate::blend::Pixel]| {
         for (offset, row) in band.chunks_mut(stride).enumerate() {
-            f(start + offset, row)?;
+            f(start + offset, state, row)?;
         }
         Ok(())
     };
@@ -130,17 +149,23 @@ where
         let mut bands: Vec<_> = pixels.chunks_mut(band_rows * stride).collect();
         let caller = bands.pop();
         let caller_start = bands.len() * band_rows;
+        let mut states: Vec<T> = (0..=bands.len()).map(|_| make()).collect();
+        let caller_state = states.pop();
         let mut failures: Vec<_> = bands.iter().map(|_| None).collect();
         let apply_rows = &apply_rows;
         // in_place_scope runs the final band here and lets the bounded pool
         // execute only the helper bands on disjoint rows.
         let failure = pool.in_place_scope(|scope| {
-            for ((index, band), failure) in bands.into_iter().enumerate().zip(&mut failures) {
+            for (((index, band), state), failure) in
+                bands.into_iter().enumerate().zip(states).zip(&mut failures)
+            {
                 scope.spawn(move |_| {
-                    *failure = apply_rows(index * band_rows, band).err();
+                    *failure = apply_rows(index * band_rows, &state, band).err();
                 });
             }
-            caller.and_then(|band| apply_rows(caller_start, band).err())
+            caller
+                .zip(caller_state)
+                .and_then(|(band, state)| apply_rows(caller_start, &state, band).err())
         });
         // Preserve precedence: caller first, then helper errors in row order.
         return failure
@@ -148,7 +173,7 @@ where
             .map_or(Ok(()), Err);
     }
 
-    apply_rows(0, pixels)
+    apply_rows(0, &make(), pixels)
 }
 
 /// Execute `f(band_index, band, is_caller)` across pre-partitioned disjoint
@@ -355,6 +380,55 @@ mod tests {
             }
         });
         assert_eq!(error.unwrap_err(), "row 300 failed");
+    }
+
+    #[test]
+    fn map_rows_with_keeps_one_state_per_band() {
+        use std::cell::Cell;
+
+        let stride = 1024usize;
+        let height = 512usize;
+        let run = || {
+            let mut pixels = vec![Pixel([0.; 4]); stride * height];
+            let next = Cell::new(0usize);
+            super::map_rows_with(
+                &mut pixels,
+                stride,
+                || {
+                    next.set(next.get() + 1);
+                    next.get()
+                },
+                |y, state: &usize, row: &mut [Pixel]| {
+                    row[0] = Pixel([*state as f32, y as f32, 0., 1.]);
+                    Ok::<(), String>(())
+                },
+            )
+            .unwrap();
+            (next.get(), pixels)
+        };
+        let (parallel_states, pixels) = run();
+        let mut bands = Vec::new();
+        for (y, row) in pixels.chunks_exact(stride).enumerate() {
+            let [state, visited, _, _] = row[0].0;
+            assert_eq!(visited, y as f32);
+            if bands.last() != Some(&(state as usize)) {
+                bands.push(state as usize);
+            }
+        }
+        assert_eq!(bands.len(), parallel_states);
+        assert!(
+            bands
+                .iter()
+                .all(|state| (1..=parallel_states).contains(state))
+        );
+        assert!(
+            bands.windows(2).all(|pair| pair[0] != pair[1]),
+            "adjacent bands must not share a state"
+        );
+        let _serial = super::ForceSerial::new();
+        let (serial_states, serial) = run();
+        assert_eq!(serial_states, 1);
+        assert!(serial.chunks_exact(stride).all(|row| row[0].0[0] == 1.));
     }
 
     #[test]

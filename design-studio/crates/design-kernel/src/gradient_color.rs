@@ -44,6 +44,7 @@ pub(crate) fn perceptual_rgb(mut coordinates: [f64; 3], polar: bool) -> [f64; 3]
     cones_to_rgb(lab_to_cones(coordinates).map(|v| v.powi(3)))
 }
 
+#[derive(Clone)]
 pub(crate) struct Ramp {
     mode: GradientInterpolation,
     colors: Vec<([f64; 3], f64)>,
