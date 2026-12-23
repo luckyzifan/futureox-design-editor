@@ -95,12 +95,15 @@ test('#3383 shortcut keycaps inherit the UI font so multi-chord rows stay right-
   expect(declarations('.shortcut-reference dd')).toMatchObject({
     display: 'flex', 'flex-wrap': 'wrap', 'justify-content': 'end', 'margin-inline-start': 'auto', 'min-width': '0',
   })
+  // Each layout keeps its own menu term: the Figma canvas menu says 解除编组,
+  // Sketch and its menus say 取消编组 (#5388). The keycap contract is unchanged.
+  const ungroupTitle = { figma: '解除编组', sketch: '取消编组' } as const
   for (const uiMode of ['figma', 'sketch'] as const) {
     const panel = await openPanel(uiMode)
     await act(async () => { editTab(panel).click() })
     const row = panel.querySelector<HTMLElement>('[data-shortcut-command="ungroup"]')!
     expect(row).not.toBeNull()
-    expect(row.querySelector('dt')!.textContent).toBe('解除编组')
+    expect(row.querySelector('dt')!.textContent).toBe(ungroupTitle[uiMode])
     expect([...row.querySelectorAll('dd kbd')].map(kbd => kbd.textContent))
       .toEqual(['Ctrl+Shift+G', 'Ctrl+Backspace', 'Ctrl+Delete'])
     await unmount()
