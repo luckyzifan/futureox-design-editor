@@ -49,6 +49,7 @@ describe('actual fresh-canvas action routes', () => {
     let reject!: (e: Error) => void
     ;(window as any).coreDesktop.clipboard.write = () => new Promise((_, fail) => { reject = fail })
     const pending = dispatchEditorCommand(editor, 'cut')
+    await vi.waitFor(() => expect(reject).toBeTypeOf('function'))
     expect(finals(editor, CanvasAction.cut)).toHaveLength(0)
     reject(new Error('DO_NOT_LOG_CLIPBOARD_ERROR')); await pending
     expect(editor.state.doc.nodes[id]).toBeDefined()
@@ -118,29 +119,30 @@ describe('actual fresh-canvas action routes', () => {
     ;(window as any).coreDesktop.clipboard.write = (value: unknown) => new Promise(resolve => {
       writes++
       complete = resolve
-      Promise.resolve().then(() => {})
       ;(window as any).__packet = value
     })
-    ;(window as any).coreDesktop.clipboard.read = async () => ({ status: 'ok', ...((window as any).__packet as object) })
+    ;(window as any).coreDesktop.clipboard.read = async () => ({ status: 'ok', error: 'previous clipboard' })
     const copying = dispatchEditorCommand(editor, 'copy')
+    await vi.waitFor(() => expect(complete).toBeTypeOf('function'))
     const pasting = dispatchEditorCommand(editor, 'paste')
-    await Promise.resolve()
-    expect(editor.state.doc.pages[0].children).toEqual([original])
-    expect(editor.state.selection).toEqual([original])
-    complete({ status: 'ok' })
-    await copying
+    // Optional cross-app rendering and the OS write are still pending, but the
+    // lossless packet is already complete and must paste immediately.
     await pasting
-    expect(writes).toBe(1)
     expect(editor.state.doc.pages[0].children).toHaveLength(2)
     expect(editor.state.selection).toHaveLength(1)
     expect(editor.state.selection[0]).not.toBe(original)
     expect(editor.state.message).toBe('粘贴图层')
+    expect(writes).toBe(1)
+    complete({ status: 'ok' })
+    await copying
+    expect(writes).toBe(1)
   })
   it('does not attribute a concurrent edit to an awaited clipboard copy', async () => {
     const editor = fresh(); editor.add('rectangle', { x: 0, y: 0, width: 10, height: 10 })
     let complete!: (value: unknown) => void
     ;(window as any).coreDesktop.clipboard.write = () => new Promise(resolve => { complete = resolve })
     const copying = dispatchEditorCommand(editor, 'copy')
+    await vi.waitFor(() => expect(complete).toBeTypeOf('function'))
     editor.add('ellipse', { x: 20, y: 30, width: 10, height: 10 })
     complete({ status: 'ok' }); await copying
     expect(finals(editor, CanvasAction.copy).at(-1)).toMatchObject({ actionOutcome: ActionOutcome.observed, committedChanged: 0 })

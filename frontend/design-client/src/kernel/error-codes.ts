@@ -44,3 +44,13 @@ export function isDocumentCapacityError(error: unknown): boolean {
     includesKernelErrorCode(error, KERNEL_ERROR_CODES.NATIVE_RENDER_TOO_LARGE)
   )
 }
+
+/** A native preparation transport/admission failure is recoverable: the
+ * client retires the failed native session and the next render retries on the
+ * exact local engine (or a fresh session). Malformed requests and real canvas
+ * failures must stay visible instead of being retried. */
+export function isPreparationTransportError(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error ?? '')
+  if (/PREVIEW_CANCELLED|AbortError/.test(text)) return false
+  return /PREPARATION_RESET|native-preparation|Native preparation (?:closed|worker exited|exited|timed out|failed|session limit exceeded|request budget exceeded|queue or sequence limit exceeded)|Desktop transfer capacity busy/i.test(text)
+}

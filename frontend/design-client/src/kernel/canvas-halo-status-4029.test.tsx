@@ -186,6 +186,42 @@ test('#4029 a stale frame from a different epoch is not advertised as retained',
   expect(onRenderFailure).toHaveBeenCalledOnce()
 })
 
+test('#5500 a retired native-preparation transport retries once without surfacing raw IPC text', async () => {
+  const { host, props } = await setup()
+  const onRenderFailure = vi.fn()
+  await act(async () => {
+    root!.render(<ReferenceSurface {...props} onRenderFailure={onRenderFailure} />)
+    await flush()
+  })
+  expect(state.jobs).toHaveLength(1)
+  rejectJob(state.jobs[0], "Error invoking remote method 'native-preparation:request': Error: Native preparation closed")
+  await act(async () => { await flush() })
+  expect(state.jobs).toHaveLength(2)
+  expect(host.querySelector('.kernel-status.error')).toBeNull()
+  expect(host.textContent).not.toContain('Error invoking remote method')
+  resolveJob(state.jobs[1])
+  await act(async () => { await flush() })
+  expect(host.querySelector('.kernel-status.error')).toBeNull()
+  expect(host.querySelector<HTMLCanvasElement>('canvas.kernel-surface')?.dataset.frameVisible).toBe('true')
+  expect(onRenderFailure).not.toHaveBeenCalled()
+})
+
+test('#5500 a repeated preparation failure is sanitized and bounded', async () => {
+  const { host, props } = await setup()
+  await act(async () => { root!.render(<ReferenceSurface {...props} />) })
+  for (const index of [0, 1]) {
+    await act(async () => {
+      rejectJob(state.jobs[index], "Error invoking remote method 'native-preparation:request': Error: Native preparation worker exited")
+      await flush()
+    })
+  }
+  await act(async () => { await flush() })
+  expect(state.jobs).toHaveLength(2)
+  const status = host.querySelector('.kernel-status.error')
+  expect(status?.textContent).toBe('Native preparation worker exited')
+  expect(host.textContent).not.toContain('Error invoking remote method')
+})
+
 test('#4029 a genuine 3200% render error is still shown as a red error', async () => {
   const { host, props } = await setup()
   const onRenderFailure = vi.fn()

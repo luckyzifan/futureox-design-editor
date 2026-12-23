@@ -4,6 +4,19 @@ import type { PreparationMethod } from './preparation-channel'
 import { CancellationPoll } from './cancellation-poll'
 import { subscribePowerState } from './power-source'
 
+/** Electron wraps rejected ipcRenderer.invoke calls in a transport-shaped
+ * prefix. Never surface that wrapper as a user-visible render error. */
+export function sanitizePreparationTransportError(error: unknown): Error {
+  const raw = error instanceof Error ? error.message : String(error ?? '')
+  const cleaned = raw
+    .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 512)
+  return new Error(cleaned || 'Native preparation failed')
+}
+
 /** Move exact binary replies; copy a subview once so its backing pool stays
  * with the sender. Cloning a subview would also clone the unrelated pool. */
 function exactReply(value: unknown): { value: unknown; transfer: ArrayBuffer[] } {
@@ -35,7 +48,7 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
   const stopPower = subscribePowerState(() => { for (const poll of polls) poll.rearm() })
   const failed = (error: unknown) => {
     if (closed) return
-    const failure = error instanceof Error ? error : new Error(String(error))
+    const failure = sanitizePreparationTransportError(error)
     port.postMessage({ fatal: failure.message })
     onFailure?.(failure)
   }
@@ -181,7 +194,11 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
   const serialize = async (value: unknown): Promise<string> => {
     const owner = await session
     if (closed) throw Error('Native preparation closed')
-    const reply = await bridge.request(owner, { lane: 'canvas', method: 'serialize', args: [value] }).catch(error => { failed(error); throw error })
+    const reply = await bridge.request(owner, { lane: 'canvas', method: 'serialize', args: [value] }).catch(error => {
+      const failure = sanitizePreparationTransportError(error)
+      failed(failure)
+      throw failure
+    })
     if (reply.error) throw Error(reply.error)
     if (typeof reply.value !== 'string') throw Error('Invalid native serialization response')
     return reply.value

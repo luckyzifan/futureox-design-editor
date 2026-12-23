@@ -299,6 +299,26 @@ test('no-adapter recovery is one-way and never accepts a superseded CPU frame', 
   expect(child(tree, ProgressiveSurface)).toBeUndefined()
 })
 
+test('same-id document edits release the held CPU frame and pass the new revision to ReferenceSurface', () => {
+  const document = blank('117'), render = harness()
+  const props: SurfaceProps = { document, pageId: document.pages[0].id, width: 900, height: 650,
+    view: { x: 0, y: 0, zoom: 7.142 }, grid: false }
+  const oldFrame: PresentedFrame = { ...props, epoch: 0, pixelRatio: 2, managed: false }
+  let tree = render(props)
+  child(tree, ProgressiveSurface).props.onPresentation(oldFrame)
+  tree = render(props)
+  child(tree, ProgressiveSurface).props.onFallback('PREVIEW_CPU_FALLBACK: budget')
+  tree = render(props)
+  child(tree, ReferenceSurface).props.onPresentation(oldFrame)
+  tree = render(props)
+  expect(child(tree, ReferenceSurface).props.document).toBe(document)
+  // Ctrl+D produces a new immutable document with the same file id.
+  const edited = { ...document, name: '117 edited' }
+  tree = render({ ...props, document: edited })
+  expect(child(tree, ReferenceSurface).props.document).toBe(edited)
+  expect(tree.props['data-requested-document']).toBe(edited.id)
+})
+
 test('returning to the original camera cannot certify a pan preview as the exact GPU image', () => {
   const document = blank(), render = harness()
   const props: SurfaceProps = { document, pageId: document.pages[0].id, width: 799, height: 782,

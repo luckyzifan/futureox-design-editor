@@ -74,7 +74,7 @@ import { convertSelectionToHotspot, removePrototypeLinks, setSketchNavigation, s
 import { fitSelectionToPixelBounds, roundSelectionToPixels } from './sketch-pixel-alignment'
 import type { Editor } from './engine'
 import { requestImageAssistant } from './design-ai/image-assistant-session'
-import { desktopBridge } from './desktop'
+import { desktopBridge, type DesktopClipboard } from './desktop'
 import { assertClipboardSize as assertSize, CLIPBOARD_TEXT_PREFIX as TEXT_PREFIX, readEditorClipboard as readClipboard, writeWebGraphClipboard } from './clipboard-adapter'
 import { internalPageIds, pageDivider } from './fig-document'
 import { commitPendingEdits, pendingEditOwnsTarget } from './pending-edits'
@@ -287,6 +287,11 @@ export function resolveDesktopEditorCommand(name: string): EditorCommand | undef
 }
 const copiedPackets = new WeakMap<Editor, string>()
 const pendingClipboardWrites = new WeakMap<Editor, Promise<void>>()
+/** The lossless packet is complete before optional cross-app SVG/PNG
+ * representations are rendered or the OS clipboard write settles. A paste in
+ * that window must commit this packet immediately instead of waiting for the
+ * best-effort cross-app render (#5487, #5475, #5505). */
+const pendingClipboardPackets = new WeakMap<Editor, string>()
 const clipboardWriteSequence = new WeakMap<Editor, number>()
 function packet(document: DesignDocument) { return JSON.stringify({ format:'forma-nodes', version:1, document, roots:document.pages[0].children }) }
 function finiteBox(box: Bounds | undefined): box is Bounds {
@@ -1090,9 +1095,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         : '粘贴属性'
       editor.change(undoLabel, d => pasteProperties(d, ids, value, { includeCorners }))
     }
-    const readAfterCopy = (richText = false) => {
+    const readAfterCopy = (richText = false): Promise<DesktopClipboard | null> => {
       const pending = pendingClipboardWrites.get(editor)
       if (!pending) return readClipboard(richText ? { richText: true } : undefined)
+      const pendingPacket = pendingClipboardPackets.get(editor)
+      if (pendingPacket !== undefined) return Promise.resolve<DesktopClipboard>({ forma: pendingPacket })
       return pending.then(() => {
         if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
         return readClipboard(richText ? { richText: true } : undefined)
@@ -1241,6 +1248,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const forma = editor.exportClipboard(command === 'cut')
       if (!forma) return
       assertSize(forma)
+      copiedPackets.set(editor, forma)
+      pendingClipboardPackets.set(editor, forma)
       // Snapshot document/page/selection synchronously before any async Sketch
       // representation render so later selection changes cannot mutate inputs or
       // abort a read-only copy and leave stale OS clipboard data for Ctrl+V (#4039).
@@ -1279,7 +1288,13 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       }
       const pending = writeClipboard()
       pendingClipboardWrites.set(editor, pending)
-      try { await pending } finally { if (pendingClipboardWrites.get(editor) === pending) pendingClipboardWrites.delete(editor) }
+      try { await pending } catch (error) {
+        if (copiedPackets.get(editor) === forma) copiedPackets.delete(editor)
+        throw error
+      } finally {
+        if (pendingClipboardWrites.get(editor) === pending) pendingClipboardWrites.delete(editor)
+        if (pendingClipboardPackets.get(editor) === forma) pendingClipboardPackets.delete(editor)
+      }
       action.result(command === 'copy' ? ActionOutcome.observed : ActionOutcome.unchanged)
       if (command === 'cut') {
         if (!current()) throw new Error('复制期间选择已变化，原图层已保留')
