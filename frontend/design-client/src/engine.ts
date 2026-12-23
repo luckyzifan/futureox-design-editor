@@ -35,6 +35,8 @@ import { flipAxisFromLocalDelta, mirrorAutoLayoutNode } from './figma-flip'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { layerExpanded } from './layer-tree'
+import { removeVariantAxisBindingPaths } from './variant-binding-paths'
+import { bindVariantAxisVariable, unbindVariantAxisVariable } from './variant-bindings'
 
 export { strokeHasInk } from './stroke-ink'
 import { applyTransformPlan } from './commands/apply-plan'
@@ -3318,6 +3320,7 @@ export class Editor {
         if (!comp || !Object.hasOwn(comp.variants, axis)) continue
         delete comp.variants[axis]
       }
+      removeVariantAxisBindingPaths(d, axis)
       if (interfacePreference.getSnapshot().uiMode !== 'sketch') setVariantAxisOrder(d, set, order)
     })
   }
@@ -3388,6 +3391,14 @@ export class Editor {
     const { uiMode, locale, sketchPreserveInstanceSize } = interfacePreference.getSnapshot()
     this.change('切换组件变体', (d) => Components.switchVariant(d, id, axis, value,
       uiMode === 'sketch' ? locale : undefined, uiMode === 'sketch' ? sketchPreserveInstanceSize : undefined))
+  }
+  bindVariantAxis(id: string, axis: string, variableId: string) {
+    if (this.isInstanceLocked(id)) return
+    this.change('绑定变体变量', d => bindVariantAxisVariable(d, id, axis, variableId))
+  }
+  unbindVariantAxis(id: string, axis: string) {
+    if (this.isInstanceLocked(id)) return
+    this.change('解除变体变量绑定', d => { unbindVariantAxisVariable(d, id, axis) })
   }
   addVariantAxis(setId: string, name: string) {
     this.change('添加变体属性', (d) => {

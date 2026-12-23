@@ -512,6 +512,16 @@ fn value_in<'a>(
     value_ref_in_with_collection(system, None, id, modes).cloned()
 }
 
+/// Resolve a variable with the kernel's inherited [`Modes`] context. Used by
+/// component variant-axis bindings before instance materialization.
+pub(crate) fn resolved_value_in_modes(
+    system: &DesignSystem,
+    id: &str,
+    modes: &Modes,
+) -> Result<Value, String> {
+    value_in(system, id, modes)
+}
+
 fn value_in_with_collection<'a>(
     system: &'a DesignSystem,
     start_collection: Option<&'a str>,
@@ -815,7 +825,9 @@ pub fn clear_collection_override(
     }
 }
 pub(crate) fn binding_kind(path: &str) -> Option<&'static str> {
-    if valid_property(path) {
+    if component_variant_path(path).is_some() {
+        None
+    } else if valid_property(path) {
         Some(expected(path))
     } else {
         None
@@ -824,6 +836,9 @@ pub(crate) fn binding_kind(path: &str) -> Option<&'static str> {
 /// Text content accepts a string or a number. A number is formatted when the
 /// binding is resolved; the variable itself stays numeric.
 pub fn binding_accepts(path: &str, kind: &str) -> bool {
+    if component_variant_path(path).is_some() {
+        return matches!(kind, "string" | "number" | "boolean");
+    }
     let Some(expected_kind) = binding_kind(path) else {
         return false;
     };
@@ -906,6 +921,7 @@ pub fn valid_property(path: &str) -> bool {
         )
         || indexed_field(path, "textRuns.", &["color"], 64)
         || component_override_path(path)
+        || component_variant_path(path).is_some()
         || path
             .strip_prefix("strokeWeights.")
             .is_some_and(|index| index.parse::<usize>().is_ok_and(|index| index < 4))
@@ -984,6 +1000,12 @@ fn component_override_path(path: &str) -> bool {
         return false;
     };
     !key.is_empty() && key.len() <= 128 && !key.contains('.') && !key.chars().any(char::is_control)
+}
+/// Variant axis binding path (`componentVariants.<axis>`). The axis may contain
+/// dots; everything after the prefix is the variant axis name.
+pub(crate) fn component_variant_path(path: &str) -> Option<&str> {
+    let axis = path.strip_prefix("componentVariants.")?;
+    crate::components::valid_variant_axis(axis).then_some(axis)
 }
 
 fn indexed_field(path: &str, prefix: &str, fields: &[&str], limit: usize) -> bool {
@@ -2621,7 +2643,9 @@ pub(crate) fn resolve_node_with_cache(
         let bindings = std::mem::take(&mut n.bindings);
         let applied = (|| -> Result<(), String> {
             for (field, id) in bindings.iter().filter(|(field, _)| {
-                !is_sketch_layout_receipt_key(field) && !field.starts_with("strokeWeights.")
+                !is_sketch_layout_receipt_key(field)
+                    && !field.starts_with("strokeWeights.")
+                    && component_variant_path(field).is_none()
             }) {
                 if !field_overridden(field) {
                     apply_typed_binding(s, n, field, id, modes)?;

@@ -1695,6 +1695,38 @@ fn executable_variable_paths(
     Some(vec![path.to_string()])
 }
 
+/// Parse a FIG `VARIANT_PROPERTIES` `RESOLVE_VARIANT` expression into
+/// `(axis, VariableData)` pairs. Each pair's value is a `VariableData` alias.
+pub(super) fn variant_binding_pairs(entry: &Value) -> Option<Vec<(String, Value)>> {
+    let expr = entry.pointer("/variableData/value/expressionValue")?;
+    if str_of(expr, "expressionFunction") != Some("RESOLVE_VARIANT") {
+        return None;
+    }
+    let mut out = Vec::new();
+    for argument in expr
+        .get("expressionArguments")
+        .and_then(Value::as_array)?
+    {
+        let values = argument
+            .pointer("/value/mapValue/values")
+            .or_else(|| argument.pointer("/mapValue/values"))
+            .or_else(|| argument.pointer("/value/values"))
+            .and_then(Value::as_array);
+        for item in values.into_iter().flatten() {
+            let Some(axis) = str_of(item, "key")
+                .filter(|axis| !axis.trim().is_empty() && axis.len() <= 128 && !axis.chars().any(char::is_control))
+            else {
+                continue;
+            };
+            let Some(value) = item.get("value") else {
+                continue;
+            };
+            out.push((axis.to_string(), value.clone()));
+        }
+    }
+    Some(out)
+}
+
 fn bind_map_entries(
     doc: &Document,
     id: &str,
@@ -1717,6 +1749,49 @@ fn bind_map_entries(
             continue;
         }
         let field = consumption_field_name(entry);
+        if field == "VARIANT_PROPERTIES" {
+            let Some(pairs) = variant_binding_pairs(entry) else {
+                *unsupported = true;
+                continue;
+            };
+            let node = doc.nodes.get(id);
+            let axes = node
+                .and_then(|node| node.instance.as_ref())
+                .and_then(|instance| doc.nodes.get(instance.component_id.as_str()))
+                .and_then(|component| component.component.as_ref())
+                .map(|component| &component.variants);
+            for (axis, data) in pairs {
+                let target = data
+                    .get("value")
+                    .and_then(|value| alias_id(value, key_to_id, ids))
+                    .or_else(|| alias_id(&data, key_to_id, ids));
+                let path = format!("componentVariants.{axis}");
+                let kind_matches = target.as_deref().is_some_and(|target| {
+                    doc.design_system
+                        .as_ref()
+                        .and_then(|system| system.variables.get(target))
+                        .is_some_and(|variable| {
+                            crate::design_system::binding_accepts(&path, &variable.kind)
+                        })
+                });
+                let axis_matches = axes.is_some_and(|axes| axes.contains_key(&axis));
+                let Some(target) = target else {
+                    *unsupported = true;
+                    continue;
+                };
+                if !crate::design_system::valid_property(&path)
+                    || !kind_matches
+                    || !axis_matches
+                {
+                    *unsupported = true;
+                    continue;
+                }
+                if seen.insert(path.clone()) {
+                    updates.push((id.to_string(), path, target));
+                }
+            }
+            continue;
+        }
         let Some(paths) = executable_variable_paths(field, doc.nodes.get(id)) else {
             if !field.is_empty() {
                 *unsupported = true;

@@ -7,6 +7,7 @@ import { isSlotHost } from './component-slots'
 import { peekChangedNodes, equalValue } from './document-patch'
 import { isEffectivelyLocked } from './layer-lock'
 import { localizedRuntimeError } from './runtime-error-i18n'
+import { VARIANT_BINDING_PREFIX, eraseVariantAxisBinding, pruneVariantAxisBindings } from './variant-binding-paths'
 import {
   node,
   uid,
@@ -867,6 +868,11 @@ export function insertInstance(
     ensureSchema4(d)
   }
   n.instance = { componentId, overrides: {}, propertyValues: {} }
+  if (n.bindings) {
+    const next = Object.fromEntries(Object.entries(n.bindings).filter(([path]) => !path.startsWith(VARIANT_BINDING_PREFIX)))
+    if (Object.keys(next).length) n.bindings = next
+    else delete n.bindings
+  }
   d.nodes[n.id] = n
   siblings.push(n.id)
   return n.id
@@ -926,6 +932,11 @@ export function detach(d: DesignDocument, id: string, previous = d) {
     }
   }
   delete root.instance
+  if (root.bindings) {
+    const next = Object.fromEntries(Object.entries(root.bindings).filter(([path]) => !path.startsWith(VARIANT_BINDING_PREFIX)))
+    if (Object.keys(next).length) root.bindings = next
+    else delete root.bindings
+  }
 }
 export function detachMissing(before: DesignDocument, d: DesignDocument) {
   let detached = false
@@ -1260,6 +1271,8 @@ export function swapInstance(d: DesignDocument, id: string, target: string, sket
     }
     d.nodes[id] = { ...n, instance: remapped }
   }
+  const replacement = d.nodes[target]
+  pruneVariantAxisBindings(d, id, new Set(Object.keys(replacement?.component?.variants || {})))
 }
 
 /** Reset assigned content slots without deleting authored content. Roots are
@@ -1327,8 +1340,12 @@ export function resetInstance(d: DesignDocument, id: string) {
     const current = d.nodes[nodeId]
     if (!current) return
     const source = sourceId ? d.nodes[sourceId] : undefined
-    if (source?.bindings && Object.keys(source.bindings).length) {
-      d.nodes[nodeId] = { ...current, bindings: cloneValue(source.bindings) }
+    const variantBindings = Object.fromEntries(
+      Object.entries(current.bindings || {}).filter(([path]) => path.startsWith(VARIANT_BINDING_PREFIX)),
+    )
+    const merged = { ...cloneValue(source?.bindings || {}), ...variantBindings }
+    if (Object.keys(merged).length) {
+      d.nodes[nodeId] = { ...current, bindings: merged }
     } else if (current.bindings !== undefined) {
       const next = { ...current }
       delete next.bindings
@@ -2461,6 +2478,8 @@ export function switchVariant(d: DesignDocument, instanceId: string, axis: strin
   // A variant is a component replacement. Sketch's preserve-size preference
   // must apply to it exactly like the component dropdown (#2623).
   swapInstance(d, instanceId, candidates[0], sketch, keepSize)
+  // An explicit manual choice overrides a variable binding on that same axis.
+  eraseVariantAxisBinding(d, instanceId, axis)
 }
 export function instanceReferences(doc: DesignDocument, n: DesignNode, parents?: ParentMap): string[] {
   if (!n.instance) return []

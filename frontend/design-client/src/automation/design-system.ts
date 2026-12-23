@@ -25,6 +25,8 @@ import { font_faces_json } from '../generated/design-kernel/design_kernel'
 import { AutomationError, type AutomationContext, type AutomationExtension } from './types'
 import { utf8ByteLength } from '../shared/encoding'
 import { resourceLimits } from '../resource-budget'
+import { VARIANT_BINDING_PREFIX, variantBindingAxis } from '../variant-binding-paths'
+import { bindVariantAxisVariable, unbindVariantAxisVariable } from '../variant-bindings'
 
 type Params = Record<string, unknown>
 type Variable = DesignSystem['variables'][string]
@@ -182,10 +184,19 @@ function validateStyleBindings(d: DesignDocument, style: Style) {
   for (const [path, variableId] of entries) checkStyleBinding(d, style.kind, key(path, 'binding path'), key(variableId, 'variableId'))
 }
 function nodeReferences(d: DesignDocument, n: DesignNode) {
-  for (const refs of bindings(n)) {
+  const refsList = bindings(n)
+  for (let index = 0; index < refsList.length; index++) {
+    const refs = refsList[index]
     for (const [path, id] of Object.entries(refs.bindings || {})) {
       const v = resource(d.designSystem?.variables, id, 'variable')
       if (!variableMatchesPath(path, v.kind)) throw new Error(`Variable/property type mismatch: ${path}`)
+      if (path.startsWith(VARIANT_BINDING_PREFIX) && index === 0) {
+        const axis = variantBindingAxis(path)
+        if (!axis || !n.instance) throw new Error('Variant binding requires an instance')
+        const source = d.nodes[n.instance.componentId]
+        if (!source?.component || !Object.hasOwn(source.component.variants, axis))
+          throw new Error('Unknown variant axis')
+      }
     }
     for (const [field, id] of Object.entries(refs.styleRefs || {})) {
       const s = resource(d.designSystem?.styles, id, 'style')
@@ -832,9 +843,15 @@ export const designSystemExtensions: AutomationExtension[] = [
       Object.values(d.nodes).some(n => bindings(n).some(r => Object.values(r.bindings || {}).includes(id)))) throw new Error('Variable is still referenced')
     delete d.designSystem!.variables[id]; return { id }
   }),
-  extension('variable.bind', 'Bind a supported node property to a compatible local variable.', { nodeId: str, path: str, variableId: str }, ['nodeId', 'path', 'variableId'], true, (d, p) => {
+  extension('variable.bind', 'Bind a supported node property to a compatible local variable, including an instance variant axis.', { nodeId: str, path: str, variableId: str }, ['nodeId', 'path', 'variableId'], true, (d, p) => {
     const n = requiredNode(d, p.nodeId), path = key(p.path, 'path'), id = key(p.variableId), v = resource(d.designSystem?.variables, id, 'variable')
     if (!variableMatchesPath(path, v.kind)) throw new Error('Variable/property type mismatch')
+    if (path.startsWith(VARIANT_BINDING_PREFIX)) {
+      const axis = variantBindingAxis(path)
+      if (!axis) throw new Error('Unsupported variable binding path: ' + path)
+      bindVariantAxisVariable(d, n.id, axis, id)
+      return { id: n.id, path, variableId: id }
+    }
     if (path.startsWith('layout.') && !n.layout) throw new Error('Binding requires an existing layout')
     if (path.startsWith('sizing.') && !n.sizing) throw new Error('Binding requires sizing')
     if (/^strokes\.(?:[0-9]|1[0-5])\.(?:width|paint\.color)$/.test(path) && !n.strokes[Number(path.split('.')[1])]) throw new Error('Binding stroke index does not exist')
@@ -872,8 +889,13 @@ export const designSystemExtensions: AutomationExtension[] = [
     }
     n.bindings = { ...n.bindings, [path]: id }; return { id: n.id, path, variableId: id }
   }),
-  extension('variable.unbind', 'Remove one supported node variable binding.', { nodeId: str, path: str }, ['nodeId', 'path'], true, (d, p) => {
+  extension('variable.unbind', 'Remove one supported node variable binding, including an instance variant axis.', { nodeId: str, path: str }, ['nodeId', 'path'], true, (d, p) => {
     const n = requiredNode(d, p.nodeId), path = key(p.path, 'path'); variableKindForPath(path)
+    if (path.startsWith(VARIANT_BINDING_PREFIX)) {
+      const axis = variantBindingAxis(path)
+      if (axis) unbindVariantAxisVariable(d, n.id, axis)
+      return { id: n.id, path }
+    }
     delete n.bindings?.[path]; return { id: n.id, path }
   }),
   extension('variable.resolve', 'Resolve a variable using document modes, inherited node modes, or explicit modes.', { variableId: str, nodeId: str, modes: obj }, ['variableId'], false, (d, p) => {

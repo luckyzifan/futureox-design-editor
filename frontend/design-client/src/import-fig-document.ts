@@ -520,11 +520,30 @@ function aliasTarget(value: any, keyToId: Map<string, string>, known: Set<string
 }
 
 export function figBindingAccepts(path: string, kind: string) {
+  if (path.startsWith('componentVariants.')) return kind === 'string' || kind === 'number' || kind === 'boolean'
   if (path === 'text') return kind === 'string' || kind === 'number'
   if (path === 'textStyle.fontId') return kind === 'string'
   if (path === 'visible') return kind === 'boolean'
   if (path.endsWith('color')) return kind === 'color'
   return kind === 'number'
+}
+
+/** Axis-to-VariableData pairs from a FIG `RESOLVE_VARIANT` consumption entry. */
+export function figVariantBindingPairs(entry: FigRecord | undefined): Array<{ axis: string; data: any }> {
+  const expr = entry?.variableData?.value?.expressionValue
+  if (!expr || expr.expressionFunction !== 'RESOLVE_VARIANT') return []
+  const pairs: Array<{ axis: string; data: any }> = []
+  const args = Array.isArray(expr.expressionArguments) ? expr.expressionArguments : []
+  for (const arg of args) {
+    const values = arg?.value?.mapValue?.values ?? arg?.mapValue?.values ?? arg?.value?.values
+    if (!Array.isArray(values)) continue
+    for (const item of values) {
+      const axis = item?.key
+      if (typeof axis !== 'string' || !axis.trim() || axis.length > 128 || /[\u0000-\u001f\u007f]/.test(axis)) continue
+      if (item?.value && typeof item.value === 'object') pairs.push({ axis, data: item.value })
+    }
+  }
+  return pairs
 }
 
 const COLOR_SCOPES = ['ALL_FILLS', 'FRAME_FILL', 'SHAPE_FILL', 'TEXT_FILL', 'STROKE_COLOR', 'EFFECT_COLOR']
@@ -811,6 +830,29 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
           // parameterConsumptionMap also stores component-property refs.
           if (figIsPropertyRef(data) || (!strict && !value)) continue
           const fieldName = figConsumptionFieldName(entry)
+          if (fieldName === 'VARIANT_PROPERTIES') {
+            const pairs = figVariantBindingPairs(entry)
+            if (!pairs.length || !node.instance) {
+              unsupportedField = true
+              continue
+            }
+            const source = doc.nodes[node.instance.componentId]
+            for (const pair of pairs) {
+              const path = `componentVariants.${pair.axis}`
+              const target = aliasTarget(pair.data?.value ?? pair.data, keyToId, known)
+              const variable = target ? systemDoc.variables[target] : undefined
+              if (!target || !variable || !source?.component?.variants ||
+                  !Object.hasOwn(source.component.variants, pair.axis) ||
+                  !figBindingAccepts(path, variable.kind)) {
+                unsupportedField = true
+                continue
+              }
+              if (seen.has(path)) continue
+              seen.add(path)
+              node.bindings = { ...node.bindings, [path]: target }
+            }
+            continue
+          }
           const paths = nodeVariablePaths(fieldName, node)
           if (!paths?.length) {
             if (fieldName) unsupportedField = true

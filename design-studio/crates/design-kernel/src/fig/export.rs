@@ -4598,10 +4598,38 @@ impl<'a> FigExporter<'a> {
             return;
         }
         let mut entries = Vec::new();
+        let mut variant_values = Vec::new();
         for (prop, var_id) in bindings {
             let Some(&vgid) = self.var_guids.get(var_id) else {
                 continue;
             };
+            let resolved_type = self
+                .doc
+                .design_system
+                .as_ref()
+                .and_then(|ds| ds.variables.get(var_id))
+                .map(|v| match v.kind.as_str() {
+                    "color" => "COLOR",
+                    "boolean" => "BOOLEAN",
+                    "string" => "STRING",
+                    "timing" => "TIMING",
+                    "easing" => "EASING",
+                    _ => "FLOAT",
+                })
+                .unwrap_or("FLOAT");
+            if let Some(axis) = crate::design_system::component_variant_path(prop) {
+                if matches!(resolved_type, "BOOLEAN" | "STRING" | "FLOAT") {
+                    variant_values.push(json!({
+                        "key": axis,
+                        "value": {
+                            "dataType": "ALIAS",
+                            "resolvedDataType": resolved_type,
+                            "value": { "alias": { "guid": guid_json(vgid) } },
+                        },
+                    }));
+                }
+                continue;
+            }
             let vfield = match prop.as_str() {
                 "opacity" => "OPACITY",
                 "width" => "WIDTH",
@@ -4639,20 +4667,6 @@ impl<'a> FigExporter<'a> {
                 "textStyle.paragraphIndent" => "PARAGRAPH_INDENT",
                 _ => continue,
             };
-            let resolved_type = self
-                .doc
-                .design_system
-                .as_ref()
-                .and_then(|ds| ds.variables.get(var_id))
-                .map(|v| match v.kind.as_str() {
-                    "color" => "COLOR",
-                    "boolean" => "BOOLEAN",
-                    "string" => "STRING",
-                    "timing" => "TIMING",
-                    "easing" => "EASING",
-                    _ => "FLOAT",
-                })
-                .unwrap_or("FLOAT");
             let mut entry = json!({
                 "variableField": vfield,
                 "variableData": {
@@ -4668,6 +4682,25 @@ impl<'a> FigExporter<'a> {
                     .insert("nodeField".into(), json!(42u64));
             }
             entries.push(entry);
+        }
+        if !variant_values.is_empty() {
+            let argument = json!({
+                "dataType": "MAP",
+                "resolvedDataType": "MAP",
+                "value": { "mapValue": { "values": variant_values } },
+            });
+            let expression = json!({
+                "expressionFunction": "RESOLVE_VARIANT",
+                "expressionArguments": [argument],
+            });
+            entries.push(json!({
+                "variableField": "VARIANT_PROPERTIES",
+                "variableData": {
+                    "dataType": "EXPRESSION",
+                    "resolvedDataType": "STRING",
+                    "value": { "expressionValue": expression },
+                },
+            }));
         }
         if !entries.is_empty() {
             m.insert(

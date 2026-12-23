@@ -502,6 +502,36 @@ fn bind_consumption_entries(
             }
             continue;
         }
+        if field == "VARIANT_PROPERTIES" {
+            let Some(pairs) = super::document::variant_binding_pairs(entry) else {
+                unsupported.insert(format!("{prefix}.{field}"));
+                continue;
+            };
+            for (axis, data) in pairs {
+                let path = format!("componentVariants.{axis}");
+                let target = data
+                    .get("value")
+                    .and_then(|value| alias_target(value, vars))
+                    .or_else(|| alias_target(&data, vars));
+                let kind_matches = target.as_deref().is_some_and(|target| {
+                    vars.kind_by_id
+                        .get(target)
+                        .is_some_and(|kind| crate::design_system::binding_accepts(&path, kind))
+                });
+                let Some(target) = target else {
+                    unsupported.insert(format!("{prefix}.{field}"));
+                    continue;
+                };
+                if !crate::design_system::valid_property(&path) || !kind_matches {
+                    unsupported.insert(format!("{prefix}.{field}"));
+                    continue;
+                }
+                if seen.insert(path.clone()) {
+                    bindings.insert(path, target);
+                }
+            }
+            continue;
+        }
         let Consumption::Paths(paths) = consumption_paths(field, template, fields) else {
             unsupported.insert(format!("{prefix}.{field}"));
             continue;
