@@ -58,3 +58,26 @@ test('display-only WebGPU pyramid blur downsamples >512px blurs in bounded memor
   expect(() => exact.renderer.blur(exact.input, 600, false, false, false, true)).toThrow('GPU 积分模糊半径超过 512 像素')
   exact.renderer.release(exact.input)
 })
+
+test('non-integrated display blurs above 512 use the bounded half-resolution lane', async () => {
+  const foreground = makeFixture(true, true, false)
+  foreground.renderer.scene.integratedBlur = false
+  const out = await foreground.renderer.blur(foreground.input, 2724, false, false, false, true) as Surface
+  expect(out.rect).toEqual({ x: 0, y: 0, w: 64, h: 64 })
+  expect(foreground.modes).toContain(75)
+  expect(foreground.modes).toContain(22)
+  expect(foreground.modes.at(-1)).toBe(74)
+  foreground.renderer.release(out, foreground.input)
+
+  const backdrop = makeFixture(true, true, false)
+  backdrop.renderer.scene.integratedBlur = false
+  const backdropFx = { kind: 'background-blur', radius: 5448, visible: true } as const
+  const backdropNode = { id: 'bg', rect: { x: 0, y: 0, w: 64, h: 64 }, matrix: [1, 0, 0, 1, 0, 0], size: [64, 64],
+    blend: 'normal', passthrough: false, children: [], strokes: [], fills: [], effects: [backdropFx] } as any
+  const filtered = await backdrop.renderer.interactionBackdropDisplay(backdropNode, backdrop.input, 2724) as Surface
+  expect(filtered.rect).toEqual({ x: 0, y: 0, w: 64, h: 64 })
+  expect(backdrop.modes).toContain(75)
+  expect(backdrop.modes).toContain(22)
+  expect(backdrop.modes.at(-1)).toBe(74)
+  backdrop.renderer.release(filtered, backdrop.input)
+})

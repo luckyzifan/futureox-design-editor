@@ -34,6 +34,7 @@ import { PREFIX_SCRATCH_BYTES } from './texture-prefix'
 import { BOX_PREFIX_BYTES } from './box-prefix'
 import { SOLID_BIN_DRAW_MODE } from './compositor-modes'
 import { backdropFilterRegion } from './backdrop-filter-region'
+import { displayPyramidBackdrop, displayPyramidBackdropAdmissible, displayPyramidBlurAdmissible, type DisplayPyramidHost } from './display-pyramid-fallback'
 import { painterStageBox } from './painter-stage'
 import { identicalSampleCoverage } from './sample-equivalent-coverage'
 import { byteShadowRegion } from './byte-shadow-region'
@@ -715,13 +716,19 @@ export class GpuRenderer {
       const sharp = this.copy(backdrop, capture)
       return this.filterBackdropEffect(sharp, n, effect, false)
     }
-    if (!this.wideDisplayBackdropEligible(n, sigma * 2)) return this.interactionBackdrop(n, backdrop, sigma)
+    if (!this.wideDisplayBackdropEligible(n, sigma * 2)) {
+      if (displayPyramidBackdropAdmissible(this as unknown as DisplayPyramidHost, sigma, n.rect)) return displayPyramidBackdrop(this as unknown as DisplayPyramidHost, n, backdrop, sigma)
+      return this.interactionBackdrop(n, backdrop, sigma)
+    }
     const support = Math.ceil(sigma * 2) + 2
     const capture = import.meta.env.VITE_DESIGN_EFFECT_REGIONS !== '0' && !this.interactionCapturing
       ? interactionEffectRegion(this.scene, n.rect, support) : n.rect
     // Reject an unsupported lattice before creating the original capture.
     const radius = selectDisplayTentRadius(sigma * 2, true)
-    if (!planDisplayBackdropBands(capture, radius, false)) return this.interactionBackdrop(n, backdrop, sigma)
+    if (!planDisplayBackdropBands(capture, radius, false)) {
+      if (displayPyramidBackdropAdmissible(this as unknown as DisplayPyramidHost, sigma, n.rect)) return displayPyramidBackdrop(this as unknown as DisplayPyramidHost, n, backdrop, sigma)
+      return this.interactionBackdrop(n, backdrop, sigma)
+    }
     await this.reclaimForSurface(capture)
     this.checkFrameCurrent()
     const captured = this.copy(backdrop, capture)
@@ -6112,8 +6119,8 @@ export class GpuRenderer {
     const byteBox=!!plan&&plan.factor===undefined&&!this.driver.managed&&!this.driver.hdr&&!this.driver.displayMath&&
       plan.radii.every(radius=>Number.isInteger(radius)&&radius>=1&&radius<=1024)
     // Coherent sample programs are headers 3 and 4. Analytic float tiles keep
-    // the continuous area program, whose header is 0.
-    const headerOk=this.scene.coherentSamples?header===3||header===4:header===0||header===3||header===4
+    // the continuous area program (header 0) or noncoherent rectangle (header 1).
+    const headerOk=this.scene.coherentSamples?header===3||header===4:header===0||header===1||header===3||header===4
     if(!plan||!regions||(plan.factor!==undefined&&!this.driver.supportsGaussianReduction?.())||!(byteBox||this.driver.supportsGaussianRegions?.())||!this.driver.copyRegion||!n.fill.area||(plan.factor!==undefined&&!this.scene.coherentSamples)||!headerOk||
         n.children.length||n.strokes.length||n.mask||n.clip||n.passthrough||n.fills.length!==1||!['solid','image'].includes(n.fills[0].kind)||
         n.fills[0].kind==='image'&&plan.factor!==undefined||
@@ -7391,10 +7398,7 @@ export class GpuRenderer {
       }
       return this.runCanvasGaussian(input, sigma, Boolean(clampEdges && forceGaussian), alphaOnly, !!scalarAlpha)
     }
-    if (admit && sigma > 512 && this.driver.displayPyramidBlur && this.outputFrame?.present === true && !this.outputFrame.readback &&
-        !this.interactionCapturing && !input.logicalBounds && !input.texture.binaryCoverage &&
-        input.texture.width === input.rect.w && input.texture.height === input.rect.h &&
-        exactBlendLattice([input.rect]) && Number.isFinite(sigma) && sigma <= 65536) {
+    if (admit && displayPyramidBlurAdmissible(this as unknown as DisplayPyramidHost, input, sigma)) {
       const levels = Math.max(1, Math.min(8, Math.ceil(Math.log2(sigma / 128))))
       return this.halfResolutionBlur(input, sigma, alphaOnly, forceGaussian, levels, clampEdges)
     }

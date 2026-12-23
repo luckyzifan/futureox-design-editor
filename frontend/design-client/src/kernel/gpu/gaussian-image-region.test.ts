@@ -52,3 +52,35 @@ test.each([false,true])('image Gaussian strips retain phase/coordinate ownership
     expect(node.fills).toEqual([paint])
   }finally{renderer.release(result);renderer.dispose()}
 })
+
+test.each([false, true])('noncoherent rectangle coverage header 1 is accepted; coherent header 1 still fails closed (coherent=%s)', async coherent => {
+  let sequence = 0
+  const driver = {
+    managed: true, name: 'webgpu', supportsGaussianRegions: () => true, copyRegion: vi.fn(), mask: vi.fn(),
+    create: (width: number, height: number) => ({ width, height, bytes: width * height * 16, resource: { id: ++sequence } } as unknown as Texture),
+    createBinaryCoverage: (width: number, height: number) => ({ width, height, bytes: width * height * 4, binaryCoverage: true, resource: { id: ++sequence } } as unknown as Texture),
+    clear() {}, destroy() {}, dispose() {},
+  } as unknown as Driver
+  const renderer = new GpuRenderer(driver, true, false) as any
+  const output = { x: 0, y: 0, w: 24, h: 96 }, source = { x: -6, y: -6, w: 36, h: 108 }, paint = { kind: 'image', visible: true, opacity: 1, image: 'owned-image', blend: 'normal' }
+  const node = { id: 'image', rect: source, matrix: [-1, 0, 0, 1, 100.125, 0], size: [120, 100], children: [], strokes: [], fills: [paint],
+    fill: { count: 3, area: { first: 0, count: 1 }, rect: source }, effects: [{ kind: 'gaussian-blur', radius: 600, visible: true }],
+    gaussianRegion: { source, output, radii: [2, 2, 2] } } as unknown as GpuNode
+  renderer.scene = { coherentSamples: coherent }
+  renderer.curveBits = new Uint32Array(new Float32Array([1]).buffer)
+  renderer.reclaimForSurface = async () => {}
+  renderer.yieldEncoding = async () => {}
+  renderer.filterKernel = () => ({ texture: { width: 1, height: 1, bytes: 16, resource: {} }, rect: { x: 0, y: 0, w: 1, h: 1 } })
+  renderer.run = (_mode: number, r: Rect) => renderer.acquire(r)
+  renderer.paintOver = (_node: GpuNode, _paint: object, _mask: Surface, layer: Surface) => layer
+  try {
+    if (coherent) {
+      await expect(renderer.streamedGaussian(node)).rejects.toThrow('unsupported regional Gaussian source')
+      expect(renderer.busy.size).toBe(0)
+    } else {
+      const result = await renderer.streamedGaussian(node)
+      expect(result.rect).toEqual(output)
+      renderer.release(result)
+    }
+  } finally { renderer.dispose() }
+})
