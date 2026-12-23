@@ -19,6 +19,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod text_quantization;
 mod linear_shadow;
 mod painter;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1337,32 +1338,6 @@ impl Engine {
                     self.image_mips(),
                 )
             })
-    }
-    /// Rendering-side glyph-origin quantisation (Sketch's
-    /// `allowFontSubpixelQuantization` counterpart). Default off; toggling
-    /// does not bump the content revision because layout and caret geometry
-    /// keep the shaped fractional grid — hosts opt in per presentation.
-    pub fn set_text_quantization(&mut self, on: bool) {
-        if self.fonts.glyph_origin_quantization() != on {
-            self.pose_prefix = None;
-            self.clear_settled_cuts();
-            // Quantisation changes glyph pixels without bumping the content
-            // revision, so older paths and frames cannot be recalled.
-            self.exact_viewports.clear();
-            self.pan_tiles.clear();
-            self.settled_off_bucket_exact = None;
-            self.tiled = None;
-            self.paths.clear();
-            self.line_basis.clear();
-            self.camera_prepare = None;
-            self.pending_camera = None;
-            self.cpu_geometry.clear();
-            self.pending_cpu_geometry = None;
-            self.world_support = None;
-            self.page_support = None;
-            self.page_projection.clear();
-        }
-        self.fonts.set_glyph_origin_quantization(on);
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set_source_bitmaps(
