@@ -83,10 +83,18 @@ function parseFigGridTracks(r: FigLayoutRecord): ParsedFigGridTracks | 'unsuppor
       const minT = String(minS.type), maxT = String(maxS.type)
       const minV = typeof minS.value === 'number' ? minS.value : 0
       const maxV = typeof maxS.value === 'number' ? maxS.value : 0
+      const flexWeightValue = szEntry?.trackSize?.futureoxFlexWeight
+      const flexWeight =
+        typeof flexWeightValue === 'number' && Number.isFinite(flexWeightValue) && flexWeightValue >= 0.01 && flexWeightValue <= 1e5
+          ? flexWeightValue
+          : undefined
       let track: GridTrack
       if (minT === 'HUG' && maxT === 'HUG') track = { mode: 'hug' }
-      else if (minT === 'FIXED' && maxT === 'FIXED' && Math.abs(minV - maxV) <= 1e-4) track = { mode: 'fixed', value: maxV }
+      else if (minT === 'FIXED' && maxT === 'FIXED' && flexWeight !== undefined) {
+        track = { mode: 'flex', value: flexWeight, min: minV, max: maxV }
+      } else if (minT === 'FIXED' && maxT === 'FIXED' && Math.abs(minV - maxV) <= 1e-4) track = { mode: 'fixed', value: maxV }
       else if (minT === 'FLEX' && maxT === 'FLEX' && Math.abs(minV - maxV) <= 1e-4) track = { mode: 'flex', value: maxV }
+      else if (minT === 'FLEX' && maxT === 'FIXED') track = { mode: 'flex', value: minV, max: maxV }
       else if (minT === 'HUG' && maxT === 'FLEX') track = { mode: 'flex', value: maxV }
       else if (minT === 'FIXED' && maxT === 'FLEX') {
         track = minV === 0 ? { mode: 'flex', value: maxV } : { mode: 'flex', value: maxV, min: minV }
@@ -117,7 +125,7 @@ function parseFigGridTracks(r: FigLayoutRecord): ParsedFigGridTracks | 'unsuppor
     fillRows: rowsUniformFlex,
     hasFlexRow,
     ...(colsUniform ? {} : { gridColumns: cols.tracks }),
-    ...(rowsUniformFlex || rowsUniformHug ? {} : { gridRows: rows.tracks }),
+    ...((rowsUniformFlex && rows.tracks.length <= 1) || rowsUniformHug ? {} : { gridRows: rows.tracks }),
     colIds: cols.ids,
     rowIds: rows.ids,
   }
