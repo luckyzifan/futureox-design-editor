@@ -1110,13 +1110,13 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
                         && dirty[1] + dirty[3] >= read[1]
                 }) {
                     let node = doc.nodes.get(*blur_id)?;
-                    let hits = backdrop::affected_outputs(node, *read, seeds.as_deref(), || {
+                    let hits = backdrop::affected_outputs(doc, node, *read, seeds.as_deref(), || {
                         let chain: Vec<_> = parents.ancestors(blur_id).collect();
                         let mut m = Transform::default();
                         for id in chain.into_iter().rev() {
                             m = m.concat(doc.nodes.get(id)?.transform);
                         }
-                        Some(m.concat(node.transform).max_scale())
+                        Some(m.concat(node.transform))
                     })?;
                     for hit in hits {
                         push_rect(&mut rects, &mut union, hit);
@@ -1983,8 +1983,8 @@ fn parent_map(doc: &Document) -> BTreeMap<&str, &str> {
 
 /// Effect support in page units, using the compiler's existing halo policy.
 /// Effects consume the completed subtree, not just the node's own geometry.
-fn effect_margin(n: &Node, m: Transform) -> f64 {
-    n.effect_outset(m.max_scale())
+fn effect_margin(doc: &Document, n: &Node, m: Transform) -> f64 {
+    backdrop::effect_reach(doc, n, m)
 }
 
 /// Stroke allowance belongs only to this node's paths. Keep it separate from
@@ -2144,7 +2144,7 @@ fn subtree_bounds_node_observed<F: FnMut(&str, Option<([f64; 4], Transform)>) ->
         m.point(crate::math::Point::new(0., node.height)),
         m.point(crate::math::Point::new(node.width, node.height)),
     ];
-    let halo = effect_margin(node, m);
+    let halo = effect_margin(doc, node, m);
     // Preserve the original operation order for this node's geometry,
     // including leaves: p +/- ((halo + strokes) + 2).
     let margin = if device {
@@ -2358,7 +2358,7 @@ pub(crate) fn page_background_can_sample(
             continue;
         }
         let m = camera.concat(node.transform);
-        let halo = effect_margin(node, m);
+        let halo = effect_margin(doc, node, m);
         let margin = halo.ceil() + stroke_margin(node, m).ceil() + 4.;
         if !halo.is_finite() || halo < 0. || !margin.is_finite() {
             continue;

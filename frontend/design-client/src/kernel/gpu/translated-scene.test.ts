@@ -3,6 +3,7 @@ import { VectorEngine } from '../../generated/design-kernel/design_kernel'
 import { blank, node, paint, effect } from '../../model'
 import { decodeScenePacket } from './scene-packet'
 import { preparePreviewSelection, translatePreviewOffsets, translatePreviewScene } from './translated-scene'
+import { TranslationPatchSession } from './translation-patch-session'
 import { sceneIndex } from './scene-index'
 
 function fixture() {
@@ -143,3 +144,17 @@ test('nested masks, ancestor effects and derived layout keep the complete compil
     }
   } finally { kernel.free() }
 })
+
+test.each(['sketchLayerGaussian', 'sketchMotionOutput', 'wideImageGaussian', 'gaussianRegion', 'sourceFilterField', 'analyticRegion'] as const)(
+  'absolute device-space filter plan %s is rejected by preview translation', field => {
+    const { doc, a, kernel, compile } = fixture()
+    try {
+      const source = structuredClone(compile(doc))
+      source.nodes[a.id][field] = {} as never
+      const next = { ...doc, nodes: { ...doc.nodes, [a.id]: { ...a, transform: [1, 0, 0, 1, 25, 24] as typeof a.transform } } }
+      expect(translatePreviewOffsets(source, new Map([[a.id, [5, 4]]]), new Set(), new Set())).toBeNull()
+      expect(translatePreviewScene(source, doc, next)).toBeNull()
+      expect(TranslationPatchSession.create(source, doc, [a.id])).toBeNull()
+      expect(source.nodes[a.id].matrix[4]).toBe(20)
+    } finally { kernel.free() }
+  })

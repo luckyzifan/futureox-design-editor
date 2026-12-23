@@ -412,6 +412,41 @@ describe('computeLocalizedDocumentDamage', () => {
     const movedOperand = updateNode(boolCarrierDoc, opA.id, { transform: [1, 0, 0, 1, 5, 0] })
     expect(computeLocalizedDocumentDamage(boolCarrierDoc, movedOperand, boolCarrierDoc.pages[0].id)).toBeNull()
   })
+
+  test('covers radial Zoom Blur reach and same-artboard Sketch Liquid Glass refraction', () => {
+    const doc = blank('Backdrop Halo Test')
+    const pageId = doc.pages[0].id
+    const moving = makeNode('rectangle', 100, 100, 400, 400)
+    const zoom = makeEffect('zoom-blur')
+    zoom.zoomBlur = { amount: 40, center: [0.25, 0.75] }
+    moving.effects = [zoom]
+    doc.nodes[moving.id] = moving
+    doc.pages[0].children = [moving.id]
+    freezeOwnedDocument(doc)
+    const moved = updateNode(doc, moving.id, { transform: [1, 0, 0, 1, 110, 100] })
+    const damage = computeLocalizedDocumentDamage(doc, moved, pageId)
+    expect(damage).not.toBeNull()
+    expect(damage!.x + damage!.width).toBeGreaterThan(1030)
+
+    const glassDoc = blank('Same Artboard Glass Refraction')
+    const glassPage = glassDoc.pages[0].id
+    const board = makeNode('frame', 0, 0, 900, 700)
+    board.blend = 'normal'
+    board.clip = true
+    const sibling = makeNode('rectangle', 100, 100, 80, 80)
+    const lens = makeNode('rectangle', 250, 100, 100, 100)
+    const glass = makeEffect('glass')
+    glass.sketchBackdrop = true
+    glass.radius = 0
+    glass.glass = { depth: 8, refraction: 1, dispersion: 1, lightAngle: 45, lightIntensity: 0.5 }
+    lens.effects = [glass]
+    board.children = [sibling.id, lens.id]
+    glassDoc.nodes = { [board.id]: board, [sibling.id]: sibling, [lens.id]: lens }
+    glassDoc.pages[0].children = [board.id]
+    freezeOwnedDocument(glassDoc)
+    const movedSibling = updateNode(glassDoc, sibling.id, { transform: [1, 0, 0, 1, 110, 100] })
+    expect(computeLocalizedDocumentDamage(glassDoc, movedSibling, glassPage)).toBeNull()
+  })
 })
 
 describe('tileOutsideDamage', () => {

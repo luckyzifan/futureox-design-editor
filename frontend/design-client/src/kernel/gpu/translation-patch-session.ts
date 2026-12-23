@@ -1,7 +1,7 @@
 import type { DesignDocument, Matrix } from '../../model'
 import type { GpuScene, Rect } from './types'
 import { sceneIndex } from './scene-index'
-import { previewTranslationDelta, translatePreviewOffsets, stableAncestorEffects } from './translated-scene'
+import { hasDeviceSpaceFilterPlan, previewTranslationDelta, translatePreviewOffsets, stableAncestorEffects } from './translated-scene'
 import { MAX_LIVE_SELECTION } from '../interaction-limit'
 
 /** One immutable document/geometry lease. Validate structural dependencies
@@ -24,7 +24,7 @@ export class TranslationPatchSession {
   }
   static create(scene:GpuScene,document:DesignDocument,ids:readonly string[], exact = false):TranslationPatchSession|null {
     if(!ids.length||ids.length>MAX_LIVE_SELECTION||new Set(ids).size!==ids.length||scene.softwareRaster||document.animations?.length||
-      Object.values(scene.nodes).some(n=>n.captureReplay||n.textureReplay))return null
+      Object.values(scene.nodes).some(n=>n.captureReplay||n.textureReplay||hasDeviceSpaceFilterPlan(n)))return null
     const index=sceneIndex(scene),parents=index.parents
     const constraintsStable=(id:string)=>{
       const node=document.nodes[id],constraint=node?.constraints,parentId=parents.get(id)

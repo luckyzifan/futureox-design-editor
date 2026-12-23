@@ -1763,3 +1763,91 @@ fn nested_sketch_mask_rotation_repaints_the_owner_and_keeps_a_far_sibling() {
     let presented = engine.render_tiled_frame(&options, Some(&rects)).unwrap();
     assert_eq!(presented.rgba, fresh.render(&options).unwrap());
 }
+
+
+#[test]
+fn rotated_sharp_star_shadow_spread_damage_covers_miter_tips_on_rotate_and_undo() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 20,
+        "id": "rotated-star-shadow",
+        "name": "rotated-star-shadow",
+        "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["star"]}],
+        "nodes": {
+            "star": {
+                "id": "star",
+                "kind": "star",
+                "points": 5,
+                "innerRadius": 0.25,
+                "width": 120.0,
+                "height": 120.0,
+                "transform": [1.0, 0.0, 0.0, 1.0, 100.0, 100.0],
+                "fills": [{"kind": "solid", "color": "#ffff00"}],
+                "effects": [{
+                    "kind": "shadow",
+                    "radius": 0.0,
+                    "spread": 20.0,
+                    "x": 0.0,
+                    "y": 0.0,
+                    "color": "#ff0000",
+                    "opacity": 1.0,
+                    "visible": true
+                }]
+            }
+        }
+    }))
+    .unwrap();
+    let c = std::f64::consts::FRAC_1_SQRT_2;
+    let mut rotated = doc.clone();
+    rotated.nodes.get_mut("star").unwrap().transform =
+        Transform([c, c, -c, c, 160.0, 160.0 - 120.0 * c]);
+    let options: crate::renderer::RenderOptions = serde_json::from_value(json!({
+        "pageId": "p",
+        "width": 512,
+        "height": 512,
+        "view": {"x": 0.0, "y": 0.0, "zoom": 1.0},
+        "rasterProfile": "analytic"
+    }))
+    .unwrap();
+    let assert_inside = |before: &[u8], after: &[u8], rects: &[[f64; 4]]| {
+        let mut changed = 0;
+        for (i, (a, b)) in before.chunks_exact(4).zip(after.chunks_exact(4)).enumerate() {
+            if a == b {
+                continue;
+            }
+            changed += 1;
+            let x = (i % 512) as f64;
+            let y = (i / 512) as f64;
+            assert!(
+                rects
+                    .iter()
+                    .any(|r| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]),
+                "changed pixel ({x},{y}) escaped damage {rects:?}"
+            );
+        }
+        assert!(changed > 0);
+    };
+    let mut engine = crate::renderer::Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let original = engine.render(&options).unwrap();
+    let rotate = crate::editing::DocumentPatch::between(&doc, &rotated).unwrap();
+    let damage = engine.apply_document_patch_with_damage(&rotate).unwrap();
+    assert!(!damage.full, "{:?}", damage.reason);
+    let rotated_pixels = engine.render(&options).unwrap();
+    assert_inside(
+        &original,
+        &rotated_pixels,
+        damage.rects.as_ref().expect("rotation damage rects"),
+    );
+    let undo = crate::editing::DocumentPatch::between(&rotated, &doc).unwrap();
+    let undone_damage = engine.apply_document_patch_with_damage(&undo).unwrap();
+    assert!(!undone_damage.full, "{:?}", undone_damage.reason);
+    let undone = engine.render(&options).unwrap();
+    assert_inside(
+        &rotated_pixels,
+        &undone,
+        undone_damage.rects.as_ref().expect("undo damage rects"),
+    );
+    assert_eq!(undone, original);
+}

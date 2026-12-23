@@ -211,12 +211,87 @@ pub(crate) fn read_outset(doc: &Document, node: &Node, matrix: Transform, scale:
 }
 
 pub(crate) fn world_read_outset(doc: &Document, node: &Node, matrix: Transform, scale: f64) -> f64 {
-    let outset = node.effect_outset(scale)
+    let mut outset = node.effect_outset(scale)
         + crate::sketch_shadow_optics::rotated_spread_extra_outset(node, matrix, scale);
+    if let Some((fx, rotated)) = node.backdrop_effect().and_then(|fx| {
+        crate::sketch_progressive_blur::RotatedBackdrop::for_node(doc, node, fx, matrix)
+            .map(|rotated| (fx, rotated))
+    }) {
+        outset = outset.max(rotated.world_outset(fx));
+    }
     // This index is reused across cameras. A linear bound encloses all
     // terminal-stride changes as the device scale crosses a power of two.
     sketch_effect(doc, node, matrix).filter(|effect| effect.radius >= 0.5)
         .map_or(outset, |effect| outset.max(7. * effect.radius * scale + 2.))
+}
+
+/// One node's conservative device-pixel support for an in-place pan repair.
+pub(crate) fn pan_edge_halo(doc: &Document, zoom: f64, include_backdrop: bool) -> Option<i32> {
+    if doc.color_management.is_some() || !zoom.is_finite() || zoom <= 0. {
+        return None;
+    }
+    let parents = crate::render_index::Parents::new(doc);
+    let mut worlds: std::collections::HashMap<&str, Transform> =
+        std::collections::HashMap::with_capacity(doc.nodes.len());
+    for id in doc.nodes.keys() {
+        if worlds.contains_key(id.as_str()) {
+            continue;
+        }
+        let mut chain = Vec::new();
+        let mut cursor = Some(id.as_str());
+        while let Some(at) = cursor {
+            if worlds.contains_key(at) {
+                break;
+            }
+            chain.push(at);
+            if chain.len() > doc.nodes.len() {
+                return None;
+            }
+            cursor = parents.parent_of(at);
+        }
+        let mut base = cursor.and_then(|at| worlds.get(at).copied()).unwrap_or_default();
+        for at in chain.into_iter().rev() {
+            let Some(node) = doc.nodes.get(at) else {
+                return None;
+            };
+            base = base.concat(node.transform);
+            worlds.insert(at, base);
+        }
+    }
+    let mut halo = 1.0f64;
+    for (id, node) in &doc.nodes {
+        if !node.visible {
+            continue;
+        }
+        let world = *worlds.get(id.as_str())?;
+        let device = Transform([zoom, 0., 0., zoom, 0., 0.]).concat(world);
+        let scale = device.max_scale();
+        if !scale.is_finite() || scale < 0. {
+            return None;
+        }
+        let mut outset = node.effect_outset(scale)
+            + crate::sketch_shadow_optics::rotated_spread_extra_outset(node, device, scale);
+        if let Some((fx, rotated)) = node.backdrop_effect().and_then(|fx| {
+            crate::sketch_progressive_blur::RotatedBackdrop::for_node(doc, node, fx, device)
+                .map(|rotated| (fx, rotated))
+        }) && (include_backdrop || !fx.sketch_backdrop)
+        {
+            outset = outset.max(rotated.world_outset(fx));
+        }
+        if !include_backdrop {
+            for effect in &node.effects {
+                if effect.visible && effect.sketch_backdrop {
+                    outset -= effect.backdrop_outset(scale);
+                }
+            }
+        }
+        if !outset.is_finite() || outset > 256. {
+            return None;
+        }
+        halo = halo.max(outset.max(0.));
+    }
+    let halo = halo.ceil() as i32;
+    (1..=256).contains(&halo).then_some(halo)
 }
 
 pub(crate) enum MotionFilter {

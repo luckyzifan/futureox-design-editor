@@ -92,7 +92,8 @@ export function pageBackdropPadding(document:DesignDocument,entries:readonly Ret
         // Match the kernel's conservative material support, including glass
         // distortion with zero frost. Radius alone misses refracted neighbours.
         const g=effect.glass
-        const material=g?Math.max(g.depth,g.bevelSize??1)*(1+(g.refraction+g.dispersion*.125)*2)
+        const bevel=g?Math.max(g.depth,g.bevelSize??1)*(1+(Math.abs(g.refraction)+Math.abs(g.dispersion)*.125)*2):0
+        const material=g?(effect.sketchBackdrop?Math.max(bevel,Math.abs(g.refraction)*58.17+Math.abs(g.dispersion)*8):bevel)
           :effect.kind==='glass'?Math.abs(effect.amount)*2:0
         return n+(effect.radius*3+material)*scale
       },0)

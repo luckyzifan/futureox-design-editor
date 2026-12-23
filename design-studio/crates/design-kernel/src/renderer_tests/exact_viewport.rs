@@ -784,3 +784,54 @@ fn toggling_image_mips_clears_exact_and_pan_viewport_caches() {
     assert!(engine.pan_tiles.is_empty());
     assert!(engine.settled_off_bucket_exact.is_none());
 }
+
+
+#[test]
+fn tiled_cross_level_revision_gaps_keep_older_tiles_stale_until_repaint() {
+    let doc: crate::scene::Document = serde_json::from_value(json!({
+        "schemaVersion": 5,
+        "id": "cross-level",
+        "name": "cross-level",
+        "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["box1", "box2"]}],
+        "nodes": {
+            "box1": {"id": "box1", "kind": "rectangle", "width": 100.0, "height": 50.0,
+                "transform": [1.0, 0.0, 0.0, 1.0, 50.0, 50.0],
+                "fills": [{"kind": "solid", "color": "#cc3344"}]},
+            "box2": {"id": "box2", "kind": "rectangle", "width": 100.0, "height": 50.0,
+                "transform": [1.0, 0.0, 0.0, 1.0, 600.0, 600.0],
+                "fills": [{"kind": "solid", "color": "#3344cc"}]}
+        }
+    }))
+    .unwrap();
+    let mut moved1 = doc.clone();
+    moved1.nodes.get_mut("box1").unwrap().transform.0[4] = 180.0;
+    let mut moved2 = moved1.clone();
+    moved2.nodes.get_mut("box2").unwrap().transform.0[4] = 680.0;
+    let low = analytic(0., 800, 800);
+    let mut high = low.clone();
+    high.view.zoom = 4.0;
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let first = engine.render_tiled_frame(&low, None).unwrap();
+    assert!(!first.exact_viewport);
+    let patch1 = crate::editing::DocumentPatch::between(&doc, &moved1).unwrap();
+    let damage1 = engine.apply_document_patch_with_damage(&patch1).unwrap();
+    assert!(!damage1.full);
+    let _ = engine
+        .render_tiled_frame(&high, Some(damage1.rects.as_ref().unwrap()))
+        .unwrap();
+    let patch2 = crate::editing::DocumentPatch::between(&moved1, &moved2).unwrap();
+    let damage2 = engine.apply_document_patch_with_damage(&patch2).unwrap();
+    assert!(!damage2.full);
+    let _ = engine
+        .render_tiled_frame(&high, Some(damage2.rects.as_ref().unwrap()))
+        .unwrap();
+    let returned = engine.render_tiled_frame(&low, Some(&[])).unwrap();
+    let mut fresh = Engine::new();
+    fresh
+        .load_document(&serde_json::to_string(&moved2).unwrap())
+        .unwrap();
+    assert_eq!(returned.rgba, fresh.render_unretained(&low).unwrap());
+}
