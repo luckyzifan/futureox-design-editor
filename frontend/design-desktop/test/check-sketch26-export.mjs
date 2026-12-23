@@ -178,7 +178,7 @@ try {
   await expect(interpolation).toContainText('鲜艳')
   await verify('Color.png', 48, 48, [183, 0, 196, 255], 3)
   await row(7).click()
-  const fadeToggle = page.getByLabel('启用淡化', { exact: true })
+  const fadeToggle = page.getByRole('switch', { name: '启用渐隐', exact: true })
   await expect(fadeToggle).toBeChecked()
   await verify('Fade.png', 48, 48, [255, 0, 0, 124], 5)
   await fadeToggle.uncheck()

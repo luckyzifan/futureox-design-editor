@@ -229,7 +229,9 @@ try {
   await close()
   await layout('Sketch')
   await open(native)
-  await expect(page.getByRole('switch', { name: '变体 State' })).not.toBeChecked()
+  // This fixture includes Hover as well as On and Off, so the inspector
+  // exposes an option list instead of a two-state switch.
+  await expect(page.getByRole('combobox', { name: '变体 State', exact: true })).toContainText('Off')
   const reopened=(await saveFd('Reopened')).doc
   const owner=reopened.nodes[id(8)]
   const nodes=Object.values(reopened.nodes).filter(n=>n.instanceOrigin?.owner===id(8))
