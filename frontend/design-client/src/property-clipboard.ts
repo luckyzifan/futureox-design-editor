@@ -26,8 +26,8 @@ import { isRasterReference } from './raster-assets'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import { prototypeInteractionNeedsSchema38 } from './schema-features'
-import { hasLogic } from './prototype-logic'
-import type { PrototypeAction } from './prototype'
+import { hasLogic, validateLogicActions } from './prototype-logic'
+import { prototypeNeedsSchema12, type PrototypeAction } from './prototype'
 type PrototypeEvent = NonNullable<DesignDocument['prototype']>['interactions'][string][number]
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { sanitizeDesignSystemForUnmanaged, sanitizeNodeForUnmanaged } from './unmanaged-colors'
@@ -414,6 +414,15 @@ function scaleNetworkGeometry(network: Network, sx: number, sy: number): Network
   }
 }
 
+function validAgainstDestination(doc: DesignDocument, action: PrototypeAction): boolean {
+  try {
+    validateLogicActions(doc, [action])
+    return true
+  } catch {
+    return false
+  }
+}
+
 function filterValidActions(doc: DesignDocument, actions: PrototypeAction[]): PrototypeAction[] {
   const valid: PrototypeAction[] = []
   for (const action of actions) {
@@ -421,7 +430,7 @@ function filterValidActions(doc: DesignDocument, actions: PrototypeAction[]): Pr
     if (copy.kind === 'if') {
       copy.thenActions = copy.thenActions ? filterValidActions(doc, copy.thenActions) : []
       if (copy.elseActions) copy.elseActions = filterValidActions(doc, copy.elseActions)
-      if (copy.thenActions.length || copy.elseActions?.length) valid.push(copy)
+      if ((copy.thenActions.length || copy.elseActions?.length) && validAgainstDestination(doc, copy)) valid.push(copy)
       continue
     }
     if (NODE_TARGETED_ACTIONS.has(copy.kind)) {
@@ -431,9 +440,7 @@ function filterValidActions(doc: DesignDocument, actions: PrototypeAction[]): Pr
       continue
     }
     if (copy.kind === 'set-variable') {
-      if (copy.target && doc.designSystem?.variables[copy.target]) {
-        valid.push(copy)
-      }
+      if (validAgainstDestination(doc, copy)) valid.push(copy)
       continue
     }
     valid.push(copy)
@@ -698,6 +705,9 @@ export function pasteSelectiveProperties(
     }
     if (hasExtendedPrototypeTriggers(target) && target.schemaVersion < PROTOTYPE_TRIGGER_SCHEMA) {
       target.schemaVersion = PROTOTYPE_TRIGGER_SCHEMA
+    }
+    if (prototypeNeedsSchema12(target) && target.schemaVersion < 12) {
+      target.schemaVersion = 12
     }
     for (const event of valid) {
       if (prototypeInteractionNeedsSchema38(event) && target.schemaVersion < 38) {

@@ -1,6 +1,7 @@
 /** Closed, typed prototype expressions. No source code, coercion, I/O or recursion references. */
 import type { DesignDocument } from './model'
 import type { PrototypeAction } from './prototype'
+import { validColor } from './color'
 import { utf8ByteLength } from './shared/encoding'
 export type Scalar = string | number | boolean
 export type Expr =
@@ -92,6 +93,76 @@ export function evaluate(expr:Expr,read:(id:string)=>Scalar,budget:LogicBudget):
     case 'divide':if(right===0)throw new Error('Prototype division by zero');return scalar((left as number)/(right as number))
   }
 }
+const VARIABLE_EASING_NAMES = new Set([
+  'linear','ease-in','ease-out','ease-in-out','spring','quick-spring','bouncy-spring','slow-spring',
+  'ease-in-sine','ease-out-sine','ease-in-out-sine','ease-in-quad','ease-out-quad','ease-in-out-quad',
+  'ease-in-cubic','ease-out-cubic','ease-in-out-cubic','ease-in-quart','ease-out-quart','ease-in-out-quart',
+  'ease-in-quint','ease-out-quint','ease-in-out-quint','ease-in-expo','ease-out-expo','ease-in-out-expo',
+  'ease-in-circ','ease-out-circ','ease-in-out-circ',
+])
+function validVariableEasing(value:unknown):boolean {
+  if(typeof value!=='string')return false
+  if(VARIABLE_EASING_NAMES.has(value))return true
+  const match=/^cubic-bezier\(([^)]+)\)$/.exec(value)
+  if(!match)return false
+  const parts=match[1].split(',').map(part=>part.trim())
+  if(parts.length!==4||!parts.every(part=>/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(part)))return false
+  const values=parts.map(Number)
+  return values.every((component,index)=>Number.isFinite(component)&&
+    (index%2===0?component>=0&&component<=1:Math.abs(component)<=10))
+}
+function validSetVariableLiteral(doc:DesignDocument,kind:string,value:unknown):boolean {
+  if(kind==='number')return typeof value==='number'&&Number.isFinite(value)
+  if(kind==='timing')return typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=1e7
+  if(kind==='boolean')return typeof value==='boolean'
+  if(kind==='easing')return validVariableEasing(value)
+  if(kind==='color')return typeof value==='string'&&validColor(value,!!doc.colorManagement)
+  if(kind==='string')return typeof value==='string'
+  return false
+}
+function validateSetVariableAction(doc:DesignDocument,a:PrototypeAction,budget:{nodes:number}) {
+  for(const field of ['targetVariable','targetVariableModeId','targetVariableSetId','targetVariableSetKey'] as const){
+    const ref=a[field]
+    if(ref!==undefined&&(typeof ref!=='string'||!ref))throw new Error('Empty prototype variable reference')
+  }
+  if(a.target!==undefined&&typeof a.target!=='string')throw new Error('Missing prototype variable')
+  const rawData=a.targetVariableData as unknown
+  if(rawData!==undefined){
+    if(!rawData||typeof rawData!=='object'||Array.isArray(rawData))throw new Error('Invalid prototype variable data')
+    const data=rawData as Record<string,unknown>
+    for(const key of ['id','modeId'] as const){
+      const value=data[key]
+      if(value!==undefined&&(typeof value!=='string'||!value))throw new Error('Invalid prototype variable data')
+    }
+  }
+  if(a.expression!==undefined&&a.value!==undefined)throw new Error('Expression requires assignment without literal value')
+  const data=a.targetVariableData
+  const varId=a.targetVariable||data?.id||a.target
+  const modeId=a.targetVariableModeId||data?.modeId
+  const collectionId=a.targetVariableSetId||a.targetVariableSetKey
+  if(!varId){
+    if(a.value===undefined&&a.expression===undefined&&modeId&&collectionId){
+      const collection=doc.designSystem?.collections[collectionId]
+      if(!collection)throw new Error('Missing prototype variable collection')
+      if(!collection.modes.includes(modeId))throw new Error('Unknown prototype variable mode')
+      return
+    }
+    throw new Error('Missing prototype variable')
+  }
+  const variable=doc.designSystem?.variables[varId]
+  if(!variable)throw new Error('Missing prototype variable')
+  if(modeId!==undefined){
+    const collection=doc.designSystem?.collections[variable.collection]
+    if(!collection||!collection.modes.includes(modeId))throw new Error('Unknown prototype variable mode')
+  }
+  if(a.expression!==undefined){
+    const exprKind=expressionType(a.expression,doc,budget)
+    if(exprKind!==variable.kind&&!(variable.kind==='color'&&exprKind==='string'))throw new Error('Prototype assignment expression type mismatch')
+    return
+  }
+  if(a.value===undefined)throw new Error('Missing prototype value')
+  if(!validSetVariableLiteral(doc,variable.kind,a.value))throw new Error('Prototype value type mismatch')
+}
 export function validateLogicActions(doc:DesignDocument,actions:PrototypeAction[],budget={nodes:0},depth=0,seen=new Set<object>()) {
   if(!Array.isArray(actions)||actions.length>32||depth>LOGIC_LIMITS.depth||seen.has(actions))throw new Error('Prototype action depth/cycle/list budget')
   seen.add(actions)
@@ -102,12 +173,10 @@ export function validateLogicActions(doc:DesignDocument,actions:PrototypeAction[
       validateLogicActions(doc,a.thenActions,budget,depth+1,seen);validateLogicActions(doc,a.elseActions,budget,depth+1,seen)
     }else{
       if(a.thenActions!==undefined||a.elseActions!==undefined)throw new Error('Branches require if action')
-      if(a.expression){
-        if(a.kind!=='set-variable'||a.value!==undefined)throw new Error('Expression requires assignment without literal value')
-        const target=a.targetVariable||a.targetVariableData?.id||a.target||''
-        const targetKind=doc.designSystem?.variables[target]?.kind
-        const exprKind=expressionType(a.expression,doc,budget)
-        if(exprKind!==targetKind&&!(targetKind==='color'&&exprKind==='string'))throw new Error('Prototype assignment expression type mismatch')
+      if(a.kind==='set-variable'){
+        validateSetVariableAction(doc,a,budget)
+      }else if(a.expression!==undefined){
+        throw new Error('Expression requires assignment without literal value')
       }
     }
   }

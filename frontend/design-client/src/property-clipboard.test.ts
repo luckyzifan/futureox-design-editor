@@ -1,10 +1,11 @@
 import {expect,test,vi,afterEach} from 'vitest'
 import {blank,node,paint,stroke,defaultLayout,defaultTextStyle,validateDocument,uid} from './model'
 import {defaultColorSettings} from './color'
-import {copyProperties,pasteProperties,readProperties} from './property-clipboard'
+import {copyProperties,pasteProperties,pasteSelectiveProperties,readProperties} from './property-clipboard'
 import {Editor} from './engine'
 import {dispatchEditorCommand} from './editor-commands'
 import {emptySystem} from './design-system'
+import {validatePrototype} from './automation/interactions'
 import {encodeDocumentBinary,decodeDocumentBinary} from './kernel/binfmt'
 afterEach(()=>vi.unstubAllGlobals())
 test('style clipboard copies reachable resources without copying source text, children, or geometry',()=>{
@@ -186,4 +187,76 @@ test('#4487 P3 property paste into an unmanaged document downgrades colors and v
  pasteProperties(target,[b.id],packet)
  expect(target.nodes[b.id].fills[0].color).toBe('#ff0000')
  expect(()=>validateDocument(target)).not.toThrow()
+})
+
+function interactionPasteFixture() {
+  const source=blank('interaction source'),target=blank('interaction target')
+  const a=node('frame',0,0,100,100),b=node('frame',0,0,100,100)
+  source.nodes[a.id]=a;source.pages[0].children=[a.id]
+  target.nodes[b.id]=b;target.pages[0].children=[b.id]
+  target.schemaVersion=4
+  target.designSystem=emptySystem()
+  const system=target.designSystem
+  system.collections.theme={name:'Theme',modes:['Light','Dark'],defaultMode:'Light'}
+  system.variables.count={name:'Count',collection:'theme',kind:'number',values:{Light:0,Dark:0}}
+  system.variables.label={name:'Label',collection:'theme',kind:'string',values:{Light:'a',Dark:'b'}}
+  return {source,target,a,b}
+}
+
+test('selective interaction paste preserves Figma set-variable expressions, literals and filtered nested branches',()=>{
+  const {source,target,a,b}=interactionPasteFixture()
+  source.prototype={interactions:{[a.id]:[{
+    trigger:'click',
+    actions:[
+      {kind:'set-variable',targetVariable:'count',expression:{kind:'binary',op:'add',left:{kind:'variable',id:'count'},right:{kind:'literal',value:1}}},
+      {kind:'set-variable',targetVariableData:{id:'label'},expression:{kind:'literal',value:'ok'}},
+      {kind:'set-variable',target:'count',targetVariable:'count',targetVariableModeId:'Dark',value:4},
+      {kind:'set-variable',targetVariable:'missing',expression:{kind:'literal',value:1}},
+      {kind:'if',expression:{kind:'literal',value:true},thenActions:[
+        {kind:'set-variable',target:'count',expression:{kind:'literal',value:2}},
+        {kind:'set-variable',target:'missing',value:1},
+      ],elseActions:[
+        {kind:'set-variable',target:'label',value:'else'},
+        {kind:'set-variable',target:'missing',value:2},
+      ]},
+      {kind:'if',expression:{kind:'literal',value:true},thenActions:[{kind:'set-variable',target:'missing',value:1}],elseActions:[]},
+    ],
+  }]}}
+  const packet=readProperties(copyProperties(source,a.id))
+  pasteSelectiveProperties(target,[b.id],packet,'interactions')
+  const actions=target.prototype?.interactions[b.id]?.[0]?.actions ?? []
+  expect(actions).toHaveLength(4)
+  expect(actions[0]).toMatchObject({kind:'set-variable',targetVariable:'count'})
+  expect(actions[1]).toMatchObject({kind:'set-variable',targetVariableData:{id:'label'}})
+  expect(actions[2]).toMatchObject({kind:'set-variable',target:'count',targetVariable:'count',targetVariableModeId:'Dark',value:4})
+  const branch=actions[3]
+  expect(branch?.kind).toBe('if')
+  expect(branch?.thenActions?.map(action=>action.target)).toEqual(['count'])
+  expect(branch?.elseActions?.map(action=>action.target)).toEqual(['label'])
+  expect(target.schemaVersion).toBeGreaterThanOrEqual(15)
+  expect(()=>validateDocument(target)).not.toThrow()
+  expect(()=>validatePrototype(target,target.prototype)).not.toThrow()
+})
+
+test('selective interaction paste preserves valid variable mode switches and drops missing collections or modes',()=>{
+  const {source,target,a,b}=interactionPasteFixture()
+  source.prototype={interactions:{[a.id]:[{
+    trigger:'click',
+    actions:[
+      {kind:'set-variable',targetVariableSetId:'theme',targetVariableModeId:'Dark'},
+      {kind:'set-variable',targetVariableSetKey:'theme',targetVariableData:{modeId:'Light'}},
+      {kind:'set-variable',targetVariableSetId:'missing',targetVariableModeId:'Dark'},
+      {kind:'set-variable',targetVariableSetId:'theme',targetVariableModeId:'Missing'},
+    ],
+  }]}}
+  const packet=readProperties(copyProperties(source,a.id))
+  pasteSelectiveProperties(target,[b.id],packet,'interactions')
+  const actions=target.prototype?.interactions[b.id]?.[0]?.actions ?? []
+  expect(actions).toHaveLength(2)
+  expect(actions[0]).toMatchObject({kind:'set-variable',targetVariableSetId:'theme',targetVariableModeId:'Dark'})
+  expect(actions[1]).toMatchObject({kind:'set-variable',targetVariableSetKey:'theme',targetVariableData:{modeId:'Light'}})
+  expect(target.schemaVersion).toBeGreaterThanOrEqual(12)
+  expect(target.schemaVersion).toBeLessThan(15)
+  expect(()=>validateDocument(target)).not.toThrow()
+  expect(()=>validatePrototype(target,target.prototype)).not.toThrow()
 })
