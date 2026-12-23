@@ -896,3 +896,79 @@ fn canvas_color_omits_unconfigured_defaults_and_retains_nonbyte_components() {
     let back = interop::import_sketch_report(&interop::export_sketch(&decoded).unwrap()).unwrap().document;
     assert_eq!(back.pages[0].background, custom);
 }
+
+#[test]
+fn canvas_grids_export_natively_without_leaking_and_round_trip_with_page_ruler_origin() {
+    let mut frame = futureox_design_kernel::facet::sample_node("artboard-1", "frame");
+    frame.name = "Grid artboard".into();
+    frame.width = 320.;
+    frame.height = 240.;
+    let frame_layout = json!({
+        "columnsEnabled": true, "totalWidth": 320, "offset": 24, "columns": 4,
+        "outsideGutter": false, "gutterWidth": 16, "rowsEnabled": true,
+        "rowHeight": 48, "gutterHeight": 8, "horizontalLines": true,
+        "style": "fill", "light": "#fd488a", "dark": "#ff8cb0"
+    });
+    let frame_square = json!({
+        "blockSize": 12, "thickEvery": 5, "light": "#5c6685", "dark": "#9baacb"
+    });
+    let page_layout = json!({
+        "columnsEnabled": true, "totalWidth": 280, "offset": 10, "columns": 6,
+        "outsideGutter": true, "gutterWidth": 12, "rowsEnabled": false,
+        "rowHeight": 32, "gutterHeight": 8, "horizontalLines": false,
+        "style": "outline", "light": "#fd488a", "dark": "#ff8cb0"
+    });
+    let grids = json!({
+        "artboard-1": { "layout": frame_layout, "square": frame_square },
+        "page-1": { "layout": page_layout }
+    });
+    let ruler_data = json!({
+        "page-1": {
+            "horizontalRulerData": {"_class": "rulerData", "base": -64, "guides": []},
+            "verticalRulerData": {"_class": "rulerData", "base": 32, "guides": []}
+        }
+    });
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 12, "id": "grid-doc", "name": "Canvas grids",
+        "pages": [{"id": "page-1", "name": "Page 1", "background": "#ffffff", "children": ["artboard-1"]}],
+        "nodes": {"artboard-1": serde_json::to_value(&frame).unwrap()},
+        "designSystem": {
+            "collections": {}, "variables": {}, "activeModes": {}, "styles": {}, "libraries": {},
+            "sketchContainers": { "sketchCanvasGrids": grids, "rulerData": ruler_data }
+        }
+    }))
+    .unwrap();
+
+    let files = export_document("canvas grids", &doc);
+    let document = &files["document.json"];
+    assert!(document.get("sketchCanvasGrids").is_none());
+    assert_eq!(
+        document["userInfo"]["com.futureox.design-kernel"]["sketchCanvasGrids"],
+        grids
+    );
+    let page = pages(&files)[0];
+    assert_eq!(page["layout"]["_class"], "layoutGrid");
+    assert_eq!(page["layout"]["numberOfColumns"], 6);
+    assert_eq!(page["horizontalRulerData"]["base"], -64);
+    assert_eq!(page["verticalRulerData"]["base"], 32);
+    let artboard = named(&files, "Grid artboard")[0];
+    assert_eq!(artboard["layout"]["_class"], "layoutGrid");
+    assert_eq!(artboard["layout"]["numberOfColumns"], 4);
+    assert_eq!(artboard["layout"]["gutterWidth"], 16.);
+    assert_eq!(artboard["layout"]["guttersOutside"], false);
+    assert_eq!(artboard["layout"]["drawHorizontal"], true);
+    assert!((artboard["layout"]["columnWidth"].as_f64().unwrap() - 68.).abs() < 1e-9);
+    assert_eq!(artboard["grid"]["_class"], "simpleGrid");
+    assert_eq!(artboard["grid"]["gridSize"], 12.);
+    assert_eq!(artboard["grid"]["thickGridTimes"], 5);
+
+    let exported = interop::export_sketch(&doc).unwrap();
+    let reopened = interop::import_sketch_report(&exported).unwrap().document;
+    assert_eq!(reopened.pages[0].id, "page-1");
+    assert!(reopened.nodes.contains_key("artboard-1"));
+    let containers = &reopened.design_system.as_ref().unwrap().sketch_containers;
+    assert_eq!(containers["sketchCanvasGrids"], grids);
+    let reopened_rulers = &containers["rulerData"]["page-1"];
+    assert_eq!(reopened_rulers["horizontalRulerData"]["base"], -64);
+    assert_eq!(reopened_rulers["verticalRulerData"]["base"], 32);
+}

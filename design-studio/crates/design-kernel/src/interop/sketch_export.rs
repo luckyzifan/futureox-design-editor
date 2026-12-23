@@ -1,3 +1,4 @@
+use super::sketch_canvas_grids;
 use super::sketch_export_bake::baked_subtree;
 use super::sketch_export_compat::{
     MESH_RASTER_NOTE_PREFIX, NOISE_NOTE, SketchExportOptions, SketchExportRefusal, TEXTURE_NOTE,
@@ -37,10 +38,15 @@ fn pattern_scale_splice(
 }
 
 pub(super) fn export_sketch_layout_grids(
+    doc: &Document,
+    id: &str,
     n: &Node,
     layer: &mut Map<String, Value>,
     lossy: &mut Vec<String>,
 ) {
+    if let Some(entry) = sketch_canvas_grids::entry(doc, id) {
+        sketch_canvas_grids::write_native(entry, layer);
+    }
     let mut all_grids: Vec<&crate::scene::LayoutGrid> = Vec::new();
     if let Some(grid) = &n.layout_grid {
         all_grids.push(grid);
@@ -49,11 +55,12 @@ pub(super) fn export_sketch_layout_grids(
     if all_grids.is_empty() {
         return;
     }
-    if let Some(uniform) = all_grids
-        .iter()
-        .copied()
-        .find(|g| g.axis == "uniform" && g.visible)
-        .or_else(|| all_grids.iter().copied().find(|g| g.axis == "uniform"))
+    if !layer.contains_key("grid")
+        && let Some(uniform) = all_grids
+            .iter()
+            .copied()
+            .find(|g| g.axis == "uniform" && g.visible)
+            .or_else(|| all_grids.iter().copied().find(|g| g.axis == "uniform"))
     {
         let cell = if uniform.count == 0 {
             uniform.section_size.unwrap_or(8.)
@@ -78,7 +85,7 @@ pub(super) fn export_sketch_layout_grids(
         .copied()
         .find(|g| g.axis == "row" && g.visible)
         .or_else(|| all_grids.iter().copied().find(|g| g.axis == "row"));
-    if col_grid.is_some() || row_grid.is_some() {
+    if !layer.contains_key("layout") && (col_grid.is_some() || row_grid.is_some()) {
         let primary = col_grid.or(row_grid).unwrap();
         let extent = if col_grid.is_some() {
             n.width
@@ -3613,7 +3620,7 @@ pub(super) fn export_prepared_layer(
                 layer.insert("includeInCloudUpload".into(), json!(true));
                 layer.insert("presetItemType".into(), json!(0));
                 layer.insert("resizesContent".into(), json!(false));
-                export_sketch_layout_grids(n, &mut layer, &mut lossy);
+                export_sketch_layout_grids(doc, id, n, &mut layer, &mut lossy);
                 if class == "symbolMaster" {
                     // 21 号 P1-5: master export. overrideProperties needs the
                     // authoring-side property inventory which the kernel
@@ -4713,7 +4720,7 @@ pub(super) fn export_prepared_layer(
             }
             _ => {
                 if class == "group" && n.kind == "frame" {
-                    export_sketch_layout_grids(n, &mut layer, &mut lossy);
+                    export_sketch_layout_grids(doc, id, n, &mut layer, &mut lossy);
                 }
             }
         }
@@ -6722,6 +6729,9 @@ fn encode_sketch(
                     json!({"com.futureox.design-kernel":{"originalId":page.id}}),
                 );
                 crate::sketch::rulers::export(doc, &page.id, &page.guides, map);
+                if let Some(entry) = sketch_canvas_grids::entry(doc, &page.id) {
+                    sketch_canvas_grids::write_native(entry, map);
+                }
                 map.remove("frame");
                 map.remove("style");
                 overlay_sketch_page_metadata(doc, &page.id, map);
@@ -6991,6 +7001,13 @@ fn encode_sketch(
             .collect();
         let mut kernel_info = Map::new();
         kernel_info.insert("sharedStyleIds".into(), Value::Object(ids));
+        if let Some(grids) = system
+            .sketch_containers
+            .get(sketch_canvas_grids::CONTAINER_KEY)
+            .filter(|grids| grids.as_object().is_some_and(|items| !items.is_empty()))
+        {
+            kernel_info.insert(sketch_canvas_grids::CONTAINER_KEY.into(), grids.clone());
+        }
         if !system.sketch_datasets.is_empty() {
             // Sketch Data is a kernel-owned resource with no native Sketch
             // container. It rides our userInfo namespace so this application
@@ -7064,31 +7081,33 @@ fn encode_sketch(
     // had no embedded copy appended raw.
     if let Some(system) = &doc.design_system {
         for (key, value) in &system.sketch_containers {
-            if matches!(
-                key.as_str(),
-                "sharedStyleFidelity"
-                    | "sharedStyleFades"
-                    | "sharedStyleIds"
-                    | swatches::IDS
-                    | swatches::STYLES
-                    | "foreignSymbolsUnresolved"
-                    | "foreignVariantSetsUnresolved"
-                    | "sketchAuxiliaryPages"
-                    | "nonEmbeddedFontReferences"
-                    | "nodeMetadata"
-                    | "textSourceLayouts"
-                    | "rulerData"
-                    | "figDocument"
-                    | "figRetainedStyles"
-                    | crate::sketch_keys::DOCUMENT_COLOR_SPACE
-                    | "sketchStyleAliases"
-                    | "sketchCheckedLibraries"
-                    | "sketchPageMetadata"
-                    | "sketchUser"
-                    | "sketchCurrentPageId"
-                    | "currentPageIndex"
-                    | SKETCH_ASSET_IMAGE_BYTES
-            ) {
+            if key.as_str() == sketch_canvas_grids::CONTAINER_KEY
+                || matches!(
+                    key.as_str(),
+                    "sharedStyleFidelity"
+                        | "sharedStyleFades"
+                        | "sharedStyleIds"
+                        | swatches::IDS
+                        | swatches::STYLES
+                        | "foreignSymbolsUnresolved"
+                        | "foreignVariantSetsUnresolved"
+                        | "sketchAuxiliaryPages"
+                        | "nonEmbeddedFontReferences"
+                        | "nodeMetadata"
+                        | "textSourceLayouts"
+                        | "rulerData"
+                        | "figDocument"
+                        | "figRetainedStyles"
+                        | crate::sketch_keys::DOCUMENT_COLOR_SPACE
+                        | "sketchStyleAliases"
+                        | "sketchCheckedLibraries"
+                        | "sketchPageMetadata"
+                        | "sketchUser"
+                        | "sketchCurrentPageId"
+                        | "currentPageIndex"
+                        | SKETCH_ASSET_IMAGE_BYTES
+                )
+            {
                 continue;
             }
             document[key] = value.clone();

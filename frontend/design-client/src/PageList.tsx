@@ -11,6 +11,7 @@ import { editableOwnsKeyboard, modalKeyDown } from './modal-keyboard'
 import { duplicatePagesAtomic, removePagesAtomic } from './page-batch-commands'
 import { canDeletePage, realPages, userPages, pageDivider } from './fig-document'
 import { requestAgentTarget } from './design-ai/target-event'
+import { deleteSketchPages } from './sketch-detach'
 import { clampAnchoredMenu } from './anchored-menu'
 import { clampContextMenu, wholeRowsHeight } from './canvas-menu-model'
 import { bodyPortalScale } from './menu-placement-scale'
@@ -624,13 +625,16 @@ const PageListView = memo(function PageListView({
           else action(id => {
             if (!valid(menu) || !canMutatePages()) return
             const targets = batchTargets(id)
-            if (targets.length > 1) removePagesAtomic(editor, targets.map(item => item.id))
-            else if (targets.length === 1 && canDeletePage(editor.state.doc, targets[0].id)) editor.removePage(targets[0].id)
-            requestAnimationFrame(() => {
-              const nextFocus = list.current?.querySelector<HTMLButtonElement>('button.page[aria-current="page"], button.page')
-                ?? pane.current?.querySelector<HTMLButtonElement>('button.pages-current')
-              nextFocus?.focus({ preventScroll: true })
-            })
+            const deletePages = () => {
+              if (targets.length > 1) removePagesAtomic(editor, targets.map(item => item.id))
+              else if (targets.length === 1 && canDeletePage(editor.state.doc, targets[0].id)) editor.removePage(targets[0].id)
+              if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => {
+                const nextFocus = list.current?.querySelector<HTMLButtonElement>('button.page[aria-current="page"], button.page')
+                  ?? pane.current?.querySelector<HTMLButtonElement>('button.pages-current')
+                nextFocus?.focus({ preventScroll: true })
+              })
+            }
+            deleteSketchPages(editor, targets.map(item => item.id), deletePages)
             return true
           }, true)
         }

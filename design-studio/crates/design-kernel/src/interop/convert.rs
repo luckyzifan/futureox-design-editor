@@ -1331,7 +1331,7 @@ impl<'a> Importer<'a> {
         if kind == "frame" {
             let wire_id = sketch_id(&id);
             node.guides =
-                crate::sketch::rulers::import(&mut node, &wire_id, layer, &mut self.ruler_data)
+                crate::sketch::rulers::import(&mut node, &id, &wire_id, layer, &mut self.ruler_data)
                     .into_iter()
                     .collect();
             // Artboards and Frames clip by default. Symbol masters only clip
@@ -4283,6 +4283,8 @@ pub use sketch_symbols::{
     import_sketch_source_bitmap_window, import_sketch_source_parts,
     import_sketch_source_parts_with_pages, import_sketch_source_window,
 };
+#[path = "sketch_canvas_grids.rs"]
+mod sketch_canvas_grids;
 #[path = "sketch_export.rs"]
 mod sketch_export;
 #[path = "sketch_export_bake.rs"]
