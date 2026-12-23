@@ -41,7 +41,8 @@ describe('plugin turn undo grouping (#3991)', () => {
       ui: readFileSync(new URL('ui.html', root), 'utf8'),
     }, { storage: memoryPluginStorage() })
     try {
-      expect(run.closeMessage).toBe('layout-kit')
+      expect(run.closed).toBe(false)
+      expect(run.ui?.visible).toBe(true)
       expect(names(current)).toEqual(expect.arrayContaining(['Board', 'Chip', 'Chip instance', 'Swatch']))
       expect(names(current)).not.toContain('Pair')
       expect(current.state.version).toBeGreaterThan(0)
@@ -52,6 +53,9 @@ describe('plugin turn undo grouping (#3991)', () => {
       expect(current.state.page).toBe(baselinePage)
       expect(current.state.selection).toEqual(baselineSelection)
       expect(current.canUndo).toBe(false)
+
+      await run.deliver({ type: 'close' })
+      expect(run.closeMessage).toBe('layout-kit')
     } finally { run.close() }
   })
 

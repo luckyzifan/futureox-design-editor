@@ -89,17 +89,12 @@ async function renderPanel(desktop: DesktopBridge, editor: Editor, trigger: HTML
   })
 }
 
-test('#5251 layout-kit without showUI reports its result, updates the document, and Close dismisses the manager', async () => {
-  const pluginRoot = existsSync(resolve(process.cwd(), 'plugins/layout-kit'))
-    ? resolve(process.cwd(), 'plugins/layout-kit')
-    : resolve(process.cwd(), 'frontend/design-client/plugins/layout-kit')
-  const manifestText = readFileSync(resolve(pluginRoot, 'manifest.json'), 'utf8')
-  const files = {
-    'code.js': readFileSync(resolve(pluginRoot, 'code.js'), 'utf8'),
-    'ui.html': readFileSync(resolve(pluginRoot, 'ui.html'), 'utf8'),
-  }
-  const { desktop, state } = socketDesktop(JSON.parse(manifestText), files)
-  const editor = makeEditor('Layout kit 5251')
+test('#5251 a no-UI plugin calling closePlugin reports its result, updates the document, and Close dismisses the manager', async () => {
+  const { desktop, state } = socketDesktop(
+    { name: 'One-shot kit', id: 'local.oneshot.5251', api: '1.0.0', main: 'code.js', editorType: ['figma'] },
+    { 'code.js': "const board = figma.createFrame(); board.name = 'Board'; figma.closePlugin('layout-kit')" },
+  )
+  const editor = makeEditor('One-shot 5251')
   const trigger = document.createElement('button')
   trigger.textContent = 'Plugins opener'
   document.body.append(trigger)
@@ -123,6 +118,165 @@ test('#5251 layout-kit without showUI reports its result, updates the document, 
   await act(async () => { close.click() })
   expect(document.querySelector('.plugin-panel')).toBeNull()
   expect(document.activeElement).toBe(trigger)
+})
+
+test('#5352 running installed Layout kit opens its plugin window, supports interactive create/close, and upgrades legacy on-disk fixture copies', async () => {
+  const pluginRoot = existsSync(resolve(process.cwd(), 'plugins/layout-kit'))
+    ? resolve(process.cwd(), 'plugins/layout-kit')
+    : resolve(process.cwd(), 'frontend/design-client/plugins/layout-kit')
+  const manifest = JSON.parse(readFileSync(resolve(pluginRoot, 'manifest.json'), 'utf8'))
+  const files = {
+    'code.js': readFileSync(resolve(pluginRoot, 'code.js'), 'utf8'),
+    'ui.html': readFileSync(resolve(pluginRoot, 'ui.html'), 'utf8'),
+  }
+  let onUiMessage: ((message: { pluginMessage: unknown }) => void) | undefined
+  const opened: Array<{ html: string; title?: string }> = []
+  const { desktop, state } = socketDesktop(manifest, files, {
+    openUi: async (request: { html: string; title?: string }) => {
+      state.openUi += 1
+      opened.push(request)
+      return { status: 'ok' as const }
+    },
+    onUiMessage: (listener: (message: { pluginMessage: unknown }) => void) => {
+      onUiMessage = listener
+      return () => { onUiMessage = undefined }
+    },
+  })
+  const editor = makeEditor('Layout kit 5352')
+  const trigger = document.createElement('button')
+  trigger.textContent = 'Plugins opener'
+  document.body.append(trigger)
+  await renderPanel(desktop, editor, trigger)
+  await act(async () => { button('Run')!.click() })
+  await vi.waitFor(() => {
+    expect(state.openUi).toBe(1)
+    expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'Board')).toBe(true)
+  })
+  expect(opened[0]?.title).toBe('Layout kit')
+  expect(opened[0]?.html).toContain('Create board')
+  expect(button('Stop plugin')?.disabled).toBe(false)
+  expect(document.querySelector('[role="alert"]')).toBeNull()
+
+  await act(async () => { onUiMessage?.({ pluginMessage: { type: 'create', title: 'Second board', chip: 'Tag' } }) })
+  await vi.waitFor(() => {
+    expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'Board 2')).toBe(true)
+  })
+  await act(async () => { onUiMessage?.({ pluginMessage: { type: 'close' } }) })
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="status"]')?.textContent).toBe('layout-kit')
+    expect(button('Stop plugin')?.disabled).toBe(true)
+  })
+  expect(state.closeUi).toBeGreaterThanOrEqual(1)
+
+  const close = document.querySelector<HTMLButtonElement>('.plugin-panel .dialog-close-btn')!
+  await act(async () => { close.click() })
+  expect(document.querySelector('.plugin-panel')).toBeNull()
+})
+
+test('#5352 legacy already-installed futureox.sample.layout-kit opens UI while custom edits stay untouched', async () => {
+  const manifest = {
+    name: 'Layout kit',
+    id: 'futureox.sample.layout-kit',
+    api: '1.0.0',
+    main: 'code.js',
+    ui: 'ui.html',
+    editorType: ['figma'],
+  }
+  const legacyCode = [
+    '// Local fixture for the Electron plugin host. It is not a marketplace plugin.',
+    '// Load the folder, or zip this directory, from Plugins. The sandbox runs this',
+    '// as a script, so the awaits stay inside one async function.',
+    ';(async function () {',
+    "const runs = await figma.clientStorage.getAsync('runs')",
+    "const nextRun = typeof runs === 'number' && Number.isFinite(runs) ? runs + 1 : 1",
+    "await figma.clientStorage.setAsync('runs', nextRun)",
+    '',
+    'const board = figma.createFrame()',
+    "board.name = 'Board'",
+    'board.resize(220, 140)',
+    "board.layoutMode = 'VERTICAL'",
+    "board.primaryAxisSizingMode = 'FIXED'",
+    "board.counterAxisSizingMode = 'AUTO'",
+    'board.itemSpacing = 8',
+    'board.paddingTop = 12',
+    'board.paddingRight = 12',
+    'board.paddingBottom = 12',
+    'board.paddingLeft = 12',
+    '',
+    "await figma.loadFontAsync({ family: 'Noto Sans SC', style: 'Regular' })",
+    'const title = figma.createText()',
+    "title.characters = 'Layout kit'",
+    'title.fontSize = 16',
+    'board.appendChild(title)',
+    '',
+    'const component = figma.createComponent()',
+    "component.name = 'Chip'",
+    'component.resize(72, 28)',
+    'const label = figma.createText()',
+    "label.characters = 'Chip'",
+    'component.appendChild(label)',
+    'const instance = component.createInstance()',
+    "instance.name = 'Chip instance'",
+    'board.appendChild(instance)',
+    '',
+    'const left = figma.createRectangle()',
+    'const right = figma.createEllipse()',
+    'right.x = 48',
+    'const pair = figma.group([left, right], figma.currentPage)',
+    "pair.name = 'Pair'",
+    'const released = figma.ungroup(pair)',
+    "if (released.length !== 2) throw new Error('ungroup did not return both children')",
+    '',
+    "// 1×1 gray PNG. The previous fixture's IDAT CRC did not match its bytes",
+    '// (expected 0xef9ad787, file had 0xefa2a75b), so the renderer rejected it.',
+    "const png = figma.base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mPo6OgAAAM0AZn/URMdAAAAAElFTkSuQmCC')",
+    'const image = figma.createImage(png)',
+    'const swatch = figma.createRectangle()',
+    "swatch.name = 'Swatch'",
+    'swatch.resize(24, 24)',
+    "swatch.fills = [{ type: 'IMAGE', imageHash: image.hash, scaleMode: 'FILL' }]",
+    'board.appendChild(swatch)',
+    '',
+    'figma.currentPage.selection = [board]',
+    "figma.notify('Layout kit ' + nextRun)",
+    "figma.closePlugin('layout-kit')",
+    '})()',
+  ].join('\n')
+  const legacyUi = [
+    '<!doctype html>',
+    '<meta charset="utf-8">',
+    '<title>Layout kit</title>',
+    '<p>Creates a local auto-layout board, a component instance, and a swatch. Nothing here calls the network.</p>',
+    '<script>',
+    "  parent.postMessage({ pluginMessage: { type: 'ready' } }, '*')",
+    '</script>',
+  ].join('\n')
+
+  const legacy = socketDesktop(manifest, { 'code.js': legacyCode, 'ui.html': legacyUi })
+  const editor = makeEditor('Legacy Layout kit 5352')
+  const trigger = document.createElement('button')
+  document.body.append(trigger)
+  await renderPanel(legacy.desktop, editor, trigger)
+  await act(async () => { button('Run')!.click() })
+  await vi.waitFor(() => {
+    expect(legacy.state.openUi).toBe(1)
+    expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'Board')).toBe(true)
+  })
+  await act(async () => { button('Stop plugin')!.click() })
+
+  // Custom-edited plugin with the same ID must NOT be overwritten.
+  const custom = socketDesktop(manifest, {
+    'code.js': "const custom = figma.createRectangle(); custom.name = 'CustomOnly'; figma.closePlugin('custom-done')",
+    'ui.html': legacyUi,
+  })
+  const customEditor = makeEditor('Custom Layout kit 5352')
+  await renderPanel(custom.desktop, customEditor, trigger)
+  await act(async () => { button('Run')!.click() })
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="status"]')?.textContent).toBe('custom-done')
+    expect(Object.values(customEditor.state.doc.nodes).some(node => node.name === 'CustomOnly')).toBe(true)
+  })
+  expect(custom.state.openUi).toBe(0)
 })
 
 test('#5251 a no-UI plugin ending without closePlugin shows an explicit finished result and Escape closes from BODY focus', async () => {
