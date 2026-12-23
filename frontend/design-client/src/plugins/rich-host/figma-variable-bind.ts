@@ -277,13 +277,23 @@ export function attachFillBindings(paints: unknown[], bindings: Record<string, s
   return paints.map((paint, index) => {
     const color = bindings[`fills.${index}.color`]
     const opacity = bindings[`fills.${index}.opacity`]
-    if ((!color && !opacity) || !paint || typeof paint !== 'object') return paint
+    if (!paint || typeof paint !== 'object') return paint
+    const gradientStops = (paint as { gradientStops?: unknown[] }).gradientStops
+    let stopsChanged = false
+    const stops = Array.isArray(gradientStops) ? gradientStops.map((stop, stopIndex) => {
+      const id = bindings[`fills.${index}.stops.${stopIndex}.color`]
+      if (!id || !stop || typeof stop !== 'object') return stop
+      stopsChanged = true
+      return { ...stop, boundVariables: { color: { type: 'VARIABLE_ALIAS', id } } }
+    }) : undefined
+    if (!color && !opacity && !stopsChanged) return paint
     return {
       ...paint,
-      boundVariables: {
+      ...(stopsChanged ? { gradientStops: stops } : {}),
+      ...((color || opacity) ? { boundVariables: {
         ...(color ? { color: { type: 'VARIABLE_ALIAS', id: color } } : {}),
         ...(opacity ? { opacity: { type: 'VARIABLE_ALIAS', id: opacity } } : {}),
-      },
+      } } : {}),
     }
   })
 }

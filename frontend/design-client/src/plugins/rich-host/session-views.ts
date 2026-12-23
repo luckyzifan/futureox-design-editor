@@ -385,7 +385,9 @@ export function createSessionViews(context: SessionViewContext) {
       type: style.kind === 'paint' ? 'PAINT' : style.kind === 'text' ? 'TEXT' : 'EFFECT',
       name: pluginStyleName(style.name),
       description,
-      paints: paintList,
+      paints: style.kind === 'paint' && !style.strokes?.length && Array.isArray(style.value)
+        && style.value.some(p => p && typeof p === 'object' && 'stops' in p && Array.isArray(p.stops) && ['linear', 'radial', 'angular', 'diamond'].includes(String((p as Paint).kind)))
+        ? attachFillBindings(paintList, Object.fromEntries(Object.entries(style.bindings ?? {}).filter(([path]) => /^fills\.\d+\.stops\.\d+\.color$/.test(path)))) : paintList,
       effects: style.kind === 'effect' && Array.isArray(style.value) ? toFigmaEffects(style.value as Effect[], figmaDocumentColorSpace(stagedView().document)) : [],
       fontName: text ? { family, style: formatFontStyle(text.weight, Boolean(text.italic)) } : null,
       fontSize: text ? resolveTextStyleFontSize(style.id) : 16,
