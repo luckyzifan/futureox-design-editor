@@ -12,7 +12,7 @@ export function publishLiveRotation(editor: Editor, d: Drag, transform: Matrix, 
     const parent = d.parentMatrices?.[id] || (parentId ? worldMatrix(editor.state.doc, parentId, parents) : undefined)
     if (!parent) continue
     try {
-      textById[id] = formatFigmaAngle(panelRotationDegrees(multiply(inverse(parent), multiply(transform, d.matrices[id])), uiMode))
+      textById[id] = formatFigmaAngle(panelRotationDegrees(multiply(inverse(parent), multiply(transform, d.matrices[id])), uiMode, id))
     } catch { /* A singular parent keeps the previous readout. */ }
   }
   const values = Object.values(textById)

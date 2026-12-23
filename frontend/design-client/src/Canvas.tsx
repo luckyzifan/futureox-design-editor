@@ -1963,9 +1963,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const selectionPivotFrame = () => sharedOutline
     ? { basis: sharedOutline.basis, box: sharedOutline.box }
     : selectionScaleFrame(editor.state.doc, editor.state.page, editor.topSelection(), editor.parentMap())
+  /** World orbit point: the visible custom origin, else the selection centre. A hidden origin is inactive. */
   const originWorld = () => {
     const frame = selectionPivotFrame()
-    return apply(frame.basis, { x: frame.box.x + frame.box.width * origin.point.x, y: frame.box.y + frame.box.height * origin.point.y })
+    return apply(frame.basis, { x: frame.box.x + frame.box.width * (origin.visible ? origin.point.x : DEFAULT_SELECTION_PIVOT.point.x), y: frame.box.y + frame.box.height * (origin.visible ? origin.point.y : DEFAULT_SELECTION_PIVOT.point.y) })
   }
   const originFromWorld = (p: Point) => normalizedPivotPoint(selectionPivotFrame(), p)
   /** A dragged rotation origin snaps to the nine selection anchors. */
@@ -4334,11 +4335,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // absolute 15° grid, not to a relative delta from zero.
       const rotation = selectionRotation(center, d.start, p, d.initialRotation ?? 0, e.shiftKey && !snapLocal)
       let matrix = rotation.matrix
-      if (snapLocal) matrix = snapLocalClockwise(parent, worldStart, matrix, center)
+      if (snapLocal) matrix = snapLocalClockwise(parent, worldStart, matrix, center, single)
       const samples = d.ids.flatMap(id => {
         const owner = d.parentMatrices?.[id], base = d.matrices[id]
         if (!owner || !base) return []
-        const local = localClockwiseAfter(owner, base, matrix)
+        const local = localClockwiseAfter(owner, base, matrix, id)
         return local === null ? [] : [local]
       })
       const cwDegrees = samples.length === d.ids.length && samples.every(value => Math.abs(value - samples[0]) < 1e-4)
@@ -5747,7 +5748,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (paint?.stops[index]) setGradientKeyboardTarget({ nodeId: d.node.id, paintId: paint.id,
           index, channel: d.materialChannel ?? 'fill', session: d.session, page: d.page, revision: editor.state.version })
       }
-      if(d.kind==='rotate'&&d.rotationCenter)setOrigin(normalizedPivotPoint(selectionRotationFrame(editor.state.doc, editor.state.page, editor.topSelection(), editor.parentMap()), d.rotationCenter))
+      if(d.kind==='rotate'&&d.rotationCenter&&origin.visible)setOrigin(normalizedPivotPoint(selectionRotationFrame(editor.state.doc, editor.state.page, editor.topSelection(), editor.parentMap()), d.rotationCenter)) // Only the visible custom origin is re-pinned to its world point (#5378)
       if (notice) editor.notify(notice)
       if (d.kind === 'move' && d.duplicating && d.ids.every(id => editor.state.doc.nodes[id]))
         editor.rememberDuplication(commitResult, d.ids, new Map(d.ids.map(id => [id, d.matrices[id]])))
