@@ -362,6 +362,21 @@ const querySchema = schema({ pageId: stringSchema, rootId: stringSchema, name: {
   devStatus: { type: 'string', enum: ['ready', 'completed'], description: 'Match an authored frame or section delivery status.' },
   hasDevStatus: { type: 'boolean', description: 'When true, return only frames and sections marked ready for development or completed. When false, return only layers without a delivery status.' },
   limit: { type: 'integer', minimum: 1, maximum: MAX_RESULTS }, cursor: { type: 'string', maxLength: 128 } })
+// The all-pages unfiltered walk is often paged hundreds of times by MCP.
+// Share one exact, privately immutable document projection; never cache a
+// mutable draft, filtered query, or a different document/session by ID.
+const plainFindSnapshots = new WeakMap<DesignDocument, { matches: DesignNode[]; parents: Map<string, string> }>()
+let plainFindOwner: WeakRef<DesignDocument> | undefined
+function plainFindSnapshot(doc: DesignDocument) {
+  const before=plainFindOwner?.deref()
+  const existing=before===doc ? plainFindSnapshots.get(doc) : undefined
+  if (existing) return existing
+  const snapshot={ matches:Object.values(doc.nodes).sort((a,b)=>a.id.localeCompare(b.id)), parents:allParents(doc) }
+  if (before) plainFindSnapshots.delete(before)
+  plainFindSnapshots.set(doc,snapshot)
+  plainFindOwner=new WeakRef(doc)
+  return snapshot
+}
 const coreExtensions: AutomationExtension[] = [
   operation('document.get', 'Read document metadata; opt in to full authored nodes and embedded fonts.', schema({ includeNodes: { type: 'boolean' }, includeFonts: { type: 'boolean' } }), false, (doc, p) => {
     const { nodes, fonts, ...metadata } = doc
@@ -383,7 +398,9 @@ const coreExtensions: AutomationExtension[] = [
       spatial = regionCandidates(doc, p.regions as Bounds[], ancestor)
     } else if (p.rootId !== undefined) eligible = new Set(subtree(doc, [text(p.rootId, 'rootId')]))
     else if (!p.allPages || p.pageId !== undefined) eligible = new Set(subtree(doc, getPage(doc, p.pageId ?? ctx.pageId).children))
-    const matches = (spatial?.nodes ?? Object.values(doc.nodes)).filter(n => (!eligible || eligible.has(n.id)) &&
+    const fast = p.allPages === true && Object.keys(p).every(key => key === 'allPages' || key === 'limit' || key === 'cursor') && immutableDocument(doc)
+      ? plainFindSnapshot(doc) : undefined
+    const matches = fast?.matches ?? (spatial?.nodes ?? Object.values(doc.nodes)).filter(n => (!eligible || eligible.has(n.id)) &&
       (p.name === undefined || (p.exactName ? n.name === p.name : n.name.toLocaleLowerCase().includes((p.name as string).toLocaleLowerCase()))) &&
       (p.kind === undefined || n.kind === p.kind) && (p.text === undefined || n.text.includes(p.text as string)) &&
       (p.visible === undefined || n.visible === p.visible) && (p.locked === undefined || n.locked === p.locked) &&
@@ -399,7 +416,7 @@ const coreExtensions: AutomationExtension[] = [
     }
     const limit = p.limit === undefined ? 100 : p.limit as number
     const slice = matches.slice(offset, offset + limit)
-    const parents = slice.length ? spatial?.parents ?? allParents(doc) : undefined
+    const parents = slice.length ? fast?.parents ?? spatial?.parents ?? allParents(doc) : undefined
     return { nodes: slice.map(n => summary(doc, n.id, parents)), total: matches.length,
       nextCursor: offset + limit < matches.length ? `${ctx.revision ?? 0}:${offset + limit}` : null }
   }),
