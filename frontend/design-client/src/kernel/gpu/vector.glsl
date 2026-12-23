@@ -331,6 +331,7 @@ float distanceField(vec2 p){vec2 q=decodePoint(at(sourceB,p,u[2]));return q.x<0.
 // BEGIN GENERATED MATERIAL MATH
 uint materialSelect(uint a,uint b,bool s){return s?b:a;}
 int materialSelect(int a,int b,bool s){return s?b:a;}
+vec4 materialSelect(vec4 a,vec4 b,bvec4 s){return mix(a,b,s);}
 // Independently derived bounded RGBA8 sampling arithmetic. Inputs must satisfy
 // the same contracts as design-kernel/src/figma_sampling.rs. No texture data,
 // reference pixels or vendor shader source is embedded here.
@@ -1058,7 +1059,7 @@ vec4 materialGlass(vec2 p){
     float phase=addRN(tt,addRN(0.5,-mulRN(float(ch),0.5)));
     float s=mulRN(shift,addRN(1.,mulRN(phase,disp)));
     vec4 ray=materialSample(p,vec2(mulRN(nx,s),mulRN(ny,s)));
-    val[ch]=ray[ch];val.w=max(val.w,ray.w);
+    val=materialSelect(val,vec4(ray[ch]),bvec4(ch==0u,ch==1u,ch==2u,ch==3u));val.w=max(val.w,ray.w);
    }
    result=addRN4(result,mulRN4(val,vec4(weight)));
    weights=addRN(weights,weight);

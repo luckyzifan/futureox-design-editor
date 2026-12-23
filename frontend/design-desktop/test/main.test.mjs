@@ -2360,7 +2360,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       const duplicateDocument = sketchFile.find(item => item.label === 'Duplicate document')
       const exportCopy = sketchFile.find(item => item.label === 'Export design copy (.fd)…')
       assert.equal(duplicateDocument.accelerator, 'CmdOrCtrl+Shift+S')
-      assert.equal(exportCopy.accelerator, 'CmdOrCtrl+Alt+Shift+S')
+      assert.equal(exportCopy.accelerator, undefined, 'the Sketch layout chord belongs to the layout switcher')
       state.sent = []; manualSave.click(); duplicateDocument.click(); exportCopy.click()
       assert.deepEqual(state.sent, ['save', 'duplicate-document', 'saveAs'].map(command => ['design-desktop:command', command]))
       const sketchArrange = state.menu.find(item => item.label === 'Arrange')?.submenu ?? []

@@ -340,13 +340,13 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
     expect(typeof writes[0].image).toBe('string')
     expect(String(writes[0].image)).toMatch(/^data:image\/png;base64,/)
 
-    // Figma layout normal copy preserves explicit Copy-as-PNG/SVG semantics
+    // #4678 also publishes the Figma selection for external SVG/PNG consumers.
     interfacePreference.set({ uiMode: 'figma', locale: 'en' })
     await dispatchEditorCommand(editor, 'copy')
     expect(writes.length).toBe(2)
     expect(typeof writes[1].forma).toBe('string')
-    expect(writes[1].svg).toBeUndefined()
-    expect(writes[1].image).toBeUndefined()
+    expect(String(writes[1].svg)).toContain('<svg')
+    expect(String(writes[1].image)).toMatch(/^data:image\/png;base64,/)
     editor.dispose()
   })
 

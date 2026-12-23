@@ -1,3 +1,5 @@
+import { selectionCameraBox } from './editor-commands'
+import { interfacePreference } from './interface-preference'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank, node, defaultLayout, defaultSizing } from './model'
 import { Editor } from './engine'
@@ -164,4 +166,47 @@ test('rotating a full-bleed child does not expel it on the next drag inside its 
   expect(allParents(e.state.doc).get(n.id)).toBe(a.id)
   e.undo()
   expect(e.state.doc.nodes[n.id].transform).toEqual(doc.nodes[n.id].transform)
+})
+
+test('#5382 Sketch uses current group geometry for camera and drop admission', () => {
+  const old = interfacePreference.getSnapshot().uiMode
+  interfacePreference.set({ uiMode: 'sketch' })
+  try {
+    const doc = blank(), group = node('group', 0, 0, 800, 500), child = node('rectangle', 310, 60, 25, 20)
+    const frame = node('frame', 300, 50, 100, 100)
+    group.children = [child.id]
+    doc.nodes = { [frame.id]: frame, [group.id]: group, [child.id]: child }
+    doc.pages[0].children = [frame.id, group.id]
+    const editor = new Editor(doc)
+    editors.push(editor)
+    editor.select([group.id])
+    expect(selectionCameraBox(editor)).toEqual({ x: 310, y: 60, width: 25, height: 20 })
+    expect(canvasDropFrame(editor.state.doc, editor.state.page, [group.id], { x: 318, y: 66 })).toBe(frame.id)
+  } finally { interfacePreference.set({ uiMode: old }) }
+})
+
+test('#5382 a previewed drop clears stale absolute sizing and reveals the destination on commit', () => {
+  const old = interfacePreference.getSnapshot().uiMode
+  interfacePreference.set({ uiMode: 'sketch' })
+  try {
+    const { e, a, b, n } = fixture()
+    e.change('Stack', draft => {
+      draft.nodes[a.id].layout = defaultLayout()
+      draft.nodes[n.id].sizing = { ...defaultSizing(), absolute: true }
+    })
+    e.setLayerExpanded(b.id, false, 'sketch')
+    const move = { ids: [n.id], point: { x: 390, y: 42 }, force: false, preserveParent: false }
+    const before = e.state.doc
+    e.begin('Drag to collapsed frame')
+    e.preview({ [n.id]: { transform: translate(380, 30) } }, move)
+    expect(e.isLayerExpanded(b.id, 'sketch')).toBe(false)
+    e.finishCanvasMove(move.point)
+    e.commit()
+    expect(allParents(e.state.doc).get(n.id)).toBe(b.id)
+    expect(e.isLayerExpanded(b.id, 'sketch')).toBe(true)
+    expect(e.state.doc.nodes[n.id].sizing?.absolute).toBeFalsy()
+    expect(e.state.selection).toEqual([n.id])
+    e.undo()
+    expect(e.state.doc).toEqual(before)
+  } finally { interfacePreference.set({ uiMode: old }) }
 })

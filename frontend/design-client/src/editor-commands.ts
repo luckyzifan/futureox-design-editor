@@ -77,7 +77,7 @@ import { requestImageAssistant } from './design-ai/image-assistant-session'
 import { desktopBridge } from './desktop'
 import { assertClipboardSize as assertSize, CLIPBOARD_TEXT_PREFIX as TEXT_PREFIX, readEditorClipboard as readClipboard, writeWebGraphClipboard } from './clipboard-adapter'
 import { internalPageIds, pageDivider } from './fig-document'
-import { commitPendingEdits } from './pending-edits'
+import { commitPendingEdits, pendingEditOwnsTarget } from './pending-edits'
 import { refreshSketchData } from './sketch-data'
 import { requestQuadTransform } from './quad-transform-session'
 import { canvasText } from './canvas-interface-messages'
@@ -296,6 +296,7 @@ function nodeWorldBox(editor: Editor, id: string, parents = allParents(editor.st
   const node = editor.state.doc.nodes[id]
   if (!node || !node.visible) return
   const matrix = worldMatrix(editor.state.doc, id, parents)
+  if (node.kind === 'group') return bounds(boxPoints(fitSelectionLocalBounds(editor.state.doc, id)).map(point => apply(matrix, point)))
   return bounds([{ x: 0, y: 0 }, { x: node.width, y: 0 }, { x: 0, y: node.height }, { x: node.width, y: node.height }].map(point => apply(matrix, point)))
 }
 /** World bounds of the selection. Scene entries are the usual source. A box
@@ -597,7 +598,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   const action = beginEditorAction(editor, category, options.actionSource ?? ActionSource.unknown, editorCommands.indexOf(command) + 1)
   try {
   const active = typeof document === 'undefined' ? null : document.activeElement
-  const editable = editableOwnsKeyboard(active)
+  const numericHistory = (command === 'undo' || command === 'redo') && active?.hasAttribute?.('data-document-number') &&
+    !pendingEditOwnsTarget(editor, active) && !modalOwnsKeyboard(active)
+  const editable = !numericHistory && editableOwnsKeyboard(active)
   if (editable && !modalOwnsKeyboard(active) && command === 'paste-as-rich-text') {
     const beforeDoc = editor.state.doc, beforePage = editor.state.page, beforeGeneration = editor.sessionGeneration
     const beforeSelection = editor.state.selection.join('\n')
@@ -720,6 +723,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'toggle-show-slices') {
+    if (interfacePreference.getSnapshot().uiMode !== 'figma') return
     const preferences = interfacePreference.getSnapshot()
     if (!editor.interactionActive && !editor.state.busy) {
       const next = !preferences.figmaShowSlices
@@ -731,6 +735,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'toggle-frame-outlines') {
+    if (interfacePreference.getSnapshot().uiMode !== 'figma') return
     const preferences = interfacePreference.getSnapshot()
     if (!editor.interactionActive && !editor.state.busy) {
       const next = !preferences.figmaFrameOutlines
@@ -742,6 +747,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'toggle-keep-tool-selected') {
+    if (interfacePreference.getSnapshot().uiMode !== 'figma') return
     const preferences = interfacePreference.getSnapshot()
     if (!editor.interactionActive && !editor.state.busy) {
       const next = !preferences.figmaKeepToolSelected
@@ -753,6 +759,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'toggle-right-click-pan') {
+    if (interfacePreference.getSnapshot().uiMode !== 'figma') return
     const preferences = interfacePreference.getSnapshot()
     if (!editor.interactionActive && !editor.state.busy) {
       const next = !preferences.figmaRightClickDragToPan

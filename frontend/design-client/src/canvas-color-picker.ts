@@ -98,6 +98,7 @@ export function sampleColorLabel(color: string, model: SampleColorModel): string
 let nextRequestId = 0
 type Request = {
   id: number
+  selectionApplied?: boolean
   session: number; page: string; version: number
   lease?: PropertyPreviewLease
   onPreview?: (color: string) => void
@@ -329,11 +330,15 @@ export async function pickSelectionColor(editor: Editor, signal?: AbortSignal, o
   const session=editor.sessionGeneration,version=editor.state.version,page=editor.state.page,
     ids=editor.topSelection(true),hasSelection=editor.state.selection.length>0,selection=editor.state.selection.join(',')
   const requestPromise = requestCanvasColor(editor, signal)
-  const requestId = pending.get(editor)?.id
+  const owner = pending.get(editor)
+  const requestId = owner?.id
   const result = await requestPromise
   const override = selectionTargetOverrides.get(editor)
   const claimed = override && override.requestId === requestId ? override : undefined
   if (override && override.requestId === requestId) selectionTargetOverrides.delete(editor)
+  // A pointer-drag preview already wrote and committed the edit. Resolve
+  // the pending caller without applying the same color a second time.
+  if (owner?.selectionApplied) return
   const picked = sampledColorValue(result)
   if(signal?.aborted||session!==editor.sessionGeneration||version!==editor.state.version||page!==editor.state.page||selection!==editor.state.selection.join(','))return
   const channel = claimed?.channel ?? options?.channel ?? rememberedPaintChannel(editor)
@@ -764,9 +769,18 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       }
       if (current.previewing) {
         if (commit) {
-          editor.commit()
-          if (current.request) cancelCanvasColorPickerFor(editor, current.request)
-          if (current.lastColor) {
+          const request = current.request
+          const valid = current.session === editor.sessionGeneration && current.page === editor.state.page
+          if (valid) editor.commit()
+          if (request && pending.get(editor) === request) {
+            if (valid && current.lastColor) {
+              request.selectionApplied = true
+              request.finish(current.lastColor)
+            } else {
+              cancelCanvasColorPickerFor(editor, request)
+            }
+          }
+          if (valid && current.lastColor) {
             recentColorsStore.record(current.lastColor)
             editor.notify(`已取样 ${HEX6.test(current.lastColor) ? current.lastColor.toUpperCase() : current.lastColor}`)
           }

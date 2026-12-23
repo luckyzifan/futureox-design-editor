@@ -69,6 +69,14 @@ function referenceScene(doc: DesignDocument, pageId: string, roots?: ReadonlySet
         ? [...n.network.vertices, ...n.network.edges.flatMap(e => [e.c1, e.c2].filter((p): p is Point => !!p))]
         : boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
       b = bounds((localPoints.length ? localPoints : [{ x: 0, y: 0 }]).map(p => apply(wm, p)))
+      if (!n.network) {
+        // #4942 measures the two edge projections before translation. Taking
+        // the span of translated corners loses small widths at large offsets.
+        const horizontal = apply([wm[0], wm[1], wm[2], wm[3], 0, 0], { x: n.width, y: 0 })
+        const vertical = apply([wm[0], wm[1], wm[2], wm[3], 0, 0], { x: 0, y: n.height })
+        b.width = Math.abs(horizontal.x) + Math.abs(vertical.x)
+        b.height = Math.abs(horizontal.y) + Math.abs(vertical.y)
+      }
     }
     const maxStroke = Math.max(0, ...n.strokes.filter(s => s.visible).map(s => {
       const weights = individualStrokeWeights(n, s)

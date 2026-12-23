@@ -2605,12 +2605,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         e.preventDefault(); openSettings(); return
       }
       const sketchWorkspace = uiMode === 'sketch' && desktopSession?.supportsWorkspace
-      const sketchExport = sketchWorkspace && e.altKey && e.shiftKey && e.code === 'KeyS' && !e.getModifierState('AltGraph')
       const figmaSaveVersion = uiMode === 'figma' && e.altKey && !e.shiftKey && e.code === 'KeyS' && !e.getModifierState('AltGraph')
-      const key = sketchExport || figmaSaveVersion ? 's' : e.key.toLowerCase()
+      const key = figmaSaveVersion ? 's' : e.key.toLowerCase()
       const propertySave = key === 's' && ownedPropertyPreviewTarget(editor, e.target)
       if (!ready || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat ||
-          (e.altKey && !sketchExport && !figmaSaveVersion) || (shortcutTargetOwnsKeyboard(e.target) && !propertySave)) return
+          (e.altKey && !figmaSaveVersion) || (shortcutTargetOwnsKeyboard(e.target) && !propertySave)) return
       if (shortcutPlatform() === 'mac' ? (!e.metaKey || e.ctrlKey) : (!e.ctrlKey || e.metaKey)) return
       if (key === 's') {
         e.preventDefault()
@@ -3176,6 +3175,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (showHome || source) return 0
     return unmatchedEditableSourceFontUsage(s.doc).length
   }, [showHome, source, s.doc])
+  // A large source workspace still owns the parent document's leave
+  // handshake. Keep its confirmation reachable while the main shell is hidden.
+  const leaveDialog = desktopPrompt && <DesktopLeaveDialog name={desktopPrompt.targetName ?? s.doc.name} reason={desktopPrompt.reason} targetRevision={desktopPrompt.targetRevision} onDecision={(decision) => {
+        desktopPrompt.resolve(decision)
+        setDesktopPrompt(null)
+      }} />
   if (largeDocument && desktop?.largeDocument) return <><ErrorBoundary variant="panel" label="大文档工作区" onClose={() => { closeOrphanLargeResult(largeDocument.initialResult); setLargeDocument(null) }}><Suspense fallback={null}><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
     onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
     outerOpeningOverlayActive={documentOpeningSuppressesCanvasLoading(openingActivity)}
@@ -3196,7 +3201,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const allow=!!desktopSession?.closeReady
       const response=await desktop.respondToClose({allow,requestId})
       if(!allow||!response.accepted)desktopSession?.cancelClose()
-    }}/></Suspense></ErrorBoundary>{hostFileDialogBackdrop}{openingOverlay}</>
+    }}/></Suspense></ErrorBoundary>{hostFileDialogBackdrop}{openingOverlay}{leaveDialog}</>
   const checkVisual = showDesignCheck && designCheckVisual?.base === s.doc ? designCheckVisual : undefined
   const agentLauncher = <DesignAgentLauncher editor={editor} desktop={desktop} disabled={!ready || switching || s.busy}
     onImport={(file, mode) => void importDesignFile(file, mode)} />
@@ -3837,7 +3842,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                   else void switchDocument({ ...structuredClone(s.doc), id: uid(), name: duplicateName(s.doc.name, locale === 'en' ? 'en' : 'zh-CN') }, undefined, false)
                 }}>
                   <Plus size={15} />{source ? menuText.exportFull : menuText.exportCopy}
-                  {desktopSession?.supportsWorkspace && !source && <kbd>{formatShortcutCombo(uiMode === 'sketch' ? 'Mod+Alt+Shift+S' : 'Mod+Shift+S', shortcutContext.platform)}</kbd>}
+                  {desktopSession?.supportsWorkspace && !source && uiMode === 'figma' && <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>}
                 </button>
                 <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void triggerImportFile('open') }}><FolderOpen size={15} />{menuText.importFormats}</button>
                 <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void dispatchEditorCommand(editor, 'place-image') }}><ImagePlus size={15} />{menuText.placeImage}<kbd>{formatShortcutCombo('Mod+Shift+K', shortcutContext.platform)}</kbd></button>
@@ -3903,10 +3908,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           } else await importDesignFile(f, importMode.current)
         }}
       />
-      {desktopPrompt && <DesktopLeaveDialog name={desktopPrompt.targetName ?? s.doc.name} reason={desktopPrompt.reason} targetRevision={desktopPrompt.targetRevision} onDecision={(decision) => {
-        desktopPrompt.resolve(decision)
-        setDesktopPrompt(null)
-      }} />}
+      {leaveDialog}
       {!desktopPrompt && (desktopStatus.fileReadonly || desktopStatus.externalChange || (desktopStatus.workspaceObserver && !desktopStatus.fileReadonly) || desktopStatus.sourceChanged || (desktopStatus.conflict && !desktopStatus.externalChange)) && (
         <div className="desktop-conflict-stack" data-testid="desktop-conflict-stack">
           {desktopStatus.fileReadonly && <div className="desktop-conflict" role="status" data-testid="file-readonly-banner">

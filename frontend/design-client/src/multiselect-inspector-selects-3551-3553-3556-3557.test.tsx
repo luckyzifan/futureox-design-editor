@@ -10,6 +10,7 @@ import { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
+import { dispatchEditorCommand } from './editor-commands'
 import { interfacePreference, type InterfaceLocale, type UiMode } from './interface-preference'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { PendingEditContext } from './pending-edit-context'
@@ -328,17 +329,18 @@ test('#3557 multi-select effect add is an app listbox in both layouts and adds t
     expect(labelOf('添加效果')).toBe('＋ 添加')
 
     const menu = await openMenu('添加效果')
-    expect(options(menu).map(option => option.dataset.value)).toEqual([
-      '', 'shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture',
-      'color-controls', 'gaussian-blur', 'motion-blur', 'zoom-blur',
-    ])
-    expect(options(menu).map(option => option.textContent)).toEqual([
-      '＋ 添加', '投影', '内阴影', '图层模糊', '背景模糊', '玻璃', '噪声', '纹理',
-      '颜色调整', '高斯模糊', '运动模糊', '缩放模糊',
-    ])
+    const expected = uiMode === 'figma' ? [
+      ['shadow', '投影'], ['inner-shadow', '内阴影'], ['blur', '图层模糊'], ['background-blur', '背景模糊'],
+      ['glass', '玻璃'], ['noise', '噪声'], ['texture', '纹理'],
+    ] : [
+      ['shadow', '投影'], ['inner-shadow', '内阴影'], ['background-blur', '背景模糊'],
+      ['glass', '玻璃'], ['noise', '噪声'], ['texture', '纹理'], ['color-controls', '颜色调整'],
+      ['gaussian-blur', '图层模糊'], ['motion-blur', '运动和缩放模糊'],
+    ]
+    expect(options(menu).map(option => [option.dataset.value, option.textContent])).toEqual(expected)
     expect(options(menu).every(option => !option.disabled)).toBe(true)
-    expect(options(menu)[0].getAttribute('aria-selected')).toBe('true')
-    await act(async () => { options(menu)[0].click() })
+    expect(options(menu).some(option => option.getAttribute('aria-selected') === 'true')).toBe(false)
+    await act(async () => { trigger('添加效果').click() })
     expect(menuOf('添加效果')).toBeNull()
     expect(editor!.state.doc.nodes[founder.id].effects).toEqual([])
 
@@ -371,10 +373,10 @@ test('#3557 English effect add listbox keeps its copy in Sketch layout', async (
   expect(labelOf('Add effect')).toBe('＋ Add')
   const menu = await openMenu('Add effect')
   expect(options(menu).map(option => option.textContent)).toEqual([
-    '＋ Add', 'Drop shadow', 'Inner shadow', 'Layer blur', 'Background blur', 'Glass', 'Noise',
-    'Texture', 'Color adjustments', 'Gaussian blur', 'Motion blur', 'Zoom blur',
+    'Drop shadow', 'Inner shadow', 'Background blur', 'Glass', 'Noise',
+    'Texture', 'Color adjustments', 'Layer blur', 'Motion & Zoom Blur',
   ])
-  await act(async () => { options(menu)[1].click() })
+  await act(async () => { options(menu)[0].click() })
   expect(labelOf('Add effect')).toBe('＋ Add')
   expect(editor!.state.doc.nodes[founder.id].effects.map(item => item.kind)).toEqual(['shadow'])
   expect(editor!.state.doc.nodes[jemima.id].effects.map(item => item.kind)).toEqual(['shadow'])
@@ -400,4 +402,52 @@ test('#5445 multi-select export scale updates every executable preset row and le
   expect(editor!.state.doc.nodes[jemima.id].exportSettings).toMatchObject([
     { format: 'jpeg', scale: 3, suffix: '@3x' },
   ])
+})
+
+test('#5381 nested selection edits in frame coordinates and clean step fields route undo to the document', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  const doc = blank('Nested inspector')
+  const frame = node('frame', 100, 120, 500, 400)
+  const group = node('group', 200, 50, 100, 100)
+  const a = node('rectangle', 210, 70, 30, 30)
+  const b = node('rectangle', 10, 20, 30, 30)
+  doc.pages[0].children = [frame.id]
+  frame.children = [a.id, group.id]
+  group.children = [b.id]
+  for (const layer of [frame, group, a, b]) doc.nodes[layer.id] = layer
+  const current = editor = new Editor(doc)
+  const ids = [b.id, a.id]
+  current.select(ids)
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => root!.render(
+    <PendingEditContext.Provider value={current}><InspectorHarness editor={current} ids={ids} /></PendingEditContext.Provider>,
+  ))
+  const field = (axis: string) => host!.querySelector<HTMLInputElement>('input[aria-label="' + axis + '"]')!
+  const x = field('X')
+  expect(x.value).toBe('210')
+  expect(field('Y').value).toBe('70')
+  const key = async (key: string, metaKey = false) => {
+    await act(async () => { x.dispatchEvent(new KeyboardEvent('keydown', { key, metaKey, bubbles: true, cancelable: true })) })
+  }
+  const positions = () => ids.map(id => current.authoredDocument.nodes[id].transform[4])
+  await act(async () => x.focus())
+  await key('Enter')
+  expect(positions()).toEqual([10, 210])
+  expect(current.canUndo).toBe(false)
+  await act(async () => x.focus())
+  for (let step = 1; step <= 3; step++) {
+    await key('ArrowUp')
+    expect(positions()).toEqual([10 + step, 210 + step])
+  }
+  await key('z', true)
+  expect(positions()).toEqual([12, 212])
+  await act(async () => dispatchEditorCommand(current, 'undo'))
+  expect(positions()).toEqual([11, 211])
+  await key('z', true)
+  expect(positions()).toEqual([10, 210])
+  expect(current.canUndo).toBe(false)
+  await act(async () => dispatchEditorCommand(current, 'redo'))
+  expect(positions()).toEqual([11, 211])
 })

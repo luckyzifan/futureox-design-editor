@@ -21,10 +21,10 @@ export function resetUiModeRuntime(editor: Editor) {
   const state = editor.state
   if (state.commentDraft !== undefined || state.commentSelection !== undefined ||
       state.sketchFadeEdit !== undefined || state.alignmentReference !== undefined ||
-      state.message !== '就绪' || state.messagePresentation !== undefined)
+      state.message || state.messagePresentation !== undefined)
     editor.set({
       commentDraft: undefined, commentSelection: undefined, sketchFadeEdit: undefined,
-      alignmentReference: undefined, message: '就绪', messagePresentation: undefined,
+      alignmentReference: undefined, message: '', messagePresentation: undefined,
     })
 }
 
@@ -33,8 +33,10 @@ export function resetUiModeRuntime(editor: Editor) {
 export function reconcileUiModeTool(editor: Editor, uiMode: UiMode) {
   if (editor.interactionActive) editor.cancel()
   const { tool } = editor.state
-  const fallback = vectorEditFallbackTool(tool, uiMode)
-  if (fallback && editor.state.selection.length === 1 && isVectorEditableNode(editor.state.doc.nodes[editor.state.selection[0]])) {
+  const editable = editor.state.selection.length === 1 && isVectorEditableNode(editor.state.doc.nodes[editor.state.selection[0]])
+  if (editable && tool === 'vector') return
+  const fallback = uiMode === 'figma' && tool === 'cut' ? 'vector' : vectorEditFallbackTool(tool, uiMode)
+  if (fallback && editable) {
     editor.set({ tool: fallback, frameCrop: null })
     return
   }
