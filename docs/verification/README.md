@@ -19,6 +19,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-23 Hug 文本锚点在结果不变时跳过 bidi 分析](LAYOUT_TEXT_ANCHOR_BIDI_SKIP_20261223.zh-CN.md)（`text_anchor_factor` 只在 `start` / `end` 对齐时做 UAX#9，`resize` / `would_resize_noop` 在宽度差为 0 时不再求锚点，布局输出逐位不变；与 `origin/main` 差分 63,196 例、695,156 次比较 0 差异，注入的 5 处缺陷全部被捕获，4 条内核测试命令的失败名单与基线相同；Apple M2 Pro 重载下合成 2,000 个 Hug 文本节点的 `resolve` 最快 1.8–3.8×（400 字符段落 203.5 → 53.8 ms）；未做 Electron 实窗、真实文档或 WASM 运行时验收）
 - [2026-12-22 `fast-rgba8` 行编码器在 Apple M4 上的实测与启用](FAST_RGBA8_M4_20261222.zh-CN.md)（C++ NEON 与 Rust 行编码器 11 个用例输出逐字节相同；高负载下按进程 CPU 时间配对共 22 轮，半透明与带步幅行 Rust 每调用少 23–25% 且 22/22 更低，不透明行约 −2%，`outside` 与 `png` 两个未改动路径略慢约 0.04–0.15 ms 且未定位；桌面构建只为 `aarch64-apple-darwin` 目标传入该特性，`design-color` 带/不带特性各 84 项通过；无空闲机器墙钟数据，无其他机型与其他平台数据）
 - [2026-12-22 通用编辑入口按记录起草](RECORD_DRAFT_PRODUCER_20261222.zh-CN.md)（`produceDocumentDraft` 在已有分页节点表的文档上逐条起草记录、只复制受影响的一页：Apple M4 Node V8 合成夹具上单条记录编辑 5 000 节点 170 µs → 9 µs、108 000 节点 5.3 ms → 5 µs，真实 `Editor.update` 改名 1.5–1.8×；与旧实现差分 8 万余例 0 差异，全量 vitest 失败名单与 main 相同；一条配方里展开复制大量已有记录慢 5–19%；未做 Electron 实窗与真实文档验收）
 - [2026-12-22 第四轮多层优化：CPU 精确滤波、归档/FIG 导入、WASM 导出单次校验、GPU 着色器与前端热路径](ROUND4_CPU_GPU_IMPORT_FRONTEND_20261222.zh-CN.md)（精确区间/通道前缀融合、噪声双通道单遍历与旋转三角缓存、WASM 单次解析校验、FIG 延时索引/零克隆、Sketch 脏页保存、着色器位运算与四采样 helper、前缀 128 位展开、前端 dataset/缓存/校验热路径；定向单测、Naga 编译、渲染契约与仓库契约通过；保留既有失败项，未做真实 GPU/Electron 帧时）
