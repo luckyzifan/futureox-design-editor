@@ -38,6 +38,8 @@ export type CodeExportOptions = Pick<ContextOptions, 'pageId' | 'nodeIds'> & {
    * geometry that HTML renders as inline SVG, so copied CSS still carries the
    * layer's paints. The HTML package never uses both at once. */
   keepBoxPaint?: boolean
+  /** Dev Mode CSS snippets may preserve safe custom-property references. Never enabled for standalone HTML exports. */
+  devColorTokens?: boolean
   /** Explicit canvas region scope (custom region / canvas slice) so HTML
    * handoff captures the page content the region owns instead of the full page. */
   region?: CodeExportRegion
@@ -532,7 +534,16 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
         const bound = scssSession.color(resolved.nodes[nodeId], colorPath, color)
         token = bound !== color ? bound : fillIndex !== undefined && Number.isInteger(fillIndex) ? scssSession.fillColor(resolved.nodes[nodeId], fillIndex, color) ?? color : color
       }
-      return pair(paintOpacityColor(color, paint.opacity), paintOpacityColor(token, paint.opacity, percent))
+      // Only admit a single CSS custom-property reference for developer snippets.
+      // Keep standalone exports, per-paint alpha and arbitrary source strings literal.
+      let devColor = color
+      if (input.devColorTokens && paint.opacity === 1 && colorPath) {
+        const id = resolved.nodes[nodeId]?.bindings?.[colorPath]
+        const variable = id ? resolved.designSystem?.variables[id] : undefined
+        const web = variable?.kind === 'color' ? variable.codeSyntax?.WEB?.trim() : undefined
+        if (web && /^var\(--[A-Za-z_0-9-]+\)$/.test(web)) devColor = web
+      }
+      return pair(paintOpacityColor(devColor, paint.opacity), paintOpacityColor(token, paint.opacity, percent))
     }
     if (paint.kind === 'image') {
       const asset = paint.image && assetsById.get(assetReference(paint.image, nodeId, paint.id, assetIdentities).id)

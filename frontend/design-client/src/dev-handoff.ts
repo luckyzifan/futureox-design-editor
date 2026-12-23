@@ -480,10 +480,10 @@ export function devHandoffCode(document: DesignDocument, pageId: string, nodeIds
   if (syntax === 'css') {
     try {
       const targetDoc = applyAncestorScaleForDevCss(document, nodes.map(node => node.id), parents)
-      let css = exportDesignCode(targetDoc, { pageId, nodeIds: nodes.map(node => node.id), maxNodes: EXPORT_LIMITS.nodes, keepBoxPaint: true }).css
+      let css = exportDesignCode(targetDoc, { pageId, nodeIds: nodes.map(node => node.id), maxNodes: EXPORT_LIMITS.nodes, keepBoxPaint: true, devColorTokens: true }).css
       const cssUnit: DevUnit = unit === 'dp' ? 'px' : unit
       if (cssUnit !== 'px') {
-        css = css.replace(/(-?(?:\d+(?:\.\d+)?|\.\d+))px\b/g, (_match, raw) => formatDevCssLength(Number(raw), cssUnit))
+        css = css.replace(/var\(--[A-Za-z_0-9-]+\)|(-?(?:\d+(?:\.\d+)?|\.\d+))px\b/g, (match, raw) => raw === undefined ? match : formatDevCssLength(Number(raw), cssUnit))
       }
       return { text: css }
     } catch (error) {
