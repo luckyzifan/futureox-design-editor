@@ -559,7 +559,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const [commandPage, setCommandPage] = useState(0)
   const [paramValues, setParamValues] = useState<Record<string, PluginParameterValue>>({})
   const [paramLabels, setParamLabels] = useState<Record<string, string>>({})
-  const [paramChoices, setParamChoices] = useState<{key: string; items: Array<{name: string; data: PluginParameterValue}>; error: string | null} | null>(null)
+  const [paramChoices, setParamChoices] = useState<{key: string; items: Array<{name: string; data: PluginParameterValue; icon?: string}>; error: string | null} | null>(null)
   const discovery = useRef<Promise<Awaited<ReturnType<typeof openPluginParameterDiscovery>> | null> | null>(null)
   const discoveryCleanup = useRef<(() => void) | null>(null)
   const discoverySequence = useRef(0)
@@ -2549,14 +2549,14 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               <div>
                 {paramChoices.error && <small role="status">{paramChoices.error}</small>}
                 {paramChoices.items.length > 0 && <ul role="listbox" aria-label={paramChoices.key} className="plugin-local-list">
-                  {paramChoices.items.map(({ name, data }, index) => (
+                  {paramChoices.items.map(({ name, data, icon }, index) => (
                     <li key={index}>
                       <button type="button" role="option" aria-selected={false} onClick={() => {
                         ++discoverySequence.current
                         setParamValues(prev => ({ ...prev, [paramChoices.key]: data }))
                         setParamLabels(prev => ({ ...prev, [paramChoices.key]: name }))
                         setParamChoices(null)
-                      }}>{name}</button>
+                      }}>{icon && <img src={icon} alt="" width={24} height={24} aria-hidden="true" />}{name}</button>
                     </li>
                   ))}
                 </ul>}

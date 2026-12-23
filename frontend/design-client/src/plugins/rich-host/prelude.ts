@@ -1,4 +1,5 @@
 import { TEXT_REVIEW_UNAVAILABLE } from './errors'
+import { PLUGIN_LIMITS } from './limits'
 import { GUEST_CONSOLE_FORMAT } from './guest-console-format'
 import { GUEST_NUMERIC_COLLATION } from './guest-numeric-collation'
 
@@ -2554,8 +2555,13 @@ globalThis.__deliverPluginParameterInput = function (key, query, parameters) {
   const result = {
     setSuggestions: function (items) {
       if (Array.isArray(items)) {
+        let iconBudget = 32768
         out.suggestions = items.slice(0, 50).map(function (item) {
-          return typeof item === 'string' ? { name: item, data: item } : { name: String(item && item.name || ''), data: item && 'data' in item ? item.data : String(item && item.name || '') }
+          if (typeof item === 'string') return { name: item, data: item }
+          const suggestion = { name: String(item && item.name || ''), data: item && 'data' in item ? item.data : String(item && item.name || '') }
+          const icon = item && item.icon
+          if (typeof icon === 'string' && icon.length <= 4096 && icon.length <= iconBudget) { suggestion.icon = icon; iconBudget -= icon.length }
+          return suggestion
         })
       }
     },
@@ -2573,10 +2579,14 @@ globalThis.__deliverPluginParameterInput = function (key, query, parameters) {
     const ret = entry.callback(event)
     if (ret && typeof ret.then === 'function') pending.push(ret)
   }
-  if (!pending.length) return JSON.stringify(out)
-  return Promise.all(pending).then(function () {
+  function finishSuggestions() {
+    const text = JSON.stringify(out)
+    if (text.length <= ${PLUGIN_LIMITS.payloadBytes}) return text
+    out.suggestions.forEach(function (item) { delete item.icon })
     return JSON.stringify(out)
-  }, function (error) {
+  }
+  if (!pending.length) return finishSuggestions()
+  return Promise.all(pending).then(finishSuggestions, function (error) {
     out.suggestions = []
     throw error
   })
