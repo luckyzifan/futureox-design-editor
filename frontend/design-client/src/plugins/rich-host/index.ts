@@ -13,6 +13,7 @@ export {
   planSketchScriptCaseRepair, resolveSketchScriptPaths, SketchScriptCaseRepairRequiredError,
   type SketchCaseRepairOptions, type SketchScriptCaseAmbiguity, type SketchScriptCaseDiagnosis, type SketchScriptCaseRepair,
 } from './sketch-script-case-repair'
+export { createAdaptedSketchPageNumbersBundle } from './sketch-page-numbers-adapted'
 export { createAdaptedSketchSelectSimilarBundle } from './sketch-select-similar-adapted'
 export { createSketchSelectionListener, type SketchSelectionListener, type SketchSelectionListenerOptions, type SketchSelectionListenerStopReason } from './sketch-selection-listener'
 export type { PluginCodegenOutput, PluginCodegenSection, PluginPromptFormField, PluginPromptRequest, PluginPromptResult } from './session'
