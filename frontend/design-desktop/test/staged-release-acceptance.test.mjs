@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,6 +8,7 @@ import { hashReadonlyFile } from '../scripts/release-package-resources.mjs'
 import {
   locateStagedArtifacts,
   runStagedReleaseAcceptance,
+  runStagedReleaseAcceptanceCli,
   verifySourceFixturesImmutable,
 } from '../../../scripts/verify-staged-release-acceptance.mjs'
 
@@ -75,6 +76,79 @@ test('staged desktop release workflow binds artifact SHA-256 hashes, completes o
     assert.equal(file.sha256Before, file.sha256After)
     assert.match(file.sha256Before, HEX64)
   }
+})
+
+test('documented --bundle-dir and --electron-dist paths are resolved without falling back to checkout defaults', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-staged-explicit-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const sourceRoot = path.join(root, 'source')
+  const bundleDir = path.join(root, 'bundle')
+  const electronDist = path.join(root, 'electron-dist')
+  const exe = process.platform === 'win32' ? '.exe' : ''
+  const sidecar = path.join(bundleDir, `sidecar/futureox-design-desktop-backend${exe}`)
+  const wasm = path.join(bundleDir, 'renderer/kernel/design_kernel_bg.wasm')
+  const kernelJs = path.join(sourceRoot, 'frontend/design-client/src/generated/design-kernel/design_kernel.js')
+  const decoySidecar = path.join(sourceRoot, `frontend/design-desktop/dist/sidecar/futureox-design-desktop-backend${exe}`)
+  const electronBinary = process.platform === 'darwin'
+    ? path.join(electronDist, 'Electron.app/Contents/MacOS/Electron')
+    : process.platform === 'win32'
+      ? path.join(electronDist, 'electron.exe')
+      : path.join(electronDist, 'electron')
+  for (const directory of [
+    path.dirname(sidecar),
+    path.dirname(wasm),
+    path.dirname(kernelJs),
+    path.dirname(decoySidecar),
+    path.dirname(electronBinary),
+  ]) await mkdir(directory, { recursive: true })
+  await writeFile(sidecar, 'explicit-bundle-sidecar')
+  await writeFile(wasm, 'explicit-bundle-wasm')
+  await writeFile(kernelJs, 'export const kernel = true\n')
+  await writeFile(decoySidecar, 'checkout-default-decoy')
+  await writeFile(electronBinary, 'explicit-electron-binary')
+
+  const located = locateStagedArtifacts({
+    root: sourceRoot,
+    bundleDir,
+    electronDist,
+    sidecarPath: '',
+    platform: process.platform,
+  })
+  assert.equal(located.sidecarBinary, sidecar)
+  assert.equal(located.kernelWasm, wasm)
+  assert.equal(located.kernelJs, kernelJs)
+  assert.equal(located.electronExecutable, electronBinary)
+  assert.equal(located.electronKind, 'unpacked_electron_runtime')
+
+  const missingBundle = await runStagedReleaseAcceptance({
+    root: sourceRoot,
+    bundleDir: path.join(root, 'missing-bundle'),
+    electronDist,
+    sidecarPath: '',
+    requireArtifacts: false,
+  })
+  assert.equal(missingBundle.status, 'skipped_missing_artifacts')
+  assert.ok(missingBundle.missing.some(item => item.startsWith('sidecarBinary ')))
+  assert.ok(missingBundle.missing.some(item => item.startsWith('kernelWasm ')))
+  assert.equal(missingBundle.releaseAcceptance, 'not_closed')
+
+  const missingElectronDist = path.join(root, 'missing-electron-dist')
+  assert.throws(
+    () => locateStagedArtifacts({ root: sourceRoot, bundleDir, electronDist: missingElectronDist, sidecarPath: '' }),
+    /Explicit Electron distribution directory does not exist/,
+  )
+  await assert.rejects(
+    runStagedReleaseAcceptanceCli([`--bundle-dir=${bundleDir}`, `--electron-dist=${missingElectronDist}`]),
+    /Explicit Electron distribution directory does not exist/,
+  )
+  await assert.rejects(
+    runStagedReleaseAcceptanceCli(['--bundle-dir=']),
+    /Missing path for --bundle-dir/,
+  )
+  await assert.rejects(
+    runStagedReleaseAcceptanceCli(['--electron-dist=']),
+    /Missing path for --electron-dist/,
+  )
 })
 
 test('staged release acceptance fails closed on missing required artifacts and detects any source fixture or directory mutation', async t => {
