@@ -587,7 +587,15 @@ pub(super) fn export_source_paint(
         "linear" | "radial" | "angular" | "diamond" => {
             // Sketch stores gradient anchors as "{x, y}" point strings.
             let radial_matrix = paint.transform.unwrap_or_default();
-            let (from, to) = if paint.kind == "radial" {
+            let principal = if paint.kind == "radial" {
+                super::sketch_gradient_export::radial_principal_axes(radial_matrix.0, size)
+            } else {
+                None
+            };
+
+            let (from, to) = if let Some((from, to, _)) = principal {
+                (from, to)
+            } else if paint.kind == "radial" {
                 let center = radial_matrix.point(crate::math::Point::new(0.5, 0.5));
                 let edge = radial_matrix.point(crate::math::Point::new(1., 0.5));
                 ([center.x, center.y], [edge.x, edge.y])
@@ -605,7 +613,9 @@ pub(super) fn export_source_paint(
             };
             let from = format!("{{{}, {}}}", from[0], from[1]);
             let to = format!("{{{}, {}}}", to[0], to[1]);
-            let ellipse_length = if paint.kind == "radial" {
+            let ellipse_length = if let Some((_, _, ratio)) = principal {
+                ratio
+            } else if paint.kind == "radial" {
                 let primary = crate::math::Point::new(
                     radial_matrix.0[0] * size[0],
                     radial_matrix.0[1] * size[1],

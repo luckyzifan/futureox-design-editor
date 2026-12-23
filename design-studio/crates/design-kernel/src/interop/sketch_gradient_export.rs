@@ -2,6 +2,49 @@ use super::sketch_styles::{SKETCH_FADE, restore_fade};
 use crate::scene::Paint;
 use serde_json::{Value, json};
 
+/// Convert a non-orthogonal radial UV transform to equivalent principal axes
+/// in physical layer coordinates. A radial sampler depends on A Aᵀ, so the
+/// right singular rotation is irrelevant; preserve the original center.
+/// Already-orthogonal or degenerate transforms keep the existing export path.
+pub(super) fn radial_principal_axes(
+    matrix: [f64; 6],
+    size: [f64; 2],
+) -> Option<([f64; 2], [f64; 2], f64)> {
+    let [a, b, c, d, tx, ty] = matrix;
+    let [w, h] = size;
+    if !matrix.iter().chain(size.iter()).all(|v| v.is_finite()) || w <= 0. || h <= 0. {
+        return None;
+    }
+    let (x, y, z, t) = (a * w, b * h, c * w, d * h);
+    let scale = x.abs().max(y.abs()).max(z.abs()).max(t.abs());
+    if !scale.is_finite() || scale == 0. {
+        return None;
+    }
+    let (x, y, z, t) = (x / scale, y / scale, z / scale, t / scale);
+    let first = x.hypot(y);
+    let second = z.hypot(t);
+    if first == 0. || second == 0. || (x * z + y * t).abs() <= 1e-12 * first * second {
+        return None;
+    }
+    let xx = x * x + z * z;
+    let yy = y * y + t * t;
+    let xy = x * y + z * t;
+    let major_squared = (xx + yy + (xx - yy).hypot(2. * xy)) * 0.5;
+    let ratio = (x * t - y * z).abs() / major_squared;
+    if !ratio.is_finite() || ratio <= 1e-12 {
+        return None;
+    }
+    let angle = 0.5 * (2. * xy).atan2(xx - yy);
+    let (sin, cos) = angle.sin_cos();
+    let radius = 0.5 * scale * major_squared.sqrt();
+    let center = [tx + (a + c) * 0.5, ty + (b + d) * 0.5];
+    let edge = [center[0] + radius * cos / w, center[1] + radius * sin / h];
+    if !center.iter().chain(edge.iter()).all(|v| v.is_finite()) {
+        return None;
+    }
+    Some((center, edge, ratio))
+}
+
 fn color_space_css_name(space: crate::color::ColorSpace) -> Option<&'static str> {
     match space {
         crate::color::ColorSpace::Srgb => Some("srgb"),
@@ -196,5 +239,44 @@ pub(super) fn apply_shared_style_fade(
         model.write(context);
     } else {
         restore_fade(context, fade);
+    }
+}
+
+#[cfg(test)]
+mod radial_principal_tests {
+    use super::radial_principal_axes;
+    fn distance(m: [f64;6], x:f64, y:f64) -> f64 {
+        let [a,b,c,d,tx,ty] = m;
+        let det=a*d-b*c;
+        let (p,q)=(x-tx,y-ty);
+        ((d*p-c*q)/det-0.5).hypot((-b*p+a*q)/det-0.5)
+    }
+    #[test]
+    fn radial_equal_distance() {
+        let mut seed=19273u32;
+        let mut random=||{seed=seed.wrapping_mul(1664525).wrapping_add(1013904223); f64::from(seed)/4294967296.};
+        let mut count=0;
+        let mut max=0.0f64;
+        while count<1000 {
+            let (a,b,c,d)=(random()*6.-3.,random()*6.-3.,random()*6.-3.,random()*6.-3.);
+            if (a*d-b*c).abs()<0.02 {continue;}
+            let m=[a,b,c,d,random(),random()];
+            let (w,h)=(5.+1000.*random(),5.+1000.*random());
+            let Some((center,edge,ratio))=radial_principal_axes(m,[w,h]) else {continue;};
+            let (ax,ay)=(2.*(edge[0]-center[0]),2.*(edge[1]-center[1]));
+            let (bx,by)=(-ay*h/w*ratio,ax*w/h*ratio);
+            let candidate=[ax,ay,bx,by,center[0]-(ax+bx)*0.5,center[1]-(ay+by)*0.5];
+            for _ in 0..20 {let (x,y)=(random(),random());max=max.max((distance(m,x,y)-distance(candidate,x,y)).abs());}
+            count+=1;
+        }
+        println!("RUST_PRINCIPAL_MATRIX count={count} max={max}");
+        assert!(max<1e-8);
+    }
+    #[test]
+    fn orthogonal_and_degenerate_keep_existing_path(){
+        assert!(radial_principal_axes([1.,0.,0.,2.,0.,0.],[100.,100.]).is_none());
+        assert!(radial_principal_axes([0.,0.,0.,0.,0.,0.],[100.,100.]).is_none());
+        assert!(radial_principal_axes([1.,1.,1.,1.,0.,0.],[100.,100.]).is_none());
+        assert!(radial_principal_axes([1.,0.,1.,1.,0.,0.],[0.,100.]).is_none());
     }
 }
