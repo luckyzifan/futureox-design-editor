@@ -29,6 +29,9 @@ mod fig_sketch_converter_path;
 #[path = "fig_sketch_outline_pixels_3647.rs"]
 mod fig_sketch_outline_pixels_3647;
 
+#[path = "fig_sketch_section_edge_pixels_5640.rs"]
+mod fig_sketch_section_edge_pixels_5640;
+
 #[path = "fig_visual_semantics.rs"]
 mod fig_visual_semantics;
 
