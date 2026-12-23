@@ -937,11 +937,14 @@ export function setNodeVariableMode(
 /** Effective modes for a layer, including document, page, component template,
  * local and replacing instance-root selections. Used by UI operations that
  * need to write the variable cell currently visible on the canvas. */
-export function effectiveVariableModesForNode(doc: DesignDocument, nodeId: string): Record<string, string> {
+export function effectiveVariableModesForNode(doc: DesignDocument, nodeId: string, parentIndex?: ReadonlyMap<string, string>): Record<string, string> {
   const system = doc.designSystem
   const modes: Record<string, string> = { ...(system?.activeModes || {}) }
-  const parents = new Map<string, string>()
-  for (const node of Object.values(doc.nodes)) for (const child of node.children) parents.set(child, node.id)
+  const parents = parentIndex ?? (() => {
+    const index = new Map<string, string>()
+    for (const node of Object.values(doc.nodes)) for (const child of node.children) index.set(child, node.id)
+    return index
+  })()
   const chain: DesignNode[] = []
   const seen = new Set<string>()
   let current: string | undefined = nodeId

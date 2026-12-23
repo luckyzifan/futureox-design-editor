@@ -1,4 +1,4 @@
-import { EXPORT_LIMITS, exportDesignCode } from './automation/export'
+import { EXPORT_LIMITS, exportDevCssCode as exportDesignCode } from './automation/export'
 import type { DesignDocument, DesignNode } from './model'
 import { allParents, type ParentMap } from './geometry'
 import { propertyUnits } from './property-units'
@@ -483,7 +483,7 @@ export function devHandoffCode(document: DesignDocument, pageId: string, nodeIds
       let css = exportDesignCode(targetDoc, { pageId, nodeIds: nodes.map(node => node.id), maxNodes: EXPORT_LIMITS.nodes, keepBoxPaint: true }).css
       const cssUnit: DevUnit = unit === 'dp' ? 'px' : unit
       if (cssUnit !== 'px') {
-        css = css.replace(/(-?(?:\d+(?:\.\d+)?|\.\d+))px\b/g, (_match, raw) => formatDevCssLength(Number(raw), cssUnit))
+        css = css.replace(/var\(--[A-Za-z_0-9-]+\)|(-?(?:\d+(?:\.\d+)?|\.\d+))px\b/g, (match, raw) => raw === undefined ? match : formatDevCssLength(Number(raw), cssUnit))
       }
       return { text: css }
     } catch (error) {

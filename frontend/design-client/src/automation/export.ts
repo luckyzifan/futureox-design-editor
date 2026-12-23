@@ -12,7 +12,7 @@ import { svgSource } from '../export'
 import { appendDocument } from '../append-document'
 import { validateDocument } from '../model'
 import { kernelLayout, kernelExportLayout, kernelExportPlan, kernelSvgPaths, prepareDocumentForEditing } from '../kernel/picking'
-import { apply, bounds as pointBounds, boxPoints, intersectBounds, multiply, scene, shapeD, unionBounds } from '../geometry'
+import { allParents, apply, bounds as pointBounds, boxPoints, intersectBounds, multiply, scene, shapeD, unionBounds } from '../geometry'
 import { figmaSliceIncludesPageBackground, sliceExportTarget } from '../export-metadata'
 import { stackOrder } from '../layer-order'
 import { defaultTextStyle, type Bounds, type DesignDocument, type DesignNode, type Effect, type GridTrack, type Matrix, type Paint, type TextCase, type TextRun, type TextStyle } from '../model'
@@ -23,6 +23,7 @@ import {
 } from './context'
 import { individualStrokeWeights } from '../stroke-profile'
 import { createScssColorSession } from './scss-export'
+import { effectiveVariableModesForNode, variableValue } from '../design-system'
 import { cssLinearGradient, cssRadialGradient } from './css-gradient'
 import { base64ToBytes, bytesToBase64, utf8ByteLength } from '../shared/encoding'
 import { svgColorWithAlphaParser } from '../svg-color'
@@ -34,6 +35,8 @@ export type CodeExportOptions = Pick<ContextOptions, 'pageId' | 'nodeIds'> & {
    * origin so a component authored off-origin stays inside the viewport.
    * Automation callers keep the authored parent coordinates by default. */
   localOrigin?: boolean
+  /** Dev CSS may retain bound dimension custom-property references. */
+  devLengthTokens?: boolean
   /** CSS-only consumers (Dev Mode) keep the box declaration fallback for
    * geometry that HTML renders as inline SVG, so copied CSS still carries the
    * layer's paints. The HTML package never uses both at once. */
@@ -173,6 +176,11 @@ function codeOptions(params: Record<string, unknown>, pageId?: string): CodeExpo
  * approximation has an explicit fidelity warning instead of a silent fallback. */
 export function exportDesignCode(document: DesignDocument, input: CodeExportOptions = {}) {
   return generateDesignCode(document, input)
+}
+
+/** Developer snippets preserve numeric binding syntax; standalone export remains literal. */
+export function exportDevCssCode(document: DesignDocument, input: CodeExportOptions = {}) {
+  return exportDesignCode(document, { ...input, devLengthTokens: input.syntax !== 'scss' })
 }
 
 type SliceExportScope = {
@@ -886,6 +894,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   const fallbackFillMarkup = new Map<string, string>()
   const shapeMarkup = new Map<string, string>()
   const flowIds = new Set<string>()
+  const devLengthParents = input.devLengthTokens ? allParents(resolved) : undefined
   for (const [index, { node, parentId }] of entries.entries()) {
     const n = node, selector = nodeIdMap[n.id].selector, declarations: string[] = [], scssDeclarations: string[] = []
     const decl = (...css: string[]) => { declarations.push(...css); if (scssSession) scssDeclarations.push(...css) }
@@ -899,6 +908,25 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       !(parentId && slicePrunedParents.has(parentId))
     if (flow) flowIds.add(n.id)
     const parentWrapsInReverse = parent?.layout?.wrap && reversesFlex(parent.layout)
+    let devLengthModes: Record<string, string> | undefined
+    const devLength = (path: string, value: number) => {
+      const system = resolved.designSystem
+      if (devLengthParents && system) {
+        const id = n.bindings?.[path]
+        const variable = id ? system.variables[id] : undefined
+        const web = variable?.kind === 'number' ? variable.codeSyntax?.WEB?.trim() : undefined
+        if (id && web && /^var\(--[A-Za-z_0-9-]+\)$/.test(web)) {
+          try {
+            devLengthModes ??= effectiveVariableModesForNode(resolved, n.id, devLengthParents)
+            const raw = variableValue(system, id, devLengthModes)
+            // Layout can clamp or change dimensions. Only emit a reference
+            // when its resolved value agrees with the actual CSS length.
+            if (typeof raw === 'number' && Number.isFinite(raw) && number(raw) === number(value)) return web
+          } catch { /* An unresolved variable retains the resolved literal. */ }
+        }
+      }
+      return px(value)
+    }
     const lengthToken = (path: string, value: number, unit: 'px' | 'none') => {
       const cssValue = unit === 'px' ? px(value) : number(value)
       return scssSession ? scssSession.number(n, path, value, unit, cssValue) : cssValue
@@ -912,10 +940,10 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     const semanticHeightFillGrid = !n.bindings?.height && gridFlow && n.sizing?.height === 'fill'
     if (semanticWidthHug) decl('width:fit-content')
     else if (semanticWidthFillCross || semanticWidthFillGrid) decl('width:100%')
-    else declPair(`width:${px(n.width)}`, `width:${lengthToken('width', n.width, 'px')}`)
+    else declPair(`width:${devLength('width', n.width)}`, `width:${lengthToken('width', n.width, 'px')}`)
     if (semanticHeightHug) decl('height:fit-content')
     else if (semanticHeightFillCross || semanticHeightFillGrid) decl('height:100%')
-    else declPair(`height:${px(n.height)}`, `height:${lengthToken('height', n.height, 'px')}`)
+    else declPair(`height:${devLength('height', n.height)}`, `height:${lengthToken('height', n.height, 'px')}`)
     if (n.sizing) {
       // 1e7 is the no-limit sentinel; only authored bounds become declarations.
       if (n.sizing.minWidth > 0.01) declPair(`min-width:${px(n.sizing.minWidth)}`, `min-width:${lengthToken('sizing.minWidth', n.sizing.minWidth, 'px')}`)
@@ -1205,8 +1233,8 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       // CSS gap cannot be negative; clamp so the whole declaration stays valid.
       const mainGap = Math.max(0, mainValue), crossGap = Math.max(0, crossValue)
       if (n.visible) decl(`display:${l.mode === 'grid' ? 'grid' : 'flex'}`)
-      declPair(`padding:${l.padding.map(px).join(' ')}`, `padding:${l.padding.map((value, index) => lengthToken(`layout.padding.${index}`, value, 'px')).join(' ')}`)
-      declPair(`gap:${px(mainGap)} ${px(crossGap)}`, `gap:${mainValue < 0 ? px(0) : lengthToken(mainPath, mainValue, 'px')} ${crossValue < 0 ? px(0) : lengthToken(crossPath, crossValue, 'px')}`)
+      declPair(`padding:${l.padding.map((value, index) => devLength(`layout.padding.${index}`, value)).join(' ')}`, `padding:${l.padding.map((value, index) => lengthToken(`layout.padding.${index}`, value, 'px')).join(' ')}`)
+      declPair(`gap:${mainValue < 0 ? px(0) : devLength(mainPath, mainGap)} ${crossValue < 0 ? px(0) : devLength(crossPath, crossGap)}`, `gap:${mainValue < 0 ? px(0) : lengthToken(mainPath, mainValue, 'px')} ${crossValue < 0 ? px(0) : lengthToken(crossPath, crossValue, 'px')}`)
       let justify = align[l.justify]
       if (reverse && !l.wrap) {
         // Rust reverses item order and keeps the original main-axis origin.
