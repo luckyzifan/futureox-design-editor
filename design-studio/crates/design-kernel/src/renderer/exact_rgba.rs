@@ -1,4 +1,4 @@
-use super::*;
+use super::{Engine, ExactViewportKey, RenderOptions, Stats, TiledAssembly, display_pressure};
 
 impl Engine {
     /// Byte display. An integer analytic camera used to rebuild world tiles

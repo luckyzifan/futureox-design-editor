@@ -8,20 +8,18 @@ function projectPoint(m: Matrix, x: number, y: number): Point {
   return { x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] }
 }
 function projectRect(m: Matrix, x: number, y: number, width: number, height: number) {
-  const points = [
-    projectPoint(m, x, y),
-    projectPoint(m, x + width, y),
-    projectPoint(m, x + width, y + height),
-    projectPoint(m, x, y + height),
-  ]
-  const left = Math.min(points[0]!.x, points[1]!.x, points[2]!.x, points[3]!.x)
-  const top = Math.min(points[0]!.y, points[1]!.y, points[2]!.y, points[3]!.y)
+  const p0 = projectPoint(m, x, y)
+  const p1 = projectPoint(m, x + width, y)
+  const p2 = projectPoint(m, x + width, y + height)
+  const p3 = projectPoint(m, x, y + height)
+  const left = Math.min(p0.x, p1.x, p2.x, p3.x)
+  const top = Math.min(p0.y, p1.y, p2.y, p3.y)
   return {
-    points,
+    points: [p0, p1, p2, p3],
     x: left,
     y: top,
-    width: Math.max(points[0]!.x, points[1]!.x, points[2]!.x, points[3]!.x) - left,
-    height: Math.max(points[0]!.y, points[1]!.y, points[2]!.y, points[3]!.y) - top,
+    width: Math.max(p0.x, p1.x, p2.x, p3.x) - left,
+    height: Math.max(p0.y, p1.y, p2.y, p3.y) - top,
   }
 }
 export type GridAxisSpans = {

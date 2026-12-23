@@ -803,20 +803,11 @@ impl<'a> Importer<'a> {
                     Some(3) => p.fit = "contain".into(),
                     Some(0) => {
                         let scale = self.pattern_tile_scale(part).unwrap_or(1.);
-                        let (size, tile_scale) = self
-                            .pattern_base_size(part)
-                            .map(|base| (base, scale))
-                            .unwrap_or(([0., 0.], 1.));
+                        let (size, tile_scale) = self.pattern_base_size(part).map(|b| (b, scale)).unwrap_or(([0., 0.], 1.));
                         p.tile = Some(crate::pattern_fill::PatternTile {
-                            mode: crate::pattern_fill::GRID.into(),
-                            size,
-                            offset: [0., 0.],
-                            alignment: [
-                                crate::pattern_fill::ALIGN_START.into(),
-                                crate::pattern_fill::ALIGN_START.into(),
-                            ],
-                            scale: tile_scale,
-                            ..crate::pattern_fill::PatternTile::native()
+                            mode: crate::pattern_fill::GRID.into(), size, offset: [0., 0.],
+                            alignment: [crate::pattern_fill::ALIGN_START.into(), crate::pattern_fill::ALIGN_START.into()],
+                            scale: tile_scale, ..crate::pattern_fill::PatternTile::native()
                         })
                     }
                     // 1 (Fill) is the kernel image-paint default (cover)

@@ -14,36 +14,16 @@ pub type SketchImageLinks = BTreeMap<String, (String, [u32; 2])>;
 /// Authored `patternTileScale` for an imported tile fill. Modeled whole-pixel
 /// cells (`{scale, size}`) only replay their source scale while the fill still
 /// carries that imported cell; an edited cell keeps the derived scale.
-fn pattern_scale_splice(
-    entry: &Value,
-    paint: Option<&Paint>,
-    images: &ExportedImages,
-) -> Option<Value> {
-    let Some(record) = entry.as_object() else {
-        return Some(entry.clone());
-    };
+fn pattern_scale_splice(entry: &Value, paint: Option<&Paint>, images: &ExportedImages) -> Option<Value> {
+    let Some(record) = entry.as_object() else { return Some(entry.clone()); };
     let size = record.get("size")?.as_array()?;
     let cell = [size.first()?.as_f64()?, size.get(1)?.as_f64()?];
-    let paint = paint?;
-    let tile = paint.tile.as_ref()?;
-    // A replacement image or edited base/scale can retain the old cell while
-    // changing the modeled tile. Replay only a scale that still produces that
-    // exact cell from the current modeled tile.
-    let scale = record.get("scale")?;
-    let factor = scale.as_f64()?;
-    let extent = images.image_extent(paint.image.as_deref()?)?;
-    if !(factor.is_finite() && factor > 0. && extent.map(|v| (v * factor).ceil()) == cell) {
-        return None;
-    }
+    let (paint, scale) = (paint?, record.get("scale")?);
+    let (tile, factor, extent) = (paint.tile.as_ref()?, scale.as_f64()?, images.image_extent(paint.image.as_deref()?)?);
+    if !(factor.is_finite() && factor > 0. && extent.map(|v| (v * factor).ceil()) == cell) { return None; }
     if let Some(base) = record.get("base").and_then(Value::as_array) {
         let base = [base.first()?.as_f64()?, base.get(1)?.as_f64()?];
-        if tile.size != base {
-            return None;
-        }
-        if (tile.scale - factor).abs() > factor.abs().max(1.) * 1e-12 {
-            return None;
-        }
-        return Some(scale.clone());
+        return (tile.size == base && (tile.scale - factor).abs() <= factor.abs().max(1.) * 1e-12).then(|| scale.clone());
     }
     (tile.size == cell).then(|| scale.clone())
 }
