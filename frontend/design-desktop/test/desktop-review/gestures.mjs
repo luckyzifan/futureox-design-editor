@@ -81,22 +81,24 @@ async function observePoseReceipts(page) {
     // A moved native pose carries the input receipt of the matching request.
     // Retain only small transforms for the active gesture, never document data.
     const inputKey = input => input?.sequence > 0 ? JSON.stringify([input.owner ?? null, input.sequence]) : null
-    const descriptor = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage')
-    if (!descriptor?.set || !descriptor.configurable) throw Error('NATIVE_POSE_OBSERVER_UNAVAILABLE')
-    Object.defineProperty(Worker.prototype, 'onmessage', {
-      ...descriptor,
-      set(handler) {
-        descriptor.set.call(this, typeof handler === 'function' ? function (event) {
-          const trace = window.desktopReviewGesture
-          const key = inputKey(event.data?.presentation?.input)
-          const pose = key && trace?.requests.get(key)
-          if (pose && trace.releaseAt === null) trace.acceptPose(pose)
-          return handler.call(this, event)
-        } : handler)
-      },
-    })
+    // The application may have brought up its worker before the first import.
+    // Subscribe at the first send so previously installed onmessage handlers
+    // and newly created workers are observed in exactly the same way.
+    const watched = new WeakSet()
+    function receive(event) {
+      const trace = window.desktopReviewGesture
+      const frame = event.data?.presentation
+      if (trace?.releaseAt !== null || !frame || frame.coverageDeferred || frame.error) return
+      const key = inputKey(frame.input)
+      const pose = key && trace.requests.get(key)
+      if (pose && frame.presented) trace.acceptPose(pose)
+    }
     const send = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (message, ...options) {
+      if (!watched.has(this)) {
+        watched.add(this)
+        this.addEventListener('message', receive)
+      }
       const trace = window.desktopReviewGesture
       if (trace?.releaseAt === null && message?.command === 'interaction-pose') {
         const transforms = Object.values(message.transforms ?? {})
@@ -149,8 +151,15 @@ async function observeGestures(canvas) {
       trace.selected = selection()?.id
       trace.original = JSON.stringify(selection()?.transform)
     }
-    element.addEventListener('pointerdown', restore, true)
-    element.addEventListener('pointerup', () => {
+    // A captured pointer can finish over a different surface. Match at the
+    // window in capture phase, before a canvas handler can consume pointerup.
+    window.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || !event.composedPath().includes(element)) return
+      trace.pointerId = event.pointerId
+      restore()
+    }, true)
+    window.addEventListener('pointerup', event => {
+      if (trace.releaseAt !== null || trace.pointerId !== event.pointerId) return
       trace.releaseAt = performance.now()
       trace.releaseVersion = editor.state.version
     }, true)
@@ -195,7 +204,10 @@ async function observeGestures(canvas) {
 const picked = page => page.evaluate(() => window.desktopReviewGesture.selection())
 const timing = page => page.evaluate(() => {
   const { release, undo, outlineUndo, poses, firstMove, undoAt, releaseAt, downAt } = window.desktopReviewGesture
-  return { release, undo, outlineUndo, movingFrames: poses.length, firstMove, heldMs: releaseAt - downAt,
+  if (!Number.isFinite(downAt) || !Number.isFinite(releaseAt) || releaseAt < downAt)
+    throw Error('GESTURE_RELEASE_NOT_OBSERVED')
+  return { release, undo, outlineUndo, poseRequests: window.desktopReviewGesture.requests.size,
+    movingFrames: poses.length, firstMove, heldMs: releaseAt - downAt,
     undoDelay: undoAt === null ? null : undoAt - releaseAt }
 })
 const undoKey = process.platform === 'darwin' ? 'Meta+z' : 'Control+z'
@@ -333,8 +345,10 @@ export async function cold111(window, fixture, reverse) {
   await canvas.focus()
   await page.keyboard.press('Shift+2')
   await zoomTo(page, 50)
+  // The zoom field can retain keyboard focus until the next layout tick.
+  await canvas.focus()
   await page.keyboard.press('Escape')
-  assert.equal(await picked(page), undefined, 'COLD_SELECTION_ALREADY_WARM')
+  await expect.poll(() => picked(page), { message: 'COLD_SELECTION_ALREADY_WARM' }).toBeUndefined()
   const started = performance.now()
   await zoomTo(page, 200)
   const zoomMs = performance.now() - started

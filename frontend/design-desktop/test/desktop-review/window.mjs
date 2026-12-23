@@ -43,11 +43,11 @@ export async function finishReviewWindow(lifecycle, close, priorError) {
   if (lifecycle.renderer === 'CRASH_DURING_CLEANUP') throw new Error('RENDERER_CRASH_DURING_CLEANUP')
 }
 
-export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024 }, run, lifecycle = {}) {
+export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024, closeUnsavedDraft = false }, run, lifecycle = {}) {
   const scratch = await createTestScratch('desktop-review-')
   const { _electron, expect } = build.playwright
   const profile = path.join(scratch.root, 'profile')
-  let app, child, priorError
+  let app, child, priorError, reviewPage
   lifecycle.renderer = 'NOT_STARTED'
   let timer
   let rejectInterrupted
@@ -79,6 +79,7 @@ export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024 }, r
     })
     const execute = async () => {
       const page = await app.firstWindow({ timeout: 12_000 })
+      reviewPage = page
       lifecycle.renderer = 'NO_EXIT_OBSERVED'
       page.once('crash', () => {
         if (lifecycle.cleanup) {
@@ -145,7 +146,21 @@ export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024 }, r
     process.off('SIGTERM', interrupt)
     // Use the shared graceful close deadline. The host still owns its save
     // handshake and the helper still reaps the process tree on timeout.
-    await finishReviewWindow(lifecycle, () => closeTestElectron(scratch, app, child), priorError)
+    await finishReviewWindow(lifecycle, async () => {
+      // The large-file cases first create a new document in their temporary
+      // profile. Only its own unsaved-changes dialog can receive this response.
+      const discard = closeUnsavedDraft && reviewPage && !reviewPage.isClosed()
+        ? reviewPage.locator('[data-desktop-dialog] [aria-labelledby="desktop-unsaved-title"]')
+          .getByRole('button', { name: /^(不保存|Don[’']t save)$/i })
+        : undefined
+      const closing = closeTestElectron(scratch, app, child)
+      const answer = discard?.click({ timeout: 15_000 }).catch(error => {
+        if (!reviewPage.isClosed() && !priorError) throw error
+      })
+      const [closed, answered] = await Promise.allSettled([closing, answer])
+      if (closed.status === 'rejected') throw closed.reason
+      if (answered.status === 'rejected') throw answered.reason
+    }, priorError)
   }
 }
 
