@@ -771,6 +771,8 @@ struct HeadsCache {
     snapshot: Option<Arc<HeadsSnapshot>>,
     #[cfg(test)]
     work: ObserveWork,
+    #[cfg(test)]
+    test_retained_limit: Option<usize>,
 }
 struct HeadsSnapshot {
     entries: Vec<Entry>,
@@ -1534,6 +1536,8 @@ impl WorkspaceStore {
         let response = (hash != view_hash).then(|| documents["documents"].take());
         let retained_bytes = HeadsSnapshot::retained_bytes(&entries, &hash);
         let heads_limit = heads_cache_limit_bytes();
+        #[cfg(test)]
+        let heads_limit = self.heads_cache.lock().ok().and_then(|cache| cache.test_retained_limit).unwrap_or(heads_limit);
         let snapshot = retained_bytes
             .filter(|bytes| *bytes <= heads_limit)
             .map(|_| {
