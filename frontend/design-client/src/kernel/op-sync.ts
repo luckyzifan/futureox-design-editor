@@ -785,10 +785,10 @@ export function scopeStructure(
   const hinted = new Set(Object.keys(patch.nodes))
   const pseudo = new Map<string, DesignNode>()
   for (const page of after.pages) {
-    if (Object.hasOwn(after.nodes, page.id) || Object.hasOwn(before.nodes, page.id)) return
+    if (hasProjectedNode(after, page.id) || hasProjectedNode(before, page.id)) return
     pseudo.set(page.id, pseudoNode(page.id, page.name, [...page.children]))
   }
-  if (Object.hasOwn(after.nodes, PAGES_ROOT_ID) || Object.hasOwn(before.nodes, PAGES_ROOT_ID)) return
+  if (hasProjectedNode(after, PAGES_ROOT_ID) || hasProjectedNode(before, PAGES_ROOT_ID)) return
   // No child of the before-state is listed twice, or under a page id.
   let slots = 0
   for (const [id, node] of index.entries) {
@@ -801,12 +801,12 @@ export function scopeStructure(
   // The after-state's record under a key. A key that is not a string is not
   // a key at all; indexing would read an inherited property under its name.
   const record = (id: string): DesignNode | undefined =>
-    pseudo.get(id) ?? (typeof id === 'string' && Object.hasOwn(after.nodes, id) ? after.nodes[id] : undefined)
+    pseudo.get(id) ?? (typeof id === 'string' && hasProjectedNode(after, id) ? projectedNode(after, id) : undefined)
 
   // A before-state lister that the after-state still holds and the diff did
   // not name. The after-key walk below proves such a record unchanged; an
   // unnamed key the after-state lacks is removed instead.
-  const stays = (id: string) => pseudo.has(id) || (!hinted.has(id) && Object.hasOwn(after.nodes, id))
+  const stays = (id: string) => pseudo.has(id) || (!hinted.has(id) && hasProjectedNode(after, id))
   const moved = new Set<string>()
   const claim = new Map<string, string>()
   for (const id of hinted) {
@@ -829,7 +829,7 @@ export function scopeStructure(
   // may have lost their only lister, whether or not the diff named it.
   const gone: string[] = []
   for (const id of index.entries.keys()) {
-    if (id === PAGES_ROOT_ID || pseudo.has(id) || Object.hasOwn(after.nodes, id)) continue
+    if (id === PAGES_ROOT_ID || pseudo.has(id) || hasProjectedNode(after, id)) continue
     gone.push(id)
     const prior = index.entries.get(id)
     if (prior) for (const child of prior.children) moved.add(child)
@@ -837,12 +837,12 @@ export function scopeStructure(
 
   // Named and moved keys, in the after-state's key order. A key the diff did
   // not name must still hold the before-state's record.
-  const afterKeys = Object.keys(after.nodes)
+  const afterKeys = projectedIds(after)
   const ids: string[] = []
   for (const id of afterKeys) {
     if (hinted.has(id)) ids.push(id)
     else {
-      const next = after.nodes[id]
+      const next = projectedNode(after, id)
       if (!next || index.entries.get(id) !== next) return
       if (moved.has(id)) ids.push(id)
     }
@@ -853,7 +853,7 @@ export function scopeStructure(
   const to: Walked = {
     entries: {
       keys: () => ids[Symbol.iterator](),
-      has: id => pseudo.has(id) || (typeof id === 'string' && Object.hasOwn(after.nodes, id)),
+      has: id => pseudo.has(id) || (typeof id === 'string' && hasProjectedNode(after, id)),
       get: record,
       *[Symbol.iterator]() {
         // The sweep also visits a parent only an op changed the list of. Pages

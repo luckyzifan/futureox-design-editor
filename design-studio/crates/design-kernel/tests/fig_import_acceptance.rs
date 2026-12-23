@@ -1982,8 +1982,8 @@ fn ordinary_variable_field_fixture() -> Value {
             "Font",
             "font",
             "STRING",
-            json!({"textValue": "Inter"}),
-            json!({"textValue": "Roboto"}),
+            json!({"textValue": "default"}),
+            json!({"textValue": "default"}),
         ),
         frame,
         card,
@@ -2054,9 +2054,10 @@ fn ordinary_node_variable_fields_bind_resolve_per_mode_and_round_trip() {
     assert_eq!(doc.nodes["fig-1-22"].corner_radius, 4.);
     assert_eq!(doc.nodes["fig-1-23"].corner_radius, 4.);
     let style = doc.nodes["fig-1-24"].text_style.as_ref().unwrap();
-    assert_eq!(style.font_id, "Inter");
+    assert_eq!(style.font_id, "default");
     assert_eq!(style.paragraph_spacing, 5.);
     assert_eq!(style.paragraph_indent, 10.);
+    doc.validate().unwrap();
 
     for id in ["fig-1-20", "fig-1-21", "fig-1-22", "fig-1-23", "fig-1-24"] {
         doc.nodes
@@ -2079,9 +2080,10 @@ fn ordinary_node_variable_fields_bind_resolve_per_mode_and_round_trip() {
     assert_eq!(doc.nodes["fig-1-22"].corner_radius, 6.);
     assert_eq!(doc.nodes["fig-1-23"].corner_radius, 6.);
     let style = doc.nodes["fig-1-24"].text_style.as_ref().unwrap();
-    assert_eq!(style.font_id, "Roboto");
+    assert_eq!(style.font_id, "default");
     assert_eq!(style.paragraph_spacing, 9.);
     assert_eq!(style.paragraph_indent, 15.);
+    doc.validate().unwrap();
 
     // The same bindings and values survive native .fig export and import.
     let authored = fig::document_from_canvas(&input, BTreeMap::new(), Vec::new()).unwrap();
@@ -2152,9 +2154,10 @@ fn ordinary_node_variable_fields_bind_resolve_per_mode_and_round_trip() {
     assert_eq!(named(&reopened, "Badge").corner_radius, 4.);
     assert_eq!(named(&reopened, "Arc").corner_radius, 4.);
     let style = named(&reopened, "Label").text_style.as_ref().unwrap();
-    assert_eq!(style.font_id, "Inter");
+    assert_eq!(style.font_id, "default");
     assert_eq!(style.paragraph_spacing, 5.);
     assert_eq!(style.paragraph_indent, 10.);
+    reopened.validate().unwrap();
     assert_eq!(
         named(&reopened, "Board").layout.as_ref().unwrap().padding,
         [8., 8., 8., 8.]
@@ -2179,9 +2182,10 @@ fn ordinary_node_variable_fields_bind_resolve_per_mode_and_round_trip() {
     assert_eq!(named(&reopened, "Badge").corner_radius, 6.);
     assert_eq!(named(&reopened, "Arc").corner_radius, 6.);
     let style = named(&reopened, "Label").text_style.as_ref().unwrap();
-    assert_eq!(style.font_id, "Roboto");
+    assert_eq!(style.font_id, "default");
     assert_eq!(style.paragraph_spacing, 9.);
     assert_eq!(style.paragraph_indent, 15.);
+    reopened.validate().unwrap();
     assert_eq!(
         named(&reopened, "Board").layout.as_ref().unwrap().padding,
         [12., 12., 12., 12.]

@@ -335,7 +335,6 @@ function __installSketchCocoaPanel(options) {
       const heading = String(title == null ? '' : title).slice(0, 80)
       const text = heading && message ? heading + ': ' + message : (heading || message)
       if (!text) return
-      console.log('[Sketch Alert] ' + text)
       host('notify', { message: text })
     },
   }

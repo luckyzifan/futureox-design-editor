@@ -221,9 +221,9 @@ const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, glyph, icon
   if ((!fill && !stroke) || layer.kind === 'text' || layer.children.length || layer.vectorBrush ||
       layer.network && layer.network.vertices.length > 128 || (layer.vectorGeometry?.fill.length ?? 0) > 128 ||
       fill && fill.kind !== 'solid' || stroke && stroke.paint.kind !== 'solid' || layer.fills.some(paint => paint.visible !== false && paint.image))
-    return <span className="draw-layer-thumbnail" data-layer-type-icon="" aria-hidden="true">{fallback}</span>
+    return <span className="draw-layer-thumbnail" data-layer-type-icon="" data-layer-icon-kind={iconKind} data-sketch-glyph={sketchGlyph} aria-hidden="true">{fallback}</span>
   const paths = kernelSvgPaths(layer)
-  return <span className="draw-layer-thumbnail" data-layer-type-icon="" aria-hidden="true">
+  return <span className="draw-layer-thumbnail" data-layer-type-icon="" data-layer-icon-kind={iconKind} data-sketch-glyph={sketchGlyph} aria-hidden="true">
     {paths ? <svg viewBox={`0 0 ${Math.max(1, layer.width)} ${Math.max(1, layer.height)}`}>
       <path d={paths.fill} fill={fill?.color ?? 'none'} fillOpacity={fill?.opacity}
         fillRule={layer.vectorGeometry?.fillRule ?? layer.network?.fillRule} />

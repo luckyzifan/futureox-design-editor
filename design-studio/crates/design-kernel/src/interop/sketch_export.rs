@@ -1943,11 +1943,6 @@ fn native_text_projection_map(layer: &serde_json::Map<String, Value>) -> Value {
     }
     value
 }
-pub(crate) fn text_layout_signature(node: &Node) -> Value {
-    json!({"text":node.text,"fontSize":node.font_size,"textStyle":node.text_style,
-        "textRuns":node.text_runs,"sizing":node.sizing})
-}
-
 pub(super) fn restore_unedited_text_frame(node: &mut Node, source: Option<&Value>) -> bool {
     let Some(source) = source else { return false };
     if !text_layout_signature_matches(node, source) {

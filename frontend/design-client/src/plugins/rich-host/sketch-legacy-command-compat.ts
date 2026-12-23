@@ -452,12 +452,17 @@ function __installSketchLegacyCommandCompat(options) {
     if (typeof obj.setIsLocked !== 'function') {
       obj.setIsLocked = function (value) {
         if (node.type === 'PAGE' || node.type === 'DOCUMENT') fail('invalid_kind', 'Page and document layers cannot be locked')
-        const requested = Boolean(Number(value))
-        if (requested) noteLegacyLockDegradation()
-        legacyLockState[node.id] = requested
+        const requested = Boolean(typeof value === 'string' ? Number(value) : value)
+        if (!requested) {
+          legacyLockState[node.id] = false
+          if (node.locked) node.locked = false
+          return obj
+        }
+        noteLegacyLockDegradation()
+        legacyLockState[node.id] = true
         return obj
       }
-      obj.isLocked = function () { return legacyLockState[node.id] === true }
+      obj.isLocked = function () { return Boolean(node.locked) || legacyLockState[node.id] === true }
     }
     if (typeof obj.setHasClickThrough !== 'function') {
       obj.setHasClickThrough = function (value) {

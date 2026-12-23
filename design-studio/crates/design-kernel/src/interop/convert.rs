@@ -4305,7 +4305,6 @@ mod sketch_export_bake;
 mod sketch_corner_source;
 #[path = "sketch_export_compat.rs"]
 mod sketch_export_compat;
-pub(crate) use sketch_export::text_layout_signature;
 #[allow(unused_imports)]
 use sketch_export::*;
 #[cfg(not(target_arch = "wasm32"))]

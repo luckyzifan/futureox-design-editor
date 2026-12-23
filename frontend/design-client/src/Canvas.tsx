@@ -252,6 +252,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const selectionColor = componentSelection ? COMPONENT_PURPLE : selectionStroke(uiMode)
   const devMode = useFigmaDevMode(), devUnit = useDevUnit()
   const devInspect = devMode && uiMode === 'figma'
+  const devInspectHover = useSyncExternalStore(editor.subscribe, () =>
+    devInspect && editor.state.hoverSource === 'canvas' ? editor.state.hover : null)
   useEffect(() => {
     if (editor.state.alignmentReference && editor.state.selection.length < 2)
       editor.set({ alignmentReference: undefined })
@@ -1959,7 +1961,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           editor.parentMap(state.doc),
         )
       })()
-      : editor.state.hoverSource === 'canvas' ? editor.state.hover : null)
+      : devInspect ? devInspectHover : editor.state.hoverSource === 'canvas' ? editor.state.hover : null)
     : null
   const vectorId = state.tool === 'vector' && state.selection.length === 1 ? state.selection[0] : null
   const vectorNetwork = vectorId ? state.doc.nodes[vectorId]?.network : undefined

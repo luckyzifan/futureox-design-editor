@@ -295,7 +295,7 @@ test('#5344/#5345/#5346 hydrates missing Contents/Resources for legacy catalog-s
       assert.equal(glyphSecondRead.sketchResources, undefined)
       assert.equal(requestedUrls.length, networkCountAfterHydration)
     } finally {
-      host.closeWatcher()
+      await host.closeWatcher()
       host.onWindowClosed()
     }
   } finally {
@@ -382,7 +382,7 @@ test('#5344/#5345/#5346 legacy repair fails closed on manifest id mismatch or of
       assert.equal(offlineRead2.status, 'ok')
       assert.equal(fetchCalls, callsAfterFirstOffline)
     } finally {
-      host.closeWatcher()
+      await host.closeWatcher()
       host.onWindowClosed()
     }
   } finally {

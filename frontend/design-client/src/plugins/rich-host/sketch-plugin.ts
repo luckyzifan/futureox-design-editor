@@ -1525,7 +1525,6 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       isVisible: function () { return node.visible !== false },
       isLocked: function () { return !!node.locked },
-      setIsLocked: function (value) { node.locked = Boolean(value); return obj },
       isSelected: function () { return (figma.currentPage.selection || []).some(function (item) { return item && item.id === node.id }) },
       containsLayers: function () {
         return node.type === 'PAGE' || node.type === 'GROUP' || node.type === 'FRAME' ||
@@ -2111,7 +2110,6 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     alert: function (title, msg) {
       __touchApi()
       const text = msg !== undefined ? String(title) + ': ' + String(msg) : String(title)
-      console.log('[Sketch Alert] ' + text)
       figma.notify(text)
     },
     getInputFromUser: function (msg, opts, cb) {
@@ -2724,7 +2722,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
           if (!factory) {
             try {
               factory = __Function(
-                'module', 'exports', 'require', 'context', 'log', 'print',
+                'module', 'exports', 'require', 'context', 'log', 'print', '__sketchCocoaSend',
                 '__futureoxOwnDescriptor', '__futureoxHasOwn', '__futureoxSelectedHandler', '__futureoxMarkNonFunction',
                 __lazyModules[resolved],
               )
@@ -2733,7 +2731,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
             }
             __moduleFactories[resolved] = factory
           }
-          __apply(factory, receiver, [mod, mod.exports, requireFn, context, logFn, logFn,
+          __apply(factory, receiver, [mod, mod.exports, requireFn, context, logFn, logFn, __sketchCocoaSend,
             __ownDescriptor, __hasOwn, __selected && __selected.handler, __futureoxMarkNonFunction])
         } else {
           __apply(__modules[resolved], receiver, [mod, mod.exports, requireFn, context, logFn, logFn])

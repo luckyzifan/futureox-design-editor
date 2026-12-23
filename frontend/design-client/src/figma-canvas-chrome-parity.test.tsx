@@ -637,12 +637,12 @@ test('an ordinary shape has no name label, and a stale group hover uses child bo
   await act(async () => editor.hoverLayer(group.id, 'layers'))
   const hover = mount.querySelector('[data-testid="canvas-hover-outline"]')
   expect(hover?.getAttribute('data-node-id')).toBe(group.id)
-  expect(hover?.getAttribute('fill')).toBe(SELECTION_BLUE)
-  expect(hover?.getAttribute('stroke')).toBe('none')
+  expect(hover?.getAttribute('data-hover-container')).toBe('group')
+  expect(hover?.getAttribute('fill')).toBe('none')
+  expect(hover?.getAttribute('stroke')).toBe(SELECTION_BLUE)
   expect(mount.querySelector('[data-testid="resize-0"]')).toBeNull()
   expect(mount.querySelector('[data-testid="canvas-selection-size"]')).toBeNull()
-  expect(hover?.getAttribute('d')).toBe(crispOutlinePath(
-    [{ x: 40, y: 60 }, { x: 120, y: 60 }, { x: 120, y: 110 }, { x: 40, y: 110 }], view, HOVER_STROKE_PX))
+  expect(hover?.getAttribute('points')).toBe('40,60 120,60 120,110 40,110')
 })
 
 test('same-rotation multi-select draws that oriented box, and mixed rotations stay page aligned', async () => {
@@ -1024,10 +1024,10 @@ test('Option hover measures the perpendicular gap to a rotated frame guide', asy
   expect(Math.abs(guide.y2 - guide.y1)).toBeGreaterThan(1)
   await act(async () => key('Alt', { altKey: true }))
   await hoverGuide('tilt')
-  expect(measurePills()).toEqual(['63.64'])
+  expect(measurePills()).toEqual(['56.57'])
   const gap = mount.querySelector('[data-testid="canvas-measurement"] [data-measure="gap"]')!
   expect(gap).not.toBeNull()
-  expect(Number(gap.getAttribute('data-distance'))).toBeCloseTo(45 * Math.SQRT2, 6)
+  expect(Number(gap.getAttribute('data-distance'))).toBeCloseTo(40 * Math.SQRT2, 6)
   const dx = Number(gap.getAttribute('x2')) - Number(gap.getAttribute('x1'))
   const dy = Number(gap.getAttribute('y2')) - Number(gap.getAttribute('y1'))
   const gx = guide.x2 - guide.x1, gy = guide.y2 - guide.y1
@@ -1157,6 +1157,7 @@ test('polygon and star handles appear on hover and publish a live caption while 
 
 for (const [kind, innerRadius] of [['polygon', false], ['star', true]] as const) {
   test(`issue #1184: a ${kind} just drawn keeps its parameter handles while the tool stays armed`, async () => {
+    interfacePreference.set({ figmaKeepToolSelected: true })
     await render([])
     await act(async () => editor.set({ tool: kind, selection: [] }))
     await act(async () => pointer('pointerdown', 100, 100))

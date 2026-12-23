@@ -2583,19 +2583,36 @@ export class Editor {
       }
       const parentId = renderParents.get(id)
       const parent = parentId ? rendered.nodes[parentId] : undefined
-      const mask = parent ? maskChild(rendered, parent) : undefined
-      // A mask owns only the siblings above it until `Ignore Underlying Mask`.
-      // The old whole-container test also clipped siblings below the mask.
-      if (!parent || !mask) {
+      if (!parent || parent.booleanOperation) {
+        excludedMask.set(id, false)
+        return false
+      }
+      const at = parent.children.indexOf(id)
+      let mask: DesignNode | undefined
+      let maskAt = -1
+      if (at >= 0) {
+        if (a.mask && (a.visible || a.maskType === 'shape')) {
+          mask = a
+          maskAt = at
+        } else {
+          for (let i = at - 1; i >= 0; i--) {
+            const sib = rendered.nodes[parent.children[i]]
+            if (!sib) continue
+            if (sib.mask && (sib.visible || sib.maskType === 'shape')) {
+              mask = sib
+              maskAt = i
+              break
+            }
+            if (sib.maskChain === 'break') break
+          }
+        }
+      }
+      // A mask owns only the siblings above it until the next mask or `Ignore Underlying Mask`.
+      if (!mask || maskAt < 0) {
         excludedMask.set(id, false)
         return false
       }
       const outline = mask.maskType === 'outline' || mask.maskType === 'shape'
-      const at = parent.children.indexOf(id), maskAt = parent.children.indexOf(mask.id)
-      if (at < maskAt) {
-        excludedMask.set(id, false)
-        return false
-      }
       if (at === maskAt) {
         const emptySelf =
           !outline &&
@@ -2604,9 +2621,7 @@ export class Editor {
         excludedMask.set(id, emptySelf)
         return emptySelf
       }
-      const breakAt = parent.children.findIndex((child, index) =>
-        index > maskAt && rendered.nodes[child]?.maskChain === 'break')
-      const maskedByParent = breakAt < 0 || at < breakAt
+      const maskedByParent = true
       const hitMaskGeometry = () => {
         if (legacyShape(mask)) {
           return pointInContours(apply(inverse(matrixFor(mask.id)), p), contours(mask))
@@ -2616,7 +2631,7 @@ export class Editor {
         const hasVisibleStroke = mask.strokes.some(s => s.visible && s.width > 0 && s.paint.visible && s.paint.opacity > 0)
         const shapeMask = mask.maskType === 'shape'
         const bareOutline = mask.maskType === 'outline' && !hasVisibleFill && !hasVisibleStroke
-        const testFill = shapeMask || bareOutline || hasVisibleFill || (!hasVisibleStroke && mask.children.length > 0)
+        const testFill = shapeMask || bareOutline || hasVisibleFill || (!hasVisibleStroke && (mask.children.length > 0 || !isEmptyLeafAlphaMask(mask)))
         const testStroke = !shapeMask && hasVisibleStroke
         if (testFill && kernelFillWorld(mask, p, maskMatrix, viewZoom)) return true
         if (testStroke) {

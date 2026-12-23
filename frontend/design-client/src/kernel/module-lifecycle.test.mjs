@@ -365,6 +365,7 @@ function pickingHashBoundary(hash) {
     initialization: new InitializationGate(30, clock), ready: false, layoutEngine: undefined,
     preparationResources: undefined, geometryEpoch: {},
     initializeKernelModule: async () => {}, loadKernelResourcePair,
+    rememberInjectedKernelFont: () => {},
     kernelResourceSha256: hash, kernelModuleResourceIdentity: () => ({ wasmSha256: 'b'.repeat(64), bundled: true }),
     readKernelAsset: async () => new Uint8Array([1]),
     VectorEngine: class { constructor() { engines.push(this) }; load_font(bytes) { this.bytes = bytes }; free() { this.freed = true } },

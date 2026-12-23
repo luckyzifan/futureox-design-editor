@@ -1788,12 +1788,15 @@ fn bind_map_entries(
         let kind_matches = doc
             .design_system
             .as_ref()
-            .and_then(|system| system.variables.get(&target))
-            .is_some_and(|variable| {
-                paths
-                    .iter()
-                    .all(|path| crate::design_system::binding_accepts(path, variable.kind.as_str()))
-            });
+            .and_then(|system| {
+                let variable = system.variables.get(&target)?;
+                Some(paths.iter().all(|path| {
+                    crate::design_system::binding_accepts(path, variable.kind.as_str())
+                        && (path != "textStyle.fontId"
+                            || font_id_variable_executable(doc, system, &target, 0))
+                }))
+            })
+            .unwrap_or(false);
         if !kind_matches {
             *unsupported = true;
             continue;
@@ -1806,6 +1809,34 @@ fn bind_map_entries(
             updates.push((id.to_string(), path, target.clone()));
         }
     }
+}
+
+/// Every mode value of a `FONT_FAMILY` variable bound to `textStyle.fontId`
+/// must resolve to `"default"` or an embedded font resource in `doc.fonts`,
+/// matching `scene::Document::validate` and text-style bindings so real `.fig`
+/// documents with unembedded family names fail closed into retained metadata.
+fn font_id_variable_executable(
+    doc: &Document,
+    system: &crate::design_system::DesignSystem,
+    variable_id: &str,
+    depth: usize,
+) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    let Some(variable) = system.variables.get(variable_id) else {
+        return false;
+    };
+    !variable.values.is_empty()
+        && variable.values.values().all(|val| {
+            if let Some(fid) = val.as_str() {
+                fid == "default" || doc.fonts.contains_key(fid)
+            } else if let Some(alias) = val.get("$alias").and_then(Value::as_str) {
+                font_id_variable_executable(doc, system, alias, depth + 1)
+            } else {
+                false
+            }
+        })
 }
 
 /// `variableConsumptionMap` is the older scalar map. Current files also put

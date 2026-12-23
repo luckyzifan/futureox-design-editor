@@ -1362,7 +1362,7 @@ fn flex<F: TextMetrics>(
         let extent = intrinsic_main + pad_start[axis] + pad_end[axis];
         let p = doc.nodes.get_mut(id).unwrap();
         let current = if axis == 0 { p.width } else { p.height };
-        if main_hug || extent > current {
+        if main_hug || extent > current + 1e-9 * current.abs().max(1.) {
             if axis == 0 {
                 resize(p, extent, p.height)
             } else {
@@ -1533,7 +1533,7 @@ fn flex<F: TextMetrics>(
         let extent = intrinsic_cross + pad_start[cross] + pad_end[cross];
         let p = doc.nodes.get_mut(id).unwrap();
         let current = if cross == 0 { p.width } else { p.height };
-        if cross_hug || extent > current {
+        if cross_hug || extent > current + 1e-9 * current.abs().max(1.) {
             if cross == 0 {
                 resize(p, extent, p.height)
             } else {

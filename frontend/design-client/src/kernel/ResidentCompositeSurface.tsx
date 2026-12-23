@@ -682,6 +682,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         if (typeof document !== 'undefined' && document.hidden) return
         if (!attached.current || canvas.current !== el) return
         lastFrameSignature.current = ''
+        lastSentFrame.current = null
         repaint.current()
       })
     }

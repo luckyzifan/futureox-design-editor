@@ -40,7 +40,27 @@ class WasmRenderWorker {
   onmessageerror?: () => void
   private documentJson = ''
   private terminated = false
-  postMessage(message: { id?: number; document?: string; options?: Record<string, unknown> }) {
+  postMessage(message: { id?: number | string; protocol?: number; document?: string; documentJson?: string; requestJson?: string; options?: Record<string, unknown> }) {
+    if (message?.protocol === 1 && typeof message.id === 'string' && typeof message.documentJson === 'string' && typeof message.requestJson === 'string') {
+      try {
+        const engine = new VectorEngine()
+        let bytes: Uint8Array
+        try {
+          engine.load_font(fontBytes)
+          engine.load_document(message.documentJson)
+          const rendered = engine.render_region_png(message.requestJson)
+          bytes = rendered instanceof Uint8Array ? rendered.slice() : new Uint8Array(rendered)
+        } finally {
+          engine.free()
+        }
+        const reply = { protocol: 1, id: message.id, bytes: bytes.buffer }
+        queueMicrotask(() => { if (!this.terminated) this.onmessage?.({ data: reply }) })
+      } catch (error) {
+        const failure = { protocol: 1, id: message.id, error: error instanceof Error ? error.message : String(error) }
+        queueMicrotask(() => { if (!this.terminated) this.onmessage?.({ data: failure }) })
+      }
+      return
+    }
     if (typeof message?.id !== 'number') return
     try {
       if (typeof message.document === 'string') this.documentJson = message.document

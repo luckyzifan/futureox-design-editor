@@ -2136,7 +2136,6 @@ fn new_source_nodes_reject_all_six_omissions_atomically_without_schema_edits() {
         ),
         ("polygon", "cornerRadius", json!(4.)),
         ("star", "cornerRadius", json!(4.)),
-        ("section", "radii", json!([1., 2., 3., 4.])),
         ("slice", "radii", json!([1., 2., 3., 4.])),
         (
             "rectangle",

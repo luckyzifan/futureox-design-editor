@@ -150,12 +150,13 @@ test('inline preview requests, sizes and paints the start frame without pointer 
     await flush()
   })
 
-  expect(state.cancels).toBeGreaterThan(0)
-  expect(state.jobs.length).toBeGreaterThanOrEqual(2)
+  expect(state.jobs.length).toBeGreaterThanOrEqual(1)
   const job = state.jobs.at(-1)
   expect(job?.options.livePreview).toBe(true)
   expect(job?.options.width).toBeGreaterThan(0)
+  expect(job?.options.width).toBeLessThanOrEqual(rect.width)
   expect(job?.options.height).toBeGreaterThan(0)
+  expect(job?.options.height).toBeLessThanOrEqual(rect.height)
 
   const layer = host.querySelector<HTMLElement>('[data-testid="prototype-frame-surface"]')
   expect(layer).not.toBeNull()

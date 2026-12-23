@@ -127,16 +127,16 @@ test('the proof rejects only supported alpha leaf shapes and uses explicit paint
 })
 
 test('unsupported mask sources keep the existing fallback and a mask subtree can still reveal content', () => {
-  for (const patch of [
-    { effects: [effect('blur')] },
-    { strokes: [stroke()] },
-    { fills: [{ ...paint(), kind: 'image', opacity: 0 }] },
-    { maskType: 'luminance' },
-  ]) {
+  for (const [patch, point] of [
+    [{ effects: [effect('blur')] }, center],
+    [{ strokes: [stroke()] }, { x: 0.5, y: 32 }],
+    [{ fills: [{ ...paint(), kind: 'image', opacity: 0 }] }, center],
+    [{ maskType: 'luminance' }, center],
+  ] as const) {
     const { doc, mask, child } = fixture()
     Object.assign(mask, patch)
     if (mask.maskType) doc.schemaVersion = 4
-    expect(new Editor(doc).hit(center, true)).toBe(child.id)
+    expect(new Editor(doc).hit(point, true)).toBe(child.id)
   }
   const { doc, mask, child } = fixture()
   const source = node('rectangle', 0, 0, 64, 64)
@@ -281,12 +281,12 @@ test('component instance paint overrides are resolved before the empty-mask proo
   expect(editor.hit(p, true)).toBe(instanceChild.id)
 })
 
-test('an empty first-visible mask constrains children instead of falling through to the next mask', () => {
+test('an empty first-visible mask constrains its interval while a subsequent sibling mask starts a new interval', () => {
   const { doc, group, mask, child } = fixture()
   const nextMask = node('rectangle', 0, 0, 64, 64)
   nextMask.mask = nextMask.locked = true
   doc.nodes[nextMask.id] = nextMask
-  group.children = [mask.id, nextMask.id, child.id]
+  group.children = [mask.id, child.id, nextMask.id]
   const editor = new Editor(doc)
   expect(alphaAt(editor.state.doc)).toBe(0)
   expect(editor.hit(center, true)).toBe(null)
@@ -295,4 +295,14 @@ test('an empty first-visible mask constrains children instead of falling through
   expect(editor.hit(center, true)).toBe(child.id)
   editor.undo()
   expect(editor.hit(center, true)).toBe(null)
+  // Per #4581 multi-mask sibling intervals, a second active mask starts a new
+  // interval for layers above it; renderer alpha and picking stay in lockstep.
+  const multi = fixture()
+  const secondMask = node('rectangle', 0, 0, 64, 64)
+  secondMask.mask = secondMask.locked = true
+  multi.doc.nodes[secondMask.id] = secondMask
+  multi.group.children = [multi.mask.id, secondMask.id, multi.child.id]
+  const multiEditor = new Editor(multi.doc)
+  expect(alphaAt(multiEditor.state.doc)).toBe(255)
+  expect(multiEditor.hit(center, true)).toBe(multi.child.id)
 })

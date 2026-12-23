@@ -151,9 +151,9 @@ export async function renderDocumentRegionPng(
     rasterProfile: document.rasterProfile ?? 'analytic',
     bitDepth: 8,
   })
-  const bytes = typeof Worker === 'function'
+  const bytes = (typeof Worker === 'function'
     ? await renderInWorker(documentJson, requestJson, signal)
-    : await renderWithKernel(documentJson, requestJson, signal)
+    : undefined) ?? (signal?.aborted ? undefined : await renderWithKernel(documentJson, requestJson, signal))
   if (!bytes || signal?.aborted || bytes.byteLength < 32 || bytes.byteLength > 4_194_304) return
   return bytes
 }
@@ -176,9 +176,9 @@ export async function renderHomeArtboardPreview(document: DesignDocument, signal
     rasterProfile: document.rasterProfile ?? 'analytic',
     ...(target.nodeId ? { nodeIds: [target.nodeId] } : {}),
   })
-  const bytes = typeof Worker === 'function'
+  const bytes = (typeof Worker === 'function'
     ? await renderInWorker(documentJson, requestJson, signal)
-    : await renderWithKernel(documentJson, requestJson, signal)
+    : undefined) ?? (signal?.aborted ? undefined : await renderWithKernel(documentJson, requestJson, signal))
   if (!bytes || signal?.aborted || bytes.byteLength < 32 || bytes.byteLength > 1_048_576) return
   return new Blob([new Uint8Array(bytes).buffer], { type: 'image/png' })
 }

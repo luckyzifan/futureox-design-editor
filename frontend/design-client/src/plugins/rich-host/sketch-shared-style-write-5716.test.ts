@@ -73,11 +73,12 @@ it('detaches a linked local text style from a real Sketch plugin run, preserving
     const siblingBefore = structuredClone(editor.authoredDocument.nodes[a.caption.id])
     const unlinkedBefore = structuredClone(editor.authoredDocument.nodes[a.unlinked.id])
     const systemBefore = structuredClone(editor.authoredDocument.designSystem)
+    const linkedBefore = editor.authoredDocument.nodes[a.linked.id]
     const visualBefore = {
-      text: a.linked.text,
-      fontSize: a.linked.fontSize,
-      textStyle: structuredClone(a.linked.textStyle),
-      fills: structuredClone(a.linked.fills),
+      text: linkedBefore.text,
+      fontSize: linkedBefore.fontSize,
+      textStyle: structuredClone(linkedBefore.textStyle),
+      fills: structuredClone(linkedBefore.fills),
     }
     editor.select([a.linked.id])
     const run = await openPlugin(editor, plugin(`

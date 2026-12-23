@@ -1153,7 +1153,7 @@ export class PluginController {
       this.signal?.throwIfAborted()
       if (this.interruptReason) return new PluginApiError('plugin_limit', this.interruptMessage())
     }
-    if (this.sketchAdapter && /\b(?:expecting\b|syntaxerror\b|unexpected token|invalid syntax|unexpected end of input)/i.test(message)) {
+    if (this.sketchAdapter && !/^invalid_plugin:/i.test(message) && /\b(?:expecting\b|syntaxerror\b|unexpected token|invalid syntax|unexpected end of input)/i.test(message)) {
       return new PluginApiError('unsupported_api', `Sketch plugin script is not valid isolated JavaScript (CocoaScript or native syntax is unsupported): ${message}`)
     }
     return errorFromGuest(message)

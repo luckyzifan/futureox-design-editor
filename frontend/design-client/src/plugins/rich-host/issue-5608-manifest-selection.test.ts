@@ -93,7 +93,7 @@ describe('#5608 built Sketch bundle manifest selection', () => {
         name: 'Too Large',
         identifier: 'com.example.too-large',
         commands: [{ name: 'Run', identifier: 'run', script: 'run.js' }],
-        padding: 'x'.repeat(PLUGIN_LIMITS.manifestBytes),
+        padding: 'x'.repeat(PLUGIN_LIMITS.sketchManifestScanBytes),
       })),
       [`${REPO_PREFIX}Large.sketchplugin/Contents/Sketch/run.js`]: strToU8('function onRun() {}'),
     }

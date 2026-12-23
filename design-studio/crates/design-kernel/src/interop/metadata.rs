@@ -326,6 +326,13 @@ pub(crate) struct TextLayoutSignature {
     pub(crate) sizing: Option<crate::layout::Sizing>,
 }
 
+pub(crate) fn text_layout_signature(node: &Node) -> Value {
+    serde_json::json!({
+        "text": node.text, "fontSize": node.font_size,
+        "textStyle": node.text_style, "textRuns": node.text_runs, "sizing": node.sizing,
+    })
+}
+
 pub(crate) fn source_text_layout_signature(source: &Value) -> Option<TextLayoutSignature> {
     source
         .get("signature")
