@@ -1,4 +1,4 @@
-import { act, Profiler, useState } from 'react'
+import { act, Profiler, useState, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { installDom, installTestGlobals } from './test-dom'
@@ -12,13 +12,15 @@ import { DesktopSession, type LeaveDecision } from './desktop-session'
 import type { DesktopBridge } from './desktop'
 import { blank, effect, node, paint } from './model'
 import { interfacePreference } from './interface-preference'
+import { PendingEditContext } from './pending-edit-context'
 
 let dom: ReturnType<typeof installDom>
 let root: Root
 let mount: HTMLDivElement
 const editors: Editor[] = []
 const sessions: DesktopSession[] = []
-let frames: FrameRequestCallback[] = []
+let frames = new Map<number, FrameRequestCallback>()
+let nextFrame = 0
 
 function makeEditor(doc = blank('Issue 4810')) {
   const editor = new Editor(doc)
@@ -26,7 +28,13 @@ function makeEditor(doc = blank('Issue 4810')) {
   return editor
 }
 
-const flushFrames = () => { for (const frame of frames.splice(0)) frame(0) }
+const flushFrames = () => {
+  // Snapshot the current frame; callbacks queued by a frame run next time.
+  for (const [id, frame] of [...frames]) {
+    if (!frames.delete(id)) continue
+    frame(0)
+  }
+}
 
 beforeEach(() => {
   dom = installDom(
@@ -36,10 +44,11 @@ beforeEach(() => {
   installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
   interfacePreference.reset()
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
-  frames = []
+  frames = new Map()
+  nextFrame = 0
   installTestGlobals({
-    requestAnimationFrame: (frame: FrameRequestCallback) => { frames.push(frame); return frames.length },
-    cancelAnimationFrame: () => {},
+    requestAnimationFrame: (frame: FrameRequestCallback) => { frames.set(++nextFrame, frame); return nextFrame },
+    cancelAnimationFrame: (id: number) => { frames.delete(id) },
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
   })
   mount = document.getElementById('root') as HTMLDivElement
@@ -85,7 +94,7 @@ test('256 selected layers coalesce scroll into the virtual window and keep rows 
       list.scrollTop = step * 50
       list.dispatchEvent(new Event('scroll'))
     }
-    expect(frames).toHaveLength(1)
+    expect(frames.size).toBe(1)
     flushFrames()
   })
   expect(renders).toBe(baseRenders + 1)
@@ -107,13 +116,16 @@ test('idle NumberFields own no global capture listeners; gestures attach and rel
   const winAdd = vi.spyOn(window, 'addEventListener')
   const winRemove = vi.spyOn(window, 'removeEventListener')
   const pointerTypes = new Set(['pointermove', 'pointerup', 'pointercancel', 'pointerlockchange'])
-  const fieldCalls = (spy: typeof docAdd) => spy.mock.calls.filter(([type]) => pointerTypes.has(String(type)) || (type === 'keydown' && spy === winAdd))
+  const isGesture = ([type, , capture]: Parameters<Document['addEventListener']>) =>
+    pointerTypes.has(String(type)) || type === 'blur' || (type === 'keydown' && capture === true)
+  const callbackCalls: [number, number][] = []
+  const output = () => mount.querySelector('[data-testid="field-value"]')?.textContent
   function Fields() {
     const [value, setValue] = useState(10)
     return <>
       {Array.from({ length: 51 }, (_, index) =>
         <NumberField key={index} label={`Field ${index}`} value={value + index}
-          onChange={next => { if (index === 0) setValue(next) }} />)}
+          onChange={next => { callbackCalls.push([index, next]); if (index === 0) setValue(next) }} />)}
       <output data-testid="field-value">{value}</output>
     </>
   }
@@ -123,14 +135,110 @@ test('idle NumberFields own no global capture listeners; gestures attach and rel
   expect(winAdd.mock.calls.filter(([type, , capture]) => type === 'keydown' && capture === true).length).toBeLessThanOrEqual(1)
   const scrub = mount.querySelector<HTMLElement>('.number-scrub')!
   Object.assign(scrub, { setPointerCapture: () => {}, releasePointerCapture: () => {}, hasPointerCapture: () => false })
-  await act(async () => { scrub.dispatchEvent(pointerEvent('pointerdown', 10)) })
-  expect(docAdd.mock.calls.some(([type, , capture]) => type === 'pointermove' && capture === true)).toBe(true)
-  await act(async () => { document.dispatchEvent(pointerEvent('pointermove', 15, 5)) })
-  expect(mount.querySelector('[data-testid="field-value"]')?.textContent).toBe('15')
-  await act(async () => { document.dispatchEvent(pointerEvent('pointerup', 15, 5)) })
-  expect(docRemove.mock.calls.filter(([type]) => pointerTypes.has(String(type))).length).toBeGreaterThanOrEqual(4)
-  expect(winRemove.mock.calls.filter(([type]) => pointerTypes.has(String(type))).length).toBeGreaterThanOrEqual(2)
-  expect(fieldCalls(docAdd).length).toBeGreaterThan(0)
+  const startGesture = async (x: number) => {
+    const docStart = docAdd.mock.calls.length, winStart = winAdd.mock.calls.length
+    const docEnd = docRemove.mock.calls.length, winEnd = winRemove.mock.calls.length
+    await act(async () => { scrub.dispatchEvent(pointerEvent('pointerdown', x)) })
+    const addedDocument = docAdd.mock.calls.slice(docStart).filter(isGesture)
+    const addedWindow = winAdd.mock.calls.slice(winStart).filter(isGesture)
+    expect(addedDocument.some(([type, , capture]) => type === 'pointermove' && capture === true)).toBe(true)
+    expect(addedDocument).toHaveLength(6)
+    expect(addedWindow).toHaveLength(4)
+    return () => {
+      // Match callback identity and capture flags, not only listener counts.
+      expect(docRemove.mock.calls.slice(docEnd).filter(isGesture)).toEqual(addedDocument)
+      expect(winRemove.mock.calls.slice(winEnd).filter(isGesture)).toEqual(addedWindow)
+    }
+  }
+  const released = await startGesture(10)
+  await act(async () => {
+    document.dispatchEvent(pointerEvent('pointermove', 12, 2))
+    document.dispatchEvent(pointerEvent('pointermove', 15, 3))
+  })
+  // A scrub intentionally commits at the frame boundary, not every pointermove.
+  expect(frames.size).toBe(1)
+  expect(output()).toBe('10')
+  expect(callbackCalls).toEqual([])
+  await act(async () => flushFrames())
+  expect(output()).toBe('15')
+  expect(callbackCalls).toEqual([[0, 15]])
+  await act(async () => {
+    document.dispatchEvent(pointerEvent('pointermove', 16, 1))
+    document.dispatchEvent(pointerEvent('pointerup', 17, 1))
+  })
+  expect(output()).toBe('17')
+  expect(callbackCalls).toEqual([[0, 15], [0, 17]])
+  expect(frames.size).toBe(0)
+  released()
+  await act(async () => flushFrames())
+  expect(callbackCalls).toEqual([[0, 15], [0, 17]])
+
+  const cancelled = await startGesture(20)
+  await act(async () => { document.dispatchEvent(pointerEvent('pointermove', 25, 5)) })
+  expect(frames.size).toBe(1)
+  await act(async () => { document.dispatchEvent(pointerEvent('pointercancel', 25, 0)) })
+  expect(frames.size).toBe(0)
+  expect(output()).toBe('17')
+  cancelled()
+  await act(async () => {
+    flushFrames()
+    document.dispatchEvent(pointerEvent('pointermove', 35, 10))
+    document.dispatchEvent(pointerEvent('pointerup', 35, 0))
+  })
+  expect(callbackCalls).toEqual([[0, 15], [0, 17]])
+})
+
+test('#5413 authored scrub preview cancels without history; pointerup flushes a pending frame and commits once', async () => {
+  const doc = blank('Number field frame transaction'), rect = node('rectangle', 0, 0, 80, 60)
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children = [rect.id]
+  const editor = makeEditor(doc)
+  editor.select([rect.id])
+  const original = editor.state.doc
+  function AuthoredField() {
+    const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
+    return <PendingEditContext.Provider value={editor}>
+      <NumberField label="X" value={state.doc.nodes[rect.id].transform[4]}
+        onChange={value => editor.updateProperties([rect.id], item => { item.transform[4] = value }, 'Set X')} />
+    </PendingEditContext.Provider>
+  }
+  await act(async () => root.render(<AuthoredField />))
+  const scrub = mount.querySelector<HTMLElement>('.number-scrub')!
+  Object.assign(scrub, { setPointerCapture: () => {}, releasePointerCapture: () => {}, hasPointerCapture: () => false })
+  await act(async () => {
+    scrub.dispatchEvent(pointerEvent('pointerdown', 10))
+    document.dispatchEvent(pointerEvent('pointermove', 15, 5))
+  })
+  expect(editor.state.doc).toBe(original)
+  expect(editor.interactionActive).toBe(true)
+  await act(async () => flushFrames())
+  expect(editor.state.doc.nodes[rect.id].transform[4]).toBe(5)
+  await act(async () => {
+    document.dispatchEvent(pointerEvent('pointermove', 20, 5))
+    document.dispatchEvent(pointerEvent('pointercancel', 20))
+  })
+  expect(editor.state.doc).toBe(original)
+  expect(editor.interactionActive).toBe(false)
+  expect(editor.canUndo).toBe(false)
+  expect(frames.size).toBe(0)
+  await act(async () => flushFrames())
+  expect(editor.state.doc).toBe(original)
+
+  await act(async () => {
+    scrub.dispatchEvent(pointerEvent('pointerdown', 10))
+    document.dispatchEvent(pointerEvent('pointermove', 16, 6))
+    document.dispatchEvent(pointerEvent('pointerup', 18, 2))
+  })
+  expect(frames.size).toBe(0)
+  expect(editor.state.doc.nodes[rect.id].transform[4]).toBe(8)
+  expect(editor.interactionActive).toBe(false)
+  const committed = editor.state.doc
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(original)
+  expect(editor.canUndo).toBe(false)
+  await act(async () => editor.redo())
+  expect(editor.state.doc).toEqual(committed)
+  expect(editor.canRedo).toBe(false)
 })
 
 test('closed Glass and Blur effect popovers do not mount hidden NumberFields', async () => {
