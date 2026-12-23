@@ -25,6 +25,11 @@ function setup() {
   editor.select([a.id])
   return {editor,a,b}
 }
+function clipboardWriter(){
+  const writeText=vi.fn()
+  vi.stubGlobal('navigator',{clipboard:{writeText}})
+  return writeText
+}
 afterEach(()=>{interfacePreference.reset();vi.unstubAllGlobals()})
 test('CSS copy includes only the selected appearance, corners and stroke with a safe layer name',()=>{
   const {editor,a,b}=setup()
@@ -72,10 +77,9 @@ test.each(cornerCases)('Sketch copy CSS exports %s corner attributes', (name, st
   expect(text.split('\n').filter(line => /^border-radius:|^corner-shape:/.test(line))).toEqual(expected)
 })
 
-test('mode-specific CSS commands share styles without editing document or history',async()=>{
+test('mode-specific CSS commands share appearance but Figma includes dimensions without editing document or history',async()=>{
   const {editor}=setup()
-  const writeText=vi.fn()
-  vi.stubGlobal('navigator',{clipboard:{writeText}})
+  const writeText=clipboardWriter()
   try{
     const before=editor.authoredDocument
     interfacePreference.set({uiMode:'sketch',locale:'zh-CN'})
@@ -89,8 +93,38 @@ test('mode-specific CSS commands share styles without editing document or histor
     expect(writeText).toHaveBeenCalledTimes(1)
     await dispatchEditorCommand(editor,'copy-as-css')
     expect(writeText).toHaveBeenCalledTimes(2)
-    expect(writeText.mock.calls[1][0]).toBe(writeText.mock.calls[0][0])
+    const [sketchCss,figmaCss]=writeText.mock.calls.map(([text])=>String(text))
+    expect(sketchCss).not.toMatch(/^(width|height|overflow):/m)
+    expect(figmaCss).toContain('width: 64px;')
+    expect(figmaCss).toContain('height: 32px;')
+    expect(figmaCss.split('\n').filter(line=>!/^(width|height|overflow):/.test(line)).join('\n')).toBe(sketchCss)
+    expect(figmaCss).toContain('corner-shape: bevel;')
+    expect(figmaCss).toMatch(/transform: matrix\(0\.866\d*,0\.5,-0\.5,0\.866\d*,0,0\);/)
     expect(editor.authoredDocument).toBe(before)
     expect(editor.canUndo).toBe(false)
+  }finally{editor.dispose()}
+})
+
+test('Figma copies frame clipping and dimensions while Sketch retains appearance only',async()=>{
+  const d=blank('Clipped frame'),f=node('frame',10,20,120,84)
+  f.clip=true
+  f.fills=[paint('#ff0000')]
+  d.nodes[f.id]=f;d.pages[0].children=[f.id]
+  const editor=new Editor(d),writeText=clipboardWriter()
+  try{
+    editor.select([f.id]);const before=editor.authoredDocument
+    interfacePreference.set({uiMode:'figma'})
+    await dispatchEditorCommand(editor,'copy-as-css')
+    interfacePreference.set({uiMode:'sketch'})
+    await dispatchEditorCommand(editor,'sketch-copy-css')
+    expect(writeText).toHaveBeenCalledTimes(2)
+    const [figmaCss,sketchCss]=writeText.mock.calls.map(([text])=>String(text))
+    expect(figmaCss).toContain('width: 120px;')
+    expect(figmaCss).toContain('height: 84px;')
+    expect(figmaCss).toContain('overflow: hidden;')
+    expect(sketchCss).not.toMatch(/^(width|height|overflow):/m)
+    expect(figmaCss.split('\n').filter(line=>!/^(width|height|overflow):/.test(line)).join('\n')).toBe(sketchCss)
+    expect(sketchCss).toContain('#ff0000')
+    expect(editor.authoredDocument).toBe(before);expect(editor.canUndo).toBe(false)
   }finally{editor.dispose()}
 })
