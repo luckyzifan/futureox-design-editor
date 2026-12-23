@@ -189,6 +189,7 @@ function catalogValue(source: string): string | undefined {
   return catalogLookup.get(source)
 }
 const dynamicPatterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[]) => string }> = [
+  { pattern: /^(顺时针|逆时针|向左|向右)旋转 90°$/, format: ([direction]) => `Rotate 90° ${direction === '顺时针' || direction === '向右' ? 'Right' : 'Left'}` },
   { pattern: /^历史版本 r(\d+) 已不存在，请刷新列表$/, format: ([revision]) => `Version r${revision} no longer exists. Refresh the list.` },
   { pattern: /^(重命名模板|前缀|后缀|查找文字|替换文字|图层名称|编号分隔符)无效，最多 200 个字符且不能含控制字符$/, format: ([label]) => `${catalogValue(label) ?? label} is invalid. Use at most 200 characters and no control characters.` },
   { pattern: /^仍有 (\d+) 处引用；请先移除或改用其他资源：([\s\S]*)$/, format: ([count, list]) => `Still referenced in ${count} places. Remove those references or switch to another resource first: ${list}` },
@@ -622,6 +623,10 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '旋转画板': 'Rotate Frame',
   '旋转图层': 'Rotate Layer',
   '旋转 180°': 'Rotate 180°',
+  '顺时针旋转 90°': 'Rotate 90° Right',
+  '逆时针旋转 90°': 'Rotate 90° Left',
+  '向右旋转 90°': 'Rotate 90° Right',
+  '向左旋转 90°': 'Rotate 90° Left',
   '旋转 3D 图层': 'Rotate 3D Layer',
   '旋转副本': 'Rotate Copies',
   '重复变换': 'Repeat Transform',

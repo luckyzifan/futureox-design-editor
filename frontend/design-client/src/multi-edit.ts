@@ -150,8 +150,8 @@ export function multiFrameLocalTransform(
         : mode === 'rotate-180'
           ? '旋转 180°'
           : mode === 'rotate-90-right'
-            ? '向右旋转 90°'
-            : '向左旋转 90°'
+            ? '顺时针旋转 90°'
+            : '逆时针旋转 90°'
 
   const targets: WorldTransformTarget[] = []
   const flips = new Map<string, import('./figma-flip').FlipAxis>()
