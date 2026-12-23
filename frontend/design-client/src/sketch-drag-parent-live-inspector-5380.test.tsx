@@ -8,10 +8,10 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Inspector } from './Inspector'
 import { Editor } from './engine'
-import { blank, node, type DesignDocument, type DesignNode } from './model'
+import { blank, node, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { PendingEditContext } from './pending-edit-context'
 import { interfacePreference } from './interface-preference'
-import { allParents, apply, worldMatrix, type Matrix } from './geometry'
+import { allParents, apply, worldMatrix } from './geometry'
 import { remapMovePreviewPatchesForTarget } from './width-tool-hit'
 
 vi.mock('./kernel/Surface', async () => {
