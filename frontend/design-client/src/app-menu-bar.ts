@@ -2,14 +2,15 @@ import type { DesktopCommand } from './desktop'
 import type { UiMode } from './interface-preference'
 
 export type AppMenuLocale = 'zh-CN' | 'en'
+export type AppMenuCommand = DesktopCommand | 'figma-code-connect'
 type Label = { readonly 'zh-CN': string; readonly en: string }
 export type AppMenuItem =
   | { readonly type: 'separator' }
-  | { readonly type: 'command'; readonly id: string; readonly label: Label; readonly command: DesktopCommand; readonly shortcut?: string; readonly group?: Label; readonly disabled?: boolean; readonly checked?: boolean }
+  | { readonly type: 'command'; readonly id: string; readonly label: Label; readonly command: AppMenuCommand; readonly shortcut?: string; readonly group?: Label; readonly disabled?: boolean; readonly checked?: boolean }
 export type AppMenu = { readonly id: string; readonly label: Label; readonly items: readonly AppMenuItem[] }
 
 const sep: AppMenuItem = { type: 'separator' }
-const cmd = (id: string, zh: string, en: string, command: DesktopCommand, group?: Label): AppMenuItem =>
+const cmd = (id: string, zh: string, en: string, command: AppMenuCommand, group?: Label): AppMenuItem =>
   ({ type: 'command', id, label: { 'zh-CN': zh, en }, command, group })
 
 export function appMenuLabel(label: Label, locale: AppMenuLocale): string {
@@ -631,6 +632,7 @@ const trailingMenus = (sketch = false): AppMenu[] => [
       cmd('plugins', '打开插件宿主…', 'Open plugin host…', 'plugins'),
       cmd('figma-run-last-plugin', '运行上一个插件', 'Run Last Plugin', 'figma-run-last-plugin'),
       cmd('figma-show-plugins-folder', '显示插件文件夹', 'Show Plugins Folder', 'figma-show-plugins-folder'),
+      cmd('figma-code-connect', 'Code Connect…', 'Code Connect…', 'figma-code-connect'),
     ],
   },
   ...(!sketch ? [{

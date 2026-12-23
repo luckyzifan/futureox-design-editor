@@ -963,6 +963,7 @@ export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, 
         ...nativeMenuShortcut('figma-run-last-plugin', crossPlatformAccelerator('Alt+Command+P', 'Alt+Ctrl+P', platform), { platform, shortcutOverrides, registerAccelerator: false }),
         click: () => sendCommand('figma-run-last-plugin') },
       { label: 'Show Plugins Folder', click: () => sendCommand('figma-show-plugins-folder') },
+      { label: 'Code Connect…', click: () => sendCommand('figma-code-connect') },
       ...localPluginItems,
     ],
   }

@@ -5,6 +5,7 @@ import { lastPluginLaunch } from './plugins/last-plugin'
 import { requestSketchRunScript } from './sketch-run-script-session'
 import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
 import { copySketchLayerIds, showSketchPluginsFolder } from './sketch-plugin-actions'
+import { requestOpenCodeConnect } from './code-connect'
 
 type PluginLaunch = { grant?: string; pluginId?: string; command?: string; token: number }
 type PluginLaunchState = {
@@ -26,7 +27,7 @@ export function launchLastPlugin(options: PluginLaunchState & { uiMode?: UiMode 
 }
 
 /** Routes plugin menu commands to the existing local panel/editor actions. */
-export function handleSketchPluginCommand(name: DesktopCommand, options: PluginLaunchState & {
+export function handleSketchPluginCommand(name: DesktopCommand | 'figma-code-connect', options: PluginLaunchState & {
   editor: Editor
   desktop?: DesktopBridge
   uiMode: UiMode
@@ -44,6 +45,12 @@ export function handleSketchPluginCommand(name: DesktopCommand, options: PluginL
   if (name === 'figma-show-plugins-folder') {
     if (options.uiMode !== 'figma') return true
     void showSketchPluginsFolder(options.desktop)
+    return true
+  }
+  if (name === 'figma-code-connect') {
+    if (options.uiMode !== 'figma') return true
+    options.setMenu(false)
+    requestOpenCodeConnect()
     return true
   }
   if (name !== 'sketch-run-script' && name !== 'sketch-run-last-plugin' && name !== 'sketch-show-plugins-folder' &&
