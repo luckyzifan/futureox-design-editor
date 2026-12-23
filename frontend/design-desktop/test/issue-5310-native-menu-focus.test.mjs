@@ -150,7 +150,7 @@ test('#5310 source contracts preserve the inactive-window menu guard and foregro
     readFile(new URL('./native-menu-focus.mjs', import.meta.url), 'utf8'),
   ])
   // Main keeps native editor menu availability gated by BrowserWindow focus.
-  assert.match(main, /function refreshEditorMenu\(focused = window\?\.isFocused\?\.\(\) === true\)/)
+  assert.match(main, /function refreshEditorMenu\(focused = window\?\.isFocused\?\.\(\) === true(?:, notify = false)?\)/)
   assert.match(main, /const enabled = \(focused \|\| process\.platform === 'linux'\) && rendererReady && editorMenuState\?\.mode === interfaceMode/)
   assert.match(main, /ownedWindow\.on\('focus', \(\) => \{ if \(window === ownedWindow\) refreshEditorMenu\(true\) \}\)/)
   assert.match(main, /ownedWindow\.on\('blur', \(\) => \{ if \(window === ownedWindow\) refreshEditorMenu\(false\) \}\)/)

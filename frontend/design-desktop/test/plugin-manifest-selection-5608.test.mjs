@@ -218,7 +218,7 @@ test('#5608 manifest selection keeps path, symlink, and manifest-size boundaries
 
     const largeManifest = JSON.stringify({
       name: 'Too Large', identifier: 'com.example.too-large', commands: [{ name: 'Run', identifier: 'run', script: 'run.js' }],
-      padding: 'x'.repeat(PLUGIN_MANIFEST_BYTES),
+      padding: 'x'.repeat(PLUGIN_MANIFEST_BYTES * 4 + 1024),
     })
     const oversizedFolder = path.join(root, 'oversized')
     await writeRepoFolder(oversizedFolder, {

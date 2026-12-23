@@ -1232,17 +1232,23 @@ function prepareLocalArchiveInstall(entries, repairSketchCase = false) {
       availableScripts.push(normalized)
       addArchiveInstallFile(files, `${sketchBundle ? 'Contents/Sketch/' : ''}${normalized}`, buf)
     }
-    const diagnosis = diagnoseSketchCasePlan(manifestText, manifestPath, availableScripts)
-    if (diagnosis?.ambiguous.length) {
-      throw sketchCaseInstallError('PLUGIN_INSTALL_SKETCH_CASE_AMBIGUOUS', ambiguityError(parsed.name, diagnosis.ambiguous[0]))
-    }
-    if (diagnosis && !diagnosis.missing.length && diagnosis.repairs.length) {
-      if (!repairSketchCase) {
-        throw sketchCaseInstallError('PLUGIN_INSTALL_SKETCH_CASE_REPAIR', PLUGIN_SKETCH_CASE_REPAIR_MESSAGE, diagnosis.repairs)
+    let rawManifestValue = null
+    try { rawManifestValue = JSON.parse(manifestText) } catch { /* validated above */ }
+    const rawCommandCount = Array.isArray(rawManifestValue?.commands) ? rawManifestValue.commands.length : 0
+    const usesLargeManifestSubset = manifestBuf.length > PLUGIN_MANIFEST_BYTES || rawCommandCount > 40
+    if (!usesLargeManifestSubset) {
+      const diagnosis = diagnoseSketchCasePlan(manifestText, manifestPath, availableScripts)
+      if (diagnosis?.ambiguous.length) {
+        throw sketchCaseInstallError('PLUGIN_INSTALL_SKETCH_CASE_AMBIGUOUS', ambiguityError(parsed.name, diagnosis.ambiguous[0]))
       }
-      manifestText = rewriteSketchManifestCase(manifestText, diagnosis.repairs)
-      parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
-      files.set(manifestKey, { bytes: Buffer.from(manifestText), executable: false })
+      if (diagnosis && !diagnosis.missing.length && diagnosis.repairs.length) {
+        if (!repairSketchCase) {
+          throw sketchCaseInstallError('PLUGIN_INSTALL_SKETCH_CASE_REPAIR', PLUGIN_SKETCH_CASE_REPAIR_MESSAGE, diagnosis.repairs)
+        }
+        manifestText = rewriteSketchManifestCase(manifestText, diagnosis.repairs)
+        parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+        files.set(manifestKey, { bytes: Buffer.from(manifestText), executable: false })
+      }
     }
   } else {
     for (const [fullPath, buf] of entries) {
