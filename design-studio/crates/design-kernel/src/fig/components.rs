@@ -2828,6 +2828,7 @@ pub(super) fn import(
             continue;
         };
         let mut property_values = BTreeMap::new();
+        let mut property_bindings = BTreeMap::new();
         for assignment in record
             .get("componentPropAssignments")
             .or_else(|| sd.get("componentPropAssignments"))
@@ -2860,11 +2861,26 @@ pub(super) fn import(
                 unsupported.insert(format!("property assignment {key}"));
                 continue;
             };
-            let Some(value) = accepted_assignment(doc, &property.kind, assignment) else {
+            if assignment.pointer("/varValue/dataType").and_then(Value::as_str) == Some("ALIAS") {
+                let expected_kind = match property.kind {
+                    PropertyKind::Text => Some("string"),
+                    PropertyKind::Boolean => Some("boolean"),
+                    _ => None,
+                };
+                if let Some(variable) = assignment.pointer("/varValue/value").and_then(|v| alias_target(v, &variables))
+                    && variables.kind_by_id.get(&variable).map(String::as_str) == expected_kind
+                    && expected_kind.is_some()
+                {
+                    property_bindings.insert(format!("componentOverrides.{key}"), variable);
+                } else {
+                    unsupported.insert(format!("component property variable alias {key}"));
+                }
+            }
+            if let Some(value) = accepted_assignment(doc, &property.kind, assignment) {
+                property_values.insert(key, value);
+            } else if !property_bindings.contains_key(&format!("componentOverrides.{key}")) {
                 unsupported.insert(format!("property assignment {key}"));
-                continue;
-            };
-            property_values.insert(key, value);
+            }
         }
         // Pre-pass: collect nested instance swaps (from `instance-swap` properties +
         // fixed-point walk over `symbolOverrides`) so multi-segment `guidPath` overrides
@@ -3528,6 +3544,7 @@ pub(super) fn import(
             }
         }
         let node = doc.nodes.get_mut(id).unwrap();
+        node.bindings.extend(property_bindings);
         node.instance = Some(
             (Instance {
                 component_id,

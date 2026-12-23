@@ -472,9 +472,18 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
     for(const assignment of r.componentPropAssignments||r.symbolData?.componentPropAssignments||[]) {
       const key=guid(assignment.defID),property=component.properties[key]
       if(!property){if(!variantDefIds.has(key) && !slotDefIds.has(key))warnings?.add(`FIG 组件属性赋值 ${key} 缺少定义，已跳过`);continue}
+      let bound = false
+      if (assignment.varValue?.dataType === 'ALIAS') {
+        const variableId = aliasId(assignment.varValue.value, variables)
+        const expected = property.kind === 'text' ? 'string' : property.kind === 'boolean' ? 'boolean' : undefined
+        if (variableId && expected && variables.kindById.get(variableId) === expected) {
+          n.bindings = { ...n.bindings, [`componentOverrides.${key}`]: variableId }
+          bound = true
+        } else warnings?.add(`FIG 组件属性变量绑定 ${key} 无法保留`)
+      }
       const value = assignmentLiteral(property.kind, assignment, ids)
       if (value === undefined || (property.kind === 'instance-swap' && !doc.nodes[String(value)]?.component)) {
-        warnings?.add('FIG 组件属性缺少可执行的常量值；原文件未修改')
+        if (!bound) warnings?.add('FIG 组件属性缺少可执行的常量值；原文件未修改')
         continue
       }
       n.instance.propertyValues[key] = value

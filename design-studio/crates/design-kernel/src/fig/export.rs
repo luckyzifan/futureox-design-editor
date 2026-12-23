@@ -3637,6 +3637,39 @@ impl<'a> FigExporter<'a> {
             // stays on componentPropAssignments and comes back as the master
             // string. Explicit child text still wins.
             let mut export_overrides = inst.overrides.clone();
+            // Match kernel precedence: placement binding wins over $root.
+            let mut component_aliases = BTreeMap::<String, String>::new();
+            if let Some(bindings) = inst.overrides.get("$root")
+                .and_then(|fields| fields.get("bindings")).and_then(Value::as_object)
+            {
+                for (path, id) in bindings {
+                    if let (Some(property), Some(variable)) =
+                        (path.strip_prefix("componentOverrides."), id.as_str())
+                    {
+                        component_aliases.insert(property.to_owned(), variable.to_owned());
+                    }
+                }
+            }
+            for (path, variable) in &n.bindings {
+                if let Some(property) = path.strip_prefix("componentOverrides.") {
+                    component_aliases.insert(property.to_owned(), variable.clone());
+                }
+            }
+            // These root aliases are represented by componentPropAssignments,
+            // not symbolOverrides. Leave any unrelated binding fields intact
+            // so the ordinary strict override validator still rejects loss.
+            if let Some(fields) = export_overrides.get_mut("$root") {
+                if let Some(bindings) = fields.get_mut("bindings").and_then(Value::as_object_mut) {
+                    bindings.retain(|path, _| !path.strip_prefix("componentOverrides.")
+                        .is_some_and(|property| component_aliases.contains_key(property)));
+                    if bindings.is_empty() {
+                        fields.remove("bindings");
+                    }
+                }
+                if fields.is_empty() {
+                    export_overrides.remove("$root");
+                }
+            }
             if let Some(master) = self.doc.nodes.get(&inst.component_id) {
                 if crate::interop::sketch_unpinned_scale_instance(self.doc, n, master) {
                     m.insert("futureoxScaleSymbol".into(), json!(true));
@@ -3672,9 +3705,20 @@ impl<'a> FigExporter<'a> {
                 && let Some(Some(properties)) =
                     self.component_properties.get(inst.component_id.as_str())
             {
+                // A generated static child text override would shadow a live
+                // property alias when the imported instance changes mode.
+                let literal_values;
+                let values = if component_aliases.is_empty() {
+                    &inst.property_values
+                } else {
+                    literal_values = inst.property_values.iter()
+                        .filter(|(id, _)| !component_aliases.contains_key(*id))
+                        .map(|(id, value)| (id.clone(), value.clone())).collect();
+                    &literal_values
+                };
                 for (path, fields) in crate::components::property_text_export_overrides_with(
                     properties,
-                    &inst.property_values,
+                    values,
                     &inst.overrides,
                     |key| self.template_layer_text(&inst.component_id, key),
                 ) {
@@ -3690,7 +3734,7 @@ impl<'a> FigExporter<'a> {
                     "symbolOverrides": overrides,
                 }),
             );
-            if !inst.property_values.is_empty()
+            if (!inst.property_values.is_empty() || !component_aliases.is_empty())
                 && let Some(comp_node) = self.doc.nodes.get(&inst.component_id)
                 && let Some(comp) = &comp_node.component
             {
@@ -3703,12 +3747,15 @@ impl<'a> FigExporter<'a> {
                     }
                 };
                 let mut assigns = Vec::new();
-                for (prop_id, val) in &inst.property_values {
+                let property_ids: BTreeSet<_> = inst.property_values.keys()
+                    .chain(component_aliases.keys()).collect();
+                for prop_id in property_ids {
                     if let (Some(prop), Some(&p_gid)) = (
                         effective.get(prop_id),
                         self.prop_guids
                             .get(&(inst.component_id.clone(), prop_id.clone())),
                     ) {
+                        let val = inst.property_values.get(prop_id).unwrap_or(&prop.default_value);
                         let cval = match prop.kind {
                             PropertyKind::Boolean => {
                                 json!({ "boolValue": val.as_bool().unwrap_or(false) })
@@ -3724,7 +3771,22 @@ impl<'a> FigExporter<'a> {
                                 json!({ "guidValue": guid_json(t_gid) })
                             }
                         };
-                        assigns.push(json!({ "defID": guid_json(p_gid), "value": cval }));
+                        let mut assignment = json!({ "defID": guid_json(p_gid), "value": cval });
+                        if let Some(variable) = component_aliases.get(prop_id) {
+                            let resolved = match prop.kind {
+                                PropertyKind::Text => "STRING",
+                                PropertyKind::Boolean => "BOOLEAN",
+                                _ => return Err(Error::Unsupported(format!("FIG cannot preserve component property alias {prop_id}"))),
+                            };
+                            let guid = self.var_guids.get(variable).ok_or_else(|| Error::Unsupported(format!("FIG cannot preserve unknown component property alias {prop_id}")))?;
+                            assignment["varValue"] = json!({
+                                "dataType": "ALIAS", "resolvedDataType": resolved,
+                                "value": { "alias": { "guid": guid_json(*guid) } },
+                            });
+                        }
+                        assigns.push(assignment);
+                    } else if component_aliases.contains_key(prop_id) {
+                        return Err(Error::Unsupported(format!("FIG cannot preserve component property alias {prop_id}")));
                     }
                 }
                 if !assigns.is_empty() {
