@@ -24,7 +24,7 @@ for(const kind of ['linear','radial','angular','diamond'] as const)for(const ang
  try{const before=hash(encodeDocumentBinary(editor.authoredDocument)),pixel=px(editor.authoredDocument)
   await run(editor,scope,layer.id,'target[field]=target[field];')
   const bytes=encodeDocumentBinary(editor.authoredDocument)
-  expect(hash(bytes)).toBe(before);expect(px(editor.authoredDocument)).toBe(pixel);expect(px(decodeDocumentBinary(bytes))).toBe(pixel)
+  expect(hash(bytes)).toBe(before);expect(px(editor.authoredDocument)).toBe(pixel);expect(px((decodeDocumentBinary(bytes) as DesignDocument))).toBe(pixel)
  }finally{editor.dispose()}
 },60000)
 for(const scope of ['node','style'] as const)for(const action of ['recolor','explicit-matrix','duplicate'] as const)test('gradient edit preserves real intent '+scope+' '+action,async()=>{
@@ -37,7 +37,7 @@ for(const scope of ['node','style'] as const)for(const action of ['recolor','exp
   if(action==='recolor'){list[0].stops[1].color='#0000ff';expect(paints[0].transform).toBeUndefined();expect(paints[0].angle).toBe(90)}
   if(action==='explicit-matrix'){list[0].transform=[1,0,0,1,.25,.1];list[0].angle=0;expect(paints[0].transform).toEqual(list[0].transform)}
   if(action==='duplicate'){list.push({...structuredClone(p),id:'different-paint'});expect(paints).toHaveLength(2);expect(new Set(paints.map(x=>x.id)).size).toBe(2);expect(paints.every(x=>x.transform===undefined&&x.angle===90)).toBe(true)}
-  expect(px(actual)).toBe(px(ref));expect(px(decodeDocumentBinary(bytes))).toBe(px(ref))
+  expect(px(actual)).toBe(px(ref));expect(px((decodeDocumentBinary(bytes) as DesignDocument))).toBe(px(ref))
   editor.undo();expect(hash(encodeDocumentBinary(editor.authoredDocument))).toBe(before);editor.redo();expect(hash(encodeDocumentBinary(editor.authoredDocument))).toBe(hash(bytes))
  }finally{editor.dispose()}
 },60000)

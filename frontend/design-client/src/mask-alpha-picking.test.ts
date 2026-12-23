@@ -103,7 +103,7 @@ test('the proof rejects only supported alpha leaf shapes and uses explicit paint
     expect(isEmptyLeafAlphaMask({ ...mask, maskType } as DesignNode)).toBe(false)
   for (const kind of ['group', 'text'] as const)
     expect(isEmptyLeafAlphaMask({ ...mask, kind })).toBe(true)
-  expect(isEmptyLeafAlphaMask({ ...mask, kind: 'future-shape' } as DesignNode)).toBe(false)
+  expect(isEmptyLeafAlphaMask({ ...mask, kind: 'future-shape' } as unknown as DesignNode)).toBe(false)
   for (const kind of ['linear', 'radial', 'angular', 'diamond', 'image', 'future-paint'])
     expect(
       isEmptyLeafAlphaMask({ ...mask, fills: [{ ...mask.fills[0], kind }] } as DesignNode),

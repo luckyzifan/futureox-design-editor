@@ -1,3 +1,4 @@
+import type { DesignDocument } from "./model"
 import {expect,test} from 'vitest'
 import {Editor} from './engine'
 import {blank,node,defaultLayout} from './model'
@@ -19,7 +20,7 @@ for(const mode of ['horizontal','vertical','grid'] as const) for(const theme of 
   try{const doc=e.state.doc,opts={pageId:d.pages[0].id,nodeIds:[f.id,other.id]},before=encodeDocumentBinary(e.authoredDocument);const literal=exportDesignCode(doc,opts);expect(literal.css).not.toContain('var(--');const verify=(code:string)=>{
    const first=code.split('\n').find(line=>line.startsWith('#design-node-1{'))!,second=code.split('\n').find(line=>line.startsWith('#design-node-2{'))!;
    expect(first).toContain('width:var(--width-16px)');expect(first).toContain('height:var(--height)');expect(first).toContain(`gap:${mode==='vertical'?'var(--gap) var(--line-gap)':'var(--line-gap) var(--gap)'}`);expect(first).toContain('padding:var(--top) var(--right) ');expect(first).not.toContain('var(--bad)');expect(code).not.toContain('example.invalid');expect(second).not.toContain('var(--width-16px)');expect(second).not.toContain('var(--negative)')
-  };const live=devHandoffCode(doc,opts.pageId,opts.nodeIds,'css',unit);expect(live.error).toBeUndefined();verify(live.text);verify(generateDevCode(doc,{...opts,platform:'css',unit}));expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before);expect(encodeDocumentBinary(decodeDocumentBinary(before))).toEqual(before)}finally{e.dispose()}
+  };const live=devHandoffCode(doc,opts.pageId,opts.nodeIds,'css',unit);expect(live.error).toBeUndefined();verify(live.text);verify(generateDevCode(doc,{...opts,platform:'css',unit}));expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before);expect(encodeDocumentBinary((decodeDocumentBinary(before) as DesignDocument))).toEqual(before)}finally{e.dispose()}
  })
 }
 

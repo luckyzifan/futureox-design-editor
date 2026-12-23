@@ -1,4 +1,4 @@
-use super::*;
+use super::Engine;
 
 impl Engine {
     /// Rendering-side glyph-origin quantisation (Sketch's

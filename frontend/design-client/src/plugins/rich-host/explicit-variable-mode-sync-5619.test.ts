@@ -1,3 +1,4 @@
+import type { DesignDocument } from "../../model"
 import { expect, test } from 'vitest'
 import { Editor } from '../../engine'
 import { blank } from '../../model'
@@ -28,7 +29,7 @@ async function verify(main: string, expectedWidth: number) {
       const rect = Object.values(editor.state.doc.nodes).find(node => node.name === 'Target')!
       expect(rect.width).toBe(expectedWidth)
       const after = encodeDocumentBinary(editor.authoredDocument)
-      expect(encodeDocumentBinary(decodeDocumentBinary(after))).toEqual(after)
+      expect(encodeDocumentBinary((decodeDocumentBinary(after) as DesignDocument))).toEqual(after)
       editor.undo()
       expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
       editor.redo()

@@ -22,6 +22,6 @@ for(const scope of ['node','style'] as const)for(const mode of ['Light','Dark'])
   expect(report).toHaveLength(1);const [solid,grad]=report[0];expect(solid.boundVariables).toBeUndefined();expect(grad.gradientStops).toHaveLength(3)
   expect(grad.gradientStops[0].boundVariables).toEqual({color:{type:'VARIABLE_ALIAS',id:'brand'}})
   expect(grad.gradientStops[1].boundVariables).toBeUndefined();expect(grad.gradientStops[2].boundVariables).toEqual({color:{type:'VARIABLE_ALIAS',id:'accent'}})
-  const after=encodeDocumentBinary(e.authoredDocument);expect(hash(after)).toBe(before);expect(px(e.authoredDocument)).toBe(pixel);expect(px(decodeDocumentBinary(after))).toBe(pixel)
+  const after=encodeDocumentBinary(e.authoredDocument);expect(hash(after)).toBe(before);expect(px(e.authoredDocument)).toBe(pixel);expect(px((decodeDocumentBinary(after) as DesignDocument))).toBe(pixel)
  }finally{e.dispose()}
 },60000)

@@ -1,3 +1,4 @@
+import type { DesignDocument } from "./model"
 import { expect, test } from 'vitest'
 import { exportDesignCode } from './automation/export'
 import { devHandoffCode } from './dev-handoff'
@@ -43,7 +44,7 @@ for (const mode of ['Light', 'Dark'] as const) for (const unit of ['px', 'pt', '
       const live = devHandoffCode(snapshot,pageId,ids,'css',unit);expect(live.error).toBeUndefined();expectTokenScope(live.text)
       expectTokenScope(generateDevCode(snapshot,{pageId,nodeIds:ids,platform:'css',unit}))
       expect(plain).not.toContain('var(--brand-16px)');expect(plain).not.toContain('example.invalid');expect(plain).toContain(mode === 'Light' ? '#ff0000' : '#0000ff')
-      expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before);expect(encodeDocumentBinary(decodeDocumentBinary(before))).toEqual(before)
+      expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before);expect(encodeDocumentBinary((decodeDocumentBinary(before) as DesignDocument))).toEqual(before)
     } finally { e.dispose() }
   })
 }

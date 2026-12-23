@@ -43,7 +43,7 @@ for (const dark of [false, true]) test('Figma read back current variable RGB, al
       expect(p.boundVariables.color.id).toBe('brand'); expect(p.boundVariables.opacity.id).toBe('fade')
     }
     expect(pixels(editor.authoredDocument)).toBe(previousPixels)
-    expect(pixels(decodeDocumentBinary(encodeDocumentBinary(editor.authoredDocument)))).toBe(previousPixels)
+    expect(pixels((decodeDocumentBinary(encodeDocumentBinary(editor.authoredDocument)) as DesignDocument))).toBe(previousPixels)
     expect(editor.authoredDocument.nodes[a.id].bindings).toEqual(doc.nodes[a.id].bindings)
     // Read-through / write-back should not change visible content even when mode alpha equals a different default multiplier.
     if (Buffer.compare(Buffer.from(before), Buffer.from(encodeDocumentBinary(editor.authoredDocument))) !== 0) { editor.undo(); expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before) }
@@ -66,7 +66,7 @@ test('Figma bound color-only mode read-write preserves independent local multipl
     expect(editor.authoredDocument.nodes[a.id].fills[0].opacity).toBeCloseTo(0.5, 5)
     expect(editor.authoredDocument.nodes[a.id].strokes[0].paint.opacity).toBeCloseTo(0.5, 5)
     expect(pixels(editor.authoredDocument)).toBe(original)
-    expect(pixels(decodeDocumentBinary(encodeDocumentBinary(editor.authoredDocument)))).toBe(original)
+    expect(pixels((decodeDocumentBinary(encodeDocumentBinary(editor.authoredDocument)) as DesignDocument))).toBe(original)
     if (Buffer.compare(before, encodeDocumentBinary(editor.authoredDocument)) !== 0) {
       editor.undo(); expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
     }

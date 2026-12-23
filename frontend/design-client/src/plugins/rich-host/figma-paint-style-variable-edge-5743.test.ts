@@ -31,7 +31,7 @@ for(const op of ['read','roundtrip','unbind','replace','new','shrink','invalid']
   if(op==='replace'||op==='shrink'){expect(style?.bindings).toEqual({'fills.0.color':'accent'});expected.nodes[layer.id].fills=[paint(magenta)];expect(report[0].bound.color[0].id).toBe('accent')}
   else if(op==='unbind'){expect(style?.bindings).toBeUndefined();expect(report[0].bound).toEqual({});expected.nodes[layer.id].fills=[{...paint('#ff0000'),opacity:.125}]}
   else {expect(style?.bindings).toEqual({'fills.0.color':'brand'});expect(palette[0].opacity).toBeCloseTo(op==='new'?1:.5,6);expect(report[0].paints[0].opacity).toBeCloseTo(op==='new' ? 0.25 : 0.125,4);expect(report[0].bound.color[0].id).toBe('brand');expected.nodes[layer.id].fills=[{...paint(blue),opacity:op==='new'?1:.5}]}
-  expect(pixel(actual)).toBe(pixel(expected));expect(pixel(decodeDocumentBinary(bytes))).toBe(pixel(expected))
+  expect(pixel(actual)).toBe(pixel(expected));expect(pixel((decodeDocumentBinary(bytes) as DesignDocument))).toBe(pixel(expected))
   if(op==='read'||op==='roundtrip')expect(hash(bytes)).toBe(before)
   else{editor.undo();expect(hash(encodeDocumentBinary(editor.authoredDocument))).toBe(before);editor.redo();expect(hash(encodeDocumentBinary(editor.authoredDocument))).toBe(hash(bytes))}
  }finally{editor.dispose()}

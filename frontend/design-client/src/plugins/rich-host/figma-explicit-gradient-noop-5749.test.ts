@@ -54,7 +54,7 @@ for (const scope of ['node','style'] as const) for (const mode of ['Light','Dark
     expect(hash(after)).toBe(hash(before))
     expect(editor.canUndo).toBe(false)
     expect(pixels(editor.authoredDocument)).toBe(prior)
-    expect(pixels(decodeDocumentBinary(after))).toBe(prior)
+    expect(pixels((decodeDocumentBinary(after) as DesignDocument))).toBe(prior)
   } finally {editor.dispose()}
 },60000)
 for (const scope of ['node','style'] as const) for (const action of ['read','unbound-noop','recolor','matrix','duplicate'] as const) test(scope+' real '+action,async()=>{
@@ -75,7 +75,7 @@ for (const scope of ['node','style'] as const) for (const action of ['read','unb
       if(action==='duplicate'){expect(list).toHaveLength(2);expect(new Set(list.map(p=>p.id)).size).toBe(2)}
       expect(editor.canUndo).toBe(true);expect(pixels(editor.authoredDocument)).not.toBe(prior)
       expect(alias(editor.authoredDocument)).toBe('brand')
-      const rendered=pixels(editor.authoredDocument);expect(pixels(decodeDocumentBinary(after))).toBe(rendered)
+      const rendered=pixels(editor.authoredDocument);expect(pixels((decodeDocumentBinary(after) as DesignDocument))).toBe(rendered)
       editor.undo();expect(hash(encodeDocumentBinary(editor.authoredDocument))).toBe(hash(before))
       editor.redo();expect(hash(encodeDocumentBinary(editor.authoredDocument))).toBe(hash(after))
     }

@@ -1,3 +1,4 @@
+import type { DesignDocument } from "../../model"
 import { expect, test } from 'vitest'
 import { Editor } from '../../engine'
 import { blank, node } from '../../model'
@@ -28,7 +29,7 @@ test('whole text hyperlink supports mixed, edit, clear and preserves other runs'
     h.close()
     const linked = encodeDocumentBinary(editor.authoredDocument)
     expect(editor.authoredDocument.nodes[text.id].textRuns?.[0].fontSize).toBe(18)
-    expect(encodeDocumentBinary(decodeDocumentBinary(linked))).toEqual(linked)
+    expect(encodeDocumentBinary((decodeDocumentBinary(linked) as DesignDocument))).toEqual(linked)
     editor.undo(); expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(prior)
     editor.redo(); expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(linked)
     await expect(run(get + "t.hyperlink={type:'URL',value:'javascript:alert(1)'}")).rejects.toBeDefined()

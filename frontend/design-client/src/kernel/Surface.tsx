@@ -56,8 +56,6 @@ type Request = {
   preparationRetried?: boolean
   /** DOM diagnostic for the exact-frame gate. It does not choose pixels. */
   revision: number
-  /** History invalidation fence captured when the request was queued. */
-  history: number
 }
 type DisplayedFrame = {
   slot: number

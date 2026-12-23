@@ -1,3 +1,4 @@
+import type { DesignDocument } from "../../model"
 import { expect,test } from 'vitest'
 import { Editor } from '../../engine'
 import { blank,node,validateDocument } from '../../model'
@@ -21,7 +22,7 @@ test('styled segment boundVariables exposes inherited fontSize alias but not exp
    expect(r.partial).toEqual([r.data[1]])
    expect(r.empty).toEqual([{start:0,end:5,characters:'Plain',boundVariables:{}}])
    expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before)
-   expect(encodeDocumentBinary(decodeDocumentBinary(before))).toEqual(before)
+   expect(encodeDocumentBinary((decodeDocumentBinary(before) as DesignDocument))).toEqual(before)
   }finally{h.close()}
  }
  try{await check(18);e.update([text.id],{variableModes:{c:'Large'}});await check(24);e.undo();await check(18);e.redo();await check(24)}finally{e.dispose()}

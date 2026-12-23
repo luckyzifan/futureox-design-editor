@@ -46,7 +46,7 @@ for (const scope of ['parent', 'node'] as const) for (const reverse of [false, t
       reference.nodes[n.id].strokes = [{ ...(n.strokes[0]??stroke('#000000',width)), paint:{...paint(value(dark?blue:red)),opacity:.5} },stroke(value(dark?magenta:green),1)]
     }
     const result = editor.authoredDocument, bytes = encodeDocumentBinary(result)
-    expect(pixels(result)).toBe(pixels(reference));expect(pixels(decodeDocumentBinary(bytes))).toBe(pixels(reference))
+    expect(pixels(result)).toBe(pixels(reference));expect(pixels((decodeDocumentBinary(bytes) as DesignDocument))).toBe(pixels(reference))
     expect(hash(encodeDocumentBinary(unrelated.authoredDocument))).toBe(other)
     editor.undo();expect(hash(encodeDocumentBinary(editor.authoredDocument))).toBe(before)
     editor.redo();expect(hash(encodeDocumentBinary(editor.authoredDocument))).toBe(hash(bytes))

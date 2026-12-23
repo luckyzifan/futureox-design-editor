@@ -42,7 +42,7 @@ for (const reverse of [false, true]) test('Figma same-turn stroke style readback
     const redGreen = [{ r: 1, g: 0, b: 0 }, { r: 0, g: 1, b: 0 }], blueMagenta = [{ r: 0, g: 0, b: 1 }, { r: 1, g: 0, b: 1 }]
     for (const key of ['a', 'b']) { expect(report[0][key].map((p: any) => p.color)).toEqual(redGreen); for (const p of report.slice(1)) expect(p[key].map((v: any) => v.color)).toEqual(blueMagenta) }
     expect(report[2].styleA).toBe(''); expect(report[2].styleB).toBe('')
-    const result = editor.authoredDocument, after = encodeDocumentBinary(result), cold = decodeDocumentBinary(after)
+    const result = editor.authoredDocument, after = encodeDocumentBinary(result), cold = (decodeDocumentBinary(after) as DesignDocument)
     expect(result.nodes[a.id].styleRefs?.strokes).toBeUndefined(); expect(result.nodes[b.id].styleRefs?.strokes).toBeUndefined()
     const reference = structuredClone(doc)
     reference.nodes[a.id].strokes = [stroke('#0000ff', 1), stroke('#ff00ff', 1)]

@@ -1,4 +1,3 @@
-// @ts-expect-error jsdom is a test-only runtime dependency.
 import { installCanvasGestureDom } from './canvas-gesture-test-dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -46,7 +45,7 @@ function fixture(): DesignDocument {
   return doc
 }
 
-let dom: ReturnType<typeof installCanvasGestureDom>, root: Root, mount: HTMLDivElement, editor: Editor
+let dom: ReturnType<typeof installCanvasGestureDom>['dom'], root: Root, mount: HTMLDivElement, editor: Editor
 beforeEach(() => {
   ({ dom } = installCanvasGestureDom())
   localStorage.clear()

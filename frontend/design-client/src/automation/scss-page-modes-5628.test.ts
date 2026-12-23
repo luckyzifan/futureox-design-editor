@@ -1,3 +1,4 @@
+import type { DesignDocument } from "../model"
 import { expect, test } from 'vitest'
 import { blank, node, paint } from '../model'
 import { emptySystem } from '../design-system'
@@ -35,7 +36,7 @@ for (const pageMode of ['Light', 'Dark'] as const) for (const override of [false
         expect(out.scss).toContain('background-color:$Alias');expect(out.scss).toContain('width:#{$Size}px');expect(out.warnings.some(w=>w.code==='SCSS_COLOR_MISMATCH'||w.code==='SCSS_NUMBER_MISMATCH')).toBe(false)
       }
       verify(doc.pages[0].id,target,expected);verify(other.id,otherRect.id,opposite)
-      expect(encodeDocumentBinary(e.authoredDocument)).toEqual(bytes);expect(encodeDocumentBinary(decodeDocumentBinary(bytes))).toEqual(bytes)
+      expect(encodeDocumentBinary(e.authoredDocument)).toEqual(bytes);expect(encodeDocumentBinary((decodeDocumentBinary(bytes) as DesignDocument))).toEqual(bytes)
     } finally { e.dispose() }
   })
 }

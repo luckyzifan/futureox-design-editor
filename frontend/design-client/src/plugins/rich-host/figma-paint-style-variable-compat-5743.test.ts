@@ -25,7 +25,7 @@ for(const op of ['opacity-only','color-and-opacity','plain','native-full-style']
   if(op==='opacity-only'||op==='color-and-opacity'){expected.nodes[n.id].styleRefs=undefined;expected.nodes[n.id].fills=[{...paint(op==='color-and-opacity'?blue:'#ff0000'),opacity:.7}]}
   else {expected.designSystem!.styles.palette.value=[paint('#00ff00')];if(op==='native-full-style')expected.designSystem!.styles.palette.strokes![0].paint=paint('#00ff00')}
   console.log('STYLE_OPACITY_CONTROL',JSON.stringify({op,reports,bindings:style.bindings,pixel:pixel(actual),reference:pixel(expected),stroke:style.strokes?.[0]}))
-  expect(pixel(actual)).toBe(pixel(expected));expect(pixel(decodeDocumentBinary(bytes))).toBe(pixel(expected))
+  expect(pixel(actual)).toBe(pixel(expected));expect(pixel((decodeDocumentBinary(bytes) as DesignDocument))).toBe(pixel(expected))
   if(op==='opacity-only'||op==='color-and-opacity'){expect(style.bindings?.['fills.0.opacity']).toBe('fade');expect(reports[0].paints[0].boundVariables.opacity.id).toBe('fade');if(op==='color-and-opacity')expect(style.bindings?.['fills.0.color']).toBe('brand')}
   else expect(style.bindings).toBeUndefined()
   if(op==='native-full-style')expect(style.strokes?.[0]).toMatchObject({width:5,align:'inside',cap:'butt',join:'bevel',dash:'2 3'})
