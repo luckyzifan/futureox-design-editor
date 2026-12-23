@@ -25,7 +25,15 @@ function allowsSdrClipboard(doc: DesignDocument, selected: readonly string[]) {
   return true
 }
 
-export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'css'|'html'|'tailwind'|'swiftui'|'compose') {
+export function cancelClipboardAsset(editor: Editor) {
+  const owner = active.get(editor)
+  if (!owner) return
+  active.delete(editor)
+  owner.dispose()
+}
+
+export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'css'|'html'|'tailwind'|'swiftui'|'compose', signal?: AbortSignal) {
+  if (signal?.aborted) return
   if (!commitExportEdits(editor)) return
   if (!editor.state.selection.length) throw new Error('请选择要复制的图层')
   const { locale, uiMode } = interfacePreference.getSnapshot()
@@ -33,10 +41,13 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
   if (format === 'png' && !allowsSdrClipboard(editor.state.doc, editor.state.selection))
     throw new Error(en ? 'Use color-managed PNG export to keep the original HDR or extended values.'
       : '请使用保留色彩配置的 PNG 导出，以保留原始 HDR 或扩展色值。')
-  active.get(editor)?.dispose()
+  cancelClipboardAsset(editor)
   const owner=new ExportOwner();active.set(editor,owner);owner.activate(editor)
+  const cancel = () => { if (active.get(editor) === owner) active.delete(editor); owner.dispose() }
+  signal?.addEventListener('abort', cancel, { once: true })
+  if (signal?.aborted) { signal.removeEventListener('abort', cancel); cancel(); return }
   const request=owner.begin(editor,`clipboard:${format}`)
-  if (!request) { owner.dispose(); active.delete(editor); return }
+  if (!request) { signal?.removeEventListener('abort', cancel); cancel(); return }
   try {
     if (format === 'html') {
       const [{ exportDesignCode }, { formatHtmlCssSnippet }] = await Promise.all([
@@ -132,13 +143,20 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
         ? { ...slice, includePageBackground: true }
         : slice)
       : {kind:'selection' as const, nodeIds:[...request.selection]}
-    const { blob } = managedPng
-      ? (await exportRasterBatch(request.document, request.page, [2], target,
-        { space: 'srgb', toneMap: 'clip' }, request.signal, 'clipboard-png'))[0]
-      : await exportImage(request.document, request.page, format, format === 'png' ? 2 : 1, undefined, request.signal, target)
+    const batch = managedPng
+      ? await abortable(exportRasterBatch(request.document, request.page, [2], target,
+        { space: 'srgb', toneMap: 'clip' }, request.signal, 'clipboard-png'), request.signal)
+      : undefined
+    const asset = managedPng
+      ? batch?.[0]
+      : await abortable(exportImage(request.document, request.page, format, format === 'png' ? 2 : 1, undefined, request.signal, target), request.signal)
     if (!request.isCurrent()) throw new Error('复制已取消：文档或选区已变化')
-    const svg = format === 'svg' ? await blob.text() : undefined
-    const payload = svg !== undefined ? {svg, text:svg} : {image:await dataUrl(blob)}
+    if (!asset) throw new Error('复制已取消：文档或选区已变化')
+    const { blob } = asset
+    const svg = format === 'svg' ? await abortable(blob.text(), request.signal) : undefined
+    if (!request.isCurrent()) throw new Error('复制已取消：文档或选区已变化')
+    if (format === 'svg' && svg === undefined) throw new Error('复制已取消：文档或选区已变化')
+    const payload = svg !== undefined ? {svg, text:svg} : {image:await dataUrl(blob, signal)}
     if(!request.isCurrent()) throw new Error('复制已取消：文档或选区已变化')
     const native=desktopBridge()?.clipboard
     if(native) {
@@ -152,16 +170,62 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
     if(request.isCurrent()) editor.notify(managedPng
       ? (en ? 'Copied 2× PNG as 8-bit sRGB.' : '已复制 2× PNG（8 位 sRGB）。')
       : `已复制 ${format.toUpperCase()}${format==='png'?'（2×）':''}`)
-  } finally {owner.dispose();if(active.get(editor)===owner)active.delete(editor)}
+  } catch (error) {
+    if (signal?.aborted) return
+    throw error
+  } finally {
+    signal?.removeEventListener('abort', cancel)
+    owner.dispose()
+    if(active.get(editor)===owner)active.delete(editor)
+  }
 }
-async function readBlobText(blob: Blob): Promise<string> {
-  if (typeof blob.text === 'function') return await blob.text()
-  const bytes = await readBlobBytes(blob)
+function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
+  if (!signal) return promise
+  if (signal.aborted) {
+    void promise.then(() => undefined, () => undefined)
+    return Promise.resolve(undefined)
+  }
+  return new Promise<T | undefined>((resolve, reject) => {
+    let settled = false
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      resolve(undefined)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      error => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+async function readBlobText(blob: Blob, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) throw new Error('复制已取消')
+  if (typeof blob.text === 'function') {
+    const text = await abortable(blob.text(), signal)
+    if (signal?.aborted || text === undefined) throw new Error('复制已取消')
+    return text
+  }
+  const bytes = await abortable(readBlobBytes(blob), signal)
+  if (signal?.aborted || bytes === undefined) throw new Error('复制已取消')
   return new TextDecoder().decode(bytes)
 }
-async function dataUrl(blob: Blob) {
+async function dataUrl(blob: Blob, signal?: AbortSignal) {
+  if (signal?.aborted) throw new Error('复制已取消')
   if(blob.size>24*1024*1024) throw new Error('剪贴板图像超过大小限制，请使用 PNG 导出')
-  return bytesToDataUrl(await readBlobBytes(blob), 'image/png')
+  const bytes = await abortable(readBlobBytes(blob), signal)
+  if (signal?.aborted || bytes === undefined) throw new Error('复制已取消')
+  return bytesToDataUrl(bytes, 'image/png')
 }
 
 /** Generate cross-app clipboard representations (vector SVG + 2× PNG) for
@@ -172,8 +236,9 @@ export async function renderSketchClipboardRepresentations(
   doc: DesignDocument,
   pageId: string,
   selection: readonly string[],
+  signal?: AbortSignal,
 ): Promise<{ svg?: string; image?: string }> {
-  if (!selection.length) return {}
+  if (!selection.length || signal?.aborted) return {}
   const figmaMode = interfacePreference.getSnapshot().uiMode === 'figma'
   const firstNode = doc.nodes[selection[0]]
   const slice = selection.length === 1 && firstNode?.kind === 'slice'
@@ -187,29 +252,40 @@ export async function renderSketchClipboardRepresentations(
   let svg: string | undefined
   let image: string | undefined
   try {
+    if (signal?.aborted) return {}
     const { createExportSession } = await import('./export')
+    if (signal?.aborted) return {}
     // SVG and PNG describe one immutable clipboard revision. Reuse its
     // prepared page and release the worker after both representations.
-    const session = createExportSession(doc)
+    const session = signal ? createExportSession(doc, signal) : createExportSession(doc)
     try {
       try {
-        const svgAsset = await session.exportImage(pageId, 'svg', 1, undefined, target)
-        const svgText = await readBlobText(svgAsset.blob)
-        if (svgText && svgText.length <= 8 * 1024 * 1024) svg = svgText
+        if (signal?.aborted) return {}
+        const svgAsset = await abortable(session.exportImage(pageId, 'svg', 1, undefined, target), signal)
+        if (signal?.aborted) return {}
+        if (svgAsset) {
+          const svgText = await readBlobText(svgAsset.blob, signal)
+          if (signal?.aborted) return {}
+          if (svgText && svgText.length <= 8 * 1024 * 1024) svg = svgText
+        }
       } catch { /* SVG is best-effort alongside internal forma */ }
+      if (signal?.aborted) return {}
       if (allowsSdrClipboard(doc, selection)) {
         try {
+          if (signal?.aborted) return {}
           const managedPng = !!doc.colorManagement
           const pngAsset = managedPng
-            ? (await session.exportRasterBatch(pageId, [2], target, { space: 'srgb', toneMap: 'clip' }, 'clipboard-png'))[0]
-            : await session.exportImage(pageId, 'png', 2, undefined, target)
+            ? (await abortable(session.exportRasterBatch(pageId, [2], target, { space: 'srgb', toneMap: 'clip' }, 'clipboard-png'), signal))?.[0]
+            : await abortable(session.exportImage(pageId, 'png', 2, undefined, target), signal)
+          if (signal?.aborted) return {}
           if (pngAsset?.blob && pngAsset.blob.size > 0 && pngAsset.blob.size <= 16 * 1024 * 1024) {
-            image = await dataUrl(pngAsset.blob)
+            image = await dataUrl(pngAsset.blob, signal)
           }
         } catch { /* 2× PNG is best-effort alongside internal forma */ }
       }
     } finally { session.dispose() }
   } catch { /* ignore if export module unavailable */ }
+  if (signal?.aborted) return {}
   return { ...(svg ? { svg } : {}), ...(image ? { image } : {}) }
 }
 
