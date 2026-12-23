@@ -80,8 +80,21 @@ export const SKETCH_RECTANGLE_SOURCE = `  function Rectangle(x, y, width, height
     // solve) on a freshly created text layer (#5306).
     frame = new Proxy(new Rectangle(0, 0, 0, 0), {
       get: function (_t, prop) {
-        if (prop === 'x') return node.x
-        if (prop === 'y') return node.y
+        // Sketch stores rotation separately from its unrotated frame origin;
+        // recover that origin from the live parent-local matrix when rotated.
+        if (prop === 'x' || prop === 'y') {
+          const w = Number(node.width) || 0, h = Number(node.height) || 0
+          const rt = node.relativeTransform
+          let m = [1, 0, 0, 1, Number(node.x) || 0, Number(node.y) || 0]
+          if (Array.isArray(rt) && Array.isArray(rt[0]) && Array.isArray(rt[1])) {
+            const a = Number(rt[0][0]), c = Number(rt[0][1]), tx = Number(rt[0][2])
+            const b = Number(rt[1][0]), d = Number(rt[1][1]), ty = Number(rt[1][2])
+            if ([a, b, c, d, tx, ty].every(Number.isFinite)) m = [a, b, c, d, tx, ty]
+          }
+          const cx = m[0] * w / 2 + m[2] * h / 2 + m[4]
+          const cy = m[1] * w / 2 + m[3] * h / 2 + m[5]
+          return prop === 'x' ? cx - w / 2 : cy - h / 2
+        }
         if (prop === 'width') return node.width
         if (prop === 'height') return node.height
         if (prop === 'changeBasis') return function (options) {

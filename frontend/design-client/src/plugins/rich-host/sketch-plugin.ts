@@ -16,6 +16,7 @@ import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
 import { SKETCH_COCOA_DIALOG_SHIM } from './sketch-cocoa-dialog'
 import { SKETCH_COCOA_PANEL_SHIM } from './sketch-cocoa-panel'
 import { SKETCH_PATH_SHIM } from './sketch-path-shim'
+import { SKETCH_NATIVE_GEOMETRY_SHIM } from './sketch-native-geometry'
 import { SKETCH_MODEL_ARCHIVE_SHIM } from './sketch-model-archive'
 import { SKETCH_TEXT_BASELINE_SHIM } from './sketch-text-baseline'
 import { SKETCH_LEGACY_FRAME_RESIZE_SOURCE } from './sketch-legacy-frame-resize'
@@ -805,7 +806,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   function makeLayerSketchObject(node) {
-    return {
+    const obj = {
       multiplyBy: function (factor) {
         const value = Number(factor)
         if (!Number.isFinite(value) || value <= 0) throw new Error('invalid_value: Layer.sketchObject.multiplyBy requires a positive finite factor')
@@ -829,6 +830,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         return null
       },
     }
+    return __augmentSketchNativeLayer(obj, node, true)
   }
 
   function wrapPage(pageNode) {
@@ -942,6 +944,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       get frame() { return makeFrameProxy(node) },
       set frame(v) { applyFrame(node, v) },
+      get transform() { return { rotation: Number(node.rotation) || 0 } },
       get style() { return makeStyleProxy(node) },
       set style(v) { applyStyleObject(node, v) },
       get sharedStyleId() { return readLocalTextStyle()?.id },
@@ -1051,7 +1054,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         return wrapLayer(node.createInstance())
       },
       adjustToFit: function () {
-        if (node.type !== 'SECTION' && sketchTypeOf(node) === 'Group') host('fitSketchGroup', { id: node.id })
+        const kind = sketchTypeOf(node)
+        if (node.type !== 'SECTION' && (kind === 'Group' || kind === 'Artboard')) host('fitSketchGroup', { id: node.id })
         return this
       },
       scale: function (factor, options) {
@@ -1806,7 +1810,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       }
     }
     legacyLayerCache.set(node.id, obj)
-    return obj
+    return __augmentSketchNativeLayer(obj, node, false)
   }
 
   globalThis.MSShapeGroup = __makeClassToken('MSShapeGroup', {
@@ -1928,6 +1932,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
           canvasView: makeCanvasView,
           pages: function () { __touchApi(); return legacyList((figma.root.children || []).map(legacyLayer)) },
           documentData: makeDocumentData,
+          undoManager: __sketchDocumentUndoManager,
           actionsController: makeActionsController,
         }
       },
@@ -2163,7 +2168,9 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     const r = figma.createRectangle()
     r.name = opts && opts.name ? String(opts.name) : 'Image'
     r.fills = [{ type: 'IMAGE', visible: true, opacity: 1, scaleMode: 'FILL', imageHash: hash }]
-    return attachCommon(r, opts)
+    const layer = attachCommon(r, opts)
+    host('sketchNativeGeometry', { action: 'markBitmap', id: r.id })
+    return layer
   }
 
   function SymbolMaster(opts) { __touchApi(); const c = figma.createComponent()
@@ -2531,7 +2538,7 @@ ${SKETCH_FIND_SOURCE}
     meta: meta,
   })
 
-${SKETCH_MODEL_ARCHIVE_SHIM}${SKETCH_TEXT_BASELINE_SHIM}${SKETCH_PATH_SHIM}
+${SKETCH_MODEL_ARCHIVE_SHIM}${SKETCH_TEXT_BASELINE_SHIM}${SKETCH_PATH_SHIM}${SKETCH_NATIVE_GEOMETRY_SHIM}
   return {
     sketch: sketch,
     dom: dom,
@@ -2543,7 +2550,7 @@ ${SKETCH_MODEL_ARCHIVE_SHIM}${SKETCH_TEXT_BASELINE_SHIM}${SKETCH_PATH_SHIM}
     legacySelection: legacySelection,
     makeList: legacyList,
     makeNSString: __cocoaBridge.makeNSString,
-    resolveDynamicClass: __cocoaPanel.resolveDynamicClass,
+    resolveDynamicClass: function (name) { return __resolveSketchNativeClass(name) || __cocoaPanel.resolveDynamicClass(name) },
     hydrateSettings: hydrateSettings,
     waitUntilDone: function () {
       return new Promise(function (resolve, reject) {

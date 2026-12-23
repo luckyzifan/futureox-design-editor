@@ -91,6 +91,7 @@ import { handleSketchStyleValueHostOp } from './sketch-style-value'
 import { pluginStyleName } from './plugin-style-name'
 import { handleSketchFillHostOp } from './sketch-fills'
 import { handleSketchPathHostOp } from './sketch-path-compat'
+import { handleSketchNativeGeometryHostOp, sketchNativeGeometryExtension } from './sketch-native-geometry'
 import { readNodeSummaryBatch } from './node-summary-batch'
 import { runSketchCreateSymbolFromLayers, sketchSymbolCreateExtension } from './sketch-symbol-creator'
 import { handleSketchTextBaselineHostOp } from './sketch-text-baseline'
@@ -207,7 +208,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
     ...figmaPluginCompatExtensions,
-    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension, sketchSymbolCreateExtension] : []),
+    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension, sketchSymbolCreateExtension, sketchNativeGeometryExtension] : []),
   ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
@@ -2345,6 +2346,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (sketchModelArchive.handled) return sketchModelArchive.value
       const sketchPath = handleSketchPathHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document })
       if (sketchPath.handled) return sketchPath.value
+      const sketchNativeGeometry = handleSketchNativeGeometryHostOp(op, body, {
+        sketchCompatibility: options.sketchCompatibility === true,
+        requireDesignWrite,
+        syncQueued,
+        stagedDocument: () => stagedView().document,
+        batch,
+      })
+      if (sketchNativeGeometry.handled) return sketchNativeGeometry.value
       if (op === 'readSketchTextFragments') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)
