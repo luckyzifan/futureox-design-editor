@@ -129,7 +129,7 @@ test('ancestor mask preserves nonzero winding rather than introducing an evenodd
   expect(editor.hit(p, true)).toBe(child.id)
 })
 
-test('nested constraints refresh after pointer, zoom, edit, undo, and first-visible-mask changes', () => {
+test('nested constraints refresh after pointer, zoom, edit, undo, and active mask-chain changes', () => {
   const outer = node('frame', 0, 0, 100, 100),
     group = node('group'),
     mask = node('rectangle', 0, 0, 50, 100),
@@ -143,28 +143,47 @@ test('nested constraints refresh after pointer, zoom, edit, undo, and first-visi
   for (const n of [mask, nextMask, child]) doc.nodes[n.id] = n
   group.children = [mask.id, nextMask.id, child.id]
   const editor = new Editor(doc),
-    p = { x: 25, y: 25 }
-  for (const zoom of [0.025, 0.25, 1, 32, 1, 0.025]) {
-    editor.set({ view: { x: 999.125, y: -543.375, zoom } })
-    expect(editor.hit(p, true)).toBe(child.id)
-    expect(editor.hit({ x: 1, y: 1 }, true)).not.toBe(child.id)
-    expect(editor.hit({ x: 75, y: 50 }, true)).not.toBe(child.id)
-    expect(editor.hit(p, true)).toBe(child.id)
+    first = { x: 25, y: 25 },
+    last = { x: 85, y: 50 },
+    corner = { x: 1, y: 1 }
+  const check = (point: Point, visible: boolean, zoom = 1) => {
+    expect(alphaAt(editor.state.doc, point, zoom) > 0).toBe(visible)
+    expect(editor.hit(point, true) === child.id).toBe(visible)
   }
-  editor.update([mask.id], { locked: false }, '切换锁定')
-  editor.update([mask.id], { opacity: 0 })
-  expect(editor.hit(p, true)).not.toBe(child.id)
-  editor.undo()
-  expect(editor.hit(p, true)).toBe(child.id)
-  editor.update([mask.id], { visible: false }, '切换可见性')
-  expect(editor.hit(p, true)).not.toBe(child.id)
-  expect(editor.hit({ x: 85, y: 50 }, true)).toBe(child.id)
-  editor.undo()
-  expect(editor.hit(p, true)).toBe(child.id)
-  editor.update([outer.id], { radii: [0, 0, 0, 0] })
-  expect(editor.hit({ x: 1, y: 1 }, true)).toBe(child.id)
-  editor.undo()
-  expect(editor.hit({ x: 1, y: 1 }, true)).not.toBe(child.id)
+  try {
+    // A later mask starts a new chain, so the last sibling is active.
+    for (const zoom of [0.025, 0.25, 1, 32, 1, 0.025]) {
+      editor.set({ view: { x: 999.125, y: -543.375, zoom } })
+      check(first, false, zoom)
+      check(corner, false, zoom)
+      check(last, true, zoom)
+      check(first, false, zoom)
+    }
+    editor.set({ view: { x: 0, y: 0, zoom: 1 } })
+    editor.update([mask.id], { locked: false }, '切换锁定')
+    editor.update([mask.id], { opacity: 0 })
+    check(last, true)
+    editor.undo()
+    check(last, true)
+    editor.update([nextMask.id], { locked: false }, '切换锁定')
+    editor.update([nextMask.id], { opacity: 0 })
+    check(last, false)
+    editor.undo()
+    check(last, true)
+    editor.update([nextMask.id], { visible: false }, '切换可见性')
+    check(first, true)
+    check(last, false)
+    check(corner, false)
+    editor.update([outer.id], { radii: [0, 0, 0, 0] })
+    check(corner, true)
+    editor.undo()
+    check(corner, false)
+    editor.undo()
+    check(first, false)
+    check(last, true)
+  } finally {
+    editor.dispose()
+  }
 })
 
 test('geometric clip checks retain exact frame edges without the object selection halo', () => {
