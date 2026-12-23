@@ -342,7 +342,10 @@ export function createCommandCompiler({
         if (baseEndMarker && baseEndMarker !== 'none') made.endMarker = baseEndMarker
         made.join = baseJoin
         made.dash = baseDash
-        made.paint = mapStrokePaint(item, figmaDocumentColorSpace(currentDoc()), images, variableId => colorVariableAlphas(currentDoc(), variableCommands ?? commands, variableId, nodeId, figmaDocumentColorSpace(currentDoc())))
+        const originIndex = nodeId && typeof rec.__futureoxPaintOrigin === 'string'
+          ? working.strokes.findIndex(stroke => stroke.paint.id && nodeId + ':' + stroke.paint.id === rec.__futureoxPaintOrigin) : -1
+        const origin = originIndex >= 0 ? { paint: working.strokes[originIndex].paint, bindingId: nodeId ? currentDoc().nodes[nodeId]?.bindings?.[`strokes.${originIndex}.paint.color`] : undefined } : undefined
+        made.paint = mapStrokePaint(item, figmaDocumentColorSpace(currentDoc()), images, variableId => colorVariableAlphas(currentDoc(), variableCommands ?? commands, variableId, nodeId, figmaDocumentColorSpace(currentDoc())), origin)
         return made
       })
       patch.strokes = working.strokes
