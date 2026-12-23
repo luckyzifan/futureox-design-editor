@@ -141,19 +141,24 @@ test('#4853 Figma zoom percentage sits at the right end of the inspector tabs an
   expect(docked()).not.toBeNull()
 })
 
-test('Figma keeps zoom in the inspector tabs and the hand tool above the toolbar, while Sketch uses the header', async () => {
+test('Figma keeps zoom in the inspector tabs and the hand tool in Move tools, while Sketch uses the header', async () => {
   await openEditor()
   expect(document.querySelector('.editor-shell')?.getAttribute('data-ui-mode')).toBe('figma')
   expect(readout()?.textContent).toMatch(/%$/)
-  expect(group()).not.toBeNull()
-  expect(group()?.closest('.canvas-workspace .floating-toolbar')).not.toBeNull()
+  expect(group()).toBeNull()
+  const move = document.querySelector<HTMLButtonElement>('.canvas-workspace .floating-toolbar button[aria-label="移动工具"]')!
+  expect(move).not.toBeNull()
   expect(document.querySelector('[data-testid="figma-docked-zoom"]')).not.toBeNull()
   expect(readout()?.closest('.properties-tabs')).not.toBeNull()
   expect(readout()?.closest('[data-testid="figma-view-tools"]')).toBeNull()
-  const hand = group()?.querySelector('button')!
+  await act(async () => move.click())
+  const moveMenu = document.querySelector('[role="menu"][aria-label="移动工具"]')!
+  const hand = [...moveMenu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(b=>b.getAttribute('aria-label')==='抓手'||b.getAttribute('aria-label')==='平移')!
+  expect(hand).not.toBeNull()
+  const label=hand.getAttribute('aria-label')
   await act(async () => hand.click())
   expect(editor?.state.tool).toBe('hand')
-  expect(hand.getAttribute('aria-pressed')).toBe('true')
+  expect(document.querySelector(`.floating-toolbar button[aria-label="${label}"]`)?.getAttribute('aria-pressed')).toBe('true')
 
   const toggle = document.querySelector<HTMLButtonElement>('.canvas-panel-toggle.right')!
   await act(async () => toggle.click())
