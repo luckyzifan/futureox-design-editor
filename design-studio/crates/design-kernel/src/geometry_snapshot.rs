@@ -203,32 +203,6 @@ pub(crate) fn prepare_node_geometry(
         true,
     )
 }
-pub(crate) fn prepare_node_geometry_with_lines(
-    id: &str,
-    parent: Transform,
-    context: (&Document, &Fonts, Rect, bool),
-    paths: &mut HashMap<String, crate::path::SharedPaths>,
-    local_strokes: &mut crate::resident_strokes::ResidentStrokes,
-    prepared: &mut HashMap<String, Prepared>,
-    segments: &mut usize,
-    lines: Option<&mut crate::pose_geometry::LineBasisCache>,
-) -> Result<Rect, String> {
-    prepare_node_geometry_supported::<false, false>(
-        id,
-        parent,
-        context,
-        paths,
-        local_strokes,
-        prepared,
-        segments,
-        true,
-        None,
-        None,
-        None,
-        None,
-        lines,
-    )
-}
 fn prepare_node_geometry_impl(
     id: &str,
     parent: Transform,
@@ -351,6 +325,7 @@ pub(crate) fn prepare_cpu_frame_geometry(
     segments: &mut usize,
     reuse: &mut crate::cpu_frame_plan::FrameGeometry,
     lines: Option<&mut crate::pose_geometry::LineBasisCache>,
+    support: Option<&crate::world_support::WorldSupport>,
 ) -> Result<Rect, String> {
     prepare_node_geometry_supported::<true, false>(
         id,
@@ -361,7 +336,7 @@ pub(crate) fn prepare_cpu_frame_geometry(
         prepared,
         segments,
         true,
-        None,
+        support.map(|index| (index, camera)),
         Some(reuse),
         None,
         None,

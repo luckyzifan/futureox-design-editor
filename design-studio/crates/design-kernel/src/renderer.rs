@@ -107,6 +107,7 @@ mod display_budget;
 use display_budget::{display_pressure, display_surface_pixel_cap};
 
 mod pan_pixels;
+mod world_support_cache;
 use pan_pixels::{copy_packed_rect, fill_rgba8};
 pub use pan_pixels::{pan_repaint_rects, shift_viewport_bytes, shift_viewport_bytes_in_place};
 
@@ -5914,6 +5915,7 @@ impl Engine {
         // One cached per-revision scan replaces the effect-presence, zoom and
         // extended-target walks that each used to traverse every node.
         let scene = self.scene_features();
+        let world_support = world_support_cache::ensure_render_world_support(self, &options.page_id)?;
         let coherent = synchronized && coverage_compatible;
         let cached_plain_roots = if plan.is_none() {
             self.plain_roots_for(&options.page_id)
@@ -6066,17 +6068,17 @@ impl Engine {
                     &mut prepared,
                     &mut self.stats.path_segments,
                     cache,
-                    Some(&mut self.line_basis),
+                    Some(&mut self.line_basis), world_support.as_deref(),
                 )?;
             } else {
-                crate::geometry_snapshot::prepare_node_geometry_with_lines(
+                crate::geometry_snapshot::prepare_node_geometry_indexed(
                     root,
                     camera,
                     context,
                     &mut self.paths,
                     &mut self.local_strokes,
                     &mut prepared,
-                    &mut self.stats.path_segments,
+                    &mut self.stats.path_segments, world_support.as_deref(), None,
                     Some(&mut self.line_basis),
                 )?;
             }
