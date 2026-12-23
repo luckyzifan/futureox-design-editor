@@ -603,9 +603,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     // manager while a prompt is unanswered cancels and stops that run so the
     // plugin cannot stay stuck hidden with every Run button disabled. Plugins
     // with their own sandbox UI keep running when the manager closes (#5211).
-    if (promptState || promptResolveRef.current) stop()
-    setConfirmRemove(null)
-    onClose()
+    try {
+      if (promptState || promptResolveRef.current) stop()
+    } finally {
+      setConfirmRemove(null)
+      onClose()
+    }
   }
   const closePanelRef = useRef(closePanel)
   closePanelRef.current = closePanel
@@ -763,6 +766,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   function stop(clearStatus = false) {
     setSketchContinuation(null)
     generation.current += 1
+    // Reset the manager immediately; cleanup below must never leave every row
+    // disabled if a host/runtime teardown fails or races a late promise.
+    changeRunning(false)
     // Capture and clear every ref before invoking cleanup so a failure in
     // QuickJS teardown or storage/drop cleanup can never leave the plugin
     // running, the UI window open, or load buttons disabled (#4651, #4652).
@@ -802,7 +808,6 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     if (hadUi) closeUiQuietly()
     setPending(null)
     setCodegen([])
-    changeRunning(false)
     if (clearStatus) {
       setStatus('')
     } else {

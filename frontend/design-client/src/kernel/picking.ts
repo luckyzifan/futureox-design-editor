@@ -1484,13 +1484,22 @@ function largeLayoutDocument(document: DesignDocument): boolean {
 function layoutPageIsland(previous: DesignDocument, document: DesignDocument, scope: PageEditScope): DesignDocument | undefined {
   const page = document.pages.find(item => item.id === scope.pageId)
   if (!page) return
+  const scopeIds = new Set(scope.ids)
+  const parentOf = (id: string): string | undefined => {
+    const previousParent = snapshotParent(previous, id)
+    if (previousParent) return previousParent
+    for (const containerId of scopeIds) {
+      if (containerId !== id && document.nodes[containerId]?.children.includes(id)) return containerId
+    }
+    return page.children.includes(id) ? page.id : undefined
+  }
   const roots = new Set<string>()
   for (const id of scope.ids) {
     let at = id
     const seen = new Set<string>()
     while (!seen.has(at)) {
       seen.add(at)
-      const parent = snapshotParent(previous, at)
+      const parent = parentOf(at)
       if (!parent || !document.nodes[parent]) break
       at = parent
     }
@@ -1542,7 +1551,7 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
   const extraRoots: string[] = []
   for (const id of included) {
     if (roots.has(id)) continue
-    const parent = snapshotParent(previous, id)
+    const parent = parentOf(id)
     if (parent && included.has(parent)) continue
     extraRoots.push(id)
   }

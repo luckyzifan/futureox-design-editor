@@ -445,6 +445,7 @@ export function createPluginUiHost({
   const owners = new WeakMap()
   const focusedWindows = new WeakSet()
   const restoreFocusWindows = new WeakSet()
+  const lastFocusAt = new WeakMap()
   const sketchUrlCounts = new WeakMap()
   const sketchUrlSeen = new WeakMap()
 
@@ -838,7 +839,7 @@ export function createPluginUiHost({
       })
       if (platform === 'linux') opened.setMenuBarVisibility?.(false)
       owners.set(opened, parent && !parent.isDestroyed?.() ? parent : null)
-      opened.on?.('focus', () => focusedWindows.add(opened))
+      opened.on?.('focus', () => { focusedWindows.add(opened); lastFocusAt.set(opened, Date.now()) })
       opened.on?.('blur', () => focusedWindows.delete(opened))
       opened.on?.('close', () => {
         if (focusedWindows.has(opened) || opened.isFocused?.() === true) restoreFocusWindows.add(opened)
@@ -918,7 +919,12 @@ export function createPluginUiHost({
         failLoad?.()
       })
       opened.on('closed', () => {
-        const restoreFocus = restoreFocusWindows.has(opened) || focusedWindows.has(opened)
+        const silentClose = silent.has(opened)
+        // A Linux frameless close can blur before the window manager emits
+        // closed. Treat a just-focused user-closed window as focused too so
+        // the owner regains keyboard focus and Close/Escape reach the manager.
+        const restoreFocus = restoreFocusWindows.has(opened) || focusedWindows.has(opened) ||
+          (!silentClose && Date.now() - (lastFocusAt.get(opened) ?? 0) < 1500)
         try {
           const cancelLoad = loadCancels.get(opened)
           loadCancels.delete(opened)
@@ -932,13 +938,15 @@ export function createPluginUiHost({
             deferredTimers.delete(opened)
           }
         } finally {
-          if (child === opened) {
-            child = null
-            activeUrl = null
-          }
-          if (restoreFocus && !child) restoreOwnerFocus(opened)
-          else { focusedWindows.delete(opened); restoreFocusWindows.delete(opened); owners.delete(opened) }
-          if (!silent.has(opened)) {
+          try {
+            if (child === opened) {
+              child = null
+              activeUrl = null
+            }
+            if (restoreFocus && !child) restoreOwnerFocus(opened)
+            else { focusedWindows.delete(opened); restoreFocusWindows.delete(opened); owners.delete(opened) }
+          } catch {}
+          if (!silentClose) {
             try { send('design-desktop:plugin-ui-closed', { closed: true }) } catch {}
           }
         }

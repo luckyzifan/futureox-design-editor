@@ -68,3 +68,29 @@ test('#5268/#5271 a user-closed plugin UI window always reports closed even when
   host.close()
   assert.equal(sent.filter(([channel]) => channel === 'design-desktop:plugin-ui-closed').length, 1)
 })
+
+test('#5316 user-closed Linux window restores owner focus after a blur and reports closed even if owner cleanup throws', async () => {
+  const { host, windows, sent } = makeHost()
+  let focusCalls = 0
+  let gone = false
+  const parent = {
+    isDestroyed: () => gone,
+    focus: () => { focusCalls += 1 },
+  }
+  await host.open({ html: '<p>Bar Chart Sample</p>', title: 'Bar Chart Sample', parent })
+  const child = windows[0]
+  child.focus()
+  child.blur()
+  child.close()
+  assert.equal(focusCalls, 1)
+  assert.deepEqual(sent.filter(([channel]) => channel === 'design-desktop:plugin-ui-closed'), [
+    ['design-desktop:plugin-ui-closed', { closed: true }],
+  ])
+
+  await host.open({ html: '<p>Throwing owner</p>', title: 'Throwing owner', parent })
+  const second = windows[1]
+  second.focus()
+  gone = true
+  second.close()
+  assert.equal(sent.filter(([channel]) => channel === 'design-desktop:plugin-ui-closed').length, 2)
+})

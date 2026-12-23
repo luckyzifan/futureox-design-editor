@@ -116,7 +116,17 @@ function pageOf(doc: DesignDocument, id: string, parents: ParentMap, pages: Set<
   }
 }
 
-function coldPagesFrozen(before: DesignDocument, after: DesignDocument): boolean {
+function sameChildListWithAdditions(before: readonly string[], after: readonly string[], added: ReadonlySet<string>): boolean {
+  if (after.length <= before.length) return false
+  let index = 0
+  for (const id of after) {
+    if (index < before.length && before[index] === id) { index++; continue }
+    if (!added.has(id)) return false
+  }
+  return index === before.length
+}
+
+function coldPagesFrozen(before: DesignDocument, after: DesignDocument, added?: ReadonlySet<string>): boolean {
   if (before.pages === after.pages) return true
   if (before.pages.length !== after.pages.length) return false
   let changed = 0
@@ -124,8 +134,9 @@ function coldPagesFrozen(before: DesignDocument, after: DesignDocument): boolean
     const left = before.pages[i], right = after.pages[i]
     if (left === right) continue
     changed++
-    if (changed > 1 || left.id !== right.id || left.name !== right.name || left.background !== right.background ||
-      !sameChildPermutation(left.children, right.children)) return false
+    if (changed > 1 || left.id !== right.id || left.name !== right.name || left.background !== right.background) return false
+    if (!sameChildPermutation(left.children, right.children) &&
+        !(added?.size && sameChildListWithAdditions(left.children, right.children, added))) return false
   }
   return true
 }
@@ -137,18 +148,76 @@ export function documentForSchema(doc: DesignDocument, ids: readonly string[]): 
   return { ...doc, nodes }
 }
 
-function scopeFrom(before: DesignDocument, after: DesignDocument, ids: readonly string[], forceLayout: boolean | undefined): PageEditScope | undefined {
+function scopeFrom(
+  before: DesignDocument,
+  after: DesignDocument,
+  ids: readonly string[],
+  forceLayout: boolean | undefined,
+  createdParents?: ReadonlyMap<string, string>,
+): PageEditScope | undefined {
   if (!ids.length || ids.length > 4096) return
   if (before.animations?.length || after.animations?.length) return
   const index = editIndex(before)
   const pages = new Set(before.pages.map(page => page.id))
+  const added = new Set(ids.filter(id => !before.nodes[id] && !!after.nodes[id]))
   let pageId: string | undefined
   let layout = false
   for (const id of ids) {
     const old = before.nodes[id], next = after.nodes[id]
+    if (next && !old) {
+      const directParent = createdParents?.get(id)
+      if (!directParent || crossNode(next)) return
+      if (!hasInertSettledReferences(after, next, undefined, false)) return
+      let page: string | undefined
+      let inheritedModes: Record<string, string> | undefined
+      if (pages.has(directParent)) {
+        page = directParent
+      } else {
+        const parent = after.nodes[directParent]
+        if (!parent || !before.nodes[directParent] || crossNode(parent)) return
+        const ancestorChain: string[] = []
+        let at: string | undefined = directParent
+        const seen = new Set<string>([id])
+        while (at && after.nodes[at] && !seen.has(at)) {
+          seen.add(at)
+          if (crossNode(after.nodes[at])) return
+          const ancOld = before.nodes[at], ancNext = after.nodes[at]
+          if (!ancOld || !ancNext) return
+          ancestorChain.push(at)
+          at = index.parents.get(at)
+        }
+        if (!at || !pages.has(at)) return
+        page = at
+        for (let i = ancestorChain.length - 1; i >= 0; i--) {
+          const ancId = ancestorChain[i]
+          const ancOld = before.nodes[ancId], ancNext = after.nodes[ancId]
+          if (!hasInertSettledReferences(before, ancOld, changedNodeFields(ancOld, ancNext), true, inheritedModes)) return
+          if (ancNext.variableModes && Object.keys(ancNext.variableModes).length) {
+            inheritedModes = { ...inheritedModes, ...ancNext.variableModes }
+          }
+        }
+        if (!hasInertSettledReferences(after, next, undefined, false, inheritedModes)) return
+      }
+      if (!pageId) pageId = page
+      else if (pageId !== page) return
+      if (subtree(after, id, desc => crossNode(desc) || !hasInertSettledReferences(after, desc, undefined, true))) return
+      if (index.externalRefs.size && subtree(after, id, n => index.externalRefs.has(n.id))) return
+      if (subtree(after, id, n => needsLayout(after, n))) layout = true
+      else {
+        let cursor: string | undefined = directParent
+        const visited = new Set<string>([id])
+        while (cursor && after.nodes[cursor] && !visited.has(cursor)) {
+          visited.add(cursor)
+          if (needsLayout(after, after.nodes[cursor])) { layout = true; break }
+          cursor = index.parents.get(cursor)
+        }
+      }
+      continue
+    }
     if (!old || !next) return
-    if (!sameChildPermutation(old.children, next.children)) return
-    const onlyChildOrder = old.children !== next.children &&
+    if (!sameChildPermutation(old.children, next.children) &&
+        !(added.size && sameChildListWithAdditions(old.children, next.children, added))) return
+    const onlyChildOrder = old.children !== next.children && old.children.length === next.children.length &&
       Object.keys(old).length === Object.keys(next).length &&
       Object.keys(next).every(k => k === 'children' || Object.is(old[k as keyof DesignNode], next[k as keyof DesignNode])) &&
       (!next.layout || next.layout.mode === 'none') && !hasSketchSmartLayout(after, next)
@@ -226,11 +295,36 @@ export function pageEditScope(before: DesignDocument, after: DesignDocument): Pa
   // Read-only. documentPatch would record a witness before later normalization
   // and hide those nodes from the component resolver.
   if (rootFieldsChanged(before, after)) return
-  if (!coldPagesFrozen(before, after)) return
   const changed = peekChangedNodes(before, after)
   const ids = Object.keys(changed)
   for (const id of ids) if (!changed[id]) return
-  return scopeFrom(before, after, ids, undefined)
+  const added = new Set(ids.filter(id => !before.nodes[id] && !!after.nodes[id]))
+  let createdParents: Map<string, string> | undefined
+  if (added.size) {
+    // Keep the established full-document path for small edits; only large
+    // documents benefit enough to justify extending island layout to creates.
+    if (Object.keys(after.nodes).length < 512) return
+    createdParents = new Map()
+    const containers = ids.filter(id => before.nodes[id] && after.nodes[id])
+    for (const id of added) {
+      let parent: string | undefined
+      for (const candidate of containers) {
+        if (after.nodes[candidate]?.children.includes(id)) { parent = candidate; break }
+      }
+      if (!parent) {
+        for (let index = 0; index < after.pages.length; index++) {
+          const page = after.pages[index]
+          if (before.pages[index] === page || !page.children.includes(id)) continue
+          parent = page.id
+          break
+        }
+      }
+      if (!parent) return
+      createdParents.set(id, parent)
+    }
+  }
+  if (!coldPagesFrozen(before, after, added)) return
+  return scopeFrom(before, after, ids, undefined, createdParents)
 }
 
 /** An appended plain stroke cannot reposition existing siblings in a fixed

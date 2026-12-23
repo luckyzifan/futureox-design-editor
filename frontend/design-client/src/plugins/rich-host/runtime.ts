@@ -101,6 +101,44 @@ function waitForPromptAbort<T>(promise: Promise<T>, signal: AbortSignal | undefi
   })
 }
 
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('The operation was aborted', 'AbortError')
+}
+
+/** Race one host-owned async job with the run abort signal so stopping a
+ * plugin never waits for a stalled desktop bridge request. */
+function waitForAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) {
+    void promise.catch(() => {})
+    return Promise.reject(abortReason(signal))
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const abort = () => {
+      if (settled) return
+      settled = true
+      void promise.catch(() => {})
+      reject(abortReason(signal))
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    promise.then(
+      value => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', abort)
+        resolve(value)
+      },
+      error => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', abort)
+        reject(error)
+      },
+    )
+  })
+}
+
 export type PluginHooks = {
   onNotify?: (message: string) => void
   onUi?: (ui: PluginUiState) => void
@@ -242,7 +280,8 @@ export class PluginController {
     const offlineCodegenUi = launch.mode === 'codegen' && isOfflineCodegenPluginManifest(bundle.manifest)
     hooks?.signal?.throwIfAborted()
     const expectedSelection = selection ? [...editor.state.selection] : null
-    const quick = await quickJs()
+    const quick = await waitForAbort(quickJs(), hooks?.signal)
+    hooks?.signal?.throwIfAborted()
     const resolvedPrompts: PluginPromptOutcome[] = []
     for (;;) {
       hooks?.signal?.throwIfAborted()
@@ -382,14 +421,15 @@ export class PluginController {
         }
         // The first guest expression can begin with '(' after Node strips a type-only import.
         const pending = controller.evaluate(PLUGIN_PRELUDE + '\n;\n' + bundle.main)
-        if (pending) await pending
+        if (pending) await waitForAbort(pending, hooks?.signal)
+        hooks?.signal?.throwIfAborted()
         suspendedPrompt = session.takeSuspendedPrompt()
         if (suspendedPrompt) {
           release()
         } else {
           hooks?.signal?.throwIfAborted()
           if (!parameterDiscovery) {
-            await controller.deliverRun()
+            await waitForAbort(controller.deliverRun(), hooks?.signal)
             hooks?.signal?.throwIfAborted()
             controller.finishTurn()
           }
@@ -999,8 +1039,10 @@ export class PluginController {
       const storage = session.takeStorageJob()
       if (storage) {
         let payload: Record<string, unknown>
-        try { payload = { ok: true, value: await session.performStorage(storage.operation) } }
+        const signal = this.signal
+        try { payload = { ok: true, value: await waitForAbort(session.performStorage(storage.operation), signal) } }
         catch (error) {
+          if (signal?.aborted) throw abortReason(signal)
           payload = {
             ok: false, code: error instanceof PluginApiError ? error.code : 'storage_failed',
             message: (error instanceof Error ? error.message : String(error)).slice(0, 300),
@@ -1015,15 +1057,17 @@ export class PluginController {
         const promptJob = session.takePromptJob()
         if (!promptJob) break
         let payload: Record<string, unknown>
+        const signal = this.signal
         try {
           if (!this.onPromptInput) {
             payload = { ok: false, code: 'ui_input_unavailable', message: 'Interactive input prompt is not available in this host' }
           } else {
-            const response = await waitForPromptAbort(Promise.resolve(this.onPromptInput(promptJob.request)), this.signal)
+            const response = await waitForPromptAbort(Promise.resolve(this.onPromptInput(promptJob.request)), signal)
             if (response.cancelled) payload = { ok: false, code: 'user_cancelled', message: 'User cancelled input prompt' }
             else payload = { ok: true, value: response.value, ...(response.values ? { values: response.values } : {}) }
           }
         } catch (error) {
+          if (signal?.aborted) throw abortReason(signal)
           payload = {
             ok: false,
             code: error instanceof PluginApiError ? error.code : 'prompt_failed',
@@ -1040,8 +1084,10 @@ export class PluginController {
         const job = session.takeNetwork()
         if (!job) break
         let payload: Record<string, unknown>
-        try { payload = await performPluginFetch(job, this.fetchImpl, this.networkDomains, session.limits.fetchResponseBytes) }
+        const signal = this.signal
+        try { payload = await waitForAbort(performPluginFetch(job, this.fetchImpl, this.networkDomains, session.limits.fetchResponseBytes), signal) }
         catch (error) {
+          if (signal?.aborted) throw abortReason(signal)
           payload = { ok: false, code: error instanceof PluginApiError ? error.code : 'network_denied', message: error instanceof Error ? error.message : String(error) }
         }
         this.refreshCpuBudget()
@@ -1052,7 +1098,7 @@ export class PluginController {
       if (session.hasFontJobs()) {
         const job = session.takeFontJobs()
         if (!job) break
-        const payload = await this.loadSystemFont(job)
+        const payload = await waitForAbort(this.loadSystemFont(job), this.signal)
         this.refreshCpuBudget()
         this.inject(`globalThis.__finishFont(${JSON.stringify(job.id)}, ${JSON.stringify(payload)})`)
         this.drain()
@@ -1061,7 +1107,7 @@ export class PluginController {
       if (session.hasFontCatalogJobs()) {
         const job = session.takeFontCatalogJob()
         if (!job) break
-        const payload = await this.loadSystemFontCatalog()
+        const payload = await waitForAbort(this.loadSystemFontCatalog(), this.signal)
         this.refreshCpuBudget()
         this.inject(`globalThis.__finishFontCatalog(${JSON.stringify(job.id)}, ${JSON.stringify(payload)})`)
         this.drain()
@@ -1070,8 +1116,10 @@ export class PluginController {
       const job = session.takeExportJobs()
       if (job) {
         let payload: Record<string, unknown>
-        try { payload = { ok: true, ...(await session.captureRasterExport(job, this.exportAbort.signal)) } }
+        const signal = this.signal
+        try { payload = { ok: true, ...(await waitForAbort(session.captureRasterExport(job, this.exportAbort.signal), signal)) } }
         catch (error) {
+          if (signal?.aborted) throw abortReason(signal)
           const code = error instanceof PluginApiError || error instanceof AutomationError && error.code === 'export_limit' ? error.code : 'export_failed'
           payload = { ok: false, code, message: (error instanceof Error ? error.message : String(error)).slice(0, 500) }
         }
@@ -1085,7 +1133,7 @@ export class PluginController {
       if (++firedTimers > PLUGIN_LIMITS.timerCallbacksPerTurn) {
         throw new PluginApiError('plugin_limit', 'Plugin timer work exceeded its turn budget')
       }
-      await this.waitForTimer(Math.ceil(timer.due - performance.now()))
+      await waitForAbort(this.waitForTimer(Math.ceil(timer.due - performance.now())), this.signal)
       if (!active()) break
       this.assertTurnBudget()
       this.refreshCpuBudget()
