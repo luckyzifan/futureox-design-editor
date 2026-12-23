@@ -2724,11 +2724,24 @@ pub(crate) fn node_mode_contexts(
         .filter(|(_, n)| !n.variable_modes.is_empty())
         .map(|(id, n)| (id.as_str(), Arc::new(n.variable_modes.clone())))
         .collect();
+    let set_owners: BTreeMap<&str, &str> = if doc
+        .nodes
+        .values()
+        .any(|n| n.component_set && !n.variable_modes.is_empty())
+    {
+        crate::components::component_set_index(doc)
+            .into_iter()
+            .map(|(member, set)| (member, set.id.as_str()))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     fn walk(
         doc: &Document,
         id: &str,
         inherited: &Modes,
         selections: &BTreeMap<&str, Arc<BTreeMap<String, String>>>,
+        set_owners: &BTreeMap<&str, &str>,
         result: &mut BTreeMap<String, NodeModeContext>,
         depth: usize,
     ) -> Result<(), String> {
@@ -2748,6 +2761,12 @@ pub(crate) fn node_mode_contexts(
                 Deserialize::deserialize(root).map_err(|_| "Invalid node variable modes")?;
             modes = modes.with_shared(Arc::new(local));
         } else {
+            if let Some(instance) = &n.instance
+                && let Some(set_id) = set_owners.get(instance.component_id.as_str()).copied()
+                && let Some(set_modes) = selections.get(set_id)
+            {
+                modes = modes.with_shared(set_modes.clone());
+            }
             if let Some(template) = n
                 .instance
                 .as_ref()
@@ -2767,7 +2786,15 @@ pub(crate) fn node_mode_contexts(
             },
         );
         for child in &n.children {
-            walk(doc, child, &modes, selections, result, depth + 1)?;
+            walk(
+                doc,
+                child,
+                &modes,
+                selections,
+                set_owners,
+                result,
+                depth + 1,
+            )?;
         }
         Ok(())
     }
@@ -2780,7 +2807,15 @@ pub(crate) fn node_mode_contexts(
     for page in &doc.pages {
         let page_modes = modes.with(&page.variable_modes);
         for id in &page.children {
-            walk(doc, id, &page_modes, &selections, &mut result, 0)?;
+            walk(
+                doc,
+                id,
+                &page_modes,
+                &selections,
+                &set_owners,
+                &mut result,
+                0,
+            )?;
         }
     }
     Ok(result)

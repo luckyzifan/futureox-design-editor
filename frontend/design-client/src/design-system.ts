@@ -934,9 +934,24 @@ export function setNodeVariableMode(
     doc.schemaVersion = Math.max(doc.schemaVersion, 6) as 6 | 7 | 8 | 9 | 10
   } else delete n.variableModes
 }
-/** Effective modes for a layer, including document, page, component template,
- * local and replacing instance-root selections. Used by UI operations that
- * need to write the variable cell currently visible on the canvas. */
+function componentSetOwner(
+  doc: DesignDocument,
+  componentId: string,
+  parents: ReadonlyMap<string, string>,
+) {
+  let current = parents.get(componentId)
+  for (let depth = 0; current && depth < 128; depth++) {
+    const parent = doc.nodes[current]
+    if (!parent) return undefined
+    if (parent.componentSet) return parent
+    if (parent.kind !== 'section' || parent.component || parent.instance) return undefined
+    current = parents.get(parent.id)
+  }
+  return undefined
+}
+/** Effective modes for a layer, including document, page, owning component set,
+ * component template, local and replacing instance-root selections. Used by UI
+ * operations that need to write the variable cell currently visible on the canvas. */
 export function effectiveVariableModesForNode(doc: DesignDocument, nodeId: string): Record<string, string> {
   const system = doc.designSystem
   const modes: Record<string, string> = { ...(system?.activeModes || {}) }
@@ -966,6 +981,10 @@ export function effectiveVariableModesForNode(doc: DesignDocument, nodeId: strin
     }
     if (node.instance && !node.instanceOrigin) {
       const template = doc.nodes[node.instance.componentId]
+      if (template) {
+        const set = componentSetOwner(doc, template.id, parents)
+        if (set?.variableModes) Object.assign(modes, set.variableModes)
+      }
       if (template?.variableModes) Object.assign(modes, template.variableModes)
     }
     if (node.variableModes) Object.assign(modes, node.variableModes)
