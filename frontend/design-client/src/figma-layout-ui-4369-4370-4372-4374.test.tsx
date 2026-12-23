@@ -292,8 +292,10 @@ test('#4370 multi-selected Auto Layout children expose bulk sizing, bounds, igno
   editor = new Editor(doc)
   editor.select([first.id, second.id])
   mount(<MultiHarness source={editor} ids={[first.id, second.id]} />)
-  for (const label of ['Width mode', 'Height mode', 'Horizontal constraints', 'Vertical constraints'])
+  for (const label of ['Width mode', 'Height mode'])
     expect(document.querySelector(`button[aria-label="${label}"]`), label).not.toBeNull()
+  for (const label of ['Horizontal constraints', 'Vertical constraints'])
+    expect(document.querySelector(`button[aria-label="${label}"]`), label).toBeNull()
   for (const label of ['Minimum width', 'Minimum height', 'Maximum width', 'Maximum height'])
     expect(input(label), label).not.toBeNull()
   const ignore = document.querySelector<HTMLInputElement>('input[aria-label="Ignore auto layout"]')
@@ -318,15 +320,19 @@ test('#4370 multi-selected Auto Layout children expose bulk sizing, bounds, igno
   expect(editor.state.doc).toEqual(before)
 
   const ignoreAfterUndo = document.querySelector<HTMLInputElement>('input[aria-label="Ignore auto layout"]')!
-  act(() => ignoreAfterUndo.click())
+  await act(async () => ignoreAfterUndo.click())
   for (const child of [first, second]) expect(editor.state.doc.nodes[child.id].sizing?.absolute).toBe(true)
-  await act(async () => editor!.undo())
-  expect(editor.state.doc).toEqual(before)
-
+  for (const label of ['Horizontal constraints', 'Vertical constraints'])
+    expect(document.querySelector(`button[aria-label="${label}"]`), label).not.toBeNull()
+  const absolute = editor.state.doc
   await choose('Horizontal constraints', 'center')
   for (const child of [first, second]) expect(editor.state.doc.nodes[child.id].constraints?.horizontal).toBe('center')
   await act(async () => editor!.undo())
+  expect(editor.state.doc).toEqual(absolute)
+  await act(async () => editor!.undo())
   expect(editor.state.doc).toEqual(before)
+  for (const label of ['Horizontal constraints', 'Vertical constraints'])
+    expect(document.querySelector(`button[aria-label="${label}"]`), label).toBeNull()
 })
 
 test('#4370 multi-selected Auto Layout containers expose bulk direction, gap, padding, alignment, wrap, clip and mixed states', async () => {
