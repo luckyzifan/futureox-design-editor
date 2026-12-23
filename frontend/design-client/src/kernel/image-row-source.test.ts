@@ -5,7 +5,7 @@ vi.mock('./generated-row-decoder',()=>({ImageRowDecoder:class{
  constructor(){native.created++;if(native.error){throw native.error}if(native.failures>0){native.failures--;throw 'Invalid image data'}} width(){return 2}height(){return 3}free(){native.freed++}
  next_rows(){native.reads++;return new Float32Array(this.row++<3?8:0)}
 }}))
-import {nativeImageRows,largePngRowCandidate}from './image-row-source'
+import {nativeImageRows,largePngRowCandidate,sourceBitmapDimensions,SOURCE_DIMENSION_MEMO_ENTRIES,SOURCE_DIMENSION_MEMO_KEY_BYTES}from './image-row-source'
 import {managedSceneImageLoader}from './scene-image-hydration'
 import {DecodedImageCache,createDecodedImageOwner,decodedImageScope}from './decoded-image-cache'
 afterEach(async()=>{await Promise.resolve();native.freed=0;native.reads=0;native.created=0;native.failures=0;native.error=''})
@@ -129,5 +129,50 @@ test('budget-triggered row fallback preserves budget error when PNG cannot strea
   expect(load.sampleGrid!(mismatchedUri,[2,2],[0,1],[0,1])).toBeUndefined()
   const win=load.sampleWindow!(mismatchedUri,[2,2],{x:0,y:0,w:2,h:2})
   expect(win).toEqual(pixels)
+ }
+})
+
+test('source dimension memo returns independent tuples and enforces entry and retained-key byte bounds', () => {
+ const jpeg = (width: number, height = 19) =>
+   'data:image/jpeg;base64,' + btoa(String.fromCharCode(255, 216, 255, 224, 0, 4, 0, 0, 255, 194, 0, 8, 8, 0, height, width >> 8, width & 255, 1, 1, 3, 0))
+ const atobSpy = vi.spyOn(globalThis, 'atob')
+ try {
+   const uri = jpeg(257)
+   atobSpy.mockClear()
+   const first = sourceBitmapDimensions(uri)
+   const second = sourceBitmapDimensions(uri)
+   expect(first).toEqual([257, 19])
+   expect(second).toEqual([257, 19])
+   expect(second).not.toBe(first)
+   expect(atobSpy).toHaveBeenCalledTimes(1)
+   if (first) first[0] = 1
+   expect(sourceBitmapDimensions(uri)).toEqual([257, 19])
+   expect(atobSpy).toHaveBeenCalledTimes(1)
+   expect(sourceBitmapDimensions('data:image/png;base64,?')).toBeUndefined()
+   expect(sourceBitmapDimensions('data:image/png;base64,?')).toBeUndefined()
+   for (let i = 0; i <= SOURCE_DIMENSION_MEMO_ENTRIES; i++) sourceBitmapDimensions(jpeg(300 + i))
+   atobSpy.mockClear()
+   expect(sourceBitmapDimensions(jpeg(257))).toEqual([257, 19])
+   expect(atobSpy).toHaveBeenCalledTimes(1)
+   const longJpeg = (width: number) => {
+     const base = jpeg(width)
+     const prefix = 'data:image/jpeg;base64,'
+     return base + 'A'.repeat(70_000 - (base.length - prefix.length))
+   }
+   const longA = longJpeg(401), longB = longJpeg(402)
+   expect(longA.length * 2).toBeLessThan(SOURCE_DIMENSION_MEMO_KEY_BYTES)
+   expect(longA.length * 2 + longB.length * 2).toBeGreaterThan(SOURCE_DIMENSION_MEMO_KEY_BYTES)
+   expect(sourceBitmapDimensions(longA)).toEqual([401, 19])
+   expect(sourceBitmapDimensions(longB)).toEqual([402, 19])
+   atobSpy.mockClear()
+   expect(sourceBitmapDimensions(longA)).toEqual([401, 19])
+   expect(atobSpy).toHaveBeenCalledTimes(1)
+   const huge = longJpeg(500) + 'A'.repeat(Math.ceil((SOURCE_DIMENSION_MEMO_KEY_BYTES + 64) / 2) + 100)
+   atobSpy.mockClear()
+   expect(sourceBitmapDimensions(huge)).toEqual([500, 19])
+   expect(sourceBitmapDimensions(huge)).toEqual([500, 19])
+   expect(atobSpy).toHaveBeenCalledTimes(2)
+ } finally {
+   atobSpy.mockRestore()
  }
 })

@@ -15,10 +15,13 @@ export function pngSourceDimensions(uri:string):[number,number]|undefined {
     return width&&height?[width,height]:undefined
   }catch{return}
 }
-/** A bounded SOF size hint; the native codec still verifies dimensions,
- * colour, orientation and the complete stream before any texture is used. */
-export function sourceBitmapDimensions(uri:string):[number,number]|undefined{
- const ref=sourceBitmap(uri);if(ref)return [ref.width,ref.height]
+export const SOURCE_DIMENSION_MEMO_ENTRIES = 64
+export const SOURCE_DIMENSION_MEMO_KEY_BYTES = 256 * 1024
+type SourceDimensions = [number, number]
+const sourceDimensionsMemo = new Map<string, SourceDimensions | undefined>()
+let sourceDimensionsMemoKeyBytes = 0
+
+function computeEmbeddedSourceDimensions(uri: string): SourceDimensions | undefined {
  if(!uri.startsWith('data:image/jpeg;base64,'))return pngSourceDimensions(uri)
  try{
    const start='data:image/jpeg;base64,'.length
@@ -37,6 +40,36 @@ export function sourceBitmapDimensions(uri:string):[number,number]|undefined{
      i+=size
    }
  }catch{return}
+}
+
+/** A bounded SOF size hint; the native codec still verifies dimensions,
+ * colour, orientation and the complete stream before any texture is used. */
+export function sourceBitmapDimensions(uri:string):[number,number]|undefined{
+ const ref=sourceBitmap(uri);if(ref)return [ref.width,ref.height]
+ if(sourceDimensionsMemo.has(uri)){
+   const cached=sourceDimensionsMemo.get(uri)
+   sourceDimensionsMemo.delete(uri);sourceDimensionsMemo.set(uri,cached)
+   return cached?[cached[0],cached[1]]:undefined
+ }
+ const dims=computeEmbeddedSourceDimensions(uri)
+ // Retained keys share the transport string; skip both entry and byte caps for
+ // a single oversized data URI without evicting the bounded working set.
+ const keyBytes=uri.length*2
+ if(keyBytes<=SOURCE_DIMENSION_MEMO_KEY_BYTES){
+   while(sourceDimensionsMemo.size>=SOURCE_DIMENSION_MEMO_ENTRIES ||
+         sourceDimensionsMemoKeyBytes+keyBytes>SOURCE_DIMENSION_MEMO_KEY_BYTES){
+     const oldest=sourceDimensionsMemo.keys().next()
+     if(oldest.done)break
+     sourceDimensionsMemo.delete(oldest.value)
+     sourceDimensionsMemoKeyBytes-=oldest.value.length*2
+   }
+   if(sourceDimensionsMemo.size<SOURCE_DIMENSION_MEMO_ENTRIES &&
+      sourceDimensionsMemoKeyBytes+keyBytes<=SOURCE_DIMENSION_MEMO_KEY_BYTES){
+     sourceDimensionsMemo.set(uri,dims)
+     sourceDimensionsMemoKeyBytes+=keyBytes
+   }
+ }
+ return dims?[dims[0],dims[1]]:undefined
 }
 export function largePngRowCandidate(uri:string):boolean{
   const dims=pngSourceDimensions(uri)
