@@ -46,8 +46,8 @@ export type Command =
   | { type: 'createPage'; id: string; name?: string; makeCurrent: boolean }
   | { type: 'renamePage'; id: string; name: string }
   | { type: 'reorderPage'; id: string; index: number }
-  | { type: 'styleCreate'; id: string; kind: 'paint' | 'text' | 'effect' | 'grid'; name: string; value: unknown; strokes?: Stroke[] }
-  | { type: 'styleUpdate'; id: string; name?: string; value?: unknown; strokes?: Stroke[] }
+  | { type: 'styleCreate'; id: string; kind: 'paint' | 'text' | 'effect' | 'grid'; name: string; value: unknown; strokes?: Stroke[]; bindings?: Record<string, string> }
+  | { type: 'styleUpdate'; id: string; name?: string; value?: unknown; strokes?: Stroke[]; bindings?: Record<string, string> }
   | { type: 'styleApply'; nodeId: string; field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'; styleId: string | null; materializeStrokes?: Stroke[] }
   | { type: 'styleDelete'; id: string }
   | { type: 'collectionCreate'; id: string; name: string; modes: string[] }
@@ -911,12 +911,13 @@ export function createCommandCompiler({
         childOrder.createEmpty(command.id); if (command.makeCurrent) page = command.id
       } else if (command.type === 'renamePage') ops.push({ method: 'page.update', params: { id: command.id, patch: { name: command.name } } })
       else if (command.type === 'reorderPage') ops.push({ method: 'page.reorder', params: { id: command.id, index: command.index } })
-      else if (command.type === 'styleCreate') ops.push({ method: 'style.create', params: { id: command.id, name: command.name, kind: command.kind, value: command.value, ...(command.strokes ? { strokes: command.strokes } : {}) } })
+      else if (command.type === 'styleCreate') ops.push({ method: 'style.create', params: { id: command.id, name: command.name, kind: command.kind, value: command.value, ...(command.strokes ? { strokes: command.strokes } : {}), ...(command.bindings !== undefined ? { bindings: command.bindings } : {}) } })
       else if (command.type === 'styleUpdate') {
         const params: Record<string, unknown> = { styleId: command.id }
         if (command.name !== undefined) params.name = command.name
         if (command.value !== undefined) params.value = command.value
         if (command.strokes !== undefined) params.strokes = command.strokes
+        if (command.bindings !== undefined) params.bindings = command.bindings
         ops.push({ method: 'style.update', params })
       } else if (command.type === 'styleApply') {
         if (!command.styleId && command.materializeStrokes) {

@@ -1025,6 +1025,7 @@ function styleProxy(id, paint) {
     set paragraphIndent(value) { host('stylePatch', { id: id, paragraphIndent: value }) },
     remove: function () { host('styleDelete', { id: id }) },
   }
+  if (paint) Object.defineProperty(proxy, 'boundVariables', { enumerable: true, get: function () { return read().boundVariables || {} } })
   __consoleFormat.label(proxy, 'Style')
   return proxy
 }
