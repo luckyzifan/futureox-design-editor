@@ -265,6 +265,12 @@ fn bsCorner4(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>)->vec4<f32>{
 }
 fn bsBilinear4(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>,k:vec2<f32>,wordLimit:u32,termCount:u32)->vec4<f32>{
  if(all((bitcast<vec2<u32>>(k)&vec2<u32>(0x7fffffffu))==vec2<u32>(0))){return bsCorner4(a,b,c,d);}
+ let ku:u32=bitcast<u32>(k.x);let kv:u32=bitcast<u32>(k.y);
+ let ra=bitcast<vec4<u32>>(a);
+ if((ku&0x7fffffffu)<=0x3f800000u&&(kv&0x7fffffffu)<=0x3f800000u&&ku<=0x80000000u&&kv<=0x80000000u&&
+    all(bitcast<vec4<u32>>(b)==ra)&&all(bitcast<vec4<u32>>(c)==ra)&&all(bitcast<vec4<u32>>(d)==ra)){
+  return bitcast<vec4<f32>>(select(ra,vec4<u32>(0),(ra&vec4<u32>(0x7fffffffu))==vec4<u32>(0)));
+ }
  let x:vec2<u32>=bsFraction(bitcast<u32>(k.x));let y:vec2<u32>=bsFraction(bitcast<u32>(k.y));
  let hasWeights:bool=wordLimit==19u&&termCount==9u&&x.y<=31u&&y.y<=31u;
  var w0:vec2<u32>=vec2<u32>(0u);var w1:vec2<u32>=vec2<u32>(0u);

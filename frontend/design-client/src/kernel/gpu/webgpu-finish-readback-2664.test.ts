@@ -123,7 +123,7 @@ function makeDriver(failure: FailureCase) {
     shrinkCapacities: vi.fn(),
   })
 
-  return { driver: driver as unknown as WebGpuDriver, pool, createdBuffers, destroyedTextures, outputTexture }
+  return { driver: driver as unknown as WebGpuDriver, device, pool, createdBuffers, destroyedTextures, outputTexture }
 }
 
 test.each<FailureCase>([
@@ -136,7 +136,7 @@ test.each<FailureCase>([
   'timing-map-rejects',
   'readback-map-rejects',
 ])('WebGpuDriver.finish releases all ReadbackStagingPool leases and temporary GPU resources on %s (#2664)', async failure => {
-  const { driver, pool, createdBuffers, destroyedTextures, outputTexture } = makeDriver(failure)
+  const { driver, device, pool, createdBuffers, destroyedTextures, outputTexture } = makeDriver(failure)
   const source = { width: 4, height: 4, bytes: 64, resource: {} } as never
 
   await expect(driver.finish(source, { x: 0, y: 0, w: 4, h: 4 }, 4, 4, true, undefined, false)).rejects.toThrow()
@@ -152,4 +152,17 @@ test.each<FailureCase>([
     expect(createdBuffers[2].destroyed).toBe(true)
   }
   expect(destroyedTextures).toEqual([outputTexture])
+  // A failed frame must close exactly its validation scope so later frames
+  // never inherit a stale error scope or stuck frame-open state.
+  expect(device.popErrorScope).toHaveBeenCalledTimes(1)
+  expect((driver as unknown as { frameScopeOpen: boolean }).frameScopeOpen).toBe(false)
+})
+
+test('invalid retained sample arguments close the frame validation scope before rejecting', async () => {
+  const { driver, device } = makeDriver('validation-error')
+  const source = { width: 4, height: 4, bytes: 64, resource: {} } as never
+  await expect(driver.finish(source, { x: 0, y: 0, w: 4, h: 4 }, 4, 4, false, undefined, false, undefined, []))
+    .rejects.toThrow('Invalid retained sample capture')
+  expect(device.popErrorScope).toHaveBeenCalledTimes(1)
+  expect((driver as unknown as { frameScopeOpen: boolean }).frameScopeOpen).toBe(false)
 })

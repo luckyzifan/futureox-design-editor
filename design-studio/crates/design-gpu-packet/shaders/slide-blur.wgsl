@@ -143,16 +143,23 @@ fn slideBox(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
 // 16x16 2D workgroup shared-memory coalesced box blur (`radius <= 56`).
 // All 256 invocations cooperatively load the `16 x (16 + 2 * radius)` source
 // apron once into `var<workgroup>` SRAM (`16 * 128 * 4B` = 8,192 bytes, plus
-// 1,024 bytes for block sums, safely within WebGPU's 16 KiB minimum limit),
-// then compute all 256 output texels in parallel with 0-ULP byte parity
-// against `slideBox`. The 128-tap stride is the exact maximum apron width;
-// keeping each workgroup array at or below 8 KiB also avoids Metal/Naga's
-// >8 KiB single-array threadgroup memory slowdown.
+// 1,152 bytes for padded block sums, safely within WebGPU's 16 KiB minimum
+// limit), then compute all 256 output texels in parallel with 0-ULP byte
+// parity against `slideBox`. The 128-tap stride is the exact maximum apron
+// width; keeping each workgroup array at or below 8 KiB also avoids
+// Metal/Naga's >8 KiB single-array threadgroup memory slowdown.
 const TILED_MAX_RADIUS: i32 = 56;
 const TILED_STRIDE: u32 = 128u;
+const TILED_BLOCK_STRIDE: u32 = 9u;
 
 var<workgroup> shared_rgba8: array<u32, 2048>;
-var<workgroup> shared_block_sums: array<vec2<u32>, 128>;
+var<workgroup> shared_block_sums: array<vec2<u32>, 144>;
+
+// Even 5-bit swizzle (line bit 0 moves to bit 4) keeps both 16-line columns
+// and adjacent row pairs conflict-free across the 32 shared-memory banks.
+fn tiled_index(line_slot: u32, var_offset: u32) -> u32 {
+  return line_slot * TILED_STRIDE + (var_offset ^ ((line_slot & 0xeu) | ((line_slot & 1u) << 4u)));
+}
 
 fn pack_rgba8_u32(v: vec4<u32>) -> u32 {
   return (v.x & 255u) | ((v.y & 255u) << 8u) | ((v.z & 255u) << 16u) | ((v.w & 255u) << 24u);
@@ -218,7 +225,6 @@ fn loadSlideTile(group: vec3<u32>, local_id: vec3<u32>) {
     fixed_texel = i32(floor(fixed_q - fixed_src_origin));
     fixed_valid = fixed_texel >= 0 && fixed_texel < fixed_limit;
   }
-  let line_base = line_slot * TILED_STRIDE;
   for (var tap_slot = lx; tap_slot < apron_len; tap_slot = tap_slot + 16u) {
     var packed = 0u;
     if (fixed_valid) {
@@ -235,7 +241,7 @@ fn loadSlideTile(group: vec3<u32>, local_id: vec3<u32>) {
       );
       packed = pack_rgba8_u32(rgba);
     }
-    shared_rgba8[line_base + tap_slot] = packed;
+    shared_rgba8[tiled_index(line_slot, tap_slot)] = packed;
   }
 
   workgroupBarrier();
@@ -267,12 +273,11 @@ fn slideBoxTiled(
 
   let my_line_slot = select(lx, ly, horizontal);
   let my_var_offset = select(ly, lx, horizontal);
-  let base_slot = my_line_slot * TILED_STRIDE + my_var_offset;
   let window = u32(radius * 2 + 1);
   let inv = 1.0 / f32(window);
   var sum = vec2<u32>(0u);
   for (var k = 0u; k < window; k = k + 1u) {
-    sum = sum + paired_bytes(shared_rgba8[base_slot + k]);
+    sum = sum + paired_bytes(shared_rgba8[tiled_index(my_line_slot, my_var_offset + k)]);
   }
   store_tile_mean(vec2<u32>(gx, gy), sum, window, inv);
 }
@@ -304,9 +309,9 @@ fn slideBoxTiledBlocks(
     let block_start = block_index * 16u;
     var block_sum = vec2<u32>(0u);
     for (var k = 0u; k < 16u; k = k + 1u) {
-      block_sum = block_sum + paired_bytes(shared_rgba8[block_line * TILED_STRIDE + block_start + k]);
+      block_sum = block_sum + paired_bytes(shared_rgba8[tiled_index(block_line, block_start + k)]);
     }
-    shared_block_sums[flat] = block_sum;
+    shared_block_sums[block_line * TILED_BLOCK_STRIDE + block_index] = block_sum;
   }
   workgroupBarrier();
 
@@ -318,7 +323,6 @@ fn slideBoxTiledBlocks(
 
   let my_line_slot = select(lx, ly, horizontal);
   let my_var_offset = select(ly, lx, horizontal);
-  let line_base = my_line_slot * TILED_STRIDE;
   let window = u32(radius * 2 + 1);
   let inv = 1.0 / f32(window);
   var sum = vec2<u32>(0u);
@@ -328,14 +332,14 @@ fn slideBoxTiledBlocks(
   let end_full = end / 16u;
   let head_end = min(end, first_full * 16u);
   for (var k = start; k < head_end; k = k + 1u) {
-    sum = sum + paired_bytes(shared_rgba8[line_base + k]);
+    sum = sum + paired_bytes(shared_rgba8[tiled_index(my_line_slot, k)]);
   }
   for (var b = first_full; b < end_full; b = b + 1u) {
-    sum = sum + shared_block_sums[my_line_slot * 8u + b];
+    sum = sum + shared_block_sums[my_line_slot * TILED_BLOCK_STRIDE + b];
   }
   let tail_start = max(head_end, end_full * 16u);
   for (var k = tail_start; k < end; k = k + 1u) {
-    sum = sum + paired_bytes(shared_rgba8[line_base + k]);
+    sum = sum + paired_bytes(shared_rgba8[tiled_index(my_line_slot, k)]);
   }
   store_tile_mean(vec2<u32>(gx, gy), sum, window, inv);
 }

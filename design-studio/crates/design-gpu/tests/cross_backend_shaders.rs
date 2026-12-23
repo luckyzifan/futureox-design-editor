@@ -17,6 +17,25 @@ use futureox_design_kernel::{
 const SPIRV_MAGIC: u32 = 0x0723_0203;
 
 #[test]
+fn byte_box_scan_uses_swizzled_shared_memory_and_padded_block_sums() {
+    let source =
+        include_str!("../../../../frontend/design-client/src/kernel/gpu/byte-box-scan.wgsl");
+    assert!(source.contains("const TILED_BLOCK_STRIDE: u32 = 9u;"));
+    assert!(source.contains("var<workgroup> shared_block_sums: array<vec2<u32>, 144>;"));
+    assert!(source.contains(
+        "return line_slot * TILED_STRIDE + (var_offset ^ ((line_slot & 0xeu) | ((line_slot & 1u) << 4u)));"
+    ));
+    assert!(source.contains("shared_rgba8[tiled_index(line_slot, tap_slot)] = packed;"));
+    assert!(
+        source.contains(
+            "shared_block_sums[block_line * TILED_BLOCK_STRIDE + block_index] = block_sum;"
+        )
+    );
+    assert!(source.contains("shared_block_sums[my_line_slot * TILED_BLOCK_STRIDE + b]"));
+    assert!(!source.contains("shared_rgba8[line_base +"));
+}
+
+#[test]
 fn vector_material_glass_dispersion_avoids_dynamic_vector_writes_for_fxc() {
     // FXC SM 5.1 rejects dynamic component writes such as `val[ch] = ray[ch]`
     // (X3500/X3511). The packet shader feeds every native backend, and the

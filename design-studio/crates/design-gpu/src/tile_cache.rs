@@ -72,7 +72,7 @@ use futureox_design_kernel::scene::selected_backdrop;
 use futureox_design_kernel::tile_stack::TILE_SIZE;
 use futureox_design_kernel::{
     Engine, RenderOptions,
-    renderer::{pan_repaint_rects, shift_viewport_bytes_in_place},
+    renderer::{pan_repaint_rects, shift_viewport_bytes},
 };
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -304,6 +304,16 @@ fn chunk_pan_rects(rects: &[(u32, u32, u32, u32)]) -> Vec<Rect> {
         }
     }
     chunks
+}
+
+fn shift_rgba_frame(previous: &[u8], width: u32, height: u32, dx: i32, dy: i32) -> Option<Vec<u8>> {
+    let len = (width as usize)
+        .checked_mul(4)
+        .and_then(|stride| stride.checked_mul(height as usize))?;
+    if previous.len() != len {
+        return None;
+    }
+    Some(shift_viewport_bytes(previous, width, height, dx, dy))
 }
 
 fn shift_linear_frame(previous: &[f32], width: u32, height: u32, dx: i32, dy: i32) -> Vec<f32> {
@@ -1780,10 +1790,11 @@ impl TileCache {
             return Ok(None);
         }
         let started = Instant::now();
-        let mut rgba = saved.rgba.clone();
-        if !shift_viewport_bytes_in_place(&mut rgba, options.width, options.height, dx_i, dy_i) {
+        let Some(mut rgba) =
+            shift_rgba_frame(&saved.rgba, options.width, options.height, dx_i, dy_i)
+        else {
             return Ok(None);
-        }
+        };
         let mut linear = saved
             .linear
             .as_deref()

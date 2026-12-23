@@ -943,8 +943,12 @@ private queuedNativeInteractionPresentation = false
       // supplies a presentation-only queue; all document pixel work stays on
       // this existing renderer and its unchanged working-resource budget.
       const displayAdapter=await navigator.gpu.requestAdapter(adapterOptions)
-      if(!displayAdapter||displayAdapter.info.isFallbackAdapter)throw Error('Hardware presentation adapter unavailable')
-      this.presentationDevice=trackProgramBuilds(await displayAdapter.requestDevice({requiredLimits:{maxTextureDimension2D:this.device.limits.maxTextureDimension2D}}))
+      if(!displayAdapter||displayAdapter.info?.isFallbackAdapter)throw Error('Hardware presentation adapter unavailable')
+      const renderLimit=this.device.limits.maxTextureDimension2D, displayLimit=displayAdapter.limits?.maxTextureDimension2D
+      const limit=typeof renderLimit==='number'&&typeof displayLimit==='number'&&Number.isFinite(displayLimit)
+        ?Math.min(renderLimit,displayLimit):renderLimit
+      const requiredLimits=typeof limit==='number'&&limit>8192?{maxTextureDimension2D:limit}:undefined
+      this.presentationDevice=trackProgramBuilds(await displayAdapter.requestDevice(requiredLimits?{requiredLimits}:undefined))
       this.presentationDevice.lost.then(info=>{
         if(this.terminal)return
         this.terminal=true
@@ -2556,7 +2560,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     await this.retireByteTentSnapshot(byteTentSnapshot, coveredCompletion)
     if (!this.lost) this.completedResourceEpoch = Math.max(this.completedResourceEpoch, epoch)
     if (this.frameScopeOpen) {
-      const error = await this.device.popErrorScope(); this.frameScopeOpen = false
+      const error = await this.popFrameScope()
       if (error || this.errors.length) throw markRenderFailure(new Error([error?.message, ...this.errors].filter(Boolean).join('\n')), { failureStage: 7, failureCategory: error ? renderFailureFields(error).failureCategory : this.lost ? 4 : 0, failureCode: 201 })
     }
     this.prefix?.releaseScratch()
@@ -4075,7 +4079,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (inputs.includes(target)) throw new Error('GPU texture feedback loop')
     // Use the same command encoder, per-pass uniform accounting and texture
     // retirement as the fragment filter. Never scan a regional or masked write.
-    if (this.interactiveShaders.tryDispatchByteBox(this.encoder, this.device, this.bindingCache, (p) => this.uniform(p), this.textures, (m, d, px) => this.noteDraw(m, d, px), u, inputs, target, channels, region, sourceWindow, this.lost, this.disposed)) return
+    if (this.interactiveShaders.tryDispatchByteBox(() => this.encoder, this.device, this.bindingCache, (p) => this.uniform(p), this.textures, (m, d, px) => this.noteDraw(m, d, px), u, inputs, target, channels, region, sourceWindow, this.lost, this.disposed)) return
     if (!region && !sourceWindow && channels === 15 && target.variableFilterStorage && u[16] !== 22 &&
         this.encodeVariableFilter(target, u, inputs))
       return
@@ -4135,7 +4139,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       throw new Error('Bounded display filter requires ordinary RGBA source and target')
     const pairSource = inputs[0]
     const hwLinear = this.interactiveShaders.tryDispatchHardwareLinear({
-      encoder: this.encoder, device: this.device, layerFormat: this.layerFormat, dynamicUniformBindings: this.dynamicUniformBindings,
+      encoder: () => this.encoder, device: this.device, layerFormat: this.layerFormat, dynamicUniformBindings: this.dynamicUniformBindings,
       hdr: this.hdr, disposed: this.disposed, lost: this.lost, bindingCache: this.bindingCache, renderBundles: this.renderBundles,
       renderBundlesEnabled: this.renderBundlesEnabled, modePipelines: this.modePipelines, uniform: (p) => this.uniform(p),
       noteUnsubmittedTexture: (t) => this.noteUnsubmittedTexture(t), noteDraw: (m, d, px) => this.noteDraw(m, d, px),
@@ -4339,9 +4343,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.activeTarget = undefined
   }
   private async popFrameScope() {
-    const checked = this.device.popErrorScope()
     this.frameScopeOpen = false
-    return checked
+    return this.device.popErrorScope()
   }
   async finish(
     source: Texture,
@@ -4354,10 +4357,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     outputRect?: Rect,
     samples?:readonly {texture:Texture;rect:Rect}[],
   ) {
-    if(samples&&(samples.length!==4||!this.retainedSampleCapture()||readback||!present||preview))throw Error('Invalid retained sample capture')
     let captured: { id: number; texture: GPUTexture } | undefined
     let transfer:ReturnType<ResidentPresenter['reserveBitmapImport']>|undefined
     try {
+    if(samples&&(samples.length!==4||!this.retainedSampleCapture()||readback||!present||preview))throw Error('Invalid retained sample capture')
     this.collectCompletedImageTables()
     this.closeOver()
     const bytePreview = !!preview && this.managed && !this.linearLight
@@ -4581,8 +4584,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     }
     const validation = pendingValidation && await pendingValidation
     if (validation?.status === 'rejected') { releasePendingStaging(); throw validation.reason }
-    const error = validation ? validation.value : await this.device.popErrorScope()
-    this.frameScopeOpen = false
+    const error = validation ? validation.value : await this.popFrameScope()
     if (error || this.errors.length) {
       releasePendingStaging(); const drained = this.errors.splice(0)
       throw markRenderFailure(new Error([error?.message, ...drained].filter(Boolean).join('\n')), { failureStage: 7, failureCategory: error ? renderFailureFields(error).failureCategory : this.lost ? 4 : 0, failureCode: 201 })
@@ -4680,7 +4682,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     } catch (error) {
       transfer?.cancel()
       if (captured) this.presenter?.release([captured.id])
-      if (isDisplayBudgetError(error)) await this.abortFrameAndReleaseFilterScratch()
+      try {
+        if (isDisplayBudgetError(error)) await this.abortFrameAndReleaseFilterScratch()
+      } finally {
+        if (this.frameScopeOpen) await this.popFrameScope().catch(() => undefined)
+      }
       throw error
     }
   }

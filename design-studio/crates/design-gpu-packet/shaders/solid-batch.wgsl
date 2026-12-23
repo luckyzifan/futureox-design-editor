@@ -141,12 +141,12 @@ fn windingFor4(baseQ:vec2<f32>,offsets:array<vec2<f32>,4>,span:vec2<f32>,bands:v
   let b0=u32(clamp(floor(q0.y/16.),0.,bands.y-1.));
   let b3=u32(clamp(floor(q3.y/16.),0.,bands.y-1.));
   if(b0!=b3){
-   return vec4<i32>(
-    select(0,windingFor(q0,span,bands),planeMask.x),
-    select(0,windingFor(q1,span,bands),planeMask.y),
-    select(0,windingFor(q2,span,bands),planeMask.z),
-    select(0,windingFor(q3,span,bands),planeMask.w),
-   );
+   var edgeW=vec4<i32>(0);
+   if(planeMask.x){edgeW.x=windingFor(q0,span,bands);}
+   if(planeMask.y){edgeW.y=windingFor(q1,span,bands);}
+   if(planeMask.z){edgeW.z=windingFor(q2,span,bands);}
+   if(planeMask.w){edgeW.w=windingFor(q3,span,bands);}
+   return edgeW;
   }
   let band=curves[u32(bands.x)+b0];first=u32(band.x);count=u32(band.y);
  }
@@ -175,7 +175,7 @@ fn solidAreaPlane(tex:texture_2d<f32>,p:vec2<f32>,rect:vec4<f32>,clip:bool,color
 @fragment fn solidPlanesFragment(input:SolidVertex)->SolidPlanes {
  let p=input.position.xy+u(0).xy;
  let offsets=array<vec2<f32>,4>(vec2<f32>(0.375,0.125),vec2<f32>(0.875,0.375),vec2<f32>(0.125,0.625),vec2<f32>(0.625,0.875));
- let r=solidData[input.item];let shapeInfo=solidData[input.item+1u];let bounds=solidData[input.item+2u];
+ let r=solidData[input.item];let shapeInfo=solidData[input.item+1u];
  let color=solidData[input.item+3u];let clip=u(4).w>0.5;var out:SolidPlanes;
  if(shapeInfo.w>=4.){
   let pixel=vec2<i32>(floor(p-r.xy));solidAreaProgram=u32(shapeInfo.x);
@@ -193,6 +193,7 @@ fn solidAreaPlane(tex:texture_2d<f32>,p:vec2<f32>,rect:vec4<f32>,clip:bool,color
  let c2=!clip||at(sourceC,p,u(3)).a>=0.5;
  let c3=!clip||at(sourceD,p,u(1)).a>=0.5;
  if(shapeInfo.w>=2.){
+  let bounds=solidData[input.item+2u];
   out.plane0=select(vec4<f32>(0),color,c0&&all(baseQ+offsets[0]>=bounds.xy)&&all(baseQ+offsets[0]<bounds.zw));
   out.plane1=select(vec4<f32>(0),color,c1&&all(baseQ+offsets[1]>=bounds.xy)&&all(baseQ+offsets[1]<bounds.zw));
   out.plane2=select(vec4<f32>(0),color,c2&&all(baseQ+offsets[2]>=bounds.xy)&&all(baseQ+offsets[2]<bounds.zw));

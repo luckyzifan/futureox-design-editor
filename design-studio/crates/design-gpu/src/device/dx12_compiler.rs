@@ -6,7 +6,7 @@
 /// value keeps the path verbatim (apart from the outer trim); an empty path
 /// cannot load and falls back to the deterministic FXC default, as do unknown
 /// values. `static`/`static-dxc` select linked DXC only when the crate was
-/// built with the `static-dxc` feature.
+/// built with the `static-dxc` feature on a target where wgpu-hal links it.
 fn select_dx12_compiler(raw: &str, static_dxc: bool) -> (wgpu::Dx12Compiler, &'static str) {
     let value = raw.trim();
     let lower = value.to_ascii_lowercase();
@@ -46,15 +46,26 @@ fn select_dx12_compiler(raw: &str, static_dxc: bool) -> (wgpu::Dx12Compiler, &'s
     }
 }
 
+#[cfg(any(windows, test))]
+fn static_dxc_available_for(feature: bool, windows: bool, msvc: bool, aarch64: bool) -> bool {
+    feature && windows && msvc && !aarch64
+}
+
 #[cfg(windows)]
 pub(super) fn compiler_from_env() -> (wgpu::Dx12Compiler, &'static str) {
     let raw = std::env::var("FUTUREOX_DX12_COMPILER").unwrap_or_default();
-    select_dx12_compiler(&raw, cfg!(feature = "static-dxc"))
+    let static_dxc = static_dxc_available_for(
+        cfg!(feature = "static-dxc"),
+        cfg!(target_os = "windows"),
+        cfg!(target_env = "msvc"),
+        cfg!(target_arch = "aarch64"),
+    );
+    select_dx12_compiler(&raw, static_dxc)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::select_dx12_compiler;
+    use super::{select_dx12_compiler, static_dxc_available_for};
     fn assert_dx12_compiler_matches(actual: &wgpu::Dx12Compiler, expected: &wgpu::Dx12Compiler) {
         match (actual, expected) {
             (wgpu::Dx12Compiler::Fxc, wgpu::Dx12Compiler::Fxc)
@@ -68,6 +79,15 @@ mod tests {
                 panic!("DX12 compiler mismatch: {actual:?} != {expected:?}")
             }
         }
+    }
+
+    #[test]
+    fn static_dxc_matches_wgpu_hal_target_support() {
+        assert!(static_dxc_available_for(true, true, true, false));
+        assert!(!static_dxc_available_for(false, true, true, false));
+        assert!(!static_dxc_available_for(true, false, true, false));
+        assert!(!static_dxc_available_for(true, true, false, false));
+        assert!(!static_dxc_available_for(true, true, true, true));
     }
 
     #[test]

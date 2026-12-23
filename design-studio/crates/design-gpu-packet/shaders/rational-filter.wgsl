@@ -46,9 +46,12 @@ fn rfChannel(point:vec2<f32>,axis:vec2<f32>,channel:u32)->f32 {
  // large integer reduction. Compare bits, preserving the original +0 canonical
  // rule. Nonfinite inputs always take the original ordered NaN/Inf handling.
  let firstBits:u32=bitcast<u32>(rfSource(point-axis*f32(reach))[channel]);
+ var prechecked:bool=false;
+ var lastBits:u32=0u;
  if((firstBits&0x7fffffffu)<0x7f800000u){
   let canonicalFirst:u32=select(firstBits,0u,(firstBits&0x7fffffffu)==0u);
-  let lastBits:u32=bitcast<u32>(rfSource(point+axis*f32(reach))[channel]);
+  lastBits=bitcast<u32>(rfSource(point+axis*f32(reach))[channel]);
+  prechecked=true;
   let canonicalLast:u32=select(lastBits,0u,(lastBits&0x7fffffffu)==0u);
   if(canonicalLast==canonicalFirst){
    var constantTaps:bool=true;
@@ -63,7 +66,10 @@ fn rfChannel(point:vec2<f32>,axis:vec2<f32>,channel:u32)->f32 {
  for(var j:u32=0u;j<aw;j=j+1u){words[j]=0u;divisor[j]=0u;}
  var first:u32=0u;var same:bool=true;
  for(var tap:i32=-reach;tap<=reach;tap=tap+1){
-  let sampleBits:u32=bitcast<u32>(rfSource(point+axis*f32(tap))[channel]);
+  var sampleBits:u32;
+  if(tap==-reach){sampleBits=firstBits;}
+  else if(prechecked&&tap==reach){sampleBits=lastBits;}
+  else{sampleBits=bitcast<u32>(rfSource(point+axis*f32(tap))[channel]);}
   let exponent:u32=(sampleBits>>23u)&255u;
   if(exponent==255u){return bitcast<f32>((sampleBits&0x7fffffu)|0x7fc00000u);}
   let canonical:u32=select(sampleBits,0u,(sampleBits&0x7fffffffu)==0u);

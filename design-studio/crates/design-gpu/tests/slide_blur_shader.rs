@@ -94,7 +94,9 @@ fn slide_blur_routes_all_box_means_through_the_exact_reciprocal_helper() {
 #[test]
 fn slide_blur_tiled_workgroup_memory_stays_within_one_8kib_array() {
     assert!(SLIDE_BLUR.contains("const TILED_STRIDE: u32 = 128u;"));
+    assert!(SLIDE_BLUR.contains("const TILED_BLOCK_STRIDE: u32 = 9u;"));
     assert!(SLIDE_BLUR.contains("var<workgroup> shared_rgba8: array<u32, 2048>;"));
+    assert!(SLIDE_BLUR.contains("var<workgroup> shared_block_sums: array<vec2<u32>, 144>;"));
     let loader = wgsl_function_body(SLIDE_BLUR, "fn loadSlideTile(");
     assert!(!loader.contains("/ apron_len"));
     assert!(!loader.contains("% apron_len"));
@@ -102,7 +104,61 @@ fn slide_blur_tiled_workgroup_memory_stays_within_one_8kib_array() {
     assert!(
         loader.contains("for (var tap_slot = lx; tap_slot < apron_len; tap_slot = tap_slot + 16u)")
     );
-    assert!(loader.contains("shared_rgba8[line_base + tap_slot] = packed;"));
+    assert!(loader.contains("shared_rgba8[tiled_index(line_slot, tap_slot)] = packed;"));
+    let blocks = wgsl_function_body(SLIDE_BLUR, "fn slideBoxTiledBlocks(");
+    assert!(blocks.contains("tiled_index(block_line, block_start + k)"));
+    assert!(blocks.contains("shared_block_sums[block_line * TILED_BLOCK_STRIDE + block_index]"));
+    assert!(blocks.contains("shared_block_sums[my_line_slot * TILED_BLOCK_STRIDE + b]"));
+}
+
+#[test]
+fn slide_blur_tiled_swizzle_is_bijective_and_bank_conflict_free() {
+    assert!(SLIDE_BLUR.contains(
+        "return line_slot * TILED_STRIDE + (var_offset ^ ((line_slot & 0xeu) | ((line_slot & 1u) << 4u)));"
+    ));
+    let tiled_index = |line: u32, offset: u32| -> u32 {
+        line * 128 + (offset ^ ((line & 0xe) | ((line & 1) << 4)))
+    };
+    for line in 0..16u32 {
+        let mut seen = [false; 128];
+        for offset in 0..128u32 {
+            let index = tiled_index(line, offset) as usize;
+            assert_eq!(index / 128, line as usize);
+            assert!(
+                !seen[index % 128],
+                "duplicate slot for line {line} offset {offset}"
+            );
+            seen[index % 128] = true;
+        }
+    }
+    for horizontal in [false, true] {
+        for k in 0..113u32 {
+            let mut banks = [0u8; 32];
+            for ly in 0..2u32 {
+                for lx in 0..16u32 {
+                    let line = if horizontal { ly } else { lx };
+                    let base = if horizontal { lx } else { ly };
+                    banks[(tiled_index(line, base + k) % 32) as usize] += 1;
+                }
+            }
+            assert!(
+                banks.iter().all(|&count| count == 1),
+                "shared bank conflict horizontal={horizontal} k={k}: {banks:?}"
+            );
+        }
+    }
+    for block in 0..8u32 {
+        let mut banks = [0u8; 32];
+        for line in 0..16u32 {
+            let word = (line * 9 + block) * 2;
+            banks[(word % 32) as usize] += 1;
+            banks[((word + 1) % 32) as usize] += 1;
+        }
+        assert!(
+            banks.iter().all(|&count| count == 1),
+            "block-sum bank conflict {block}: {banks:?}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -24,6 +24,9 @@ export interface InteractiveUniformSlice {
   size: number
 }
 
+type EncoderSource = GPUCommandEncoder | (() => GPUCommandEncoder)
+const resolveEncoder = (encoder: EncoderSource) => typeof encoder === 'function' ? encoder() : encoder
+
 export function sceneHasAdjustedImage(scene: GpuScene): boolean {
   return Object.values(scene.nodes).some((node) =>
     node.fills?.some((fill) => fill.visible && !!fill.image && imageAdjustActive(fill.adjust)) ||
@@ -177,7 +180,7 @@ export class WebGpuInteractiveShaders {
   }
 
   tryDispatchHardwareLinear(args: {
-    encoder: GPUCommandEncoder
+    encoder: EncoderSource
     device: GPUDevice
     layerFormat: GPUTextureFormat
     dynamicUniformBindings: boolean
@@ -201,7 +204,7 @@ export class WebGpuInteractiveShaders {
     filter: { kind: 'tent'; radius: number } | undefined
   }): 'resample' | 'filter' | undefined {
     const {
-      encoder, device, layerFormat, dynamicUniformBindings, hdr, disposed, lost,
+      device, layerFormat, dynamicUniformBindings, hdr, disposed, lost,
       bindingCache, renderBundles, renderBundlesEnabled, modePipelines, uniform,
       noteUnsubmittedTexture, noteDraw, u, pairSource, target, channels, region,
       sourceWindow, displayFilter, filter,
@@ -212,8 +215,9 @@ export class WebGpuInteractiveShaders {
     if ((u[16] === 74 || u[16] === 75) && this.hardwareLinearResampleModes.has(u[16])) {
       const pipeline = modePipelines.get(u[16])
       if (!pipeline) return undefined
-      const bind = this.bindHardwareLinear(device, dynamicUniformBindings, bindingCache, uniform(u), pairSource, noteUnsubmittedTexture)
-      const pass = encoder.beginRenderPass({
+      const slice = uniform(u)
+      const bind = this.bindHardwareLinear(device, dynamicUniformBindings, bindingCache, slice, pairSource, noteUnsubmittedTexture)
+      const pass = resolveEncoder(args.encoder).beginRenderPass({
         colorAttachments: [{ view: bindingCache.view(targetTex), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
       })
       renderBundles.executeFullscreenQuad(pass, device, targetFormat, [pipeline], bind.group, bind.offsets, bind.resources, renderBundlesEnabled)
@@ -227,8 +231,9 @@ export class WebGpuInteractiveShaders {
         pairSource.width === u[6] && pairSource.height === u[7]) {
       const uniforms = u.slice()
       if (writeHardwareLinearDisplayTaps(uniforms, filter.radius)) {
-        const bind = this.bindHardwareLinear(device, dynamicUniformBindings, bindingCache, uniform(uniforms), pairSource, noteUnsubmittedTexture)
-        const pass = encoder.beginRenderPass({
+        const slice = uniform(uniforms)
+        const bind = this.bindHardwareLinear(device, dynamicUniformBindings, bindingCache, slice, pairSource, noteUnsubmittedTexture)
+        const pass = resolveEncoder(args.encoder).beginRenderPass({
           colorAttachments: [{ view: bindingCache.view(targetTex), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
         })
         renderBundles.executeFullscreenQuad(pass, device, targetFormat, [this.hardwareLinearDisplayFilter], bind.group, bind.offsets, bind.resources, renderBundlesEnabled)
@@ -255,7 +260,7 @@ export class WebGpuInteractiveShaders {
   }
 
   tryDispatchByteBox(
-    encoder: GPUCommandEncoder,
+    encoder: EncoderSource,
     device: GPUDevice,
     bindingCache: InteractiveBindingCache,
     uniform: (u: Float32Array) => InteractiveUniformSlice,
@@ -273,7 +278,8 @@ export class WebGpuInteractiveShaders {
     if (region || sourceWindow || channels !== 15 || !target.variableFilterStorage || u[16] !== 22 ||
         !this.byteBoxScan || lost || disposed || !this.byteBoxRequested || inputs.length !== 2 ||
         !textures.has(inputs[0]) || !textures.has(target) || !canScanByteBox(u, inputs[0], target)) return false
-    dispatchByteBoxScan(encoder, device, bindingCache, this.byteBoxScan, uniform(u), inputs[0].resource as GPUTexture, target.resource as GPUTexture, u, target)
+    const slice = uniform(u)
+    dispatchByteBoxScan(resolveEncoder(encoder), device, bindingCache, this.byteBoxScan, slice, inputs[0].resource as GPUTexture, target.resource as GPUTexture, u, target)
     noteDraw(22, 1, target.width * target.height)
     return true
   }
