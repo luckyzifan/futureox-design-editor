@@ -863,7 +863,7 @@ function wrap(id) {
       if (snap.type === 'TEXT' && Array.isArray(snap.mixedTextProperties) && snap.mixedTextProperties.indexOf(prop) >= 0) return figma.mixed
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
-      if (prop === 'fills' && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)
+      if ((prop === 'fills' || prop === 'strokes') && Array.isArray(snap[prop])) return exposeNodePaints(snap[prop])
       if (prop === 'backgrounds' && Array.isArray(snap.backgrounds)) return exposeNodePaints(snap.backgrounds)
       if (prop === 'exportSettings' && Array.isArray(snap.exportSettings)) return cloneExportSettings(snap.exportSettings)
       if (prop === 'expanded') return CONTAINER_TYPES[snap.type] ? Boolean(snap.expanded) : undefined
@@ -896,7 +896,7 @@ function wrap(id) {
         host('patch', { id: target.id, props: { fills: Array.isArray(value) ? marshalNodePaints(value) : value } })
         return true
       }
-      host('patch', { id: target.id, props: { [prop]: prop === 'layoutGrids' ? gridAutoCount(value, Infinity, 0) : prop === 'fills' && Array.isArray(value) ? marshalNodePaints(value) : value } })
+      host('patch', { id: target.id, props: { [prop]: prop === 'layoutGrids' ? gridAutoCount(value, Infinity, 0) : (prop === 'fills' || prop === 'strokes') && Array.isArray(value) ? marshalNodePaints(value) : value } })
       return true
     },
   })

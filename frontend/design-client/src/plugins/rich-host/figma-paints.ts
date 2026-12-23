@@ -188,9 +188,18 @@ export function mapFills(value: unknown, images?: Map<string, PluginImage>, colo
   if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'fills must be an array of at most 16 paints')
   return value.map(item => mapFill(item, images, colorSpace, variableAlphas))
 }
-export function mapStrokePaint(value: unknown, colorSpace: FigmaColorSpace = 'srgb', images?: Map<string, PluginImage>, variableAlphas?: ColorVariableAlphaResolver): Paint {
+export function mapStrokePaint(value: unknown, colorSpace: FigmaColorSpace = 'srgb', images?: Map<string, PluginImage>, variableAlphas?: ColorVariableAlphaResolver, origin?: { paint: Paint; bindingId?: string }): Paint {
   const body = record(value, 'stroke')
-  return mapFill({ ...body, type: body.type ?? 'SOLID' }, images, colorSpace, variableAlphas)
+  const mapped = mapFill({ ...body, type: body.type ?? 'SOLID' }, images, colorSpace, variableAlphas)
+  const colorId = boundColorAlias(body)
+  // An unchanged consumer readback can equal a different mode's default alpha.
+  // Preserve the independent multiplier instead of normalizing as a fresh bind.
+  if (origin && colorId && colorId === origin.bindingId && origin.paint.kind === 'solid' && mapped.kind === 'solid') {
+    const alpha = variableAlphas?.(colorId)?.effectiveAlpha
+    const rawOpacity = body.opacity === undefined ? 1 : finite(body.opacity, 'stroke.opacity', 0, 1)
+    if (alpha !== undefined && Math.abs(rawOpacity - origin.paint.opacity * alpha) <= 1e-6) mapped.opacity = origin.paint.opacity
+  }
+  return mapped
 }
 export function blankStroke(width: number): Stroke {
   const made = stroke('#000000', width)

@@ -1,7 +1,7 @@
 import { textAutoResizeOf, axisSizing } from './session-compiler'
 import { rotationOf } from './figma-geometry'
 import { variableValue as resolveVariableValue } from '../../design-system'
-import { allParents, apply, bounds, worldMatrix } from '../../geometry'
+import { apply, bounds, worldMatrix } from '../../geometry'
 import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-node-bindings'
 import { defaultTextStyle, uid, type DesignDocument, type DesignNode, type Effect, type LayoutGrid, type Matrix, type Paint, type Stroke, type TextStyle } from '../../model'
 import { applyLineHeightStyle, figmaLineHeight, letterSpacingOf, parseFigmaTextCase, toFigmaGridTracks, toFigmaStrokeCap, toFigmaTextCase } from './figma-session-values'
@@ -98,6 +98,16 @@ export function createSessionViews(context: SessionViewContext) {
     }
     return count
   }
+  /** Project the current binding values onto the guest snapshot, not the authored
+   * fallback. The renderer uses the same color alpha plus independent opacity. */
+  function boundPaintView(doc: DesignDocument, node: DesignNode, paint: Paint, field: string, modes: () => Record<string, string>): Paint {
+    const system = doc.designSystem
+    const colorId = node.bindings?.[field + '.color']
+    if (!system || paint.kind !== 'solid' || !colorId) return paint
+    const color = resolveVariableValue(system, colorId, modes())
+    if (typeof color !== 'string') return paint
+    return { ...paint, color }
+  }
   function nodeView(id: string) {
     failIfReplaced()
     syncQueued()
@@ -188,6 +198,10 @@ export function createSessionViews(context: SessionViewContext) {
     const expanded = isContainer
       ? (pendingExpanded.has(id) ? pendingExpanded.get(id)! : editor.isLayerExpanded(id, expandedUiMode))
       : undefined
+    let paintModes: Record<string, string> | undefined
+    const modes = () => paintModes ??= consumerModes(doc, id, parents)
+    const projectedFills = fillAliases.length ? node.fills.map((paint, index) => boundPaintView(doc, node, paint, `fills.${index}`, modes)) : node.fills
+    const fills = attachFillBindings(toFigmaFills(projectedFills, images, imageUrls, id, figmaDocumentColorSpace(doc)), node.bindings)
     return {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
       ...(expanded !== undefined ? { expanded } : {}),
@@ -202,9 +216,9 @@ export function createSessionViews(context: SessionViewContext) {
       absoluteTransform: toTransform(absolute),
       absoluteBoundingBox: absoluteBox(id, node, doc, absolute),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL', isMask: node.mask, maskType: figmaMaskType(node),
-      fills: attachFillBindings(toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)), node.bindings), ...(supportsBackgrounds(type) ? { backgrounds: attachFillBindings(toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)), node.bindings) } : {}),
+      fills, ...(supportsBackgrounds(type) ? { backgrounds: fills } : {}),
       strokes: node.strokes.map((item, index) => {
-        const paint = toFigmaFills([item.paint], images, imageUrls, undefined, figmaDocumentColorSpace(doc))[0]
+        const paint = toFigmaFills([boundPaintView(doc, node, item.paint, `strokes.${index}.paint`, modes)], images, imageUrls, id, figmaDocumentColorSpace(doc))[0]
         const color = node.bindings?.[`strokes.${index}.paint.color`]
         const opacity = node.bindings?.[`strokes.${index}.paint.opacity`]
         return {
@@ -536,17 +550,9 @@ export function createSessionViews(context: SessionViewContext) {
     }))
     return { ...info, valuesByMode }
   }
-  function variableForConsumer(id: string, nodeId: string) {
-    const { document: doc } = stagedView()
-    const system = doc.designSystem
-    if (!system || !Object.hasOwn(system.variables, id))
-      throw new PluginApiError('not_found', 'Variable does not exist')
-    if (!Object.hasOwn(doc.nodes, nodeId)) throw new PluginApiError('not_found', 'Consumer node does not exist')
-    const variable = system.variables[id]
-    if (!exposedVariableKind(variable.kind)) throw new PluginApiError('not_found', 'Variable does not exist')
+  function consumerModes(doc: DesignDocument, nodeId: string, parents: Map<string, string>) {
     // Use one witnessed hierarchy for both page ownership and ancestor
     // modes. A truncated path could silently substitute the default mode.
-    const parents = allParents(doc)
     const chain: string[] = []
     const seen = new Set<string>()
     let current: string | undefined = nodeId
@@ -558,7 +564,7 @@ export function createSessionViews(context: SessionViewContext) {
     }
     const page = doc.pages.find(item => item.id === current)
     if (!page) throw new PluginApiError('not_found', 'Consumer page does not exist')
-    const modes: Record<string, string> = { ...system.activeModes, ...page.variableModes }
+    const modes: Record<string, string> = { ...doc.designSystem?.activeModes, ...page.variableModes }
     chain.reverse()
     for (const currentId of chain) {
       const item = doc.nodes[currentId]
@@ -573,6 +579,17 @@ export function createSessionViews(context: SessionViewContext) {
       }
       if (item.variableModes) Object.assign(modes, item.variableModes)
     }
+    return modes
+  }
+  function variableForConsumer(id: string, nodeId: string) {
+    const { document: doc } = stagedView()
+    const system = doc.designSystem
+    if (!system || !Object.hasOwn(system.variables, id))
+      throw new PluginApiError('not_found', 'Variable does not exist')
+    if (!Object.hasOwn(doc.nodes, nodeId)) throw new PluginApiError('not_found', 'Consumer node does not exist')
+    const variable = system.variables[id]
+    if (!exposedVariableKind(variable.kind)) throw new PluginApiError('not_found', 'Variable does not exist')
+    const modes = consumerModes(doc, nodeId, findParentInDoc(doc, nodeId).parents)
     const resolved = resolveVariableValue(system, id, modes)
     return {
       resolvedType: pluginVariableType[variable.kind],
