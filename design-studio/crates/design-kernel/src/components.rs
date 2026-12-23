@@ -1291,7 +1291,22 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
                 n.bindings = BTreeMap::<String, String>::deserialize(v).map_err(err)?;
             }
             "styleRefs" => {
-                n.style_refs = BTreeMap::<String, String>::deserialize(v).map_err(err)?;
+                let refs = BTreeMap::<String, String>::deserialize(v).map_err(err)?;
+                if refs.is_empty() {
+                    n.sketch_layer_style_overridden = false;
+                    n.sketch_text_style_overridden = false;
+                } else {
+                    // An explicit instance style override supersedes the master
+                    // layer's local style-override receipt. Without clearing it,
+                    // resolve_node skips the newly referenced shared style.
+                    if refs.contains_key("fills") || refs.contains_key("strokes") {
+                        n.sketch_layer_style_overridden = false;
+                    }
+                    if refs.contains_key("textStyle") {
+                        n.sketch_text_style_overridden = false;
+                    }
+                }
+                n.style_refs = refs;
             }
             "booleanOperation" => {
                 n.boolean_operation =

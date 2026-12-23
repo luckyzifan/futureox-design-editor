@@ -2555,6 +2555,10 @@ pub(crate) fn resolve_node_with_cache(
                                 run.italic = ts.italic;
                                 run.letter_spacing = None;
                             }
+                            // Paragraph and line-height values in the master's
+                            // runs must not mask the newly referenced style.
+                            run.paragraph = None;
+                            run.line_height = None;
                             if let Some(u) = shared_underline {
                                 run.underline = u;
                             }

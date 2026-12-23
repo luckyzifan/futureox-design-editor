@@ -1873,3 +1873,239 @@ fn bootstrap_ui_kit_image_override_paints_above_the_shape_default_fill() {
         );
     }
 }
+
+fn legacy_v136_archive(document: Value, layers: Vec<Value>) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, value) in [
+        (
+            "meta.json",
+            json!({
+                "app": "com.bohemiancoding.sketch3",
+                "version": 136,
+                "appVersion": "74.1"
+            }),
+        ),
+        ("document.json", document),
+        (
+            "pages/page.json",
+            json!({"_class": "page", "do_objectID": "page", "name": "Page", "layers": layers}),
+        ),
+    ] {
+        zip.start_file(name, options).unwrap();
+        zip.write_all(&serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn solid_sketch_color(red: f64, green: f64, blue: f64) -> Value {
+    json!({"_class": "color", "red": red, "green": green, "blue": blue, "alpha": 1.0})
+}
+
+fn enabled_fill(color: Value) -> Value {
+    json!({"_class": "fill", "isEnabled": true, "fillType": 0, "color": color})
+}
+
+fn text_encoded_attributes(
+    size: f64,
+    color: Value,
+    alignment: i64,
+    line_height: f64,
+) -> Value {
+    json!({
+        "MSAttributedStringFontAttribute": {
+            "_class": "fontDescriptor",
+            "attributes": {"name": "default", "size": size}
+        },
+        "MSAttributedStringColorAttribute": color,
+        "paragraphStyle": {
+            "_class": "paragraphStyle",
+            "alignment": alignment,
+            "minimumLineHeight": line_height,
+            "maximumLineHeight": line_height,
+            "paragraphSpacing": 0,
+            "firstLineHeadIndent": 0
+        },
+        "kerning": 0
+    })
+}
+
+fn shared_text_style(id: &str, attributes: Value) -> Value {
+    json!({
+        "_class": "sharedStyle",
+        "do_objectID": id,
+        "name": id,
+        "value": {
+            "_class": "style",
+            "textStyle": {
+                "_class": "textStyle",
+                "verticalAlignment": 0,
+                "encodedAttributes": attributes
+            }
+        }
+    })
+}
+
+#[test]
+fn legacy_v136_instance_style_overrides_replace_master_local_style_receipts() {
+    let old_attrs = text_encoded_attributes(12.0, solid_sketch_color(0.0, 0.0, 0.0), 2, 16.0);
+    let local_attrs = text_encoded_attributes(12.0, solid_sketch_color(1.0, 1.0, 1.0), 2, 16.0);
+    let new_attrs = text_encoded_attributes(16.0, solid_sketch_color(1.0, 0.0, 0.0), 1, 24.0);
+    let document = document_with(vec![
+        (
+            "layerStyles",
+            json!({
+                "_class": "sharedStyleContainer",
+                "objects": [
+                    {
+                        "_class": "sharedStyle",
+                        "do_objectID": "STYLE-OLD",
+                        "name": "Old",
+                        "value": {"_class": "style", "fills": [
+                            enabled_fill(solid_sketch_color(1.0, 0.0, 0.0))
+                        ]}
+                    },
+                    {
+                        "_class": "sharedStyle",
+                        "do_objectID": "STYLE-NEW",
+                        "name": "New",
+                        "value": {"_class": "style", "fills": [
+                            enabled_fill(solid_sketch_color(0.0, 1.0, 0.0))
+                        ]}
+                    }
+                ]
+            }),
+        ),
+        (
+            "layerTextStyles",
+            json!({
+                "_class": "sharedTextStyleContainer",
+                "objects": [
+                    shared_text_style("TEXT-OLD", old_attrs),
+                    shared_text_style("TEXT-NEW", new_attrs)
+                ]
+            }),
+        ),
+    ]);
+    let mut shape = layer("SHAPE", "rectangle");
+    shape["sharedStyleID"] = json!("STYLE-OLD");
+    shape["style"] = json!({
+        "_class": "style",
+        "fills": [enabled_fill(solid_sketch_color(0.0, 0.0, 1.0))]
+    });
+    let mut label = layer("LABEL", "text");
+    label["frame"] = json!({"_class": "rect", "x": 0, "y": 16, "width": 120, "height": 24});
+    label["sharedStyleID"] = json!("TEXT-OLD");
+    label["style"] = json!({
+        "_class": "style",
+        "textStyle": {"_class": "textStyle", "verticalAlignment": 0, "encodedAttributes": local_attrs}
+    });
+    label["attributedString"] = json!({
+        "_class": "attributedString",
+        "string": "Hi",
+        "attributes": [{
+            "_class": "stringAttribute",
+            "location": 0,
+            "length": 2,
+            "attributes": local_attrs
+        }]
+    });
+    let mut master = layer("MASTER", "symbolMaster");
+    master["symbolID"] = json!("SYMBOL-1");
+    master["frame"] = json!({"_class": "rect", "x": 100, "y": 0, "width": 120, "height": 40});
+    master["layers"] = json!([shape, label]);
+    let mut instance = layer("INSTANCE", "symbolInstance");
+    instance["symbolID"] = json!("SYMBOL-1");
+    instance["frame"] = json!({"_class": "rect", "x": 0, "y": 0, "width": 120, "height": 40});
+    instance["overrideValues"] = json!([
+        {"_class": "overrideValue", "overrideName": "SHAPE_layerStyle", "value": "STYLE-NEW"},
+        {"_class": "overrideValue", "overrideName": "LABEL_textStyle", "value": "TEXT-NEW"}
+    ]);
+
+    let authored = interop::import_sketch_report(&legacy_v136_archive(
+        document,
+        vec![master, instance],
+    ))
+    .unwrap()
+    .document;
+    assert!(authored.nodes["SHAPE"].sketch_layer_style_overridden);
+    assert!(authored.nodes["LABEL"].sketch_text_style_overridden);
+    assert_eq!(
+        authored.nodes["INSTANCE"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides["SHAPE"]["styleRefs"]["fills"],
+        "STYLE-NEW"
+    );
+    assert_eq!(
+        authored.nodes["INSTANCE"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides["LABEL"]["styleRefs"]["textStyle"],
+        "TEXT-NEW"
+    );
+
+    let check = |document: &futureox_design_kernel::scene::Document| {
+        let shape = document
+            .nodes
+            .values()
+            .find(|node| {
+                node.instance_origin
+                    .as_ref()
+                    .is_some_and(|origin| origin.owner == "INSTANCE" && origin.source == "SHAPE")
+            })
+            .expect("resolved shape");
+        assert_eq!(shape.fills[0].color.to_ascii_lowercase(), "#00ff00");
+        let mut engine = futureox_design_kernel::Engine::new();
+        engine
+            .load_font(include_bytes!("fixtures/sketch-fonts/font-0.ttf"))
+            .unwrap();
+        engine
+            .load_document(&serde_json::to_string(document).unwrap())
+            .unwrap();
+        let rgba = engine
+            .render(
+                &engine
+                    .parse_options(json!({
+                        "pageId": document.pages[0].id,
+                        "width": 16,
+                        "height": 16,
+                        "view": {"x": 0, "y": 0, "zoom": 1},
+                        "transparent": true
+                    }))
+                    .unwrap(),
+            )
+            .unwrap();
+        let index = (8 * 16 + 8) * 4;
+        assert_eq!(&rgba[index..index + 4], &[0, 255, 0, 255]);
+        let label = document
+            .nodes
+            .values()
+            .find(|node| {
+                node.instance_origin
+                    .as_ref()
+                    .is_some_and(|origin| origin.owner == "INSTANCE" && origin.source == "LABEL")
+            })
+            .expect("resolved label");
+        assert!((label.font_size - 16.0).abs() < 1e-6);
+        assert_eq!(label.fills[0].color.to_ascii_lowercase(), "#ff0000");
+        let style = label.text_style.as_ref().expect("resolved text style");
+        assert_eq!(style.align, "end");
+        assert_eq!(style.line_height_pixels, Some(24.0));
+        let run = &label.text_runs[0];
+        assert_eq!(run.color.as_deref(), Some("#ff0000"));
+        assert_eq!(run.font_size, Some(16.0));
+        assert_eq!(run.paragraph, None);
+    };
+
+    let mut resolved = authored.clone();
+    components::resolve(&mut resolved).unwrap();
+    check(&resolved);
+
+    let exported = interop::export_sketch(&authored).unwrap();
+    let mut reopened = interop::import_sketch_report(&exported).unwrap().document;
+    components::resolve(&mut reopened).unwrap();
+    check(&reopened);
+}
