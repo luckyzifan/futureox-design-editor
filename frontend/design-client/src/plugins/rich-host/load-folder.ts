@@ -5,7 +5,7 @@ import {
   assertPluginSource, missingPluginSource, parsePluginManifest, pluginBundleFromSources, pluginEntryFlavor,
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiLimitBytes, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
-import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest } from './sketch-plugin'
+import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest, type SketchBundleLoadOptions } from './sketch-plugin'
 import { admitSketchBundleResource, createSketchDebugSourceMapBudget, sketchBundleResourceName } from './sketch-resources'
 
 export type PluginFile = {
@@ -25,7 +25,15 @@ type CompileTypeScript = (source: string) => Promise<string>
 
 /** Read only the manifest, entry point, and declared UI files from a user-picked folder.
  * A missing built entry may resolve to a bounded TypeScript/JavaScript source sibling. */
-export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile?: CompileTypeScript): Promise<PluginBundle> {
+export async function pluginBundleFromFiles(files: Iterable<PluginFile>, options?: SketchBundleLoadOptions): Promise<PluginBundle>
+export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile: CompileTypeScript, options?: SketchBundleLoadOptions): Promise<PluginBundle>
+export async function pluginBundleFromFiles(
+  files: Iterable<PluginFile>,
+  compileOrOptions?: CompileTypeScript | SketchBundleLoadOptions,
+  maybeOptions?: SketchBundleLoadOptions,
+): Promise<PluginBundle> {
+  const compile = typeof compileOrOptions === 'function' ? compileOrOptions : undefined
+  const options = typeof compileOrOptions === 'function' ? maybeOptions : compileOrOptions
   const list = [...files].filter(file => {
     const path = relativePath(file)
     return !path.split('/').some(part => part === '__MACOSX' || part.startsWith('._'))
@@ -38,7 +46,7 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
   const topManifests = manifests.filter(file => relativePath(file).split('/').length === topDepth)
   if (topManifests.length !== 1) throw new PluginApiError('invalid_manifest', 'The folder must contain one manifest.json')
   const manifestFile = topManifests[0]
-  if (manifestFile.size > PLUGIN_LIMITS.manifestBytes)
+  if (manifestFile.size > PLUGIN_LIMITS.sketchManifestScanBytes)
     throw new PluginApiError('plugin_too_large', 'manifest.json is too large')
   const manifestRelPath = relativePath(manifestFile)
   let rawManifest: unknown
@@ -83,7 +91,10 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
       remaining -= file.size
       sketchFiles.set(rel, await file.text())
     }
-    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles, sketchResources)
+    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles, sketchResources, {
+      originalManifestBytes: manifestFile.size,
+      ...options,
+    })
     const fp = imageContentId(new TextEncoder().encode(
       [manifestRelPath,
         ...[...sketchFiles.entries()].sort(([a], [b]) => a.localeCompare(b)).flatMap(([k, v]) => [k, v]),
@@ -92,6 +103,8 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
     ))
     return { ...sketchBundle, sketchResources, storageScope: `folder:${fp}:${sketchBundle.manifest.id}` }
   }
+  if (manifestFile.size > PLUGIN_LIMITS.manifestBytes)
+    throw new PluginApiError('plugin_too_large', 'manifest.json is too large')
   const manifest = parsePluginManifest(rawManifest)
   const read = async (path: string, limit: number, kind?: 'ui') => {
     const full = `${root}${path}`

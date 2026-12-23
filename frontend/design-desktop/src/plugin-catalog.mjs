@@ -5,10 +5,10 @@ import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises
 import path from 'node:path'
 import { renameWithRetry } from './atomic-replace.mjs'
 import { createSketchDebugSourceMapBudget } from './sketch-debug-sourcemap.mjs'
+import { SKETCH_MANIFEST_SCAN_BYTES } from './sketch-manifest-admission.mjs'
 import { adaptFigmaCatalogPackage } from './figma-catalog-adaptations.mjs'
 import {
   LOCAL_PLUGIN_ENABLE_LIMIT,
-  PLUGIN_MANIFEST_BYTES,
   PLUGIN_ZIP_BYTES,
   createPluginDirectoryHost,
   extractPluginArchiveBytes,
@@ -595,7 +595,7 @@ function prepareArchive(entries, sourcePath) {
   let manifestPath
   try { manifestPath = selectOutermostManifest(scoped.keys()) } catch { throw catalogError('PLUGIN_CATALOG_MANIFEST') }
   const manifestBuf = scoped.get(manifestPath)
-  if (!manifestBuf || manifestBuf.length > PLUGIN_MANIFEST_BYTES || manifestBuf.includes(0)) {
+  if (!manifestBuf || manifestBuf.length > SKETCH_MANIFEST_SCAN_BYTES || manifestBuf.includes(0)) {
     throw catalogError('PLUGIN_CATALOG_MANIFEST')
   }
   const sketchMarker = 'Contents/Sketch/manifest.json'

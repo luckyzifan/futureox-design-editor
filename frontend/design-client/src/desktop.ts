@@ -39,7 +39,12 @@ export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' |
   'sketch-toggle-agents' | 'sketch-start-agent-session'
   | 'sketch-run-script' | 'sketch-run-last-plugin' | 'sketch-show-plugins-folder' | 'sketch-start-mcp-server' | 'sketch-copy-layer-id'
 export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | 'figma-run-last-plugin' | 'figma-show-plugins-folder' | 'show-version-history' | 'save-version-history' | 'open-layer-find' | 'find-and-replace' | 'collapse-layers' | 'toggle-dev-mode' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'close-tab' | 'close-window' | 'quit-app' | 'detach-tab-window' | 'merge-all-windows' | 'appearance-system' | 'appearance-light' | 'appearance-dark' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
-export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string; sketchFiles?: string[]; sketchResources?: string[]; native?: true; nativePlatforms?: string[]; manifestPath?: string }
+export type PluginDirectoryGrant = {
+  grant: string; manifestText: string; displayName: string; sketchFiles?: string[]; sketchResources?: string[]
+  sketchCommandIndex?: import('../../design-desktop/src/sketch-manifest-admission.mjs').SketchCommandIndex
+  sketchCommandSubset?: import('../../design-desktop/src/sketch-manifest-admission.mjs').SketchManifestSubsetInfo
+  native?: true; nativePlatforms?: string[]; manifestPath?: string
+}
 export type NativePluginMessage = { type: 'notify'; text: string }
 export type NativePluginRunResult = { messages: NativePluginMessage[]; result: unknown }
 export type NativePluginHostRequest = { token: string; id: string; method: string; params: unknown }
@@ -68,7 +73,7 @@ export interface PluginBridge {
   showFolder?(): Promise<DesktopResult>
   catalog?(request: { source: PluginCatalogSource }): Promise<DesktopResult<{ source: PluginCatalogSource; items: PluginCatalogItem[]; truncated: boolean; fetchedAt: number }>>
   installCatalog?(request: { source: PluginCatalogSource; id: string }): Promise<DesktopResult<{ source: PluginCatalogSource; id: string; pluginId: string; name: string }>>
-  read(request: { grant: string; paths: string[] }): Promise<DesktopResult<{ files: Record<string, string>; manifestText?: string; sketchFiles?: string[]; sketchResources?: string[] }>>
+  read(request: { grant: string; paths: string[] }): Promise<DesktopResult<{ files: Record<string, string>; manifestText?: string; sketchFiles?: string[]; sketchResources?: string[]; sketchCommandIndex?: import('../../design-desktop/src/sketch-manifest-admission.mjs').SketchCommandIndex; sketchCommandSubset?: import('../../design-desktop/src/sketch-manifest-admission.mjs').SketchManifestSubsetInfo }>>
   readResources?(request: { grant: string; paths: string[] }): Promise<DesktopResult<{ files: Record<string, string> }>>
   execSync?(request: { grant?: string; file: string; args: string[]; cwd?: string; timeoutMs?: number; input?: string; encoding?: string }): PluginProcessReply
   runNative?(request: { grant: string; input?: unknown }): Promise<DesktopResult<NativePluginRunResult>>

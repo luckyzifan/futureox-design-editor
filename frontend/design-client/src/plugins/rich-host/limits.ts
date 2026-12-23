@@ -1,4 +1,8 @@
 import { resourceLimits } from '../../resource-budget'
+import {
+  SKETCH_MANIFEST_ADMITTED_COMMANDS, SKETCH_MANIFEST_INDEX_BYTES, SKETCH_MANIFEST_INDEX_ENTRIES,
+  SKETCH_MANIFEST_SCAN_BYTES,
+} from '../../../../design-desktop/src/sketch-manifest-admission.mjs'
 
 const pluginResourceLimits = resourceLimits()
 export const PLUGIN_LIMITS = {
@@ -11,6 +15,13 @@ export const PLUGIN_LIMITS = {
   codegenUiBytes: 2 * 1024 * 1024,
   uiFiles: 16,
   manifestBytes: 64 * 1024,
+  /** Host-owned bounded scan budget for the original Sketch manifest before subset admission (#5534). */
+  sketchManifestScanBytes: SKETCH_MANIFEST_SCAN_BYTES,
+  /** Bounded normalized command index entries sent with a Sketch subset bundle. */
+  sketchManifestIndexEntries: SKETCH_MANIFEST_INDEX_ENTRIES,
+  sketchManifestIndexBytes: SKETCH_MANIFEST_INDEX_BYTES,
+  /** Admitted command page budget per Sketch manifest subset. */
+  sketchManifestCommands: SKETCH_MANIFEST_ADMITTED_COMMANDS,
   /** Max guest execution slice without successful host progress (#4847, #4851). */
   runtimeMs: 8_000,
   /** Host-owned hard ceiling for one plugin turn even while it makes host progress. */

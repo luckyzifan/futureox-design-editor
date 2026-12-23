@@ -6,7 +6,7 @@ import {
   assertPluginSource, missingPluginSource, parsePluginManifest, pluginBundleFromSources, pluginEntryFlavor,
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiLimitBytes, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
-import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest } from './sketch-plugin'
+import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest, type SketchBundleLoadOptions } from './sketch-plugin'
 import { admitSketchBundleResource, createSketchDebugSourceMapBudget, sketchBundleResourceName } from './sketch-resources'
 import { crc32Update } from '../../shared/checksums'
 
@@ -213,13 +213,19 @@ type CompileTypeScript = (source: string) => Promise<string>
 
 /** Read one Figma plugin folder from a .zip or .figma archive the user picked.
  * Other files in the archive are ignored. Paths that leave the folder reject. */
-export function pluginBundleFromZip(bytes: Uint8Array): PluginBundle
-export function pluginBundleFromZip(bytes: Uint8Array, compile: CompileTypeScript): Promise<PluginBundle>
-export function pluginBundleFromZip(bytes: Uint8Array, compile?: CompileTypeScript): PluginBundle | Promise<PluginBundle> {
-  return compile ? Promise.resolve().then(() => decodeArchive(bytes, compile)) : decodeArchive(bytes)
+export function pluginBundleFromZip(bytes: Uint8Array, options?: SketchBundleLoadOptions): PluginBundle
+export function pluginBundleFromZip(bytes: Uint8Array, compile: CompileTypeScript, options?: SketchBundleLoadOptions): Promise<PluginBundle>
+export function pluginBundleFromZip(
+  bytes: Uint8Array,
+  compileOrOptions?: CompileTypeScript | SketchBundleLoadOptions,
+  maybeOptions?: SketchBundleLoadOptions,
+): PluginBundle | Promise<PluginBundle> {
+  const compile = typeof compileOrOptions === 'function' ? compileOrOptions : undefined
+  const options = typeof compileOrOptions === 'function' ? maybeOptions : compileOrOptions
+  return compile ? Promise.resolve().then(() => decodeArchive(bytes, compile, options)) : decodeArchive(bytes, undefined, options)
 }
 
-function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBundle | Promise<PluginBundle> {
+function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript, options?: SketchBundleLoadOptions): PluginBundle | Promise<PluginBundle> {
   const files = extractZipBounded(bytes)
   const archiveFingerprint = imageContentId(bytes)
   const manifests = [...files.keys()].filter(path => path === 'manifest.json' || path.endsWith('/manifest.json'))
@@ -231,7 +237,7 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
     throw new PluginApiError('invalid_manifest', 'The archive must contain one manifest.json')
   const manifestPath = topManifests[0]
   const manifestBytes = files.get(manifestPath)!
-  if (manifestBytes.byteLength > PLUGIN_LIMITS.manifestBytes)
+  if (manifestBytes.byteLength > PLUGIN_LIMITS.sketchManifestScanBytes)
     throw new PluginApiError('plugin_too_large', 'manifest.json is too large')
   const root = manifestPath.slice(0, -'manifest.json'.length)
   let rawManifest: unknown
@@ -258,9 +264,14 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
       if (!isSketchBundleSourceFile(rel)) continue
       sketchFiles.set(rel, textFile(data, rel))
     }
-    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles, sketchResources)
+    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles, sketchResources, {
+      originalManifestBytes: manifestBytes.byteLength,
+      ...options,
+    })
     return { ...sketchBundle, sketchResources, storageScope: `zip:${archiveFingerprint}:${sketchBundle.manifest.id}` }
   }
+  if (manifestBytes.byteLength > PLUGIN_LIMITS.manifestBytes)
+    throw new PluginApiError('plugin_too_large', 'manifest.json is too large')
   const read = (relative: string, limit: number, kind?: 'ui') => {
     const data = files.get(`${root}${relative}`)
     if (!data) throw missingPluginSource(manifest, relative)

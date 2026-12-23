@@ -1,0 +1,482 @@
+// Host-owned bounded admission for large Sketch plugin manifests (#5534).
+//
+// The admitted manifest budget (64 KiB) and command-page budget (40 commands)
+// stay unchanged. A Sketch package whose original manifest exceeds either
+// bound is scanned once under a separate hard cap, its runnable commands are
+// normalized into a bounded index, and the runtime/UI only receive a bounded
+// admitted manifest page (plus the separately bounded command index).
+// No author script is executed during admission.
+
+export const SKETCH_MANIFEST_SCAN_BYTES = 256 * 1024
+export const SKETCH_MANIFEST_INDEX_ENTRIES = 1024
+export const SKETCH_MANIFEST_INDEX_BYTES = 64 * 1024
+export const SKETCH_MANIFEST_ADMITTED_COMMANDS = 40
+
+const utf8 = new TextEncoder()
+
+function utf8ByteLength(value) {
+  return utf8.encode(String(value)).byteLength
+}
+
+function cleanText(value, fallback, max) {
+  if (typeof value !== 'string') return fallback
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > max || /[\u0000-\u001f]/.test(trimmed)) return fallback
+  return trimmed
+}
+
+function normalizeScriptPath(raw) {
+  if (typeof raw !== 'string') {
+    return {
+      ok: false,
+      code: 'invalid_manifest',
+      message: 'Sketch command script must be a string',
+      desktopMessage: 'Invalid plugin file',
+    }
+  }
+  const trimmed = raw.trim().replaceAll('\\', '/').replace(/^\.\//, '')
+  if (!trimmed || trimmed.length > 180 || trimmed.startsWith('/') || trimmed.includes('\0')) {
+    return {
+      ok: false,
+      code: 'invalid_manifest',
+      message: 'Sketch command script must be a relative path',
+      desktopMessage: 'Invalid plugin file',
+    }
+  }
+  const parts = trimmed.split('/')
+  if (parts.some(p => !p || p === '.' || p === '..')) {
+    return {
+      ok: false,
+      code: 'invalid_manifest',
+      message: 'Sketch command script cannot leave Contents/Sketch',
+      desktopMessage: 'Invalid plugin file',
+    }
+  }
+  return { ok: true, value: parts.join('/') }
+}
+
+export function isSketchManifestObject(raw, manifestPath = '') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const obj = raw
+  if (String(manifestPath).replaceAll('\\', '/').endsWith('Contents/Sketch/manifest.json')) return true
+  return (
+    obj.api === undefined &&
+    obj.main === undefined &&
+    Array.isArray(obj.commands) &&
+    obj.commands.some(
+      command => !!command && typeof command === 'object' && typeof command.script === 'string',
+    )
+  )
+}
+
+// Pure parser shared by the renderer bundle builder and desktop admission.
+// Mirrors the original parseSketchManifest() rules exactly while exposing the
+// raw entries used to synthesize bounded command pages.
+export function parseSketchManifestValue(raw, options = {}) {
+  const maxRawCommands = options.maxRawCommands ?? 40
+  const desktopMessages = options.desktopMessages === true
+  const fail = (code, message, desktopMessage = 'Invalid plugin manifest') => ({
+    ok: false,
+    code,
+    message,
+    desktopMessage: desktopMessages ? desktopMessage : message,
+  })
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return fail('invalid_manifest', 'Sketch manifest.json must be an object')
+  }
+  const obj = raw
+  const name = cleanText(obj.name, 'Sketch Plugin', 120)
+  const id = cleanText(obj.identifier, `sketch.local.${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, 160)
+  const version = typeof obj.version === 'number' && Number.isFinite(obj.version)
+    ? String(obj.version)
+    : cleanText(obj.version, '1.0.0', 80)
+  if (!Array.isArray(obj.commands) || obj.commands.length === 0 || obj.commands.length > maxRawCommands) {
+    const message = maxRawCommands === 40
+      ? 'Sketch manifest must declare 1–40 commands'
+      : `Sketch manifest lists too many commands for the local command index (limit ${maxRawCommands})`
+    return fail('invalid_manifest', message)
+  }
+  let unsupportedSupplier = false
+  let unsupportedSelectionAction = false
+  const commands = []
+  const entries = []
+  const selectionHandlers = []
+  let selectionEntry = null
+  const seenIds = new Set()
+  for (let i = 0; i < obj.commands.length; i++) {
+    const item = obj.commands[i]
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return fail('invalid_manifest', 'Sketch command entry must be an object')
+    }
+    const entry = item
+    if (entry.script === undefined) continue
+    const normalized = normalizeScriptPath(entry.script)
+    if (!normalized.ok) return fail(normalized.code, normalized.message, normalized.desktopMessage)
+    const script = normalized.value
+    const handlers = entry.handlers && typeof entry.handlers === 'object' && !Array.isArray(entry.handlers)
+      ? entry.handlers
+      : undefined
+    const actionEntries = handlers?.actions && typeof handlers.actions === 'object' && !Array.isArray(handlers.actions)
+      ? Object.entries(handlers.actions).filter(([, value]) => typeof value === 'string')
+      : []
+    const selectionActions = actionEntries.filter(([action]) => /^SelectionChanged(?:[.](?:begin|finish))?$/.test(action))
+    const hasExplicitHandler = typeof entry.handler === 'string' && entry.handler.trim().length > 0
+    const hasRunHandler = typeof handlers?.run === 'string' && handlers.run.trim().length > 0
+    // Action-only declarations, including multi-action manifests that mix
+    // SelectionChanged with other actions (for example Paddy), are listeners,
+    // never synthetic menu commands such as "command-5".
+    if (!hasExplicitHandler && !hasRunHandler && selectionActions.length) {
+      unsupportedSelectionAction = true
+      const finish = actionEntries.find(([key]) => key === 'SelectionChanged.finish')?.[1]
+      if (typeof finish === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(finish)) {
+        const actionIdentifier = cleanText(entry.identifier, 'SelectionChanged.finish', 80)
+        selectionHandlers.push({
+          identifier: actionIdentifier,
+          name: cleanText(entry.name, actionIdentifier, 80),
+          script,
+          handler: finish,
+        })
+        selectionEntry = entry
+      }
+      continue
+    }
+    // Other action-only declarations are listeners too, not synthetic menu
+    // commands. Keep the legacy non-supplier Startup fixture behavior intact.
+    if (!hasExplicitHandler && !hasRunHandler && obj.suppliesData !== true && actionEntries.length &&
+        !actionEntries.some(([key]) => key === 'Startup') &&
+        !(actionEntries.length === 1 && actionEntries[0][0] === 'ExportSlices')) continue
+    const rawId = cleanText(entry.identifier, `command-${i + 1}`, 80)
+    const identifier = seenIds.has(rawId) ? `${rawId}-${i + 1}` : rawId
+    seenIds.add(identifier)
+    const cmdName = cleanText(entry.name, identifier, 80)
+    let handler = 'onRun'
+    let defaultRunHandler = true
+    if (hasExplicitHandler) {
+      handler = cleanText(entry.handler, 'onRun', 80)
+      defaultRunHandler = handler === 'onRun'
+    } else if (hasRunHandler) {
+      handler = cleanText(handlers?.run, 'onRun', 80)
+      defaultRunHandler = handler === 'onRun'
+    } else if (actionEntries.length) {
+      defaultRunHandler = false
+      const firstAction = actionEntries[0]?.[1]
+      if (typeof firstAction === 'string' && firstAction.trim()) {
+        handler = cleanText(firstAction, 'onRun', 80)
+      }
+    }
+    const actions = handlers?.actions
+    const parsedActions = actions && typeof actions === 'object' && !Array.isArray(actions) && Object.keys(actions).length <= 40
+      ? Object.fromEntries(Object.entries(actions).filter(([key, value]) =>
+        !['__proto__', 'constructor', 'prototype'].includes(key) && /^[A-Za-z_][A-Za-z0-9_.]{0,79}$/.test(key) &&
+        typeof value === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(value),
+      ))
+      : undefined
+    const supplierActions = obj.suppliesData === true && obj.commands.length === 1 &&
+      entry.handler === undefined && handlers?.run === undefined && actions && typeof actions === 'object' && !Array.isArray(actions) && Object.keys(actions).length <= 24
+      ? Object.fromEntries(Object.entries(actions).filter(([key, value]) =>
+        !['__proto__', 'constructor', 'prototype'].includes(key) && /^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(key) && typeof value === 'string' && /^[a-zA-Z_$][a-zA-Z0-9_$]{0,79}$/.test(value),
+      ))
+      : undefined
+    // A supplier action is not a standalone menu command. The local
+    // adapter can run a single registered lifecycle through its Startup.
+    const manual = (typeof entry.handler === 'string' && entry.handler.trim()) ||
+      (typeof handlers?.run === 'string' && handlers.run.trim())
+    if (obj.suppliesData === true && actions && !manual && !supplierActions?.Startup) {
+      unsupportedSupplier = true
+      continue
+    }
+    const spec = {
+      identifier,
+      name: cmdName,
+      script,
+      handler,
+      ...(defaultRunHandler && !obj.suppliesData ? { defaultRunHandler: true } : {}),
+      ...(!obj.suppliesData && parsedActions && Object.keys(parsedActions).length ? { actions: parsedActions } : {}),
+      ...(supplierActions?.Startup ? { supplierActions } : {}),
+    }
+    commands.push(spec)
+    entries.push({ spec, raw: entry })
+  }
+  if (!commands.length) {
+    if (unsupportedSupplier) {
+      return fail('unsupported_api', 'Sketch data supplier needs a single supported Startup lifecycle')
+    }
+    if (!obj.suppliesData && selectionHandlers.length === 1) {
+      return {
+        ok: true,
+        parsed: {
+          name,
+          id,
+          version,
+          commands: [],
+          selectionFinished: selectionHandlers[0],
+          selectionActionOnly: true,
+        },
+        entries: [],
+        selectionEntry,
+      }
+    }
+    if (unsupportedSelectionAction) {
+      return fail('unsupported_api', 'Sketch SelectionChanged action-only plugins require one supported SelectionChanged.finish handler; actions are not menu commands')
+    }
+    return fail('invalid_manifest', 'Sketch manifest has no runnable script commands')
+  }
+  return {
+    ok: true,
+    parsed: {
+      name,
+      id,
+      version,
+      commands,
+      ...(!obj.suppliesData && selectionHandlers.length === 1 ? { selectionFinished: selectionHandlers[0] } : {}),
+    },
+    entries,
+    selectionEntry: !obj.suppliesData && selectionHandlers.length === 1 ? selectionEntry : null,
+  }
+}
+
+function synthesizeRawCommand(spec) {
+  const command = {
+    identifier: spec.identifier,
+    name: spec.name,
+    script: spec.script,
+  }
+  if (spec.supplierActions) {
+    command.handlers = { actions: { ...spec.supplierActions } }
+    return command
+  }
+  command.handler = spec.handler
+  if (spec.actions && Object.keys(spec.actions).length > 0) {
+    command.handlers = { actions: { ...spec.actions } }
+  }
+  return command
+}
+
+/**
+ * Build a bounded admitted manifest page and separately bounded command index
+ * from one Sketch manifest object. Returns `{ ok: false, code, message }` on
+ * any limit, validation, or consistency failure.
+ */
+export function buildSketchManifestAdmission(raw, options = {}) {
+  const manifestLimitBytes = options.manifestBytes ?? 64 * 1024
+  const scanLimitBytes = options.scanBytes ?? SKETCH_MANIFEST_SCAN_BYTES
+  const maxCommands = options.maxCommands ?? SKETCH_MANIFEST_ADMITTED_COMMANDS
+  const maxIndexEntries = options.maxIndexEntries ?? SKETCH_MANIFEST_INDEX_ENTRIES
+  const maxIndexBytes = options.maxIndexBytes ?? SKETCH_MANIFEST_INDEX_BYTES
+  let originalManifestBytes = options.originalManifestBytes
+  if (!Number.isFinite(originalManifestBytes) || originalManifestBytes < 0) {
+    try {
+      originalManifestBytes = utf8ByteLength(JSON.stringify(raw))
+    } catch {
+      return { ok: false, code: 'invalid_manifest', message: 'Sketch manifest.json is not valid JSON' }
+    }
+  }
+  if (originalManifestBytes > scanLimitBytes) {
+    return {
+      ok: false,
+      code: 'plugin_too_large',
+      message: `Sketch manifest exceeds the ${Math.floor(scanLimitBytes / 1024)} KiB local scan limit`,
+      desktopMessage: 'Invalid plugin manifest',
+    }
+  }
+  const full = parseSketchManifestValue(raw, {
+    maxRawCommands: maxIndexEntries,
+    desktopMessages: options.desktopMessages === true,
+  })
+  if (!full.ok) return full
+  const resolveScript = typeof options.resolveScript === 'function' ? options.resolveScript : null
+  const resolveOne = spec => {
+    if (!resolveScript) return spec
+    const resolved = resolveScript(spec.script)
+    return typeof resolved === 'string' && resolved && resolved !== spec.script
+      ? { ...spec, script: resolved }
+      : spec
+  }
+  const specs = full.parsed.commands.map(resolveOne)
+  const selectionSpec = full.parsed.selectionFinished ? resolveOne(full.parsed.selectionFinished) : null
+  const index = {
+    total: specs.length,
+    commands: specs,
+    originalManifestBytes,
+    truncated: false,
+  }
+  const indexBytes = utf8ByteLength(JSON.stringify(index))
+  if (indexBytes > maxIndexBytes) {
+    return {
+      ok: false,
+      code: 'plugin_too_large',
+      message: `Sketch command index exceeds the ${Math.floor(maxIndexBytes / 1024)} KiB local limit`,
+      desktopMessage: 'Invalid plugin manifest',
+    }
+  }
+  const reserved = selectionSpec ? 1 : 0
+  const pageSize = maxCommands - reserved
+  if (pageSize < 1) {
+    return { ok: false, code: 'invalid_manifest', message: 'Sketch command page budget is exhausted', desktopMessage: 'Invalid plugin manifest' }
+  }
+  let selected
+  let page = null
+  let pageCount = null
+  if (options.selection !== undefined) {
+    if (!Array.isArray(options.selection) || options.selection.length > pageSize ||
+        options.selection.some(identifier => typeof identifier !== 'string')) {
+      return { ok: false, code: 'invalid_manifest', message: `Sketch command subset must list at most ${pageSize} command identifiers`, desktopMessage: 'Invalid plugin manifest' }
+    }
+    const byIdentifier = new Map(specs.map(spec => [spec.identifier, spec]))
+    const chosen = []
+    for (const identifier of options.selection) {
+      const spec = byIdentifier.get(identifier)
+      if (!spec) {
+        return { ok: false, code: 'invalid_manifest', message: 'Sketch command subset references an unknown command', desktopMessage: 'Invalid plugin manifest' }
+      }
+      chosen.push(spec)
+    }
+    selected = chosen
+  } else {
+    page = options.page ?? 0
+    pageCount = Math.max(1, Math.ceil(specs.length / pageSize))
+    if (!Number.isInteger(page) || page < 0 || page >= pageCount) {
+      return { ok: false, code: 'invalid_manifest', message: 'Sketch command page is out of range', desktopMessage: 'Invalid plugin manifest' }
+    }
+    selected = specs.slice(page * pageSize, (page + 1) * pageSize)
+  }
+  const rawCommands = selected.map(synthesizeRawCommand)
+  if (selectionSpec) {
+    rawCommands.push({
+      name: selectionSpec.name,
+      identifier: selectionSpec.identifier,
+      script: selectionSpec.script,
+      handlers: { actions: { 'SelectionChanged.finish': selectionSpec.handler } },
+    })
+  }
+  const manifest = {
+    name: full.parsed.name,
+    identifier: full.parsed.id,
+    version: full.parsed.version,
+  }
+  if (raw && typeof raw === 'object' && raw.suppliesData === true && specs.length <= 1 && !selectionSpec) {
+    manifest.suppliesData = true
+  }
+  manifest.commands = rawCommands
+  const manifestText = JSON.stringify(manifest)
+  const manifestBytes = utf8ByteLength(manifestText)
+  if (manifestBytes > manifestLimitBytes) {
+    return {
+      ok: false,
+      code: 'plugin_too_large',
+      message: `Sketch command subset exceeds the ${Math.floor(manifestLimitBytes / 1024)} KiB manifest limit`,
+      desktopMessage: 'Invalid plugin manifest',
+    }
+  }
+  const admitted = parseSketchManifestValue(manifest, {
+    maxRawCommands: maxCommands,
+    desktopMessages: options.desktopMessages === true,
+  })
+  if (!admitted.ok) return admitted
+  const admittedIds = admitted.parsed.commands.map(spec => spec.identifier)
+  if (admittedIds.length !== selected.length || selected.some((spec, index) => admittedIds[index] !== spec.identifier)) {
+    return { ok: false, code: 'invalid_manifest', message: 'Sketch command subset could not be reproduced by the manifest parser', desktopMessage: 'Invalid plugin manifest' }
+  }
+  return {
+    ok: true,
+    manifest,
+    manifestText,
+    manifestBytes,
+    index,
+    subset: {
+      total: specs.length,
+      admitted: admittedIds.length,
+      omitted: Math.max(0, specs.length - admittedIds.length),
+      page,
+      pageSize,
+      pageCount,
+      admittedIdentifiers: admittedIds,
+      originalManifestBytes,
+      manifestBytes,
+      indexBytes,
+    },
+  }
+}
+
+/** Validate a bounded command index received across the desktop bridge. */
+export function validateSketchCommandIndex(value) {
+  const fail = message => ({ ok: false, code: 'invalid_manifest', message })
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return fail('Sketch command index is invalid')
+  if (!Array.isArray(value.commands) || value.commands.length > SKETCH_MANIFEST_INDEX_ENTRIES) {
+    return fail('Sketch command index is invalid')
+  }
+  const commands = []
+  for (const item of value.commands) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return fail('Sketch command index is invalid')
+    const identifier = cleanText(item.identifier, '', 80)
+    const name = cleanText(item.name, '', 80)
+    const handler = cleanText(item.handler, '', 80)
+    const normalized = normalizeScriptPath(item.script)
+    if (!identifier || !name || !handler || !normalized.ok) return fail('Sketch command index is invalid')
+    let actions
+    if (item.actions !== undefined) {
+      if (!item.actions || typeof item.actions !== 'object' || Array.isArray(item.actions)) {
+        return fail('Sketch command index is invalid')
+      }
+      const keys = Object.keys(item.actions)
+      if (keys.length > 40) return fail('Sketch command index is invalid')
+      actions = {}
+      for (const key of keys) {
+        const target = item.actions[key]
+        if (!/^[A-Za-z_][A-Za-z0-9_.]{0,79}$/.test(key) || typeof target !== 'string' ||
+            !/^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(target)) {
+          return fail('Sketch command index is invalid')
+        }
+        actions[key] = target
+      }
+    }
+    commands.push({
+      identifier,
+      name,
+      script: normalized.value,
+      handler,
+      ...(item.defaultRunHandler === true ? { defaultRunHandler: true } : {}),
+      ...(actions && Object.keys(actions).length ? { actions } : {}),
+    })
+  }
+  if (value.total !== commands.length) return fail('Sketch command index is invalid')
+  const index = {
+    total: commands.length,
+    commands,
+    originalManifestBytes: Number.isSafeInteger(value.originalManifestBytes) && value.originalManifestBytes >= 0
+      ? value.originalManifestBytes : 0,
+    truncated: false,
+  }
+  if (utf8ByteLength(JSON.stringify(index)) > SKETCH_MANIFEST_INDEX_BYTES) {
+    return fail('Sketch command index exceeds the local limit')
+  }
+  return { ok: true, value: index }
+}
+
+/** Validate non-sensitive subset counters received across the desktop bridge. */
+export function validateSketchManifestSubset(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const integer = (key, min = 0, max = Number.MAX_SAFE_INTEGER) =>
+    Number.isSafeInteger(value[key]) && value[key] >= min && value[key] <= max ? value[key] : null
+  const total = integer('total')
+  const admitted = integer('admitted')
+  const omitted = integer('omitted')
+  const originalManifestBytes = integer('originalManifestBytes')
+  const manifestBytes = integer('manifestBytes', 0, 64 * 1024)
+  if (total === null || admitted === null || omitted === null || originalManifestBytes === null || manifestBytes === null ||
+      admitted > SKETCH_MANIFEST_ADMITTED_COMMANDS || admitted + omitted !== total) return null
+  const page = value.page === null ? null : integer('page')
+  const pageSize = integer('pageSize', 1, SKETCH_MANIFEST_ADMITTED_COMMANDS)
+  const pageCount = value.pageCount === null ? null : integer('pageCount', 1)
+  if (pageSize === null || (page === null) !== (value.page === null) || (pageCount === null) !== (value.pageCount === null)) return null
+  return {
+    total,
+    admitted,
+    omitted,
+    page,
+    pageSize,
+    pageCount,
+    originalManifestBytes,
+    manifestBytes,
+  }
+}

@@ -29,6 +29,8 @@ function publicDeclaredPlugin(plugin) {
     manifestText: plugin.manifestText,
     ...(plugin.sketchFiles ? { sketchFiles: plugin.sketchFiles, manifestPath: plugin.manifestPath } : {}),
     ...(plugin.sketchResources ? { sketchResources: plugin.sketchResources } : {}),
+    ...(plugin.sketchCommandIndex ? { sketchCommandIndex: plugin.sketchCommandIndex } : {}),
+    ...(plugin.sketchCommandSubset ? { sketchCommandSubset: plugin.sketchCommandSubset } : {}),
     ...(plugin.native ? { native: true, nativePlatforms: plugin.nativePlatforms, manifestPath: plugin.manifestPath } : {}),
   }
 }
@@ -40,6 +42,8 @@ function publicPluginDirectoryGrant(plugin) {
     displayName: plugin.displayName,
     ...(plugin.sketchFiles ? { sketchFiles: plugin.sketchFiles, manifestPath: plugin.manifestPath } : {}),
     ...(plugin.sketchResources ? { sketchResources: plugin.sketchResources } : {}),
+    ...(plugin.sketchCommandIndex ? { sketchCommandIndex: plugin.sketchCommandIndex } : {}),
+    ...(plugin.sketchCommandSubset ? { sketchCommandSubset: plugin.sketchCommandSubset } : {}),
     ...(plugin.native ? { native: true, nativePlatforms: plugin.nativePlatforms, manifestPath: plugin.manifestPath } : {}),
   }
 }
@@ -487,6 +491,8 @@ export function createDesktopPluginHost({
         manifestText: repaired.manifestText,
         sketchFiles: repaired.sketchFiles,
         sketchResources: repaired.sketchResources,
+        ...(repaired.sketchCommandIndex ? { sketchCommandIndex: repaired.sketchCommandIndex } : {}),
+        ...(repaired.sketchCommandSubset ? { sketchCommandSubset: repaired.sketchCommandSubset } : {}),
       } : {}),
     }
   }, false)

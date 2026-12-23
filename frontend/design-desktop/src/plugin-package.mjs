@@ -21,6 +21,9 @@ import {
 } from './sketch-debug-sourcemap.mjs'
 import { adaptInstalledSketchCatalogScript } from './sketch-catalog-adaptations.mjs'
 import { readAdaptedFigmaCatalogFile } from './figma-catalog-adaptations.mjs'
+import {
+  buildSketchManifestAdmission, SKETCH_MANIFEST_SCAN_BYTES,
+} from './sketch-manifest-admission.mjs'
 
 export const PLUGIN_MANIFEST_BYTES = 64 * 1024
 export const PLUGIN_FILE_BYTES = 2 * 1024 * 1024
@@ -338,9 +341,35 @@ function parseSketchDeclaredManifest(value) {
   }
 }
 
+function admitSketchDeclaredManifest(value, originalManifestBytes, resolveScript) {
+  const admission = buildSketchManifestAdmission(value, {
+    manifestBytes: PLUGIN_MANIFEST_BYTES,
+    scanBytes: SKETCH_MANIFEST_SCAN_BYTES,
+    originalManifestBytes,
+    desktopMessages: true,
+    ...(resolveScript ? { resolveScript } : {}),
+  })
+  if (!admission.ok) {
+    throw new Error(admission.desktopMessage || 'Invalid plugin manifest')
+  }
+  const parsed = parseSketchDeclaredManifest(admission.manifest)
+  const scripts = new Set(parsed.scripts)
+  for (const command of admission.index.commands) {
+    scripts.add(pluginRelativeParts(command.script, false, true).join('/'))
+  }
+  return {
+    manifestText: admission.manifestText,
+    sketchCommandIndex: admission.index,
+    sketchCommandSubset: admission.subset,
+    parsed: { ...parsed, scripts: [...scripts] },
+  }
+}
+
 /** Same declaration rules as the client manifest parser. A valid manifest enables a plugin; it does not run it. */
 export function parseDeclaredPluginManifest(text, { manifestPath = 'manifest.json' } = {}) {
-  if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > PLUGIN_MANIFEST_BYTES) throw new Error('Invalid plugin manifest')
+  if (typeof text !== 'string') throw new Error('Invalid plugin manifest')
+  const bytes = Buffer.byteLength(text, 'utf8')
+  if (bytes > SKETCH_MANIFEST_SCAN_BYTES) throw new Error('Invalid plugin manifest')
   const normalizedText = text.replace(/^\uFEFF/, '')
   let value
   try { value = JSON.parse(normalizedText) } catch { throw new Error('Invalid plugin manifest') }
@@ -349,8 +378,18 @@ export function parseDeclaredPluginManifest(text, { manifestPath = 'manifest.jso
     return parseNativePluginManifestValue(value)
   }
   if (isSketchPluginManifestObject(value, manifestPath)) {
+    const rawCommandCount = Array.isArray(value.commands) ? value.commands.length : 0
+    if (bytes > PLUGIN_MANIFEST_BYTES || rawCommandCount > 40) {
+      const admitted = admitSketchDeclaredManifest(value, bytes)
+      return {
+        ...admitted.parsed,
+        sketchCommandIndex: admitted.sketchCommandIndex,
+        sketchCommandSubset: admitted.sketchCommandSubset,
+      }
+    }
     return parseSketchDeclaredManifest(value)
   }
+  if (bytes > PLUGIN_MANIFEST_BYTES) throw new Error('Invalid plugin manifest')
   const name = requiredText(value.name, 80)
   const id = value.id === undefined || value.id === null || value.id === ''
     ? LOCAL_FOLDER_ID_PREFIX + createHash('sha256').update(normalizedText).digest('hex')
@@ -389,42 +428,74 @@ async function readLocalManifestDescriptor(rootReal) {
   let sketchPrefix = ''
   let text
   try {
-    text = await readResolvedPackageFile(rootReal, 'manifest.json', false, false)
+    text = await readResolvedPackageFile(rootReal, 'manifest.json', false, false, PLUGIN_UI_BYTES, SKETCH_MANIFEST_SCAN_BYTES)
   } catch (error) {
     if (error?.code !== 'PLUGIN_FILE_MISSING') throw error
-    text = await readResolvedPackageFile(rootReal, 'Contents/Sketch/manifest.json', false, false)
+    text = await readResolvedPackageFile(rootReal, 'Contents/Sketch/manifest.json', false, false, PLUGIN_UI_BYTES, SKETCH_MANIFEST_SCAN_BYTES)
     manifestPath = 'Contents/Sketch/manifest.json'
     sketchPrefix = 'Contents/Sketch'
   }
   let manifest
-  const manifestText = text.replace(/^\uFEFF/, '')
-  try { manifest = JSON.parse(manifestText) } catch { return { manifestText, manifestPath, sketchPrefix } }
+  const rawManifestText = text.replace(/^\uFEFF/, '')
+  const rawManifestBytes = Buffer.byteLength(rawManifestText, 'utf8')
+  try { manifest = JSON.parse(rawManifestText) } catch { return { manifestText: rawManifestText, rawManifestText, manifestPath, sketchPrefix } }
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
-    return { manifestText: text, manifestPath, sketchPrefix }
+    return { manifestText: text, rawManifestText, manifestPath, sketchPrefix }
   }
   if (isNativePluginManifestObject(manifest)) {
     if (typeof manifest.id === 'string' && manifest.id.trim().startsWith(LOCAL_FOLDER_ID_PREFIX)) {
       throw new Error('Reserved local plugin id')
     }
-    return { manifestText, manifestPath, sketchPrefix }
+    return { manifestText: rawManifestText, rawManifestText, manifestPath, sketchPrefix }
   }
   if (isSketchPluginManifestObject(manifest, manifestPath)) {
     if (typeof manifest.identifier === 'string' && manifest.identifier.trim().startsWith(LOCAL_FOLDER_ID_PREFIX)) {
       throw new Error('Reserved local plugin id')
     }
+    let resolved = manifest
+    let resolvedText = rawManifestText
+    let resolvedBytes = rawManifestBytes
     if (!Object.hasOwn(manifest, 'identifier') || !String(manifest.identifier ?? '').trim()) {
       const identifier = LOCAL_FOLDER_ID_PREFIX + createHash('sha256').update(rootReal).digest('hex')
-      return { manifestText: JSON.stringify({ ...manifest, identifier }), manifestPath, sketchPrefix }
+      resolved = { ...manifest, identifier }
+      resolvedText = JSON.stringify(resolved)
+      resolvedBytes = Buffer.byteLength(resolvedText, 'utf8')
     }
-    return { manifestText, manifestPath, sketchPrefix }
+    const rawCommandCount = Array.isArray(resolved.commands) ? resolved.commands.length : 0
+    if (resolvedBytes > PLUGIN_MANIFEST_BYTES || rawCommandCount > 40) {
+      const sketchRoot = sketchPrefix ? path.join(rootReal, sketchPrefix) : rootReal
+      const sketchFiles = await enumerateSketchFolderFiles(sketchRoot)
+      const exact = new Set(sketchFiles)
+      const byLowercase = new Map()
+      for (const file of sketchFiles) {
+        const lower = file.toLowerCase()
+        byLowercase.set(lower, byLowercase.has(lower) ? null : file)
+      }
+      const resolveScript = script => exact.has(script) ? script : byLowercase.get(script.toLowerCase()) ?? undefined
+      const admitted = admitSketchDeclaredManifest(resolved, resolvedBytes, resolveScript)
+      return {
+        manifestText: admitted.manifestText,
+        rawManifestText,
+        manifestPath,
+        sketchPrefix,
+        sketchCommandIndex: admitted.sketchCommandIndex,
+        sketchCommandSubset: admitted.sketchCommandSubset,
+      }
+    }
+    return { manifestText: resolvedText, rawManifestText, manifestPath, sketchPrefix }
+  }
+  if (rawManifestBytes > PLUGIN_MANIFEST_BYTES) {
+    throw Object.assign(new Error('Plugin manifest exceeds the 64 KiB size limit'), { code: 'PLUGIN_MANIFEST_TOO_LARGE' })
   }
   if (typeof manifest.id === 'string' && manifest.id.trim().startsWith(LOCAL_FOLDER_ID_PREFIX)) throw new Error('Reserved local plugin id')
-  if (Object.hasOwn(manifest, 'id') && String(manifest.id ?? '').trim()) return { manifestText, manifestPath, sketchPrefix }
+  if (Object.hasOwn(manifest, 'id') && String(manifest.id ?? '').trim()) {
+    return { manifestText: rawManifestText, rawManifestText, manifestPath, sketchPrefix }
+  }
   const id = LOCAL_FOLDER_ID_PREFIX + createHash('sha256').update(rootReal).digest('hex')
-  return { manifestText: JSON.stringify({ ...manifest, id }), manifestPath, sketchPrefix }
+  return { manifestText: JSON.stringify({ ...manifest, id }), rawManifestText, manifestPath, sketchPrefix }
 }
 
-async function enumerateSketchFolderFiles(sketchRoot, maxFiles = 64) {
+async function enumerateSketchFolderFiles(sketchRoot, maxFiles = 4096) {
   const found = []
   async function walk(dir, relPrefix) {
     const entries = await readdir(dir, { withFileTypes: true })
@@ -494,7 +565,9 @@ export async function scanDeclaredPlugins(root, options = {}) {
       if (rel !== name || path.isAbsolute(rel)) { skipped += 1; continue }
       options.watchFolders?.add(folderReal)
       if (plugins.length >= enableLimit) { skipped += 1; continue }
-      const { manifestText, manifestPath, sketchPrefix } = await readLocalManifestDescriptor(folderReal)
+      const {
+        manifestText, manifestPath, sketchPrefix, sketchCommandIndex, sketchCommandSubset,
+      } = await readLocalManifestDescriptor(folderReal)
       const manifest = parseDeclaredPluginManifest(manifestText, { manifestPath })
       if (seen.has(manifest.id)) { skipped += 1; continue }
       if (manifest.native) {
@@ -517,13 +590,24 @@ export async function scanDeclaredPlugins(root, options = {}) {
           await watchSourceParent(folderReal, manifestPath, options.watchFolders, false)
         }
         const sketchRootReal = sketchPrefix ? await resolvePackageRoot(sketchRoot) : folderReal
+        const declaredScripts = new Set(manifest.scripts)
+        for (const command of sketchCommandIndex?.commands ?? []) declaredScripts.add(command.script)
         let remaining = PLUGIN_SKETCH_SCRIPT_BYTES
-        for (const script of manifest.scripts) {
+        for (const script of declaredScripts) {
           const { stat } = await resolvePackageFile(sketchRootReal, script, false, true)
           remaining -= stat.size
           if (remaining < 0) throw new Error('Sketch plugin scripts are too large')
         }
         const sketchFiles = await enumerateSketchFolderFiles(sketchRoot)
+        if (sketchCommandIndex) {
+          // Keep the aggregate script budget host-owned across every indexed file.
+          let totalScriptBytes = 0
+          for (const script of sketchFiles) {
+            const { stat } = await resolvePackageFile(sketchRootReal, script, false, true)
+            totalScriptBytes += stat.size
+            if (totalScriptBytes > PLUGIN_SKETCH_SCRIPT_BYTES) throw new Error('Sketch plugin scripts are too large')
+          }
+        }
         const sketchResources = await enumerateSketchFolderResources(folderReal, manifestPath)
         seen.add(manifest.id)
         plugins.push({
@@ -534,6 +618,8 @@ export async function scanDeclaredPlugins(root, options = {}) {
           sketchPrefix,
           sketchFiles,
           sketchResources,
+          ...(sketchCommandIndex ? { sketchCommandIndex } : {}),
+          ...(sketchCommandSubset ? { sketchCommandSubset } : {}),
           root: folderReal,
         })
       } else {
@@ -596,7 +682,7 @@ async function readPluginFolderManifestIdentity(root) {
   const rootReal = await realpath(root)
   const descriptor = await readLocalManifestDescriptor(rootReal)
   const parsed = parseDeclaredPluginManifest(descriptor.manifestText, { manifestPath: descriptor.manifestPath })
-  const rawText = await readResolvedPackageFile(rootReal, descriptor.manifestPath, false, false)
+  const rawText = descriptor.rawManifestText ?? await readResolvedPackageFile(rootReal, descriptor.manifestPath, false, false, PLUGIN_UI_BYTES, SKETCH_MANIFEST_SCAN_BYTES)
   const raw = JSON.parse(rawText)
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
@@ -903,7 +989,7 @@ function prepareLocalArchiveInstall(entries) {
   if (manifests.length !== 1) throw new Error('Plugin archive must contain one manifest.json')
   const manifestPath = manifests[0]
   const manifestBuf = entries.get(manifestPath)
-  if (manifestBuf.length > PLUGIN_MANIFEST_BYTES || manifestBuf.includes(0)) throw new Error('Invalid plugin manifest')
+  if (manifestBuf.length > SKETCH_MANIFEST_SCAN_BYTES || manifestBuf.includes(0)) throw new Error('Invalid plugin manifest')
   const manifestText = manifestBuf.toString('utf8')
   const parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
   const archiveRoot = manifestPath.slice(0, -'manifest.json'.length)
@@ -1271,17 +1357,21 @@ async function resolvePackageRoot(root) {
   return rootReal
 }
 
-function packageFileLimit(relative, typeSource, uiLimit = PLUGIN_UI_BYTES, sketchScript = false) {
+function packageFileLimit(relative, typeSource, uiLimit = PLUGIN_UI_BYTES, sketchScript = false, manifestLimit = PLUGIN_MANIFEST_BYTES) {
   return sketchScript ? PLUGIN_SKETCH_SCRIPT_BYTES
     : typeSource ? PLUGIN_SOURCE_BYTES
       : relative === 'manifest.json' || relative === 'Contents/Sketch/manifest.json'
-        ? PLUGIN_MANIFEST_BYTES
+        ? manifestLimit
         : relative.endsWith('.html') ? uiLimit : PLUGIN_FILE_BYTES
 }
 
-function packageSizeLimitError(relative, typeSource, limit) {
+function packageSizeLimitError(relative, typeSource, limit, manifestLimit = PLUGIN_MANIFEST_BYTES) {
   if (typeSource) return Object.assign(new Error('Plugin source file exceeds the size limit'), { code: 'PLUGIN_SOURCE_LIMIT' })
-  if (limit === PLUGIN_MANIFEST_BYTES) return Object.assign(new Error('Plugin manifest exceeds the 64 KiB size limit'), { code: 'PLUGIN_MANIFEST_TOO_LARGE' })
+  if (limit === manifestLimit && limit !== PLUGIN_CODEGEN_UI_BYTES && limit !== PLUGIN_SKETCH_UI_BYTES && limit !== PLUGIN_UI_BYTES) {
+    return Object.assign(new Error(limit === PLUGIN_MANIFEST_BYTES
+      ? 'Plugin manifest exceeds the 64 KiB size limit'
+      : 'Plugin manifest exceeds the 256 KiB scan limit'), { code: 'PLUGIN_MANIFEST_TOO_LARGE' })
+  }
   if (limit === PLUGIN_CODEGEN_UI_BYTES) return Object.assign(new Error('Offline codegen plugin UI exceeds the 2 MiB size limit'), { code: 'PLUGIN_UI_TOO_LARGE' })
   if (limit === PLUGIN_SKETCH_UI_BYTES) return Object.assign(new Error('Sketch panel UI exceeds the 2 MiB size limit'), { code: 'PLUGIN_UI_TOO_LARGE' })
   if (limit === PLUGIN_UI_BYTES || relative.endsWith('.html')) return Object.assign(new Error('Plugin UI exceeds the 512 KiB size limit'), { code: 'PLUGIN_UI_TOO_LARGE' })
@@ -1289,7 +1379,7 @@ function packageSizeLimitError(relative, typeSource, limit) {
 }
 
 /** Metadata-only resolution of a declared file: canonical path, containment, lstat and size limit. */
-async function resolvePackageFile(rootReal, relative, typeSource, sketchScript, uiLimit = PLUGIN_UI_BYTES) {
+async function resolvePackageFile(rootReal, relative, typeSource, sketchScript, uiLimit = PLUGIN_UI_BYTES, manifestLimit = PLUGIN_MANIFEST_BYTES) {
   const candidate = path.resolve(rootReal, ...pluginRelativeParts(relative, typeSource, sketchScript))
   let fileReal
   try { fileReal = await realpath(candidate) }
@@ -1304,8 +1394,8 @@ async function resolvePackageFile(rootReal, relative, typeSource, sketchScript, 
   if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error('Plugin file escapes its folder')
   const stat = await lstat(fileReal)
   if (!stat.isFile()) throw new Error('Plugin file is not a file')
-  const limit = packageFileLimit(relative, typeSource, uiLimit, sketchScript)
-  if (stat.size > limit) throw packageSizeLimitError(relative, typeSource, limit)
+  const limit = packageFileLimit(relative, typeSource, uiLimit, sketchScript, manifestLimit)
+  if (stat.size > limit) throw packageSizeLimitError(relative, typeSource, limit, manifestLimit)
   return { fileReal, stat, limit }
 }
 
@@ -1834,8 +1924,8 @@ async function readPackageFile(root, relative, typeSource, sketchScript) {
   return readResolvedPackageFile(await resolvePackageRoot(root), relative, typeSource, sketchScript)
 }
 
-async function readResolvedPackageFile(rootReal, relative, typeSource, sketchScript, uiLimit = PLUGIN_UI_BYTES) {
-  const { fileReal, stat, limit } = await resolvePackageFile(rootReal, relative, typeSource, sketchScript, uiLimit)
+async function readResolvedPackageFile(rootReal, relative, typeSource, sketchScript, uiLimit = PLUGIN_UI_BYTES, manifestLimit = PLUGIN_MANIFEST_BYTES) {
+  const { fileReal, stat, limit } = await resolvePackageFile(rootReal, relative, typeSource, sketchScript, uiLimit, manifestLimit)
   const file = await open(fileReal, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
     const admitted = await file.stat()
@@ -2014,7 +2104,9 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
     async take(root) {
       const id = randomUUID()
       const rootReal = await resolvePackageRoot(root)
-      const { manifestText, manifestPath, sketchPrefix } = await readLocalManifestDescriptor(rootReal)
+      const {
+        manifestText, manifestPath, sketchPrefix, sketchCommandIndex, sketchCommandSubset,
+      } = await readLocalManifestDescriptor(rootReal)
       const parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
       if (parsed.native) {
         const platformKey = nativePlatformKey()
@@ -2036,6 +2128,8 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
         sketchFiles,
         sketchResources,
         sketchResourceRoot: path.join(rootReal, 'Contents', 'Resources'),
+        ...(sketchCommandIndex ? { sketchCommandIndex } : {}),
+        ...(sketchCommandSubset ? { sketchCommandSubset } : {}),
         ...meta,
       })
       return {
@@ -2044,6 +2138,8 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
         displayName: path.basename(rootReal),
         ...(sketchFiles ? { sketchFiles, manifestPath } : {}),
         ...(sketchResources ? { sketchResources } : {}),
+        ...(sketchCommandIndex ? { sketchCommandIndex } : {}),
+        ...(sketchCommandSubset ? { sketchCommandSubset } : {}),
         ...(parsed.native ? { manifestPath, native: true, nativePlatforms: Object.keys(parsed.executables) } : {}),
       }
     },
@@ -2056,15 +2152,48 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       const entries = extractPluginEntries(bytes, true)
       const manifestPath = selectOutermostManifest(entries.keys())
       const manifestBuf = entries.get(manifestPath)
-      if (manifestBuf.length > PLUGIN_MANIFEST_BYTES || manifestBuf.includes(0)) throw new Error('Invalid plugin manifest')
-      let manifestText = manifestBuf.toString('utf8').replace(/^\uFEFF/, '')
-      let parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
-      if (!parsed.sketch && !parsed.native) {
-        let raw
-        try { raw = JSON.parse(manifestText) } catch { throw new Error('Invalid plugin manifest') }
-        if (raw && typeof raw === 'object' && !Array.isArray(raw) &&
-            !(Object.hasOwn(raw, 'id') && String(raw.id ?? '').trim())) {
-          manifestText = JSON.stringify({ ...raw, id: parsed.id })
+      if (manifestBuf.length > SKETCH_MANIFEST_SCAN_BYTES || manifestBuf.includes(0)) throw new Error('Invalid plugin manifest')
+      const rawManifestText = manifestBuf.toString('utf8').replace(/^\uFEFF/, '')
+      let rawManifestValue
+      try { rawManifestValue = JSON.parse(rawManifestText) } catch { throw new Error('Invalid plugin manifest') }
+      let manifestText = rawManifestText
+      let parsed
+      let sketchCommandIndex
+      let sketchCommandSubset
+      if (isSketchPluginManifestObject(rawManifestValue, manifestPath)) {
+        const rawCommandCount = Array.isArray(rawManifestValue.commands) ? rawManifestValue.commands.length : 0
+        if (manifestBuf.length > PLUGIN_MANIFEST_BYTES || rawCommandCount > 40) {
+          const sketchRoot = manifestPath.slice(0, -'manifest.json'.length)
+          const sketchFiles = []
+          for (const fullPath of entries.keys()) {
+            if (fullPath === manifestPath || !fullPath.startsWith(sketchRoot)) continue
+            const rel = fullPath.slice(sketchRoot.length)
+            try {
+              const normalized = pluginRelativeParts(rel, false, true).join('/')
+              if (!entries.get(fullPath).includes(0)) sketchFiles.push(normalized)
+            } catch { /* ignore non-script archive entries */ }
+          }
+          const exact = new Set(sketchFiles)
+          const byLowercase = new Map()
+          for (const file of sketchFiles) {
+            const lower = file.toLowerCase()
+            byLowercase.set(lower, byLowercase.has(lower) ? null : file)
+          }
+          const resolveScript = script => exact.has(script) ? script : byLowercase.get(script.toLowerCase()) ?? undefined
+          const admitted = admitSketchDeclaredManifest(rawManifestValue, manifestBuf.length, resolveScript)
+          manifestText = admitted.manifestText
+          parsed = admitted.parsed
+          sketchCommandIndex = admitted.sketchCommandIndex
+          sketchCommandSubset = admitted.sketchCommandSubset
+        } else {
+          parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+        }
+      } else {
+        if (manifestBuf.length > PLUGIN_MANIFEST_BYTES) throw new Error('Invalid plugin manifest')
+        parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+        if (!parsed.native && rawManifestValue && typeof rawManifestValue === 'object' && !Array.isArray(rawManifestValue) &&
+            !(Object.hasOwn(rawManifestValue, 'id') && String(rawManifestValue.id ?? '').trim())) {
+          manifestText = JSON.stringify({ ...rawManifestValue, id: parsed.id })
           parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
         }
       }
@@ -2137,6 +2266,8 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
         nativeFiles,
         archiveFiles,
         archiveAssets,
+        ...(sketchCommandIndex ? { sketchCommandIndex } : {}),
+        ...(sketchCommandSubset ? { sketchCommandSubset } : {}),
         ...meta,
       })
       return {
@@ -2145,6 +2276,8 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
         displayName: path.basename(real),
         ...(sketchFiles ? { sketchFiles, manifestPath } : {}),
         ...(sketchResources ? { sketchResources } : {}),
+        ...(sketchCommandIndex ? { sketchCommandIndex } : {}),
+        ...(sketchCommandSubset ? { sketchCommandSubset } : {}),
         ...(parsed.native ? { manifestPath, native: true, nativePlatforms: Object.keys(parsed.executables) } : {}),
       }
     },
@@ -2160,6 +2293,8 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
         const sketchPrefix = typeof plugin.sketchPrefix === 'string' ? plugin.sketchPrefix : ''
         const sketchFiles = Array.isArray(plugin.sketchFiles) ? plugin.sketchFiles : undefined
         const sketchResources = Array.isArray(plugin.sketchResources) ? plugin.sketchResources : undefined
+        const sketchCommandIndex = plugin.sketchCommandIndex
+        const sketchCommandSubset = plugin.sketchCommandSubset
         let meta
         try { meta = buildGrantMetadata(plugin.manifestText, manifestPath, sketchFiles ?? [], sketchResources ?? []) } catch { continue }
         const previous = declared.get(plugin.id)
@@ -2175,6 +2310,8 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
             sketchFiles,
             sketchResources,
             sketchResourceRoot: path.join(plugin.root, 'Contents', 'Resources'),
+            ...(sketchCommandIndex ? { sketchCommandIndex } : {}),
+            ...(sketchCommandSubset ? { sketchCommandSubset } : {}),
             ...meta,
           })
         } else {
@@ -2185,6 +2322,8 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
             existing.sketchResources = sketchResources
             existing.sketchResourceSet = meta.sketchResourceSet
             existing.declaredFiles = meta.declaredFiles
+            if (sketchCommandIndex) existing.sketchCommandIndex = sketchCommandIndex
+            if (sketchCommandSubset) existing.sketchCommandSubset = sketchCommandSubset
           }
         }
         next.set(plugin.id, { grant, root: plugin.root, manifestText: plugin.manifestText, manifestPath })
@@ -2200,6 +2339,8 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
           pluginLayout: meta.parsed.native ? 'native' : meta.parsed.sketch ? 'sketch' : 'figma',
           ...(sketchFiles ? { sketchFiles, manifestPath } : {}),
           ...(sketchResources ? { sketchResources } : {}),
+          ...(sketchCommandIndex ? { sketchCommandIndex } : {}),
+          ...(sketchCommandSubset ? { sketchCommandSubset } : {}),
           ...nativeMeta,
         })
       }
@@ -2301,6 +2442,8 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       entry.declaredFiles = meta.declaredFiles
       entry.sketchResourceSet = meta.sketchResourceSet
       entry.allowedDomains = meta.allowedDomains
+      if (plugin.sketchCommandIndex) entry.sketchCommandIndex = plugin.sketchCommandIndex
+      if (plugin.sketchCommandSubset) entry.sketchCommandSubset = plugin.sketchCommandSubset
       const prev = declared.get(plugin.id)
       if (prev && prev.grant === id && prev.root === plugin.root) {
         declared.set(plugin.id, { grant: id, root: plugin.root, manifestText: plugin.manifestText, manifestPath })
@@ -2309,6 +2452,8 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
         manifestText: plugin.manifestText,
         sketchFiles,
         sketchResources,
+        ...(entry.sketchCommandIndex ? { sketchCommandIndex: entry.sketchCommandIndex } : {}),
+        ...(entry.sketchCommandSubset ? { sketchCommandSubset: entry.sketchCommandSubset } : {}),
       }
     },
     async read(id, paths) {
