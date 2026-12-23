@@ -416,6 +416,22 @@ async function readNode(facade, id, context, fence) {
   return { node: nodePayload(node.result), response: node, identity: identityOf(node) }
 }
 
+// Instance-specific mappings win for the same framework; other labels
+// continue to inherit from the component. Keep insertion order within each ID.
+function mappingsForRequestedNode(store, id, componentId) {
+  if (!store) return []
+  const labels = new Set()
+  const found = []
+  for (const candidate of new Set([id, componentId])) {
+    for (const mapping of store.mappings.values()) {
+      if (mapping.nodeId !== candidate || labels.has(mapping.label)) continue
+      labels.add(mapping.label)
+      found.push(mapping)
+    }
+  }
+  return found
+}
+
 async function codeConnectMap(facade, args, context) {
   const invalid = unknownArguments(args, new Set(['fileKey', 'nodeId', 'nodeIds']))
   if (invalid) return failure('get_code_connect_map', 'invalid_params', invalid)
@@ -428,6 +444,7 @@ async function codeConnectMap(facade, args, context) {
   if (!fences.ok) return remap(fences, 'get_code_connect_map')
   const store = peekDocumentStore(facade, fences, context)
   const mappings = []
+  let totalMappingCount = 0
   const unresolved = []
   const unmapped = []
   for (const requestedId of target.ids.slice(0, 100)) {
@@ -437,26 +454,18 @@ async function codeConnectMap(facade, args, context) {
     const read = await readNode(facade, id, context, fences)
     if (read.response && !read.response.ok) return remap(read.response, 'get_code_connect_map')
     const identity = read.node ? componentIdentity(read.node) : null
-    const candidates = [id, identity?.componentId].filter(value => typeof value === 'string')
-    let found = null
-    if (store) {
-      for (const candidate of candidates) {
-        for (const mapping of store.mappings.values()) {
-          if (mapping.nodeId === candidate) { found = mapping; break }
-        }
-        if (found) break
-      }
-    }
-    if (!found) {
+    const found = mappingsForRequestedNode(store, id, identity?.componentId)
+    if (!found.length) {
       if (identity) unmapped.push(requestedId)
       else unresolved.push(requestedId)
       continue
     }
-    mappings.push({
-      requestedNodeId: requestedId, mappingNodeId: found.nodeId, componentId: found.componentId,
-      componentName: found.componentName, source: found.source, label: found.label,
-      snippet: found.snippet, version: found.version, confirmed: found.confirmed,
-      documentRevision: found.documentRevision, stale: found.documentRevision !== fences.revision,
+    totalMappingCount += found.length
+    for (const mapping of found.slice(0, Math.max(0, 100 - mappings.length))) mappings.push({
+      requestedNodeId: requestedId, mappingNodeId: mapping.nodeId, componentId: mapping.componentId,
+      componentName: mapping.componentName, source: mapping.source, label: mapping.label,
+      snippet: mapping.snippet, version: mapping.version, confirmed: mapping.confirmed,
+      documentRevision: mapping.documentRevision, stale: mapping.documentRevision !== fences.revision,
     })
   }
   if (!mappings.length)
@@ -465,6 +474,7 @@ async function codeConnectMap(facade, args, context) {
       fences, { mappingCount: 0, requestedNodeIds: target.ids, unmappedNodeIds: unmapped, nonComponentNodeIds: unresolved })
   return done('get_code_connect_map', fences, {
     format: 'futureox.figma-code-connect.v1', mappings, unmappedNodeIds: unmapped, nonComponentNodeIds: unresolved,
+    ...(totalMappingCount > mappings.length ? { truncated: true, totalMappingCount } : {}),
     documentRevision: fences.revision,
     note: 'Session-scoped Futureox Code Connect map bound to this MCP session and the listed document revision. This is not the Figma cloud Code Connect service.',
   })
@@ -485,6 +495,7 @@ async function codeConnectSuggestions(facade, args, context) {
       'This session does not expose node.get, so local component identity cannot be read.', fences)
   const store = peekDocumentStore(facade, fences, context)
   const suggestions = []
+  let totalSuggestionCount = 0
   const ignored = []
   for (const requestedId of target.ids.slice(0, 100)) {
     const resolved = await resolveToolNodeId(facade, requestedId, context, fences, 'get_code_connect_suggestions')
@@ -495,22 +506,21 @@ async function codeConnectSuggestions(facade, args, context) {
     const node = read.node ?? {}
     const identity = componentIdentity(node)
     if (!identity) { ignored.push(requestedId); continue }
-    let stored = null
-    if (store) {
-      for (const mapping of store.mappings.values()) {
-        if (mapping.nodeId === identity.componentId) { stored = mapping; break }
-      }
+    const storedMappings = mappingsForRequestedNode(store, id, identity.componentId)
+    for (const stored of storedMappings.length ? storedMappings : [null]) {
+      if (stored?.confirmed) continue
+      totalSuggestionCount += 1
+      if (suggestions.length >= 100) continue
+      suggestions.push({
+        nodeId: requestedId, componentId: identity.componentId, role: identity.role,
+        componentName: stored?.componentName ?? (typeof node.name === 'string' ? node.name : ''),
+        source: stored?.source ?? null, label: stored?.label ?? null,
+        status: stored ? 'suggested' : 'unmapped',
+        note: stored
+          ? 'Confirm with send_code_connect_mappings at the same document revision.'
+          : 'No local code mapping data exists for this component. add_code_connect_map records one; no source was invented.',
+      })
     }
-    if (stored?.confirmed) continue
-    suggestions.push({
-      nodeId: requestedId, componentId: identity.componentId, role: identity.role,
-      componentName: stored?.componentName ?? (typeof node.name === 'string' ? node.name : ''),
-      source: stored?.source ?? null, label: stored?.label ?? null,
-      status: stored ? 'suggested' : 'unmapped',
-      note: stored
-        ? 'Confirm with send_code_connect_mappings at the same document revision.'
-        : 'No local code mapping data exists for this component. add_code_connect_map records one; no source was invented.',
-    })
   }
   if (!suggestions.length) {
     if (ignored.length)
@@ -525,6 +535,7 @@ async function codeConnectSuggestions(facade, args, context) {
   }
   return done('get_code_connect_suggestions', fences, {
     format: 'futureox.figma-code-connect-suggestions.v1', suggestions, ignoredNodeIds: ignored,
+    ...(totalSuggestionCount > suggestions.length ? { truncated: true, totalSuggestionCount } : {}),
     status: 'suggestions', documentRevision: fences.revision,
     note: 'Suggestions come from local component identity and the session-scoped Code Connect map. This is not the Figma cloud Code Connect suggestion engine.',
   })
