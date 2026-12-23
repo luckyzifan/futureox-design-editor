@@ -255,6 +255,32 @@ test('review pin visibility is independent, keeps numbering and creates no histo
   }
 })
 
+test('review pin numbering remains page-local across resolved and layout visibility filters', async () => {
+  await openEditor()
+  const current=editor!, otherPage=crypto.randomUUID()
+  await act(async()=>current.change('Local review fixture',doc=>{
+    doc.pages.push({id:otherPage,name:'Other page',children:[],background:'#f5f5f5'})
+    doc.reviews=[
+      {id:'other',kind:'annotation',position:{x:5,y:5},pageId:otherPage,resolved:false,messages:[{id:'other-message',author:'A',text:'Other page',createdAt:1}]},
+      {id:'resolved',kind:'comment',position:{x:10,y:40},pageId:current.state.page,resolved:true,messages:[{id:'resolved-message',author:'A',text:'Resolved',createdAt:1}]},
+      {id:'note',kind:'annotation',position:{x:60,y:40},pageId:current.state.page,resolved:false,messages:[{id:'note-message',author:'A',text:'Annotation',createdAt:1}]},
+      {id:'comment',kind:'comment',position:{x:120,y:40},pageId:current.state.page,resolved:false,messages:[{id:'comment-message',author:'A',text:'Comment',createdAt:1}]},
+    ]
+  }))
+  const before=current.state.doc,version=current.state.version
+  const pins=()=>[...document.querySelectorAll('[data-testid="review-pins"] [role="button"]')].map(p=>p.getAttribute('aria-label'))
+  expect(pins()).toEqual(['标注 2','评论 3'])
+  await act(async()=>interfacePreference.set({figmaResolved:true}))
+  expect(pins()).toEqual(['评论 1','标注 2','评论 3'])
+  await act(async()=>interfacePreference.set({figmaComments:false}))
+  expect(pins()).toEqual(['标注 2'])
+  await act(async()=>interfacePreference.set({uiMode:'sketch',sketchComments:true,sketchResolved:false}))
+  expect(pins()).toEqual(['评论 2'])
+  await act(async()=>interfacePreference.set({sketchResolved:true}))
+  expect(pins()).toEqual(['评论 1','评论 2'])
+  expect(current.state.doc).toBe(before);expect(current.state.version).toBe(version)
+})
+
 test.each(['figma', 'sketch'] as const)('%s file menu owns keyboard navigation and protects the canvas', async uiMode => {
   await openEditor()
   const current = editor!
