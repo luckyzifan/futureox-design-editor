@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { Script } from 'node:vm'
 import test from 'node:test'
 import {
   PLUGIN_UI_BYTES,
@@ -526,6 +527,87 @@ test('#5307 desktop folders resolve Dominant Color-like build entries and UI htm
     assert.equal(read.files['build/ui.html'], '<p>Dominant Color UI</p>')
     await assert.rejects(() => host.read(enabled.grant, ['src/other.ts']), /not declared/)
     await assert.rejects(() => host.read(enabled.grant, ['lib/plugin.ts']), /not declared/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('#5322 #5326 #5289 desktop folders bundle bounded unbuilt module sources for Run', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-module-bundle-'))
+  try {
+    await writePlugin(path.join(root, 'dominant-like'), {
+      name: 'Dominant Color Toolkit 🎨', id: '744725347356614754', api: '1.0.0',
+      main: 'build/code.js', ui: 'build/ui.html',
+    }, {
+      'src/plugin.ts': "import { label } from './colors';\nimport { isArray } from 'util';\nfigma.showUI(__html__, { visible: false });\nfigma.closePlugin(isArray([label]) ? label : 'bad');",
+      'src/colors.ts': "export interface RGB { r: number; g: number; b: number }\nexport const label: string = 'Dominant Color';",
+      'src/ui.html': '<!doctype html><html><body><div id="root"></div><script type="module" src="./ui.ts"></script></body></html>',
+      'src/ui.ts': "import { label } from './colors';\ndocument.body.setAttribute('data-plugin', label);",
+    })
+    await writePlugin(path.join(root, 'polychrom-like'), {
+      name: 'Polychrom', id: 'polychrom.like', api: '1.0.0',
+      main: 'dist/api.js', ui: 'dist/index.html',
+    }, {
+      'tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '~utils/*': ['src/utils/*'] } } }),
+      'src/api/index.ts': "import { render } from './services/render.ts';\nimport { format } from '~utils/format.ts';\nfigma.showUI(__html__, { width: 328 });\nfigma.closePlugin(format(render()));",
+      'src/api/services/render.ts': "export function render(): string { return 'polychrom'; }",
+      'src/utils/format.ts': "export function format(value: string): string { return value.toUpperCase(); }",
+      'src/ui/index.html': '<!doctype html><html><body><div id="root"></div><script type="module" src="./index.tsx"></script></body></html>',
+      'src/ui/index.tsx': 'export function App() { return null }',
+    })
+    await writePlugin(path.join(root, 'include-like'), {
+      name: 'Include – Accessibility Annotations', id: 'include.like', api: '1.0.0',
+      main: 'dist/code.js', ui: 'dist/ui.html',
+    }, {
+      'src/code.js': "import { PLUGIN_HEIGHT } from '@/constants';\nfigma.showUI(__html__, { height: PLUGIN_HEIGHT });",
+      'src/constants/index.js': 'export const PLUGIN_HEIGHT = 518;',
+      'src/ui.html': '<!doctype html><html><body><div id="root">Include annotations</div></body></html>',
+    })
+    await writePlugin(path.join(root, 'missing-module'), {
+      name: 'Missing module', id: 'missing.module', api: '1.0.0', main: 'build/code.js', ui: 'build/ui.html',
+    }, {
+      'src/plugin.ts': "import { value } from './missing';\nfigma.closePlugin(value);",
+      'src/ui.html': '<div id="root"></div>',
+    })
+    await writePlugin(path.join(root, 'unsafe-ui'), {
+      name: 'Unsafe UI', id: 'unsafe.ui', api: '1.0.0', main: 'code.js', ui: 'ui.html',
+    }, {
+      'code.js': 'figma.showUI(__html__);',
+      'src/ui.html': '<script src="../../secret.ts"></script><div id="root"></div>',
+    })
+
+    const found = await scanDeclaredPlugins(root)
+    assert.deepEqual(found.plugins.map(plugin => plugin.id).sort(), ['744725347356614754', 'include.like', 'missing.module', 'polychrom.like', 'unsafe.ui'])
+    const host = createPluginDirectoryHost()
+    const enabled = host.enableDeclared(found.plugins)
+    const grant = id => enabled.find(plugin => plugin.id === id).grant
+
+    const dominant = await host.read(grant('744725347356614754'), ['build/code.js', 'build/ui.html'])
+    assert.match(dominant.files['build/code.js'], /Dominant Color/)
+    assert.doesNotMatch(dominant.files['build/code.js'], /\bimport\s+.*from\s+['"]/)
+    assert.doesNotThrow(() => new Script(dominant.files['build/code.js']))
+    assert.match(dominant.files['build/ui.html'], /<script>[\s\S]*Dominant Color[\s\S]*<\/script>/)
+    assert.doesNotMatch(dominant.files['build/ui.html'], /src="\.\/ui\.ts"/)
+
+    const polychrom = await host.read(grant('polychrom.like'), ['dist/api.js', 'dist/index.html'])
+    assert.match(polychrom.files['dist/api.js'], /polychrom/)
+    assert.doesNotThrow(() => new Script(polychrom.files['dist/api.js']))
+    assert.match(polychrom.files['dist/index.html'], /<script>[\s\S]*App[\s\S]*<\/script>/)
+    assert.doesNotMatch(polychrom.files['dist/index.html'], /src="\.\/index\.tsx"/)
+
+    const include = await host.read(grant('include.like'), ['dist/code.js', 'dist/ui.html'])
+    assert.match(include.files['dist/code.js'], /518/)
+    assert.doesNotThrow(() => new Script(include.files['dist/code.js']))
+    assert.equal(include.files['dist/ui.html'], '<!doctype html><html><body><div id="root">Include annotations</div></body></html>')
+
+    await assert.rejects(
+      () => host.read(grant('missing.module'), ['build/code.js']),
+      error => error.code === 'PLUGIN_SOURCE_UNSUPPORTED' && /built JavaScript bundle/.test(error.message),
+    )
+    await assert.rejects(
+      () => host.read(grant('unsafe.ui'), ['ui.html']),
+      error => error.code === 'PLUGIN_SOURCE_UNSUPPORTED' && error.reason === 'path',
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }

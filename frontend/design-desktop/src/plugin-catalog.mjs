@@ -9,6 +9,7 @@ import {
   PLUGIN_MANIFEST_BYTES,
   PLUGIN_ZIP_BYTES,
   extractPluginArchiveBytes,
+  materializePluginSourceFallback,
   parseDeclaredPluginManifest,
   pluginRelativeParts,
   scanDeclaredPlugins,
@@ -907,6 +908,14 @@ export function createPluginCatalog({
     if (!pluginPackageComplete(prepared.parsed, prepared.files) && entry.source === 'figma' && entry.githubRepo) {
       const release = await fetchPublishedRelease(entry.githubRepo, prepared.parsed.id)
       if (release) prepared = release
+    }
+    if (entry.source === 'figma' && !prepared.parsed.sketch && !prepared.parsed.native &&
+        !pluginPackageComplete(prepared.parsed, prepared.files)) {
+      try {
+        await materializePluginSourceFallback(prepared.parsed, prepared.files)
+      } catch {
+        throw catalogError('PLUGIN_CATALOG_UNUSABLE')
+      }
     }
     const { parsed, files } = prepared
     const pluginsDir = path.join(root, 'plugins')
