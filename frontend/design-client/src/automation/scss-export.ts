@@ -29,6 +29,9 @@ export function createScssColorSession(
   const system = document.designSystem
   const parent = new Map<string, string>()
   for (const node of Object.values(document.nodes)) for (const child of node.children) parent.set(child, node.id)
+  const pageModes = new Map<string, Record<string, string>>()
+  for (const page of document.pages) if (page.variableModes)
+    for (const rootId of page.children) pageModes.set(rootId, page.variableModes)
   const modeCache = new Map<string, Record<string, string>>()
   // Match the kernel's bounded opacity alias traversal: any reachable mode
   // above 1 selects percentage semantics for all modes of that binding.
@@ -78,7 +81,7 @@ export function createScssColorSession(
       current = parent.get(current)
     }
     chain.reverse()
-    const modes: Record<string, string> = { ...system?.activeModes }
+    const modes: Record<string, string> = { ...system?.activeModes, ...pageModes.get(chain[0]) }
     for (const currentId of chain) {
       const node = document.nodes[currentId]
       if (!node) continue
