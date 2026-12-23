@@ -4862,16 +4862,15 @@ impl Engine {
         }
         Some(Rect::new(0, 0, frame.width, frame.height).expand(256))
     }
-    /// Split a frame that cannot admit its filter halo or working set. Tiles
-    /// share one geometry preparation. A tile that still fails keeps the page
-    /// background, so pressure alone does not return an empty error frame.
-    /// A non-pressure error is returned only when nothing was painted.
+    /// Render a viewport that cannot admit its filter halo or working set.
+    /// Prefer a complete, bounded scale-space reconstruction so the display
+    /// never exposes page-colored tile holes or spends tens of seconds on
+    /// dozens of halo-sized tiles. The tiled path remains a fallback when the
+    /// reduced scratch budget cannot render the document, and it fails closed
+    /// instead of returning a partially painted frame.
     fn render_degraded_display(&mut self, options: &RenderOptions) -> Result<Vec<u8>, String> {
         self.clear_degrade_prep();
         self.prepare_frame(options)?;
-        let background = self.page_background_rgba8(options)?;
-        let mut result = vec![0u8; options.width as usize * options.height as usize * 4];
-        fill_rgba8(&mut result, background);
         self.degrade_epoch = self.degrade_epoch.wrapping_add(1);
         self.degrade_frame = Some(DegradeFrame {
             epoch: self.degrade_epoch,
@@ -4882,10 +4881,13 @@ impl Engine {
             width: options.width,
             height: options.height,
         });
+        if let Some(bytes) = self.render_reduced_degraded_display(options)? {
+            return Ok(bytes);
+        }
+        let background = self.page_background_rgba8(options)?;
+        let mut result = vec![0u8; options.width as usize * options.height as usize * 4];
+        fill_rgba8(&mut result, background);
         let side = 128u32;
-        let mut painted = false;
-        let mut pressure_only = true;
-        let mut last_error = String::from("Compositing memory budget exceeded");
         for y in (0..options.height).step_by(side as usize) {
             for x in (0..options.width).step_by(side as usize) {
                 let w = (options.width - x).min(side);
@@ -4893,105 +4895,97 @@ impl Engine {
                 let mut tile = options.clone();
                 tile.width = w;
                 tile.height = h;
-                match self.render_scene_inner_at(
+                let mut planes = self.render_scene_inner_at(
                     &tile,
                     false,
                     Rect::new(x as i32, y as i32, w, h),
                     0,
-                ) {
-                    Ok(mut planes) => {
-                        let bytes = planes.remove(0);
-                        painted = true;
-                        for row in 0..h as usize {
-                            let dst =
-                                ((y as usize + row) * options.width as usize + x as usize) * 4;
-                            let src = row * w as usize * 4;
-                            let n = w as usize * 4;
-                            result[dst..dst + n].copy_from_slice(&bytes[src..src + n]);
-                        }
-                    }
-                    Err(error) => {
-                        if !display_pressure(&error) {
-                            pressure_only = false;
-                        }
-                        last_error = error;
-                    }
+                )?;
+                let bytes = planes.remove(0);
+                for row in 0..h as usize {
+                    let dst =
+                        ((y as usize + row) * options.width as usize + x as usize) * 4;
+                    let src = row * w as usize * 4;
+                    let n = w as usize * 4;
+                    result[dst..dst + n].copy_from_slice(&bytes[src..src + n]);
                 }
             }
         }
-        if !painted
-            && pressure_only
-            && !options.raster_profile.is_export()
-            && options.width > 0
-            && options.height > 0
-        {
-            // When device sigma or filter halo exceeds single-tile bounds at extreme zoom,
-            // render into a strictly capped (<= 4 MiB) scale-space buffer and reconstruct.
-            const MAX_REDUCED_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
-            for shift in 1..=6u32 {
-                let factor = 1u32 << shift;
-                let sw = options.width.div_ceil(factor).max(1);
-                let sh = options.height.div_ceil(factor).max(1);
-                let Some(bytes_needed) = (sw as usize)
-                    .checked_mul(sh as usize)
-                    .and_then(|p| p.checked_mul(4))
-                else {
-                    continue;
-                };
-                if bytes_needed > MAX_REDUCED_SCRATCH_BYTES {
-                    continue;
-                }
-                let scale = f64::from(factor);
-                let next_zoom = options.view.zoom / scale;
-                if !(0.001..=MAX_CANVAS_SAMPLE_SCALE).contains(&next_zoom) {
-                    break;
-                }
-                let mut reduced = options.clone();
-                reduced.width = sw;
-                reduced.height = sh;
-                reduced.view.x = options.view.x / scale;
-                reduced.view.y = options.view.y / scale;
-                reduced.view.zoom = next_zoom;
-                if let Ok(small) = self.render_unretained(&reduced)
-                    && small.len() == bytes_needed
-                {
-                    let max_sx = (sw - 1) as f64;
-                    let max_sy = (sh - 1) as f64;
-                    for dy in 0..options.height {
-                        let sy = ((f64::from(dy) + 0.5) / scale - 0.5).clamp(0., max_sy);
-                        let y0 = sy.floor() as usize;
-                        let y1 = (y0 + 1).min(sh as usize - 1);
-                        let wy = sy - y0 as f64;
-                        for dx in 0..options.width {
-                            let sx = ((f64::from(dx) + 0.5) / scale - 0.5).clamp(0., max_sx);
-                            let x0 = sx.floor() as usize;
-                            let x1 = (x0 + 1).min(sw as usize - 1);
-                            let wx = sx - x0 as f64;
-                            let dst = (dy as usize * options.width as usize + dx as usize) * 4;
-                            let p00 = (y0 * sw as usize + x0) * 4;
-                            let p10 = (y0 * sw as usize + x1) * 4;
-                            let p01 = (y1 * sw as usize + x0) * 4;
-                            let p11 = (y1 * sw as usize + x1) * 4;
-                            for c in 0..4 {
-                                let top = f64::from(small[p00 + c]) * (1. - wx)
-                                    + f64::from(small[p10 + c]) * wx;
-                                let bot = f64::from(small[p01 + c]) * (1. - wx)
-                                    + f64::from(small[p11 + c]) * wx;
-                                result[dst + c] =
-                                    (top * (1. - wy) + bot * wy).round().clamp(0., 255.) as u8;
-                            }
-                        }
+        Ok(result)
+    }
+    /// Re-render the viewport in a strictly capped (<= 4 MiB) scale-space
+    /// buffer and bilinearly reconstruct it. This keeps a pressure fallback
+    /// complete and fast even when a 128px tile still carries a near-viewport
+    /// halo; export profiles never take this display-only path.
+    fn render_reduced_degraded_display(
+        &mut self,
+        options: &RenderOptions,
+    ) -> Result<Option<Vec<u8>>, String> {
+        if options.raster_profile.is_export() || options.width == 0 || options.height == 0 {
+            return Ok(None);
+        }
+        const MAX_REDUCED_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
+        for shift in 1..=6u32 {
+            let factor = 1u32 << shift;
+            let sw = options.width.div_ceil(factor).max(1);
+            let sh = options.height.div_ceil(factor).max(1);
+            let Some(bytes_needed) = (sw as usize)
+                .checked_mul(sh as usize)
+                .and_then(|p| p.checked_mul(4))
+            else {
+                continue;
+            };
+            if bytes_needed > MAX_REDUCED_SCRATCH_BYTES {
+                continue;
+            }
+            let scale = f64::from(factor);
+            let next_zoom = options.view.zoom / scale;
+            if !(0.001..=MAX_CANVAS_SAMPLE_SCALE).contains(&next_zoom) {
+                break;
+            }
+            let mut reduced = options.clone();
+            reduced.width = sw;
+            reduced.height = sh;
+            reduced.view.x = options.view.x / scale;
+            reduced.view.y = options.view.y / scale;
+            reduced.view.zoom = next_zoom;
+            let small = match self.render_unretained(&reduced) {
+                Ok(small) if small.len() == bytes_needed => small,
+                Ok(_) => continue,
+                Err(error) if display_pressure(&error) => continue,
+                Err(error) => return Err(error),
+            };
+            let mut result = vec![0u8; options.width as usize * options.height as usize * 4];
+            let max_sx = (sw - 1) as f64;
+            let max_sy = (sh - 1) as f64;
+            for dy in 0..options.height {
+                let sy = ((f64::from(dy) + 0.5) / scale - 0.5).clamp(0., max_sy);
+                let y0 = sy.floor() as usize;
+                let y1 = (y0 + 1).min(sh as usize - 1);
+                let wy = sy - y0 as f64;
+                for dx in 0..options.width {
+                    let sx = ((f64::from(dx) + 0.5) / scale - 0.5).clamp(0., max_sx);
+                    let x0 = sx.floor() as usize;
+                    let x1 = (x0 + 1).min(sw as usize - 1);
+                    let wx = sx - x0 as f64;
+                    let dst = (dy as usize * options.width as usize + dx as usize) * 4;
+                    let p00 = (y0 * sw as usize + x0) * 4;
+                    let p10 = (y0 * sw as usize + x1) * 4;
+                    let p01 = (y1 * sw as usize + x0) * 4;
+                    let p11 = (y1 * sw as usize + x1) * 4;
+                    for c in 0..4 {
+                        let top = f64::from(small[p00 + c]) * (1. - wx)
+                            + f64::from(small[p10 + c]) * wx;
+                        let bot = f64::from(small[p01 + c]) * (1. - wx)
+                            + f64::from(small[p11 + c]) * wx;
+                        result[dst + c] =
+                            (top * (1. - wy) + bot * wy).round().clamp(0., 255.) as u8;
                     }
-                    painted = true;
-                    break;
                 }
             }
+            return Ok(Some(result));
         }
-        if painted || pressure_only {
-            Ok(result)
-        } else {
-            Err(last_error)
-        }
+        Ok(None)
     }
     /// Byte display. An integer analytic camera used to rebuild world tiles
     /// even when a pan missed most of them. On real 117.sketch that cold batch

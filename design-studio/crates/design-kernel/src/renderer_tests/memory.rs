@@ -908,6 +908,53 @@ fn oversized_analytic_blur_keeps_fill_when_the_frame_cannot_fit() {
     assert_eq!(outside, [255, 255, 255, 255]);
 }
 
+// #5529: a pressure fallback must never return the page background as holes
+// over content when one tile fails; it prefers the complete reduced frame and
+// otherwise fails closed with the tile error.
+#[test]
+fn degraded_display_fails_closed_instead_of_leaving_page_colored_tile_holes() {
+    let mut engine = Engine::new();
+    engine.load_document(&json!({"schemaVersion":5,"id":"d","name":"Degrade atomic",
+        "pages":[{"id":"p","name":"p","background":"#00ff00","children":["pressure","bad"]}],
+        "nodes":{
+            "pressure":{"id":"pressure","kind":"rectangle","transform":[1,0,0,1,20,20],
+                "width":48,"height":48,"fills":[{"kind":"solid","color":"#cc2244"}],
+                "effects":[{"kind":"blur","radius":800,"color":"#000000"}]},
+            "bad":{"id":"bad","kind":"rectangle","transform":[1,0,0,1,700,700],
+                "width":20,"height":20,"fills":[{"kind":"solid","color":"#2244cc"}],
+                "effects":[{"kind":"unsupported-effect","visible":true,"radius":1,"color":"#000000"}]}
+        }}).to_string()).unwrap();
+    let options: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":1600,"height":1600,
+        "transparent":false,"rasterProfile":"analytic","view":{"zoom":2,"x":0,"y":0}})).unwrap();
+    let exact = engine.render_surfaces_regions(
+        &options,
+        false,
+        Rect::new(0, 0, 1600, 1600),
+        0,
+        Budget::new(COMPOSITING_BYTES),
+        true,
+    );
+    let exact = match exact {
+        Err(error) => error,
+        Ok(_) => panic!("the fixture must exceed the exact display budget"),
+    };
+    assert!(
+        exact == "Compositing memory budget exceeded"
+            || exact.contains("halo exceeds")
+            || exact == "Layer surface exceeds 16 million pixels"
+            || exact == "Frame compositing work budget exceeded",
+        "{exact}"
+    );
+    let error = match engine.render(&options) {
+        Err(error) => error,
+        Ok(bytes) => panic!(
+            "a failed degraded tile must never return a partial page ({} bytes)",
+            bytes.len()
+        ),
+    };
+    assert!(error.contains("unsupported-effect"), "{error}");
+}
+
 fn shadow_fixture(effects: serde_json::Value) -> String {
     json!({
         "schemaVersion": 4,

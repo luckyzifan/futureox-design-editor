@@ -628,8 +628,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       setRefineDocument(editor.state.doc)
     }
   }), [editor, paper])
-  const subscribeHistoryChanges = useCallback((listener: () => void) => editor.subscribeEdits(event => {
-    if (event.session === editor.sessionGeneration && (event.kind === 'undo' || event.kind === 'redo')) listener()
+  const subscribeHistoryChanges = useCallback((listener: (document?: DesignDocument) => void) => editor.subscribeEdits(event => {
+    if (event.session === editor.sessionGeneration && (event.kind === 'undo' || event.kind === 'redo')) listener(editor.state.doc)
   }), [editor])
   const prepareStroke = useRef<((geometry: string) => void) | null>(null)
   const documentCommitListeners = useLazyRef(() => new Set<(event: { kind: 'edit' | 'undo' | 'redo'; document: DesignDocument; pageId: string; session: number }) => void>())
