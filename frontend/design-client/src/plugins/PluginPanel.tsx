@@ -2637,6 +2637,25 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                 <option value="SCALED">{controller.current.codegenUnitOption.scaledUnit}</option>
               </select>
             </label> : null}
+            {running && controller.current?.mode === 'codegen' ? controller.current.codegenSelectOptions.map(pref => (
+              <label key={pref.propertyName}>
+                {pref.label}{' '}
+                <select value={controller.current?.codegenCustomSettings[pref.propertyName]} onChange={event => {
+                  const active = controller.current
+                  if (!active || active.closed) return
+                  const value = event.currentTarget.value
+                  void active.requestCodegen(undefined, { propertyName: pref.propertyName, value }).then(() => {
+                    if (controller.current === active && !active.closed) setCodegen(output => [...output])
+                  }).catch(cause => {
+                    if (controller.current !== active) return
+                    setError(cause instanceof Error ? cause.message : String(cause))
+                    stop()
+                  })
+                }}>
+                  {pref.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+              </label>
+            )) : null}
             {running && controller.current?.mode === 'codegen' && controller.current.codegenPreferences.some(pref => pref.itemType === 'action') ? <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {controller.current.codegenPreferences.filter(pref => pref.itemType === 'action').map(pref => (
                 <button key={pref.propertyName} type="button" onClick={() => {

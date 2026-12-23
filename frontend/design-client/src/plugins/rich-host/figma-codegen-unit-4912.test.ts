@@ -42,8 +42,8 @@ it.each([false,true])('uses one consistent read-only preference snapshot, defaul
   const child=node('rectangle',0,0,14,20);d.nodes[child.id]=child;d.pages[0].children=[child.id]
   const ed=new Editor(d);ed.select([child.id])
   const before=encodeDocumentBinary(ed.authoredDocument)
-  const scaled={unit:'SCALED',scaleFactor:0.7,customSettings:{}}
-  const pixels={unit:'PIXEL',customSettings:{}}
+  const scaled={unit:'SCALED',scaleFactor:0.7,customSettings:{example:'yes'}}
+  const pixels={unit:'PIXEL',customSettings:{example:'yes'}}
   try{
     const run=await openPlugin(ed,{manifest:manifest([{...unit,default:useScaleByDefault},select,action]),main:controller,ui:null},{mode:'codegen'})
     try{
@@ -68,7 +68,7 @@ it.each([false,true])('uses one consistent read-only preference snapshot, defaul
       expect(other.codegenUnitOption).toBeUndefined()
       expect(other.codegenUnit).toBe('PIXEL')
       expect(await other.requestCodegen()).toBe(true)
-      expect(JSON.parse(other.codegen[0].sections[0].code)).toEqual({language:'html',prefs:pixels,live:pixels,frozen:true})
+      expect(JSON.parse(other.codegen[0].sections[0].code)).toEqual({language:'html',prefs:{unit:'PIXEL',customSettings:{}},live:{unit:'PIXEL',customSettings:{}},frozen:true})
     }finally{other.close()}
   }finally{ed.dispose()}
 })

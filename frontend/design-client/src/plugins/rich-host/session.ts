@@ -223,10 +223,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const codegenUnit = mode === 'codegen' ? options.codegenPreferences?.find((pref): pref is Extract<PluginCodegenPreference, { itemType: 'unit' }> =>
     pref.itemType === 'unit' && (!pref.includedLanguages || pref.includedLanguages.includes(codegenLanguage))) : undefined
   let useScaledUnit = codegenUnit?.default === true
+  const codegenSelectOptions = mode === 'codegen' ? (options.codegenPreferences ?? []).filter(
+    (pref): pref is Extract<PluginCodegenPreference, { itemType: 'select' }> =>
+      pref.itemType === 'select' && (!pref.includedLanguages || pref.includedLanguages.includes(codegenLanguage)),
+  ) : []
+  const codegenSelectValues = new Map(codegenSelectOptions.map(pref =>
+    [pref.propertyName, (pref.options.find(option => option.isDefault) ?? pref.options[0]).value] as const))
   function currentCodegenPreferences(): PluginCodegenPreferences {
+    const customSettings = Object.fromEntries(codegenSelectValues)
     return codegenUnit && useScaledUnit
-      ? { unit: 'SCALED', scaleFactor: codegenUnit.defaultScaleFactor, customSettings: {} }
-      : { unit: 'PIXEL', customSettings: {} }
+      ? { unit: 'SCALED', scaleFactor: codegenUnit.defaultScaleFactor, customSettings }
+      : { unit: 'PIXEL', customSettings }
   }
   const storage = options.storage ?? (options.storageRequest ? memoryPluginStorage() : defaultPluginStorage())
   const storageWriter = createClientStorageWriter()
@@ -1127,6 +1134,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     get codegenOutputs() { return codegenOutputs },
     takeCodegenRefresh() { const wanted = codegenRefresh; codegenRefresh = false; return wanted },
     codegenTarget: currentCodegenTarget,
+    get codegenSelectOptions() { return codegenSelectOptions },
+    get codegenCustomSettings() { return Object.fromEntries(codegenSelectValues) },
+    chooseCodegenSelect(propertyName: string, value: string) {
+      const pref = codegenSelectOptions.find(option => option.propertyName === propertyName)
+      if (!pref || !pref.options.some(option => option.value === value))
+        throw new PluginApiError('invalid_value', 'This codegen preference value is not available')
+      codegenSelectValues.set(propertyName, value)
+    },
     get codegenUnitOption() { return codegenUnit },
     get codegenUnit() { return currentCodegenPreferences().unit },
     chooseCodegenUnit(unit: PluginCodegenUnit) {
