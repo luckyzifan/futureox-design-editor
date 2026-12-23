@@ -666,6 +666,26 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const endStorage = useRef<(() => void) | null>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const panelBodyRef = useRef<HTMLElement>(null)
+  const activeStepRef = useRef<HTMLDivElement>(null)
+  const promptRequest = promptState?.request ?? null
+  const pendingStep = pending?.step ?? null
+  // Keep in-panel command pickers, parameter forms, prompts, remove dialogs,
+  // and errors visibly revealed at the top even if the user scrolled down a
+  // long installed plugin list (#5348, #5349, #5350).
+  useEffect(() => {
+    if (!open || showDiscover) return
+    if (!pending && !promptRequest && !confirmRemove && !error) return
+    if (panelBodyRef.current) panelBodyRef.current.scrollTop = 0
+    activeStepRef.current?.scrollIntoView?.({ block: 'nearest' })
+    if (pendingStep === 'commands') {
+      activeStepRef.current?.querySelector<HTMLButtonElement>('.plugin-command-list ul button:not(:disabled)')?.focus({ preventScroll: true })
+    } else if (pendingStep === 'parameters') {
+      activeStepRef.current?.querySelector<HTMLInputElement>('[data-testid="plugin-parameters-form"] input:not(:disabled)')?.focus({ preventScroll: true })
+    } else if (pendingStep === 'selection-action') {
+      activeStepRef.current?.querySelector<HTMLButtonElement>('[data-testid="plugin-selection-action-start"]:not(:disabled)')?.focus({ preventScroll: true })
+    }
+  }, [open, showDiscover, pending, pendingStep, promptRequest, confirmRemove, error])
   // The manager floats beside the canvas: it must not inert the page while a
   // plugin watches selection, document changes or codegen.
   useEffect(() => {
@@ -1532,7 +1552,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         const requested = paths.slice(first, first + 2)
         const read = await plugins.read({ grant, paths: requested })
         if (request !== generation.current || read.status === 'cancelled') return
-        if (read.status !== 'ok') { setError(read.message); return }
+        if (read.status !== 'ok') { setPending(null); setError(read.message); return }
         for (const path of requested) {
           const content = read.files[path]
           if (typeof content === 'string') files.set(path, content)
@@ -1545,7 +1565,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           const requested = resourcePaths.slice(first, first + 16)
           const read = await plugins.readResources({ grant, paths: requested })
           if (request !== generation.current || read.status === 'cancelled') return
-          if (read.status !== 'ok') { setError(read.message); return }
+          if (read.status !== 'ok') { setPending(null); setError(read.message); return }
           for (const path of requested) {
             const encoded = read.files[path]
             if (typeof encoded !== 'string') continue
@@ -1569,7 +1589,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       const requested = paths.slice(first, first + 2)
       const read = await plugins.read({ grant, paths: requested })
       if (request !== generation.current || read.status === 'cancelled') return
-      if (read.status !== 'ok') { setError(read.message); return }
+      if (read.status !== 'ok') { setPending(null); setError(read.message); return }
       for (const path of requested) {
         const content = read.files[path]
         if (typeof content !== 'string') throw missingPluginSource(manifest, path)
@@ -1948,7 +1968,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           </div>
           <button ref={closeButton} type="button" className="dialog-close-btn" onClick={closePanel}>{text.close}</button>
         </header>
-        <section>
+        <section ref={panelBodyRef}>
           <div className="plugin-panel-tabs" role="tablist" aria-label={text.tabsLabel}>
             <button
               type="button"
@@ -1984,6 +2004,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             aria-labelledby="plugin-tab-installed"
             className="plugin-tab-panel"
           >
+          {(error || status || sketchContinuation || pending || promptState || confirmRemove) ? (
+          <div ref={activeStepRef} className="plugin-panel-feedback" data-testid="plugin-panel-feedback">
           {error ? <p role="alert">{formatPluginError(error, locale)}</p> : null}
           {status ? (
             <div className="plugin-running-bar">
@@ -2026,6 +2048,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               <h3>{text.commands}</h3>
               <button type="button" className="dialog-btn" onClick={() => setPending(null)}>{text.cancelCommands}</button>
             </div>
+            <p className="plugin-pending-plugin">{pending.bundle.manifest.name}</p>
             <ul className="plugin-local-list" aria-label={text.commands}>
               {pending.bundle.manifest.commands.map((item, index) => <li key={`${index}:${item.command}`}>
                 <button type="button" style={{ width: '100%', textAlign: 'left', justifyContent: 'flex-start' }} disabled={running} onClick={() => void runBundle(pending.bundle, warnings, pending.source, item.command, pending.launch)}>{item.name}</button>
@@ -2041,6 +2064,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             }}
           >
             <h3>{text.parameters}</h3>
+            <p className="plugin-pending-plugin">{pending.bundle.manifest.name}</p>
             {pluginParametersForCommand(pending.bundle.manifest, pending.command).map(param => (
               <label key={param.key} style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
                 <span>{param.name}</span>
@@ -2149,10 +2173,13 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               </div>
             </div>
           ) : null}
+          </div>
+          ) : null}
           {visible && visible.length > 0 ? (
-            <div>
+            <div className="plugin-local-section">
               <h3>{text.enabled}</h3>
-              <ul className="plugin-local-list" aria-label={text.enabled}>
+              <div className="plugin-local-scroll" data-testid="plugin-local-scroll">
+                <ul className="plugin-local-list" aria-label={text.enabled}>
                 {visible.map(plugin => {
                   const hasWildcard = manifestDeclaresWildcardNetwork(plugin.manifestText)
                   return (
@@ -2211,7 +2238,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                     </li>
                   )
                 })}
-              </ul>
+                </ul>
+              </div>
             </div>
           ) : visible ? <div className="dialog-card plugin-empty-state">
             <p>{text.none}</p>
