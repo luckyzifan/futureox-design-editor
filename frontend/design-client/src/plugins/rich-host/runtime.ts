@@ -1,5 +1,5 @@
 import { isPluginParameterValue, type PluginParameterValue } from './parameter-values'
-import { newQuickJSWASMModuleFromVariant, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime, type QuickJSWASMModule } from 'quickjs-emscripten-core'
+import { DisposableResult, newQuickJSWASMModuleFromVariant, type ExecutePendingJobsResult, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime, type QuickJSWASMModule } from 'quickjs-emscripten-core'
 import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
 import { AutomationError } from '../../automation/types'
 import { bundleStorageScope, type PluginStorage, type PluginStorageRequest } from './client-storage'
@@ -26,6 +26,56 @@ let quickJsModule: Promise<QuickJSWASMModule> | null = null
 async function quickJs() {
   quickJsModule ??= newQuickJSWASMModuleFromVariant(RELEASE_SYNC)
   return quickJsModule
+}
+
+type RuntimePointer = Parameters<QuickJSContext['getMemory']>[0]
+type ValuePointer = Parameters<ReturnType<QuickJSContext['getMemory']>['heapValueHandle']>[0]
+type QuickJSRuntimeInternals = {
+  ffi: {
+    QTS_ExecutePendingJob(runtime: RuntimePointer, maxJobs: number, lastJobContext: number): ValuePointer
+    QTS_FreeValuePointerRuntime(runtime: RuntimePointer, value: ValuePointer): void
+  }
+  rt: { value: RuntimePointer }
+  module: { HEAPU8: Uint8Array }
+  memory: {
+    newMutablePointerArray(length: number): { value: { ptr: number }; alive: boolean; dispose(): void }
+  }
+  contextMap: Map<number, QuickJSContext>
+}
+
+/** quickjs-emscripten 0.32's executePendingJobs keeps a typed-array view over
+ * WASM heap memory across the FFI call. If executing a job grows WASM memory
+ * that view detaches, the context pointer reads as undefined, and the library
+ * allocates and drops an unowned extra QuickJS context that later aborts
+ * JS_FreeRuntime (#5366). Read the pointer from the current heap instead and
+ * fail closed if it does not match a context owned by this runtime. */
+function executePendingJobsSafely(runtime: QuickJSRuntime, maxJobsToExecute: number): ExecutePendingJobsResult {
+  const internal = runtime as unknown as QuickJSRuntimeInternals
+  const ctxPtrOut = internal.memory.newMutablePointerArray(1)
+  try {
+    const valuePtr = internal.ffi.QTS_ExecutePendingJob(internal.rt.value, maxJobsToExecute, ctxPtrOut.value.ptr)
+    const ptr = ctxPtrOut.value.ptr
+    const ctxPtr = new Int32Array(internal.module.HEAPU8.buffer, ptr, 1)[0]
+    if (ctxPtr === 0) {
+      internal.ffi.QTS_FreeValuePointerRuntime(internal.rt.value, valuePtr)
+      return DisposableResult.success(0)
+    }
+    const context = internal.contextMap.get(ctxPtr)
+    if (!context) {
+      internal.ffi.QTS_FreeValuePointerRuntime(internal.rt.value, valuePtr)
+      throw new Error('QuickJS pending job reported a context not owned by this runtime')
+    }
+    const resultValue = context.getMemory(internal.rt.value).heapValueHandle(valuePtr)
+    if (context.typeof(resultValue) === 'number') {
+      const executedJobs = context.getNumber(resultValue)
+      resultValue.dispose()
+      return DisposableResult.success(executedJobs)
+    }
+    const error = Object.assign(resultValue, { context })
+    return DisposableResult.fail(error, error2 => context.unwrapResult(error2))
+  } finally {
+    if (ctxPtrOut.alive) ctxPtrOut.dispose()
+  }
 }
 
 function guestText(context: QuickJSContext, handle: QuickJSHandle): string {
@@ -1215,7 +1265,7 @@ export class PluginController {
   private drain() {
     if (!this.runtime || !this.context) return
     for (let guard = 0; guard < 100 && this.runtime.hasPendingJob(); guard++) {
-      const jobs = this.runtime.executePendingJobs(1000)
+      const jobs = executePendingJobsSafely(this.runtime, 1000)
       try {
         if (jobs.error) {
           const message = guestText(this.context, jobs.error)
