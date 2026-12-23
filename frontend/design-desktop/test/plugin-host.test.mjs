@@ -163,8 +163,12 @@ test('plugin ui window is sandboxed and only its messages reach the editor', asy
   assert.equal(sent.length, forwardedDrops)
   host.post({ type: 'created' })
   assert.deepEqual(sent.at(-1), ['design-desktop:plugin-ui-deliver', { pluginMessage: { type: 'created' } }])
+  const titlebarHeight = process.platform === 'linux' ? 28 : 0
+  if (process.platform === 'linux') assert.equal(window.options.frame, false)
+  host.resize(321, 222)
+  assert.deepEqual(window.size, { width: 321, height: 222 + titlebarHeight })
   host.resize(1000, 9000)
-  assert.deepEqual(window.size, { width: 800, height: 800 })
+  assert.deepEqual(window.size, { width: 800, height: 800 + titlebarHeight })
   host.setVisible(false)
   assert.equal(window.visible, false)
   host.setVisible(true)
