@@ -1,4 +1,4 @@
-use crate::scene::{Document, MaskChain};
+use crate::scene::{Document, MaskChain, Node};
 use foldhash::quality::RandomState as FoldRandomState;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -131,6 +131,62 @@ impl ParentLookup for HashMap<String, String> {
     }
 }
 
+struct EffectScan<'a> {
+    any_visible: bool,
+    has_noise: bool,
+    backdrop: Option<(&'a str, bool, bool)>,
+}
+
+/// Visit each effect once while delegating backdrop selection to the canonical
+/// helper, so inert leading filters and glass keep their exact precedence.
+fn scan_effects(node: &Node) -> EffectScan<'_> {
+    let mut scan = EffectScan {
+        any_visible: false,
+        has_noise: false,
+        backdrop: None,
+    };
+    for effect in &node.effects {
+        if effect.visible {
+            scan.any_visible = true;
+            if effect.kind == "noise" {
+                scan.has_noise = true;
+            }
+        }
+        if scan.backdrop.is_none()
+            && let Some(selected) = crate::scene::selected_backdrop(std::slice::from_ref(effect))
+        {
+            scan.backdrop = Some((
+                selected.kind.as_str(),
+                selected.sketch_backdrop,
+                selected.sketch_ramp().is_some(),
+            ));
+        }
+    }
+    scan
+}
+
+struct EffectState<'a> {
+    any_visible: bool,
+    has_noise: bool,
+    backdrop: Option<(&'a str, bool, bool)>,
+    passes_backdrop: bool,
+    blend_normal: bool,
+    tint_absent: bool,
+}
+
+fn effect_state(node: &Node) -> EffectState<'_> {
+    let effects = scan_effects(node);
+    let tint_absent = node.tint_paint().is_none();
+    EffectState {
+        any_visible: effects.any_visible,
+        has_noise: effects.has_noise,
+        backdrop: effects.backdrop,
+        passes_backdrop: node.blend == "pass-through" && !effects.any_visible && tint_absent,
+        blend_normal: node.blend == "normal",
+        tint_absent,
+    }
+}
+
 /// Authored topology for a validated document. Proven property-only patches
 /// retain these edges; structural changes and unproven installs replace them.
 pub(crate) struct RenderIndex {
@@ -161,6 +217,16 @@ impl RenderIndex {
                     .parents
                     .ancestors(id)
                     .any(|p| self.sketch_mask_owners.contains(p)))
+    }
+    fn effects_preserved(old: &Node, next: &Node) -> bool {
+        let old = effect_state(old);
+        let next = effect_state(next);
+        old.has_noise == next.has_noise
+            && old.backdrop == next.backdrop
+            && old.passes_backdrop == next.passes_backdrop
+            && old.blend_normal == next.blend_normal
+            && old.any_visible == next.any_visible
+            && old.tint_absent == next.tint_absent
     }
     pub(crate) fn same_child_set(a: &[String], b: &[String]) -> bool {
         if a == b {
@@ -201,15 +267,7 @@ impl RenderIndex {
                             && old.spatial.is_some() == next.spatial.is_some()
                             && old.vector_brush.is_some() == next.vector_brush.is_some()
                             && old.mask_chain == next.mask_chain
-                            && old.effects.iter().any(|e| e.visible && e.kind == "noise")
-                                == next.effects.iter().any(|e| e.visible && e.kind == "noise")
-                            && old.backdrop_effect().map(|e| (e.kind.as_str(), e.sketch_backdrop, e.sketch_ramp().is_some()))
-                                == next.backdrop_effect().map(|e| (e.kind.as_str(), e.sketch_backdrop, e.sketch_ramp().is_some()))
-                            && old.passes_backdrop() == next.passes_backdrop()
-                            && (old.blend == "normal") == (next.blend == "normal")
-                            && old.effects.iter().any(|e| e.visible)
-                                == next.effects.iter().any(|e| e.visible)
-                            && old.tint_paint().is_none() == next.tint_paint().is_none()
+                            && Self::effects_preserved(old, next)
                             && old
                                 .instance
                                 .as_ref()
@@ -285,11 +343,12 @@ impl RenderIndex {
             if node.mask_chain.is_some() {
                 has_mask_chain = true;
             }
-            if !has_noise && node.effects.iter().any(|e| e.visible && e.kind == "noise") {
+            let effects = scan_effects(node);
+            if effects.has_noise {
                 has_noise = true;
             }
-            if let Some(effect) = node.backdrop_effect() {
-                if effect.kind == "background-blur" {
+            if let Some((kind, _, _)) = effects.backdrop {
+                if kind == "background-blur" {
                     background_blurs.push(id.clone());
                 } else {
                     has_glass_backdrop = true;
@@ -479,5 +538,167 @@ mod tests {
         dup.nodes.get_mut("r2").unwrap().children.push("c1".into());
         let dup_idx = RenderIndex::new(&dup);
         assert!(dup_idx.parents.has_duplicate_parent());
+    }
+
+    fn node_with_effects(effects: serde_json::Value) -> Node {
+        serde_json::from_value(json!({
+            "id": "n", "kind": "rectangle", "width": 40., "height": 40.,
+            "fills": [{"kind": "solid", "color": "#336699"}],
+            "effects": effects
+        }))
+        .unwrap()
+    }
+
+    fn legacy_effects_preserved(old: &Node, next: &Node) -> bool {
+        old.effects.iter().any(|e| e.visible && e.kind == "noise")
+            == next.effects.iter().any(|e| e.visible && e.kind == "noise")
+            && old.backdrop_effect().map(|e| {
+                (
+                    e.kind.as_str(),
+                    e.sketch_backdrop,
+                    e.sketch_ramp().is_some(),
+                )
+            }) == next.backdrop_effect().map(|e| {
+                (
+                    e.kind.as_str(),
+                    e.sketch_backdrop,
+                    e.sketch_ramp().is_some(),
+                )
+            })
+            && old.passes_backdrop() == next.passes_backdrop()
+            && (old.blend == "normal") == (next.blend == "normal")
+            && old.effects.iter().any(|e| e.visible) == next.effects.iter().any(|e| e.visible)
+            && old.tint_paint().is_none() == next.tint_paint().is_none()
+    }
+
+    #[test]
+    fn effect_scan_matches_legacy_selection_and_visibility_flags() {
+        let cases = [
+            json!([]),
+            json!([{"kind": "background-blur", "radius": 0, "visible": true,
+                    "color": "#000000"}]),
+            json!([{"kind": "background-blur", "radius": 0, "visible": true,
+                    "color": "#000000"},
+                   {"kind": "glass", "radius": 0, "amount": 2, "visible": true,
+                    "sketchBackdrop": true, "color": "#000000",
+                    "gradientBlur": {"start": [0., 0.], "end": [1., 0.],
+                        "startCount": 1., "endCount": 1.,
+                        "sketch": {"shape": "linear", "ellipse": 0.,
+                            "stops": [{"offset": 0., "strength": 0.5},
+                                      {"offset": 1., "strength": 1.}]}}}]),
+            json!([{"kind": "noise", "radius": 1, "visible": true,
+                    "color": "#000000"},
+                   {"kind": "background-blur", "radius": 8, "visible": true,
+                    "color": "#000000"},
+                   {"kind": "glass", "radius": 8, "amount": 2, "visible": true,
+                    "color": "#000000"}]),
+            json!([{"kind": "glass", "radius": 8, "amount": 2, "visible": false,
+                    "color": "#000000"}]),
+        ];
+        for effects in cases {
+            let node = node_with_effects(effects);
+            let scan = scan_effects(&node);
+            assert_eq!(
+                scan.backdrop,
+                node.backdrop_effect().map(|e| (
+                    e.kind.as_str(),
+                    e.sketch_backdrop,
+                    e.sketch_ramp().is_some()
+                ))
+            );
+            assert_eq!(scan.any_visible, node.effects.iter().any(|e| e.visible));
+            assert_eq!(
+                scan.has_noise,
+                node.effects.iter().any(|e| e.visible && e.kind == "noise")
+            );
+        }
+    }
+
+    #[test]
+    fn preserved_by_effect_glass_and_tint_proofs_match_legacy_exactly() {
+        let base = node_with_effects(json!([{
+            "kind": "glass", "radius": 8, "amount": 2, "visible": true,
+            "sketchBackdrop": true, "color": "#000000",
+            "gradientBlur": {"start": [0., 0.], "end": [1., 0.],
+                "startCount": 1., "endCount": 1.,
+                "sketch": {"shape": "linear", "ellipse": 0.,
+                    "stops": [{"offset": 0., "strength": 0.5},
+                              {"offset": 1., "strength": 1.}]}}
+        }]));
+        let mut mutations = Vec::new();
+        let mut m = base.clone();
+        m.width = 44.;
+        mutations.push(("resize", m, true));
+        let mut m = base.clone();
+        m.effects[0].kind = "background-blur".into();
+        mutations.push(("glass to blur", m, false));
+        let mut m = base.clone();
+        m.effects[0].sketch_backdrop = false;
+        mutations.push(("sketch backdrop flag", m, false));
+        let mut m = base.clone();
+        m.effects[0].gradient_blur.as_mut().unwrap().sketch = None;
+        mutations.push(("sketch ramp removed", m, false));
+        let mut m = base.clone();
+        m.effects.push(
+            serde_json::from_value(json!({
+                "kind": "noise", "radius": 1, "visible": true, "color": "#000000"
+            }))
+            .unwrap(),
+        );
+        mutations.push(("visible noise added", m, false));
+        let mut m = base.clone();
+        m.effects.push(
+            serde_json::from_value(json!({
+                "kind": "noise", "radius": 1, "visible": false, "color": "#000000"
+            }))
+            .unwrap(),
+        );
+        mutations.push(("invisible noise added", m, true));
+        let mut m = base.clone();
+        m.effects[0].visible = false;
+        mutations.push(("backdrop hidden", m, false));
+        let mut m = base.clone();
+        m.blend = "pass-through".into();
+        mutations.push(("blend pass-through", m, false));
+        let mut m = base.clone();
+        m.fills
+            .push(serde_json::from_value(json!({"kind": "solid", "color": "#ffffff"})).unwrap());
+        mutations.push(("plain fill added", m, true));
+        let mut m = base.clone();
+        m.fills.push(
+            serde_json::from_value(json!({
+                "id": crate::interop::SKETCH_INSTANCE_TINT,
+                "kind": "solid", "color": "#ffffff"
+            }))
+            .unwrap(),
+        );
+        mutations.push(("instance tint fill added", m, false));
+        for (label, mutated, expected) in mutations {
+            let legacy = legacy_effects_preserved(&base, &mutated);
+            assert_eq!(legacy, expected, "{label}");
+            assert_eq!(
+                RenderIndex::effects_preserved(&base, &mutated),
+                legacy,
+                "{label}"
+            );
+            let doc: Document = serde_json::from_value(json!({
+                "schemaVersion": 2, "id": "d", "name": "d",
+                "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["n"]}],
+                "nodes": {"n": {"id": "n", "kind": "rectangle", "width": 40., "height": 40.}}
+            }))
+            .unwrap();
+            let mut before = doc.clone();
+            before.nodes.insert("n".into(), base.clone());
+            let mut after = doc;
+            after.nodes.insert("n".into(), mutated);
+            assert_eq!(
+                RenderIndex::preserved_by(
+                    &before,
+                    &crate::editing::DocumentPatch::between(&before, &after).unwrap()
+                ),
+                expected,
+                "{label}"
+            );
+        }
     }
 }

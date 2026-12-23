@@ -3,8 +3,53 @@ use super::{
     cached_subtree_bounds, subtree_retemplates, union_box,
 };
 
-fn world_matrix(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) -> Option<Transform> {
-    let mut chain = Vec::new();
+const ANCESTOR_CHAIN_INLINE: usize = 64;
+
+/// Leaf-to-root ancestor IDs, kept inline for ordinary document depths and
+/// moved to a Vec only beyond `ANCESTOR_CHAIN_INLINE`.
+struct AncestorChain<'a> {
+    inline: [&'a str; ANCESTOR_CHAIN_INLINE],
+    len: usize,
+    overflow: Vec<&'a str>,
+}
+
+impl<'a> AncestorChain<'a> {
+    fn new() -> Self {
+        Self {
+            inline: [""; ANCESTOR_CHAIN_INLINE],
+            len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, id: &'a str) {
+        if self.overflow.is_empty() {
+            if self.len < ANCESTOR_CHAIN_INLINE {
+                self.inline[self.len] = id;
+                self.len += 1;
+                return;
+            }
+            self.overflow.reserve(ANCESTOR_CHAIN_INLINE + 1);
+            self.overflow.extend_from_slice(&self.inline[..self.len]);
+        }
+        self.overflow.push(id);
+    }
+
+    fn as_slice(&self) -> &[&'a str] {
+        if self.overflow.is_empty() {
+            &self.inline[..self.len]
+        } else {
+            &self.overflow
+        }
+    }
+}
+
+fn ancestor_chain<'a>(
+    doc: &'a Document,
+    parents: &'a BTreeMap<&'a str, &'a str>,
+    id: &'a str,
+) -> Option<AncestorChain<'a>> {
+    let mut chain = AncestorChain::new();
     let mut cursor = id;
     for _ in 0..doc.nodes.len().saturating_add(1) {
         if !doc.nodes.contains_key(cursor) {
@@ -16,11 +61,20 @@ fn world_matrix(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) -> Opt
             _ => break,
         }
     }
+    Some(chain)
+}
+
+fn world_matrix_from_chain(doc: &Document, chain: &[&str]) -> Transform {
     let mut matrix = Transform::default();
-    for id in chain.into_iter().rev() {
-        matrix = matrix.concat(doc.nodes[id].transform);
+    for id in chain.iter().rev() {
+        matrix = matrix.concat(doc.nodes[*id].transform);
     }
-    Some(matrix)
+    matrix
+}
+
+fn world_matrix(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) -> Option<Transform> {
+    let chain = ancestor_chain(doc, parents, id)?;
+    Some(world_matrix_from_chain(doc, chain.as_slice()))
 }
 
 /// Conservative node effect support including rotated shadow-spread miters
@@ -108,8 +162,14 @@ pub(super) fn paint_backdrop_read(
     let Some(node) = doc.nodes.get(id) else {
         return false;
     };
-    let Some(hits) = affected_outputs(doc, node, output, seeds, || world_matrix(doc, parents, id))
-    else {
+    let chain = ancestor_chain(doc, parents, id);
+    let Some(hits) = affected_outputs(doc, node, output, seeds, || match &chain {
+        Some(chain) => Some(world_matrix_from_chain(doc, chain.as_slice())),
+        None => world_matrix(doc, parents, id),
+    }) else {
+        return false;
+    };
+    let Some(chain) = chain else {
         return false;
     };
     for hit in hits {
@@ -119,8 +179,7 @@ pub(super) fn paint_backdrop_read(
             bounds
         });
     }
-    let mut cursor = id;
-    while let Some(parent) = parents.get(cursor).copied() {
+    for parent in chain.as_slice().iter().skip(1).copied() {
         let Some(parent_node) = doc.nodes.get(parent) else {
             break;
         };
@@ -134,7 +193,139 @@ pub(super) fn paint_backdrop_read(
                 union
             });
         }
-        cursor = parent;
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_world_matrix(
+        doc: &Document,
+        parents: &BTreeMap<&str, &str>,
+        id: &str,
+    ) -> Option<Transform> {
+        let mut chain = Vec::new();
+        let mut cursor = id;
+        for _ in 0..doc.nodes.len().saturating_add(1) {
+            if !doc.nodes.contains_key(cursor) {
+                return None;
+            }
+            chain.push(cursor);
+            match parents.get(cursor).copied() {
+                Some(parent) if doc.nodes.contains_key(parent) => cursor = parent,
+                _ => break,
+            }
+        }
+        let mut matrix = Transform::default();
+        for id in chain.into_iter().rev() {
+            matrix = matrix.concat(doc.nodes[id].transform);
+        }
+        Some(matrix)
+    }
+
+    fn rich_transform(index: usize) -> Transform {
+        let i = index as f64;
+        Transform([
+            1. + i * 0.013,
+            0.02 - i * 0.0011,
+            -0.015 + i * 0.0007,
+            0.97 - i * 0.0009,
+            12.5 + i * 0.375,
+            -7.25 - i * 1.125,
+        ])
+    }
+
+    fn deep_document(depth: usize) -> Document {
+        let mut nodes = serde_json::Map::new();
+        for index in 0..=depth {
+            let id = format!("n{index}");
+            let children = (index < depth)
+                .then(|| vec![format!("n{}", index + 1)])
+                .unwrap_or_default();
+            nodes.insert(
+                id.clone(),
+                serde_json::json!({
+                    "id": id,
+                    "kind": "frame",
+                    "width": 100.,
+                    "height": 100.,
+                    "transform": rich_transform(index).0,
+                    "children": children,
+                }),
+            );
+        }
+        serde_json::from_value(serde_json::json!({
+            "schemaVersion": 2,
+            "id": "deep",
+            "name": "deep",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["n0"]}],
+            "nodes": nodes,
+        }))
+        .unwrap()
+    }
+
+    fn assert_bits_equal(actual: Option<Transform>, expected: Option<Transform>, label: &str) {
+        assert_eq!(actual.is_some(), expected.is_some(), "{label}");
+        if let (Some(actual), Some(expected)) = (actual, expected) {
+            assert_eq!(
+                actual.0.map(f64::to_bits),
+                expected.0.map(f64::to_bits),
+                "{label}: {actual:?} != {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn world_matrix_matches_reference_through_stack_and_vec_fallback_depths() {
+        for depth in [
+            0,
+            1,
+            31,
+            ANCESTOR_CHAIN_INLINE - 1,
+            ANCESTOR_CHAIN_INLINE,
+            ANCESTOR_CHAIN_INLINE + 1,
+            97,
+            160,
+        ] {
+            let doc = deep_document(depth);
+            let parents = super::super::parent_map(&doc);
+            let leaf = format!("n{depth}");
+            let expected = reference_world_matrix(&doc, &parents, &leaf);
+            let actual = world_matrix(&doc, &parents, &leaf);
+            assert_bits_equal(actual, expected, &format!("depth {depth}"));
+
+            let chain = ancestor_chain(&doc, &parents, &leaf).unwrap();
+            assert_eq!(chain.as_slice().len(), depth + 1, "chain depth {depth}");
+            assert_eq!(chain.as_slice()[0], leaf.as_str());
+            assert_eq!(chain.as_slice()[depth], "n0");
+            let from_chain = world_matrix_from_chain(&doc, chain.as_slice());
+            assert_eq!(
+                from_chain.0.map(f64::to_bits),
+                actual.unwrap().0.map(f64::to_bits),
+                "chain matrix depth {depth}"
+            );
+        }
+    }
+
+    #[test]
+    fn world_matrix_missing_dangling_and_cyclic_parents_match_reference() {
+        let doc = deep_document(2);
+        let parents = super::super::parent_map(&doc);
+        assert_bits_equal(
+            world_matrix(&doc, &parents, "absent"),
+            reference_world_matrix(&doc, &parents, "absent"),
+            "missing node",
+        );
+
+        for (case, edge) in [("dangling", "ghost"), ("cycle", "n2")] {
+            let mut parents = super::super::parent_map(&doc);
+            parents.insert("n0", edge);
+            let expected = reference_world_matrix(&doc, &parents, "n2");
+            let actual = world_matrix(&doc, &parents, "n2");
+            assert_bits_equal(actual, expected, case);
+            assert!(actual.is_some(), "{case}");
+        }
+    }
 }
