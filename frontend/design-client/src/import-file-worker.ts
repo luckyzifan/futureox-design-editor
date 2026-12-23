@@ -215,10 +215,10 @@ export type SketchImageAppearanceDiagnostic = Readonly<{
 }>
 
 /** Explicit rasterizing compatibility export; the source document is never mutated. */
-export function exportSketchImageAppearanceInWorker(document: DesignDocument, signal?: AbortSignal):
-  Promise<{ bytes: Uint8Array; affectedLayers: SketchImageAppearanceDiagnostic[] }> {
+export function exportSketchImageAppearanceInWorker(document: DesignDocument, signal?: AbortSignal, resolveFontConflicts = false, meshRasterSize?: number):
+  Promise<{ bytes: Uint8Array; affectedLayers: SketchImageAppearanceDiagnostic[]; notices?: string[] }> {
   const maxBytes = exportByteLimit()
-  return runFileWorker({ format: 'sketch-export-image-appearance', document }, [], 'Sketch 保留外观导出', message => {
+  return runFileWorker({ format: 'sketch-export-image-appearance', document, ...(resolveFontConflicts ? { resolveFontConflicts, meshRasterSize } : {}) }, [], 'Sketch 保留外观导出', message => {
     const bytes = exportBytes(message, maxBytes, 'Sketch')
     const affectedLayers = message.affectedLayers
     if (!Array.isArray(affectedLayers) || affectedLayers.length > 1024 || affectedLayers.some(item =>
@@ -228,7 +228,11 @@ export function exportSketchImageAppearanceInWorker(document: DesignDocument, si
         !Array.isArray(item.size) || item.size.length !== 2 ||
         item.size.some((value: unknown) => typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 8192)))
       throw new Error('Sketch 保留外观导出诊断无效')
-    return { bytes, affectedLayers: affectedLayers as SketchImageAppearanceDiagnostic[] }
+    const notices = message.notices
+    if (resolveFontConflicts && (!Array.isArray(notices) || notices.length > 64 ||
+        notices.some(notice => typeof notice !== 'string' || notice.length > 256)))
+      throw new Error('Sketch 导出损失提示无效')
+    return { bytes, affectedLayers: affectedLayers as SketchImageAppearanceDiagnostic[], ...(resolveFontConflicts ? { notices: notices as string[] } : {}) }
   }, signal, undefined, exportWorkerBudgetMs(document))
 }
 

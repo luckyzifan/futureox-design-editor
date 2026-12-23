@@ -151,3 +151,84 @@ test('terminal preserve-appearance limitation closes the dialog instead of loopi
   expect(editor!.state.message).toContain('保留外观副本')
   expect(JSON.stringify(editor!.state.doc)).toBe(before)
 })
+
+
+test.each([false, true])('#5527 reviews font deduplication explicitly before saving (%s)', async approve => {
+  await render()
+  vi.mocked(exportSketchReportInWorker).mockRejectedValue(new Error('unsupported lossless conversion: Sketch cannot preserve image transform/adjust'))
+  vi.mocked(exportSketchImageAppearanceInWorker).mockClear()
+  vi.mocked(download).mockClear()
+  vi.mocked(exportSketchImageAppearanceInWorker)
+    .mockRejectedValueOnce(new Error('unsupported lossless conversion: Conflicting embedded fonts share Sketch PostScript name `Poppins-Regular` [sketch-refusal:font-conflict]'))
+    .mockResolvedValueOnce({
+      bytes: new Uint8Array([1,2,3]),
+      affectedLayers: [{ layerId: 'n', layerName: 'Baked image', paintId: 'fill', size: [64,52] }],
+      notices: ['Sketch: duplicate-embedded-font-dropped:Poppins-Regular'],
+    })
+  const before = JSON.stringify(editor!.state.doc)
+  await exportSketchFromMenu()
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('默认导出已拒绝'))
+  await act(async () => button('保留外观并导出').click())
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Poppins-Regular'))
+  expect(download).not.toHaveBeenCalled()
+  await act(async () => { button('保留外观并审核字体去重').click(); for(let i=0;i<10;i++)await Promise.resolve() })
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="sketch-export-review"]')?.textContent).toContain('Poppins-Regular'))
+  expect(exportSketchImageAppearanceInWorker).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(exportSketchImageAppearanceInWorker).mock.calls[1][2]).toBe(true)
+  expect(download).not.toHaveBeenCalled()
+  const review = document.querySelector('[data-testid="sketch-export-review"]')!
+  const pick = [...review.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent?.includes(approve?'继续导出':'取消'))!
+  await act(async()=>pick.click())
+  if(approve){
+    await vi.waitFor(()=>expect(download).toHaveBeenCalledTimes(1))
+    expect(document.querySelector('[aria-label="已烘焙外观的图层"]')?.textContent).toContain('Baked image')
+  } else {
+    expect(download).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="sketch-export-review"]')).toBeNull()
+  }
+  expect(JSON.stringify(editor!.state.doc)).toBe(before)
+})
+
+test('#5527 applies the reviewed mesh resolution to the combined copy', async () => {
+  await render()
+  vi.mocked(exportSketchReportInWorker).mockRejectedValue(new Error('unsupported lossless conversion: Sketch cannot preserve image transform/adjust'))
+  vi.mocked(exportSketchImageAppearanceInWorker).mockClear()
+  vi.mocked(download).mockClear()
+  const affectedLayers = [{ layerId: 'n', layerName: 'Baked image', paintId: 'fill', size: [64,52] as [number,number] }]
+  vi.mocked(exportSketchImageAppearanceInWorker)
+    .mockRejectedValueOnce(new Error('Conflicting embedded fonts share Sketch PostScript name `Poppins-Regular` [sketch-refusal:font-conflict]'))
+    .mockResolvedValueOnce({ bytes: new Uint8Array([1]), affectedLayers, notices: ['Sketch: duplicate-embedded-font-dropped:Poppins-Regular', 'Sketch: fill-mesh-rasterized:512x512'] })
+    .mockResolvedValueOnce({ bytes: new Uint8Array([2]), affectedLayers, notices: ['Sketch: duplicate-embedded-font-dropped:Poppins-Regular', 'Sketch: fill-mesh-rasterized:1024x1024'] })
+  const before = JSON.stringify(editor!.state.doc)
+  await exportSketchFromMenu()
+  await act(async()=>button('保留外观并导出').click())
+  await vi.waitFor(()=>expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Poppins-Regular'))
+  await act(async()=>button('保留外观并审核字体去重').click())
+  await vi.waitFor(()=>expect(document.querySelector('[data-testid="sketch-export-review"]')).not.toBeNull())
+  const review = document.querySelector('[data-testid="sketch-export-review"]')!
+  const resolution = review.querySelector<HTMLSelectElement>('select')!
+  await act(async()=>{ resolution.value='1024'; resolution.dispatchEvent(new Event('change',{bubbles:true})) })
+  expect(download).not.toHaveBeenCalled()
+  await act(async()=>[...review.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent?.includes('继续导出'))!.click())
+  await vi.waitFor(()=>expect(download).toHaveBeenCalledTimes(1))
+  expect(exportSketchImageAppearanceInWorker).toHaveBeenCalledTimes(3)
+  expect(vi.mocked(exportSketchImageAppearanceInWorker).mock.calls[2].slice(2)).toEqual([true,1024])
+  expect(JSON.stringify(editor!.state.doc)).toBe(before)
+})
+
+test('#5527 a changed document invalidates the combined continuation', async () => {
+  await render()
+  vi.mocked(exportSketchReportInWorker).mockRejectedValue(new Error('unsupported lossless conversion: Sketch cannot preserve image transform/adjust'))
+  vi.mocked(exportSketchImageAppearanceInWorker).mockClear()
+  vi.mocked(download).mockClear()
+  vi.mocked(exportSketchImageAppearanceInWorker).mockRejectedValueOnce(new Error('Conflicting embedded fonts share Sketch PostScript name `Poppins-Regular` [sketch-refusal:font-conflict]'))
+  await exportSketchFromMenu()
+  await act(async()=>button('保留外观并导出').click())
+  await vi.waitFor(()=>expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Poppins-Regular'))
+  await act(async()=>editor!.change('QA document changed',draft=>{draft.name='New document name'}))
+  await act(async()=>button('保留外观并审核字体去重').click())
+  await vi.waitFor(()=>expect(document.querySelector('[role="dialog"]')).toBeNull())
+  expect(exportSketchImageAppearanceInWorker).toHaveBeenCalledTimes(1)
+  expect(download).not.toHaveBeenCalled()
+  expect(editor!.state.doc.name).toBe('New document name')
+})
