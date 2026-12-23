@@ -926,7 +926,7 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
 
 export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, localPlugins = [], launchDeclaredPlugin, automationMenu, shortcutOverrides = {}, sendCommand }) {
   const ecosystem = pluginEcosystemForInterfaceMode(sketchMenu ? 'sketch' : 'figma')
-  const visiblePlugins = localPlugins.filter(plugin => (plugin.pluginLayout ?? declaredPluginEcosystem(plugin)) === ecosystem)
+  const visiblePlugins = localPlugins.filter(plugin => plugin.native === true || (plugin.pluginLayout ?? declaredPluginEcosystem(plugin)) === ecosystem)
   const localPluginItems = visiblePlugins.length ? [
     { type: 'separator' },
     ...visiblePlugins.map(plugin => ({

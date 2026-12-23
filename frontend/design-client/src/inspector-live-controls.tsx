@@ -7,7 +7,7 @@ import { UnitNumberField } from './UnitNumberField'
 import { propertyUnits, type PropertyUnits } from './property-units'
 import { canAutoPinChild } from './layout-constraints'
 import { propertyExpression } from './numeric-expression'
-import { sketchNumericAnchor } from './sketch-numeric-anchor'
+import { sketchAnchorSize, sketchNumericAnchor } from './sketch-numeric-anchor'
 import { resizeNodeDimension, selectionMetric, setNodePosition } from './selection-properties'
 import { rotateNode, rotateNodeAroundWorld, selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { getLiveTextGeometry, subscribeLiveTextGeometry } from './live-text-geometry'
@@ -155,7 +155,9 @@ export function LiveDimensionField({
       }
       if (suffix.anchor && constraintFlow && !node.sizing?.absolute)
         throw new Error('层叠布局控制该图层的位置')
-      return { value: propertyExpression(suffix.expression, original, 'length'),
+      const scale = field === 'width' ? live.units.parentX : live.units.parentY
+      const parentSize = constraintParent?.kind === 'frame' && !constraintFlow ? constraintParent[field] * scale : undefined
+      return { value: sketchAnchorSize(suffix.expression, original, parentSize),
         commit: v => updateBounds(target => resizeNodeDimension(target, field, v, editor.state.doc, undefined, suffix.anchor)) }
     } : undefined}
     onChange={v => updateBounds(target => {

@@ -61,10 +61,13 @@ test('Sketch Stack menu direction and both axes update the active stack without 
   ] as const) {
     await run(editor, `sketch-stack-main-${name}`)
     expect(editor.state.doc.nodes[frame.id].layout?.justify).toBe(expected)
+    if (name === 'center') expect(editor.state.doc.nodes[first.id].transform[5]).toBe(35)
+    if (name === 'end') expect(editor.state.doc.nodes[first.id].transform[5]).toBe(70)
   }
   for (const [alignment, expected] of [['start', 'start'], ['center', 'unsafe-center'], ['end', 'unsafe-end']] as const) {
     await run(editor, `sketch-stack-cross-${alignment}`)
     expect(editor.state.doc.nodes[frame.id].layout?.align).toBe(expected)
+    if (alignment === 'center') expect(editor.state.doc.nodes[first.id].transform[4]).toBe(55)
   }
   await run(editor, 'sketch-stack-horizontal')
   expect(editor.state.doc.nodes[frame.id].layout?.mode).toBe('horizontal')
@@ -159,4 +162,23 @@ test('#2639 Figma mode arrow keys reorder Auto Layout children along the flow ax
   // Absolute child delegates back to regular arrow-key nudge (undefined plan)
   editor.select([abs.id])
   expect(sketchStackArrowPlan(editor, 'ArrowRight', false)).toBeUndefined()
+})
+
+test('Sketch Stack menu signed overflow center and end remain undoable on both axes (#4616)', async () => {
+  const {editor,frame,first,second}=sample()
+  editor.update([frame.id], n=>{n.width=15;n.height=6}, 'Shrink stack')
+  const before=editor.authoredDocument
+  await run(editor,'sketch-stack-main-center')
+  await run(editor,'sketch-stack-cross-center')
+  expect(editor.state.doc.nodes[first.id].transform.slice(4)).toEqual([-2.5,-2])
+  expect(editor.state.doc.nodes[second.id].transform.slice(4)).toEqual([7.5,-2])
+  await run(editor,'sketch-stack-main-end')
+  await run(editor,'sketch-stack-cross-end')
+  expect(editor.state.doc.nodes[first.id].transform.slice(4)).toEqual([-5,-4])
+  expect(editor.state.doc.nodes[second.id].transform.slice(4)).toEqual([5,-4])
+  const after=editor.authoredDocument
+  for(let i=0;i<4;i++)editor.undo()
+  expect(editor.authoredDocument).toEqual(before)
+  for(let i=0;i<4;i++)editor.redo()
+  expect(editor.authoredDocument).toEqual(after)
 })

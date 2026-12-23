@@ -45,8 +45,10 @@ export function declaredPluginEcosystem(plugin: { manifestText?: unknown; manife
   }
 }
 
-export function pluginMatchesLayout(plugin: { manifestText?: unknown; manifestPath?: unknown } | null | undefined, uiMode: 'figma' | 'sketch'): boolean {
-  return declaredPluginEcosystem(plugin) === (uiMode === 'sketch' ? 'sketch' : 'figma')
+export function pluginMatchesLayout(plugin: { manifestText?: unknown; manifestPath?: unknown; native?: boolean } | null | undefined, uiMode: 'figma' | 'sketch'): boolean {
+  // Native entries have passed the local package parser. A layout change
+  // never grants native execution: the host rechecks its execution policy.
+  return plugin?.native === true || declaredPluginEcosystem(plugin) === uiMode
 }
 
 function parseDeclaredPluginRecord(

@@ -34,7 +34,7 @@ import { applyGradientStops, flipGradientStops } from './gradient-paint-editing'
 import { gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { desktopBridge } from './desktop'
 import { bodyPortalScale, menuPlacementScale } from './menu-placement-scale'
-import { createSketchSwatch } from './sketch-swatch'
+import { createSketchSwatch, syncSketchSwatchTables } from './sketch-swatch'
 import { bitmapEditSnapshot, subscribeBitmapEdit } from './bitmap-pixel-edit'
 
 function libraryVariableReadOnly(variableId: string | undefined) {
@@ -367,7 +367,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
         editor.change('重命名颜色变量', document => {
           if (boundVariableId.includes('/')) return
           const v = document.designSystem?.variables[boundVariableId]
-          if (v) v.name = trimmed
+          if (v) { v.name = trimmed; syncSketchSwatchTables(document) }
         })
       }}
     />}
@@ -662,10 +662,11 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     const trimmed = nextName.trim()
     if (!fillTarget || !boundVariableId || !trimmed || !session.active || boundVariableReadOnly) return
     const editor = session.editor
+    session.cancel()
     editor.change('重命名颜色变量', document => {
       if (boundVariableId.includes('/')) return
       const target = document.designSystem?.variables[boundVariableId]
-      if (target) target.name = trimmed
+      if (target) { target.name = trimmed; syncSketchSwatchTables(document) }
     })
   }
   const previewTargetBlend = (hovered: Blend | null) => {
@@ -1222,7 +1223,15 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
         // inputs keep native editing because default prevention is untouched.
         event.stopPropagation()
       }
-      if (eyedropperChord(event, platform)) { event.preventDefault(); event.stopPropagation(); onSample(); return }
+      if (eyedropperChord(event, platform)) {
+        const textTarget = (event.target as Element | null)?.closest?.('input:not([type="range"]), textarea, [contenteditable]:not([contenteditable="false"])')
+        // Unmodified letters in a name, filter or value field belong to the input.
+        if (textTarget && !event.ctrlKey) { event.stopPropagation(); return }
+        event.preventDefault()
+        event.stopPropagation()
+        onSample()
+        return
+      }
       if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z')) {
         if (event.key === 'Escape' && editor && hasCanvasColorPicker(editor)) {
           event.preventDefault()

@@ -107,16 +107,12 @@ export function smartSelection(doc:DesignDocument,page:string,ids:string[],publi
   const gapX = gap(gapsX), gapY = gap(gapsY)
   if (gapX !== null && gapY !== null) return { ids: [...ids], boxes, x, y, gapX, gapY, gapsX, gapsY,
     ...(allowUnevenLine ? { allowUnevenLine: true } : {}) }
-  // An irregular row or column can be respaced directly from the Inspector.
-  // Grid inference and canvas reorder still require a uniform selection.
-  const unevenAxis = y.length === 1 && gapX === null ? 'x' : x.length === 1 && gapY === null ? 'y' : null
-  if (!allowUnevenLine || !unevenAxis) return null
-  const unevenGaps = unevenAxis === 'x' ? gapsX : gapsY
-  if (unevenGaps.some(value => value < -0.01)) return null
-  const average = unevenGaps.reduce((sum, value) => sum + value, 0) / unevenGaps.length
-  return { ids: [...ids], boxes, x, y, gapX: gapX ?? average, gapY: gapY ?? average, unevenAxis,
-    ...(unevenAxis === 'x' ? { gapsX: gapsX } : { gapsY: gapsY }),
-    allowUnevenLine: true }
+  // A single-gap Sketch scrub preserves the rectangular track topology.
+  // Retain both axes so the next scrub can change a different row or column.
+  if (!allowUnevenLine || gapsX.some(g => g < -0.01) || gapsY.some(g => g < -0.01)) return null
+  const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length
+  return { ids: [...ids], boxes, x, y, gapX: gapX ?? mean(gapsX), gapY: gapY ?? mean(gapsY),
+    unevenAxis: gapX === null ? 'x' : 'y', gapsX, gapsY, allowUnevenLine: true }
 }
 /**
  * Infer a same-parent row or column around a single selected Sketch layer.

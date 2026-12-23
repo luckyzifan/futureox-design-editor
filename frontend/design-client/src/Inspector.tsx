@@ -67,7 +67,7 @@ import { LayerVariableModes } from './LayerVariableModes'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { setPageVariableMode } from './design-system'
 import { propertyExpression } from './numeric-expression'
-import { sketchNumericAnchor } from './sketch-numeric-anchor'
+import { sketchAnchorPosition, sketchNumericAnchor } from './sketch-numeric-anchor'
 import { LayoutPanel } from './LayoutPanel'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
@@ -637,11 +637,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     const units = propertyUnits(doc, n.id, parents), box = selectionParentBounds(doc, n.id)
     const scale = axis === 'x' ? units.parentX : units.parentY
     const shift = (axis === 'x' ? distance.offsetX : distance.offsetY) * scale
-    const amount = propertyExpression(suffix.expression, original, 'length')
-    const edges = axis === 'x' ? ['left', 'right'] as const : ['top', 'bottom'] as const
-    const local = suffix.anchor === 0.5
-      ? ((axis === 'x' ? frame.width - box.width : frame.height - box.height) * scale) / 2 + amount - shift
-      : frameEdgeDisplayLocal(edges[suffix.anchor], amount, box, distance, frame, units.parentX, units.parentY).displayLocal
+    const local = sketchAnchorPosition(suffix.expression, suffix.anchor, original,
+      (axis === 'x' ? frame.width : frame.height) * scale, (axis === 'x' ? box.width : box.height) * scale) - shift
     return { value: local + shift, commit: () => updateBounds(node => setNodePosition(node, axis, local, doc, units)) }
   }
   const positionFields = <LivePositionFields

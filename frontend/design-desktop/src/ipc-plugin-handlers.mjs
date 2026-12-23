@@ -725,7 +725,7 @@ export function createDesktopPluginHost({
   function launchDeclaredPlugin(grant) {
     const plugin = localPlugins.find(entry => entry.grant === grant)
     if (!plugin || isDisabled(plugin.id)) return
-    if ((plugin.pluginLayout ?? declaredPluginEcosystem(plugin)) !== pluginEcosystemForInterfaceMode(getInterfaceMode?.())) return
+    if (plugin.native !== true && (plugin.pluginLayout ?? declaredPluginEcosystem(plugin)) !== pluginEcosystemForInterfaceMode(getInterfaceMode?.())) return
     if (isClosingOrQuitting()) return
     pendingPluginLaunch = grant
     sendCommand('plugins')

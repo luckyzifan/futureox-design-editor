@@ -41,14 +41,6 @@ test('Sketch 2026.4 Layer menu exposes Style tints, Pin directions, Width/Height
   const sizingLabels = ['Fixed', 'Fit', 'Fill', 'Relative', undefined, 'Size to Fit', 'Size to Fill']
   expect(labels(submenu('Layer', 'Width'))).toEqual(sizingLabels)
   expect(labels(submenu('Layer', 'Height'))).toEqual(sizingLabels)
-  const commands: string[] = []
-  const menu = sketchMenus(command => commands.push(command)).find(entry => entry.label === 'Layer')
-  for (const axis of ['Width', 'Height']) {
-    const items = menu?.submenu.find(item => item.label === axis)?.submenu
-    items?.find(item => item.label === 'Size to Fit')?.click?.()
-    items?.find(item => item.label === 'Size to Fill')?.click?.()
-  }
-  expect(commands).toEqual(['fit-frame-width', 'size-to-fill-width', 'fit-frame-height', 'size-to-fill-height'])
   expect(labels(sketchMenus().find(entry => entry.label === 'Layer')?.submenu)).toContain('Clip Content')
   expect(labels(submenu('Layer', 'Path'))).toContain('Offset…')
 })
@@ -156,4 +148,21 @@ test('Sketch duplicate preferences preserve the default behavior and opt into na
   const offsetId = editor.state.selection[0]
   expect(editor.state.doc.nodes[offsetId].transform.slice(4)).toEqual([original.transform[4] + 10, original.transform[5] + 10])
   expect(editor.state.doc.nodes[offsetId].name).toBe(original.name)
+})
+
+test('Sketch width and height fit/fill menu items invoke the exact axis commands (#4621)', () => {
+  const send=vi.fn()
+  const layer=sketchMenus(send).find(entry=>entry.label==='Layer')
+  for (const [name, axis] of [['Width','width'],['Height','height']] as const) {
+    const submenu=layer?.submenu.find(entry=>entry.label===name)?.submenu
+    const fit=submenu?.find(entry=>entry.label==='Size to Fit')
+    const fill=submenu?.find(entry=>entry.label==='Size to Fill')
+    expect(fit?.click).toBeTypeOf('function')
+    expect(fill?.click).toBeTypeOf('function')
+    fit?.click?.()
+    fill?.click?.()
+    expect(send).toHaveBeenNthCalledWith(axis==='width'?1:3,`fit-frame-${axis}`)
+    expect(send).toHaveBeenNthCalledWith(axis==='width'?2:4,`size-to-fill-${axis}`)
+  }
+  expect(send).toHaveBeenCalledTimes(4)
 })

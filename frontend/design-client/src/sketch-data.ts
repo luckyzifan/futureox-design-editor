@@ -502,7 +502,7 @@ export function registerSketchDataset(editor: Editor, dataset: SketchDataset): S
       throw new Error('数据集 ID 无效或已存在')
     }
     library[dataset.id] = cloneValue(dataset)
-    doc.schemaVersion = 38
+    if (doc.schemaVersion < 38) doc.schemaVersion = 38
   })
   return dataset
 }
@@ -937,8 +937,8 @@ function applyDatasetItemToNode(
           changed = true
         }
       }
-    } else if (dataset.kind === 'text' || dataset.kind === 'json') {
-      // simple item datasets without records use the first text slot
+    } else if (dataset.kind === 'text') {
+      // Unmapped structured records must not overwrite static instance labels.
       const primary = textLayers.find(layer => !targetFieldDisabled(doc, layer, 'stringValue'))
       if (primary && rawItem !== undefined && setText(primary, rawItem)) changed = true
     }
@@ -954,7 +954,7 @@ function applyDatasetItemToNode(
         if (setImage(layer, record[explicitField])) changed = true
       }
     }
-    if (!changed && !explicitField && rawItem !== undefined && !isImageDataUri(rawItem)) {
+    if (!changed && !explicitField && dataset.kind === 'text' && rawItem !== undefined && !isImageDataUri(rawItem)) {
       const primary = textLayers.find(layer => !targetFieldDisabled(doc, layer, 'stringValue'))
       if (primary && setText(primary, rawItem)) changed = true
     }
@@ -975,6 +975,22 @@ function applyDatasetItemToNode(
   if (['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'group', 'vector'].includes(target.kind)) {
     // Containers fill their card slots first. Writing the record's avatar
     // image onto the frame itself made every child fill dead code.
+    if (!record && isImageDataUri(rawItem) && target.children.length) {
+      const slots: DesignNode[] = []
+      const collect = (id: string) => {
+        const child = doc.nodes[id]
+        if (!child || child.locked || child.instanceOrigin || child.instance) return
+        if (['rectangle', 'ellipse', 'polygon', 'star', 'vector'].includes(child.kind)) slots.push(child)
+        child.children.forEach(collect)
+      }
+      target.children.forEach(collect)
+      const slot = slots.find(layer => layer.fills.some(fill => fill.kind === 'image'))
+        ?? slots.find(layer => /avatar|photo|image|cover|thumb|头像|封面|图片/i.test(layer.name))
+        ?? (slots.length === 1 ? slots[0] : undefined)
+      if (!slot) return false
+      applyImageFillToNode(slot, rawItem)
+      return true
+    }
     if (record && target.children.length > 0) {
       let childChanged = false
       const textChildren: DesignNode[] = []
@@ -1084,13 +1100,20 @@ export function populateSketchData(
           datasetId: dataset.id,
           order,
           ...(options.field ? { field: options.field } : {}),
-          cursor: pick + 1,
+          cursor: order === 'sequential' ? targets.length % poolSize : pick + 1,
         }
         populated++
       }
     }
     if (!populated) {
       throw new Error('所选图层类型与当前数据集不匹配（文本数据集需选择文本/组件实例，图片数据集需选择形状/头像或含图片槽位的实例）')
+    }
+    // Materialize a global data source only after at least one target
+    // accepted the edit. Its bindings and snapshot must undo together.
+    if (!dataset.id.startsWith('builtin-')) {
+      const system = draft.designSystem ??= emptySystem()
+      const catalog = system.sketchDatasets ??= {}
+      if (!Object.hasOwn(catalog, dataset.id)) catalog[dataset.id] = cloneValue(dataset)
     }
     // Never downgrade a newer document. The data binding itself needs 38.
     if (draft.schemaVersion < 38) draft.schemaVersion = 38 as typeof draft.schemaVersion
