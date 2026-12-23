@@ -52,7 +52,14 @@ test('actual desktop IPC host and mounted manager disable, reject launch, reenab
   const desktop = { plugins: {
     list: () => request('plugins-list'),
     read: (v: unknown) => { reads += 1; return request('plugins-read', v) },
-    setEnabled: (v: unknown) => request('plugins-set-enabled', v),
+    // Exercise catalog refresh arriving before the enable/disable IPC reply.
+    // The real native host changes registry state first; only test transport
+    // delays the Sketch reply so the button must be ready before the next click.
+    setEnabled: async (v: unknown) => {
+      const result = await request('plugins-set-enabled', v)
+      if (interfacePreference.getSnapshot().uiMode === 'sketch') await new Promise(resolve => setTimeout(resolve, 250))
+      return result
+    },
     remove: (v: unknown) => request('plugins-remove', v),
     closeUi: () => Promise.resolve({ status: 'ok' }),
     onUiMessage: () => () => {}, onUiClosed: () => () => {}, onLaunch: () => () => {},
@@ -90,8 +97,7 @@ test('actual desktop IPC host and mounted manager disable, reject launch, reenab
     await vi.waitFor(() => expect(button('Enable')).toBeTruthy())
     expect(button('Run')?.disabled).toBe(true)
     await click('Enable')
-    await vi.waitFor(() => expect(button('Disable')).toBeTruthy())
-    await vi.waitFor(() => expect(button('Run')?.disabled).toBe(false))
+    await vi.waitFor(() => { expect(button('Disable')?.disabled).toBe(false); expect(button('Run')?.disabled).toBe(false) })
     await click('Run')
     await vi.waitFor(() => expect(mount.querySelector('[role="status"]')?.textContent).toContain('enabled and executed'))
     expect(reads).toBe(1)
@@ -109,14 +115,14 @@ test('actual desktop IPC host and mounted manager disable, reject launch, reenab
     expect(sketchRun()?.disabled).toBe(true)
     expect(Object.values(editor.state.doc.nodes).some(node => node.kind === 'text' && node.text === 'Hello World')).toBe(false)
     await act(async () => toggle()?.click())
-    await vi.waitFor(() => { expect(toggle()?.textContent).toBe('Disable'); expect(sketchRun()?.disabled).toBe(false) })
+    await vi.waitFor(() => { expect(toggle()?.textContent).toBe('Disable'); expect(toggle()?.disabled).toBe(false) })
+    await vi.waitFor(() => expect(sketchRun()?.disabled).toBe(false))
     await act(async () => sketchRun()?.click())
     await vi.waitFor(() => expect(Object.values(editor.state.doc.nodes).some(node => node.kind === 'text' && node.text === 'Hello World')).toBe(true))
 
   } finally {
     await act(async () => root.unmount()); editor.dispose(); mount.remove(); host.onWindowClosed(); await host.closeWatcher()
     interfacePreference.reset(); dom.window.close(); vi.unstubAllGlobals()
-    await new Promise(resolve => setTimeout(resolve, 80))
     await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 })
   }
 }, 15000)
