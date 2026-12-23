@@ -1,6 +1,6 @@
 import { exportDesignCode } from './automation/export'
 import type { AutoLayout, DesignDocument, DesignNode, Effect, GridTrack, Paint, Stroke } from './model'
-import { convertDevLength } from './ruler-units'
+import { convertDevLength, pxToRulerUnit } from './ruler-units'
 import { decomposeLayerMatrix } from './rotation-field'
 import {
   twCornerClass,
@@ -59,7 +59,8 @@ export function formatUnitValue(pxValue: number, unit: DevCodeUnit, scale = 1, r
   const scaled = pxValue * scale
   if (!Number.isFinite(scaled)) return unit === 'rem' ? '0rem' : unit === 'pt' ? '0pt' : unit === 'dp' ? '0.dp' : '0px'
   if (unit === 'rem') return `${round(convertDevLength(scaled, 'rem', Math.max(1, remBase)), 4)}rem`
-  if (unit === 'pt') return `${round(convertDevLength(scaled, 'pt'), 2)}pt`
+  // CSS/Tailwind pt is an absolute CSS unit, not the iOS logical point.
+  if (unit === 'pt') return `${round(pxToRulerUnit(scaled, 'pt'), 2)}pt`
   if (unit === 'dp') return `${round(scaled, 2)}.dp`
   return `${round(scaled, 2)}px`
 }
