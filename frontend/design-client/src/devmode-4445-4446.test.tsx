@@ -200,8 +200,8 @@ test('#4445 Generate CSS and SCSS keep star/vector paint and SCSS follows Dev Mo
   expect(generatedCss).toContain('outline:1px solid #0000ff')
   expect(generatedCss).toContain('border:1px solid #0000ff')
 
-  await act(async () => { devUnitPreference.set('rem') })
   await chooseOption('[data-testid="dev-code-lang"]', 'scss')
+  await chooseOption('[data-testid="dev-code-unit"]', 'rem')
   const scss = view.querySelector('[data-testid="dev-generated-code"]')?.textContent ?? ''
   expect(scss).toContain('background-color:#ff0000')
   expect(scss).toContain('#0000ff')
