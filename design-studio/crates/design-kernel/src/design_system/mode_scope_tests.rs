@@ -1269,3 +1269,191 @@ fn opacity_variable_bindings_scale_figma_percentages_while_preserving_unit_value
     assert!((doc.nodes["subtle"].opacity - 0.01).abs() < 1e-9);
     assert!((doc.nodes["unit"].opacity - 0.5).abs() < 1e-9);
 }
+
+fn component_set_modes_fixture() -> Document {
+    serde_json::from_value(json!({
+        "schemaVersion": 6, "id": "d", "name": "Component set modes",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff",
+            "variableModes": {"theme": "Light"},
+            "children": ["set", "main", "light", "other"]}],
+        "designSystem": {
+            "collections": {"theme": {"name": "Theme", "modes": ["Light", "Dark"], "defaultMode": "Light"}},
+            "activeModes": {"theme": "Light"},
+            "variables": {
+                "size": {"name": "Size", "collection": "theme", "kind": "number", "values": {"Light": 20, "Dark": 80}},
+                "tint": {"name": "Tint", "collection": "theme", "kind": "color", "values": {"Light": "#112233", "Dark": "#ffcc00"}},
+                "label": {"name": "Label", "collection": "theme", "kind": "string", "values": {"Light": "Light", "Dark": "Dark"}},
+                "flag": {"name": "Flag", "collection": "theme", "kind": "boolean", "values": {"Light": false, "Dark": true}}
+            },
+            "styles": {}
+        },
+        "nodes": {
+            "set": {"id": "set", "kind": "section", "width": 420, "height": 200,
+                "componentSet": true, "variableModes": {"theme": "Dark"},
+                "children": ["variant", "lightVariant"]},
+            "variant": {"id": "variant", "kind": "frame", "width": 100, "height": 100,
+                "component": {"variants": {"State": "Default"}, "properties": {
+                    "show": {"name": "Show", "kind": "boolean", "targetKey": "box", "defaultValue": false}
+                }},
+                "children": ["box", "label"]},
+            "lightVariant": {"id": "lightVariant", "kind": "frame", "width": 100, "height": 100,
+                "component": {"variants": {"State": "Light"}, "properties": {}},
+                "variableModes": {"theme": "Light"},
+                "children": ["lightBox"]},
+            "box": {"id": "box", "kind": "rectangle", "width": 10, "height": 10,
+                "fills": [{"kind": "solid", "color": "#000000"}],
+                "bindings": {"width": "size", "fills.0.color": "tint"}},
+            "label": {"id": "label", "kind": "text", "width": 40, "height": 20,
+                "text": "x", "fontSize": 16, "bindings": {"text": "label"}},
+            "lightBox": {"id": "lightBox", "kind": "rectangle", "width": 10, "height": 10,
+                "fills": [{"kind": "solid", "color": "#000000"}],
+                "bindings": {"width": "size", "fills.0.color": "tint"}},
+            "main": {"id": "main", "kind": "frame", "width": 100, "height": 100,
+                "instance": {"componentId": "variant", "overrides": {}}},
+            "light": {"id": "light", "kind": "frame", "width": 100, "height": 100,
+                "instance": {"componentId": "lightVariant", "overrides": {}}},
+            "other": {"id": "other", "kind": "frame", "width": 100, "height": 100,
+                "instance": {"componentId": "variant", "overrides": {}}}
+        }
+    }))
+    .unwrap()
+}
+
+fn generated_child<'a>(doc: &'a Document, owner: &str, key: &str) -> &'a Node {
+    doc.nodes
+        .values()
+        .find(|n| {
+            n.instance_origin
+                .as_ref()
+                .is_some_and(|o| o.owner == owner && o.key == key)
+        })
+        .unwrap()
+}
+
+fn mode_selection(modes: &Modes, collection: &str) -> Option<String> {
+    let mut current = modes.0.as_deref();
+    while let Some(scope) = current {
+        if let Some(mode) = scope.selections.get(collection) {
+            return Some(mode.clone());
+        }
+        current = scope.parent.0.as_deref();
+    }
+    None
+}
+
+#[test]
+fn component_set_modes_propagate_to_instances_and_preserve_variant_and_override_precedence() {
+    let mut doc = component_set_modes_fixture();
+    let contexts = node_mode_contexts(&doc).unwrap();
+    assert_eq!(
+        mode_selection(&contexts["main"].effective, "theme").as_deref(),
+        Some("Dark")
+    );
+    assert_eq!(
+        mode_selection(&contexts["main"].inherited, "theme").as_deref(),
+        Some("Light")
+    );
+    assert_eq!(
+        mode_selection(&contexts["light"].effective, "theme").as_deref(),
+        Some("Light")
+    );
+
+    resolve(&mut doc).unwrap();
+    let box_node = generated_child(&doc, "main", "box");
+    assert_eq!(box_node.width, 80.);
+    assert_eq!(box_node.fills[0].color, "#ffcc00");
+    assert_eq!(generated_child(&doc, "main", "label").text, "Dark");
+    let light_box = generated_child(&doc, "light", "lightBox");
+    assert_eq!(light_box.width, 20.);
+    assert_eq!(light_box.fills[0].color, "#112233");
+
+    // Variant swap targets another variant's own mode over the same set default.
+    doc.nodes
+        .get_mut("other")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .component_id = "lightVariant".into();
+    resolve(&mut doc).unwrap();
+    assert_eq!(generated_child(&doc, "other", "lightBox").width, 20.);
+
+    // Instance root overrides replace set + template modes; child overrides
+    // layer over the replacement.
+    let main_overrides = &mut doc
+        .nodes
+        .get_mut("main")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .overrides;
+    main_overrides.insert(
+        "$root".into(),
+        serde_json::from_value(json!({"variableModes": {"theme": "Light"}})).unwrap(),
+    );
+    resolve(&mut doc).unwrap();
+    assert_eq!(generated_child(&doc, "main", "box").width, 20.);
+    doc.nodes
+        .get_mut("main")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .overrides
+        .insert(
+            "label".into(),
+            serde_json::from_value(json!({"variableModes": {"theme": "Dark"}})).unwrap(),
+        );
+    resolve(&mut doc).unwrap();
+    assert_eq!(generated_child(&doc, "main", "label").text, "Dark");
+
+    // Clearing overrides and the set selection restores page/doc inheritance;
+    // an explicit set mode still beats the page selection.
+    doc.nodes
+        .get_mut("main")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .overrides
+        .clear();
+    doc.nodes.get_mut("set").unwrap().variable_modes.clear();
+    doc.pages[0]
+        .variable_modes
+        .insert("theme".into(), "Dark".into());
+    resolve(&mut doc).unwrap();
+    assert_eq!(generated_child(&doc, "main", "box").width, 80.);
+    doc.nodes
+        .get_mut("set")
+        .unwrap()
+        .variable_modes
+        .insert("theme".into(), "Light".into());
+    resolve(&mut doc).unwrap();
+    let box_node = generated_child(&doc, "main", "box");
+    assert_eq!(box_node.width, 20.);
+    assert_eq!(box_node.fills[0].color, "#112233");
+}
+
+#[test]
+fn component_set_modes_feed_component_override_binding_resolution() {
+    let mut doc = component_set_modes_fixture();
+    doc.nodes
+        .get_mut("main")
+        .unwrap()
+        .bindings
+        .insert("componentOverrides.show".into(), "flag".into());
+    resolve(&mut doc).unwrap();
+    assert!(generated_child(&doc, "main", "box").visible);
+    assert_eq!(
+        doc.nodes["main"].instance.as_ref().unwrap().property_values["show"],
+        json!(true)
+    );
+    doc.nodes.get_mut("set").unwrap().variable_modes.clear();
+    resolve(&mut doc).unwrap();
+    assert!(!generated_child(&doc, "main", "box").visible);
+    assert_eq!(
+        doc.nodes["main"].instance.as_ref().unwrap().property_values["show"],
+        json!(false)
+    );
+}

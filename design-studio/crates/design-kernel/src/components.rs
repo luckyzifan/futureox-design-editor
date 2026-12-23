@@ -1908,7 +1908,11 @@ impl Builder<'_> {
         // before bound overrides project those values onto target layers. The
         // placement, its $root override and any outer ancestor override can
         // each carry the binding map.
-        let mut early_mode_map = template.variable_modes.clone();
+        let owning_set = self.sets.get(spec.component_id.as_str()).copied();
+        let mut early_mode_map = owning_set
+            .map(|set| set.variable_modes.clone())
+            .unwrap_or_default();
+        early_mode_map.extend(template.variable_modes.clone());
         early_mode_map.extend(placement.variable_modes.clone());
         for fields in [
             actual.overrides.get("$root"),
@@ -2006,6 +2010,13 @@ impl Builder<'_> {
                 .insert(qualify(prefix, &slot.target_key), roots.clone());
         }
         let mut n = template.clone();
+        if let Some(set) = owning_set {
+            for (collection, mode) in &set.variable_modes {
+                n.variable_modes
+                    .entry(collection.clone())
+                    .or_insert_with(|| mode.clone());
+            }
+        }
         n.variable_modes.extend(placement.variable_modes.clone());
         let root_overrides = overrides.get(&qualify(prefix, "$root"));
         let modes = self.apply_overrides(&mut n, root_overrides, inherited_modes)?;

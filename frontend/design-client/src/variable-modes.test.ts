@@ -8,6 +8,7 @@ import {
   publishLibrary,
   setNodeVariableMode,
   effectiveNodeVariableModes,
+  effectiveVariableModesForNode,
   setEffectiveNodeVariableMode,
   variableValue,
 } from './design-system'
@@ -572,4 +573,176 @@ test('empty-string mode names retain selected values when resolved, edited and c
   expect(copied.variableModes, editor.state.message).toEqual({ theme: '' })
   expect(editor.state.doc.designSystem!.activeModes.theme).toBe('')
   expect(editor.state.doc.nodes[copied.children[0]].width).toBe(42)
+})
+
+function componentSetFixture() {
+  const doc = blank('Component set modes')
+  doc.schemaVersion = 6
+  const system = (doc.designSystem = emptySystem())
+  system.collections.theme = { name: 'Theme', modes: ['day', 'night'], defaultMode: 'day' }
+  system.activeModes.theme = 'day'
+  system.variables.size = {
+    name: 'Size',
+    collection: 'theme',
+    kind: 'number',
+    values: { day: 20, night: 80 },
+  }
+  system.variables.tint = {
+    name: 'Tint',
+    collection: 'theme',
+    kind: 'color',
+    values: { day: '#112233', night: '#ffcc00' },
+  }
+  const set = node('section', 0, 0, 320, 140)
+  set.name = 'Set'
+  set.componentSet = true
+  const variantA = node('frame', 20, 20, 100, 80)
+  variantA.name = 'State=Default'
+  variantA.component = { variants: { State: 'Default' }, properties: {} }
+  const boxA = node('rectangle', 0, 0, 10, 10)
+  boxA.bindings = { width: 'size', 'fills.0.color': 'tint' }
+  variantA.children = [boxA.id]
+  const variantB = node('frame', 140, 20, 100, 80)
+  variantB.name = 'State=Alt'
+  variantB.component = { variants: { State: 'Alt' }, properties: {} }
+  const boxB = node('rectangle', 0, 0, 10, 10)
+  boxB.bindings = { width: 'size', 'fills.0.color': 'tint' }
+  variantB.children = [boxB.id]
+  set.children = [variantA.id, variantB.id]
+  doc.nodes = {
+    [set.id]: set,
+    [variantA.id]: variantA,
+    [boxA.id]: boxA,
+    [variantB.id]: variantB,
+    [boxB.id]: boxB,
+  }
+  doc.pages[0].children = [set.id]
+  stampKeys(doc, variantA.id)
+  stampKeys(doc, variantB.id)
+  const instance = insertInstance(doc, variantA.id, doc.pages[0].id, { x: 400, y: 20 })
+  return { doc, set, variantA, boxA, variantB, boxB, instance }
+}
+
+test('component set modes propagate to variant children with precedence, overrides and undo', () => {
+  const { doc, set, variantA, boxA, instance } = componentSetFixture()
+  const editor = new Editor(doc)
+  const key = editor.state.doc.nodes[boxA.id].componentKey!
+  const generated = originNode(editor.state.doc, instance, key)
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('day')
+  expect(effectiveVariableModesForNode(editor.state.doc, generated.id).theme).toBe('day')
+  expect(generated.width).toBe(20)
+  expect(generated.fills[0].color).toBe('#112233')
+
+  editor.change('Component set night', (d) => setNodeVariableMode(d, set.id, 'theme', 'night'))
+  expect(editor.state.doc.nodes[set.id].variableModes).toEqual({ theme: 'night' })
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('night')
+  expect(effectiveVariableModesForNode(editor.state.doc, generated.id).theme).toBe('night')
+  expect(editor.state.doc.nodes[generated.id].width).toBe(80)
+  expect(editor.state.doc.nodes[generated.id].fills[0].color).toBe('#ffcc00')
+
+  editor.change('Variant day', (d) => setNodeVariableMode(d, variantA.id, 'theme', 'day'))
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('day')
+  expect(editor.state.doc.nodes[generated.id].width).toBe(20)
+  expect(editor.state.doc.nodes[generated.id].fills[0].color).toBe('#112233')
+
+  editor.change('Instance night', (d) =>
+    setOverride(d, instance, '$root', { variableModes: { theme: 'night' } }),
+  )
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('night')
+  expect(effectiveVariableModesForNode(editor.state.doc, generated.id).theme).toBe('night')
+  expect(editor.state.doc.nodes[generated.id].width).toBe(80)
+
+  editor.change('Child day override', (d) =>
+    setOverride(d, instance, key, { variableModes: { theme: 'day' } }),
+  )
+  expect(effectiveVariableModesForNode(editor.state.doc, generated.id).theme).toBe('day')
+  expect(editor.state.doc.nodes[generated.id].width).toBe(20)
+
+  editor.change('Clear overrides', (d) => {
+    delete d.nodes[instance].instance!.overrides.$root
+    delete d.nodes[instance].instance!.overrides[key]
+  })
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('day')
+  expect(editor.state.doc.nodes[generated.id].width).toBe(20)
+
+  editor.change('Clear variant mode', (d) => setNodeVariableMode(d, variantA.id, 'theme'))
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('night')
+  expect(editor.state.doc.nodes[generated.id].width).toBe(80)
+
+  editor.change('Clear component set mode', (d) => setNodeVariableMode(d, set.id, 'theme'))
+  expect(editor.state.doc.nodes[set.id].variableModes).toBeUndefined()
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('day')
+  expect(editor.state.doc.nodes[generated.id].width).toBe(20)
+  editor.undo()
+  expect(editor.state.doc.nodes[set.id].variableModes).toEqual({ theme: 'night' })
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('night')
+  expect(editor.state.doc.nodes[generated.id].width).toBe(80)
+  editor.redo()
+  expect(editor.state.doc.nodes[set.id].variableModes).toBeUndefined()
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('day')
+  expect(editor.state.doc.nodes[generated.id].width).toBe(20)
+  const reloaded = prepareDocumentForEditing(JSON.parse(JSON.stringify(editor.state.doc)))
+  expect(reloaded.nodes[generated.id].width).toBe(20)
+})
+
+test('component set modes survive variant swaps and undo/redo and respect page modes', () => {
+  const { doc, set, variantA, boxA, variantB, boxB, instance } = componentSetFixture()
+  set.variableModes = { theme: 'night' }
+  variantB.variableModes = { theme: 'day' }
+  doc.pages[0].variableModes = { theme: 'day' }
+  doc.designSystem!.activeModes.theme = 'night'
+  const editor = new Editor(doc)
+  const keyA = editor.state.doc.nodes[boxA.id].componentKey!
+  const generatedA = originNode(editor.state.doc, instance, keyA).id
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('night')
+  expect(editor.state.doc.nodes[generatedA].width).toBe(80)
+
+  editor.swapInstance(instance, variantB.id)
+  expect(editor.state.doc.nodes[instance].instance!.componentId, editor.state.message).toBe(
+    variantB.id,
+  )
+  const keyB = editor.state.doc.nodes[boxB.id].componentKey!
+  const generatedB = originNode(editor.state.doc, instance, keyB).id
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('day')
+  expect(effectiveVariableModesForNode(editor.state.doc, generatedB).theme).toBe('day')
+  expect(editor.state.doc.nodes[generatedB].width).toBe(20)
+  editor.undo()
+  expect(editor.state.doc.nodes[instance].instance!.componentId).toBe(variantA.id)
+  const undone = originNode(editor.state.doc, instance, keyA).id
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('night')
+  expect(editor.state.doc.nodes[undone].width).toBe(80)
+  editor.redo()
+  expect(editor.state.doc.nodes[instance].instance!.componentId).toBe(variantB.id)
+  const redone = originNode(editor.state.doc, instance, keyB).id
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('day')
+  expect(editor.state.doc.nodes[redone].width).toBe(20)
+
+  editor.change('Clear swapped variant mode', (d) =>
+    setNodeVariableMode(d, variantB.id, 'theme'),
+  )
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('night')
+  expect(editor.state.doc.nodes[redone].width).toBe(80)
+  editor.change('Clear set mode uses page over document', (d) =>
+    setNodeVariableMode(d, set.id, 'theme'),
+  )
+  expect(effectiveVariableModesForNode(editor.state.doc, instance).theme).toBe('day')
+  expect(editor.state.doc.nodes[redone].width).toBe(20)
+})
+
+test('component set modes cross intervening sections and stop at component or instance boundaries', () => {
+  const { doc, set, variantA, boxA, instance } = componentSetFixture()
+  set.variableModes = { theme: 'night' }
+  const section = node('section', 10, 10, 200, 100)
+  doc.nodes[section.id] = section
+  section.children = [variantA.id]
+  set.children = [section.id, ...set.children.filter((id) => id !== variantA.id)]
+  expect(effectiveVariableModesForNode(doc, instance).theme).toBe('night')
+  expect(effectiveVariableModesForNode(doc, boxA.id).theme).toBe('night')
+
+  const boundary = node('frame', 0, 0, 100, 100)
+  boundary.component = { variants: {}, properties: {} }
+  doc.nodes[boundary.id] = boundary
+  boundary.children = [variantA.id]
+  section.children = [boundary.id]
+  expect(effectiveVariableModesForNode(doc, instance).theme).toBe('day')
 })
