@@ -188,7 +188,12 @@ fn p3_vector_border_retains_curves_and_independent_alpha() {
     let mut stacked = doc.clone();
     let node = stacked.nodes.get_mut("n").unwrap();
     node.strokes.push(node.strokes[0].clone());
-    assert!(export(&stacked).unwrap_err().contains("gradient stroke"));
+    // Multiple stacked perceptual-gradient borders export successfully; each
+    // stroke keeps its own shaded form (see the pdf_export sibling-stroke test).
+    let stacked_bytes = export(&stacked).unwrap();
+    let stacked_body = String::from_utf8_lossy(&stacked_bytes);
+    assert_eq!(stacked_body.matches(" Do\n").count(), 2);
+    assert_eq!(stacked_body.matches("/SMask").count(), 2);
     doc.nodes.get_mut("n").unwrap().strokes[0].paint.stops[0].color =
         "color(display-p3 1.01 0 0)".into();
     assert!(export(&doc).unwrap_err().contains("HDR"));

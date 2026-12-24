@@ -107,11 +107,12 @@ function linearFillDoc() {
 const FILL_BLEND_ZH = [
   '正常', '正片叠底', '滤色', '叠加', '变暗', '变亮', '颜色减淡', '颜色加深', '强光',
   '柔光', '差值', '排除', '色相', '饱和度', '颜色', '明度', '线性加深', '线性减淡',
+  '线性加深（添加）', '线性减淡（添加）',
 ]
 const FILL_BLEND_EN = [
   'Normal', 'Multiply', 'Screen', 'Overlay', 'Darken', 'Lighten', 'Color dodge', 'Color burn',
   'Hard light', 'Soft light', 'Difference', 'Exclusion', 'Hue', 'Saturation', 'Color',
-  'Luminosity', 'Linear burn', 'Linear dodge',
+  'Luminosity', 'Linear burn', 'Linear dodge', 'Plus darker', 'Plus lighter',
 ]
 
 for (const uiMode of ['sketch', 'figma'] as const) {
@@ -205,7 +206,7 @@ for (const uiMode of ['sketch', 'figma'] as const) {
 for (const uiMode of ['sketch', 'figma'] as const) {
   const issue = uiMode === 'sketch' ? '#3620' : '#3621'
 
-  test(`${issue} ${uiMode}: fill options blend mode is an app listbox with all 18 options, updates state and dismisses without change`, async () => {
+  test(`${issue} ${uiMode}: fill options blend mode is an app listbox with all 20 options, updates state and dismisses without change`, async () => {
     const { doc, rect } = solidFillDoc()
     const ed = mountInspector(doc)
     await renderInspector('zh-CN', uiMode, rect.id)

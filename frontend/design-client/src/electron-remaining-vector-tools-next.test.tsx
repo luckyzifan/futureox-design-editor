@@ -177,7 +177,8 @@ test.each([0, 1])('Figma Cut snaps at a %ipx anchor offset and restores the anch
   const pieces = after.nodes[group.id].children
   expect(pieces).toHaveLength(2)
   expect(editor.state.selection).toEqual(pieces)
-  expect(editor.state.tool).toBe('vector')
+  // Splitting one path into two layers leaves single-layer point edit mode.
+  expect(editor.state.tool).toBe('select')
   expect(editor.state.editingVertex).toBeNull()
   expect(after.nodes[n.id].network?.edges.map(edge => edge.id)).toEqual(['ab'])
   expect(after.nodes[pieces[1]].network?.edges.map(edge => edge.id)).toEqual(['bc'])
@@ -192,14 +193,16 @@ test.each([0, 1])('Figma Cut snaps at a %ipx anchor offset and restores the anch
   await act(async () => editor.undo())
   expect(editor.state.doc).toEqual(before)
   expect(editor.state.selection).toEqual([n.id])
-  expect(editor.state.tool).toBe('vector')
-  expect(editor.state.editingVertex).toBe('b')
-  expect(editor.state.editingVertices).toEqual(['b'])
+  // The split left point edit mode, so undo restores the geometry but not the
+  // closed point-edit session.
+  expect(editor.state.tool).toBe('select')
+  expect(editor.state.editingVertex).toBeNull()
+  expect(editor.state.editingVertices).toEqual([])
   expect(editor.canUndo).toBe(false)
   await act(async () => editor.redo())
   expect(editor.state.doc).toEqual(after)
   expect(editor.state.selection).toEqual(pieces)
-  expect(editor.state.tool).toBe('vector')
+  expect(editor.state.tool).toBe('select')
 })
 test('Figma vector editing routes X to Cut only in context and preserves Escape, undo and clipboard Cut', async () => {
   const n = node('rectangle', 100, 100, 200, 160); n.radii = [12, 12, 12, 12]
@@ -232,8 +235,14 @@ test('Figma vector editing routes X to Cut only in context and preserves Escape,
   expect(editor.state.doc).toEqual(before); expect(editor.canUndo).toBe(false)
   const writeText = vi.fn(async (_text: string) => {})
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
-  await act(async () => { key('x', { code: 'KeyX', metaKey: true }); for (let i = 0; i < 8; i++) await Promise.resolve() })
-  expect(writeText).toHaveBeenCalledTimes(1)
+  // The OS clipboard write now goes through a dynamic `import('./clipboard-export')`
+  // plus the Sketch representation render, so poll instead of a fixed microtask
+  // count; the trailing rounds settle the post-write React updates inside act().
+  await act(async () => {
+    key('x', { code: 'KeyX', metaKey: true })
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1))
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  })
   expect(editor.state.doc.nodes[n.id]).toBeUndefined(); expect(editor.state.tool).toBe('select')
   await act(async () => { key('z', { code: 'KeyZ', metaKey: true }); for (let i = 0; i < 6; i++) await Promise.resolve() })
   expect(editor.state.doc).toEqual(before); expect(editor.canUndo).toBe(false)

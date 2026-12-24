@@ -110,6 +110,8 @@ describe('Plugin UI features (#2168)', () => {
   })
 
   test('PluginPanel renders interactive prompt UI for Sketch UI.getInputFromUser', async () => {
+    // #5422 isolates Sketch plugin bundles to the Sketch layout.
+    interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
     await act(async () => { root.render(<PluginPanel editor={editor} onClose={() => {}} />) })
 
     const manifest = {
@@ -158,6 +160,8 @@ describe('Plugin UI features (#2168)', () => {
   })
 
   test('#4860 Escape cancels an interactive prompt without hanging the plugin and parameter forms can be cancelled', async () => {
+    // #5422 isolates Sketch plugin bundles to the Sketch layout.
+    interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
     await act(async () => { root.render(<PluginPanel editor={editor} onClose={() => {}} />) })
     const manifest = {
       name: 'Sketch Prompt Cancel',
@@ -200,6 +204,15 @@ describe('Plugin UI features (#2168)', () => {
       editorType: ['figma'],
       parameters: [{ name: 'Title', key: 'title', type: 'string', allowNodeIds: false }],
     }
+    // The parameter form belongs to a Figma plugin, so restart the panel in the
+    // Figma layout with a fresh mount instead of switching a live panel session.
+    await act(async () => root.unmount())
+    interfacePreference.set({ locale: 'en', uiMode: 'figma' })
+    const { createRoot } = await import('react-dom/client')
+    const figmaMount = document.createElement('div')
+    document.body.append(figmaMount)
+    root = createRoot(figmaMount)
+    await act(async () => { root.render(<PluginPanel editor={editor} onClose={() => {}} />) })
     await loadZip(pluginZip({
       'manifest.json': JSON.stringify(paramManifest),
       'code.js': 'figma.notify("should not run")',

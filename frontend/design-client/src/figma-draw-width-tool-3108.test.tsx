@@ -190,7 +190,7 @@ test('Command-K lists Width only in Figma Draw and its entry routes to tool widt
 
   await act(async () => canvas().focus())
   await press(canvas(), 'k', { metaKey: true })
-  const input = document.querySelector<HTMLInputElement>('[role="combobox"]')!
+  const input = document.querySelector<HTMLInputElement>('input[role="combobox"]')!
   await setQuery(input, '宽度')
   const option = document.querySelector<HTMLButtonElement>('[data-command="set-tool-width"]')
   expect(option).not.toBeNull()
@@ -201,5 +201,5 @@ test('Command-K lists Width only in Figma Draw and its entry routes to tool widt
   expect(current.state.tool).toBe('width')
   expect(current.authoredDocument).toBe(before)
   expect(current.canUndo).toBe(false)
-  expect(document.querySelector('[role="combobox"]')).toBeNull()
+  expect(document.querySelector('input[role="combobox"]')).toBeNull()
 })

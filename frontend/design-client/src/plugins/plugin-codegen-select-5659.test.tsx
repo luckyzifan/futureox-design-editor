@@ -34,8 +34,12 @@ test('mounted select choices regenerate code, preserve unit choices, and retain 
   const observe=async(code:string)=>vi.waitFor(async()=>{await act(async()=>{await Promise.resolve()});expect(document.querySelector('.plugin-codegen code')?.textContent).toBe(code)},{timeout:6000})
   await observe('PIXEL/compact')
   const selects=[...document.querySelectorAll<HTMLSelectElement>('.plugin-codegen select')]
-  expect(selects).toHaveLength(2);expect(document.querySelector('.plugin-codegen')?.textContent).not.toContain('Excluded HTML option')
-  const format=selects.find(s=>s.parentElement?.textContent?.includes('Format'))!,unit=selects.find(s=>s!==format)!
+  // #5768 adds a language selector next to Format and units when the manifest
+  // declares more than one codegen language.
+  expect(selects).toHaveLength(3);expect(document.querySelector('.plugin-codegen')?.textContent).not.toContain('Excluded HTML option')
+  const language=selects.find(s=>s.parentElement?.textContent?.includes('Code generation language'))!
+  expect([...language.options].map(option=>option.value)).toEqual(['css','html']);expect(language.value).toBe('css')
+  const format=selects.find(s=>s.parentElement?.textContent?.includes('Format'))!,unit=selects.find(s=>s.parentElement?.textContent?.includes('units'))!
   expect(format.value).toBe('compact')
   for(const [select,value,code] of [[format,'pretty','PIXEL/pretty'],[unit,'SCALED','SCALED/pretty'],[format,'compact','SCALED/compact']] as const){
    await act(async()=>{select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}))});await observe(code);expect(select.value).toBe(value)

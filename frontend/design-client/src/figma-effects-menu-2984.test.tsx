@@ -57,13 +57,13 @@ function box(left: number, top: number, width: number, height: number) {
 }
 
 /** Fixed menu geometry for the 1440x940 Linux window. */
-function layout(triggerTop = 600) {
+function layout(triggerTop = 600, viewHeight = 940) {
   const descriptors: [object, string, PropertyDescriptor | undefined][] = []
   const define = (target: object, name: string, descriptor: PropertyDescriptor) => {
     descriptors.push([target, name, Object.getOwnPropertyDescriptor(target, name)])
     Object.defineProperty(target, name, { configurable: true, ...descriptor })
   }
-  define(window, 'innerHeight', { get: () => 940, set: () => {} })
+  define(window, 'innerHeight', { get: () => viewHeight, set: () => {} })
   define(HTMLElement.prototype, 'getBoundingClientRect', {
     value: function (this: HTMLElement) {
       if (this.classList.contains('figma-effects-add-trigger')) return box(1300, triggerTop, 26, 26)
@@ -110,8 +110,7 @@ test('#2984 the effect menu lists 透视 last and still applies an effect', asyn
   expect(menu).not.toBeNull()
   const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
   expect(items.map(item => item.textContent)).toEqual([
-    '投影', '内阴影', '图层模糊', '背景模糊', '玻璃', '噪声', '纹理', '颜色调整',
-    '高斯模糊', '运动模糊', '缩放模糊', '淡化', '3D 变换', '透视',
+    '投影', '内阴影', '图层模糊', '背景模糊', '玻璃', '噪声', '纹理', '3D 变换', '透视',
   ])
   expect(items.at(-1)?.dataset.effectKind).toBe('perspective')
   await act(async () => { items[2].click() })
@@ -144,27 +143,30 @@ test('#4860 the effect menu focuses its first item and navigates with arrows, Ho
 
 test('#2984 a short window ends the menu scroll on the bottom edge of a whole row', async () => {
   await mount()
-  layout(600)
+  // The Figma menu now lists 9 rows (264 px of content), so the 940 px window
+  // would show it whole; this test shrinks the window to 880 px to keep
+  // exercising the whole-row scroll bound.
+  layout(600, 880)
   const trigger = document.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger')!
   await act(async () => { trigger.click() })
   const menu = document.querySelector<HTMLElement>('.figma-effects-menu')!
   expect(menu).not.toBeNull()
   // The 26 px trigger at y=600 ends at 626; the menu opens 8 px below it and
-  // has 298 px of room. The box ends after the 10th whole row (content end
-  // 285) plus its two 1 px borders: 287 px. The menu has no bottom padding, so
-  // the 11th row cannot peek through it.
+  // has 238 px of room in the 880 px window. The box ends after the 8th whole
+  // row (content end 229) plus its two 1 px borders: 231 px. The menu has no
+  // bottom padding, so the 9th row cannot peek through it.
   const maxHeight = Number.parseFloat(menu.style.maxHeight)
   expect(menu.style.top).toBe('634px')
-  expect(maxHeight).toBe(287)
-  expect(maxHeight).toBeLessThan(940 - 634 - 8)
+  expect(maxHeight).toBe(231)
+  expect(maxHeight).toBeLessThan(880 - 634 - 8)
   const contentBottom = maxHeight - BORDER
   const rows = [...menu.children].map(row => ({
     top: (row as HTMLElement).offsetTop + BORDER,
     end: (row as HTMLElement).offsetTop + BORDER + (row as HTMLElement).offsetHeight,
   }))
   expect(rows.some(row => row.top < contentBottom && row.end > contentBottom)).toBe(false)
-  expect(rows.at(9)!.end).toBe(contentBottom)
-  expect(rows.at(10)!.top).toBe(contentBottom)
+  expect(rows.at(7)!.end).toBe(contentBottom)
+  expect(rows.at(8)!.top).toBe(contentBottom)
   expect(menu.scrollHeight).toBeGreaterThan(maxHeight)
 })
 
