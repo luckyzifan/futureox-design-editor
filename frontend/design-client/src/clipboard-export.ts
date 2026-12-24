@@ -147,9 +147,18 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
       ? await abortable(exportRasterBatch(request.document, request.page, [2], target,
         { space: 'srgb', toneMap: 'clip' }, request.signal, 'clipboard-png'), request.signal)
       : undefined
-    const asset = managedPng
+    let asset = managedPng
       ? batch?.[0]
-      : await abortable(exportImage(request.document, request.page, format, format === 'png' ? 2 : 1, undefined, request.signal, target), request.signal)
+      : format === 'svg'
+        ? await abortable(exportImage(request.document, request.page, format, 1, undefined, request.signal, target), request.signal)
+          .catch(async error => {
+            if (request.signal?.aborted) throw error
+            try {
+              const { compatibleSketchSvg } = await import('./export')
+              return compatibleSketchSvg(request.document, request.page, target, 1)
+            } catch { throw error }
+          })
+        : await abortable(exportImage(request.document, request.page, format, format === 'png' ? 2 : 1, undefined, request.signal, target), request.signal)
     if (!request.isCurrent()) throw new Error('复制已取消：文档或选区已变化')
     if (!asset) throw new Error('复制已取消：文档或选区已变化')
     const { blob } = asset
