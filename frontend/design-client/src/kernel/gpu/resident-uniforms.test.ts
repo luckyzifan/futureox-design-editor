@@ -23,7 +23,7 @@ test.each([undefined, '0', 'true', '1'])('sparse uploads are strict opt-in and r
   cache.begin()
   cache.set(511, values)
   cache.set(0, values)
-  expect(cache.upload(write)).toBe(flag === '1' ? 512 : 512 * 256)
+  expect(cache.upload(write)).toBe(flag === '1' ? 2 * 48 : 511 * 256 + 48)
   expect(write).toHaveBeenCalledTimes(flag === '1' ? 2 : 1)
   expect(new Uint32Array(device.buffer)).toEqual(new Uint32Array(cache.data.buffer))
   cache.begin()
@@ -44,7 +44,7 @@ test('partial failure forces complete repair and fragmented writes collapse befo
   expect(cache.upload(write)).toBe(cache.data.byteLength)
   cache.begin()
   for (let i = 1; i < 10; i++) cache.set(i * 32, values)
-  expect(cache.upload(write)).toBe(257 * 256)
+  expect(cache.upload(write)).toBe(256 * 256 + 48)
   expect(write).toHaveBeenCalledTimes(2)
 })
 

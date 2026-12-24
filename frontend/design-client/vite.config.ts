@@ -41,17 +41,28 @@ function pruneSmallModulePreloads(maxSmallBytes = 96 * 1024, maxLinks = 8) {
       const sizes = new Map<string, number>()
       for (const item of Object.values(bundle)) {
         if (item?.type === 'chunk' && typeof item.code === 'string' && typeof item.fileName === 'string')
-          sizes.set(item.fileName, item.code.length)
+          sizes.set(item.fileName, Buffer.byteLength(item.code))
       }
       for (const item of Object.values(bundle)) {
         if (item?.type !== 'asset' || typeof item.fileName !== 'string' || !item.fileName.endsWith('.html') || typeof item.source !== 'string') continue
         // Keep Home's largest shared chunks within the startup link budget.
         const size = (file: string) => sizes.get(file) ?? sizes.get(`assets/${file}`) ?? 0
+        // Cycles in the shared editor graph can put the entry back into its
+        // own preload list. Its module script already starts that request.
+        const entries = new Set([...item.source.matchAll(/<script\b[^>]*\bsrc="\.?\/?(?:assets\/)?([^"]+\.js)"/g)]
+          .map(match => match[1]))
         const tags = /[ \t]*<link rel="modulepreload"[^>]*href="\.?\/?(?:assets\/)?([^"]+\.js)"[^>]*>\r?\n?/g
         const links = [...item.source.matchAll(tags)].map(match => match[1])
-          .filter(file => size(file) >= maxSmallBytes)
+          .filter(file => !entries.has(file) && size(file) >= maxSmallBytes)
           .sort((a, b) => size(b) - size(a))
-        const keep = new Set(links.slice(0, maxLinks))
+        let bytes = [...entries].reduce((total, entry) => total + size(entry), 0)
+        const keep = new Set<string>()
+        for (const file of links) {
+          if (keep.size >= maxLinks) break
+          if (keep.has(file) || bytes + size(file) >= 4 * 1024 * 1024) continue
+          keep.add(file)
+          bytes += size(file)
+        }
         item.source = item.source.replace(tags, (tag: string, file: string) => keep.has(file) ? tag : '')
       }
     },

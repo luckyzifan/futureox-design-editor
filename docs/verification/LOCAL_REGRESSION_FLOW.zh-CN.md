@@ -4,12 +4,21 @@
 
 ```bash
 node scripts/run-regression-suite.mjs --tier=fast
+node scripts/run-regression-suite.mjs --tier=fast --concurrency=1
 node scripts/run-regression-suite.mjs --list
 ```
 
-快跑使用 Node、Bun 和已安装的前端 JS 依赖，覆盖 AGENTS.md 四组规定检查、渲染策略、Electron 宿主、MCP 和验收入口本身。无需 Rust、生成的 WASM、Electron 构建或下载目录内的样本。两组快跑阶段各有 25 秒上限。GitHub 的仓库契约工作流也执行入口和比较器测试。
+快跑使用 Node、Bun 和已安装的前端 JS 依赖，覆盖 AGENTS.md 四组规定检查、渲染策略、Electron 宿主、MCP 和验收入口本身。无需 Rust、生成的 WASM、Electron 构建或下载目录内的样本。静态检查阶段上限 40 秒，桌面宿主与 MCP 阶段上限 25 秒。GitHub 的仓库契约工作流也执行入口和比较器测试。
 
 用 `--stage=client-domain-vitest` 跑现成 WASM 的布局、裁切、局部瓦片、画布交接、创建和 FIG 协议用例。`--tier=standard` 加入已构建的 Electron 产品回归。`--tier=full` 继续跑 Sketch 互操作和 Figma 标尺校准。只有显式选择 `--stage=rust-kernel-and-interop` 才运行有编译环节的 Cargo 测试，阶段上限五分钟。
+
+## 控制并发与保留失败证据
+
+快跑、标准和完整回归在可并行阶段默认同时运行至多两个命令。`--concurrency=1` 适合内存紧张或其他编译任务占用 CPU 时使用。可手动选 1 至 8，或用 `auto` 自动选择至多 4。排队时间也计入阶段原有时限。直接调用 Node 测试或 Vitest 时，每个命令至多两个工作进程，串行模式减为一个。包脚本仍可能自行启动子进程。
+
+并行命令的 stdout 和 stderr 各保留最后 512 KiB，超过上限时注明省略字节数。结果按命令声明顺序输出。启动异常以及超时后退出码为零都会判为失败，后续阶段标记为 `NOT_RUN`。`--json-out` 需要绝对路径，记录所选并发、首次失败的命令和退出码。
+
+需要按平台检查时，用 `node scripts/run-acceptance.mjs --dry-run --stages=contracts,platform-matrix` 查看计划。当前两阶段有四项完全相同的检查，只有同一次运行中成功的结果才会复用，详见[标准验收说明](../testing/STANDARD_ACCEPTANCE_FLOW.md)。
 
 ## 准备与复用
 

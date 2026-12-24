@@ -7,6 +7,7 @@
 // tracks every active child for signal teardown, and verifies zero leaked scratch dirs.
 
 import { isMainScript } from './lib/invoked.mjs'
+import { limitTestWorkers, runSuiteLanes } from './lib/test-lanes.mjs'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { lstat, mkdir, writeFile } from 'node:fs/promises'
@@ -62,6 +63,7 @@ export function buildPlatformMatrix({
     throw new Error(`Unsupported target platform: ${platform}. Expected one of ${SUPPORTED_PLATFORMS.join(', ')}`)
   }
   const backendSet = new Set(backends)
+  if (!backendSet.size) throw new Error('At least one backend is required')
   for (const backend of backendSet) {
     if (!SUPPORTED_BACKENDS.includes(backend)) {
       throw new Error(`Unsupported backend: ${backend}. Expected subset of ${SUPPORTED_BACKENDS.join(', ')}`)
@@ -384,20 +386,6 @@ async function runSuiteIsolated(suite, activeChildren, activeScratches) {
   }
 }
 
-async function runWithConcurrency(items, concurrency, worker) {
-  const results = new Array(items.length)
-  let nextIndex = 0
-  const lanes = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (true) {
-      const idx = nextIndex++
-      if (idx >= items.length) return
-      results[idx] = await worker(items[idx], idx)
-    }
-  })
-  await Promise.all(lanes)
-  return results
-}
-
 async function main() {
   const args = process.argv.slice(2)
   const flag = name => {
@@ -409,7 +397,7 @@ async function main() {
   const includeCargo = args.includes('--cargo')
   const targetPlatform = flag('platform') || process.platform
   const backendsRaw = flag('backends')
-  const backends = backendsRaw ? backendsRaw.split(',').filter(Boolean) : [...SUPPORTED_BACKENDS]
+  const backends = backendsRaw === undefined ? [...SUPPORTED_BACKENDS] : backendsRaw.split(',')
   const concurrency = parseConcurrency(flag('concurrency'), 1)
   const reportPath = flag('report')
 
@@ -418,6 +406,7 @@ async function main() {
   }
 
   const plan = buildPlatformMatrix({ platform: targetPlatform, backends, includeCargo })
+  for (const suite of plan.suites) suite.args = limitTestWorkers(suite.command, suite.args, concurrency)
   if (dryRun) {
     console.log(JSON.stringify({ ...plan, concurrency }, null, 2))
     return
@@ -439,29 +428,16 @@ async function main() {
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
 
-  let vitestTail = Promise.resolve()
-  const runSerializedVitest = (fn) => {
-    const next = vitestTail.then(fn, fn)
-    vitestTail = next.then(() => undefined, () => undefined)
-    return next
-  }
-
   const startedAt = performance.now()
   let rawResults
   try {
-    rawResults = await runWithConcurrency(plan.suites, concurrency, async (suite) => {
-      const exec = async () => {
-        console.log(`\n[matrix:${plan.platform}/${suite.backend}] Running ${suite.id}...`)
-        const res = await runSuiteIsolated(suite, activeChildren, activeScratches)
-        if (!res.ok) {
-          console.error(`[matrix:${plan.platform}] FAILED ${suite.id} (exit=${res.exitCode}, timedOut=${res.timedOut})`)
-        }
-        return res
+    rawResults = await runSuiteLanes(plan.suites, concurrency, async suite => {
+      console.log(`\n[matrix:${plan.platform}/${suite.backend}] Running ${suite.id}...`)
+      const res = await runSuiteIsolated(suite, activeChildren, activeScratches)
+      if (!res.ok) {
+        console.error(`[matrix:${plan.platform}] FAILED ${suite.id} (exit=${res.exitCode}, timedOut=${res.timedOut})`)
       }
-      // Vitest processes in the same package share node_modules/.vite/vitest (fsModuleCache)
-      // and already parallelize files internally; serialize sibling Vitest launches while keeping
-      // Node/MCP/Desktop/Cargo suites fully concurrent.
-      return suite.args.includes('vitest') ? runSerializedVitest(exec) : exec()
+      return res
     })
   } finally {
     process.removeListener('SIGINT', onSignal)

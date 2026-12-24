@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { REGRESSION_STAGES, runRegressionSuite } from './run-regression-suite.mjs'
-import { runBoundedCommand } from './lib/bounded-command.mjs'
+import { OUTPUT_LIMIT_BYTES, runBoundedCommand } from './lib/bounded-command.mjs'
 
 function makeBufferStream() {
   let text = ''
@@ -285,4 +285,71 @@ test('a hanging test child exits with the deadline status', async () => {
   assert.equal(result.status, 124)
   assert.equal(result.timedOut, true)
   assert.ok(performance.now() - started < 6000)
+})
+
+test('regression limits parallel commands, keeps every command and rejects invalid budgets or empty plans', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-reg-lanes-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const commands = Array.from({ length: 5 }, (_, i) => ({ cmd: String(i), args: [], cwd: '.' }))
+  const stage = { id: 'bounded', boundary: 'example', tiers: ['fast'], commands, parallel: true }
+  const options = { root, stages: [stage], guardedFixtures: [], stdout: makeBufferStream(), stderr: makeBufferStream() }
+  for (const [args, expected] of [[[], 2], [['--concurrency=1'], 1], [['--concurrency=3'], 3]]) {
+    let active = 0, peak = 0
+    const seen = []
+    assert.equal(await runRegressionSuite(args, {
+      ...options,
+      spawnImpl: async cmd => {
+        seen.push(cmd)
+        peak = Math.max(peak, ++active)
+        await new Promise(resolve => setImmediate(resolve))
+        active--
+        return { status: 0 }
+      },
+    }), 0)
+    assert.equal(peak, expected)
+    assert.deepEqual(seen, ['0', '1', '2', '3', '4'])
+  }
+  for (const raw of ['0', '9', '', '2.5']) {
+    assert.equal(await runRegressionSuite([`--concurrency=${raw}`], options), 2)
+  }
+  assert.equal(await runRegressionSuite([], { ...options, stages: [] }), 2)
+  assert.equal(await runRegressionSuite([], { ...options, stages: [{ ...stage, commands: [] }] }), 2)
+})
+
+test('regression records a thrown launcher or a timed-out zero exit as a failed command', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-reg-errors-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const jsonOut = path.join(root, 'status.json')
+  for (const parallel of [true, false]) {
+    for (const [spawnImpl, reason, code] of [
+      [() => { throw new Error('launcher rejected') }, 'runner_error', 1],
+      [() => ({ status: 0, timedOut: true }), 'stage_deadline_exceeded', 124],
+    ]) {
+      const result = await runRegressionSuite([`--json-out=${jsonOut}`], {
+        root, guardedFixtures: [], stdout: makeBufferStream(), stderr: makeBufferStream(), spawnImpl,
+        stages: SAMPLE_STAGES.map(stage => ({ ...stage, parallel, prerequisites: [], tiers: ['fast'] })),
+      })
+      assert.equal(result, code)
+      const summary = JSON.parse(await readFile(jsonOut, 'utf8'))
+      assert.equal(summary.overallStatus, 'FAILED')
+      assert.equal(summary.stages[0].reason, reason)
+      assert.equal(summary.stages[1].status, 'NOT_RUN')
+    }
+  }
+})
+
+test('noisy command output retains bounded tails and a nonzero exit', async () => {
+  const result = await runBoundedCommand(process.execPath, ['-e', [
+    `process.stdout.write('A'.repeat(${OUTPUT_LIMIT_BYTES} + 17))`,
+    `process.stderr.write('B'.repeat(${OUTPUT_LIMIT_BYTES} * 2))`,
+    "process.stdout.write('EOF')", "process.stderr.write('END')", 'process.exitCode = 19',
+  ].join(';')], { timeoutMs: 5000, captureOutput: true })
+  assert.equal(result.status, 19)
+  for (const [key, letter, count, suffix] of [
+    ['stdout', 'A', 20, 'EOF'], ['stderr', 'B', OUTPUT_LIMIT_BYTES + 3, 'END'],
+  ]) {
+    const expected = `[runner: omitted ${count} earlier bytes]\n${letter.repeat(OUTPUT_LIMIT_BYTES - 3)}${suffix}`
+    assert.equal(result[key].length, expected.length)
+    assert.ok(result[key] === expected)
+  }
 })

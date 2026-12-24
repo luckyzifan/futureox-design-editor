@@ -154,9 +154,12 @@ The Windows product is verified on x64 only:
   `build-manifest.json`; the package, release record, and installer then name
   `win32-arm64`. Staged Windows binaries are PE-checked against the target
   architecture, so a stale x64 binary cannot be labelled arm64.
-- **i686 (32-bit Windows)** — unsupported. `design-kernel` fails at compile time
-  with `compile_error!`, and no release, installer, or inventory records an x86
-  Windows artifact.
+- **i686 (32-bit Windows)** — native components only. Install the MSVC x86
+  tools and `rustup target add i686-pc-windows-msvc`, then build with
+  `--target i686-pc-windows-msvc` and a separate `--out-dir=...`. The kernel
+  uses serde JSON on this target. The [optional C and C# pixel library](../../design-studio/crates/design-native-accel/windows/README.md)
+  also supports Win32. [Electron 44 dropped Windows ia32 binaries](https://www.electronjs.org/docs/latest/breaking-changes/).
+  There is no x86 desktop installer or bundled x86 FFmpeg.
 
 Motion video export needs the vendored FFmpeg, which exists only for win32-x64,
 so an arm64 or x86 sidecar has no video export; the build prints that and

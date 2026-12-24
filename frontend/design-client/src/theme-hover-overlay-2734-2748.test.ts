@@ -135,7 +135,8 @@ test('#2741 inspector micro-layout and control hit targets', () => {
   expect(css.styles).toContain('.property-variable-field > button[aria-expanded]::before { content: "◈";')
   expect(css.styles).toContain('.property-variable-slot > .variable-picker {')
   expect(css.styles).toContain('.constraint-box:not(.sketch-constraint-box) .constraint-edge::before')
-  expect(source.sketchStyle).toContain('}, [n.id])')
+  // Selection persistence is exercised in sketch-ui-interactions-6065.test.tsx.
+  expect(source.sketchStyle).toContain("onToggle={() => toggleSection('shadows')}")
   expect(source.sketchStyle).toContain('sliderResetValue={1}')
   expect(css.figma).toContain('left: 2px;')
 })

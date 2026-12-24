@@ -3,6 +3,7 @@
 import { lstat, mkdir, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { nativeArtifactHashes, onlyRendererChanged } from './build-native-reuse.mjs'
 import { hashFiles } from '../../../scripts/fastscan.mjs'
 import { RENDERER_DOCUMENTS } from './package-source.mjs'
 import { expectedNativeInstallPaths } from './release-package-resources.mjs'
@@ -147,8 +148,8 @@ export function buildTarget(args, env = process.env) {
   if (triple === UNIVERSAL_DARWIN_TARGET) {
     throw Error(`${triple} is a packaging target; build the x86_64 and aarch64 macOS targets separately`)
   }
-  if (/^i686-/.test(triple)) {
-    throw Error(`Unsupported 32-bit desktop target ${triple}; i686 is not supported (build x86_64 or aarch64)`)
+  if (/^i686-/.test(triple) && triple !== 'i686-pc-windows-msvc') {
+    throw Error(`Unsupported 32-bit desktop target ${triple}; only the explicit Windows MSVC i686 target has a supported 32-bit ABI`)
   }
   return triple
 }
@@ -171,10 +172,10 @@ export function targetDetails(triple, hostPlatform = process.platform, hostArch 
   }
   const platform = /-windows-/.test(triple) ? 'win32' : /-apple-darwin$/.test(triple) ? 'darwin' : /-linux-/.test(triple) ? 'linux' : null
   if (!platform) throw Error(`Unsupported Rust target platform: ${triple}`)
-  if (/^i686-/.test(triple)) {
-    throw Error(`Unsupported Rust target architecture: ${triple} (32-bit i686 desktop targets are not supported)`)
+  if (/^i686-/.test(triple) && triple !== 'i686-pc-windows-msvc') {
+    throw Error(`Unsupported Rust target architecture: ${triple} (unsupported i686 ABI)`)
   }
-  const arch = /^x86_64-/.test(triple) ? 'x64' : /^aarch64-/.test(triple) ? 'arm64' : null
+  const arch = /^x86_64-/.test(triple) ? 'x64' : /^aarch64-/.test(triple) ? 'arm64' : triple === 'i686-pc-windows-msvc' ? 'x86' : null
   if (!arch) throw Error(`Unsupported Rust target architecture: ${triple}`)
   return { platform, arch, windows: platform === 'win32' }
 }
@@ -189,12 +190,12 @@ const DEFAULT_RUST_TARGETS = {
 }
 
 export const DESKTOP_TARGET_PLATFORMS = Object.freeze(['linux', 'darwin', 'win32'])
-export const DESKTOP_TARGET_ARCHES = Object.freeze(['x64', 'arm64', 'universal'])
+export const DESKTOP_TARGET_ARCHES = Object.freeze(['x64', 'arm64', 'x86', 'universal'])
 
-/** Electron packager names Node's x86 architecture "ia32"; 32-bit is unsupported. */
+/** Electron packager names Node's x86 architecture "ia32". */
 export function desktopElectronArch(arch) {
   if (!DESKTOP_TARGET_ARCHES.includes(arch)) throw Error(`Unsupported desktop architecture: ${arch}`)
-  return arch
+  return arch === 'x86' ? 'ia32' : arch
 }
 
 /**
@@ -205,7 +206,8 @@ export function desktopElectronArch(arch) {
 export function validateDesktopTarget(manifest, { expectedPlatform, expectedArch } = {}) {
   if (!manifest || typeof manifest !== 'object' ||
       !DESKTOP_TARGET_PLATFORMS.includes(manifest.platform) ||
-      !DESKTOP_TARGET_ARCHES.includes(manifest.arch)) {
+      !DESKTOP_TARGET_ARCHES.includes(manifest.arch) ||
+      (manifest.arch === 'x86' && (manifest.platform !== 'win32' || manifest.target !== 'i686-pc-windows-msvc'))) {
     throw new Error('Unsupported desktop build platform or architecture')
   }
   if (expectedPlatform !== undefined && manifest.platform !== expectedPlatform) {
@@ -391,7 +393,7 @@ export function desktopRuntimeFiles(platform = process.platform) {
 
 export const PROFILING_SIDECAR_MARKER = '.profiling-sidecars'
 
-export async function assertCurrentDesktopBuild(
+async function inspectDesktopBuild(
   desktop,
   {
     core = path.resolve(desktop, '../..'),
@@ -406,6 +408,7 @@ export async function assertCurrentDesktopBuild(
     expectedInputs,
     allowProfilingSidecars = false,
   } = {},
+  nativeContext,
 ) {
   const reject = reason => { throw new Error(`${reason} in ${output}. Rebuild the desktop app first.`) }
   const directories = new Set()
@@ -457,14 +460,28 @@ export async function assertCurrentDesktopBuild(
   for (const file of desktopRuntimeFiles(manifest.platform)) await check(file)
   if (!isDeepStrictEqual(manifest.hostBundles, await hostBundleHashes(output))) reject('Desktop host bundle hash mismatch')
   const inputs = expectedInputs ?? await buildInputs(core)
-  if (!isDeepStrictEqual(manifest.sources, inputs)) reject('Desktop build is stale relative to source')
+  const sameSources = isDeepStrictEqual(manifest.sources, inputs)
+  // An ordinary launch, package preflight or explicit target cannot opt into
+  // a partial rebuild. The build runner supplies a context only for --fast.
+  if (nativeContext && expectedProfile === 'desktop-dev' && expectedTarget === null &&
+      !allowProfilingSidecars && (sameSources || onlyRendererChanged(manifest.sources, inputs))) {
+    if (manifest.nativeReuse?.context !== nativeContext) reject('Desktop native build context changed')
+    if (!isDeepStrictEqual(manifest.nativeReuse.files, nativeArtifactHashes(output, manifest.platform)))
+      reject('Desktop native artifact hash mismatch')
+    if (!sameSources) return { current: false, reason: 'Renderer sources changed', nativeReuse: manifest.nativeReuse }
+  }
+  if (!sameSources) reject('Desktop build is stale relative to source')
+  return { current: true, manifest }
+}
+
+export async function assertCurrentDesktopBuild(desktop, options = {}) {
+  const { manifest } = await inspectDesktopBuild(desktop, options)
   return manifest
 }
 
-export async function isCurrentDesktopBuild(desktop, options = {}) {
+export async function isCurrentDesktopBuild(desktop, options = {}, nativeContext) {
   try {
-    const manifest = await assertCurrentDesktopBuild(desktop, options)
-    return { current: true, manifest }
+    return await inspectDesktopBuild(desktop, options, nativeContext)
   } catch (error) {
     return { current: false, reason: error instanceof Error ? error.message : String(error) }
   }

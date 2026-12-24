@@ -42,6 +42,51 @@ test('CPU previews sample the same world origin and keep a separate exact-densit
   expect(await sampleCpuTile(frame,reject,()=>true,true)).toMatchObject({divisor:0,bytes:new Uint8Array(0)})
 })
 
+test('bounded CPU preview splits preserve the fractional camera and odd edge pixels', async () => {
+  const frame = { pageId: 'p', width: 515, height: 293, view: { x: -14.75, y: 3.125, zoom: 1.5 } }
+  const calls: number[][] = []
+  const result = await sampleCpuTile(frame, async part => {
+    if (part === frame) throw Error('Compositing memory budget exceeded')
+    const x = frame.view.x - part.view.x, y = frame.view.y - part.view.y
+    expect(part.view.zoom).toBe(frame.view.zoom)
+    calls.push([x, y, part.width, part.height])
+    const data = new Uint8Array(part.width * part.height * 4)
+    for (let row = 0; row < part.height; ++row)
+      for (let col = 0; col < part.width; ++col)
+        data.set([x + col, y + row, 33, 255], 4 * (row * part.width + col))
+    return data
+  }, () => true, true)
+  expect(calls).toEqual([[0, 0, 258, 147], [258, 0, 257, 147], [0, 147, 258, 146], [258, 147, 257, 146]])
+  expect(result.divisor).toBe(1)
+  const reference = Uint8Array.from({ length: frame.width * frame.height * 4 },
+    (_, i) => [(i >> 2) % frame.width, Math.floor((i >> 2) / frame.width), 33, 255][i % 4])
+  expect(result.bytes.every((value, index) => value === reference[index])).toBe(true)
+  expect(result.bytes.length).toBe(reference.length)
+})
+
+test('partial previews are never published on cancellation, malformed input or further pressure', async () => {
+  const frame = { pageId: 'p', width: 512, height: 128, view: { x: 0, y: 0, zoom: 1 } }
+  for (const mode of ['cancel', 'short', 'pressure', 'exact']) {
+    let count = 0
+    const run = sampleCpuTile(frame, async p => {
+      count++
+      if (count === 1 || count === 3 && mode === 'pressure') throw Error('Frame compositing work budget exceeded')
+      return new Uint8Array(count === 3 && mode === 'short' ? 5 : p.width * p.height * 4).fill(count)
+    }, () => mode !== 'cancel' || count < 3, mode !== 'exact')
+    if (mode === 'pressure') {
+      const result = await run
+      expect(result.divisor).toBe(2)
+      expect(result.bytes.every(v => v === 4)).toBe(true)
+    } else if (mode === 'exact') {
+      await expect(run).rejects.toThrow(/budget/)
+      expect(count).toBe(1)
+    } else {
+      await expect(run).rejects.toThrow(mode === 'cancel' ? /cancel/i : /byte count/)
+      expect(count).toBe(3)
+    }
+  }
+})
+
 test('pasteboard coverage is a field, not an unpainted white or gray clear', () => {
   const rgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
   for (const hex of PASTEBOARD_COVERAGE) {

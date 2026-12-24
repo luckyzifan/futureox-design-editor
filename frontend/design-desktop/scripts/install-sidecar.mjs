@@ -109,7 +109,7 @@ export function assertBinaryTargetBuffer(header, { platform, arch, label = 'nati
   const expectedFormat = TARGET_FORMATS[platform]
   if (!expectedFormat) throw new Error(`Unsupported target platform: ${platform}`)
   const required = arch === 'universal' ? ['x64', 'arm64'] : [arch]
-  if (arch !== 'universal' && !['x64', 'arm64'].includes(arch)) throw new Error(`Unsupported target architecture: ${arch}`)
+  if (arch !== 'universal' && !(arch === 'x86' && platform === 'win32') && !['x64', 'arm64'].includes(arch)) throw new Error(`Unsupported target architecture: ${arch}`)
   if (arch === 'universal' && platform !== 'darwin') throw new Error(`Universal binaries are supported only on darwin, not ${platform}`)
   const { format, architectures } = binaryArchitectures(header)
   if (format !== expectedFormat) {

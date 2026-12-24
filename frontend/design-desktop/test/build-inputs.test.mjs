@@ -313,12 +313,15 @@ test('static DXC is an exact target-gated trusted build opt-in recorded in nativ
   assert.match(buildScript, /staticDxc:\s*staticDxcBuildRequested\(process\.env,\s*triple\)/)
 })
 
-test('32-bit i686 desktop targets are rejected before Cargo, while universal macOS packaging stays scoped to darwin', () => {
-  for (const triple of ['i686-pc-windows-msvc', 'i686-unknown-linux-gnu', 'i686-apple-darwin']) {
+test('only explicit Windows MSVC accepts i686, while universal macOS packaging stays scoped to darwin', () => {
+  for (const triple of ['i686-pc-windows-gnu', 'i686-unknown-linux-gnu', 'i686-apple-darwin']) {
     assert.throws(() => targetDetails(triple), /32-bit|i686/)
   }
   assert.throws(() => targetDetails(null, 'linux', 'ia32'), /32-bit|i686/)
-  assert.throws(() => desktopElectronArch('x86'), /Unsupported desktop architecture/)
+  assert.equal(desktopElectronArch('x86'), 'ia32')
+  const target = 'i686-pc-windows-msvc'
+  assert.deepEqual(targetDetails(target), { platform: 'win32', arch: 'x86', windows: true })
+  assert.deepEqual(validateDesktopTarget({ platform: 'win32', arch: 'x86', target }), { platform: 'win32', arch: 'x86' })
   assert.throws(() => desktopElectronArch('ia32'), /Unsupported desktop architecture/)
   assert.equal(desktopElectronArch('x64'), 'x64')
   assert.equal(desktopElectronArch('arm64'), 'arm64')

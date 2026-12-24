@@ -1115,7 +1115,7 @@ export class ResidentPresenter {
       const backing = this.nativePanBacking(frame)
       if (backing) {
         try {
-          this.drawAvailable(backing, false, frame)
+          this.drawAvailable(backing.frame, false, frame, backing.plan)
           return
         } catch (error) {
           if (!isDisplayBudgetError(error)) throw error
@@ -1134,7 +1134,7 @@ export class ResidentPresenter {
   /** An immutable pan image can include pixels already owned by whole
    * native tiles outside the viewport. Every surviving fragment must address
    * the same texel lattice, and the existing display ledger admits the image. */
-  private nativePanBacking(frame: ResidentFrame): ResidentFrame | undefined {
+  private nativePanBacking(frame: ResidentFrame) {
     if (import.meta.env.VITE_DESIGN_NATIVE_PAN_BACKING === '0' || !this.atomic || !frame.panGesture ||
       !(Number.isFinite(frame.dpr) && frame.dpr >= 1 && frame.dpr <= 4) || frame.interaction || frame.allowEmpty || frame.linearBlend ||
       (frame.overlay?.pixelGrid && frame.view.zoom >= 4) || frame.overlay?.measurements?.length ||
@@ -1172,10 +1172,10 @@ export class ResidentPresenter {
         boxes.push(raster)
       }
       if (eligible && witness && physicalPixelCoverage(boxes, w, h))
-        return { ...frame, view, width, height, panBacking: true, terminalQuality: undefined }
+        return { frame: { ...frame, items: active, view, width, height, panBacking: true as const, terminalQuality: undefined }, plan: rows }
     }
   }
-  private drawAvailable(frame:ResidentFrame, captureOnly = false, requestFrame = frame) {
+  private drawAvailable(frame:ResidentFrame, captureOnly = false, requestFrame = frame, panPlan?: ReturnType<typeof compositeDrawPlan>) {
     const { view, width, height, dpr } = frame,
       w = Math.max(1, Math.ceil(width * dpr)),
       h = Math.max(1, Math.ceil(height * dpr))
@@ -1192,9 +1192,12 @@ export class ResidentPresenter {
     const rows: DisplayRow[] = []
     // A nonresident tile cannot occlude a valid lower-density source. Filter
     // before planning, not after covered rectangles have removed that source.
-    const available = frame.items.filter(item => this.textures.has(item.tile.gpuTile))
+    // The synchronous pan proof just checked every active texture. Consume
+    // its exact ordered fragments once, never across a frame or an ACK.
+    const available = panPlan ? frame.items : frame.items.filter(item => this.textures.has(item.tile.gpuTile))
+    const plan = panPlan ?? compositeDrawPlan(available as CompositeItem[], view, width, height)
     // The axis-aligned plan can hide a source the affine preview still needs.
-    const missing = strictSharpDiagnostics && !frame.affinePreview ? [...new Set(compositeDrawPlan(frame.items as CompositeItem[], view, width, height)
+    const missing = panPlan ? [] : strictSharpDiagnostics && !frame.affinePreview ? [...new Set(compositeDrawPlan(frame.items as CompositeItem[], view, width, height)
       .filter(planned => !this.textures.has((planned.item as ResidentItem).tile.gpuTile) &&
         compositeRasterQuad(planned.placement, planned.clip, width, height, dpr))
       .map(planned => (planned.item as ResidentItem).tile.gpuTile))] :
@@ -1202,7 +1205,7 @@ export class ResidentPresenter {
     if (missing.length) this.report({ missingGpuTiles: missing })
     let undersampled = false
     const targetDensity = view.zoom * dpr
-    for (const planned of compositeDrawPlan(available as CompositeItem[], view, width, height)) {
+    for (const planned of plan) {
       const item = planned.item as ResidentItem
       const { tile, active } = item,
         entry = this.textures.get(tile.gpuTile)

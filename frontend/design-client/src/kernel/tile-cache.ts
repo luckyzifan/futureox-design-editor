@@ -68,7 +68,7 @@ export function calculateDynamicDensity(
   requestedDensity: number,
   viewport: { width: number; height: number },
   maxTiles = 256,
-  tileSize = 512,
+  tileSize = TILE_SIDE,
 ): number {
   if (!Number.isFinite(requestedDensity) || requestedDensity <= 0) return requestedDensity
 
@@ -77,16 +77,18 @@ export function calculateDynamicDensity(
   const rows = Math.ceil(viewport.height * requestedDensity / tileSize)
   const required = columns * rows
 
+  if (!Number.isSafeInteger(maxTiles) || maxTiles < 1 || !Number.isFinite(tileSize) || tileSize <= 0 ||
+      !Number.isFinite(required)) throw new Error('Invalid display tile budget')
   if (required <= maxTiles) return requestedDensity  // Budget sufficient
 
   const ratio = required / maxTiles
   const log4Factor = Math.ceil(Math.log2(ratio) / 2)
   let density = requestedDensity / (2 ** log4Factor)
 
-  // Still exceeds budget? Apply additional 2x downsample
-  const recheck = Math.ceil(viewport.width * density / tileSize) *
-                  Math.ceil(viewport.height * density / tileSize)
-  if (recheck > maxTiles) density /= 2
+  // A strip one tile tall only halves its cost at each level. The area
+  // estimate above can still overshoot by many levels on ultrawide views.
+  while (Math.ceil(viewport.width * density / tileSize) *
+         Math.ceil(viewport.height * density / tileSize) > maxTiles) density /= 2
 
   return density
 }
@@ -110,12 +112,19 @@ export function exactBucketScale(scale: number): number {
 }
 export function sortTilesByDistance<T>(tiles: readonly T[], distance: (tile: T) => number): T[] {
   const count = tiles.length
+  if (count === 0) return []
+  if (count === 1) { distance(tiles[0]); return [tiles[0]] }
   const distances = new Float64Array(count)
-  const order = new Array<number>(count)
+  let ordered = true
   for (let index = 0; index < count; index++) {
-    distances[index] = distance(tiles[index])
-    order[index] = index
+    const value = distance(tiles[index])
+    if (ordered && index && !(value >= distances[index - 1])) ordered = false
+    distances[index] = value
   }
+  // Preserve the planner's stable ties and never alias its mutable queue.
+  if (ordered) return tiles.slice()
+  const order = new Array<number>(count)
+  for (let index = 0; index < count; index++) order[index] = index
   order.sort((a, b) => distances[a] - distances[b] || a - b)
   const sorted = new Array<T>(count)
   for (let index = 0; index < count; index++) sorted[index] = tiles[order[index]]

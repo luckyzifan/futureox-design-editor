@@ -1,6 +1,18 @@
 import { expect, test } from 'vitest'
-import { budgetTileLimit, displayTileBudget, MAX_DISPLAY_TILE_BYTES, devicePixelPhase, planTiles, sortTilesByDistance, tileLevel, TileCache, tilesCoverBounds } from './tile-cache'
+import { budgetTileLimit, calculateDynamicDensity, displayTileBudget, MAX_DISPLAY_TILE_BYTES, devicePixelPhase, planTiles, sortTilesByDistance, tileLevel, TileCache, tilesCoverBounds } from './tile-cache'
 import { planTilesAligned } from './tile-plan-aligned'
+
+test('asymmetric strips respect the host tile count even after rounding to full tiles', () => {
+  for (const [width, height] of [[1, 16385], [16385, 1], [8193, 257], [513, 8193]]) {
+    for (const side of [128, 256, 512]) {
+      const density = calculateDynamicDensity(1.5, { width, height }, 4, side)
+      expect(density).toBeGreaterThan(0)
+      expect(Math.ceil(width * density / side) * Math.ceil(height * density / side)).toBeLessThanOrEqual(4)
+    }
+  }
+  expect(calculateDynamicDensity(1.5, { width: 512, height: 512 }, 4)).toBe(1.5)
+  expect(() => calculateDynamicDensity(1, { width: 512, height: 512 }, 0)).toThrow(/budget/)
+})
 
 test('panning shares world tiles, including negative coordinates and gutters', () => {
   const a = planTiles({ x: -120, y: -80, width: 600, height: 400 }, 2)
@@ -86,4 +98,18 @@ test('distance ordering computes once per tile and preserves original ties', () 
   expect(sorted.map(tile => tile.id)).toEqual(['near-a', 'near-b', 'middle', 'far'])
   expect(sortTilesByDistance(tiles, () => 1)).toEqual(tiles)
   expect(sorted).not.toBe(tiles)
+})
+
+test('distance scheduling keeps sorted queues independent and visits every ticket once', () => {
+  for (const values of [[], [1], [1, 1, 2], [3, 2, 1], [NaN, -1, 2], [-Infinity, 0, Infinity]]) {
+    const tickets = values.map((cost, id) => ({ id, cost }))
+    const seen: number[] = []
+    const sorted = sortTilesByDistance(tickets, ticket => {
+      seen.push(ticket.id)
+      return ticket.cost
+    })
+    expect(seen).toEqual(tickets.map(ticket => ticket.id))
+    expect(sorted).not.toBe(tickets)
+    expect(sorted).toEqual(tickets.slice().sort((a, b) => a.cost - b.cost || a.id - b.id))
+  }
 })

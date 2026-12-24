@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { appleSiliconRowEncoder, buildInputs, buildOutput, buildProfile, buildTarget, desktopNativeFeatures, nativeBuildEnvironment, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, targetCrtContract, targetDetails } from './build-inputs.mjs'
+import { nativeArtifactHashes, nativeBuildContext } from './build-native-reuse.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar, installSidecarLink } from './install-sidecar.mjs'
 import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
@@ -41,6 +42,8 @@ const rendererSourceMaps = process.argv.includes('--with-source-maps') ||
   (profile === 'release' && process.env.VITE_SOURCEMAP !== '0')
 const hasExplicitOutDir = process.argv.some(arg => arg.startsWith('--out-dir='))
 const bun = process.env.BUN_EXECUTABLE || 'bun'
+const nativeContext = profile === 'desktop-dev' && !triple && !hasExplicitOutDir ? nativeBuildContext() : undefined
+let reuseNative
 const inputs = await buildInputs(core)
 if (ifStale && !triple && !hasExplicitOutDir) {
   const reusable = await isCurrentDesktopBuild(desktop, {
@@ -54,15 +57,17 @@ if (ifStale && !triple && !hasExplicitOutDir) {
     expectedNativeFeatures: nativeFeatures,
     expectedRenderExperiments: experiments,
     expectedInputs: inputs,
-  })
+  }, nativeContext)
   if (reusable.current) {
     console.log(`Desktop build in ${output} is already current (${profile}); skipping rebuild (--if-stale)`)
     process.exit(0)
   }
+  reuseNative = reusable.nativeReuse
+  if (reuseNative) console.log('Renderer-only change: reusing verified native desktop artifacts')
 }
 // A Windows rebuild must start with a clean payload for the target machine.
 // The freshness check above needs access to the previously staged binaries.
-if (targetHost.platform === 'win32') {
+if (!reuseNative && targetHost.platform === 'win32') {
   await rm(path.join(output, 'bin'), { recursive: true, force: true })
   await rm(path.join(output, 'sidecar'), { recursive: true, force: true })
 }
@@ -105,15 +110,14 @@ const kernelBuildFlags = wasmProfile === 'release' ? [] : ['--profile', wasmProf
 const kernelBuildArgs = kernelBuildFlags.length
   ? ['run', 'build:kernel', '--', ...kernelBuildFlags]
   : ['run', 'build:kernel']
-// The kernel can replace an older, valid WASM in this checkout. Capture
-// the public asset only after its producer succeeds, before Vite copies it.
-const kernelBuild = runBuildCommandAsync(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'))
-// Cargo takes an exclusive lock on the shared target directory. Finish the
-// WASM build before starting native Cargo so the lock cannot make the two
-// builds serialize in the wrong order or leave the renderer waiting behind a
-// native rebuild; renderer staging, host bundling and native Cargo then run
-// concurrently.
-await kernelBuild
+// Host bundling reads neither the generated bindings nor the Cargo target
+// directory. Overlap it with WASM, leaving more cores free for Vite and MSVC.
+// Vite still waits for the current kernel and the two Cargo builds never
+// compete for the shared target lock.
+await Promise.all([
+  runBuildCommandAsync(bun, kernelBuildArgs, path.join(core, 'frontend/design-client')),
+  runBuildCommandAsync(bun, ['scripts/bundle-host.mjs', `--out-dir=${output}`], desktop),
+])
 const identity = renderDiagnosticBuildIdentity(core, 'build', {
   sources: async () => inputs,
 })
@@ -126,7 +130,7 @@ const cargoProfileFlags =
     : profile === 'desktop-dev'
       ? ['--profile', 'desktop-dev']
       : []
-// Run frontend typecheck + Vite bundle, the host entry bundling, and native
+// Run frontend typecheck + Vite bundle and native
 // Cargo builds in parallel, once the WASM kernel build has produced the current
 // generated bindings/public WASM. Typecheck and Vite run concurrently inside
 // stageRendererBuild so a typecheck failure still aborts before the staged
@@ -154,11 +158,7 @@ await Promise.all([
         VITE_SOURCEMAP: rendererSourceMaps ? '1' : '0' } },
     ),
   )),
-  // Single-file host startup artifacts (dist/main.mjs, dist/preload.cjs).
-  // Packaging stages these over the raw entry copies; worker entries and
-  // runtime-read data files keep their standalone src layout.
-  runBuildCommandAsync(bun, ['scripts/bundle-host.mjs', `--out-dir=${output}`], desktop),
-  runBuildCommandAsync(
+  reuseNative ? undefined : runBuildCommandAsync(
     'cargo',
     [
       'build',
@@ -207,66 +207,68 @@ const executable = targetHost.windows ? '.exe' : ''
 // records it rather than the host's.
 const expectedArch = targetHost.arch
 const expectedPlatform = targetHost.platform
-const sidecarTarget = { expectedArch, expectedPlatform }
-const binary = `futureox-design-desktop-backend${executable}`
-const installedSidecar = path.join(output, 'sidecar', binary)
-await mkdir(path.join(output, 'sidecar'), { recursive: true })
-await installSidecar(path.join(nativeDir, binary), installedSidecar, sidecarTarget)
-// Native render loop (item ④): the design-render serve-mode binary and the
-// CJK text font land where the main process resolves them (dist in dev,
-// process.resourcesPath when packaged — see src/native-render.mjs).
-// In default multi-call mode, design-render and design-prepare are hardlinked
-// to the primary sidecar executable and dispatch by argv[0] (`multi_call.rs`).
-const renderBinary = `design-render${executable}`
-await mkdir(path.join(output, 'bin'), { recursive: true })
-if (separateBinaries) {
-  await installSidecar(path.join(nativeDir, renderBinary), path.join(output, 'bin', renderBinary), sidecarTarget)
-} else {
-  await installSidecarLink(installedSidecar, path.join(output, 'bin', renderBinary), sidecarTarget)
-}
-const prepareBinary = `design-prepare${executable}`
-if (separateBinaries) {
-  await installSidecar(path.join(nativeDir, prepareBinary), path.join(output, 'bin', prepareBinary), sidecarTarget)
-} else {
-  await installSidecarLink(installedSidecar, path.join(output, 'bin', prepareBinary), sidecarTarget)
-}
-// The design-noise build script packages the 11 numeric LUTs into one
-// read-only resource file with a SHA-256 manifest. Every native role maps this
-// single file (shared OS page cache) instead of decompressing private heap
-// copies. Stage one copy at the runtime root so sidecar/ and bin/ children
-// resolve the same inode; runtime lookup checks <exe dir> then <exe dir>/.. .
-const lutResource = 'futureox-noise-luts.v1.bin'
-const lutSource = await findNoiseLutResource(targetRoot, triple, profile)
-if (!lutSource) {
-  throw new Error(`design-noise build output is missing ${lutResource}; rebuild the native workspace`)
-}
-const lutStage = await mkdtemp(path.join(output, '.noise-luts-'))
-try {
-  const staged = path.join(lutStage, lutResource)
-  await copyFile(lutSource, staged, constants.COPYFILE_FICLONE)
-  await rename(staged, path.join(output, lutResource))
-} finally {
-  await rm(lutStage, { recursive: true, force: true })
-}
-const agentBinary = `futureox-design-agent${executable}`
-await installSidecar(path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), sidecarTarget)
-// Trusted display capability probe (issue #2237). The host runs it once at
-// startup; it is non-Windows too (a completed "unsupported" report) so the host
-// never branches on a missing resource.
-const displayProbeBinary = `design-display-probe${executable}`
-await installSidecar(path.join(nativeDir, displayProbeBinary), path.join(output, 'bin', displayProbeBinary), sidecarTarget)
-if (targetHost.windows && crtContract.crt === 'static-msvc') {
-  for (const relative of [
-    `sidecar/${binary}`,
-    `bin/${renderBinary}`,
-    `bin/${prepareBinary}`,
-    `bin/${agentBinary}`,
-    `bin/${displayProbeBinary}`,
-  ]) {
-    await assertStaticMsvcCrtFile(path.join(output, ...relative.split('/')), {
-      label: relative,
-      expectedArch,
-    })
+if (!reuseNative) {
+  const sidecarTarget = { expectedArch, expectedPlatform }
+  const binary = `futureox-design-desktop-backend${executable}`
+  const installedSidecar = path.join(output, 'sidecar', binary)
+  await mkdir(path.join(output, 'sidecar'), { recursive: true })
+  await installSidecar(path.join(nativeDir, binary), installedSidecar, sidecarTarget)
+  // Native render loop (item ④): the design-render serve-mode binary and the
+  // CJK text font land where the main process resolves them (dist in dev,
+  // process.resourcesPath when packaged — see src/native-render.mjs).
+  // In default multi-call mode, design-render and design-prepare are hardlinked
+  // to the primary sidecar executable and dispatch by argv[0] (`multi_call.rs`).
+  const renderBinary = `design-render${executable}`
+  await mkdir(path.join(output, 'bin'), { recursive: true })
+  if (separateBinaries) {
+    await installSidecar(path.join(nativeDir, renderBinary), path.join(output, 'bin', renderBinary), sidecarTarget)
+  } else {
+    await installSidecarLink(installedSidecar, path.join(output, 'bin', renderBinary), sidecarTarget)
+  }
+  const prepareBinary = `design-prepare${executable}`
+  if (separateBinaries) {
+    await installSidecar(path.join(nativeDir, prepareBinary), path.join(output, 'bin', prepareBinary), sidecarTarget)
+  } else {
+    await installSidecarLink(installedSidecar, path.join(output, 'bin', prepareBinary), sidecarTarget)
+  }
+  // The design-noise build script packages the 11 numeric LUTs into one
+  // read-only resource file with a SHA-256 manifest. Every native role maps this
+  // single file (shared OS page cache) instead of decompressing private heap
+  // copies. Stage one copy at the runtime root so sidecar/ and bin/ children
+  // resolve the same inode; runtime lookup checks <exe dir> then <exe dir>/.. .
+  const lutResource = 'futureox-noise-luts.v1.bin'
+  const lutSource = await findNoiseLutResource(targetRoot, triple, profile)
+  if (!lutSource) {
+    throw new Error(`design-noise build output is missing ${lutResource}; rebuild the native workspace`)
+  }
+  const lutStage = await mkdtemp(path.join(output, '.noise-luts-'))
+  try {
+    const staged = path.join(lutStage, lutResource)
+    await copyFile(lutSource, staged, constants.COPYFILE_FICLONE)
+    await rename(staged, path.join(output, lutResource))
+  } finally {
+    await rm(lutStage, { recursive: true, force: true })
+  }
+  const agentBinary = `futureox-design-agent${executable}`
+  await installSidecar(path.join(nativeDir, agentBinary), path.join(output, 'bin', agentBinary), sidecarTarget)
+  // Trusted display capability probe (issue #2237). The host runs it once at
+  // startup; it is non-Windows too (a completed "unsupported" report) so the host
+  // never branches on a missing resource.
+  const displayProbeBinary = `design-display-probe${executable}`
+  await installSidecar(path.join(nativeDir, displayProbeBinary), path.join(output, 'bin', displayProbeBinary), sidecarTarget)
+  if (targetHost.windows && crtContract.crt === 'static-msvc') {
+    for (const relative of [
+      `sidecar/${binary}`,
+      `bin/${renderBinary}`,
+      `bin/${prepareBinary}`,
+      `bin/${agentBinary}`,
+      `bin/${displayProbeBinary}`,
+    ]) {
+      await assertStaticMsvcCrtFile(path.join(output, ...relative.split('/')), {
+        label: relative,
+        expectedArch,
+      })
+    }
   }
 }
 const font = path.join(core, 'frontend/design-client/public/fonts/NotoSansSC.ttf')
@@ -285,6 +287,9 @@ assert.deepEqual(
   inputs,
   'Source changed during desktop build; rebuild before packaging',
 )
+// Never bless a binary that changed while the renderer was compiling.
+const nativeReuse = nativeContext ? { context: nativeContext, files: nativeArtifactHashes(output) } : undefined
+if (reuseNative) assert.deepEqual(nativeReuse, reuseNative, 'Native artifacts changed during desktop build')
 await writeFile(
   path.join(output, 'build-manifest.json'),
   `${JSON.stringify(
@@ -300,6 +305,7 @@ await writeFile(
       crt: crtContract.crt,
       profile,
       nativeFeatures,
+      nativeReuse,
       renderExperiments: experiments,
       rendererSourceMaps,
       sources: inputs,

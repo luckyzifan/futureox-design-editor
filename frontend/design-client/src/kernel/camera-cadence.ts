@@ -89,3 +89,40 @@ export class ZoomInputCadence {
     return this.samples>=3 && !!(two & (two-1))
   }
 }
+
+type Pose = { view: CanvasCamera; width: number; height: number; dpr: number }
+
+/** A burst of tile arrivals can follow an accepted camera within the same
+ * display interval. Give the latest set one wake. Never retain tile handles
+ * or wait for an ACK. A wake may not defer its own redraw. */
+export class ZoomRefinement {
+  private wake?: number
+  private owner?: object
+  private flushing = false
+
+  cancel() {
+    if (this.wake !== undefined) cancelAnimationFrame(this.wake)
+    this.wake = undefined
+    this.owner = undefined
+  }
+
+  defer(owner: object, previous: Pose, next: Pose, redraw: () => void) {
+    if (owner !== this.owner) this.cancel()
+    if (this.flushing || previous.width !== next.width || previous.height !== next.height ||
+        previous.dpr !== next.dpr || previous.view.x !== next.view.x ||
+        previous.view.y !== next.view.y || previous.view.zoom !== next.view.zoom) {
+      this.cancel()
+      return false
+    }
+    if (this.wake === undefined) {
+      this.owner = owner
+      this.wake = requestAnimationFrame(() => {
+        this.wake = undefined
+        if (this.owner !== owner) return
+        this.flushing = true
+        try { redraw() } finally { this.flushing = false }
+      })
+    }
+    return true
+  }
+}
