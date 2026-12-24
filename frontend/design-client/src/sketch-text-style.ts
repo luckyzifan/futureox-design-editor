@@ -146,7 +146,7 @@ function mutableSingleSelection(editor: Editor): DesignNode | undefined {
   const id = editor.state.selection[0]
   if (editor.topSelection()[0] !== id) return undefined
   const node = editor.state.doc.nodes[id]
-  if (!node || node.locked || node.instance || node.instanceOrigin) return undefined
+  if (!node || node.locked || node.instance) return undefined
   return node
 }
 

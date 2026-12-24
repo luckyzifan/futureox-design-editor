@@ -13,7 +13,8 @@ export const SKETCH_SECTION_PADDING = 50
 
 export function canNestSketchRoots(parent: DesignNode | undefined, roots: readonly DesignNode[]) {
   if (!parent) return true
-  if (parent.componentSet) return roots.every(node => !!node.component)
+  if (parent.componentSet) return roots.every(node =>
+    !!node.component || (node.kind === 'section' && !node.componentSet && !node.instance))
   return parent.kind === 'section' || roots.every(node => node.kind !== 'section')
 }
 

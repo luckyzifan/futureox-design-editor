@@ -173,6 +173,53 @@ export function sketchSymbolItems(doc: DesignDocument, parents: ParentMap = allP
   return [...primary, ...extras]
 }
 
+/** Rename one variant value across the whole set (canvas pills and menus).
+ * Catalog choices keep their native UUIDs while every member using the old
+ * value changes atomically in one history entry. */
+export function renameSketchVariantValue(editor: Editor, setId: string, axis: string, from: string, to: string) {
+  const { doc, page } = editor.state, parents = editor.parentMap(), set = doc.nodes[setId]
+  if (!set?.componentSet || !validVariantValue(to) || from === to ||
+      !interactivePath(doc, page, setId, false, parents).length) return from === to
+  const members = variantMembers(doc, set)
+  const memberComponents = members.map(id => doc.nodes[id]?.component)
+  if (memberComponents.some(component => !component || !Object.hasOwn(component.variants, axis)) ||
+      memberComponents.some(component => {
+        const value = component?.variants[axis]
+        return value !== from && value === to
+      })) return false
+  const raw = readSketchNodeBinding(doc, set, SKETCH_VARIANT_PROPERTIES)
+  let catalog: { name: string; values?: { name: string }[] }[] | undefined
+  if (raw !== undefined) {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (!Array.isArray(parsed)) return false
+      catalog = parsed as { name: string; values?: { name: string }[] }[]
+      const property = catalog.find(entry => entry?.name === axis)
+      const values = property?.values
+      if (!property || !Array.isArray(values) || !values.some(value => value?.name === from)) return false
+      if (values.some(value => value?.name === to)) return false
+    } catch { return false }
+  }
+  const result = editor.change('重命名变体值', draft => {
+    const owner = draft.nodes[setId]
+    const nextCatalog = catalog?.map(property => {
+      const propertyValues = property.values
+      if (property.name !== axis || !propertyValues) return property
+      return { ...property, values: propertyValues.map(value => value.name === from ? { ...value, name: to } : value) }
+    })
+    if (nextCatalog) setSketchNodeBinding(draft, owner, SKETCH_VARIANT_PROPERTIES, JSON.stringify(nextCatalog))
+    for (const id of members) {
+      const member = draft.nodes[id]
+      const component = member?.component
+      if (!component || component.variants[axis] !== from) continue
+      component.variants[axis] = to
+      const keys = variantAxisOrder(draft, owner, component.variants)
+      member.name = keys.map(key => component.variants[key]).join('/')
+    }
+  })
+  return result?.status === 'committed' || result?.status === 'unchanged'
+}
+
 export function setSketchVariantValue(editor: Editor, id: string, axis: string, value: string) {
   const { doc, page } = editor.state, parents = editor.parentMap()
   if (!validVariantValue(value) || !doc.nodes[id]?.component || !Object.hasOwn(doc.nodes[id].component!.variants, axis) ||

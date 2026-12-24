@@ -207,7 +207,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const { uiMode, locale, sketchAppearance, sketchFrameOrder, marqueeContainMode, figmaScreenReader, figmaSimplifyActionsFocus, figmaEnhancedContrast, figmaIgnoreTextShortcuts,
     figmaKeepToolSelected, figmaRightClickDragToPan,
     sketchAnimateZoom, sketchZoomSelection, sketchZoomBack, sketchInvertScroll, sketchGuideColor,
-    sketchMeasureColor, sketchPrototypeColor, sketchNewDocumentColorProfile } = useInterfacePreferences()
+    sketchMeasureColor, sketchPrototypeColor, sketchNewDocumentColorProfile, sketchUseCommandBarReplace } = useInterfacePreferences()
   const en = locale === 'en'
   const sketchCopy = sketchSettingsCopy(locale)
   const sections: typeof commonSections = uiMode === 'sketch'
@@ -582,6 +582,16 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <p className="settings-help">{locale==='en'
                 ? 'Auto Link follows this order on each row, then continues on the row below.'
                 : '自动链接按此顺序连接每一行的画框，再继续连接下一行。'}</p>
+            </div>
+            <div className="settings-card" data-testid="sketch-component-replace-card">
+              <h3>{en ? 'Replacing Components' : '替换组件'}</h3>
+              <label className="settings-toggle"><input type="checkbox" data-testid="sketch-use-command-bar-replace"
+                checked={sketchUseCommandBarReplace}
+                onChange={event => interfacePreference.set({ sketchUseCommandBarReplace: event.currentTarget.checked })} />
+                <span>{en ? 'Always use the Command Bar to replace components' : '默认使用命令栏替换组件'}</span></label>
+              <p className="settings-help">{en
+                ? 'Open component replacement in the Command Bar instead of the Inspector search popup.'
+                : '替换组件时使用命令栏搜索，而非检查器内的搜索弹窗。'}</p>
             </div>
             <div className="settings-card">
               <h3>{locale==='en' ? 'Pixel Fitting' : '像素对齐'}</h3>
