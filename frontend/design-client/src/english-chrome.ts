@@ -970,6 +970,8 @@ const phrases: Record<string, string> = {
   "页面名称": "Page name",
   "重命名目标页面已不存在": "The page to rename no longer exists",
   "导出模式": "Export mode",
+  "导出库令牌": "Export library tokens",
+  "导出当前集合全部模式、变量与共享样式令牌": "Export all modes, variables, and shared styles of this collection as a library token file",
   "导入模式": "Import mode",
   "导入模式 JSON": "Import mode JSON",
   "导入变量模式": "Import variable mode",
