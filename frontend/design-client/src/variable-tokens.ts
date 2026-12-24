@@ -1,12 +1,15 @@
 import { resourceLimits } from './resource-budget'
-import { validColor } from './color'
+import { colorSpaceName, colorSpaces, defaultColorSettings, validColor } from './color'
+import { convertEncoded } from './color-field'
 import { collectionInheritanceChain, listEffectiveVariablesForCollection, type DesignSystem, type VariableCodeSyntax, type VariableValue } from './design-system'
-import { uid, type DesignDocument } from './model'
+import { defaultTextStyle, effect, paint, stroke, uid, type DesignDocument, type Effect, type Stroke } from './model'
+import { cloneValue } from './draft'
 import { validVariableCode, validVariableDescription } from './variable-editing'
 import { isPrototypeEasing } from './prototype'
 import { utf8ByteLength } from './shared/encoding'
 
 type TokenKind = 'color' | 'number' | 'boolean' | 'string' | 'timing' | 'easing'
+type StoredDtcgToken = { type: string; value: unknown; stored: unknown }
 type ModeToken = {
   name: string
   kind: TokenKind
@@ -15,8 +18,77 @@ type ModeToken = {
   codeSyntax?: VariableCodeSyntax
   scopes?: string[]
   variableId?: string
+  metadata?: { type: string; value: unknown }
+}
+type StyleToken = {
+  name: string
+  type: 'typography' | 'shadow' | 'border'
+  value: unknown
+  description?: string
+  styleId?: string
+}
+export type ImportVariableModeOptions = {
+  /** Default fails closed with an explicit gamut hint. `enable-document`
+   * switches the document to Display P3 color management first, while
+   * `convert-to-srgb` performs an explicit bounded conversion. */
+  displayP3?: 'error' | 'enable-document' | 'convert-to-srgb'
 }
 const unsafe = new Set(['__proto__', 'constructor', 'prototype'])
+const DTCG_TOKEN_METADATA_KEY = 'com.futureox.dtcgTokens'
+const supportedDtcgTypes = new Set([
+  'color', 'number', 'boolean', 'string', 'duration', 'cubicBezier', 'dimension',
+  'fontFamily', 'fontWeight', 'strokeStyle', 'transition', 'gradient',
+  'typography', 'shadow', 'border',
+])
+
+type StoredDtcgTable = Record<string, Record<string, StoredDtcgToken>>
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value)
+const cloneJson = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
+
+export function readDtcgTokenMetadata(system: DesignSystem | undefined, variableId: string, mode: string): StoredDtcgToken | undefined {
+  const rawTable = system?.sketchContainers?.[DTCG_TOKEN_METADATA_KEY]
+  if (!isRecord(rawTable) || !Object.hasOwn(rawTable, variableId)) return
+  const byVariable = rawTable[variableId]
+  if (!isRecord(byVariable) || !Object.hasOwn(byVariable, mode)) return
+  const entry = byVariable[mode]
+  if (!isRecord(entry)) return
+  if (typeof entry.type !== 'string' || !entry.type || !Object.hasOwn(entry, 'value') || !Object.hasOwn(entry, 'stored')) return
+  return { type: entry.type, value: entry.value, stored: entry.stored }
+}
+
+export function writeDtcgTokenMetadata(system: DesignSystem, variableId: string, mode: string, entry: StoredDtcgToken | undefined) {
+  const rawTable = system.sketchContainers?.[DTCG_TOKEN_METADATA_KEY]
+  if (rawTable !== undefined && !isRecord(rawTable)) throw new Error('令牌元数据无效')
+  if (entry === undefined) {
+    if (!isRecord(rawTable) || !Object.hasOwn(rawTable, variableId)) return
+    const byVariable = rawTable[variableId]
+    if (!isRecord(byVariable)) throw new Error('令牌元数据无效')
+    if (!Object.hasOwn(byVariable, mode)) return
+    delete byVariable[mode]
+    if (!Object.keys(byVariable).length) delete rawTable[variableId]
+    if (!Object.keys(rawTable).length) {
+      const containers = system.sketchContainers
+      if (!containers) return
+      delete containers[DTCG_TOKEN_METADATA_KEY]
+      if (!Object.keys(containers).length) delete system.sketchContainers
+    }
+    return
+  }
+  const containers = system.sketchContainers ??= {}
+  const table: StoredDtcgTable = isRecord(rawTable) ? rawTable as StoredDtcgTable : {}
+  const assign = (target: Record<string, unknown>, key: string, value: unknown) => {
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
+  }
+  let byVariable: Record<string, StoredDtcgToken> | undefined = Object.hasOwn(table, variableId) ? table[variableId] : undefined
+  if (byVariable !== undefined && !isRecord(byVariable)) throw new Error('令牌元数据无效')
+  if (!byVariable) {
+    byVariable = Object.create(null) as Record<string, StoredDtcgToken>
+    assign(table, variableId, byVariable)
+  }
+  assign(byVariable, mode, entry)
+  containers[DTCG_TOKEN_METADATA_KEY] = table
+}
 
 /** One collection mode as a DTCG document with Figma's mode extension. */
 export function exportVariableModeTokens(doc: DesignDocument, collectionId: string, mode: string) {
@@ -43,17 +115,24 @@ export function exportVariableModeTokens(doc: DesignDocument, collectionId: stri
     const value = raw && typeof raw === 'object'
       ? referenceFor(system, raw.alias, collectionId, chainSet)
       : raw
+    const metadata = !(raw && typeof raw === 'object')
+      ? readDtcgTokenMetadata(system, id, mode)
+      : undefined
+    const metadataApplied = metadata && Object.is(metadata.stored, raw) && supportedDtcgTypes.has(metadata.type)
+      ? metadata
+      : undefined
     // Native motion variables roundtrip as DTCG duration/cubicBezier tokens
     // instead of aborting the whole mode export.
     const motion = variable.kind === 'timing' || variable.kind === 'easing'
-    const dtcgType = variable.kind === 'timing' ? 'duration'
-      : variable.kind === 'easing' ? 'cubicBezier'
-      : variable.kind
-    if (!['color', 'number', 'boolean', 'string', 'duration', 'cubicBezier'].includes(dtcgType))
+    const dtcgType = metadataApplied ? metadataApplied.type
+      : variable.kind === 'timing' ? 'duration'
+        : variable.kind === 'easing' ? 'cubicBezier'
+          : variable.kind
+    if (!metadataApplied && !['color', 'number', 'boolean', 'string', 'duration', 'cubicBezier'].includes(dtcgType))
       throw new Error(`变量「${variable.name}」不能写入模式文件`)
-    let dtcgValue: unknown = value
-    if (variable.kind === 'timing' && typeof value === 'number') dtcgValue = { value, unit: 'ms' }
-    if (variable.kind === 'easing' && typeof value === 'string') dtcgValue = cubicBezierValue(value) ?? value
+    let dtcgValue: unknown = metadataApplied ? cloneJson(metadataApplied.value) : value
+    if (!metadataApplied && variable.kind === 'timing' && typeof value === 'number') dtcgValue = { value, unit: 'ms' }
+    if (!metadataApplied && variable.kind === 'easing' && typeof value === 'string') dtcgValue = cubicBezierValue(value) ?? value
     const token: Record<string, unknown> = { $type: dtcgType, $value: dtcgValue }
     if (variable.description) token.$description = variable.description
     const extensions: Record<string, unknown> = { 'com.figma.variableId': id }
@@ -87,7 +166,12 @@ export function downloadVariableModeTokens(file: { fileName: string; json: strin
 }
 
 /** Apply one exported mode onto the selected collection. Other modes stay. */
-export function importVariableModeTokens(doc: DesignDocument, collectionId: string, json: string) {
+export function importVariableModeTokens(
+  doc: DesignDocument,
+  collectionId: string,
+  json: string,
+  options: ImportVariableModeOptions = {},
+) {
   const system = doc.designSystem
   const collection = system?.collections[collectionId]
   if (!system || !collection) throw new Error('变量集合不存在')
@@ -106,67 +190,115 @@ export function importVariableModeTokens(doc: DesignDocument, collectionId: stri
   if (!mode) throw new Error('变量集合没有默认模式')
   if (unsafe.has(mode)) throw new Error('变量模式名称无效')
   const tokens: ModeToken[] = []
-  walkTokens(root, [], tokens)
-  if (tokens.length > 4096) throw new Error('模式文件中的变量过多')
+  const styleTokens: StyleToken[] = []
+  walkTokens(root, [], tokens, styleTokens)
+  if (tokens.length + styleTokens.length > 4096) throw new Error('模式文件中的变量过多')
   const seen = new Set<string>()
   for (const token of tokens) {
     if (seen.has(token.name)) throw new Error(`模式文件中的变量名称「${token.name}」重复`)
     seen.add(token.name)
   }
-  const addedMode = !collection.modes.includes(mode)
-  if (addedMode && collection.modes.length >= resourceLimits().maxVariableModes) throw new Error('变量集合已达到当前设备的模式上限')
-  if (addedMode) {
-    // Importing a new mode must carry every existing variable into the new
-    // column, otherwise the collection has a mode gap that fails validation.
-    const oldModes = [...collection.modes]
-    const sourceMode = oldModes.includes(collection.defaultMode) ? collection.defaultMode : oldModes[0]
-    collection.modes.push(mode)
-    for (const variable of Object.values(system.variables)) {
-      if (variable.collection !== collectionId) continue
-      const seed = variable.values[sourceMode]
-      variable.values[mode] = typeof seed === 'object' && seed !== null ? { ...seed } : seed
-    }
+  const seenStyles = new Set<string>()
+  for (const token of styleTokens) {
+    if (seenStyles.has(token.name)) throw new Error(`模式文件中的变量名称「${token.name}」重复`)
+    seenStyles.add(token.name)
   }
-  const reserved = new Set(Object.keys(system.variables))
-  const index = variableNameIndex(system)
-  const planned = tokens.map(token => {
-    const existing = token.variableId && system.variables[token.variableId]?.collection === collectionId
-      ? token.variableId : findByName(system, collectionId, token.name, index)
-    if (existing) return { token, id: existing, created: false }
-    let id = token.variableId && !reserved.has(token.variableId) ? token.variableId : ''
-    if (!id) {
-      do { id = uid() } while (reserved.has(id))
-    }
-    reserved.add(id)
-    return { token, id, created: true }
-  })
-  for (const item of planned) {
-    if (!item.created) continue
-    const fallback = fallbackValue(item.token.kind)
-    system.variables[item.id] = {
-      name: item.token.name, collection: collectionId, kind: item.token.kind,
-      values: Object.fromEntries(collection.modes.map(name => [name, fallback])),
-    }
-    addToNameIndex(index, item.id, system.variables[item.id])
+  const snapshot = {
+    variables: cloneValue(system.variables),
+    styles: cloneValue(system.styles),
+    sketchContainers: cloneValue(system.sketchContainers),
+    modes: [...collection.modes],
+    colorManagement: cloneValue(doc.colorManagement),
+    schemaVersion: doc.schemaVersion,
+    rasterProfile: doc.rasterProfile,
   }
-  for (const item of planned) {
-    const variable = system.variables[item.id]
-    if (variable.kind !== item.token.kind || variable.collection !== collectionId)
-      throw new Error(`变量「${item.token.name}」的类型与模式文件不一致`)
-    variable.values[mode] = tokenValue(system, collectionId, item.token, !!doc.colorManagement, index)
-    if (item.token.description !== undefined) {
-      if (item.token.description) variable.description = item.token.description
-      else delete variable.description
+  const restore = () => {
+    system.variables = snapshot.variables
+    system.styles = snapshot.styles
+    if (snapshot.sketchContainers === undefined) delete system.sketchContainers
+    else system.sketchContainers = snapshot.sketchContainers
+    collection.modes = snapshot.modes
+    if (snapshot.colorManagement === undefined) delete doc.colorManagement
+    else doc.colorManagement = snapshot.colorManagement
+    doc.schemaVersion = snapshot.schemaVersion
+    if (snapshot.rasterProfile === undefined) delete doc.rasterProfile
+    else doc.rasterProfile = snapshot.rasterProfile
+  }
+  try {
+    const plannedStyles = planImportedStyles(doc, system, styleTokens, options)
+    const addedMode = !collection.modes.includes(mode)
+    if (addedMode && collection.modes.length >= resourceLimits().maxVariableModes) throw new Error('变量集合已达到当前设备的模式上限')
+    if (addedMode) {
+      // Importing a new mode must carry every existing variable into the new
+      // column, otherwise the collection has a mode gap that fails validation.
+      const oldModes = [...collection.modes]
+      const sourceMode = oldModes.includes(collection.defaultMode) ? collection.defaultMode : oldModes[0]
+      collection.modes.push(mode)
+      for (const variable of Object.values(system.variables)) {
+        if (variable.collection !== collectionId) continue
+        const seed = variable.values[sourceMode]
+        variable.values[mode] = typeof seed === 'object' && seed !== null ? { ...seed } : seed
+      }
+      for (const variableId of Object.keys(system.variables)) {
+        if (system.variables[variableId].collection !== collectionId) continue
+        const sourceMetadata = readDtcgTokenMetadata(system, variableId, sourceMode)
+        if (sourceMetadata) writeDtcgTokenMetadata(system, variableId, mode, { ...sourceMetadata })
+      }
     }
-    if (item.token.codeSyntax) {
-      if (item.token.codeSyntax.WEB || item.token.codeSyntax.ANDROID || item.token.codeSyntax.iOS)
-        variable.codeSyntax = item.token.codeSyntax
-      else delete variable.codeSyntax
+    const reserved = new Set(Object.keys(system.variables))
+    const index = variableNameIndex(system)
+    const planned = tokens.map(token => {
+      const existing = token.variableId && system.variables[token.variableId]?.collection === collectionId
+        ? token.variableId : findByName(system, collectionId, token.name, index)
+      if (existing) return { token, id: existing, created: false }
+      let id = token.variableId && !reserved.has(token.variableId) ? token.variableId : ''
+      if (!id) {
+        do { id = uid() } while (reserved.has(id))
+      }
+      reserved.add(id)
+      return { token, id, created: true }
+    })
+    for (const item of planned) {
+      if (!item.created) continue
+      const fallback = fallbackValue(item.token.kind)
+      system.variables[item.id] = {
+        name: item.token.name, collection: collectionId, kind: item.token.kind,
+        values: Object.fromEntries(collection.modes.map(name => [name, fallback])),
+      }
+      addToNameIndex(index, item.id, system.variables[item.id])
     }
-    const scopes = (item.token as { scopes?: unknown }).scopes
-    if (Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string'))
-      variable.scopes = scopes.slice(0, 16) as typeof variable.scopes
-    else if (scopes === undefined) delete variable.scopes
+    for (const item of planned) {
+      const variable = system.variables[item.id]
+      if (variable.kind !== item.token.kind || variable.collection !== collectionId)
+        throw new Error(`变量「${item.token.name}」的类型与模式文件不一致`)
+      variable.values[mode] = tokenValue(doc, system, collectionId, item.token, options, index)
+      const stored = variable.values[mode]
+      if (item.token.metadata && !(stored && typeof stored === 'object'))
+        writeDtcgTokenMetadata(system, item.id, mode, {
+          type: item.token.metadata.type,
+          value: cloneJson(item.token.metadata.value),
+          stored,
+        })
+      else
+        writeDtcgTokenMetadata(system, item.id, mode, undefined)
+      if (item.token.description !== undefined) {
+        if (item.token.description) variable.description = item.token.description
+        else delete variable.description
+      }
+      if (item.token.codeSyntax) {
+        if (item.token.codeSyntax.WEB || item.token.codeSyntax.ANDROID || item.token.codeSyntax.iOS)
+          variable.codeSyntax = item.token.codeSyntax
+        else delete variable.codeSyntax
+      }
+      const scopes = (item.token as { scopes?: unknown }).scopes
+      if (Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string'))
+        variable.scopes = scopes.slice(0, 16) as typeof variable.scopes
+      else if (scopes === undefined) delete variable.scopes
+    }
+    applyImportedStyles(doc, system, plannedStyles)
+  } catch (error) {
+    restore()
+    throw error
   }
 }
 
@@ -225,71 +357,130 @@ function cubicBezierValue(value: string) {
   return points
 }
 
-/** DTCG standard token types mapped onto the document's variable kinds. */
-function dtcgTokenKind(type: unknown): { kind: ModeToken['kind']; native?: 'timing' | 'easing' } | null {
+type DtcgMapping = {
+  kind: TokenKind
+  style?: 'text' | 'effect' | 'paint'
+  metadata?: boolean
+}
+type WalkedType = { rawType: string; mapped: DtcgMapping }
+
+/** DTCG standard token types mapped onto the document's variable kinds and
+ * structured shared styles. Composite tokens keep their DTCG source in the
+ * document's token metadata so export restores the authored structure. */
+function dtcgTokenKind(type: unknown): DtcgMapping | null {
   if (type === 'color') return { kind: 'color' }
   if (type === 'number' || type === 'fontWeight') return { kind: 'number' }
   if (type === 'boolean') return { kind: 'boolean' }
-  if (type === 'string' || type === 'fontFamily' || type === 'dimension') return { kind: 'string' }
+  if (type === 'string' || type === 'fontFamily' || type === 'cubicBezier') return { kind: 'string' }
   if (type === 'duration') return { kind: 'number' }
-  if (type === 'cubicBezier') return { kind: 'string' }
-  if (type === 'shadow' || type === 'border' || type === 'strokeStyle' || type === 'transition') return { kind: 'string' }
+  if (type === 'dimension') return { kind: 'number', metadata: true }
+  if (type === 'typography') return { kind: 'string', style: 'text', metadata: true }
+  if (type === 'shadow') return { kind: 'string', style: 'effect', metadata: true }
+  if (type === 'border') return { kind: 'string', style: 'paint', metadata: true }
+  if (type === 'strokeStyle' || type === 'transition' || type === 'gradient') return { kind: 'string', metadata: true }
   return null
 }
 
-function normalizeDtcgValue(type: unknown, value: unknown): unknown {
+function parseDtcgDimension(value: unknown, name: string): { value: number; unit: string } {
+  if (typeof value === 'number' && Number.isFinite(value)) return { value, unit: 'px' }
+  if (typeof value === 'string') {
+    const match = /^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*([a-z%]*)\s*$/i.exec(value)
+    if (match) return { value: Number(match[1]), unit: match[2] || 'px' }
+  }
+  if (isRecord(value) && typeof value.value === 'number' && Number.isFinite(value.value) &&
+      typeof value.unit === 'string' && value.unit.trim())
+    return { value: value.value, unit: value.unit.trim() }
+  throw new Error(`变量「${name}」的尺寸值无效`)
+}
+
+const dimensionFactors: Record<string, number> = {
+  px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, pt: 96 / 72, pc: 16,
+  rem: 16, em: 16, '%': 1,
+}
+
+function dimensionToPx(value: unknown, name: string, predicate?: (number: number) => boolean): number {
+  const parsed = parseDtcgDimension(value, name)
+  const unit = parsed.unit.toLowerCase()
+  if (!Object.hasOwn(dimensionFactors, unit)) throw new Error(`变量「${name}」的尺寸单位「${parsed.unit}」无效`)
+  const number = parsed.value * dimensionFactors[unit]
+  if (!Number.isFinite(number) || Math.abs(number) > 1e7 || (predicate && !predicate(number)))
+    throw new Error(`变量「${name}」的尺寸值无效`)
+  return number === 0 ? 0 : number
+}
+
+function normalizeDtcgValue(type: string, value: unknown, name: string): unknown {
   if (type === 'duration') {
     if (typeof value === 'number') return value
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      const entry = value as Record<string, unknown>
-      const amount = Number(entry.value)
+    if (isRecord(value)) {
+      const amount = Number(value.value)
       if (!Number.isFinite(amount)) return value
-      return entry.unit === 's' ? amount * 1000 : amount
+      return value.unit === 's' ? amount * 1000 : amount
     }
   }
   if (type === 'cubicBezier' && Array.isArray(value) && value.length === 4 && value.every(item => typeof item === 'number'))
     return `cubic-bezier(${value.join(', ')})`
-  if (type === 'dimension' && value && typeof value === 'object' && !Array.isArray(value)) {
-    const entry = value as Record<string, unknown>
-    if (entry.value !== undefined && typeof entry.unit === 'string') return `${entry.value}${entry.unit}`
+  if (type === 'dimension') {
+    if (aliasBody(value)) return value
+    return dimensionToPx(value, name)
   }
   if (type === 'fontFamily' && Array.isArray(value)) return value.map(String).join(', ')
-  if ((type === 'shadow' || type === 'border' || type === 'strokeStyle' || type === 'transition') && typeof value === 'object')
-    return JSON.stringify(value)
+  if (type === 'fontWeight' && typeof value === 'string' && value.trim() && Number.isFinite(Number(value)))
+    return Number(value)
+  if (type === 'typography' || type === 'shadow' || type === 'border' ||
+      type === 'strokeStyle' || type === 'transition' || type === 'gradient') {
+    if (typeof value === 'string') return value
+    if (value !== null && typeof value === 'object') {
+      const encoded = JSON.stringify(value)
+      if (utf8ByteLength(encoded) > 100000) throw new Error(`变量「${name}」的值无效`)
+      return encoded
+    }
+    return value
+  }
   return value
 }
 
-function walkTokens(node: unknown, prefix: string[], out: ModeToken[], inheritedKind?: { kind: ModeToken['kind']; native?: 'timing' | 'easing' }, depth = 0) {
+function walkTokens(
+  node: unknown,
+  prefix: string[],
+  out: ModeToken[],
+  styleOut: StyleToken[],
+  inherited?: WalkedType,
+  depth = 0,
+) {
   if (depth > 64) throw new Error('模式文件嵌套层级过深')
-  if (!node || typeof node !== 'object' || Array.isArray(node)) throw new Error('模式文件格式无效')
-  const record = node as Record<string, unknown>
+  if (!isRecord(node)) throw new Error('模式文件格式无效')
+  const record = node
   // W3C DTCG §5.2: a group-level `$type` is inherited by descendant tokens.
   const declared = record.$type
-  let groupKind = inheritedKind
+  let effective = inherited
   if (declared !== undefined) {
     const mapped = dtcgTokenKind(declared)
     if (!mapped) throw new Error('模式文件包含不支持的变量类型')
-    groupKind = mapped
+    effective = { rawType: String(declared), mapped }
   }
   if ('$value' in record) {
     if (!prefix.length) throw new Error('模式文件格式无效')
-    if (!groupKind) throw new Error('模式文件中的变量缺少类型')
+    if (!effective) throw new Error('模式文件中的变量缺少类型')
     const extensions = record.$extensions
     let nativeKind: 'timing' | 'easing' | undefined
+    let styleId: string | undefined
     if (extensions !== undefined) {
-      if (!extensions || typeof extensions !== 'object' || Array.isArray(extensions)) throw new Error('模式文件格式无效')
-      const extra = extensions as Record<string, unknown>
-      if (extra['com.futureox.variableKind'] === 'timing' || extra['com.futureox.variableKind'] === 'easing')
-        nativeKind = extra['com.futureox.variableKind'] as 'timing' | 'easing'
+      if (!isRecord(extensions)) throw new Error('模式文件格式无效')
+      if (extensions['com.futureox.variableKind'] === 'timing' || extensions['com.futureox.variableKind'] === 'easing')
+        nativeKind = extensions['com.futureox.variableKind'] as 'timing' | 'easing'
+      styleId = safeId(extensions['com.futureox.styleId'])
     }
-    const kind = nativeKind ?? groupKind.native ?? groupKind.kind
+    const kind = nativeKind ?? effective.mapped.kind
     if (kind !== 'color' && kind !== 'number' && kind !== 'boolean' && kind !== 'string' && kind !== 'timing' && kind !== 'easing')
       throw new Error('模式文件包含不支持的变量类型')
-    let value = normalizeDtcgValue(declared, record.$value)
+    const name = prefix.join('/')
+    const value = normalizeDtcgValue(effective.rawType, record.$value, name)
     if (nativeKind === 'easing' && typeof value === 'string' && !cubicBezierValue(value)) {
       // Preserve an authored easing string verbatim.
     }
-    const token: ModeToken = { name: prefix.join('/'), kind: kind as ModeToken['kind'], value }
+    const token: ModeToken = { name, kind: kind as ModeToken['kind'], value }
+    if (effective.mapped.metadata && !aliasBody(value))
+      token.metadata = { type: effective.rawType, value: cloneJson(record.$value) }
     if ('$description' in record) {
       if (typeof record.$description !== 'string' || !validVariableDescription(record.$description.replace(/\r\n/g, '\n')))
         throw new Error('变量描述无效')
@@ -305,6 +496,16 @@ function walkTokens(node: unknown, prefix: string[], out: ModeToken[], inherited
         token.scopes = scopes.slice(0, 16) as string[]
     }
     out.push(token)
+    if (effective.mapped.style && isStyleType(effective.rawType)) {
+      const styleToken: StyleToken = {
+        name,
+        type: effective.rawType,
+        value: cloneJson(record.$value),
+      }
+      if (token.description) styleToken.description = token.description
+      if (styleId) styleToken.styleId = styleId
+      styleOut.push(styleToken)
+    }
     return
   }
   if ('value' in record && 'type' in record) {
@@ -312,20 +513,38 @@ function walkTokens(node: unknown, prefix: string[], out: ModeToken[], inherited
     if (!prefix.length) throw new Error('模式文件格式无效')
     const mapped = dtcgTokenKind(record.type)
     if (!mapped) throw new Error('模式文件包含不支持的变量类型')
-    const token: ModeToken = { name: prefix.join('/'), kind: mapped.kind, value: normalizeDtcgValue(record.type, record.value) }
+    const name = prefix.join('/')
+    const rawType = String(record.type)
+    const value = normalizeDtcgValue(rawType, record.value, name)
+    const token: ModeToken = { name, kind: mapped.kind, value }
+    if (mapped.metadata && !aliasBody(value))
+      token.metadata = { type: rawType, value: cloneJson(record.value) }
     if (typeof record.description === 'string') token.description = record.description.replace(/\r\n/g, '\n')
     out.push(token)
+    if (mapped.style && isStyleType(rawType)) {
+      const styleToken: StyleToken = {
+        name,
+        type: rawType,
+        value: cloneJson(record.value),
+      }
+      if (token.description) styleToken.description = token.description
+      styleOut.push(styleToken)
+    }
     return
   }
   for (const [key, child] of Object.entries(record)) {
     if (key.startsWith('$')) {
       // A group's `$root` default token takes the group's own name.
-      if (key === '$root' && prefix.length) walkTokens(child, prefix, out, groupKind, depth + 1)
+      if (key === '$root' && prefix.length) walkTokens(child, prefix, out, styleOut, effective, depth + 1)
       continue
     }
     if (!key || key.includes('{') || key.includes('}')) throw new Error('模式文件格式无效')
-    walkTokens(child, [...prefix, key], out, groupKind, depth + 1)
+    walkTokens(child, [...prefix, key], out, styleOut, effective, depth + 1)
   }
+}
+
+function isStyleType(type: string): type is StyleToken['type'] {
+  return type === 'typography' || type === 'shadow' || type === 'border'
 }
 
 function readCodeSyntax(value: unknown): VariableCodeSyntax {
@@ -402,7 +621,77 @@ function aliasBody(value: unknown) {
   return body
 }
 
-function tokenValue(system: DesignSystem, collectionId: string, token: ModeToken, managed = false, index?: VariableNameIndex): VariableValue {
+function colorSpaceOf(color: string) {
+  const match = /^color\(\s*([a-z0-9-]+)\s/i.exec(color.trim())
+  return match?.[1].toLowerCase()
+}
+
+function enableDocumentDisplayP3(doc: DesignDocument) {
+  if (doc.colorManagement?.documentSpace === 'display-p3') return
+  if (doc.schemaVersion < 3) doc.schemaVersion = 3
+  if (!doc.rasterProfile || doc.rasterProfile === 'analytic') doc.rasterProfile = 'figma'
+  if (!doc.colorManagement) {
+    doc.colorManagement = {
+      ...defaultColorSettings(),
+      documentSpace: 'display-p3',
+      compositingSpace: 'display-p3',
+    }
+  } else {
+    doc.colorManagement = {
+      ...doc.colorManagement,
+      documentSpace: 'display-p3',
+      compositingSpace: 'display-p3',
+    }
+  }
+}
+
+function convertDisplayP3ToSrgb(color: string) {
+  const match = /^color\(\s*(?:display-p3|p3)\s+([^\s/]+)\s+([^\s/]+)\s+([^\s/]+)(?:\s*\/\s*([^\s)]+))?\s*\)$/i.exec(color.trim())
+  if (!match) return color
+  const rgb = convertEncoded([Number(match[1]), Number(match[2]), Number(match[3])], 'display-p3', 'srgb')
+    .map(value => Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0)))
+  const alpha = match[4] === undefined ? 1 : Math.max(0, Math.min(1, Number(match[4])))
+  if (alpha === 1) return `#${rgb.map(value => Math.round(value * 255).toString(16).padStart(2, '0')).join('')}`
+  return `color(srgb ${rgb.map(value => Math.round(value * 1e6) / 1e6).join(' ')} / ${Math.round(alpha * 1e6) / 1e6})`
+}
+
+function resolveColorString(doc: DesignDocument, name: string, raw: unknown, options: ImportVariableModeOptions): string {
+  const decoded = dtcgColor(raw)
+  const color = decoded ?? (typeof raw === 'string' ? raw.trim() : undefined)
+  if (!color) throw new Error(`变量「${name}」的值无效`)
+  const space = colorSpaceOf(color)
+  if (space === 'display-p3' || space === 'p3') {
+    if (doc.colorManagement?.documentSpace !== 'display-p3') {
+      const mode = options.displayP3 ?? 'error'
+      if (mode === 'enable-document') {
+        enableDocumentDisplayP3(doc)
+        return color
+      }
+      if (mode === 'convert-to-srgb') return convertDisplayP3ToSrgb(color)
+      throw new Error(
+        `变量「${name}」使用 Display P3 广色域颜色，但当前文档为 sRGB；` +
+        '请先在文档设置中启用 Display P3 色彩管理，或使用受控的 Display P3 导入选项后再导入',
+      )
+    }
+  }
+  if (validColor(color, !!doc.colorManagement)) return color
+  if (space && (colorSpaces as readonly string[]).includes(space)) {
+    throw new Error(
+      `变量「${name}」使用 ${colorSpaceName(space)} 色彩空间（${space}），当前文档色彩管理不支持该色域；` +
+      '请先在文档设置中启用相应色彩管理后再导入',
+    )
+  }
+  throw new Error(`变量「${name}」的值无效`)
+}
+
+function tokenValue(
+  doc: DesignDocument,
+  system: DesignSystem,
+  collectionId: string,
+  token: ModeToken,
+  options: ImportVariableModeOptions,
+  index?: VariableNameIndex,
+): VariableValue {
   const body = aliasBody(token.value)
   if (body) {
     const target = resolveAlias(system, collectionId, body, index)
@@ -419,12 +708,259 @@ function tokenValue(system: DesignSystem, collectionId: string, token: ModeToken
     const easing = token.value.trim()
     if (isPrototypeEasing(easing) && !['gentle-spring', 'custom-spring'].includes(easing)) return easing
   }
-  if (token.kind === 'color') {
-    const color = dtcgColor(token.value) ?? token.value
-    if (typeof color === 'string' && validColor(color, !!managed)) return color
-  }
+  if (token.kind === 'color') return resolveColorString(doc, token.name, token.value, options)
   if (token.kind === 'string' && typeof token.value === 'string' && utf8ByteLength(token.value) <= 100000) return token.value
   throw new Error(`变量「${token.name}」的值无效`)
+}
+
+function extractColorAlpha(raw: unknown): number {
+  if (isRecord(raw) && typeof raw.alpha === 'number' && Number.isFinite(raw.alpha))
+    return Math.max(0, Math.min(1, raw.alpha))
+  if (isRecord(raw) && typeof raw.hex === 'string' && /^#[0-9a-f]{8}$/i.test(raw.hex))
+    return parseInt(raw.hex.slice(7, 9), 16) / 255
+  if (typeof raw === 'string') {
+    const match = /^color\([^)]*\/\s*([0-9.]+)\s*\)$/i.exec(raw.trim())
+    if (match) return Math.max(0, Math.min(1, Number(match[1])))
+  }
+  return 1
+}
+
+function opaqueColorInput(raw: unknown): unknown {
+  if (isRecord(raw)) {
+    const copy = { ...raw }
+    delete copy.alpha
+    if (typeof copy.hex === 'string' && copy.hex.length === 9) copy.hex = copy.hex.slice(0, 7)
+    return copy
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    const hex = /^#[0-9a-f]{6}[0-9a-f]{2}$/i.exec(trimmed)
+    if (hex) return trimmed.slice(0, 7)
+    const css = /^(color\([^)]*?)\s*\/\s*[0-9.]+\s*\)$/i.exec(trimmed)
+    if (css) return `${css[1]})`
+  }
+  return raw
+}
+
+function resolveStyleColor(doc: DesignDocument, name: string, raw: unknown, options: ImportVariableModeOptions) {
+  const opacity = extractColorAlpha(raw)
+  const color = resolveColorString(doc, name, opaqueColorInput(raw), options)
+  return { color, opacity }
+}
+
+function textStyleFromTypography(raw: unknown, name: string): Record<string, unknown> {
+  if (!isRecord(raw)) throw new Error(`样式「${name}」的排版值无效`)
+  const defaults = defaultTextStyle()
+  const families = typeof raw.fontFamily === 'string'
+    ? raw.fontFamily.split(',').map(item => item.trim()).filter(Boolean)
+    : Array.isArray(raw.fontFamily) && raw.fontFamily.every(item => typeof item === 'string')
+      ? raw.fontFamily.map(item => item.trim()).filter(Boolean)
+      : []
+  if (!families.length) throw new Error(`样式「${name}」缺少有效字体`)
+  const fontSize = raw.fontSize === undefined ? 16 : dimensionToPx(raw.fontSize, name, value => value >= 1 && value <= 4096)
+  const weight = raw.fontWeight === undefined ? defaults.weight
+    : typeof raw.fontWeight === 'number' ? raw.fontWeight
+      : typeof raw.fontWeight === 'string' && raw.fontWeight.trim() && Number.isFinite(Number(raw.fontWeight))
+        ? Number(raw.fontWeight) : NaN
+  if (!Number.isFinite(weight) || weight < 1 || weight > 1000) throw new Error(`样式「${name}」的字重无效`)
+  const letterSpacing = raw.letterSpacing === undefined ? defaults.letterSpacing
+    : typeof raw.letterSpacing === 'number' ? raw.letterSpacing
+      : dimensionToPx(raw.letterSpacing, name)
+  if (!Number.isFinite(letterSpacing)) throw new Error(`样式「${name}」的字距无效`)
+  const style: Record<string, unknown> = {
+    ...defaults,
+    fontId: families[0],
+    fallbacks: families.slice(1),
+    weight,
+    letterSpacing,
+    fontSize,
+  }
+  if (raw.lineHeight !== undefined) {
+    if (typeof raw.lineHeight === 'number') {
+      if (!Number.isFinite(raw.lineHeight) || raw.lineHeight <= 0) throw new Error(`样式「${name}」的行高无效`)
+      style.lineHeight = raw.lineHeight
+    } else {
+      const pixels = dimensionToPx(raw.lineHeight, name, value => value > 0)
+      style.lineHeightPixels = pixels
+      style.lineHeight = pixels / fontSize
+    }
+  }
+  if (raw.paragraphSpacing !== undefined)
+    style.paragraphSpacing = dimensionToPx(raw.paragraphSpacing, name, value => value >= 0)
+  if (raw.paragraphIndent !== undefined)
+    style.paragraphIndent = dimensionToPx(raw.paragraphIndent, name)
+  if (typeof raw.fontStyle === 'string' && /italic|oblique/i.test(raw.fontStyle)) style.italic = true
+  return style
+}
+
+function effectsFromShadow(doc: DesignDocument, raw: unknown, name: string, options: ImportVariableModeOptions): Effect[] {
+  const list = Array.isArray(raw) ? raw : [raw]
+  if (!list.length || list.length > 512) throw new Error(`样式「${name}」的阴影值无效`)
+  return list.map((item, index) => {
+    if (!isRecord(item)) throw new Error(`样式「${name}」的阴影值无效`)
+    if (item.inset !== undefined && typeof item.inset !== 'boolean') throw new Error(`样式「${name}」的阴影值无效`)
+    if (!('color' in item)) throw new Error(`样式「${name}」的阴影值无效`)
+    const label = index ? `${name} ${index + 1}` : name
+    const { color, opacity } = resolveStyleColor(doc, label, item.color, options)
+    const radius = item.blur === undefined ? 0 : dimensionToPx(item.blur, label, value => value >= 0)
+    const x = item.offsetX === undefined ? 0 : dimensionToPx(item.offsetX, label)
+    const y = item.offsetY === undefined ? 0 : dimensionToPx(item.offsetY, label)
+    const spread = item.spread === undefined ? 0 : dimensionToPx(item.spread, label)
+    const base = effect(item.inset === true ? 'inner-shadow' : 'shadow')
+    return { ...base, color, opacity, radius, x, y, spread, visible: true }
+  })
+}
+
+function parseBorderStyle(raw: unknown, width: number, name: string): { dash: string; cap?: Stroke['cap']; join?: Stroke['join'] } {
+  const dashed = (pattern = 3) => {
+    const dash = Math.max(1, width) * pattern
+    const gap = Math.max(1, width) * (pattern === 1 ? 1 : 2)
+    return `${Number(dash.toFixed(6))} ${Number(gap.toFixed(6))}`
+  }
+  if (raw === undefined || raw === 'solid') return { dash: '' }
+  if (raw === 'dashed') return { dash: dashed(3) }
+  if (raw === 'dotted') return { dash: dashed(1) }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (/^[0-9.,\s]+$/.test(trimmed)) {
+      const dash = trimmed.split(/[\s,]+/).filter(Boolean).map(Number)
+      if (!dash.length || dash.some(item => !Number.isFinite(item) || item < 0 || item > 1e7))
+        throw new Error(`样式「${name}」的描边样式无效`)
+      return { dash: dash.join(' ') }
+    }
+    throw new Error(`样式「${name}」的描边样式无效`)
+  }
+  if (!isRecord(raw)) throw new Error(`样式「${name}」的描边样式无效`)
+  const cap = typeof raw.lineCap === 'string' && ['butt', 'round', 'square'].includes(raw.lineCap)
+    ? raw.lineCap as Stroke['cap'] : undefined
+  const join = typeof raw.lineJoin === 'string' && ['miter', 'round', 'bevel'].includes(raw.lineJoin)
+    ? raw.lineJoin as Stroke['join'] : undefined
+  let dash = ''
+  if (raw.dashArray !== undefined) {
+    const entries = Array.isArray(raw.dashArray) ? raw.dashArray : [raw.dashArray]
+    if (!entries.length || entries.length > 1024) throw new Error(`样式「${name}」的描边样式无效`)
+    const numbers = entries.map((entry, index) => {
+      if (typeof entry === 'number' && Number.isFinite(entry) && entry >= 0 && entry <= 1e7) return entry
+      return dimensionToPx(entry, `${name} ${index + 1}`, value => value >= 0)
+    })
+    dash = numbers.join(' ')
+  }
+  return { dash, cap, join }
+}
+
+function borderStyleFromDtcg(doc: DesignDocument, raw: unknown, name: string, options: ImportVariableModeOptions) {
+  if (!isRecord(raw)) throw new Error(`样式「${name}」的边框值无效`)
+  if (!('color' in raw)) throw new Error(`样式「${name}」的边框值无效`)
+  const width = raw.width === undefined ? 1 : dimensionToPx(raw.width, name, value => value >= 0)
+  const { color, opacity } = resolveStyleColor(doc, name, raw.color, options)
+  const parsedStyle = parseBorderStyle(raw.style, width, name)
+  const baseStroke = stroke(color, width)
+  const borderPaint = { ...paint(color), opacity }
+  const borderStroke: Stroke = {
+    ...baseStroke,
+    paint: borderPaint,
+    align: 'inside',
+    cap: parsedStyle.cap ?? baseStroke.cap,
+    join: parsedStyle.join ?? baseStroke.join,
+    dash: parsedStyle.dash,
+    visible: true,
+  }
+  return { value: [] as unknown[], strokes: [borderStroke] }
+}
+
+type PlannedStyle = {
+  id: string
+  name: string
+  kind: 'text' | 'paint' | 'effect'
+  value: unknown
+  strokes?: Stroke[]
+  description?: string
+}
+
+function nextStyleId(system: DesignSystem) {
+  let id = uid()
+  while (Object.hasOwn(system.styles, id) || unsafe.has(id)) id = uid()
+  return id
+}
+
+function planImportedStyles(
+  doc: DesignDocument,
+  system: DesignSystem,
+  tokens: StyleToken[],
+  options: ImportVariableModeOptions,
+): PlannedStyle[] {
+  return tokens.map(token => {
+    let kind: PlannedStyle['kind']
+    let value: unknown
+    let strokes: Stroke[] | undefined
+    if (token.type === 'typography') {
+      kind = 'text'
+      value = textStyleFromTypography(token.value, token.name)
+    } else if (token.type === 'shadow') {
+      kind = 'effect'
+      value = effectsFromShadow(doc, token.value, token.name, options)
+    } else {
+      kind = 'paint'
+      const border = borderStyleFromDtcg(doc, token.value, token.name, options)
+      value = border.value
+      strokes = border.strokes
+    }
+    let existingId: string | undefined
+    if (token.styleId && system.styles[token.styleId]) {
+      if (system.styles[token.styleId].kind !== kind)
+        throw new Error(`样式「${token.name}」的类型与现有样式不一致`)
+      existingId = token.styleId
+    }
+    if (!existingId) {
+      existingId = Object.entries(system.styles)
+        .find(([, style]) => style?.kind === kind && style?.name === token.name)?.[0]
+    }
+    return {
+      id: existingId ?? nextStyleId(system),
+      name: token.name,
+      kind,
+      value,
+      ...(strokes ? { strokes } : {}),
+      ...(token.description ? { description: token.description } : {}),
+    }
+  })
+}
+
+function applyImportedStyles(doc: DesignDocument, system: DesignSystem, planned: PlannedStyle[]) {
+  if (!planned.length) return
+  let needsSchema12 = false
+  for (const item of planned) {
+    const previous = system.styles[item.id]
+    const next: DesignSystem['styles'][string] = {
+      ...(previous ?? {}),
+      name: item.name,
+      kind: item.kind,
+      value: item.value,
+    }
+    if (item.kind === 'paint') {
+      if (item.strokes?.length) {
+        next.strokes = item.strokes
+        delete next.effects
+        needsSchema12 = true
+      } else {
+        delete next.strokes
+      }
+    } else {
+      delete next.strokes
+      delete next.effects
+    }
+    system.styles[item.id] = next
+    if (item.description) {
+      const containers = system.sketchContainers ??= {}
+      const rawFidelity = containers.sharedStyleFidelity
+      if (rawFidelity !== undefined && !isRecord(rawFidelity)) throw new Error('共享样式保真记录无效')
+      const fidelity: Record<string, unknown> = isRecord(rawFidelity) ? rawFidelity : {}
+      const prior = fidelity[item.id]
+      fidelity[item.id] = { ...(isRecord(prior) ? prior : {}), userDescription: item.description }
+      containers.sharedStyleFidelity = fidelity
+    }
+  }
+  if (needsSchema12 && doc.schemaVersion < 12) doc.schemaVersion = 12
 }
 
 /** Reverse `tokenParts(name).join('.')`. Blind dot→slash replacement broke
@@ -491,11 +1027,15 @@ function dtcgColor(value: unknown): string | undefined {
   }
   const rgb = components.map(channel)
   if (rgb.some(item => item === undefined)) return
+  const channels = rgb as number[]
   const alpha = typeof record.alpha === 'number' && Number.isFinite(record.alpha) ? Math.max(0, Math.min(1, record.alpha)) : 1
   const space = String(record.colorSpace || 'srgb').toLowerCase()
   if (space === 'display-p3' || space === 'p3')
-    return `color(display-p3 ${rgb.map(item => Math.round(item! * 1e6) / 1e6).join(' ')} / ${Math.round(alpha * 1e6) / 1e6})`
+    return `color(display-p3 ${channels.map(item => Math.round(item * 1e6) / 1e6).join(' ')} / ${Math.round(alpha * 1e6) / 1e6})`
   if (space !== 'srgb' && space !== 'rgb') return
-  const hex = rgb.map(item => Math.round(Math.max(0, Math.min(1, item!)) * 255).toString(16).padStart(2, '0')).join('')
-  return alpha === 1 ? `#${hex}` : `#${hex}${Math.round(alpha * 255).toString(16).padStart(2, '0')}`
+  const rounded = channels.map(item => Math.round(item * 1e6) / 1e6)
+  if (alpha !== 1)
+    return `color(srgb ${rounded.join(' ')} / ${Math.round(alpha * 1e6) / 1e6})`
+  const hex = channels.map(item => Math.round(Math.max(0, Math.min(1, item)) * 255).toString(16).padStart(2, '0')).join('')
+  return `#${hex}`
 }

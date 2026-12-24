@@ -697,3 +697,46 @@ test('library token export toolbar fails closed with localized errors for unreso
     act(() => { interfacePreference.set(previous) })
   }
 })
+
+test('document token export toolbar downloads all-collection JSON and CSS without mutating the document', async () => {
+  const doc = blank('All tokens'), system = doc.designSystem = emptySystem()
+  doc.schemaVersion = 42
+  system.collections.theme = { name: 'Theme', modes: ['Light', 'Dark'], defaultMode: 'Light' }
+  system.activeModes.theme = 'Light'
+  system.collections.size = { name: 'Size', modes: ['Small', 'Large'], defaultMode: 'Small' }
+  system.activeModes.size = 'Small'
+  system.variables.brand = { name: 'Brand', kind: 'color', collection: 'theme', values: { Light: '#ff0000', Dark: '#0000ff' } }
+  system.variables.gap = { name: 'Gap', kind: 'number', collection: 'size', values: { Small: 4, Large: 8 } }
+  system.styles.body = { name: 'Type/Body', kind: 'text', value: { ...defaultTextStyle(), fontSize: 16 } }
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ ...previous, uiMode: 'sketch', locale: 'zh-CN' })
+  try {
+    const e = editor(doc)
+    const downloads: string[] = []
+    const blobs: Blob[] = []
+    if (!URL.createObjectURL) Object.assign(URL, { createObjectURL: () => 'blob:tokens', revokeObjectURL: () => {} })
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob: Blob | MediaSource) => {
+      blobs.push(blob as Blob); return 'blob:tokens'
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    vi.spyOn(dom.window.HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      if (this.download) downloads.push(this.download)
+    })
+    await act(async () => root.render(<VariablesPanel editor={e} />))
+    const before = e.state.doc, version = e.state.version
+    click(button('导出全部令牌'))
+    expect(downloads).toEqual(['All tokens.document.tokens.json'])
+    expect(blobs[0].type).toBe('application/json')
+    click(button('导出 CSS 令牌'))
+    expect(downloads).toEqual(['All tokens.document.tokens.json', 'All tokens.document.tokens.css'])
+    expect(blobs[1].type).toBe('text/css')
+    expect(e.state.doc).toBe(before)
+    expect(e.state.version).toBe(version)
+    expect(e.canUndo).toBe(false)
+    act(() => { interfacePreference.set({ ...previous, uiMode: 'sketch', locale: 'en' }) })
+    expect(button('Export all tokens')).toBeTruthy()
+    expect(button('Export CSS tokens')).toBeTruthy()
+  } finally {
+    act(() => { interfacePreference.set(previous) })
+  }
+})
