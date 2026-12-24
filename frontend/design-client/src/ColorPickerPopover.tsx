@@ -2601,7 +2601,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   />
 }
 
-const kindLabel = { solid: '纯色', linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变', mesh: '网格渐变', image: '图片', pattern: '图案' } as const
+const kindLabel = { solid: '纯色', linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变', mesh: '网格渐变', image: '图片', pattern: '图案', shader: '着色器' } as const
 
 function typeIcon(id: string) {
   const common = { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.2 }

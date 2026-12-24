@@ -5,6 +5,7 @@ export const INDIVIDUAL_STROKE_SCHEMA = 38 as const
 export const VERTEX_CORNER_SMOOTHING_SCHEMA = 41 as const
 export const GRADIENT_SPREAD_SCHEMA = 42 as const
 export const TEXT_BASELINE_OFFSET_SCHEMA = 43 as const
+export const SHADER_CODE_LAYER_SCHEMA = 44 as const
 /** Bound for authored text-run baseline offsets in design pixels. */
 export const TEXT_BASELINE_OFFSET_LIMIT = 4096 as const
 
@@ -53,7 +54,44 @@ export function previewSchemaVersion(
   if (version < VERTEX_CORNER_SMOOTHING_SCHEMA && hasSchema41Features(probe)) version = VERTEX_CORNER_SMOOTHING_SCHEMA
   if (version < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(probe)) version = GRADIENT_SPREAD_SCHEMA
   if (version < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(probe)) version = TEXT_BASELINE_OFFSET_SCHEMA
+  if (version < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(probe)) version = SHADER_CODE_LAYER_SCHEMA
   return version as DesignDocument['schemaVersion']
+}
+
+const paintHas44 = (p: unknown) =>
+  !!p && typeof p === 'object' && ((p as { kind?: unknown }).kind === 'shader' ||
+    (p as { shader?: unknown }).shader !== undefined)
+const strokeHas44 = (s: { paint?: unknown } | undefined) => paintHas44(s?.paint)
+const effectHas44 = (e: unknown) =>
+  !!e && typeof e === 'object' && ((e as { kind?: unknown }).kind === 'shader' ||
+    (e as { shader?: unknown }).shader !== undefined)
+
+/** Local custom WGSL shader fills/effects and sandboxed Code Layers (schema 44). */
+export function hasSchema44Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
+  for (const n of nodes) {
+    if (!n) continue
+    if (n.codeLayer !== undefined ||
+        n.fills?.some(paintHas44) || n.strokes?.some(strokeHas44) || n.effects?.some(effectHas44)) return true
+    if (n.instance?.overrides) {
+      for (const ov of Object.values(n.instance.overrides)) {
+        if (!ov || typeof ov !== 'object') continue
+        const value = ov as { fills?: unknown; strokes?: unknown; effects?: unknown; codeLayer?: unknown }
+        if (value.codeLayer !== undefined) return true
+        if (Array.isArray(value.fills) && value.fills.some(paintHas44)) return true
+        if (Array.isArray(value.strokes) && value.strokes.some(strokeHas44)) return true
+        if (Array.isArray(value.effects) && value.effects.some(effectHas44)) return true
+      }
+    }
+  }
+  for (const style of Object.values(d.designSystem?.styles ?? {})) {
+    if (style.strokes?.some(strokeHas44)) return true
+    if (style.effects?.some(effectHas44)) return true
+    if (Array.isArray(style.value) && style.value.some(item => paintHas44(item) || effectHas44(item))) return true
+    if (paintHas44(style.value) || effectHas44(style.value)) return true
+  }
+  return !!d.animations?.some(clip => clip.tracks.some(track => track.keyframes.some(keyframe =>
+    keyframe.value.fills.some(paintHas44) || keyframe.value.strokes.some(strokeHas44) ||
+    keyframe.value.effects.some(effectHas44))))
 }
 
 /** Attributed-text baseline offset runs (schema 43). */

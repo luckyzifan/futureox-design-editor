@@ -532,8 +532,65 @@ impl Document {
         self.schema_version = version;
         changed
     }
+    pub fn requires_schema44(&self) -> bool {
+        let paint_marked = |paint: &Paint| paint.kind == "shader" || paint.shader.is_some();
+        let raw_paint = |value: &serde_json::Value| {
+            value.get("kind").and_then(|v| v.as_str()) == Some("shader")
+                || value.get("shader").is_some_and(|v| !v.is_null())
+        };
+        let raw_effect = raw_paint;
+        let raw_paints = |value: &serde_json::Value| {
+            value.as_array().is_some_and(|items| items.iter().any(raw_paint))
+        };
+        let raw_strokes = |value: &serde_json::Value| {
+            value.as_array().is_some_and(|items| {
+                items.iter().any(|item| item.get("paint").is_some_and(raw_paint))
+            })
+        };
+        let raw_effects = |value: &serde_json::Value| {
+            value.as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("kind").and_then(|v| v.as_str()) == Some("shader")
+                        || item.get("shader").is_some_and(|v| !v.is_null())
+                })
+            })
+        };
+        self.nodes.values().any(|node| {
+            node.code_layer.is_some()
+                || node.fills.iter().any(paint_marked)
+                || node.strokes.iter().any(|stroke| paint_marked(&stroke.paint))
+                || node.effects.iter().any(|effect| effect.kind == "shader" || effect.shader.is_some())
+                || node.instance.as_ref().is_some_and(|instance| {
+                    instance.overrides.values().any(|fields| {
+                        fields.get("codeLayer").is_some_and(|v| !v.is_null())
+                            || fields.get("fills").is_some_and(raw_paints)
+                            || fields.get("strokes").is_some_and(raw_strokes)
+                            || fields.get("effects").is_some_and(raw_effects)
+                    })
+                })
+        }) || self.design_system.as_ref().is_some_and(|system| {
+            system.styles.values().any(|style| {
+                raw_paint(&style.value)
+                    || raw_effect(&style.value)
+                    || raw_paints(&style.value)
+                    || raw_effects(&style.value)
+                    || style.strokes.iter().any(|stroke| paint_marked(&stroke.paint))
+                    || style.effects.iter().any(|effect| {
+                        effect.kind == "shader" || effect.shader.is_some()
+                    })
+            })
+        }) || self.animations.iter().flat_map(|clip| &clip.tracks).flat_map(|track| &track.keyframes).any(|keyframe| {
+            keyframe.value.fills.iter().any(paint_marked)
+                || keyframe.value.strokes.iter().any(|stroke| paint_marked(&stroke.paint))
+                || keyframe.value.effects.iter().any(|effect| effect.kind == "shader" || effect.shader.is_some())
+        })
+    }
+
     fn validate_schema_gates_head(&self) -> Result<(), String> {
         let v = self.schema_version;
+        if v < crate::shader::SHADER_CODE_LAYER_SCHEMA && self.requires_schema44() {
+            return Err("Custom shaders and Code Layers require schema 44".into());
+        }
         if v >= TEXT_BASELINE_OFFSET_SCHEMA {
             return Ok(());
         }
@@ -1182,7 +1239,7 @@ impl Document {
         {
             return Err("Ruler guide limit exceeded".into());
         }
-        if self.schema_version > TEXT_BASELINE_OFFSET_SCHEMA {
+        if self.schema_version > crate::shader::SHADER_CODE_LAYER_SCHEMA {
             return Err("Document schema version is newer than this application supports".into());
         }
         if self.schema_version < 1

@@ -163,6 +163,7 @@ fn solid(id: String, value: String) -> Paint {
         source_node_id: None,
         mesh: None,
         transform: None,
+        shader: None,
     }
 }
 struct Projection<'a> {
@@ -600,6 +601,7 @@ impl Projection<'_> {
                         zoom_blur: None,
                         motion_angle: 0.,
                         motion_zoom_origin: None,
+                        shader: None,
                     });
                 }
                 Ok(())
@@ -674,6 +676,7 @@ impl Projection<'_> {
                 zoom_blur: None,
                 motion_angle: 0.,
                 motion_zoom_origin: None,
+                shader: None,
             };
             if matches!(effect.kind.as_str(), "background-blur" | "gaussian-blur") {
                 match crate::interop::sketch_progressive_blur(blur, Some([n.width, n.height])) {

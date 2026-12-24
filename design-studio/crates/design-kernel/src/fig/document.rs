@@ -2097,7 +2097,7 @@ fn bind_paint_variables(
                         | "GLASS"
                         | "GRAIN"
                         | "NOISE"
-                ) {
+                ) && !crate::shader::is_fig_shader_effect(eff) {
                     continue;
                 }
                 if out_idx >= node.effects.len() || out_idx >= 16 {
@@ -2521,7 +2521,7 @@ pub(super) fn is_code_layer_record(record: &Value) -> bool {
 
 pub(super) fn has_shader_paint_metadata(paint: &Value) -> bool {
     matches!(str_of(paint, "type"), Some("SHADER" | "SHADER_FILL"))
-        || ["shader", "shaderFill", "shaderCode"]
+        || ["shader", "shaderFill", "shaderCode", "shaderData", "shaderProgram"]
             .iter()
             .any(|key| paint.get(*key).is_some_and(|v| !v.is_null()))
 }
@@ -2535,15 +2535,33 @@ pub(super) fn detect_unsupported_features(
         if bool_of(record, "internalOnly").unwrap_or(false) && !is_shared_style(record) {
             continue;
         }
-        if is_code_layer_record(record) {
+        let record_type = str_of(record, "type").unwrap_or("GROUP");
+        let native_group = record_type == "FRAME"
+            && bool_of(record, "resizeToFit").unwrap_or(false)
+            && !bool_of(record, "isStateGroup").unwrap_or(false)
+            && matches!(str_of(record, "stackMode"), None | Some("NONE"));
+        let is_frame = !native_group
+            && super::paints_and_typography::kind_of(record_type) == Some("frame");
+        if is_code_layer_record(record)
+            && (!is_frame || crate::shader::fig_code_layer_from_record(record).is_none())
+        {
             code_layers = code_layers.saturating_add(1);
         }
-        for key in ["fillPaints", "strokePaints"] {
+        for key in ["fillPaints", "strokePaints", "backgroundPaints"] {
             if let Some(paints) = record.get(key).and_then(Value::as_array) {
                 for paint in paints {
-                    if has_shader_paint_metadata(paint) {
+                    if has_shader_paint_metadata(paint) && crate::shader::fig_shader_from_record(paint).is_none() {
                         shader_fills = shader_fills.saturating_add(1);
                     }
+                }
+            }
+        }
+        if let Some(effects) = record.get("effects").and_then(Value::as_array) {
+            for effect in effects {
+                if crate::shader::is_fig_shader_effect(effect)
+                    && crate::shader::fig_shader_from_record(effect).is_none()
+                {
+                    shader_fills = shader_fills.saturating_add(1);
                 }
             }
         }
@@ -2795,5 +2813,8 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
         })
     {
         *version = (*version).max(38);
+    }
+    if doc.requires_schema44() {
+        *version = (*version).max(44);
     }
 }

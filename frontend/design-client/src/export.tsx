@@ -885,7 +885,7 @@ export function svgExportIssues(doc: DesignDocument, pageId: string) {
 
 function isSvgNativeEffect(n: DesignNode, e: DesignNode['effects'][number]): boolean {
   if (n.mask || e.gradientBlur) return false
-  return e.kind === 'shadow' || e.kind === 'inner-shadow' || e.kind === 'blur' || e.kind === 'gaussian-blur'
+  return e.kind === 'shadow' || e.kind === 'inner-shadow' || e.kind === 'blur' || e.kind === 'gaussian-blur' || e.kind === 'shader'
 }
 
 function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps,sceneEntries?:readonly SceneEntry[]) {

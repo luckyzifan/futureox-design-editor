@@ -29,7 +29,7 @@ import {
   hasSchema27Features,
   hasSchema33Features,
   hasSchema37Features,
-  hasSchema38Features,
+  hasSchema38Features, hasSchema44Features, SHADER_CODE_LAYER_SCHEMA,
   INDIVIDUAL_STROKE_SCHEMA,
   supportsIndividualStrokes,
   hasExtendedPrototypeTriggers,
@@ -52,7 +52,7 @@ import type { ImportedDesign, UnsupportedFeatureDiagnostic } from './import-svg'
 import { emptySystem } from './design-system'
 import { shareImportedRasters } from './raster-assets'
 import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, importFigTextLists, importFigTextRuns, type FigInstanceTextLayout } from './import-fig-text'
-import { applyFigFacet, assertFigStructure, figNodeKind, figNote, figPreserveRaw, importFigPrototype, isFigShaderPaint, parkFigReceipts, type FigReceipts } from './import-fig-nodes'
+import { applyFigFacet, assertFigStructure, figNodeKind, figNote, figPreserveRaw, figShaderEffects, figShaderPaint, importFigPrototype, isFigShaderPaint, parkFigReceipts, type FigReceipts } from './import-fig-nodes'
 import { defaultColorSettings } from './color'
 import { figImageAdjust, figImageTile, markFigImagePlaceholder, UnreadableFigImage, validateFigImageBytes } from './import-fig-image'
 import { importFigComponents } from './import-fig-components'
@@ -1346,8 +1346,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       }
     }
     if (isFigShaderPaint(p)) {
-      note?.('unsupported_feature:figma_shader_fill')
-      return undefined
+      const shaderPaint = figShaderPaint(p, rgb(p.color, colorSpace), figBlendMode(p.blendMode) as Paint['blend'] | undefined); if (!shaderPaint) note?.('unsupported_feature:figma_shader_fill'); return shaderPaint
     }
     if (p.type === 'PATTERN' || p.type === 'VIDEO' || p.type === 'EMOJI' || p.type === 'NOISE' || p.type === 'CUSTOM') {
       if (nodeIdForRetain) {
@@ -1650,8 +1649,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     }
     return out
   }
-  const effectsOf = (record: any, note?: (message: string) => void, size?: [number, number]): Effect[] => (record.effects || [])
-    .flatMap((x: any) => {
+  const effectsOf = (record: any, note?: (message: string) => void, size?: [number, number]): Effect[] => (record.effects || []).flatMap((x: any) => {
+    const shaderEffects = figShaderEffects(x, rgb(x.color ?? { r: 0, g: 0, b: 0 }, colorSpace), figBlendMode(x.blendMode) as Blend | undefined, note, message => warnings.add(message)); if (shaderEffects !== undefined) return shaderEffects
     if (x?.type === 'REPEAT' || x?.type === 'SYMMETRY' || x?.type === 'CUSTOM') {
       note?.(`effectType=${x.type}`)
       warnings.add(`FIG 效果 ${x.type} 暂不能绘制，已跳过`)
@@ -2988,7 +2987,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (hasSchema37Features(doc)) doc.schemaVersion = Math.max(37, doc.schemaVersion) as typeof doc.schemaVersion
   if (nodeList.some(n => n.fixedToViewport)) doc.schemaVersion = Math.max(PROTOTYPE_FIXED_SCHEMA, doc.schemaVersion) as typeof doc.schemaVersion
   if (nodeList.some(n => n.stickyScroll !== undefined)) doc.schemaVersion = Math.max(39, doc.schemaVersion) as typeof doc.schemaVersion
-  if (hasSchema38Features(doc)) doc.schemaVersion = Math.max(INDIVIDUAL_STROKE_SCHEMA, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasSchema38Features(doc)) doc.schemaVersion = Math.max(INDIVIDUAL_STROKE_SCHEMA, doc.schemaVersion) as typeof doc.schemaVersion; if (hasSchema44Features(doc, nodeList)) doc.schemaVersion = Math.max(SHADER_CODE_LAYER_SCHEMA, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasGradientBlur(doc)) doc.schemaVersion = Math.max(9, doc.schemaVersion) as typeof doc.schemaVersion
   if (reverseZ.size && doc.schemaVersion < 31) doc.schemaVersion = 31
   if (nodeList.some(n => n.layout?.bordersAffectLayout) && doc.schemaVersion < 30)

@@ -2052,6 +2052,7 @@ mod tests {
                 spread_method: None,
                 source_node_id: None,
                 mesh: None,
+                shader: None,
             }
         });
         doc.nodes.insert("p1".into(), page);

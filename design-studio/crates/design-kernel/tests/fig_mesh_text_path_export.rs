@@ -82,6 +82,7 @@ fn mesh_paint() -> Paint {
                 },
             ],
         })),
+        shader: None,
     }
 }
 

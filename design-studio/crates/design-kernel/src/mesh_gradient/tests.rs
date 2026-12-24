@@ -50,6 +50,7 @@ fn sample_mesh_paint() -> Paint {
                 },
             ],
         })),
+        shader: None,
     }
 }
 

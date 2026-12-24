@@ -3,7 +3,9 @@ import type { DesignDocument, DesignNode, Effect, Paint, RulerGuide, Stroke, Tex
 import { defaultTextStyle } from './model'
 import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, parseFigFontStyle } from './import-fig-text'
 import { figLayoutGrids } from './import-fig-properties'
-import { isFigCodeLayerRecord, isFigShaderPaint } from './import-fig-nodes'
+import { isFigCodeLayerRecord, isFigFrameCodeLayerRecord, isFigShaderEffectRecord, isFigShaderPaint } from './import-fig-nodes'
+import { figCodeLayerFromRecord } from './code-layer'
+import { figShaderFromRecord } from './import-fig-shader'
 import type { UnsupportedFeatureDiagnostic } from './import-svg'
 import { validVariableCode, validVariableDescription, type Variable } from './variable-editing'
 import { validVariantAxisName, validVariantMap, validVariantValue } from './variant-names'
@@ -142,19 +144,24 @@ export function detectFigUnsupportedFeatures(records: Map<string, FigRecord>): U
   let shaderFills = 0
   for (const record of records.values()) {
     if (!record || record.type === 'DOCUMENT' || record.type === 'CANVAS' || record.internalOnly === true) continue
-    if (isFigCodeLayerRecord(record)) codeLayers += 1
+    if (isFigCodeLayerRecord(record) && (!isFigFrameCodeLayerRecord(record) || !figCodeLayerFromRecord(record))) codeLayers += 1
     for (const field of ['fillPaints', 'strokePaints', 'backgroundPaints'] as const) {
       const paints = record[field]
       if (!Array.isArray(paints)) continue
       for (const paint of paints) {
-        if (isFigShaderPaint(paint)) shaderFills += 1
+        if (isFigShaderPaint(paint) && !figShaderFromRecord(paint)) shaderFills += 1
+      }
+    }
+    if (Array.isArray(record.effects)) {
+      for (const effect of record.effects) {
+        if (isFigShaderEffectRecord(effect) && !figShaderFromRecord(effect)) shaderFills += 1
       }
     }
     if (Array.isArray(record.strokeData?.strokes)) {
       for (const strokeEntry of record.strokeData.strokes) {
         if (!Array.isArray(strokeEntry?.strokePaint)) continue
         for (const paint of strokeEntry.strokePaint) {
-          if (isFigShaderPaint(paint)) shaderFills += 1
+          if (isFigShaderPaint(paint) && !figShaderFromRecord(paint)) shaderFills += 1
         }
       }
     }
@@ -191,16 +198,19 @@ export function applyFigDocumentSemantics(
       if (mapped !== undefined) internalPageIds.add(mapped)
     }
     if (record.type === 'DOCUMENT' || record.type === 'CANVAS' || record.internalOnly === true) continue
-    if (isFigCodeLayerRecord(record)) codeLayers += 1
+    if (isFigCodeLayerRecord(record) && (!isFigFrameCodeLayerRecord(record) || !figCodeLayerFromRecord(record))) codeLayers += 1
     for (const field of ['fillPaints', 'strokePaints', 'backgroundPaints'] as const) {
       const paints = record[field]
       if (!Array.isArray(paints)) continue
-      for (const paint of paints) if (isFigShaderPaint(paint)) shaderFills += 1
+      for (const paint of paints) if (isFigShaderPaint(paint) && !figShaderFromRecord(paint)) shaderFills += 1
+    }
+    if (Array.isArray(record.effects)) {
+      for (const effect of record.effects) if (isFigShaderEffectRecord(effect) && !figShaderFromRecord(effect)) shaderFills += 1
     }
     if (Array.isArray(record.strokeData?.strokes)) {
       for (const strokeEntry of record.strokeData.strokes) {
         if (!Array.isArray(strokeEntry?.strokePaint)) continue
-        for (const paint of strokeEntry.strokePaint) if (isFigShaderPaint(paint)) shaderFills += 1
+        for (const paint of strokeEntry.strokePaint) if (isFigShaderPaint(paint) && !figShaderFromRecord(paint)) shaderFills += 1
       }
     }
   }

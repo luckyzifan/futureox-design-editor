@@ -35,7 +35,7 @@ import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-
 import { sketchGroupFitPatches, sketchOrdinaryGroupExtension } from './sketch-ordinary-group'
 import { prepareSelectionScaleBake, SelectionScaleError } from '../../selection-scale'
 import type { CommittedEditReceipt, Editor } from '../../engine'
-import { hasSchema38Features, hasSchema43Features, TEXT_BASELINE_OFFSET_SCHEMA } from '../../schema-features'
+import { hasSchema38Features, hasSchema43Features, hasSchema44Features, SHADER_CODE_LAYER_SCHEMA, TEXT_BASELINE_OFFSET_SCHEMA } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import { defaultTextStyle, stroke, uid, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type LayoutGrid, type Matrix, type Paint, type Stroke, type TextStyle } from '../../model'
 import { applyLineHeightStyle, clampSize, figmaLineHeight, letterSpacingOf, lineHeightOf, parseFigmaTextCase, solveConstrainedAxis, toFigmaGridTracks, toFigmaStrokeCap, toFigmaTextCase, type StrokeStylePrefs } from './figma-session-values'
@@ -365,7 +365,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       })
       if (staged.schemaVersion < 38 && hasSchema38Features(staged))
         staged = { ...staged, schemaVersion: 38 as const }
-      if (staged.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(staged)) staged = { ...staged, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA }
+      if (staged.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(staged)) staged = { ...staged, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA }; if (staged.schemaVersion < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(staged)) staged = { ...staged, schemaVersion: SHADER_CODE_LAYER_SCHEMA }
       const resolved = kernelLayout(staged, laidOutDraft ?? draft.base)
       laidOutDraft = resolved
       // Keep the draft object identity stable: view snapshots such as
@@ -389,7 +389,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       findParentInDoc.invalidate(current.document)
       try {
         const applied = api.pluginDraftApply(current, chunk)
-        const appliedDocument = applied.document.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(applied.document) ? { ...applied.document, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA } : applied.document
+        let appliedDocument = applied.document.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(applied.document) ? { ...applied.document, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA } : applied.document; if (appliedDocument.schemaVersion < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(appliedDocument)) appliedDocument = { ...appliedDocument, schemaVersion: SHADER_CODE_LAYER_SCHEMA }
         draftLayout.markOperations(chunk, applied.results, current.document, appliedDocument)
         current = { base: state.base, document: appliedDocument, pageId: applied.pageId, selection: applied.selection, dirty: true, newInstanceOverrides: state.newInstanceOverrides }
         findParentInDoc.invalidate(current.document)

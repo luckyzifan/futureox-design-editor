@@ -1252,6 +1252,7 @@ fn gradient_and_shadow_survive_roundtrip() {
         zoom_blur: None,
         motion_angle: 0.,
         motion_zoom_origin: None,
+        shader: None,
     });
     let back = import_sketch(&export_sketch(&doc).unwrap()).unwrap();
     let node = back.nodes.get("n1").unwrap();
@@ -2189,6 +2190,7 @@ fn shadow_like() -> Effect {
         zoom_blur: None,
         motion_angle: 0.,
         motion_zoom_origin: None,
+        shader: None,
     }
 }
 

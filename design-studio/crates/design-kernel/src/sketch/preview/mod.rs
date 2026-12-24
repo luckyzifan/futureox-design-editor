@@ -303,6 +303,7 @@ fn style(layer: &Layer, scene: &mut GpuScene) -> Result<(Vec<GpuPaint>, f64)> {
                 spread_method: None,
                 source_node_id: None,
                 mesh: None,
+                shader: None,
             },
             constant_color: (!linear).then_some(text),
             figma_gradient: false,

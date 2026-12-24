@@ -1,13 +1,11 @@
 //! The per-frame painter. `Engine` owns documents, caches and residency; the
 //! `Painter` it spawns for one frame shades prepared geometry into surfaces.
 use super::*;
-
 #[derive(Clone, Copy)]
 pub(super) struct BackdropCapture {
     pub(super) input: Rect,
     pub(super) samples: Rect,
 }
-
 // A backdrop dependency region and a pointwise storage band have different
 // sampling contracts. A band never changes the enclosing paint domain.
 #[derive(Clone, Copy)]
@@ -19,7 +17,6 @@ pub(super) enum NodeWindow {
     OwnedBackdrop { viewport: Rect, samples: Rect },
     Band(Rect),
 }
-
 impl NodeWindow {
     // Count a logical layer once, when its first row is visited. The surface
     // ledger still accounts for the actual allocations of every band.
@@ -27,7 +24,6 @@ impl NodeWindow {
         !matches!(self, Self::Band(part) if part.y > bounds.y)
     }
 }
-
 pub(super) struct Painter<'a> {
     pub(super) concealed_glass: &'a HashSet<String>,
     pub(super) parents: Option<&'a crate::render_index::Parents>,
@@ -68,7 +64,6 @@ pub(super) struct Painter<'a> {
     /// The document cannot change while a Painter is alive.
     pub(super) regional_classes: std::cell::RefCell<HashMap<usize, RegionalClass>>,
 }
-
 #[derive(Clone, Copy)]
 pub(super) struct RegionalClass {
     /// Same predicate as the previous recursive `bounded_node` walk.
@@ -77,17 +72,14 @@ pub(super) struct RegionalClass {
     /// output rectangle (no backdrop capture or unbounded reader below it).
     within: bool,
 }
-
 enum TextureBundle {
     Unhandled,
     Captured,
     Passthrough,
 }
-
 mod glass_optics;
 mod texture_clip_rectangle;
 use texture_clip_rectangle::texture_clip_rectangle;
-
 impl Drop for Painter<'_> {
     fn drop(&mut self) {
         let usage = self.budget.usage();
@@ -100,7 +92,6 @@ mod row_bands;
 mod solid;
 use row_bands::SharedShade;
 use solid::fill_opaque_row;
-
 impl Painter<'_> {
     fn clipped_backdrop_base(&self, node: &Node) -> Option<Pixel> {
         let parent = self.parents?.ancestors(&node.id).next()?;
@@ -110,7 +101,6 @@ impl Painter<'_> {
             node,
         )
     }
-
     fn clamp_sketch_backdrop_controls(&self, surface: &mut Surface) {
         if self.doc.color_management.is_some() {
             return;
@@ -125,7 +115,6 @@ impl Painter<'_> {
             ];
         }
     }
-
     fn texture_bundle(
         &mut self,
         node: &Node,
@@ -161,7 +150,6 @@ impl Painter<'_> {
             }
             sample_viewports[sample] = texture_clip_rectangle(&clip.plane(sample), region)?;
         }
-
         // Classify every tile/pass before painting. The low-radius contract is
         // ordinary paint with TEXTURE omitted; it must never re-enter the old
         // noise path or paint the entire node once for each empty tile.
@@ -219,7 +207,6 @@ impl Painter<'_> {
         // readers. Only the requested viewport needs a parent writeback.
         Ok(TextureBundle::Captured)
     }
-
     fn allocate_bundle(&mut self, r: Rect) -> Result<[Surface; 4], String> {
         let mut out = Vec::with_capacity(4);
         for _ in 0..4 {
@@ -227,7 +214,6 @@ impl Painter<'_> {
         }
         out.try_into().map_err(|_| "Invalid sample bundle".into())
     }
-
     fn paint_solid_progressive_blur(
         &mut self,
         node: &Node,
@@ -1205,7 +1191,6 @@ impl Painter<'_> {
                         }
                     }
                 }
-
                 if filters_coverage {
                     coverage = masks;
                 }
@@ -1517,7 +1502,6 @@ impl Painter<'_> {
                 }
             }
         }
-
         Ok(())
     }
     fn viewport_hides_outer_shadows(
@@ -1802,7 +1786,6 @@ impl Painter<'_> {
         self.lift_projected_inset_average(layers, rect);
         Ok(())
     }
-
     fn lift_projected_inset_average(&self, layers: &mut [Surface; 4], silhouette: Rect) {
         let layer = layers[0].rect;
         if layers.iter().any(|surface| surface.rect != layer) || silhouette.empty() {
@@ -2761,6 +2744,17 @@ impl Painter<'_> {
                 planes = outputs
                     .try_into()
                     .map_err(|_| "Invalid procedural planes")?;
+                shadow_basis = planes.clone();
+            } else if fx.kind == "shader" {
+                let Some(shader) = fx.shader.as_deref() else { return Err("Missing shader parameters".into()); };
+                let mut outputs = Vec::new();
+                for source in &planes {
+                    let mut out = source.try_clone()?;
+                    crate::shader_eval::apply_effect(&mut out, shader, fx.opacity, m, [n.width, n.height])?;
+                    if self.compatible { out.quantize_rgba8(); }
+                    outputs.push(Arc::new(out));
+                }
+                planes = outputs.try_into().map_err(|_| "Invalid shader planes")?;
                 shadow_basis = planes.clone();
             } else {
                 return Err(format!("Unsupported sampled effect {}", fx.kind));
@@ -4484,6 +4478,11 @@ impl Painter<'_> {
                         self.doc.color_management,
                         self.compatible,
                     )?;
+                }
+                "shader" => {
+                    shadow_basis = None;
+                    let Some(shader) = fx.shader.as_deref() else { return Err("Missing shader parameters".into()); };
+                    crate::shader_eval::apply_effect(&mut layer, shader, fx.opacity, m, [n.width, n.height])?;
                 }
                 "glass" | "background-blur" => {}
                 _ => return Err(format!("Unsupported effect {}", fx.kind)),

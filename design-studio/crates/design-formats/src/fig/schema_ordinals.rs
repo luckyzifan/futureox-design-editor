@@ -28,6 +28,7 @@ fn all_features(spatial_3d: bool) -> ExportSchemaFeatures {
         target_aspect_ratio: true,
         draw_features: true,
         grid_track_flex: true,
+        shader_code_layer: true,
     }
 }
 

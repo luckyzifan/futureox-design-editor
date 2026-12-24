@@ -11,6 +11,7 @@ import { commitPendingEdits } from './pending-edits'
 import type { Editor } from './engine'
 
 export const paintNames: Record<string, string> = {
+  shader: '着色器',
   solid: '纯色', linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变', mesh: '网格渐变', image: '图片',
 }
 
