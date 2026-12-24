@@ -42,8 +42,10 @@ const strokeMarkerOptions = [
   ['triangle', '实心三角'],
   ['reversed-triangle', '反向三角'],
   ['circle', '实心圆'],
+  ['open-circle', '空心圆'],
   ['diamond', '实心菱形'],
   ['square', '实心方形'],
+  ['open-square', '空心方形'],
   ['bar', '垂线'],
 ] as const
 const names = { fills: '填充', strokes: '描边', effects: '效果' }

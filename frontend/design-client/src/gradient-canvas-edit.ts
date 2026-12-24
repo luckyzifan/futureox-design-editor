@@ -1,4 +1,5 @@
 import { reconcilePaintRowBindings } from './paint-row-clipboard'
+import type { Editor } from './engine'
 
 /** Canvas gradient handles follow an explicit fill-edit session.
  * Selecting a layer does not open the session. */
@@ -93,5 +94,72 @@ export function tryDeleteActiveGradientStop(editor: {
     }
   }, '删除渐变色标')
   selectGradientCanvasStop(Math.max(0, dropIndex - 1))
+  return true
+}
+
+/** Handle canvas-focused gradient stop keys: Tab cycles, arrows nudge, and
+ * Shift+arrows use a coarse step. Returns true when the key was consumed. */
+export function handleGradientCanvasKey(editor: Editor, event: { key: string; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean }): boolean {
+  if (event.altKey || event.ctrlKey || event.metaKey) return false
+  const edit = gradientCanvasEdit()
+  if (!edit || edit.session !== editor.sessionGeneration || edit.page !== editor.state.page) return false
+  if (editor.state.selection.length !== 1 || editor.state.selection[0] !== edit.nodeId) return false
+  const node = editor.state.doc.nodes[edit.nodeId]
+  if (!node || node.locked) return false
+  const isStroke = node.strokes.some(stroke => stroke.paint.id === edit.paintId)
+  const field = isStroke ? 'strokes' : 'fills'
+  const paintIndex = isStroke
+    ? node.strokes.findIndex(stroke => stroke.paint.id === edit.paintId)
+    : node.fills.findIndex(fill => fill.id === edit.paintId)
+  const target = isStroke ? node.strokes[paintIndex]?.paint : node.fills[paintIndex]
+  if (paintIndex < 0 || !target?.stops?.length) return false
+  const count = target.stops.length
+  const selected = Math.max(0, Math.min(count - 1, edit.selectedStop ?? 0))
+  if (event.key === 'Tab') {
+    const next = (selected + (event.shiftKey ? count - 1 : 1)) % count
+    selectGradientCanvasStop(next)
+    return true
+  }
+  if (event.key === 'Backspace' || event.key === 'Delete') {
+    if (count <= 2) return true
+    const dropIndex = selected
+    editor.updateProperties([edit.nodeId], (draftNode, document) => {
+      const fieldIndex = field === 'strokes'
+        ? draftNode.strokes.findIndex(stroke => stroke.paint.id === edit.paintId)
+        : draftNode.fills.findIndex(fill => fill.id === edit.paintId)
+      const paint = field === 'strokes' ? draftNode.strokes[fieldIndex]?.paint : draftNode.fills[fieldIndex]
+      if (!paint?.stops || paint.stops.length <= 2 || dropIndex >= paint.stops.length) return
+      const previous = paint.stops
+      paint.stops = paint.stops.filter((_, index) => index !== dropIndex)
+      reconcilePaintRowBindings(draftNode, field, fieldIndex, previous, document)
+    }, '删除渐变色标')
+    selectGradientCanvasStop(Math.max(0, dropIndex - 1))
+    return true
+  }
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return false
+  const delta = (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 0.1 : 0.01)
+  const ordered = [...target.stops].sort((a, b) => a.offset - b.offset)
+  const position = ordered.indexOf(target.stops[selected])
+  const current = ordered[position]
+  if (!current) return true
+  const lower = ordered[position - 1]?.offset ?? 0
+  const upper = ordered[position + 1]?.offset ?? 1
+  const offset = Math.max(lower, Math.min(upper, Math.round((current.offset + delta) * 10000) / 10000))
+  if (offset === current.offset) return true
+  let nextIndex = selected
+  editor.updateProperties([edit.nodeId], (draftNode, document) => {
+    const fieldIndex = field === 'strokes'
+      ? draftNode.strokes.findIndex(stroke => stroke.paint.id === edit.paintId)
+      : draftNode.fills.findIndex(fill => fill.id === edit.paintId)
+    const paint = field === 'strokes' ? draftNode.strokes[fieldIndex]?.paint : draftNode.fills[fieldIndex]
+    const stop = paint?.stops?.[selected]
+    if (!paint || fieldIndex < 0 || !stop) return
+    const previous = paint.stops
+    stop.offset = offset
+    paint.stops.sort((a, b) => a.offset - b.offset)
+    nextIndex = Math.max(0, paint.stops.indexOf(stop))
+    reconcilePaintRowBindings(draftNode, field, fieldIndex, previous, document)
+  }, '调整渐变色标位置')
+  selectGradientCanvasStop(nextIndex)
   return true
 }

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { SlidersHorizontal, X } from 'lucide-react'
 import { GLASS_DEFAULT_TINT_OPACITY, defaultColorControls, effect, type ColorControls, type DesignNode, type Effect } from './model'
 import { NumberField } from './fields'
-import { ColorInput } from './ColorInput'
+import { SketchVariableColorInput } from './SketchVariableColorInput'
+import { PendingEditContext } from './pending-edit-context'
 import { splitColorAlpha, combineColorAlpha } from './ColorPickerPopover'
 import { UnitNumberField } from './UnitNumberField'
 import { AngleDial } from './AngleDial'
@@ -78,6 +79,8 @@ export function prepareGlassFill(node: DesignNode, mode: UiMode) {
 
 type Props = {
   effect: Effect
+  nodeId?: string
+  effectIndex?: number
   mode: UiMode
   styleScale: number
   styleDescription?: string
@@ -99,8 +102,12 @@ function popoverOpen(panel: HTMLElement | null) {
 }
 
 /** Both native apps place glass settings in a panel anchored to the effect. */
-export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescription, documentSpace, openOnCreate, onOpened, onChange }: Props) {
+export function GlassEffectPanel({ effect: fx, nodeId, effectIndex, mode, styleScale, styleDescription, documentSpace, openOnCreate, onOpened, onChange }: Props) {
   const { locale, tr } = usePropertyText()
+  const editor = useContext(PendingEditContext)
+  const ownerNodeId = nodeId ?? (editor ? Object.entries(editor.state.doc.nodes).find(([, node]) => node.effects.some(item => item.id === fx.id))?.[0] : undefined)
+  const ownerNode = ownerNodeId ? editor?.state.doc.nodes[ownerNodeId] : undefined
+  const ownerEffectIndex = effectIndex ?? ownerNode?.effects.findIndex(item => item.id === fx.id) ?? -1
   const id = useId(), button = useRef<HTMLButtonElement>(null), popup = useRef<HTMLDivElement>(null)
   const [settingsRevision, setSettingsRevision] = useState(0)
   const [expanded, setExpanded] = useState(false)
@@ -286,7 +293,10 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
           </label>
           {(glass.material ?? 'custom') !== 'clear' && (
             <div data-testid="sketch-glass-tint" className="sketch-glass-tint">
-              <ColorInput
+              <SketchVariableColorInput
+                editor={editor}
+                nodeId={ownerNodeId}
+                variablePath={ownerNodeId && ownerEffectIndex >= 0 ? `effects.${ownerEffectIndex}.glass.tintColor` : undefined}
                 label={locale === 'en' ? 'Glass tint' : '玻璃染色'}
                 value={tintBase}
                 opacity={tintAlpha}

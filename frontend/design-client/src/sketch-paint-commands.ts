@@ -1,5 +1,7 @@
 import type { Editor } from './engine'
-import { stroke, uid, type DesignNode } from './model'
+import { cloneValue } from './draft'
+import { stroke, uid, type DesignNode, type Paint, type Stroke } from './model'
+import { SKETCH_INSTANCE_TINT_ID } from './sketch-tint-fills'
 
 function uniformTextRunColor(node: DesignNode): string | undefined | 'mixed' {
   const runs = node.textRuns
@@ -13,18 +15,187 @@ function uniformTextRunColor(node: DesignNode): string | undefined | 'mixed' {
   return shared
 }
 
+const isTint = (paint: Paint) => paint.id === SKETCH_INSTANCE_TINT_ID
+
+function effectiveStrokeVisible(border: Stroke) {
+  return border.visible && border.paint.visible
+}
+
 function supportsPaintSwap(node: DesignNode) {
-  return node.kind !== 'line' && node.kind !== 'slice' && !node.instanceOrigin &&
-    !node.styleRefs?.fills && !node.styleRefs?.strokes && uniformTextRunColor(node) !== 'mixed' &&
-    !Object.keys(node.bindings ?? {}).some(path => /^(fills|strokes)(\.|$)/.test(path)) &&
-    node.fills.every(fill => fill.kind !== 'image') && node.strokes.every(border => border.paint.kind !== 'image')
+  return node.kind !== 'line' && node.kind !== 'slice' &&
+    uniformTextRunColor(node) !== 'mixed'
 }
 
 export function selectedPaintSwap(editor: Editor) {
   const ids = editor.topSelection(true)
   const { doc } = editor.state
-  const targets = ids.map(id => doc.nodes[id]).filter(node => node.fills.length || node.strokes.length)
+  const targets = ids.map(id => doc.nodes[id]).filter(node =>
+    node.fills.some(paint => !isTint(paint)) || node.strokes.length)
   return ids.length === editor.topSelection().length && targets.every(supportsPaintSwap) ? targets : null
+}
+
+type DroppedTarget = { kind: 'dropped' }
+type PaintTarget = { kind: 'fills' | 'strokes'; index: number }
+type BindingTarget = DroppedTarget | PaintTarget
+
+/** Move an indexed paint binding with its row while changing fill/border shape. */
+function remapBindingPath(path: string, target: BindingTarget): string | undefined {
+  if (target.kind === 'dropped') return undefined
+  const match = /^(fills|strokes)\.(\d+)(\..*)?$/.exec(path)
+  if (!match) return path
+  const [, field, rawIndex, rest = ''] = match
+  const index = Number(rawIndex)
+  if (field === 'fills') {
+    if (target.kind === 'fills') return `fills.${target.index}${rest}`
+    return `strokes.${target.index}.paint${rest}`
+  }
+  // Stroke-width metadata belongs to the border row, not to a moved paint.
+  if (rest === '.width' || rest.startsWith('.width.') || rest.startsWith('.cap') || rest.startsWith('.dash') ||
+      rest.startsWith('.join') || rest.includes('sideWeights')) {
+    return target.kind === 'strokes' ? `strokes.${target.index}${rest}` : undefined
+  }
+  if (target.kind === 'fills') return `fills.${target.index}${rest.replace(/^\.paint/, '')}`
+  return `strokes.${target.index}.paint${rest.replace(/^\.paint/, '')}`
+}
+
+function remapNodeBindings(
+  node: DesignNode,
+  fillTargets: Map<number, BindingTarget>,
+  strokePaintTargets: Map<number, BindingTarget>,
+  strokeGeometryTargets: Map<number, BindingTarget>,
+) {
+  if (!node.bindings) return
+  const next: Record<string, string> = {}
+  for (const [path, variableId] of Object.entries(node.bindings)) {
+    const match = /^(fills|strokes)\.(\d+)(\..*)?$/.exec(path)
+    if (!match) {
+      if (!path.startsWith('textRuns.')) next[path] = variableId
+      continue
+    }
+    const index = Number(match[2])
+    const rest = match[3] ?? ''
+    const target = match[1] === 'fills'
+      ? fillTargets.get(index)
+      : rest === '.paint' || rest.startsWith('.paint.')
+        ? strokePaintTargets.get(index)
+        : strokeGeometryTargets.get(index)
+    let mapped: string | undefined
+    if (target) {
+      if (match[1] === 'strokes' && target.kind === 'strokes' && (rest === '.paint' || rest.startsWith('.paint.'))) {
+        mapped = `strokes.${target.index}.paint${rest.slice('.paint'.length)}`
+      } else if (match[1] === 'strokes' && target.kind === 'strokes') {
+        mapped = `strokes.${target.index}${rest}`
+      } else {
+        mapped = remapBindingPath(path, target)
+      }
+    }
+    if (mapped) next[mapped] = variableId
+  }
+  if (Object.keys(next).length) node.bindings = next
+  else delete node.bindings
+}
+
+/** Sketch converts a translucent gradient fill to a fully opaque gradient border. */
+function paintForBorder(paint: Paint, id: string): Paint {
+  const gradient = ['linear', 'radial', 'angular', 'diamond'].includes(paint.kind)
+  return {
+    ...cloneValue(paint),
+    id,
+    visible: true,
+    opacity: gradient && paint.opacity !== 1 ? 1 : paint.opacity,
+  }
+}
+
+function swapNodePaints(node: DesignNode) {
+  const oldFills = node.fills
+  const oldStrokes = node.strokes
+  const enabledFillIndexes = oldFills.map((paint, index) => !isTint(paint) && paint.visible ? index : -1).filter(index => index >= 0)
+  const enabledStrokeIndexes = oldStrokes.map((border, index) => effectiveStrokeVisible(border) ? index : -1).filter(index => index >= 0)
+  const nextFills: Paint[] = []
+  const nextStrokes: Stroke[] = []
+  const fillTargets = new Map<number, BindingTarget>()
+  const strokePaintTargets = new Map<number, BindingTarget>()
+  const strokeGeometryTargets = new Map<number, BindingTarget>()
+  const strokeToFill = new Map<number, number>()
+  let fillCursor = 0
+
+  // Real enabled fills supply converted borders; disabled fills and tints stay
+  // in the fill stack in their original relative order.
+  const pendingFillSources: number[] = []
+  for (let index = 0; index < oldFills.length; index++) {
+    const paint = oldFills[index]
+    if (isTint(paint) || !paint.visible) {
+      fillTargets.set(index, { kind: 'fills', index: nextFills.length })
+      nextFills.push(cloneValue(paint))
+      continue
+    }
+    const sourceStroke = enabledStrokeIndexes[fillCursor++]
+    if (sourceStroke === undefined) {
+      pendingFillSources.push(index)
+      continue
+    }
+    const border = oldStrokes[sourceStroke]
+    const nextPaint: Paint = { ...cloneValue(border.paint), id: paint.id, visible: true }
+    strokePaintTargets.set(sourceStroke, { kind: 'fills', index: nextFills.length })
+    strokeToFill.set(sourceStroke, nextFills.length)
+    nextFills.push(nextPaint)
+  }
+  // Enabled borders beyond the fill count become additional fill rows.
+  for (let cursor = fillCursor; cursor < enabledStrokeIndexes.length; cursor++) {
+    const sourceStroke = enabledStrokeIndexes[cursor]
+    const border = oldStrokes[sourceStroke]
+    const paint: Paint = { ...cloneValue(border.paint), id: uid(), visible: true }
+    strokePaintTargets.set(sourceStroke, { kind: 'fills', index: nextFills.length })
+    nextFills.push(paint)
+  }
+
+  // Disabled borders keep their geometry and visibility. Enabled fills fill the
+  // enabled border slots top-down; any extra fills become new default borders.
+  let strokeCursor = 0
+  for (let index = 0; index < oldStrokes.length; index++) {
+    const border = oldStrokes[index]
+    if (!effectiveStrokeVisible(border)) {
+      strokePaintTargets.set(index, { kind: 'strokes', index: nextStrokes.length })
+      strokeGeometryTargets.set(index, { kind: 'strokes', index: nextStrokes.length })
+      nextStrokes.push(cloneValue(border))
+      continue
+    }
+    const sourceFill = enabledFillIndexes[strokeCursor++]
+    if (sourceFill === undefined) continue
+    const targetIndex = nextStrokes.length
+    fillTargets.set(sourceFill, { kind: 'strokes', index: targetIndex })
+    strokeGeometryTargets.set(index, { kind: 'strokes', index: targetIndex })
+    if (!strokePaintTargets.has(index)) strokePaintTargets.set(index, { kind: 'fills', index: strokeToFill.get(index) ?? 0 })
+    nextStrokes.push({
+      ...cloneValue(border),
+      visible: true,
+      paint: paintForBorder(oldFills[sourceFill], border.paint.id),
+    })
+  }
+  for (const sourceFill of pendingFillSources) {
+    const base = stroke()
+    fillTargets.set(sourceFill, { kind: 'strokes', index: nextStrokes.length })
+    nextStrokes.push({
+      ...base,
+      paint: paintForBorder(oldFills[sourceFill], base.paint.id),
+    })
+  }
+
+  remapNodeBindings(node, fillTargets, strokePaintTargets, strokeGeometryTargets)
+  node.fills = nextFills
+  node.strokes = nextStrokes
+  const hadStyle = !!node.styleRefs?.fills || !!node.styleRefs?.strokes
+  if (hadStyle) {
+    if (node.styleRefs) {
+      delete node.styleRefs.fills
+      delete node.styleRefs.strokes
+      if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+    }
+    node.sketchLayerStyleOverridden = true
+  }
+  if (node.textRuns) {
+    for (const run of node.textRuns) delete run.color
+  }
 }
 
 export function swapSelectionPaints(editor: Editor, rejection: string) {
@@ -32,24 +203,9 @@ export function swapSelectionPaints(editor: Editor, rejection: string) {
   if (!targets) { editor.notify(rejection); return }
   if (!targets.length) return
   editor.change('交换填充和描边', draft => {
-    for (const node of targets) {
-      const { fills, strokes } = node
-      const runColor = uniformTextRunColor(node)
-      const effectiveFills = runColor && runColor !== 'mixed' && fills.length
-        ? fills.map((fill, index) => index === 0 ? { ...fill, color: runColor } : fill)
-        : fills
-      draft.nodes[node.id].fills = strokes.map((border, index) => ({
-        ...border.paint,
-        id: effectiveFills[index]?.id ?? uid(),
-        visible: border.visible && border.paint.visible,
-      }))
-      draft.nodes[node.id].strokes = effectiveFills.map((fill, index) => {
-        const border = strokes[index] ?? stroke()
-        return { ...border, visible: fill.visible, paint: { ...fill, id: border.paint.id, visible: true } }
-      })
-      if (draft.nodes[node.id].textRuns) {
-        for (const run of draft.nodes[node.id].textRuns!) delete run.color
-      }
+    for (const target of targets) {
+      const node = draft.nodes[target.id]
+      if (node) swapNodePaints(node)
     }
   })
 }
@@ -89,6 +245,7 @@ export function toggleSketchPaintVisibility(editor: Editor, stack: PaintStack) {
       const previous = remembered[stack].get(node.id)
       if (previous && previous.length === rows.length &&
           previous.every(({ id }) => rows.some(row => row.id === id))) changes.set(node.id, previous)
+      else if (!rows.some(row => row.visible)) changes.set(node.id, rows.map(({ id }) => ({ id, visible: true })))
     }
   }
   if (!changes.size) return

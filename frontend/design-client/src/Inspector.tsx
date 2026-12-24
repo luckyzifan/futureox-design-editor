@@ -33,6 +33,7 @@ import { nodeRelaunchActions, pageRelaunchActions } from './plugins/rich-host/pl
 import { setMaskMode } from './mask-mode'
 import { DesignStatusToggle } from './DesignStatusToggle'
 import { requestCheckDesigns } from './check-designs-request'
+import { sketchSelectivePasteSpecs, type SketchSelectivePasteCommand } from './sketch-selective-paste'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
 import { commitPendingEdits } from './pending-edits'
 import { DraftInput } from './DraftInput'
@@ -188,6 +189,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const [rowContext, setRowContext] = useState<
     | { kind: 'paint'; field: StyleField; index: number; itemId: string; x: number; y: number }
     | { kind: 'export'; index: number; x: number; y: number }
+    | { kind: 'section'; section: string; x: number; y: number }
     | null
   >(null)
   const [presetFrameId, setPresetFrameId] = useState<string | null>(null)
@@ -964,10 +966,36 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       3D
     </button>
   ) : null
+  const sectionPasteCommands = (section: string | undefined): (SketchSelectivePasteCommand | 'swap-fills-and-strokes' | 'paste-properties' | 'paste-properties-no-corners')[] => {
+    switch (section) {
+      case 'fill': return ['paste-fills', 'paste-replace-fills', 'paste-image-as-fill', 'swap-fills-and-strokes']
+      case 'stroke': return ['paste-borders', 'paste-replace-borders', 'swap-fills-and-strokes']
+      case 'appearance': return ['paste-properties', 'paste-properties-no-corners', 'paste-fills', 'paste-borders', 'paste-shadows', 'paste-effects', 'swap-fills-and-strokes']
+      case 'tints': return ['paste-fills', 'paste-replace-fills']
+      case 'shadows': return ['paste-shadows', 'paste-replace-shadows', 'paste-inner-shadows', 'paste-replace-inner-shadows']
+      case 'inner-shadows': return ['paste-inner-shadows', 'paste-replace-inner-shadows', 'paste-shadows', 'paste-replace-shadows']
+      case 'blur':
+      case 'noise-texture':
+      case 'color-adjust': return ['paste-effects', 'paste-shadows', 'paste-inner-shadows']
+      case 'effects': return ['paste-effects', 'paste-shadows', 'paste-replace-shadows', 'paste-inner-shadows']
+      default: return []
+    }
+  }
   const handleInspectorRowContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
     if (sketchPropertyLock || sketchLocked || s.busy || editor.interactionActive) return
     const target = event.target as HTMLElement | null
     if (!target || target.closest('input, textarea, select, [contenteditable="true"]')) return
+    const heading = target.closest('h3')
+    if (heading && event.currentTarget.contains(heading)) {
+      const section = heading.closest<HTMLElement>('[data-property-section]')?.dataset.propertySection
+      if (section && sectionPasteCommands(section).length) {
+        event.preventDefault()
+        event.stopPropagation()
+        setContext(null)
+        setRowContext({ kind: 'section', section, x: event.clientX, y: event.clientY })
+        return
+      }
+    }
     const paintEl = target.closest<HTMLElement>('[data-paint-row][data-paint-field]')
     if (paintEl && event.currentTarget.contains(paintEl)) {
       const field = paintEl.dataset.paintField as StyleField | undefined
@@ -1839,7 +1867,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   <AppSelect<NonNullable<Stroke[typeof field]>>
                     ariaLabel={tr(field === 'startMarker' ? '起点箭头' : '终点箭头')}
                     value={st[field] ?? 'none'}
-                    options={([['none','无'],['arrow','线条箭头'],['triangle','实心三角'],['reversed-triangle','反向三角'],['circle','实心圆'],['diamond','实心菱形'],['square','实心方形'],['bar','垂线']] as const).map(([value, label]) => ({ value, label: tr(label) }))}
+                    options={([['none','无'],['arrow','线条箭头'],['triangle','实心三角'],['reversed-triangle','反向三角'],['circle','实心圆'],['open-circle','空心圆'],['diamond','实心菱形'],['square','实心方形'],['open-square','空心方形'],['bar','垂线']] as const).map(([value, label]) => ({ value, label: tr(label) }))}
                     onChange={marker => update(n => { if (n.strokes[i]) n.strokes[i][field] = marker })}
                   />
                 </label>)}
@@ -2012,7 +2040,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               actions={listControls('effects', i)} fillNotice={backdropFillNotice(fx)} /> :
             <StylePropertyRow key={fx.id} sketch={sketchStyles} label={tr(effects[fx.kind])} effect
               check={sketchStyles && visibilityCheckbox('effects', i)} actions={listControls('effects', i, true)}
-              extra={fx.glass && <GlassEffectPanel effect={fx} mode={uiMode} styleScale={units.style}
+              extra={fx.glass && <GlassEffectPanel effect={fx} nodeId={n.id} effectIndex={i} mode={uiMode} styleScale={units.style}
                   styleDescription={styleDescription}
                   documentSpace={s.doc.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb'}
                   openOnCreate={fx.id === glassToOpen} onOpened={() => setGlassToOpen(null)}
@@ -2391,6 +2419,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           const { field, index } = rowContext
           const item = n[field][index]
           if (!item) return null
+          const effectKind = field === 'effects' ? (item as Effect).kind : undefined
           return (
             <ActionContextMenu
               className="inspector-row-context-menu"
@@ -2429,6 +2458,23 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               }}>
                 {item.visible ? (en ? 'Hide' : '隐藏') : (en ? 'Show' : '显示')}
               </button>
+              {effectKind === 'shadow' || effectKind === 'inner-shadow' ? (
+                <button type="button" role="menuitem" data-menu-command="change-shadow-kind" onClick={() => {
+                  setRowContext(null)
+                  update(target => {
+                    const current = target.effects.find(entry => entry.id === item.id)
+                    if (!current) return
+                    const inner = current.kind === 'shadow'
+                    current.kind = inner ? 'inner-shadow' : 'shadow'
+                    if (inner) {
+                      delete current.shadowKnockout
+                      delete current.sketchShadowOffset
+                    }
+                  }, effectKind === 'shadow' ? '转换为内阴影' : '转换为投影')
+                }}>
+                  {effectKind === 'shadow' ? (en ? 'Change to Inner Shadow' : '转换为内阴影') : (en ? 'Change to Drop Shadow' : '转换为投影')}
+                </button>
+              ) : null}
               <div role="separator" />
               <button type="button" role="menuitem" data-menu-command="delete-row" onClick={() => {
                 setRowContext(null)
@@ -2440,6 +2486,26 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               }}>
                 {en ? 'Delete' : '删除'}
               </button>
+            </ActionContextMenu>
+          )
+        }
+        if (rowContext.kind === 'section') {
+          const commands = sectionPasteCommands(rowContext.section)
+          const labels: Record<string, string> = {
+            'swap-fills-and-strokes': en ? 'Swap Fills and Borders' : '交换填充和边框',
+            'paste-properties': en ? 'Paste Style' : '粘贴样式',
+            'paste-properties-no-corners': en ? 'Paste Style without Corners' : '粘贴样式而不保留角',
+          }
+          const commandLabel = (command: string) => command in labels ? labels[command]
+            : en ? sketchSelectivePasteSpecs[command as SketchSelectivePasteCommand].en
+            : sketchSelectivePasteSpecs[command as SketchSelectivePasteCommand].zh
+          return (
+            <ActionContextMenu className="inspector-section-context-menu" point={{ x: rowContext.x, y: rowContext.y }}
+              label={en ? 'Style properties' : '样式属性'} onClose={() => setRowContext(null)}>
+              {commands.map(command => <button key={command} type="button" role="menuitem" data-menu-command={command}
+                onClick={() => { setRowContext(null); void dispatchEditorCommand(editor, command) }}>
+                {commandLabel(command)}
+              </button>)}
             </ActionContextMenu>
           )
         }

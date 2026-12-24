@@ -13,8 +13,10 @@ const DECORATION_CODES: Record<StrokeMarker, number> = {
   'reversed-triangle': 2,
   bar: 3,
   circle: 4,
+  'open-circle': 4,
   diamond: 5,
   square: 6,
+  'open-square': 6,
 }
 
 function decorationCode(node: DesignNode): number {

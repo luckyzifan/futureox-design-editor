@@ -1,4 +1,5 @@
 import type { Paint } from './model'
+import { rememberedGradientInterpolation } from './gradient-presets'
 
 /** Sketch classic gradients switch to straight sRGB whenever any stop carries
  * alpha; perceptual interpolation would otherwise blend semi-transparent stops
@@ -15,6 +16,13 @@ export function applyGradientStops(paint: Paint, stops: Paint['stops'], sketch: 
     ? sketchClassicInterpolation(stops)
     : paint.colorInterpolation
   return { ...paint, stops, color: stops[0]?.color ?? paint.color, colorInterpolation }
+}
+
+/** New gradients inherit the interpolation mode last chosen by the user. */
+export function rememberNewGradientInterpolation(paint: Paint): Paint {
+  const remembered = rememberedGradientInterpolation()
+  if (remembered === 'oklab' || remembered === 'oklch') return { ...paint, colorInterpolation: remembered }
+  return paint
 }
 
 /** Flip stop offsets across the gradient (0↔1) and report where the selected

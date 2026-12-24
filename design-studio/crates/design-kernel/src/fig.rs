@@ -321,10 +321,10 @@ pub(crate) const STROKE_CAPS: &[(&str, &str, Marker)] = &[
     ("DIAMOND_OPEN", "butt", Marker::Diamond),
     ("DIAMOND_EMPTY", "butt", Marker::Diamond),
     ("CIRCLE_FILLED", "butt", Marker::Circle),
-    ("CIRCLE_OPEN", "butt", Marker::Circle),
-    ("CIRCLE_EMPTY", "butt", Marker::Circle),
+    ("CIRCLE_OPEN", "butt", Marker::OpenCircle),
+    ("CIRCLE_EMPTY", "butt", Marker::OpenCircle),
     ("SQUARE_FILLED", "butt", Marker::Square),
-    ("SQUARE_OPEN", "butt", Marker::Square),
+    ("SQUARE_OPEN", "butt", Marker::OpenSquare),
     ("BAR", "butt", Marker::Bar),
     ("LINE_BAR", "butt", Marker::Bar),
 ];

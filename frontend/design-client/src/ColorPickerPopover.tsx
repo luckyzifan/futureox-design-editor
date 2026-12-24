@@ -32,6 +32,8 @@ import { useBodyOverlayPresence } from './workspace-body-state'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
 import { applyGradientStops, flipGradientStops } from './gradient-paint-editing'
+import { GradientPresetStrip } from './GradientPresetStrip'
+import { applyGradientPreset } from './gradient-presets'
 import { gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { desktopBridge } from './desktop'
 import { bodyPortalScale, menuPlacementScale } from './menu-placement-scale'
@@ -147,6 +149,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const [errorAnchor, setErrorAnchor] = useState<{ left: number; top: number; maxWidth: number } | null>(null)
   const [boundDraft, setBoundDraftState] = useState<ColorDraft | null>(null)
   const boundDraftRef = useRef<ColorDraft | null>(null)
+  const boundBaseline = useRef<ColorDraft | null>(null)
   const setBoundDraft = (next: ColorDraft | null | ((cur: ColorDraft | null) => ColorDraft | null)) => {
     const resolved = typeof next === 'function' ? next(boundDraftRef.current) : next
     boundDraftRef.current = resolved
@@ -240,7 +243,9 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
       const sourceNode = editor.authoredDocument.nodes[target.nodeId] ?? editor.state.doc.nodes[target.nodeId]
       const sourcePaint = target.kind === 'solid-fill' ? sourceNode?.fills[target.fillIndex] : sourceNode?.strokes[target.strokeIndex]?.paint
       clearError()
-      setBoundDraft({ color: sourcePaint?.color ?? value, opacity: String((sourcePaint?.opacity ?? 1) * 100) })
+      const initial = { color: sourcePaint?.color ?? value, opacity: String((sourcePaint?.opacity ?? 1) * 100) }
+      boundBaseline.current = initial
+      setBoundDraft(initial)
       return
     }
     showError('请先结束当前操作；引用填充需先转为本地填充')
@@ -307,6 +312,19 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
         const currentValid = !!current && validColor(current.color, managed) && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(current.opacity.trim()) && Number(current.opacity) >= 0 && Number(current.opacity) <= 100
         if (!current || !currentValid) { setError('请输入有效颜色和 0–100 的填充不透明度'); return false }
         const nextColor = current.color, nextOpacity = Number(current.opacity) / 100
+        const baseline = boundBaseline.current
+        const colorChanged = !baseline || nextColor !== baseline.color
+        if (!colorChanged) {
+          if (Math.abs(nextOpacity - Number(baseline.opacity) / 100) > 1e-6) {
+            editor.change('修改颜色不透明度', document => {
+              const node = document.nodes[target.nodeId]
+              const p = target.kind === 'solid-fill' ? node?.fills[target.fillIndex] : node?.strokes[target.strokeIndex]?.paint
+              if (p) p.opacity = nextOpacity
+            })
+          }
+          setBoundDraft(null)
+          return true
+        }
         recentColorsStore.record(nextColor)
         editor.change('解绑并修改颜色', document => {
           executeDesignSystemOperation(document, 'variable.unbind', { nodeId: target.nodeId, path: bindingPath }, { pageId: editor.state.page, selection: editor.state.selection })
@@ -347,6 +365,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
         const mode = activeMode ?? collection?.defaultMode ?? (variable ? Object.keys(variable.values)[0] : undefined)
         if (!mode) return
         const nextColor = boundDraft.color
+        const nextOpacity = Number(boundDraft.opacity) / 100
         recentColorsStore.record(nextColor)
         let changed = false
         editor.change('更新颜色变量值', document => {
@@ -359,8 +378,14 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
             v.values[mode] = nextColor
             changed = true
           }
+          const node = document.nodes[target.nodeId]
+          const p = target.kind === 'solid-fill' ? node?.fills[target.fillIndex] : node?.strokes[target.strokeIndex]?.paint
+          if (p && Number.isFinite(nextOpacity)) p.opacity = Math.max(0, Math.min(1, nextOpacity))
         })
-        if (changed) setBoundDraft(null)
+        if (changed) {
+          boundBaseline.current = { color: boundDraft.color, opacity: boundDraft.opacity }
+          setBoundDraft(null)
+        }
       }}
       onRenameVariable={nextName => {
         const trimmed = nextName.trim()
@@ -850,7 +875,7 @@ export function InlineColorDialog({ trigger, color, opacity, opacityMixed = fals
   />
 }
 
-function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color: colorValue, opacity: opacityValue, opacityPlaceholder, valid, error, kind, targetNodeId, targetFillIndex, bindingPath, bindingKind: bindingNodeKind, boundVariableId, variableReadOnly = false, onDetachVariable, onUpdateVariable, onRenameVariable, blend, onBlend, onBlendHover, onPreviewSwatch, onPreviewVariable, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onScreenSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
+export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color: colorValue, opacity: opacityValue, opacityPlaceholder, valid, error, kind, targetNodeId, targetFillIndex, bindingPath, bindingKind: bindingNodeKind, boundVariableId, variableReadOnly = false, onDetachVariable, onUpdateVariable, onRenameVariable, blend, onBlend, onBlendHover, onPreviewSwatch, onPreviewVariable, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onScreenSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
   trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
   portalContainer?: HTMLElement | null
   color: string; opacity: string; opacityPlaceholder?: string; valid: boolean; error: string; kind?: Paint['kind']
@@ -1185,7 +1210,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   }, [system, targetNodeId, editor, authoredDocument])
 
   const canBindVariable = !!onBindVariable && (kind === undefined || kind === 'solid' || isEditableGradient(kind))
-  const canCreateStyle = liveColor && !!onCreateStyle && valid
+  const canCreateStyle = !!onCreateStyle && valid
   const newColorLabel = uiMode === 'sketch' ? tr('新建本地颜色变量') : tr('新建本地颜色样式')
   const colorNameLabel = uiMode === 'sketch' ? tr('颜色变量名称') : tr('颜色样式名称')
   const createColorLabel = uiMode === 'sketch' ? tr('创建颜色变量') : tr('创建颜色样式')
@@ -1364,14 +1389,14 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
           onClick={() => { onPreviewSwatch?.(null); update({ color: normalized }) }} style={{ background: swatch }} />
       })}</div> : <p className="muted">{tr('此页还没有纯色')}</p>}
     </div> : <>
-      {onKind && <div className="property-color-kinds" role="toolbar" aria-label={tr('填充类型')}>
-        {(['solid', 'linear', 'radial', 'angular', 'diamond', 'mesh', 'image', 'pattern'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
-        <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
-          disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>
+      {(onKind || onBindVariable) && <div className="property-color-kinds" role="toolbar" aria-label={tr('填充类型')}>
+        {onKind && (['solid', 'linear', 'radial', 'angular', 'diamond', 'mesh', 'image', 'pattern'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
+        {onKind && <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
+          disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>}
         <button ref={variableTrigger} type="button" aria-label={tr('变量')} aria-expanded={canBindVariable ? variablesOpen : undefined}
           disabled={!canBindVariable} title={tr(canBindVariable ? '本地颜色变量' : '变量填色尚未提供')}
           onClick={() => setVariablesOpen(value => !value)}>{typeIcon('variables')}</button>
-        <button type="button" aria-label={tr('去掉填充')} aria-pressed={false} onClick={() => onKind?.('none')}>{typeIcon('none')}</button>
+        {onKind && <button type="button" aria-label={tr('去掉填充')} aria-pressed={false} onClick={() => onKind?.('none')}>{typeIcon('none')}</button>}
       </div>}
       {onBlend && <label className="property-color-blend" data-color-popover-blend="">
         <span>{tr('混合模式')}</span>
@@ -2126,6 +2151,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     }}
     onVideo={onVideo ? () => { onClose(); onVideo() } : undefined}
     leading={<>
+      <GradientPresetStrip doc={editor?.state.doc} paint={source} onApply={preset => write(applyGradientPreset(paintRef.current, preset))} />
       <div className="popover-gradient-tools">
       <div ref={bar} className="gradient-preview gradient-stop-bar" data-testid="popover-gradient-stops" role="listbox" aria-label={tr('色标')}
         style={{ background: `linear-gradient(90deg,${[...source.stops].sort((a, b) => a.offset - b.offset).map(item => `${item.color} ${item.offset * 100}%`).join(',')})` }}

@@ -29,12 +29,14 @@ export function parseFigStrokeCap(cap: unknown): { cap: Stroke['cap']; endMarker
     case 'DIAMOND_EMPTY':
       return { cap: 'butt', endMarker: 'diamond' }
     case 'CIRCLE_FILLED':
+      return { cap: 'butt', endMarker: 'circle' }
     case 'CIRCLE_OPEN':
     case 'CIRCLE_EMPTY':
-      return { cap: 'butt', endMarker: 'circle' }
+      return { cap: 'butt', endMarker: 'open-circle' }
     case 'SQUARE_FILLED':
-    case 'SQUARE_OPEN':
       return { cap: 'butt', endMarker: 'square' }
+    case 'SQUARE_OPEN':
+      return { cap: 'butt', endMarker: 'open-square' }
     case 'BAR':
     case 'LINE_BAR':
       return { cap: 'butt', endMarker: 'bar' }

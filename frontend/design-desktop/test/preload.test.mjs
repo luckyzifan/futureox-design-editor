@@ -100,6 +100,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'source',
       'live',
       'clipboard',
+      'pickScreenColor',
       'designAi',
       'imageSegmentation',
       'designAgent',

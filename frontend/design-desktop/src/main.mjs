@@ -44,12 +44,13 @@ import { createGpuCrashTracker } from './gpu-crash-policy.mjs'
 import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from './deep-link.mjs'
 import { mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizePeerMergeDocuments, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
+import { createScreenColorPicker } from './screen-color-picker.mjs'
 import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
 import { createAppMessageDialog } from './app-message-dialog.mjs'
 import { createHostMessageBox } from './dialog-box.mjs'
 import { registerHostFilePicker } from './host-file-picker.mjs'
 import { portableSourceKey } from './portable-source-key.mjs'
-import { app, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
+import { app, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, desktopCapturer, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
 import path from 'node:path'
 import { constants as fsConstants, existsSync, mkdtempSync, realpathSync, statSync, watch } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -155,11 +156,9 @@ let applicationMenu
 let editorMenuState
 let editorMenuItems = []
 let installedSketchPathAction = 'none'
-
 function sketchPathActionForMenu(focused) {
   return (focused || process.platform === 'linux') && rendererReady && editorMenuState?.mode === 'sketch' ? editorMenuState.sketchPathAction : 'none'
 }
-
 function refreshEditorMenu(focused = window?.isFocused?.() === true, notify = false) {
   if (interfaceMode === 'sketch' &&
       installedSketchPathAction !== sketchPathActionForMenu(focused) &&
@@ -175,14 +174,12 @@ function refreshEditorMenu(focused = window?.isFocused?.() === true, notify = fa
   }
   if (notify) notifyLinuxMenuUpdated()
 }
-
 function clearEditorMenuState() {
   editorMenuState = undefined
   shortcutRecording = false
   shortcutOverrides = {}
   refreshEditorMenu(false)
 }
-
 function notifyLinuxMenuUpdated() {
   if (process.platform !== 'linux' || !rendererReady || !window || window.isDestroyed?.()) return
   window.webContents?.send?.('design-desktop:menu-updated', { mode: interfaceMode, locale: interfaceLocale })
@@ -525,7 +522,6 @@ const BACKEND_RESPAWN_BACKOFF_MS = [200, 600, 1500]
 let backendRespawnPromise = null
 let backendRespawnTimestamps = []
 let backendRespawnDisabled = false
-
 async function spawnRawSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
   let pluginStorageDb
   try { pluginStorageDb = path.join(await realpath(sharedProfileRoot), 'plugin-storage-v1.sqlite3') }
@@ -538,7 +534,6 @@ async function spawnRawSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
   sidecar.on?.('unavailable', () => { backendEpoch += 1 })
   return sidecar
 }
-
 async function createSessionBackend(config) {
   backendRespawnTimestamps = []
   backendRespawnDisabled = false
@@ -2039,6 +2034,11 @@ register('clipboard-write', async (value) => {
   const r=record(value,['forma','text','svg','image'])
   await writeDesignClipboard(clipboard,ClipboardItem,nativeImage,r,hostResourceLimits().maxClipboardPacketBytes)
   return {status:'ok'}
+}, false)
+const pickScreenColor = createScreenColorPicker({ BrowserWindow, desktopCapturer, screen, ipcMain })
+register('pick-screen-color', value => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  return pickScreenColor()
 }, false)
 
 register('catalog-list', async (value) => {

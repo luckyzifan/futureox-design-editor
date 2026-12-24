@@ -54,8 +54,8 @@ export function profileTopology(n: DesignNode) {
 export function validStroke(s: Stroke): boolean {
   if (
     !s ||
-    ![undefined, 'none', 'arrow', 'triangle', 'reversed-triangle', 'circle', 'diamond', 'square', 'bar'].includes(s.startMarker) ||
-    ![undefined, 'none', 'arrow', 'triangle', 'reversed-triangle', 'circle', 'diamond', 'square', 'bar'].includes(s.endMarker) ||
+    ![undefined, 'none', 'arrow', 'triangle', 'reversed-triangle', 'circle', 'open-circle', 'diamond', 'square', 'open-square', 'bar'].includes(s.startMarker) ||
+    ![undefined, 'none', 'arrow', 'triangle', 'reversed-triangle', 'circle', 'open-circle', 'diamond', 'square', 'open-square', 'bar'].includes(s.endMarker) ||
     (s.sideWeights !== undefined && (!Array.isArray(s.sideWeights) || s.sideWeights.length !== 4 ||
       !Array.from(s.sideWeights).every(w => Number.isFinite(w) && w >= 0 && w <= 10000))) ||
     !Number.isFinite(s.width) ||

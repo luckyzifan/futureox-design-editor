@@ -552,29 +552,26 @@ fn size_mode_enum(mode: SizeMode) -> &'static str {
 
 fn stroke_cap_enum(cap: &str, marker: crate::stroke::Marker) -> &'static str {
     use crate::stroke::Marker;
+    if let Some(name) = marker.fig_cap_name() {
+        return name;
+    }
     match marker {
-        Marker::Arrow => "ARROW_LINES",
-        Marker::Triangle => "ARROW_EQUILATERAL",
-        Marker::ReversedTriangle => "TRIANGLE_FILLED",
-        Marker::Diamond => "DIAMOND_FILLED",
-        Marker::Circle => "CIRCLE_FILLED",
         Marker::Square => "SQUARE",
         Marker::None | Marker::Bar => match cap {
             "round" => "ROUND",
             "square" => "SQUARE",
             _ => "NONE",
         },
+        _ => "NONE",
     }
 }
 
 fn marker_style_enum(marker: crate::stroke::Marker, cap: &str) -> &'static str {
     use crate::stroke::Marker;
+    if let Some(name) = marker.fig_cap_name() {
+        return name;
+    }
     match marker {
-        Marker::Arrow => "ARROW_LINES",
-        Marker::Triangle => "ARROW_EQUILATERAL",
-        Marker::ReversedTriangle => "TRIANGLE_FILLED",
-        Marker::Diamond => "DIAMOND_FILLED",
-        Marker::Circle => "CIRCLE_FILLED",
         // Square/Bar markers are archived in futureoxStrokeCap because the
         // Figma StrokeCap enum has no values for them.
         Marker::Square | Marker::Bar => "NONE",
@@ -583,6 +580,7 @@ fn marker_style_enum(marker: crate::stroke::Marker, cap: &str) -> &'static str {
             "square" => "SQUARE",
             _ => "NONE",
         },
+        _ => "NONE",
     }
 }
 
@@ -2640,9 +2638,7 @@ impl<'a> FigExporter<'a> {
                         && (!st.start_marker.is_none()
                             || matches!(
                                 st.end_marker,
-                                crate::stroke::Marker::Bar
-                                | crate::stroke::Marker::Square
-                                | crate::stroke::Marker::ReversedTriangle
+                                crate::stroke::Marker::Bar | crate::stroke::Marker::Square | crate::stroke::Marker::ReversedTriangle | crate::stroke::Marker::OpenCircle | crate::stroke::Marker::OpenSquare
                             )))
             }) {
                 return Err(Error::Unsupported(format!(
@@ -2811,9 +2807,7 @@ impl<'a> FigExporter<'a> {
                     !stroke.start_marker.is_none()
                         || matches!(
                             stroke.end_marker,
-                            crate::stroke::Marker::Bar
-                                | crate::stroke::Marker::Square
-                                | crate::stroke::Marker::ReversedTriangle
+                            crate::stroke::Marker::Bar | crate::stroke::Marker::Square | crate::stroke::Marker::ReversedTriangle | crate::stroke::Marker::OpenCircle | crate::stroke::Marker::OpenSquare
                         )
                 }));
         let cut_styles = crate::individual_stroke::node_corner_styles(n);
@@ -3140,9 +3134,7 @@ impl<'a> FigExporter<'a> {
                     && (!first.start_marker.is_none()
                         || matches!(
                             first.end_marker,
-                            crate::stroke::Marker::Bar
-                                | crate::stroke::Marker::Square
-                                | crate::stroke::Marker::ReversedTriangle
+                            crate::stroke::Marker::Bar | crate::stroke::Marker::Square | crate::stroke::Marker::ReversedTriangle | crate::stroke::Marker::OpenCircle | crate::stroke::Marker::OpenSquare
                         ))
                 {
                     endpoint_styles = endpoint_cap_styles(net, first, !self.legacy_sketch_lines)?;

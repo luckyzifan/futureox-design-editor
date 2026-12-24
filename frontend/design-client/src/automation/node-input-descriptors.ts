@@ -37,7 +37,7 @@ const paint = obj({
     points: array(obj({ x: num(-2, 3), y: num(-2, 3), color, opacity: unit }, ['x', 'y', 'color']), 64, 4),
   }, ['rows', 'columns', 'points']), 'Mesh paints only (schema 38+). Control lattice of rows*columns vertices.'),
 }, ['kind', 'color', 'opacity', 'angle', 'stops'])
-const marker = en('none', 'arrow', 'triangle', 'reversed-triangle', 'circle', 'diamond', 'square', 'bar')
+const marker = en('none', 'arrow', 'triangle', 'reversed-triangle', 'circle', 'open-circle', 'diamond', 'square', 'open-square', 'bar')
 const stroke = obj({ id: str(), paint, width: num(0, 10000), align: en('inside', 'center', 'outside'), cap: en('butt', 'round', 'square'), join: en('miter', 'round', 'bevel'), miterLimit: describe(num(1, 1000), 'FIG/Sketch/SVG miter limit. Omitted means 4, the historical renderer cap. Sketch reads style.miterLimit; its usual authored value is 10.'), dash: describe(str(1000), 'Comma/space-separated nonnegative dash lengths; nonzero values must be at least 1e-6 and at most 1e7.'), dashOffset: num(), centerDashes: describe(bool, 'Sketch borderOptions.centerDashes. When true, gaps are adjusted so each sharp corner falls on a dash center. Authored dash lengths stay unchanged.'), visible: bool, startMarker: marker, endMarker: marker,
   widthProfile: describe(array(obj({ position: unit, left: num(0, 4), right: num(0, 4) }, ['position', 'left', 'right']), 512), 'Positions must increase by at least 1e-6. Branched networks/text are unsupported; closed paths require matching endpoint widths.'),
 }, ['paint', 'width', 'align', 'cap', 'join', 'dash'])
