@@ -102,9 +102,10 @@ const rHasSchema21 = (_d: Any, nodes: Any[]) => nodes.some((n: Any) => rRuns21(n
 const rRuns27 = (r: Any) => Array.isArray(r) && r.some((run: Any) => run && run.italic === true)
 const rHasSchema27 = (_d: Any, nodes: Any[]) => nodes.some((n: Any) => rRuns27(n?.textRuns) || n?.instance?.overrides && Object.values(n.instance.overrides).some((o: Any) => rRuns27(o.textRuns)))
 const rMarked37 = (style: Any) => !!style && (style.wrapStyle === 'balance' || style.wrapStyle === 'pretty' || style.truncation === 'ending' || style.maxLines !== undefined)
-const rHasSchema37 = (d: Any, nodes: Any[]) =>
+const rHasSchema37Text = (d: Any, nodes: Any[]) =>
   nodes.some((n: Any) => rMarked37(n?.textStyle) || n?.instance?.overrides && Object.values(n.instance.overrides).some((o: Any) => rMarked37(o.textStyle))) ||
   (Object.values(d.designSystem?.styles || {}) as Any[]).some((s: Any) => s.kind === 'text' && rMarked37(s.value))
+const rHasSchema37 = (d: Any, nodes: Any[]) => nodes.some(n => n?.devStatus !== undefined) || rHasSchema37Text(d, nodes)
 const rListed33 = (style: Any) => !!style && (style.list !== undefined || style.listLevel !== undefined)
 const rHasSchema33 = (_d: Any, nodes: Any[]) => {
   const runs = (value: unknown) => Array.isArray(value) && value.some((run: Any) => rListed33(run?.paragraph))
@@ -223,7 +224,7 @@ function referenceGates(d: DesignDocument, nodes: DesignNode[]): Verdict {
   steps.push(gate(v < 21, () => rHasSchema21(doc, list), '片段字距或行高需要设计文件版本 21'))
   steps.push(gate(v < 27, () => rHasSchema27(doc, list), '斜体文字区间需要设计文件版本 27'))
   steps.push(gate(v < 33, () => rHasSchema33(doc, list), '文字列表需要设计文件版本 33'))
-  steps.push(gate(v < 37, () => rHasSchema37(doc, list), '文字换行样式和末尾截断需要设计文件版本 37'))
+  steps.push(gate(v < 37, () => rHasSchema37Text(doc, list), '文字换行样式和末尾截断需要设计文件版本 37'))
   // The one check between the gates that reads shared styles; also not part of this change.
   steps.push(check(() => { for (const style of Object.values(doc.designSystem?.styles ?? {}) as Any[]) if (style.sketchCorners !== undefined && (v < 38 || style.kind !== 'paint' || !validSharedCorners(style.sketchCorners))) throw new Error('共享样式的角属性无效或文件版本低于 38') }))
   steps.push(gate(v < INDIVIDUAL_STROKE_SCHEMA, () => prototypeNeedsSchema38(doc), '原型媒体、替换页面和动画动作需要设计文件版本 38'))
