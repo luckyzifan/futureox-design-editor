@@ -17,10 +17,10 @@ import { homeTemplates } from './home-templates'
 import { figmaTemplateSectionLabels, figmaTemplateSummaries } from './figma-templates'
 import {
   createHomeFolder, defaultHomeSortDirection, deleteHomeFolder, homeFileFormat, homeUsesFinderReveal,
-  loadHomeOrganization, moveHomeEntries, nextHomeSelection, removeHomeEntries, renameHomeFolder, restoreHomeFolder, saveHomeOrganization, toggleHomePin, toggleHomeStar,
+  loadHomeOrganization, moveHomeEntries, nextHomeSelection, removeHomeEntries, renameHomeFolder, restoreHomeFolder, saveHomeOrganization, toggleHomeDocumentPin, toggleHomePin, toggleHomeStar,
   visibleHomeEntries, type HomeFolder, type HomeOrganization, type HomeSection, type HomeSortDirection, type HomeSortKey,
 } from './home-organization'
-import { isSafeHomeThumbnail, isSupportedHomeDropFile, useLocalHomeMeta } from './local-home-meta'
+import { isSafeHomeThumbnail, isSupportedHomeDropFile, localHomeMetaStore, useLocalHomeMeta } from './local-home-meta'
 import { sketchLibraryRecords, sketchLibrarySourceFile, subscribeSketchLibraryRegistry, type SketchLibraryRecord } from './sketch-library-registry'
 import './local-home.css'
 
@@ -52,6 +52,10 @@ const NO_HOME_OPEN_IDS: readonly string[] = []
 const EMPTY_LIBRARY_RECORDS: readonly SketchLibraryRecord[] = []
 const subscribeNoHomeIds = () => () => {}
 export const HOME_ENTRY_DRAG_TYPE = 'application/x-futureox-home-entry'
+export const HOME_RENAME_EVENT = 'futureox-home-rename'
+export function requestHomeRename() {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(HOME_RENAME_EVENT))
+}
 export function writeHomeEntryDrag(dataTransfer: DataTransfer | null | undefined, id: string): boolean {
   if (!dataTransfer) return false
   try {
@@ -144,6 +148,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const [menu,setMenu]=useState<{id:string;anchor:'cursor'|'button';x:number;y:number}|null>(null)
  const [renaming,setRenaming]=useState<{id:string;name:string}|null>(null)
  const [folderDraft,setFolderDraft]=useState<string|null>(null)
+ const [folderDraftParent,setFolderDraftParent]=useState<string|null>(null)
  const [folderRenaming,setFolderRenaming]=useState<{id:string;name:string}|null>(null)
  const [folderUndo,setFolderUndo]=useState<{folder:HomeFolder;membership:Record<string,string>}|null>(null)
  const [confirmTrash,setConfirmTrash]=useState<{kind:'empty'}|{kind:'purge';id:string}|{kind:'purge-selected';ids:string[]}|{kind:'folder';id:string}|null>(null)
@@ -348,6 +353,13 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    search.current?.focus()
    return
   }
+  if((event.key==='Backspace'||event.key==='Delete')&&!renaming&&!menu&&!disabled&&!event.repeat&&
+     !event.metaKey&&!event.ctrlKey&&!event.altKey&&section!=='trash'&&visibleSelected.length>0&&
+     latest.current.ops?.trash&&!(event.target instanceof Element&&event.target.closest('input,textarea,[contenteditable]'))){
+   event.preventDefault()
+   void operate(()=>trashIds(visibleSelected,false))
+   return
+  }
   if(event.key!=='Escape'||disabled||event.repeat)return
   event.preventDefault()
   if(renaming){setRenaming(null);return}
@@ -365,7 +377,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   const pool=(listDeleted?deletedEntries:entries).map(entry =>
     entry.format || !homeMeta.formats[entry.id] ? entry : { ...entry, format: homeMeta.formats[entry.id] }
   )
-  const ordered=visibleHomeEntries(pool,{section,folderId,query,format,sort,direction,organization,locale})
+  const ordered=visibleHomeEntries(pool,{section,folderId,query,format,sort,direction,organization,locale,pinnedIds:[...new Set([...(organization.pinnedDocuments ?? []), ...homeMeta.pinned])]})
   const orderedIds=ordered.map(entry=>entry.id)
   const folderPreview = section==='projects' && !folderId
    ? organization.folders.flatMap(folder => entries
@@ -382,11 +394,28 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    previewKey: previewEntries.map(entry=>`${entry.id}:${entry.revision}`).join('|'),
    previewEntries,
   }
- }, [listDeleted, deletedEntries, entries, homeMeta.formats, section, folderId, query, format, sort, direction, organization, locale])
+ }, [listDeleted, deletedEntries, entries, homeMeta.formats, homeMeta.pinned, section, folderId, query, format, sort, direction, organization, locale])
  const orderedIdSet=useMemo(()=>new Set(orderedIds),[orderedIdsKey])
  const visibleSelected=useMemo(()=>selected.filter(id=>orderedIdSet.has(id)),[selected,orderedIdSet])
  const visibleSelectedSet=useMemo(()=>new Set(visibleSelected),[visibleSelected])
  const starredSet=useMemo(()=>new Set(organization.starred),[organization.starred])
+ const pinnedDocumentSet=useMemo(()=>new Set([...(organization.pinnedDocuments ?? []), ...homeMeta.pinned]),[organization.pinnedDocuments, homeMeta.pinned])
+ const togglePinnedDocument=(id:string)=>{
+  const nextPinned=!pinnedDocumentSet.has(id)
+  if((organization.pinnedDocuments ?? []).includes(id)!==nextPinned)commitOrganization(toggleHomeDocumentPin(organization,id))
+  if(homeMeta.pinned.includes(id)!==nextPinned)localHomeMetaStore.togglePin(id)
+ }
+ useEffect(()=>{
+  const renameSelected=()=>{
+   if(disabled||renaming||menu)return
+   const id=visibleSelected.length===1?visibleSelected[0]:undefined
+   const entry=id?[...entries,...deletedEntries].find(item=>item.id===id):undefined
+   if(!id||!entry||entry.deleted||openIdSet.has(id)||!latest.current.ops?.rename)return
+   setMenu(null);setRenaming({id,name:entry.name})
+  }
+  window.addEventListener(HOME_RENAME_EVENT,renameSelected)
+  return()=>window.removeEventListener(HOME_RENAME_EVENT,renameSelected)
+ },[disabled,renaming,menu,visibleSelected,entries,deletedEntries,openIdSet])
  useEffect(()=>{
   const visibleSet=new Set(orderedIds)
   setSelected(current=>{
@@ -451,14 +480,14 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   return()=>{cancelled=true;clearTimeout(timer)}
  },[ready,previewKey,section])
  function chooseSort(next:HomeSortKey){setSort(next);setDirection(defaultHomeSortDirection(next));setMenu(null)}
- function startNewFolder(){folderCommit.current=false;folderRenameCommit.current=true;setFolderRenaming(null);setFolderDraft('')}
- function cancelNewFolder(){folderCommit.current=true;setFolderDraft(null)}
+ function startNewFolder(parentId:string|null=folderId){folderCommit.current=false;folderRenameCommit.current=true;setFolderRenaming(null);setFolderDraft('');setFolderDraftParent(parentId)}
+ function cancelNewFolder(){folderCommit.current=true;setFolderDraft(null);setFolderDraftParent(null)}
  function submitNewFolder(rawValue:string){
   if(folderCommit.current)return
   folderCommit.current=true
-  const next=createHomeFolder(organization,rawValue,crypto.randomUUID())
+  const next=createHomeFolder(organization,rawValue,crypto.randomUUID(),folderDraftParent)
   if(rawValue.trim()&&next!==organization)commitOrganization(next)
-  setFolderDraft(null)
+  setFolderDraft(null);setFolderDraftParent(null)
  }
  function startFolderRename(folder:HomeFolder){
   folderRenameCommit.current=false
@@ -549,11 +578,21 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   return grouped
  },[entries,organization.membership])
  const previewUrlFor=(entry:HomeEntry)=>previews[`${entry.id}:${entry.revision}`] ?? (isSafeHomeThumbnail(entry.thumbnail) ? entry.thumbnail : undefined) ?? homeMeta.thumbnails[entry.id]
- const visibleFolders=organization.folders.filter(folder => {
+ const folderById=useMemo(()=>new Map(organization.folders.map(folder=>[folder.id,folder])),[organization.folders])
+ const folderParentId=(folder:HomeFolder)=>folder.parentId&&folderById.has(folder.parentId)?folder.parentId:null
+ const folderDepth=(id:string)=>{let depth=0;let current=folderById.get(id);const seen=new Set<string>();while(current&&!seen.has(current.id)){seen.add(current.id);const parent=folderParentId(current);if(!parent)break;depth++;current=folderById.get(parent)}return depth}
+ const folderTrail=(id:string)=>{const trail:HomeFolder[]=[];let current=folderById.get(id);const seen=new Set<string>();while(current&&!seen.has(current.id)){seen.add(current.id);trail.unshift(current);const parent=folderParentId(current);current=parent?folderById.get(parent):undefined}return trail}
+ const folderMatchesQuery=(folder:HomeFolder):boolean=>{
   if(!searchNeedle)return true
   if(folder.name.toLocaleLowerCase().includes(searchNeedle))return true
-  return (folderEntries[folder.id] ?? []).some(entry=>entry.name.toLocaleLowerCase().includes(searchNeedle))
- })
+  if((folderEntries[folder.id] ?? []).some(entry=>entry.name.toLocaleLowerCase().includes(searchNeedle)))return true
+  return organization.folders.some(child=>folderParentId(child)===folder.id&&folderMatchesQuery(child))
+ }
+ const flattenFolders=(parentId:string|null):HomeFolder[]=>organization.folders.flatMap(folder=>
+  folderParentId(folder)===parentId?[folder,...flattenFolders(folder.id)]:[])
+ const visibleFolders=(folderId
+  ? organization.folders.filter(folder=>folderParentId(folder)===folderId)
+  : flattenFolders(null)).filter(folderMatchesQuery)
  const pinnedFolders=(organization.pinnedFolders ?? []).flatMap(id => {
   const folder=organization.folders.find(item=>item.id===id)
   return folder ? [folder] : []
@@ -685,9 +724,10 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     const isOpen = openIdSet.has(entry.id)
     const entryFormat = homeFileFormat(entry.name, entry.format ?? homeMeta.formats[entry.id])
     const starred=starredSet.has(entry.id)
+    const pinnedDocument=pinnedDocumentSet.has(entry.id)
     const menuOpen=menu?.id===entry.id
     const previewUrl = previewUrlFor(entry)
-    const card = <><span className="local-home-placeholder" aria-hidden="true">{previewUrl?<img className="local-home-thumb" alt="" src={previewUrl}/>:<FileMark kind={entryFormat} size={40}/>}<span className="local-home-format-badge">.{entryFormat}</span>{starred&&<span className="local-home-star-badge" data-testid="home-entry-starred" title={text.homeStarred}><Star size={12} fill="currentColor" aria-hidden="true"/></span>}</span>
+    const card = <><span className="local-home-placeholder" aria-hidden="true">{previewUrl?<img className="local-home-thumb" alt="" src={previewUrl}/>:<FileMark kind={entryFormat} size={40}/>}<span className="local-home-format-badge">.{entryFormat}</span>{pinnedDocument&&<span className="local-home-star-badge" data-testid="home-entry-pinned" title={text.homePinDocument}><Pin size={12} fill="currentColor" aria-hidden="true"/></span>}{starred&&<span className="local-home-star-badge" data-testid="home-entry-starred" title={text.homeStarred}><Star size={12} fill="currentColor" aria-hidden="true"/></span>}</span>
      <span className="local-home-file-meta">
       {editing
        ?<input className="local-home-rename" aria-label={text.renameDesignField} defaultValue={editing.name} autoFocus
@@ -705,7 +745,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     const virtualStyle=virtualIndex===undefined||!virtualized?undefined:layout==='list'
      ?{position:'absolute' as const,top:row*virtualRowHeight,left:0,width:'100%',height:virtualRowHeight-virtualGap}
      :{position:'absolute' as const,top:row*virtualRowHeight,left:`calc(${(column*100)/virtualColumnCount}% + ${(column*virtualGap)/virtualColumnCount}px)`,width:`calc(${100/virtualColumnCount}% - ${(virtualGap*(virtualColumnCount-1))/virtualColumnCount}px)`,height:virtualRowHeight-virtualGap}
-    return <div className="local-home-entry" key={entry.id} style={virtualStyle} data-selected={visibleSelectedSet.has(entry.id)||undefined} data-starred={starred?'true':undefined} data-menu-open={menuOpen?'true':undefined} onContextMenu={e=>{
+    return <div className="local-home-entry" key={entry.id} style={virtualStyle} data-selected={visibleSelectedSet.has(entry.id)||undefined} data-starred={starred?'true':undefined} data-pinned={pinnedDocument?'true':undefined} data-menu-open={menuOpen?'true':undefined} onContextMenu={e=>{
       if(disabled)return
       e.preventDefault()
       openEntryMenu(entry.id,'cursor',e.clientX,e.clientY,e.currentTarget.querySelector<HTMLButtonElement>('.local-home-entry-menu'))
@@ -753,6 +793,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      {ops?.rename&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} disabled={isOpen} title={isOpen?text.renameCurrentDesignHint:undefined} aria-description={isOpen?text.renameCurrentDesignHint:undefined}
       onClick={()=>{if(isOpen)return;setRenaming({id:entry.id,name:entry.name});setMenu(null)}}>{text.renameDesignEntry}</button>}
      {ops?.duplicate&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(()=>ops.duplicate!(entry.id))}}>{text.duplicateDesignEntry}</button>}
+     {!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} data-home-command="pin-document" onClick={()=>{setMenu(null);togglePinnedDocument(entry.id)}}>{pinnedDocument?text.homeUnpinDocument:text.homePinDocument}</button>}
      {!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);commitOrganization(toggleHomeStar(organization,entry.id))}}>{starred?text.homeUnstarEntry:text.homeStarEntry}</button>}
      {!entry.deleted&&organization.folders.map(folder=><button key={folder.id} type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);commitOrganization(moveHomeEntries(organization,[entry.id],folder.id))}}>{text.homeMoveToFolder} · {folder.name}</button>)}
      {!entry.deleted&&organization.membership[entry.id]&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);commitOrganization(moveHomeEntries(organization,[entry.id],null))}}>{text.homeRemoveFromFolder}</button>}
@@ -836,7 +877,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      }}/>}
    {(error||importError)&&<p role="alert" className="local-home-error">{shown(error||importError||'')}</p>}{notice&&<p role="status" className="local-home-notice">{shown(notice)}{folderUndo&&<button type="button" className="local-home-undo" data-home-command="undo-folder-delete" onClick={undoFolderDelete}>{text.homeUndo}</button>}</p>}
    {!ready&&<p className="activity-line" role={startupError?"alert":"status"}>{shown(startupError||"正在读取本机设计…")} {shown("文档操作暂不可用，仍可调整本机设置。")}{!startupError&&<span className="activity-track" aria-hidden="true"><i/></span>}</p>}
-   {showSearch&&<div className="local-home-filter"><label><Search size={16}/><input ref={search} aria-label={text.searchRecentDesigns} placeholder={text.searchDesignNames} value={query} onChange={e=>setQuery(e.target.value)}/></label>{showFiles&&<><button type="button" disabled={loading||disabled} onClick={()=>void (section==='trash'&&(source.listDeletedPage??source.listDeleted??source.listTrash)?reloadDeleted():refresh())}>{text.refresh}</button><AppSelect<'all'|'fd'|'fig'|'sketch'> ariaLabel={text.homeFormatFilter} value={format} onChange={setFormat} minMenuWidth={120} options={[{value:'all',label:text.homeFormatAll},{value:'fd',label:'.fd'},{value:'fig',label:'.fig'},{value:'sketch',label:'.sketch'}]}/><div role="group" aria-label={text.fileDisplay}><button type="button" aria-label={text.gridDisplay} aria-pressed={layout==='grid'} onClick={()=>setLayout('grid')}><Grid2X2 size={17}/></button><button type="button" aria-label={text.listDisplay} aria-pressed={layout==='list'} onClick={()=>setLayout('list')}><List size={17}/></button></div><div role="group" className="local-home-sort" aria-label={text.sortDesigns}><button type="button" aria-pressed={sort==='updated'} onClick={()=>chooseSort('updated')}>{text.sortByUpdated}</button><button type="button" aria-pressed={sort==='name'} onClick={()=>chooseSort('name')}>{text.sortByName}</button><button type="button" data-home-sort-direction={direction} aria-pressed={direction==='asc'} onClick={()=>setDirection(value=>value==='asc'?'desc':'asc')}>{direction==='asc'?text.homeSortAscending:text.homeSortDescending}</button></div></>}</div>}
+   {showSearch&&<div className="local-home-filter"><label><Search size={16}/><input ref={search} aria-label={text.searchRecentDesigns} placeholder={text.searchDesignNames} value={query} onChange={e=>setQuery(e.target.value)}/></label>{showFiles&&<><button type="button" disabled={loading||disabled} onClick={()=>void (section==='trash'&&(source.listDeletedPage??source.listDeleted??source.listTrash)?reloadDeleted():refresh())}>{text.refresh}</button><AppSelect<'all'|'fd'|'fig'|'sketch'> ariaLabel={text.homeFormatFilter} value={format} onChange={setFormat} minMenuWidth={120} options={[{value:'all',label:text.homeFormatAll},{value:'fd',label:'.fd'},{value:'fig',label:'.fig'},{value:'sketch',label:'.sketch'}]}/><div role="group" aria-label={text.fileDisplay}><button type="button" aria-label={text.gridDisplay} aria-pressed={layout==='grid'} onClick={()=>setLayout('grid')}><Grid2X2 size={17}/></button><button type="button" aria-label={text.listDisplay} aria-pressed={layout==='list'} onClick={()=>setLayout('list')}><List size={17}/></button></div><div role="group" className="local-home-sort" aria-label={text.sortDesigns}><button type="button" aria-pressed={sort==='updated'} onClick={()=>chooseSort('updated')}>{text.sortByUpdated}</button><button type="button" aria-pressed={sort==='created'} data-home-sort="created" onClick={()=>chooseSort('created')}>{text.sortByCreated}</button><button type="button" aria-pressed={sort==='name'} onClick={()=>chooseSort('name')}>{text.sortByName}</button><button type="button" data-home-sort-direction={direction} aria-pressed={direction==='asc'} onClick={()=>setDirection(value=>value==='asc'?'desc':'asc')}>{direction==='asc'?text.homeSortAscending:text.homeSortDescending}</button></div></>}</div>}
    {section==='templates'&&<>
     <div className="local-home-templates" aria-label={text.homeTemplates}>{filteredTemplates.length?filteredTemplates.map(template=><button key={template.id} type="button" data-home-template={template.id} disabled={disabled||!onCreateTemplate} onClick={()=>void run(()=>onCreateTemplate!(template.id))}><span className="local-home-placeholder" aria-hidden="true"><TemplatePreview id={template.id} locale={locale}/></span><span className="local-home-file-meta"><strong>{text[templateLabel(template.id)]}</strong><small>{'sizes' in template?template.sizes.join(' · '):`${template.width} × ${template.height}`}</small></span></button>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}</div>
     {onSaveTemplate&&<form className="local-home-template-save" onSubmit={event=>{event.preventDefault();if(disabled||working||!templateName.trim())return;void onSaveTemplate(templateName).then(ok=>{if(ok){setTemplateName('');setNotice(templateSectionLabels.saved);setTemplateVersion(value=>value+1)}})}}><input aria-label={templateSectionLabels.saveName} placeholder={templateSectionLabels.saveName} value={templateName} disabled={disabled||working} onChange={event=>setTemplateName(event.target.value)}/><button type="submit" disabled={disabled||working||!templateName.trim()}>{templateSectionLabels.save}</button></form>}
@@ -861,9 +902,9 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      </div>
     </div>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}
    </div>}
-   {section==='projects'&&!folderId&&<div className="local-home-folders" aria-label={text.homeProjects}>
-    <div className="local-home-folder-create">{folderDraft===null?<button type="button" disabled={disabled} onClick={startNewFolder}>{text.homeNewFolder}</button>:<input aria-label={text.homeFolderName} value={folderDraft} autoFocus onChange={e=>setFolderDraft(e.target.value)} onKeyDown={e=>{if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;if(e.key==='Enter'&&!e.repeat){e.preventDefault();submitNewFolder(e.currentTarget.value)}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancelNewFolder()}}} onBlur={e=>submitNewFolder(e.currentTarget.value)}/>}</div>
-    {visibleFolders.map(folder=>{const renamingFolder=folderRenaming?.id===folder.id;const members=folderEntries[folder.id] ?? [];const pinned=(organization.pinnedFolders ?? []).includes(folder.id);const dropKey=`folder:${folder.id}`;return <div className="local-home-folder" key={folder.id} data-folder-id={folder.id} data-home-drop-target={dropKey} data-drop-active={dropTarget===dropKey?'true':undefined} onDragOver={e=>archiveDragOver(e,dropKey)} onDrop={e=>archiveDrop(e,dropKey)}>
+   {section==='projects'&&<div className="local-home-folders" aria-label={text.homeProjects}>
+    <div className="local-home-folder-create">{folderDraft===null?<button type="button" disabled={disabled} title={folderId?text.homeNestedFolder:undefined} aria-label={folderId?`${text.homeNewFolder} · ${text.homeNestedFolder}`:undefined} onClick={()=>startNewFolder(folderId)}>{text.homeNewFolder}</button>:<input aria-label={text.homeFolderName} title={folderId?text.homeNestedFolder:undefined} value={folderDraft} autoFocus onChange={e=>setFolderDraft(e.target.value)} onKeyDown={e=>{if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;if(e.key==='Enter'&&!e.repeat){e.preventDefault();submitNewFolder(e.currentTarget.value)}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancelNewFolder()}}} onBlur={e=>submitNewFolder(e.currentTarget.value)}/>}</div>
+    {visibleFolders.map(folder=>{const renamingFolder=folderRenaming?.id===folder.id;const members=folderEntries[folder.id] ?? [];const pinned=(organization.pinnedFolders ?? []).includes(folder.id);const dropKey=`folder:${folder.id}`;const depth=folderId?0:folderDepth(folder.id);return <div className="local-home-folder" key={folder.id} data-folder-id={folder.id} data-folder-depth={depth} data-parent-folder-id={folderParentId(folder) ?? ''} style={depth?{paddingLeft:depth*18}:undefined} data-home-drop-target={dropKey} data-drop-active={dropTarget===dropKey?'true':undefined} onDragOver={e=>archiveDragOver(e,dropKey)} onDrop={e=>archiveDrop(e,dropKey)}>
      {renamingFolder?<input className="local-home-folder-rename" aria-label={`${text.homeFolderName} · ${folder.name}`} value={folderRenaming?.name ?? ''} autoFocus
        onChange={e=>setFolderRenaming({id:folder.id,name:e.target.value})}
        onKeyDown={e=>{if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;if(e.key==='Enter'&&!e.repeat){e.preventDefault();commitFolderRename(folder.id,e.currentTarget.value)}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancelFolderRename()}}}
@@ -873,10 +914,10 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      <button type="button" aria-label={`${text.homeRenameFolder} · ${folder.name}`} disabled={disabled||renamingFolder} onClick={()=>startFolderRename(folder)}>{text.homeRenameFolder}</button>
      <button type="button" aria-label={`${text.homeDeleteFolder} · ${folder.name}`} disabled={disabled||renamingFolder} onClick={e=>{confirmTrashReturn.current=e.currentTarget;setConfirmTrash({kind:'folder',id:folder.id})}}>{text.homeDeleteFolder}</button>
     </div>})}
-    {!visibleFolders.length&&<p className="local-home-empty">{organization.folders.length?text.noMatchingDesigns:text.homeEmptyProjects}</p>}
+    {!visibleFolders.length&&!folderId&&<p className="local-home-empty">{organization.folders.length?text.noMatchingDesigns:text.homeEmptyProjects}</p>}
    </div>}
    {showFiles&&visibleSelected.length>0&&<div className="local-home-batch" role="toolbar" aria-label={text.homeBatchActions}><span>{locale==='en'?`${visibleSelected.length} selected`:`已选 ${visibleSelected.length}`}</span>{section==='trash'?<><button type="button" disabled={disabled||!source.ops?.restore} onClick={()=>void operate(()=>trashIds(visibleSelected,true))}>{text.homeBatchRestore}</button>{source.ops?.purge&&<button type="button" className="local-home-batch-delete" disabled={disabled} onClick={event=>{confirmTrashReturn.current=event.currentTarget;setConfirmTrash({kind:'purge-selected',ids:[...visibleSelected]})}}>{text.homeBatchPurge}</button>}</>:<button type="button" disabled={disabled||!source.ops?.trash} onClick={()=>void operate(()=>trashIds(visibleSelected,false))}>{text.homeBatchTrash}</button>}{section!=='trash'&&organization.folders.length>0&&<AppSelect ariaLabel={text.homeMoveToFolder} value="" disabled={disabled} minMenuWidth={160} onChange={value=>{if(!value)return;commitOrganization(moveHomeEntries(organization,visibleSelected,value==='drafts'?null:value));setSelected([])}} options={[{value:'',label:text.homeMoveToFolder,disabled:true},{value:'drafts',label:text.homeRemoveFromFolder},...organization.folders.map(folder=>({value:folder.id,label:folder.name}))]}/>}</div>}
-   {showFiles&&activeFolder&&<p className="local-home-folder-path"><button type="button" onClick={()=>openFolder(null)}>{text.homeAllFolders}</button><span>{activeFolder.name}</span></p>}
+   {showFiles&&activeFolder&&<p className="local-home-folder-path"><button type="button" onClick={()=>openFolder(null)}>{text.homeAllFolders}</button>{folderTrail(activeFolder.id).map((folder,index,trail)=><span key={folder.id}>{index>0?' / ':''}{index===trail.length-1?folder.name:<button type="button" onClick={()=>openFolder(folder.id)}>{folder.name}</button>}</span>)}</p>}
    {showFiles&&listReady&&(loading&&!entries.length&&section!=='trash'?(ready&&<p className="activity-line" role="status">{shown("正在读取本机设计…")}<span className="activity-track" aria-hidden="true"><i/></span></p>):<><div ref={filesRef} className={`local-home-files ${layout}${virtualized?' local-home-virtual':''}`} aria-label={text.recentDesignList} onScroll={virtualized?e=>setHomeScrollTop(e.currentTarget.scrollTop):undefined} style={virtualized?{position:'relative',display:'block',maxHeight:'min(70vh, 760px)',overflowY:'auto'}:undefined}>{virtualized
   ?<div className="local-home-virtual-rows" style={{position:'relative',height:virtualTotalRows*virtualRowHeight}}>
     {ordered.slice(virtualStartIndex,virtualEndIndex).map((entry,offset)=>renderEntry(entry,virtualStartIndex+offset))}

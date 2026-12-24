@@ -8,7 +8,7 @@ import { desktopPet } from './desktop-pet'
 import { InterfaceSettings } from './AdaptivePanels'
 import { interfacePreference, useInterfacePreferences, validSketchGuideColor, type InterfacePreferences, type SketchAppearance, type SketchNewDocumentColorProfile } from './interface-preference'
 import { LocalDiagnosticsPanel } from './LocalDiagnosticsPanel'
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent, type ReactNode } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
@@ -26,9 +26,12 @@ import { pageMemoryPreference, useRenderMemoryTier } from './page-memory-prefere
 import { validRenderMemoryTier } from './kernel/page-memory-policy'
 import { AgentSettings } from './design-ai/AgentSettings'
 import { ExportPresetsManager } from './ExportPresetsManager'
+import { FramePresetsManager } from './FramePresetsManager'
 import { exportPresetsPreference } from './export-presets'
 import { SketchLibrariesManager } from './SketchLibrariesManager'
 import { PluginsSettingsPanel } from './PluginsSettingsPanel'
+import { acceptedDeclaredPluginsForHost } from './plugins/catalog'
+import { SketchGeneralSettings } from './SketchGeneralSettings'
 import { ColorInput } from './ColorInput'
 import { AppSelect } from './AppSelect'
 import { requestSettingsSection, subscribeSettingsSection, type SettingsSection } from './settings-section'
@@ -41,9 +44,13 @@ import {
   registerGlobalSketchDatasets,
   removeGlobalSketchDataset,
   removeSketchDataset,
+  forgetSketchDatasetRevealToken,
+  rememberSketchDatasetRevealToken,
   resetSketchDataDisabled,
+  resetSketchDataRevealTokens,
   setSketchDatasetEnabled,
   sketchDataRegistrySnapshot,
+  sketchDatasetRevealToken,
   subscribeSketchDataRegistry,
 } from './sketch-data'
 import { resetSketchGridDefaults } from './sketch-canvas-grids'
@@ -247,6 +254,8 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const dataDirInput = useRef<HTMLInputElement>(null)
   const [dataStatus, setDataStatus] = useState('')
   const [dataError, setDataError] = useState('')
+  const [dataDragOver, setDataDragOver] = useState(false)
+  const [dataPlugins, setDataPlugins] = useState<{ id: string; name: string }[]>([])
   const [labsQuery, setLabsQuery] = useState('')
   const [labToggles, setLabToggles] = useState<Record<LocalLabStorageKey, boolean>>(() => ({
     'forma.render.hdr': readLocalLabFlag('forma.render.hdr'),
@@ -282,6 +291,23 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const savingGuard = useRef<(() => boolean) | null>(null)
   const registerSavingGuard = useCallback((guard: (() => boolean) | null) => { savingGuard.current = guard }, [])
   close.current = onClose
+  useEffect(() => {
+    if (uiMode !== 'sketch') return
+    const bridge = desktopBridge()?.plugins
+    const list = bridge?.list
+    if (!bridge || !list) { setDataPlugins([]); return }
+    let alive = true
+    const load = () => {
+      void list().then(result => {
+        if (!alive) return
+        if (result.status !== 'ok') { setDataPlugins([]); return }
+        setDataPlugins(acceptedDeclaredPluginsForHost(result.plugins, 'figma').map(plugin => ({ id: plugin.id, name: plugin.name })))
+      }).catch(() => { if (alive) setDataPlugins([]) })
+    }
+    load()
+    const off = bridge.onChanged?.(load)
+    return () => { alive = false; off?.() }
+  }, [uiMode])
   useEffect(() => {
     if (!nudgeFocus || section !== 'input') return
     dialog.current?.querySelector<HTMLInputElement>('.nudge-settings input[aria-invalid="true"]')?.focus({ preventScroll: true })
@@ -372,6 +398,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     const guidesLockedSaved = guidesLockedPreference.reset()
     const previewSaved = resetSketchPreviewPreferences()
     const dataResetSaved = resetSketchDataDisabled()
+    resetSketchDataRevealTokens()
     const labResetSaved = resetLocalLabFlags()
     setLabToggles({ 'forma.render.hdr': false, 'forma.render.mips': false, 'forma.render.atlas': false })
     setLabStatus('')
@@ -386,6 +413,67 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     setMessage(savingSaved && memorySaved && petSaved && interfaceSaved && sketchLayerSaved && sketchGridSaved && guidesLockedSaved && previewSaved && dataResetSaved && labResetSaved && canvasSaved && keyboardSaved && nudgeSaved && presetsSaved && wheelSaved ? 'defaultsRestored' : 'defaultsTemporary')
   }
 
+  const revealFileToken = (file: File | undefined) => {
+    const token = (file as (File & { revealToken?: unknown }) | undefined)?.revealToken
+    return typeof token === 'string' && /^[0-9a-f-]{36}$/.test(token) ? token : undefined
+  }
+  const rememberTokensForData = (datasets: readonly { id: string; name: string }[], files: readonly File[]) => {
+    for (const dataset of datasets) {
+      const match = files.find(file => {
+        const stem = file.name.replace(/\.(?:json|txt)$/i, '').trim().toLocaleLowerCase()
+        return stem === dataset.name.toLocaleLowerCase() || file.name.toLocaleLowerCase() === dataset.name.toLocaleLowerCase()
+      })
+      const token = revealFileToken(match)
+      if (token) rememberSketchDatasetRevealToken(dataset.id, token)
+    }
+  }
+  const handleDataFiles = async (files: File[], options: { images?: boolean; dataFolder?: boolean } = {}) => {
+    if (!files.length) return
+    setDataError(''); setDataStatus('')
+    try {
+      if (options.images || options.dataFolder) {
+        const rel = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath
+        const folder = rel && rel.includes('/') ? rel.split('/')[0] : options.dataFolder ? sketchCopy.imageFolder : sketchCopy.localImages
+        const dataset = await mountLocalImageFiles(folder, files)
+        const res = registerGlobalSketchDataset(dataset)
+        const token = revealFileToken(files.find(file => /^image\//i.test(file.type) || /\.(?:png|jpe?g|webp|gif|tiff?)$/i.test(file.name)))
+        if (token) rememberSketchDatasetRevealToken(dataset.id, token)
+        setDataStatus(options.dataFolder
+          ? (res.saved ? sketchCopy.addedFolder(dataset.name) : sketchCopy.addedSessionImages)
+          : (res.saved ? sketchCopy.addedImages(dataset.items.length) : sketchCopy.addedSessionImages))
+        return
+      }
+      const datasets = await mountLocalDataFiles(files)
+      const res = registerGlobalSketchDatasets(datasets)
+      rememberTokensForData(res.datasets, files)
+      setDataStatus(res.saved ? sketchCopy.addedGlobalData : sketchCopy.addedSessionData)
+    } catch (err) {
+      setDataError(err instanceof Error ? err.message : String(err))
+    }
+  }
+  const handleDataDrop = (event: ReactDragEvent<HTMLElement>) => {
+    event.preventDefault(); event.stopPropagation()
+    setDataDragOver(false)
+    const dropped = [...(event.dataTransfer?.files ?? [])]
+    if (!dropped.length) return
+    const imageOnly = dropped.every(file => /^image\//i.test(file.type) || /\.(?:png|jpe?g|webp|gif|tiff?)$/i.test(file.name))
+    void handleDataFiles(dropped, { images: imageOnly })
+  }
+  const revealDataSet = async (datasetId: string) => {
+    setDataError(''); setDataStatus('')
+    const token = sketchDatasetRevealToken(datasetId)
+    const reveal = desktopBridge()?.revealPickedFile
+    if (!token || !reveal) {
+      setDataError(en ? 'The original file location is unavailable.' : '原始文件位置不可用，无法在访达中显示。')
+      return
+    }
+    try {
+      const result = await reveal(token)
+      if (result.status === 'error' || result.status === 'conflict') setDataError(result.message)
+    } catch (err) {
+      setDataError(err instanceof Error ? err.message : String(err))
+    }
+  }
   return createPortal(<div ref={backdrop} className="settings-backdrop"
     onPointerDown={event => { event.stopPropagation(); if (event.target === event.currentTarget) dismiss() }}
     onPointerUp={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}>
@@ -519,6 +607,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               </div>
               <p className="settings-help">{text.appearanceHelp}</p>
             </div>
+            <SketchGeneralSettings locale={locale} />
             <div className="settings-card">
               <h3>{text.keyboard}</h3>
               <KeyboardProfileSettings key={keyboardReset} />
@@ -826,10 +915,18 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <p className="settings-help">{text.sketchNewDocumentColorProfileHelp}</p>
             </div>}
           </section>
-          {uiMode === 'sketch' && <section role="tabpanel" id={`${id}-panel-data`} aria-labelledby={`${id}-tab-data`} hidden={section !== 'data'} data-testid="sketch-data-settings-panel">
+          {uiMode === 'sketch' && <section role="tabpanel" id={`${id}-panel-data`} aria-labelledby={`${id}-tab-data`} hidden={section !== 'data'} data-testid="sketch-data-settings-panel"
+            data-drop-active={dataDragOver || undefined}
+            onDragOver={event => {
+              if (!(Array.from(event.dataTransfer?.types ?? []).includes('Files') || (event.dataTransfer?.files?.length ?? 0) > 0)) return
+              event.preventDefault(); event.stopPropagation(); setDataDragOver(true)
+            }}
+            onDragLeave={event => { if (event.currentTarget === event.target) setDataDragOver(false) }}
+            onDrop={handleDataDrop}>
             <div className="settings-card">
               <h3>{text.dataTab}</h3>
               <p className="settings-help">{text.dataSettingsHelp}</p>
+              <p className="settings-help" data-testid="sketch-data-drop-hint">{en ? 'Drag and drop TXT, JSON, or image files here to import them as data sources.' : '可将 TXT、JSON 或图片文件拖放到此处以导入为数据源。'}</p>
               <div className="settings-btn-row" data-testid="sketch-data-settings-actions">
                 <HostFileInput
                   ref={dataFileInput}
@@ -837,17 +934,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   accept=".json,.txt,image/png,image/jpeg,image/webp,image/gif,image/tiff"
                   multiple
                   hidden
-                  onFiles={async files => {
-                    if (!files.length) return
-                    setDataError('')
-                    setDataStatus('')
-                    try {
-                      const res = registerGlobalSketchDatasets(await mountLocalDataFiles(files))
-                      setDataStatus(res.saved ? sketchCopy.addedGlobalData : sketchCopy.addedSessionData)
-                    } catch (err) {
-                      setDataError(err instanceof Error ? err.message : String(err))
-                    }
-                  }}
+                  onFiles={files => handleDataFiles(files)}
                 />
                 <HostFileInput
                   ref={dataFolderInput}
@@ -856,17 +943,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   multiple
                   directory
                   hidden
-                  onFiles={async files => {
-                    if (!files.length) return
-                    setDataError('')
-                    setDataStatus('')
-                    try {
-                      const res = registerGlobalSketchDatasets(await mountLocalDataFiles(files))
-                      setDataStatus(res.saved ? sketchCopy.addedGlobalData : sketchCopy.addedSessionData)
-                    } catch (err) {
-                      setDataError(err instanceof Error ? err.message : String(err))
-                    }
-                  }}
+                  onFiles={files => handleDataFiles(files)}
                 />
                 <HostFileInput
                   ref={dataImagesInput}
@@ -874,18 +951,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   accept="image/png,image/jpeg,image/webp,image/gif,image/tiff"
                   multiple
                   hidden
-                  onFiles={async files => {
-                    if (!files.length) return
-                    setDataError('')
-                    setDataStatus('')
-                    try {
-                      const dataset = await mountLocalImageFiles(sketchCopy.localImages, files)
-                      const res = registerGlobalSketchDataset(dataset)
-                      setDataStatus(res.saved ? sketchCopy.addedImages(dataset.items.length) : sketchCopy.addedSessionImages)
-                    } catch (err) {
-                      setDataError(err instanceof Error ? err.message : String(err))
-                    }
-                  }}
+                  onFiles={files => handleDataFiles(files, { images: true })}
                 />
                 <HostFileInput
                   ref={dataDirInput}
@@ -894,20 +960,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   multiple
                   directory
                   hidden
-                  onFiles={async files => {
-                    if (!files.length) return
-                    setDataError('')
-                    setDataStatus('')
-                    try {
-                      const rel = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath
-                      const folder = rel && rel.includes('/') ? rel.split('/')[0] : sketchCopy.imageFolder
-                      const dataset = await mountLocalImageFiles(folder, files)
-                      const res = registerGlobalSketchDataset(dataset)
-                      setDataStatus(res.saved ? sketchCopy.addedFolder(dataset.name) : sketchCopy.addedSessionImages)
-                    } catch (err) {
-                      setDataError(err instanceof Error ? err.message : String(err))
-                    }
-                  }}
+                  onFiles={files => handleDataFiles(files, { dataFolder: true })}
                 />
                 <button type="button" className="primary" data-testid="sketch-data-add-text" onClick={() => dataFileInput.current?.click()}>
                   {sketchCopy.addTextJson}
@@ -946,23 +999,39 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                       </span>
                     </label>
                     {!dataset.builtin && (
-                      <button
-                        type="button"
-                        data-testid={`sketch-data-remove-${dataset.id}`}
-                        aria-label={`${sketchCopy.remove} ${dataset.name}`}
-                        onClick={() => {
-                          setDataError('')
-                          removeGlobalSketchDataset(dataset.id)
-                          removeSketchDataset(editor, dataset.id)
-                          setDataStatus(sketchCopy.removedDataset(dataset.name))
-                        }}
-                      >
-                        {sketchCopy.remove}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          data-testid={`sketch-data-reveal-${dataset.id}`}
+                          onClick={() => void revealDataSet(dataset.id)}
+                        >
+                          {en ? 'Show in Finder' : '在访达中显示'}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`sketch-data-remove-${dataset.id}`}
+                          aria-label={`${sketchCopy.remove} ${dataset.name}`}
+                          onClick={() => {
+                            setDataError('')
+                            forgetSketchDatasetRevealToken(dataset.id)
+                            removeGlobalSketchDataset(dataset.id)
+                            removeSketchDataset(editor, dataset.id)
+                            setDataStatus(sketchCopy.removedDataset(dataset.name))
+                          }}
+                        >
+                          {sketchCopy.remove}
+                        </button>
+                      </>
                     )}
                   </li>
                 })}
               </ul>
+            </div>
+            <div className="settings-card" data-testid="sketch-data-plugins">
+              <h3>{en ? 'Data Plugins' : '数据插件'}</h3>
+              {dataPlugins.length
+                ? <ul className="sketch-data-settings-list">{dataPlugins.map(plugin => <li key={plugin.id} className="sketch-data-settings-row" data-testid={`sketch-data-plugin-${plugin.id}`}>{plugin.name}</li>)}</ul>
+                : <p className="settings-help">{en ? 'No local data plugins installed.' : '尚未安装本地数据插件。'}</p>}
             </div>
           </section>}
           {uiMode === 'sketch' && <section role="tabpanel" id={`${id}-panel-plugins`} aria-labelledby={`${id}-tab-plugins`} hidden={section !== 'plugins'} data-testid="plugins-settings-panel">
@@ -1101,6 +1170,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
           <section role="tabpanel" id={`${id}-panel-exports`} aria-labelledby={`${id}-tab-exports`} hidden={section !== 'exports'}>
             <div className="settings-card">
               <ExportPresetsManager />
+              {uiMode === 'sketch' && <FramePresetsManager />}
             </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-saving`} aria-labelledby={`${id}-tab-saving`} hidden={section !== 'saving'}>

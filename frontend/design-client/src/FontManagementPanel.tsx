@@ -11,14 +11,16 @@ import {
   base64DecodedByteLength,
   documentFontChoices,
   formatFontByteSize,
+  matchSourceFontsInDocument,
   missingEditableSourceFontUsage,
   pruneUnusedEmbeddedFonts,
   removeEmbeddedFont,
   replaceFontReferences,
   searchFontChoices,
   unmatchedEditableSourceFontUsage,
+  withFontResource,
 } from './font-management'
-import { abeezeeAbsentFaceDiagnosis } from './font-catalog'
+import { abeezeeAbsentFaceDiagnosis, resolveListedFace } from './font-catalog'
 import { bundledImportFonts, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-fonts'
 import { suggestDocumentFont, substituteMissingFonts, suggestionNote, type FontDecision } from './font-substitution'
@@ -66,6 +68,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   const [query, setQuery] = useState(''), [target, setTarget] = useState('default'), [source, setSource] = useState('default')
   const [scope, setScope] = useState('selection'), [fallbacks, setFallbacks] = useState(false), [localDetach, setLocalDetach] = useState(false)
   const [auditOpen, setAuditOpen] = useState(false)
+  const [embeddingFont, setEmbeddingFont] = useState(false)
   const detach = detachSharedStyle ?? localDetach
   const setDetach = onDetachSharedStyleChange || setLocalDetach
   const [message, setMessage] = useState<PropertyStatus>('')
@@ -74,7 +77,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   const filtered = useMemo(() => searchFontChoices(choices, query), [choices, query])
   const confirming = useRef(false)
   const rawMissingUsage = useMemo(() => unmatchedEditableSourceFontUsage(doc), [doc])
-  const localFonts = useHostLocalFonts(rawMissingUsage.length > 0)
+  const localFonts = useHostLocalFonts(rawMissingUsage.length > 0 || auditOpen)
   const visibleLocalFonts = useMemo(
     () => localFonts.filter(font => !font.family.startsWith('.') && !font.postscript?.startsWith('.')),
     [localFonts],
@@ -149,6 +152,50 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     () => (auditOpen ? auditDocumentFonts(doc, localFonts) : undefined),
     [auditOpen, doc.fonts, doc.nodes, doc.designSystem, localFonts],
   )
+  const embedLocalFont = async (entry: ReturnType<typeof auditDocumentFonts>['entries'][number]) => {
+    if (embeddingFont || !commitPendingEdits(editor)) return
+    const localFont = resolveListedFace(entry.family, localFonts) ?? localFonts.find(font => font.postscript === entry.postscript)
+    if (!localFont) {
+      setMessage({ zh: `未在本机找到字体「${entry.family}」`, en: `Local font "${entry.family}" was not found.` })
+      return
+    }
+    setEmbeddingFont(true)
+    const source = editor.state.doc
+    const session = editor.sessionGeneration
+    try {
+      const resolved = await resolveFontStyleResource({
+        key: localFont.id,
+        label: localFontLabel(localFont),
+        weight: localFont.weight ?? 400,
+        italic: !!localFont.italic,
+        source: 'local',
+        localFont,
+        postscript: localFont.postscript,
+        variable: localFont.variable,
+      }, undefined, source.fonts)
+      const resource = resolved.resource
+      if (editor.sessionGeneration !== session || !resource) return
+      if (!commitPendingEdits(editor)) return
+      const matches = new Map<string, { id: string; resource: FontResource }>()
+      matches.set(entry.family, { id: resolved.fontId, resource })
+      for (const name of [localFont.postscript, localFont.family, localFont.style ? `${localFont.family} ${localFont.style}` : undefined]) {
+        if (name) matches.set(name, { id: resolved.fontId, resource })
+      }
+      const result = editor.change('嵌入本机字体', doc => {
+        doc.fonts = withFontResource(doc.fonts, resolved.fontId, resource)
+        matchSourceFontsInDocument(doc, matches)
+      })
+      if (result.status === 'rejected') throw new Error(result.message)
+      setMessage({
+        zh: `已将「${entry.family}」嵌入文档（${formatFontByteSize(base64DecodedByteLength(resource.data))}）。`,
+        en: `Embedded "${entry.family}" in the document (${formatFontByteSize(base64DecodedByteLength(resource.data))}).`,
+      })
+    } catch (cause) {
+      setMessage(fontAccessStatus(cause))
+    } finally {
+      setEmbeddingFont(false)
+    }
+  }
   const localFontForChoice = (choice: string) => {
     if (!choice.startsWith(LOCAL_FONT_PREFIX)) return undefined
     return localFonts.find(font => localFontChoice(font) === choice)
@@ -406,9 +453,11 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                 ? (locale === 'en' ? 'Missing' : '缺失')
                 : entry.status === 'builtin'
                   ? (locale === 'en' ? 'Built-in' : '内置')
-                  : entry.unused
-                    ? (locale === 'en' ? 'Embedded · Unused' : '已嵌入 · 未引用')
-                    : (locale === 'en' ? 'Embedded' : '已嵌入')
+                  : entry.status === 'local'
+                    ? tr('本机 · 未嵌入')
+                    : entry.unused
+                      ? (locale === 'en' ? 'Embedded · Unused' : '已嵌入 · 未引用')
+                      : (locale === 'en' ? 'Embedded' : '已嵌入')
             return (
               <div
                 key={entry.key}
@@ -427,6 +476,18 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                     : `${entry.layerCount} 个图层${weightText ? ` · 字重 ${weightText}` : ''}${entry.embedded ? ` · ${formatFontByteSize(entry.byteSize)}` : ''}`}
                 </small>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                  {entry.status === 'local' && (
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
+                      <input
+                        type="checkbox"
+                        checked={false}
+                        disabled={embeddingFont || !localFonts.length}
+                        aria-label={`${tr('嵌入')} ${entry.family}`}
+                        onChange={() => void embedLocalFont(entry)}
+                      />
+                      {tr('嵌入文档')}
+                    </label>
+                  )}
                   {entry.embedded && entry.fontId && (
                     <>
                       <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>

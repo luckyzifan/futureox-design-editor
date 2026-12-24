@@ -260,6 +260,18 @@ const BUILTIN_DATASETS_EN: SketchDataset[] = [
 export const SKETCH_DATA_REGISTRY_KEY = 'forma.sketch-data-registry.v1'
 const MAX_GLOBAL_DATASETS = 64
 const MAX_GLOBAL_STORAGE_BYTES = 4 * 1024 * 1024
+const datasetRevealTokens = new Map<string, string>()
+export function rememberSketchDatasetRevealToken(id: string, token: string) {
+  if (!id || typeof token !== 'string' || !/^[0-9a-f-]{36}$/.test(token)) return
+  datasetRevealTokens.set(id, token)
+  while (datasetRevealTokens.size > 256) datasetRevealTokens.delete(datasetRevealTokens.keys().next().value as string)
+}
+export function sketchDatasetRevealToken(id: string): string | undefined {
+  return datasetRevealTokens.get(id)
+}
+export function forgetSketchDatasetRevealToken(id: string) {
+  datasetRevealTokens.delete(id)
+}
 
 type SketchDataRegistryState = Readonly<{
   datasets: readonly SketchDataset[]
@@ -465,6 +477,7 @@ export function registerGlobalSketchDataset(dataset: SketchDataset): { saved: bo
 }
 
 export function removeGlobalSketchDataset(id: string): boolean {
+  datasetRevealTokens.delete(id)
   const current = sketchDataRegistrySnapshot()
   const nextDatasets = current.datasets.filter(item => item.id !== id)
   const nextDisabled = current.disabledIds.filter(item => item !== id)
@@ -474,6 +487,7 @@ export function removeGlobalSketchDataset(id: string): boolean {
   return persistGlobalDataRegistry({ datasets: nextDatasets, disabledIds: nextDisabled })
 }
 
+export function resetSketchDataRevealTokens(): void { datasetRevealTokens.clear() }
 export function resetSketchDataDisabled(): boolean {
   const current = sketchDataRegistrySnapshot()
   if (!current.disabledIds.length) return !!globalDataStorage()

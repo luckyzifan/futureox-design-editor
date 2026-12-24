@@ -72,6 +72,56 @@ function saveSketchToolbarGroups(groups: SketchToolbarGroups) {
     // Ignore storage quota / sandbox restrictions.
   }
 }
+export const SKETCH_TOOLBAR_ITEMS = [
+  ['command-search', '命令栏', 'Command Bar'],
+  ['insert', '置入', 'Insert'],
+  ['frame', '画框', 'Frame'],
+  ['graphic', '图形', 'Graphic'],
+  ['text', '字符', 'Text'],
+  ['shapes', '形状', 'Shapes'],
+  ['vector', '矢量', 'Vector'],
+  ['cut', '剪刀', 'Scissors'],
+  ['edit', '编辑', 'Edit'],
+  ['bring-forward', '向前移动', 'Move Forward'],
+  ['send-backward', '向后移动', 'Move Backward'],
+  ['group', '编组', 'Group'],
+  ['auto-layout', '层叠', 'Stack'],
+  ['ungroup', '取消编组', 'Ungroup'],
+  ['mask-selection', '蒙版', 'Mask'],
+  ['rotate-copies', '旋转副本', 'Rotate Copies'],
+  ['create-component', '组件', 'Component'],
+  ['data', '数据', 'Data'],
+  ['view', '视图', 'View'],
+  ['tools', '工具', 'Tools'],
+  ['agents', '代理', 'Agents'],
+  ['combine', '结合', 'Combine'],
+  ['preview', '预览', 'Preview'],
+] as const
+const SKETCH_TOOLBAR_PREFS_KEY = 'futureox.sketch.toolbar.preferences.v1'
+type SketchToolbarPrefs = { hidden: string[]; labels: boolean }
+const DEFAULT_SKETCH_TOOLBAR_PREFS: SketchToolbarPrefs = Object.freeze({ hidden: [], labels: false })
+function loadSketchToolbarPrefs(): SketchToolbarPrefs {
+  try {
+    const raw = globalThis.localStorage?.getItem(SKETCH_TOOLBAR_PREFS_KEY)
+    if (!raw) return { ...DEFAULT_SKETCH_TOOLBAR_PREFS, hidden: [] }
+    const parsed = JSON.parse(raw) as { hidden?: unknown; labels?: unknown }
+    const valid = new Set(SKETCH_TOOLBAR_ITEMS.map(item => item[0]))
+    const hidden = Array.isArray(parsed.hidden)
+      ? [...new Set(parsed.hidden.filter((id): id is string => typeof id === 'string' && valid.has(id as typeof SKETCH_TOOLBAR_ITEMS[number][0])))]
+      : []
+    return { hidden, labels: parsed.labels === true }
+  } catch (error) {
+    void error
+    return { ...DEFAULT_SKETCH_TOOLBAR_PREFS, hidden: [] }
+  }
+}
+function saveSketchToolbarPrefs(prefs: SketchToolbarPrefs) {
+  try {
+    globalThis.localStorage?.setItem(SKETCH_TOOLBAR_PREFS_KEY, JSON.stringify(prefs))
+  } catch (error) {
+    void error
+  }
+}
 
 export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextStyle, onInsertSymbol, onInsertFrameTemplate, onInsertGraphicTemplate, onReplaceTemplate, onImages, onSystems, onVariables, onShapeBuilder, onSection, onEditText, onPreview, previewDisabled = false, onDataPopulate, onDataRefresh, onToggleAgents, onStartAgentSession }: {
   editor: Editor
@@ -110,6 +160,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const [toolbarMenu, setToolbarMenu] = useState<{ x: number; y: number } | null>(null)
   const [customizeAnchor, setCustomizeAnchor] = useState<{ x: number; y: number } | null>(null)
   const [visibleGroups, setVisibleGroups] = useState<SketchToolbarGroups>(loadSketchToolbarGroups)
+  const [toolbarPrefs, setToolbarPrefs] = useState<SketchToolbarPrefs>(loadSketchToolbarPrefs)
   const customizePopoverRef = useRef<HTMLDivElement>(null)
   const imageInput = useRef<HTMLInputElement>(null)
   const pickingImages = useRef(false)
@@ -117,6 +168,21 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     setVisibleGroups(next)
     saveSketchToolbarGroups(next)
   }, [])
+  const updateToolbarPrefs = useCallback((next: SketchToolbarPrefs) => {
+    setToolbarPrefs(next)
+    saveSketchToolbarPrefs(next)
+  }, [])
+  const itemVisible = (id: string) => !toolbarPrefs.hidden.includes(id)
+  const toggleToolbarItem = (id: string, visible: boolean) => {
+    const set = new Set(toolbarPrefs.hidden)
+    if (visible) set.delete(id)
+    else set.add(id)
+    updateToolbarPrefs({ ...toolbarPrefs, hidden: [...set] })
+  }
+  const resetToolbar = () => {
+    updateVisibleGroups({ ...DEFAULT_SKETCH_TOOLBAR_GROUPS })
+    updateToolbarPrefs({ ...DEFAULT_SKETCH_TOOLBAR_PREFS, hidden: [] })
+  }
   useEffect(() => {
     const toolbarEl = imageInput.current?.closest<HTMLElement>('.sketch-window-tools')
     if (!toolbarEl) return
@@ -286,8 +352,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   // and tier 4 last as its own width shrinks; see sketch-workspace.css. Every
   // tiered command also lives in the Insert, Group, Tools or zoom menu.
   const action = (id: EditorCommand, name: string, icon: ReactNode, tier?: 1 | 2 | 3) =>
-    <button type="button" aria-label={name} data-tooltip={name} disabled={!allowed(id)}
-      className={tier ? `sketch-secondary-tool sketch-tier-${tier}` : undefined} onClick={() => invoke(id)}>{icon}</button>
+    itemVisible(id) ? <button type="button" aria-label={name} data-tooltip={name} disabled={!allowed(id)}
+      className={tier ? `sketch-secondary-tool sketch-tier-${tier}` : undefined} onClick={() => invoke(id)}>{icon}{toolbarPrefs.labels && <span className="sketch-toolbar-label">{name}</span>}</button> : null
   const menuAction = (id: EditorCommand, name: string) =>
     <button type="button" role="menuitem" tabIndex={-1} disabled={!allowed(id)} onClick={() => invoke(id)}>{name}</button>
   const menuTool = (id: Tool) => {
@@ -319,14 +385,16 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     id === 'rectangle' ? [menuTool(id), roundedRectItem]
       : id === 'ellipse' ? [menuTool(id), triangleItem]
       : [menuTool(id)])
-  const insertTool = (id: Tool, name: string, icon: ReactNode, tier?: 1 | 4) =>
-    <button type="button" className={tier ? `sketch-main-tool sketch-tier-${tier}` : 'sketch-main-tool'} data-sketch-create={id} aria-label={name} data-tooltip={name} aria-pressed={s.tool === id} onClick={() => tool(id)}>{icon}</button>
-  const menu = (id: Menu, name: string, icon: ReactNode, children: ReactNode, enabled = true, className?: string) =>
-    <ToolPopover label={name} icon={icon} className={className} disabled={!enabled} open={enabled && open === id}
-      onOpenChange={next => setOpen(next ? id : null)}>{children}</ToolPopover>
+  const insertTool = (id: Tool, name: string, icon: ReactNode, tier?: 1 | 4) => {
+    const itemId = id === 'pen' ? 'vector' : id
+    return itemVisible(itemId) ? <button type="button" className={tier ? `sketch-main-tool sketch-tier-${tier}` : 'sketch-main-tool'} data-sketch-create={id} aria-label={name} data-tooltip={name} aria-pressed={s.tool === id} onClick={() => tool(id)}>{icon}{toolbarPrefs.labels && <span className="sketch-toolbar-label">{name}</span>}</button> : null
+  }
+  const menu = (id: Menu, name: string, icon: ReactNode, children: ReactNode, enabled = true, className?: string, itemId: string = id) =>
+    itemVisible(itemId) ? <ToolPopover label={name} icon={icon} className={className} disabled={!enabled} open={enabled && open === id} showLabel={toolbarPrefs.labels}
+      onOpenChange={next => setOpen(next ? id : null)}>{children}</ToolPopover> : null
   const contextAction = (action: string, name: string, icon: ReactNode, onClick: () => void, active = false) =>
     <button type="button" aria-label={name} title={name} data-tooltip={name} data-sketch-context-action={action}
-      aria-pressed={active || undefined} disabled={disabled} onClick={() => { setOpen(null); onClick() }}>{icon}</button>
+      aria-pressed={active || undefined} disabled={disabled} onClick={() => { setOpen(null); onClick() }}>{icon}{toolbarPrefs.labels && <span className="sketch-toolbar-label">{name}</span>}</button>
   const contextualTools = sketchContext === 'vector'
     ? contextAction('finish-vector', label('完成编辑', 'Done Editing'), <SketchIcon name="edit" />, () => {
         void activateTool(editor, 'select').then(() => {
@@ -346,10 +414,10 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       ? contextAction('boolean-union', canvasPhrase('union', locale, 'sketch'), <SketchIcon name="union" />,
           () => invoke('boolean-union'), false)
     : null
-  return <DesignToolbar className="sketch-window-tools" disabled={disabled} context={sketchContext}>
+  return <DesignToolbar className="sketch-window-tools" disabled={disabled} context={sketchContext} dataToolbarLabels={toolbarPrefs.labels}>
     <div className="tool-group">
-      <button type="button" className="sketch-secondary-tool sketch-tier-1 command-search-trigger" aria-label={commandSearchText[locale].label}
-        data-tooltip={`${commandSearchText[locale].label}${commandSearchKey ? ` (${commandSearchKey})` : ''}`} onClick={() => requestCommandSearch()}><Gem size={20} strokeWidth={1.7} fill="#ffc32d" color="#ae6500" /></button>
+      {itemVisible('command-search') && <button type="button" className="sketch-secondary-tool sketch-tier-1 command-search-trigger" aria-label={commandSearchText[locale].label}
+        data-tooltip={`${commandSearchText[locale].label}${commandSearchKey ? ` (${commandSearchKey})` : ''}`} onClick={() => requestCommandSearch()}><Gem size={20} strokeWidth={1.7} fill="#ffc32d" color="#ae6500" />{toolbarPrefs.labels && <span className="sketch-toolbar-label">{commandSearchText[locale].label}</span>}</button>}
       {menu('insert', label('置入', 'Insert'), <Plus size={18} />, <>
         {insertMenuItems}
         {onInsertTextStyle && <button type="button" role="menuitem" tabIndex={-1}
@@ -383,10 +451,11 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       {insertTool('cut', label('剪刀','Scissors'), <Scissors size={17}/>, 1)}
     </div>}
     {visibleGroups.edit && <div className="tool-group sketch-object-edit" data-sketch-tools="edit">
-      <button type="button" className="sketch-secondary-tool sketch-tier-4 sketch-edit-tool" aria-pressed={!!s.frameCrop || s.tool === 'vector' && node?.kind !== 'text'}
+      {itemVisible('edit') && <button type="button" className="sketch-secondary-tool sketch-tier-4 sketch-edit-tool" aria-pressed={!!s.frameCrop || s.tool === 'vector' && node?.kind !== 'text'}
         aria-label={editLabel} data-tooltip={editLabel} disabled={!canEdit} onClick={edit}>
         {cropFrame ? <Crop size={17} /> : node?.kind === 'text' ? <TextCursor size={17} /> : <SketchIcon name="edit" />}
-      </button>
+        {toolbarPrefs.labels && <span className="sketch-toolbar-label">{editLabel}</span>}
+      </button>}
       {action('bring-forward', label('向前移动', 'Move Forward'), <SketchIcon name="forward" />, 2)}
       {action('send-backward', label('向后移动', 'Move Backward'), <SketchIcon name="backward" />, 2)}
       {menu('group', text.group, <SketchIcon name="group" />, <>
@@ -402,8 +471,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       {action('mask-selection', label('蒙版', 'Mask'), <SketchIcon name="ellipse" />, 2)}
       {action('rotate-copies', label('旋转副本', 'Rotate Copies'), <RotateCw size={17} />, 3)}
       {action('create-component', componentLabel, <SketchIcon name="component" />, 3)}
-      {onDataPopulate && <button type="button" className="sketch-secondary-tool sketch-tier-3" aria-label={label('数据', 'Data')}
-        data-tooltip={label('数据填充…', 'Data Populate…')} disabled={disabled} onClick={() => { setOpen(null); onDataPopulate() }}><Database size={17} /></button>}
+      {onDataPopulate && itemVisible('data') && <button type="button" className="sketch-secondary-tool sketch-tier-3" aria-label={label('数据', 'Data')}
+        data-tooltip={label('数据填充…', 'Data Populate…')} disabled={disabled} onClick={() => { setOpen(null); onDataPopulate() }}><Database size={17} />{toolbarPrefs.labels && <span className="sketch-toolbar-label">{label('数据', 'Data')}</span>}</button>}
       {menu('view', label('视图', 'View'), <ZoomIn size={17} />, <>
         {menuAction('zoom-fit', label('缩放至全部内容', 'Zoom to Fit'))}
         {menuAction('zoom-selection', label('缩放至选区', 'Zoom to Selection'))}
@@ -448,7 +517,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {onDataPopulate && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data Populate…')}</button>}
         {onDataRefresh && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onDataRefresh() }}>{label('刷新填充数据', 'Refresh Populated Data')}</button>}
       </>)}
-      {onToggleAgents && (
+      {onToggleAgents && itemVisible('agents') && (
         <button
           type="button"
           className="sketch-secondary-tool sketch-tier-3 sketch-agents-tool"
@@ -460,6 +529,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
           onClick={() => { setOpen(null); onToggleAgents() }}
         >
           <Sparkles size={17} />
+          {toolbarPrefs.labels && <span className="sketch-toolbar-label">{label('代理', 'Agents')}</span>}
         </button>
       )}
     </div>}
@@ -473,11 +543,11 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
           onClick={() => { setOpen(null); void editor.geometry('divide') }}>{text.divideLegacy}</button>
       </>, canCombine)}
     </div>}
-    {onPreview && visibleGroups.preview && (
+    {onPreview && visibleGroups.preview && itemVisible('preview') && (
     <div className="tool-group" data-sketch-tools="preview">
       <button type="button" className="sketch-preview-tool" aria-label={label('预览', 'Preview')}
         data-tooltip={label('预览', 'Preview')} disabled={previewDisabled || !onPreview}
-        onClick={() => { setOpen(null); onPreview?.() }}><Play size={17} /></button>
+        onClick={() => { setOpen(null); onPreview?.() }}><Play size={17} />{toolbarPrefs.labels && <span className="sketch-toolbar-label">{label('预览', 'Preview')}</span>}</button>
     </div>
     )}
     <div className="tool-group" data-sketch-tools="overflow">
@@ -522,7 +592,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         </button>
         <button type="button" role="menuitem" data-menu-command="reset-toolbar" onClick={() => {
           setToolbarMenu(null)
-          updateVisibleGroups({ ...DEFAULT_SKETCH_TOOLBAR_GROUPS })
+          resetToolbar()
         }}>
           {label('恢复默认工具栏', 'Reset Default Toolbar')}
         </button>
@@ -532,7 +602,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       (() => {
         const clamped = clampAnchoredMenu(
           { left: customizeAnchor.x, top: customizeAnchor.y, right: customizeAnchor.x + 1, bottom: customizeAnchor.y + 1 },
-          { width: 230, height: 220 },
+          { width: 260, height: 420 },
           { viewport: { width: window.innerWidth || 1280, height: window.innerHeight || 800 } },
         )
         const groupOptions: readonly [SketchToolbarGroupKey, string, string][] = [
@@ -554,10 +624,19 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
             <div className="sketch-customize-toolbar-header">
               <strong>{label('自定义工具栏', 'Customize Toolbar')}</strong>
               <button type="button" className="sketch-customize-toolbar-reset"
-                onClick={() => updateVisibleGroups({ ...DEFAULT_SKETCH_TOOLBAR_GROUPS })}>
+                onClick={resetToolbar}>
                 {label('恢复默认', 'Reset')}
               </button>
             </div>
+            <label className="sketch-customize-toolbar-item sketch-customize-toolbar-mode">
+              <input
+                type="checkbox"
+                data-testid="sketch-toolbar-labels-toggle"
+                checked={toolbarPrefs.labels}
+                onChange={event => updateToolbarPrefs({ ...toolbarPrefs, labels: event.currentTarget.checked })}
+              />
+              <span>{label('图标与文字', 'Icon and Text')}</span>
+            </label>
             <div className="sketch-customize-toolbar-list">
               {groupOptions.map(([key, zh, en]) => (
                 <label key={key} className="sketch-customize-toolbar-item">
@@ -566,6 +645,19 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
                     data-toolbar-group-toggle={key}
                     checked={visibleGroups[key]}
                     onChange={event => updateVisibleGroups({ ...visibleGroups, [key]: event.currentTarget.checked })}
+                  />
+                  <span>{label(zh, en)}</span>
+                </label>
+              ))}
+            </div>
+            <div className="sketch-customize-toolbar-list sketch-customize-toolbar-tools" data-testid="sketch-toolbar-tools-list">
+              {SKETCH_TOOLBAR_ITEMS.map(([id, zh, en]) => (
+                <label key={id} className="sketch-customize-toolbar-item">
+                  <input
+                    type="checkbox"
+                    data-toolbar-item-toggle={id}
+                    checked={itemVisible(id)}
+                    onChange={event => toggleToolbarItem(id, event.currentTarget.checked)}
                   />
                   <span>{label(zh, en)}</span>
                 </label>

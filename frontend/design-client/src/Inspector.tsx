@@ -9,7 +9,7 @@ import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
 import { canChangeSketchContainer } from './sketch-sections'
-import { Settings as DocumentSettings, Frame as FrameGlyph, Maximize, LockKeyhole, UnlockKeyhole, RectangleHorizontal, Variable } from 'lucide-react'
+import { Settings as DocumentSettings, Frame as FrameGlyph, Maximize, LockKeyhole, UnlockKeyhole, RectangleHorizontal, Variable, Grid2X2 } from 'lucide-react'
 import { SketchLayerStyle } from './SketchLayerStyle'
 import { SketchOffsetPathPanel } from './SketchOffsetPathPanel'
 import { isOffsetPathSupportedNode } from './offset-path-support'
@@ -1195,6 +1195,16 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               <Contrast size={14} aria-hidden="true" />
             </button>
           </>}
+          <button
+            type="button"
+            data-testid="inspector-round-to-pixel"
+            disabled={s.busy || editor.interactionActive || layerLocked}
+            aria-label={tr('取整到像素')}
+            title={tr('取整到像素')}
+            onClick={() => void dispatchEditorCommand(editor, 'round-to-pixel')}
+          >
+            <Grid2X2 size={14} aria-hidden="true" />
+          </button>
           {(() => {
             const visibilityButton = (
               <button type="button" disabled={s.busy || editor.interactionActive}

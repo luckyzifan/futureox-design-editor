@@ -8,7 +8,8 @@ import { requestCommandSearch } from './command-search-session'
 import { requestLayerFind } from './layer-find-session'
 import { recordShortcutUse, requestShortcutReference } from './shortcut-reference-session'
 import { canResizeKeepingContents, isDimensionNudgeCommand } from './canvas-workflow-shortcuts'
-import { resolveShortcut, shortcutContextForLayout, type ShortcutBinding, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
+import { resolveShortcut, shortcutContextForLayout, shortcutPlatform, type ShortcutBinding, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
+import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
 import { applyFigmaTextShortcut, figmaTextCommandRepeats, isFigmaTextCommand } from './figma-text-shortcuts'
 import { applyWholeTextStyle, styleTextRange } from './text'
 import { applyCanvasBoldItalicToggle } from './font-style-toggle'
@@ -136,10 +137,28 @@ export function applyOpacityDigit(editor: Editor, digit: number) {
   return true
 }
 
+/** Sketch Deselect keeps working when a non-modal panel/input owns the
+ * keyboard; modal dialogs still reject the chord in dispatchEditorShortcut. */
+export function dispatchOwnedKeyboardDeselect(editor: Editor, event: KeyboardEvent, desktop: boolean): boolean {
+  const uiMode = interfacePreference.getSnapshot().uiMode
+  if (uiMode !== 'sketch') return false
+  const context: ShortcutContext = {
+    profile: getShortcutProfile(), platform: shortcutPlatform(), desktop, uiMode,
+    profileExplicit: isShortcutProfileExplicit(),
+  }
+  if (resolveEditorShortcut(editor, event, context)?.command !== 'sketch-deselect') return false
+  void dispatchEditorShortcut(editor, event, context)
+  return true
+}
+
 /** Runs the same command dispatcher as toolbar and context-menu actions. */
 export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey & { target: EventTarget | null; preventDefault(): void }, context: ShortcutContext): Promise<boolean> {
-  if (shortcutTargetOwnsKeyboard(event.target, event)) { opacityDigits.delete(editor); return false }
   const layout = shortcutContextForLayout(context)
+  const ownsKeyboard = shortcutTargetOwnsKeyboard(event.target, event)
+  if (ownsKeyboard) {
+    const special = modalOwnsKeyboard(event.target) ? null : resolveEditorShortcut(editor, event, layout)
+    if (special?.command !== 'sketch-deselect') { opacityDigits.delete(editor); return false }
+  }
   const binding = resolveEditorShortcut(editor, event, layout)
   if (binding?.command === 'opacity-digit') {
     if (event.repeat || !applyOpacityDigit(editor, Number(binding.combo))) return false
@@ -150,6 +169,14 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
   if (binding) opacityDigits.delete(editor)
   if (!binding) return false
   const action = binding.command
+  if (action === 'sketch-deselect') {
+    if (!event.repeat && !editor.state.busy && !editor.interactionActive) {
+      editor.clearSelection()
+      recordShortcutUse(binding)
+    }
+    event.preventDefault()
+    return true
+  }
   if (action === 'toggle-dev-mode') {
     if (!event.repeat && !editor.interactionActive && !editor.state.busy && commitPendingEdits(editor)) {
       const next = !figmaDevMode()

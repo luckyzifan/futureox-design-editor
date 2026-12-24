@@ -2,6 +2,10 @@ import { presentChrome } from './english-chrome'
 import { interfacePreference, useInterfacePreferences, type InterfaceLocale, type UiMode } from './interface-preference'
 /** Explicit presentation catalog. Never apply this to document text, names, IDs or history labels. */
 export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
+  "取整到像素": "Round to Pixel",
+  "本机 · 未嵌入": "Local · Not embedded",
+  "嵌入": "Embed",
+  "嵌入文档": "Embed in file",
   "斜体": "Italic",
   "最大": "Max",
   "断开": "Detach",

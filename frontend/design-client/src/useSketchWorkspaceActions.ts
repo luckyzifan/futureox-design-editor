@@ -22,6 +22,8 @@ import { bindSketchWorkspaceActions } from './sketch-workspace-actions'
 import { openTypefaceSelect } from './typeface-shortcut'
 import { openSketchLibraryFilePicker } from './sketch-library-operations'
 import { requestSettingsSection } from './settings-section'
+import { interfacePreference } from './interface-preference'
+import { requestCommandSearch } from './command-search-session'
 
 export type UseSketchWorkspaceActionsParams = {
   editor: Editor
@@ -112,6 +114,10 @@ export function useSketchWorkspaceActions({
     if (!canUseSketchSelectionCommand() || sketchComponentsVisible || !commitPendingEdits(editor)) return
     if (source) {
       editor.notify(locale === 'en' ? 'Open the complete document to replace a source layer.' : '请打开完整文档后替换源图层。')
+      return
+    }
+    if (interfacePreference.getSnapshot().commandBarReplacesComponents) {
+      requestCommandSearch(document.activeElement, 'components', kind)
       return
     }
     setSelectionReplacement(replacementSelection(editor, kind))

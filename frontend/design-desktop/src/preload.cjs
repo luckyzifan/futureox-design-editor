@@ -686,6 +686,7 @@ contextBridge.exposeInMainWorld(
     pickImageFiles: () => invoke('pick-import-files', { kind: 'images' }),
     pickFontFiles: () => invoke('pick-import-files', { kind: 'fonts' }),
     pickFiles: request => invoke('pick-files', request),
+    revealPickedFile: value => invoke('picked-file-reveal', value),
     // Only a genuine Chromium file-picker/drop File has a filesystem path.
     // The renderer cannot request arbitrary paths with this capability.
     openPickedFile: file => {

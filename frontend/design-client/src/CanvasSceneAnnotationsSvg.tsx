@@ -304,7 +304,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
         transform={`translate(${rebasedViewX} ${rebasedViewY}) scale(${zoom})`}
         visibility={presentationScopeMatches ? 'visible' : 'hidden'}
       >
-        {(uiMode !== 'figma' || figmaShowSlices) && visibleSlices.map((e) => {
+        {figmaShowSlices && visibleSlices.map((e) => {
           const sliceEntry = chromeScene === currentScene ? e : chromeScene.entry(e.id)
           if (!sliceEntry && !exactOverlayMatches) return null
           const slicePose = sliceEntry ?? e

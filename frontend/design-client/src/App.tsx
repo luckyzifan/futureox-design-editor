@@ -40,7 +40,7 @@ import { figmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode
 import type { DevSyntax } from './dev-handoff'
 import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
 const DevInspector = lazy(() => import('./DevInspector').then(m => ({ default: m.DevInspector })))
-import { LocalHome, HomeCanvasGate } from './LocalHome'
+import { LocalHome, HomeCanvasGate, requestHomeRename } from './LocalHome'
 import { createSpecification, createSpecificationDocument, isSpecification, specificationText } from './specifications'
 import type { SpecificationSession } from './SpecificationDialog'
 import { localHomeSource, admitHomeDocumentCommand, type HomeEntry } from './local-home-source'
@@ -198,7 +198,8 @@ import { renderExecutionPolicy } from './kernel/client'
 const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(m => ({ default: m.PluginPanel })))
 const WidgetCatalog = lazy(() => import('./plugins/WidgetCatalog').then(m => ({ default: m.WidgetCatalog })))
 const SpecificationDialog = lazy(() => import('./SpecificationDialog').then(m => ({ default: m.SpecificationDialog })))
-import { OPEN_PLUGINS_EVENT, parsePluginLaunchCommand, pluginLaunchGrant } from './plugins/open-plugins'
+import { OPEN_PLUGINS_EVENT, parsePluginLaunchCommand } from './plugins/open-plugins'
+import { openHomeDocumentInPreferredWindow, pluginChromeHandlers, pluginLaunchDetail, requestSketchReplacementFlow } from './sketch-app-shell-helpers'
 import { OPEN_PANEL_EVENT, type CommandPanelTarget } from './command-search-copy'
 import { CodeConnectHost } from './CodeConnectPanel'
 import { requestReopenClosedTab } from './WorkspaceTabs'
@@ -1245,7 +1246,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if(!ready || showHome || source || uiMode!=='sketch') return
     return bindFindColor(editor,()=>setFindColor(editor.state.doc))
   },[ready,showHome,source,uiMode,editor])
-  const { sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder } = adaptivePanels.preferences
+  const { sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder, sketchAppIcon } = adaptivePanels.preferences
   const [sketchInitialAssetId, setSketchInitialAssetId] = useState<string | undefined>(undefined)
   useEffect(() => {
     if (uiMode !== 'sketch') return
@@ -1295,13 +1296,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => {
     const open = (event: Event) => {
       if (showHome || largeDocument || source) return
-      const detail = (event as CustomEvent<{ grant?: string; view?: string }>).detail
-      const widgets = detail?.view === 'widgets'
+      const detail = (event as CustomEvent<{ grant?: string; command?: string; view?: string }>).detail
+      const { widgets, grant, command } = pluginLaunchDetail(detail)
       if (widgets && (interfacePreference.getSnapshot().uiMode !== 'figma' || !desktop?.plugins?.list)) return
-      const grant = widgets ? undefined : pluginLaunchGrant(detail?.grant)
       setMenu(false)
       setPluginPanelView(widgets ? 'widgets' : 'plugins')
-      if (grant) { pluginLaunchToken.current += 1; setPluginLaunch({ grant, token: pluginLaunchToken.current }) } else setPluginLaunch(null)
+      if (grant) { pluginLaunchToken.current += 1; setPluginLaunch({ grant, ...(command ? { command } : {}), token: pluginLaunchToken.current }) } else setPluginLaunch(null)
     }
     window.addEventListener(OPEN_PLUGINS_EVENT, open)
     return () => window.removeEventListener(OPEN_PLUGINS_EVENT, open)
@@ -1405,7 +1405,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       'interface-scale-in': () => changeInterfaceScale('interface-scale-in'),
       'interface-scale-out': () => changeInterfaceScale('interface-scale-out'),
       'interface-scale-reset': () => changeInterfaceScale('interface-scale-reset'),
-      'figma-run-last-plugin': () => uiMode === 'figma' && !showHome && !menu && ready && !switching && !largeDocument && !source && !modalOwnsKeyboard(document.activeElement) && handleSketchPluginCommand('figma-run-last-plugin', { editor, desktop, uiMode, setMenu, setPluginPanelView, setPluginLaunch, pluginLaunchToken }),
+      ...pluginChromeHandlers({ editor, desktop, uiMode, showHome, menu, ready, switching, largeDocument, source, setMenu, setPluginPanelView, setPluginLaunch, pluginLaunchToken }),
       'save-version-history': () => { if (showHome || largeDocument || modalOwnsKeyboard(document.activeElement)) return false; setHistoryCreateMilestone(true); setShowHistory(true); return true },
     })
     const onKey = (event: KeyboardEvent) => {
@@ -2161,7 +2161,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!target || !commitPendingEdits(editor)) return
         const current = sketchReplacementTarget(editor)
         if (current?.id !== target.id || current.generation !== target.generation || current.page !== target.page) return
-        setSketchReplacement(current)
+        requestSketchReplacementFlow(current, setSketchReplacement)
       }
       event.preventDefault()
       event.stopPropagation()
@@ -2399,7 +2399,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!commitPendingEdits(editor)) return
         if (name === 'new') void createNewDocument(newBlankDocument())
         else if (name === 'open') void openLocalDesign().then(result => { if (result === true) resumeEditor() }).catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
-        else if (name === 'openPending') void openPendingDesign().then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
+        else if (name === 'openPending') void openPendingDesign().then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(error instanceof Error ? error.message : String(error))); else if (name === 'rename') requestHomeRename()
         return
       }
       if (!ready || !desktopSession) return
@@ -2525,9 +2525,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         interfacePreference.set({ [option]: !interfacePreference.getSnapshot()[option] })
       }
       else if (name === 'sketch-select-next' || name === 'sketch-select-previous' || name === 'sketch-deselect') {
-        if (!canUseSketchSelectionCommand() || shortcutTargetOwnsKeyboard(document.activeElement)) return
-        if (name === 'sketch-deselect') editor.clearSelection()
-        else editor.selectSibling(name === 'sketch-select-next' ? 1 : -1)
+        if (!canUseSketchSelectionCommand() || (name !== 'sketch-deselect' && shortcutTargetOwnsKeyboard(document.activeElement))) return
+        if (name === 'sketch-deselect') editor.clearSelection(); else editor.selectSibling(name === 'sketch-select-next' ? 1 : -1)
       }
       else if (name === 'toggle-left-sidebar' || name === 'toggle-right-inspector') {
         if (!shortcutTargetOwnsKeyboard(document.activeElement)) {
@@ -2993,7 +2992,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     const browserSource = desktopSession ? fileSource : {
       ...fileSource,
-      open: (id: string) => id === editor.state.doc.id ? fileSource.open(id) : openWebDesign(() => fileSource.open(id)),
+      open: (id: string) => id === editor.state.doc.id ? fileSource.open(id) : openWebDesign(() => fileSource.open(id).then(opened => opened === true)),
       ops: {
         trash: async (id: string) => { await localTrash(id, true); return true },
         restore: async (id: string) => { await localTrash(id, false); return true },
@@ -3001,6 +3000,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     return {
       ...browserSource,
+      open: (id: string) => openHomeDocumentInPreferredWindow(id, desktopSession, browserSource.open),
       preview: (entry: HomeEntry) => entry.deleted ? Promise.resolve(undefined) : loadHomeArtboardPreview(entry, () => readHomeDocument(entry)),
       ops: {
         ...browserSource.ops,
@@ -3442,7 +3442,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       data-density={adaptivePanels.density}
       data-docked-sketch-compact={adaptivePanels.dockedSketch || undefined}
       data-side-panels-docked={adaptivePanels.dockedSidePanels || undefined}
-      data-ui-mode={uiMode}
+      data-ui-mode={uiMode} data-sketch-app-icon={sketchAppIcon}
       data-enhanced-contrast={figmaEnhancedContrast ? 'true' : undefined}
       data-screen-reader-mode={figmaScreenReader ? 'true' : undefined}
       data-dev-mode={figmaDev ? 'on' : 'off'}
@@ -3663,7 +3663,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           }}
           onShapeBuilder={() => setShowShapeBuilder(true)} /></Suspense>}
           {uiMode === 'sketch' && !sketchComponentsVisible && <div ref={setSketchZoomHost} className="sketch-window-zoom" />}
-        <div className="header-right">{uiMode === 'sketch' && <SketchToolbarNotices editor={editor} locale={locale} onOpenFonts={handleOpenDocumentFonts} onOpenLibraries={() => requestSettingsSection('libraries')} hidden={showHome || !!source || !!largeDocument} />}
+        <div className="header-right">{uiMode === 'sketch' && <SketchToolbarNotices editor={editor} locale={locale} onOpenFonts={handleOpenDocumentFonts} onOpenLibraries={() => requestSettingsSection('libraries')} onOpenComments={() => { if (editor.state.busy || editor.interactionActive) return; editor.set({ tool: 'comments' }); setShowInspector(true); setUiMinimized(false) }} hidden={showHome || !!source || !!largeDocument} />}
           {uiMode === 'sketch' && !sketchComponentsVisible && <div className="sketch-prototype-actions">
             <button type="button" className="sketch-preview-tool" aria-label={locale === 'en' ? 'Preview' : '预览'}
               title={locale === 'en' ? 'Preview prototype' : '预览交互原型'}

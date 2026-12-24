@@ -24,6 +24,7 @@ const fileMenu = (sketch: boolean): AppMenu => ({
   label: { 'zh-CN': '文件', en: 'File' },
   items: [
     cmd('new', '新建', 'New', 'new'),
+    cmd('file-rename', '重命名', 'Rename', 'rename'),
     cmd('new-page', '新建页面', 'New Page', 'new-page'),
     ...(sketch ? [
       cmd('sketch-open-workspace', '打开工作区文档…', 'Open Workspace Document…', 'sketch-open-workspace'),
@@ -478,7 +479,6 @@ const sketchMenus: AppMenu[] = [
       cmd('sketch-smart-ltr', '从左往右', 'Left to Right', 'sketch-smart-ltr'),
       cmd('sketch-smart-h-center', '居中对齐', 'Center', 'sketch-smart-h-center'),
       cmd('sketch-smart-rtl', '从右往左', 'Right to Left', 'sketch-smart-rtl'),
-      cmd('sketch-choose-smart-layout', '选择智能布局…', 'Choose Smart Layout…', 'sketch-choose-smart-layout'),
       cmd('sketch-toggle-smart-layout-pause', '暂停智能布局', 'Pause Smart Layout', 'sketch-toggle-smart-layout-pause'),
       sep,
       cmd('align-left', '左', 'Left', 'align-left'),

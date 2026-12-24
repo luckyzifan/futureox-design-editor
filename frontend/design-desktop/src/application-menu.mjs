@@ -781,7 +781,6 @@ export function buildSketchMenus({
         { label: 'Center', click: () => sendCommand('sketch-smart-h-center') },
         { label: 'Right to Left', click: () => sendCommand('sketch-smart-rtl') },
         { type: 'separator' },
-        { label: 'Choose Smart Layout…', click: () => sendCommand('sketch-choose-smart-layout') },
         { id: 'sketch-toggle-smart-layout-pause', label: 'Pause Smart Layout', type: 'checkbox', checked: sketchSmartLayoutPause === true,
           enabled: sketchSmartLayoutPause !== null, click: item => {
             // The renderer owns document switching, pending edits and the accepted state.

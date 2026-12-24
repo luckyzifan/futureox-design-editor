@@ -8,6 +8,8 @@ import { allParents } from './geometry'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { SketchLibraryActions } from './SketchLibraryActions'
 import { assetLink, editLibrary } from './sketch-library-links'
+import { sketchCssAttributes } from './automation/export'
+import { desktopBridge } from './desktop'
 import { ConfirmAssetRemoval } from './ConfirmAssetRemoval'
 import { canManageAssets, copyAssets, removeAssets } from './sketch-asset-actions'
 import { AssetField, SketchAssetInspector } from './SketchAssetInspector'
@@ -33,7 +35,7 @@ export type AssetCommandRef = RefObject<((command: string) => boolean) | null>
 const ASSET_VIRTUAL_THRESHOLD = 30
 const ASSET_SECTION_HEADER_HEIGHT = 44
 const ASSET_ITEM_ROW_HEIGHT = 340
-const ASSET_COMPACT_ITEM_ROW_HEIGHT = 190
+const ASSET_LIST_ITEM_ROW_HEIGHT = 58
 const ASSET_VIRTUAL_OVERSCAN_PX = 320
 const ASSET_DEFAULT_COLUMNS = 3
 
@@ -252,6 +254,57 @@ export function SketchAssetBrowser({
     else return false
     return true
   }
+  async function copyCss(items: Asset[]) {
+    if (!editor || !items.length) return false
+    const texts: string[] = []
+    const slug = (name: string) => leaf(name).trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff_-]+/g, '-').replace(/^-+|-+$/g, '') || 'asset'
+    for (const item of items) {
+      const className = slug(item.name)
+      if (category === 'color') {
+        const c = item.color && colorFields(item.color, doc.colorManagement?.documentSpace)
+        const value = c ? '#' + c.hex + (c.percent !== 100 ? '' : '') : item.color ?? '#000000'
+        texts.push(`.${className} {\n  color: ${value};\n}`)
+      } else if (category === 'layer' || category === 'text') {
+        const style = doc.designSystem?.styles[item.id]
+        const lines: string[] = []
+        if (style?.kind === 'text' && style.value && typeof style.value === 'object') {
+          const value = style.value as Record<string, unknown>
+          if (typeof value.fontFamily === 'string') lines.push(`font-family: ${value.fontFamily};`)
+          if (typeof value.fontSize === 'number') lines.push(`font-size: ${value.fontSize}px;`)
+          if (typeof value.color === 'string') lines.push(`color: ${value.color};`)
+        } else {
+          const paints = Array.isArray(style?.value) ? style.value as Array<{ color?: string; opacity?: number; visible?: boolean }> : []
+          const paintRow = paints.find(row => row.visible !== false && typeof row.color === 'string')
+          if (paintRow?.color) lines.push(`background-color: ${paintRow.color};`)
+          if (style?.sketchCorners?.radii?.some((n: number) => n > 0)) lines.push(`border-radius: ${style.sketchCorners.radii.map((n: number) => `${n}px`).join(' ')};`)
+        }
+        texts.push(`.${className} {\n${(lines.length ? lines : ['/* No directly exportable CSS properties */']).map(line => '  ' + line).join('\n')}\n}`)
+      } else {
+        const node = doc.nodes[item.id]
+        if (!node) continue
+        const pageId = assetPage(doc, item.id, parents)
+        const result = pageId ? sketchCssAttributes(doc, pageId, [item.id], { includeLayoutDimensions: false }) : undefined
+        if (result?.text) texts.push(result.text)
+        else texts.push(`.${className} {\n  width: ${node.width}px;\n  height: ${node.height}px;\n}`)
+      }
+    }
+    const text = texts.join('\n\n')
+    if (!text) return false
+    try {
+      const native = desktopBridge()?.clipboard
+      if (native) {
+        const result = await native.write({ text })
+        if (result.status === 'cancelled') return false
+        if (result.status !== 'ok') throw new Error(result.message)
+      } else if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text)
+      else return false
+      editor.notify(t('已拷贝 CSS 代码', 'Copied CSS code'), { key: 'codeCopied', format: 'css' })
+      return true
+    } catch (error) {
+      editor.notify(error instanceof Error ? error.message : String(error), { key: 'designImportFailed', error: error instanceof Error ? error.message : String(error) })
+      return false
+    }
+  }
   useLayoutEffect(() => {
     if (commandRef) commandRef.current = command
     return () => {
@@ -302,17 +355,18 @@ export function SketchAssetBrowser({
       for (const observer of observers) observer.disconnect()
     }
   }, [viewMode, visible.length, needle, folder])
+  const layoutColumns = compact ? 1 : columns
   const virtualRows = useMemo(() => {
     type VirtualRow =
       | { kind: 'header'; key: string; path: string; height: number }
       | { kind: 'items'; key: string; height: number; entries: { item: Asset; index: number }[] }
     const rows: VirtualRow[] = []
-    const itemRowHeight = compact ? ASSET_COMPACT_ITEM_ROW_HEIGHT : ASSET_ITEM_ROW_HEIGHT
+    const itemRowHeight = compact ? ASSET_LIST_ITEM_ROW_HEIGHT : ASSET_ITEM_ROW_HEIGHT
     let index = 0
     for (const [path, sectionRows] of sections) {
       rows.push({ kind: 'header', key: `header:${path}`, path, height: ASSET_SECTION_HEADER_HEIGHT })
-      for (let start = 0; start < sectionRows.length; start += columns) {
-        const chunk = sectionRows.slice(start, start + columns)
+      for (let start = 0; start < sectionRows.length; start += layoutColumns) {
+        const chunk = sectionRows.slice(start, start + layoutColumns)
         rows.push({
           kind: 'items',
           key: `items:${path}:${start}`,
@@ -322,7 +376,7 @@ export function SketchAssetBrowser({
       }
     }
     return rows
-  }, [sections, columns, compact])
+  }, [sections, layoutColumns, compact])
   const rowOffsets = useMemo(() => {
     const offsets = new Array<number>(virtualRows.length + 1)
     let offset = 0
@@ -466,6 +520,12 @@ export function SketchAssetBrowser({
             </button>
           ))}
         </div>
+        <div className="asset-groups-heading">
+          <span>{t('资源编组', 'Asset groups')}</span>
+          <button type="button" data-testid="collapse-all-groups" aria-label={t('折叠所有编组', 'Collapse All Groups')}
+            title={t('折叠所有编组', 'Collapse All Groups')} disabled={!expanded.size}
+            onClick={() => setExpanded(new Set())}>{t('折叠所有编组', 'Collapse All Groups')}</button>
+        </div>
         <nav aria-label={t('资源编组', 'Asset groups')}>
           {['', ...folders.filter(shown)].map(path => (
             <div
@@ -519,9 +579,16 @@ export function SketchAssetBrowser({
                   type="button"
                   aria-label={path}
                   aria-expanded={expanded.has(path)}
-                  onClick={() => {
+                  onClick={event => {
                     const next = new Set(expanded)
-                    if (!next.delete(path)) next.add(path)
+                    if (event.altKey) {
+                      const descendants = folders.filter(item => item === path || item.startsWith(path + '/'))
+                      const allOpen = descendants.every(item => next.has(item))
+                      for (const item of descendants) {
+                        if (allOpen) next.delete(item)
+                        else next.add(item)
+                      }
+                    } else if (!next.delete(path)) next.add(path)
                     setExpanded(next)
                   }}
                 >
@@ -703,10 +770,10 @@ export function SketchAssetBrowser({
                   }
                   return (
                     <section key={row.key} style={{ position: 'absolute', top: rowOffsets[rowIndex], left: 0, right: 0, height: row.height }}>
-                      <ul style={{
+                      <ul data-list-mode={compact || undefined} style={{
                         display: 'grid',
-                        gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-                        gap: '26px 40px',
+                        gridTemplateColumns: compact ? 'minmax(0, 1fr)' : `repeat(${columns}, minmax(0, 1fr))`,
+                        gap: compact ? '4px' : '26px 40px',
                         listStyle: 'none',
                         margin: 0,
                         padding: 0,
@@ -720,7 +787,7 @@ export function SketchAssetBrowser({
             ) : sections.map(([path, rows]) => (
               <section key={path}>
                 {path && <h3>{path}</h3>}
-                <ul>
+                <ul data-list-mode={compact || undefined}>
                   {rows.map(item => renderAssetItem(item, visibleIndex.get(item.id) ?? 0))}
                 </ul>
               </section>
@@ -816,6 +883,16 @@ export function SketchAssetBrowser({
           returnFocus={list.current}
           onClose={() => setMenu(undefined)}
         >
+          {targets.length === 1 && (
+            <button type="button" role="menuitem" data-menu-command="asset-insert" onClick={() => { const item = targets[0]; setMenu(undefined); insert(item) }}>
+              {t('置入', 'Insert')}
+            </button>
+          )}
+          {targets.length > 0 && (
+            <button type="button" role="menuitem" data-menu-command="asset-copy-css" onClick={() => { void copyCss(targets); setMenu(undefined) }}>
+              {t('拷贝 CSS 代码', 'Copy CSS')}
+            </button>
+          )}
           {targets.length === 1 && (source || assetLink(doc, category, targets[0].id)) && (
             <button type="button" role="menuitem" onClick={() => reveal(targets[0])}>
               {assetLink(doc, category, targets[0].id) ? t('在组件库中打开', 'Open in Library') : t('编辑来源', 'Edit Source')}

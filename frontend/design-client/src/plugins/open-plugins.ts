@@ -22,10 +22,11 @@ export function parsePluginLaunchCommand(name: unknown): { grant: string; comman
   } catch { return null }
 }
 
-export function requestOpenPlugins(grant?: string) {
+export function requestOpenPlugins(grant?: string, command?: string) {
   if (typeof window === 'undefined') return
   const accepted = pluginLaunchGrant(grant)
-  window.dispatchEvent(new window.CustomEvent(OPEN_PLUGINS_EVENT, { detail: accepted ? { grant: accepted } : {} }))
+  const commandId = typeof command === 'string' && command.length > 0 && command.length <= 80 && !/[\u0000-\u001f\u007f]/.test(command) ? command : undefined
+  window.dispatchEvent(new window.CustomEvent(OPEN_PLUGINS_EVENT, { detail: accepted ? { grant: accepted, ...(commandId ? { command: commandId } : {}) } : {} }))
 }
 
 export function requestOpenWidgetCatalog() {

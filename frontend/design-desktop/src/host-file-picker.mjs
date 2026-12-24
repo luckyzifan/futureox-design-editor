@@ -1,6 +1,7 @@
 // Host-owned generic bounded file picker. Only bounded bytes, display names
 // and optional relative paths cross back to the renderer.
 import { constants as fsConstants } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -68,7 +69,7 @@ async function readPickedGenericFile(admitPickedFilePath, rawPath, remainingByte
       offset += bytesRead
     }
     if (!sameFile(await file.stat({ bigint: true }))) throw changed()
-    return { displayName: path.basename(verified), bytes }
+    return { displayName: path.basename(verified), bytes, sourcePath: verified }
   } finally {
     await file.close()
   }
@@ -106,15 +107,36 @@ async function readPickedDirectoryFiles(admitPickedFilePath, selected, filters) 
       if (allowed && !allowed.has('*') && !allowed.has(extension)) continue
       const read = await readPickedGenericFile(admitPickedFilePath, full, remaining)
       remaining -= read.bytes.byteLength
-      files.push({ ...read, relativePath: relative })
+      const { sourcePath: _sourcePath, ...portableRead } = read
+      files.push({ ...portableRead, relativePath: relative, sourcePath: full })
     }
   }
   await walk(root, '', 0)
   return { status: 'ok', files }
 }
 export function registerHostFilePicker({
-  register, fileDialog, getWindow, getLocale, getText, record, cancelled, admitPickedFilePath,
+  register, fileDialog, getWindow, getLocale, getText, record, cancelled, admitPickedFilePath, shell,
 }) {
+  const revealTargets = new Map()
+  const rememberReveal = sourcePath => {
+    const token = randomUUID()
+    revealTargets.set(token, sourcePath)
+    while (revealTargets.size > 256) revealTargets.delete(revealTargets.keys().next().value)
+    return token
+  }
+  const portable = file => {
+    const { sourcePath, ...rest } = file
+    return { ...rest, ...(sourcePath ? { revealToken: rememberReveal(sourcePath) } : {}) }
+  }
+  register('picked-file-reveal', async value => {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => k !== 'token') ||
+        typeof value.token !== 'string' || !/^[0-9a-f-]{36}$/.test(value.token)) throw new Error('Invalid reveal token')
+    const target = revealTargets.get(value.token)
+    if (!target) return { status: 'error', code: 'REVEAL_UNAVAILABLE', message: 'The picked file is no longer available to reveal.' }
+    if (typeof shell?.showItemInFolder !== 'function') throw new Error('Revealing a picked file is unavailable')
+    shell.showItemInFolder(target)
+    return { status: 'ok' }
+  })
   register('pick-files', async (value) => {
     const params = value === undefined ? {} : record(value, ['filters', 'multiple', 'directory'])
     const text = getText(getLocale())
@@ -130,7 +152,10 @@ export function registerHostFilePicker({
       ...(filters.length ? { filters } : {}),
     })
     if (selection.canceled || !selection.filePaths?.length) return cancelled()
-    if (directory) return readPickedDirectoryFiles(admitPickedFilePath, selection.filePaths[0], filters)
+    if (directory) {
+      const result = await readPickedDirectoryFiles(admitPickedFilePath, selection.filePaths[0], filters)
+      return result.status === 'ok' ? { ...result, files: result.files.map(portable) } : result
+    }
     if (!multiple && selection.filePaths.length > 1) throw new Error('Only one file may be selected')
     if (selection.filePaths.length > PICK_FILES_MAX_COUNT) {
       throw Object.assign(new Error('Too many files selected'), { code: 'IMPORT_COUNT_LIMIT' })
@@ -140,7 +165,7 @@ export function registerHostFilePicker({
     for (const selected of selection.filePaths) {
       const read = await readPickedGenericFile(admitPickedFilePath, selected, remaining)
       remaining -= read.bytes.byteLength
-      files.push(read)
+      files.push(portable(read))
     }
     return { status: 'ok', files }
   })

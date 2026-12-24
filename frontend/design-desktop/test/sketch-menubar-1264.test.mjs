@@ -319,7 +319,7 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     assert.deepEqual(containerMenu.filter(item => item.click).map(item => item.label), ['Frame', 'Graphic', 'Group', 'Section', 'Set as Template', 'Set as Thumbnail'])
     containerMenu.filter(item => item.click).forEach(item => item.click(item))
     assert.deepEqual(state.sent.map(([, id]) => id), ['sketch-smart-none', 'sketch-smart-ttb', 'sketch-smart-v-center', 'sketch-smart-btt',
-      'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl', 'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause',
+      'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl', 'sketch-toggle-smart-layout-pause',
       'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-container-section', 'sketch-toggle-template', 'sketch-set-thumbnail'])
 
     const component = top('Layer').submenu.find(item => item.label === 'Component').submenu

@@ -9,6 +9,7 @@ import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
 import { SketchIcon, sketchLayerGlyph } from './SketchIcon'
+import { sketchOverlay } from './sketch-overlay'
 import { isImageLayer, layerExpanded, LayerRowsCache, loweredLayerName, relatedLayerRows, visibleLayerBranch, type SketchLayerFilter } from './layer-tree'
 import { maskCropBySibling } from './mask-crop'
 import { CanvasContextMenu } from './CanvasContextMenu'
@@ -151,6 +152,8 @@ const SKETCH_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
   ['symbol', '组件', 'Components'],
   ['prototyping', '原型', 'Prototyping'],
   ['exportable', '可导出', 'Exportable'],
+  ['slice', '切片', 'Slices'],
+  ['section', '分区', 'Sections'],
 ]
 const FIGMA_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
   ['frame', '画板', 'Frames'],
@@ -238,7 +241,7 @@ function booleanOperationTitle(operation: DesignNode['booleanOperation'], locale
 
 const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, glyph, iconKind, iconSize = 13, iconColor, iconFill, sketchGlyph, sketchAspect, title }: {
   layer: DesignNode; glyph: LayerGlyphKey; iconKind: string; iconSize?: number; iconColor?: string; iconFill?: 'currentColor' | 'none'
-  sketchGlyph?: NonNullable<ReturnType<typeof sketchLayerGlyph>>; sketchAspect?: number; title?: string
+  sketchGlyph?: 'overlay' | 'start' | NonNullable<ReturnType<typeof sketchLayerGlyph>>; sketchAspect?: number; title?: string
 }) {
   const Icon = LAYER_GLYPHS[glyph]
   const fallback = sketchGlyph
@@ -1764,6 +1767,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               expanded = layerExpanded(n, depth, expansion),
               sketchSet = uiMode === 'sketch' && (n.componentSet || dormantVariantSet(s.doc,n)),
               startFrame = uiMode === 'sketch' && isSketchStartFrame(s.doc, id),
+              overlayFrame = uiMode === 'sketch' && n.kind === 'frame' && !!sketchOverlay(s.doc, n),
               figmaComponent = uiMode === 'figma' && !!(n.component || n.instance || n.componentSet),
               { glyph, Icon, kind: iconKind } = layerGlyphForNode(n, uiMode, sketchSet),
               crop = maskCrops?.get(id),
@@ -1994,8 +1998,8 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 </button>
                 <LayerHoverAttribute editor={editor} id={id} checkHighlight={checkHighlight} />
                 {uiMode === 'sketch' ? <DrawLayerThumbnail layer={n} glyph={glyph} iconKind={iconKind}
-                  sketchGlyph={sketchLayerGlyph(n) ?? undefined} sketchAspect={n.height > 0 ? n.width / n.height : 1}
-                  title={booleanOperationTitle(n.booleanOperation, locale)}
+                  sketchGlyph={overlayFrame ? 'overlay' : startFrame ? 'start' : sketchLayerGlyph(n) ?? undefined} sketchAspect={n.height > 0 ? n.width / n.height : 1}
+                  title={overlayFrame ? (enLocale ? 'Overlay Frame' : '浮层画框') : startFrame ? (enLocale ? 'Start Point' : '起点') : booleanOperationTitle(n.booleanOperation, locale)}
                   iconSize={13}
                   iconColor={n.component || n.instance || n.componentSet || sketchSet ? 'var(--figma-component-purple, #9747ff)' : undefined}
                   iconFill={n.component ? 'currentColor' : 'none'} /> :
@@ -2007,6 +2011,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   color={figmaComponent ? 'var(--figma-component-purple, #9747ff)' : (n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined)}
                   fill={n.component ? 'currentColor' : 'none'}
                 /></span>}
+                {overlayFrame && <span className="layer-start-badge layer-overlay-badge" data-layer-overlay-badge="" data-testid="layer-overlay-badge" role="img" title={enLocale ? 'Overlay Frame' : '浮层画框'} aria-label={enLocale ? 'Overlay Frame' : '浮层画框'}>
+                  <SketchIcon name="overlay" size={10} />
+                </span>}
                 {startFrame && <span className="layer-start-badge" data-layer-start-badge="" data-sketch-start-badge="true"
                   data-testid="layer-start-badge" role="img" title={enLocale ? 'Start Point' : '起点'}
                   aria-label={enLocale ? 'Start Point' : '起点'}>

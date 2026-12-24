@@ -7,7 +7,7 @@ import { resolve } from 'node:path'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { LocalHome, HOME_ENTRY_DRAG_TYPE } from './LocalHome'
+import { LocalHome, HOME_ENTRY_DRAG_TYPE, requestHomeRename } from './LocalHome'
 import type { HomeEntry, HomeSource } from './local-home-source'
 import { interfacePreference } from './interface-preference'
 import { localHomeMetaStore } from './local-home-meta'
@@ -349,4 +349,112 @@ test('#6066 pinned folder organization metadata validates corrupted pins and rem
   expect(again.pinnedFolders).toEqual(['f1'])
   expect(deleteHomeFolder(again, 'f1').pinnedFolders).toBeUndefined()
   expect(toggleHomePin(parsed, 'missing')).toBe(parsed)
+})
+
+
+test('#6042 nested subfolders create under the active folder, persist parentId, and restore breadcrumb traversal', async () => {
+  storeOrganization({
+    folders: [{ id: 'f1', name: 'Client' }, { id: 'f2', name: 'Website', parentId: 'f1' }, { id: 'bad', name: 'Ignored', parentId: 'missing' }],
+    membership: {},
+    starred: [],
+  })
+  const parsed = readOrganization()
+  expect(parsed.folders.find(folder => folder.id === 'f2')).toMatchObject({ name: 'Website', parentId: 'f1' })
+  expect(parsed.folders.find(folder => folder.id === 'bad')?.parentId).toBeUndefined()
+  await renderHome()
+  await act(async () => { must(document.querySelector<HTMLButtonElement>('[data-home-section="projects"]'), 'projects nav').click() })
+  await flush()
+  const nestedRow = must(document.querySelector<HTMLElement>('.local-home-folder[data-folder-id="f2"]'), 'nested row')
+  expect(nestedRow.dataset.parentFolderId).toBe('f1')
+  await act(async () => { must(document.querySelector<HTMLButtonElement>('.local-home-folder[data-folder-id="f1"] > button:first-child'), 'folder open').click() })
+  expect(must(document.querySelector<HTMLElement>('.local-home-folder-path'), 'breadcrumb').textContent).toContain('Client')
+  expect(document.querySelector<HTMLElement>('.local-home-folder[data-folder-id="f2"]')).not.toBeNull()
+  await act(async () => { must([...document.querySelectorAll<HTMLButtonElement>('.local-home-folder-create button')].find(button => button.textContent === '新建文件夹'), 'new subfolder').click() })
+  const input = must(document.querySelector<HTMLInputElement>('.local-home-folder-create input'), 'folder input')
+  expect(input.getAttribute('aria-label')).toBe('文件夹名称')
+  await act(async () => {
+    setInputValue(input, 'Nested')
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  const created = readOrganization().folders.find(folder => folder.name === 'Nested')
+  expect(created?.parentId).toBe('f1')
+  await act(async () => { must(document.querySelector<HTMLButtonElement>('.local-home-folder[data-folder-id="f2"] > button:first-child'), 'child open').click() })
+  expect(must(document.querySelector<HTMLElement>('.local-home-folder-path'), 'nested breadcrumb').textContent).toContain('Client / Website')
+})
+
+test('#6042 pinning a document persists and keeps it ahead of newer documents', async () => {
+  const source = makeSource({
+    list: vi.fn(async () => [
+      { id: 'a', name: 'Alpha', revision: 1, updatedAt: 1000, createdAt: 1000, deleted: false },
+      { id: 'b', name: 'Beta', revision: 2, updatedAt: 5000, createdAt: 5000, deleted: false },
+    ]),
+    ops: { rename: vi.fn(async () => true), trash: vi.fn(async () => true) },
+  })
+  await renderHome({ source })
+  expect([...document.querySelectorAll('.local-home-file strong')].map(node => node.textContent)).toEqual(['Beta', 'Alpha'])
+  const alpha = must([...document.querySelectorAll<HTMLButtonElement>('.local-home-file')].find(card => card.textContent?.includes('Alpha')), 'Alpha card')
+  await act(async () => alpha.click())
+  await act(async () => { must(document.querySelector<HTMLButtonElement>('.local-home-entry-menu[aria-label="文档操作 · Alpha"]'), 'menu button').click() })
+  const pin = must([...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === '置顶文档'), 'pin menu')
+  await act(async () => pin.click())
+  expect(readOrganization().pinnedDocuments).toEqual(['a'])
+  expect(localHomeMetaStore.getSnapshot().pinned).toEqual(['a'])
+  expect([...document.querySelectorAll('.local-home-file strong')].map(node => node.textContent)).toEqual(['Alpha', 'Beta'])
+  expect(document.querySelector('[data-testid="home-entry-pinned"]')).not.toBeNull()
+})
+
+test('#6042 sorts by creation date separately from last-modified date', async () => {
+  const source = makeSource({
+    list: vi.fn(async () => [
+      { id: 'a', name: 'Alpha', revision: 1, updatedAt: 3000, createdAt: 1000, deleted: false },
+      { id: 'b', name: 'Beta', revision: 1, updatedAt: 1000, createdAt: 4000, deleted: false },
+    ]),
+  })
+  await renderHome({ source })
+  expect([...document.querySelectorAll('.local-home-file strong')].map(node => node.textContent)).toEqual(['Alpha', 'Beta'])
+  await act(async () => { must([...document.querySelectorAll<HTMLButtonElement>('.local-home-sort button')].find(button => button.textContent === '创建日期'), 'created sort').click() })
+  expect([...document.querySelectorAll('.local-home-file strong')].map(node => node.textContent)).toEqual(['Beta', 'Alpha'])
+  expect(must(document.querySelector<HTMLButtonElement>('[data-home-sort="created"]'), 'created sort button').getAttribute('aria-pressed')).toBe('true')
+})
+
+test('#6042 Backspace moves the selected Home document to trash and respects open-document protection', async () => {
+  const trash = vi.fn(async () => true)
+  const source = makeSource({
+    list: vi.fn(async () => [
+      { id: 'a', name: 'Alpha', revision: 1, updatedAt: 3000, deleted: false },
+      { id: 'b', name: 'Beta', revision: 2, updatedAt: 2000, deleted: false },
+    ]),
+    openIds: ['b'],
+    ops: { trash, rename: vi.fn(async () => true) },
+  })
+  await renderHome({ source })
+  const alpha = must([...document.querySelectorAll<HTMLButtonElement>('.local-home-file')].find(card => card.textContent?.includes('Alpha')), 'Alpha card')
+  await act(async () => alpha.click())
+  await act(async () => { must(document.querySelector<HTMLElement>('.local-home'), 'home').dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })) })
+  await flush()
+  expect(trash).toHaveBeenCalledExactlyOnceWith('a', 1)
+  const beta = must([...document.querySelectorAll<HTMLButtonElement>('.local-home-file')].find(card => card.textContent?.includes('Beta')), 'Beta card')
+  await act(async () => beta.click())
+  await act(async () => { must(document.querySelector<HTMLElement>('.local-home'), 'home').dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })) })
+  expect(trash).toHaveBeenCalledTimes(1)
+  expect(document.querySelector('[role="status"]')?.textContent).toContain('当前打开的设计不能移入回收站')
+})
+
+test('#6042 File > Rename invokes inline rename for the selected Home document', async () => {
+  const rename = vi.fn(async () => true)
+  const source = makeSource({
+    list: vi.fn(async () => [{ id: 'a', name: 'Alpha', revision: 1, updatedAt: 3000, deleted: false }]),
+    ops: { rename },
+  })
+  await renderHome({ source })
+  const alpha = must(document.querySelector<HTMLButtonElement>('.local-home-file'), 'Alpha card')
+  await act(async () => alpha.click())
+  await act(async () => { requestHomeRename() })
+  const input = must(document.querySelector<HTMLInputElement>('input[aria-label="设计名称"]'), 'rename input')
+  await act(async () => {
+    setInputValue(input, 'Renamed')
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  await flush()
+  expect(rename).toHaveBeenCalledExactlyOnceWith('a', 'Renamed')
 })

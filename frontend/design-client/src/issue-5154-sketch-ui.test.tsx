@@ -95,9 +95,9 @@ describe('#5154 Sketch asset browser virtual layout', () => {
     expect(mount.querySelector<HTMLElement>('.asset-virtual-rows ul')!.style.gridTemplateColumns).toBe('repeat(2, minmax(0, 1fr))')
 
     await render('list')
-    // compact width -> floor((860 + 40) / (126 + 40)) = 5 columns, 8 rows at 190px.
-    expect(rows().style.height).toBe(`${44 + 8 * 190}px`)
-    expect(mount.querySelector<HTMLElement>('.asset-virtual-rows ul')!.style.gridTemplateColumns).toBe('repeat(5, minmax(0, 1fr))')
+    // List view renders one full-width row per asset at 58px instead of a compact grid.
+    expect(rows().style.height).toBe(`${44 + 40 * 58}px`)
+    expect(mount.querySelector<HTMLElement>('.asset-virtual-rows ul')!.style.gridTemplateColumns).toBe('minmax(0, 1fr)')
   })
 })
 

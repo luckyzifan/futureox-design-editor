@@ -23,6 +23,8 @@ const glyphs = {
   polygon: <polygon points="12 3 21 19 3 19" />,
   star: <polygon points="12 2.5 14.9 8.6 21.6 9.5 16.7 14.2 17.9 20.8 12 17.6 6.1 20.8 7.3 14.2 2.4 9.5 9.1 8.6" />,
   focus: <><circle cx="12" cy="12" r="3" fill="currentColor" /><path d="M12 1v4m0 14v4M1 12h4m14 0h4M4 9a9 9 0 0 1 5-5m6 0a9 9 0 0 1 5 5m0 6a9 9 0 0 1-5 5m-6 0a9 9 0 0 1-5-5"/></>,
+  overlay: <><rect x="3" y="5" width="18" height="14" rx="3" /><rect x="7" y="3" width="14" height="10" rx="2" /><path d="M7 11h8" /></>,
+  start: <><path d="M6 3v18" /><path d="M6 4h11l-2.5 4L17 12H6" fill="currentColor" stroke="none" /></>,
   textZh: <path d="M11 2l2 4M2 6h20M7 6q3 10 14 15M17 6Q15 15 3 21" />,
 }
 export function sketchLayerGlyph(node: DesignNode) {

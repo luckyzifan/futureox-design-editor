@@ -216,7 +216,10 @@ export function clampInterfaceScale(value: unknown): number {
 }
 /** Settings presets cover every 0.1 shortcut step plus the original 125% preset. */
 export const INTERFACE_SCALE_STEPS: readonly number[] = Object.freeze([0.75, 0.8, 0.9, 1, 1.1, 1.2, 1.25, 1.3, 1.4, 1.5])
+export type DocumentWindowsPreference = 'tabs' | 'separate'
+export type SketchAppIcon = 'default' | 'light' | 'dark'
 export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance; sketchCanvas: SketchAppearance; interfaceScale: number;
+  documentWindows: DocumentWindowsPreference; commandBarReplacesComponents: boolean; sketchCommandBarHideNested: boolean; sketchAppIcon: SketchAppIcon;
   sketchFrameOrder: SketchFrameOrder;
   sketchHideInsertWindow: boolean;
   marqueeContainMode: MarqueeContainMode;
@@ -229,7 +232,7 @@ export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance
   sketchMeasureColor: string; sketchPrototypeColor: string; sketchNewDocumentColorProfile: SketchNewDocumentColorProfile;
   letterSpacingUnits: LetterSpacingUnits; shortcutOverrides: ShortcutOverridesByScheme }>
 export const INTERFACE_PREFERENCE_KEY = 'forma.interface-preferences.v1'
-export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, figmaKeepToolSelected: false, figmaRightClickDragToPan: false, figmaShowSlices: true, figmaFrameOutlines: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR, sketchMeasureColor: DEFAULT_SKETCH_MEASURE_COLOR, sketchPrototypeColor: DEFAULT_SKETCH_PROTOTYPE_COLOR, sketchNewDocumentColorProfile: DEFAULT_SKETCH_NEW_DOCUMENT_COLOR_PROFILE, letterSpacingUnits: DEFAULT_LETTER_SPACING_UNITS, shortcutOverrides: EMPTY_SHORTCUT_OVERRIDES_BY_SCHEME })
+export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, documentWindows: 'tabs', commandBarReplacesComponents: false, sketchCommandBarHideNested: false, sketchAppIcon: 'default', sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, figmaKeepToolSelected: false, figmaRightClickDragToPan: false, figmaShowSlices: true, figmaFrameOutlines: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR, sketchMeasureColor: DEFAULT_SKETCH_MEASURE_COLOR, sketchPrototypeColor: DEFAULT_SKETCH_PROTOTYPE_COLOR, sketchNewDocumentColorProfile: DEFAULT_SKETCH_NEW_DOCUMENT_COLOR_PROFILE, letterSpacingUnits: DEFAULT_LETTER_SPACING_UNITS, shortcutOverrides: EMPTY_SHORTCUT_OVERRIDES_BY_SCHEME })
 export function panelMinWidth(side: 'left' | 'right', mode: UiMode = 'figma') {
   if (mode === 'sketch') return side === 'left' ? SKETCH_LEFT_PANEL_MIN : SKETCH_RIGHT_PANEL_MIN
   return side === 'left' ? LEFT_PANEL_MIN : RIGHT_PANEL_MIN
@@ -283,6 +286,10 @@ export function createInterfacePreference(
       sketchAppearance: appearanceValue(value.sketchAppearance),
       sketchCanvas: appearanceValue(value.sketchCanvas),
       interfaceScale: clampInterfaceScale(value.interfaceScale),
+      documentWindows: value.documentWindows === 'separate' ? 'separate' : 'tabs',
+      commandBarReplacesComponents: value.commandBarReplacesComponents === true,
+      sketchCommandBarHideNested: value.sketchCommandBarHideNested === true,
+      sketchAppIcon: value.sketchAppIcon === 'light' || value.sketchAppIcon === 'dark' ? value.sketchAppIcon : 'default',
       sketchPreserveInstanceSize: value.sketchPreserveInstanceSize !== false,
       sketchFrameOrder: value.sketchFrameOrder === 'rtl' ? 'rtl' : 'ltr',
       sketchHideInsertWindow: value.sketchHideInsertWindow !== false,

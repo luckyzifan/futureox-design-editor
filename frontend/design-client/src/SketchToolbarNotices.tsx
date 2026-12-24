@@ -4,11 +4,12 @@ import type { Editor } from './engine'
 import { useEditorPanelSlice } from './editor-selectors'
 import { sketchLibraryRecords, sketchLibraryUpdates, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 
-export function SketchToolbarNotices({ editor, locale, onOpenFonts, onOpenLibraries, hidden = false }: {
+export function SketchToolbarNotices({ editor, locale, onOpenFonts, onOpenLibraries, onOpenComments, hidden = false }: {
   editor: Editor
   locale: 'zh-CN' | 'en'
   onOpenFonts: () => void
   onOpenLibraries: () => void
+  onOpenComments?: () => void
   hidden?: boolean
 }) {
   const en = locale === 'en'
@@ -16,7 +17,8 @@ export function SketchToolbarNotices({ editor, locale, onOpenFonts, onOpenLibrar
   const records = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRecords, () => [])
   const missingFontCount = useMemo(() => unmatchedEditableSourceFontUsage(doc).length, [doc])
   const libraryUpdates = useMemo(() => sketchLibraryUpdates(doc.designSystem?.libraries), [doc, records])
-  if (hidden || (!missingFontCount && !libraryUpdates.length)) return null
+  const commentCount = useMemo(() => (doc.reviews ?? []).filter(review => review.kind === 'comment' && !review.resolved).length, [doc])
+  if (hidden || (!missingFontCount && !libraryUpdates.length && !(commentCount && onOpenComments))) return null
   return (
     <div className="sketch-toolbar-notices">
       {missingFontCount > 0 && (
@@ -39,6 +41,18 @@ export function SketchToolbarNotices({ editor, locale, onOpenFonts, onOpenLibrar
           onClick={onOpenLibraries}
         >
           {en ? `Library updates (${libraryUpdates.length})` : `组件库更新 (${libraryUpdates.length})`}
+        </button>
+      )}
+      {onOpenComments && (
+        <button
+          type="button"
+          className="header-comments-badge"
+          data-testid="header-comments-badge"
+          aria-label={en ? `Comments (${commentCount} open)` : `评论（${commentCount} 条未解决）`}
+          title={en ? `${commentCount} open comment(s)` : `${commentCount} 条未解决评论`}
+          onClick={onOpenComments}
+        >
+          {en ? `Comments (${commentCount})` : `评论 (${commentCount})`}
         </button>
       )}
     </div>

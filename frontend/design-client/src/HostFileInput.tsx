@@ -151,8 +151,13 @@ export const HostFileInput = forwardRef<HTMLInputElement, HostFileInputProps>(fu
         const files = pickedFilesToFiles(picked, mimeForFileName)
         for (let index = 0; index < files.length; index++) {
           const relativePath = picked[index].relativePath
-          if (!relativePath) continue
-          try { Object.defineProperty(files[index], 'webkitRelativePath', { value: relativePath, configurable: true }) } catch {}
+          if (relativePath) {
+            try { Object.defineProperty(files[index], 'webkitRelativePath', { value: relativePath, configurable: true }) } catch {}
+          }
+          const revealToken = picked[index].revealToken
+          if (revealToken) {
+            try { Object.defineProperty(files[index], 'revealToken', { value: revealToken, configurable: true }) } catch (error) { void error }
+          }
         }
         acceptFiles(files)
       })
