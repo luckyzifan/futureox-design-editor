@@ -1,16 +1,22 @@
 import { exportDevCssCode as exportDesignCode } from './automation/export'
-import type { AutoLayout, DesignDocument, DesignNode, Effect, GridTrack, Paint, Stroke } from './model'
+import type { AutoLayout, DesignDocument, DesignNode, Effect, GridTrack, Paint, Stroke, TextCase, TextRun } from './model'
 import { convertCssLength } from './ruler-units'
 import { decomposeLayerMatrix } from './rotation-field'
 import {
+  twColorUtility,
   twCornerClass,
   twFontSizeClass,
   twFontWeightClass,
   twLineHeightClass,
   twRadiusClass,
   twSpacingClass,
-  twTextDecoration,
 } from './tailwind-code-utils'
+import {
+  applyTextCaseLiteral,
+  isSafeCodegenColor,
+  resolveCodegenTextRuns,
+  type CodegenTextSegment,
+} from './dev-codegen-text'
 import { resourceLimits } from './resource-budget'
 
 export type DevCodePlatform = 'css' | 'scss' | 'tailwind' | 'react-tailwind' | 'swiftui' | 'compose'
@@ -213,6 +219,15 @@ function visibleEffects(node: DesignNode): Effect[] {
   return (node.effects ?? []).filter(e => e.visible)
 }
 
+/** Layer-level decoration only; text run flags belong to their own spans. */
+function nodeBaseTextDecoration(node: DesignNode): { underline: boolean; lineThrough: boolean } {
+  const style = node.textStyle as (DesignNode['textStyle'] & { underline?: boolean; strikethrough?: boolean; textDecoration?: string }) | undefined
+  return {
+    underline: style?.underline === true || /underline/i.test(style?.textDecoration ?? ''),
+    lineThrough: style?.strikethrough === true || /line-through/i.test(style?.textDecoration ?? ''),
+  }
+}
+
 function effectiveRadii(node: DesignNode): [number, number, number, number] {
   if (node.radii && node.radii.length === 4) {
     return [
@@ -251,7 +266,67 @@ function boundTokenNotes(document: DesignDocument, node: DesignNode, platform: D
 
 function indentLines(lines: string[], level: number): string[] {
   const prefix = '  '.repeat(level)
-  return lines.map(line => (line ? prefix + line : line))
+  if (!prefix) return lines.slice()
+  // Compose emits some multi-line constructor/modifier blocks as single
+  // strings; split embedded newlines so nested children keep their alignment.
+  return lines.flatMap(line => {
+    if (!line) return ['']
+    return line.split('\n').map(part => (part ? prefix + part : part))
+  })
+}
+
+function escapeJsxAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+function safeTextRunLink(link: string | undefined): string | undefined {
+  if (!link || !/^(?:https?:|mailto:)/i.test(link)) return undefined
+  return link
+}
+
+function tailwindTextRunClasses(document: DesignDocument, run: Partial<TextRun>, unit: DevCodeUnit, scale: number, remBase: number): string[] {
+  const classes: string[] = []
+  if (run.color && isSafeCodegenColor(run.color)) classes.push(twColorUtility('text', run.color))
+  if (run.fontSize !== undefined) {
+    classes.push(unit === 'px'
+      ? twFontSizeClass(round(run.fontSize * scale, 2), 'px')
+      : `text-[${formatUnitValue(run.fontSize, unit, scale, remBase)}]`)
+  }
+  if (run.weight !== undefined) classes.push(twFontWeightClass(run.weight))
+  if (run.italic === true) classes.push('italic')
+  else if (run.italic === false) classes.push('not-italic')
+  if (run.underline) classes.push('underline')
+  if (run.strikethrough) classes.push('line-through')
+  if (run.letterSpacing !== undefined && run.letterSpacing !== 0) {
+    classes.push(`tracking-[${formatUnitValue(run.letterSpacing, unit, scale, remBase)}]`)
+  }
+  if (run.lineHeight !== undefined) classes.push(`leading-[${round(run.lineHeight, 3)}]`)
+  if (run.fontId) {
+    const family = document.fonts?.[run.fontId]?.family
+    if (family) classes.push(`font-[family-name:${family.replace(/\s+/g, '_').replace(/['"\\]/g, '')}]`)
+  }
+  if (run.textCase === 'upper') classes.push('uppercase')
+  else if (run.textCase === 'lower') classes.push('lowercase')
+  else if (run.textCase === 'title') classes.push('capitalize')
+  else if (run.textCase === 'smallCaps') classes.push('[font-variant-caps:small-caps]')
+  else if (run.textCase === 'smallCapsForced') classes.push('[font-variant-caps:all-small-caps]')
+  return classes
+}
+
+function renderTailwindTextRuns(document: DesignDocument, segments: CodegenTextSegment[], unit: DevCodeUnit, scale: number, remBase: number): string {
+  return segments.map(segment => {
+    const classes = tailwindTextRunClasses(document, segment.run, unit, scale, remBase)
+    const classAttr = classes.length ? ` className="${escapeJsxAttr(classes.join(' '))}"` : ''
+    const content = escapeJsxText(segment.text)
+    const link = safeTextRunLink(segment.run.link)
+    return link
+      ? `<a${classAttr} href="${escapeJsxAttr(link)}" rel="noopener noreferrer">${content}</a>`
+      : `<span${classAttr}>${content}</span>`
+  }).join('')
 }
 
 function formatTrackCss(track: GridTrack, unit: DevCodeUnit, scale: number, remBase: number): string {
@@ -726,7 +801,7 @@ function renderTailwindNode(
     if (ts?.truncation === 'ending') {
       classes.push(ts.maxLines && ts.maxLines > 1 ? `line-clamp-${ts.maxLines}` : 'truncate')
     }
-    const decoration = twTextDecoration(node)
+    const decoration = nodeBaseTextDecoration(node)
     if (decoration.underline && decoration.lineThrough) classes.push('[text-decoration-line:underline_line-through]')
     else if (decoration.underline) classes.push('underline')
     else if (decoration.lineThrough) classes.push('line-through')
@@ -744,7 +819,11 @@ function renderTailwindNode(
 
   const out: string[] = [...comments]
   if (node.kind === 'text') {
-    out.push(`<p ${classAttr}>${escapeJsxText(node.text)}</p>`)
+    const segments = resolveCodegenTextRuns(node)
+    const content = segments
+      ? renderTailwindTextRuns(document, segments, unit, scale, remBase)
+      : escapeJsxText(node.text)
+    out.push(`<p ${classAttr}>${content}</p>`)
   } else if (children.length > 0) {
     out.push(`<div ${classAttr}>`)
     for (const child of children) {
@@ -823,25 +902,49 @@ function swiftShapeExpr(node: DesignNode, scale: number): string {
   return `UnevenRoundedRectangle(topLeadingRadius: ${radii[0]}, bottomLeadingRadius: ${radii[3]}, bottomTrailingRadius: ${radii[2]}, topTrailingRadius: ${radii[1]})`
 }
 
-function swiftFillExpr(document: DesignDocument, node: DesignNode, scale: number): string | undefined {
-  const fillToken = resolveTokenCodeSyntax(document, node, 'fills.0.color', 'swiftui')
-  if (fillToken) return fillToken
-  const fills = visibleFills(node)
-  if (!fills.length) return undefined
-  const top = fills[fills.length - 1]
-  if (top.kind === 'solid' && top.color) return hexToSwiftColor(top.color, top.opacity)
-  if ((top.kind === 'linear' || top.kind === 'radial') && top.stops?.length >= 2) {
-    const stops = top.stops
-      .map(s => `.init(color: ${hexToSwiftColor(s.color, top.opacity)}, location: ${round(s.offset, 3)})`)
+function visibleFillEntries(node: DesignNode): { paint: Paint; index: number }[] {
+  return (node.fills ?? []).flatMap((paint, index) => (paint.visible && paint.opacity > 0 ? [{ paint, index }] : []))
+}
+
+function swiftPaintExpr(paint: Paint, node: DesignNode, scale: number): string | undefined {
+  if (paint.kind === 'solid' && paint.color) return hexToSwiftColor(paint.color, paint.opacity)
+  if ((paint.kind === 'linear' || paint.kind === 'radial') && paint.stops?.length >= 2) {
+    const stops = [...paint.stops]
+      .sort((left, right) => left.offset - right.offset)
+      .map(s => `.init(color: ${hexToSwiftColor(s.color, paint.opacity)}, location: ${round(s.offset, 3)})`)
       .join(', ')
-    if (top.kind === 'linear') {
-      const [startPt, endPt] = swiftUnitPointsForAngle(top.angle ?? 180)
+    if (paint.kind === 'linear') {
+      const [startPt, endPt] = swiftUnitPointsForAngle(paint.angle ?? 180)
       return `LinearGradient(stops: [${stops}], startPoint: ${startPt}, endPoint: ${endPt})`
     }
     const radius = round((Math.max(node.width, node.height) / 2) * scale, 2)
     return `RadialGradient(stops: [${stops}], center: .center, startRadius: 0, endRadius: ${radius})`
   }
   return undefined
+}
+
+/** Bottom-to-top paint layers, matching CSS background-image stacking. */
+function swiftFillLayers(document: DesignDocument, node: DesignNode, scale: number): string[] {
+  const layers: string[] = []
+  for (const { paint, index } of visibleFillEntries(node)) {
+    const token = resolveTokenCodeSyntax(document, node, `fills.${index}.color`, 'swiftui')
+    const expr = token ?? swiftPaintExpr(paint, node, scale)
+    if (expr) layers.push(expr)
+  }
+  return layers
+}
+
+function strokeDashValues(dash: string | undefined, scale: number): { values: number[]; invalid: boolean } {
+  if (!dash?.trim()) return { values: [], invalid: false }
+  const parts = dash.trim().split(/[\s,]+/).filter(Boolean)
+  if (!parts.length) return { values: [], invalid: false }
+  const values: number[] = []
+  for (const part of parts) {
+    const n = Number(part)
+    if (!Number.isFinite(n) || n < 0) return { values: [], invalid: true }
+    values.push(round(n * scale, 2))
+  }
+  return { values, invalid: false }
 }
 
 function swiftBlendMode(blend: DesignNode['blend']): string | undefined {
@@ -915,6 +1018,45 @@ function swiftFrameModifier(node: DesignNode, scale: number): string | undefined
   return args.length ? `.frame(${args.join(', ')})` : undefined
 }
 
+function swiftTextRunLines(
+  document: DesignDocument,
+  node: DesignNode,
+  segments: CodegenTextSegment[],
+  scale: number,
+  baseFill: string | undefined,
+): string[] {
+  const baseFamily = document.fonts?.[node.textStyle?.fontId ?? 'default']?.family ?? 'System'
+  const baseWeight = node.textStyle?.weight ?? 400
+  const baseSize = round(node.fontSize * scale, 2)
+  const baseDecoration = nodeBaseTextDecoration(node)
+  const lines: string[] = []
+  segments.forEach((segment, index) => {
+    const run = segment.run
+    const runText = applyTextCaseLiteral(segment.text, run.textCase)
+    const family = run.fontId ? (document.fonts?.[run.fontId]?.family ?? baseFamily) : baseFamily
+    const fontSize = run.fontSize !== undefined ? round(run.fontSize * scale, 2) : baseSize
+    const weight = run.weight ?? baseWeight
+    const weightMod = run.weight !== undefined || weight !== 400 ? `.weight(${swiftFontWeight(weight)})` : ''
+    const mods: string[] = [
+      family === 'System'
+        ? `.font(.system(size: ${fontSize})${weightMod})`
+        : `.font(.custom(${JSON.stringify(family)}, size: ${fontSize})${weightMod})`,
+    ]
+    if (run.italic ?? node.textStyle?.italic) mods.push('.italic()')
+    const underline = run.underline !== undefined ? run.underline : baseDecoration.underline
+    const lineThrough = run.strikethrough !== undefined ? run.strikethrough : baseDecoration.lineThrough
+    if (underline) mods.push('.underline()')
+    if (lineThrough) mods.push('.strikethrough()')
+    const tracking = run.letterSpacing ?? node.textStyle?.letterSpacing
+    if (tracking) mods.push(`.tracking(${round(tracking * scale, 2)})`)
+    if (run.color && parseColorRgba(run.color)) mods.push(`.foregroundStyle(${hexToSwiftColor(run.color)})`)
+    else if (baseFill) mods.push(`.foregroundStyle(${baseFill})`)
+    lines.push(`${index === 0 ? '' : '+ '}Text(${escapeStringLiteral(runText, false)})`)
+    for (const mod of mods) lines.push(`  ${mod}`)
+  })
+  return lines
+}
+
 function renderSwiftUINode(
   ctx: TraversalContext,
   node: DesignNode,
@@ -936,33 +1078,50 @@ function renderSwiftUINode(
   for (const note of tokens) lines.push(`// Token ${note}`)
 
   const children = visibleChildNodes(document, node)
-  const fill = swiftFillExpr(document, node, scale)
+  const fillLayers = swiftFillLayers(document, node, scale)
+  const fill = fillLayers[fillLayers.length - 1]
   const shape = swiftShapeExpr(node, scale)
   const radii = effectiveRadii(node)
   const hasAutoLayout = !!node.layout && node.layout.mode !== 'none'
 
   if (node.kind === 'text') {
-    const family = document.fonts?.[node.textStyle?.fontId ?? 'default']?.family ?? 'System'
-    const fontSize = round(node.fontSize * scale, 2)
-    lines.push(`Text(${escapeStringLiteral(node.text, false)})`)
-    const weight = node.textStyle?.weight ?? 400
-    const weightMod = weight !== 400 ? `.weight(${swiftFontWeight(weight)})` : ''
-    lines.push(
-      family === 'System'
-        ? `  .font(.system(size: ${fontSize})${weightMod})`
-        : `  .font(.custom(${JSON.stringify(family)}, size: ${fontSize})${weightMod})`,
-    )
-    if (node.textStyle?.italic) lines.push('  .italic()')
-    const decoration = twTextDecoration(node)
-    if (decoration.underline) lines.push('  .underline()')
-    if (decoration.lineThrough) lines.push('  .strikethrough()')
-    if (node.textStyle?.letterSpacing) lines.push(`  .tracking(${round(node.textStyle.letterSpacing * scale, 2)})`)
+    const segments = resolveCodegenTextRuns(node)
+    if (segments) {
+      if (fillLayers.length > 1) lines.push(`  // Text uses the top fill; ${fillLayers.length - 1} underlying fill(s) omitted`)
+      lines.push('(')
+      lines.push(...indentLines(swiftTextRunLines(document, node, segments, scale, fill), 1))
+      lines.push(')')
+    } else {
+      const family = document.fonts?.[node.textStyle?.fontId ?? 'default']?.family ?? 'System'
+      const fontSize = round(node.fontSize * scale, 2)
+      lines.push(`Text(${escapeStringLiteral(node.text, false)})`)
+      const weight = node.textStyle?.weight ?? 400
+      const weightMod = weight !== 400 ? `.weight(${swiftFontWeight(weight)})` : ''
+      lines.push(
+        family === 'System'
+          ? `  .font(.system(size: ${fontSize})${weightMod})`
+          : `  .font(.custom(${JSON.stringify(family)}, size: ${fontSize})${weightMod})`,
+      )
+      if (node.textStyle?.italic) lines.push('  .italic()')
+      const decoration = nodeBaseTextDecoration(node)
+      if (decoration.underline) lines.push('  .underline()')
+      if (decoration.lineThrough) lines.push('  .strikethrough()')
+      if (node.textStyle?.letterSpacing) lines.push(`  .tracking(${round(node.textStyle.letterSpacing * scale, 2)})`)
+    }
+    if (node.textStyle?.lineHeightPixels !== undefined) {
+      lines.push(`  .lineSpacing(${round(node.textStyle.lineHeightPixels * scale, 2)})`)
+    }
     if (node.textStyle?.align === 'center') lines.push('  .multilineTextAlignment(.center)')
     else if (node.textStyle?.align === 'end') lines.push('  .multilineTextAlignment(.trailing)')
+    if (node.textStyle?.textCase === 'upper') lines.push('  .textCase(.uppercase)')
+    else if (node.textStyle?.textCase === 'lower') lines.push('  .textCase(.lowercase)')
+    else if (node.textStyle?.textCase === 'title' || node.textStyle?.textCase === 'smallCaps' || node.textStyle?.textCase === 'smallCapsForced') {
+      lines.push(`  // textCase: ${safeComment(node.textStyle.textCase)} (SwiftUI has no direct textCase equivalent)`)
+    }
     if (node.textStyle?.truncation === 'ending' && node.textStyle.maxLines) {
       lines.push(`  .lineLimit(${node.textStyle.maxLines})`)
     }
-    if (fill) lines.push(`  .foregroundStyle(${fill})`)
+    if (!segments && fill) lines.push(`  .foregroundStyle(${fill})`)
   } else if (hasAutoLayout && node.layout?.mode === 'grid') {
     const layout = node.layout
     const hasSpans = children.some(c => (c.sizing?.columnSpan ?? 1) > 1 || (c.sizing?.rowSpan ?? 1) > 1)
@@ -1018,8 +1177,10 @@ function renderSwiftUINode(
       : (layout.align === 'center' ? '.center' : layout.align === 'end' ? '.trailing' : '.leading')
     lines.push(`${stack}(alignment: ${alignment}, spacing: ${round(layout.gap * scale, 2)}) {`)
     if (children.length > 0) {
-      for (const child of children) {
-        lines.push(...indentLines(renderSwiftUINode(ctx, child, depth + 1, node), 1))
+      const spaceBetween = layout.justify === 'space-between'
+      for (let index = 0; index < children.length; index += 1) {
+        lines.push(...indentLines(renderSwiftUINode(ctx, children[index], depth + 1, node), 1))
+        if (spaceBetween && index < children.length - 1) lines.push('  Spacer()')
       }
     } else {
       lines.push(`  // ${safeComment(node.name)}`)
@@ -1034,6 +1195,10 @@ function renderSwiftUINode(
       if (ox !== 0 || oy !== 0) rendered.push(`  .offset(x: ${ox}, y: ${oy})`)
       lines.push(...indentLines(rendered, 1))
     }
+    lines.push('}')
+  } else if (fillLayers.length > 1) {
+    lines.push('ZStack {')
+    for (const layer of fillLayers) lines.push(`  ${shape}.fill(${layer})`)
     lines.push('}')
   } else {
     lines.push(shape)
@@ -1058,7 +1223,13 @@ function renderSwiftUINode(
   const hasBackdropMaterial = effects.some(fx => fx.kind === 'background-blur' || fx.kind === 'glass')
   if (node.kind !== 'text' && (children.length > 0 || hasAutoLayout)) {
     if (hasBackdropMaterial) lines.push('  .background(.ultraThinMaterial)')
-    if (fill) lines.push(`  .background(${fill})`)
+    if (fillLayers.length > 1) {
+      lines.push('  .background {', '    ZStack {')
+      for (const layer of fillLayers) lines.push(`      ${shape}.fill(${layer})`)
+      lines.push('    }', '  }')
+    } else if (fill) {
+      lines.push(`  .background(${fill})`)
+    }
   } else if (node.kind !== 'text' && hasBackdropMaterial) {
     lines.push('  .background(.ultraThinMaterial)')
   }
@@ -1074,7 +1245,46 @@ function renderSwiftUINode(
     const border = strokes[0]
     const strokeToken = resolveTokenCodeSyntax(document, node, 'strokes.0.paint.color', 'swiftui')
     const strokeColor = strokeToken ?? hexToSwiftColor(border.paint.color, border.paint.opacity)
-    lines.push(`  .overlay(${shape}.stroke(${strokeColor}, lineWidth: ${round(border.width * scale, 2)}))`)
+    const dash = strokeDashValues(border.dash, scale)
+    const weights = node.strokeWeights ?? border.sideWeights
+    const uniformWeights = !!weights && weights.some(w => w > 0) && weights.every(w => Math.abs(w - weights[0]) <= 1e-6)
+    if (weights && weights.some(w => w > 0) && !uniformWeights && !weights.every(w => w === 0)) {
+      const sideWidths = weights.map(w => round(Math.max(0, w) * scale, 2)) as [number, number, number, number]
+      lines.push(`  // Side-specific stroke (top, right, bottom, left): ${sideWidths.join(', ')}`)
+      const w = round(node.width * scale, 2)
+      const h = round(node.height * scale, 2)
+      const edges: [string, number, [number, number], [number, number]][] = [
+        ['top', sideWidths[0], [0, 0], [w, 0]],
+        ['trailing', sideWidths[1], [w, 0], [w, h]],
+        ['bottom', sideWidths[2], [0, h], [w, h]],
+        ['leading', sideWidths[3], [0, 0], [0, h]],
+      ]
+      for (const [edge, width, start, end] of edges) {
+        if (!(width > 0)) continue
+        const style = `StrokeStyle(lineWidth: ${width}${dash.values.length ? `, dash: [${dash.values.join(', ')}]` : ''})`
+        lines.push(
+          `  .overlay(alignment: .${edge}) {`,
+          '    Path { path in',
+          `      path.move(to: CGPoint(x: ${start[0]}, y: ${start[1]}))`,
+          `      path.addLine(to: CGPoint(x: ${end[0]}, y: ${end[1]}))`,
+          '    }',
+          `    .stroke(${strokeColor}, style: ${style})`,
+          '  }',
+        )
+      }
+    } else {
+      const width = uniformWeights && weights ? weights[0] : border.width
+      const lineWidth = round(width * scale, 2)
+      if (dash.values.length) {
+        lines.push(`  .overlay(${shape}.stroke(${strokeColor}, style: StrokeStyle(lineWidth: ${lineWidth}, dash: [${dash.values.join(', ')}])))`)
+      } else {
+        lines.push(`  .overlay(${shape}.stroke(${strokeColor}, lineWidth: ${lineWidth}))`)
+      }
+    }
+    if (dash.invalid) lines.push(`  // Dashed stroke pattern could not be parsed: ${safeComment(border.dash)}`)
+    if (strokes.length > 1) {
+      lines.push(`  // Additional strokes omitted: ${strokes.slice(1).map(s => `${round(s.width * scale, 2)} ${hexToSwiftColor(s.paint.color, s.paint.opacity)}`).join('; ')}`)
+    }
   }
 
   // Shadows, blur, glass notes
@@ -1121,19 +1331,47 @@ function composeShapeExpr(node: DesignNode, scale: number): string {
   return `RoundedCornerShape(topStart = ${radii[0]}.dp, topEnd = ${radii[1]}.dp, bottomEnd = ${radii[2]}.dp, bottomStart = ${radii[3]}.dp)`
 }
 
-function composeFillExpr(document: DesignDocument, node: DesignNode): { expr: string; isBrush: boolean } | undefined {
-  const fillToken = resolveTokenCodeSyntax(document, node, 'fills.0.color', 'compose')
-  if (fillToken) return { expr: fillToken, isBrush: false }
-  const fills = visibleFills(node)
-  if (!fills.length) return undefined
-  const top = fills[fills.length - 1]
-  if (top.kind === 'solid' && top.color) return { expr: hexToComposeColor(top.color, top.opacity), isBrush: false }
-  if ((top.kind === 'linear' || top.kind === 'radial' || top.kind === 'angular' || top.kind === 'diamond') && top.stops?.length >= 2) {
-    const colors = [...top.stops].sort((a, b) => a.offset - b.offset).map(s => hexToComposeColor(s.color, top.opacity)).join(', ')
-    const fn = top.kind === 'linear' ? 'Brush.linearGradient' : top.kind === 'radial' ? 'Brush.radialGradient' : 'Brush.sweepGradient'
+function composePaintExpr(paint: Paint): { expr: string; isBrush: boolean } | undefined {
+  if (paint.kind === 'solid' && paint.color) return { expr: hexToComposeColor(paint.color, paint.opacity), isBrush: false }
+  if ((paint.kind === 'linear' || paint.kind === 'radial' || paint.kind === 'angular' || paint.kind === 'diamond') && paint.stops?.length >= 2) {
+    const colors = [...paint.stops].sort((a, b) => a.offset - b.offset).map(s => hexToComposeColor(s.color, paint.opacity)).join(', ')
+    const fn = paint.kind === 'linear' ? 'Brush.linearGradient' : paint.kind === 'radial' ? 'Brush.radialGradient' : 'Brush.sweepGradient'
     return { expr: `${fn}(colors = listOf(${colors}))`, isBrush: true }
   }
   return undefined
+}
+
+/** Bottom-to-top paint layers, matching CSS background-image stacking. */
+function composeFillLayers(document: DesignDocument, node: DesignNode): { expr: string; isBrush: boolean }[] {
+  const layers: { expr: string; isBrush: boolean }[] = []
+  for (const { paint, index } of visibleFillEntries(node)) {
+    const token = resolveTokenCodeSyntax(document, node, `fills.${index}.color`, 'compose')
+    const layer = token ? { expr: token, isBrush: false } : composePaintExpr(paint)
+    if (layer) layers.push(layer)
+  }
+  return layers
+}
+
+function composeBlendMode(blend: DesignNode['blend']): string | undefined {
+  const map: Record<string, string> = {
+    multiply: 'Multiply',
+    screen: 'Screen',
+    overlay: 'Overlay',
+    darken: 'Darken',
+    lighten: 'Lighten',
+    'color-dodge': 'ColorDodge',
+    'color-burn': 'ColorBurn',
+    'hard-light': 'HardLight',
+    'soft-light': 'SoftLight',
+    difference: 'Difference',
+    exclusion: 'Exclusion',
+    hue: 'Hue',
+    saturation: 'Saturation',
+    color: 'Color',
+    luminosity: 'Luminosity',
+    'plus-lighter': 'Plus',
+  }
+  return map[blend]
 }
 
 function composeHorizontalArrangement(layout: AutoLayout, scale: number): string {
@@ -1170,6 +1408,65 @@ function composeVerticalArrangement(layout: AutoLayout, scale: number): string {
   }
 }
 
+function composeTextLiteral(text: string, textCase: TextCase | undefined, comments: string[]): string {
+  const literal = escapeStringLiteral(text, true)
+  if (textCase === 'upper') return `${literal}.uppercase()`
+  if (textCase === 'lower') return `${literal}.lowercase()`
+  if (textCase === 'title') {
+    comments.push('// textCase: title approximated by capitalizing the generated literal')
+    return escapeStringLiteral(applyTextCaseLiteral(text, 'title'), true)
+  }
+  if (textCase === 'smallCaps' || textCase === 'smallCapsForced') {
+    comments.push(`// textCase: ${textCase} is not directly supported by Compose Text`)
+  }
+  return literal
+}
+
+function composeAnnotatedTextExpr(
+  document: DesignDocument,
+  node: DesignNode,
+  segments: CodegenTextSegment[],
+  scale: number,
+  comments: string[],
+): string {
+  const baseDecoration = nodeBaseTextDecoration(node)
+  const lines: string[] = ['buildAnnotatedString {']
+  for (const segment of segments) {
+    const run = segment.run
+    const style: string[] = []
+    if (run.color && parseColorRgba(run.color)) style.push(`color = ${hexToComposeColor(run.color)}`)
+    if (run.weight !== undefined) style.push(`fontWeight = FontWeight(${Math.round(run.weight)})`)
+    if (run.italic !== undefined) style.push(`fontStyle = ${run.italic ? 'FontStyle.Italic' : 'FontStyle.Normal'}`)
+    if (run.underline !== undefined || run.strikethrough !== undefined) {
+      const underline = run.underline !== undefined ? run.underline : baseDecoration.underline
+      const lineThrough = run.strikethrough !== undefined ? run.strikethrough : baseDecoration.lineThrough
+      const decorations = [
+        underline ? 'TextDecoration.Underline' : '',
+        lineThrough ? 'TextDecoration.LineThrough' : '',
+      ].filter(Boolean)
+      style.push(`textDecoration = ${decorations.length === 0
+        ? 'TextDecoration.None'
+        : decorations.length === 1 ? decorations[0] : `TextDecoration.combine(listOf(${decorations.join(', ')}))`}`)
+    }
+    if (run.fontSize !== undefined) style.push(`fontSize = ${round(run.fontSize * scale, 2)}.sp`)
+    if (run.letterSpacing !== undefined && run.letterSpacing !== 0) {
+      style.push(`letterSpacing = ${round(run.letterSpacing * scale, 2)}.sp`)
+    }
+    if (run.baselineOffset) style.push(`baselineShift = ${round(run.baselineOffset * scale, 2)}.sp`)
+    const effectiveCase = run.textCase === 'original' ? undefined : (run.textCase ?? node.textStyle?.textCase)
+    const appendExpr = `append(${composeTextLiteral(segment.text, effectiveCase, comments)})`
+    if (style.length) {
+      lines.push(`    withStyle(SpanStyle(${style.join(', ')})) {`)
+      lines.push(`      ${appendExpr}`)
+      lines.push('    }')
+    } else {
+      lines.push(`    ${appendExpr}`)
+    }
+  }
+  lines.push('  }')
+  return lines.join('\n')
+}
+
 function renderComposeNode(
   ctx: TraversalContext,
   node: DesignNode,
@@ -1194,7 +1491,8 @@ function renderComposeNode(
   const hasAutoLayout = !!node.layout && node.layout.mode !== 'none'
   const parentHasAutoLayout = !!parent?.layout && parent.layout.mode !== 'none'
   const shape = composeShapeExpr(node, scale)
-  const fill = composeFillExpr(document, node)
+  const fillLayers = composeFillLayers(document, node)
+  const fill = fillLayers[fillLayers.length - 1]
   const effects = visibleEffects(node)
 
   const mods: string[] = []
@@ -1237,6 +1535,8 @@ function renderComposeNode(
   for (const fx of effects) {
     if (fx.kind === 'shadow') {
       mods.push(`.shadow(elevation = ${round(fx.radius * scale, 2)}.dp, shape = ${shape})`)
+    } else if (fx.kind === 'inner-shadow') {
+      out.push(`// Inner shadow: color=${formatCssColor(fx.color || '#000000', fx.opacity)}, radius=${round(fx.radius * scale, 2)}.dp, x=${round(fx.x * scale, 2)}.dp, y=${round(fx.y * scale, 2)}.dp (approximate with clipped inner shadow draw)`)
     }
   }
 
@@ -1244,12 +1544,15 @@ function renderComposeNode(
     mods.push(`.clip(${shape})`)
   }
 
-  if (node.kind !== 'text' && fill) {
-    mods.push(
-      shape !== 'RectangleShape'
-        ? `.background(${fill.expr}, ${shape})`
-        : `.background(${fill.expr})`,
-    )
+  if (node.kind !== 'text' && fillLayers.length > 0) {
+    if (fillLayers.length > 1) out.push('// Layered fills: bottom -> top')
+    for (const layer of fillLayers) {
+      mods.push(
+        shape !== 'RectangleShape'
+          ? `.background(${layer.expr}, ${shape})`
+          : `.background(${layer.expr})`,
+      )
+    }
   }
 
   const strokes = visibleStrokes(node)
@@ -1257,7 +1560,39 @@ function renderComposeNode(
     const border = strokes[0]
     const strokeToken = resolveTokenCodeSyntax(document, node, 'strokes.0.paint.color', 'compose')
     const strokeExpr = strokeToken ?? hexToComposeColor(border.paint.color, border.paint.opacity)
-    mods.push(`.border(${round(border.width * scale, 2)}.dp, ${strokeExpr}, ${shape})`)
+    const dash = strokeDashValues(border.dash, scale)
+    const weights = node.strokeWeights ?? border.sideWeights
+    const uniformWeights = !!weights && weights.some(w => w > 0) && weights.every(w => Math.abs(w - weights[0]) <= 1e-6)
+    const pathEffect = dash.values.length
+      ? `PathEffect.dashPathEffect(floatArrayOf(${dash.values.map(value => `${value}.dp.toPx()`).join(', ')}))`
+      : undefined
+    const cap = border.cap === 'round' ? 'StrokeCap.Round' : border.cap === 'square' ? 'StrokeCap.Square' : 'StrokeCap.Butt'
+    if (weights && weights.some(w => w > 0) && !uniformWeights && !weights.every(w => w === 0)) {
+      const sideWidths = weights.map(w => round(Math.max(0, w) * scale, 2)) as [number, number, number, number]
+      out.push(`// Side-specific border (top, right, bottom, left): ${sideWidths.map(value => `${value}.dp`).join(', ')}`)
+      const w = round(node.width * scale, 2)
+      const h = round(node.height * scale, 2)
+      const edges: [number, string, string][] = [
+        [sideWidths[0], 'Offset(0f, 0f)', `Offset(${w}.dp.toPx(), 0f)`],
+        [sideWidths[1], `Offset(${w}.dp.toPx(), 0f)`, `Offset(${w}.dp.toPx(), ${h}.dp.toPx())`],
+        [sideWidths[2], `Offset(0f, ${h}.dp.toPx())`, `Offset(${w}.dp.toPx(), ${h}.dp.toPx())`],
+        [sideWidths[3], 'Offset(0f, 0f)', `Offset(0f, ${h}.dp.toPx())`],
+      ]
+      const drawLines = edges
+        .filter(([width]) => width > 0)
+        .map(([width, start, end]) => `      drawLine(color = ${strokeExpr}, start = ${start}, end = ${end}, strokeWidth = ${width}.dp.toPx(), cap = ${cap}${pathEffect ? `, pathEffect = ${pathEffect}` : ''})`)
+      if (drawLines.length) mods.push(`.drawBehind {\n${drawLines.join('\n')}\n    }`)
+    } else if (pathEffect) {
+      const width = uniformWeights && weights ? weights[0] : border.width
+      mods.push(`.drawBehind {\n      drawOutline(outline = ${shape}.createOutline(size, layoutDirection, this), color = ${strokeExpr}, style = Stroke(width = ${round(width * scale, 2)}.dp.toPx(), pathEffect = ${pathEffect}))\n    }`)
+    } else {
+      const width = uniformWeights && weights ? weights[0] : border.width
+      mods.push(`.border(${round(width * scale, 2)}.dp, ${strokeExpr}, ${shape})`)
+    }
+    if (dash.invalid) out.push(`// Dashed stroke pattern could not be parsed: ${safeComment(border.dash)}`)
+    if (strokes.length > 1) {
+      out.push(`// Additional borders omitted: ${strokes.slice(1).map(s => `${round(s.width * scale, 2)}.dp ${hexToComposeColor(s.paint.color, s.paint.opacity)}`).join('; ')}`)
+    }
   }
 
   for (const fx of effects) {
@@ -1277,6 +1612,8 @@ function renderComposeNode(
   }
 
   if (node.opacity < 1) mods.push(`.alpha(${round(node.opacity, 3)}f)`)
+  const blend = composeBlendMode(node.blend)
+  if (blend) mods.push(`.graphicsLayer(blendMode = BlendMode.${blend})`)
   const transform = decomposeLayerMatrix(node.transform)
   if (Number.isFinite(transform.rotation) && Math.abs(transform.rotation) > 1e-4) {
     mods.push(`.rotate(${round(transform.rotation, 2)}f)`)
@@ -1288,8 +1625,14 @@ function renderComposeNode(
 
   if (node.kind === 'text') {
     const ts = node.textStyle
+    const textComments: string[] = []
+    const segments = resolveCodegenTextRuns(node)
+    if (fillLayers.length > 1) textComments.push(`// Text uses the top fill; ${fillLayers.length - 1} underlying fill(s) omitted`)
+    const textExpr = segments
+      ? composeAnnotatedTextExpr(document, node, segments, scale, textComments)
+      : composeTextLiteral(node.text, ts?.textCase, textComments)
     const args: string[] = [
-      `text = ${escapeStringLiteral(node.text, true)}`,
+      `text = ${textExpr}`,
       `fontSize = ${round(node.fontSize * scale, 2)}.sp`,
     ]
     if (fill) {
@@ -1298,7 +1641,7 @@ function renderComposeNode(
     }
     if (ts?.weight && ts.weight !== 400) args.push(`fontWeight = FontWeight(${Math.round(ts.weight)})`)
     if (ts?.italic) args.push('fontStyle = FontStyle.Italic')
-    const decoration = twTextDecoration(node)
+    const decoration = nodeBaseTextDecoration(node)
     if (decoration.underline || decoration.lineThrough) {
       const values = [decoration.underline ? 'TextDecoration.Underline' : '', decoration.lineThrough ? 'TextDecoration.LineThrough' : ''].filter(Boolean)
       args.push(`textDecoration = ${values.length > 1 ? `TextDecoration.combine(listOf(${values.join(', ')}))` : values[0]}`)
@@ -1308,8 +1651,12 @@ function renderComposeNode(
     if (ts?.align === 'center') args.push('textAlign = TextAlign.Center')
     else if (ts?.align === 'end') args.push('textAlign = TextAlign.End')
     else if (ts?.align === 'justify') args.push('textAlign = TextAlign.Justify')
-    if (ts?.truncation === 'ending' && ts.maxLines) args.push(`maxLines = ${ts.maxLines}`)
+    if (ts?.truncation === 'ending') {
+      args.push('overflow = TextOverflow.Ellipsis')
+      if (ts.maxLines) args.push(`maxLines = ${ts.maxLines}`)
+    }
     args.push(`modifier = ${modChain}`)
+    out.push(...textComments)
     out.push(`Text(\n  ${args.join(',\n  ')}\n)`)
   } else if (hasAutoLayout && node.layout?.mode === 'grid') {
     const layout = node.layout
