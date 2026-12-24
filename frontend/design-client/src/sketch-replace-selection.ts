@@ -137,7 +137,7 @@ export function replaceSketchSelection(editor:Editor,target:ReplaceSelection,sou
         if(n.styleRefs){delete n.styleRefs.strokes;delete n.styleRefs.effects}
         n.strokes=[]
         n.effects=[]
-        applySketchLayerStyle(n,source,style)
+        applySketchLayerStyle(n,source,style,doc)
       }
     }
   },target.ids)

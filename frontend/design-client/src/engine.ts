@@ -2823,7 +2823,7 @@ export class Editor {
                 : '此组件属性已禁用覆盖')
             }
             if (drawBrush) reconcileDrawBrush(n, drawBrush)
-            if (sketchProperties) keepSketchLayerStyleEdit(d, n, this.state.doc.nodes[id])
+            if (interfacePreference.getSnapshot().uiMode === 'sketch') keepSketchLayerStyleEdit(d, n, this.state.doc.nodes[id])
             if (interfacePreference.getSnapshot().uiMode === 'sketch')
               keepSketchTextStyleEdit(d, n, this.state.doc.nodes[id])
             if (!n.strokes.every(validStroke) || !validProfiles(n))
