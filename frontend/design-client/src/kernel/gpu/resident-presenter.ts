@@ -1426,7 +1426,13 @@ export class ResidentPresenter {
     const changedCamera = !this.drawn || this.drawn.view.zoom!==view.zoom ||
       this.drawn.view.x!==view.x || this.drawn.view.y!==view.y
     this.drawn = frame
-    this.drawnPreview = !!preview || usedZoomUnderlay || !!frame.affinePreview || !!frame.zoomSample || previewBackground
+    // Geometric coverage from upscaled history or a downsampled coverage
+    // preview is not an exact tile frame. Classify it as preview so cold
+    // command jumps and camera-backing guards cannot accept it as settled.
+    const nativeDensity = view.zoom * dpr
+    const densityReady = nativeDensity > 0 &&
+      rows.every(row => row.constant || row.item.tile.zoom >= nativeDensity)
+    this.drawnPreview = !!preview || usedZoomUnderlay || !!frame.affinePreview || !!frame.zoomSample || previewBackground || !densityReady
     this.drawnIds = available.filter(item => item.active).map(item => item.tile.gpuTile)
     this.translatedProof=undefined
     const translation=frame.backgroundTranslation,sourceProof=rows.find(row=>row.entry.background?.pixel)?.entry.background

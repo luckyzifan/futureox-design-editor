@@ -434,6 +434,27 @@ test('discrete commandCamera jump holds displayed camera across partial tile his
   f.projection.dispose()
 })
 
+test('a 731% command jump holds the displayed fit camera until exact high-zoom pixels cover', () => {
+  const f = fixture(), bounds = { x: 0, y: 0, width: 400, height: 300 }
+  const fit = { ...f.backing, view: { x: 0, y: 0, zoom: 0.5 }, width: 100, height: 80 }
+  const highView = { x: 0, y: 0, zoom: 7.31 }, live = { view: highView, width: 100, height: 80 }
+  f.projection.history.bind({})
+  const covers = vi.spyOn(f.projection.history, 'coversPage').mockReturnValue(false)
+  f.projection.update(fit, fit.view, 100, 80, true)
+  const held = f.projection.update(fit, highView, 100, 80, true, bounds, false, true)
+  expect(held).toEqual({ active: false, changed: false, view: fit.view })
+  expect(f.projection.holdingCommandJump).toBe(true)
+  // The old 0.5x history tile covering the 731% viewport is preview, so the
+  // complete fit backing stays; native-density detail replaces it.
+  expect(keepCompleteCameraBacking(fit, { ...fit, view: highView, preview: true }, true, false, live)).toBe(true)
+  expect(keepCompleteCameraBacking(fit, { ...fit, view: highView, preview: false }, true, false, live)).toBe(false)
+  covers.mockReturnValue(true)
+  const settled = f.projection.update({ ...fit, view: highView }, highView, 100, 80, true, bounds, false, true)
+  expect(settled.view).toEqual(highView)
+  expect(f.projection.holdingCommandJump).toBe(false)
+  f.projection.dispose()
+})
+
 test('continuous wheel zoom-out past 2x with cold history holds without shrinking into gaps or snapping back on intermediate frames', () => {
   const f = fixture()
   const bounds = { x: 0, y: 0, width: 2000, height: 2000 }
