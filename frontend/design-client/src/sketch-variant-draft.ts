@@ -3,7 +3,8 @@ import { uid, type DesignDocument, type DesignNode } from './model'
 import { interactivePath } from './selection-hierarchy'
 import { allParents } from './geometry'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
-import { SKETCH_INACTIVE_SPECS, SKETCH_VARIANT_PROPERTIES, toggleVariantValues, variantMembers } from './sketch-variants'
+import { SKETCH_INACTIVE_SPECS, SKETCH_VARIANT_PROPERTIES, setVariantAxisOrder, toggleVariantValues, variantAxisOrder, variantMembers } from './sketch-variants'
+import { removeVariantAxisBindingPaths } from './variant-binding-paths'
 import { utf8ByteLength } from './shared/encoding'
 
 type NamedId = { do_objectID: string; name: string; _class?: string }
@@ -259,10 +260,43 @@ export function canRemoveVariantValueInDoc(doc: DesignDocument, setId: string, a
 export function removeVariantValueInDoc(doc: DesignDocument, setId: string, axis: string, value: string) {
   if (!canRemoveVariantValueInDoc(doc, setId, axis, value)) return false
   const set = doc.nodes[setId]
-  const draft = set && readVariantDraft(doc, set)
+  if (!set) return false
+  const draft = readVariantDraft(doc, set)
   if (!draft) return false
   const properties = draft.properties.map(p => p.name === axis
     ? { ...p, values: p.values.filter(v => v.name !== value) } : p)
   writeCatalog(doc, setId, properties)
   return true
+}
+
+
+export function removeVariantAxisInDoc(doc: DesignDocument, setId: string, axis: string, sketch: boolean) {
+  const set = doc.nodes[setId]
+  if (!set?.componentSet) throw new Error('请选择组件集')
+  const members = variantMembers(doc, set)
+  const first = members.length ? doc.nodes[members[0]]?.component?.variants : undefined
+  const order = first ? variantAxisOrder(doc, set, first).filter(name => name !== axis) : []
+  if (sketch) removeVariantPropertyInDoc(doc, setId, axis)
+  for (const id of members) {
+    const comp = doc.nodes[id]?.component
+    if (!comp || !Object.hasOwn(comp.variants, axis)) continue
+    delete comp.variants[axis]
+    if (sketch) doc.nodes[id].name = order.map(key => comp.variants[key]).join('/')
+  }
+  removeVariantAxisBindingPaths(doc, axis)
+  if (!sketch) setVariantAxisOrder(doc, set, order)
+}
+
+export function reorderVariantAxisInDoc(doc: DesignDocument, setId: string, axis: string, delta: -1 | 1, sketch: boolean) {
+  const set = doc.nodes[setId]
+  if (!set?.componentSet) throw new Error('请选择组件集')
+  if (sketch) { reorderVariantPropertyInDoc(doc, setId, axis, delta); return }
+  const members = variantMembers(doc, set)
+  const first = members.length ? doc.nodes[members[0]]?.component?.variants : undefined
+  const order = first ? variantAxisOrder(doc, set, first) : []
+  const at = order.indexOf(axis), to = at + delta
+  if (at < 0 || to < 0 || to >= order.length) return
+  const [moved] = order.splice(at, 1)
+  order.splice(to, 0, moved)
+  setVariantAxisOrder(doc, set, order)
 }
