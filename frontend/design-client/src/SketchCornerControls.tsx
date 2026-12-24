@@ -89,6 +89,10 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
   const uniform = radiiAreUniform(node.radii)
   const separate = !node.autoCorners && (showCorners ?? !uniform)
   const style = node.autoCorners ? 'auto' : node.cornerStyles ? 'mixed' : node.cornerStyle ?? (node.smoothing > 0 || settings ? 'smooth' : 'rounded')
+  // Mixed corner styles can still own smooth corners (null entries are smooth
+  // once smoothing > 0, or become smooth when smoothing is raised from zero).
+  const hasSmoothSettings = style === 'smooth' ||
+    (style === 'mixed' && !!node.cornerStyles?.some(corner => corner === null))
   const canChangePoint = separate && (node.kind === 'rectangle' || node.kind === 'frame') && !node.network && !node.vectorGeometry
   const activeMenu = canChangePoint && menu?.source === node ? menu : undefined
   const cornerMenuHint = en ? 'Right-click to change this corner style' : '右键更改此角的样式'
@@ -111,7 +115,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
     }}>
       <div className="sketch-corner-heading">
         <h4>{en ? 'Corners' : '角'}</h4>
-        <button type="button" disabled={style !== 'smooth'} title={settingsLabel} aria-label={settingsLabel}
+        <button type="button" disabled={!hasSmoothSettings} title={settingsLabel} aria-label={settingsLabel}
           aria-expanded={settings} onClick={() => setSettings(!settings)}><Settings size={14} /></button>
         <button type="button" title={maxLabel} aria-label={maxLabel} aria-pressed={max}
           onPointerDown={event => event.preventDefault()}
@@ -207,7 +211,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
           </button>
         })}
       </ActionContextMenu>}
-      {settings && style === 'smooth' && <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
+      {settings && hasSmoothSettings && <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
         unit="percent" label={tr('圆角平滑 %')} caption="%" min={0} max={100}
         sliderLabel={en ? 'Smoothing' : '平滑度'} sliderResetValue={0} value={node.smoothing * 100}
         onChange={v => update(target => { target.smoothing = v / 100 }, '圆角平滑 %')} />}

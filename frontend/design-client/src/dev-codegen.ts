@@ -262,6 +262,25 @@ function uniformRadius(radii: [number, number, number, number]): boolean {
   return radii.every(r => Math.abs(r - radii[0]) <= 1e-6)
 }
 
+/** CSS clamps radii to half the shorter side, while 1e7 is the document's
+ * no-limit sentinel. Resolve both before emitting web/Tailwind corner values. */
+function webCornerRadii(node: DesignNode, radii: [number, number, number, number]): [number, number, number, number] {
+  const limit = Math.min(Math.max(0, node.width), Math.max(0, node.height)) / 2
+  return radii.map(radius => {
+    const value = Number.isFinite(radius) ? Math.max(0, radius) : 0
+    if (limit > 0) return Math.min(value, limit)
+    return value >= 1e7 ? 0 : value
+  }) as [number, number, number, number]
+}
+
+function tailwindCornerShapeClass(node: DesignNode): string | undefined {
+  const cornerShapes = { rounded: 'round', angled: 'bevel', 'inside-square': 'notch', 'inside-arc': 'scoop' } as const
+  const shapes = (node.cornerStyles ?? [node.cornerStyle]).map(style => style ? cornerShapes[style] : 'round')
+  if (!shapes.some(shape => shape !== 'round')) return undefined
+  const values = shapes.every(shape => shape === shapes[0]) ? [shapes[0]] : shapes
+  return `[corner-shape:${values.join('_')}]`
+}
+
 function visibleChildNodes(document: DesignDocument, node: DesignNode): DesignNode[] {
   if (node.booleanOperation) return []
   return (node.children ?? []).flatMap(id => {
@@ -746,7 +765,7 @@ function renderTailwindNode(
   }
 
   // Corner radii (ellipse, uniform, or individual corners)
-  const radii = effectiveRadii(node)
+  const radii = webCornerRadii(node, effectiveRadii(node))
   if (node.kind === 'ellipse') {
     classes.push('rounded-full')
   } else if (radii.some(r => r > 0)) {
@@ -768,6 +787,8 @@ function renderTailwindNode(
       if (radii[2] > 0) classes.push(`rounded-br-[${fmt(radii[2])}]`)
       if (radii[3] > 0) classes.push(`rounded-bl-[${fmt(radii[3])}]`)
     }
+    const cornerShape = tailwindCornerShapeClass(node)
+    if (cornerShape) classes.push(cornerShape)
   }
 
   // Effects: shadows, inner shadows, blurs, backdrop-blur, liquid glass

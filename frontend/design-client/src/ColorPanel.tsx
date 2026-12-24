@@ -11,6 +11,7 @@ import {
   colorSpaces,
   defaultColorSettings,
   validColor,
+  withDocumentSpace,
   type ColorOutput,
   type ColorSpace,
 } from './color'
@@ -85,8 +86,7 @@ export function ColorPanel({
         if ((current === 'srgb' || current === 'display-p3') && (next === 'srgb' || next === 'display-p3')) {
           rewriteDocumentColorsForSpace(d, current as PickerSpace, next, mode === 'convert' ? 'convert' : 'assign')
         }
-        d.colorManagement = { ...(d.colorManagement || defaultColorSettings()), documentSpace: next }
-        if (next !== 'display-p3') delete d.colorManagement.compositingSpace
+        d.colorManagement = withDocumentSpace(d.colorManagement, next)
         d.schemaVersion = Math.max(d.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
       })
       if (result.status === 'rejected') { setError(result.message); return }
@@ -111,7 +111,11 @@ export function ColorPanel({
       setBusy(true)
       const { exportImage } = await import('./export')
       if (!request.isCurrent()) return
-      const out: ColorOutput = { space: 'srgb', toneMap: sdrToneMap, bitDepth: 8 }
+      const out: ColorOutput = {
+        space: settings?.compositingSpace === 'display-p3' ? 'display-p3' : 'srgb',
+        toneMap: sdrToneMap,
+        bitDepth: 8,
+      }
       const asset = await exportImage(request.document, request.page, 'png', 1, out, request.signal)
       if (!exports.publish(request, asset)) return
       onClose()
