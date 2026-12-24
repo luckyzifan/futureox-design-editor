@@ -107,7 +107,11 @@ pub struct Variable {
     pub kind: String,
     pub values: BTreeMap<String, Value>,
     /// Figma `hiddenFromPublishing`: private local variable excluded from published libraries.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(
+        default,
+        rename = "hiddenFromPublishing",
+        skip_serializing_if = "is_false"
+    )]
     pub hidden_from_publishing: bool,
     /// Figma variable scopes. Absent means every field of this kind.
     /// An empty list is hidden from pickers; existing bindings still resolve.
@@ -127,7 +131,11 @@ pub struct Variable {
 #[serde(deny_unknown_fields)]
 pub struct SharedStyle {
     /// Figma `hiddenFromPublishing`: private local style excluded from published libraries.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(
+        default,
+        rename = "hiddenFromPublishing",
+        skip_serializing_if = "is_false"
+    )]
     pub hidden_from_publishing: bool,
     /// Native Sketch paint styles may include the receiving layer's corners.
     /// Disabled styles retain their values but leave the layer geometry alone.

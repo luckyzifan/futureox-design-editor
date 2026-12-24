@@ -710,6 +710,22 @@ export function CanvasPrototypeInteractionPopover({
                 const firstEntry = Object.entries(system?.collections ?? {})[0]
                 if (!firstEntry) return
                 clearActionFields()
+                delete targetAction.overlayPosition
+                delete targetAction.transitionStyle
+                delete targetAction.durationMs
+                delete targetAction.easingCurve
+                delete targetAction.springPreset
+                delete targetAction.springParams
+                delete targetAction.transitionShouldSmartAnimate
+                delete targetAction.transitionOverridesEnabled
+                delete targetAction.transitionPreserveScroll
+                delete targetAction.transitionResetScrollPosition
+                delete targetAction.transitionResetInteractiveComponents
+                delete targetAction.transitionResetVideoPosition
+                delete targetAction.transitionDurationVar
+                delete targetAction.transitionEasingVar
+                delete targetAction.url
+                delete targetAction.openInNewTab
                 targetAction.kind = 'set-variable'
                 targetAction.targetVariableSetId = firstEntry[0]
                 targetAction.targetVariableModeId = firstEntry[1]?.modes[0]

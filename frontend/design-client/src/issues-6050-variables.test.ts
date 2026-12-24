@@ -175,7 +175,7 @@ describe('#6050 hiddenFromPublishing end-to-end', () => {
     const posted: unknown[] = []
     const run = await openPlugin(editor, bundle(`
       ;(async function () {
-        const collection = figma.createVariableCollection('Tokens')
+        const collection = figma.variables.createVariableCollection('Tokens')
         const brand = figma.variables.createVariable('Brand', collection, 'COLOR')
         const style = figma.createPaintStyle()
         style.name = 'Brand/Base'

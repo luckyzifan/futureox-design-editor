@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
-import { blank, node, type DesignDocument } from './model'
+import { blank, node, paint, type DesignDocument } from './model'
 import { emptySystem } from './design-system'
 import { validatePrototype } from './automation/interactions'
 import { hasSchemaExtras, initialPrototype, prototypeEvent } from './prototype'
@@ -15,14 +15,15 @@ import { export_fig_json } from './generated/design-kernel/design_kernel'
 import { decodeFig, importFig } from './import-fig'
 
 let dom: ReturnType<typeof installDom>
-let root: Root | undefined
+const roots: Root[] = []
 const editors: Editor[] = []
 
 function mount(render: () => React.ReactNode) {
   const host = document.createElement('div')
   document.body.append(host)
-  root = createRoot(host)
-  const cycle = () => act(async () => { root!.render(render()) })
+  const root = createRoot(host)
+  roots.push(root)
+  const cycle = () => act(async () => { root.render(render()) })
   return { host, cycle }
 }
 
@@ -33,10 +34,12 @@ function editorFor(doc: DesignDocument) {
 }
 
 function inputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
-  const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+  input.focus()
+  const proto = input instanceof HTMLTextAreaElement ? dom.window.HTMLTextAreaElement.prototype : dom.window.HTMLInputElement.prototype
   Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(input, value)
   input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
   input.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  input.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'Unidentified', bubbles: true }))
 }
 
 async function commitNumber(input: HTMLInputElement, value: string) {
@@ -63,14 +66,15 @@ beforeEach(() => {
     'KeyboardEvent', 'CompositionEvent', 'PointerEvent', 'FocusEvent', 'localStorage',
   ], '<!doctype html><html><body></body></html>', 'https://design.invalid/')
   installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {} })
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'attachEvent', { configurable: true, value: () => {} })
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'detachEvent', { configurable: true, value: () => {} })
   interfacePreference.reset()
   interfacePreference.set({ locale: 'en', uiMode: 'figma' })
   document.body.innerHTML = ''
 })
 
 afterEach(async () => {
-  if (root) await act(async () => root!.unmount())
-  root = undefined
+  for (const root of roots.splice(0)) await act(async () => root.unmount())
   for (const editor of editors.splice(0)) editor.dispose()
   interfacePreference.reset()
   dom.window.close()
@@ -85,7 +89,12 @@ function prototypeDoc() {
   const b = node('frame', 240, 0, 200, 200); b.name = 'Screen B'
   const button = node('rectangle', 20, 20, 80, 40); button.name = 'Go'
   const video = node('rectangle', 10, 10, 60, 40); video.name = 'Clip'
-  video.fills = [{ id: 'video-fill', kind: 'solid', color: '#000000', opacity: 1, visible: true, angle: 0, stops: [], fit: 'cover', blend: 'normal', video: 'blob:clip', videoSettings: { autoplay: true, loop: true, muted: true } }]
+  video.fills = [{
+    ...paint('#000000'), kind: 'image',
+    image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    video: 'data:video/webm;base64,GkXfowKChHdlYm0A',
+    videoSettings: { autoplay: true, loop: true, muted: true },
+  }]
   a.children = [button.id]
   b.children = [video.id]
   doc.nodes = { [a.id]: a, [b.id]: b, [button.id]: button, [video.id]: video }
@@ -168,9 +177,9 @@ test('DesignTools initializes a default action on Add interaction and edits scro
   await cycle()
   const offsetX = document.querySelector<HTMLInputElement>('[data-testid="prototype-scroll-offset-x"]')!
   const offsetY = document.querySelector<HTMLInputElement>('[data-testid="prototype-scroll-offset-y"]')!
-  await act(async () => { inputValue(offsetX, '14'); offsetX.dispatchEvent(new dom.window.Event('change', { bubbles: true })) })
-  await act(async () => { inputValue(offsetY, '-6'); offsetY.dispatchEvent(new dom.window.Event('change', { bubbles: true })) })
-  expect(editor.state.doc.prototype!.interactions[button.id][0].actions[0].scrollOffset).toEqual({ x: 14, y: -6 })
+  await act(async () => { inputValue(offsetX, '14') })
+  await act(async () => { inputValue(offsetY, '-6') })
+  expect(editor.state.doc.prototype!.interactions[button.id][0].actions[0].scrollOffset, editor.state.message).toEqual({ x: 14, y: -6 })
   const resetVideo = document.querySelector<HTMLInputElement>('input[aria-label="重置视频状态"]')!
   await act(async () => { resetVideo.click() })
   expect(editor.state.doc.prototype!.interactions[button.id][0].actions[0].transitionResetVideoPosition).toBe(true)
@@ -188,7 +197,7 @@ test('DesignTools initializes a default action on Add interaction and edits scro
     <DesignTools editor={singleEditor} initialTab="prototype" embedded onClose={() => {}} />
   </PendingEditContext.Provider>)
   await cycleSingle()
-  const addButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('添加交互'))!
+  const addButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => /Add interaction|添加交互/.test(button.textContent ?? ''))!
   await act(async () => addButton.click())
   expect(singleEditor.state.doc.prototype!.interactions[frame.id][0]).toEqual({
     trigger: 'click',
@@ -237,7 +246,7 @@ test('canvas interaction popover supports set-variable-mode, custom easing, beha
   expect(action0().springParams?.mass).toBe(2)
 
   await chooseAppSelect('Action', 'set-variable-mode')
-  expect(action0().kind).toBe('set-variable')
+  expect(action0().kind, editor.state.message).toBe('set-variable')
   expect(action0().targetVariableSetId).toBe('theme')
   expect(action0().targetVariableModeId).toBe('Light')
   expect(host.querySelector('button[aria-label="Variable mode"]')).not.toBeNull()
@@ -257,7 +266,9 @@ test('canvas interaction popover supports set-variable-mode, custom easing, beha
 })
 
 test('#6049 prototype scroll offset and reset video round-trip through .fig export and import', () => {
-  const { doc } = prototypeDoc()
+  const { doc, video } = prototypeDoc()
+  // FIG export intentionally refuses local video paints; this test covers prototype action metadata only.
+  video.fills = [paint('#000000')]
   const bytes = export_fig_json(JSON.stringify(doc))
   const raw = decodeFig(bytes).data.nodeChanges as Array<Record<string, any>>
   const rawActions = raw
