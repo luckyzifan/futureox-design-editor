@@ -72,9 +72,8 @@ describe('Sketch plugin compatibility fixes (#2168)', () => {
     for (const ed of editors.splice(0)) ed.dispose()
   })
 
-  it.each(['root', 'ui'])('rejects legacy synchronous prompts consistently from %s without writing', async namespace => {
+  it.each(['root', 'ui'])('routes legacy synchronous prompts through the host prompt bridge from %s (#5787)', async namespace => {
     const editor = makeEditor()
-    const before = encodeDocumentBinary(editor.authoredDocument)
     let prompts = 0
     const source = sketchBundle(`
       function onRun() {
@@ -85,16 +84,34 @@ describe('Sketch plugin compatibility fixes (#2168)', () => {
           frame: { x: 0, y: 0, width: 10, height: 10 } })
       }
     `)
-    await expect(openPlugin(editor, source, { onPromptInput: () => {
+    // The synchronous entry suspends, asks through the host-owned prompt, and the
+    // replayed run uses the user answer — never a silent default substitution.
+    const run = await openPlugin(editor, source, { onPromptInput: () => {
       prompts++
-      return { cancelled: false, value: 'never applied' }
-    } })).rejects.toMatchObject({
+      return { cancelled: false, value: 'User Answered Input' }
+    } })
+    expect(prompts).toBe(1)
+    expect(Object.values(editor.state.doc.nodes).map(n => n.name)).toContain('User Answered Input')
+    run.close()
+  })
+
+  it('fails closed on legacy synchronous prompts without a prompt handler without writing (#4671/#5787)', async () => {
+    const editor = makeEditor()
+    const before = encodeDocumentBinary(editor.authoredDocument)
+    const source = sketchBundle(`
+      function onRun() {
+        const shortcut = require('sketch/ui')
+        const input = shortcut.getStringFromUser('Explicit input', 'do not apply this default')
+        const sketch = require('sketch')
+        new sketch.ShapePath({ parent: sketch.getSelectedDocument().selectedPage, name: input,
+          frame: { x: 0, y: 0, width: 10, height: 10 } })
+      }
+    `)
+    await expect(openPlugin(editor, source)).rejects.toMatchObject({
       code: 'unsupported_api',
       message: expect.stringContaining('use UI.getInputFromUser'),
     })
-    expect(prompts).toBe(0)
     expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
-    expect(editor.canUndo).toBe(false)
   })
 
   it('UI.getInputFromUser receives host prompt input, handles cancellation, and fails closed without prompt handler', async () => {
