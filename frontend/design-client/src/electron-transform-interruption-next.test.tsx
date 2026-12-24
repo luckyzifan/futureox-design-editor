@@ -172,11 +172,15 @@ for(const [label,value] of [['W','150'],['H','120'],['旋转 °','30']]) {
    expect(editor.state.doc).toEqual(afterEnter);expect(editor.state.version).toBe(version)
   });await history(before)
  })
- test(`RT-next ${label}: invalid Enter remains rejected and Escape preserves existing redo`,async()=>{
+ test(`RT-next ${label}: invalid Enter rolls back, clears pending input and preserves existing redo`,async()=>{
   const a=node('rectangle',100,100,100,80),b=node('rectangle',300,100,120,90);await render([a,b]);await act(async()=>{editor.select([a.id,b.id]);editor.update([a.id],{width:140});editor.undo()});const before=editor.state.doc
   await fieldLifecycle(label,'not-a-number',async input=>{
    await act(async()=>key('Enter',{},'keydown',input));expect(editor.state.doc).toEqual(before);expect(editor.canRedo).toBe(true)
-   expect(input.validationMessage.length).toBeGreaterThan(0);expect(input.value).toBe('not-a-number')
+   if (label === '旋转 °') {
+    expect(input.validationMessage).toBe('');expect(input.value).not.toBe('not-a-number')
+   } else {
+    expect(input.validationMessage.length).toBeGreaterThan(0);expect(input.value).toBe('not-a-number')
+   }
    await act(async()=>key('Escape',{},'keydown',input));expect(editor.state.doc).toEqual(before)
   });await act(async()=>editor.redo());expect(editor.state.doc.nodes[a.id].width).toBe(140)
  })

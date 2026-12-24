@@ -87,6 +87,7 @@ import { duplicateGraph, liftGeneratedCopyRoots, numberFigmaSiblingCopies, type 
 import { copySketchNodeMetadata, readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { appendDocument } from './append-document'
 import { commitPendingEdits } from './pending-edits'
+import { pruneEmptyGroups } from './empty-group-cleanup'
 import { cloneValue, produceDraft } from './draft'
 import { rebasePausedSmartLayouts } from './sketch-smart-layout-baseline'
 import { keepSketchLayerStyleEdit } from './sketch-layer-style'
@@ -2872,10 +2873,8 @@ export class Editor {
           }
           del(id)
         }
-        for (const { list, drop } of byParent.values()) {
-          const kept = list.filter((id) => !drop.has(id))
-          list.splice(0, list.length, ...kept)
-        }
+        for (const { list, drop } of byParent.values()) list.splice(0, list.length, ...list.filter((id) => !drop.has(id)))
+        pruneEmptyGroups(d, parents, byParent.keys())
       },
       selection,
     )
@@ -3748,6 +3747,7 @@ export class Editor {
       const list = next.nodes[parent]?.children || next.pages.find(p => p.id === parent)!.children
       const at = before ? list.indexOf(before) : -1
       list.splice(at < 0 ? list.length : at, 0, ...roots)
+      pruneEmptyGroups(next, parents, roots.map(id => parents.get(id)))
       const targetNode = next.nodes[parent]
       const targetAutoLayout = !!targetNode?.layout && targetNode.layout.mode !== 'none'
       for (const id of roots) {
