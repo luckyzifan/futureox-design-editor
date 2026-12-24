@@ -276,6 +276,18 @@ describe('Tailwind CSS v4 HTML handoff export', () => {
     expect(result.classesByNode[faded.id]).not.toContain('rgba(0,0,0,0)_0%')
   })
 
+  test('keeps negative wrapped-flex line gaps as overlapping space utilities (#5911)', () => {
+    const doc = blank('Tailwind negative line gap')
+    const wrapped = node('frame', 0, 0, 200, 60)
+    wrapped.layout = { ...defaultLayout(), mode: 'horizontal', wrap: true, gap: 12, lineGap: -4, padding: [0, 0, 0, 0] }
+    doc.nodes = { [wrapped.id]: wrapped }
+    doc.pages[0].children = [wrapped.id]
+    const result = exportDesignTailwindHtml(doc)
+    expect(result.classesByNode[wrapped.id]).toContain('gap-x-3')
+    expect(result.classesByNode[wrapped.id]).toContain('-space-y-[4px]')
+    expect(result.classesByNode[wrapped.id]).not.toContain('gap-y-0')
+  })
+
   test('preserves Display-P3, gradient interpolation/radial transform, clamps radii, and renders vectors once (#5908/#5910)', () => {
     const doc = blank('Tailwind fidelity')
     const p3 = node('rectangle', 0, 0, 100, 40)

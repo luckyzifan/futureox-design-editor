@@ -465,4 +465,96 @@ describe('deep multi-platform recursive Dev Mode codegen', () => {
     expect(compose).toContain('.rotate(90f)')
     expect(compose).toContain('.scale(scaleX = -1f, scaleY = 1f)')
   })
+
+  test('#5911 React-Tailwind fixes grid/flex gaps, grid alignment, transform origin, text shadows, slices, strokes, and blend modes', () => {
+    const tailwind = (doc: DesignDocument, nodeIds: string[]) =>
+      generateDevCode(doc, { pageId: doc.pages[0].id, nodeIds, platform: 'tailwind', unit: 'px' })
+
+    // Grid gaps must clamp only the negative axis; lineGap=0 stays explicit.
+    const gapDoc = blank('Grid/flex gaps')
+    const gridZero = node('frame', 0, 0, 200, 100)
+    gridZero.layout = { ...defaultLayout(), mode: 'grid', columns: 2, gap: 10, lineGap: 0, padding: [0, 0, 0, 0] }
+    const gridNegative = node('frame', 0, 120, 200, 100)
+    gridNegative.layout = { ...defaultLayout(), mode: 'grid', columns: 2, gap: 10, lineGap: -12, padding: [0, 0, 0, 0] }
+    const wrapH = node('frame', 0, 240, 200, 60)
+    wrapH.layout = { ...defaultLayout(), mode: 'horizontal', wrap: true, gap: 12, lineGap: 0, padding: [0, 0, 0, 0] }
+    const wrapV = node('frame', 0, 320, 200, 60)
+    wrapV.layout = { ...defaultLayout(), mode: 'vertical', wrap: true, gap: 10, lineGap: 0, padding: [0, 0, 0, 0] }
+    gapDoc.nodes = { [gridZero.id]: gridZero, [gridNegative.id]: gridNegative, [wrapH.id]: wrapH, [wrapV.id]: wrapV }
+    gapDoc.pages[0].children = [gridZero.id, gridNegative.id, wrapH.id, wrapV.id]
+    const gapOut = tailwind(gapDoc, [gridZero.id, gridNegative.id, wrapH.id, wrapV.id])
+    expect(gapOut).toContain('gap-x-2.5 gap-y-0')
+    expect(gapOut).not.toContain('gap-y-[-12px]')
+    expect(gapOut).toContain('gap-x-3 gap-y-0')
+    expect(gapOut).toContain('gap-y-2.5 gap-x-0')
+    expect(gapOut).not.toContain('gap-2.5')
+
+    // Grid alignment + item justify-self/align-self.
+    const gridDoc = blank('Grid alignment')
+    const grid = node('frame', 0, 0, 200, 100)
+    grid.layout = { ...defaultLayout(), mode: 'grid', columns: 2, gap: 8, lineGap: 8, padding: [0, 0, 0, 0], justify: 'center', align: 'end' }
+    const cell = node('rectangle', 0, 0, 80, 40)
+    cell.sizing = { ...defaultSizing(), justifySelf: 'end', alignSelf: 'center' }
+    grid.children = [cell.id]
+    gridDoc.nodes = { [grid.id]: grid, [cell.id]: cell }
+    gridDoc.pages[0].children = [grid.id]
+    const gridOut = tailwind(gridDoc, [grid.id])
+    expect(gridOut).toContain('grid-cols-2')
+    expect(gridOut).toContain('gap-2')
+    expect(gridOut).toContain('justify-center')
+    expect(gridOut).toContain('items-end')
+    expect(gridOut).toContain('justify-self-end')
+    expect(gridOut).toContain('self-center')
+
+    // Transform origin, text-shadow vs box-shadow, unsupported blends, slices, and strokes.
+    const fxDoc = blank('Effects and strokes')
+    const rotated = node('rectangle', 0, 0, 40, 20)
+    rotated.transform = [0, 1, -1, 0, 0, 0]
+    const heading = node('text', 0, 30, 160, 30)
+    heading.text = 'Shadow'
+    heading.fontSize = 16
+    heading.fills = [paint('#000000')]
+    heading.effects = [
+      { id: 'ts', kind: 'shadow', visible: true, x: 1, y: 2, radius: 3, spread: 4, color: '#000000', opacity: 0.5, amount: 0 },
+      { id: 'ti', kind: 'inner-shadow', visible: true, x: 0, y: 1, radius: 2, spread: 0, color: '#ffffff', opacity: 0.25, amount: 0 },
+    ]
+    heading.strokes = [stroke('#ff0000', 2)]
+    const single = node('rectangle', 0, 70, 80, 40)
+    single.fills = []
+    single.strokes = [{ ...stroke('#123456', 0), sideWeights: [2, 0, 0, 0] }]
+    const blends = ['linear-burn', 'linear-dodge', 'plus-darker', 'plus-lighter', 'multiply'] as const
+    const blendNodes = blends.map((blend, index) => {
+      const item = node('rectangle', 0, 120 + index * 30, 40, 20)
+      item.blend = blend
+      return item
+    })
+    const slice = node('slice', 0, 0, 100, 100)
+    slice.name = 'SLICE_MARKER'
+    const sliceChild = node('text', 0, 0, 80, 20)
+    sliceChild.text = 'SLICE_TEXT_MARKER'
+    slice.children = [sliceChild.id]
+    fxDoc.nodes = {
+      [rotated.id]: rotated, [heading.id]: heading, [single.id]: single, [slice.id]: slice, [sliceChild.id]: sliceChild,
+      ...Object.fromEntries(blendNodes.map(item => [item.id, item])),
+    }
+    fxDoc.pages[0].children = [rotated.id, heading.id, single.id, slice.id, ...blendNodes.map(item => item.id)]
+    const fxOut = tailwind(fxDoc, [rotated.id, heading.id, single.id, slice.id, ...blendNodes.map(item => item.id)])
+    expect(fxOut).toContain('origin-top-left rotate-[90deg]')
+    expect(fxOut).toContain('[text-shadow:1px_2px_3px_rgba(0,0,0,0.5)]')
+    expect(fxOut).not.toContain('shadow-[')
+    expect(fxOut).not.toContain('inset_')
+    expect(fxOut).toContain('[-webkit-text-stroke:2px_#ff0000]')
+    expect(fxOut).not.toContain('border-[2px]')
+    expect(fxOut).not.toContain('border-[#ff0000]')
+    expect(fxOut).toContain('border-t-[2px]')
+    expect(fxOut).toContain('border-[#123456]')
+    expect(fxOut).not.toContain('border-[0px]')
+    expect(fxOut).toContain('mix-blend-plus-lighter')
+    expect(fxOut).toContain('mix-blend-multiply')
+    expect(fxOut).not.toContain('mix-blend-linear-burn')
+    expect(fxOut).not.toContain('mix-blend-linear-dodge')
+    expect(fxOut).not.toContain('mix-blend-plus-darker')
+    expect(fxOut).not.toContain('SLICE_TEXT_MARKER')
+    expect(tailwind(fxDoc, [slice.id])).toBe('')
+  })
 })
