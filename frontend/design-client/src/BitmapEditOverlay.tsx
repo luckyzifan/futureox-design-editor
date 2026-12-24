@@ -20,6 +20,7 @@ import { useInterfacePreferences } from './interface-preference'
 import { ColorSwatchPicker } from './ColorInput'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { DesignNode } from './model'
+import { useBodyOverlayPresence } from './workspace-body-state'
 
 export type BitmapEditTool = 'marquee' | 'magic-wand'
 
@@ -39,6 +40,7 @@ export function BitmapEditOverlay({
   onClose?: () => void
 }) {
   const { locale } = useInterfacePreferences()
+  useBodyOverlayPresence('bitmapEditOpen')
   const tx = (zh: string, en: string) => (locale === 'en' ? en : zh)
 
   const [buffer, setBuffer] = useState<PixelBuffer | null>(initialBuffer ?? null)

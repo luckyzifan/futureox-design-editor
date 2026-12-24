@@ -1,6 +1,5 @@
 import type { DesignDocument } from '../model'
-import { repeatAfterLocalTransform } from '../repeat-transforms'
-import type { ChildListPlan, TransformPatch } from './structure-plan'
+import { repeatAfterLocalTransform, type ChildListPlan, type TransformPatch } from './structure-plan'
 
 /** Apply only to an adapter-owned isolated draft. This is not a public write API
  * and deliberately does not publish state, validate authority or commit history. */

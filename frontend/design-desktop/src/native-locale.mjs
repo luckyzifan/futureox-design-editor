@@ -231,6 +231,8 @@ const menuLabels = {
   'Pack Horizontal': '水平紧贴排列', 'Pack Vertical': '垂直紧贴排列',
   'Distribute Left': '按左边缘分布', 'Distribute Horizontal Centers': '按水平中心分布', 'Distribute Right': '按右边缘分布',
   'Distribute Top': '按顶边缘分布', 'Distribute Vertical Centers': '按垂直中心分布', 'Distribute Bottom': '按底边缘分布',
+  'Create Component Set': '创建组件集', 'Go to Main Component': '转到主组件', 'Reset All Changes': '重置所有更改', 'Rasterize Selection': '光栅化所选内容',
+  'Kern: Use Default': '字距：使用默认', 'List Type: None': '列表类型：无',
   'Create Link': '创建链接', 'Bulleted List': '项目符号列表', 'Numbered List': '编号列表',
   'Text Align Justified': '文本两端对齐', 'Text Align Top': '文本顶部对齐', 'Text Align Middle': '文本垂直居中', 'Text Align Bottom': '文本底部对齐',
   'Case': '大小写', 'Original': '原始大小写',

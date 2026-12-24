@@ -15,6 +15,7 @@ import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBu
 import { desktopBridge } from './desktop'
 import { pickedFilesToFiles } from './host-picked-files'
 import { menuPlacementScale } from './menu-placement-scale'
+import { useBodyOverlayPresence } from './workspace-body-state'
 import type { Editor } from './engine'
 import {
   activeDigestSourceFontKey,
@@ -414,6 +415,7 @@ export function FigmaFontPicker({
   })
 
   const [open, setOpen] = useState(false)
+  useBodyOverlayPresence('figmaFontPopoverOpen', open)
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState<FontFilterTab>('all')
   const [busy, setBusy] = useState(false)

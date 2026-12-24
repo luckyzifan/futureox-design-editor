@@ -9,7 +9,7 @@ import { act } from 'react'
 import type { ReactNode } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { useBodyWorkspaceState } from './workspace-body-state'
+import { useBodyOverlayPresence, useBodyWorkspaceState } from './workspace-body-state'
 
 let dom: { window: { close: () => void } }, root: Root, mount: HTMLElement
 beforeEach(async () => {
@@ -66,6 +66,27 @@ test('the ordinary editor regains body state when the large-document editor exit
   expect(body().dataset.uiMode).toBe('figma')
   expect(body().dataset.windowControls).toBe('inset')
   expect(body().dataset.colorPicking).toBe('false')
+})
+
+test('body-portaled overlay presence mirrors refcounted body attributes and clears them', async () => {
+  function Overlay({ id, active = true }: { id: string; active?: boolean }) {
+    useBodyOverlayPresence(id, active)
+    return null
+  }
+  function Host({ second, active = true }: { second: boolean; active?: boolean }) {
+    return <><Overlay id="colorPopoverOpen" active={active} />{second && <Overlay id="colorPopoverOpen" active={active} />}</>
+  }
+  await render(<Host second={false} />)
+  expect(body().dataset.colorPopoverOpen).toBe('true')
+  await render(<Host second />)
+  await render(<Host second={false} />)
+  expect(body().dataset.colorPopoverOpen).toBe('true')
+  await render(<Host second={false} active={false} />)
+  expect(body().hasAttribute('data-color-popover-open')).toBe(false)
+  await render(<Host second={false} />)
+  expect(body().dataset.colorPopoverOpen).toBe('true')
+  await act(async () => root.unmount())
+  expect(body().hasAttribute('data-color-popover-open')).toBe(false)
 })
 
 const srcDir = fileURLToPath(new URL('.', import.meta.url))

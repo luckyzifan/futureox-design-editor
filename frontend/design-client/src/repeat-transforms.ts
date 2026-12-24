@@ -107,58 +107,7 @@ export function expandRepeats(d:DesignDocument):DesignDocument {
  recentScenes.push(d);while(recentScenes.length>2)cache.delete(recentScenes.shift()!)
  return result
 }
-const clampRepeatCoord = (v: number) => Math.max(-1e7, Math.min(1e7, v))
-
-/** Keep a radial/rotated repeat array traveling rigidly with its source node when translated in parent coordinates (#5024). */
-export function translateRepeatPivot(repeat: RepeatTransform, dx: number, dy: number): RepeatTransform {
-  if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return repeat
-  return {
-    ...repeat,
-    pivot: {
-      x: clampRepeatCoord(repeat.pivot.x + dx),
-      y: clampRepeatCoord(repeat.pivot.y + dy),
-    },
-  }
-}
-
-/** Map a repeat's parent-space pivot through an affine matrix (used when reparenting or transforming a source layer). */
-export function transformRepeatPivot(repeat: RepeatTransform, matrix: Matrix): RepeatTransform {
-  const px = matrix[0] * repeat.pivot.x + matrix[2] * repeat.pivot.y + matrix[4]
-  const py = matrix[1] * repeat.pivot.x + matrix[3] * repeat.pivot.y + matrix[5]
-  if (!Number.isFinite(px) || !Number.isFinite(py)) return repeat
-  return {
-    ...repeat,
-    pivot: {
-      x: clampRepeatCoord(px),
-      y: clampRepeatCoord(py),
-    },
-  }
-}
-
-/** Update a node's repeat pivot when its parent-local transform changes from `before` to `after`. */
-export function repeatAfterLocalTransform(before: Matrix, after: Matrix, repeat: RepeatTransform): RepeatTransform {
-  if (
-    Math.abs(before[0] - after[0]) <= 1e-12 &&
-    Math.abs(before[1] - after[1]) <= 1e-12 &&
-    Math.abs(before[2] - after[2]) <= 1e-12 &&
-    Math.abs(before[3] - after[3]) <= 1e-12
-  ) {
-    return translateRepeatPivot(repeat, after[4] - before[4], after[5] - before[5])
-  }
-  const det = before[0] * before[3] - before[1] * before[2]
-  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) {
-    return translateRepeatPivot(repeat, after[4] - before[4], after[5] - before[5])
-  }
-  const invBefore: Matrix = [
-    before[3] / det,
-    -before[1] / det,
-    -before[2] / det,
-    before[0] / det,
-    (before[2] * before[5] - before[3] * before[4]) / det,
-    (before[1] * before[4] - before[0] * before[5]) / det,
-  ]
-  return transformRepeatPivot(repeat, mul(after, invBefore))
-}
+export { repeatAfterLocalTransform, transformRepeatPivot, translateRepeatPivot } from './commands/structure-plan'
 
 export function defaultRepeat(n:DesignNode):RepeatTransform {return {count:3,translation:{x:n.width+16,y:0},pivot:{x:n.transform[4],y:n.transform[5]},rotation:0,scale:{x:1,y:1}}}
 

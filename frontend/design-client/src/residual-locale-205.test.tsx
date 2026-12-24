@@ -430,10 +430,13 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
       const addEffect = document.querySelector<HTMLButtonElement>('button.figma-effects-add-trigger[aria-label="Add effect"]')!
       expect(addEffect).not.toBeNull()
       await act(async () => addEffect.click())
-      expect(document.querySelector('.figma-effects-menu [data-effect-kind="gaussian-blur"]')?.textContent).toBe('Gaussian blur')
-      expect(document.querySelector('.figma-effects-menu [data-effect-kind="motion-blur"]')?.textContent).toBe('Motion blur')
-      expect(document.querySelector('.figma-effects-menu [data-effect-kind="zoom-blur"]')?.textContent).toBe('Zoom blur')
-      expect(document.querySelector('.figma-effects-menu [data-effect-kind="color-controls"]')?.textContent).toBe('Color adjustments')
+      expect(document.querySelector('.figma-effects-menu [data-effect-kind="shadow"]')?.textContent).toBe('Drop shadow')
+      expect(document.querySelector('.figma-effects-menu [data-effect-kind="inner-shadow"]')?.textContent).toBe('Inner shadow')
+      expect(document.querySelector('.figma-effects-menu [data-effect-kind="blur"]')?.textContent).toBe('Layer blur')
+      expect(document.querySelector('.figma-effects-menu [data-effect-kind="background-blur"]')?.textContent).toBe('Background blur')
+      expect(document.querySelector('.figma-effects-menu [data-effect-kind="glass"]')?.textContent).toBe('Glass')
+      expect(document.querySelector('.figma-effects-menu [data-effect-kind="noise"]')?.textContent).toBe('Noise')
+      expect(document.querySelector('.figma-effects-menu [data-effect-kind="texture"]')?.textContent).toBe('Texture')
       await act(async () => addEffect.click())
     }
     const expectMaskOutline = async (label: string, value: string) => {

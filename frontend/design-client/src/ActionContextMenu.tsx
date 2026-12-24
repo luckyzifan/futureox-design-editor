@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createPortal } from 'react-dom'
 import { clampContextMenu } from './canvas-menu-model'
 import { useInterfacePreferences } from './interface-preference'
+import { useBodyOverlayPresence } from './workspace-body-state'
 
 export function ActionContextMenu({ point, label, className, returnFocus, onClose, children }: {
   point: { x: number; y: number }
@@ -12,6 +13,7 @@ export function ActionContextMenu({ point, label, className, returnFocus, onClos
   children: ReactNode
 }) {
   const { uiMode } = useInterfacePreferences()
+  useBodyOverlayPresence('canvasContextMenuOpen')
   const root = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   const restore = useRef(false)
