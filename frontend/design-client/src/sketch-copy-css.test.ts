@@ -106,6 +106,24 @@ test('mode-specific CSS commands share appearance but Figma includes dimensions 
   }finally{editor.dispose()}
 })
 
+test('Sketch copy CSS collects selected roots without traversing more than 500 descendants (#5909)', () => {
+  const document = blank('Large subtree')
+  document.schemaVersion = 38
+  const frame = node('frame', 0, 0, 200, 150)
+  frame.name = 'Outer frame'
+  frame.fills = [paint('#123456')]
+  for (let index = 0; index < 520; index++) {
+    const child = node('rectangle', index, 0, 10, 10)
+    frame.children.push(child.id)
+    document.nodes[child.id] = child
+  }
+  document.nodes[frame.id] = frame
+  document.pages[0].children = [frame.id]
+  const result = sketchCssAttributes(document, document.pages[0].id, [frame.id])
+  expect(result.text).toContain('/* Outer frame */')
+  expect(result.text).toContain('background-color: #123456;')
+})
+
 test('Figma copies frame clipping and dimensions while Sketch retains appearance only',async()=>{
   const d=blank('Clipped frame'),f=node('frame',10,20,120,84)
   f.clip=true

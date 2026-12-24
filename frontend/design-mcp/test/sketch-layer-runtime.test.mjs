@@ -18,7 +18,7 @@ test('the optional layer preview is gated by native runtime, without hiding auth
   const compat = new SketchCompatibilityBackend({ connect: () => backend })
   const catalog = (await compat.listTools()).map(tool => tool.name)
   const crcAvailable = typeof zlib.crc32 === 'function'
-  assert.deepEqual(catalog, ['get_guide', 'get_document_info', ...(crcAvailable ? ['get_screenshot'] : [])])
+  assert.deepEqual(catalog, ['get_guide', 'get_document_info', 'get_layer_tree_summary', 'get_libraries', ...(crcAvailable ? ['get_screenshot'] : [])])
   for (const topic of ['mcp', 'use']) assert.equal((await compat.callTool('get_guide', { topic })).ok, true)
   const doc = await compat.callTool('get_document_info', { targetDocumentID: 'fixture' })
   assert.equal(doc.ok, true)

@@ -265,6 +265,67 @@ test('#4445 CSS and Tailwind generation selected with dp stays valid CSS', async
   expect(generated).toContain('p-4')
 })
 
+test('#5825 annotation and reply textareas save the final IME composition character', async () => {
+  const doc = blank('IME annotations')
+  const rect = node('rectangle', 0, 0, 80, 40)
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children = [rect.id]
+  const current = new Editor(doc)
+  current.select([rect.id])
+  const view = await mount(current)
+  const area = view.querySelector<HTMLTextAreaElement>('textarea[aria-label="Annotation text"]')!
+  await act(async () => {
+    typeTextarea(area, '测试标')
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+    setter?.call(area, '测试标注')
+    area.dispatchEvent(new Event('compositionend', { bubbles: true }))
+  })
+  const addAnnotation = view.querySelector<HTMLButtonElement>('.dev-annotation-composer button[type="submit"]')!
+  await act(async () => addAnnotation.click())
+  expect(current.state.doc.reviews?.[0]?.messages[0]?.text).toBe('测试标注')
+
+  const replyButton = [...view.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === 'Reply')!
+  await act(async () => replyButton.click())
+  const reply = view.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to annotation"]')!
+  await act(async () => {
+    typeTextarea(reply, '回复标')
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+    setter?.call(reply, '回复标注')
+    reply.dispatchEvent(new Event('compositionend', { bubbles: true }))
+  })
+  await act(async () => button('Save reply').click())
+  expect(current.state.doc.reviews?.[0]?.messages.at(-1)?.text).toBe('回复标注')
+})
+
+test('#5908 DevInspector HTML and SCSS previews keep SVG paint without duplicate box background or border', async () => {
+  const doc = blank('Preview paint')
+  const star = node('star', 0, 0, 80, 80)
+  star.name = 'Star'
+  star.fills = [paint('#ff0000')]
+  star.strokes = [stroke('#0000ff', 2)]
+  doc.nodes[star.id] = star
+  doc.pages[0].children = [star.id]
+  const current = new Editor(doc)
+  current.select([star.id])
+  const view = await mount(current)
+  await chooseOption('[data-testid="dev-code-lang"]', 'html')
+  await act(async () => button('Preview HTML').click())
+  const htmlPreview = view.querySelector('iframe')?.getAttribute('srcdoc') ?? ''
+  const htmlCode = view.querySelector('[data-testid="dev-generated-code"]')?.textContent ?? ''
+  expect(htmlPreview).toContain('<svg')
+  expect(htmlCode).toContain('<svg')
+  expect(htmlPreview).not.toContain('background-color:#ff0000')
+  expect(htmlPreview).not.toContain('border:1px solid #0000ff')
+  expect(htmlCode).not.toContain('background-color:#ff0000')
+  expect(htmlCode).not.toContain('border:1px solid #0000ff')
+
+  await chooseOption('[data-testid="dev-code-lang"]', 'scss')
+  const scssPreview = view.querySelector('iframe')?.getAttribute('srcdoc') ?? ''
+  expect(scssPreview).toContain('<svg')
+  expect(scssPreview).not.toContain('background-color:#ff0000')
+  expect(scssPreview).not.toContain('border:1px solid #0000ff')
+})
+
 test('#4446 desktop clipboard failure is reported instead of copied success', async () => {
   const doc = blank('Clipboard')
   const rect = node('rectangle', 0, 0, 40, 40)

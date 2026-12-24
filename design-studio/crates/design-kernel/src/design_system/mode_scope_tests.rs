@@ -1238,25 +1238,25 @@ fn opacity_variable_bindings_scale_figma_percentages_while_preserving_unit_value
             "pct": {
                 "id": "pct", "kind": "rectangle", "width": 50., "height": 50.,
                 "fills": [{"kind": "solid", "color": "#112233", "opacity": 1.}],
-                "bindings": {"opacity": "halfPct", "fills.0.opacity": "halfPct"}
+                "bindings": {"opacity": "halfPct#fig-opacity", "fills.0.opacity": "halfPct#fig-opacity"}
             },
             "subtle": {
                 "id": "subtle", "kind": "rectangle", "width": 50., "height": 50.,
                 "variableModes": {"c": "Low"},
-                "bindings": {"opacity": "mixedPct"}
+                "bindings": {"opacity": "mixedPct#fig-opacity"}
             },
             "unit": {
                 "id": "unit", "kind": "rectangle", "width": 50., "height": 50.,
-                "bindings": {"opacity": "halfUnit"}
+                "bindings": {"opacity": "halfUnit#fig-opacity"}
             }
         },
         "designSystem": {
             "collections": {"c": {"name": "Theme", "modes": ["Default", "Low"], "defaultMode": "Default"}},
             "activeModes": {"c": "Default"},
             "variables": {
-                "halfPct": {"name": "Half", "collection": "c", "kind": "number", "values": {"Default": 50., "Low": 25.}},
-                "mixedPct": {"name": "Subtle", "collection": "c", "kind": "number", "values": {"Default": 50., "Low": 1.}},
-                "halfUnit": {"name": "Legacy", "collection": "c", "kind": "number", "values": {"Default": 0.5, "Low": 0.25}}
+                "halfPct#fig-opacity": {"name": "Half", "collection": "c", "kind": "number", "values": {"Default": 50., "Low": 25.}},
+                "mixedPct#fig-opacity": {"name": "Subtle", "collection": "c", "kind": "number", "values": {"Default": 50., "Low": 1.}},
+                "halfUnit#fig-opacity": {"name": "Legacy", "collection": "c", "kind": "number", "values": {"Default": 0.5, "Low": 0.25}}
             },
             "styles": {}
         }

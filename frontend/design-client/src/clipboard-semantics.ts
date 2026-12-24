@@ -9,7 +9,7 @@ import type { AnimationClip } from './animation'
 import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
 
-export type ClipboardSemantics = { prototype?: Prototype; animations: AnimationClip[]; variables: Set<string>; retainedTargets: Set<string> }
+export type ClipboardSemantics = { prototype?: Prototype; animations: AnimationClip[]; variables: Set<string>; collectionModes: Map<string, string>; retainedTargets: Set<string> }
 /** Every action whose `target` is a node reference, not a variable id. */
 const nodeActions = new Set(['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility', 'media'])
 /** `set-variable` accepts three historical spellings of its variable id. */
@@ -56,7 +56,7 @@ export function captureClipboardSemantics(
   { cut = false, external = true, rejectExternalTargets = external }:
     { cut?: boolean; external?: boolean; rejectExternalTargets?: boolean } = {},
 ): ClipboardSemantics {
-  const selected = new Set(nodes.map(n => n.id)), variables = new Set<string>(), retainedTargets = new Set<string>()
+  const selected = new Set(nodes.map(n => n.id)), variables = new Set<string>(), collectionModes = new Map<string, string>(), retainedTargets = new Set<string>()
   if (cut) for (const n of Object.values(source.nodes)) if (!selected.has(n.id) && instanceReferences(source,n).some(id => selected.has(id)))
     throw new Error('仍有选区外实例依赖所选主组件，剪切会断开组件关系；请一并选择实例或改用复制')
   const interactions: NonNullable<DesignDocument['prototype']>['interactions'] = {}
@@ -73,7 +73,13 @@ export function captureClipboardSemantics(
           if (action.kind === 'set-variable') {
             const id = variableTarget(action)
             if (id) variables.add(id)
+            const collectionId = action.targetVariableSetId || action.targetVariableSetKey
+            const modeId = action.targetVariableModeId || action.targetVariableData?.modeId
+            if (!id && action.value === undefined && action.expression === undefined && collectionId && modeId)
+              collectionModes.set(collectionId, modeId)
           }
+          for (const key of [action.targetVariable, action.targetVariableData?.id, action.transitionDurationVar, action.transitionEasingVar])
+            if (typeof key === 'string' && key) variables.add(key)
           for (const ref of expressionVariables(action.expression)) variables.add(ref.id)
         }
       }
@@ -131,7 +137,7 @@ export function captureClipboardSemantics(
       source.prototype?.interactions[id]?.length || animated.has(id)
     )) throw new Error('依赖的主组件带有原型或动画，请将主组件一并选中以保真复制')
   }
-  return { prototype, animations, variables, retainedTargets }
+  return { prototype, animations, variables, collectionModes, retainedTargets }
 }
 
 /** An ordinary external copy cannot carry a link to a node that is not in the
@@ -168,10 +174,13 @@ export function dropUnavailableClipboardTargets(semantics: ClipboardSemantics): 
 /** An ephemeral dependency carrier; it is never inserted into the authored graph.
  * Importing variables together with node bindings ensures both use the same map. */
 export function clipboardDependencyNodes(nodes: DesignNode[], semantics: ClipboardSemantics): DesignNode[] {
-  if (!semantics.variables.size) return nodes
+  if (!semantics.variables.size && !semantics.collectionModes.size) return nodes
   const carrier = node('rectangle')
   carrier.fills = []; carrier.strokes = []
-  carrier.bindings = Object.fromEntries([...semantics.variables].map((id, index) => [`prototype.${index}`, id]))
+  if (semantics.variables.size)
+    carrier.bindings = Object.fromEntries([...semantics.variables].map((id, index) => [`prototype.${index}`, id]))
+  if (semantics.collectionModes.size)
+    carrier.variableModes = Object.fromEntries(semantics.collectionModes)
   return [...nodes, carrier]
 }
 
@@ -211,9 +220,13 @@ export function applyClipboardSemantics(
         if (nodeActions.has(action.kind) && action.target && !semantics.retainedTargets.has(action.target)) action.target = ids.get(action.target) || action.target
         else if (action.kind === 'set-variable') {
           if (action.target) action.target = design.variables.get(action.target) || action.target
-          if (action.targetVariable) action.targetVariable = design.variables.get(action.targetVariable) || action.targetVariable
-          if (action.targetVariableData?.id) action.targetVariableData.id = design.variables.get(action.targetVariableData.id) || action.targetVariableData.id
+          if (action.targetVariableSetId) action.targetVariableSetId = design.collections.get(action.targetVariableSetId) || action.targetVariableSetId
+          if (action.targetVariableSetKey) action.targetVariableSetKey = design.collections.get(action.targetVariableSetKey) || action.targetVariableSetKey
         }
+        if (action.targetVariable) action.targetVariable = design.variables.get(action.targetVariable) || action.targetVariable
+        if (action.targetVariableData?.id) action.targetVariableData.id = design.variables.get(action.targetVariableData.id) || action.targetVariableData.id
+        if (action.transitionDurationVar) action.transitionDurationVar = design.variables.get(action.transitionDurationVar) || action.transitionDurationVar
+        if (action.transitionEasingVar) action.transitionEasingVar = design.variables.get(action.transitionEasingVar) || action.transitionEasingVar
         for (const ref of expressionVariables(action.expression)) ref.id = design.variables.get(ref.id) || ref.id
       }
       return event

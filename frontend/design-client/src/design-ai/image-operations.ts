@@ -6,6 +6,7 @@ import { node, paint, type DesignNode, type Paint, type Point } from '../model'
 import { findNodePageId } from './design-changes'
 import { vectorizeBitmap, type VectorizeMode, type VectorizeResult } from './bitmap-vectorize'
 import { expandedPixelSize, mirrorExpandPixels, type PixelImage } from './image-expand'
+import { embeddedRasterUri } from '../raster-assets'
 
 const MAX_TRACE_SIDE = 768
 const INSERT_GAP = 24
@@ -18,8 +19,8 @@ export function selectedImageNode(editor: Editor): SelectedImage | undefined {
   if (!selected || selected.locked) return undefined
   const fills = selected.fills.filter(fill => fill.visible && fill.kind === 'image' && typeof fill.image === 'string')
   if (fills.length !== 1) return undefined
-  const uri = fills[0].image || ''
-  return /^data:image\/(png|jpeg|webp|gif);base64,/.test(uri) ? { node: selected, uri } : undefined
+  const uri = embeddedRasterUri(editor.state.doc, fills[0].image)
+  return uri && /^data:image\/(png|jpeg|webp|gif);base64,/.test(uri) ? { node: selected, uri } : undefined
 }
 
 type Decoded = { width: number; height: number; data: Uint8ClampedArray }
@@ -57,7 +58,9 @@ export function decodeImageForTrace(uri: string, maxSide = MAX_TRACE_SIDE): Prom
 }
 
 export async function traceSelectedImage(editor: Editor, image: SelectedImage, mode: VectorizeMode): Promise<VectorizeResult> {
-  const decoded = await decodeImageForTrace(image.uri)
+  const uri = embeddedRasterUri(editor.state.doc, image.uri)
+  if (!uri) throw new Error('缺少文档内嵌图片')
+  const decoded = await decodeImageForTrace(uri)
   return vectorizeBitmap(decoded, { mode })
 }
 
@@ -264,7 +267,9 @@ export async function commitExpandedImageContent(editor: Editor, source: DesignN
   let uri = sourceFill.image!
   let capped = false
   if (!hasActiveTile) {
-    const decoded = await decodeImageForExpand(sourceFill.image!)
+    const sourceUri = embeddedRasterUri(editor.state.doc, sourceFill.image)
+    if (!sourceUri) throw new Error('缺少文档内嵌图片')
+    const decoded = await decodeImageForExpand(sourceUri)
     const visible = extractVisibleImagePixels(decoded, sourceFill, source.width, source.height)
     const pixels = expandedPixelSize(visible, source.width, source.height, { width: nextWidth, height: nextHeight })
     const expanded = mirrorExpandPixels(visible, pixels.width, pixels.height)

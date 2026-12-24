@@ -43,6 +43,14 @@ fn fingerprints(text: &str, base: &str, runs: impl Iterator<Item = Span>) -> ([u
     (face, hash.finalize().into())
 }
 
+fn display_name(name: &super::face::Name) -> String {
+    if name.postscript.is_empty() {
+        format!("{} {}", name.family, name.style)
+    } else {
+        name.postscript.clone()
+    }
+}
+
 impl WeightSlots {
     fn bind(self, (face, spans): ([u8; 32], [u8; 32])) -> String {
         serde_json::to_string(&Bound {
@@ -79,14 +87,7 @@ impl WeightSlots {
         if !bound.slots.valid() {
             return None;
         }
-        let display = |name: &super::face::Name| {
-            if name.postscript.is_empty() {
-                format!("{} {}", name.family, name.style)
-            } else {
-                name.postscript.clone()
-            }
-        };
-        let style = bound.slots.names.layer.as_ref().map(display);
+        let style = bound.slots.names.layer.as_ref().map(display_name);
         let runs: std::collections::BTreeMap<String, String> = node
             .text_runs
             .iter()
@@ -96,7 +97,7 @@ impl WeightSlots {
                     .slots
                     .names
                     .range(run)
-                    .map(|name| (index.to_string(), display(name)))
+                    .map(|name| (index.to_string(), display_name(name)))
             })
             .collect();
         (style.is_some() || !runs.is_empty()).then_some(crate::font::SketchSourceNames {
@@ -187,6 +188,42 @@ impl WeightSlots {
             .as_ref()
             .and_then(|s| s.font_sources.get(&node.id))
             .or(retained.as_ref());
+        // A native FIG import mirrors the retained binding names into
+        // `font_sources` (and Sketch fallback wraps them in `sketchSourceFonts`).
+        // Those equal names are not user replacements, so they must not
+        // invalidate the binding's stored fingerprints.
+        let retained_layer = slots.names.layer.as_ref().map(display_name);
+        let retained_runs: Vec<Option<String>> = node
+            .text_runs
+            .iter()
+            .map(|run| slots.names.range(run).map(display_name))
+            .collect();
+        let source_matches_retained = source.is_some_and(|s| {
+            let style_matches = match s.style.as_deref() {
+                Some(name) => retained_layer.as_deref() == Some(name),
+                None => retained_layer.is_none(),
+            };
+            if !style_matches {
+                return false;
+            }
+            for (index, name) in retained_runs.iter().enumerate() {
+                if let Some(name) = name
+                    && s.runs.get(&index.to_string()).map(String::as_str) != Some(name.as_str())
+                {
+                    return false;
+                }
+            }
+            s.runs.iter().all(|(key, value)| {
+                let Ok(index) = key.parse::<usize>() else {
+                    return false;
+                };
+                retained_runs
+                    .get(index)
+                    .and_then(Option::as_deref)
+                    .is_some_and(|name| name == value)
+                    || retained_layer.as_deref() == Some(value.as_str())
+            })
+        });
         // A fallback keeps the source face until the user replaces it.
         // When a resource has been matched, compare its PostScript name.
         let current = |id: &str, original: Option<&str>| {
@@ -232,23 +269,44 @@ impl WeightSlots {
             .text_style
             .as_ref()
             .map_or("default", |s| s.font_id.as_str());
-        let base = current(base_id, source.and_then(|s| s.style.as_deref()));
-        let runs = node.text_runs.iter().enumerate().map(|(idx, r)| {
-            let original = source
-                .and_then(|s| s.runs.get(&idx.to_string()))
-                .map(String::as_str);
-            let name = match r.font_id.as_deref() {
-                None if original.is_none() => base.clone(),
-                id => current(id.unwrap_or("default"), original),
-            };
-            (r.start, r.end, name, r.variations.is_some())
-        });
-        let (now, ranges) = fingerprints(&node.text, &base, runs);
-        if now != face {
+        let fingerprint_with = |filter_retained: bool| -> ([u8; 32], [u8; 32]) {
+            let source_style = source
+                .and_then(|s| s.style.as_deref())
+                .filter(|name| !filter_retained || retained_layer.as_deref() != Some(*name));
+            let base = current(base_id, source_style);
+            let runs = node.text_runs.iter().enumerate().map(|(idx, r)| {
+                let retained_run = retained_runs.get(idx).and_then(Option::as_deref);
+                let original = source
+                    .and_then(|s| s.runs.get(&idx.to_string()))
+                    .map(String::as_str)
+                    .filter(|name| {
+                        !filter_retained
+                            || (retained_run != Some(*name)
+                                && retained_layer.as_deref() != Some(*name))
+                    });
+                let name = match r.font_id.as_deref() {
+                    None if original.is_none() => base.clone(),
+                    id => current(id.unwrap_or("default"), original),
+                };
+                (r.start, r.end, name, r.variations.is_some())
+            });
+            fingerprints(&node.text, &base, runs)
+        };
+        let (filtered_face, filtered_spans) = fingerprint_with(true);
+        let (full_face, full_spans) = fingerprint_with(false);
+        let (layer_valid, ranges_valid) = if source_matches_retained {
+            (
+                filtered_face == face || full_face == face,
+                filtered_spans == spans || full_spans == spans,
+            )
+        } else {
+            (full_face == face, full_spans == spans)
+        };
+        if !layer_valid {
             slots.layer = None;
             slots.names.layer = None;
         }
-        if ranges != spans {
+        if !ranges_valid {
             slots.ranges.clear();
             slots.names.ranges.clear();
         }

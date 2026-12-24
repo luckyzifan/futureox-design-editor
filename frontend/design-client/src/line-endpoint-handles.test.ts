@@ -37,13 +37,35 @@ test('#3103 dragging an endpoint past its opposite end grows and shifts the box 
   expect(a * d - b * c).toBeGreaterThan(0)
 })
 
-test('#3103 Shift constrains the dragged endpoint to a 45-degree world ray', () => {
+test('#3103 Shift preserves the authored line angle instead of snapping to 45 degrees', () => {
   const line = horizontalLine()
   const patch = lineEndpointDragPatch(line, line.transform, 'end', { x: 420, y: 300 }, true)!
   const target = apply(patch.transform!, patch.network!.vertices[1])
-  const angle = Math.atan2(target.y - 220, target.x - 200) * 180 / Math.PI
-  expect(Math.abs(angle % 45)).toBeLessThan(1e-9)
-  expect(Math.hypot(target.x - 200, target.y - 220)).toBeCloseTo(Math.hypot(220, 80), 6)
+  expect(target.x).toBeCloseTo(420, 6)
+  expect(target.y).toBeCloseTo(220, 6)
+})
+
+test('#3103 Shift preserves the authored angle inside a rotated line parent', () => {
+  const line = horizontalLine()
+  // Quarter turn: local (x, y) -> world (200 - y, 220 + x); the authored end is
+  // world (200, 440), so the constrained world ray is vertical at x = 200.
+  line.transform = [0, 1, -1, 0, 200, 220]
+  const patch = lineEndpointDragPatch(line, line.transform, 'end', { x: 320, y: 560 }, true)!
+  const target = apply(patch.transform!, patch.network!.vertices[1])
+  expect(target.x).toBeCloseTo(200, 6)
+  expect(target.y).toBeCloseTo(560, 6)
+  const [a, b, c, d] = patch.transform!
+  expect(a * d - b * c).toBeGreaterThan(0)
+})
+
+test('#3103 Shift on a zero-length authored line keeps a finite free pointer', () => {
+  const line = horizontalLine()
+  line.network!.vertices = [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 0, y: 0 }]
+  const patch = lineEndpointDragPatch(line, line.transform, 'end', { x: 270, y: 260 }, true)!
+  const target = apply(patch.transform!, patch.network!.vertices[1])
+  expect(target.x).toBeCloseTo(270, 6)
+  expect(target.y).toBeCloseTo(260, 6)
+  expect(patch.transform!.every(Number.isFinite)).toBe(true)
 })
 
 test('#3103 a rotated line maps the world drag through the node matrix exactly', () => {

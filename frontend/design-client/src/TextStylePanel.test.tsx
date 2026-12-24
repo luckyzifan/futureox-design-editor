@@ -733,3 +733,50 @@ test('auto line height keeps the numeric field mounted and editable', async () =
     interfacePreference.set({ uiMode: previous.uiMode })
   }
 })
+
+test('#5839 underline and strikethrough toggles stay independent', async () => {
+  await loadFontFixture()
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  const f = fixture(), h = harness()
+  try {
+    f.editor.updateProperties([f.text.id], n => {
+      n.text = 'Hello World'
+      n.textRuns = [{ start: 0, end: 5, weight: 700 }, { start: 5, end: 11, color: '#ff0000' }]
+    }, '富文本装饰分段')
+    const button = (label: string) => find(panel(f, h), byLabel(label))
+    const runs = () => f.editor.state.doc.nodes[f.text.id].textRuns!
+    button('下划线').props.onClick()
+    button('删除线').props.onClick()
+    expect(runs()[0]).toMatchObject({ underline: true, strikethrough: true, weight: 700 })
+    expect(runs()[1]).toMatchObject({ underline: true, strikethrough: true, color: '#ff0000' })
+    expect(button('下划线').props['aria-pressed']).toBe(true)
+    expect(button('删除线').props['aria-pressed']).toBe(true)
+    button('下划线').props.onClick()
+    expect(runs().some(run => run.underline)).toBe(false)
+    expect(runs().every(run => run.strikethrough === true)).toBe(true)
+    button('删除线').props.onClick()
+    expect(runs().some(run => run.underline || run.strikethrough)).toBe(false)
+  } finally {
+    interfacePreference.set({ uiMode: previous.uiMode, locale: previous.locale })
+    h.unmount()
+  }
+})
+
+test('#5879 default Noto shows the wght slider when the parser returns no variations', async () => {
+  await loadFontFixture()
+  const spy = vi.spyOn(fontFvar, 'parseEmbeddedFontVariations').mockReturnValue({ axes: [], instances: [] })
+  try {
+    const f = fixture(), h = harness()
+    const slider = () => find(panel(f, h), (el: any) => el?.props?.['data-testid'] === 'fvar-axis-slider-wght')
+    const control = slider()
+    expect(control).toBeTruthy()
+    expect(control.props.value).toBe(400)
+    control.props.onChange({ currentTarget: { value: '700' } })
+    expect(f.editor.state.doc.nodes[f.text.id].textStyle?.weight).toBe(700)
+    expect(slider().props.value).toBe(700)
+    h.unmount()
+  } finally {
+    spy.mockRestore()
+  }
+})

@@ -773,6 +773,7 @@ export function createDesktopPluginHost({
     onInterfaceModeChanged() {
       pendingPluginLaunch = null
       activeUiGrant = null
+      activeUiPluginId = null
       if (pluginUi) pluginUi.close()
     },
     clearStorage: () => { activeStorageGrant = null; pluginStorage.clear() },

@@ -4,7 +4,7 @@ import { applyDuplication, prepareDuplication, duplicationCanvas, duplicationInt
 import { interfacePreference } from '../interface-preference'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, type LayoutAddOptions } from '../commands/layout-command'
 import { displayProperties } from './display-properties'
-import { prepareSelectionScale, SelectionScaleError } from '../selection-scale'
+import { prepareSelectionScaleBake, SelectionScaleError } from '../selection-scale'
 import { SelectionCommandError, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap } from '../commands/selection-command'
 import { planChildReparent, reparentedTransform } from '../commands/structure-plan'
@@ -547,9 +547,9 @@ const coreExtensions: AutomationExtension[] = [
     (doc, p) => { const selected = ids(p.ids), parents = allParents(doc); selected.forEach(id => patchNode(doc, getNode(doc, id), { effects: p.effects }, parents)); return { ids: selected } }),
 ]
 coreExtensions.push(
-  operation('selection.scale', 'Proportionally scale explicit active-page roots using the UI scale command, not resize. Factor 0.01–10000; anchor 0–8 is row-major, default center (4).', schema({ ids: idsSchema, factor: { type: 'number', minimum: .01, maximum: 1e4 }, anchor: { type: 'integer', minimum: 0, maximum: 8 } }, ['ids', 'factor']), true, (doc, p, ctx) => {
-    const plan = prepareSelectionScale(doc, ctx.pageId, ids(p.ids), p.factor as number, p.anchor === undefined ? 4 : p.anchor as number, { fresh: ctx.selectionGeometryFresh === true })
-    for (const [id, transform] of Object.entries(plan.transforms)) doc.nodes[id].transform = transform
+  operation('selection.scale', 'Proportionally scale explicit active-page roots using the UI baked scale command, not resize. Bakes dimensions, text, strokes, effects and layout metrics while keeping rigid transforms for Sketch export. Factor 0.01–10000; anchor 0–8 is row-major, default center (4).', schema({ ids: idsSchema, factor: { type: 'number', minimum: .01, maximum: 1e4 }, anchor: { type: 'integer', minimum: 0, maximum: 8 } }, ['ids', 'factor']), true, (doc, p, ctx) => {
+    const plan = prepareSelectionScaleBake(doc, ctx.pageId, ids(p.ids), p.factor as number, p.anchor === undefined ? 4 : p.anchor as number, { fresh: ctx.selectionGeometryFresh === true })
+    for (const [id, patch] of Object.entries(plan.patches)) Object.assign(doc.nodes[id], patch)
     return { ids: plan.ids }
   }),
   operation('selection.set', 'Select explicit nodes on one page. An empty array clears selection.', schema({ ids: { type: 'array', items: stringSchema, maxItems: MAX_RESULTS, uniqueItems: true }, pageId: stringSchema }, ['ids']), true, (doc, p, ctx) => {

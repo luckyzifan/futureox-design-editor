@@ -2621,7 +2621,7 @@ pub(crate) fn resolve_roots_budgeted(
     if !has_components(doc) {
         return Ok(());
     }
-    let mut validated = validated_templates(doc)?;
+    let validated = validated_templates(doc)?;
     let mut source = Cow::Borrowed(&*doc);
     // Definition defaults modify authored targets. Nested properties stay on their
     // nested component; a containing definition exposes a swap on the nested root.
@@ -2689,10 +2689,10 @@ pub(crate) fn resolve_roots_budgeted(
             }
         }
     }
-    if matches!(source, Cow::Owned(_)) {
-        drop(validated);
-        validated = validated_templates(&source)?;
-    }
+    // Definition defaults only mutate target field values (text/visibility/
+    // component swap). Component templates, set ownership and slot ownership
+    // are structural and stay valid; rebuilding them would rescan every
+    // instance for unchanged keys.
     let ValidatedTemplates {
         templates,
         sets,

@@ -828,14 +828,12 @@ impl<'a> Importer<'a> {
                         if is_border && self.futureox_archive {
                             return solid_paint(c, base_opacity, blend, self.color_space);
                         }
-                        // Sketch stores solid fill and solid border opacity in
-                        // color.alpha (and legacy Sketch mirrored it in
-                        // contextSettings.opacity). Put it on the editable
-                        // opacity control with straight RGB instead of squaring
-                        // color.alpha * contextSettings.opacity.
+                        // Sketch solid fills carry opacity in color.alpha.
+                        // Foreign solid borders combine color.alpha with
+                        // contextSettings.opacity on the single opacity control.
                         let alpha = color_alpha(c);
-                        let effective = if is_border && alpha == 1. && base_opacity < 1. {
-                            base_opacity
+                        let effective = if is_border {
+                            (alpha * base_opacity).clamp(0., 1.)
                         } else {
                             alpha
                         };
@@ -2386,8 +2384,9 @@ impl<'a> Importer<'a> {
                         node.bindings
                             .insert("sketchSourceTextFrameRaw".into(), frame.to_string());
                     }
-                    if sketch_layout_value(layer, "horizontalSizing").is_none()
-                        || sketch_layout_value(layer, "verticalSizing").is_none()
+                    if legacy.is_none()
+                        && (sketch_layout_value(layer, "horizontalSizing").is_none()
+                            || sketch_layout_value(layer, "verticalSizing").is_none())
                     {
                         node.bindings.insert(
                             "sketchSourceTextSizingRaw".into(),

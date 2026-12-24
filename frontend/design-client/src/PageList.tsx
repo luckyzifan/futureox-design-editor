@@ -54,8 +54,9 @@ export const PageList = memo(function PageList({ editor, onRename, layerDropPage
 }) {
   const state = usePanelSnapshotSlice(
     editor,
-    panel => ({ doc: panel.doc, page: panel.page }),
+    panel => ({ doc: panel.doc, page: panel.page, busy: panel.busy || editor.interactionActive }),
     (prev, next) =>
+      prev.busy === next.busy &&
       prev.page === next.page &&
       prev.doc.id === next.doc.id &&
       prev.doc.pages === next.doc.pages &&
@@ -81,6 +82,7 @@ export const PageList = memo(function PageList({ editor, onRename, layerDropPage
       allPages={doc.pages}
       visiblePages={visiblePages}
       activePage={state.page}
+      busy={state.busy}
       sessionGeneration={editor.sessionGeneration}
       onRename={onRename}
       layerDropPage={layerDropPage}
@@ -98,6 +100,7 @@ const PageListView = memo(function PageListView({
   allPages,
   visiblePages,
   activePage,
+  busy,
   sessionGeneration,
   onRename,
   layerDropPage,
@@ -111,6 +114,9 @@ const PageListView = memo(function PageListView({
   allPages: readonly Page[]
   visiblePages: readonly Page[]
   activePage: string
+  /** Reactive panel/gesture busy snapshot; DOM disabled state follows this
+   * value instead of reading transient editor state during a local rerender. */
+  busy: boolean
   sessionGeneration: number
   onRename: (id: string) => void
   layerDropPage?: string
@@ -350,7 +356,7 @@ const PageListView = memo(function PageListView({
           if (open && filterOpen) { setFilterOpen(false); setSearch('') }
           else { setCollapsed(value => ({ ...value, [uiMode]: false })); setFilterOpen(true) }
         }}><Search size={15} /></button>
-      <button type="button" data-testid="add-page-divider" disabled={devLock || !canMutatePages()} title={locale === 'en' ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={locale === 'en' ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage({ divider: true }) } }}>―</button>
+      <button type="button" data-testid="add-page-divider" disabled={devLock || busy} title={locale === 'en' ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={locale === 'en' ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage({ divider: true }) } }}>―</button>
       {uiMode === 'sketch' && <button type="button" className="sketch-pages-toggle" data-testid="sketch-pages-toggle"
         title={open ? text.collapsePages : text.expandPages}
         aria-label={locale === 'en' ? (open ? 'Collapse page list' : 'Expand page list') : (open ? '折叠页面列表' : '展开页面列表')}
@@ -358,7 +364,7 @@ const PageListView = memo(function PageListView({
         onClick={() => setCollapsed(value => ({ ...value, sketch: open }))}>
         {open ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />}
       </button>}
-      <button type="button" disabled={devLock || !canMutatePages()} title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}>{uiMode === 'sketch' ? <CirclePlus size={16}/> : <Plus size={15} />}</button>
+      <button type="button" disabled={devLock || busy} title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}>{uiMode === 'sketch' ? <CirclePlus size={16}/> : <Plus size={15} />}</button>
     </div>
     <div id={listId} className="page-list-body" hidden={!open} style={{ height: effectivePaneHeight }}>
     {filterOpen && <label className="layer-search page-search"><Search size={13} /><input ref={filterInput}

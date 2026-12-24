@@ -61,6 +61,39 @@ function tool(name:string, description:string, mutates:boolean, properties:Recor
 function reviews(d:DesignDocument,id:unknown) {
   const r=d.reviews?.find(r=>r.id===str(id,'review ID',128));if(!r)throw new Error('Review not found');return r
 }
+function editReview(d:DesignDocument,p:Record<string,unknown>) {
+  const r=reviews(d,p.id)
+  if(p.messageId!==undefined){
+    for(const key of ['kind','nodeId','category','properties','pinnedProperties']) if(p[key]!==undefined)throw new Error('Message edits only accept text')
+    if(p.text===undefined)throw new Error('Message text required')
+    const m=r.messages.find(m=>m.id===str(p.messageId,'message ID',128));if(!m)throw new Error('Message not found')
+    m.text=str(p.text,'text',10000);return copy(m)
+  }
+  let changed=false
+  if(p.kind!==undefined){if(p.kind!=='comment'&&p.kind!=='annotation')throw new Error('Invalid review kind');r.kind=p.kind;changed=true}
+  if(p.nodeId!==undefined){
+    if(p.nodeId===null)delete r.nodeId
+    else {const nodeId=str(p.nodeId,'node ID',128);if(!d.nodes[nodeId]||!members(d,r.pageId).has(nodeId))throw new Error('Node outside page');r.nodeId=nodeId}
+    changed=true
+  }
+  if(p.category!==undefined){
+    if(p.category===null)delete r.category
+    else if(typeof p.category==='string'){if(!['general','development','interaction','accessibility','content'].includes(p.category))throw new Error('Invalid review category');r.category=p.category as LocalReview['category']}
+    else {const c=obj(p.category),id=str(c.id,'category id',128),label=str(c.label,'category label',128),color=str(c.color,'category color',128);r.category={id,label,color}}
+    changed=true
+  }
+  for(const key of ['properties','pinnedProperties'] as const){
+    if(p[key]===undefined)continue
+    if(p[key]===null){delete r[key];changed=true;continue}
+    if(!Array.isArray(p[key])||p[key]!.length>128)throw new Error('Invalid annotation properties')
+    const list=p[key]!.map(v=>str(v,'annotation property',128))
+    if(new Set(list).size!==list.length)throw new Error('Duplicate annotation property')
+    r[key]=list;changed=true
+  }
+  if(p.text!==undefined)throw new Error('Supply messageId to edit message text')
+  if(!changed)throw new Error('review.edit requires at least one field')
+  return copy(r)
+}
 const SUPPORTED_PROTOTYPE_ACTIONS = new Set([
   'if','navigate','swap-with','overlay','swap-overlay','change-to','open-link','media','set-visibility',
   'play-animation','pause-animation','stop-animation','back','close-overlay','scroll-to','set-variable',
@@ -225,6 +258,14 @@ export const interactionExtensions: AutomationExtension[] = [
     ;(d.reviews??=[]).push(r);d.schemaVersion=Math.max(d.schemaVersion,10) as DesignDocument['schemaVersion'];return copy(r)
   }),
   tool('review.reply','Append an automation-authored message to a local review.',true,{id:S,text},['id','text'],(d,p)=>{const r=reviews(d,p.id);if(r.messages.length>=1000)throw new Error('Message limit reached');const m={id:uid(),author:'Automation',text:str(p.text,'text',10000),createdAt:Date.now()};r.messages.push(m);return copy(m)}),
+  tool('review.edit','Edit one existing local review message or annotation metadata; author and timestamps are immutable.',true,{id:S,messageId:S,text,kind:{enum:['comment','annotation']},nodeId:{type:['string','null']},category:{type:['object','string','null']},properties:{type:['array','null'],maxItems:128},pinnedProperties:{type:['array','null'],maxItems:128}},['id'],editReview),
+  tool('review.update','Alias of review.edit for updating local review content or annotation metadata.',true,{id:S,messageId:S,text,kind:{enum:['comment','annotation']},nodeId:{type:['string','null']},category:{type:['object','string','null']},properties:{type:['array','null'],maxItems:128},pinnedProperties:{type:['array','null'],maxItems:128}},['id'],editReview),
+  tool('review.deleteMessage','Delete one message from a local review while keeping at least one message.',true,{id:S,messageId:S},['id','messageId'],(d,p)=>{
+    const r=reviews(d,p.id), messageId=str(p.messageId,'message ID',128), at=r.messages.findIndex(m=>m.id===messageId)
+    if(at<0)throw new Error('Message not found')
+    if(r.messages.length<=1)throw new Error('Cannot delete the only message')
+    const [removed]=r.messages.splice(at,1);return {id:r.id,messageId:removed.id}
+  }),
   tool('review.resolve','Set the resolved state of a local review.',true,{id:S,resolved:{type:'boolean'}},['id','resolved'],(d,p)=>{const r=reviews(d,p.id);if(typeof p.resolved!=='boolean')throw new Error('Invalid resolved');r.resolved=p.resolved;return copy(r)}),
   tool('review.delete','Delete a local review through undoable document transaction.',true,{id:S},['id'],(d,p)=>{const r=reviews(d,p.id);d.reviews=d.reviews!.filter(x=>x.id!==r.id);return{id:r.id}}),
 ]

@@ -32,14 +32,54 @@ const PRINT_ALLOWED_KEYS = new Set([
 ])
 const PRINT_MARGIN_KEYS = new Set(['top', 'bottom', 'left', 'right'])
 const FORBIDDEN_PRINT_TAG_RE = /<\s*(?:script|iframe|object|embed|applet|base|link)\b|<\s*meta\b[^>]*http-equiv\s*=\s*['"]?\s*refresh\b/i
-const FORBIDDEN_PRINT_SCHEME_RE = /(?:javascript|vbscript)\s*:|\bon[a-z]+\s*=/i
+const FORBIDDEN_PRINT_SCHEME_RE = /(?:javascript|vbscript)\s*:/i
 const FORBIDDEN_PRINT_ATTR_URL_RE = /\b(?:src|href|action|formaction|poster|data|srcset|xlink:href|cite|background|codebase)\s*=\s*(?:["']\s*(?:https?:|file:|ftp:|\/\/)|(?:https?:|file:|ftp:|\/\/))/i
 const FORBIDDEN_PRINT_CSS_URL_RE = /url\(\s*['"]?\s*(?:https?:|file:|ftp:|\/\/)/i
+
+/** Event handler attributes are only active inside a parsed tag and outside
+ * quoted values. Scanning the tag attributes avoids whole-document false
+ * positives from titles/text such as "Online=1" or base64 payloads. */
+function hasForbiddenPrintEventAttribute(html) {
+  for (let index = 0; index < html.length; index++) {
+    if (html[index] !== '<') continue
+    let cursor = index + 1
+    if (html[cursor] === '/') cursor++
+    if (!/[a-z]/i.test(html[cursor] ?? '')) continue
+    while (cursor < html.length && !/[\s/>]/.test(html[cursor])) cursor++
+    while (cursor < html.length) {
+      while (cursor < html.length && /[\s/]/.test(html[cursor])) cursor++
+      if (cursor >= html.length || html[cursor] === '>') break
+      const nameStart = cursor
+      while (cursor < html.length && !/[\s=/>]/.test(html[cursor])) cursor++
+      const name = html.slice(nameStart, cursor).toLowerCase()
+      if (cursor === nameStart) { cursor++; continue }
+      while (cursor < html.length && /\s/.test(html[cursor])) cursor++
+      let hasValue = false
+      if (html[cursor] === '=') {
+        hasValue = true
+        cursor++
+        while (cursor < html.length && /\s/.test(html[cursor])) cursor++
+        if (html[cursor] === '"' || html[cursor] === "'") {
+          const quote = html[cursor++]
+          const endQuote = html.indexOf(quote, cursor)
+          if (endQuote < 0) return true
+          cursor = endQuote + 1
+        } else {
+          while (cursor < html.length && !/[\s>]/.test(html[cursor])) cursor++
+        }
+      }
+      if (hasValue && name.length > 2 && name.startsWith('on')) return true
+    }
+    index = cursor
+  }
+  return false
+}
 
 function hasForbiddenPrintHtml(html) {
   return (
     FORBIDDEN_PRINT_TAG_RE.test(html) ||
     FORBIDDEN_PRINT_SCHEME_RE.test(html) ||
+    hasForbiddenPrintEventAttribute(html) ||
     FORBIDDEN_PRINT_ATTR_URL_RE.test(html) ||
     FORBIDDEN_PRINT_CSS_URL_RE.test(html)
   )
@@ -299,6 +339,7 @@ export function cancelHostPrint(requestId) {
 export async function runHostPrint({
   BrowserWindow,
   dialog,
+  messageBox,
   parentWindow,
   session,
   text,
@@ -308,6 +349,13 @@ export async function runHostPrint({
   pdfTimeoutMs = PRINT_PDF_TIMEOUT_MS,
   writeTimeoutMs = PRINT_WRITE_TIMEOUT_MS,
 }) {
+  // Prefer the app-owned message box passed by main.mjs. Tests and embedders
+  // that inject only a fake dialog keep the existing showMessageBox seam.
+  const confirmMessage = typeof messageBox === 'function'
+    ? messageBox
+    : typeof dialog?.showMessageBox === 'function'
+      ? (target, options) => dialog.showMessageBox(target, options)
+      : null
   const options = validatePrintRequest(value)
   if (!parentWindow || parentWindow.isDestroyed?.()) {
     return { status: 'error', code: 'WINDOW_UNAVAILABLE', message: text.printFailed }
@@ -343,10 +391,10 @@ export async function runHostPrint({
         try { existing = await lstat(pdfPath) }
         catch (error) { if (error?.code !== 'ENOENT') throw error }
         if (existing) {
-          if (existing.isSymbolicLink() || !existing.isFile() || typeof dialog.showMessageBox !== 'function') {
+          if (existing.isSymbolicLink() || !existing.isFile() || !confirmMessage) {
             return { status: 'error', code: 'PRINT_PDF_EXTENSION', message: text.exportSaveRejected }
           }
-          const answer = await dialog.showMessageBox(parentWindow, {
+          const answer = await confirmMessage(parentWindow, {
             type: 'warning',
             title: text.exportReplaceTitle,
             message: text.exportReplaceMessage(path.basename(pdfPath)),

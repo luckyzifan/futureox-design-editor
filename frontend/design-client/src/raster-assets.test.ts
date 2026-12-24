@@ -1,7 +1,8 @@
 import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
-import { blank, node, paint, validateDocument, type DesignDocument } from './model'
-import { emptySystem } from './design-system'
+import { blank, node, paint, stroke, validateDocument, type DesignDocument } from './model'
+import { emptySystem, installLibrary } from './design-system'
+import { insertInstance, stampKeys } from './components'
 import { rasterUri, shareImportedRasters } from './raster-assets'
 import { VectorEngine, export_fig_report_json, export_sketch_json, import_sketch_json } from './generated/design-kernel/design_kernel'
 import { decodeDocumentBinary, encodeDocumentBinary } from './kernel/binfmt'
@@ -76,4 +77,64 @@ test('repeated images share just the URI and keep per-paint settings', () => {
   expect(box.fills[0].image).toMatch(/^fd-raster:/)
   expect(rasterUri(doc,box.fills[1].image!)).toBe(data)
   expect(box.fills.map(p=>p.opacity)).toEqual([1, .5, .25])
+})
+
+test('library install copies only referenced fd-raster assets from fills, strokes, overrides, style refs and paint styles', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const keyFill = 'fd-raster:11111111-1111-4111-8111-111111111111'
+  const keyStroke = 'fd-raster:22222222-2222-4222-8222-222222222222'
+  const keyOverride = 'fd-raster:33333333-3333-4333-8333-333333333333'
+  const keyStyleRef = 'fd-raster:44444444-4444-4444-8444-444444444444'
+  const keyStyle = 'fd-raster:55555555-5555-4555-8555-555555555555'
+  const keyUnused = 'fd-raster:66666666-6666-4666-8666-666666666666'
+  const lib = blank('Raster library')
+  lib.schemaVersion = 4
+  lib.designSystem = {
+    ...emptySystem(),
+    rasterAssets: { [keyFill]: png, [keyStroke]: png, [keyOverride]: png, [keyStyleRef]: png, [keyStyle]: png, [keyUnused]: png },
+    styles: {
+      linked: { name: 'Linked', kind: 'paint', value: [{ ...paint('#ffffff', 'image'), image: keyStyleRef }], strokes: [] },
+      installed: { name: 'Installed', kind: 'paint', value: [{ ...paint('#ffffff', 'image'), image: keyStyle }], strokes: [] },
+    },
+  }
+  const master = node('frame', 0, 0, 80, 80)
+  master.name = 'Card'
+  master.component = { variants: {}, properties: {} }
+  const child = node('rectangle', 0, 0, 20, 20)
+  child.componentKey = 'fill'
+  child.fills = [{ ...paint('#ffffff', 'image'), image: keyFill }]
+  child.strokes = [{ ...stroke('#000000', 1), paint: { ...paint('#ffffff', 'image'), image: keyStroke } }]
+  child.styleRefs = { fills: 'linked' }
+  master.children = [child.id]
+  lib.nodes = { [master.id]: master, [child.id]: child }
+  lib.pages[0].children = [master.id]
+  stampKeys(lib, master.id)
+  const instanceId = insertInstance(lib, master.id, lib.pages[0].id, { x: 120, y: 0 })
+  lib.nodes[instanceId].instance!.overrides = {
+    [child.componentKey!]: { fills: [{ ...paint('#ffffff', 'image'), image: keyOverride }] },
+  }
+  const target = blank('Consumer')
+  target.schemaVersion = 4
+  installLibrary(target, {
+    format: 'forma-library',
+    id: lib.id,
+    name: lib.name,
+    version: 1,
+    digest: 'raster-v1',
+    document: lib,
+  })
+  expect(() => validateDocument(target)).not.toThrow()
+  const table = target.designSystem!.rasterAssets!
+  expect(Object.keys(table).sort()).toEqual([keyFill, keyOverride, keyStroke, keyStyle, keyStyleRef].sort())
+  expect(table[keyUnused]).toBeUndefined()
+  const library = target.designSystem!.libraries[lib.id]
+  const installedChild = target.nodes[library.nodeMap[child.id]]
+  expect(installedChild.fills[0].image).toBe(keyFill)
+  expect(installedChild.strokes[0].paint.image).toBe(keyStroke)
+  expect(rasterUri(target, installedChild.fills[0].image!)).toBe(png)
+  expect((target.designSystem!.styles[`${lib.id}/linked`].value as { image?: string }[])[0].image).toBe(keyStyleRef)
+  expect((target.designSystem!.styles[`${lib.id}/installed`].value as { image?: string }[])[0].image).toBe(keyStyle)
+  const installedInstance = target.nodes[library.nodeMap[instanceId]]
+  const installedOverride = installedInstance.instance!.overrides[child.componentKey!] as { fills: { image?: string }[] }
+  expect(installedOverride.fills[0].image).toBe(keyOverride)
 })

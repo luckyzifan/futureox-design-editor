@@ -178,9 +178,21 @@ function hex2(value: number): string {
 }
 
 /** Format a paint/element color with compositing opacity into a strict CSS
- * color string (hex when opaque, rgba when translucent). */
+ * color string (hex when opaque, rgba when translucent). Display-P3 colors
+ * keep their authored wide-gamut space and alpha instead of being clipped to
+ * an 8-bit sRGB approximation. */
 export function twFormatCssColor(color: string, opacity = 1): string {
   const trimmed = color.trim()
+  const p3 = /^color\(\s*display-p3\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)(?:\s*\/\s*([\d.eE+-]+))?\s*\)$/i.exec(trimmed)
+  if (p3) {
+    const channels = [Number(p3[1]), Number(p3[2]), Number(p3[3]), p3[4] === undefined ? 1 : Number(p3[4])]
+    if (channels.every(Number.isFinite)) {
+      const alpha = clamp01(channels[3] * clamp01(opacity))
+      const body = `color(display-p3 ${p3[1]} ${p3[2]} ${p3[3]}`
+      if (alpha >= 0.999) return `${body})`
+      return `${body} / ${Math.round(alpha * 1000) / 1000})`
+    }
+  }
   const rgba = twParseColor(trimmed)
   if (!rgba) return trimmed.replace(/\s+/g, '_')
   const alpha = clamp01(rgba.a * clamp01(opacity))
@@ -225,6 +237,19 @@ export function twColorUtility(prefix: string, color: string, opacity = 1): stri
   return `${prefix}-[${raw.replace(/\s+/g, '_')}]`
 }
 
+/** Normalize an authored WEB code-syntax value into a bounded token safe for
+ * CSS declarations, Tailwind arbitrary values and JSX/HTML attributes. Values
+ * containing markup, quoting or declaration-injection characters are rejected
+ * instead of leaking into generated output. */
+export function sanitizeWebCodeSyntax(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.replace(/[\r\n\t]+/g, ' ').trim()
+  if (!trimmed || trimmed.length > 256) return undefined
+  if (/[\u0000-\u001f\u007f<>"'`\\;{}]/.test(trimmed)) return undefined
+  if (!/^[A-Za-z0-9_#%.,()+*/\[\]\-\s]+$/.test(trimmed)) return undefined
+  return trimmed.replace(/\s+/g, ' ')
+}
+
 export function twBoundVariable(document: DesignDocument | undefined, node: DesignNode, path: string): {
   syntax?: string
   dark?: string
@@ -233,7 +258,7 @@ export function twBoundVariable(document: DesignDocument | undefined, node: Desi
   if (!varId) return {}
   const variable = document?.designSystem?.variables[varId]
   if (!variable) return {}
-  const syntax = variable.codeSyntax?.WEB
+  const syntax = sanitizeWebCodeSyntax(variable.codeSyntax?.WEB)
   let dark: string | undefined
   const collection = document?.designSystem?.collections[variable.collection]
   const darkMode = collection?.modes.find(mode => /^dark$/i.test(mode))
@@ -244,11 +269,33 @@ export function twBoundVariable(document: DesignDocument | undefined, node: Desi
   return { syntax, dark }
 }
 
+/** Compute the union coverage of decorated text runs. A run decoration only
+ * belongs on the parent node when every UTF-16 unit of `node.text` is covered;
+ * partial rich-text decorations stay on their individual runs because parent
+ * CSS text-decoration cannot be cancelled by a child span. */
+function runsCoverAllText(textLength: number, runs: readonly { start: number; end: number }[]): boolean {
+  if (!(textLength > 0) || !runs.length) return false
+  const intervals = runs
+    .map(run => ({ start: Math.max(0, run.start), end: Math.min(textLength, run.end) }))
+    .filter(run => run.end > run.start)
+    .sort((left, right) => left.start - right.start)
+  let covered = 0
+  for (const interval of intervals) {
+    if (interval.start > covered) return false
+    if (interval.end > covered) covered = interval.end
+    if (covered >= textLength) return true
+  }
+  return covered >= textLength
+}
+
 export function twTextDecoration(node: DesignNode): { underline: boolean; lineThrough: boolean } {
   const style = node.textStyle as (DesignNode['textStyle'] & { underline?: boolean; strikethrough?: boolean; textDecoration?: string }) | undefined
   const runs = node.textRuns ?? []
-  const underline = runs.some(run => run.underline === true) || style?.underline === true || /underline/i.test(style?.textDecoration ?? '')
-  const lineThrough = runs.some(run => run.strikethrough === true) || style?.strikethrough === true || /line-through/i.test(style?.textDecoration ?? '')
+  const textLength = typeof node.text === 'string' ? node.text.length : 0
+  const underlineRuns = runs.filter(run => run.underline === true)
+  const lineThroughRuns = runs.filter(run => run.strikethrough === true)
+  const underline = runsCoverAllText(textLength, underlineRuns) || style?.underline === true || /underline/i.test(style?.textDecoration ?? '')
+  const lineThrough = runsCoverAllText(textLength, lineThroughRuns) || style?.strikethrough === true || /line-through/i.test(style?.textDecoration ?? '')
   return { underline, lineThrough }
 }
 

@@ -8,6 +8,7 @@ import { interfacePreference } from './interface-preference'
 import { container, type DesignNode, type Paint } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { adler32, crc32 } from './shared/checksums'
+import { convertEncoded, parseCssColorEntry, parsePickerColor } from './color-field'
 
 export const MAX_BITMAP_EDIT_PIXELS = 16_777_216 // 16 MP hard bound
 
@@ -377,8 +378,26 @@ export function selectionMaskBounds(
   return { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1, count }
 }
 
+function cssRgba(text: string): { r: number; g: number; b: number; alpha: number } | null {
+  const entry = parseCssColorEntry(text, '#000000', 8, 'srgb')
+  if (!entry) return null
+  const parsed = parsePickerColor(entry.color)
+  if (!parsed) return null
+  const srgb = parsed.space === 'srgb' ? parsed.rgb : convertEncoded(parsed.rgb, parsed.space, 'srgb')
+  if (srgb.some(channel => !Number.isFinite(channel))) return null
+  const alpha = parsed.alpha ?? (entry.opacity !== undefined ? Number(entry.opacity) / 100 : 1)
+  if (!Number.isFinite(alpha)) return null
+  return {
+    r: Math.round(Math.max(0, Math.min(1, srgb[0])) * 255),
+    g: Math.round(Math.max(0, Math.min(1, srgb[1])) * 255),
+    b: Math.round(Math.max(0, Math.min(1, srgb[2])) * 255),
+    alpha: Math.max(0, Math.min(1, alpha)),
+  }
+}
+
 export function parseHexRgba(hex: string, opacity = 1): RgbaTuple {
-  const clean = hex.trim().replace(/^#/, '')
+  const trimmed = hex.trim()
+  const clean = trimmed.replace(/^#/, '')
   let r = 0, g = 0, b = 0, a = 255
   if (/^[0-9a-f]{3}$/i.test(clean)) {
     r = parseInt(clean[0] + clean[0], 16)
@@ -393,6 +412,11 @@ export function parseHexRgba(hex: string, opacity = 1): RgbaTuple {
     g = parseInt(clean.slice(2, 4), 16)
     b = parseInt(clean.slice(4, 6), 16)
     a = parseInt(clean.slice(6, 8), 16)
+  } else {
+    const parsed = cssRgba(trimmed)
+    if (!parsed) return [0, 0, 0, 0]
+    r = parsed.r; g = parsed.g; b = parsed.b
+    a = Math.round(parsed.alpha * 255)
   }
   const scaledAlpha = Math.max(0, Math.min(255, Math.round(a * Math.max(0, Math.min(1, opacity)))))
   return [r, g, b, scaledAlpha]
@@ -705,9 +729,9 @@ export function commitEditedBitmapToLayer(
           pixels = undefined
         }
       }
-      delete fill.transform
-      delete fill.tile
       if (crop && natural) {
+        delete fill.transform
+        delete fill.tile
         // Map the crop rect from source pixels through the actual Fill/Fit/Crop
         // placement instead of assuming stretch, so cropped pixels stay pinned.
         const diagonal = !pixels || (Math.abs(pixels[1]) < 1e-9 && Math.abs(pixels[2]) < 1e-9)

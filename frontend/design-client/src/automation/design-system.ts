@@ -33,6 +33,7 @@ import { utf8ByteLength } from '../shared/encoding'
 import { resourceLimits } from '../resource-budget'
 import { VARIANT_BINDING_PREFIX, variantBindingAxis } from '../variant-binding-paths'
 import { bindVariantAxisVariable, unbindVariantAxisVariable } from '../variant-bindings'
+import { SKETCH_COLORS_COLLECTION, syncSketchSwatchTables } from '../sketch-swatch'
 
 type Params = Record<string, unknown>
 type Variable = DesignSystem['variables'][string]
@@ -814,9 +815,13 @@ export const designSystemExtensions: AutomationExtension[] = [
   }),
   extension('variable.get', 'Read a local variable and its mode values.', { variableId: str }, ['variableId'], false, (d, p) => ({ id: p.variableId, ...resource(d.designSystem?.variables, p.variableId, 'variable') })),
   extension('variable.create', 'Create a typed variable with a value for every collection mode.', { id: str, name: str, collectionId: str, kind: { enum: variableKinds }, values: obj }, ['name', 'collectionId', 'kind', 'values'], true, (d, p) => {
-    const s = system(d), id = newId(s.variables, p.id), collectionId = key(p.collectionId); resource(s.collections, collectionId, 'collection')
+    const s = system(d), collectionId = key(p.collectionId); resource(s.collections, collectionId, 'collection')
+    const sketchColor = p.kind === 'color' && collectionId === SKETCH_COLORS_COLLECTION
+    const rawId = p.id === undefined ? (sketchColor ? uid().toUpperCase() : uid()) : key(p.id)
+    const id = newId(s.variables, sketchColor && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId) ? rawId.toUpperCase() : rawId)
     if (isMotionVariable(p.kind) && d.schemaVersion < MOTION_VARIABLE_SCHEMA) d.schemaVersion = MOTION_VARIABLE_SCHEMA
     s.variables[id] = { name: key(p.name, 'name', 512), collection: collectionId, kind: p.kind as Variable['kind'], values: copy(object(p.values, 'values')) as Variable['values'] }
+    if (sketchColor) syncSketchSwatchTables(d)
     return { id }
   }),
   extension('variable.update', 'Update a local variable name, description, scopes, or codeSyntax without changing its identity or kind.', {
@@ -850,20 +855,25 @@ export const designSystemExtensions: AutomationExtension[] = [
         else throw new Error(`Invalid codeSyntax value for ${platform}`)
       }
     }
+    if (v.kind === 'color' && v.collection === SKETCH_COLORS_COLLECTION) syncSketchSwatchTables(d)
     return { id }
   }),
   extension('variable.setValue', 'Set one typed mode value or a compatible alias; cycles are rejected.', { variableId: str, mode: str, value: {} }, ['variableId', 'mode', 'value'], true, (d, p) => {
     const v = resource(d.designSystem?.variables, p.variableId, 'variable'), mode = key(p.mode, 'mode'), c = resource(d.designSystem?.collections, v.collection, 'collection')
     if (!c.modes.includes(mode)) throw new Error('Unknown variable mode')
-    validateVariableValue(d, v, p.value); v.values[mode] = copy(p.value); return { id: p.variableId, mode }
+    validateVariableValue(d, v, p.value); v.values[mode] = copy(p.value)
+    if (v.kind === 'color' && v.collection === SKETCH_COLORS_COLLECTION) syncSketchSwatchTables(d)
+    return { id: p.variableId, mode }
   }),
   extension('variable.delete', 'Delete an unbound variable with no alias references.', { variableId: str }, ['variableId'], true, (d, p) => {
-    const id = key(p.variableId); resource(d.designSystem?.variables, id, 'variable')
+    const id = key(p.variableId); const v = resource(d.designSystem?.variables, id, 'variable')
     if (prototypeUsesVariable(d, id)) throw new Error('Variable is referenced by a prototype action or condition; update or remove it first')
     if (Object.values(d.designSystem!.variables).some(v => Object.values(v.values).some(value => typeof value === 'object' && value.alias === id)) ||
       Object.values(d.designSystem?.styles ?? {}).some(style => Object.values(style.bindings || {}).includes(id)) ||
       Object.values(d.nodes).some(n => bindings(n).some(r => Object.values(r.bindings || {}).includes(id)))) throw new Error('Variable is still referenced')
-    delete d.designSystem!.variables[id]; return { id }
+    delete d.designSystem!.variables[id]
+    if (v.kind === 'color' && v.collection === SKETCH_COLORS_COLLECTION) syncSketchSwatchTables(d)
+    return { id }
   }),
   extension('variable.bind', 'Bind a supported node property to a compatible local variable, including an instance variant axis.', { nodeId: str, path: str, variableId: str }, ['nodeId', 'path', 'variableId'], true, (d, p) => {
     const n = requiredNode(d, p.nodeId), path = key(p.path, 'path'), id = key(p.variableId), v = resource(d.designSystem?.variables, id, 'variable')

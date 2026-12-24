@@ -5,7 +5,7 @@ import { saveSingleExport } from './export-delivery'
 import { writeClipboardPlainText } from './clipboard-plain-text'
 import { resolveCodeExportRegionScope, type CodeExportRegion } from './automation/export'
 import { escapeHtml } from './shared/format-helpers'
-import { cssLinearGradient } from './automation/css-gradient'
+import { cssLinearGradient, cssRadialGradient } from './automation/css-gradient'
 import { shapeD } from './geometry'
 import type { AutoLayout, DesignDocument, DesignNode, Effect, Paint, TextRun } from './model'
 import {
@@ -87,10 +87,26 @@ function twSpacing(prefix: string, px: number): string {
 }
 
 function twRadius(radii: readonly number[], width: number, height: number): string | null {
-  const [tl = 0, tr = tl, br = tl, bl = tl] = radii
+  const raw = [radii[0] ?? 0, radii[1] ?? radii[0] ?? 0, radii[2] ?? radii[0] ?? 0, radii[3] ?? radii[0] ?? 0]
+  if (raw.every(value => !(value > 0))) return null
+  // 1e7 is the document's "fully rounded" sentinel. Clamp every corner to the
+  // real pill limit so nonuniform corners and scaled units never emit a huge
+  // arbitrary radius.
+  const limit = Math.min(Math.abs(width), Math.abs(height)) / 2
+  const clamp = (value: number) => {
+    if (!Number.isFinite(value)) return 0
+    const nonnegative = Math.max(0, value)
+    if (limit > 0) return Math.min(nonnegative, limit)
+    return nonnegative >= 1e7 ? 0 : nonnegative
+  }
+  const [tl, tr, br, bl] = raw.map(clamp) as [number, number, number, number]
   if (tl <= 0 && tr <= 0 && br <= 0 && bl <= 0) return null
   const uniform = tl === tr && tr === br && br === bl
-  if (uniform) return twRadiusClass(tl, width, height) ?? null
+  if (uniform) {
+    if (limit > 0 && tl >= limit - 1e-6) return 'rounded-full'
+    return twRadiusClass(tl, width, height) ?? null
+  }
+  if (limit > 0 && [tl, tr, br, bl].every(value => value >= limit - 1e-6)) return 'rounded-full'
   const parts: string[] = []
   if (tl > 0) parts.push(twCornerClass('tl', tl))
   if (tr > 0) parts.push(twCornerClass('tr', tr))
@@ -207,14 +223,13 @@ type TailwindParentMode = 'none' | 'horizontal' | 'vertical' | 'grid' | null
 
 function gradientCss(paint: Paint, node: DesignNode): string | undefined {
   if (!paint.stops || paint.stops.length < 2) return undefined
-  const stops = [...paint.stops]
+  const stopObjects = [...paint.stops]
     .sort((left, right) => left.offset - right.offset)
-    .map(stop => `${twFormatCssColor(stop.color, paint.opacity)}_${twRound(stop.offset * 100, 1)}%`)
+    .map(stop => ({ offset: stop.offset, color: twFormatCssColor(stop.color, paint.opacity) }))
+  const stops = stopObjects
+    .map(stop => `${stop.color}_${twRound(stop.offset * 100, 1)}%`)
     .join(',')
   if (paint.kind === 'linear') {
-    const stopObjects = [...paint.stops]
-      .sort((left, right) => left.offset - right.offset)
-      .map(stop => ({ offset: stop.offset, color: twFormatCssColor(stop.color, paint.opacity) }))
     if (paint.transform) {
       const transformed = cssLinearGradient(node.width, node.height, paint.angle, paint.transform, stopObjects, paint.colorInterpolation)
       if (transformed) return transformed.replace(/\s+/g, '_')
@@ -226,19 +241,26 @@ function gradientCss(paint: Paint, node: DesignNode): string | undefined {
     const interpolation = paint.colorInterpolation && paint.colorInterpolation !== 'rgb' ? `_in_${paint.colorInterpolation}` : ''
     return `linear-gradient(${cssAngle}deg${interpolation},${stops})`
   }
-  if (paint.kind === 'radial') return `radial-gradient(circle,${stops})`
+  const interpolation = paint.colorInterpolation && paint.colorInterpolation !== 'rgb' ? `_in_${paint.colorInterpolation}` : ''
+  if (paint.kind === 'radial') {
+    if (paint.transform) {
+      const transformed = cssRadialGradient(stopObjects, paint.transform, paint.colorInterpolation)
+      return transformed?.replace(/\s+/g, '_')
+    }
+    return `radial-gradient(circle${interpolation},${stops})`
+  }
   if (paint.kind === 'angular' || paint.kind === 'diamond') {
     const cssAngle = twRound(((((paint.angle ?? 0) + 90) % 360) + 360) % 360, 1)
     return paint.kind === 'angular'
-      ? `conic-gradient(from_${cssAngle}deg,${stops})`
-      : `radial-gradient(circle,${stops})`
+      ? `conic-gradient(from_${cssAngle}deg${interpolation},${stops})`
+      : `radial-gradient(circle${interpolation},${stops})`
   }
   if (paint.kind === 'mesh' && paint.mesh?.points?.length) {
     const layers = paint.mesh.points.slice(0, 64).map(point => {
       const x = twRound(Math.max(0, Math.min(1, point.x)) * 100, 1)
       const y = twRound(Math.max(0, Math.min(1, point.y)) * 100, 1)
       const color = twFormatCssColor(point.color, paint.opacity * (point.opacity ?? 1))
-      return `radial-gradient(circle_at_${x}%_${y}%,${color}_0%,transparent_68%)`
+      return `radial-gradient(circle_at_${x}%_${y}%,${color.replace(/\s+/g, '_')}_0%,transparent_68%)`
     })
     return layers.join(',')
   }
@@ -247,7 +269,7 @@ function gradientCss(paint: Paint, node: DesignNode): string | undefined {
 
 function gradientClass(paint: Paint, node: DesignNode): string | undefined {
   const css = gradientCss(paint, node)
-  return css ? `bg-[${css}]` : undefined
+  return css ? `bg-[${css.replace(/\s+/g, '_')}]` : undefined
 }
 
 function imageClasses(paint: Paint): string[] {
@@ -271,12 +293,15 @@ function tailwindFillClasses(node: DesignNode, document?: DesignDocument): strin
   const classes: string[] = []
   const bound = twBoundVariable(document, node, 'fills.0.color')
   const prefix = node.kind === 'text' ? 'text' : 'bg'
-  if (bound.syntax) {
-    classes.push(twColorUtility(prefix, bound.syntax, 1))
-    if (bound.dark) classes.push(`dark:${twColorUtility(prefix, bound.dark, 1)}`)
+  const firstFill = node.fills?.[0]
+  const boundPaintVisible = Boolean(firstFill && firstFill.visible && firstFill.opacity > 0)
+  if (bound.syntax && boundPaintVisible) {
+    const opacity = firstFill?.opacity ?? 1
+    classes.push(twColorUtility(prefix, bound.syntax, opacity))
+    if (bound.dark) classes.push(`dark:${twColorUtility(prefix, bound.dark, opacity)}`)
     return classes
   }
-  const darkClass = bound.dark ? `dark:${twColorUtility(prefix, bound.dark, 1)}` : undefined
+  const darkClass = bound.dark && boundPaintVisible ? `dark:${twColorUtility(prefix, bound.dark, firstFill?.opacity ?? 1)}` : undefined
   const fills = visibleFills(node)
   if (!fills.length) {
     if (darkClass) classes.push(darkClass)
@@ -309,7 +334,7 @@ function tailwindFillClasses(node: DesignNode, document?: DesignDocument): strin
       const css = gradientCss(paint, node)
       return css ? [css] : []
     })
-    if (layers.length) classes.push(`bg-[image:${layers.join(',')}]`)
+    if (layers.length) classes.push(`bg-[image:${layers.join(',').replace(/\s+/g, '_')}]`)
   }
   if (darkClass) classes.push(darkClass)
   return classes
@@ -353,39 +378,59 @@ function tailwindGapClasses(layout: AutoLayout, node: DesignNode): string[] {
     if (layout.gridRows?.length) {
       classes.push(`grid-rows-[${layout.gridRows.map(track => track.mode === 'hug' ? 'auto' : track.mode === 'flex' ? `${round(track.value)}fr` : `${round(track.value)}px`).join('_')}]`)
     }
-    if (gap < 0 || lineGap < 0) {
-      classes.push('gap-x-0', 'gap-y-0')
-    } else if (lineGap > 0 && lineGap !== gap) {
-      classes.push(twSpacing('gap-x', gap), twSpacing('gap-y', lineGap))
-    } else if (gap > 0) {
-      classes.push(twSpacing('gap', gap))
+    // Grid tracks have independent column (x = gap) and row (y = lineGap)
+    // gaps. A negative authored gap is invalid CSS, so clamp only that axis.
+    const colGap = Number.isFinite(gap) ? Math.max(0, gap) : 0
+    const rowGap = Number.isFinite(lineGap) ? Math.max(0, lineGap) : 0
+    if (colGap === 0 && rowGap === 0) return classes
+    if (colGap > 0 && rowGap > 0 && colGap === rowGap) {
+      classes.push(twSpacing('gap', colGap))
+    } else {
+      classes.push(twSpacing('gap-x', colGap), twSpacing('gap-y', rowGap))
     }
     return classes
   }
   const horizontal = layout.mode === 'horizontal'
+  const mainGap = Number.isFinite(gap) ? Math.max(0, gap) : 0
+  const crossGap = Number.isFinite(lineGap) ? Math.max(0, lineGap) : 0
+  if (!layout.wrap) {
+    // Single-line Flex only exposes its main-axis gap; keep the shorthand so
+    // existing non-wrapping output stays stable.
+    if (gap < 0) {
+      classes.push(horizontal ? `-space-x-[${round(Math.abs(gap))}px]` : `-space-y-[${round(Math.abs(gap))}px]`)
+    } else if (mainGap > 0) {
+      classes.push(twSpacing('gap', mainGap))
+    }
+    return classes
+  }
   if (gap < 0) {
     classes.push(horizontal ? `-space-x-[${round(Math.abs(gap))}px]` : `-space-y-[${round(Math.abs(gap))}px]`)
-  } else if (gap > 0) {
-    classes.push(twSpacing('gap', gap))
   }
-  if (layout.wrap && lineGap > 0 && lineGap !== gap) {
-    if (lineGap < 0) classes.push(horizontal ? `-space-y-[${round(Math.abs(lineGap))}px]` : `-space-x-[${round(Math.abs(lineGap))}px]`)
-    else classes.push(horizontal ? twSpacing('gap-y', lineGap) : twSpacing('gap-x', lineGap))
-  } else if (layout.wrap && lineGap < 0) {
-    classes.push(horizontal ? `-space-y-[${round(Math.abs(lineGap))}px]` : `-space-x-[${round(Math.abs(lineGap))}px]`)
+  if (mainGap === 0 && crossGap === 0) return classes
+  if (mainGap > 0 && crossGap > 0 && mainGap === crossGap) {
+    classes.push(twSpacing('gap', mainGap))
+    return classes
   }
+  if (!(gap < 0)) classes.push(twSpacing(horizontal ? 'gap-x' : 'gap-y', mainGap))
+  classes.push(twSpacing(horizontal ? 'gap-y' : 'gap-x', crossGap))
   return classes
 }
 
-function tailwindShadowClasses(effects: readonly Effect[]): string[] {
+function tailwindShadowClasses(effects: readonly Effect[], text = false): string[] {
   const shadowParts: string[] = []
   for (const fx of effects) {
     if (fx.kind !== 'shadow' && fx.kind !== 'inner-shadow') continue
-    const inset = fx.kind === 'inner-shadow' ? 'inset_' : ''
     const color = twFormatCssColor(fx.color || '#000000', fx.opacity).replace(/\s+/g, '_')
-    shadowParts.push(`${inset}${round(fx.x)}px_${round(fx.y)}px_${round(fx.radius)}px_${round(fx.spread)}px_${color}`)
+    if (text) {
+      if (fx.kind === 'inner-shadow') continue
+      shadowParts.push(`${round(fx.x)}px_${round(fx.y)}px_${round(fx.radius)}px_${color}`)
+    } else {
+      const inset = fx.kind === 'inner-shadow' ? 'inset_' : ''
+      shadowParts.push(`${inset}${round(fx.x)}px_${round(fx.y)}px_${round(fx.radius)}px_${round(fx.spread)}px_${color}`)
+    }
   }
-  return shadowParts.length ? [`shadow-[${shadowParts.join(',')}]`] : []
+  if (!shadowParts.length) return []
+  return [text ? `[text-shadow:${shadowParts.join(',')}]` : `shadow-[${shadowParts.join(',')}]`]
 }
 
 function twTextRunHtml(node: DesignNode, document?: DesignDocument, unit = 'px'): string {
@@ -430,17 +475,27 @@ export function tailwindClassesForNode(
   positioned: boolean,
   parentMode: TailwindParentMode = null,
   document?: DesignDocument,
+  options?: { renderedAsVector?: boolean },
 ): string {
   const classes: string[] = []
   const layout = node.layout
+  const renderedAsVector = options?.renderedAsVector
+    ?? (isVectorLikeNode(node) && (Boolean(node.booleanOperation) || node.children.length === 0))
+  const viewport = renderedAsVector ? vectorViewport(node) : undefined
+  const hasAbsoluteChild = Boolean(document && !node.booleanOperation && node.children.some(id => {
+    const child = document.nodes[id]
+    return Boolean(child && child.visible && !child.mask && child.sizing?.absolute)
+  }))
+  const needsFlowContainingBlock = renderedAsVector || hasAbsoluteChild ||
+    (node.children.length > 0 && (!layout || layout.mode === 'none'))
 
   if (positioned) {
     classes.push('absolute')
-    const tx = node.transform[4] ?? 0
-    const ty = node.transform[5] ?? 0
+    const tx = (node.transform[4] ?? 0) + (viewport?.viewX ?? 0)
+    const ty = (node.transform[5] ?? 0) + (viewport?.viewY ?? 0)
     if (tx !== 0) classes.push(`left-[${round(tx)}px]`)
     if (ty !== 0) classes.push(`top-[${round(ty)}px]`)
-  } else if (node.children.length > 0 && (!layout || layout.mode === 'none')) {
+  } else if (needsFlowContainingBlock) {
     classes.push('relative')
   }
 
@@ -449,6 +504,8 @@ export function tailwindClassesForNode(
   const sizing = node.sizing
   const widthToken = twBoundVariable(document, node, 'width')
   const heightToken = twBoundVariable(document, node, 'height')
+  const nodeWidth = viewport ? viewport.viewW : node.width
+  const nodeHeight = viewport ? viewport.viewH : node.height
   if (sizing?.width === 'fill') {
     classes.push('w-full')
     if (!positioned && parentMode === 'horizontal') classes.push('flex-1')
@@ -457,7 +514,7 @@ export function tailwindClassesForNode(
   else if (widthToken.syntax) {
     classes.push(twColorUtility('w', widthToken.syntax, 1).replace(/^w-\[color:/, 'w-[length:'))
     if (widthToken.dark) classes.push(`dark:${twColorUtility('w', widthToken.dark, 1).replace(/^w-\[color:/, 'w-[length:')}`)
-  } else if (node.width > 0) classes.push(`w-[${round(node.width)}px]`)
+  } else if (nodeWidth > 0) classes.push(`w-[${round(nodeWidth)}px]`)
 
   if (sizing?.height === 'fill') {
     classes.push('h-full')
@@ -466,7 +523,7 @@ export function tailwindClassesForNode(
   else if (sizing?.height === 'relative' && sizing.heightRatio) classes.push(`h-[${round(sizing.heightRatio * 100)}%]`)
   else if (heightToken.syntax) {
     classes.push(twColorUtility('h', heightToken.syntax, 1).replace(/^h-\[color:/, 'h-[length:'))
-  } else if (node.height > 0 && node.kind !== 'text') classes.push(`h-[${round(node.height)}px]`)
+  } else if (nodeHeight > 0 && node.kind !== 'text') classes.push(`h-[${round(nodeHeight)}px]`)
 
   if (sizing) {
     if (sizing.minWidth > 0.01) classes.push(twSpacing('min-w', sizing.minWidth))
@@ -519,36 +576,72 @@ export function tailwindClassesForNode(
 
   if (node.clip) classes.push('overflow-hidden')
 
-  // Paints
-  if (node.kind === 'text') {
-    classes.push(...tailwindFillClasses(node, document))
-    classes.push(...tailwindTextClasses(node, document, 'px'))
-  } else {
-    classes.push(...tailwindFillClasses(node, document))
+  // Paints. Inline-SVG vector nodes carry their own fill/stroke paints, so
+  // adding box background/border utilities would paint a duplicate rectangle
+  // behind the vector shape.
+  if (!renderedAsVector) {
+    if (node.kind === 'text') {
+      classes.push(...tailwindFillClasses(node, document))
+      classes.push(...tailwindTextClasses(node, document, 'px'))
+    } else {
+      classes.push(...tailwindFillClasses(node, document))
+    }
   }
 
   // Borders / Strokes
-  const visibleStrokes = node.strokes.filter(stroke => stroke.visible && stroke.paint.visible && stroke.width > 0)
-  const visibleStroke = visibleStrokes[0]
-  if (visibleStroke) {
-    const weights = node.strokeWeights ?? visibleStroke.sideWeights
-    if (weights && weights.some(value => value > 0)) {
-      const sides = ['t', 'r', 'b', 'l'] as const
-      weights.forEach((width, index) => {
-        if (width > 0) classes.push(`border-${sides[index]}-[${round(width)}px]`)
-      })
-    } else {
-      classes.push(visibleStroke.width === 1 ? 'border' : `border-[${round(visibleStroke.width)}px]`)
+  if (!renderedAsVector) {
+    const strokeWidth = (stroke: DesignNode['strokes'][number]) => {
+      const weights = node.strokeWeights ?? stroke.sideWeights
+      if (weights && weights.some(value => value > 0)) return Math.max(...weights)
+      return stroke.width
     }
-    const strokeToken = twBoundVariable(document, node, 'strokes.0.paint.color')
-    if (strokeToken.syntax) {
-      classes.push(twColorUtility('border', strokeToken.syntax, 1))
-      if (strokeToken.dark) classes.push(`dark:${twColorUtility('border', strokeToken.dark, 1)}`)
-    } else {
-      classes.push(twColorUtility('border', visibleStroke.paint.color, visibleStroke.paint.opacity))
+    const visibleStrokes = node.strokes.filter(stroke =>
+      stroke.visible && stroke.paint.visible && stroke.paint.opacity > 0 && strokeWidth(stroke) > 0)
+    const visibleStroke = visibleStrokes[0]
+    if (visibleStroke) {
+      const weights = node.strokeWeights ?? visibleStroke.sideWeights
+      const sideWeights = weights && weights.some(value => value > 0) ? weights : undefined
+      const strokeToken = node.strokes[0] === visibleStroke
+        ? twBoundVariable(document, node, 'strokes.0.paint.color')
+        : {}
+      const strokeColorClass = () => {
+        if (strokeToken.syntax) {
+          const tokenClass = twColorUtility('border', strokeToken.syntax, visibleStroke.paint.opacity)
+          return [tokenClass, ...(strokeToken.dark
+            ? [`dark:${twColorUtility('border', strokeToken.dark, visibleStroke.paint.opacity)}`]
+            : [])]
+        }
+        return [twColorUtility('border', visibleStroke.paint.color, visibleStroke.paint.opacity)]
+      }
+      if (node.kind === 'text') {
+        const width = sideWeights ? Math.max(...sideWeights) : visibleStroke.width
+        const strokeAlpha = Math.max(0, Math.min(1, visibleStroke.paint.opacity))
+        const tokenColor = (token: string) => {
+          const cleaned = token.replace(/\s+/g, '_')
+          if (strokeAlpha >= 0.999) return cleaned
+          return `color-mix(in_srgb,${cleaned}_${round(strokeAlpha * 100)}%,transparent)`
+        }
+        const colorCss = strokeToken.syntax
+          ? tokenColor(strokeToken.syntax)
+          : twFormatCssColor(visibleStroke.paint.color, visibleStroke.paint.opacity).replace(/\s+/g, '_')
+        classes.push(`[-webkit-text-stroke:${round(width)}px_${colorCss}]`)
+        if (strokeToken.dark && strokeToken.syntax) {
+          classes.push(`dark:[-webkit-text-stroke:${round(width)}px_${tokenColor(strokeToken.dark)}]`)
+        }
+      } else {
+        if (sideWeights) {
+          const sides = ['t', 'r', 'b', 'l'] as const
+          sideWeights.forEach((width, index) => {
+            if (width > 0) classes.push(`border-${sides[index]}-[${round(width)}px]`)
+          })
+        } else {
+          classes.push(visibleStroke.width === 1 ? 'border' : `border-[${round(visibleStroke.width)}px]`)
+        }
+        classes.push(...strokeColorClass())
+        if (visibleStroke.dash.trim()) classes.push('border-dashed')
+        if (visibleStroke.align === 'outside') classes.push('box-content')
+      }
     }
-    if (visibleStroke.dash.trim()) classes.push('border-dashed')
-    if (visibleStroke.align === 'outside') classes.push('box-content')
   }
 
   // Corner radii
@@ -564,7 +657,7 @@ export function tailwindClassesForNode(
     classes.push(`opacity-${Math.round(Math.max(0, Math.min(1, node.opacity)) * 100)}`)
   }
   const visibleEffects = node.effects.filter(fx => fx.visible)
-  classes.push(...tailwindShadowClasses(visibleEffects))
+  classes.push(...tailwindShadowClasses(visibleEffects, node.kind === 'text'))
   for (const fx of visibleEffects) {
     if ((fx.kind === 'blur' || fx.kind === 'gaussian-blur') && fx.radius > 0) {
       classes.push(`blur-[${round(fx.radius)}px]`)
@@ -574,7 +667,7 @@ export function tailwindClassesForNode(
   }
   if (node.sketchFade?.enabled) {
     const fade = node.sketchFade
-    const stops = fade.stops.map(stop => `rgba(0,0,0,${round(1 - Math.max(0, Math.min(1, stop.alpha)))})_${round(stop.position * 100)}%`).join(',')
+    const stops = fade.stops.map(stop => `rgba(0,0,0,${round(Math.max(0, Math.min(1, stop.alpha)))})_${round(stop.position * 100)}%`).join(',')
     if (fade.radial) classes.push(`[mask-image:radial-gradient(circle,${stops})]`)
     else {
       const dx = fade.to[0] - fade.from[0]
@@ -585,7 +678,8 @@ export function tailwindClassesForNode(
   }
 
   // Rotation / flip from the 2D affine matrix (including 180deg and mirrors).
-  classes.push(...twTransformClasses(node.transform))
+  const transformClasses = twTransformClasses(node.transform)
+  if (transformClasses.length) classes.push('origin-top-left', ...transformClasses)
 
   return classes.filter(Boolean).join(' ')
 }
@@ -612,42 +706,64 @@ function safePathD(node: DesignNode, fill: boolean): string | undefined {
   return undefined
 }
 
-function vectorSvgHtml(node: DesignNode, document?: DesignDocument): string | undefined {
-  const vectorLike = node.kind === 'vector' || node.kind === 'polygon' || node.kind === 'star' || node.kind === 'line' ||
+function isVectorLikeNode(node: DesignNode): boolean {
+  return node.kind === 'vector' || node.kind === 'polygon' || node.kind === 'star' || node.kind === 'line' ||
     !!node.network || !!node.vectorGeometry || !!node.booleanOperation || !!node.arc
-  if (!vectorLike) return undefined
+}
+
+type VectorViewport = {
+  zeroExtent: boolean
+  pad: number
+  viewX: number
+  viewY: number
+  viewW: number
+  viewH: number
+}
+
+/** A horizontal or vertical Line has a zero-width or zero-height box. Its SVG
+ * needs a positive viewport and host size or browsers drop the whole element. */
+function vectorViewport(node: DesignNode): VectorViewport {
   const w = Math.max(0, twRound(node.width))
   const h = Math.max(0, twRound(node.height))
-  const svgW = Math.max(1, w)
-  const svgH = Math.max(1, h)
+  const zeroExtent = !(w > 0) || !(h > 0)
+  const strokeWidths = (node.strokes ?? [])
+    .filter(stroke => stroke.visible && stroke.paint.visible)
+    .map(stroke => Math.abs(stroke.width))
+    .filter(Number.isFinite)
+  const pad = zeroExtent ? Math.max(1, ...strokeWidths) : 0
+  return {
+    zeroExtent,
+    pad,
+    viewX: -pad,
+    viewY: -pad,
+    viewW: twRound(w + pad * 2),
+    viewH: twRound(h + pad * 2),
+  }
+}
+
+function vectorSvgHtml(node: DesignNode, _document?: DesignDocument): string | undefined {
+  if (!isVectorLikeNode(node)) return undefined
+  const viewport = vectorViewport(node)
   const fillPaint = primarySolidPaint(visibleFills(node))
   const fill = fillPaint?.color && twParseColor(fillPaint.color)
     ? `${twFormatCssColor(fillPaint.color, fillPaint.opacity ?? 1)}`
-    : 'currentColor'
-  const strokePaint = node.strokes.find(stroke => stroke.visible && stroke.paint.visible && stroke.width > 0)
+    : 'none'
+  const strokePaint = node.strokes.find(stroke => stroke.visible && stroke.paint.visible && stroke.paint.opacity > 0 && stroke.width > 0)
   const stroke = strokePaint
     ? `${twFormatCssColor(strokePaint.paint.color, strokePaint.paint.opacity)}`
     : 'none'
   const strokeWidth = strokePaint ? round(strokePaint.width) : undefined
   const paths: string[] = []
-  if (node.booleanOperation && node.children.length) {
-    for (const childId of node.children) {
-      const child = document?.nodes[childId]
-      if (!child || child.mask) continue
-      const d = safePathD(child, false) ?? safePathD(child, true)
-      if (d) paths.push(`<path d="${escapeAttr(d)}" />`)
-    }
-  }
   const d = safePathD(node, false) ?? safePathD(node, true)
-  if (d) paths.unshift(`<path d="${escapeAttr(d)}" />`)
-  if (!paths.length) paths.push(`<rect x="0" y="0" width="${svgW}" height="${svgH}" rx="0" />`)
+  if (d) paths.push(`<path d="${escapeAttr(d)}" />`)
+  if (!paths.length) paths.push(`<rect x="${viewport.viewX}" y="${viewport.viewY}" width="${viewport.viewW}" height="${viewport.viewH}" rx="0" />`)
   const attrs = [
     `fill="${escapeAttr(fill)}"`,
     `stroke="${escapeAttr(stroke)}"`,
     strokeWidth !== undefined ? `stroke-width="${strokeWidth}"` : '',
     strokePaint?.dash?.trim() ? `stroke-dasharray="${escapeAttr(strokePaint.dash)}"` : '',
   ].filter(Boolean).join(' ')
-  return `<svg class="absolute inset-0 h-full w-full overflow-visible vector-shape" viewBox="0 0 ${svgW} ${svgH}" preserveAspectRatio="none" aria-hidden="true" focusable="false" ${attrs}>${paths.join('')}</svg>`
+  return `<svg class="absolute inset-0 h-full w-full overflow-visible vector-shape" viewBox="${viewport.viewX} ${viewport.viewY} ${viewport.viewW} ${viewport.viewH}" preserveAspectRatio="none" aria-hidden="true" focusable="false" ${attrs}>${paths.join('')}</svg>`
 }
 
 /**
@@ -682,16 +798,22 @@ export function exportDesignTailwindHtml(
 
   const renderNode = (id: string, depth: number, parentHasFlow: boolean, isRoot: boolean, parentMode: TailwindParentMode): string => {
     const node = doc.nodes[id]
-    if (!node || !node.visible || node.mask || (included && !included.has(id))) return ''
+    if (!node || !node.visible || node.mask || node.kind === 'slice' || (included && !included.has(id))) return ''
     if (count >= maxNodes) {
       truncated = true
       return ''
     }
     count += 1
     const rootTranslated = (node.transform[4] ?? 0) !== 0 || (node.transform[5] ?? 0) !== 0
-    const rootPositioned = isRoot && (Boolean(regionScope) || roots.length > 1 || rootTranslated)
+    const zeroExtentVector = isRoot && isVectorLikeNode(node) && vectorViewport(node).zeroExtent
+    const rootPositioned = isRoot && (Boolean(regionScope) || roots.length > 1 || rootTranslated || zeroExtentVector)
     const positioned = rootPositioned || (!isRoot && (!parentHasFlow || Boolean(node.sizing?.absolute)))
-    const cls = tailwindClassesForNode(node, positioned, positioned ? null : parentMode, doc)
+    const renderableChildIds = node.booleanOperation ? [] : node.children.filter(childId => {
+      const child = doc.nodes[childId]
+      return Boolean(child && child.visible && !child.mask && child.kind !== 'slice' && (!included || included.has(childId)))
+    })
+    const renderedAsVector = isVectorLikeNode(node) && renderableChildIds.length === 0
+    const cls = tailwindClassesForNode(node, positioned, positioned ? null : parentMode, doc, { renderedAsVector })
     classesByNode[node.id] = cls
     const tag = semanticTag(node, isRoot)
     const indent = '  '.repeat(depth)
@@ -705,15 +827,11 @@ export function exportDesignTailwindHtml(
 
     const layoutMode = node.layout && node.layout.mode !== 'none' ? node.layout.mode : null
     const hasFlow = layoutMode !== null
-    const renderedChildren = node.booleanOperation ? [] : node.children
-      .filter(childId => {
-        const child = doc.nodes[childId]
-        return Boolean(child) && !child.mask && (!included || included.has(childId))
-      })
+    const renderedChildren = renderableChildIds
       .map(childId => renderNode(childId, depth + 1, hasFlow, false, layoutMode))
       .filter(Boolean)
 
-    const vectorHtml = renderedChildren.length === 0 ? vectorSvgHtml(node, doc) : undefined
+    const vectorHtml = renderedChildren.length === 0 ? vectorSvgHtml(node) : undefined
     if (vectorHtml) return `${indent}<${tag}${labelAttr}${classAttr}>${vectorHtml}</${tag}>`
     if (renderedChildren.length === 0) {
       return `${indent}<${tag}${labelAttr}${classAttr}></${tag}>`

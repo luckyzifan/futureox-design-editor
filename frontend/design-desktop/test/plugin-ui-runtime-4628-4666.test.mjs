@@ -107,11 +107,38 @@ function loadPreloadInMockWindow({ readyState = 'loading', lang = 'en', onTimeou
   const body = {
     append(...items) { mountedNodes.push(...items) },
   }
+  const documentListeners = new Map()
   const mockDocument = {
     readyState,
     documentElement: { lang, append(...items) { mountedNodes.push(...items) } },
     body,
     createElement: tag => makeElement(tag),
+    addEventListener(type, fn) {
+      const list = documentListeners.get(type) ?? []
+      list.push(fn)
+      documentListeners.set(type, list)
+    },
+    removeEventListener(type, fn) {
+      const list = documentListeners.get(type)
+      if (!list) return
+      const idx = list.indexOf(fn)
+      if (idx >= 0) list.splice(idx, 1)
+    },
+    dispatchEvent(type, event) {
+      for (const fn of [...(documentListeners.get(type) ?? [])]) fn(event)
+    },
+  }
+  class MockHTMLInputElement {
+    constructor(type = 'text') {
+      this.tagName = 'INPUT'
+      this.type = type
+      this.parentElement = null
+      this.parentNode = null
+      this.clicks = 0
+      this.pickers = 0
+    }
+    click() { this.clicks += 1 }
+    showPicker() { this.pickers += 1 }
   }
 
   const mockWindow = {
@@ -152,6 +179,7 @@ function loadPreloadInMockWindow({ readyState = 'loading', lang = 'en', onTimeou
   mockWindow.top = mockWindow
   mockWindow.parent = mockWindow
   mockWindow.self = mockWindow
+  mockWindow.HTMLInputElement = MockHTMLInputElement
 
   const exposed = {}
   const fakeElectron = {
@@ -240,6 +268,7 @@ function loadPreloadInMockWindow({ readyState = 'loading', lang = 'en', onTimeou
     rafCallbacks,
     mountedNodes,
     exposed,
+    MockHTMLInputElement,
     restore,
   }
 }
@@ -852,6 +881,50 @@ test('#5436: plugin-ui-preload intercepts window.confirm/prompt with app-owned i
     // Text is bounded so a plugin cannot force unbounded DOM text.
     env.mockWindow.confirm('x'.repeat(5000))
     assert.equal(env.mountedNodes[0]._shadow.children[1].children[0].children[0].textContent.length, 2000)
+  } finally {
+    env.restore()
+  }
+})
+
+test('#5847: plugin-ui-preload blocks file/directory pickers and file input clicks while preserving normal clicks', async () => {
+  const env = loadPreloadInMockWindow({ readyState: 'loading', lang: 'en' })
+  try {
+    assert.equal(typeof env.mockWindow.showOpenFilePicker, 'function')
+    assert.equal(typeof env.mockWindow.showDirectoryPicker, 'function')
+    await assert.rejects(env.mockWindow.showOpenFilePicker(), error => error?.name === 'NotAllowedError')
+    await assert.rejects(env.mockWindow.showDirectoryPicker(), error => error?.name === 'NotAllowedError')
+
+    let prevented = 0
+    let stopped = 0
+    const fileClick = {
+      target: { tagName: 'INPUT', type: 'file', parentElement: null, parentNode: null },
+      preventDefault() { prevented += 1 },
+      stopPropagation() { stopped += 1 },
+      stopImmediatePropagation() { stopped += 1 },
+    }
+    env.mockDocument.dispatchEvent('click', fileClick)
+    assert.equal(prevented, 1)
+    assert.ok(stopped >= 1)
+
+    let normalPrevented = 0
+    const normalClick = {
+      target: { tagName: 'BUTTON', type: 'button', parentElement: null, parentNode: null },
+      preventDefault() { normalPrevented += 1 },
+      stopPropagation() {},
+      stopImmediatePropagation() {},
+    }
+    env.mockDocument.dispatchEvent('click', normalClick)
+    assert.equal(normalPrevented, 0)
+
+    const fileInput = new env.MockHTMLInputElement('file')
+    fileInput.click()
+    assert.equal(fileInput.clicks, 0, 'programmatic file input click must stay blocked')
+    assert.throws(() => fileInput.showPicker(), error => error?.name === 'NotAllowedError')
+    const textInput = new env.MockHTMLInputElement('text')
+    textInput.click()
+    assert.equal(textInput.clicks, 1, 'non-file input clicks must remain intact')
+    textInput.showPicker()
+    assert.equal(textInput.pickers, 1)
   } finally {
     env.restore()
   }

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { unzipSync, strFromU8 } from 'fflate'
 import { blank, defaultLayout, defaultSizing, node, paint, stroke } from './model'
+import { emptySystem } from './design-system'
+import { twTextDecoration } from './tailwind-code-utils'
 import { exportDesignTailwindHtml, exportDesignTailwindZip, tailwindExportZip } from './tailwind-handoff'
 // @ts-expect-error desktop host module has no TypeScript declarations
 import { validateProductExport } from '../../design-desktop/src/product-export.mjs'
@@ -197,5 +199,186 @@ describe('Tailwind CSS v4 HTML handoff export', () => {
     expect(result.html).not.toContain(mask.id)
     expect(result.classesByNode[mask.id]).toBeUndefined()
     expect(result.nodeCount).toBeLessThan(Object.keys(doc.nodes).length)
+  })
+
+  test('packages rich-text spans/links, vector SVG, and large data-image classes under the tailwind host contract (#5907)', () => {
+    const doc = blank('Rich Tailwind')
+    const text = node('text', 0, 0, 240, 40)
+    text.text = 'Hello link'
+    text.fontSize = 16
+    text.textRuns = [
+      { start: 0, end: 5, underline: true, color: '#112233' },
+      { start: 6, end: 10, link: 'https://example.com/a?x=1&y=2' },
+    ]
+    text.fills = [paint('#000000')]
+    const vector = node('star', 0, 60, 100, 100)
+    vector.fills = [paint('color(display-p3 1 0.4 0 0.5)')]
+    vector.strokes = [stroke('#ff0000', 2)]
+    const image = node('rectangle', 120, 0, 80, 60)
+    const base64 = `iVBORw0KGgo=${'A'.repeat(5000)}`
+    image.fills = [{ ...paint('#ffffff', 'image'), image: `data:image/png;base64,${base64}` }]
+    doc.nodes = { [text.id]: text, [vector.id]: vector, [image.id]: image }
+    doc.pages[0].children = [text.id, vector.id, image.id]
+    const result = exportDesignTailwindHtml(doc)
+    expect(result.html).toContain('<span')
+    expect(result.html).toContain('<a ')
+    expect(result.html).toContain('<svg')
+    expect(result.html).toContain('href="https://example.com/a?x=1&amp;y=2"')
+    expect(result.classesByNode[image.id].length).toBeGreaterThan(4096)
+    expect(validateProductExport('tailwind-zip', tailwindExportZip(result))).toBeTruthy()
+  })
+
+  test('fixes grid/flex gap axes, transform origin, text shadows, slices, single-side and text strokes (#5911)', () => {
+    const doc = blank('Tailwind layout fixes')
+    const grid = node('frame', 0, 0, 200, 100)
+    grid.layout = { ...defaultLayout(), mode: 'grid', columns: 2, gap: 10, lineGap: -12, padding: [0, 0, 0, 0] }
+    const wrapped = node('frame', 0, 120, 200, 60)
+    wrapped.layout = { ...defaultLayout(), mode: 'horizontal', gap: 12, lineGap: 0, wrap: true, padding: [0, 0, 0, 0] }
+    const single = node('rectangle', 0, 200, 80, 40)
+    single.fills = []
+    single.strokes = [{ ...stroke('#123456', 0), sideWeights: [2, 0, 0, 0] }]
+    const heading = node('text', 0, 250, 160, 30)
+    heading.text = 'Shadow'
+    heading.fills = [paint('#000000')]
+    heading.effects = [{ id: 'ts', kind: 'shadow', visible: true, x: 1, y: 2, radius: 3, spread: 4, color: '#000000', opacity: 0.5, amount: 0 }]
+    heading.strokes = [stroke('#ff0000', 2)]
+    const rotated = node('rectangle', 0, 300, 40, 20)
+    rotated.transform = [0, 1, -1, 0, 0, 0]
+    const slice = node('slice', 0, 0, 100, 100)
+    slice.name = 'SLICE_MARKER'
+    const faded = node('rectangle', 0, 320, 80, 40)
+    faded.sketchFade = {
+      enabled: true, radial: false, from: [0, 0.5], to: [1, 0.5], ellipse: 0,
+      stops: [{ position: 0, alpha: 1 }, { position: 0.5, alpha: 0.25 }, { position: 1, alpha: 0 }],
+    }
+    doc.nodes = {
+      [grid.id]: grid, [wrapped.id]: wrapped, [single.id]: single, [heading.id]: heading,
+      [rotated.id]: rotated, [slice.id]: slice, [faded.id]: faded,
+    }
+    doc.pages[0].children = [grid.id, wrapped.id, single.id, heading.id, rotated.id, slice.id, faded.id]
+    const result = exportDesignTailwindHtml(doc)
+    expect(result.classesByNode[grid.id]).toContain('gap-x-2.5')
+    expect(result.classesByNode[grid.id]).toContain('gap-y-0')
+    expect(result.classesByNode[grid.id]).not.toContain('gap-y-[-')
+    expect(result.classesByNode[wrapped.id]).toContain('gap-x-3')
+    expect(result.classesByNode[wrapped.id]).toContain('gap-y-0')
+    expect(result.classesByNode[single.id]).toContain('border-t-[2px]')
+    expect(result.classesByNode[single.id]).toContain('border-[#123456]')
+    expect(result.classesByNode[heading.id]).toContain('[text-shadow:1px_2px_3px_rgba(0,0,0,0.5)]')
+    expect(result.classesByNode[heading.id]).not.toContain('shadow-[')
+    expect(result.classesByNode[heading.id]).toContain('[-webkit-text-stroke:2px_#ff0000]')
+    expect(result.classesByNode[heading.id]).not.toContain('border-[2px]')
+    expect(result.classesByNode[rotated.id]).toContain('origin-top-left')
+    expect(result.classesByNode[slice.id]).toBeUndefined()
+    expect(result.html).not.toContain('SLICE_MARKER')
+    expect(result.classesByNode[faded.id]).toContain('rgba(0,0,0,1)_0%')
+    expect(result.classesByNode[faded.id]).toContain('rgba(0,0,0,0)_100%')
+    expect(result.classesByNode[faded.id]).not.toContain('rgba(0,0,0,0)_0%')
+  })
+
+  test('preserves Display-P3, gradient interpolation/radial transform, clamps radii, and renders vectors once (#5908/#5910)', () => {
+    const doc = blank('Tailwind fidelity')
+    const p3 = node('rectangle', 0, 0, 100, 40)
+    p3.fills = [{ ...paint('color(display-p3 1 0.4 0)'), opacity: 0.5 }]
+    p3.effects = [{ id: 'p3-shadow', kind: 'shadow', visible: true, x: 0, y: 2, radius: 4, spread: 0, color: 'color(display-p3 1 0.4 0)', opacity: 0.5, amount: 0 }]
+    p3.radii = [1e7, 0, 0, 1e7]
+    const radial = node('rectangle', 0, 50, 100, 40)
+    const radialPaint = paint('#ff0000', 'radial')
+    radialPaint.transform = [1, 0, 0, 1, -0.25, 0.1]
+    radialPaint.colorInterpolation = 'oklab'
+    radialPaint.stops = [{ offset: 0, color: '#ff0000' }, { offset: 1, color: '#0000ff' }]
+    radial.fills = [radialPaint]
+    const angular = node('rectangle', 0, 100, 100, 40)
+    const angularPaint = paint('#ff0000', 'angular')
+    angularPaint.angle = 0
+    angularPaint.colorInterpolation = 'oklch'
+    angularPaint.stops = [{ offset: 0, color: '#ff0000' }, { offset: 1, color: '#0000ff' }]
+    angular.fills = [angularPaint]
+    const capsule = node('rectangle', 0, 150, 100, 40)
+    capsule.radii = [1e7, 1e7, 1e7, 1e7]
+    const line = node('line', 0, 200, 120, 0)
+    line.fills = []
+    line.strokes = [stroke('#ff0000', 4)]
+    doc.nodes = {
+      [p3.id]: p3, [radial.id]: radial, [angular.id]: angular, [capsule.id]: capsule, [line.id]: line,
+    }
+    doc.pages[0].children = [p3.id, radial.id, angular.id, capsule.id, line.id]
+    const result = exportDesignTailwindHtml(doc)
+    expect(result.classesByNode[p3.id]).toContain('bg-[color(display-p3_1_0.4_0_/_0.5)]')
+    expect(result.classesByNode[p3.id]).toContain('color(display-p3_1_0.4_0_/_0.5)')
+    expect(result.classesByNode[p3.id]).not.toContain('rgb(')
+    expect(result.classesByNode[p3.id]).toContain('rounded-tl-[20px]')
+    expect(result.classesByNode[p3.id]).not.toContain('10000000')
+    expect(result.classesByNode[radial.id]).toContain('radial-gradient(ellipse_50%_50%_at_25%_60%_in_oklab')
+    expect(result.classesByNode[angular.id]).toContain('conic-gradient(from_90deg_in_oklch')
+    expect(result.classesByNode[capsule.id]).toContain('rounded-full')
+    // The vector host does not duplicate box fill/border classes and the
+    // fallback fill for an unfilled Line is none, not currentColor.
+    expect(result.classesByNode[line.id]).toContain('w-[128px]')
+    expect(result.classesByNode[line.id]).toContain('h-[8px]')
+    expect(result.classesByNode[line.id]).not.toContain('bg-')
+    expect(result.classesByNode[line.id]).not.toContain('border-')
+    expect(result.html).toContain('viewBox="-4 -4 128 8"')
+    expect(result.html).toContain('fill="none"')
+
+    const leafDoc = blank('Leaf vector')
+    const leaf = node('polygon', 0, 0, 60, 60)
+    leaf.fills = []
+    leaf.strokes = [stroke('#ff0000', 2)]
+    leafDoc.nodes = { [leaf.id]: leaf }
+    leafDoc.pages[0].children = [leaf.id]
+    const leafResult = exportDesignTailwindHtml(leafDoc)
+    expect(leafResult.classesByNode[leaf.id]).toContain('relative')
+    expect(leafResult.classesByNode[leaf.id]).not.toContain('bg-')
+    expect(leafResult.classesByNode[leaf.id]).not.toContain('border-')
+    expect(leafResult.html).toContain('fill="none"')
+  })
+
+  test('sanitizes WEB code syntax, respects bound paint visibility/opacity, and decorates only fully covered text (#5909)', () => {
+    const doc = blank('Tailwind bindings')
+    doc.schemaVersion = 6
+    const system = emptySystem()
+    system.collections.theme = { name: 'Theme', modes: ['Light', 'Dark'], defaultMode: 'Light' }
+    system.variables.brand = {
+      name: 'Brand', kind: 'color', collection: 'theme',
+      codeSyntax: { WEB: 'var(--brand, #fff)' },
+      values: { Light: '#123456', Dark: '#654321' },
+    }
+    system.variables.unsafe = {
+      name: 'Unsafe', kind: 'color', collection: 'theme',
+      codeSyntax: { WEB: 'var(--brand);background:url(https://example.invalid)<script>' },
+      values: { Light: '#123456' },
+    }
+    doc.designSystem = system
+    const bound = node('rectangle', 0, 0, 80, 40)
+    bound.fills = [{ ...paint('#123456'), opacity: 0.5 }]
+    bound.bindings = { 'fills.0.color': 'brand' }
+    bound.strokes = [{ ...stroke('#123456', 2) }]
+    bound.strokes[0].paint = { ...bound.strokes[0].paint, opacity: 0.5 }
+    bound.bindings['strokes.0.paint.color'] = 'brand'
+    const hidden = node('rectangle', 100, 0, 80, 40)
+    hidden.fills = [{ ...paint('#123456'), visible: false }]
+    hidden.bindings = { 'fills.0.color': 'brand' }
+    const unsafe = node('rectangle', 200, 0, 80, 40)
+    unsafe.fills = [paint('#123456')]
+    unsafe.bindings = { 'fills.0.color': 'unsafe' }
+    const partial = node('text', 0, 60, 160, 24)
+    partial.text = 'hello world'
+    partial.textRuns = [{ start: 0, end: 5, underline: true }]
+    const full = node('text', 0, 90, 160, 24)
+    full.text = 'all underlined'
+    full.textRuns = [{ start: 0, end: full.text.length, underline: true }]
+    doc.nodes = { [bound.id]: bound, [hidden.id]: hidden, [unsafe.id]: unsafe, [partial.id]: partial, [full.id]: full }
+    doc.pages[0].children = Object.keys(doc.nodes)
+    const result = exportDesignTailwindHtml(doc)
+    expect(result.classesByNode[bound.id]).toContain('bg-[color:var(--brand,_#fff)]/50')
+    expect(result.classesByNode[bound.id]).toContain('border-[color:var(--brand,_#fff)]/50')
+    expect(result.classesByNode[hidden.id]).not.toContain('bg-[color:var')
+    expect(result.classesByNode[unsafe.id]).not.toContain('url(')
+    expect(result.classesByNode[unsafe.id]).not.toContain('<')
+    expect(result.classesByNode[partial.id]).not.toContain('underline')
+    expect(result.classesByNode[full.id]).toContain('underline')
+    expect(twTextDecoration(partial)).toEqual({ underline: false, lineThrough: false })
+    expect(twTextDecoration(full)).toEqual({ underline: true, lineThrough: false })
   })
 })

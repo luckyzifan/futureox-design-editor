@@ -107,7 +107,17 @@
 .plugin-local-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .plugin-local-actions { display: flex; gap: 6px; flex: none; }
 .plugin-wildcard-badge { font-size: 10px; line-height: 1.3; color: #8a5607; background: #fff8eb; border: 1px solid #f0c97a; border-radius: 4px; padding: 1px 6px; width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.plugin-warning-banner { color: #5c3b09; padding: 8px 10px; border-radius: 6px; background: #fff8eb; border: 1px solid #f0c97a; }
+.plugin-warning-banner, .plugin-panel .plugin-warning-banner { color: #5c3b09; padding: 8px 10px; border-radius: 6px; background: #fff8eb; border: 1px solid #f0c97a; }
+:root[data-figma-appearance="dark"] .plugin-panel .plugin-warning-banner {
+  color: #fde68a;
+  background: #3a2c0f;
+  border-color: #6b4f1d;
+}
+:root[data-sketch-appearance="dark"] .plugin-panel .plugin-warning-banner {
+  color: #fde68a;
+  background: #3a2c0f;
+  border-color: #6b4f1d;
+}
 .plugin-local-list .plugin-remove-btn:hover:not(:disabled) { background: #fef3f2; border-color: #f04438; color: #b42318; }
 .plugin-remove-confirm { display: flex; flex-direction: column; gap: 8px; }
 .plugin-panel .plugin-remove-danger { background: #d92d20; border-color: #d92d20; color: #fff; font-weight: 550; }

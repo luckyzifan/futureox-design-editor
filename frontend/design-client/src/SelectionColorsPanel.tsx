@@ -128,11 +128,12 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
       splitVariableOpacity: sketch,
     })
     // Both Figma and Sketch show the section for a container with descendant
-    // colors, or for several layers. One plain leaf layer edits its own colors
-    // directly in Fill/Stroke (#4649).
+    // colors, multiple layers, or a single rich-text layer with run colors.
+    // One plain leaf layer edits its own colors directly in Fill/Stroke (#4649).
     if (selection.length === 1) {
       const only = doc.nodes[selection[0]]
-      if (!only?.children.length || !colors.some(group => group.uses.some(use => use.id !== only.id)))
+      const richText = only?.kind === 'text' && !!only.textRuns?.some(run => run.color !== undefined)
+      if (!richText && (!only?.children.length || !colors.some(group => group.uses.some(use => use.id !== only.id))))
         return colors.filter(group => group.variable)
     }
     if (sort === 'hue') {

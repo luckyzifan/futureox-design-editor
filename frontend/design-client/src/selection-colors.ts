@@ -146,7 +146,22 @@ export function selectionColors(
       if (['linear', 'radial', 'angular', 'diamond'].includes(p.kind)) p.stops.forEach((stop, i) => add(stop.color, `${path}.stops.${i}.color`, field, p.opacity))
       if (p.kind === 'mesh' && p.mesh) p.mesh.points.forEach((pt, i) => add(pt.color, `${path}.mesh.points.${i}.color`, field, pt.opacity))
     }
-    n.fills.forEach((p, i) => paint(p, `fills.${i}`, 'fills'))
+    // A text layer's fill is only the fallback paint for characters without an
+    // explicit run color. When styled runs cover the whole string, that fill is
+    // a ghost swatch, not a visible color in the selection.
+    let runsCoverTextWithColors = false
+    if (n.kind === 'text' && n.text.length > 0 && n.textRuns?.length) {
+      let cursor = 0
+      runsCoverTextWithColors = true
+      for (const run of [...n.textRuns].sort((a, b) => a.start - b.start)) {
+        if (run.end <= cursor) continue
+        if (run.start > cursor || !run.color) { runsCoverTextWithColors = false; break }
+        cursor = Math.min(n.text.length, run.end)
+        if (cursor >= n.text.length) break
+      }
+      runsCoverTextWithColors &&= cursor >= n.text.length
+    }
+    if (!runsCoverTextWithColors) n.fills.forEach((p, i) => paint(p, `fills.${i}`, 'fills'))
     n.strokes.forEach((s, i) => { if (s.visible !== false) paint(s.paint, `strokes.${i}.paint`, 'strokes') })
     n.effects.forEach((effect, i) => {
       if (effect.visible === false) return
@@ -156,6 +171,9 @@ export function selectionColors(
       }
       if (effect.kind === 'noise' && effect.noise?.mode === 'duotone' && effect.noise.secondaryColor) {
         add(effect.noise.secondaryColor, `effects.${i}.noise.secondaryColor`, 'effects', effect.opacity)
+      }
+      if (effect.kind === 'glass' && effect.glass?.material !== 'clear' && effect.glass?.tintColor) {
+        add(effect.glass.tintColor, `effects.${i}.glass.tintColor`, 'effects', 1)
       }
     })
     n.textRuns?.forEach((run, i) => add(run.color, `textRuns.${i}.color`, 'textRuns', 1))

@@ -1829,7 +1829,50 @@ pub(crate) fn variable_uses_percent_opacity<'a>(s: &'a DesignSystem, id: &'a str
     false
 }
 
+fn fig_opacity_variable_id(id: &str) -> bool {
+    let Some((_, suffix)) = id.rsplit_once("#fig-opacity") else {
+        return false;
+    };
+    suffix.is_empty()
+        || suffix.strip_prefix('-').is_some_and(|generation| {
+            !generation.is_empty() && generation.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+fn variable_has_fig_opacity_provenance(s: &DesignSystem, id: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut pending = std::collections::VecDeque::from([(id, 0usize)]);
+    while let Some((key, depth)) = pending.pop_front() {
+        if !seen.insert(key) {
+            continue;
+        }
+        if fig_opacity_variable_id(key) {
+            return true;
+        }
+        if depth >= 15 {
+            continue;
+        }
+        let Some(var) = s.variables.get(key) else {
+            continue;
+        };
+        for entry in var.values.values() {
+            if let Some(alias) = entry.get("alias").and_then(|v| v.as_str())
+                && !seen.contains(alias)
+            {
+                pending.push_back((alias, depth + 1));
+            }
+        }
+    }
+    false
+}
+
 fn resolve_opacity_binding_value(s: &DesignSystem, id: &str, value: f64) -> f64 {
+    // Only percentages copied out of FIG use the 0–100 unit scale. Ordinary
+    // authored variables keep their raw value; document validation reports
+    // out-of-range opacity instead of silently rescaling it.
+    if !variable_has_fig_opacity_provenance(s, id) {
+        return value;
+    }
     let scaled = if value > 1. || variable_uses_percent_opacity(s, id) {
         value / 100.
     } else {

@@ -3,7 +3,7 @@ import { readFigOverlayFields } from './fig-overlay-settings'
 import type { DesignDocument } from './model'
 import { hasSchemaExtras, isPrototypeEasing, normalizeSafePrototypeUrl, type Interaction, type PrototypeAction } from './prototype'
 import type { DeviceFramePresetId } from './prototype-device'
-import { writePrototypeDevicePreset } from './prototype-presentation'
+import { readPrototypeDevicePreset, writePrototypeDevicePreset } from './prototype-presentation'
 import type { Expr } from './prototype-logic'
 import { prototypeInteractionNeedsSchema38 } from './schema-features'
 import { utf8ByteLength } from './shared/encoding'
@@ -347,8 +347,10 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
       const visit = (ids: readonly string[]) => {
         for (const id of ids) {
           const node = doc.nodes[id]
-          if (!node || node.kind !== 'frame' || node.instanceOrigin) continue
-          writePrototypeDevicePreset(doc, node, preset)
+          if (!node || node.instanceOrigin) continue
+          if (node.kind === 'frame' && readPrototypeDevicePreset(doc, node) === 'none') {
+            writePrototypeDevicePreset(doc, node, preset)
+          }
           visit(node.children)
         }
       }
@@ -625,10 +627,11 @@ function playableAction(
   const kind: PrototypeAction['kind'] | undefined =
     navigation === 'NAVIGATE' ? 'navigate'
       : navigation === 'OVERLAY' ? 'overlay'
-        : navigation === 'SWAP' || navigation === 'SWAP_OVERLAY' ? 'swap-overlay'
-          : navigation === 'SWAP_STATE' || navigation === 'CHANGE_TO' ? 'change-to'
-            : navigation === 'SCROLL_TO' ? 'scroll-to'
-              : undefined
+        : navigation === 'SWAP_WITH' || navigation === 'SWAP_SCREEN' || navigation === 'REPLACE' ? 'swap-with'
+          : navigation === 'SWAP' || navigation === 'SWAP_OVERLAY' ? 'swap-overlay'
+            : navigation === 'SWAP_STATE' || navigation === 'CHANGE_TO' ? 'change-to'
+              : navigation === 'SCROLL_TO' ? 'scroll-to'
+                : undefined
   if (!kind) return { reason: `不支持的导航类型 ${navigation}` }
   const target = ctx.resolve(action.transitionNodeID ?? action.destinationId ?? action.destinationID ?? action.targetNodeId)
   if (!target) return { reason: '目标节点不存在' }
@@ -1050,7 +1053,7 @@ function styled(action: PrototypeAction, source: Record<string, unknown>): Proto
   const durationMs = duration === undefined ? 0 : secondsToMs(duration)
   if (durationMs === undefined) return
   if (style && (
-    action.kind === 'navigate' || action.kind === 'back' || action.kind === 'swap-overlay' || action.kind === 'change-to' ||
+    action.kind === 'navigate' || action.kind === 'back' || action.kind === 'swap-with' || action.kind === 'swap-overlay' || action.kind === 'change-to' ||
     (action.kind === 'overlay' && style !== 'none' && style !== 'dissolve')
   )) {
     action.transitionStyle = style

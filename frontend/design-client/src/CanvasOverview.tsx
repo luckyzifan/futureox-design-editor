@@ -14,15 +14,26 @@ export const CanvasOverview = memo(function CanvasOverview({ editor, entries, vi
   label: string
 }) {
   const draggingPointer = useRef<number | null>(null)
-  const roots = useMemo(() => entries.filter(entry => entry.depth === 0), [entries])
-  const content = useMemo(() => contentBounds ?? unionBounds(roots.map(entry => entry.bounds)), [contentBounds, roots])
+  const roots = useMemo(() => {
+    const nodes = editor.state.doc.nodes
+    return entries.filter(entry => entry.depth === 0 ||
+      (nodes[entry.id]?.kind === 'frame' && nodes[entry.parent]?.kind === 'section'))
+  }, [entries, editor.state.doc])
+  const base = useMemo(() => contentBounds ?? unionBounds(roots.map(entry => entry.bounds)), [contentBounds, roots])
+  const viewportWorld = view.zoom > 0
+    ? { x: -view.x / view.zoom, y: -view.y / view.zoom, width: size.width / view.zoom, height: size.height / view.zoom }
+    : null
+  const content = useMemo(() => {
+    if (!(base.width > 0 || base.height > 0)) return base
+    return viewportWorld ? unionBounds([base, viewportWorld]) : base
+  }, [base, viewportWorld?.x, viewportWorld?.y, viewportWorld?.width, viewportWorld?.height])
+  if (!(content.width > 0 || content.height > 0)) return null
   const zoom = Math.min((SIZE.width - 16) / Math.max(content.width, 1), (SIZE.height - 16) / Math.max(content.height, 1))
   const camera = {
     zoom,
     x: SIZE.width / 2 - (content.x + content.width / 2) * zoom,
     y: SIZE.height / 2 - (content.y + content.height / 2) * zoom,
   }
-  if (!(content.width > 0 || content.height > 0)) return null
   const map = (b: Bounds) => ({
     x: camera.x + b.x * camera.zoom,
     y: camera.y + b.y * camera.zoom,

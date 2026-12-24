@@ -181,10 +181,24 @@ describe('#4679 Figma Dark Mode Contrast, System Theme Sync & Discoverable Appea
 
     // 4. Contrast warning banner text ("Below AA") has >= 4.5:1 contrast on #2c2c2c.
     const warnRules = findRule(s =>
-      s === ':root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] .property-color-contrast[data-grade="不足"]',
+      s === ':root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] .property-color-contrast[data-grade="fail"]',
     )
     expect(warnRules).toHaveLength(1)
     expect(contrastRatio(declsOf(warnRules[0]).color, '#2c2c2c')).toBeGreaterThanOrEqual(4.5)
+
+    // 4b. Plugin warning banners also override to a dark semantic palette with >= 4.5:1 contrast.
+    const pluginCss = readCss('./plugins/plugin-panel.css')
+    const pluginWarningRules: Rule[] = []
+    pluginCss.walkRules(rule => {
+      const selector = normSelector(rule)
+      if (selector.includes('.plugin-warning-banner') && selector.includes('appearance="dark"')) pluginWarningRules.push(rule)
+    })
+    expect(pluginWarningRules.some(rule => normSelector(rule).includes('data-figma-appearance="dark"'))).toBe(true)
+    expect(pluginWarningRules.some(rule => normSelector(rule).includes('data-sketch-appearance="dark"'))).toBe(true)
+    for (const rule of pluginWarningRules) {
+      const decls = declsOf(rule)
+      expect(contrastRatio(decls.color, decls.background)).toBeGreaterThanOrEqual(4.5)
+    }
 
     // 5. Right-inspector section headings (Position, Layout, Appearance, Fill, Stroke, Effects) have >= 4.5:1 on #2c2c2c.
     const h3Rules = findRule(s =>

@@ -266,11 +266,6 @@ export type SketchLibraryRegistration = {
 export function registerSketchLibrary(input: SketchLibraryRegistration): SketchLibraryRecord {
   load()
   refreshFromStorage()
-  if (input.file) {
-    updateFileMap(input.id, input.digest, { file: input.file, workingId: input.workingId })
-  } else if (input.workingId) {
-    updateFileMap(input.id, input.digest, { workingId: input.workingId })
-  }
   const existing = records.find(record => record.id.toLowerCase() === input.id.toLowerCase())
   const sameRelease = existing?.digest === input.digest && existing.version === input.version
   const packageJson = input.package ? JSON.stringify(input.package) : sameRelease ? existing?.packageJson : undefined
@@ -284,6 +279,11 @@ export function registerSketchLibrary(input: SketchLibraryRegistration): SketchL
     }
     updateRecord(updated)
     return updated
+  }
+  if (input.file) {
+    updateFileMap(input.id, input.digest, { file: input.file, workingId: input.workingId })
+  } else if (input.workingId) {
+    updateFileMap(input.id, input.digest, { workingId: input.workingId })
   }
   const record: SketchLibraryRecord = {
     id: input.id,

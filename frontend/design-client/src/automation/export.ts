@@ -27,7 +27,7 @@ import { effectiveVariableModesForNode, variableValue } from '../design-system'
 import { cssLinearGradient, cssRadialGradient } from './css-gradient'
 import { base64ToBytes, bytesToBase64, utf8ByteLength } from '../shared/encoding'
 import { svgColorWithAlphaParser } from '../svg-color'
-import { twTextDecoration } from '../tailwind-code-utils'
+import { sanitizeWebCodeSyntax, twTextDecoration } from '../tailwind-code-utils'
 
 export type CodeExportOptions = Pick<ContextOptions, 'pageId' | 'nodeIds'> & {
   maxNodes?: number; syntax?: 'css' | 'scss'
@@ -493,10 +493,14 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     if (alpha === 1) return color
     // `color-mix(in srgb, …)` clamps wide-gamut paints to sRGB. Compose alpha in
     // the authored color space instead so Display-P3 keeps its gamut.
-    const p3 = /^color\(\s*display-p3\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)$/.exec(color)
-    if (p3) {
-      const composed = alpha * (p3[4] === undefined ? 1 : Number(p3[4]))
-      return `color(display-p3 ${p3[1]} ${p3[2]} ${p3[3]} / ${number(Math.round(composed * 1e6) / 1e6)})`
+    const colorSpace = /^color\(\s*(display-p3|srgb)\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)(?:\s*\/\s*([\d.eE+-]+))?\s*\)$/i.exec(color)
+    if (colorSpace) {
+      const space = colorSpace[1].toLowerCase()
+      const authored = colorSpace[5] === undefined ? 1 : Number(colorSpace[5])
+      if (Number.isFinite(authored)) {
+        const composed = alpha * authored
+        return `color(${space} ${colorSpace[2]} ${colorSpace[3]} ${colorSpace[4]} / ${number(Math.round(composed * 1e6) / 1e6)})`
+      }
     }
     return `color-mix(in srgb, ${color} ${percent ?? `${number(alpha * 100)}%`}, transparent)`
   }
@@ -548,7 +552,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       if (input.devColorTokens && paint.opacity === 1 && colorPath) {
         const id = resolved.nodes[nodeId]?.bindings?.[colorPath]
         const variable = id ? resolved.designSystem?.variables[id] : undefined
-        const web = variable?.kind === 'color' ? variable.codeSyntax?.WEB?.trim() : undefined
+        const web = variable?.kind === 'color' ? sanitizeWebCodeSyntax(variable.codeSyntax?.WEB) : undefined
         if (web && /^var\(--[A-Za-z_0-9-]+\)$/.test(web)) devColor = web
       }
       return pair(paintOpacityColor(devColor, paint.opacity), paintOpacityColor(token, paint.opacity, percent))
@@ -614,9 +618,10 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       const stops = stopsFor()
       if (!stops.length) return {}
       const cssAngle = number((((paint.angle + 90) % 360) + 360) % 360)
-      const css = `conic-gradient(from ${cssAngle}deg,${stops.join(',')})`
+      const interpolation = paint.colorInterpolation && paint.colorInterpolation !== 'rgb' ? ` in ${paint.colorInterpolation}` : ''
+      const css = `conic-gradient(from ${cssAngle}deg${interpolation},${stops.join(',')})`
       if (!percent) return pair(css)
-      const scss = `conic-gradient(from ${cssAngle}deg,${stopsFor(percent).join(',')})`
+      const scss = `conic-gradient(from ${cssAngle}deg${interpolation},${stopsFor(percent).join(',')})`
       return pair(css, scss)
     }
     if (paint.kind === 'diamond') {
@@ -629,7 +634,8 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
           return color ? `${paintOpacityColor(color, paint.opacity)} ${number(stop.offset * 100)}%` : []
         })
       if (!stops.length) return {}
-      return pair(`radial-gradient(circle,${stops.join(',')})`)
+      const interpolation = paint.colorInterpolation && paint.colorInterpolation !== 'rgb' ? ` in ${paint.colorInterpolation}` : ''
+      return pair(`radial-gradient(circle${interpolation},${stops.join(',')})`)
     }
     if (paint.kind === 'mesh') {
       if (!paint.mesh?.points?.length) return {}
@@ -786,9 +792,11 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       if (effect.kind === 'shadow' || effect.kind === 'inner-shadow') {
         const color = safeColor(effect.color, nodeId)
         if (color) {
-          const lit = `${px(effect.x)} ${px(effect.y)} ${px(effect.radius)} ${px(effect.spread)} color-mix(in srgb, ${color} ${number(effect.opacity * 100)}%, transparent)`
+          const mixSpace = /^color\(\s*display-p3\b/i.test(color) ? 'display-p3' : 'srgb'
+          const mixed = `color-mix(in ${mixSpace}, ${color} ${number(effect.opacity * 100)}%, transparent)`
+          const lit = `${px(effect.x)} ${px(effect.y)} ${px(effect.radius)} ${px(effect.spread)} ${mixed}`
           // Text shadows are glyph shadows, never box shadows around the text box.
-          if (text) shadows.push(`${px(effect.x)} ${px(effect.y)} ${px(effect.radius)} color-mix(in srgb, ${color} ${number(effect.opacity * 100)}%, transparent)`)
+          if (text) shadows.push(`${px(effect.x)} ${px(effect.y)} ${px(effect.radius)} ${mixed}`)
           else shadows.push(`${effect.kind === 'inner-shadow' ? 'inset ' : ''}${lit}`)
         }
         if (emitWarnings) warn('EFFECT_APPROXIMATION', text ? 'CSS text-shadow approximates the glyph shadow; spread and inner shadows are not representable.' : 'Browser CSS shadow and blur kernels differ from the native compositor.', nodeId)
@@ -925,7 +933,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       if (devLengthParents && system) {
         const id = n.bindings?.[path]
         const variable = id ? system.variables[id] : undefined
-        const web = variable?.kind === 'number' ? variable.codeSyntax?.WEB?.trim() : undefined
+        const web = variable?.kind === 'number' ? sanitizeWebCodeSyntax(variable.codeSyntax?.WEB) : undefined
         if (id && web && /^var\(--[A-Za-z_0-9-]+\)$/.test(web)) {
           try {
             devLengthModes ??= effectiveVariableModesForNode(resolved, n.id, devLengthParents)
@@ -1031,7 +1039,15 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     }
     if (n.blend === 'pass-through') warn('PASS_THROUGH_COMPOSITING', 'Pass-through group compositing is approximated by DOM stacking.', n.id)
     if (n.kind === 'ellipse') decl('border-radius:50%')
-    else declPair(`border-radius:${n.radii.map(px).join(' ')}`, `border-radius:${n.radii.map((radius, index) => lengthToken(`radii.${index}`, radius, 'px')).join(' ')}`)
+    else {
+      const radiusLimit = Math.min(Math.max(0, n.width), Math.max(0, n.height)) / 2
+      const radii = n.radii.map(radius => {
+        const value = Number.isFinite(radius) ? Math.max(0, radius) : 0
+        if (radiusLimit > 0) return Math.min(value, radiusLimit)
+        return value >= 1e7 ? 0 : value
+      })
+      declPair(`border-radius:${radii.map(px).join(' ')}`, `border-radius:${radii.map((radius, index) => lengthToken(`radii.${index}`, radius, 'px')).join(' ')}`)
+    }
     if (n.repeat) warn('REPEAT_TRANSFORMS_NOT_EXPORTED', 'Semantic HTML includes only the editable source, not its derived repeat appearances. Use native FD/JSON to preserve the repeat, or PNG/SVG/PDF for visual output.', n.id)
     const strokes = n.strokes.filter(s => s.visible && s.paint.visible)
     const stroke = strokes[0]
@@ -1061,11 +1077,16 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
           if (!strokeD) break
           const paintAttrs = svgPaintAttrs(item.paint, n.id, elementId, `stroke-${index}`, n.width, n.height, 'stroke', defs)
           if (!paintAttrs?.attrs) continue
-          const inside = item.align === 'inside' && !!silhouette
-          const outside = item.align === 'outside' && !!silhouette
+          // Inside/outside strokes need a closed silhouette to clip or mask.
+          // Open paths and Lines have no closed fill outline, so widening them
+          // would double the visible stroke without any clipping.
+          const closedOutline = !!strokeD && /[Zz]\s*$/.test(strokeD.trim())
+          const canClip = !!silhouette && n.kind !== 'line' && closedOutline
+          const inside = item.align === 'inside' && canClip
+          const outside = item.align === 'outside' && canClip
           if (inside) needsSilhouette = true
           if (outside) needsOutside = true
-          const width = item.width * (item.align === 'center' ? 1 : 2)
+          const width = item.width * (inside || outside ? 2 : 1)
           const attrs = [
             `d="${htmlEscape(strokeD)}"`, 'fill="none"', paintAttrs.attrs.trim(),
             `stroke-width="${number(width)}"`, `stroke-linecap="${item.cap}"`, `stroke-linejoin="${item.join}"`,
@@ -1466,12 +1487,13 @@ export function sketchCssAttributes(
     if (border) lines.push(border.replace('border:', 'border: ') + ';')
     // Multiple strokes cannot share one CSS border; keep additional strokes as
     // inset/outer ring shadows so the copied attributes retain every stroke.
-    const visibleStrokes = node.strokes.filter(item => item.visible && item.paint.visible && item.width > 0)
+    const visibleStrokes = node.strokes.filter(item => item.visible && item.paint.visible && item.paint.opacity > 0 && item.width > 0)
     if (visibleStrokes.length > 1) {
       const extra = visibleStrokes.slice(1).map(item => {
         const color = cssColor(item.paint.color) ?? item.paint.color.trim().replace(/\s+/g, ' ')
+        const mixSpace = /^color\(\s*display-p3\b/i.test(color) ? 'display-p3' : 'srgb'
         const ringColor = item.paint.opacity < 1
-          ? `color-mix(in srgb, ${color} ${number(Math.max(0, Math.min(1, item.paint.opacity)) * 100)}%, transparent)`
+          ? `color-mix(in ${mixSpace}, ${color} ${number(Math.max(0, Math.min(1, item.paint.opacity)) * 100)}%, transparent)`
           : color
         return `${item.align === 'outside' ? '' : 'inset '}0 0 0 ${px(item.width)} ${ringColor}`
       })
@@ -1489,12 +1511,12 @@ export function sketchCssAttributes(
     const replacements: { literal: string; token: string; property: 'fill' | 'stroke' }[] = []
     for (const [path, variableId] of Object.entries(node.bindings ?? {})) {
       const variable = document.designSystem?.variables[variableId]
-      const token = variable?.codeSyntax?.WEB
+      const token = sanitizeWebCodeSyntax(variable?.codeSyntax?.WEB)
       if (!token) continue
       const fillMatch = /^fills\.(\d+)\.color$/.exec(path)
       const strokeMatch = /^strokes\.(\d+)\.paint\.color$/.exec(path)
       const paint = fillMatch ? node.fills[Number(fillMatch[1])] : strokeMatch ? node.strokes[Number(strokeMatch[1])]?.paint : undefined
-      if (paint?.color) {
+      if (paint?.color && paint.visible && paint.opacity > 0) {
         const property = fillMatch ? 'fill' as const : 'stroke' as const
         replacements.push({ literal: paint.color.trim(), token, property })
         const normalized = cssColor(paint.color)
@@ -1523,25 +1545,33 @@ export function sketchCssAttributes(
       }
     }
     if (node.kind === 'ellipse') lines.push('border-radius: 50%;')
-    else if (node.radii.some(v=>v>0)) {
-      const radii = node.radii.every(n=>n===node.radii[0]) ? [node.radii[0]] : node.radii
-      const cornerShapes = { rounded: 'round', angled: 'bevel', 'inside-square': 'notch', 'inside-arc': 'scoop' } as const
-      // The document stores physical corners clockwise from the top left.
-      const shapes = (node.cornerStyles ?? [node.cornerStyle]).map(style => style ? cornerShapes[style] : 'round')
-      const smooth = node.smoothing && shapes.includes('round')
-        ? ` /* Smooth: ${number(Math.round(node.smoothing * 10_000) / 100)}% */`
-        : ''
-      lines.push(`border-radius: ${radii.map(px).join(' ')};${smooth}`)
-      if (shapes.some(shape => shape !== 'round')) {
-        const values = shapes.every(shape => shape === shapes[0]) ? [shapes[0]] : shapes
-        lines.push(`corner-shape: ${values.join(' ')};`)
+    else {
+      const radiusLimit = Math.min(Math.max(0, node.width), Math.max(0, node.height)) / 2
+      const clampedRadii = node.radii.map(radius => {
+        const value = Number.isFinite(radius) ? Math.max(0, radius) : 0
+        if (radiusLimit > 0) return Math.min(value, radiusLimit)
+        return value >= 1e7 ? 0 : value
+      })
+      if (clampedRadii.some(v=>v>0)) {
+        const radii = clampedRadii.every(n=>n===clampedRadii[0]) ? [clampedRadii[0]] : clampedRadii
+        const cornerShapes = { rounded: 'round', angled: 'bevel', 'inside-square': 'notch', 'inside-arc': 'scoop' } as const
+        // The document stores physical corners clockwise from the top left.
+        const shapes = (node.cornerStyles ?? [node.cornerStyle]).map(style => style ? cornerShapes[style] : 'round')
+        const smooth = node.smoothing && shapes.includes('round')
+          ? ` /* Smooth: ${number(Math.round(node.smoothing * 10_000) / 100)}% */`
+          : ''
+        lines.push(`border-radius: ${radii.map(px).join(' ')};${smooth}`)
+        if (shapes.some(shape => shape !== 'round')) {
+          const values = shapes.every(shape => shape === shapes[0]) ? [shapes[0]] : shapes
+          lines.push(`corner-shape: ${values.join(' ')};`)
+        }
       }
     }
     // Comments may include user-chosen names. Never allow a closing comment
     // or HTML style boundary to turn a name into executable syntax.
     const name = node.name.slice(0,256).replaceAll('*/','* /').replace(/[<>\r\n]/g,' ')
     blocks.push(['/* '+name+' */',...lines].join('\n'))
-  })
+  }, true)
   return {text:blocks.join('\n\n'),warnings:result.warnings.filter(w=>!w.nodeId || nodeIds.includes(w.nodeId))}
 }
 

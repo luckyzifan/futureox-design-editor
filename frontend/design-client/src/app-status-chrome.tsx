@@ -7,6 +7,27 @@ import { canvasStatusLabel } from './canvas-status-label'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { Editor } from './engine'
 
+/** Structured statuses that are errors, refusals, progress or pending choices.
+ * They remain visible until the user acts or the producer replaces them. */
+const PERSISTENT_STATUS_KEYS = new Set<string>([
+  'flattenSameParent', 'flattenUnsupported', 'flattenNoShapes', 'flattenNoOutline', 'geometrySelection', 'geometrySameParent', 'flattenLimit',
+  'confirmChanged', 'readChanged', 'openHandleUnavailable', 'closePendingCalculation', 'closeChanged', 'fileOperationBusy',
+  'saveDuringDrag', 'diskFileChanged', 'noDiskVersion', 'restoreDuringDrag', 'switchDuringDrag',
+  'openBlockedActiveOperation', 'imageImportBlockedActiveOperation', 'singleDesignFileRequired', 'finishOrCancelDrag',
+  'sharedFontStyleNeedsLocalOverride', 'importInputTooLarge', 'importInputInvalid', 'openCanvasBeforeImageImport',
+  'exportPreviewGenerating', 'figExportGenerating', 'sketchExportGenerating', 'exportCancelled', 'exportDiscarded', 'exportBusy', 'exportBlocked', 'exportStaleRefusal',
+  'figExportFailed', 'sketchExportFailed',
+  'detachTabWindowUnavailable', 'detachTabWindowSaveBlocked', 'detachTabWindowOpenFailed', 'detachTabWindowClosePending', 'detachTabWindowFailed',
+  'mergeWindowsUnavailable', 'mergeWindowsBusy', 'mergeWindowsCancelled', 'mergeWindowsFailed', 'mergeWindowsTabsIncomplete',
+  'imageImportFailed', 'designImportFailed', 'saveFailedCanvasRetained', 'kernelStartupFailed', 'recoveryFailedAutosavePaused',
+  'closeFailedDocumentRetained', 'workspaceSwitchFailedDocumentRetained', 'operationFailedCanvasRetained',
+  'toolUnavailable', 'unknownToolCommand', 'devModeReadOnly', 'devModeCannotImportImages',
+  'eyedropperLockedTarget', 'eyedropperUnsupportedTarget', 'saveBlockedObserver',
+  'textPathRequiresContinuousPath', 'bitmapEditLayerRequired', 'sketchFitRequiresLayout',
+  'sketchLibrarySourceUnavailable', 'sketchLibraryWorkspaceUnavailable', 'sketchLibraryImportFailed', 'sketchLibraryUninstallFailed',
+  'sketchPageDeleteConfirmationUnavailable', 'sketchPageDeleteChanged', 'sketchPageDependencyChanged',
+])
+
 export const AppStatusFooter = memo(function AppStatusFooter({
   editor,
   uiMode,
@@ -31,11 +52,13 @@ export const AppStatusFooter = memo(function AppStatusFooter({
       (!figmaScreenReader || (a.doc === b.doc && a.page === b.page && a.selection === b.selection)),
     [uiMode, figmaScreenReader],
   )
-  // Successful operation notices clear themselves; error/blocked messages stay
-  // until the user acts. Re-keying by version also replays the Sketch toast
-  // transition for the same text.
+  // Successful operation notices clear themselves; error/blocked/pending
+  // messages stay until the user acts. Structured statuses use the same rule
+  // instead of remaining forever only because they are tagged.
   useEffect(() => {
-    if (!s.message || s.busy || s.messagePresentation?.status || s.messagePresentation?.status.key === 'layersMovedToPage') return
+    const statusKey = s.messagePresentation?.status.key
+    if (!s.message || s.busy || statusKey === 'layersMovedToPage') return
+    if (statusKey && PERSISTENT_STATUS_KEYS.has(statusKey)) return
     if (/失败|错误|无法|不能|请先|请结束|请一次|当前输入已保留|尚未完成|导出已取消/.test(canvasStatusLabel(s.message))) return
     const timer = window.setTimeout(() => editor.set({ message: '就绪', messagePresentation: undefined }), 4200)
     return () => window.clearTimeout(timer)
@@ -48,7 +71,8 @@ export const AppStatusFooter = memo(function AppStatusFooter({
   return (
     <footer key={uiMode === 'sketch' ? `sketch-status-${s.messageSerial}-${s.message}` : pageMoveFeedback ? `page-move-${s.version}` : 'status'}
       data-dismiss={pageMoveFeedback || (uiMode === 'sketch' && !s.busy &&
-        (s.messagePresentation?.status.key === 'designImportComplete' || /^(撤销|重做)：/.test(s.message) || ['调整渐隐', '调整层叠顺序', '隐藏时留白', '隐藏时保留空间', '修改选区颜色不透明度', '修改自动布局', '修改重叠顺序'].includes(s.message)))}
+        (s.messagePresentation?.status.key === 'designImportComplete' || !!s.messagePresentation?.status && !PERSISTENT_STATUS_KEYS.has(s.messagePresentation.status.key) ||
+          /^(撤销|重做)：/.test(s.message) || ['调整渐隐', '调整层叠顺序', '隐藏时留白', '隐藏时保留空间', '修改选区颜色不透明度', '修改自动布局', '修改重叠顺序'].includes(s.message)))}
       hidden={!s.busy && (!s.message || ['就绪', '设计已打开', '已打开示例画布', '已加载示例设计', '示例设计已加载'].includes(s.message))}>
       <span role="status" aria-live="polite">
         {s.busy ? <span className="spinner" /> : <span className="footer-dot" />}

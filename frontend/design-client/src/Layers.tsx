@@ -442,6 +442,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       // Only an open overlay can take Escape away from this filter.
       const overlays = document.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')
       if ([...overlays].some(el => !el.closest('details:not([open]), [hidden], [inert], [aria-hidden="true"]'))) return
+      // Let Escape inside the layer search field clear its query/type filters;
+      // the field handler also closes this popover when it is open.
+      if (event.target === searchField.current) return
       event.preventDefault()
       event.stopPropagation()
       close(true)
@@ -1482,7 +1485,22 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
-      if (search) { setSearch(''); return }
+      if (filterDetailsRef.current?.open) {
+        filterDetailsRef.current.open = false
+        setFilterPopoverOpen(false)
+      }
+      if (search) {
+        setSearch('')
+        setScroll(0)
+        if (list.current) list.current.scrollTop = 0
+        return
+      }
+      if (typeFilters.size > 0) {
+        setTypeFilters(new Set())
+        setScroll(0)
+        if (list.current) list.current.scrollTop = 0
+        return
+      }
       const target = document.querySelector<HTMLElement>('[data-testid="canvas"]')
       target?.focus({ preventScroll: true })
       if (target && editor.state.selection.length && !editor.state.busy && !editor.interactionActive)
@@ -1503,8 +1521,11 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     : formatShortcutCombo('Alt+L', shortcutPlatform())
   const collapseTitle = collapseShortcut ? `${text.collapseAllLayers} (${collapseShortcut})` : text.collapseAllLayers
   const relatedLabel = locale === 'en' ? 'Show only selected and related layers' : '仅显示所选内容及相关图层'
+  const relatedShortcutHint = shortcutPlatform() === 'mac' ? 'Ctrl+F' : 'Alt+Shift+F'
+  const relatedShortcutAria = formatAriaKeyShortcuts(relatedShortcutHint, shortcutPlatform())
   const filterLabel = locale === 'en' ? 'Filter layers' : '筛选图层'
   const clearLabel = locale === 'en' ? 'Clear layer filters' : '清除图层筛选'
+  const zeroMatch = rows.length === 0 && (activeTypeFilters || !!layerQuery.trim())
   return (
     <aside ref={panel} className="layers-panel" data-window-inactive={uiMode === 'sketch' && !windowFocused || undefined}
       aria-label={tab === 'assets' ? text.componentAssetsLabel : text.pagesAndLayersLabel}>
@@ -2010,6 +2031,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
             )
           })})()}
         </div>
+        {zeroMatch && <div className="layers-empty-state" data-testid="layers-empty-state" role="status">
+          {text.findEmpty}
+        </div>}
       </div>}
       </div>
       {uiMode === 'sketch' && sketchBreadcrumb.length > 0 && <nav
@@ -2084,7 +2108,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
             }}>×</button>}
         </div>
         <button type="button" className="sketch-focus-list" aria-label={relatedLabel} aria-pressed={relatedOnly}
-          aria-keyshortcuts="Control+F" title={relatedLabel + ' (Ctrl+F)'} disabled={findOpen || s.busy}
+          aria-keyshortcuts={relatedShortcutAria} title={relatedLabel + ` (${relatedShortcutHint})`} disabled={findOpen || s.busy}
           onClick={() => setRelatedOnly(value => !value)}><SketchIcon name="focus" size={16}/></button>
       </div>}
       {context && projectedNode(s.doc, context.id) && <CanvasContextMenu editor={editor} x={context.x} y={context.y}

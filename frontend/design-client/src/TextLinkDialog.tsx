@@ -73,7 +73,7 @@ export function requestTextLinkDialog(editor: Editor, textIds: string[], current
 }
 
 export function TextLinkDialog({ editor }: { editor: Editor }) {
-  const { locale } = useInterfacePreferences()
+  const { locale, uiMode } = useInterfacePreferences()
   const text = copy[locale]
   const [request, setRequest] = useState<TextLinkRequest | null>(null)
   const [value, setValue] = useState('')
@@ -89,6 +89,12 @@ export function TextLinkDialog({ editor }: { editor: Editor }) {
     listeners.add(onRequest)
     return () => { listeners.delete(onRequest) }
   }, [editor])
+  // A pending link dialog is dismissed when the shell switches layouts; the
+  // dialog stays available in both layouts and can be opened again there.
+  useEffect(() => {
+    setRequest(null)
+    setError(null)
+  }, [uiMode])
 
   if (!request) return null
 

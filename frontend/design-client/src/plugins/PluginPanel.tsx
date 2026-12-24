@@ -2052,10 +2052,14 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   async function toggleInstalledPlugin(plugin: DeclaredPlugin) {
     const setEnabledOnHost = desktop?.plugins?.setEnabled
     if (!setEnabledOnHost || removingGrant !== null) return
-    if (running) { setError(text.enableBusy); return }
-    // Cancel pending command/parameter discovery and selection listeners
-    // before disabling; host also rejects any active execution/storage lease.
-    stop()
+    const targetRunning = runningRef.current && (
+      runningGrantRef.current === plugin.grant ||
+      (!runningGrantRef.current && activePluginId.current === plugin.id)
+    )
+    if (targetRunning) { setError(text.enableBusy); return }
+    // Changing an idle sibling's enabled state must not tear down another
+    // running plugin. Clear local pending state only when nothing else runs.
+    if (!runningRef.current) stop()
     setRemovingGrant(plugin.grant)
     setError('')
     try {
@@ -2676,7 +2680,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                           <button
                             type="button"
                             data-testid={`plugin-toggle-enabled-${plugin.id}`}
-                            disabled={running || removingGrant !== null}
+                            disabled={isRunningPlugin || removingGrant !== null}
                             onClick={() => void toggleInstalledPlugin(plugin)}
                           >
                             {plugin.disabled ? text.enablePlugin : text.disablePlugin}

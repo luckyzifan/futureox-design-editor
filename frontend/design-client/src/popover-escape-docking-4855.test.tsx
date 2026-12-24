@@ -152,6 +152,7 @@ test('gradient popover renders a Figma-like stop list with offset, color, opacit
   const opacity = rows()[0].querySelector<HTMLInputElement>('.popover-gradient-stop-opacity')
   expect(opacity).toBeTruthy()
   await setInputValue(opacity as HTMLInputElement, '50')
+  await pressKey(opacity as HTMLInputElement, { key: 'Enter' })
   expect(active.state.doc.nodes[shape.id].fills[0].stops[0].color).toContain('/ 0.5')
 
   const remove = rows()[1].querySelector<HTMLButtonElement>('.popover-gradient-stop-delete')
@@ -274,7 +275,7 @@ test('color popover bottom clearance avoids the Figma view tools capsule', async
   expect(popover?.style.maxHeight).toBe('794px')
 })
 
-test('cross-mode Figma display drops Sketch-only glass tint without mutating authored data', () => {
+test('cross-mode Figma canvas preserves Sketch Liquid Glass tint without mutating authored data', () => {
   const doc = blank('Cross mode tinted glass')
   doc.schemaVersion = 5
   const shape = node('rectangle', 0, 0, 80, 60)
@@ -288,11 +289,20 @@ test('cross-mode Figma display drops Sketch-only glass tint without mutating aut
 
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
   const projected = paperDocument(doc, doc.pages[0].id)
-  expect(projected).not.toBe(doc)
-  expect(projected.nodes[shape.id].effects[0].glass?.tintColor).toBeUndefined()
+  expect(projected.nodes[shape.id].effects[0].glass?.tintColor).toBe('#ff0000')
   expect(doc.nodes[shape.id].effects[0].glass?.tintColor).toBe('#ff0000')
   expect(authoredPageDocument(projected)).toBe(doc)
 
+  // Background paper projection in Figma mode keeps the exact tint color too.
+  const dark = paperDocument(doc, doc.pages[0].id, '#1e1e1e')
+  expect(dark).not.toBe(doc)
+  expect(dark.nodes[shape.id].effects[0].glass?.tintColor).toBe('#ff0000')
+  expect(dark.nodes[shape.id]).toBe(doc.nodes[shape.id])
+  expect(dark.pages[0].background).toBe('#1e1e1e')
+  expect(authoredPageDocument(dark)).toBe(doc)
+  expect(doc.pages[0].background).not.toBe('#1e1e1e')
+
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
   expect(paperDocument(doc, doc.pages[0].id)).toBe(doc)
+  expect(doc.nodes[shape.id].effects[0].glass?.tintColor).toBe('#ff0000')
 })

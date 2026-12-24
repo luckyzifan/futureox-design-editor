@@ -9,7 +9,7 @@ import { decodeDocumentBinary } from '../kernel/binfmt'
 import { defaultTextStyle } from '../model'
 import { Editor } from '../engine'
 import { createDesignAutomation } from './core'
-import { exportDesignCode, exportDesignSvg, exportNativeDocument, exportBinaryDocument, importNativeDocument, captureDesignPreview, exportExtensions } from './export'
+import { exportDesignCode, exportDesignSvg, exportNativeDocument, exportBinaryDocument, importNativeDocument, captureDesignPreview, exportExtensions, nodeInspectorCss, sketchCssAttributes } from './export'
 
 function fixture() {
   const document = blank('Export fixture'), frame = node('frame', 5, 10, 300, 200), text = node('text', 10, 10, 150, 50)
@@ -472,6 +472,79 @@ describe('CSS export of paint, stroke, flow, text, and blur', () => {
     expect(skewed.warnings.some(warning => warning.code === 'RADIAL_TRANSFORM')).toBe(true)
   })
 })
+describe('open-path strokes, P3, gradients, radii, and partial decorations (#5908-#5910)', () => {
+  it('does not double inside/outside strokes on open Lines without a closed silhouette', () => {
+    const document = blank('Open line stroke')
+    document.schemaVersion = 31
+    const line = node('line', 0, 0, 120, 0)
+    line.fills = []
+    line.strokes = [{ ...stroke('#ff0000', 4), align: 'inside' }]
+    document.nodes = { [line.id]: line }
+    document.pages[0].children = [line.id]
+    const result = exportDesignCode(document)
+    expect(result.html).toContain('stroke-width="4"')
+    expect(result.html).not.toContain('stroke-width="8"')
+  })
+
+  it('preserves Display-P3 shadows/rings, gradient interpolation, clamps radii, and keeps partial decorations on runs', () => {
+    const document = blank('P3 and gradients')
+    document.schemaVersion = 31
+    const shape = node('rectangle', 0, 0, 100, 40)
+    shape.fills = [paint('#112233')]
+    shape.radii = [1e7, 1e7, 1e7, 1e7]
+    shape.effects = [{ id: 'p3-shadow', kind: 'shadow', visible: true, x: 0, y: 2, radius: 4, spread: 0, color: 'color(display-p3 1 0.4 0)', opacity: 0.5, amount: 0 }]
+    shape.strokes = [
+      stroke('#ff0000', 1),
+      { ...stroke('color(display-p3 1 0.4 0)', 2), paint: { ...paint('color(display-p3 1 0.4 0)'), opacity: 0.5 } },
+    ]
+    const angular = node('rectangle', 0, 60, 100, 40)
+    const angularPaint = paint('#ff0000', 'angular')
+    angularPaint.angle = 0
+    angularPaint.colorInterpolation = 'oklab'
+    angularPaint.stops = [{ offset: 0, color: '#ff0000' }, { offset: 1, color: '#0000ff' }]
+    angular.fills = [angularPaint]
+    const diamond = node('rectangle', 0, 120, 100, 40)
+    const diamondPaint = paint('#ff0000', 'diamond')
+    diamondPaint.colorInterpolation = 'oklch'
+    diamondPaint.stops = [{ offset: 0, color: '#ff0000' }, { offset: 1, color: '#0000ff' }]
+    diamond.fills = [diamondPaint]
+    const partial = node('text', 0, 180, 160, 24)
+    partial.text = 'hello world'
+    partial.fills = [paint('#000000')]
+    partial.textRuns = [{ start: 0, end: 5, underline: true }]
+    document.nodes = { [shape.id]: shape, [angular.id]: angular, [diamond.id]: diamond, [partial.id]: partial }
+    document.pages[0].children = [shape.id, angular.id, diamond.id, partial.id]
+    const result = exportDesignCode(document)
+    const shapeRule = ruleFor(result.css, result.nodeIdMap[shape.id].selector)
+    expect(shapeRule).toContain('color-mix(in display-p3, color(display-p3 1 0.4 0) 50%, transparent)')
+    expect(shapeRule).toContain('border-radius:20px 20px 20px 20px')
+    expect(result.css).not.toContain('10000000')
+    expect(ruleFor(result.css, result.nodeIdMap[angular.id].selector)).toContain('conic-gradient(from 90deg in oklab,')
+    expect(ruleFor(result.css, result.nodeIdMap[diamond.id].selector)).toContain('radial-gradient(circle in oklch,')
+    const partialRule = ruleFor(result.css, result.nodeIdMap[partial.id].selector)
+    expect(partialRule).not.toContain('text-decoration')
+    expect(result.css).toContain(`.${result.nodeIdMap[partial.id].elementId}-run-0{text-decoration:underline}`)
+    const scss = exportDesignCode(document, { syntax: 'scss' })
+    expect(scss.scss).not.toContain('10000000')
+    const copied = sketchCssAttributes(document, document.pages[0].id, [shape.id]).text
+    expect(copied).toContain('color-mix(in display-p3, color(display-p3 1 0.4 0) 50%, transparent)')
+    expect(copied).toContain('border-radius: 20px;')
+    expect(copied).not.toContain('10000000')
+
+    const faded = node('rectangle', 140, 0, 80, 40)
+    faded.fills = [paint('#ffffff')]
+    faded.sketchFade = {
+      enabled: true, radial: false, from: [0, 0.5], to: [1, 0.5], ellipse: 0,
+      stops: [{ position: 0, alpha: 1 }, { position: 1, alpha: 0 }],
+    }
+    document.nodes[faded.id] = faded
+    document.pages[0].children.push(faded.id)
+    const inspector = nodeInspectorCss(document, document.pages[0].id, faded.id)
+    expect(inspector['mask-image']).toContain('rgba(0,0,0,1) 0%')
+    expect(inspector['mask-image']).toContain('rgba(0,0,0,0) 100%')
+  })
+})
+
 describe('native document roundtrip', () => {
   it('returns lossless deterministic source and appends with remapped graph IDs, tokens and behavior', () => {
     const { document: source, frame, text } = fixture(); source.schemaVersion = 4

@@ -8,6 +8,7 @@ import { importClipboardDependencies, remapReferences, templateMap } from './com
 import { emptySystem, remapDesignDependencies } from './design-system'
 import { captureClipboardSemantics, clipboardDependencyNodes, applyClipboardSemantics } from './clipboard-semantics'
 import { copyReferencedRasterAssets } from './raster-assets'
+import { remapCopiedConnector } from './clipboard-core'
 
 function authoredRootBounds(document: DesignDocument, page: Page) {
   const roots = new Set(page.children)
@@ -47,7 +48,26 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
   const occupied = unionBounds(existing)
   let x = origin ? origin.x : existing.length ? occupied.x + occupied.width + 120 : 0
   const y = origin ? origin.y : existing.length ? occupied.y : 0
+  const placements = new Map<string, { offset: { x: number; y: number }; width: number; height: number }>()
+  for (const sourcePage of sourcePages) {
+    const box = unionBounds(authoredRootBounds(source, sourcePage))
+    const width = Math.max(1, box.width), height = Math.max(1, box.height)
+    placements.set(sourcePage.id, { offset: { x: x - box.x, y: y - box.y }, width, height })
+    x += width + 120
+  }
+  const sourcePageOf = new Map<string, string>()
+  for (const sourcePage of sourcePages) {
+    const pending = [...sourcePage.children]
+    while (pending.length) {
+      const id = pending.pop()!
+      if (sourcePageOf.has(id)) continue
+      sourcePageOf.set(id, sourcePage.id)
+      const n = source.nodes[id]
+      if (n) pending.push(...n.children)
+    }
+  }
   const roots = sourcePages.flatMap(p => p.children), nodes = Object.values(source.nodes)
+  const includedIds = new Set(nodes.map(n => n.id))
   const semantics = captureClipboardSemantics(source, nodes, roots)
   // A canvas has one default prototype start; keep it when appending another
   // flow, while retaining every imported interaction and its local targets.
@@ -70,6 +90,8 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
     if (sourceKeys.has(original.id)) n.componentKey = original.id
     n.children = n.children.map(id => ids.get(id)!)
     copySketchOrdinaryGroupBinding(source, original, target, n)
+    const sourcePageId = sourcePageOf.get(original.id)
+    remapCopiedConnector(n, source, includedIds, ids, sourcePageId ? placements.get(sourcePageId)?.offset : undefined)
     target.nodes[n.id] = n
   }
   // Figma's measured Hug boxes are keyed by authored text or instance owner.
@@ -104,8 +126,8 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
   applyClipboardSemantics(target, source, roots, dependencies.nodeIds, dependencies.designSystem, semantics, pageId, 0)
   page.children = page.children.filter(id => !importedRoots.has(id))
   for (const sourcePage of sourcePages) {
-    const box = unionBounds(authoredRootBounds(source, sourcePage))
-    const group = node('group', x - box.x, y - box.y, Math.max(1, box.width), Math.max(1, box.height))
+    const { offset, width, height } = placements.get(sourcePage.id)!
+    const group = node('group', offset.x, offset.y, width, height)
     group.name = (sourcePages.length === 1 ? source.name : `${source.name} · ${sourcePage.name}`).slice(0, 200)
     group.fills = []; group.strokes = []; group.effects = []; group.blend = 'pass-through'
     group.children = sourcePage.children.map(id => ids.get(id)!)
@@ -118,7 +140,6 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
         messages: r.messages.map(message => ({ ...message, id: uid() })),
       })))
     }
-    x += Math.max(1, box.width) + 120
   }
   return groups
 }

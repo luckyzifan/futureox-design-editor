@@ -1300,7 +1300,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setShowToolPanel(false); setShowPresentationMenu(false); setPluginPanelView(null); setPluginLaunch(null)
     setShowSketchData(false); setSketchSymbol(null); setSketchReplacement(null); setSelectionReplacement(undefined)
     setSketchMode(null); setShowPrototype(false); setSketchInsertion(null)
-    setShowAnimation(false); publishLiveAnimationSample(editor, null); setShowShapeBuilder(false)
+    setShowAnimation(false); publishLiveAnimationSample(editor, null); setShowShapeBuilder(false); setShowColor(false); setShowFramePresets(null)
     exitBlurEdit()
     if (workspaceActions.current) workspaceActions.current.open = false
     editor.settleOwnedPropertyPreview('navigation')

@@ -212,6 +212,67 @@ test('#5137 PluginPanel lists action-only SelectionChanged.finish Sketch plugin 
   expect(beforeFd.byteLength).toBeGreaterThan(0)
 })
 
+test('#5847 idle plugin toggle stays enabled while another plugin runs and only the target plugin changes state', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const grantA = '22222222-2222-4222-8222-222222225847'
+  const grantB = '33333333-3333-4333-8333-333333335847'
+  const manifest = (name: string, identifier: string) => JSON.stringify({
+    name,
+    identifier,
+    version: '1.0.0',
+    commands: [{
+      name,
+      identifier: 'listen',
+      script: 'listen.js',
+      handlers: { actions: { 'SelectionChanged.finish': 'onSelectionChanged' } },
+    }],
+  })
+  const manifestA = manifest('Listener A', 'com.qa.listener.a')
+  const manifestB = manifest('Listener B', 'com.qa.listener.b')
+  const script = `module.exports = { onSelectionChanged() {} };`
+  let bDisabled = false
+  const setEnabledCalls: Array<{ grant: string; enabled: boolean }> = []
+  const plugins = (): Array<Record<string, unknown>> => [
+    { grant: grantA, id: 'com.qa.listener.a', name: 'Listener A', displayName: 'Listener A', manifestText: manifestA, manifestPath: 'Contents/Sketch/manifest.json', sketchFiles: ['listen.js'] },
+    { grant: grantB, id: 'com.qa.listener.b', name: 'Listener B', displayName: 'Listener B', manifestText: manifestB, manifestPath: 'Contents/Sketch/manifest.json', sketchFiles: ['listen.js'], ...(bDisabled ? { disabled: true } : {}) },
+  ]
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: plugins() }),
+      read: async ({ paths }: { paths: string[] }) => ({ status: 'ok' as const, files: Object.fromEntries(paths.map(path => [path, script])) }),
+      setEnabled: async ({ grant, enabled }: { grant: string; enabled: boolean }) => {
+        setEnabledCalls.push({ grant, enabled })
+        if (grant === grantB) bDisabled = !enabled
+        return { status: 'ok' as const, disabled: grant === grantB ? bDisabled : false }
+      },
+      openUi: async () => ({ status: 'ok' as const }),
+      postUi: async () => ({ status: 'ok' as const }),
+      closeUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => {},
+      onUiClosed: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  const ed = makeEditor('Per-plugin disable')
+  await act(async () => {
+    root?.render(<PluginPanel editor={ed} desktop={desktop} open onClose={() => {}} />)
+  })
+  const startA = () => document.querySelector<HTMLButtonElement>('[data-testid="plugin-selection-start-com.qa.listener.a"]')
+  const stopA = () => document.querySelector<HTMLButtonElement>('[data-testid="plugin-selection-stop-com.qa.listener.a"]')
+  const toggle = (id: string) => document.querySelector<HTMLButtonElement>(`[data-testid="plugin-toggle-enabled-${id}"]`)
+  await vi.waitFor(() => expect(startA()).not.toBeNull())
+  await act(async () => { startA()!.click() })
+  await vi.waitFor(() => expect(stopA()).not.toBeNull())
+  expect(toggle('com.qa.listener.a')?.disabled).toBe(true)
+  expect(toggle('com.qa.listener.b')?.disabled).toBe(false)
+
+  await act(async () => { toggle('com.qa.listener.b')!.click() })
+  await vi.waitFor(() => expect(setEnabledCalls).toEqual([{ grant: grantB, enabled: false }]))
+  await vi.waitFor(() => expect(toggle('com.qa.listener.b')?.textContent).toBe('Enable'))
+  expect(stopA()).not.toBeNull()
+  expect(toggle('com.qa.listener.a')?.disabled).toBe(true)
+  expect(toggle('com.qa.listener.b')?.disabled).toBe(false)
+})
+
 test('#5136 PluginPanel admits ~1.1 MiB offline codegen formatter UI in Dev mode and rejects 600 KiB networked codegen UI', async () => {
   setFigmaDevMode(true)
   const offlineGrant = '33333333-3333-4333-8333-333333335136'

@@ -672,4 +672,25 @@ describe('compound mode migration inheritance', () => {
       expect(editor.state.doc.nodes[instance].instance!.overrides).toEqual({})
     } finally { editor.dispose() }
   })
+  it('registers variable.create color variables in SketchColors as admitted local Sketch swatches', () => {
+    const { d } = resources()
+    const collection = apply(d, 'collection.create', { id: 'SketchColors', name: 'Colors', modes: ['Default'], defaultMode: 'Default' })
+    expect(collection.document.designSystem!.collections.SketchColors).toBeDefined()
+    const created = apply(collection.document, 'variable.create', { name: 'Brand/Accent', collectionId: 'SketchColors', kind: 'color', values: { Default: '#112233' } })
+    const id = resultId(created)
+    expect(id).toMatch(/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/)
+    const system = created.document.designSystem!
+    expect(system.sketchContainers!.sketchSwatchVariables).toMatchObject({ [id]: id })
+    const swatches = system.sketchContainers!.sharedSwatches as { objects: { do_objectID: string; name: string; value?: unknown }[] }
+    expect(swatches.objects).toContainEqual(expect.objectContaining({ do_objectID: id, name: 'Brand/Accent' }))
+    const renamed = apply(created.document, 'variable.update', { variableId: id, name: 'Brand/Renamed' })
+    expect((renamed.document.designSystem!.sketchContainers!.sharedSwatches as { objects: { do_objectID: string; name: string }[] }).objects)
+      .toContainEqual(expect.objectContaining({ do_objectID: id, name: 'Brand/Renamed' }))
+    const recolored = apply(renamed.document, 'variable.setValue', { variableId: id, mode: 'Default', value: '#445566' })
+    expect((recolored.document.designSystem!.sketchContainers!.sharedSwatches as { objects: { do_objectID: string; name: string; value?: { red?: number } }[] }).objects
+      .find(entry => entry.do_objectID === id)?.value?.red).toBeCloseTo(0x44 / 255, 6)
+    const deleted = apply(recolored.document, 'variable.delete', { variableId: id })
+    expect(deleted.document.designSystem!.sketchContainers!.sketchSwatchVariables).toBeUndefined()
+    expect((deleted.document.designSystem!.sketchContainers!.sharedSwatches as { objects: unknown[] }).objects).toEqual([])
+  })
 })

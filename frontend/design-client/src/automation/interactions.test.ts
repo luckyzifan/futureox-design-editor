@@ -68,4 +68,28 @@ describe('automation authored interactions',()=>{
    expect(editor.state.doc.schemaVersion).toBeGreaterThanOrEqual(38)
   }finally{editor.dispose()}
  })
+ it('edits review message text and annotation metadata while preserving author and timestamps, and deletes one reply',()=>{
+  const {d,n}=setup()
+  run('review.create',d,{pageId:d.pages[0].id,nodeId:n.id,x:0,y:0,text:'Original'})
+  const id=d.reviews![0].id
+  run('review.reply',d,{id,text:'Reply'})
+  const first={...d.reviews![0].messages[0]}
+  const edited=run('review.edit',d,{id,messageId:first.id,text:'Edited'}) as {text:string;author:string;createdAt:number}
+  expect(edited).toMatchObject({text:'Edited',author:first.author,createdAt:first.createdAt})
+  expect(()=>run('review.edit',d,{id,messageId:first.id,text:'Bad',kind:'comment'})).toThrow(/Message edits only accept text/)
+  expect(()=>run('review.edit',d,{id,messageId:'missing',text:'Bad'})).toThrow(/Message not found/)
+  expect(()=>run('review.update',d,{id})).toThrow(/requires at least one field/)
+  const updated=run('review.update',d,{id,nodeId:null,kind:'annotation',category:'development',properties:['fill','stroke'],pinnedProperties:['fill']}) as {nodeId?:string;kind:string;category:string;properties:string[];pinnedProperties:string[]}
+  expect(updated.nodeId).toBeUndefined()
+  expect(updated).toMatchObject({kind:'annotation',category:'development',properties:['fill','stroke'],pinnedProperties:['fill']})
+  expect(()=>run('review.edit',d,{id,kind:'comment',properties:['fill','fill']})).toThrow(/Duplicate annotation property/)
+  expect(()=>run('review.edit',d,{id,category:'unknown'})).toThrow(/Invalid review category/)
+  expect(()=>run('review.edit',d,{id,nodeId:'missing'})).toThrow(/Node outside page|Unknown node/)
+  const reply=d.reviews![0].messages[1].id
+  expect(run('review.deleteMessage',d,{id,messageId:reply})).toEqual({id,messageId:reply})
+  expect(d.reviews![0].messages).toHaveLength(1)
+  expect(()=>run('review.deleteMessage',d,{id,messageId:d.reviews![0].messages[0].id})).toThrow(/Cannot delete the only message/)
+  expect(()=>run('review.deleteMessage',d,{id,messageId:'missing'})).toThrow(/Message not found/)
+  expect(()=>run('review.update',d,{id,properties:Array.from({length:129},(_,i)=>'p'+i)})).toThrow(/Invalid annotation properties/)
+ })
 })

@@ -2,10 +2,10 @@ use futureox_design_kernel::{interop, layout::Anchor};
 use serde_json::{Value, json};
 use std::io::Write;
 const ID: &str = "12345678-1234-4234-8234-123456789ABC";
-fn archive(layer: Value) -> Vec<u8> {
+fn archive_with_meta(layer: Value, meta: Value) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, v) in [
-        ("meta.json", json!({"version":136})),
+        ("meta.json", meta),
         (
             "document.json",
             json!({"colorSpace":1,"pages":[{"_ref":"pages/p"}]}),
@@ -20,6 +20,9 @@ fn archive(layer: Value) -> Vec<u8> {
         zip.write_all(&serde_json::to_vec(&v).unwrap()).unwrap();
     }
     zip.finish().unwrap().into_inner()
+}
+fn archive(layer: Value) -> Vec<u8> {
+    archive_with_meta(layer, json!({"version":136}))
 }
 fn base() -> Value {
     json!({"_class":"star","do_objectID":ID,"name":"Original","numberOfPoints":5,"radius":0.25,"frame":{"width":40,"height":40},"style":{"fills":[{"isEnabled":true,"fillType":0,"color":{"red":1,"green":0,"blue":0,"alpha":1}}]},"userInfo":{"com.vendor.plugin":{"target":ID,"nested":[1,2,3]}}})
@@ -97,6 +100,66 @@ fn solid_fill_uses_native_color_alpha_and_preserves_blend_mode() {
         );
     }
 }
+#[test]
+fn foreign_solid_border_opacity_multiplies_color_and_context_alpha() {
+    for (color_alpha, context_opacity, expected) in
+        [(0.5, 0.5, 0.25), (1.0, 0.4, 0.4), (0.25, 1.0, 0.25)]
+    {
+        let mut input = base();
+        input["style"]["fills"] = json!([]);
+        input["style"]["borders"] = json!([{
+            "_class": "border", "isEnabled": true, "fillType": 0, "thickness": 3,
+            "color": {"red": 1., "green": 0., "blue": 0., "alpha": color_alpha},
+            "contextSettings": {"opacity": context_opacity, "blendMode": 0}
+        }]);
+        let doc = interop::import_sketch_report(&archive(input))
+            .unwrap()
+            .document;
+        assert!((doc.nodes[ID].strokes[0].paint.opacity - expected).abs() < 1e-9);
+    }
+    let mut futureox = base();
+    futureox["style"]["fills"] = json!([]);
+    futureox["style"]["borders"] = json!([{
+        "_class": "border", "isEnabled": true, "fillType": 0, "thickness": 3,
+        "color": {"red": 1., "green": 0., "blue": 0., "alpha": 1.},
+        "contextSettings": {"opacity": 0.4, "blendMode": 0}
+    }]);
+    let doc = interop::import_sketch_report(&archive_with_meta(
+        futureox,
+        json!({"app": "com.futureox.design-kernel", "version": 136}),
+    ))
+    .unwrap()
+    .document;
+    assert!((doc.nodes[ID].strokes[0].paint.opacity - 0.4).abs() < 1e-9);
+}
+
+#[test]
+fn legacy_text_sizing_exports_explicit_native_fields() {
+    let text = json!({
+        "_class": "text", "do_objectID": ID, "name": "Legacy sizing",
+        "frame": {"x": 0, "y": 0, "width": 120, "height": 60},
+        "textBehaviour": 1,
+        "style": {"contextSettings": {"opacity": 1}},
+        "attributedString": {"string": "Caption", "attributes": [{
+            "location": 0, "length": 7,
+            "attributes": {"MSAttributedStringFontAttribute": {"attributes": {"size": 14}}}
+        }]}
+    });
+    let doc = interop::import_sketch_report(&archive_with_meta(text, json!({"version": 160})))
+        .unwrap()
+        .document;
+    assert!(
+        doc.nodes[ID]
+            .bindings
+            .get("sketchSourceTextSizingRaw")
+            .is_none()
+    );
+    let exported = layer(&interop::export_sketch(&doc).unwrap());
+    assert_eq!(exported["textBehaviour"], 1);
+    assert_eq!(exported["horizontalSizing"], 0);
+    assert_eq!(exported["verticalSizing"], 1);
+}
+
 #[test]
 fn mixed_name_and_unrepresented_image_edit_is_rejected_by_source_codec() {
     let before = interop::import_sketch_report(&archive(base()))

@@ -6,7 +6,6 @@ import { modalOwnsKeyboard, editableOwnsKeyboard } from './modal-keyboard'
 import { requestCommandSearch } from './command-search-session'
 import { requestLayerFind } from './layer-find-session'
 import { recordShortcutUse, requestShortcutReference } from './shortcut-reference-session'
-import { editableFrameCrop } from './selection-properties'
 import { canResizeKeepingContents, isDimensionNudgeCommand } from './canvas-workflow-shortcuts'
 import { resolveShortcut, shortcutContextForLayout, type ShortcutBinding, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 import { applyFigmaTextShortcut, figmaTextCommandRepeats, isFigmaTextCommand } from './figma-text-shortcuts'
@@ -49,10 +48,10 @@ export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, contex
   if (binding?.command === 'set-tool-marquee' && editor.state.tool === 'vector') {
     return { ...binding, command: 'set-tool-cut' }
   }
-  // Sketch also assigns this chord to a large frame crop. Nested layers which
-  // cannot crop can use the Arrange command without stealing a frame resize.
+  // Sketch also assigns this chord to a large frame crop. A nested frame uses
+  // Move to Parent; only top-level frames keep the crop/resize chord.
   if (context.uiMode === 'sketch' && binding?.preserveFrameContents && binding.command === 'resize-height-decrease-large'
-      && !editableFrameCrop(editor) && editor.state.selection.some(id => editor.parentMap().get(id) !== editor.state.page))
+      && editor.state.selection.some(id => editor.parentMap().get(id) !== editor.state.page))
     return { command: 'sketch-move-up', combo: binding.combo }
   if (binding?.command === 'close-path' && context.uiMode === 'sketch' &&
       sketchPathAction(editor) !== 'close') return null

@@ -684,7 +684,9 @@ impl Geometry {
             && centered[1].abs() + margin < self.shape.size[1] * 0.5
         {
             let m = self.matrix.0;
-            let z = -0.0_f64;
+            // The native Sketch glass branch falls back to positive-zero
+            // displacement once the deflection has decayed to zero.
+            let z = if self.sketch { 0.0_f64 } else { -0.0_f64 };
             return [
                 (m[0] * z + m[2] * z) as f32,
                 (m[1] * z + m[3] * z) as f32,

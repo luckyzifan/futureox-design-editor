@@ -6,6 +6,7 @@ import { clockwiseDegrees, localClockwiseAfter, resizeInBasis, rotateNode, selec
 import type { Matrix } from './model'
 import {blank,node} from './model'
 import {selectionScaleFrame,scaleAnchor} from './selection-scale'
+import { SELECTION_HANDLE_PX, selectionHandleSize } from './selection-blue'
 
 test('small text keeps a movable interior under overlapping fixed-size handles',()=>{
   for(const zoom of [.122,.392])for(const angle of [0,37,-90]){
@@ -44,6 +45,12 @@ test('small selection handles shrink to keep the selected content visible while 
   }
   // Tiny screen boxes hide handles rather than painting over the whole layer.
   expect(selectionHandles(boxPoints({x:0,y:0,width:8,height:8}), 0.25)[0].sizePx).toBe(0)
+  // A degenerate zero-size selection has no content to cover, so it keeps
+  // normal handles; only tiny positive edges hide them.
+  expect(selectionHandleSize(0)).toBe(SELECTION_HANDLE_PX)
+  expect(selectionHandleSize(0.0001)).toBe(0)
+  expect(selectionHandleSize(4.999)).toBe(0)
+  expect(selectionHandleSize(Number.NaN)).toBe(0)
 })
 
 test('four exterior rotate regions keep fixed screen size across zoom and transformed parents',()=>{

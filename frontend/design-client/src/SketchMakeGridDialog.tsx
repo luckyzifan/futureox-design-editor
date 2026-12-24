@@ -3,8 +3,8 @@ import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import {
-  applySketchGrid, bindMakeGridDialog, clearMakeGridPreview, makeGridTargetIsCurrent, MAX_GRID_CELLS,
-  setMakeGridPreview, validMakeGridOptions, type MakeGridTarget,
+  applySketchGrid, bindMakeGridDialog, clearMakeGridPreview, getMakeGridPreview, makeGridTargetIsCurrent, MAX_GRID_CELLS,
+  setMakeGridPreview, subscribeMakeGridPreview, validMakeGridOptions, type MakeGridTarget,
 } from './sketch-make-grid'
 import './frame-presets.css'
 
@@ -46,6 +46,16 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
     return { rows: String(expand ? rows : existing.rows), columns: String(expand ? columns : existing.columns),
       gapX: String(existing.gapX), gapY: String(existing.gapY) }
   })
+  useEffect(() => subscribeMakeGridPreview(editor, () => {
+    const preview = getMakeGridPreview(editor)
+    if (!preview || preview.target !== target) return
+    const next = preview.options
+    setFields(previous => {
+      if (Number(previous.rows) === next.rows && Number(previous.columns) === next.columns &&
+          Number(previous.gapX) === next.gapX && Number(previous.gapY) === next.gapY) return previous
+      return { rows: String(next.rows), columns: String(next.columns), gapX: String(next.gapX), gapY: String(next.gapY) }
+    })
+  }), [editor, target])
   const [failure, setFailure] = useState('')
   const number = (value: string) => value.trim() ? Number(value) : NaN
   const options = { rows: number(fields.rows), columns: number(fields.columns), gapX: number(fields.gapX), gapY: number(fields.gapY) }
@@ -93,8 +103,11 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
       </header>
       <form noValidate onSubmit={event => {
         event.preventDefault()
-        if (!current || !valid) return
-        const result = applySketchGrid(editor, target, options)
+        if (!current) return
+        const preview = getMakeGridPreview(editor)
+        const submitOptions = preview && preview.target === target ? preview.options : options
+        if (!validMakeGridOptions(target, submitOptions)) return
+        const result = applySketchGrid(editor, target, submitOptions)
         if (result?.status === 'committed' || result?.status === 'unchanged') {
           clearMakeGridPreview(editor)
           onClose()

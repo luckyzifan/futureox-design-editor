@@ -161,7 +161,12 @@ pub(super) fn pick(doc: &Document, authored: &Document, q: &Query) -> Result<Val
                 return Ok(None);
             }
         }
-        Ok(crate::hit_test_device(n, point, device, 5.)?.then_some((n, world)))
+        let painted = crate::hit_test_device(n, point, device, 5.)?;
+        // Transparent clipped frames still own their geometric containment;
+        // hit_test_device intentionally ignores unpainted frames.
+        let contained =
+            n.kind == "frame" && n.clip && crate::hit_test_fill_device(n, point, device)?;
+        Ok((painted || contained).then_some((n, world)))
     }
     let hit = visit(
         doc,

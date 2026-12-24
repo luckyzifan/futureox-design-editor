@@ -32,7 +32,7 @@ type Origin = Pick<Editor['state'], 'page' | 'selection' | 'view'> & {
   category?: Category
   asset?: string
 }
-type Trail = { origin: Origin; current: string; library?: { id: string; digest: string; file?: File; consumerInstalled?: boolean } }
+type Trail = { origin: Origin; current: string; library?: { id: string; digest: string; file?: File; consumerInstalled?: boolean; consumerVersion?: number } }
 type Props = {
   editor: Editor
   session?: DesktopSession | null
@@ -207,6 +207,7 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
           digest: effectiveDigest,
           ...(sourceFile ? { file: sourceFile } : {}),
           consumerInstalled: !!library,
+          ...(library ? { consumerVersion: library.version } : {}),
         },
       })
       if (link.remote && editor.authoredDocument.nodes[link.remote]) {
@@ -250,7 +251,7 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
       const valid = () => request.isCurrent() && editor.authoredDocument === doc
       if (!saveAsSketch) {
         const previous = sketchLibraryRecord(lib.id)
-        const nextVersion = (previous?.version ?? 1) + 1
+        const nextVersion = Math.max(previous?.version ?? 1, lib.consumerVersion ?? 0) + 1
         const release = await importStep(request, () => publishLibrary({ ...doc, id: lib.id }, nextVersion, false))
         if (!valid()) return
         const fileName = lib.file?.name ?? `${doc.name || 'Library'}-v${release.version}.fdlib`
@@ -308,7 +309,12 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
         const generation = editor.sessionGeneration
         if (consumer.id !== active.origin.id || consumer.designSystem?.libraries[lib.id]?.digest !== lib.digest)
           throw Error(en ? 'Library saved. Document changed, update skipped.' : '库文件已存储。文档已更改，未更新。')
-        const release = await prepareSketchLibrary(loaded.document, consumer)
+        let release = await prepareSketchLibrary(loaded.document, consumer)
+        const nextVersion = Math.max(
+          sketchLibraryRecord(lib.id)?.version ?? 1,
+          consumer.designSystem?.libraries[lib.id]?.version ?? lib.consumerVersion ?? 0,
+        ) + 1
+        if (release.version < nextVersion) release = { ...release, version: nextVersion }
         if (
           !request.isLatest() ||
           editor.sessionGeneration !== generation ||
@@ -323,8 +329,8 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
         restore(active.origin)
       } else {
         const previous = sketchLibraryRecord(lib.id)
-        const candidate = await publishLibrary({ ...loaded.document, id: lib.id }, previous?.version ?? 1, true)
-        if (previous && candidate.digest !== previous.digest) candidate.version = previous.version + 1
+        const nextVersion = Math.max(previous?.version ?? 1, lib.consumerVersion ?? 0) + 1
+        const candidate = await publishLibrary({ ...loaded.document, id: lib.id }, nextVersion, true)
         registerSketchLibrary({
           id: lib.id,
           name: candidate.name,
