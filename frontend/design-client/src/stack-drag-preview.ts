@@ -4,6 +4,7 @@ import { apply, inverse, worldMatrix } from './geometry'
 import { kernelLayout } from './kernel/picking'
 import { displayedLayerChildren, stackOrder } from './layer-order'
 import { wrappedInsertion } from './layout-order'
+import { sketchReservesSpace } from './sketch-container-sizing'
 import { defaultSizing, type DesignDocument, type DesignNode, type Point } from './model'
 
 // A gap more negative than the item width reverses the progression of
@@ -48,7 +49,7 @@ function localBox(node: DesignNode): LocalBox {
 
 function flowChildren(doc: DesignDocument, parent: DesignNode, moving: ReadonlySet<string>) {
   const children = parent.children.filter(id => !moving.has(id) && doc.nodes[id] &&
-    doc.nodes[id].visible && !doc.nodes[id].sizing?.absolute && doc.nodes[id].kind !== 'slice')
+    (doc.nodes[id].visible || sketchReservesSpace(doc, doc.nodes[id])) && !doc.nodes[id].sizing?.absolute && doc.nodes[id].kind !== 'slice')
   return displayedLayerChildren(parent, children, true)
 }
 
@@ -171,7 +172,8 @@ export function previewParkedStackOrder(
   if (cursor.x < 0 || cursor.y < 0 || cursor.x > p.width || cursor.y > p.height) return undefined
   const axis = p.layout.mode === 'vertical' ? 1 : 0
   const reverse = stackOrder(p.layout) === 'first-on-top'
-  const flow = p.children.filter(child => child !== id && live.nodes[child]?.visible &&
+  const flow = p.children.filter(child => child !== id && live.nodes[child] &&
+    (live.nodes[child].visible || sketchReservesSpace(live, live.nodes[child])) &&
     !live.nodes[child].sizing?.absolute && live.nodes[child].kind !== 'slice')
   if (reverse) flow.reverse()
   let before: string | undefined

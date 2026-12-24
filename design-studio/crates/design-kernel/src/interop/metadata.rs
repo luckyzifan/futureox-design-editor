@@ -18,6 +18,37 @@ pub(crate) fn sketch_binding<'a>(doc: &'a Document, node: &'a Node, key: &str) -
     })
 }
 
+/// Sketch layout receipts that may live in `nodeMetadata` after authoring
+/// edits. Generated instance layers have fresh IDs, so the source template's
+/// metadata is not reachable through their own node key.
+pub(crate) const SKETCH_LAYOUT_RECEIPT_KEYS: &[&str] = &[
+    crate::sketch_smart_layout::MODEL_BINDING,
+    "sketchLegacyConstraints",
+    "sketchFixedUnpinnedAxes",
+    "sketchStack",
+    "sketchModernLayout",
+    crate::sketch_keys::SOURCE_TRANSFORM,
+];
+
+pub(crate) fn inherit_sketch_layout_receipts(
+    source: &Document,
+    templates: &[&Node],
+    target: &mut Node,
+) {
+    for key in SKETCH_LAYOUT_RECEIPT_KEYS {
+        if target.bindings.contains_key(*key) {
+            continue;
+        }
+        if let Some(value) = templates
+            .iter()
+            .rev()
+            .find_map(|node| sketch_binding(source, node, key))
+        {
+            target.bindings.insert((*key).to_owned(), value.to_owned());
+        }
+    }
+}
+
 /// Sketch frames include their background fill unless omitted; graphics
 /// default to excluding it until explicitly enabled (stored as `"false"`).
 pub(crate) const SKETCH_OMIT_FRAME_FILL_IN_EXPORT: &str = "sketchOmitFrameFillInExport";

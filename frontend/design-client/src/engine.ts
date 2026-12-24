@@ -25,7 +25,7 @@ import { sketchComponentAction, setVariantAxisOrder, variantAxisOrder } from './
 import { reorderVariantAxisInDoc, removeVariantAxisInDoc, reorderVariantValueInDoc, removeVariantValueInDoc } from './sketch-variant-draft'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
 import { multiFramePasteTargets } from './multi-edit'
-import { restoreSketchContainerFit } from './sketch-container-sizing'
+import { restoreSketchContainerFit, sketchReservesSpace } from './sketch-container-sizing'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, layoutCommandAdmission } from './commands/layout-command'
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { clipboardRenderSnapshot, type ClipboardRenderSnapshot } from './clipboard-render-snapshot'
@@ -3074,7 +3074,7 @@ export class Editor {
       return true
     }
     const reverse = stackOrder(p.layout) === 'first-on-top'
-    const flow = p.children.filter(child => child !== id && base.nodes[child].visible && !base.nodes[child].sizing?.absolute && base.nodes[child].kind !== 'slice')
+    const flow = p.children.filter(child => child !== id && (base.nodes[child].visible || sketchReservesSpace(base, base.nodes[child])) && !base.nodes[child].sizing?.absolute && base.nodes[child].kind !== 'slice')
     if (reverse) flow.reverse()
     let before: string | undefined
     if (p.layout.wrap) before = wrappedInsertion(this.state.doc.nodes, flow, cursor, axis)

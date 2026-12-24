@@ -11,6 +11,50 @@ use std::{io::Cursor, io::Write, path::Path};
 const WRAP_NOTE: &str = "stack-wrap-omitted";
 const LINE_GAP_NOTE: &str = "stack-line-gap-omitted";
 
+#[test]
+fn issue_5873_hidden_preserve_space_reaches_materialized_instance_stack_children() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 38, "id": "d", "name": "Preserve space instance",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["master", "inst"]}],
+        "nodes": {
+            "master": {
+                "id": "master", "kind": "frame", "name": "Master", "width": 120, "height": 20,
+                "component": {"variants": {}, "properties": {}},
+                "children": ["a", "b", "c"],
+                "layout": {"mode": "horizontal", "gap": 0, "padding": [0, 0, 0, 0],
+                    "justify": "start", "align": "start", "stackingOrder": "last-on-top"}
+            },
+            "a": {"id": "a", "kind": "rectangle", "name": "A", "width": 40, "height": 20},
+            "b": {"id": "b", "kind": "rectangle", "name": "B", "width": 40, "height": 20, "visible": false},
+            "c": {"id": "c", "kind": "rectangle", "name": "C", "width": 40, "height": 20},
+            "inst": {
+                "id": "inst", "kind": "frame", "name": "Instance", "width": 120, "height": 20,
+                "instance": {"componentId": "master", "overrides": {}, "propertyValues": {}},
+                "children": []
+            }
+        },
+        "designSystem": {"sketchContainers": {"nodeMetadata": {
+            "b": {"bindings": {"sketchModernLayout":
+                "{\"flexItem\":{\"_class\":\"MSImmutableFlexItem\",\"alignSelf\":5,\"preserveSpaceWhenHidden\":true}}"}}
+        }}}
+    }))
+    .unwrap();
+    futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
+    layout::resolve(&mut doc, &Fonts::new()).unwrap();
+    let children = doc.nodes["inst"].children.clone();
+    assert_eq!(children.len(), 3);
+    assert_eq!(doc.nodes[&children[0]].transform.0[4], 0.);
+    assert_eq!(doc.nodes[&children[1]].transform.0[4], 40.);
+    assert_eq!(doc.nodes[&children[2]].transform.0[4], 80.);
+    assert!(!doc.nodes[&children[1]].visible);
+    assert!(
+        doc.nodes[&children[1]]
+            .bindings
+            .contains_key("sketchModernLayout"),
+        "generated instance child must retain its source layout receipt"
+    );
+}
+
 fn wrapping_stack(gap: f64) -> Document {
     serde_json::from_value(json!({
         "schemaVersion": 29, "id": "d", "name": "Wrapped stack",
