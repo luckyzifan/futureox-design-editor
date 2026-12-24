@@ -48,6 +48,7 @@ import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
 import { createAppMessageDialog } from './app-message-dialog.mjs'
 import { createHostMessageBox } from './dialog-box.mjs'
 import { registerHostFilePicker } from './host-file-picker.mjs'
+import { portableSourceKey } from './portable-source-key.mjs'
 import { app, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
 import path from 'node:path'
 import { constants as fsConstants, existsSync, mkdtempSync, realpathSync, statSync, watch } from 'node:fs'
@@ -2081,7 +2082,7 @@ register('catalog-open', async (value) => {
   await directoryGrants.lookup(selected.entry.handle)
   return { status: 'ok', handle: grant(opened.path, opened.hash, selected.entry.handle, undefined, opened.path, opened),
     displayName: path.basename(opened.path), documentJson: publishedDocumentJson(opened),
-    readonly: !!opened.readonly, immutable: !!opened.immutable, externalLock: !!opened.externalLock }
+    readonly: !!opened.readonly, immutable: !!opened.immutable, externalLock: !!opened.externalLock, sourceKey: portableSourceKey(opened.path) }
 })
 
 const { admitPickedFilePath, readNativeImport, readPickedFontFile } = createNativeImportReader({
@@ -2134,11 +2135,7 @@ register('sketch-inspect', async (value) => {
 })
 
 function portableAccess(opened) {
-  return {
-    readonly: !!opened.readonly,
-    immutable: !!opened.immutable,
-    externalLock: !!opened.externalLock,
-  }
+  return { readonly: !!opened.readonly, immutable: !!opened.immutable, externalLock: !!opened.externalLock, sourceKey: portableSourceKey(opened.path) }
 }
 async function readPortableDesign(selected, { readOnly = false } = {}) {
   const opened = await backend.request('open', { path: requireFd(selected) })
@@ -2253,7 +2250,7 @@ registerHostFilePicker({
 })
 register('open-picked-fd', async (value) => {
   const verified = await admitPickedFilePath(record(value, ['path']).path, new Set(['.fd']))
-  return readPortableDesign(verified, { readOnly: true })
+  return readPortableDesign(verified)
 })
 register('open-pending', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
@@ -2415,7 +2412,7 @@ register('save', async (value) => {
   return {
     status: 'ok',
     handle,
-    displayName: path.basename(saved.path),
+    displayName: path.basename(saved.path), sourceKey: portableSourceKey(saved.path),
     ...(saved.warning ? { warning: saved.warning } : {}),
   }
 })

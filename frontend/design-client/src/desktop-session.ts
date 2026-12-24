@@ -25,6 +25,7 @@ import { isEmptyWorkspaceSaveDelta, workspaceSaveDelta, recoveryDelta } from './
 import { documentStage, documentStageAsync, DocumentStage } from './document-lifecycle-diagnostics'
 import { nativeDesignJson } from './native-design-json'
 import { unwrapSourceError } from './source-error-text'
+import { READONLY_HISTORY_MESSAGES, sourceReadonlyMessage } from './file-source-state'
 import { interfacePreference } from './interface-preference'
 import { blankForLocale, duplicateName, type DesignDocument } from './model'
 import { consumeDocumentJsonSyntaxFailure } from './document-admission'
@@ -287,7 +288,7 @@ export class DesktopSession {
   private readonly workspaceHeads = new Map<string, number>()
   // Source file bindings survive tab switches for this app session. The host
   // resolves the path; the renderer only remembers which document it adopted.
-  private readonly sourceBindings = new Map<string, { displayName: string; handle: string }>()
+  private readonly sourceBindings = new Map<string, { displayName: string; handle: string; sourceKey?: string }>()
   private readonly sourceReadonly = new Map<string, string>()
   private readonly sourceSavedGeneration = new Map<string, number>()
   // Content-based disk dirtiness per document. It survives tab switches and
@@ -334,6 +335,29 @@ export class DesktopSession {
       this.sourceReadonly.delete(id)
     }
     if (previous && previous.handle !== keepHandle) this.forgetHandle(previous.handle)
+  }
+  private applyReadonly(id: string, message: string | undefined) {
+    if (message) this.sourceReadonly.set(id, message); else this.sourceReadonly.delete(id); if (id === this.currentDocument.id) { this.fileReadonly = !!message; this.editor.setMutationRestriction?.(message, 'file-readonly') }
+  }
+  isReadOnlyDocument(id = this.currentDocument.id) { return this.sourceReadonly.has(id) || (id === this.currentDocument.id && this.fileReadonly) }
+  private rejectReadOnly(id: string, message: string) { if (!this.isReadOnlyDocument(id)) return false; this.failed({ status: 'error', code: 'READ_ONLY', message }); return true }
+  private bindSource(id: string, handle: string, displayName: string, sourceKey: string | undefined, readonlyMessage: string | undefined, generation: number, savedText: DocumentText) {
+    this.releaseSourceBinding(id, handle)
+    this.sourceBindings.set(id, { handle, displayName, ...(sourceKey ? { sourceKey } : {}) })
+    this.applyReadonly(id, readonlyMessage)
+    this.sourceSavedGeneration.set(id, generation)
+    this.sourceDirtyDocuments.delete(id); this.externalChangedDocuments.delete(id); this.editedDocuments.delete(id)
+    this.sourceSavedText.set(id, savedText)
+  }
+  private async focusSourceTab(id: string) {
+    const store = this.bridge.workspace
+    if (id === this.currentDocument.id) return true
+    if (!store) return false
+    const result = await store.open({ id })
+    if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
+    const document = await this.parse(result.documentJson)
+    this.assertWorkspace(document, result, id)
+    return this.adoptWorkspace(document, result, false, false)
   }
   isWorkspacePersisted(id = this.currentDocument.id) {
     return this.workspaceHeads.has(id)
@@ -624,6 +648,7 @@ export class DesktopSession {
     this.error = undefined; this.conflict = false; this.conflictSource = undefined; this.workspaceWriteBlocked = false; this.publish()
   }
   restoreWorkspace(id: string, revision: number, expectedRevision: number): Promise<false | { document: DesignDocument; revision: number }> {
+    if (this.rejectReadOnly(id, READONLY_HISTORY_MESSAGES.restore)) return Promise.resolve(false)
     return this.runOpening('open', async begin => {
       const workspace = this.bridge.workspace
       if (!workspace) return false
@@ -709,6 +734,7 @@ export class DesktopSession {
     const store = this.bridge.workspace
     const label = store?.labelRevision
     if (!store || !label) throw new Error('当前桌面版本暂不支持版本命名')
+    if (this.rejectReadOnly(id, READONLY_HISTORY_MESSAGES.label)) throw new Error(READONLY_HISTORY_MESSAGES.label)
     if (this.disposed || this.closeSnapshot !== undefined) throw new Error('另一个文件操作正在进行中，请稍后重试')
     const outcome = await this.run('save', async () => {
       const result = await label.call(store, { id, revision, title, note })
@@ -730,6 +756,7 @@ export class DesktopSession {
     const store = this.bridge.workspace
     const create = store?.createMilestone
     if (!store || !create) throw new Error('当前桌面版本暂不支持创建命名版本')
+    if (this.rejectReadOnly(document.id, READONLY_HISTORY_MESSAGES.milestone)) throw new Error(READONLY_HISTORY_MESSAGES.milestone)
     if (this.disposed || this.closeSnapshot !== undefined) throw new Error('另一个文件操作正在进行中，请稍后重试')
     if (document.id !== this.currentDocument.id) throw new Error('只能为当前打开的设计创建命名版本')
     const outcome = await this.run('save', async () => {
@@ -784,6 +811,7 @@ export class DesktopSession {
   }
   async duplicateWorkspaceRevision(sourceId: string, revision: number, newName: string): Promise<{ document: DesignDocument; revision: number; updatedAt: number }> {
     if (!this.bridge.workspace?.duplicateRevision) throw new Error('当前桌面版本暂不支持从此版本另存为新设计')
+    if (this.rejectReadOnly(sourceId, READONLY_HISTORY_MESSAGES.duplicate)) throw new Error(READONLY_HISTORY_MESSAGES.duplicate)
     const result = await this.bridge.workspace.duplicateRevision({
       sourceId,
       revision,
@@ -825,11 +853,7 @@ export class DesktopSession {
       return
     }
     if (!access.handle) return
-    const nextReadonlyMessage = access.readonly !== undefined || access.externalLock !== undefined
-      ? (access.externalLock
-        ? '另一个窗口正在编辑此文件，当前为只读。'
-        : access.readonly ? '此文件为只读或已锁定，不能修改。' : undefined)
-      : undefined
+    const nextReadonlyMessage = access.readonly !== undefined || access.externalLock !== undefined ? sourceReadonlyMessage(access.readonly, access.externalLock) : undefined
     let matchedCurrent = this.portableFile && this.handle === access.handle
     for (const [docId, binding] of this.sourceBindings) {
       if (binding.handle === access.handle) {
@@ -881,9 +905,7 @@ export class DesktopSession {
       const restored = this.sourceBindings.has(id) && prepared.id !== id
         ? prepareDocument({ ...prepared.snapshot(), id })
         : prepared
-      const readonlyMessage = result.externalLock
-        ? '另一个窗口正在编辑此文件，当前为只读。'
-        : result.readonly ? '此文件为只读或已锁定，不能修改。' : undefined
+      const readonlyMessage = sourceReadonlyMessage(result.readonly, result.externalLock)
       this.openingPortable = !this.bridge.source
       this.openingReadonly = readonlyMessage
       this.externalChangedDocuments.delete(id)
@@ -895,17 +917,8 @@ export class DesktopSession {
       if (!loaded) return false
       progress?.adopted()
       if (this.bridge.source) {
-        const adoptedId = this.currentDocument.id
-        this.releaseSourceBinding(adoptedId, result.handle)
-        this.sourceBindings.set(adoptedId, { handle: result.handle, displayName: result.displayName })
-        if (readonlyMessage) this.sourceReadonly.set(adoptedId, readonlyMessage)
-        else this.sourceReadonly.delete(adoptedId)
-        this.sourceSavedGeneration.set(adoptedId, this.generation)
-        this.sourceDirtyDocuments.delete(adoptedId)
-        this.externalChangedDocuments.delete(adoptedId)
-        this.editedDocuments.delete(adoptedId)
         const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding
-        this.sourceSavedText.set(adoptedId, savedText)
+        this.bindSource(this.currentDocument.id, result.handle, result.displayName, result.sourceKey, readonlyMessage, this.generation, savedText)
         if (this.bridge.workspace) await this.persistCurrentWorkspace()
         await this.updateRecovery()
         this.publish()
@@ -1764,25 +1777,29 @@ export class DesktopSession {
       if(this.disposed||this.generation!==decodingGeneration){this.editor.notify('读取期间设计有新修改，当前画布已保留；请重试', { key: 'readChanged' });return false}
       const approved = await this.leave('open')
       if (!this.authorized(approved)) return false
+      const boundSource = result.sourceKey !== undefined
+        ? [...this.sourceBindings].find(([, binding]) => binding.sourceKey === result.sourceKey || binding.handle === result.handle)
+        : [...this.sourceBindings].find(([id, binding]) => id === document.id || binding.handle === result.handle)
+      if (boundSource) {
+        const [boundSourceId, boundBinding] = boundSource; if (result.handle !== boundBinding.handle) void this.bridge.releaseDocument?.({ handle: result.handle, forget: true })
+        if (!(await this.focusSourceTab(boundSourceId))) return false
+        this.applyReadonly(boundSourceId, sourceReadonlyMessage(result.readonly, result.externalLock))
+        return true
+      }
       let importedCopy = false
       if (this.bridge.workspace) {
         const store = this.bridge.workspace
         const existing = await (store.head ? store.head({ id: document.id }) : store.open({ id: document.id }))
         if (!this.authorized(approved)) return false
         if (existing.status === 'ok') {
-          // Opening a portable file is an import. Never replace an existing
-          // local document merely because its external copy shares an ID.
+          // A different disk path with the same document ID is still an import.
           document = forkPreparedDocument(document)
           importedCopy = true
         } else if (existing.status !== 'error' || existing.code !== 'WORKSPACE_NOT_FOUND') {
           return existing.status === 'cancelled' ? false : this.failed(existing)
         }
       }
-      const readonlyMessage = !importedCopy
-        ? (result.externalLock
-          ? '另一个窗口正在编辑此文件，当前为只读。'
-          : result.readonly ? '此文件为只读或已锁定，不能修改。' : undefined)
-        : undefined
+      const readonlyMessage = importedCopy ? undefined : sourceReadonlyMessage(result.readonly, result.externalLock)
       this.openingPortable = !importedCopy && !this.bridge.source
       this.openingReadonly = readonlyMessage
       if (importedCopy) void this.bridge.releaseDocument?.({ handle: result.handle })
@@ -1808,16 +1825,8 @@ export class DesktopSession {
         return false
       }
       if (!importedCopy && this.bridge.source) {
-        this.releaseSourceBinding(adoptedId, result.handle)
-        this.sourceBindings.set(adoptedId, { handle: result.handle, displayName: result.displayName })
-        if (readonlyMessage) this.sourceReadonly.set(adoptedId, readonlyMessage)
-        else this.sourceReadonly.delete(adoptedId)
-        this.sourceSavedGeneration.set(adoptedId, adoptedGeneration)
-        this.sourceDirtyDocuments.delete(adoptedId)
-        this.externalChangedDocuments.delete(adoptedId)
-        this.editedDocuments.delete(adoptedId)
         const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding
-        this.sourceSavedText.set(adoptedId, savedText)
+        this.bindSource(adoptedId, result.handle, result.displayName, result.sourceKey, readonlyMessage, adoptedGeneration, savedText)
       }
       await this.updateRecovery()
       if (this.supportsWorkspace && this.error) return false
@@ -2420,7 +2429,8 @@ export class DesktopSession {
     const changedSinceCapture = this.generation !== snapshotGeneration || this.currentDocument.id !== document.id || hasPendingEdits(this.editor)
     if (this.bridge.source) {
       this.releaseSourceBinding(document.id, result.handle)
-      this.sourceBindings.set(document.id, { handle: result.handle, displayName: result.displayName })
+      this.sourceBindings.set(document.id, { handle: result.handle, displayName: result.displayName, ...(result.sourceKey ? { sourceKey: result.sourceKey } : {}) })
+      this.applyReadonly(document.id, undefined)
       this.sourceSavedGeneration.set(document.id, snapshotGeneration)
       this.sourceSavedText.set(document.id, encoding)
       if (!changedSinceCapture) {
@@ -2524,9 +2534,7 @@ export class DesktopSession {
       if (!this.authorized(confirmed)) return false
       // A working copy may have forked the portable ID on its first import.
       const restored = prepared.id === id ? prepared : prepareDocument({ ...prepared.snapshot(), id })
-      const readonlyMessage = result.externalLock
-        ? '另一个窗口正在编辑此文件，当前为只读。'
-        : result.readonly ? '此文件为只读或已锁定，不能修改。' : undefined
+      const readonlyMessage = sourceReadonlyMessage(result.readonly, result.externalLock)
       this.openingReadonly = readonlyMessage
       const loaded = this.load(restored, !this.supportsWorkspace, result.handle, result.displayName)
       this.openingReadonly = undefined
@@ -2534,16 +2542,8 @@ export class DesktopSession {
       const generation = this.generation
       const accepted = await this.bridge.acceptDocument({ handle: result.handle })
       if (accepted.status !== 'ok') return accepted.status === 'cancelled' ? false : this.failed(accepted)
-      this.releaseSourceBinding(id, result.handle)
-      this.sourceBindings.set(id, { handle: result.handle, displayName: result.displayName })
-      if (readonlyMessage) this.sourceReadonly.set(id, readonlyMessage)
-      else this.sourceReadonly.delete(id)
-      this.sourceSavedGeneration.set(id, generation)
-      this.sourceDirtyDocuments.delete(id)
-      this.externalChangedDocuments.delete(id)
-      this.editedDocuments.delete(id)
       const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding
-      this.sourceSavedText.set(id, savedText)
+      this.bindSource(id, result.handle, result.displayName, result.sourceKey, readonlyMessage, generation, savedText)
       if (this.bridge.workspace && !(await this.persistCurrentWorkspace())) return false
       await this.updateRecovery()
       this.editor.notify('已恢复到上次保存的磁盘文件版本', { key: 'diskRestored' })

@@ -6,7 +6,7 @@ export type DesktopResult<T = Record<never, never>> =
   | ({ status: 'ok'; warning?: string } & T)
   | { status: 'cancelled' }
   | { status: 'error' | 'conflict'; code: string; message: string; feature?: string }
-export type DesktopFile = { pendingCount?: number; handle: string; displayName: string; documentJson?: string; warning?: string; readonly?: boolean; immutable?: boolean; externalLock?: boolean }
+export type DesktopFile = { pendingCount?: number; handle: string; displayName: string; documentJson?: string; warning?: string; readonly?: boolean; immutable?: boolean; externalLock?: boolean; sourceKey?: string }
 /** Bytes-only result of a host-owned import picker. Paths never reach the renderer. */
 export type DesktopPickedFile = { displayName: string; bytes: Uint8Array; relativePath?: string }
 export type DesktopPickFilter = { name: string; extensions: readonly string[] }
