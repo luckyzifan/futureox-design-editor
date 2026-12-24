@@ -188,7 +188,9 @@ export function writeSketchBackdrop(doc: DesignDocument, frame: DesignNode, patc
   if (!value) return
   const backdrop = value.backdrop ?? {}
   const next = { ...sketchBackdrop(backdrop, doc), ...patch }
-  const swatchID = patch.swatchID !== undefined ? patch.swatchID || undefined : patch.color !== undefined ? undefined : next.swatchID
+  const requestedSwatch = patch.swatchID !== undefined ? patch.swatchID || undefined : patch.color !== undefined ? undefined : next.swatchID
+  const variableId = requestedSwatch ? sketchBackdropSwatchId(doc, requestedSwatch) : undefined
+  const swatchID = variableId ? sketchBackdropSwatchWire(doc, variableId) : requestedSwatch
   const resolvedSwatch = swatchID ? sketchBackdropSwatchColor(doc, swatchID) ?? next.color : next.color
   const shown = patch.color ? next.color : resolvedSwatch
   const [red, green, blue] = [1, 3, 5].map(start => parseInt(shown.slice(start, start + 2), 16) / 255)
