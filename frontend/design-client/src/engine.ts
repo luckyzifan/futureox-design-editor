@@ -962,7 +962,7 @@ export class Editor {
         transferNavigationInput(this, patch.view, accepted)
       patch = { ...patch, view: accepted ?? this.state.view }
     }
-    const next = { ...this.state, ...patch }; if (patch.tool !== undefined) next.vectorEditLatched = nextVectorEditLatch(patch.tool, this.state.vectorEditLatched)
+    const next = { ...this.state, ...patch }; if (patch.tool !== undefined) next.vectorEditLatched = nextVectorEditLatch(patch.tool, patch.vectorEditLatched ?? this.state.vectorEditLatched)
     if (next.alignmentReference && (navigationChanged || next.selection.length < 2 ||
         !next.selection.includes(next.alignmentReference) ||
         !next.doc.nodes[next.alignmentReference]?.visible || next.doc.nodes[next.alignmentReference].locked ||

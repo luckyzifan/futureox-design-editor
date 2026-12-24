@@ -2529,7 +2529,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         created = createdNode.id
       }
     }
-    if (mode === 'deselect') editor.set({ tool: 'pen', selection: [], editingVertex: null, editingVertices: [] })
+    if (mode === 'deselect') editor.set({ tool: 'pen', selection: created && editor.state.doc.nodes[created] ? [created] : [], editingVertex: null, editingVertices: [], vectorEditLatched: !!(created && editor.state.doc.nodes[created]) })
     else editor.set({ tool: 'select', ...(created ? {} : { editingVertex: null }) })
   }
   finishPenRef.current = finishPen
@@ -2931,7 +2931,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       if (e.key === 'Escape' && penRef.current?.network.edges.length && (!drag.current || (drag.current.kind === 'vertex' && !drag.current.node))) {
         e.preventDefault()
-        // An open path stays on the pen. A closed path returns to the move tool.
+        // An open path stays on the pen in vector edit with its selection/bar. A closed path returns to the move tool.
         finishPen(penRef.current.closed ? 'select' : 'deselect')
         return
       }

@@ -117,15 +117,52 @@ test('set-tool-pen: open path commits exact endpoints through Enter, one undo an
   expect(n.width).toBe(100); expect(n.height).toBe(60); expect(editor.state.tool).toBe('select')
   await history(before)
 })
-test('set-tool-pen: Escape keeps the open path, deselects it, and stays on the pen', async () => {
+test('set-tool-pen: Escape keeps the open path selected in vector edit and stays on the pen', async () => {
+  interfacePreference.reset()
   await render([]); const before = editor.state.doc
   await activate('set-tool-pen'); await clickPoint(100, 100); await clickPoint(200, 160)
   await act(async () => key('Escape'))
-  expect(editor.state.tool).toBe('pen'); expect(editor.state.selection).toEqual([])
+  expect(editor.state.tool).toBe('pen'); expect(editor.state.vectorEditLatched).toBe(true)
   expect(editor.state.doc.pages[0].children).toHaveLength(1)
-  const n = editor.state.doc.nodes[editor.state.doc.pages[0].children[0]]
+  const id = editor.state.doc.pages[0].children[0]
+  expect(editor.state.selection).toEqual([id])
+  const n = editor.state.doc.nodes[id]
   expect(n.network!.edges).toHaveLength(1); expect(n.fills).toEqual([])
   expect(mount.querySelectorAll('[data-testid="pen-anchor"]')).toHaveLength(0)
+  expect(mount.querySelectorAll('[data-testid="vector-anchor"]')).toHaveLength(2)
+  expect(mount.querySelector('[data-testid="vector-edit-toolbar"]')).not.toBeNull()
+  expect(mount.querySelector('[data-testid="vector-network-stats"]')?.textContent).toContain('2 点 · 1 边')
+  await history(before)
+})
+test('#6074 Figma pen: first Escape finishes an open 3-point path with selection and vector toolbar; second Escape returns to select', async () => {
+  interfacePreference.reset(); shortcutPreference.set('figma-like')
+  await render([]); const before = editor.state.doc
+  await activate('set-tool-pen')
+  await clickPoint(100, 100); await clickPoint(180, 100); await clickPoint(140, 170)
+  expect(editor.state.doc).toBe(before); expect(editor.state.selection).toEqual([])
+  await act(async () => key('Escape'))
+  expect(editor.state.tool).toBe('pen')
+  expect(editor.state.vectorEditLatched).toBe(true)
+  expect(editor.state.doc.pages[0].children).toHaveLength(1)
+  const id = editor.state.selection[0]
+  expect(editor.state.selection).toEqual([id])
+  const n = editor.state.doc.nodes[id]
+  expect(n.kind).toBe('vector')
+  expect(n.network!.vertices).toHaveLength(3)
+  expect(n.network!.edges).toHaveLength(2)
+  expect(mount.querySelector('[data-testid="pen-hint"]')).toBeNull()
+  expect(mount.querySelectorAll('[data-testid="pen-anchor"]')).toHaveLength(0)
+  expect(mount.querySelectorAll('[data-testid="vector-anchor"]')).toHaveLength(3)
+  const bar = mount.querySelector('[data-testid="vector-edit-toolbar"]')
+  expect(bar).not.toBeNull()
+  expect(bar!.getAttribute('data-ui-mode')).toBe('figma')
+  expect(mount.querySelector('[data-testid="vector-network-stats"]')?.textContent).toContain('3 点 · 2 边')
+  expect(mount.querySelector('[data-testid="vector-edit-pen"]')?.getAttribute('aria-pressed')).toBe('true')
+  await act(async () => key('Escape'))
+  expect(editor.state.tool).toBe('select')
+  expect(editor.state.vectorEditLatched).toBe(false)
+  expect(mount.querySelector('[data-testid="vector-edit-toolbar"]')).toBeNull()
+  expect(mount.querySelectorAll('[data-testid="vector-anchor"]')).toHaveLength(0)
   await history(before)
 })
 test('set-tool-pen: one point and Escape discards the draft and returns to select', async () => {
