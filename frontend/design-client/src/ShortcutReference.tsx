@@ -115,6 +115,7 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'toggle-text-strikethrough': ['删除线文本', 'Toggle strikethrough'],
   'opacity-digit': ['用数字键设置不透明度', 'Set opacity with number keys'],
   'select-parent': ['选择父图层', 'Select parent'],
+  'edit-parent-component': ['编辑父组件', 'Edit parent component'],
   'select-all-force': ['强制全选', 'Select all (including locked)'],
   'select-all-top-level': ['选择全部顶层图层', 'Select all top-level layers'],
   'select-containing-symbol': ['选择所属组件', 'Select containing symbol'],
@@ -265,9 +266,15 @@ export function shortcutReferenceGroup(command: string): Exclude<Tab, 'layout'> 
 }
 
 export function shortcutReferenceTitle(command: ShortcutAction, locale: InterfaceLocale, tools: ReadonlyMap<string, string>, uiMode: UiMode = 'figma') {
-  if (uiMode === 'sketch' && sketchTitles[command]) return sketchTitles[command]![locale === 'en' ? 1 : 0]
-  if (titles[command]) return titles[command]![locale === 'en' ? 1 : 0]
-  if (extraCommandTitles[command]) return extraCommandTitles[command][locale === 'en' ? 1 : 0]
+  const english = locale === 'en' ? 1 : 0
+  const sketch = sketchTitles[command]
+  if (uiMode === 'sketch' && sketch) return sketch[english]
+  if (titles[command]) return titles[command]![english]
+  // Sketch-only commands (sketch-focus-layers and friends) exist in no other
+  // catalog, so the generic lookup must fall back to their Sketch names or
+  // zh/en surfaces leak the raw command slug (#5817).
+  if (sketch) return sketch[english]
+  if (extraCommandTitles[command]) return extraCommandTitles[command][english]
   if (command.startsWith('resize-')) {
     const [, axis, direction, large] = command.split('-')
     const zhAxis = axis === 'width' ? '宽度' : '高度'

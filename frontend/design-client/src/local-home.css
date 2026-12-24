@@ -223,8 +223,12 @@
 .local-home-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: -18px auto 28px; }
 .local-home-empty-actions button { min-height: 30px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--workspace-border); background: var(--workspace-panel); color: var(--workspace-text); font-size: 12px; }
 .local-home-empty-actions button:first-child { border-color: var(--workspace-accent); background: var(--workspace-accent); color: #fff; }
+/* The empty-state new-design entry mirrors the primary action bar above, so it
+   stays a secondary button: distinct label, test id and look (#5817). */
+.local-home-empty-actions button[data-testid="home-new-design-empty"] { border-color: var(--workspace-border); background: var(--workspace-panel); color: var(--workspace-text); }
 .local-home-empty-actions button:hover:not(:disabled) { background: var(--workspace-hover); color: var(--workspace-text); }
 .local-home-empty-actions button:first-child:hover:not(:disabled) { background: var(--workspace-accent-hover, var(--workspace-accent)); color: #fff; }
+.local-home-empty-actions button[data-testid="home-new-design-empty"]:hover:not(:disabled) { background: var(--workspace-hover); color: var(--workspace-text); }
 .local-home-empty-actions button:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 2px; }
 .local-home-empty-actions button:disabled { cursor: default; opacity: .55; }
 .local-home-actions button.local-home-empty-trash { background: var(--workspace-panel); border-color: color-mix(in srgb, var(--workspace-danger) 55%, var(--workspace-border)); color: var(--workspace-danger); }

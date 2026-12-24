@@ -342,9 +342,9 @@ describe('#2688 shortcut conflicts, Settings dialog, and ShortcutReference', () 
   })
 
   test('ShortcutReference has zero leaked English slugs in zh-CN, deduplicates Sketch macOS badges, categorizes view commands, tracks Sketch usage, and hides Figma layout tab in Sketch mode', async () => {
-    // 1. Scan EVERY command across all profiles/modes/platforms/layouts in zh-CN -> 0 leaked slugs!
-    const tools = new Map<string, string>()
-    for (const t of localizedToolCommands('zh-CN')) if (!tools.has(t.id)) tools.set(t.id, t.label)
+    // 1. Scan EVERY command across all profiles/modes/platforms/layouts in
+    //    every interface language: a command title must never fall back to the
+    //    raw slug form (#5817, regression #2688).
     const allCommands = new Set<string>()
     for (const profile of ['figma-like', 'sketch-like'] as const)
       for (const uiMode of ['figma', 'sketch'] as const)
@@ -354,11 +354,16 @@ describe('#2688 shortcut conflicts, Settings dialog, and ShortcutReference', () 
               for (const keyboardLayout of ['us-qwerty', 'de-qwertz'] as const)
                 for (const b of shortcutBindings({ profile, uiMode, platform, desktop, figmaDraw, keyboardLayout }))
                   allCommands.add(b.command)
-    const leaked = [...allCommands].filter(cmd => {
-      const label = shortcutReferenceTitle(cmd as any, 'zh-CN', tools)
-      return label === cmd.replaceAll('-', ' ') || /^[a-z0-9 ]+$/.test(label)
-    })
-    expect(leaked).toEqual([])
+    const leaked: string[] = []
+    for (const locale of ['zh-CN', 'en'] as const) {
+      const tools = new Map<string, string>()
+      for (const t of localizedToolCommands(locale)) if (!tools.has(t.id)) tools.set(t.id, t.label)
+      for (const cmd of allCommands) {
+        const label = shortcutReferenceTitle(cmd as any, locale, tools)
+        if (label === cmd.replaceAll('-', ' ') || /^[a-z0-9 ]+$/.test(label)) leaked.push(`${locale} → ${cmd}: "${label}"`)
+      }
+    }
+    expect(leaked, leaked.join('; ')).toEqual([])
 
     // 2. All 9 view shortcuts belong in 'view' group (not 'edit')
     for (const cmd of [
