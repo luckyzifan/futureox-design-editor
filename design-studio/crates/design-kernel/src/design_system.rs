@@ -920,6 +920,12 @@ pub fn valid_property(path: &str) -> bool {
             16,
         )
         || indexed_field(path, "textRuns.", &["color"], 64)
+        || indexed_field(
+            path,
+            "layoutGrids.",
+            &["count", "sectionSize", "gutterSize", "offset", "color"],
+            32,
+        )
         || component_override_path(path)
         || component_variant_path(path).is_some()
         || path
@@ -1205,6 +1211,17 @@ fn property_scopes_for_node(
         return Some(EFFECT_COLOR_SCOPES);
     }
     if indexed_field(path, "effects.", &["radius", "x", "y", "spread"], 16) {
+        return Some(EFFECT_FLOAT_SCOPES);
+    }
+    if indexed_field(path, "layoutGrids.", &["color"], 32) {
+        return Some(EFFECT_COLOR_SCOPES);
+    }
+    if indexed_field(
+        path,
+        "layoutGrids.",
+        &["count", "sectionSize", "gutterSize", "offset"],
+        32,
+    ) {
         return Some(EFFECT_FLOAT_SCOPES);
     }
     if path.starts_with("strokeWeights.")
@@ -2159,6 +2176,58 @@ fn apply_typed_binding(
             return Ok(());
         }
         return Err("Binding property does not exist".into());
+    }
+    if let Some(rest) = field.strip_prefix("layoutGrids.") {
+        let mut parts = rest.split('.');
+        let (Some(index), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+            return Err("Binding property does not exist".into());
+        };
+        let index = index
+            .parse::<usize>()
+            .ok()
+            .filter(|&index| index < 32)
+            .ok_or("Binding property does not exist")?;
+        let grid = if !n.layout_grids.is_empty() {
+            n.layout_grids.get_mut(index)
+        } else if index == 0 {
+            n.layout_grid.as_deref_mut()
+        } else {
+            None
+        }
+        .ok_or("Binding property does not exist")?;
+        match name {
+            "color" => grid.color = parse_str(val)?.to_owned(),
+            "count" => {
+                let value = parse_f64(val)?;
+                if !value.is_finite() || !(0. ..=64.).contains(&value) {
+                    return Err("Invalid layout grid count".into());
+                }
+                grid.count = value.round() as u32;
+            }
+            "sectionSize" => {
+                let value = parse_f64(val)?;
+                if !value.is_finite() || !(0.01..=1e7).contains(&value) {
+                    return Err("Invalid layout grid section size".into());
+                }
+                grid.section_size = Some(value);
+            }
+            "gutterSize" => {
+                let value = parse_f64(val)?;
+                if !value.is_finite() || !(0. ..=1e7).contains(&value) {
+                    return Err("Invalid layout grid gutter".into());
+                }
+                grid.gutter = value;
+            }
+            "offset" => {
+                let value = parse_f64(val)?;
+                if !value.is_finite() || !(0. ..=1e7).contains(&value) {
+                    return Err("Invalid layout grid offset".into());
+                }
+                grid.margin = value;
+            }
+            _ => return Err("Binding property does not exist".into()),
+        }
+        return Ok(());
     }
     Err("Binding property does not exist".into())
 }

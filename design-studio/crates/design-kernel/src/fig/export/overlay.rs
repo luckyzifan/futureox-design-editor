@@ -37,11 +37,15 @@ pub(super) fn encode_text_lines(
     style: &crate::font::TextStyle,
 ) -> Option<Vec<Value>> {
     let explicit_dir = matches!(style.direction.as_str(), "rtl" | "ltr");
-    let layer_list = matches!(style.list.as_str(), "bullet" | "ordered");
+    let layer_list = matches!(style.list.as_str(), "bullet" | "ordered" | "checklist");
     let has_run_list = n.text_runs.iter().any(|run| {
-        run.paragraph
-            .as_ref()
-            .is_some_and(|p| !p.list.is_empty() && p.list != "none" || p.list_level.is_some())
+        run.paragraph.as_ref().is_some_and(|p| {
+            !p.list.is_empty() && p.list != "none"
+                || p.list_level.is_some()
+                || p.list_start_offset.is_some()
+                || p.is_first_line_of_list == Some(true)
+                || p.checklist_checked.is_some()
+        })
     });
     if !layer_list && !has_run_list && !explicit_dir {
         return None;
@@ -67,6 +71,7 @@ pub(super) fn encode_text_lines(
         let kind = match para_override.map(|p| p.list.as_str()) {
             Some("ordered") => "ordered",
             Some("bullet") => "bullet",
+            Some("checklist") => "checklist",
             Some("none") => "none",
             _ => style.list.as_str(),
         };
@@ -77,9 +82,10 @@ pub(super) fn encode_text_lines(
         let ltype = match kind {
             "ordered" => "ORDERED_LIST",
             "bullet" => "UNORDERED_LIST",
+            "checklist" => "CHECKLIST",
             _ => "PLAIN",
         };
-        let is_list = matches!(kind, "ordered" | "bullet");
+        let is_list = matches!(kind, "ordered" | "bullet" | "checklist");
         let mut line = Map::new();
         line.insert("lineType".into(), json!(ltype));
         line.insert(
@@ -87,8 +93,24 @@ pub(super) fn encode_text_lines(
             json!(if is_list { i64::from(level) } else { 0 }),
         );
         if is_list {
-            line.insert("isFirstLineOfList".into(), json!(prev_list_kind != kind));
-            line.insert("listStartOffset".into(), json!(0));
+            let kind_changed = prev_list_kind != kind;
+            let explicit_first = para_override
+                .and_then(|p| p.is_first_line_of_list)
+                .unwrap_or(false);
+            let first = kind_changed || explicit_first;
+            line.insert("isFirstLineOfList".into(), json!(first));
+            let offset = para_override
+                .and_then(|p| p.list_start_offset)
+                .or_else(|| (kind == "ordered" && first).then_some(style.list_start_offset).flatten())
+                .unwrap_or(0);
+            line.insert("listStartOffset".into(), json!(offset));
+            if kind == "checklist" {
+                let checked = para_override
+                    .and_then(|p| p.checklist_checked)
+                    .or(style.checklist_checked)
+                    .unwrap_or(false);
+                line.insert("isLineChecked".into(), json!(checked));
+            }
         }
         if explicit_dir {
             write_line_direction(&style.direction, &mut line);

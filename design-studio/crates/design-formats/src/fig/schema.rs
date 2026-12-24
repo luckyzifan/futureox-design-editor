@@ -1143,6 +1143,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("indentationLevel", "int", false),
                 ("isFirstLineOfList", "bool", false),
                 ("listStartOffset", "int", false),
+                ("isLineChecked", "bool", false),
             ],
         ),
         (
@@ -2403,6 +2404,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("TextLineData", "sourceDirectionality") => 9,
                         ("TextLineData", "directionality") => 12,
                         ("TextLineData", "directionalityIntent") => 13,
+                        ("TextLineData", "isLineChecked") => 5,
                         ("Stroke", "strokeJoin") => 9,
                         ("Stroke", "miterLimit") => 10,
                         ("Stroke", "dashPattern") => 11,

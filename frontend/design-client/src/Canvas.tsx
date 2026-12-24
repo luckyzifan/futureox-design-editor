@@ -87,7 +87,7 @@ import { selectionGesturePatches } from './selection-transform'
 import { cancelToolActivation } from './tool-activation'
 import { lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior } from './selection-handles'
 import { LINE_ENDPOINT_CURSOR, lineEndpointDragPatch, lineEndpointHit, lineEndpointVertices } from './line-endpoint-handles'
-import { figmaRotationDegrees, formatFigmaAngle, panelRotationDegrees, panelRotationFromClockwise } from './rotation-field'
+import { figmaRotationDegrees, formatFigmaAngle, panelRotationAfterDrag, panelRotationDegrees } from './rotation-field'
 import { scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
 import { CanvasLayoutHandles } from './CanvasLayoutHandles'
 import { CanvasSmartSelection } from './CanvasSmartSelection'
@@ -4320,7 +4320,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const cwDegrees = samples.length === d.ids.length && samples.every(value => Math.abs(value - samples[0]) < 1e-4)
         ? samples[0]
         : rotation.degrees
-      return { matrix, guides: {}, degrees: panelRotationFromClockwise(cwDegrees, uiMode) }
+      return { matrix, guides: {}, degrees: panelRotationAfterDrag(cwDegrees, uiMode, matrix, parent, worldStart, single) }
     }
     if (d.kind === 'resize' || d.kind === 'scale') {
       const args = resizeGestureArgs(editor, d, e, p)

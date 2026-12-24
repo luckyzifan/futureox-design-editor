@@ -521,11 +521,10 @@ fn measure_list(
     (layout.width, layout.glyphs.len())
 }
 
-/// Ordered and unordered FIG lines use the existing list layout. A checklist
-/// stays plain and says so. The hyperlink is kept; maxLines and hangingList
-/// are named degradations.
+/// Ordered, unordered, and checklist FIG lines use the list layout. The
+/// hyperlink is kept; maxLines and hangingList are named degradations.
 #[test]
-fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
+fn fig_list_lines_keep_markers_indent_and_checked_state() {
     let mut fonts = futureox_design_kernel::font::Fonts::new();
     fonts
         .load(include_bytes!(
@@ -543,8 +542,8 @@ fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
     assert!(plain_node.text_style.as_ref().unwrap().list.is_empty());
     assert_eq!(ordered_node.text_style.as_ref().unwrap().list, "ordered");
     assert_eq!(bullet_node.text_style.as_ref().unwrap().list, "bullet");
-    assert!(check_node.text_style.as_ref().unwrap().list.is_empty());
-    assert!(ordered.schema_version >= 33 && bullet.schema_version >= 33);
+    assert_eq!(check_node.text_style.as_ref().unwrap().list, "checklist");
+    assert!(ordered.schema_version >= 33 && bullet.schema_version >= 33 && check.schema_version >= 33);
     let plain_layout = measure_list(plain_node, &fonts);
     let ordered_layout = measure_list(ordered_node, &fonts);
     let bullet_layout = measure_list(bullet_node, &fonts);
@@ -563,9 +562,10 @@ fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
         "bullet width {}",
         bullet_layout.0
     );
-    assert!((check_layout.0 - plain_layout.0).abs() < 1e-6);
+    assert!(check_layout.0 > plain_layout.0);
     assert_eq!(ordered_layout.1, plain_layout.1);
     assert_eq!(bullet_layout.1, 9);
+    assert_eq!(check_layout.1, 9);
     assert!(
         untranslated(&ordered, "fig-1-3").is_empty(),
         "{}",
@@ -573,10 +573,7 @@ fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
     );
     assert!(untranslated(&bullet, "fig-1-3").is_empty());
     let check_notes = untranslated(&check, "fig-1-3");
-    assert!(
-        check_notes.contains("CHECKLIST") && check_notes.contains("not drawn"),
-        "{check_notes}"
-    );
+    assert!(!check_notes.contains("CHECKLIST"), "{check_notes}");
     let mut cleared = ordered_node.clone();
     cleared.text_style.as_mut().unwrap().list.clear();
     let cleared_layout = measure_list(&cleared, &fonts);
@@ -594,6 +591,13 @@ fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
     assert_eq!(
         reopened.nodes["fig-1-3"].text_style.as_ref().unwrap().list,
         "ordered"
+    );
+    let reopened_check =
+        futureox_design_kernel::binfmt::decode(&futureox_design_kernel::binfmt::encode(&check))
+            .unwrap();
+    assert_eq!(
+        reopened_check.nodes["fig-1-3"].text_style.as_ref().unwrap().list,
+        "checklist"
     );
     let mut editor = futureox_design_kernel::editing::DocumentEditor::new(ordered.clone()).unwrap();
     let mut edited = editor.document().clone();
@@ -694,8 +698,9 @@ fn fig_text_list_data_and_mixed_levels_follow_the_line_records() {
         node.text_runs[1].paragraph.as_ref().unwrap().list_level,
         Some(1)
     );
+    assert_eq!(node.text_runs[1].paragraph.as_ref().unwrap().list_start_offset, Some(3));
     assert!(
-        untranslated(&mixed, "fig-1-3").contains("listStartOffset=3"),
+        !untranslated(&mixed, "fig-1-3").contains("listStartOffset=3"),
         "{}",
         untranslated(&mixed, "fig-1-3")
     );
@@ -703,7 +708,7 @@ fn fig_text_list_data_and_mixed_levels_follow_the_line_records() {
 }
 
 #[test]
-fn fig_instance_list_override_is_executable_and_checklist_is_named() {
+fn fig_instance_list_override_is_executable_and_keeps_checklist_checked() {
     let input = json!({"nodeChanges":[
         {"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT"},
         {"guid":{"sessionID":1,"localID":2},"type":"CANVAS","parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"a"}},
@@ -734,12 +739,11 @@ fn fig_instance_list_override_is_executable_and_checklist_is_named() {
         "list runs missing: {fields:?}"
     );
     assert_eq!(fields["textRuns"][0]["paragraph"]["list"], "ordered");
+    assert_eq!(fields["textRuns"][1]["paragraph"]["list"], "checklist");
+    assert_eq!(fields["textRuns"][1]["paragraph"]["checklistChecked"], true);
     let notes =
         doc.design_system.as_ref().unwrap().sketch_containers["figDocument"]["notes"].to_string();
-    assert!(
-        notes.contains("CHECKLIST") && notes.contains("not drawn"),
-        "{notes}"
-    );
+    assert!(!notes.contains("CHECKLIST"), "{notes}");
     assert!(!notes.contains("textData.lines"), "{notes}");
 }
 

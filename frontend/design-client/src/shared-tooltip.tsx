@@ -229,6 +229,7 @@ export function SharedTooltipHost() {
     }
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape') hide() }
     const gone = () => { if (!hintRef.current) return; hide() }
+    const dismiss = () => hide()
     document.addEventListener('pointerover', over, true)
     document.addEventListener('pointerout', out, true)
     document.addEventListener('focusin', focus, true)
@@ -236,6 +237,7 @@ export function SharedTooltipHost() {
     document.addEventListener('input', typed, true)
     document.addEventListener('keydown', key, true)
     document.addEventListener('scroll', gone, true)
+    document.addEventListener('shared-tooltip-dismiss', dismiss)
     window.addEventListener('blur', gone)
     window.addEventListener('resize', gone)
     return () => {
@@ -249,6 +251,7 @@ export function SharedTooltipHost() {
       document.removeEventListener('input', typed, true)
       document.removeEventListener('keydown', key, true)
       document.removeEventListener('scroll', gone, true)
+      document.removeEventListener('shared-tooltip-dismiss', dismiss)
       window.removeEventListener('blur', gone)
       window.removeEventListener('resize', gone)
     }
