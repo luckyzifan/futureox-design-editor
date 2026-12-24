@@ -3981,7 +3981,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const intentOptions = { inside: pointInContours(p, [selectionChromeCorners]), deep: deepChord,
         additive: e.shiftKey || s.tool === 'multiselect',
         readOnly: selectionFeedback.readOnly || !['select', 'scale'].includes(s.tool),
-        hitBehind: selectedHitBehind(getDisplayedIndex()?.entries, selectedNode?.id, hit) }
+        hitBehind: selectedHitBehind(getDisplayedIndex()?.entries, selectedNode?.id, hit), paintedHit: !!selectedNode && !!hit && hit !== selectedNode.id && !['group', 'frame', 'section', 'slice'].includes(selectedNode.kind) && kernelHitWorld(selectedNode, p, selected.find(entry => entry.id === selectedNode.id)?.matrix ?? worldMatrix(s.doc, selectedNode.id, editor.parentMap(s.doc)), capturedView.zoom, 0) }
       const hitNode = hit ? s.doc.nodes[hit] : null
       const sectionIntent = uiMode === 'sketch' && selectedNode?.kind === 'section'
       const groupIntent = sectionIntent

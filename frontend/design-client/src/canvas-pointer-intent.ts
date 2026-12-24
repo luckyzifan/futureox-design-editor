@@ -97,7 +97,7 @@ export function selectedOwnedDragIntent(
   corners: readonly Point[],
   point: Point,
   zoom: number,
-  options: { deep: boolean; additive: boolean; readOnly: boolean; hitBehind?: boolean },
+  options: { deep: boolean; additive: boolean; readOnly: boolean; hitBehind?: boolean; paintedHit?: boolean },
 ): SelectionPointerIntent | null {
   if (!node || node.kind === 'group' || !node.visible || node.locked || options.deep || options.additive || options.readOnly) return null
   if (corners.length < 4 || !(zoom > 0)) return null
@@ -106,14 +106,17 @@ export function selectedOwnedDragIntent(
   const thin = thickness < THIN_SELECTION_PX
   const slop = thin ? Math.max(SELECTION_SLOP_PX, (THIN_SELECTION_PX - thickness) / 2) : 0
   const near = thin && screenDistanceToQuad(corners, point, zoom) <= slop
-  if (!inside && !near) return null
+  // Sketch paints centred strokes outside the authored path bounds. A press on
+  // the selected layer's own painted geometry still owns the drag even when
+  // that edge lies outside its selection quad and overlaps an adjacent layer.
+  if (!inside && !near && !options.paintedHit) return null
   if (hit === null || hit === node.id) return { selection: [node.id], clickSelection: null }
   const groupOverLeaf = hitKind === 'group' && node.kind !== 'frame' && node.kind !== 'section' && node.kind !== 'slice'
   // Explicit paint order from Canvas owns the background-sibling case. Direct
   // callers without a scene can still identify an unfilled/stroke-only target.
   const backingHit = node.kind !== 'frame' && node.kind !== 'section' && node.kind !== 'slice' &&
     (options.hitBehind === true || (options.hitBehind === undefined && hollowSelectedNode(node)))
-  if (hitKind === 'text' || groupOverLeaf || thin || backingHit) return { selection: [node.id], clickSelection: [hit] }
+  if (hitKind === 'text' || groupOverLeaf || thin || backingHit || options.paintedHit) return { selection: [node.id], clickSelection: [hit] }
   return null
 }
 

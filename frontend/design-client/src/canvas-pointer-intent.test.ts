@@ -192,6 +192,12 @@ test('a thin selected bar stays the drag target inside its screen slop', () => {
   const wide = boxPoints({ x: 0, y: 0, width: 200, height: 80 })
   expect(selectedOwnedDragIntent(bar, 'sibling', 'rectangle', wide, { x: 20, y: 20 }, 1, plain)).toBeNull()
   expect(selectedOwnedDragIntent({ ...bar, kind: 'group' }, 'text', 'text', wide, { x: 20, y: 20 }, 1, plain)).toBeNull()
+  // A centred stroke can paint outside the selection quad. Only Canvas's
+  // verified geometry hit sets paintedHit; direct outside presses stay clicks.
+  expect(selectedOwnedDragIntent(bar, 'sibling', 'rectangle', wide, { x: -1, y: 20 }, 1, plain)).toBeNull()
+  expect(selectedOwnedDragIntent(bar, 'sibling', 'rectangle', wide, { x: -1, y: 20 }, 1, { ...plain, paintedHit: true }))
+    .toEqual({ selection: ['bar'], clickSelection: ['sibling'] })
+  expect(selectedOwnedDragIntent(bar, 'sibling', 'rectangle', wide, { x: -1, y: 20 }, 1, { ...plain, paintedHit: true, deep: true })).toBeNull()
 })
 
 test('a shallow group hit inside a selected leaf is deferred until click release', () => {
