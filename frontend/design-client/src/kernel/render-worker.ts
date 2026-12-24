@@ -3147,8 +3147,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         navigationJournal.stop(5)
         noteRetiredDevice(gpu)
         invalidateTileCache()
-        gpu.dispose()
-        gpu = undefined
+        gpu.dispose(); gpu = undefined; unavailable.clear()
         observation.end(deviceLifecyclePhase.recoveryRetired)
       }
       if (synchronizeCanvasOnly === true) {
@@ -4107,7 +4106,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   prepareForTile(tile), !request.readback, canvasDisplayFilters, canvasMath, reportRasterProgress,
                   () => tileFence(false) !== 'cancel' && tileCurrent(), hydrateImages, filterBatchLease, canvasImageSource, boundedDisplayLimit, canvasMaterialSource, canvasTentRadius,
                     draws=>reportWorkProgress(2,draws),displayBackpressure && retainCoverage ? 'coverage' : displayBackpressure,sourceDetailDisplay && tile.zoom>=2,sourceDetailDisplay,
-                    packetWait?.controller.signal, { wholeCompileFailure: scene ? undefined : wholeCompileFailure })
+                    packetWait?.controller.signal, { wholeCompileFailure: scene ? undefined : wholeCompileFailure, readback: request.readback === true })
                 if (repairPlan && repairDemand && repairDriver && preparedScene && !cameraFallback &&
                     !preparedScene.rootInputBox && preparedScene.output && preparedScene.output.x === crop.x &&
                     preparedScene.output.y === crop.y && preparedScene.output.w === crop.width && preparedScene.output.h === crop.height) {
@@ -4190,20 +4189,19 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               // byte fallback only fires when ImageBitmap decoding is absent.
               // Display transport only. The managed graph above still
               // computes the original float result and its exact SDR encoding.
-              const sendSdr = sdrTilePresentation === true && !!color && executionPolicy.hdrCompositing &&
-                renderIntent === 'canvas' && !request.png && !request.readback && !exportFormat && !renderOptions.exportRegion
+              const readback = request.readback === true,
+                sendSdr = sdrTilePresentation === true && !!color && executionPolicy.hdrCompositing &&
+                  renderIntent === 'canvas' && !request.png && !readback && !exportFormat && !renderOptions.exportRegion
               if (sendSdr && result.buffer.byteLength !== tile.width * tile.height * 4)
                 throw Error('SDR_TILE_BYTES_UNAVAILABLE')
-              const linearBuffer = sendSdr ? undefined
-                : transferableTileBuffer(result.linearBuffer, exactCacheRetained)
+              const linearBuffer = sendSdr ? undefined : transferableTileBuffer(result.linearBuffer, exactCacheRetained)
               const transfer: Transferable[] = []
               // GPU-present tiles arrive as a transferred bitmap with no CPU
               // payload: nothing to decode and nothing to copy.
-              if (sendSdr) result.bitmap?.close()
-              let bitmap: ImageBitmap | undefined = sendSdr ? undefined : result.bitmap,
-                buffer: ArrayBuffer | undefined
+              if (sendSdr || readback) { result.bitmap?.close(); result.bitmap = undefined }
+              let bitmap: ImageBitmap | undefined = sendSdr || readback ? undefined : result.bitmap, buffer: ArrayBuffer | undefined
               if (linearBuffer) transfer.push(linearBuffer)
-              else if (!bitmap && typeof createImageBitmap === 'function' && result.buffer.byteLength) {
+              else if (!readback && !bitmap && typeof createImageBitmap === 'function' && result.buffer.byteLength) {
                 try {
                   bitmap = await createImageBitmap(
                     rgba8ImageData(new Uint8Array(result.buffer as ArrayBuffer), tile.width, tile.height),
@@ -4223,7 +4221,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               }
               undelivered = { ...result, bitmap }
               if (bitmap) transfer.push(bitmap)
-              else if (!linearBuffer && result.buffer.byteLength) {
+              if (readback) { const owned = result.buffer.byteLength ? transferableTileBuffer(result.buffer, exactCacheRetained) : undefined; if (owned) { buffer = owned; transfer.push(owned) } }
+              else if (!linearBuffer && !bitmap && result.buffer.byteLength) {
                 const owned = transferableTileBuffer(result.buffer, exactCacheRetained)
                 if (owned) {
                   buffer = owned
@@ -4480,7 +4479,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             } catch (error) {
               observation.end(deviceLifecyclePhase.recoveryFailed)
               const reason = `${backend}: ${error instanceof Error ? error.message : String(error)}`
-              if (!/device lost|has been lost|设备已丢失/i.test(reason)) unavailable.set(backend, reason)
+              if (!/device lost|has been lost|设备已丢失|上下文已丢失|WebGL 2 不可用|WebGL 离屏缓冲创建失败/i.test(reason)) unavailable.set(backend, reason)
               throw error
             }
           }
@@ -4781,6 +4780,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             throw renderErrorWithBudget(error, `PREVIEW_BUDGET: ${String(error)}`)
           }
           if (tileViewport) {
+            if (gpu?.driver.lost || /上下文已丢失|CONTEXT_LOST_WEBGL/i.test(String(error))) { noteRetiredDevice(gpu); invalidateTileCache(); gpu?.dispose(); gpu = undefined; unavailable.clear() }
             if (
               backend === 'webgpu' &&
               preference === 'auto' &&
@@ -5056,8 +5056,7 @@ async function renderTiledPreview(
   sourceDetailTile=false,
   sourceImageDisplay=false,
   abortSignal?: AbortSignal,
-  { singlePassResidentOnly = false, wholeCompileFailure }:
-    { singlePassResidentOnly?: boolean; wholeCompileFailure?: unknown } = {},
+  { singlePassResidentOnly = false, wholeCompileFailure, readback = false }: { singlePassResidentOnly?: boolean; wholeCompileFailure?: unknown; readback?: boolean } = {},
 ) {
   const regionChannel=activeLane
   const tileCost = createTileCostDiagnostics(terminalDiagnostics.enabled)
@@ -5079,8 +5078,7 @@ async function renderTiledPreview(
   let wholeFilterAxes = 0, opaqueTentPasses = 0, imageXTableBuilds = 0, imageXTablePixels = 0, imageXTableBytes = 0
   let staticImageBlurEligible = 0, staticImageBlurHits = 0, staticImageBlurPixels = 0, staticImageBlurBytes = 0, staticImageBlurEntries = 0
   let horizontalFilterHits = 0, horizontalFilterPixels = 0, horizontalFilterRows = 0
-  let variableFilterPasses = 0
-  let retainedPrefixHits = 0
+  let variableFilterPasses = 0, retainedPrefixHits = 0, linearAssembly: boolean | undefined
   const managedOutput = !!(executionPolicy?.hdrCompositing && color)
   const admissionKey=JSON.stringify(activeLane) + "/" + JSON.stringify([laneState.documentGeneration,laneState.resourceGeneration,options.pageId,options.view.zoom,
     options.rasterProfile,options.interactiveEffects,backend,managedOutput,canvasDisplayFilters,boundedDisplayLimit,canvasMaterialSource,canvasMath,canvasTentRadius,referenceGpu,
@@ -5217,7 +5215,7 @@ async function renderTiledPreview(
         if (residentTile) gpu?.driver.releasePresented?.([residentTile])
         residentTile = undefined
         if (String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED) || isDisplayBudgetError(error)) throw error
-        const deviceLost = gpu?.driver.lost || /device lost|GPU device|has been lost|设备已丢失/i.test(String(error))
+        const deviceLost = gpu?.driver.lost || /device lost|GPU device|has been lost|设备已丢失|上下文已丢失/i.test(String(error))
         if (singlePassResidentOnly) {
           if (deviceLost) await recoverTileFailure(error)
           throw error
@@ -5350,6 +5348,8 @@ async function renderTiledPreview(
         await hydrateImages(scene, isCurrent)
         prepareDisplay(false)
         const result = await failureAttempt(12, () => gpu!.render(scene, !bitmapAssembly, bitmapAssembly, isCurrent,onEncodingProgress))
+        const tileLinear = managedOutput || (readback && !!color && floating && !!result.linear)
+        if (linearAssembly === undefined) linearAssembly = tileLinear; else if (linearAssembly !== tileLinear) throw new Error('Preview tile precision changed')
         tileCost?.observe(scene, result)
         bitmap = result.bitmap
         checkCurrent()
@@ -5393,7 +5393,7 @@ async function renderTiledPreview(
           bitmap = undefined // The assembler owns and closes every leaf.
           return transferred
         }
-        if (managedOutput) {
+        if (tileLinear) {
           if (!result.linear) throw new Error('Missing float preview tile readback')
           return result.linear
         }
@@ -5490,7 +5490,7 @@ async function renderTiledPreview(
         allocatedLayerPixels: 0,
       },
     }
-  const linear = managedOutput ? (assembled!.pixels as Float32Array) : undefined
+  const linear = linearAssembly ? (assembled!.pixels as Float32Array) : undefined
   const bytes = linear ? color_encode_rgba8(linear, settingsJson) : (assembled!.pixels as Uint8Array)
   return {
     tileCost: tileCost?.snapshot(),
