@@ -76,4 +76,3 @@ export function createSliceFromLayer(editor: Editor, nodeId: string): string | u
   }
   return undefined
 }
-

@@ -15,6 +15,7 @@ import {
 } from './export-metadata'
 import { decodeSvgFileBytes, svgFileBytes } from './export-options'
 import { exportImage } from './export'
+import { readBlobBytes } from './shared/encoding'
 import * as exportFramesPdf from './export-frames-pdf'
 import { interfacePreference } from './interface-preference'
 import { NodeExportPanel } from './NodeExportPanel'
@@ -209,7 +210,7 @@ test('#6040 Export Frames to PDF exposes titles, bitmaps, and comments and passe
     frameIds: [frame.id], pageId: doc.pages[0].id,
     includeFrameTitles: true, includeComments: true,
   })
-  const content = Buffer.from(await real.blob.arrayBuffer()).toString('latin1')
+  const content = Buffer.from(await readBlobBytes(real.blob)).toString('latin1')
   expect(content).toContain('/MediaBox [0 0 120 108]')
   expect(content).toContain('/Subtype /Text')
   expect(content).toContain('/Contents (Review note)')
