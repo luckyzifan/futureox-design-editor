@@ -1,9 +1,9 @@
 import type { Editor } from './engine'
-import type { DesignDocument, DesignNode } from './model'
+import { MAX_TEXT_CODE_UNITS, type DesignDocument, type DesignNode } from './model'
 import { displayedLayerChildren } from './layer-order'
 import { loweredLayerName } from './layer-tree'
 import { isEffectivelyLocked } from './layer-lock'
-import { replaceTextRange, updateTextLayerTitle } from './text'
+import { replaceTextRanges, updateTextLayerTitle } from './text'
 import { graphemeBoundarySet, isPrintableAscii } from './intl-text'
 import { commitPendingEdits } from './pending-edits'
 import { internalPageIds } from './fig-document'
@@ -623,7 +623,7 @@ export function replaceLayerFindTextDetailed(
   if (useRegex && layerFindRegexStatus(query, matchCase, wholeWords, true) !== 'ok') return { changed: 0, editable: 0 }
   const pattern = findPattern(query, matchCase, wholeWords, useRegex)
   if (!pattern || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return { changed: 0, editable: 0 }
-  if (replacement.length > 100000) return { changed: 0, editable: 0 }
+  if (replacement.length > MAX_TEXT_CODE_UNITS) return { changed: 0, editable: 0 }
   const parents = editor.parentMap()
   const before = editor.state.doc
   const { hiddenPageIds: hidden, readOnlyLibraryNodes: libraryNodes } = layerFindExclusions(before)
@@ -686,10 +686,7 @@ export function replaceLayerFindTextDetailed(
         else delete node.bindings
         clearBindingOverride(draft, id, 'text')
       }
-      for (let index = spans.length - 1; index >= 0; index--) {
-        const { start, end, value } = spans[index]
-        replaceTextRange(node, start, end, value)
-      }
+      replaceTextRanges(node, spans, replacement)
       updateTextLayerTitle(node, node.text, previousText)
       if (node.instanceOrigin) {
         const owner = draft.nodes[node.instanceOrigin.owner]

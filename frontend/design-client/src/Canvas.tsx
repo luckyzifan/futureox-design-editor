@@ -109,7 +109,7 @@ import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from
 import { isSketchBooleanCommand } from './sketch-boolean-commands'
 import { requestCommandSearch } from './command-search-session'
 import { closeLayerFind, layerFindSnapshot, requestLayerFind } from './layer-find-session'
-import { dispatchEditorShortcut, resolveEditorShortcut, shortcutTargetOwnsKeyboard } from './editor-shortcuts'
+import { dispatchEditorShortcut, resolveEditorShortcut, shortcutTargetOwnsKeyboard, nativeFormControlOwnsKeyboard, observeFocusModality } from './editor-shortcuts'
 import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayCells, gridOverlayPlan } from './grid-overlay'
@@ -2631,7 +2631,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.setLiveArrangement(null)
         return
       }
-      if (shortcutTargetOwnsKeyboard(e.target)) { nudge.finish(); return }
+      if (shortcutTargetOwnsKeyboard(e.target, e) || nativeFormControlOwnsKeyboard(e.target, e)) { nudge.finish(); return }
       if (!['Shift', 'Alt', 'Control', 'Meta'].includes(e.key) && e.code !== 'Space') resume.clear()
       if ((e.key === ' ' || e.code === 'Space') && !e.repeat && !e.metaKey && !e.ctrlKey && !e.shiftKey && cursorPoint.current) {
         const readout = measureReadoutRef.current
@@ -2954,17 +2954,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         const cancelOnly = !!drag.current || !!pencil.current || !!penRef.current || editor.state.tool !== 'select'
           || blurEditActive.current
-        const cancelledPencilPointerId = pencil.current?.input.pointerId
-        edgeAutoScroll.current.stop()
-        flushView()
+        const cancelledDraft = drag.current, cancelledPencilPointerId = pencil.current?.input.pointerId
+        const cancellingBlurHandle = cancelledDraft?.kind === 'parameter' && (cancelledDraft.parameter === 'blurEndpoint' || cancelledDraft.parameter === 'blurStop' || cancelledDraft.parameter === 'zoomBlurCenter')
+        edgeAutoScroll.current.stop(); flushView()
         cancelPencil(true, ActionReason.escape)
-        if (cancelledPencilPointerId !== undefined && host.current?.hasPointerCapture(cancelledPencilPointerId))
-          host.current.releasePointerCapture(cancelledPencilPointerId)
-        setShapePreview(null)
-        if(drag.current?.kind==='pivot'&&drag.current.originalPivot)setOrigin(drag.current.originalPivot)
-        const cancelledDraft = drag.current
+        if (cancelledPencilPointerId !== undefined && host.current?.hasPointerCapture(cancelledPencilPointerId)) host.current.releasePointerCapture(cancelledPencilPointerId)
+        if (cancelledDraft && host.current?.hasPointerCapture(cancelledDraft.pointerId)) host.current.releasePointerCapture(cancelledDraft.pointerId)
+        setShapePreview(null); setCropRect(null); setHeldCreation(null); if(drag.current?.kind==='pivot'&&drag.current.originalPivot)setOrigin(drag.current.originalPivot)
         editor.cancel()
-        if (blurEditActive.current) exitBlurEditor.current?.()
+        if (blurEditActive.current && !cancellingBlurHandle) exitBlurEditor.current?.()
         finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.escape)
         if (cancelledDraft?.gestureCursor && host.current?.style) host.current.style.cursor = ''
         drag.current = null
@@ -3338,7 +3336,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       editor.hoverLayer(null, 'canvas')
       restoreCancelledMarqueeSelection(cancelledDraft)
     }
-    window.addEventListener('keydown', down)
+    observeFocusModality(); window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
     window.addEventListener('blur', blur)
     const pointerRelease = (event: PointerEvent) => { if ((event.pointerType === 'pen' || event.pointerType === 'touch') && !host.current?.hasPointerCapture?.(event.pointerId)) gesturePointerEnd(event.pointerId) }
@@ -4704,7 +4702,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     d.lastScreen = pointerScreen
     d.lastModifiers = { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey }; d.lastSpace = space.current
     d.sampledMovement ||= d.lastScreen.x !== d.screen.x || d.lastScreen.y !== d.screen.y
-    edgeAutoScroll.current.sync(EDGE_SCROLL_DRAG_KINDS.has(d.kind) && !!edgeAutoScrollDelta(pointerScreen, size))
+    edgeAutoScroll.current.sync(EDGE_SCROLL_DRAG_KINDS.has(d.kind) && (d.kind !== 'move' && d.kind !== 'marquee' || !!d.moved || dragThresholdPassed(d.screen, pointerScreen, !!d.moved)) && !!edgeAutoScrollDelta(pointerScreen, size))
     if (d.actionToken) actionTrace.sample(d.actionToken, { inputSamples: d.actionSamples = (d.actionSamples || 0) + 1, motionObserved: !!d.sampledMovement, modifiers: modifierBits(e) })
     const commandCropFrame = (shortcutPlatform() === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) ? d.commandCropFrame : undefined
     const cropFrame = d.cropFrame ?? commandCropFrame
@@ -5090,10 +5088,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           }))
           d.layoutPointerOrigin = undefined
         } catch (error) {
-          const notice = error instanceof SelectionCommandError
-            ? selectionErrorNotice(error.message, interfacePreference.getSnapshot().locale)
-            : String(error)
-          editor.notify(notice); editor.cancel(); finishDragTrace(drag.current, ActionOutcome.rejected, ActionReason.validation); drag.current = null; return
+          const notice = error instanceof SelectionCommandError ? selectionErrorNotice(error.message, interfacePreference.getSnapshot().locale) : String(error)
+          editor.notify(notice); editor.cancel(); finishDragTrace(drag.current, ActionOutcome.rejected, ActionReason.validation)
+          edgeAutoScroll.current.stop(); clearMoveGuides(); cancelQueuedMove(); clearMouseCaptureRecovery(); flushView(); setActiveTransformKind(null); setStackDrop(null)
+          if (d.gestureCursor && host.current?.style) host.current.style.cursor = ''; if (host.current?.hasPointerCapture(d.pointerId)) host.current.releasePointerCapture(d.pointerId)
+          drag.current = null; dropGestureFollow(); restoreGpuOverlays(); return
         }
       }
       // A grab far from the selection can start over an unrelated frame.
@@ -6160,13 +6159,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (!pencil.current && !drag.current) return
         if (pencil.current && e.pointerId !== pencil.current.input.pointerId) return
         if (drag.current && e.pointerId !== drag.current.pointerId) return
-        clearMouseCaptureRecovery()
+        clearMouseCaptureRecovery(); edgeAutoScroll.current.stop()
         desktopPet.stopNavigation()
         cancelQueuedMove()
         if(drag.current?.kind==='pivot'&&drag.current.originalPivot)setOrigin(drag.current.originalPivot)
         flushView()
         cancelPencil()
-        setShapePreview(null)
+        setShapePreview(null); setCropRect(null)
         setHeldCreation(null)
         const cancelledDraft = drag.current
         editor.cancel()
@@ -6177,9 +6176,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.pointerScreen = null
         editor.hoverLayer(null, 'canvas', true)
         drag.current = null
-        setActiveTransformKind(null)
+        setActiveTransformKind(null); dropGestureFollow(); restoreGpuOverlays()
         setPanning(false)
-        setRubber(null)
+        setRubber(null); clearMoveGuides()
         if (cancelledDraft?.kind === 'vertex' && !cancelledDraft.node && penRef.current?.closed) finishPen('select')
         restoreCancelledMarqueeSelection(cancelledDraft)
       }}
@@ -7138,7 +7137,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               view={displayView} size={size} locale={locale} onPreview={onPreviewFlow} sketch={uiMode === 'sketch'} />}
           <PrototypeWireLive sketch={uiMode === 'sketch'} overlayPreview={sketchPrototype} editor={editor} entries={entries}
             entryById={entryById} view={displayView} locale={locale} hoverSuppressed={hoverSuppressed} hoverOverride={hoverOverride}
-            selection={state.selection} sketchWire={!!state.sketchWire} />
+            selection={state.selection} sketchWire={!!state.sketchWire}
+            onWireLinked={(sourceId, eventIndex, actionIndex) => setSelectedLinkId(`${sourceId}:${eventIndex}:${actionIndex}`)} />
         </>}
       {selectionFeedback.message && !renderPaused && <div role="status" data-testid="canvas-selection-reason"
         style={{

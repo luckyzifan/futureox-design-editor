@@ -198,19 +198,19 @@ function insertToken(root: Record<string, unknown>, parts: string[], token: Reco
   let cursor = root
   for (let index = 0; index < parts.length - 1; index++) {
     const key = parts[index]
-    const existing = cursor[key]
+    const existing = Object.hasOwn(cursor, key) ? cursor[key] : undefined
     if (existing === undefined) {
-      const child: Record<string, unknown> = {}
-      cursor[key] = child
+      const child: Record<string, unknown> = Object.create(null)
+      Object.defineProperty(cursor, key, { value: child, enumerable: true, writable: true, configurable: true })
       cursor = child
       continue
     }
-    if (!isRecord(existing) || '$value' in existing || '$type' in existing) fail(code, parts.join('/'))
+    if (!isRecord(existing) || Object.hasOwn(existing, '$value') || Object.hasOwn(existing, '$type')) fail(code, parts.join('/'))
     cursor = existing
   }
   const leaf = parts[parts.length - 1]
   if (Object.hasOwn(cursor, leaf)) fail(code, parts.join('/'))
-  cursor[leaf] = token
+  Object.defineProperty(cursor, leaf, { value: token, enumerable: true, writable: true, configurable: true })
 }
 
 type EncodedColor = { colorSpace: string; components: [number, number, number]; alpha: number }

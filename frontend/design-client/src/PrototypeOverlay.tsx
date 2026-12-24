@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, type DOMAttributes } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes } from 'react'
 import { KernelSurface } from './kernel/Surface'
 import { TransparentOverlay } from './TransparentOverlay'
 import { computeEffectiveLayerOpacity, computeVideoLocalClipPath, PrototypeVideoLayer } from './PrototypeVideoLayer'
@@ -9,8 +9,10 @@ import { effectivePrototypeInteractions, normalizeSafePrototypeUrl, type Interac
 import { collectTextLinkHotspots } from './prototype-player-helpers'
 import { reducedMotionRequested } from './prototype-motion'
 import { useProfessionalDialogText } from './professional-dialog-messages'
-import { allParents, scene } from './geometry'
+import { allParents, apply, scene } from './geometry'
 import type { DesignDocument } from './model'
+import { nestedPrototypeClip, nestedPrototypeScroll, nestedPrototypeView } from './prototype-nested-scroll'
+import { isAxisAlignedHotspotMatrix, nestedPrototypeLocalClip, prototypeHotspotStyle } from './prototype-player-helpers'
 
 export function Overlay({
   sketch,
@@ -46,12 +48,19 @@ export function Overlay({
   onOpenLink?: (url: string) => void
 }) {
   const { tr } = useProfessionalDialogText()
-  const parents = useMemo(() => allParents(doc), [doc])
+  const [scrollOffsets, setScrollOffsets] = useState<Record<string, { x: number; y: number }>>({})
+  const scrollOffsetsRef = useRef(scrollOffsets)
+  scrollOffsetsRef.current = scrollOffsets
+  const view = useMemo(() => nestedPrototypeView(doc, id, scrollOffsets, true, true), [doc, id, scrollOffsets])
+  const viewDoc = view.doc
+  const viewEntries = useMemo(() => viewDoc === doc ? entries : scene(viewDoc, pageId), [doc, entries, pageId, viewDoc])
+  const overlayEntryTable = useMemo(() => new Map(viewEntries.map(item => [item.id, item])), [viewEntries])
+  const parents = useMemo(() => allParents(viewDoc), [viewDoc])
   const overlayData = useMemo(() => {
-    const nodes = { ...doc.nodes }
+    const nodes = { ...viewDoc.nodes }
     const children = new Set<string>()
     const visit = (target: string) => {
-      const node = doc.nodes[target]
+      const node = viewDoc.nodes[target]
       if (!node || node.visible === false) return
       children.add(target)
       node.children.forEach(visit)
@@ -61,16 +70,15 @@ export function Overlay({
     while (parents.has(at)) {
       const parent = parents.get(at)
       if (!parent) break
-      const siblings = nodes[parent]?.children || doc.pages.find((p) => p.id === parent)?.children || []
+      const siblings = nodes[parent]?.children || viewDoc.pages.find((p) => p.id === parent)?.children || []
       for (const sibling of siblings)
         if (sibling !== at) nodes[sibling] = { ...nodes[sibling], visible: false }
       at = parent
     }
     return { nodes, children }
-  }, [doc, id, parents])
+  }, [viewDoc, id, parents])
   const { nodes, children } = overlayData
-  const overlayEntryTable = useMemo(() => new Map(entries.map(item => [item.id, item])), [entries])
-  const transparent = useMemo(() => shouldUseTransparentOverlay(doc, nodes[id], sketch), [doc, id, nodes, sketch])
+  const transparent = useMemo(() => shouldUseTransparentOverlay(viewDoc, viewDoc.nodes[id], sketch), [viewDoc, id, sketch])
   const element = useRef<HTMLDivElement>(null)
   const frameNode = doc.nodes[id]
   const overflow = frameNode?.prototypeOverflow
@@ -79,6 +87,51 @@ export function Overlay({
   const scrollable = !transparent && (scrollX || scrollY)
   const contentWidth = scrollX ? Math.max(box.width, frameNode?.width ?? box.width) * zoom : box.width * zoom
   const contentHeight = scrollY ? Math.max(box.height, frameNode?.height ?? box.height) * zoom : box.height * zoom
+  useEffect(() => {
+    const target = element.current
+    const host = target?.closest<HTMLElement>('[data-prototype-overlay]') ?? target
+    if (!target || !host || !view.ranges.size) return
+    let touchPoint: { id: number; x: number; y: number } | null = null
+    const pan = (x: number, y: number, dx: number, dy: number) => {
+      const rect = target.getBoundingClientRect()
+      const scale = zoom || 1
+      const local = { x: (x - rect.left) / scale, y: (y - rect.top) / scale }
+      const root = overlayEntryTable.get(id)
+      const point = root ? apply(root.matrix, local) : local
+      const offsets = scrollOffsetsRef.current
+      const move = nestedPrototypeScroll(view, viewEntries, point, { x: dx / scale, y: dy / scale }, offsets)
+      if (!move) return false
+      const next = { ...offsets, [move.id]: { x: move.x, y: move.y } }
+      scrollOffsetsRef.current = next
+      setScrollOffsets(next)
+      return true
+    }
+    const wheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.defaultPrevented) return
+      const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? (target.clientHeight || box.height * zoom) : 1
+      const horizontal = event.shiftKey && !event.deltaX
+      const dx = scale * (horizontal ? event.deltaY : event.deltaX)
+      const dy = horizontal ? 0 : scale * event.deltaY
+      if (pan(event.clientX, event.clientY, dx, dy)) event.preventDefault()
+    }
+    const touch = (event: TouchEvent) => {
+      const contact = event.touches.length === 1 ? event.touches[0] : null
+      const previous = touchPoint
+      touchPoint = contact ? { id: contact.identifier, x: contact.clientX, y: contact.clientY } : null
+      if (event.type === 'touchmove' && contact && previous?.id === contact.identifier &&
+          pan(previous.x, previous.y, previous.x - contact.clientX, previous.y - contact.clientY)) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    }
+    const touchTypes = ['touchstart', 'touchmove', 'touchcancel', 'touchend'] as const
+    host.addEventListener('wheel', wheel, { passive: false })
+    for (const name of touchTypes) host.addEventListener(name, touch, { passive: false })
+    return () => {
+      host.removeEventListener('wheel', wheel)
+      for (const name of touchTypes) host.removeEventListener(name, touch)
+    }
+  }, [box.height, id, overlayEntryTable, view, viewEntries, zoom])
   useLayoutEffect(() => {
     const el = element.current, host = el?.closest<HTMLElement>('[data-prototype-overlay]')
     if (!el?.animate || !host || !motion?.duration || motion.style === 'none' || reducedMotionRequested()) return
@@ -100,16 +153,42 @@ export function Overlay({
   }, [id, motion?.serial, motion?.style, motion?.duration, motion?.easing, motion?.springParams])
   const dispatchRef = useRef(dispatch)
   dispatchRef.current = dispatch
+  const afterDelayTimersRef = useRef<Map<string, number>>(new Map())
+  const afterDelayFiredRef = useRef<Set<string>>(new Set())
   useEffect(() => {
-    if (inactive) return
-    const timers: number[] = []
-    for (const target of children)
-      for (const e of effectivePrototypeInteractions(doc, target))
-        if (e.trigger === 'after-delay')
-          timers.push(window.setTimeout(() => dispatchRef.current(target, e.trigger, e), e.delayMs || 0))
-    return () => timers.forEach(clearTimeout)
-    // One schedule per entry: value/variant/layer changes must not restart it.
-  }, [id, inactive])
+    const map = afterDelayTimersRef.current, fired = afterDelayFiredRef.current
+    if (inactive) {
+      map.forEach(clearTimeout)
+      map.clear()
+      return
+    }
+    const activeKeys = new Set<string>()
+    for (const target of children) {
+      const node = doc.nodes[target]
+      const ownerComp = node?.instance?.componentId ?? (node?.instanceOrigin ? doc.nodes[node.instanceOrigin.owner]?.instance?.componentId ?? '' : '')
+      effectivePrototypeInteractions(doc, target).forEach((e, idx) => {
+        if (e.trigger !== 'after-delay') return
+        const key = `${target}:${ownerComp}:${idx}:${e.delayMs || 0}`
+        activeKeys.add(key)
+        if (!map.has(key) && !fired.has(key)) map.set(key, window.setTimeout(() => {
+          map.delete(key)
+          fired.add(key)
+          dispatchRef.current(target, e.trigger, e)
+        }, e.delayMs || 0))
+      })
+    }
+    for (const [key, timer] of [...map.entries()]) {
+      if (!activeKeys.has(key)) {
+        clearTimeout(timer)
+        map.delete(key)
+      }
+    }
+  }, [doc, id, inactive])
+  useEffect(() => () => {
+    afterDelayTimersRef.current.forEach(clearTimeout)
+    afterDelayTimersRef.current.clear()
+    afterDelayFiredRef.current.clear()
+  }, [])
   return (
     <div
       className="prototype-overlay"
@@ -128,9 +207,9 @@ export function Overlay({
       }}
     >
       <div style={{ position: 'relative', width: contentWidth, height: contentHeight }}>
-      {transparent ? <TransparentOverlay doc={doc} id={id} pageId={pageId} box={box} zoom={zoom} /> :
+      {transparent ? <TransparentOverlay doc={viewDoc} id={id} pageId={pageId} box={box} zoom={zoom} /> :
       <KernelSurface
-        document={{ ...doc, nodes }}
+        document={{ ...viewDoc, nodes }}
         pageId={pageId}
         width={Math.ceil(contentWidth)}
         height={Math.ceil(contentHeight)}
@@ -139,14 +218,14 @@ export function Overlay({
         suppressLoadingPlaceholder
         gpuFallbackOnBusy
       />}
-      {entries
+      {viewEntries
         .filter((e) => {
           if (!children.has(e.id)) return false
-          const node = doc.nodes[e.id]
+          const node = viewDoc.nodes[e.id]
           return !!node?.visible && node.fills.some((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)
         })
         .map((e) => {
-          const node = doc.nodes[e.id]
+          const node = viewDoc.nodes[e.id]
           const fill = node.fills.find((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)
           if (!fill?.video) return null
           const m = e.matrix
@@ -160,22 +239,22 @@ export function Overlay({
               width={Math.max(1, node.width)}
               height={Math.max(1, node.height)}
               transform={`matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - box.x) * zoom},${(m[5] - box.y) * zoom})`}
-              opacity={computeEffectiveLayerOpacity(doc, e, id, fill.opacity)}
-              clipPath={computeVideoLocalClipPath(doc, overlayEntryTable, e, id)}
+              opacity={computeEffectiveLayerOpacity(viewDoc, e, id, fill.opacity)}
+              clipPath={computeVideoLocalClipPath(viewDoc, overlayEntryTable, e, id)}
               radii={node.radii}
               runtime={mediaRuntime?.[e.id]}
               onRuntimeSync={onRuntimeSync}
             />
           )
         })}
-      {entries
+      {viewEntries
         .filter((e) => {
           if (!children.has(e.id)) return false
-          const node = doc.nodes[e.id]
+          const node = viewDoc.nodes[e.id]
           return !!node?.visible && node.fills.some((f) => f.visible && !f.video && typeof f.image === 'string' && f.image.startsWith('data:image/gif;base64,'))
         })
         .map((e) => {
-          const node = doc.nodes[e.id]
+          const node = viewDoc.nodes[e.id]
           const fill = node.fills.find((f) => f.visible && !f.video && typeof f.image === 'string' && f.image.startsWith('data:image/gif;base64,'))!
           const image = fill.image
           if (typeof image !== 'string') return null
@@ -225,27 +304,22 @@ export function Overlay({
           }}
         />
       ))}
-      {entries
-        .filter((e) => children.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)
+      {viewEntries
+        .filter((e) => children.has(e.id) && effectivePrototypeInteractions(viewDoc, e.id).length > 0)
         .map((e) => {
-          const m = e.matrix
+          const node = viewDoc.nodes[e.id]
+          const clipPath = isAxisAlignedHotspotMatrix(e.matrix)
+            ? nestedPrototypeClip(view, overlayEntryTable, e, zoom)
+            : nestedPrototypeLocalClip(view.ranges, viewDoc, overlayEntryTable, e)
           return (
             <button
               type="button"
               key={e.id}
               className="prototype-hotspot"
-              aria-label={doc.nodes[e.id].name || tr('弹层交互')}
+              aria-label={node.name || tr('弹层交互')}
               data-prototype-owner={e.id}
               disabled={blocked(e.id)}
-              style={{
-                position: 'absolute',
-                left: 0,
-                top: 0,
-                width: doc.nodes[e.id].width,
-                height: doc.nodes[e.id].height,
-                transformOrigin: '0 0',
-                transform: `matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - box.x) * zoom},${(m[5] - box.y) * zoom})`,
-              }}
+              style={prototypeHotspotStyle(node, e, box, zoom, { clipPath })}
               {...hotspotEvents(e.id)}
             />
           )

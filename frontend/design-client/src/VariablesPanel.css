@@ -22,6 +22,7 @@
 .variables-panel .variables-mode-settings small { flex-basis: 100%; color: var(--variables-muted); }
 .variables-panel .variables-add-mode input { max-width: 120px; margin: 0; }
 .variables-panel .variables-add-mode select { max-width: 132px; margin: 0; }
+.variables-panel .variables-bindings { flex: 0 0 auto; }
 /* Bindings use the in-app listbox (#3433); keep triggers inside the dialog row. */
 .variables-panel .variables-bindings .app-select { min-width: 0; max-width: 100%; }
 .variables-panel .variables-binding-controls .app-select { flex: 1 1 140px; }

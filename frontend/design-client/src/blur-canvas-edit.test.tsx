@@ -274,10 +274,18 @@ test('zoom focus follows the same pose at another zoom, and Esc or pointer cance
   expect(center[0]).toBeCloseTo(0.25 + (local.x - origin.x) / 120, 6)
   expect(center[1]).toBeCloseTo(0.75 + (local.y - origin.y) / 80, 6)
   expect(field('焦点 X %')!.value).toBe(String(Number((center[0] * 100).toFixed(2))))
-  await act(async () => {
+  const escape = () => act(async () => {
     const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
     window.dispatchEvent(event)
   })
+  await escape()
+  expect(editor.state.doc.nodes[shape.id].effects[0].zoomBlur).toEqual(before.nodes[shape.id].effects[0].zoomBlur)
+  expect(editor.canUndo).toBe(false)
+  // First Escape only cancels the active blur-handle drag; blur editing stays armed.
+  expect(exits.count).toBe(0)
+  expect(mount.querySelector('[data-testid="zoom-blur-origin-handle"]')).toBeTruthy()
+  expect(mount.querySelector('[data-testid="glass-light-handle"]')).toBeNull()
+  await escape()
   expect(editor.state.doc.nodes[shape.id].effects[0].zoomBlur).toEqual(before.nodes[shape.id].effects[0].zoomBlur)
   expect(editor.canUndo).toBe(false)
   expect(exits.count).toBe(1)

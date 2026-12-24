@@ -15,6 +15,7 @@ import {
   prototypeFrameView,
   prototypeNodeOwnerKey,
   prototypeOwnerNodeId,
+  stepPrototypeFrameState,
   type Interaction,
   type PrototypeMediaRuntime,
 } from './prototype'
@@ -1352,6 +1353,7 @@ export function PrototypePlayer({
   useEffect(() => {
     const epoch = `${current}:${state.navigation?.serial ?? 0}:${restartEpoch}`, map = afterDelayTimersRef.current, fired = afterDelayFiredRef.current
     if (afterDelayEpochRef.current !== epoch) { map.forEach(clearTimeout); map.clear(); fired.clear(); afterDelayEpochRef.current = epoch }
+    if (blocked) { map.forEach(clearTimeout); map.clear(); return }
     const activeKeys = new Set<string>()
     for (const id of descendants) {
       const node = doc.nodes[id]
@@ -1364,7 +1366,7 @@ export function PrototypePlayer({
       })
     }
     for (const [key, timer] of [...map.entries()]) if (!activeKeys.has(key)) { clearTimeout(timer); map.delete(key) }
-  }, [current, state.navigation?.serial, restartEpoch, variantSignature, descendants, doc])
+  }, [current, state.navigation?.serial, restartEpoch, variantSignature, descendants, doc, blocked])
   useEffect(() => () => { afterDelayTimersRef.current.forEach(clearTimeout); afterDelayTimersRef.current.clear(); afterDelayFiredRef.current.clear(); afterDelayEpochRef.current = '' }, [])
   useEffect(() => {
     if (!state.scrollTarget) return
@@ -1622,18 +1624,7 @@ export function PrototypePlayer({
     captureScrollSnapshot()
     setNestedOffsets({})
     setVideoAsset(null)
-    setState({
-      ...fresh,
-      values: base.values,
-      ...(base.valueModes ? { valueModes: base.valueModes } : {}),
-      ...(base.modeValues ? { modeValues: base.modeValues } : {}),
-      ...(base.activeModes ? { activeModes: base.activeModes } : {}),
-      ...(base.instanceStates ? { instanceStates: base.instanceStates } : {}),
-      ...(base.layerVisibility ? { layerVisibility: base.layerVisibility } : {}),
-      ...(base.mediaRuntime ? { mediaRuntime: base.mediaRuntime } : {}),
-      history: [...base.history, base.current].slice(-256),
-      navigation: { serial: (base.navigation?.serial ?? 0) + 1, preserveScroll: false },
-    })
+    setState(stepPrototypeFrameState(snapshot.current, base, fresh))
     setError('')
     return true
   }
@@ -1672,7 +1663,7 @@ export function PrototypePlayer({
       return
     }
     if (visibleOverlays.length > 0) {
-      dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'close-overlay' }] })
+      if (!presentMode) dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'close-overlay' }] })
       return
     }
     if (!exportingRef.current) onClose()

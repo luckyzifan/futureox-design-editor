@@ -41,6 +41,7 @@ import { bodyPortalScale, menuPlacementScale } from './menu-placement-scale'
 import { createSketchSwatch, syncSketchSwatchTables } from './sketch-swatch'
 import { bitmapEditSnapshot, subscribeBitmapEdit } from './bitmap-pixel-edit'
 import { useFloatingPanelOffset } from './floating-panel-position'
+import { releaseFocusToCanvas } from './modal-keyboard'
 
 function libraryVariableReadOnly(variableId: string | undefined) {
   return !!variableId && variableId.includes('/')
@@ -931,6 +932,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   const liveColor = liveSolidFill || liveGradient
   const editor = useContext(PendingEditContext)
   const panel = useRef<HTMLDivElement>(null), color = useRef<HTMLInputElement>(null), opacity = useRef<HTMLInputElement>(null)
+  const returnFocusToCanvas = useRef(false)
   // A native [popover] lives in the HTML top layer above every z-index portal.
   // Opening the picker dismisses those panels instead of letting them cover
   // the close button/alpha field on the picker's right edge.
@@ -1109,7 +1111,11 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   }, [trigger, tab, notation, variablesOpen, namingStyle, depth, parsed?.space, eightBitSrgb, error, displayMode, clipped, kind, isVideo, contrastEnabled, contrastStandard, contrastLevel, contrastCategory])
   useLayoutEffect(() => {
     (focusOpacity ? opacity : color).current?.focus({ preventScroll: true })
-    return () => { if (trigger.current?.isConnected) trigger.current.focus({ preventScroll: true }) }
+    return () => {
+      if (!trigger.current?.isConnected) return
+      if (returnFocusToCanvas.current) releaseFocusToCanvas(trigger.current)
+      else trigger.current.focus({ preventScroll: true })
+    }
   }, [trigger, focusOpacity])
   useEffect(() => {
     if (!menu) return
@@ -1358,6 +1364,8 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
           clearTransientHover()
           setHexDraft(null)
           setCssDraft(null)
+          returnFocusToCanvas.current = !(trigger.current?.closest?.('[role="dialog"],[role="alertdialog"],[aria-modal="true"]') ||
+            (typeof document !== 'undefined' && !!document.querySelector('[aria-modal="true"]')))
           // Live color popovers are non-modal inspectors: Esc keeps what is
           // already applied. An unusable draft falls back to the last valid color.
           if (liveColor) { if (!onCommit()) onCancel() }

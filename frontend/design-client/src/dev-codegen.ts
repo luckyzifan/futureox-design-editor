@@ -7,6 +7,7 @@ import { decomposeLayerMatrix } from './rotation-field'
 import {
   twColorUtility,
   twCornerClass,
+  twFontFamilyToken,
   twFontSizeClass,
   twFontWeightClass,
   twLineHeightClass,
@@ -128,6 +129,12 @@ function escapeStringLiteral(text: string, kotlin: boolean): string {
       if (ch === '\n') return '\\n'
       if (ch === '\r') return '\\r'
       if (ch === '\t') return '\\t'
+      const code = ch.codePointAt(0) ?? 0
+      if (code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029) {
+        // Swift has no \uXXXX escape; both targets accept scalar escapes but
+        // only Kotlin uses four-digit \uXXXX syntax.
+        return kotlin ? `\\u${code.toString(16).padStart(4, '0')}` : `\\u{${code.toString(16)}}`
+      }
       return ch
     })
     .join('')
@@ -174,7 +181,13 @@ function parseColorRgba(color: string): Rgba | undefined {
 
 function formatCssColor(color: string, opacity = 1): string {
   const rgba = parseColorRgba(color)
-  if (!rgba) return color.trim().replace(/\s+/g, '_')
+  if (!rgba) {
+    const cleaned = color.trim().replace(/\s+/g, '_')
+    // Unrecognized colors are passed through as CSS text; reject characters
+    // that would break out of Tailwind arbitrary values or JSX/template output.
+    if (!cleaned || /[`"'\\<>{}\[\];\u0000-\u001f\u007f\u2028\u2029]/.test(cleaned)) return 'transparent'
+    return cleaned
+  }
   const alpha = round(Math.max(0, Math.min(1, rgba.a * opacity)), 3)
   if (alpha >= 0.999 && /^#[0-9a-f]{6}$/i.test(color.trim())) return color.trim()
   const r = Math.round(rgba.r * 255)
@@ -194,7 +207,7 @@ function hexToSwiftColor(hex: string, opacity = 1): string {
       ? `Color(red: ${r}, green: ${g}, blue: ${b}, opacity: ${a})`
       : `Color(red: ${r}, green: ${g}, blue: ${b})`
   }
-  return `Color(${JSON.stringify(hex)})`
+  return `Color(${escapeStringLiteral(hex, false)})`
 }
 
 function hexToComposeColor(hex: string, opacity = 1): string {
@@ -287,6 +300,13 @@ function escapeJsxAttr(value: string): string {
     .replace(/>/g, '&gt;')
 }
 
+function escapeJsTemplateLiteral(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/`/g, '\\`')
+    .replace(/\$\{/g, '\\${')
+}
+
 function safeTextRunLink(link: string | undefined): string | undefined {
   if (!link || !/^(?:https?:|mailto:)/i.test(link)) return undefined
   return link
@@ -311,7 +331,8 @@ function tailwindTextRunClasses(document: DesignDocument, run: Partial<TextRun>,
   if (run.lineHeight !== undefined) classes.push(`leading-[${round(run.lineHeight, 3)}]`)
   if (run.fontId) {
     const family = document.fonts?.[run.fontId]?.family
-    if (family) classes.push(`font-[family-name:${family.replace(/\s+/g, '_').replace(/['"\\]/g, '')}]`)
+    const familyToken = family ? twFontFamilyToken(family) : undefined
+    if (familyToken) classes.push(`font-[family-name:${familyToken}]`)
   }
   if (run.textCase === 'upper') classes.push('uppercase')
   else if (run.textCase === 'lower') classes.push('lowercase')
@@ -785,7 +806,8 @@ function renderTailwindNode(
   if (node.kind === 'text') {
     const ts = node.textStyle
     const family = resolveDocumentFontFamily(document, ts?.fontId)
-    if (family) classes.push(`font-[family-name:${family.replace(/\s+/g, '_').replace(/['"\\]/g, '')}]`)
+    const familyToken = family ? twFontFamilyToken(family) : undefined
+    if (familyToken) classes.push(`font-[family-name:${familyToken}]`)
     if (unit === 'px') classes.push(twFontSizeClass(round(node.fontSize * scale, 2), 'px'))
     else classes.push(`text-[${fmt(node.fontSize)}]`)
     if (ts?.weight && ts.weight !== 400) classes.push(twFontWeightClass(ts.weight))
@@ -818,8 +840,8 @@ function renderTailwindNode(
   }
 
   const classAttr = extraClassNameExpr
-    ? `className={\`${classes.join(' ')} \${${extraClassNameExpr}}\`.trim()}`
-    : `className="${classes.join(' ')}"`
+    ? `className={\`${escapeJsTemplateLiteral(classes.join(' '))} \${${extraClassNameExpr}}\`.trim()}`
+    : `className="${escapeJsxAttr(classes.join(' '))}"`
 
   const out: string[] = [...comments]
   if (node.kind === 'text') {
@@ -851,9 +873,21 @@ function generateReactTailwind(ctx: TraversalContext, nodes: DesignNode[], wrapC
       })
       .join('\n\n')
   }
+  const usedNames = new Set<string>()
+  const uniqueComponentName = (base: string): string => {
+    if (!usedNames.has(base)) {
+      usedNames.add(base)
+      return base
+    }
+    let sequence = 2
+    while (usedNames.has(`${base}${sequence}`)) sequence += 1
+    const name = `${base}${sequence}`
+    usedNames.add(name)
+    return name
+  }
   return nodes
     .map(n => {
-      const compName = toComponentName(n.name)
+      const compName = uniqueComponentName(toComponentName(n.name))
       const { comments, body } = splitLeadingJsxComments(renderTailwindNode(ctx, n, 0, undefined, 'className'))
       const bodyLines = body.length ? body : ['<></>']
       return [
@@ -1044,7 +1078,7 @@ function swiftTextRunLines(
     const mods: string[] = [
       family === 'System'
         ? `.font(.system(size: ${fontSize})${weightMod})`
-        : `.font(.custom(${JSON.stringify(family)}, size: ${fontSize})${weightMod})`,
+        : `.font(.custom(${escapeStringLiteral(family, false)}, size: ${fontSize})${weightMod})`,
     ]
     if (run.italic ?? node.textStyle?.italic) mods.push('.italic()')
     const underline = run.underline !== undefined ? run.underline : baseDecoration.underline
@@ -1104,7 +1138,7 @@ function renderSwiftUINode(
       lines.push(
         family === 'System'
           ? `  .font(.system(size: ${fontSize})${weightMod})`
-          : `  .font(.custom(${JSON.stringify(family)}, size: ${fontSize})${weightMod})`,
+          : `  .font(.custom(${escapeStringLiteral(family, false)}, size: ${fontSize})${weightMod})`,
       )
       if (node.textStyle?.italic) lines.push('  .italic()')
       const decoration = nodeBaseTextDecoration(node)
@@ -1181,7 +1215,7 @@ function renderSwiftUINode(
       : (layout.align === 'center' ? '.center' : layout.align === 'end' ? '.trailing' : '.leading')
     if (!isH && layout.wrap) {
       ctx.usesVerticalWrap = true
-      lines.push(`FutureoxVerticalFlow(rowGap: ${round(layout.gap * scale, 2)}, columnGap: ${round((layout.lineGap ?? layout.gap) * scale, 2)}, itemAlignment: "${layout.align}", justify: "${layout.justify}", distributeColumns: ${layout.alignContent === 'space-between'}, hugWidth: ${node.sizing?.width === 'hug'}) {`)
+      lines.push(`FutureoxVerticalFlow(rowGap: ${round(layout.gap * scale, 2)}, columnGap: ${round((layout.lineGap ?? layout.gap) * scale, 2)}, itemAlignment: ${escapeStringLiteral(layout.align, false)}, justify: ${escapeStringLiteral(layout.justify, false)}, distributeColumns: ${layout.alignContent === 'space-between'}, hugWidth: ${node.sizing?.width === 'hug'}) {`)
     } else lines.push(`${stack}(alignment: ${alignment}, spacing: ${round(layout.gap * scale, 2)}) {`)
     if (children.length > 0) {
       const spaceBetween = layout.justify === 'space-between'
@@ -1302,7 +1336,7 @@ function renderSwiftUINode(
       )
     } else if (fx.kind === 'inner-shadow') {
       lines.push(
-        `  // Inner shadow: color=${fx.color}, radius=${round(fx.radius * scale, 2)}, x=${round(fx.x * scale, 2)}, y=${round(fx.y * scale, 2)}`,
+        `  // Inner shadow: color=${safeComment(fx.color ?? '')}, radius=${round(fx.radius * scale, 2)}, x=${round(fx.x * scale, 2)}, y=${round(fx.y * scale, 2)}`,
       )
     } else if (fx.kind === 'blur' || fx.kind === 'gaussian-blur') {
       lines.push(`  .blur(radius: ${round(fx.radius * scale, 2)})`)
@@ -1543,7 +1577,7 @@ function renderComposeNode(
     if (fx.kind === 'shadow') {
       mods.push(`.shadow(elevation = ${round(fx.radius * scale, 2)}.dp, shape = ${shape})`)
     } else if (fx.kind === 'inner-shadow') {
-      out.push(`// Inner shadow: color=${formatCssColor(fx.color || '#000000', fx.opacity)}, radius=${round(fx.radius * scale, 2)}.dp, x=${round(fx.x * scale, 2)}.dp, y=${round(fx.y * scale, 2)}.dp (approximate with clipped inner shadow draw)`)
+      out.push(`// Inner shadow: color=${safeComment(formatCssColor(fx.color || '#000000', fx.opacity))}, radius=${round(fx.radius * scale, 2)}.dp, x=${round(fx.x * scale, 2)}.dp, y=${round(fx.y * scale, 2)}.dp (approximate with clipped inner shadow draw)`)
     }
   }
 

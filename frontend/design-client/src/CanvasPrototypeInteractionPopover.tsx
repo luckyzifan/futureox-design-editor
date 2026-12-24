@@ -12,13 +12,14 @@ import { worldToScreen, type CanvasCamera } from './canvas-camera'
 import type { PrototypeLink } from './canvas-navigation'
 import type { Editor } from './engine'
 import {
-  PROTOTYPE_TRANSITION_STYLES, prototypeCanvasInteractions, removePrototypeCanvasAction,
+  PROTOTYPE_TRANSITION_STYLES, isPrototypeVariableModeAction, prototypeActionVariableTarget, prototypeCanvasInteractions, removePrototypeCanvasAction,
   type Interaction,
   type OverlayPosition,
   type PrototypeAction,
   type PrototypeEasing,
   type PrototypeTransitionStyle,
 } from './prototype'
+import { outerPrototypeFrame } from './prototype-flows'
 
 const TRIGGER_LABELS_EN: Record<Interaction['trigger'], string> = {
   click: 'On click',
@@ -86,10 +87,7 @@ const ACTION_LABELS_EN: Record<PrototypeAction['kind'], string> = {
 
 const SET_VARIABLE_MODE_OPTION = 'set-variable-mode' as const
 type ActionKindOption = PrototypeAction['kind'] | typeof SET_VARIABLE_MODE_OPTION
-function isVariableModeAction(action: PrototypeAction) {
-  return action.kind === 'set-variable' && !action.target && !action.targetVariable &&
-    !action.targetVariableData?.id && !!action.targetVariableSetId
-}
+const isVariableModeAction = isPrototypeVariableModeAction
 
 const ACTION_LABELS_ZH: Record<PrototypeAction['kind'], string> = {
   navigate: '跳转',
@@ -687,6 +685,7 @@ export function CanvasPrototypeInteractionPopover({
           onChange={selected => {
             updateInteraction(en ? 'Change prototype action' : '修改原型动作', (_, targetAction) => {
               const previousKind = targetAction.kind
+              const previousTarget = targetAction.target
               const wasMode = isVariableModeAction(targetAction)
               const clearActionFields = () => {
                 delete targetAction.target
@@ -768,8 +767,15 @@ export function CanvasPrototypeInteractionPopover({
                 delete targetAction.target
               } else if (DESTINATION_ACTION_KINDS.has(nextKind)) {
                 const candidates = destinationsForKind(nextKind)
-                if (!targetAction.target || (candidates.length > 0 && !candidates.includes(targetAction.target))) {
-                  const fallbackTarget = candidates.find(id => id !== sourceId)
+                const previousDestinationKind = previousKind === 'navigate' || previousKind === 'overlay' ||
+                  previousKind === 'swap-with' || previousKind === 'swap-overlay'
+                const retained = previousDestinationKind && previousTarget && document.nodes[previousTarget]
+                  ? previousTarget
+                  : undefined
+                if (retained) targetAction.target = retained
+                else {
+                  const sourceOuter = outerPrototypeFrame(document, sourceId, parents)
+                  const fallbackTarget = candidates.find(id => id !== sourceId && id !== sourceOuter)
                   if (fallbackTarget) targetAction.target = fallbackTarget
                   else delete targetAction.target
                 }
@@ -866,23 +872,32 @@ export function CanvasPrototypeInteractionPopover({
           <span>{en ? 'Variable' : '变量'}</span>
           <AppSelect
             ariaLabel={en ? 'Variable' : '变量'}
-            value={action.target ?? ''}
+            value={prototypeActionVariableTarget(action) ?? ''}
             minMenuWidth={160}
             options={variables.length ? variables.map(([id, variable]) => ({ value: id, label: variable.name }))
               : [{ value: '', label: en ? 'No variables' : '没有变量' }]}
             onChange={nextTarget => {
               updateInteraction(en ? 'Change variable target' : '修改变量目标', (_, targetAction) => {
+                delete targetAction.targetVariable
+                delete targetAction.targetVariableData
                 targetAction.target = nextTarget || undefined
+                delete targetAction.expression
                 const kind = system?.variables[nextTarget]?.kind
                 targetAction.value = kind === 'boolean' ? true : kind === 'number' || kind === 'timing' ? 0 : kind === 'color' ? '#000000' : ''
+                const collection = system?.variables[nextTarget]?.collection
+                if (targetAction.targetVariableModeId && !(system?.collections[collection ?? '']?.modes ?? []).includes(targetAction.targetVariableModeId))
+                  delete targetAction.targetVariableModeId
               })
             }}
           />
         </label>
-        {action.target && system?.variables[action.target] && <label>
+        {(() => {
+          const variableTarget = prototypeActionVariableTarget(action)
+          const variable = variableTarget ? system?.variables[variableTarget] : undefined
+          return variable && <label>
           <span>{en ? 'Value' : '值'}</span>
           <VariableValueInput
-            kind={system.variables[action.target].kind}
+            kind={variable.kind}
             value={action.value}
             label={en ? 'Variable value' : '变量值'}
             en={en}
@@ -891,7 +906,8 @@ export function CanvasPrototypeInteractionPopover({
               delete targetAction.expression
             })}
           />
-        </label>}
+        </label>
+        })()}
       </>}
       {action.kind === 'media' && <>
         <label>

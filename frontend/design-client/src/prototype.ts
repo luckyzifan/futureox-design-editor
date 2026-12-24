@@ -214,6 +214,19 @@ export type PrototypeAction = {
   /** `transitionEasingVar`: variable supplying the easing curve. */
   transitionEasingVar?: string
 }
+/** Resolve the variable an action writes, matching the runtime/kernel precedence. */
+export function prototypeActionVariableTarget(action: Pick<PrototypeAction, 'target' | 'targetVariable' | 'targetVariableData'>): string | undefined {
+  return action.targetVariable || action.targetVariableData?.id || action.target
+}
+
+/** A set-variable action without a variable target that switches a collection's mode. */
+export function isPrototypeVariableModeAction(
+  action: Pick<PrototypeAction, 'kind' | 'target' | 'targetVariable' | 'targetVariableData' | 'targetVariableSetId'>,
+): boolean {
+  return action.kind === 'set-variable' && !action.target && !action.targetVariable &&
+    !action.targetVariableData?.id && !!action.targetVariableSetId
+}
+
 const FORBIDDEN_PROTOTYPE_URL_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 const FORBIDDEN_PROTOTYPE_URL_WS_RE = /[\u0000-\u0020\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 const FORBIDDEN_HOST_CHAR_RE = /[!"#$%&'()*+,/:;<=>?@[\\\]^`{|}~]/
@@ -1277,7 +1290,7 @@ function upgradeMaintainedChangeToBaseline(
 /** Unwind active transient hold overrides (`while-hovering` / `while-pressing`)
  * when navigating away from a frame or closing an overlay, so hover/press states
  * never leak across navigation or stay stuck when returning. */
-function unwindMaintainedInteractions(
+export function unwindMaintainedInteractions(
   doc: DesignDocument,
   state: PrototypeState,
   scopeRootIds?: readonly string[],
@@ -1529,6 +1542,36 @@ export function initialPrototype(doc: DesignDocument, preferred?: string, pageId
     }
   }
   return state
+}
+/** Arrow-key frame stepping keeps runtime variables, modes and component
+ * states, resets the target scroll position, and unwinds transient holds so
+ * hover/press overrides never leak onto the next screen. */
+export function stepPrototypeFrameState(
+  doc: DesignDocument,
+  base: PrototypeState,
+  fresh: PrototypeState,
+): PrototypeState {
+  const history = [...base.history, base.current].slice(-256)
+  const next: PrototypeState = {
+    ...fresh,
+    values: structuredClone(base.values),
+    ...(base.valueModes ? { valueModes: structuredClone(base.valueModes) } : {}),
+    ...(base.modeValues ? { modeValues: structuredClone(base.modeValues) } : {}),
+    ...(base.activeModes ? { activeModes: structuredClone(base.activeModes) } : {}),
+    ...(base.instanceStates ? { instanceStates: structuredClone(base.instanceStates) } : {}),
+    ...(base.layerVisibility ? { layerVisibility: structuredClone(base.layerVisibility) } : {}),
+    ...(base.mediaRuntime ? { mediaRuntime: structuredClone(base.mediaRuntime) } : {}),
+    ...(base.animationRuntime ? { animationRuntime: structuredClone(base.animationRuntime) } : {}),
+    ...(base.sectionHistory ? { sectionHistory: structuredClone(base.sectionHistory) } : {}),
+    ...(base.maintainedInteractions ? { maintainedInteractions: structuredClone(base.maintainedInteractions) } : {}),
+    ...(base.historyTransitions ? {
+      historyTransitions: [...base.historyTransitions, { duration: 0 }].slice(-history.length),
+    } : {}),
+    history,
+    navigation: { serial: (base.navigation?.serial ?? 0) + 1, preserveScroll: false },
+  }
+  unwindMaintainedInteractions(doc, next)
+  return next
 }
 export function prototypeEvent(
   doc: DesignDocument,

@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { ChevronDown, FolderOpen, Layers, Shapes, SlidersHorizontal, Variable } from 'lucide-react'
 import { clampAnchoredMenu } from './anchored-menu'
 import { TooltipBubble } from './shared-tooltip'
+import { modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
 
 type F6Region = { root: HTMLElement; target: HTMLElement }
 const F6_FOCUSABLE = 'button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex]:not([tabindex="-1"])'
@@ -421,13 +422,19 @@ export function ToolPopover({ label, children, open, onOpenChange, icon, primary
   const { uiMode } = useInterfacePreferences()
   const id = useId(), change = useRef(onOpenChange), firstFocus = useRef<'first' | 'last'>('first')
   const focusPending = useRef(false)
+  const released = useRef(false)
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null)
   change.current = onOpenChange
   const items = () => [...(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled),[role="menuitemradio"]:not(:disabled)') || [])]
   const dismiss = (restore = false) => {
+    released.current = true
     change.current(false)
-    if (restore) trigger.current?.focus({ preventScroll: true })
+    if (restore) {
+      if (trigger.current && modalOwnsKeyboard(trigger.current)) trigger.current.focus({ preventScroll: true })
+      else releaseFocusToCanvas(trigger.current)
+    }
   }
+  useEffect(() => { if (open) released.current = false }, [open])
   useLayoutEffect(() => {
     if (!open) { setPosition(null); return }
     focusPending.current = true
@@ -467,6 +474,10 @@ export function ToolPopover({ label, children, open, onOpenChange, icon, primary
   return <div ref={host} className="tool-popover" onKeyDown={(event) => {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     if (event.repeat && ['Enter', ' ', 'Escape'].includes(event.key)) { event.preventDefault(); event.stopPropagation(); return }
+    if (event.target === trigger.current && !open && released.current && !modalOwnsKeyboard(trigger.current)) {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); releaseFocusToCanvas(trigger.current); return }
+      if (['ArrowDown', 'ArrowUp', ' '].includes(event.key)) return
+    }
     if (event.target === trigger.current && ['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) {
       event.preventDefault(); event.stopPropagation()
       firstFocus.current = event.key === 'ArrowUp' ? 'last' : 'first'

@@ -13,7 +13,7 @@ import type { DesignDocument, Point } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { prototypeArrowPoints } from './canvas-navigation'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
-import { editablePrototypeWireInteractions } from './prototype'
+import { editablePrototypeWireInteractions, prototypeCanvasInteractions, removePrototypeCanvasAction } from './prototype'
 import { useInterfacePreferences } from './interface-preference'
 
 export const PrototypeFlowBadges = memo(function PrototypeFlowBadges({ document, page, entries, entryById, view, size, locale, onPreview, sketch = false }: {
@@ -62,13 +62,18 @@ function wireCurveControls(edge: WireEdge, from: Point, to: Point): { c1: Point;
   return { c1: { x: from.x + dist, y: from.y }, c2: { x: to.x - dist, y: to.y } }
 }
 
-type WirePress = { pointer: number; origin: Point; session: number; revision: number; moved: boolean; sourceId: string; edge: WireEdge; head: boolean }
+type WirePress = {
+  pointer: number; origin: Point; session: number; revision: number; moved: boolean
+  sourceId: string; edge: WireEdge; head: boolean
+  eventIndex?: number; actionIndex?: number
+}
 
 /** The handle owns pointer input until release. The wire and target outline
  * are transient canvas chrome and never enter the rendering document. */
-export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entryById, view, locale, sketch = false, overlayPreview = false, hoverId = null, selection: selectionProp, sketchWire: sketchWireProp }: {
+export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entryById, view, locale, sketch = false, overlayPreview = false, hoverId = null, selection: selectionProp, sketchWire: sketchWireProp, onWireLinked }: {
   overlayPreview?: boolean; sketch?: boolean; editor: Editor; entries: readonly SceneEntry[]; entryById?: ReadonlyMap<string, SceneEntry>
   view: CanvasCamera; locale: string; hoverId?: string | null; selection?: readonly string[]; sketchWire?: boolean
+  onWireLinked?: (sourceId: string, eventIndex: number, actionIndex: number) => void
 }) {
   const { sketchPrototypeColor } = useInterfacePreferences()
   const { doc, page } = editor.state
@@ -80,7 +85,7 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
     const entry = byId.get(id)
     if (!entry || entry.hidden || entry.locked) return undefined
     const n = doc.nodes[entry.id]
-    if (!n || (sketch && n.kind === 'section') || n.kind === 'slice' || n.instanceOrigin) return undefined
+    if (!n || (sketch && n.kind === 'section') || n.kind === 'slice') return undefined
     return entry
   }
   const layer = useRef<HTMLDivElement>(null)
@@ -151,10 +156,27 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
   }) : []
   const shortcutAt = (point: Point) => shortcuts.find(({ point: button }) =>
     Math.hypot(button.x - point.x, button.y - point.y) <= 12)
+  let figmaLink: { eventIndex: number; actionIndex: number; targetId: string } | undefined
+  if (!sketch) {
+    const events = prototypeCanvasInteractions(doc, source.id, true) ?? []
+    for (let eventIndex = 0; eventIndex < events.length && !figmaLink; eventIndex++) {
+      const event = events[eventIndex]
+      for (let actionIndex = 0; actionIndex < event.actions.length; actionIndex++) {
+        const candidate = event.actions[actionIndex]
+        if (candidate.target && ['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(candidate.kind) && doc.nodes[candidate.target]) {
+          figmaLink = { eventIndex, actionIndex, targetId: candidate.target }
+          break
+        }
+      }
+    }
+  }
   const existing = sketch ? sketchPrimaryInteraction(doc.prototype?.interactions[source.id], source.id) : undefined
   const action = existing?.actions[sketchNavigationIndex(existing)]
-  const targetId = isSketchAutoLink(action, source.id) ? nextSketchFrame(doc, source.id) : action?.target
-  const end = targetId && !armed ? targets.find(entry => entry.id === targetId) : undefined
+  const targetId = sketch
+    ? (isSketchAutoLink(action, source.id) ? nextSketchFrame(doc, source.id) : action?.target)
+    : figmaLink?.targetId
+  const endEntry = targetId && !armed ? (sketch ? targets.find(entry => entry.id === targetId) : byId.get(targetId)) : undefined
+  const end = endEntry && !endEntry.hidden ? endEntry : undefined
   const left = rtl && isSketchAutoLink(action, source.id)
   const primaryEdge: WireEdge = left ? 'left' : 'right'
   const head = end && worldToScreen(view, { x: end.bounds.x + (left ? end.bounds.width : 0), y: end.bounds.y + end.bounds.height / 2 })
@@ -193,7 +215,17 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
       editor.set({ sketchWire: false })
       return
     }
-    editor.change('连接原型画框', draft => {
+    let linkedAt: { eventIndex: number; actionIndex: number } | undefined
+    const result = editor.change('连接原型画框', draft => {
+      if (expected?.head && expected.eventIndex !== undefined && expected.actionIndex !== undefined) {
+        const list = editablePrototypeWireInteractions(draft, linkSourceId)
+        const event = list[expected.eventIndex]
+        const headAction = event?.actions[expected.actionIndex]
+        if (!event || !headAction || headAction.target === target) return
+        headAction.target = target
+        linkedAt = { eventIndex: expected.eventIndex, actionIndex: expected.actionIndex }
+        return
+      }
       const draftParents = editor.parentMap(draft)
       const variantOwner = (nodeId: string): { variantId: string; setId: string } | null => {
         for (let at: string | undefined = nodeId; at; at = draftParents.get(at)) {
@@ -210,12 +242,15 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
         srcVariant.setId === dstVariant.setId && srcVariant.variantId !== dstVariant.variantId
       const desiredKind = sameComponentSet ? 'change-to' : 'navigate'
       const existingList = editablePrototypeWireInteractions(draft, linkSourceId)
-      const click = existingList.find(event => event.trigger === 'click' && !event.condition &&
+      const clickIndex = existingList.findIndex(event => event.trigger === 'click' && !event.condition &&
         event.actions.some(act => act.kind === desiredKind))
-      const existingAction = click?.actions.find(act => act.kind === desiredKind)
+      const click = clickIndex >= 0 ? existingList[clickIndex] : undefined
+      const actionIndex = click?.actions.findIndex(act => act.kind === desiredKind) ?? -1
+      const existingAction = actionIndex >= 0 ? click?.actions[actionIndex] : undefined
       if (existingAction) {
         if (existingAction.target === target) return
         existingAction.target = target
+        linkedAt = { eventIndex: clickIndex, actionIndex }
         return
       }
       if (!sameComponentSet) {
@@ -226,7 +261,10 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
           addPrototypeFlow(draft, page, start)
       }
       existingList.push({ trigger: 'click', actions: [{ kind: desiredKind, target, transitionStyle: 'none' }] })
+      linkedAt = { eventIndex: existingList.length - 1, actionIndex: 0 }
     })
+    if (result.status === 'committed' && linkedAt && onWireLinked)
+      onWireLinked(linkSourceId, linkedAt.eventIndex, linkedAt.actionIndex)
   }
   const drop = (point: Point, expected?: WirePress) => {
     const shortcut = shortcutAt(point)
@@ -237,11 +275,21 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
       if (editor.state.doc !== doc || editor.state.page !== page || editor.interactionActive || editor.state.busy ||
           !commitPendingEdits(editor) || editor.state.doc !== doc || editor.sessionGeneration !== generation ||
           editor.state.page !== page || (sketch && editor.state.selection !== selection) || source.locked) return
-      const ids = sketch ? sketchWireSources(editor) : []
-      if (!ids.length) return
-      const sources = ids.includes(source.id) ? ids : [source.id]
-      editor.change('断开原型连接', draft => { removeSketchNavigation(draft, sources) })
-      editor.set({ sketchWire: false })
+      if (sketch) {
+        const ids = sketchWireSources(editor)
+        if (!ids.length) return
+        const sources = ids.includes(source.id) ? ids : [source.id]
+        editor.change('断开原型连接', draft => { removeSketchNavigation(draft, sources) })
+        editor.set({ sketchWire: false })
+      } else {
+        const eventIndex = expected.eventIndex
+        const actionIndex = expected.actionIndex
+        if (eventIndex === undefined || actionIndex === undefined) return
+        editor.change('断开原型连接', draft => {
+          removePrototypeCanvasAction(draft, expected.sourceId, eventIndex, actionIndex, true)
+        })
+        editor.set({ sketchWire: false })
+      }
     } else if (armed) editor.set({ sketchWire: false })
   }
   const quick = preview && shortcutAt(preview.point)
@@ -262,8 +310,8 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
   }))
   if (head) {
     edgeHandles.push({
-      key: 'sketch-head',
-      testId: 'sketch-wire-head',
+      key: sketch ? 'sketch-head' : 'figma-head',
+      testId: sketch ? 'sketch-wire-head' : 'prototype-wire-head',
       edge: primaryEdge,
       point: head,
       isHead: true,
@@ -315,8 +363,10 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
         ignoreMouseClick.current = false
         event.currentTarget.focus({ preventScroll: true })
         event.currentTarget.setPointerCapture(event.pointerId)
+        const headLink = isHead && !sketch ? figmaLink : undefined
         press.current = { pointer: event.pointerId, origin: position(event), session: editor.sessionGeneration,
-          revision: editor.state.version, moved: false, sourceId: source.id, edge, head: isHead }
+          revision: editor.state.version, moved: false, sourceId: source.id, edge, head: isHead,
+          ...(headLink ? { eventIndex: headLink.eventIndex, actionIndex: headLink.actionIndex } : {}) }
       }}
       onPointerMove={event => {
         if (press.current?.pointer !== event.pointerId) return
@@ -367,8 +417,7 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
           if (val === '__back__' || val === '__url__') {
             if (editor.state.doc === doc && editor.state.page === page && !editor.interactionActive && !editor.state.busy && commitPendingEdits(editor)) {
               editor.change('添加原型交互', draft => {
-                const prototype = draft.prototype ??= { interactions: {} }
-                const existingList = prototype.interactions[source.id] ??= []
+                const existingList = editablePrototypeWireInteractions(draft, source.id)
                 existingList.push({
                   trigger: 'click',
                   actions: [val === '__back__' ? { kind: 'back', transitionStyle: 'none' } : { kind: 'open-link', url: 'https://example.com', openInNewTab: true }],

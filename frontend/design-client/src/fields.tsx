@@ -316,7 +316,8 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     const stepDx = owner.locked ? (event.movementX ?? 0) : (event.clientX - owner.lastX)
     owner.lastX = event.clientX
     if (stepDx !== 0) {
-      owner.accumulated += stepDx * stepDelta(scrubModifiers.current.shiftKey, scrubModifiers.current.altKey)
+      owner.accumulated = Math.min(max - owner.base, Math.max(min - owner.base,
+        owner.accumulated + stepDx * stepDelta(scrubModifiers.current.shiftKey, scrubModifiers.current.altKey)))
       owner.moved = true
     }
     if (!owner.moved) return

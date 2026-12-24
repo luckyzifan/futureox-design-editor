@@ -32,7 +32,7 @@ import { clipboardRenderSnapshot, type ClipboardRenderSnapshot } from './clipboa
 import { SelectionCommandError, assertStructuralParent, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 import { absoluteSizing, clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
 import { switchToGridLayout } from './layout-properties'
-import { uprightTransformPatches } from './text-transform'
+import { uprightNodeWorld, uprightTransformPatches } from './text-transform'
 import { flipAxisFromLocalDelta, mirrorAutoLayoutNode } from './figma-flip'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
@@ -60,9 +60,9 @@ import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPr
 import { syncCodeBlockHeight } from './board-tools'
 import { applyIslandLayout, layoutFlowIsland, sameChildOrder } from './layout-reorder-island'
 import { gridDragPreview } from './layout-grid-drag'
-import { sameLiveRotation, type LiveRotation } from './rotation-field'
+import { sameLiveRotation, syncRememberedFlipAxes, type LiveRotation } from './rotation-field'
 import { sameLiveBlur, type LiveBlur } from './live-blur'
-import { sameSelectionPivot, type SelectionPivot } from './selection-pivot'
+import { isPureRotation, repinSelectionPivot, sameSelectionPivot, selectionPivotForRotation, selectionPivotWorld, type SelectionPivot } from './selection-pivot'
 import { selectedTopLevelFrameId } from './canvas-navigation'
 import { canReparentRoots, pageMoveRoots } from './layer-drop'
 import { isEffectivelyLocked } from './layer-lock'
@@ -972,7 +972,10 @@ export class Editor {
     }
     if (next.doc !== this.state.doc || next.version !== this.state.version)
       forgetPreparedDocumentEncoding(this.state.doc)
+    if (next.doc !== this.state.doc) syncRememberedFlipAxes(this.state.doc, next.doc, documentTransitionNodeIds(this.state.doc, next.doc))
+    const nextPivot = next.doc !== this.state.doc ? selectionPivotForRotation(this, next.doc, next.page, next.selection) : null
     this.state = next
+    if (nextPivot) this.setSelectionPivot(nextPivot)
     if (patch.view !== undefined) {
       this.commandView = cameraWrite === 'command' ? next.view : undefined
       if (!(next.view.x === 40 && next.view.y === 40 && next.view.zoom === 1)) this.initialFitSession = -1
@@ -5011,7 +5014,7 @@ export class Editor {
   }
   transformSelection(m: Matrix, label = '变换图层') {
     if (this.selectionSplitsLocked()) return
-    const doc = this.state.doc, ids = this.topSelection(), parents = this.parentMap()
+    const doc = this.state.doc, ids = this.topSelection(), parents = this.parentMap(), pivotWorld = isPureRotation(m) ? selectionPivotWorld(this) : null
     const keepFramesUpright = (m[0] * m[3] - m[1] * m[2]) < 0
     const worlds = new Map(ids.map(id => [id, worldMatrix(doc, id, parents)]))
     const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worlds.get(id)!) })), parents, { keepFramesUpright })
@@ -5019,10 +5022,8 @@ export class Editor {
     const flips = new Map<string, import('./figma-flip').FlipAxis>()
     if (keepFramesUpright) for (const id of ids) {
       const node = doc.nodes[id], world = worlds.get(id)
-      if (!world || node?.kind !== 'frame' || node.instance || node.instanceOrigin || !node.layout ||
-          (node.layout.mode !== 'horizontal' && node.layout.mode !== 'vertical')) continue
-      const local = multiply(inverse(world), multiply(m, world))
-      const axis = flipAxisFromLocalDelta(local)
+      if (!world || node?.kind !== 'frame' || node.instance || node.instanceOrigin || !node.layout || node.layout.mode === 'none') continue
+      const raw = multiply(m, world), actual = uprightNodeWorld(node, raw, keepFramesUpright), axis = flipAxisFromLocalDelta(multiply(inverse(actual), raw))
       if (axis) flips.set(id, axis)
     }
     if (!targetIds.length && !flips.size) return
@@ -5038,6 +5039,7 @@ export class Editor {
         if (target) mirrorAutoLayoutNode(target, axis, d)
       }
     })
+    if (pivotWorld) repinSelectionPivot(this, pivotWorld)
   }
   selectionAlignmentPlan(axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false, fitPixels = false) {
     const { doc, selection, alignmentReference } = this.state

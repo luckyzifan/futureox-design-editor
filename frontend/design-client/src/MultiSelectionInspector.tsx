@@ -39,7 +39,7 @@ import { clampAnchoredMenu } from './anchored-menu'
 import { bodyPortalScale } from './menu-placement-scale'
 import { sketchAnchorPosition, sketchAnchorSize, sketchNumericAnchor } from './sketch-numeric-anchor'
 import { selectionParentBounds, selectionLocalBounds, rotateNode, rotateNodeAroundWorld } from './canvas-view'
-import { selectionPivotWorld } from './selection-pivot'
+import { repinSelectionPivot, selectionPivotWorld } from './selection-pivot'
 import { formatAngleDegrees } from './selection-handles'
 import { nodeDegreesForPanelAngle, panelRotationDegrees, nodeFlipVertical } from './rotation-field'
 import { MixedNumberField } from './MixedNumberField'
@@ -147,7 +147,10 @@ function SharedTextFontControl({ editor, nodes, sketch }: { editor: Editor; node
  * scan below does not rebuild the list once per selected layer per render. */
 const ROUNDED_RADIUS_KINDS: ReadonlySet<string> = new Set(['rectangle', 'frame', 'section'])
 
-export const MultiSelectionInspector = memo(function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
+export const MultiSelectionInspector = memo(function MultiSelectionInspector({ editor, nodes: selectedNodes }: { editor: Editor; nodes: DesignNode[] }) {
+  const topSelection = new Set(editor.topSelection(true))
+  const scopedNodes = selectedNodes.filter((node) => topSelection.has(node.id))
+  const nodes = scopedNodes.length ? scopedNodes : selectedNodes
   const { locale, tr } = usePropertyText()
   const { uiMode, locale: uiLocale, sketchPreserveInstanceSize } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
@@ -277,26 +280,29 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       doc.nodes[edge.frameId][axis] * scale, selectionParentBounds(doc, node.id)[axis] * scale)
     return { value, anchor: suffix.anchor }
   }
-  const metric = (field: SelectionMetric, input: number | string) => update('修改所选图层属性', (node, units) => {
-    const resolved = field === 'rotation' || field === 'opacity' ? undefined : units(node.id)
-    const offset = positionOffset(node, field, editor.state.doc, resolved)
-    const base = field === 'rotation'
-      ? panelRotationDegrees(node.transform, uiMode, node.id)
-      : selectionMetric(node, field, editor.state.doc, resolved) + offset
-    const anchored = typeof input === 'string' && resolved ? resolveAnchor(node, field, input, base, editor.state.doc, resolved) : undefined
-    const value = anchored?.value ?? (typeof input === 'string' ? propertyExpression(input, base, field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length') : input)
-    if (field === 'x' || field === 'y') setNodePosition(node, field, value - offset, editor.state.doc, resolved)
-    else if (field === 'rotation') anglePivot
-      ? rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForPanelAngle(value, uiMode), anglePivot, editor.parentMap())
-      : rotateNode(node, nodeDegreesForPanelAngle(value, uiMode), selectionLocalBounds(editor.state.doc, node.id))
-    else if (field === 'opacity') node.opacity = Math.max(0, Math.min(1, value / 100))
-    else {
-      const doc = editor.state.doc
-      const parent = sketch ? doc.nodes[editor.parentMap(doc).get(node.id) ?? ''] : undefined
-      const pins = parent && canAutoPinChild(parent, node) ? node.constraints : undefined
-      resizeNodeDimension(node, field, value, doc, resolved, anchored?.anchor ?? pins)
-    }
-  })
+  const metric = (field: SelectionMetric, input: number | string) => {
+    update('修改所选图层属性', (node, units) => {
+      const resolved = field === 'rotation' || field === 'opacity' ? undefined : units(node.id)
+      const offset = positionOffset(node, field, editor.state.doc, resolved)
+      const base = field === 'rotation'
+        ? panelRotationDegrees(node.transform, uiMode, node.id)
+        : selectionMetric(node, field, editor.state.doc, resolved) + offset
+      const anchored = typeof input === 'string' && resolved ? resolveAnchor(node, field, input, base, editor.state.doc, resolved) : undefined
+      const value = anchored?.value ?? (typeof input === 'string' ? propertyExpression(input, base, field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length') : input)
+      if (field === 'x' || field === 'y') setNodePosition(node, field, value - offset, editor.state.doc, resolved)
+      else if (field === 'rotation') anglePivot
+        ? rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForPanelAngle(value, uiMode), anglePivot, editor.parentMap())
+        : rotateNode(node, nodeDegreesForPanelAngle(value, uiMode), selectionLocalBounds(editor.state.doc, node.id))
+      else if (field === 'opacity') node.opacity = Math.max(0, Math.min(1, value / 100))
+      else {
+        const doc = editor.state.doc
+        const parent = sketch ? doc.nodes[editor.parentMap(doc).get(node.id) ?? ''] : undefined
+        const pins = parent && canAutoPinChild(parent, node) ? node.constraints : undefined
+        resizeNodeDimension(node, field, value, doc, resolved, anchored?.anchor ?? pins)
+      }
+    })
+    if (field === 'rotation' && selectionPivot?.visible && anglePivot) repinSelectionPivot(editor, anglePivot)
+  }
   const anyLocked = useMemo(() => nodes.some(node => isEffectivelyLocked(baseDoc, node.id, parents)), [baseDoc, nodes, parents])
   const structureDisabled = editor.state.busy || editor.interactionActive || anyLocked
   const canCombine = useMemo(() => sketchSelectionCommands(editor).canCombine, [editor, baseDoc, nodes, structureDisabled])
@@ -387,13 +393,16 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const position = <div className="geometry-position">{metricField('x', 'X')}{metricField('y', 'Y')}</div>
   const dimensions = <div className="geometry-dimensions geometry-multiple-dimensions">{metricField('width', 'W')}{metricField('height', 'H')}{proportion}</div>
   const textNodes = nodes.filter(node => node.kind === 'text'), textIds = textNodes.map(node => node.id)
+  const editableTextNodes = textNodes.filter(node => !isEffectivelyLocked(baseDoc, node.id, parents))
+  const editableTextIds = editableTextNodes.map(node => node.id)
+  const multiEditTextDisabled = editableTextNodes.length === 0
   const frameNodes = nodes.filter(node => node.kind === 'frame')
   const multiFrame = isMultiFrameSelection(editor.state.doc, ids, parents)
-  const sharedTextValue = textNodes.length >= 2 ? commonValue(textNodes.map(n => n.text)) : undefined
+  const sharedTextValue = textNodes.length >= 2 ? commonValue(editableTextNodes.map(n => n.text)) : undefined
   const [multiTextDraft, setMultiTextDraft] = useState(sharedTextValue ?? '')
   useEffect(() => {
     setMultiTextDraft(sharedTextValue ?? '')
-  }, [sharedTextValue, textIds.join(',')])
+  }, [sharedTextValue, textIds.join(','), editableTextIds.join(',')])
   const textSizing = textNodes.length === nodes.length && <TextSizingControls editor={editor} nodes={textNodes} sketch={sketch} />
   const roundedLayers = nodes.every(node => ROUNDED_RADIUS_KINDS.has(node.kind))
   const primitiveShapeLayers = nodes.every(node => node.kind === 'polygon' || node.kind === 'star')
@@ -775,9 +784,11 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
               data-testid="multi-edit-text-input"
               aria-label={locale === 'en' ? 'Multi-edit text' : '同步编辑文字'}
               rows={2}
+              disabled={multiEditTextDisabled}
               placeholder={sharedTextValue === undefined ? tr('混合') : ''}
               value={multiTextDraft}
               onChange={(event) => {
+                if (multiEditTextDisabled) return
                 const nextVal = event.currentTarget.value
                 setMultiTextDraft(nextVal)
                 applyMultiEditText(editor, textIds, nextVal)

@@ -1,10 +1,101 @@
 import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit',
+])
+
+function inputType(element: Element) {
+  const attribute = element.getAttribute?.('type')
+  const property = (element as HTMLInputElement).type
+  return String(attribute ?? property ?? 'text').toLowerCase() || 'text'
+}
+
 export function editableOwnsKeyboard(target: EventTarget | null) {
   // `role="button"` labels inside a number field are pointers only; if a host
   // ever makes one focusable it must still not leak digits/Backspace to the
   // canvas shortcut dispatcher.
-  return !!(target as Element | null)?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="combobox"],[role="spinbutton"],.number-scrub')
+  const element = target as Element | null
+  if (!element?.closest) return false
+  const input = element.closest('input')
+  if (input) return !NON_TEXT_INPUT_TYPES.has(inputType(input))
+  if (element.closest('textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="spinbutton"],.number-scrub')) return true
+  // Closed combobox triggers are buttons, not text entry surfaces. Only an
+  // expanded combobox (or one that is actually an editable input above) owns
+  // global keyboard shortcuts while the user is navigating its listbox.
+  const combobox = element.closest('[role="combobox"]')
+  return combobox?.getAttribute?.('aria-expanded') === 'true'
+}
+
+const pointerFocusedControls = new WeakSet<Element>()
+const keyboardFocusedControls = new WeakSet<Element>()
+const observedModalityDocuments = new WeakSet<Document>()
+
+function matchesFocusVisible(element: Element) {
+  try {
+    return typeof element.matches === 'function' && element.matches(':focus-visible')
+  } catch {
+    return false
+  }
+}
+
+/** Track pointer vs keyboard focus so a Tab-focused native checkbox/range keeps
+ * its native Space/Arrow activation while canvas shortcuts resume after a
+ * pointer click leaves focus on the control. */
+export function observeFocusModality(doc?: Document | null) {
+  const target = doc ?? (typeof document === 'undefined' ? null : document)
+  if (!target || observedModalityDocuments.has(target)) return
+  observedModalityDocuments.add(target)
+  let last: 'pointer' | 'keyboard' | null = null
+  target.addEventListener('pointerdown', () => { last = 'pointer' }, true)
+  target.addEventListener('mousedown', () => { last = 'pointer' }, true)
+  target.addEventListener('keydown', event => {
+    if (event.key === 'Tab') last = 'keyboard'
+  }, true)
+  target.addEventListener('focusin', event => {
+    const element = event.target as Element | null
+    if (!element || typeof element.matches !== 'function') return
+    if (last === 'keyboard' || (last === null && matchesFocusVisible(element))) {
+      keyboardFocusedControls.add(element)
+      pointerFocusedControls.delete(element)
+    } else if (last === 'pointer') {
+      pointerFocusedControls.add(element)
+      keyboardFocusedControls.delete(element)
+    } else {
+      pointerFocusedControls.delete(element)
+      keyboardFocusedControls.delete(element)
+    }
+  }, true)
+}
+
+/** Native checkbox/radio/range activation for keyboard-focused controls. */
+export function nativeFormControlOwnsKeyboard(target: EventTarget | null, event: { key?: string } | null | undefined) {
+  if (!event) return false
+  const input = (target as Element | null)?.closest?.('input') as HTMLInputElement | null
+  if (!input) return false
+  const type = inputType(input)
+  if (type !== 'checkbox' && type !== 'radio' && type !== 'range') return false
+  observeFocusModality(input.ownerDocument)
+  const keyboard = keyboardFocusedControls.has(input) ||
+    (!pointerFocusedControls.has(input) && matchesFocusVisible(input))
+  if (!keyboard) return false
+  if (type === 'range') return ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key ?? '')
+  if (type === 'radio') return ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' '].includes(event.key ?? '')
+  return event.key === ' '
+}
+
+/** Return keyboard ownership to the canvas when a non-modal inspector control
+ * closes via Escape/selection; fall back to blurring the active control. */
+export function releaseFocusToCanvas(from?: Element | null) {
+  const doc = from?.ownerDocument ?? (typeof document === 'undefined' ? null : document)
+  if (!doc) return false
+  const canvas = doc.querySelector<HTMLElement>('[data-testid="canvas"]')
+  if (canvas) {
+    canvas.focus({ preventScroll: true })
+    return true
+  }
+  const active = doc.activeElement as HTMLElement | null
+  if (active && active !== doc.body && typeof active.blur === 'function') active.blur()
+  return false
 }
 
 /** Visible, enabled controls. Closed disclosure content, disabled fieldsets, and hidden inputs stay out of the cycle. */

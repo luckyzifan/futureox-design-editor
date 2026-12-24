@@ -28,6 +28,7 @@ import {
 import { lintDesignDocument, type DesignLintReport, type LintDesignOptions } from './design-linter'
 import { checkProviderQuota, providerQuotaMessage } from './local-ai-store'
 import { interfacePreference } from '../interface-preference'
+import { truncateText } from './text-bounds'
 
 export const MAX_AGENT_STEPS = 16
 
@@ -187,7 +188,7 @@ export function compactLlmMessages(messages: LlmMessage[], keepRecent = 4): {
   let externalTaint = false
   for (const msg of older) {
     if (msg.role === 'user') {
-      if (msg.content.trim()) bullets.push(`- 用户需求：${msg.content.trim().slice(0, 140)}`)
+      if (msg.content.trim()) bullets.push(`- 用户需求：${truncateText(msg.content.trim(), 140)}`)
       if (msg.content.startsWith('[上下文已自动压缩') && /\bmcp__[a-zA-Z0-9._-]+__/.test(msg.content)) {
         externalTaint = true
       }
@@ -197,7 +198,7 @@ export function compactLlmMessages(messages: LlmMessage[], keepRecent = 4): {
         bullets.push(`- 调用工具：${msg.toolCalls.map(t => t.name).join('、')}`)
       }
       if (msg.content.trim()) {
-        bullets.push(`- 助手结论：${msg.content.trim().slice(0, 180)}`)
+        bullets.push(`- 助手结论：${truncateText(msg.content.trim(), 180)}`)
       }
     } else if (msg.role === 'tool' && msg.localGuard !== true) {
       const toolName = msg.toolName || ''

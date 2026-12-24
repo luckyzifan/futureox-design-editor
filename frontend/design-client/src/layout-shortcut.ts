@@ -11,7 +11,7 @@ import { getShortcutProfile } from './shortcut-preference'
  * Option+Command+F before this runs. */
 export function applyInterfaceLayoutShortcut(event: KeyboardEvent, editor?: Editor): boolean {
   if (event.getModifierState?.('AltGraph') || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-      editableOwnsKeyboard(event.target) || paintRowOwnsKeyboard(event.target) || modalOwnsKeyboard(event.target)) return false
+      editableOwnsKeyboard(event.target) || paintRowOwnsKeyboard(event.target, event) || modalOwnsKeyboard(event.target)) return false
   if (sketchLayerFindOwnsChord(event, getShortcutProfile(), interfacePreference.getSnapshot().uiMode)) {
     event.preventDefault()
     return false

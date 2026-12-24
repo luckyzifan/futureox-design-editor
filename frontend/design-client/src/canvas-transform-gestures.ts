@@ -2,7 +2,7 @@ import type { Drag } from './canvas-types'
 import type { Editor } from './engine'
 import { inverse, multiply, worldMatrix } from './geometry'
 import type { DesignNode, Matrix } from './model'
-import { formatFigmaAngle, panelRotationDegrees } from './rotation-field'
+import { formatFigmaAngle, panelRotationDegrees, syncRememberedFlipAxis } from './rotation-field'
 
 export function publishLiveRotation(editor: Editor, d: Drag, transform: Matrix, uiMode: 'figma' | 'sketch') {
   const parents = editor.parentMap()
@@ -12,7 +12,12 @@ export function publishLiveRotation(editor: Editor, d: Drag, transform: Matrix, 
     const parent = d.parentMatrices?.[id] || (parentId ? worldMatrix(editor.state.doc, parentId, parents) : undefined)
     if (!parent) continue
     try {
-      textById[id] = formatFigmaAngle(panelRotationDegrees(multiply(inverse(parent), multiply(transform, d.matrices[id])), uiMode, id))
+      const inverseParent = inverse(parent)
+      const startLocal = multiply(inverseParent, d.matrices[id])
+      const local = multiply(inverseParent, multiply(transform, d.matrices[id]))
+      syncRememberedFlipAxis(id, startLocal, startLocal)
+      syncRememberedFlipAxis(id, startLocal, local)
+      textById[id] = formatFigmaAngle(panelRotationDegrees(local, uiMode, id))
     } catch { /* A singular parent keeps the previous readout. */ }
   }
   const values = Object.values(textById)

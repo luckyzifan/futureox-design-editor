@@ -79,11 +79,21 @@ test('clipboard is app-local and never requires a document', () => {
   expect(readCopiedPaintRow('strokes')).toBeUndefined()
   expect(blank().nodes).toEqual({})
 })
-test('paint row keyboard ownership matches only row descendants', () => {
+test('paint row keyboard ownership matches only row-owned shortcuts', () => {
   const row = { closest: (selector: string) => selector === '[data-paint-row]' ? row : null }
-  expect(paintRowOwnsKeyboard(row as unknown as EventTarget)).toBe(true)
-  expect(paintRowOwnsKeyboard({ closest: () => null } as unknown as EventTarget)).toBe(false)
-  expect(paintRowOwnsKeyboard(null)).toBe(false)
+  const key = (init: Partial<KeyboardEvent>) => ({ key: '', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...init })
+  const primary = navigator.platform && /Mac|iPhone|iPad/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true }
+  expect(paintRowOwnsKeyboard(row as unknown as EventTarget, key({ ...primary, key: 'c' }))).toBe(true)
+  expect(paintRowOwnsKeyboard(row as unknown as EventTarget, key({ ...primary, key: 'z' }))).toBe(true)
+  expect(paintRowOwnsKeyboard(row as unknown as EventTarget, key({ ...primary, key: 'v' }))).toBe(true)
+  expect(paintRowOwnsKeyboard(row as unknown as EventTarget, key({ ...primary, key: 'd' }))).toBe(true)
+  expect(paintRowOwnsKeyboard(row as unknown as EventTarget, key({ key: 'Backspace' }))).toBe(true)
+  expect(paintRowOwnsKeyboard(row as unknown as EventTarget, key({ key: 't' }))).toBe(false)
+  expect(paintRowOwnsKeyboard(row as unknown as EventTarget, key({ key: 'ArrowUp' }))).toBe(false)
+  expect(paintRowOwnsKeyboard(row as unknown as EventTarget, key({ key: ' ' }))).toBe(false)
+  expect(paintRowOwnsKeyboard(row as unknown as EventTarget)).toBe(false)
+  expect(paintRowOwnsKeyboard({ closest: () => null } as unknown as EventTarget, key({ key: 'Backspace' }))).toBe(false)
+  expect(paintRowOwnsKeyboard(null, key({ key: 'Backspace' }))).toBe(false)
 })
 
 

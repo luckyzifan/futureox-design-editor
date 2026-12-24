@@ -25,6 +25,7 @@ import {
   type PrivacyTestResult,
   type UsageSummary,
 } from '../desktop'
+import { safeTextEnd, truncateText } from './text-bounds'
 
 export const AI_STORE_CHANGED = 'futureox-design-ai-store-changed'
 
@@ -228,6 +229,10 @@ function readLocalForSearch<T>(key: string, fallback: T): T {
   }
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
 function tokenizeCjk(text: string): string[] {
   const lower = String(text || '').toLowerCase()
   const latin = lower.match(/[a-z0-9_#.-]{2,}/g) || []
@@ -262,6 +267,29 @@ interface LocalMemoryState {
   items: DesignMemoryItem[]
 }
 
+function isStoredMemoryItem(value: unknown): value is DesignMemoryItem {
+  return isPlainRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.content === 'string' &&
+    typeof value.category === 'string'
+}
+
+function normalizeMemoryState(raw: unknown): LocalMemoryState {
+  if (!isPlainRecord(raw)) return { enabled: true, items: [] }
+  return {
+    enabled: raw.enabled !== false,
+    items: Array.isArray(raw.items) ? raw.items.filter(isStoredMemoryItem) : [],
+  }
+}
+
+function readMemoryState(): LocalMemoryState {
+  return normalizeMemoryState(readLocal<unknown>(MEMORY_KEY, { enabled: true, items: [] }))
+}
+
+function readMemoryStateForSearch(): LocalMemoryState {
+  return normalizeMemoryState(readLocalForSearch<unknown>(MEMORY_KEY, { enabled: true, items: [] }))
+}
+
 function memoryStats(items: DesignMemoryItem[]): DesignMemoryStats {
   return {
     total: items.length,
@@ -282,8 +310,8 @@ export async function listDesignMemories(desktop?: DesktopBridge | null): Promis
     if (res.status === 'ok') return { enabled: res.enabled, items: res.items, stats: res.stats }
     throw hostFailure(res, '设计记忆读取失败')
   }
-  const state = readLocal<LocalMemoryState>(MEMORY_KEY, { enabled: true, items: [] })
-  return { enabled: state.enabled !== false, items: state.items || [], stats: memoryStats(state.items || []) }
+  const state = readMemoryState()
+  return { enabled: state.enabled, items: state.items, stats: memoryStats(state.items) }
 }
 
 export async function setDesignMemoryEnabled(enabled: boolean, desktop?: DesktopBridge | null): Promise<boolean> {
@@ -296,7 +324,7 @@ export async function setDesignMemoryEnabled(enabled: boolean, desktop?: Desktop
     }
     return false
   }
-  const state = readLocal<LocalMemoryState>(MEMORY_KEY, { enabled: true, items: [] })
+  const state = readMemoryState()
   state.enabled = enabled
   writeLocal(MEMORY_KEY, state)
   notifyChange()
@@ -319,7 +347,7 @@ export async function addDesignMemory(
   const content = String(input.content || '').trim()
   if (!content || content.length > 800) return { ok: false, error: '记忆内容需为 1–800 个字符' }
   if (SECRET_LEAK_RE.test(content)) return { ok: false, error: '检测到疑似 API 密钥或私钥，已拒绝写入长期记忆' }
-  const state = readLocal<LocalMemoryState>(MEMORY_KEY, { enabled: true, items: [] })
+  const state = readMemoryState()
   const dup = state.items.find(i => i.content === content)
   if (dup) return { ok: true, item: dup, deduplicated: true }
   const item: DesignMemoryItem = {
@@ -351,7 +379,7 @@ export async function updateDesignMemory(
     }
     return { ok: false, error: res.status === 'error' ? res.message : '更新失败' }
   }
-  const state = readLocal<LocalMemoryState>(MEMORY_KEY, { enabled: true, items: [] })
+  const state = readMemoryState()
   const item = state.items.find(i => i.id === input.id)
   if (!item) return { ok: false, error: '未找到该记忆条目' }
   if (input.content !== undefined) {
@@ -377,7 +405,7 @@ export async function removeDesignMemory(id: string, desktop?: DesktopBridge | n
     notifyChange()
     return
   }
-  const state = readLocal<LocalMemoryState>(MEMORY_KEY, { enabled: true, items: [] })
+  const state = readMemoryState()
   state.items = state.items.filter(i => i.id !== id)
   writeLocal(MEMORY_KEY, state)
   notifyChange()
@@ -391,7 +419,7 @@ export async function clearDesignMemories(desktop?: DesktopBridge | null): Promi
     notifyChange()
     return
   }
-  const state = readLocal<LocalMemoryState>(MEMORY_KEY, { enabled: true, items: [] })
+  const state = readMemoryState()
   state.items = []
   writeLocal(MEMORY_KEY, state)
   notifyChange()
@@ -408,9 +436,9 @@ export async function searchDesignMemories(
     if (res.status === 'ok') return res.hits
     throw hostFailure(res, '设计记忆检索失败')
   }
-  const state = readLocalForSearch<LocalMemoryState>(MEMORY_KEY, { enabled: true, items: [] })
+  const state = readMemoryStateForSearch()
   if (state.enabled === false) return []
-  const active = (state.items || []).filter(i => i.enabled !== false)
+  const active = state.items.filter(i => i.enabled !== false)
   const clean = query.trim()
   if (!clean) {
     return [...active]
@@ -449,6 +477,22 @@ interface StoredKbDoc {
   updatedAt: number
 }
 
+function isStoredKbChunk(value: unknown): value is { heading: string; text: string } {
+  return isPlainRecord(value) && typeof value.heading === 'string' && typeof value.text === 'string'
+}
+
+function isStoredKbDoc(value: unknown): value is StoredKbDoc {
+  if (!isPlainRecord(value)) return false
+  if (typeof value.id !== 'string' || typeof value.title !== 'string' || typeof value.content !== 'string') return false
+  if (value.tags !== undefined && (!Array.isArray(value.tags) || !value.tags.every(tag => typeof tag === 'string'))) return false
+  if (value.chunks !== undefined && (!Array.isArray(value.chunks) || !value.chunks.every(isStoredKbChunk))) return false
+  return true
+}
+
+function readKbDocs(raw: unknown): StoredKbDoc[] {
+  return Array.isArray(raw) ? raw.filter(isStoredKbDoc) : []
+}
+
 type KbChunkAnalysis = { tf: Map<string, number>; len: number; textLower: string }
 type KbDocAnalysis = {
   title: string
@@ -478,12 +522,13 @@ function analyzeKbDoc(doc: StoredKbDoc): KbDocAnalysis {
     ensureKbPostings(cached)
     return cached
   }
-  const chunks = doc.chunks || []
+  const chunks = Array.isArray(doc.chunks) ? doc.chunks : []
   const analyzed: KbChunkAnalysis[] = new Array(chunks.length)
   let totalLen = 0
   for (let i = 0; i < chunks.length; i += 1) {
     const ch = chunks[i]
-    const terms = tokenizeCjk(`${doc.title} ${doc.tags.join(' ')} ${ch.heading} ${ch.text}`)
+    const tags = Array.isArray(doc.tags) ? doc.tags : []
+    const terms = tokenizeCjk(`${doc.title} ${tags.join(' ')} ${ch.heading} ${ch.text}`)
     const tf = new Map<string, number>()
     for (const t of terms) tf.set(t, (tf.get(t) || 0) + 1)
     const len = terms.length || 1
@@ -525,8 +570,12 @@ function chunkMarkdownClient(title: string, content: string): Array<{ heading: s
     }
     if (buf.length + para.length + 2 > target && buf.length > 100) flush()
     if (para.length > target * 1.5) {
-      for (let i = 0; i < para.length; i += target) {
-        chunks.push({ heading, text: para.slice(i, i + target) })
+      let start = 0
+      while (start < para.length) {
+        let end = safeTextEnd(para, start + target)
+        if (end <= start) end = Math.min(start + target, para.length)
+        chunks.push({ heading, text: para.slice(start, end) })
+        start = end
       }
     } else {
       buf = buf ? `${buf}\n\n${para}` : para
@@ -540,11 +589,11 @@ function viewKbDoc(doc: StoredKbDoc): DesignKnowledgeDocView {
   return {
     id: doc.id,
     title: doc.title,
-    tags: doc.tags || [],
+    tags: Array.isArray(doc.tags) ? doc.tags : [],
     enabled: doc.enabled !== false,
-    chunkCount: doc.chunks.length,
+    chunkCount: Array.isArray(doc.chunks) ? doc.chunks.length : 0,
     charCount: doc.charCount,
-    preview: doc.content.slice(0, 180),
+    preview: truncateText(doc.content, 180),
     updatedAt: doc.updatedAt,
   }
 }
@@ -553,7 +602,7 @@ function kbStats(docs: StoredKbDoc[]): DesignKnowledgeStats {
   return {
     totalDocs: docs.length,
     enabledDocs: docs.filter(d => d.enabled !== false).length,
-    totalChunks: docs.reduce((s, d) => s + d.chunks.length, 0),
+    totalChunks: docs.reduce((s, d) => s + (Array.isArray(d.chunks) ? d.chunks.length : 0), 0),
     totalChars: docs.reduce((s, d) => s + d.charCount, 0),
   }
 }
@@ -568,7 +617,7 @@ export async function listDesignKnowledge(desktop?: DesktopBridge | null): Promi
     if (res.status === 'ok') return { docs: res.docs, stats: res.stats }
     throw hostFailure(res, '知识库读取失败')
   }
-  const docs = readLocal<StoredKbDoc[]>(KB_KEY, [])
+  const docs = readKbDocs(readLocal<unknown>(KB_KEY, []))
   return { docs: docs.map(viewKbDoc), stats: kbStats(docs) }
 }
 
@@ -585,7 +634,7 @@ export async function addDesignKnowledge(
     }
     return { ok: false, error: res.status === 'error' ? res.message : '添加失败' }
   }
-  const title = String(input.title || '').trim().slice(0, 120)
+  const title = truncateText(String(input.title || '').trim(), 120)
   const content = String(input.content || '').trim()
   if (!title) return { ok: false, error: '请填写文档标题' }
   if (!content) return { ok: false, error: '文档内容不能为空' }
@@ -603,7 +652,7 @@ export async function addDesignKnowledge(
     createdAt: Date.now(),
     updatedAt: Date.now(),
   }
-  const docs = [doc, ...readLocal<StoredKbDoc[]>(KB_KEY, [])].slice(0, 80)
+  const docs = [doc, ...readKbDocs(readLocal<unknown>(KB_KEY, []))].slice(0, 80)
   writeLocal(KB_KEY, docs)
   notifyChange()
   return { ok: true, doc: viewKbDoc(doc) }
@@ -617,7 +666,7 @@ export async function toggleDesignKnowledge(id: string, enabled: boolean, deskto
     notifyChange()
     return
   }
-  const docs = readLocal<StoredKbDoc[]>(KB_KEY, [])
+  const docs = readKbDocs(readLocal<unknown>(KB_KEY, []))
   const target = docs.find(d => d.id === id)
   if (target) {
     target.enabled = enabled
@@ -635,7 +684,7 @@ export async function removeDesignKnowledge(id: string, desktop?: DesktopBridge 
     notifyChange()
     return
   }
-  const docs = readLocal<StoredKbDoc[]>(KB_KEY, []).filter(d => d.id !== id)
+  const docs = readKbDocs(readLocal<unknown>(KB_KEY, [])).filter(d => d.id !== id)
   writeLocal(KB_KEY, docs)
   notifyChange()
 }
@@ -652,7 +701,7 @@ export async function searchDesignKnowledge(
     throw hostFailure(res, '知识库检索失败')
   }
   const clean = query.trim()
-  const docs = readLocalForSearch<StoredKbDoc[]>(KB_KEY, []).filter(d => d.enabled !== false)
+  const docs = readKbDocs(readLocalForSearch<unknown>(KB_KEY, [])).filter(d => d.enabled !== false)
   if (!clean || !docs.length) return []
   const qTerms = [...new Set(tokenizeCjk(clean))]
   if (!qTerms.length) return []

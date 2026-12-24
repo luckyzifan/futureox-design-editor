@@ -57,6 +57,7 @@ export function createKeyboardNudgeGesture(editor: Editor) {
     step(event: Pick<KeyboardEvent, 'key' | 'repeat' | 'shiftKey' | 'metaKey' | 'ctrlKey' | 'altKey'>, label: string, mutate: () => void) {
       const id = identity(event, label)
       if (active && (event.repeat ? active.key !== event.key : active.identity !== id)) finish()
+      if (active) active.key = event.key
       if (!active) {
         if (event.repeat) return
         if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return

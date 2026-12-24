@@ -1,6 +1,6 @@
 import { around, inverse, multiply, rotate } from './geometry'
 import type { UiMode } from './interface-preference'
-import type { Matrix, Point } from './model'
+import type { DesignDocument, Matrix, Point } from './model'
 import { formatAngleDegrees, normalizeDegrees } from './selection-handles'
 
 /** Mirror flags and the pure rotation of a layer matrix. A reflection turns
@@ -25,6 +25,62 @@ export function rememberNodeFlipAxis(nodeId: string, axis: 'h' | 'v' | null): vo
     const oldest = rememberedFlipAxis.keys().next().value
     if (oldest !== undefined) rememberedFlipAxis.delete(oldest)
   }
+}
+
+function matrixDeterminant(matrix: Matrix): number {
+  return matrix[0] * matrix[3] - matrix[1] * matrix[2]
+}
+
+function defaultFlipAxis(matrix: Matrix): 'h' | 'v' | undefined {
+  if (!(matrixDeterminant(matrix) < 0)) return undefined
+  const state = decomposeLayerMatrix(matrix)
+  return state.flipH ? 'h' : state.flipV ? 'v' : undefined
+}
+
+/** Keep the remembered flip axis continuous across rotation and clear it once
+ * a node stops being reflected, or replace it when a new reflection lands. */
+export function syncRememberedFlipAxis(nodeId: string, before: Matrix | undefined, after: Matrix | undefined): void {
+  if (!after) {
+    rememberNodeFlipAxis(nodeId, null)
+    return
+  }
+  if (!(matrixDeterminant(after) < 0)) {
+    rememberNodeFlipAxis(nodeId, null)
+    return
+  }
+  if (!before) {
+    rememberNodeFlipAxis(nodeId, defaultFlipAxis(after) ?? null)
+    return
+  }
+  if (!(matrixDeterminant(before) < 0)) {
+    rememberNodeFlipAxis(nodeId, defaultFlipAxis(after) ?? null)
+    return
+  }
+  if (!rememberedFlipAxis.has(nodeId)) {
+    rememberNodeFlipAxis(nodeId, defaultFlipAxis(before) ?? defaultFlipAxis(after) ?? null)
+  }
+}
+
+/** Synchronize the flip-axis cache for every document snapshot transition
+ * (commands, canvas rotations, previews, undo/redo, load). `ids` may be the
+ * witnessed changed-node set; otherwise both node tables are compared. */
+export function syncRememberedFlipAxes(
+  before: DesignDocument,
+  after: DesignDocument,
+  ids?: Iterable<string>,
+): void {
+  if (before === after) return
+  if (before.id !== after.id) {
+    rememberedFlipAxis.clear()
+    return
+  }
+  if (ids) {
+    for (const id of ids) syncRememberedFlipAxis(id, before.nodes[id]?.transform, after.nodes[id]?.transform)
+    return
+  }
+  const seen = new Set<string>(Object.keys(before.nodes))
+  for (const id of Object.keys(after.nodes)) seen.add(id)
+  for (const id of seen) syncRememberedFlipAxis(id, before.nodes[id]?.transform, after.nodes[id]?.transform)
 }
 
 export function preferredNodeFlipAxis(nodeId: string | undefined, matrix: Matrix): 'h' | 'v' | undefined {

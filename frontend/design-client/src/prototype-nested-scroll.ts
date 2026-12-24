@@ -8,7 +8,7 @@ type Range = { offset: Point; max: Point; horizontal: boolean; vertical: boolean
 
 /** A preview-only projection of the kernel's solved layout. Scroll affects
  * both the displayed document and its hit regions, never the authored file. */
-export function nestedPrototypeView(doc: DesignDocument, root: string, offsets: Offsets, enabled: boolean) {
+export function nestedPrototypeView(doc: DesignDocument, root: string, offsets: Offsets, enabled: boolean, includeRoot = false) {
   let nodes = doc.nodes
   const ranges = new Map<string, Range>()
   function visit(id: string) {
@@ -55,7 +55,10 @@ export function nestedPrototypeView(doc: DesignDocument, root: string, offsets: 
     }
     frame.children.forEach(visit)
   }
-  if (enabled) doc.nodes[root]?.children.forEach(visit)
+  if (enabled) {
+    if (includeRoot) visit(root)
+    else doc.nodes[root]?.children.forEach(visit)
+  }
   return { doc: nodes === doc.nodes ? doc : { ...doc, nodes }, root, ranges }
 }
 
@@ -73,7 +76,7 @@ export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[]
   for (let index = entries.length - 1; index >= 0; index--) {
     const entry = entries[index], range = view.ranges.get(entry.id)
     if (!range || parentChain && !parentChain.includes(entry.id) || !inside(entry)) continue
-    const ancestors = entry.ancestors.slice(entry.ancestors.indexOf(view.root) + 1)
+    const ancestors = entry.id === view.root ? [] : entry.ancestors.slice(entry.ancestors.indexOf(view.root) + 1)
     if (ancestors.some(id => view.doc.nodes[id].clip && !inside(table.get(id)!))) continue
     parentChain = ancestors
     const inv = inverse(entry.matrix)

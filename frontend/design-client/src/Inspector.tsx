@@ -296,10 +296,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     () => (n ? nodeRelaunchActions(s.doc, n.id) : pageRelaunchActions(s.doc, s.page)),
     [s.doc, n, s.page],
   )
-  const selectedNodes = useMemo(
-    () => (ids.length > 1 ? ids.map((id) => s.doc.nodes[id]).filter(Boolean) : []),
-    [ids, s.doc.nodes],
-  )
+  const selectedNodes = useMemo(() => {
+    if (ids.length <= 1) return []
+    const top = new Set(editor.topSelection(true))
+    const scoped = ids.filter((id) => top.has(id))
+    return (scoped.length ? scoped : ids).map((id) => s.doc.nodes[id]).filter(Boolean)
+  }, [ids, s.doc.nodes, s.doc, s.selection, editor])
   if (s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
   if (sketchStyles && s.tool === 'graphic') return <GraphicTemplatePanel editor={editor} />
   if (s.tool === 'scale' && uiMode === 'sketch') return <ScaleInspector key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />

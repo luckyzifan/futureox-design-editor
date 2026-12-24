@@ -126,6 +126,7 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
       separateStyles: true,
       splitOpacity: sketch && !sketchSelectionColorsCombineOpacity,
       splitVariableOpacity: sketch,
+      visibleOnly: !sketch,
     })
     // Both Figma and Sketch show the section for a container with descendant
     // colors, multiple layers, or a single rich-text layer with run colors.

@@ -13,6 +13,7 @@ import {
 } from './export-metadata'
 import { layerExportEncoder, layerExportNamingSetting } from './layer-export-choices'
 import { conflictingAssetPaths } from './export-names'
+import { uniqueExportPath } from './export-names'
 import {
   needsCustomJpegTranscode,
   needsCustomPngTranscode,
@@ -64,6 +65,7 @@ export async function buildMultiSelectionExportFiles(
   const layerExportTarget = optionalExport('layerExportTarget') as typeof import('./export').layerExportTarget | undefined
   const rasterExportBounds = optionalExport('rasterExportBounds') as typeof import('./export').rasterExportBounds | undefined
   const rows: Row[] = []
+  const names = new Set<string>()
   for (const nodeId of nodeIds) {
     const node = doc.nodes[nodeId]
     if (!node) throw new Error('图层不存在')
@@ -87,7 +89,7 @@ export async function buildMultiSelectionExportFiles(
       if (!Number.isFinite(pixels) || pixels < 0) throw new Error('导出尺寸无效')
       const affixMode = readSketchExportAffixMode(doc, node, index)
       const naming = layerExportNamingSetting(setting, size, options.figmaMode, encoded, affixMode)
-      const exportName = formatLayerExportPath(node.name, naming, affixMode, encoded === 'svg' && rowOpts.svgCompression === 'gzip' ? 'svgz' : undefined)
+      const exportName = uniqueExportPath(formatLayerExportPath(node.name, naming, affixMode, encoded === 'svg' && rowOpts.svgCompression === 'gzip' ? 'svgz' : undefined), names)
       rows.push({ nodeId, name: node.name, setting, index, encoded, target, size, scale, pixels, isVector, exportName })
     }
   }
