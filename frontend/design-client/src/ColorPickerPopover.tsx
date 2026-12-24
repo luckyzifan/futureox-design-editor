@@ -28,6 +28,7 @@ import { executeDesignSystemOperation } from './automation/design-system'
 import { variableVisibleForBinding } from './variable-editing'
 import { VariablePicker } from './VariablePicker'
 import { AppSelect } from './AppSelect'
+import { useBodyOverlayPresence } from './workspace-body-state'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
 import { applyGradientStops, flipGradientStops } from './gradient-paint-editing'
@@ -888,6 +889,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
 }) {
   const { tr, locale } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
+  useBodyOverlayPresence('colorPopoverOpen')
   const liveSolidFill = preview && kind === 'solid'
   const liveColor = liveSolidFill || liveGradient
   const editor = useContext(PendingEditContext)

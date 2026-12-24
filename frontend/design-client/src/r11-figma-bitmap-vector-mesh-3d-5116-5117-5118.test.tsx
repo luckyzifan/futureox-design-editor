@@ -260,7 +260,7 @@ describe('#5116 Bitmap Edit Overlay & Text on Path', () => {
     const modalCss = readFileSyncSync(new URL('./modal-system.css', import.meta.url), 'utf8')
     expect(stylesCss).toMatch(/\.bitmap-edit-overlay\{[^}]*z-index:1700/)
     expect(modalCss).toContain('.editor-shell .canvas-workspace:has(.bitmap-edit-overlay)')
-    expect(modalCss).toContain('body:has(.bitmap-edit-overlay) .property-color-popover:not([inert])')
+    expect(modalCss).toContain('body[data-bitmap-edit-open="true"] .property-color-popover:not([inert])')
   })
 
   test('5116.2: pressing Escape while nested color picker inside BitmapEditOverlay is open closes ONLY the nested picker', async () => {

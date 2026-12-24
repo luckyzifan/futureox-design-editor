@@ -28,6 +28,7 @@ import { requestOpenDesignAssistant, requestSelectionAi, selectionAiLabel, selec
 import { selectedDesignAiImage } from './design-ai/import-layers'
 import { sketchSelectivePasteCommandIds } from './sketch-selective-paste'
 import { bodyPortalScale } from './menu-placement-scale'
+import { useBodyOverlayPresence } from './workspace-body-state'
 import type { CanvasLayerCandidate } from './canvas-layer-candidates'
 
 export type { CanvasLayerCandidate } from './canvas-layer-candidates'
@@ -167,6 +168,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   candidates = [], layerPickerOnly = false, vectorTarget, onLayerPreview, onClose, onEditText, onToggleUi, interfaceVisible = true,
   onCollapseLayers, onExpandAllLayers, onCollapseOtherLayers }: CanvasContextMenuProps) {
   const { locale, uiMode } = useInterfacePreferences(), text = canvasText[locale]
+  useBodyOverlayPresence('canvasContextMenuOpen')
   const previousUiMode = useRef(uiMode)
   useEffect(() => {
     if (previousUiMode.current === uiMode) return
