@@ -47,7 +47,8 @@ fn forty_modes_round_trip_and_41_modes_fail_closed() {
         .as_ref()
         .unwrap()
         .collections
-        .get("wide")
+        .values()
+        .find(|collection| collection.name == "Wide")
         .unwrap();
     assert_eq!(collection.modes.len(), 40);
     assert_eq!(collection.modes.last().map(String::as_str), Some("M39"));
@@ -61,7 +62,7 @@ fn forty_modes_round_trip_and_41_modes_fail_closed() {
 
 #[test]
 fn prototype_scroll_offset_reset_video_and_hidden_from_publishing_round_trip() {
-    let mut doc: Document = serde_json::from_value(json!({
+    let doc: Document = serde_json::from_value(json!({
         "schemaVersion": 38,
         "id": "hidden-doc",
         "name": "Hidden",
@@ -127,10 +128,18 @@ fn prototype_scroll_offset_reset_video_and_hidden_from_publishing_round_trip() {
     let reopened = fig::import_fig_native(&bytes).unwrap();
     reopened.validate().unwrap();
     let system = reopened.design_system.as_ref().unwrap();
-    assert!(system.collections["private"].hidden_from_publishing);
-    assert!(system.variables["secret"].hidden_from_publishing);
-    assert!(system.styles["secret-style"].hidden_from_publishing);
-    let imported_action = &reopened.prototype.as_ref().unwrap().interactions["button-1"][0].actions[0];
+    assert!(system.collections.values().any(|collection| collection.name == "Private" && collection.hidden_from_publishing));
+    assert!(system.variables.values().any(|variable| variable.name == "Secret" && variable.hidden_from_publishing));
+    assert!(system.styles.values().any(|style| style.name == "Secret style" && style.hidden_from_publishing));
+    let interaction = reopened
+        .prototype
+        .as_ref()
+        .unwrap()
+        .interactions
+        .values()
+        .next()
+        .expect("prototype interaction");
+    let imported_action = &interaction[0].actions[0];
     assert_eq!(imported_action.kind, "scroll-to");
     assert_eq!(imported_action.scroll_offset.as_ref().unwrap().x, 12.5);
     assert_eq!(imported_action.scroll_offset.as_ref().unwrap().y, -4.0);
