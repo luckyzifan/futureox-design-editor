@@ -2101,8 +2101,27 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   const UI = {
-    getStringFromUser: function () {
-      throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompts are unavailable; use UI.getInputFromUser')
+    // Legacy synchronous prompt: the run suspends, the host shows its existing
+    // async prompt, and the replayed run returns the memoized answer
+    // synchronously — the same bounded replay bridge as UI.getInputFromUser;
+    // it never blocks the render thread or bypasses the sandbox (#5787).
+    getStringFromUser: function (msg, initialValue) {
+      __touchApi()
+      const fallback = initialValue === undefined || initialValue === null ? '' : String(initialValue)
+      let syncResult = null
+      try {
+        syncResult = host('promptInputSync', { message: String(msg ?? ''), options: { type: 'string', ...(fallback === '' ? {} : { initialValue: fallback }) } })
+      } catch (error) {
+        if (isPromptSuspendError(error)) throw error
+        throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompts are unavailable; use UI.getInputFromUser')
+      }
+      if (syncResult && syncResult.resolved) {
+        const outcome = syncResult.outcome
+        if (outcome && outcome.ok) return String(outcome.value ?? '')
+        if (outcome && outcome.code === 'user_cancelled') return fallback
+        throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompt failed (' + ((outcome && outcome.code) || 'prompt_failed') + '); use UI.getInputFromUser')
+      }
+      throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompts are unavailable after unflushed host work; use UI.getInputFromUser')
     },
     INPUT_TYPE: { string: 'string', selection: 'selection' },
     getTheme: function () { __touchApi(); return 'light' },
