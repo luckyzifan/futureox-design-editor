@@ -26,7 +26,7 @@ export function supportsEditPreview(doc: DesignDocument, pageId?: string): boole
   // Keep the paint-semantics gate; node count alone must not disable preview.
   return nodes.every(n => !n.visible || (
     !['linear-burn', 'linear-dodge'].includes(n.blend) &&
-    n.effects.every(e => !e.visible || (!e.gradientBlur && ['blur', 'shadow', 'inner-shadow', 'background-blur'].includes(e.kind))) &&
+    n.effects.every(e => !e.visible || (!e.gradientBlur && ['blur', 'gaussian-blur', 'shadow', 'inner-shadow', 'background-blur'].includes(e.kind))) &&
     [...n.fills, ...n.strokes.filter(s => s.visible).map(s => s.paint)].every(p => !p.visible || (
       ['solid', 'linear', 'radial', 'image'].includes(p.kind) &&
       !['linear-burn', 'linear-dodge'].includes(p.blend) &&

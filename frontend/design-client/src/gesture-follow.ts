@@ -212,6 +212,15 @@ export function cpuLeafTranslationPlan(
   if (!self || ![self.bounds.x, self.bounds.y, self.bounds.width, self.bounds.height].every(Number.isFinite) ||
       self.bounds.width <= 0 || self.bounds.height <= 0) return null
   let pad = 0
+  // Authored bounds exclude centered/outside strokes (a Sketch L path can
+  // paint well beyond its 10x10 geometry box). Capture and clear that paint
+  // too so the snapshot does not clip the stroke or leave shards behind.
+  for (const stroke of node.strokes) {
+    if (!stroke.visible) continue
+    const width = stroke.sideWeights ? Math.max(...stroke.sideWeights) : stroke.width
+    const extent = width * 2
+    if (extent > pad) pad = extent
+  }
   for (const effect of node.effects) {
     if (!effect.visible) continue
     pad = Math.max(pad, Math.abs(effect.radius) * 3 + Math.abs(effect.spread || 0) + Math.abs(effect.x || 0) + Math.abs(effect.y || 0))
@@ -399,11 +408,15 @@ export function mountGestureFollow(host: HTMLElement, options: {
   let holding = false
   let waiting: DesignDocument | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  // An overlay that draws no selection polygon (Sketch layer move) must not
+  // hide the live selection box and handles while it holds committed pixels:
+  // the authored document already owns the correct new geometry.
+  const revealSelectionOnHold = !options.drawSelection
   const layer: GestureFollowLayer = {
     leaf: options.leaf === true,
     get holding() { return holding },
     get waiting() { return waiting },
-    reconceal(host) { if (!destroyed) concealCanvasFeedback(host, options.ids, hidden) },
+    reconceal(host) { if (!destroyed && !(holding && revealSelectionOnHold)) concealCanvasFeedback(host, options.ids, hidden) },
     place(worldDelta, screen, degrees) {
       if (destroyed) return
       const started = import.meta.env.DEV ? performance.now() : 0
@@ -435,10 +448,12 @@ export function mountGestureFollow(host: HTMLElement, options: {
     holdForCommit() {
       holding = true
       hint.style.display = 'none'
+      if (revealSelectionOnHold) restoreCanvasFeedbackVisibility(hidden)
     },
     waitFor(document) {
       holding = true
       waiting = document
+      if (revealSelectionOnHold) restoreCanvasFeedbackVisibility(hidden)
       clearTimeout(timer)
       // Exact pixels replace this preview. If they never arrive, uncover the
       // canvas anyway so a commit cannot stay hidden behind the snapshot.
