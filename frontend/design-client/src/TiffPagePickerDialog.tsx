@@ -22,11 +22,14 @@ export function commitExtractedTiffPages(
   editor: Editor,
   fileName: string,
   extracted: readonly ExtractedTiffPage[],
-  options: { anchor: Point; importAs: TiffImportMode; pageId?: string },
+  options: { anchor: Point; importAs: TiffImportMode; pageId?: string; locale?: 'zh-CN' | 'en' },
 ): string[] {
   if (!extracted.length) return []
+  const en = options.locale === 'en'
+  if (editor.interactionActive) throw new Error(en ? 'Finish the current operation before importing images' : '请结束当前操作后导入图片')
   const stem = fileName.replace(/\.[^.]+$/, '') || 'TIFF'
   const pageId = options.pageId ?? editor.state.page
+  if (!editor.state.doc.pages.some(page => page.id === pageId)) throw new Error(en ? 'The target page no longer exists' : '目标页面已不存在')
   const createdIds: string[] = []
   const gap = 24
   const totalWidth = extracted.reduce((sum, p) => sum + p.width, 0) + Math.max(0, extracted.length - 1) * gap
@@ -34,7 +37,7 @@ export function commitExtractedTiffPages(
   let cursorX = options.anchor.x - totalWidth / 2
   const topY = options.anchor.y - maxHeight / 2
 
-  editor.change('导入多页 TIFF', draft => {
+  const result = editor.change('导入多页 TIFF', draft => {
     const page = draft.pages.find(p => p.id === pageId)
     if (!page) return
     for (const item of extracted) {
@@ -62,8 +65,10 @@ export function commitExtractedTiffPages(
       }
       cursorX += item.width + gap
     }
-  })
-  if (createdIds.length) editor.select(createdIds)
+  }, createdIds)
+  if (result.status === 'rejected') throw new Error(result.message)
+  if (result.status !== 'committed' || !createdIds.length) throw new Error(en ? 'Could not import TIFF pages' : '无法导入 TIFF 页面')
+  editor.select(createdIds)
   return createdIds
 }
 
@@ -122,7 +127,7 @@ export function TiffPagePickerDialog({
       }
       const created = commitExtractedTiffPages(editor, request.fileName, extracted, {
         anchor: request.anchor,
-        importAs,
+        importAs, locale,
       })
       if (created.length) {
         editor.notify(
