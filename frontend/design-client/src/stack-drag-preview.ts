@@ -67,6 +67,7 @@ export function stackDropPreview(editor: Editor, ids: readonly string[], point: 
   const local = apply(inverse(worldMatrix(doc, parent.id, parents)), point)
   const flow = flowChildren(doc, parent, moving)
   const boxes = new Map(flow.map(id => [id, localBox(doc.nodes[id])]))
+  const boxOf = (id: string) => boxes.get(id) ?? localBox(doc.nodes[id])
   let before: string | undefined
   let lineBoxes: LocalBox[] = []
   let slot = 0
@@ -74,8 +75,8 @@ export function stackDropPreview(editor: Editor, ids: readonly string[], point: 
     const cross = axis ? local.x : local.y
     const lines: string[][] = []
     const lineCross: number[] = []
-    const crossStart = (id: string) => axis ? boxes.get(id)!.x : boxes.get(id)!.y
-    const crossEnd = (id: string) => axis ? boxes.get(id)!.x + boxes.get(id)!.width : boxes.get(id)!.y + boxes.get(id)!.height
+    const crossStart = (id: string) => axis ? boxOf(id).x : boxOf(id).y
+    const crossEnd = (id: string) => axis ? boxOf(id).x + boxOf(id).width : boxOf(id).y + boxOf(id).height
     for (const id of flow) {
       const start = crossStart(id)
       let found = lines.findIndex((line, index) => Math.min(...line.map(crossEnd), crossEnd(id)) -
@@ -97,8 +98,8 @@ export function stackDropPreview(editor: Editor, ids: readonly string[], point: 
           return lines[nearest]
         })()
       : flow
-    lineBoxes = line.map(id => boxes.get(id)!)
-    const centers = line.map(id => axis ? boxes.get(id)!.cy : boxes.get(id)!.cx)
+    lineBoxes = line.map(id => boxOf(id))
+    const centers = line.map(id => axis ? boxOf(id).cy : boxOf(id).cx)
     slot = centers.filter(center => (axis ? local.y : local.x) >= center).length
     before = line[slot]
   }

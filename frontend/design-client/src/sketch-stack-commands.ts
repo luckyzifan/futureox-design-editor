@@ -262,9 +262,10 @@ function wrapStackArrowChildren(
     : (key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0)
   if (!crossKey) return undefined
   const boxes = new Map(visual.map(id => [id, wrapBox(doc.nodes[id])]))
-  const crossStart = (id: string) => horizontal ? boxes.get(id)!.y : boxes.get(id)!.x
-  const crossEnd = (id: string) => horizontal ? boxes.get(id)!.y + boxes.get(id)!.height : boxes.get(id)!.x + boxes.get(id)!.width
-  const mainCenter = (id: string) => horizontal ? boxes.get(id)!.cx : boxes.get(id)!.cy
+  const boxOf = (id: string) => boxes.get(id) ?? wrapBox(doc.nodes[id])
+  const crossStart = (id: string) => horizontal ? boxOf(id).y : boxOf(id).x
+  const crossEnd = (id: string) => horizontal ? boxOf(id).y + boxOf(id).height : boxOf(id).x + boxOf(id).width
+  const mainCenter = (id: string) => horizontal ? boxOf(id).cx : boxOf(id).cy
   const lines: string[][] = []
   const lineCross: number[] = []
   for (const id of visual) {
@@ -287,14 +288,16 @@ function wrapStackArrowChildren(
     for (const id of line) origin.set(id, { line: lineIndex, main: mainCenter(id) })
   })
   const moving = [...selected].filter(id => origin.has(id)).sort((a, b) => {
-    const A = origin.get(a)!, B = origin.get(b)!
+    const A = origin.get(a), B = origin.get(b)
+    if (!A || !B) return 0
     return crossKey > 0 ? B.line - A.line || B.main - A.main : A.line - B.line || A.main - B.main
   })
   if (!moving.length) return undefined
   const working = sorted.map(line => line.filter(id => !selected.has(id)))
   let changed = false
   for (const id of moving) {
-    const from = origin.get(id)!
+    const from = origin.get(id)
+    if (!from) continue
     const target = edge ? (crossKey > 0 ? working.length - 1 : 0) : from.line + crossKey
     if (target < 0 || target >= working.length || target === from.line && edge) continue
     if (!edge) {
@@ -343,7 +346,8 @@ export function sketchStackArrowPlan(editor: Editor, key: string, edge: boolean)
   for (const id of stacks) {
     const parent = doc.nodes[id]
     if (parent.instance || parent.instanceOrigin) continue
-    if (parent.layout!.mode === 'grid') {
+    if (!parent.layout) continue
+    if (parent.layout.mode === 'grid') {
       const children = gridArrowChildren(doc, parent, selected, key, edge)
       if (children && !children.every((child, at) => child === parent.children[at])) plans.set(id, children)
       continue
@@ -352,8 +356,8 @@ export function sketchStackArrowPlan(editor: Editor, key: string, edge: boolean)
       (doc.nodes[child].visible || sketchReservesSpace(doc, doc.nodes[child])))
     const slots = new Set(items)
     const visual = displayedLayerChildren(parent, items, true)
-    if (horizontal !== (parent.layout!.mode === 'horizontal')) {
-      const wrapped = parent.layout!.wrap ? wrapStackArrowChildren(doc, parent, visual, selected, key, edge) : undefined
+    if (horizontal !== (parent.layout.mode === 'horizontal')) {
+      const wrapped = parent.layout.wrap ? wrapStackArrowChildren(doc, parent, visual, selected, key, edge) : undefined
       if (wrapped) {
         const storage = displayedLayerChildren(parent, wrapped, true)
         if (!storage.every((child, i) => child === items[i])) {

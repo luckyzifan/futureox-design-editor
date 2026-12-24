@@ -1227,7 +1227,9 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       })
       const glassTintLayers = n.effects.filter(fx => fx.visible && fx.kind === 'glass' && fx.glass &&
         fx.glass.material !== 'clear' && !!fx.glass.tintColor).flatMap(fx => {
-        const color = safeColor(fx.glass!.tintColor!, n.id)
+        const glass = fx.glass, tint = glass?.tintColor
+        if (!glass || !tint) return []
+        const color = safeColor(tint, n.id)
         if (!color) return []
         const image = `linear-gradient(${color},${color})`
         return [{ css: image, scss: image, size: 'auto' as const, prefixed: undefined, prefixedScss: undefined, fade: undefined }]
