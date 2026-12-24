@@ -2314,9 +2314,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const sketchFill = handleSketchFillHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, write: (id, key, value) => write(id, key, value) })
       if (sketchFill.handled) return sketchFill.value
       if (op === 'setSketchStyleValue') return handleSketchStyleValueHostOp(body, { sketchCompatibility: options.sketchCompatibility === true, write: (id, key, value) => write(id, key, value) })
-      if (op === 'setSketchStyleFontFamily') return handleSketchStyleFontFamilyHostOp(body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, write: (id, key, value) => write(id, key, value) })
-      if (op === 'sketchTheme' || op === 'setSketchPageLayers') return handleSketchSessionOp(op, body, {
-        sketchCompatibility: options.sketchCompatibility === true, getTheme: options.getTheme, requireDesignWrite, currentDoc, stagedDocument: () => stagedView().document, syncQueued, compile, commands, previewDraftOps, currentPageId, markCommandsDirty })
+      if (op === 'setSketchStyleFontFamily') return handleSketchStyleFontFamilyHostOp(body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView(false).document, requireDesignWrite, write: (id, key, value) => write(id, key, value) })
+      if (op === 'sketchTheme' || op === 'setSketchPageLayers' || op === 'setSketchUnrotatedFramePosition') return handleSketchSessionOp(op, body, {
+        sketchCompatibility: options.sketchCompatibility === true, getTheme: options.getTheme, requireDesignWrite, currentDoc, stagedDocument: () => stagedView().document, syncQueued, compile, commands, previewDraftOps, currentPageId, markCommandsDirty, write })
       const sketchOverride = handleSketchOverrideHostOp(op, body, {
         sketchCompatibility: options.sketchCompatibility === true, stagedView, requireDesignWrite,
         queueSourceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchSourceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },

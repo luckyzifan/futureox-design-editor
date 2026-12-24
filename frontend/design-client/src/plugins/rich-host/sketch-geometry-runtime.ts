@@ -123,12 +123,14 @@ export const SKETCH_RECTANGLE_SOURCE = `  function Rectangle(x, y, width, height
       },
       set: function (_t, prop, value) {
         if (prop === 'x') {
+          if (host('setSketchUnrotatedFramePosition', { id: node.id, axis: 'x', value: Number(value) })) return true
           const origin = sketchFrameOrigin(node)
           const dx = Number(value) - origin.x
           if (dx !== 0) node.x = (Number(node.x) || 0) + dx
           return true
         }
         if (prop === 'y') {
+          if (host('setSketchUnrotatedFramePosition', { id: node.id, axis: 'y', value: Number(value) })) return true
           const origin = sketchFrameOrigin(node)
           const dy = Number(value) - origin.y
           if (dy !== 0) node.y = (Number(node.y) || 0) + dy
