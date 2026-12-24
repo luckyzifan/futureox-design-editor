@@ -916,6 +916,7 @@ impl Glyph {
             || self.ink_offset != Point::default()
     }
 }
+mod clusters;
 mod line;
 pub use line::TextLine;
 
@@ -2959,13 +2960,7 @@ impl Fonts {
                         && buffer.script() == Some(futureox_design_text::Script::LATIN)
                         && face.borrow_face().is_variable();
                     let shaped = self.shape_run(&face, seg_slice, features, buffer)?;
-                    let mut cluster_bounds: Vec<usize> = shaped
-                        .infos
-                        .iter()
-                        .map(|info| info.cluster as usize)
-                        .collect();
-                    cluster_bounds.sort_unstable();
-                    cluster_bounds.dedup();
+                    let mut cluster_bounds = None;
                     for (index, (glyph, p)) in
                         shaped.infos.iter().zip(&shaped.positions).enumerate()
                     {
@@ -2975,19 +2970,12 @@ impl Fonts {
                             .infos
                             .get(index + 1)
                             .is_none_or(|next| next.cluster != glyph.cluster);
-                        let hr_start = (glyph.cluster as usize).min(seg_slice.len());
-                        let hr_end = cluster_bounds
-                            .get(cluster_bounds.partition_point(|c| *c <= hr_start))
-                            .copied()
-                            .unwrap_or(seg_slice.len())
-                            .min(seg_slice.len());
-                        let hr_slice = &seg_slice[hr_start..hr_end];
-                        let is_tab_cluster = hr_slice == "\t";
-                        let is_invisible_ignorable = !is_tab_cluster
-                            && !hr_slice.is_empty()
-                            && hr_slice
-                                .chars()
-                                .all(|c| (c.is_control() && c != '\t') || is_default_ignorable(c));
+                        let (is_tab_cluster, is_invisible_ignorable) = clusters::special_cluster(
+                            seg_slice,
+                            &shaped.infos,
+                            glyph.cluster as usize,
+                            &mut cluster_bounds,
+                        );
                         let local_byte = match seg_map {
                             Some(map) => {
                                 map[(glyph.cluster as usize).min(map.len().saturating_sub(1))]
@@ -3701,14 +3689,14 @@ impl Fonts {
                 sketch_display_fallback,
                 para_level,
             )?;
-            // A fallback preview may be narrower while keeping the authored
-            // wrap decisions. Fit against the advances of the unscaled face.
-            let entries = futureox_design_text::wrap::coalesce_cluster_advances(
-                initial.iter().map(|g| (g.byte, g.wrap_advance)),
-                initial.len(),
-            );
             let mut ranges = Vec::new();
-            if let Some(maximum) = limit.filter(|_| !entries.is_empty()) {
+            if let Some(maximum) = limit.filter(|_| !initial.is_empty()) {
+                // Only wrapping needs logical-order advances. An unwrapped line
+                // can consume its shaped run directly, including mixed BiDi text.
+                let entries = futureox_design_text::wrap::coalesce_cluster_advances(
+                    initial.iter().map(|g| (g.byte, g.wrap_advance)),
+                    initial.len(),
+                );
                 let breaks: Vec<_> = unicode_linebreak::linebreaks(value)
                     .map(|(p, _)| paragraph.start + p)
                     .collect();
@@ -3721,10 +3709,7 @@ impl Fonts {
                 let insets = [list_indent, style.paragraph_indent.max(0.)];
                 let measure = |index: usize| {
                     let byte = entries[index].0;
-                    let hanging = text[byte..]
-                        .chars()
-                        .next()
-                        .is_some_and(|ch| matches!(ch, ' ' | '\t'));
+                    let hanging = matches!(text.as_bytes().get(byte), Some(b' ' | b'\t'));
                     (hanging, cluster_tracking(runs, utf16[byte], style))
                 };
                 let can_break =
@@ -3822,15 +3807,7 @@ impl Fonts {
                     //
                     // Boundary grid for the caret APIs: vertical lines carry
                     // the same next-cluster offsets as horizontal ones.
-                    let mut boundaries: Vec<usize> = shaped.iter().map(|g| g.cluster).collect();
-                    boundaries.push(utf16[range.end]);
-                    boundaries.sort_unstable();
-                    boundaries.dedup();
-                    for glyph in &mut shaped {
-                        glyph.cluster_end = boundaries[boundaries
-                            .partition_point(|p| *p <= glyph.cluster)
-                            .min(boundaries.len() - 1)];
-                    }
+                    clusters::assign_ends(&mut shaped, utf16[range.end]);
                     let wrapped = limit.is_some();
                     let column = shaped.iter().map(|g| g.size).fold(0f64, f64::max);
                     let base = if wrapped {
@@ -4393,45 +4370,21 @@ impl Fonts {
                 } else {
                     0.
                 };
-                let spaces = shaped
-                    .iter()
-                    .filter(|g| !is_hanging(g) && text[g.byte..].starts_with(' '))
-                    .count();
                 let mut space_extra = 0.;
                 let mut cjk_extra = 0.;
-                let mut cjk_gap_indices: BTreeSet<usize> = BTreeSet::new();
+                let mut cjk_gaps = Vec::new();
                 if justify_slack > 0. {
+                    let spaces = shaped
+                        .iter()
+                        .filter(|g| !is_hanging(g) && text.as_bytes().get(g.byte) == Some(&b' '))
+                        .count();
                     if spaces > 0 {
                         space_extra = justify_slack / spaces as f64;
                     } else {
-                        // Inter-character justification for CJK / ideographic scripts
-                        // when a wrapped line has no expandable word spaces.
-                        let mut visible_cluster_ends: Vec<(usize, bool)> = Vec::new();
-                        for (idx, g) in shaped.iter().enumerate() {
-                            if is_hanging(g) {
-                                continue;
-                            }
-                            let cjk = text[g.byte..]
-                                .chars()
-                                .next()
-                                .is_some_and(is_cjk_justifiable);
-                            if let Some(last) = visible_cluster_ends
-                                .last_mut()
-                                .filter(|(prev_idx, _)| shaped[*prev_idx].cluster == g.cluster)
-                            {
-                                last.0 = idx;
-                                last.1 |= cjk;
-                            } else {
-                                visible_cluster_ends.push((idx, cjk));
-                            }
-                        }
-                        for pair in visible_cluster_ends.windows(2) {
-                            if pair[0].1 || pair[1].1 {
-                                cjk_gap_indices.insert(pair[0].0);
-                            }
-                        }
-                        if !cjk_gap_indices.is_empty() {
-                            cjk_extra = justify_slack / cjk_gap_indices.len() as f64;
+                        cjk_gaps = clusters::justification_gaps(&shaped, text, trimmed_end);
+                        let count: u32 = cjk_gaps.iter().map(|word| word.count_ones()).sum();
+                        if count > 0 {
+                            cjk_extra = justify_slack / f64::from(count);
                         }
                     }
                 }
@@ -4464,14 +4417,8 @@ impl Fonts {
                 };
                 x -= leading_hanging_width;
                 let inline_start = x;
-                let mut boundaries: Vec<_> = shaped.iter().map(|g| g.cluster).collect();
-                boundaries.push(utf16[range.end]);
-                boundaries.sort_unstable();
-                boundaries.dedup();
+                clusters::assign_ends(&mut shaped, utf16[range.end]);
                 for (idx, glyph) in shaped.iter_mut().enumerate() {
-                    glyph.cluster_end = boundaries[boundaries
-                        .partition_point(|p| *p <= glyph.cluster)
-                        .min(boundaries.len() - 1)];
                     let hanging = is_hanging(glyph);
                     glyph.x += x;
                     glyph.y += baseline_y - cluster_baseline_offset(runs, glyph.cluster);
@@ -4480,7 +4427,9 @@ impl Fonts {
                     if space_extra > 0. && !hanging && text[glyph.byte..].starts_with(' ') {
                         glyph.advance += space_extra;
                         x += space_extra;
-                    } else if cjk_extra > 0. && cjk_gap_indices.contains(&idx) {
+                    } else if cjk_extra > 0.
+                        && futureox_design_text::wrap::break_bitset_contains(&cjk_gaps, idx)
+                    {
                         glyph.advance += cjk_extra;
                         x += cjk_extra;
                     }

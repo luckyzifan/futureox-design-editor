@@ -75,6 +75,7 @@ export function compositeDrawPlan(
     // overlapping phases must keep the same winner until a real replacement
     // arrives, rather than alternately exposing their antialiasing samples.
     .sort((a, b) => a.layer - b.layer || a.tile.zoom - b.tile.zoom || a.tile.serial - b.tile.serial)
+  let orderedClips = true
   for (let i = ordered.length - 1; i >= 0; i--) {
     const item = ordered[i],
       p = compositePlacement(item, view),
@@ -91,8 +92,15 @@ export function compositeDrawPlan(
       bottom: Math.min(height, p.top + p.height - sy * g, clip ? clip.top + clip.height : Infinity),
     }
     if (box.left >= box.right || box.top >= box.bottom) continue
+    // Degenerate source dimensions can yield NaN. Preserve the reference
+    // subtraction for the rest of that plan, including derived fragments.
+    if (!(box.left < box.right && box.top < box.bottom)) orderedClips = false
     let fragments = [box]
     for (const occluder of covered) {
+      // Every fragment stays inside the original clip. Disjoint clips need
+      // no per-fragment subtraction, including when the tile was split.
+      if (orderedClips && (occluder.right <= box.left || box.right <= occluder.left ||
+          occluder.bottom <= box.top || box.bottom <= occluder.top)) continue
       fragments = subtract(fragments, occluder)
       if (!fragments.length) break
     }

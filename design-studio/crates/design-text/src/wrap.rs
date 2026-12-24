@@ -75,16 +75,18 @@ pub fn break_bitset_contains(bits: &[u64], index: usize) -> bool {
         .is_some_and(|&word| (word >> (index & 63)) & 1 != 0)
 }
 
-pub fn greedy_wrap_ranges(
+/// Shared scanner for range construction and allocation-free Balance probes.
+/// The latter can stop early without materializing a potentially long tail.
+#[inline]
+fn scan_lines(
     entries: &[(usize, f64)],
-    paragraph: std::ops::Range<usize>,
     maximum: f64,
     [list_indent, first_indent]: [f64; 2],
     overflow_unbroken: bool,
     measure: impl Fn(usize) -> (bool, f64),
     can_break: impl Fn(usize) -> bool,
-) -> Vec<std::ops::Range<usize>> {
-    let mut ranges = Vec::new();
+    mut emit: impl FnMut(usize, usize) -> bool,
+) {
     let mut begin = 0;
     while begin < entries.len() {
         let mut end = begin;
@@ -126,15 +128,41 @@ pub fn greedy_wrap_ranges(
                 }
             }
         }
-        let from = if begin == 0 {
-            paragraph.start
-        } else {
-            entries[begin].0
-        };
-        let to = entries.get(end).map_or(paragraph.end, |entry| entry.0);
-        ranges.push(from..to);
+        if !emit(begin, end) {
+            return;
+        }
         begin = end;
     }
+}
+
+pub fn greedy_wrap_ranges(
+    entries: &[(usize, f64)],
+    paragraph: std::ops::Range<usize>,
+    maximum: f64,
+    insets: [f64; 2],
+    overflow_unbroken: bool,
+    measure: impl Fn(usize) -> (bool, f64),
+    can_break: impl Fn(usize) -> bool,
+) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    scan_lines(
+        entries,
+        maximum,
+        insets,
+        overflow_unbroken,
+        measure,
+        can_break,
+        |begin, end| {
+            let from = if begin == 0 {
+                paragraph.start
+            } else {
+                entries[begin].0
+            };
+            let to = entries.get(end).map_or(paragraph.end, |entry| entry.0);
+            ranges.push(from..to);
+            true
+        },
+    );
     ranges
 }
 
@@ -144,52 +172,25 @@ pub fn greedy_wrap_ranges(
 pub fn greedy_wrap_line_count(
     entries: &[(usize, f64)],
     maximum: f64,
-    [list_indent, first_indent]: [f64; 2],
+    insets: [f64; 2],
     overflow_unbroken: bool,
     stop_above: usize,
     measure: impl Fn(usize) -> (bool, f64),
     can_break: impl Fn(usize) -> bool,
 ) -> usize {
-    let mut lines = 0usize;
-    let mut begin = 0;
-    while begin < entries.len() {
-        let mut end = begin;
-        let mut advance = 0.;
-        let mut legal = None;
-        let line_first_indent = if begin == 0 { first_indent } else { 0. };
-        while end < entries.len() {
-            let (hanging, tracking) = measure(end);
-            if end > begin
-                && !hanging
-                && advance + entries[end].1 - tracking + list_indent + line_first_indent > maximum
-            {
-                break;
-            }
-            advance += entries[end].1;
-            end += 1;
-            if can_break(end) {
-                legal = Some(end);
-            }
-        }
-        if end < entries.len() {
-            let fitting = legal.filter(|index| *index > begin);
-            if let Some(index) = fitting {
-                end = index;
-            } else if overflow_unbroken {
-                while end < entries.len() {
-                    end += 1;
-                    if end == entries.len() || can_break(end) {
-                        break;
-                    }
-                }
-            }
-        }
-        lines += 1;
-        if lines > stop_above {
-            return lines;
-        }
-        begin = end;
-    }
+    let mut lines = 0;
+    scan_lines(
+        entries,
+        maximum,
+        insets,
+        overflow_unbroken,
+        measure,
+        can_break,
+        |_, _| {
+            lines += 1;
+            lines <= stop_above
+        },
+    );
     lines
 }
 
@@ -378,34 +379,31 @@ pub fn knuth_plass_wrap_ranges(
         }
     }
     let m = legal_breaks.len();
-    // Precompute effective occupied width of `begin..end` (stripping trailing
-    // hanging whitespace and trailing tracking on the last non-hanging cluster).
-    let line_width = |begin: usize, end: usize| -> f64 {
-        let mut vis_end = end;
-        while vis_end > begin && measurements[vis_end - 1].0 {
-            vis_end -= 1;
-        }
-        if vis_end == begin {
-            return 0.0;
-        }
-        let raw = prefix[vis_end] - prefix[begin];
-        let tracking = measurements[vis_end - 1].1;
-        let indent = list_indent + if begin == 0 { first_indent } else { 0.0 };
-        raw - tracking + indent
-    };
-
     let mut cost = vec![f64::INFINITY; m];
     let mut prev = vec![usize::MAX; m];
     cost[0] = 0.0;
 
+    // For each legal end, only the last non-hanging cluster contributes
+    // trailing tracking. Each cluster is examined at most once across all
+    // ends, even when many feasible starts share a long whitespace suffix.
+    let mut visible_end = 0;
     for j in 1..m {
         let end = legal_breaks[j];
+        if let Some(last) = (legal_breaks[j - 1]..end).rfind(|&i| !measurements[i].0) {
+            visible_end = last + 1;
+        }
         let is_last = end == n;
         let mut best_cost = f64::INFINITY;
         let mut best_prev = usize::MAX;
         for i in (0..j).rev() {
             let begin = legal_breaks[i];
-            let width = line_width(begin, end);
+            let width = if visible_end <= begin {
+                0.0
+            } else {
+                let raw = prefix[visible_end] - prefix[begin];
+                let indent = list_indent + if begin == 0 { first_indent } else { 0.0 };
+                raw - measurements[visible_end - 1].1 + indent
+            };
             if width > maximum {
                 // Prefix advances are non-negative, so earlier starts only widen.
                 if i + 1 == j {
@@ -637,6 +635,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn repeated_hanging_breaks_reuse_the_last_visible_cluster() {
+        let entries: Vec<_> = (0..136).map(|i| (i, 1.)).collect();
+        let breaks = |i| matches!(i, 4 | 65 | 132 | 136);
+        let measure = |i| ((4..132).contains(&i), 0.25);
+        let lines = knuth_plass_wrap_ranges(&entries, 0..136, 5., [0., 1.], true, measure, breaks);
+        // The last visible advance includes the first-line indent and omits
+        // trailing tracking. All 128 spaces still belong to the first line.
+        assert_eq!(lines, vec![0..132, 132..136]);
     }
 
     #[test]

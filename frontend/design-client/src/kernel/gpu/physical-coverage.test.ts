@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { tilesCoverBounds, rectsCoverBounds } from '../tile-cache'
-import { physicalCoverage, physicalPixelCoverage } from './physical-coverage'
+import { physicalCoverage, physicalCoverageGaps, physicalPixelCoverage } from './physical-coverage'
 test('a one-pixel hole cannot pass the full physical coverage gate',()=>{
   const rows=[{x:0,y:0,width:511,height:1024,native:true},{x:512,y:0,width:512,height:1024,native:true}]
   expect(physicalCoverage(rows,1024,1024)).toEqual({pixelCoverageComplete:false,nativeCoverageComplete:false})
@@ -54,5 +54,49 @@ test('native and mixed rectangle sweeps match independent tile coverage on clipp
       pixelCoverageComplete: tilesCoverBounds(owners, bounds),
       nativeCoverageComplete: tilesCoverBounds(owners.filter(row => row.native), bounds),
     })
+  }
+})
+
+test('gap sweep preserves strip order and exact ownership across clipped and blended rows', () => {
+  const rows = [
+    { x: 3, y: 4, width: 6, height: 2 },
+    { x: -1, y: -1, width: 6, height: 3 },
+    { x: 5, y: 2, width: 4, height: 2, blend: true },
+    { x: 3, y: 1, width: 2, height: 3 },
+    { x: 5, y: 1, width: 2, height: 2 },
+  ]
+  const original = structuredClone(rows)
+  expect(physicalCoverageGaps(rows, 8, 6)).toEqual([
+    { x: 0, y: 2, width: 3, height: 4 },
+    { x: 5, y: 0, width: 2, height: 1 },
+    { x: 5, y: 3, width: 2, height: 1 },
+    { x: 7, y: 0, width: 1, height: 4 },
+  ])
+  expect(rows).toEqual(original)
+})
+
+test('all missing pixels and only missing pixels belong to exactly one gap', () => {
+  let seed = 437
+  const random = (max: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed % max
+  }
+  for (let sample = 0; sample < 150; sample++) {
+    const rows = Array.from({ length: random(30) }, () => ({
+      x: random(21) - 5, y: random(18) - 4, width: random(12), height: random(9), blend: random(5) === 1,
+    }))
+    const gaps = physicalCoverageGaps(rows, 13, 10)
+    const remaining = new Uint8Array(130).fill(1)
+    for (const row of rows) {
+      if (row.blend) continue
+      for (let y = Math.max(0, row.y); y < Math.min(10, row.y + row.height); y++)
+        for (let x = Math.max(0, row.x); x < Math.min(13, row.x + row.width); x++) remaining[y * 13 + x] = 0
+    }
+    const seen = new Uint8Array(130)
+    for (const gap of gaps) {
+      for (let y = gap.y; y < gap.y + gap.height; y++)
+        for (let x = gap.x; x < gap.x + gap.width; x++) seen[y * 13 + x]++
+    }
+    expect(seen).toEqual(remaining)
   }
 })

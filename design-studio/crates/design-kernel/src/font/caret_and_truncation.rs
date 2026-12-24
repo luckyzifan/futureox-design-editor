@@ -418,15 +418,7 @@ impl Fonts {
             sketch_display_fallback,
             para_level,
         )?;
-        let mut boundaries: Vec<usize> = shaped.iter().map(|glyph| glyph.cluster).collect();
-        boundaries.push(utf16[paragraph_end]);
-        boundaries.sort_unstable();
-        boundaries.dedup();
-        for glyph in &mut shaped {
-            glyph.cluster_end = boundaries[boundaries
-                .partition_point(|point| *point <= glyph.cluster)
-                .min(boundaries.len() - 1)];
-        }
+        clusters::assign_ends(&mut shaped, utf16[paragraph_end]);
         let available_box = box_width.map(|w| (w - list_indent).max(0.));
         let budget = match box_width {
             Some(width) if !paragraph_rtl && line_align == "start" => (width - origin).max(0.),
