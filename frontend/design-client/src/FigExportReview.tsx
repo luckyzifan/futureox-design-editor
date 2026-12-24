@@ -27,7 +27,7 @@ const warnings = {
   'text-paragraph-list-not-expressible-in-fig': ['段落的列表格式无法保留。', 'Paragraph list formatting cannot be preserved.'],
   'compound-nonzero-exported-as-union-in-fig': ['部分非零环绕复合轮廓将按合并布尔导出到 FIG，在第三方工具中重叠填充可能略有差异。', 'Compound nonzero vector contours will export as union booleans in FIG, which may alter overlapping fills in other tools.'],
   'compound-evenodd-exported-as-xor-in-fig': ['部分奇偶环绕复合轮廓将按异或布尔导出到 FIG，在第三方工具中重叠填充可能略有差异。', 'Compound even-odd vector contours will export as exclude (XOR) booleans in FIG, which may alter overlapping fills in other tools.'],
-  'sketch-instance-tint-omitted-in-fig': ['部分不继承母版背景的 Sketch 实例色罩填充无法在 FIG 中同时保留，导出时将被省略。', 'Sketch instance tint fills on instances that omit their master background cannot be represented in FIG and will be omitted.'],
+  'sketch-instance-tint-omitted-in-fig': ['部分 Sketch 实例色罩无法转换为 FIG 可编辑的子图层填充覆盖，导出后其颜色可能不同。', 'Some Sketch instance tints cannot be converted to editable FIG child-fill overrides; their colors may differ after export.'],
   'group-clip-not-expressible-in-fig': ['兼容副本/FIG 无法表达组的裁剪，导出后该组的子图层裁剪可能变化。', 'The compatibility copy/FIG cannot express group clipping; child layers in the group may be clipped differently after export.'],
   'discarded-text-path': ['兼容副本会将路径文字降级为普通文字位置。', 'The copy will downgrade path text to a plain text position.'],
   'discarded-vector-brush': ['兼容副本将移除可编辑矢量笔刷。', 'The copy will omit editable vector brushes.'],
