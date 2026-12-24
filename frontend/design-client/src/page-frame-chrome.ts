@@ -136,7 +136,7 @@ export type FrameChrome = {
   bold?: true
 }
 
-export function frameTitleRenameLabel(node: DesignNode | undefined, locale: UiMode extends never ? never : 'zh-CN' | 'en'): string {
+export function frameTitleRenameLabel(node: DesignNode | undefined, locale: 'zh-CN' | 'en'): string {
   const kind = node?.kind === 'section' ? 'section' : node?.graphic ? 'graphic' : node?.component || node?.componentSet ? 'component' : 'frame'
   const labels = {
     frame: { 'zh-CN': '重命名画板', en: 'Rename frame' },
@@ -156,7 +156,7 @@ export function frameChromeLabel(node: DesignNode, selected: boolean, uiMode?: U
     return {
       offset: { x: 6, y: -6 },
       color: selected ? (uiMode === 'sketch' ? SKETCH_SELECTION : SELECTION_BLUE) : sectionLabelColor(chip),
-      kind: 'section-title', chip,
+      kind: 'section-title', chip, ...(uiMode === 'sketch' ? { bold: true as const } : {}),
     }
   }
   const component = !!(node.component || node.componentSet || node.instance)

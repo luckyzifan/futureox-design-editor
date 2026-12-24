@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { prepareDocumentForEditing } from './kernel/picking'
-import { blank, node, uid, validateDocument } from './model'
+import { blank, node, uid, validateDocument, MAX_SHAPE_POINTS } from './model'
 import { primitivePoints } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { breakOpenPageMaskChain, createShapeSeed, creationGhostNode, creationGhostWorldTransform, creationPointCount, creationPreviewPoints, creationToolStaysArmed, creationVisiblePaint, hasOpenSiblingMaskChain, resolveShapeCreation, retainHeldCreation, translateCreationAnchor, type ShapeCreationKind } from './shape-creation'
@@ -238,7 +238,9 @@ test('polygon creation defaults to three vertices and arrow changes are bounded'
   expect(creationPointCount(3, -1)).toBe(3)
   expect(creationPointCount(3, 1)).toBe(4)
   expect(creationPointCount(60, 1)).toBe(61)
-  expect(creationPointCount(128, 1)).toBe(128)
+  expect(creationPointCount(128, 1)).toBe(Math.min(129, MAX_SHAPE_POINTS))
+  expect(creationPointCount(MAX_SHAPE_POINTS, 1)).toBe(MAX_SHAPE_POINTS)
+  expect(creationPointCount(MAX_SHAPE_POINTS, -1)).toBe(MAX_SHAPE_POINTS - 1)
   expect(creationPointCount(128, -1)).toBe(127)
 })
 

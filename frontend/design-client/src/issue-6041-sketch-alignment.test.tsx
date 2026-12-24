@@ -379,8 +379,11 @@ describe('#6041 Text Style defaults, thumbnail, menus, updates, replacement, and
     await act(async () => { host!.querySelector<HTMLButtonElement>('button')!.click() })
     const dialog = document.body.querySelector<HTMLElement>('[data-testid="sketch-library-replacement-dialog"]')!
     expect(dialog).not.toBeNull()
-    const targetSelect = [...dialog.querySelectorAll<HTMLSelectElement>('select')].find(select => select.getAttribute('aria-label') === 'Replacement Library')!
-    expect([...targetSelect.options].some(option => option.textContent?.includes('Second Kit'))).toBe(true)
+    const targetSelect = dialog.querySelector<HTMLButtonElement>('button[aria-label="Replacement Library"]')!
+    expect(targetSelect).not.toBeNull()
+    await act(async () => targetSelect.click())
+    const options = document.querySelectorAll<HTMLElement>('[role="listbox"][aria-label="Replacement Library"] [role="option"]')
+    expect([...options].some(option => option.textContent?.includes('Second Kit'))).toBe(true)
   })
 
   test('single-library file fallback honors resource type and selection scope without replacing unrelated resources', async () => {

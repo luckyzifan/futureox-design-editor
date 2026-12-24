@@ -708,7 +708,6 @@ export function ComponentPanel({
   const sketch = uiMode === 'sketch'
   const locked = isEffectivelyLocked(d, n.id, parents)
   const instanceLocked = locked || (!!target && isEffectivelyLocked(d, target.id, parents))
-  const [htmlStatus, setHtmlStatus] = useState('')
   const [propertyName, setPropertyName] = useState(''),
     [axisName, setAxisName] = useState(''),
     [setPropName, setSetPropName] = useState(''),
@@ -1714,45 +1713,6 @@ export function ComponentPanel({
           </div>
         </>
       })()}
-      {!sketch && (n.component || n.componentSet || target?.instance) && (
-        <div className="component-actions component-html-handoff" style={{ marginTop: 6 }}>
-          <button
-            type="button"
-            onClick={() => void (async () => {
-              const exportTargetId = n.component || n.componentSet ? n.id : target!.id
-              try {
-                const { copyDesignHtml } = await import('./html-handoff')
-                await copyDesignHtml(d, { pageId: editor.state.page, nodeIds: [exportTargetId] })
-                setHtmlStatus(locale === 'en' ? 'Copied component HTML + CSS' : '已复制组件 HTML + CSS')
-              } catch (error) {
-                setHtmlStatus(error instanceof Error ? error.message : String(error))
-              }
-            })()}
-          >
-            {locale === 'en' ? 'Copy as HTML' : '复制为 HTML'}
-          </button>
-          <button
-            type="button"
-            onClick={() => void (async () => {
-              const exportTarget = n.component || n.componentSet ? n : target!
-              try {
-                const { exportDesignHtmlZip } = await import('./html-handoff')
-                const out = await exportDesignHtmlZip(d, exportTarget.name || 'component', { pageId: editor.state.page, nodeIds: [exportTarget.id] })
-                setHtmlStatus(
-                  out.status === 'cancelled'
-                    ? (locale === 'en' ? 'Export cancelled' : '已取消导出')
-                    : (locale === 'en' ? `Exported ${out.displayName ?? 'component-html.zip'}` : `已导出 ${out.displayName ?? 'component-html.zip'}`),
-                )
-              } catch (error) {
-                setHtmlStatus(error instanceof Error ? error.message : String(error))
-              }
-            })()}
-          >
-            {locale === 'en' ? 'Export HTML' : '导出 HTML 包'}
-          </button>
-        </div>
-      )}
-      {!sketch && htmlStatus && <p className="muted" role="status">{htmlStatus}</p>}
     </section>
   )
 }

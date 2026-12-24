@@ -1263,12 +1263,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 </button>
                 <button type="button" aria-label={tr("逆时针旋转 90°")} title={tr("逆时针旋转 90°")}
                   disabled={s.busy || editor.interactionActive || layerLocked}
-                  onClick={() => void dispatchEditorCommand(editor, 'rotate-90-left')}><RotateCcw size={15} />
+                  onClick={() => void dispatchEditorCommand(editor, 'rotate-90-left')}><RotateCcw size={16} />
                   {figmaPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr("逆时针旋转 90°")}</span>}
                 </button>
-                <button type="button" aria-label={tr("逆时针旋转 90°")} title={tr("逆时针旋转 90°")}
-                  disabled={s.busy || editor.interactionActive || layerLocked}
-                  onClick={() => void dispatchEditorCommand(editor, 'rotate-90-left')}><RotateCcw size={16} /></button>
                 <FlipControls editor={editor} />
                 <RotationOriginButton editor={editor} ariaLabel={tr("切换自定义旋转中心")} title={tr("切换自定义旋转中心")}
                   disabled={s.busy || editor.interactionActive || layerLocked}
