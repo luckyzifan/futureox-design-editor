@@ -122,7 +122,15 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
   globalThis.NSMakePoint = function (x, y) { return { x: Number(x), y: Number(y) } }
   globalThis.NSHomeDirectory = function () { return '/futureox-home' }
   globalThis.NSClassFromString = function () { return null }
-  globalThis.Mocha = { sharedRuntime: function () { return { loadFrameworkWithName_inDirectory: function () { return true } } } }
+  globalThis.Mocha = { sharedRuntime: function () { return {
+    // Native framework loading would execute a platform-specific Mach-O dylib
+    // from the plugin package. This host never runs native binaries, so the
+    // entry fails closed with a structured diagnosis instead of pretending the
+    // framework loaded (#5785).
+    loadFrameworkWithName_inDirectory: function (name) {
+      throw new Error('unsupported_api: Native framework loading is not supported in this isolated Sketch plugin host; Mocha.sharedRuntime().loadFrameworkWithName_inDirectory("' + String(name == null ? '' : name) + '") was not loaded and its macOS Mach-O binary is never executed here. Reimplement the needed behavior as a restricted local JavaScript adaptation')
+    },
+  } } }
   let __sketchShouldKeepAround = false
   const __sketchCOScript = {
     setShouldKeepAround: function (value) {
@@ -2828,6 +2836,8 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       identifier: function () { return __sketchMeta.id },
       name: function () { return __sketchMeta.name },
       version: function () { return __sketchMeta.version },
+      // Virtual bundle-root URL metadata only; nothing is loaded from it (#5785).
+      url: function () { return __makeSketchResourceUrl('Contents') },
       urlForResourceNamed: function (name) { return __sketchResourceUrl(name) },
       alertIcon: function () { return null },
     },
