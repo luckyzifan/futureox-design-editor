@@ -208,6 +208,8 @@ pub(super) fn attach_sketch_libraries_with(
     // reference that still needs a library copy; unused collisions do not.
     let mut styles: BTreeMap<String, Option<LibraryStyle>> = BTreeMap::new();
     let mut checked = Vec::new();
+    let mut shared_swatches: Vec<Value> = Vec::new();
+    let mut foreign_swatches: Vec<Value> = Vec::new();
     for (library_index, library) in libraries.iter().enumerate() {
         let (lib_files, unchecked) = read_library_definitions_limited(library, limits)?;
         let lib_doc = json_part(&lib_files, "document.json")?;
@@ -267,6 +269,11 @@ pub(super) fn attach_sketch_libraries_with(
                 library_index,
                 &document_id,
                 &name,
+                &document_id,
+                &name,
+                None,
+                None,
+                None,
                 &mut masters,
             )?;
         }
@@ -276,11 +283,31 @@ pub(super) fn attach_sketch_libraries_with(
                     .get("symbolMaster")
                     .filter(|master| master.is_object())
                 {
+                    let owner_id = entry
+                        .get("libraryID")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty())
+                        .unwrap_or(document_id.as_str());
+                    let owner_name = entry
+                        .get("sourceLibraryName")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(name.as_str());
+                    let original = entry
+                        .get("originalMaster")
+                        .filter(|value| value.is_object())
+                        .cloned()
+                        .or_else(|| Some(master.clone()));
                     remember_library_master(
                         master,
                         library_index,
                         &document_id,
                         &name,
+                        owner_id,
+                        owner_name,
+                        Some(entry.clone()),
+                        original,
+                        None,
                         &mut masters,
                     )?;
                 }
@@ -288,21 +315,77 @@ pub(super) fn attach_sketch_libraries_with(
         }
         if let Some(entries) = lib_doc["foreignVariantSets"].as_array() {
             for entry in entries {
-                index_library_masters(
-                    entry["variantSet"].get("layers"),
-                    library_index,
-                    &document_id,
-                    &name,
-                    &mut masters,
-                )?;
+                let owner_id = entry
+                    .get("libraryID")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or(document_id.as_str());
+                let owner_name = entry
+                    .get("sourceLibraryName")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(name.as_str());
+                let set = entry.get("variantSet").filter(|set| set.is_object());
+                let mut layers = Vec::new();
+                if let Some(set) = set {
+                    collect_symbol_masters(set.get("layers"), &mut layers);
+                }
+                if layers.is_empty()
+                    && let Some(set) = entry.get("originalVariantSet").filter(|set| set.is_object())
+                {
+                    collect_symbol_masters(set.get("layers"), &mut layers);
+                }
+                let symbols = layers
+                    .iter()
+                    .filter_map(|master| master.get("symbolID").and_then(Value::as_str))
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_ascii_uppercase)
+                    .collect::<BTreeSet<_>>();
+                let variant = VariantSource {
+                    entry: entry.clone(),
+                    symbols,
+                };
+                for master in &layers {
+                    remember_library_master(
+                        master,
+                        library_index,
+                        &document_id,
+                        &name,
+                        owner_id,
+                        owner_name,
+                        Some(entry.clone()),
+                        None,
+                        Some(variant.clone()),
+                        &mut masters,
+                    )?;
+                }
             }
         }
         index_library_styles(&lib_doc, library_index, &document_id, &name, &mut styles)?;
+        if let Some(objects) = lib_doc
+            .get("sharedSwatches")
+            .and_then(|container| container.get("objects"))
+            .and_then(Value::as_array)
+        {
+            for swatch in objects {
+                if swatch.is_object() {
+                    shared_swatches.push(swatch.clone());
+                }
+            }
+        }
+        if let Some(entries) = lib_doc.get("foreignSwatches").and_then(Value::as_array) {
+            for swatch in entries {
+                if swatch.is_object() {
+                    foreign_swatches.push(swatch.clone());
+                }
+            }
+        }
     }
     document["sketchCheckedLibraries"] = Value::Array(checked);
     let mut pending: Vec<String> = needed.difference(&defined).cloned().collect();
     let mut linked = 0usize;
     let mut linked_masters: Vec<(usize, Value)> = Vec::new();
+    let mut linked_variants: Vec<(usize, Value)> = Vec::new();
     let mut needed_images_by_lib: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
     while let Some(symbol) = pending.pop() {
         if defined.contains(&symbol) {
@@ -323,6 +406,57 @@ pub(super) fn attach_sketch_libraries_with(
                 "Sketch library dependency set exceeds 512 symbols; select a smaller library working set".into(),
             ));
         }
+        if let Some(variant) = master.variant.clone() {
+            let mut entry = variant.entry.clone();
+            if !entry.is_object() {
+                entry = json!({});
+            }
+            entry["_class"] = json!("MSImmutableForeignVariantSet");
+            if entry
+                .get("do_objectID")
+                .and_then(Value::as_str)
+                .is_none_or(|id| id.is_empty())
+            {
+                entry["do_objectID"] =
+                    json!(sketch_id(&format!("{}:{}", master.owner_library_id, symbol)));
+            }
+            entry["libraryID"] = json!(master.owner_library_id);
+            entry["sourceLibraryName"] = json!(master.owner_name);
+            if entry.get("originalVariantSet").is_none() {
+                entry["originalVariantSet"] = entry
+                    .get("variantSet")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+            }
+            if let Some(set) = entry.get("variantSet").or_else(|| entry.get("originalVariantSet")) {
+                collect_image_refs(
+                    set,
+                    needed_images_by_lib
+                        .entry(master.source_library)
+                        .or_default(),
+                    0,
+                );
+            }
+            defined.insert(symbol.clone());
+            for member in &variant.symbols {
+                defined.insert(member.clone());
+            }
+            let mut nested = BTreeSet::new();
+            if let Some(set) = entry
+                .get("variantSet")
+                .or_else(|| entry.get("originalVariantSet"))
+            {
+                collect_one_layer(
+                    set,
+                    &mut defined,
+                    &mut nested,
+                    &mut referenced_styles,
+                );
+            }
+            pending.extend(nested);
+            linked_variants.push((master.source_library, entry));
+            continue;
+        }
         collect_image_refs(
             &master.master,
             needed_images_by_lib
@@ -330,15 +464,30 @@ pub(super) fn attach_sketch_libraries_with(
                 .or_default(),
             0,
         );
-        let entry = json!({
-            "_class": "MSImmutableForeignSymbol",
-            "do_objectID": sketch_id(&format!("{}:{}", master.document_id, symbol)),
-            "libraryID": master.document_id,
-            "sourceLibraryName": master.name,
-            "symbolPrivate": false,
-            "originalMaster": master.master,
-            "symbolMaster": master.master,
-        });
+        let mut entry = master
+            .template
+            .clone()
+            .filter(|value| value.is_object())
+            .unwrap_or_else(|| json!({}));
+        entry["_class"] = json!("MSImmutableForeignSymbol");
+        if entry
+            .get("do_objectID")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.is_empty())
+        {
+            entry["do_objectID"] =
+                json!(sketch_id(&format!("{}:{}", master.owner_library_id, symbol)));
+        }
+        entry["libraryID"] = json!(master.owner_library_id);
+        entry["sourceLibraryName"] = json!(master.owner_name);
+        if entry.get("symbolPrivate").is_none() {
+            entry["symbolPrivate"] = json!(false);
+        }
+        entry["originalMaster"] = master
+            .original_master
+            .clone()
+            .unwrap_or_else(|| master.master.clone());
+        entry["symbolMaster"] = master.master.clone();
         defined.insert(symbol);
         let mut nested = BTreeSet::new();
         collect_one_layer(
@@ -463,6 +612,20 @@ pub(super) fn attach_sketch_libraries_with(
             .ok_or_else(|| Error::MalformedJson("foreignSymbols".into()))?
             .push(entry);
     }
+    for (lib_idx, mut entry) in linked_variants {
+        if let Some(remaps) = remaps_by_lib.get(&lib_idx) {
+            rewrite_image_refs(&mut entry, remaps, 0);
+        }
+        let values = document
+            .as_object_mut()
+            .ok_or_else(|| Error::MalformedJson("document.json".into()))?
+            .entry("foreignVariantSets")
+            .or_insert_with(|| json!([]));
+        values
+            .as_array_mut()
+            .ok_or_else(|| Error::MalformedJson("foreignVariantSets".into()))?
+            .push(entry);
+    }
     for (lib_idx, container, mut entry) in linked_styles {
         if let Some(remaps) = remaps_by_lib.get(&lib_idx) {
             rewrite_image_refs(&mut entry, remaps, 0);
@@ -477,6 +640,7 @@ pub(super) fn attach_sketch_libraries_with(
             .ok_or_else(|| Error::MalformedJson(container.into()))?
             .push(entry);
     }
+    merge_library_swatches(&mut document, &shared_swatches, &foreign_swatches)?;
     files.insert(
         "document.json".into(),
         serde_json::to_vec(&document).map_err(|e| Error::Io(e.to_string()))?,
@@ -613,11 +777,112 @@ fn collect_one_layer(
     }
 }
 
+fn collect_symbol_masters(layers: Option<&Value>, out: &mut Vec<Value>) {
+    let Some(layers) = layers.and_then(Value::as_array) else {
+        return;
+    };
+    for layer in layers {
+        if layer.get("_class").and_then(Value::as_str) == Some("symbolMaster") {
+            out.push(layer.clone());
+        }
+        collect_symbol_masters(layer.get("layers"), out);
+    }
+}
+
+fn merge_library_swatches(
+    document: &mut Value,
+    shared: &[Value],
+    foreign: &[Value],
+) -> Result<()> {
+    if !shared.is_empty() {
+        let root = document
+            .as_object_mut()
+            .ok_or_else(|| Error::MalformedJson("document.json".into()))?;
+        let container = root
+            .entry("sharedSwatches")
+            .or_insert_with(|| json!({"_class": "swatchContainer", "objects": []}));
+        let objects = container
+            .get_mut("objects")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| Error::MalformedJson("sharedSwatches".into()))?;
+        for swatch in shared {
+            let id = swatch
+                .get("do_objectID")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            if let Some(existing) = objects.iter().find(|entry| {
+                entry
+                    .get("do_objectID")
+                    .and_then(Value::as_str)
+                    .is_some_and(|current| current.eq_ignore_ascii_case(id))
+            }) {
+                if existing != swatch {
+                    return Err(Error::AmbiguousLibraryResource(format!(
+                        "ambiguous Sketch library swatch {id}。多个本地库以不同内容定义了同一个色板 ID。"
+                    )));
+                }
+                continue;
+            }
+            objects.push(swatch.clone());
+        }
+    }
+    if !foreign.is_empty() {
+        let root = document
+            .as_object_mut()
+            .ok_or_else(|| Error::MalformedJson("document.json".into()))?;
+        let entries = root
+            .entry("foreignSwatches")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| Error::MalformedJson("foreignSwatches".into()))?;
+        for swatch in foreign {
+            let library = swatch
+                .get("libraryID")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let remote = swatch
+                .get("remoteSwatchID")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if library.is_empty() || remote.is_empty() {
+                continue;
+            }
+            if let Some(existing) = entries.iter().find(|entry| {
+                entry
+                    .get("libraryID")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.eq_ignore_ascii_case(library))
+                    && entry
+                        .get("remoteSwatchID")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.eq_ignore_ascii_case(remote))
+            }) {
+                if existing != swatch {
+                    return Err(Error::AmbiguousLibraryResource(format!(
+                        "ambiguous Sketch library swatch {library}/{remote}。多个本地库以不同内容定义了同一个外部色板。"
+                    )));
+                }
+                continue;
+            }
+            entries.push(swatch.clone());
+        }
+    }
+    Ok(())
+}
+
 fn remember_library_master(
     master: &Value,
     source_library: usize,
     document_id: &str,
     name: &str,
+    owner_library_id: &str,
+    owner_name: &str,
+    template: Option<Value>,
+    original_master: Option<Value>,
+    variant: Option<VariantSource>,
     masters: &mut BTreeMap<String, Option<LibraryMaster>>,
 ) -> Result<()> {
     let Some(symbol) = master
@@ -628,21 +893,24 @@ fn remember_library_master(
         return Ok(());
     };
     let key = symbol.to_ascii_uppercase();
+    let value = LibraryMaster {
+        source_library,
+        document_id: document_id.to_owned(),
+        name: name.to_owned(),
+        owner_library_id: owner_library_id.to_owned(),
+        owner_name: owner_name.to_owned(),
+        master: master.clone(),
+        original_master,
+        template,
+        variant,
+    };
     match masters.get(&key) {
         Some(Some(previous)) if previous.master != *master => {
             masters.insert(key, None);
         }
         Some(None) => {}
         _ => {
-            masters.insert(
-                key,
-                Some(LibraryMaster {
-                    source_library,
-                    document_id: document_id.to_owned(),
-                    name: name.to_owned(),
-                    master: master.clone(),
-                }),
-            );
+            masters.insert(key, Some(value));
         }
     }
     Ok(())
@@ -653,6 +921,11 @@ fn index_library_masters(
     source_library: usize,
     document_id: &str,
     name: &str,
+    owner_library_id: &str,
+    owner_name: &str,
+    template: Option<Value>,
+    original_master: Option<Value>,
+    variant: Option<VariantSource>,
     masters: &mut BTreeMap<String, Option<LibraryMaster>>,
 ) -> Result<()> {
     let Some(layers) = layers.and_then(Value::as_array) else {
@@ -660,13 +933,29 @@ fn index_library_masters(
     };
     for layer in layers {
         if layer.get("_class").and_then(Value::as_str) == Some("symbolMaster") {
-            remember_library_master(layer, source_library, document_id, name, masters)?;
+            remember_library_master(
+                layer,
+                source_library,
+                document_id,
+                name,
+                owner_library_id,
+                owner_name,
+                template.clone(),
+                original_master.clone(),
+                variant.clone(),
+                masters,
+            )?;
         }
         index_library_masters(
             layer.get("layers"),
             source_library,
             document_id,
             name,
+            owner_library_id,
+            owner_name,
+            template.clone(),
+            original_master.clone(),
+            variant.clone(),
             masters,
         )?;
     }
@@ -712,6 +1001,16 @@ fn index_library_styles(
                 let Some(local) = entry.get("localSharedStyle") else {
                     continue;
                 };
+                let owner_id = entry
+                    .get("libraryID")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or(document_id);
+                let owner_name = entry
+                    .get("sourceLibraryName")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(name);
                 let remote = entry.get("remoteStyleID").and_then(Value::as_str);
                 remember_library_style(
                     local,
@@ -719,8 +1018,8 @@ fn index_library_styles(
                     container,
                     class_name,
                     source_library,
-                    document_id,
-                    name,
+                    owner_id,
+                    owner_name,
                     styles,
                 )?;
                 if let Some(local_id) = local.get("do_objectID").and_then(Value::as_str)
@@ -732,8 +1031,8 @@ fn index_library_styles(
                         container,
                         class_name,
                         source_library,
-                        document_id,
-                        name,
+                        owner_id,
+                        owner_name,
                         styles,
                     )?;
                 }
@@ -785,11 +1084,21 @@ fn remember_library_style(
 }
 
 #[derive(Clone)]
+struct VariantSource {
+    entry: Value,
+    symbols: BTreeSet<String>,
+}
+#[derive(Clone)]
 struct LibraryMaster {
     source_library: usize,
     document_id: String,
     name: String,
+    owner_library_id: String,
+    owner_name: String,
     master: Value,
+    original_master: Option<Value>,
+    template: Option<Value>,
+    variant: Option<VariantSource>,
 }
 #[derive(Clone)]
 struct LibraryStyle {

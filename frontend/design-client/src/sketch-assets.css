@@ -115,6 +115,15 @@
     > * { min-width: 0; overflow: auto; }
   }
   .sketch-asset-folders { padding: 46px 8px 40px; }
+  .asset-preview-backdrop {
+    display: flex; gap: 3px; margin: 0 0 8px;
+    button {
+      flex: 1; height: 22px; padding: 0 4px; border: 1px solid var(--workspace-border);
+      border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text);
+      font-size: 10.5px; line-height: 1;
+    }
+    button[aria-pressed="true"] { border-color: var(--workspace-accent); color: var(--workspace-accent); }
+  }
   .sketch-asset-folders .asset-source-filter {
     display: flex;
     width: 100%;
@@ -139,6 +148,7 @@
     position: relative; display: flex; align-items: center; border-radius: 7px; height: 25px;
     &:hover { background: var(--workspace-hover); }
     &[data-active] { background: var(--workspace-accent); color: white; font-weight: 600; }
+    &[data-drop-target] { outline: 2px solid var(--workspace-accent); outline-offset: -2px; background: color-mix(in srgb, var(--workspace-accent) 14%, transparent); }
     .asset-chevron { position: absolute; margin-left: -2px; z-index: 1; border: 0; display: grid; padding: 0; background: none; }
     .asset-chevron[aria-expanded="true"] { transform: rotate(90deg); }
     .asset-folder {
@@ -177,6 +187,18 @@
   .asset-preview {
     display: grid; place-items: center; aspect-ratio: 1; border-radius: 10px; overflow: hidden;
     margin-bottom: 6px; background: color-mix(in srgb, var(--workspace-text) 4%, var(--workspace-panel));
+    &[data-preview-backdrop="checker"] {
+      background-color: #ffffff;
+      background-image:
+        linear-gradient(45deg, #d9d9de 25%, transparent 25%),
+        linear-gradient(-45deg, #d9d9de 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #d9d9de 75%),
+        linear-gradient(-45deg, transparent 75%, #d9d9de 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    }
+    &[data-preview-backdrop="light"] { background: #ffffff; box-shadow: inset 0 0 0 1px #00000018; }
+    &[data-preview-backdrop="dark"] { background: #1c1c20; box-shadow: inset 0 0 0 1px #ffffff20; }
     .asset-color-chip, .asset-paint {
       width: min(50%,63px); aspect-ratio: 1; border-radius: 11% 50% 50%; box-shadow: inset 0 0 0 1px #0002;
     }
@@ -251,9 +273,26 @@
   button:hover:enabled { background: var(--workspace-hover); }
 }
 
+.sketch-replacement-panel .sketch-asset-picker-list {
+  list-style: none; margin: 8px 0; padding: 0; max-height: 240px; overflow: auto;
+  border: 1px solid var(--workspace-border); border-radius: 8px;
+  .sketch-asset-picker-option {
+    display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 8px;
+    border: 0; border-radius: 0; background: transparent; text-align: left;
+    color: var(--workspace-text); font: inherit;
+  }
+  .sketch-asset-picker-option:hover,
+  .sketch-asset-picker-option[aria-selected="true"] { background: var(--workspace-selected); }
+  .sketch-asset-picker-preview { width: 28px; height: 28px; flex: none; display: grid; place-items: center; overflow: hidden; border-radius: 5px; background: #ffffff14; }
+  .sketch-asset-picker-preview img { width: 100%; height: 100%; object-fit: contain; }
+  .sketch-asset-picker-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sketch-asset-picker-source { flex: none; color: var(--workspace-muted); font-size: 10.5px; }
+}
+
 .editor-shell[data-ui-mode="sketch"] .component-panel {
   .sketch-source-actions { padding-top: 0; }
   .sketch-source-actions button[aria-pressed="true"] { color: var(--workspace-accent); }
+  .sketch-instance-swap-search { width: 100%; box-sizing: border-box; height: 27px; margin-bottom: 5px; padding: 0 8px; border: 1px solid var(--workspace-border); border-radius: 7px; background: var(--workspace-field); color: var(--workspace-text); font: inherit; }
   .labeled-select select { padding: 0 6px; min-width: 0; line-height: normal; }
   .sketch-instance-choice {
     display: flex; align-items: center; gap: 7px; min-width: 0; height: 35px;

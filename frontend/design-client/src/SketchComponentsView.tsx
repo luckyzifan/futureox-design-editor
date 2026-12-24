@@ -27,6 +27,9 @@ import { applySketchLayerStyle, captureLayerStyle } from './sketch-layer-style'
 import { captureTextStyle } from './sketch-text-style'
 import { clearWholeTextRunColor } from './text'
 import { importSketchLibraryFile } from './sketch-library-operations'
+import { assetLink } from './sketch-library-links'
+import { allSketchLibraries, sketchLibraryDisabled, sketchLibraryName } from './sketch-library-external'
+import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 import { translateProfessional } from './professional-dialog-messages'
 
 function pageContainingNode(doc: DesignDocument, nodeId: string): string | undefined {
@@ -67,6 +70,13 @@ function libraryOwnerForItem(doc: DesignDocument, category: SketchComponentCateg
       }
     }
   }
+  const link = assetLink(doc, category, id)
+  if (link?.library) return { id: link.library, name: sketchLibraryName(doc, link.library) }
+  const slash = id.indexOf('/')
+  if (slash > 0) {
+    const prefix = id.slice(0, slash)
+    if (/^[0-9a-f-]{36}$/i.test(prefix)) return { id: prefix, name: sketchLibraryName(doc, prefix) }
+  }
   return null
 }
 
@@ -83,10 +93,11 @@ function itemsFor(doc: DesignDocument, category: SketchComponentCategory, source
     }
   }
   const matchesSource = (id: string) => {
-    const owner = componentOwners ? componentOwners.get(id) ?? null : libraryOwnerForItem(doc, category, id)
+    const owner = componentOwners ? componentOwners.get(id) ?? libraryOwnerForItem(doc, category, id) : libraryOwnerForItem(doc, category, id)
+    if (owner && sketchLibraryDisabled(owner.id)) return { ok: false, owner }
     if (sourceFilter === 'all') return { ok: true, owner }
     if (sourceFilter === 'document') return { ok: !owner, owner }
-    return { ok: owner?.id === sourceFilter, owner }
+    return { ok: owner?.id.toLowerCase() === sourceFilter.toLowerCase(), owner }
   }
   if (category === 'text' || category === 'layer') {
     const kind = category === 'text' ? 'text' : 'paint'
@@ -213,16 +224,16 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     return () => globalThis.document.removeEventListener('pointerdown', dismiss, true)
   }, [creatingColor, creatingAsset])
 
-  const libraries = useMemo(() => Object.entries(document.designSystem?.libraries ?? {}).map(([libId, library]) => ({
-    id: libId,
-    name: library.name || libId,
-  })), [document.designSystem?.libraries])
-  const effectiveSource = sourceFilter === 'all' || sourceFilter === 'document' || libraries.some(lib => lib.id === sourceFilter)
+  const libraryRevision = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
+  const libraries = useMemo(() => allSketchLibraries(document)
+    .filter(library => !sketchLibraryDisabled(library.id))
+    .map(library => ({ id: library.id, name: library.name })), [document, libraryRevision])
+  const effectiveSource = sourceFilter === 'all' || sourceFilter === 'document' || libraries.some(lib => lib.id.toLowerCase() === sourceFilter.toLowerCase())
     ? sourceFilter : 'all'
   const items = useMemo(() => {
     const parents = allParents(document)
     return itemsFor(document, category, effectiveSource, parents).map(item => ({...item, keywords:assetDescription(document,category,item.id,parents)}))
-  }, [document, category, effectiveSource])
+  }, [document, category, effectiveSource, libraryRevision])
   const needle = query.trim().toLocaleLowerCase()
   const active = sketchComponentCategories.find(([key]) => key === category)!
   const Icon = active[2]

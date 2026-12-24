@@ -7,6 +7,7 @@ import { editLibrary, librarySource } from './sketch-library-links'
 import { uninstallLibrary, type LibraryPackage } from './design-system'
 import { useInterfacePreferences } from './interface-preference'
 import type { DesignDocument } from './model'
+import { embeddedSketchLibraries } from './sketch-library-external'
 import {
   detachAndUninstallLibrary,
   importSketchLibraryFile,
@@ -110,6 +111,17 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
         installedVersion: library.version,
         installedDigest: library.digest,
         record: current?.record ?? records.find(record => record.id.toLowerCase() === key),
+      })
+    }
+    for (const embedded of embeddedSketchLibraries(doc)) {
+      const key = embedded.id.toLowerCase()
+      if (map.has(key)) continue
+      map.set(key, {
+        id: embedded.id,
+        name: embedded.name || embedded.id,
+        version: 0,
+        digest: '',
+        record: records.find(record => record.id.toLowerCase() === key),
       })
     }
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))

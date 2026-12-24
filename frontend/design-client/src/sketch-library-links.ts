@@ -21,7 +21,7 @@ type ForeignSwatch = { libraryID: string; remoteSwatchID?: string; localSwatch?:
 // in Sketch or FD metadata. The application-level registry keys it by the
 // library identity and release digest so closing/reopening a document does not
 // sever the link. The digest ties it to a particular installed release.
-export type LibrarySource = { file?: File; workingId?: string }
+export type LibrarySource = { file?: File; workingId?: string; packageJson?: string }
 export function registerLibrarySource(
   editor: Editor,
   lib: string,
@@ -160,6 +160,46 @@ function unlinkSymbol(draft: DesignDocument, link: LinkedAsset, en: boolean) {
   return node.id
 }
 
+
+/** Unlink a library template family into an ordinary local template page. */
+function unlinkTemplate(draft: DesignDocument, link: LinkedAsset, en: boolean) {
+  const system = draft.designSystem
+  if (!system) throw Error('组件库不存在')
+  const root = draft.nodes[link.id]
+  if (!root?.sketchTemplate) throw Error('请选择模板')
+  const members = assetTree(draft, root.id)
+  const parent = allParents(draft).get(root.id)
+  const current = draft.pages.find(p => p.id === parent)
+  if (!current) throw Error('组件库来源不完整')
+  const lib = system.libraries[link.library]
+  if (lib) {
+    lib.componentIds = lib.componentIds.filter(id => !members[id])
+    for (const [remote, local] of Object.entries(lib.nodeMap)) if (members[local]) delete lib.nodeMap[remote]
+  }
+  for (const n of Object.values(members)) {
+    for (const field of [
+      'sketchForeignLibraryID',
+      'sketchForeignSymbolRaw',
+      'sketchForeignVariantSetRaw',
+      'sketchInstalledWireID',
+      'sketchLibrarySource',
+    ])
+      deleteSketchNodeBinding(draft, n, field)
+  }
+  const reserved = new Set(Object.values(system.libraries).map(l => l.pageId))
+  let destination = draft.pages.find(
+    p => ['Components', '组件'].includes(p.name) && !reserved.has(p.id) && p.id !== current.id,
+  )
+  if (!destination) {
+    destination = { id: uid(), name: en ? 'Components' : '组件', background: '#ffffff', children: [] }
+    draft.pages.push(destination)
+  }
+  current.children = current.children.filter(id => id !== root.id)
+  placeAsset(draft, destination.children, root, false)
+  destination.children.push(root.id)
+  return root.id
+}
+
 export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAsset, updateFrom?: string) {
   if (
     editor.authoredDocument !== base ||
@@ -188,6 +228,10 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
   const result = editor.change('与组件库取消关联', draft => {
     if (link.category === 'symbols') {
       resultId = unlinkSymbol(draft, link, en)
+      return
+    }
+    if (link.category === 'frames' || link.category === 'graphics') {
+      resultId = unlinkTemplate(draft, link, en)
       return
     }
     const s = draft.designSystem!

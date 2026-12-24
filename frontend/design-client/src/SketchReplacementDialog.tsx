@@ -7,6 +7,7 @@ import { applySketchLayerStyle } from './sketch-layer-style'
 import { sketchComponentEntries } from './sketch-variants'
 import { assetDescription } from './sketch-assets'
 import { SketchAssetPicker } from './SketchAssetPicker'
+import { sketchLibraryDisabled, sketchLibraryName } from './sketch-library-external'
 
 export type SketchReplacementTarget = {
   id: string
@@ -47,10 +48,26 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
   const en = locale === 'en'
   const title = headings[target.kind][en ? 1 : 0]
   const { doc } = editor.state
+  const ownerOf = (id: string, kind: SketchReplacementTarget['kind']) => {
+    const installedStyles = doc.designSystem?.sketchContainers?.sketchInstalledStyles as Record<string, string> | undefined
+    for (const [libId, library] of Object.entries(doc.designSystem?.libraries ?? {})) {
+      if (kind === 'symbol') {
+        if (library.componentIds.includes(id) || Object.values(library.nodeMap).includes(id)) return libId
+      } else if (id.startsWith(`${libId}/`) || installedStyles?.[id] === libId) return libId
+    }
+    const slash = id.indexOf('/')
+    if (slash > 0 && /^[0-9a-f-]{36}$/i.test(id.slice(0, slash))) return id.slice(0, slash)
+    return undefined
+  }
+  const visible = (id: string, kind: SketchReplacementTarget['kind']) => {
+    const owner = ownerOf(id, kind)
+    return !owner || !sketchLibraryDisabled(owner)
+  }
   const candidates = target.kind === 'symbol'
-    ? sketchComponentEntries(doc, target.source)
-    : Object.entries(doc.designSystem?.styles || {}).filter(([, style]) => style.kind === target.kind)
-      .map(([id, { name }]) => ({ id, name }))
+    ? sketchComponentEntries(doc, target.source).filter(item => visible(item.id, 'symbol'))
+      .map(item => ({ ...item, source: sketchLibraryName(doc, ownerOf(item.id, 'symbol') ?? '') || undefined }))
+    : Object.entries(doc.designSystem?.styles || {}).filter(([id, style]) => style.kind === target.kind && visible(id, target.kind))
+      .map(([id, { name }]) => ({ id, name, source: sketchLibraryName(doc, ownerOf(id, target.kind) ?? '') || undefined }))
   const ownsTarget = () => {
     if (editor.state.busy || editor.interactionActive) return false
     const current = sketchReplacementTarget(editor)

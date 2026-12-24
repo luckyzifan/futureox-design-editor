@@ -2266,7 +2266,7 @@ pub(super) fn import_sketch_parts(
         doc.schema_version = doc.schema_version.max(3);
     }
     if library {
-        foreign_sets::remember_library_sources(&mut doc, page_index, &importer.identities)?;
+        foreign_sets::remember_library_sources(&mut doc, page_index, document, &importer.identities)?;
     }
     doc.share_repeated_rasters();
     Ok(doc)

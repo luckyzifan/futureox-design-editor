@@ -2,6 +2,7 @@ import {
   uid,
   validateDocument,
   hasLocalVariableModes,
+  node,
   type DesignDocument,
   type DesignNode,
   type TextStyle,
@@ -16,6 +17,8 @@ import { applySharedCorners } from './sketch-shared-corners'
 import { importFonts } from './text'
 import { copyReferencedRasterAssets } from './raster-assets'
 import { effectiveComponentProperties, remapReferences } from './components'
+import { interfacePreference } from './interface-preference'
+import { removeVariantAxisBindingPaths, renameVariantAxisBindingPaths, variantBindingAxis } from './variant-binding-paths'
 export type VariableValue = string | number | boolean | { alias: string }
 export type VariableCodeSyntax = { WEB?: string; ANDROID?: string; iOS?: string }
 export const MOTION_VARIABLE_SCHEMA = 36
@@ -225,22 +228,154 @@ export function importDesignDependencies(
   const system = (target.designSystem ??= emptySystem()),
     sameDocument = target.id === source.id,
     collectionIds = result.collections
-  const mapIds = <T>(ids: Set<string>, existing: Record<string, T>, sourceCatalog: Record<string, T>, map: Map<string, string>) => {
+  const uuidPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i
+  const lower = (value: string) => value.toLowerCase()
+  const foreignRows = (table: 'foreignLayerStyles' | 'foreignTextStyles' | 'foreignSwatches') => {
+    const rows = incoming.sketchContainers?.[table]
+    return Array.isArray(rows) ? rows as Array<Record<string, any>> : []
+  }
+  const libraryPrefix = (id: string) => {
+    const slash = id.indexOf('/')
+    if (slash <= 0) return undefined
+    const prefix = id.slice(0, slash)
+    if (uuidPattern.test(prefix) || Object.keys(system.libraries || {}).some(key => lower(key) === lower(prefix)) ||
+        Object.keys(incoming.libraries || {}).some(key => lower(key) === lower(prefix))) return prefix
+    return undefined
+  }
+  const styleOwner = (id: string): string | undefined => {
+    const installed = incoming.sketchContainers?.sketchInstalledStyles as Record<string, string> | undefined
+    if (installed?.[id]) return installed[id]
+    for (const table of ['foreignLayerStyles', 'foreignTextStyles'] as const) {
+      const row = foreignRows(table).find(entry => entry.localSharedStyle?.do_objectID === id)
+      if (typeof row?.libraryID === 'string' && row.libraryID) return row.libraryID
+    }
+    return libraryPrefix(id)
+  }
+  const variableOwner = (id: string): string | undefined => {
+    const prefix = libraryPrefix(id)
+    if (prefix) return prefix
+    const variable = incoming.variables[id]
+    if (variable?.collection) {
+      const slash = variable.collection.indexOf('/')
+      if (slash > 0) {
+        const candidate = variable.collection.slice(0, slash)
+        if (uuidPattern.test(candidate) || Object.keys(system.libraries || {}).some(key => lower(key) === lower(candidate)) ||
+            Object.keys(incoming.libraries || {}).some(key => lower(key) === lower(candidate))) return candidate
+      }
+    }
+    const wires = incoming.sketchContainers?.sketchSwatchVariables as Record<string, string> | undefined
+    const wire = wires?.[id]?.toUpperCase()
+    const row = foreignRows('foreignSwatches').find(entry => {
+      const local = entry.localSwatch?.do_objectID?.toUpperCase()
+      return (wire && local === wire) || local === id.toUpperCase()
+    })
+    return typeof row?.libraryID === 'string' && row.libraryID ? row.libraryID : undefined
+  }
+  const targetLibraryKey = (libId: string) => Object.keys(system.libraries || {}).find(key => lower(key) === lower(libId))
+  const targetStyleKey = (libId: string, sourceId: string): string | undefined => {
+    const libKey = targetLibraryKey(libId)
+    if (!libKey) return undefined
+    if (system.styles[sourceId]) {
+      const slash = sourceId.indexOf('/')
+      if (slash > 0 && lower(sourceId.slice(0, slash)) === lower(libKey)) return sourceId
+    }
+    const remote = foreignRows('foreignLayerStyles').concat(foreignRows('foreignTextStyles'))
+      .find(row => row.localSharedStyle?.do_objectID === sourceId)?.remoteStyleID
+    const suffix = sourceId.slice(sourceId.indexOf('/') + 1)
+    for (const candidate of [
+      sourceId,
+      `${libKey}/${sourceId.startsWith(libId + '/') ? suffix : sourceId}`,
+      ...(typeof remote === 'string' && remote ? [`${libKey}/${remote}`] : []),
+    ]) if (Object.hasOwn(system.styles, candidate)) return candidate
+    const match = Object.keys(system.styles).find(key => {
+      const slash = key.indexOf('/')
+      return slash > 0 && lower(key.slice(0, slash)) === lower(libKey) && (
+        key.slice(slash + 1) === sourceId || key.slice(slash + 1) === suffix || key.slice(slash + 1) === remote)
+    })
+    return match
+  }
+  const targetVariableKey = (libId: string, sourceId: string): string | undefined => {
+    const libKey = targetLibraryKey(libId)
+    if (!libKey) return undefined
+    if (Object.hasOwn(system.variables, sourceId)) {
+      const slash = sourceId.indexOf('/')
+      if (slash <= 0 || lower(sourceId.slice(0, slash)) === lower(libKey)) return sourceId
+    }
+    const wires = incoming.sketchContainers?.sketchSwatchVariables as Record<string, string> | undefined
+    const wire = wires?.[sourceId]?.toUpperCase()
+    const row = foreignRows('foreignSwatches').find(entry => {
+      const local = entry.localSwatch?.do_objectID?.toUpperCase()
+      return (wire && local === wire) || local === sourceId.toUpperCase()
+    })
+    for (const candidate of [
+      sourceId,
+      ...(typeof row?.remoteSwatchID === 'string' && row.remoteSwatchID ? [`${libKey}/${row.remoteSwatchID}`] : []),
+      ...(libKey ? [`${libKey}/${sourceId.slice(sourceId.indexOf('/') + 1)}`] : []),
+    ]) if (Object.hasOwn(system.variables, candidate)) return candidate
+    return undefined
+  }
+  const reusedResources = new Set<string>()
+  const mapResourceIds = <T>(kind: 'collections' | 'variables' | 'styles', ids: Set<string>, existing: Record<string, T>, sourceCatalog: Record<string, T>, map: Map<string, string>) => {
     const reserved = new Set([...Object.keys(existing), ...ids])
     for (const id of ids) {
       let local = id
+      if (kind !== 'collections') {
+        const owner = kind === 'styles' ? styleOwner(id) : variableOwner(id)
+        if (owner) {
+          if (sameDocument) {
+            map.set(id, id)
+            reserved.add(id)
+            continue
+          }
+          const targetKey = kind === 'styles' ? targetStyleKey(owner, id) : targetVariableKey(owner, id)
+          if (targetKey) {
+            map.set(id, targetKey)
+            reserved.add(targetKey)
+            reusedResources.add(id)
+            continue
+          }
+          do { local = uid() } while (reserved.has(local))
+          reserved.add(local)
+          map.set(id, local)
+          continue
+        }
+      }
       if (Object.hasOwn(existing, id) && !(sameDocument && equalValue(existing[id], sourceCatalog[id]))) {
-        do {
-          local = uid()
-        } while (reserved.has(local))
+        do { local = uid() } while (reserved.has(local))
       }
       reserved.add(local)
       map.set(id, local)
     }
   }
-  mapIds(collections, system.collections, incoming.collections, collectionIds)
-  mapIds(variables, system.variables, incoming.variables, result.variables)
-  mapIds(styles, system.styles, incoming.styles, result.styles)
+  const copyLocalSwatch = (oldId: string, localId: string) => {
+    if (!String(localId).length) return
+    const containers = (system.sketchContainers ??= {})
+    const sourceContainers = incoming.sketchContainers
+    const wires = sourceContainers?.sketchSwatchVariables as Record<string, string> | undefined
+    const wire = wires?.[oldId]?.toUpperCase()
+    if (!wire) return
+    const shared = (sourceContainers?.sharedSwatches as { objects?: Array<Record<string, unknown>> } | undefined)?.objects
+    const foreign = sourceContainers?.foreignSwatches as Array<{ localSwatch?: Record<string, unknown> }> | undefined
+    const swatch = Array.isArray(shared) ? shared.find(item => String(item.do_objectID).toUpperCase() === wire)
+      : Array.isArray(foreign) ? foreign.find(item => String(item.localSwatch?.do_objectID).toUpperCase() === wire)?.localSwatch
+      : undefined
+    if (!swatch) return
+    const existingWires = new Set<string>()
+    for (const entry of (containers.sharedSwatches as { objects?: Array<{ do_objectID?: string }> } | undefined)?.objects ?? [])
+      if (entry?.do_objectID) existingWires.add(entry.do_objectID.toUpperCase())
+    for (const entry of (containers.foreignSwatches as Array<{ localSwatch?: { do_objectID?: string } }> | undefined) ?? [])
+      if (entry?.localSwatch?.do_objectID) existingWires.add(entry.localSwatch.do_objectID.toUpperCase())
+    let nextWire = wire
+    if (existingWires.has(nextWire)) do { nextWire = uid().toUpperCase() } while (existingWires.has(nextWire))
+    const targetShared = (containers.sharedSwatches ??= { _class: 'swatchContainer', objects: [] }) as { objects?: Array<Record<string, unknown>> }
+    targetShared.objects ??= []
+    targetShared.objects.push({ ...cloneValue(swatch), do_objectID: nextWire })
+    const targetWires = (containers.sketchSwatchVariables ??= {}) as Record<string, string>
+    targetWires[localId] = nextWire
+  }
+  mapResourceIds('collections', collections, system.collections, incoming.collections, collectionIds)
+  mapResourceIds('variables', variables, system.variables, incoming.variables, result.variables)
+  mapResourceIds('styles', styles, system.styles, incoming.styles, result.styles)
   for (const [id, local] of collectionIds) {
     if (local === id && sameDocument && system.collections[local]) continue
     const cloned = cloneValue(incoming.collections[id])
@@ -265,16 +400,21 @@ export function importDesignDependencies(
     system.activeModes[local] = incoming.activeModes[id] ?? incoming.collections[id].defaultMode
   }
   for (const [id, local] of result.variables) {
+    if (reusedResources.has(id)) continue
     if (local === id && sameDocument && system.variables[local]) continue
+    if (local === id && system.variables[local] && variableOwner(id)) continue
     const variable = cloneValue(incoming.variables[id])
     variable.collection = collectionIds.get(variable.collection)!
     for (const [mode, value] of Object.entries(variable.values))
       if (typeof value === 'object' && value !== null)
         variable.values[mode] = { alias: result.variables.get(value.alias)! }
     system.variables[local] = variable
+    if (variable.kind === 'color' && variableOwner(id)) copyLocalSwatch(id, local)
   }
   for (const [id, local] of result.styles) {
+    if (reusedResources.has(id)) continue
     if (local === id && sameDocument && system.styles[local]) continue
+    if (local === id && system.styles[local] && styleOwner(id)) continue
     const cloned = cloneValue(incoming.styles[id])
     if (cloned.bindings) {
       for (const [path, varId] of Object.entries(cloned.bindings)) {
@@ -282,6 +422,18 @@ export function importDesignDependencies(
       }
     }
     system.styles[local] = cloned
+    const sourceContainers = incoming.sketchContainers
+    const targetContainers = (system.sketchContainers ??= {})
+    const fidelity = sourceContainers?.sharedStyleFidelity as Record<string, unknown> | undefined
+    if (fidelity && Object.hasOwn(fidelity, id)) {
+      const next = (targetContainers.sharedStyleFidelity ??= {}) as Record<string, unknown>
+      next[local] = cloneValue(fidelity[id])
+    }
+    const fades = sourceContainers?.sharedStyleFades as Record<string, unknown> | undefined
+    if (fades && Object.hasOwn(fades, id)) {
+      const next = (targetContainers.sharedStyleFades ??= {}) as Record<string, unknown>
+      next[local] = cloneValue(fades[id])
+    }
   }
   // Authored (not yet resolved) text styles may be the only font reference.
   const styledNodes = [...styles].flatMap((id) => {
@@ -1135,6 +1287,20 @@ export async function prepareSketchLibrary(source: DesignDocument, target: Desig
 }
 type SketchNodeMetadata = { bindings?: Record<string,string>; styleRefs?: Record<string,string> }
 function sketchMetadata(d: DesignDocument) { return (d.designSystem?.sketchContainers?.nodeMetadata || {}) as Record<string,SketchNodeMetadata> }
+function variantOwnerOf(doc: DesignDocument, id: string): DesignNode | undefined {
+  const parents = new Map<string, string>()
+  for (const n of Object.values(doc.nodes)) for (const child of n.children) parents.set(child, n.id)
+  for (const page of doc.pages) for (const child of page.children) if (!parents.has(child)) parents.set(child, page.id)
+  let current = parents.get(id)
+  for (let depth = 0; current && depth < 128; depth++) {
+    const parent = doc.nodes[current]
+    if (!parent) break
+    if (parent.componentSet) return parent
+    if (parent.kind !== 'section' || parent.component || parent.instance) break
+    current = parents.get(parent.id)
+  }
+  return undefined
+}
 
 function descendants(doc:DesignDocument,root:DesignNode) {
   const out:DesignNode[]=[]
@@ -1170,13 +1336,16 @@ function installedSource(fields:Record<string,string>,p:LibraryPackage,map:Recor
   const key=set?'sketchForeignVariantSetRaw':'sketchForeignSymbolRaw'
   const previous=fields[key] ? JSON.parse(fields[key]) : {}
   const libraryID=fields.sketchForeignLibraryID || p.id.toUpperCase()
-  if(libraryID.toUpperCase()!==p.id.toUpperCase())throw Error('组件与所选库的 ID 不一致')
+  const nested = libraryID.toUpperCase()!==p.id.toUpperCase()
+  if(nested && (!previous || typeof previous!=='object' || String(previous.libraryID??'').toUpperCase()!==libraryID.toUpperCase()))
+    throw Error('组件与所选库的 ID 不一致')
   fields.sketchForeignLibraryID=libraryID
   const ids=libraryIdentityMap(original,map)
   fields[key]=JSON.stringify({
     ...previous,
     _class:set?'MSImmutableForeignVariantSet':'MSImmutableForeignSymbol',
-    do_objectID:previous.do_objectID || uid().toUpperCase(),libraryID,sourceLibraryName:p.name,
+    do_objectID:previous.do_objectID || uid().toUpperCase(),libraryID,
+    sourceLibraryName:previous.sourceLibraryName || (nested ? libraryID : p.name),
     [set?'originalVariantSet':'originalMaster']:original,remoteToLocalIDMap:ids,
   })
   delete fields.sketchLibrarySource
@@ -1281,9 +1450,13 @@ export function uninstallLibrary(doc: DesignDocument, id: string) {
   if (!system || !library) throw new Error('组件库不存在')
   const prefix = `${id}/`
   const libraryNodes = new Set([...Object.values(library.nodeMap), ...library.componentIds])
+  // A nested library can share an adopted master node. Uninstalling one
+  // owner must not fail forever or delete a node another library still owns.
+  const sharedNodes = new Set<string>()
   for (const [otherId, other] of Object.entries(system.libraries)) {
-    if (otherId !== id && [...Object.values(other.nodeMap), ...other.componentIds].some(nodeId => libraryNodes.has(nodeId)))
-      throw new Error('组件库包含其他组件库共用的图层')
+    if (otherId === id) continue
+    for (const nodeId of [...Object.values(other.nodeMap), ...other.componentIds])
+      if (libraryNodes.has(nodeId)) sharedNodes.add(nodeId)
   }
   const generatedByOwner = new Map<string, string[]>()
   for (const node of Object.values(doc.nodes)) if (node.instanceOrigin) {
@@ -1292,25 +1465,26 @@ export function uninstallLibrary(doc: DesignDocument, id: string) {
     children.push(node.id)
     generatedByOwner.set(owner, children)
   }
-  for (const nodeId of libraryNodes) {
-    for (const child of generatedByOwner.get(nodeId) ?? []) libraryNodes.add(child)
+  const removedNodes = new Set([...libraryNodes].filter(nodeId => !sharedNodes.has(nodeId)))
+  for (const nodeId of [...removedNodes]) {
+    for (const child of generatedByOwner.get(nodeId) ?? []) if (!sharedNodes.has(child)) removedNodes.add(child)
   }
-  if ([...libraryNodes].some(nodeId => doc.nodes[nodeId]?.children.some(child => !libraryNodes.has(child))))
+  if ([...removedNodes].some(nodeId => doc.nodes[nodeId]?.children.some(child => !removedNodes.has(child) && !sharedNodes.has(child))))
     throw new Error('组件库内仍有本地编辑的图层；请先移出这些图层')
 
   const foreignReference = (value: unknown) => typeof value === 'string' && (
-    libraryNodes.has(value) || value.startsWith(prefix)
+    removedNodes.has(value) || value.startsWith(prefix)
   )
   const references: string[] = []
   for (const [nodeId, node] of Object.entries(doc.nodes)) {
-    if (libraryNodes.has(nodeId)) continue
+    if (removedNodes.has(nodeId) || sharedNodes.has(nodeId)) continue
     const records: Array<{
       instance?: { componentId: string }
       bindings?: Record<string, string>
       styleRefs?: Record<string, string>
       variableModes?: Record<string, string>
     }> = [node, ...Object.values(node.instance?.overrides || {})]
-    let referenced = node.children.some(child => libraryNodes.has(child)) ||
+    let referenced = node.children.some(child => removedNodes.has(child)) ||
       foreignReference(node.instance?.componentId) ||
       Object.values(node.instance?.overrides ?? {}).some(override => foreignReference(override.swapComponent))
     for (const record of records) {
@@ -1362,8 +1536,23 @@ export function uninstallLibrary(doc: DesignDocument, id: string) {
         throw new Error('本地实例属性仍引用此组件库')
     }
   }
-  for (const nodeId of libraryNodes) delete doc.nodes[nodeId]
-  for (const page of doc.pages) page.children = page.children.filter(child => !libraryNodes.has(child))
+  for (const nodeId of removedNodes) delete doc.nodes[nodeId]
+  for (const page of doc.pages) page.children = page.children.filter(child => !removedNodes.has(child))
+  // Shared masters adopted by another installed library stay attached to that
+  // library's page instead of disappearing with the uninstalled owner.
+  for (const nodeId of sharedNodes) {
+    if (!doc.nodes[nodeId]) continue
+    const parent = Object.values(doc.nodes).find(node => node.children.includes(nodeId))
+    const inPage = doc.pages.some(page => page.children.includes(nodeId))
+    if (parent || inPage) continue
+    for (const [otherId, other] of Object.entries(system.libraries)) {
+      if (otherId === id) continue
+      if (!Object.values(other.nodeMap).includes(nodeId) && !other.componentIds.includes(nodeId)) continue
+      const targetPage = other.pageId ? doc.pages.find(page => page.id === other.pageId) : undefined
+      if (targetPage && !targetPage.children.includes(nodeId)) targetPage.children.push(nodeId)
+      break
+    }
+  }
   if (library.pageId) {
     const page = doc.pages.find(page => page.id === library.pageId)
     if (page && !page.children.length) {
@@ -1382,7 +1571,7 @@ export function uninstallLibrary(doc: DesignDocument, id: string) {
   }
   for (const key of Object.keys(system.variables)) if (key.startsWith(prefix)) delete system.variables[key]
   for (const key of Object.keys(system.styles)) if (key.startsWith(prefix)) delete system.styles[key]
-  if (system.fontSources) for (const nodeId of libraryNodes) delete system.fontSources[nodeId]
+  if (system.fontSources) for (const nodeId of removedNodes) delete system.fontSources[nodeId]
   const installedStyles = system.sketchContainers?.sketchInstalledStyles as Record<string, string> | undefined
   if (installedStyles) for (const [styleId, libraryId] of Object.entries(installedStyles))
     if (libraryId === id || libraryId.toLowerCase() === id.toLowerCase()) delete installedStyles[styleId]
@@ -1420,7 +1609,7 @@ export function uninstallLibrary(doc: DesignDocument, id: string) {
   }
   for (const key of ['nodeMetadata', 'textSourceLayouts'] as const) {
     const entries = system.sketchContainers?.[key] as Record<string, unknown> | undefined
-    if (entries) for (const nodeId of libraryNodes) delete entries[nodeId]
+    if (entries) for (const nodeId of removedNodes) delete entries[nodeId]
   }
   delete system.libraries[id]
   // A document that only carried this library must not keep an empty design
@@ -1432,7 +1621,7 @@ export function uninstallLibrary(doc: DesignDocument, id: string) {
     !Object.keys(system.libraries).length && !Object.keys(system.fontSources || {}).length &&
     !Object.keys(system.sketchDatasets || {}).length && !Object.keys(system.sketchContainers || {}).length
   if (empty) delete doc.designSystem
-  return { removed: [...libraryNodes] }
+  return { removed: [...removedNodes] }
 }
 
 /** Import immutable releases with stable local IDs; normal component resolution
@@ -1466,37 +1655,289 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
   // Import only authored nodes; random IDs for derived nodes break upgrades.
   const authored = Object.entries(p.document.nodes).filter(([, n]) => !n.instanceOrigin)
   const map: Record<string, string> = {}
-  for (const [id] of authored) map[id] = old?.nodeMap[id] || uid()
+  const sourceMetadata = sketchMetadata(p.document)
+  const externalOwnerSourceIds = new Set<string>()
+  const symbolKey = (value: unknown) => typeof value === 'string' ? value.toUpperCase() : undefined
+  for (const [id] of authored) {
+    const sourceBindings = sourceMetadata[id]?.bindings as Record<string, string> | undefined
+    const sourceOwner = sourceBindings?.sketchForeignLibraryID
+    const sourceSymbol = symbolKey(sourceBindings?.symbolID)
+    if (sourceOwner && sourceOwner.toLowerCase() !== p.id.toLowerCase() && sourceSymbol) {
+      const ownerKey = Object.keys(doc.designSystem?.libraries ?? {}).find(key => key.toLowerCase() === sourceOwner.toLowerCase())
+      const owner = ownerKey ? doc.designSystem?.libraries[ownerKey] : undefined
+      if (owner) {
+        const metadata = sketchMetadata(doc)
+        const existing = [...new Set([...owner.componentIds, ...Object.values(owner.nodeMap)])].find(local => {
+          const node = doc.nodes[local]
+          if (!node?.component) return false
+          const bindings = metadata[local]?.bindings as Record<string, string> | undefined
+          return symbolKey(bindings?.symbolID) === sourceSymbol
+        })
+        if (existing) {
+          map[id] = existing
+          externalOwnerSourceIds.add(id)
+          continue
+        }
+      }
+    }
+    map[id] = old?.nodeMap[id] || uid()
+  }
   const ns = (id: string) => `${p.id}/${id}`
+  const previousAxes = new Map<string, string[]>()
+  for (const [id] of authored) {
+    if (externalOwnerSourceIds.has(id)) continue
+    const local = map[id]
+    const previous = doc.nodes[local]
+    if (previous?.component) previousAxes.set(local, Object.keys(previous.component.variants ?? {}))
+  }
+  const containerStore = (s.sketchContainers ??= {})
+  const sourceContainers = p.document.designSystem?.sketchContainers
+  const sourceForeignStyles = new Map<string, { libraryID: string; remoteStyleID?: string; table: 'foreignLayerStyles' | 'foreignTextStyles'; row: Record<string, any> }>()
+  for (const table of ['foreignLayerStyles', 'foreignTextStyles'] as const) {
+    const rows = sourceContainers?.[table]
+    if (!Array.isArray(rows)) continue
+    for (const row of rows as Array<Record<string, any>>) {
+      const id = row?.localSharedStyle?.do_objectID
+      if (typeof id !== 'string' || !id || !sourceContainers) continue
+      if (!sourceForeignStyles.has(id)) {
+        sourceForeignStyles.set(id, {
+          libraryID: typeof row.libraryID === 'string' ? row.libraryID : '',
+          ...(typeof row.remoteStyleID === 'string' ? { remoteStyleID: row.remoteStyleID } : {}),
+          table,
+          row,
+        })
+      }
+    }
+  }
+  const sourceForeignSwatchEntries: Array<{ key: string; row: Record<string, any>; wire: string }> = []
+  if (sourceContainers && Array.isArray(sourceContainers.foreignSwatches)) {
+    const wires = sourceContainers.sketchSwatchVariables as Record<string, string> | undefined
+    for (const raw of sourceContainers.foreignSwatches as Array<Record<string, any>>) {
+      const wire = String(raw?.localSwatch?.do_objectID ?? '').toUpperCase()
+      const libraryID = typeof raw?.libraryID === 'string' ? raw.libraryID.toLowerCase() : ''
+      const keys: string[] = []
+      if (wires && wire) for (const [key, value] of Object.entries(wires))
+        if (String(value).toUpperCase() === wire && key.includes('/')) keys.push(key)
+      const remote = typeof raw?.remoteSwatchID === 'string' ? raw.remoteSwatchID : ''
+      if (!keys.length && libraryID && remote && Object.hasOwn(p.document.designSystem?.variables ?? {}, `${libraryID}/${remote}`))
+        keys.push(`${libraryID}/${remote}`)
+      for (const key of keys) sourceForeignSwatchEntries.push({ key, row: raw, wire })
+    }
+  }
+  const foreignVarKeys = new Map<string, { row: Record<string, any>; wire: string }>()
+  for (const entry of sourceForeignSwatchEntries) foreignVarKeys.set(entry.key, { row: entry.row, wire: entry.wire })
+  const foreignCollectionKeys = new Set<string>()
+  if (p.document.designSystem) for (const key of foreignVarKeys.keys()) {
+    const variable = p.document.designSystem.variables[key]
+    if (variable?.collection) foreignCollectionKeys.add(variable.collection)
+  }
+  const existingAdopt = new Map<string, { oldKey: string; wire: string; table: 'foreignLayerStyles' | 'foreignTextStyles'; row: Record<string, any> }>()
+  if (p.document.designSystem) {
+    for (const table of ['foreignLayerStyles', 'foreignTextStyles'] as const) {
+      const rows = containerStore[table]
+      if (!Array.isArray(rows)) continue
+      for (const row of rows as Array<Record<string, any>>) {
+        if (typeof row?.libraryID !== 'string' || row.libraryID.toLowerCase() !== p.id.toLowerCase()) continue
+        const wire = row?.localSharedStyle?.do_objectID
+        if (typeof wire !== 'string' || !wire) continue
+        const styleIds = containerStore.sharedStyleIds as Record<string, string> | undefined
+        const alias = styleIds?.[wire]
+        const oldKey = typeof alias === 'string' && Object.hasOwn(s.styles, alias) ? alias : wire
+        const candidates = [row.remoteStyleID, wire, alias?.slice(p.id.length + 1)]
+        const sourceStyles = p.document.designSystem.styles
+        let sourceId = candidates.find((candidate): candidate is string =>
+          typeof candidate === 'string' && Object.hasOwn(sourceStyles, candidate))
+        if (!sourceId) {
+          const upper = new Set(candidates.filter((c): c is string => typeof c === 'string').map(value => value.toUpperCase()))
+          sourceId = Object.keys(p.document.designSystem.styles).find(id => upper.has(id.toUpperCase()))
+        }
+        if (sourceId && !existingAdopt.has(sourceId)) existingAdopt.set(sourceId, { oldKey, wire, table, row })
+      }
+    }
+  }
+  const findReusableLibraryStyle = (libraryID: string, sourceId: string, remote?: string): string | undefined => {
+    const libraryKey = Object.keys(s.libraries).find(key => key.toLowerCase() === libraryID.toLowerCase())
+    if (!libraryKey) return undefined
+    const candidates = [
+      sourceId,
+      `${libraryKey}/${sourceId}`,
+      `${libraryKey}/${sourceId.slice(sourceId.indexOf('/') + 1)}`,
+      ...(remote ? [`${libraryKey}/${remote}`] : []),
+    ]
+    const match = candidates.find(key => key.includes('/') && Object.hasOwn(s.styles, key))
+    if (match) return match
+    return Object.keys(s.styles).find(key => {
+      const slash = key.indexOf('/')
+      return slash > 0 && key.slice(0, slash).toLowerCase() === libraryKey.toLowerCase() &&
+        (key.slice(slash + 1) === sourceId || key.slice(slash + 1) === remote)
+    })
+  }
+  const styleKeyMap = new Map<string, string>()
+  const reusedStyleIds = new Set<string>()
+  const preservedForeignStyles = new Map<string, { key: string; table: 'foreignLayerStyles' | 'foreignTextStyles'; row: Record<string, any>; libraryID: string; remoteStyleID?: string; sourceId: string }>()
+  const variableKeyMap = new Map<string, string>()
+  const collectionKeyMap = new Map<string, string>()
+  const previousStyles = new Map<string, DesignSystem['styles'][string]>()
   if (p.document.designSystem) {
     const incoming = structuredClone(p.document.designSystem)
+    for (const id of Object.keys(incoming.collections))
+      collectionKeyMap.set(id, foreignCollectionKeys.has(id) ? id : ns(id))
+    for (const id of Object.keys(incoming.variables))
+      variableKeyMap.set(id, foreignVarKeys.has(id) ? id : ns(id))
+    for (const id of Object.keys(incoming.styles)) {
+      const adopt = existingAdopt.get(id)
+      if (adopt) {
+        styleKeyMap.set(id, ns(id))
+        const previous = s.styles[adopt.oldKey]
+        if (previous) previousStyles.set(id, previous)
+        continue
+      }
+      const foreign = sourceForeignStyles.get(id)
+      if (foreign && foreign.libraryID && foreign.libraryID.toLowerCase() !== p.id.toLowerCase()) {
+        const reusable = findReusableLibraryStyle(foreign.libraryID, id, foreign.remoteStyleID)
+        if (reusable) {
+          styleKeyMap.set(id, reusable)
+          reusedStyleIds.add(id)
+          const previous = s.styles[reusable]
+          if (previous) previousStyles.set(id, previous)
+          continue
+        }
+        styleKeyMap.set(id, id)
+        preservedForeignStyles.set(id, {
+          key: id,
+          table: foreign.table,
+          row: foreign.row,
+          libraryID: foreign.libraryID,
+          ...(foreign.remoteStyleID ? { remoteStyleID: foreign.remoteStyleID } : {}),
+          sourceId: id,
+        })
+        const previous = s.styles[id]
+        if (previous) previousStyles.set(id, previous)
+        continue
+      }
+      styleKeyMap.set(id, ns(id))
+      const previous = s.styles[ns(id)]
+      if (previous) previousStyles.set(id, previous)
+    }
+    const varTarget = (id: string) => variableKeyMap.get(id) ?? ns(id)
+    const collectionTarget = (id: string) => collectionKeyMap.get(id) ?? ns(id)
     for (const [id, c] of Object.entries(incoming.collections)) {
-      if (c.extendsCollectionId) c.extendsCollectionId = ns(c.extendsCollectionId)
+      const key = collectionTarget(id)
+      if (key !== ns(id) && Object.hasOwn(s.collections, key)) continue
+      if (c.extendsCollectionId) c.extendsCollectionId = collectionTarget(c.extendsCollectionId)
       if (c.overrides) {
         const nextOverrides: Record<string, Record<string, VariableValue>> = {}
         for (const [varId, modeMap] of Object.entries(c.overrides)) {
           const nextModeMap: Record<string, VariableValue> = {}
           for (const [mode, val] of Object.entries(modeMap)) {
-            nextModeMap[mode] = typeof val === 'object' && val !== null ? { alias: ns(val.alias) } : val
+            nextModeMap[mode] = typeof val === 'object' && val !== null ? { alias: varTarget(val.alias) } : val
           }
-          nextOverrides[ns(varId)] = nextModeMap
+          nextOverrides[varTarget(varId)] = nextModeMap
         }
         c.overrides = nextOverrides
       }
-      s.collections[ns(id)] = c
-      if (!c.modes.includes(s.activeModes[ns(id)])) s.activeModes[ns(id)] = c.defaultMode
+      s.collections[key] = c
+      if (!c.modes.includes(s.activeModes[key])) s.activeModes[key] = c.defaultMode
     }
     for (const [id, v] of Object.entries(incoming.variables)) {
-      v.collection = ns(v.collection)
+      const key = varTarget(id)
+      if (foreignVarKeys.has(id) && Object.hasOwn(s.variables, key)) continue
+      v.collection = collectionTarget(v.collection)
       for (const [mode, x] of Object.entries(v.values))
-        if (typeof x === 'object') v.values[mode] = { alias: ns(x.alias) }
-      s.variables[ns(id)] = v
+        if (typeof x === 'object') v.values[mode] = { alias: varTarget(x.alias) }
+      s.variables[key] = v
     }
     const localStyles=s.sketchContainers?.sketchInstalledStyles as Record<string,string>|undefined
     const packageStyleRemoteId=(ref:string|undefined):string|undefined=>{
-      if(!ref || !ref.startsWith(`${p.id}/`)) return undefined
+      if(!ref) return undefined
+      const map = new Map(Object.entries(styleKeyMap))
+      for (const [sourceId, key] of map) if (key === ref && !reusedStyleIds.has(sourceId)) return sourceId
+      if(!ref.startsWith(`${p.id}/`)) return undefined
       if(localStyles && Object.hasOwn(localStyles,ref) && localStyles[ref]!==p.id) return undefined
       return ref.slice(p.id.length+1)
+    }
+    // Rebind consumer references when an installed release changes a style's
+    // address, or adopts an embedded foreign style into explicit library ownership.
+    for (const [sourceId, key] of styleKeyMap) {
+      const oldKey = ns(sourceId)
+      const adopt = existingAdopt.get(sourceId)
+      if (oldKey === key && !adopt) continue
+      const replacements = new Set([oldKey])
+      if (adopt) { replacements.add(adopt.oldKey); replacements.add(adopt.wire) }
+      for (const node of Object.values(doc.nodes)) {
+        if (node.instanceOrigin) continue
+        const records: Array<{ styleRefs?: Record<string, string> }> = [node]
+        if (node.instance) for (const ov of Object.values(node.instance.overrides)) records.push(ov as { styleRefs?: Record<string, string> })
+        for (const record of records) {
+          if (!record.styleRefs) continue
+          for (const [field, ref] of Object.entries(record.styleRefs))
+            if (replacements.has(ref)) record.styleRefs[field] = key
+        }
+      }
+    }
+    for (const [sourceId, adopt] of existingAdopt) {
+      const key = styleKeyMap.get(sourceId) ?? ns(sourceId)
+      const rows = containerStore[adopt.table]
+      if (Array.isArray(rows)) {
+        const remaining = (rows as Array<Record<string, any>>).filter(row => row !== adopt.row && !(
+          typeof row?.libraryID === 'string' && row.libraryID.toLowerCase() === p.id.toLowerCase() &&
+          row?.localSharedStyle?.do_objectID === adopt.wire))
+        if (remaining.length) containerStore[adopt.table] = remaining
+        else delete containerStore[adopt.table]
+      }
+      if (adopt.oldKey !== key) {
+        delete s.styles[adopt.oldKey]
+        const identity = containerStore.sharedStyleIds as Record<string, string> | undefined
+        if (identity) {
+          for (const [wire, mapped] of Object.entries(identity))
+            if (wire.toUpperCase() === adopt.wire.toUpperCase() || mapped === adopt.oldKey) delete identity[wire]
+          if (!Object.keys(identity).length) delete containerStore.sharedStyleIds
+        }
+        const fidelity = containerStore.sharedStyleFidelity as Record<string, unknown> | undefined
+        if (fidelity) {
+          const oldFidelity = fidelity[adopt.oldKey]
+          if (oldFidelity !== undefined) {
+            fidelity[key] = oldFidelity
+            delete fidelity[adopt.oldKey]
+          }
+        }
+      }
+    }
+    for (const [sourceId, info] of preservedForeignStyles) {
+      const incomingStyle = incoming.styles[sourceId]
+      if (!incomingStyle) continue
+      if (incomingStyle.bindings) {
+        const remapped: Record<string, string> = {}
+        for (const [path, varId] of Object.entries(incomingStyle.bindings)) remapped[path] = varTarget(varId)
+        incomingStyle.bindings = remapped
+      }
+      if (!Object.hasOwn(s.styles, info.key)) s.styles[info.key] = incomingStyle
+      const rows = Array.isArray(containerStore[info.table])
+        ? [...(containerStore[info.table] as Array<Record<string, any>>)] : []
+      const remote = info.remoteStyleID ?? sourceId
+      const duplicate = rows.some(row => typeof row?.libraryID === 'string' &&
+        row.libraryID.toLowerCase() === info.libraryID.toLowerCase() &&
+        (row.remoteStyleID === remote || row?.localSharedStyle?.do_objectID === info.key))
+      if (!duplicate) rows.push({ ...structuredClone(info.row), libraryID: info.libraryID.toUpperCase() })
+      containerStore[info.table] = rows
+      const fidelity = sourceContainers?.sharedStyleFidelity as Record<string, unknown> | undefined
+      if (fidelity && Object.hasOwn(fidelity, sourceId)) {
+        const targetFidelity = (containerStore.sharedStyleFidelity ??= {}) as Record<string, unknown>
+        targetFidelity[info.key] = cloneValue(fidelity[sourceId])
+      }
+      const stylesMap = s.sketchContainers?.sketchInstalledStyles as Record<string, string> | undefined
+      if (stylesMap) delete stylesMap[info.key]
+    }
+    for (const [id, v] of Object.entries(incoming.styles)) {
+      const key = styleKeyMap.get(id) ?? ns(id)
+      if (reusedStyleIds.has(id)) continue
+      if (preservedForeignStyles.has(id)) continue
+      if (v.bindings) {
+        const remapped: Record<string, string> = {}
+        for (const [path, varId] of Object.entries(v.bindings)) remapped[path] = varTarget(varId)
+        v.bindings = remapped
+      }
+      s.styles[key] = v
     }
     for (const node of Object.values(doc.nodes)) {
       if (node.instanceOrigin) continue
@@ -1507,7 +1948,8 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
           const remote = packageStyleRemoteId(ref)
           if (!remote) continue
           const style = incoming.styles[remote]
-          if (style?.kind === 'text') syncInstanceOverrideTextStyle(doc, node, key, s.styles[ref!]?.value, style.value)
+          const priorStyle = previousStyles.get(remote) ?? (ref ? s.styles[ref] : undefined)
+          if (style?.kind === 'text') syncInstanceOverrideTextStyle(doc, node, key, priorStyle?.value, style.value)
         }
         continue
       }
@@ -1515,15 +1957,8 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
       const remote=packageStyleRemoteId(ref)
       if (!remote) continue
       const style=incoming.styles[remote]
-      if (style?.kind==='text') inheritSketchTypography(node,s.styles[ref!]?.value,style.value)
-    }
-    for (const [id, v] of Object.entries(incoming.styles)) {
-      if (v.bindings) {
-        const remapped: Record<string, string> = {}
-        for (const [path, varId] of Object.entries(v.bindings)) remapped[path] = ns(varId)
-        v.bindings = remapped
-      }
-      s.styles[ns(id)] = v
+      const priorStyle = previousStyles.get(remote) ?? (ref ? s.styles[ref] : undefined)
+      if (style?.kind==='text') inheritSketchTypography(node,priorStyle?.value,style.value)
     }
     for (const node of Object.values(doc.nodes)) {
       if (node.instanceOrigin) continue
@@ -1531,13 +1966,14 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
         for (const [key, ov] of Object.entries(node.instance.overrides)) {
           const styleRefs = ov.styleRefs as Record<string, string> | undefined
           const ref = styleRefs?.fills
-          if (packageStyleRemoteId(ref)) syncInstanceOverrideSharedCorners(doc, node, key, s.styles[ref!]?.sketchCorners)
+          if (ref && packageStyleRemoteId(ref)) syncInstanceOverrideSharedCorners(doc, node, key, s.styles[ref]?.sketchCorners)
         }
         continue
       }
       const ref = node.styleRefs?.fills
-      if (packageStyleRemoteId(ref) && !node.sketchLayerStyleOverridden)
-        applySharedCorners(node, s.styles[ref!]?.sketchCorners)
+      const remote = packageStyleRemoteId(ref)
+      if (remote && ref && !node.sketchLayerStyleOverridden)
+        applySharedCorners(node, s.styles[ref]?.sketchCorners)
     }
   }
   installSketchResources(s, p)
@@ -1551,20 +1987,20 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
   )
   // Namespace dangling references too: they must fail validation, never bind to
   // an unrelated destination resource that happens to have the same identity.
-  const namespaced = (ids: string[]) => new Map(ids.map((id) => [id, ns(id)]))
+  const mapped = (ids: string[], keys: Map<string, string>) => new Map(ids.map((id) => [id, keys.get(id) ?? ns(id)]))
   const resources: DesignDependencyMap = {
-    collections: namespaced([
+    collections: mapped([
       ...Object.keys(incomingSystem?.collections || {}),
       ...references.flatMap((n) => Object.keys(n.variableModes || {})),
-    ]),
-    variables: namespaced([
+    ], collectionKeyMap),
+    variables: mapped([
       ...Object.keys(incomingSystem?.variables || {}),
       ...references.flatMap((n) => Object.values(n.bindings || {})),
-    ]),
-    styles: namespaced([
+    ], variableKeyMap),
+    styles: mapped([
       ...Object.keys(incomingSystem?.styles || {}),
       ...references.flatMap((n) => Object.values(n.styleRefs || {})),
-    ]),
+    ], styleKeyMap),
   }
   const sourceIds = new Set(authored.map(([id]) => id))
   const nodeIds = new Map(Object.entries(map))
@@ -1637,6 +2073,7 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
         node.children = node.children.filter(id => !retainedSet.has(id))
   }
   for (const [id, source] of authored) {
+    if (externalOwnerSourceIds.has(id)) continue
     const n = structuredClone(source)
     remapReferences(n, nodeIds, p.document, 'source')
     n.id = map[id]
@@ -1647,6 +2084,63 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
     n.componentKey = doc.nodes[n.id]?.componentKey ?? n.componentKey ?? id
     remapDesignDependencies(n, resources)
     doc.nodes[n.id] = n
+  }
+  // Library updates may rename or remove variant axes. Reconcile authored
+  // instance bindings atomically so a rejected Rust validation never leaves
+  // the whole release un-installable.
+  if (previousAxes.size) {
+    const renameAxes = new Map<string, string>()
+    const removedAxes = new Set<string>()
+    for (const [local, oldKeys] of previousAxes) {
+      const nextKeys = Object.keys(doc.nodes[local]?.component?.variants ?? {})
+      const oldSet = new Set(oldKeys), nextSet = new Set(nextKeys)
+      for (const key of oldKeys) if (!nextSet.has(key)) removedAxes.add(key)
+      const unmatchedOld = oldKeys.filter(key => !nextSet.has(key))
+      const unmatchedNew = nextKeys.filter(key => !oldSet.has(key))
+      if (unmatchedOld.length && unmatchedOld.length === unmatchedNew.length)
+        unmatchedOld.forEach((key, index) => renameAxes.set(key, unmatchedNew[index]))
+    }
+    const allAxes = new Set<string>()
+    for (const n of Object.values(doc.nodes)) if (n.component) for (const axis of Object.keys(n.component.variants)) allAxes.add(axis)
+    const reconcile = (bindings: Record<string, string> | undefined, valid?: Set<string>) => {
+      if (!bindings) return undefined
+      const next: Record<string, string> = {}
+      let changed = false
+      for (const [path, variable] of Object.entries(bindings)) {
+        const axis = path.startsWith('componentVariants.') ? variantBindingAxis(path) : undefined
+        if (!axis) { next[path] = variable; continue }
+        const rename = renameAxes.get(axis)
+        const candidateAxis = rename ?? axis
+        const allowed = valid ? valid.has(candidateAxis)
+          : removedAxes.has(axis) ? (!!rename && allAxes.has(candidateAxis))
+          : (allAxes.has(candidateAxis) || !!rename)
+        if (!allowed) {
+          changed = true
+          continue
+        }
+        const nextPath = `componentVariants.${candidateAxis}`
+        if (nextPath !== path) changed = true
+        next[nextPath] = variable
+      }
+      return changed ? next : bindings
+    }
+    for (const n of Object.values(doc.nodes)) {
+      if (!n.instance) continue
+      const validRoot = new Set(Object.keys(doc.nodes[n.instance.componentId]?.component?.variants ?? {}))
+      const nodeBindings = reconcile(n.bindings, validRoot)
+      if (nodeBindings) {
+        if (Object.keys(nodeBindings).length) n.bindings = nodeBindings
+        else delete n.bindings
+      }
+      for (const [path, ov] of Object.entries(n.instance.overrides)) {
+        if (!ov || typeof ov !== 'object' || Array.isArray(ov)) continue
+        const bindings = (ov as { bindings?: Record<string, string> }).bindings
+        if (!bindings) continue
+        const next = reconcile(bindings, path === '$root' ? validRoot : undefined)
+        if (next && Object.keys(next).length) (ov as { bindings?: Record<string, string> }).bindings = next
+        else delete (ov as { bindings?: Record<string, string> }).bindings
+      }
+    }
   }
   // Copy only provenance for installed authored nodes, remapped to their
   // stable local identities. Document-level foreign containers are not merged.
@@ -1682,7 +2176,7 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
       }
       delete next[id]
     }
-    for (const [id] of authored) if (source?.[id] !== undefined) {
+    for (const [id] of authored) if (!externalOwnerSourceIds.has(id) && source?.[id] !== undefined) {
       const value = structuredClone(source[id])
       if (key==='nodeMetadata') {
         const fields = (value as SketchNodeMetadata).bindings
@@ -1728,7 +2222,7 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
     if (doc.fonts?.[id] && doc.fonts[id].data !== font.data) throw new Error('组件库字体标识冲突')
     doc.fonts = { ...doc.fonts, [id]: font }
   }
-  const roots = p.document.pages.flatMap((page) => page.children).map((id) => map[id])
+  const roots = p.document.pages.flatMap((page) => page.children).filter(id => !externalOwnerSourceIds.has(id)).map((id) => map[id])
   const oldRoots = new Set(old?.componentIds || [])
   for (const page of doc.pages) page.children = page.children.filter((id) => !oldRoots.has(id))
   let page = doc.pages.find((page) => page.id === old?.pageId)
@@ -1739,6 +2233,10 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
       const fields=s.sketchContainers ??= {}
       fields.sketchAuxiliaryPages={...fields.sketchAuxiliaryPages as Record<string,string>,[page.id]:page.name}
     }
+  }
+  for (const candidate of doc.pages) {
+    if (candidate.id === page.id) continue
+    candidate.children = candidate.children.filter(id => !roots.includes(id))
   }
   page.children.push(...roots)
   if (topRetainedRoots.length) {
@@ -1756,12 +2254,28 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
       for (const id of Object.keys(auxiliary)) reserved.add(id)
     const figDoc = s.sketchContainers?.figDocument as { internalPages?: string[] } | undefined
     if (Array.isArray(figDoc?.internalPages)) for (const id of figDoc.internalPages) reserved.add(id)
+    const english = interfacePreference.getSnapshot().locale === 'en'
     let localPage = doc.pages.find(candidate => ['Components', '组件'].includes(candidate.name) && !reserved.has(candidate.id))
     if (!localPage) {
-      localPage = { id: uid(), name: '组件', background: '#ffffff', children: [] }
+      localPage = { id: uid(), name: english ? 'Components' : '组件', background: '#ffffff', children: [] }
       doc.pages.push(localPage)
     }
-    for (const rootId of topRetainedRoots)
+    const placedRoots: string[] = []
+    for (const retainedRootId of topRetainedRoots) {
+      const retainedNode = doc.nodes[retainedRootId]
+      if (retainedNode?.component && Object.keys(retainedNode.component.variants ?? {}).length && !variantOwnerOf(doc, retainedRootId)) {
+        const wrapper = node('section', retainedNode.transform[4], retainedNode.transform[5], retainedNode.width, retainedNode.height)
+        wrapper.name = retainedNode.name.split('/')[0] || (english ? 'Component set' : '组件集')
+        wrapper.fills = []
+        wrapper.componentSet = true
+        wrapper.children = [retainedRootId]
+        wrapper.componentSetProperties = retainedNode.componentSetProperties
+        retainedNode.transform = [1, 0, 0, 1, 0, 0]
+        doc.nodes[wrapper.id] = wrapper
+        placedRoots.push(wrapper.id)
+      } else placedRoots.push(retainedRootId)
+    }
+    for (const rootId of placedRoots)
       if (!localPage.children.includes(rootId)) localPage.children.push(rootId)
   }
   if (hasLocalVariableModes(p.document)) doc.schemaVersion = Math.max(doc.schemaVersion, 6) as 6 | 7 | 8 | 9 | 10

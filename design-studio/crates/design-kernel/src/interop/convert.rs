@@ -60,7 +60,7 @@ pub enum Error {
     SketchRefusal(sketch_export_compat::SketchExportRefusal),
     Fig2Sketch(String),
     Pdf(String),
-    InvalidDocument(String),
+    InvalidDocument(String), AmbiguousLibraryResource(String),
 }
 
 impl std::fmt::Display for Error {
@@ -78,7 +78,7 @@ impl std::fmt::Display for Error {
             }
             Error::Fig2Sketch(m) => write!(f, "fig2sketch failed: {m}"),
             Error::Pdf(m) => write!(f, "pdf import failed: {m}"),
-            Error::InvalidDocument(m) => write!(f, "invalid imported document: {m}"),
+            Error::InvalidDocument(m) => write!(f, "invalid imported document: {m}"), Error::AmbiguousLibraryResource(m) => write!(f, "ambiguous Sketch library resource: {m}"),
             Error::Unsupported(m) => write!(f, "unsupported lossless conversion: {m}"),
             Error::SketchRefusal(refusal) => {
                 write!(f, "unsupported lossless conversion: {refusal}")
@@ -4339,6 +4339,8 @@ mod sketch_canvas_grids;
 mod sketch_corner_source;
 #[path = "sketch_export.rs"]
 mod sketch_export;
+#[path = "sketch_foreign_styles.rs"]
+mod sketch_foreign_styles;
 #[path = "sketch_export_bake.rs"]
 mod sketch_export_bake;
 #[path = "sketch_export_compat.rs"]
