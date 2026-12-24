@@ -1,8 +1,9 @@
 import { assertFdAppendSupported } from './fd-extensions'
 import { copySketchOrdinaryGroupBinding } from './sketch-node-bindings'
 import { cloneValue } from './draft'
+import { equalValue } from './document-patch'
 import { defaultColorSettings } from './color'
-import { node, uid, type Bounds, type DesignDocument, type Page } from './model'
+import { node, uid, type Bounds, type DesignDocument, type Page, type LocalReview } from './model'
 import { scene, unionBounds } from './geometry'
 import { importClipboardDependencies, remapReferences, templateMap } from './components'
 import { emptySystem, remapDesignDependencies } from './design-system'
@@ -19,6 +20,41 @@ function authoredRootBounds(document: DesignDocument, page: Page) {
   return boxes
 }
 
+/**
+ * A whole-document append imports local reusable catalogs, not only the
+ * dependencies of selected nodes. Plan before touching the destination so a
+ * capacity error cannot leave a partially imported catalog.
+ */
+function planLocalCatalogs(target: DesignDocument, source: DesignDocument) {
+  const incoming = source.designSystem
+  const categories = [...(target.designSystem?.annotationCategories ?? [])]
+  const categoryIds = new Map<string, string>()
+  for (const category of incoming?.annotationCategories ?? []) {
+    const same = categories.find(item => item.id === category.id)
+    const match = same && equalValue(same, category) ? same :
+      categories.find(item => item.label === category.label && item.color === category.color)
+    if (match) { categoryIds.set(category.id, match.id); continue }
+    const id = same ? uid() : category.id
+    categories.push({ ...cloneValue(category), id }); categoryIds.set(category.id, id)
+  }
+  const motion = new Map(Object.entries(target.designSystem?.motionTextStyles ?? {}))
+  for (const [id, style] of Object.entries(incoming?.motionTextStyles ?? {})) {
+    if (equalValue(motion.get(id), style) || [...motion.values()].some(existing => equalValue(existing, style))) continue
+    motion.set(motion.has(id) ? uid() : id, cloneValue(style))
+  }
+  if (categories.length > 200 && categories.length > (target.designSystem?.annotationCategories?.length ?? 0))
+    throw new Error('标注分类数量超限')
+  if (motion.size > 64 && motion.size > Object.keys(target.designSystem?.motionTextStyles ?? {}).length)
+    throw new Error('文字动画样式数量超限')
+  return {
+    categories: incoming?.annotationCategories?.length ? categories : undefined,
+    motion: Object.keys(incoming?.motionTextStyles ?? {}).length ? Object.fromEntries(motion) : undefined,
+    reviewCategory(category: LocalReview['category']) {
+      return typeof category === 'object' && category ? { ...category, id: categoryIds.get(category.id) ?? category.id } : category
+    },
+  }
+}
+
 /** One atomic append. A static group per source page keeps authored coordinates,
  * clips and animation keyframes intact, and makes each import easy to move.
  * `origin` places the first group at an explicit world point (canvas drops). */
@@ -28,6 +64,7 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
   if (!page) throw new Error('追加导入的页面已不存在')
   const sourcePages = source.pages.filter(p => p.children.length)
   if (!sourcePages.length) throw new Error('文件没有可导入的图层')
+  const localCatalogs = planLocalCatalogs(target, source)
   const empty = !Object.keys(target.nodes).length
   const sourceColor = source.colorManagement || defaultColorSettings()
   const targetColor = target.colorManagement || defaultColorSettings()
@@ -74,6 +111,11 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
   if (target.prototype?.startNode && semantics.prototype) delete semantics.prototype.startNode
   const ids = new Map(nodes.map(n => [n.id, uid()]))
   const dependencies = importClipboardDependencies(target, source, clipboardDependencyNodes(nodes, semantics), ids)
+  if (localCatalogs.categories !== undefined || localCatalogs.motion !== undefined) {
+    const system = target.designSystem ??= emptySystem()
+    if (localCatalogs.categories !== undefined) system.annotationCategories = localCatalogs.categories
+    if (localCatalogs.motion !== undefined) system.motionTextStyles = localCatalogs.motion
+  }
   copyReferencedRasterAssets(target, source, nodes)
   // An unstamped component template uses its source UUID as the semantic key.
   // Keep that key when its actual target node ID changes.
@@ -136,6 +178,7 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
       target.reviews ??= []
       target.reviews.push(...source.reviews.filter(r => r.pageId === sourcePage.id).map(r => ({
         ...cloneValue(r), id: uid(), pageId, nodeId: r.nodeId ? ids.get(r.nodeId) : undefined,
+        ...(r.category !== undefined ? { category: localCatalogs.reviewCategory(r.category) } : {}),
         position: { x: r.position.x + group.transform[4], y: r.position.y + group.transform[5] },
         messages: r.messages.map(message => ({ ...message, id: uid() })),
       })))
