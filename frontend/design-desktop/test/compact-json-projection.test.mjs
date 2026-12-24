@@ -122,3 +122,17 @@ test('worker admission rejects oversized compact output before allocating JSON, 
     assert.equal(calls, 1)
   } finally { JSON.stringify = original }
 })
+
+
+test('cleared grid justifySelf is omitted only in actual sizing, explicit values and raw data survive', () => {
+  for (const value of [null, 'start', 'center', 'end', 'stretch']) {
+    const node = { id: 'n', kind: 'rectangle', width: 10, height: 10, sizing: { width: 'fixed', height: 'fixed', justifySelf: value }, extension: { justifySelf: null } }
+    const doc = { schemaVersion: 38, pages: [], nodes: { n: node } }
+    for (const serialize of [serializeEditorDocument, serializeDocumentJson]) {
+      const projected = JSON.parse(serialize(doc)).nodes.n
+      if (value === null) assert.equal(Object.hasOwn(projected.sizing ?? {}, 'justifySelf'), false)
+      else assert.equal(projected.sizing.justifySelf, value)
+      assert.equal(projected.extension.justifySelf, null)
+    }
+  }
+})
