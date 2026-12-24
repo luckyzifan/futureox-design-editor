@@ -175,6 +175,10 @@ mod issues_2150_2223_regressions;
 mod ending_truncation_tests;
 
 #[cfg(test)]
+#[path = "tests/typography_boundary_tests.rs"]
+mod typography_boundary_tests;
+
+#[cfg(test)]
 #[path = "tests/typography_advanced_tests.rs"]
 mod typography_advanced_tests;
 

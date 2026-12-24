@@ -30,11 +30,6 @@ use crate::text_model::{TextMetrics, TextSize, sketch_source_names_by_node, vali
 pub use futureox_design_text::sfnt;
 pub(crate) use futureox_design_text::sfnt::compact_font_name;
 use futureox_design_text::sfnt::face_name_key_set;
-
-fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
-    let bytes = data.get(offset..offset + 2)?;
-    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
-}
 pub use futureox_design_text::sfnt::face_name_value;
 use futureox_design_text::wrap::{balanced_wrap_width, greedy_wrap_ranges};
 
@@ -3346,6 +3341,7 @@ impl Fonts {
                 max_height,
                 overflow_unbroken,
                 underline_styles,
+                None,
             );
         }
         let display = crate::text_case::display_text(text, style.text_case, runs);
@@ -3361,6 +3357,8 @@ impl Fonts {
             max_height,
             overflow_unbroken,
             underline_styles,
+            // Case expansions (ß -> SS, ﬃ -> FFI) must wrap as one authored cluster.
+            display.starts.iter().zip(&display.ends).any(|(s, e)| s != e).then_some(display.starts.as_slice()),
         )?;
         for glyph in &mut result.glyphs {
             glyph.cluster = display.starts[glyph.cluster];
@@ -3390,6 +3388,7 @@ impl Fonts {
         max_height: Option<f64>,
         overflow_unbroken: bool,
         underline_styles: Option<&std::collections::BTreeMap<usize, i64>>,
+        source_cluster_starts: Option<&[usize]>,
     ) -> Result<TextLayout, String> {
         style.validate()?;
         if !size.is_finite() || size <= 0. || size > 4096. || text.len() > 400000 {
@@ -3693,9 +3692,9 @@ impl Fonts {
             if let Some(maximum) = limit.filter(|_| !initial.is_empty()) {
                 // Only wrapping needs logical-order advances. An unwrapped line
                 // can consume its shaped run directly, including mixed BiDi text.
-                let entries = futureox_design_text::wrap::coalesce_cluster_advances(
+                let entries = clusters::case_cluster_advances(
                     initial.iter().map(|g| (g.byte, g.wrap_advance)),
-                    initial.len(),
+                    initial.len(), &utf16, source_cluster_starts,
                 );
                 let breaks: Vec<_> = unicode_linebreak::linebreaks(value)
                     .map(|(p, _)| paragraph.start + p)

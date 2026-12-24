@@ -2,7 +2,8 @@
 // grapheme spans). These are pure-local unit/document tests, not Electron GUI.
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
-import { layerFindResults, layerFindTextSpans, replaceLayerFindText, replaceLayerFindTextDetailed, type LayerFindOptions } from './layer-find'
+import { layerFindResults, layerFindTextExcerpt, layerFindTextSpans, replaceLayerFindText, replaceLayerFindTextDetailed, type LayerFindOptions } from './layer-find'
+import { graphemeBoundaries } from './intl-text'
 import { blank, node, type DesignDocument } from './model'
 
 const editors: Editor[] = []
@@ -87,6 +88,25 @@ test('#3757: cross-edge grapheme protection stays and its reason is reported', (
   doc.pages[0].children.push(locked.id)
   const lockedOutcome = replaceLayerFindTextDetailed(editor, [locked], 'X', '', true, false)
   expect(lockedOutcome).toEqual({ changed: 0 })
+})
+
+test('#6155 excerpt windows long emoji copy on grapheme boundaries without tearing surrogate pairs or ZWJ clusters', () => {
+  const family = '👨‍👩‍👧‍👦'
+  const text = '😀'.repeat(80) + 'findme' + family.repeat(20)
+  const segments = layerFindTextExcerpt(text, 'findme', false, false, 120)!
+  const flat = segments.map(segment => segment.text).join('')
+  expect(/[\uD800-\uDFFF]/.test(flat.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ''))).toBe(false)
+  expect(segments.some(segment => segment.hit && segment.text === 'findme')).toBe(true)
+  expect(segments[0]).toEqual({ text: '…', hit: false })
+  expect(segments.at(-1)).toEqual({ text: '…', hit: false })
+  const body = flat.replace(/^…/, '').replace(/…$/, '')
+  const start = text.indexOf(body)
+  expect(start).toBeGreaterThanOrEqual(0)
+  const boundaries = graphemeBoundaries(text)
+  expect(boundaries).toContain(start)
+  expect(boundaries).toContain(start + body.length)
+  expect(body.length).toBeLessThanOrEqual(120)
+  expect(body).not.toMatch(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/)
 })
 
 test('a partial flag match cannot hide a complete overlapping flag in this or the next layer', () => {

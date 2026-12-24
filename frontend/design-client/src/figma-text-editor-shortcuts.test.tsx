@@ -183,6 +183,49 @@ test('Cmd and Option arrow chords move the caret on the authored lines', async (
   expect(input.selectionStart).toBe(layer.text.length)
 })
 
+test('#6155 arrows traverse mixed BiDi boundaries visually instead of oscillating at LTR/RTL edges', async () => {
+  const layer = open('abc שלום')
+  editor.update([layer.id], n => { n.textStyle = { ...defaultTextStyle(), direction: 'ltr' } }, 'mixed BiDi fixture')
+  const input = await render()
+  const setCaret = async (offset: number) => {
+    await act(async () => {
+      input.setSelectionRange(offset, offset)
+      input.dispatchEvent(new Event('select', { bubbles: true }))
+    })
+  }
+  await setCaret(0)
+  const right: number[] = []
+  for (let i = 0; i < 8; i++) {
+    await press(input, 'ArrowRight', 'ArrowRight')
+    right.push(input.selectionStart)
+  }
+  expect(right).toEqual([1, 2, 3, 8, 7, 6, 5, 4])
+  await press(input, 'ArrowRight', 'ArrowRight')
+  expect(input.selectionStart).toBe(4)
+  const left: number[] = []
+  for (let i = 0; i < 8; i++) {
+    await press(input, 'ArrowLeft', 'ArrowLeft')
+    left.push(input.selectionStart)
+  }
+  expect(left).toEqual([5, 6, 7, 8, 3, 2, 1, 0])
+
+  await setCaret(7)
+  await press(input, 'ArrowLeft', 'ArrowLeft')
+  expect(input.selectionStart).toBe(8)
+  await press(input, 'ArrowLeft', 'ArrowLeft')
+  expect(input.selectionStart).toBe(3)
+
+  await setCaret(0)
+  const wordRight: number[] = []
+  for (let i = 0; i < 3; i++) {
+    await press(input, 'ArrowRight', 'ArrowRight', { altKey: true })
+    wordRight.push(input.selectionStart)
+  }
+  expect(wordRight).toEqual([3, 8, 4])
+  await press(input, 'ArrowRight', 'ArrowRight', { altKey: true })
+  expect(input.selectionStart).toBe(4)
+})
+
 test('Cmd+K focuses the hyperlink field and keeps the selected range for the link', async () => {
   const layer = open('Visit Figma Docs Now')
   const input = await render()

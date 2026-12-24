@@ -8,6 +8,7 @@ import { translateProperty } from './property-interface-messages'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { defaultTextStyle, type DesignDocument, type DesignNode, type Matrix, type TextRun } from './model'
 import { adjacentGraphemeBoundary, adjacentWordBoundary, graphemeBoundaries, paragraphRangeAt, replaceText, replaceTextRange, styleTextRange, wordRangeAt } from './text'
+import { adjacentVisualOffset, wordBoundaryOffsets } from './text-navigation'
 import { activateDocumentFonts, kernelTextLayout, pickingGeometryEpoch } from './kernel/picking'
 import type { Editor } from './engine'
 import { registerPendingEdit, pendingEditsChanged } from './pending-edits'
@@ -1072,6 +1073,29 @@ export function CanvasTextEditor({
       ?? layout.glyphs.find(g => g.clusterEnd === focus)
     const isRtl = focusGlyph ? !!focusGlyph.rtl : draft.textStyle?.direction === 'rtl'
     const visualStep = (key: string): -1 | 1 => (key === 'ArrowLeft' ? (isRtl ? 1 : -1) : (isRtl ? -1 : 1))
+    const focusLineIndex = lineIndexAtOffset(layout.lines, focus, caretAffinityRef.current)
+    const focusLine = layout.lines[focusLineIndex]
+    let mixedLine = false
+    let lineBaseRtl = draft.textStyle?.direction === 'rtl'
+    if (focusLine && !verticalText) {
+      let sawLtr = false, sawRtl = false
+      let firstGlyph: { cluster: number; rtl?: boolean } | undefined
+      for (const glyph of layout.glyphs) {
+        if (glyph.cluster < focusLine.start || glyph.cluster >= focusLine.end) continue
+        if (glyph.rtl) sawRtl = true
+        else sawLtr = true
+        if (!firstGlyph || glyph.cluster < firstGlyph.cluster) firstGlyph = glyph
+      }
+      mixedLine = sawLtr && sawRtl
+      if (draft.textStyle?.direction !== 'rtl' && draft.textStyle?.direction !== 'ltr') lineBaseRtl = !!firstGlyph?.rtl
+    }
+    const mixedStep = (key: 'ArrowLeft' | 'ArrowRight', unit: 'grapheme' | 'word'): number | undefined => {
+      if (!mixedLine || !focusLine || focus < focusLine.start || focus > focusLine.end) return undefined
+      const candidates = unit === 'word'
+        ? wordBoundaryOffsets(draft.text, focusLine.start, focusLine.end)
+        : graphemeBoundaries(draft.text).filter(offset => offset >= focusLine.start && offset <= focusLine.end)
+      return adjacentVisualOffset(candidates, focus, key, offset => point(offset, focusLine).x)
+    }
     // ⌘/Ctrl + arrows, ⌥ + arrows. macOS moved these chords to the hidden
     // 1px textarea before this handler, where the line geometry is wrong.
     const primary = shortcutPlatform() === 'mac' ? e.metaKey : e.ctrlKey
@@ -1083,13 +1107,13 @@ export function CanvasTextEditor({
         if (shortcutPlatform() === 'mac') {
           const lineIdx = lineIndexAtOffset(layout.lines, focus, caretAffinityRef.current)
           const line = layout.lines[lineIdx]
-          if ((e.key === 'ArrowLeft') !== isRtl) next = line?.start ?? 0
+          if ((e.key === 'ArrowLeft') !== lineBaseRtl) next = line?.start ?? 0
           else {
             next = line?.end ?? draft.text.length
             if (line && isSoftWrapBoundary(layout.lines, lineIdx)) nextAffinity = 'upstream'
           }
         } else {
-          next = adjacentWordBoundary(draft.text, focus, visualStep(e.key))
+          next = mixedStep(e.key, 'word') ?? adjacentWordBoundary(draft.text, focus, visualStep(e.key))
         }
       } else if (e.key === 'ArrowUp') next = 0
       else if (e.key === 'ArrowDown') next = draft.text.length
@@ -1101,7 +1125,7 @@ export function CanvasTextEditor({
       e.preventDefault()
       let next = focus
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        next = adjacentWordBoundary(draft.text, focus, visualStep(e.key))
+        next = mixedStep(e.key, 'word') ?? adjacentWordBoundary(draft.text, focus, visualStep(e.key))
       } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         const paragraph = paragraphRangeAt(draft.text, focus)
         next = e.key === 'ArrowUp' ? paragraph[0] : paragraph[1]
@@ -1113,9 +1137,14 @@ export function CanvasTextEditor({
     let next = focus
     let nextAffinity: CaretAffinity = 'downstream'
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      if (!e.shiftKey && selection[0] !== selection[1])
-        next = (e.key === 'ArrowLeft') !== isRtl ? selection[0] : selection[1]
-      else next = adjacentGraphemeBoundary(draft.text, focus, visualStep(e.key))
+      if (!e.shiftKey && selection[0] !== selection[1]) {
+        if (!verticalText) {
+          const startX = point(selection[0]).x, endX = point(selection[1]).x
+          next = e.key === 'ArrowLeft'
+            ? (startX <= endX ? selection[0] : selection[1])
+            : (startX >= endX ? selection[0] : selection[1])
+        } else next = (e.key === 'ArrowLeft') !== isRtl ? selection[0] : selection[1]
+      } else next = mixedStep(e.key, 'grapheme') ?? adjacentGraphemeBoundary(draft.text, focus, visualStep(e.key))
     } else {
       const i = lineIndexAtOffset(layout.lines, focus, caretAffinityRef.current),
         targetIndex = Math.max(
