@@ -195,10 +195,11 @@ async function switchMode(name: 'Figma' | 'Sketch') {
 }
 
 test('layout chords isolate Figma Save to Version History and reset mode-only sessions', () => {
-  expect(SKETCH_LAYOUT_COMBO).toBe('Mod+Alt+Shift+S')
+  expect(SKETCH_LAYOUT_COMBO).toBe('Mod+Alt+Shift+L')
   expect(interfaceLayoutFromShortcut({ key: 's', code: 'KeyS', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false })).toBeNull()
   expect(interfaceLayoutFromShortcut({ key: 'ß', code: 'KeyS', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false })).toBeNull()
-  expect(interfaceLayoutFromShortcut({ key: 'Í', code: 'KeyS', metaKey: true, ctrlKey: false, altKey: true, shiftKey: true })).toBe('sketch')
+  expect(interfaceLayoutFromShortcut({ key: 'Í', code: 'KeyS', metaKey: true, ctrlKey: false, altKey: true, shiftKey: true })).toBeNull()
+  expect(interfaceLayoutFromShortcut({ key: '¬', code: 'KeyL', metaKey: true, ctrlKey: false, altKey: true, shiftKey: true })).toBe('sketch')
   expect(interfaceLayoutFromShortcut({ key: 'f', code: 'KeyF', metaKey: true, ctrlKey: false, altKey: true, shiftKey: true })).toBe('figma')
 
   setFigmaDevMode(true)
@@ -454,7 +455,7 @@ test('Mod+Alt+S keeps the Figma layout instead of switching to Sketch', async ()
   expect(shell().getAttribute('data-ui-mode')).toBe('figma')
   expect(chord.defaultPrevented).toBe(true)
 
-  await press(canvas(), 'Í', { code: 'KeyS', metaKey: true, altKey: true, shiftKey: true })
+  await press(canvas(), '¬', { code: 'KeyL', metaKey: true, altKey: true, shiftKey: true })
   expect(interfacePreference.getSnapshot().uiMode).toBe('sketch')
   expect(shell().getAttribute('data-ui-mode')).toBe('sketch')
 })

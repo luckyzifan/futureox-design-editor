@@ -33,7 +33,7 @@ import { consumeDocumentPreparationSourceFailure } from './document-preparation-
 import { documentPreparationRuntime } from './document-preparation-identity'
 import { ensureKernelLayoutEngine, kernelLayoutReady } from './kernel/picking'
 import { BufferedAutosave } from './buffered-autosave'
-import { currentAutosaveIdleMs } from './saving-preferences'
+import { currentAutoSaveEnabled, currentAutosaveIdleMs } from './saving-preferences'
 import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from './workspace-pager'
 import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 const localizedSessionText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
@@ -2924,7 +2924,7 @@ export class DesktopSession {
   }
 
   private scheduleRecovery(delay = currentAutosaveIdleMs()) {
-    if (this.pristineBlankGeneration === this.generation) { this.recoverySave.cancel(); return }
+    if (!currentAutoSaveEnabled() || this.pristineBlankGeneration === this.generation) { this.recoverySave.cancel(); return }
     this.recoverySave.schedule(delay)
   }
 

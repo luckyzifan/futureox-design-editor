@@ -214,7 +214,7 @@ const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, glyph, icon
 }) {
   const Icon = LAYER_GLYPHS[glyph]
   const fallback = sketchGlyph
-    ? <SketchIcon name={sketchGlyph} size={14} layer aspect={sketchAspect} />
+    ? <SketchIcon name={sketchGlyph} size={14} layer aspect={sketchAspect} color={iconColor} />
     : <Icon data-layer-icon-kind={iconKind} size={iconSize} color={iconColor} fill={iconFill} />
   const fill = layer.fills.find(paint => paint.visible)
   const stroke = layer.strokes.find(stroke => stroke.visible)
@@ -1942,7 +1942,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 {uiMode === 'sketch' ? <DrawLayerThumbnail layer={n} glyph={glyph} iconKind={iconKind}
                   sketchGlyph={sketchLayerGlyph(n) ?? undefined} sketchAspect={n.height > 0 ? n.width / n.height : 1}
                   iconSize={13}
-                  iconColor={n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined}
+                  iconColor={n.component || n.instance || n.componentSet || sketchSet ? 'var(--figma-component-purple, #9747ff)' : undefined}
                   iconFill={n.component ? 'currentColor' : 'none'} /> :
                 drawThumbnails ? <DrawLayerThumbnail layer={n} glyph={glyph} iconKind={iconKind} iconSize={13} /> : <Icon
                   data-layer-type-icon=""

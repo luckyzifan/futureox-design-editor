@@ -5,6 +5,7 @@ import {
   formatExportPresetError,
   MAX_EXPORT_PRESETS,
   MAX_ITEMS_PER_PRESET,
+  useDefaultExportPresetId,
   useExportPresets,
   type ExportPreset,
   type ExportPresetFormat,
@@ -33,6 +34,7 @@ export function ExportPresetsManager({
   const { locale } = useInterfacePreferences()
   const tx = (zh: string, en: string) => (locale === 'en' ? en : zh)
   const presets = useExportPresets()
+  const defaultPresetId = useDefaultExportPresetId()
   const avifSupported = supportsAvifEncode()
   const formatLabel = (format: ExportPresetFormat) =>
     format === 'avif' && !avifSupported
@@ -289,6 +291,22 @@ export function ExportPresetsManager({
             style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '6px 8px', border: '1px solid var(--workspace-border, #e2e4ea)', borderRadius: 6 }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <input
+                type="radio"
+                name="export-default-preset"
+                data-testid={`export-preset-default-${preset.id}`}
+                aria-label={tx(`将 ${preset.name} 设为默认导出预设`, `Set "${preset.name}" as default export preset`)}
+                checked={defaultPresetId === preset.id}
+                style={{ margin: 0, flex: 'none', accentColor: 'var(--workspace-accent)' }}
+                onChange={() => {
+                  try {
+                    exportPresetsPreference.setDefaultPreset(preset.id)
+                    setStatus(tx(`已将「${preset.name}」设为默认导出预设`, `Set "${preset.name}" as the default export preset.`))
+                  } catch (error) {
+                    setStatus(formatExportPresetError(error, locale))
+                  }
+                }}
+              />
               <strong
                 title={preset.name}
                 style={{ fontSize: 12, flex: '1 1 auto', minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}

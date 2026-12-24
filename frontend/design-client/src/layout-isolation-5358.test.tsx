@@ -203,13 +203,13 @@ function key(value: string, overrides: Partial<ShortcutKey> = {}): ShortcutKey {
 
 test('#5358 Sketch export-design-copy has no colliding chord and layout chords are reserved', () => {
   const sketchFile = menuRows('sketch').flat()
-  expect(sketchFile.find(row => row.command === 'saveAs')?.shortcut).toBe('')
+  expect(sketchFile.find(row => row.command === 'saveAs')?.shortcut).toBe('Alt+Shift+Ctrl+S')
   expect(sketchFile.find(row => row.command === 'duplicate-document')?.shortcut).toBe('Ctrl+Shift+S')
   const figmaFile = menuRows('figma').flat()
   expect(figmaFile.find(row => row.command === 'saveAs')?.shortcut).toBe('Ctrl+Shift+S')
   expect(isReservedSketchCommandBarCombo(SKETCH_LAYOUT_COMBO)).toBe(true)
   expect(sketchCommandBarCombo(SKETCH_LAYOUT_COMBO)).toBe('Mod+K')
-  expect(interfaceLayoutFromShortcut({ key: 'Í', code: 'KeyS', metaKey: true, ctrlKey: false, altKey: true, shiftKey: true })).toBe('sketch')
+  expect(interfaceLayoutFromShortcut({ key: '¬', code: 'KeyL', metaKey: true, ctrlKey: false, altKey: true, shiftKey: true })).toBe('sketch')
   expect(interfaceLayoutFromShortcut({ key: 'ƒ', code: 'KeyF', metaKey: true, ctrlKey: false, altKey: true, shiftKey: true })).toBe('figma')
   for (const profile of ['figma-like', 'sketch-like'] as const) {
     const combos = shortcutBindings({ profile, platform: 'mac', desktop: true, uiMode: 'figma' }).map(binding => binding.combo)
@@ -312,7 +312,7 @@ test('#5358 layout chords override open context menus and the Figma variables wo
   })
   expect(document.querySelector('.canvas-context-menu')).not.toBeNull()
   const menuTarget = document.activeElement ?? document.querySelector('.canvas-context-menu')!
-  const toSketch = await press(menuTarget, 'Í', 'KeyS', { metaKey: true, altKey: true, shiftKey: true })
+  const toSketch = await press(menuTarget, '¬', 'KeyL', { metaKey: true, altKey: true, shiftKey: true })
   expect(toSketch.defaultPrevented).toBe(true)
   expect(interfacePreference.getSnapshot().uiMode).toBe('sketch')
   expect(shell().getAttribute('data-ui-mode')).toBe('sketch')
@@ -341,7 +341,7 @@ test('#5358 layout chords override open context menus and the Figma variables wo
   const returnButton = document.querySelector<HTMLButtonElement>('#variables-workspace .variables-return')
   expect(returnButton).not.toBeNull()
   await act(async () => { returnButton!.focus() })
-  const fromVariables = await press(returnButton!, 'Í', 'KeyS', { metaKey: true, altKey: true, shiftKey: true })
+  const fromVariables = await press(returnButton!, '¬', 'KeyL', { metaKey: true, altKey: true, shiftKey: true })
   expect(fromVariables.defaultPrevented).toBe(true)
   expect(interfacePreference.getSnapshot().uiMode).toBe('sketch')
   expect(document.querySelector('#variables-workspace')).toBeNull()

@@ -1,5 +1,6 @@
 import type { DesignSystem } from './design-system'
 import { applySharedCorners, captureSharedCorners } from './sketch-shared-corners'
+import { sketchLayerPreference } from './sketch-layer-preference'
 import { applySharedFade, readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
@@ -21,8 +22,8 @@ export function bumpStyleEffectsSchema(doc: DesignDocument, effects?: readonly E
   }
 }
 
-export function captureLayerStyle(node: DesignNode, name: string): LayerStyle {
-  const corners = captureSharedCorners(node)
+export function captureLayerStyle(node: DesignNode, name: string, includeCorners = true): LayerStyle {
+  const corners = includeCorners ? captureSharedCorners(node) : undefined
   return {
     ...(corners ? { sketchCorners: corners } : {}),
     kind: 'paint', name, value: cloneValue(node.fills),

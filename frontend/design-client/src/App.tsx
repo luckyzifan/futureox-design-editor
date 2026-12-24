@@ -79,7 +79,7 @@ import { exportFdInWorker, importSketchWithLibraries, preparedImportFormat } fro
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
 import { alignmentAvailability } from './alignment-availability'
-import { subscribeSettingsSection, type SettingsSection } from './settings-section'
+import { requestSettingsSection, subscribeSettingsSection, type SettingsSection } from './settings-section'
 import { PanelResizeHandle, useAdaptivePanels } from './AdaptivePanels'
 import { useBodyWorkspaceState } from './workspace-body-state'
 import { interfaceText, interfacePreference, useInterfacePreferences } from './interface-preference'
@@ -136,7 +136,7 @@ import { bindCheckDesignsRequest, type DesignCheckScope, type DesignCheckVisual 
 import { WorkspaceRail, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import { AppMenuBar } from './AppMenuBar'
 import { EditableContextMenuHost } from './EditableContextMenuHost'
-import { savingPreference } from './saving-preferences'
+import { savingPreference, useSavingPreferences } from './saving-preferences'; import { SketchToolbarNotices } from './SketchToolbarNotices'; import { applyDefaultExportPreset } from './export-presets'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
 import { SketchDesktopPreview } from './SketchDesktopPreview'
 import { loadPrototypePlayer } from './design-tools-loaders'
@@ -154,9 +154,7 @@ import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { useFigExportReview } from './FigExportReview'
 import { fileMenuText } from './file-menu-messages'
-
 import { useSketchExportReview } from './SketchExportReview'
-
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
@@ -399,7 +397,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [exportEntry, setExportEntry] = useState<'merged' | 'assets' | 'selection-presets' | 'page'>('merged')
   const [showSketchData, setShowSketchData] = useState(false)
   const [showAnimation, setShowAnimation] = useState(false)
-  const [desktop] = useState(desktopBridge)
+  const [desktop] = useState(desktopBridge); const savingPrefs = useSavingPreferences()
   const appMenuBarVisible = desktop?.platform === 'linux'
   const insetWindowControls = !!desktop && /Mac OS X/.test(navigator.userAgent)
   const adaptivePanels = useAdaptivePanels(insetWindowControls)
@@ -412,8 +410,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const setSavingPreferences = desktop?.setSavingPreferences
     if (!setSavingPreferences) return
     const sync = () => {
-      const { autosaveIdleMs, recoveryLimit } = savingPreference.getSnapshot()
-      void Promise.resolve(setSavingPreferences({ autosaveIntervalMs: autosaveIdleMs, recoveryLimit })).catch(error => { recordLocalError('desktop', error) })
+      const { autoSave, autosaveIdleMs, recoveryLimit } = savingPreference.getSnapshot()
+      void Promise.resolve(setSavingPreferences({ autoSave, autosaveIntervalMs: autosaveIdleMs, recoveryLimit })).catch(error => { recordLocalError('desktop', error) })
     }
     sync()
     return savingPreference.subscribe(sync)
@@ -1423,6 +1421,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       'interface-scale-out': () => changeInterfaceScale('interface-scale-out'),
       'interface-scale-reset': () => changeInterfaceScale('interface-scale-reset'),
       'figma-run-last-plugin': () => uiMode === 'figma' && !showHome && !menu && ready && !switching && !largeDocument && !source && !modalOwnsKeyboard(document.activeElement) && handleSketchPluginCommand('figma-run-last-plugin', { editor, desktop, uiMode, setMenu, setPluginPanelView, setPluginLaunch, pluginLaunchToken }),
+      'save-version-history': () => { if (showHome || largeDocument || modalOwnsKeyboard(document.activeElement)) return false; setHistoryCreateMilestone(true); setShowHistory(true); return true },
     })
     const onKey = (event: KeyboardEvent) => {
       // The panel and interface-scale chords are Figma-only. Sketch keeps its
@@ -2163,8 +2162,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!ids.length) return
         const missing = ids.filter(id => !editor.authoredDocument.nodes[id]?.exportSettings?.length)
         if (missing.length) {
-          editor.updateProperties(missing, node => {
-            if (!node.exportSettings?.length) node.exportSettings = [defaultLayerExportSetting()]
+          editor.updateProperties(missing, (node, doc) => {
+            if (!node.exportSettings?.length && !applyDefaultExportPreset(doc, node)) node.exportSettings = [defaultLayerExportSetting()]
           }, '标记为可导出')
         } else {
           setMenu(false)
@@ -2604,16 +2603,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       const sketchWorkspace = uiMode === 'sketch' && desktopSession?.supportsWorkspace
       const figmaSaveVersion = uiMode === 'figma' && e.altKey && !e.shiftKey && e.code === 'KeyS' && !e.getModifierState('AltGraph')
-      const key = figmaSaveVersion ? 's' : e.key.toLowerCase()
+      const sketchSaveAs = uiMode === 'sketch' && shortcutPlatform() === 'mac' && e.altKey && e.shiftKey && !e.ctrlKey && e.code === 'KeyS'; const sketchCreateVersion = uiMode === 'sketch' && shortcutPlatform() === 'mac' && e.metaKey && e.ctrlKey && !e.altKey && !e.shiftKey && e.code === 'KeyS'
+      if (sketchCreateVersion && ready && !e.defaultPrevented && !e.isComposing && !e.repeat && !shortcutTargetOwnsKeyboard(e.target)) { e.preventDefault(); command('save-version-history'); return }
+      const key = figmaSaveVersion || sketchSaveAs ? 's' : e.key.toLowerCase()
       const propertySave = key === 's' && ownedPropertyPreviewTarget(editor, e.target)
       if (!ready || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat ||
-          (e.altKey && !figmaSaveVersion) || (shortcutTargetOwnsKeyboard(e.target) && !propertySave && !(printDialogOpen() && key === 'p' && !e.shiftKey && (shortcutPlatform() === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)))) return
+          (e.altKey && !figmaSaveVersion && !sketchSaveAs) || (shortcutTargetOwnsKeyboard(e.target) && !propertySave && !(printDialogOpen() && key === 'p' && !e.shiftKey && (shortcutPlatform() === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)))) return
       if (shortcutPlatform() === 'mac' ? (!e.metaKey || e.ctrlKey) : (!e.ctrlKey || e.metaKey)) return
       if (key === 's') {
         e.preventDefault()
-        if (figmaSaveVersion) command('save-version-history')
-        else if (desktopSession) command(!e.shiftKey ? 'save' : sketchWorkspace && !e.altKey ? 'duplicate-document' : 'saveAs')
-        else saveCurrentDesign()
+        if (figmaSaveVersion) command('save-version-history'); else if (sketchSaveAs) command('saveAs')
+        else if (desktopSession) command(!e.shiftKey ? 'save' : !savingPreference.getSnapshot().autoSave ? 'saveAs' : sketchWorkspace && !e.altKey ? 'duplicate-document' : 'saveAs'); else saveCurrentDesign()
       } else if (uiMode === 'sketch' && settingsMod && e.code === 'Comma' && e.shiftKey) {
         e.preventDefault(); command('sketch-document-settings')
       } else if (sketchWorkspace && key === 'o' && !e.altKey) {
@@ -3668,7 +3668,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           }}
           onShapeBuilder={() => setShowShapeBuilder(true)} /></Suspense>}
           {uiMode === 'sketch' && !sketchComponentsVisible && <div ref={setSketchZoomHost} className="sketch-window-zoom" />}
-        <div className="header-right">
+        <div className="header-right">{uiMode === 'sketch' && <SketchToolbarNotices editor={editor} locale={locale} onOpenFonts={handleOpenDocumentFonts} onOpenLibraries={() => requestSettingsSection('libraries')} hidden={showHome || !!source || !!largeDocument} />}
           {uiMode === 'sketch' && !sketchComponentsVisible && <div className="sketch-prototype-actions">
             <button type="button" className="sketch-preview-tool" aria-label={locale === 'en' ? 'Preview' : '预览'}
               title={locale === 'en' ? 'Preview prototype' : '预览交互原型'}
@@ -3830,8 +3830,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 <button type="button" disabled={!ready || switching || desktopStatus.busy || !!source?.busy || !!source?.locked} onClick={() => { setMenu(false); saveCurrentDesign() }}>
                   {source ? menuText.saveChanges : menuText.saveDesign} <kbd>{formatShortcutCombo('Mod+S', shortcutContext.platform)}</kbd>
                 </button>
-                {desktopSession?.supportsWorkspace && !source && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.duplicateDocument() }}>
-                  {menuText.duplicateDocument} {uiMode === 'sketch' && <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>}
+                {desktopSession?.supportsWorkspace && !source && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); if (savingPrefs.autoSave) void desktopSession.duplicateDocument(); else void desktopSession.save(true) }}>
+                  {savingPrefs.autoSave ? menuText.duplicateDocument : menuText.saveAs} {uiMode === 'sketch' && <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>}
                 </button>}
                 {desktopSession && desktopStatus.sourceName && !source && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.revert() }}>{menuText.revertToSaved}</button>}
                 <button disabled={!ready || desktopStatus.busy} onClick={() => {

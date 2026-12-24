@@ -4,6 +4,8 @@ import { GIF_FIRST_FRAME_RULE, WEBP_FIRST_FRAME_RULE, imageData, isGifImportFile
 import type { Editor } from './engine'
 import { node, paint, type Point } from './model'
 import { readLocalVideoFill } from './local-video-fill'
+import { fitImportedImageToFrame, sketchImageImportFrame } from './sketch-import-fit'
+import { sketchLayerPreference } from './sketch-layer-preference'
 import { screenToWorld, type CanvasSize } from './canvas-camera'
 export type DecodedImportImage = { uri: string; width: number; height: number; animation?: 'first-frame' }
 export class StaleImageImport extends Error { constructor() { super('图片导入期间画布已变化，请重新导入'); this.name = 'StaleImageImport' } }
@@ -69,6 +71,8 @@ export async function appendImageFiles(editor: Editor, files: File[], anchor: Po
   // Preserve the invocation-time intended center even if the user later pans.
   const centerX = intendedAnchor.x
   const centerY = intendedAnchor.y
+  const selection = [...editor.state.selection]
+  const scaleToFit = sketchLayerPreference.getSnapshot().importImageScaleToFit
   const spacing = 20
   const totalHeight = images.reduce((sum, image) => sum + image.height, 0) + Math.max(0, images.length - 1) * spacing
   let offsetY = centerY - totalHeight / 2
@@ -76,15 +80,21 @@ export async function appendImageFiles(editor: Editor, files: File[], anchor: Po
   activeIndex = -1
   for (const diagnostic of diagnostics) diagnostic?.stage(ImportStage.commit)
   const result = editor.change('导入图片', (doc) => {
+    const targetFrame = scaleToFit ? sketchImageImportFrame(doc, page, selection, { x: centerX, y: centerY }) : undefined
     for (const { uri, width, height } of images) {
+      const fitted = targetFrame ? fitImportedImageToFrame(width, height, targetFrame) : { width, height }
       // Construction fix: use all canonical required node/paint defaults.
-      const imageNode = node('rectangle', centerX - width / 2, offsetY, width, height)
+      const imageNode = node('rectangle',
+        targetFrame ? (targetFrame.width - fitted.width) / 2 : centerX - fitted.width / 2,
+        targetFrame ? (targetFrame.height - fitted.height) / 2 : offsetY,
+        fitted.width, fitted.height)
       imageNode.name = '图片'
       imageNode.fills = [{ ...paint('#ffffff'), kind: 'image', image: uri, fit: 'cover' }]
       doc.nodes[imageNode.id] = imageNode
       const currentPage = doc.pages.find(p => p.id === page)
-      if (currentPage) currentPage.children.push(imageNode.id)
-      offsetY += height + spacing
+      if (targetFrame) targetFrame.children.push(imageNode.id)
+      else if (currentPage) currentPage.children.push(imageNode.id)
+      offsetY += fitted.height + spacing
     }
   })
   const gif = files.some(isGifImportFile)

@@ -214,7 +214,7 @@ const menuLabels = {
   'Move to Parent': '移至父级', 'Move to Canvas': '移至画布',
   'Stretch': '拉伸', 'Wrap': '换行', 'Wrap Alignment': '换行对齐', 'Include Borders': '包含边框',
   // Figma native menu additions (#4644, #4647)
-  'Show Version History': '显示版本历史记录', 'Save to Version History': '保存到版本历史记录',
+  'Show Version History': '显示版本历史记录', 'Save to Version History': '保存到版本历史记录', 'Create Version': '创建版本', 'Auto Save is off': '自动保存已关闭',
   'Copy as Text': '复制为文本', 'Set Default Properties': '设为默认属性',
   'Find…': '查找…', 'Find and Replace…': '查找并替换…',
   'Select None': '取消选择', 'Same Variant': '相同变体',

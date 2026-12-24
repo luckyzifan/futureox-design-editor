@@ -2,6 +2,7 @@ import { MAX_SHAPE_POINTS, defaultLayerExportSetting, defaultSizing, defaultText
 import { regularShapePoints, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
 import { interfacePreference } from './interface-preference'
+import { sketchLayerPreference } from './sketch-layer-preference'
 import { applyFigmaDefaultStyle, applySketchDefaultStyle } from './sketch-default-style'
 
 export type ShapeCreationKind = 'slice' | 'rectangle' | 'ellipse' | 'polygon' | 'star' | 'line' | 'arrow' | 'frame' | 'section' | 'text'
@@ -100,6 +101,9 @@ export function resolveShapeCreation(seed: ShapeCreationSeed, options: ShapeCrea
   if (![anchor.x, anchor.y, pointer.x, pointer.y, screenDistance].every(Number.isFinite) || screenDistance < 0)
     throw new Error('Invalid shape creation gesture')
   const click = screenDistance < SHAPE_CLICK_DISTANCE
+  const lockProportions = interfacePreference.getSnapshot().uiMode !== 'sketch' ||
+    sketchLayerPreference.getSnapshot().lockProportionsWithShift
+  const constrainShift = shift && lockProportions
   const a = snap ? kernelSnapPoint(anchor) : { ...anchor }
   let delta: Point
   if (click) {
@@ -109,7 +113,7 @@ export function resolveShapeCreation(seed: ShapeCreationSeed, options: ShapeCrea
   } else {
     const b = snap ? kernelSnapPoint(pointer) : pointer
     delta = { x: b.x - a.x, y: b.y - a.y }
-    if (shift && seed.kind === 'line') {
+    if (constrainShift && seed.kind === 'line') {
       const sector = ((Math.round(Math.atan2(delta.y, delta.x) / (Math.PI / 4)) % 8) + 8) % 8
       const directions: Point[] = [
         { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }, { x: -1, y: 1 },
@@ -119,7 +123,7 @@ export function resolveShapeCreation(seed: ShapeCreationSeed, options: ShapeCrea
       const extent = direction.x && direction.y ? Math.max(Math.abs(delta.x), Math.abs(delta.y))
         : direction.x ? Math.abs(delta.x) : Math.abs(delta.y)
       delta = { x: direction.x * extent, y: direction.y * extent }
-    } else if (shift) {
+    } else if (constrainShift) {
       const extent = Math.max(Math.abs(delta.x), Math.abs(delta.y))
       delta = { x: Math.sign(delta.x || 1) * extent, y: Math.sign(delta.y || 1) * extent }
     }

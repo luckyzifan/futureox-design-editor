@@ -19,6 +19,7 @@ import {
   transcodePngBlob,
 } from './export-transcode'
 import { exportFileName, uniqueExportPath } from './export-names'
+import { exportPresetsPreference } from './export-presets'
 import { layerExportEncoder, layerExportNamingSetting } from './layer-export-choices'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import type { DesignDocument, ExportSetting } from './model'
@@ -82,9 +83,14 @@ export async function buildLayerDragExportFiles(
       })
       continue
     }
+    const defaultPreset = layer.exportSettings?.length ? undefined : exportPresetsPreference.getDefaultPreset()
     const presets: ExportSetting[] = layer.exportSettings?.length
       ? layer.exportSettings.filter(s => s.format !== 'eps')
-      : [{ id: 'drag-default', format: 'png', scale: 1, suffix: '' }]
+      : defaultPreset
+        ? defaultPreset.items.map((item, index) => ({
+            id: `drag-default-${index}`, format: item.format as ExportSetting['format'], scale: item.scale, suffix: item.suffix,
+          }))
+        : [{ id: 'drag-default', format: 'png', scale: 1, suffix: '' }]
     for (let i = 0; i < presets.length; i++) {
       if (files.length >= 16) break
       const setting = presets[i]

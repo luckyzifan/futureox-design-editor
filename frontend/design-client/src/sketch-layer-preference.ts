@@ -15,6 +15,20 @@ export type SketchLayerPreferences = Readonly<{
   duplicateOffset: boolean
   /** Settings > Layers > Duplicating > Rename duplicated layers. */
   renameDuplicates: boolean
+  /** Settings > Layers > New Text Styles > Include color. */
+  newTextStyleIncludeColor: boolean
+  /** Settings > Layers > New Text Styles > Include alignment. */
+  newTextStyleIncludeAlignment: boolean
+  /** Settings > Layers > New Layer Styles > Include corners. */
+  newLayerStyleIncludeCorners: boolean
+  /** Settings > Layers > Importing > Scale down images to fit inside frames. */
+  importImageScaleToFit: boolean
+  /** Settings > Layers > Importing > Import PDFs as vector paths. */
+  importPdfAsVector: boolean
+  /** Settings > Layers > Drawing > Hold Shift to lock proportions. */
+  lockProportionsWithShift: boolean
+  /** Settings > Layers > Editing Shapes > Click endpoints to close an open path. */
+  closePathOnEndpoints: boolean
 }>
 
 export const DEFAULT_SKETCH_LAYER_PREFERENCES: SketchLayerPreferences = Object.freeze({
@@ -22,6 +36,13 @@ export const DEFAULT_SKETCH_LAYER_PREFERENCES: SketchLayerPreferences = Object.f
   flattenBitmapScale: 2,
   duplicateOffset: false,
   renameDuplicates: true,
+  newTextStyleIncludeColor: true,
+  newTextStyleIncludeAlignment: true,
+  newLayerStyleIncludeCorners: true,
+  importImageScaleToFit: false,
+  importPdfAsVector: true,
+  lockProportionsWithShift: true,
+  closePathOnEndpoints: true,
 })
 
 const DISTRIBUTION_POLICIES: readonly SketchDistributionPolicy[] = ['ask', 'subpixels', 'pixels']
@@ -29,9 +50,11 @@ const FLATTEN_SCALES: readonly SketchFlattenScale[] = [1, 2, 3]
 
 type PreferenceStorage = Pick<Storage, 'getItem' | 'setItem'>
 
+const BOOLEAN_FIELDS = ['duplicateOffset', 'renameDuplicates', 'newTextStyleIncludeColor', 'newTextStyleIncludeAlignment',
+  'newLayerStyleIncludeCorners', 'importImageScaleToFit', 'importPdfAsVector', 'lockProportionsWithShift', 'closePathOnEndpoints'] as const
 const equal = (a: SketchLayerPreferences, b: SketchLayerPreferences) =>
   a.distributionPolicy === b.distributionPolicy && a.flattenBitmapScale === b.flattenBitmapScale &&
-  a.duplicateOffset === b.duplicateOffset && a.renameDuplicates === b.renameDuplicates
+  BOOLEAN_FIELDS.every(key => a[key] === b[key])
 
 export function createSketchLayerPreference(storage: () => PreferenceStorage | undefined) {
   let initialized = false
@@ -60,8 +83,7 @@ export function createSketchLayerPreference(storage: () => PreferenceStorage | u
       const scale = record.flattenBitmapScale
       if (typeof scale === 'number' && FLATTEN_SCALES.includes(scale as SketchFlattenScale))
         next.flattenBitmapScale = scale as SketchFlattenScale
-      if (typeof record.duplicateOffset === 'boolean') next.duplicateOffset = record.duplicateOffset
-      if (typeof record.renameDuplicates === 'boolean') next.renameDuplicates = record.renameDuplicates
+      for (const key of BOOLEAN_FIELDS) if (typeof record[key] === 'boolean') next[key] = record[key]
     }
     if (!equal(snapshot, next)) snapshot = Object.freeze(next)
   }
@@ -84,7 +106,7 @@ export function createSketchLayerPreference(storage: () => PreferenceStorage | u
             ? !DISTRIBUTION_POLICIES.includes(value as SketchDistributionPolicy)
             : key === 'flattenBitmapScale'
               ? !FLATTEN_SCALES.includes(value as SketchFlattenScale)
-              : key === 'duplicateOffset' || key === 'renameDuplicates'
+              : (BOOLEAN_FIELDS as readonly string[]).includes(key)
                 ? typeof value !== 'boolean'
                 : true)) return false
       const next = { ...getSnapshot(), ...patch }

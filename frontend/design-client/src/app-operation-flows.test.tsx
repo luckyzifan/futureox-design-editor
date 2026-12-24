@@ -25,6 +25,7 @@ import { copyProperties } from './property-clipboard'
 import { nudgePreference } from './nudge-preference'
 import * as persistence from './persistence'
 import { shortcutPreference } from './shortcut-preference'
+import { savingPreference } from './saving-preferences'
 import { replaceCodeToolFontCache } from './tool-activation'
 import { closeCommandSearch } from './command-search-session'
 import { closeShortcutReference } from './shortcut-reference-session'
@@ -2908,7 +2909,7 @@ test('layout round trip retains the layers, inspector, canvas, page and history'
   const inspectorHost = document.querySelector('[data-workspace-host="figma-inspector"]')
   const figmaTools = document.querySelector('.figma-workspace-tools')
   await act(async () => document.querySelector<HTMLButtonElement>('.menu-scrim')!.click())
-  await key('Í', { code: 'KeyS', altKey: true, metaKey: true, shiftKey: true })
+  await key('¬', { code: 'KeyL', altKey: true, metaKey: true, shiftKey: true })
   expect(document.querySelector('.figma-file-menu')).toBeNull()
   expect(document.querySelector('.workspace-rail')).toBeNull()
   expect(document.querySelector('[data-workspace-host="sketch-layers"]')).toBe(layersHost)
@@ -3530,4 +3531,45 @@ test('Sketch preview opens the selected frame, supports viewport shortcuts and r
   expect(document.querySelector('.prototype-player')).toBeNull()
   expect(editor!.authoredDocument).toBe(before)
   expect(editor!.canUndo).toBe(false)
+})
+
+test('mounted Sketch Save As, Create Version, Copy Link and Auto Save off routing honor the macOS file chords', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  applyInterfaceLayout('sketch')
+  const save = vi.fn(async () => ({ status: 'cancelled' as const }))
+  const clipboardWrite = vi.fn(async () => ({ status: 'ok' as const }))
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: {
+    version: 1, renderPolicy: { cpuOnly: true }, saveDocument: save,
+    clipboard: { write: clipboardWrite },
+    onCommand: () => () => {}, onCloseRequested: () => () => {}, setDirty: async () => {},
+    readRecovery: async () => ({ status: 'cancelled' }), writeRecovery: async () => ({ status: 'ok' }),
+  } as unknown as DesktopBridge })
+  await render()
+  const doc = blank('File shortcuts'), frame = node('frame', 0, 0, 200, 100), child = node('rectangle', 10, 10, 40, 40)
+  frame.children = [child.id]; doc.nodes = { [frame.id]: frame, [child.id]: child }; doc.pages[0].children = [frame.id]
+  await act(async () => { editor!.load(doc); editor!.select([child.id]); canvas().focus() })
+  await key('Í', { code: 'KeyS', metaKey: true, altKey: true, shiftKey: true })
+  await vi.waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ saveAs: true })))
+  expect(interfacePreference.getSnapshot().uiMode).toBe('sketch')
+
+  await key('s', { code: 'KeyS', metaKey: true, ctrlKey: true })
+  await act(async () => { await vi.dynamicImportSettled() })
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"][aria-label="历史版本"]')).not.toBeNull())
+  expect(document.querySelector<HTMLInputElement>('input[aria-label="版本标题"]')).not.toBeNull()
+  await act(async () => { document.querySelector<HTMLButtonElement>('[role="dialog"][aria-label="历史版本"] .dialog-close-btn')?.click() })
+  await act(async () => { canvas().focus() })
+
+  await key('C', { code: 'KeyC', metaKey: true, shiftKey: true })
+  await vi.waitFor(() => expect(clipboardWrite).toHaveBeenCalledWith({
+    text: `futureox-design:${editor!.state.doc.id}?node-id=${encodeURIComponent(child.id)}`,
+  }))
+
+  try {
+    await act(async () => savingPreference.set({ autoSave: false }))
+    save.mockClear()
+    await key('s', { code: 'KeyS', metaKey: true, shiftKey: true })
+    await vi.waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ saveAs: true })))
+  } finally {
+    await act(async () => savingPreference.set({ autoSave: true }))
+  }
 })

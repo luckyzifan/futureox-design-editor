@@ -18,6 +18,7 @@ import {
 import { readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
 import { assetLink, unlinkAsset } from './sketch-library-links'
 import { inheritSketchTypography } from './sketch-library-resources'
+import { sketchLayerPreference } from './sketch-layer-preference'
 import { defaultSharedCorners } from './sketch-shared-corners'
 import { applyAssetTextStyle, editAssetStyles, type Typography } from './sketch-shared-style'
 import { pageOfNode } from './canvas-navigation'
@@ -58,15 +59,18 @@ export function captureTextStyle(node: DesignNode, name: string, existing?: Typo
   const solid = node.fills.find(f => f.kind === 'solid' && f.visible) ?? node.fills[0]
   const hasWhole = (field: 'underline' | 'strikethrough') =>
     node.text.length > 0 && wholeTextRunValues(node, run => !!run?.[field]).every(Boolean)
+  const defaults = sketchLayerPreference.getSnapshot()
+  const includeColor = existing ? existing.includeColor !== false : defaults.newTextStyleIncludeColor
+  const includeAlignment = existing ? existing.includeAlignment !== false : defaults.newTextStyleIncludeAlignment
   const value: Typography = {
     ...typography,
     wrap: false,
     fontSize: node.fontSize,
     ...(hasWhole('underline') ? { underline: true } : {}),
     ...(hasWhole('strikethrough') ? { strikethrough: true } : {}),
-    ...(solid?.kind === 'solid' ? { color: solid.color } : existing?.color ? { color: existing.color } : {}),
-    ...(existing?.includeColor === false ? { includeColor: false } : {}),
-    ...(existing?.includeAlignment === false ? { includeAlignment: false } : {}),
+    ...(includeColor ? (solid?.kind === 'solid' ? { color: solid.color } : existing?.color ? { color: existing.color } : {}) : {}),
+    ...(!includeColor ? { includeColor: false } : {}),
+    ...(!includeAlignment ? { includeAlignment: false } : {}),
   }
   return { kind: 'text', name, value }
 }
@@ -354,7 +358,7 @@ export function editSketchSharedStyle(editor: Editor, command: SketchSharedStyle
         if (previous?.kind === 'paint' && !selected.sketchLayerStyleOverridden)
           copyLayerStyle(selected, previous, previousKey ? readSharedStyleFade(draft, previousKey) : undefined, draft)
         delete selected.sketchLayerStyleOverridden
-        const captured = captureLayerStyle(selected, title)
+        const captured = captureLayerStyle(selected, title, sketchLayerPreference.getSnapshot().newLayerStyleIncludeCorners)
         system.styles[id] = captured
         if (selected.sketchFade) writeSharedStyleFade(draft, id, selected.sketchFade)
         selected.styleRefs = { ...selected.styleRefs, fills: id }

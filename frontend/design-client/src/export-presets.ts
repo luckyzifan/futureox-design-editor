@@ -15,6 +15,7 @@ import {
 import { resourceLimits } from './resource-budget'
 
 export const EXPORT_PRESETS_STORAGE_KEY = 'forma.custom-export-presets.v1'
+export const EXPORT_DEFAULT_PRESET_STORAGE_KEY = 'forma.default-export-preset.v1'
 const presetLimits = resourceLimits()
 export const MAX_EXPORT_PRESETS = presetLimits.maxExportPresets
 export const MAX_ITEMS_PER_PRESET = presetLimits.maxExportPresetItems
@@ -240,6 +241,7 @@ function freezePresets(list: readonly ExportPreset[]): readonly ExportPreset[] {
 export function createExportPresetsStore(storage: () => PreferenceStorage | undefined) {
   let initialized = false
   let snapshot: readonly ExportPreset[] = DEFAULT_EXPORT_PRESETS
+  let defaultPresetId: string | null = null
   let persistence: 'available' | 'session-only' = 'available'
   const listeners = new Set<() => void>()
   let eventWindow: Window | undefined
@@ -248,31 +250,42 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
     for (const listener of [...listeners]) listener()
   }
 
+  const readDefault = (target: PreferenceStorage | undefined) => {
+    if (!target) { defaultPresetId = null; return }
+    try {
+      const raw = target.getItem(EXPORT_DEFAULT_PRESET_STORAGE_KEY)
+      defaultPresetId = raw && raw.length <= 64 && snapshot.some(preset => preset.id === raw) ? raw : null
+    } catch {
+      defaultPresetId = null
+    }
+  }
+
   const read = () => {
     initialized = true
     let raw: string | null = null
+    let target: PreferenceStorage | undefined
     try {
-      const target = storage()
-      if (!target) { persistence = 'session-only'; return }
+      target = storage()
+      if (!target) { persistence = 'session-only'; defaultPresetId = null; return }
       raw = target.getItem(EXPORT_PRESETS_STORAGE_KEY)
       persistence = 'available'
     } catch {
       persistence = 'session-only'
+      defaultPresetId = null
       return
     }
     if (raw === null) {
       snapshot = DEFAULT_EXPORT_PRESETS
-      return
-    }
-    if (raw.length > MAX_EXPORT_PRESETS_BYTES) {
+    } else if (raw.length > MAX_EXPORT_PRESETS_BYTES) {
       snapshot = DEFAULT_EXPORT_PRESETS
-      return
+    } else {
+      try {
+        snapshot = freezePresets(normalizePresetList(JSON.parse(raw)))
+      } catch {
+        snapshot = DEFAULT_EXPORT_PRESETS
+      }
     }
-    try {
-      snapshot = freezePresets(normalizePresetList(JSON.parse(raw)))
-    } catch {
-      snapshot = DEFAULT_EXPORT_PRESETS
-    }
+    readDefault(target)
   }
 
   const commit = (next: readonly ExportPreset[]): boolean => {
@@ -298,7 +311,7 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
   }
 
   const onStorage = (event: StorageEvent) => {
-    if (event.key !== EXPORT_PRESETS_STORAGE_KEY && event.key !== null) return
+    if (event.key !== EXPORT_PRESETS_STORAGE_KEY && event.key !== EXPORT_DEFAULT_PRESET_STORAGE_KEY && event.key !== null) return
     if (event.storageArea) {
       try { if (event.storageArea !== storage()) return } catch { return }
     }
@@ -316,6 +329,37 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
     getPersistenceSnapshot: () => {
       if (!initialized) read()
       return persistence
+    },
+    getDefaultPresetId(): string | null {
+      if (!initialized) read()
+      return defaultPresetId
+    },
+    getDefaultPreset(): ExportPreset | undefined {
+      if (!initialized) read()
+      return defaultPresetId ? snapshot.find(preset => preset.id === defaultPresetId) : undefined
+    },
+    setDefaultPreset(id: string | null): boolean {
+      const current = getSnapshot()
+      if (id !== null) {
+        if (typeof id !== 'string' || id.length > 64 || !current.some(preset => preset.id === id)) {
+          throw presetError(Error, 'not-found', '未找到该导出预设')
+        }
+      }
+      defaultPresetId = id
+      let persisted = false
+      try {
+        const target = storage()
+        if (target) {
+          if (id === null) target.removeItem(EXPORT_DEFAULT_PRESET_STORAGE_KEY)
+          else target.setItem(EXPORT_DEFAULT_PRESET_STORAGE_KEY, id)
+          persisted = true
+        }
+      } catch {
+        persisted = false
+      }
+      persistence = persisted ? 'available' : 'session-only'
+      notify()
+      return persisted
     },
     createPreset(name: string, items: readonly ExportPresetItem[]): ExportPreset {
       const current = getSnapshot()
@@ -359,15 +403,21 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
       const current = getSnapshot()
       const next = current.filter(item => item.id !== id)
       if (next.length === current.length) return false
+      if (defaultPresetId === id) defaultPresetId = null
       commit(next)
+      if (!defaultPresetId) {
+        try { storage()?.removeItem(EXPORT_DEFAULT_PRESET_STORAGE_KEY) } catch (error) { void error }
+      }
       return true
     },
     reset(): boolean {
       snapshot = DEFAULT_EXPORT_PRESETS
+      defaultPresetId = null
       let persisted = false
       try {
         const target = storage()
         target?.removeItem(EXPORT_PRESETS_STORAGE_KEY)
+        target?.removeItem(EXPORT_DEFAULT_PRESET_STORAGE_KEY)
         persisted = !!target
       } catch {
         // Session fallback.
@@ -439,7 +489,24 @@ export function useExportPresets(): readonly ExportPreset[] {
   )
 }
 
+export function useDefaultExportPresetId(): string | null {
+  return useSyncExternalStore(
+    exportPresetsPreference.subscribe,
+    exportPresetsPreference.getDefaultPresetId,
+    () => null,
+  )
+}
+
 /** Apply any built-in or custom ExportPreset to a DesignNode atomically inside an editor mutation. */
+/** Apply the host-owned default export preset when one is selected. Returns
+ * false so callers can fall back to the original 1x PNG default. */
+export function applyDefaultExportPreset(doc: DesignDocument, target: DesignNode): boolean {
+  const preset = exportPresetsPreference.getDefaultPreset()
+  if (!preset) return false
+  applyExportPresetToNode(doc, target, preset)
+  return true
+}
+
 export function applyExportPresetToNode(
   doc: DesignDocument,
   target: DesignNode,

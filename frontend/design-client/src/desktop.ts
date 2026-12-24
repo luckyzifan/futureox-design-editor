@@ -65,10 +65,12 @@ export interface PluginBridge {
   pick(request?: { repairSketchCase?: boolean }): Promise<DesktopResult<PluginDirectoryGrant>>
   pickArchive?(request?: { repairSketchCase?: boolean }): Promise<DesktopResult<PluginDirectoryGrant>>
   /** Refreshes plugins declared in the desktop plugins folder. No filesystem paths. */
-  list(): Promise<DesktopResult<{ plugins: DeclaredPlugin[] }>>
+  list(): Promise<DesktopResult<{ plugins: DeclaredPlugin[]; safeMode?: boolean }>>
   /** Removes one installed local plugin folder and clears its host storage scope. */
   setEnabled?(request: { grant: string; enabled: boolean }): Promise<DesktopResult<{ disabled: boolean }>>
   remove?(request: { grant: string }): Promise<DesktopResult<{ id: string; name: string }>>
+  /** Reveals one installed local plugin folder in the platform file manager. */
+  reveal?(request: { grant: string }): Promise<DesktopResult>
   /** Opens the host-owned local plugins folder in the platform file manager. */
   showFolder?(): Promise<DesktopResult>
   catalog?(request: { source: PluginCatalogSource }): Promise<DesktopResult<{ source: PluginCatalogSource; items: PluginCatalogItem[]; truncated: boolean; fetchedAt: number }>>
@@ -672,7 +674,7 @@ export interface DesktopBridge {
   setShortcutOverrides?(overrides: Readonly<Record<string, string>>): Promise<DesktopResult>
   setShortcutProfile?(profile: import('./shortcut-profiles').ShortcutProfile): Promise<DesktopResult>
   setGuidesLocked?(locked: boolean): Promise<DesktopResult>
-  setSavingPreferences?(value: { autosaveIntervalMs: number; recoveryLimit: number }): Promise<DesktopResult>
+  setSavingPreferences?(value: { autoSave?: boolean; autosaveIntervalMs: number; recoveryLimit: number }): Promise<DesktopResult>
   setProgressBar?(progress: number): Promise<DesktopResult>
   clearRepresentedFile?(): Promise<DesktopResult>
   listPrinters?(): Promise<DesktopResult<{ printers: Array<{ name: string; isDefault?: boolean }> }>>

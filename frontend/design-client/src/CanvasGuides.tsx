@@ -281,9 +281,16 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     const inside=a.axis==='y'
       ? e.clientY-b.top>topRulerBottom&&e.clientY<b.bottom
       : e.clientX-b.left>22&&e.clientX<b.right
-    if(!inside&&a.created){editor.cancel();a.action.cancel();setSelected(null);return}
-    if(!inside)editor.change('移除参考线',d=>{const target=guideOwner(d,a.owner);if(target)target.guides=target.guides?.filter(g=>g.id!==a.id)} )
-    const resolved=guideOwner(editor.state.doc,a.owner)?.guides?.find(g=>g.id===a.id)?.position;editor.commit();const committed=guideOwner(editor.state.doc,a.owner)?.guides?.find(g=>g.id===a.id)?.position;a.action.finish(false,{motionObserved:a.moved,resolvedCommittedComparison:resolved===committed?1:2});if(!inside)setSelected(null);else setSelected({owner:a.owner,id:a.id})
+    // Sketch creates a guide from a ruler click (or a drag released while
+    // still over that ruler) instead of requiring the pointer to enter the
+    // canvas. Dropping an existing guide onto its ruler still removes it.
+    const inRuler=uiMode==='sketch'&&a.created&&(a.axis==='y'
+      ? e.clientY-b.top>0&&e.clientY-b.top<=topRulerBottom&&e.clientX-b.left>0
+      : e.clientX-b.left>=0&&e.clientX-b.left<=22&&e.clientY-b.top>topRulerBottom)
+    const keep=inside||inRuler
+    if(!keep&&a.created){editor.cancel();a.action.cancel();setSelected(null);return}
+    if(!keep)editor.change('移除参考线',d=>{const target=guideOwner(d,a.owner);if(target)target.guides=target.guides?.filter(g=>g.id!==a.id)} )
+    const resolved=guideOwner(editor.state.doc,a.owner)?.guides?.find(g=>g.id===a.id)?.position;editor.commit();const committed=guideOwner(editor.state.doc,a.owner)?.guides?.find(g=>g.id===a.id)?.position;a.action.finish(false,{motionObserved:a.moved,resolvedCommittedComparison:resolved===committed?1:2});if(!keep)setSelected(null);else setSelected({owner:a.owner,id:a.id})
   }
   const removeGuides=(which:'x'|'y'|'all')=>{
     const menu=rulerMenu
