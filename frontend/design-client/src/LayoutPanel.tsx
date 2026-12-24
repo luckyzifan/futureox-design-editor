@@ -7,6 +7,7 @@ import { SketchStackControls } from './SketchStackControls'
 import { UnitNumberField } from './UnitNumberField'
 import { propertyUnits } from './property-units'
 import { layoutGapMinimum } from './interface-layout'
+import { computeGridOccupancy } from './canvas-layout-handles'
 import { sketchReservesSpace, setSketchReservesSpace } from './sketch-container-sizing'
 import { stackOrder } from './layer-order'
 import type { UiMode } from './interface-preference'
@@ -203,6 +204,7 @@ export function LayoutPanel({
     layout = n.layout || defaultLayout(),
     active = !!n.layout && n.layout.mode !== 'none',
     sizing = { ...defaultSizing(), ...n.sizing }
+  const gridRowCount = layout.mode === 'grid' ? computeGridOccupancy(editor.state.doc, n.id).rows : 1
   const legacySmartLayout = uiMode === 'sketch' && ids.length === 1 && !active && !n.graphic
     ? readSketchSmartLayout(editor.state.doc, n) : undefined
   const existingGridInSketch = !allowsGrid && layout.mode === 'grid'
@@ -615,7 +617,7 @@ export function LayoutPanel({
               <NumberField historyLabel="行数" diagnosticFamily={2} unit="number"
                 label={tr("行数")}
                 caption={uiMode === 'figma' ? (locale !== 'en' ? '行数' : 'Rows') : undefined}
-                value={layout.gridRows?.length ?? 1}
+                value={gridRowCount}
                 min={1}
                 max={64}
                 onChange={(rows) => {
@@ -629,7 +631,7 @@ export function LayoutPanel({
                   updateLayout({ gridRows: resized })
                 }}
               />
-              <div className="field-grid">
+              <div className="field-grid grid-track-template-fields">
                 <label className="number-field">
                   <span title={locale === 'en' ? 'Column tracks (e.g. repeat(3, 1fr), minmax(100px, 1fr))' : '列轨道模板（如 repeat(3, 1fr)、minmax(100px, 1fr)）'}>
                     {locale === 'en' ? 'Col tracks' : '列轨道模板'}
@@ -861,7 +863,7 @@ export function LayoutPanel({
                         updateSize({
                           alignSelf:
                             alignSelf === 'auto'
-                              ? null
+                              ? undefined
                               : ((sketchMode ? safeAlignment(alignSelf) : alignSelf) as Sizing['alignSelf']),
                         })
                       }
@@ -880,7 +882,7 @@ export function LayoutPanel({
                       updateSize({
                         alignSelf:
                           alignSelf === 'auto'
-                            ? null
+                            ? undefined
                             : ((sketchMode ? safeAlignment(alignSelf) : alignSelf) as Sizing['alignSelf']),
                       })
                     }

@@ -1139,7 +1139,8 @@ function frameResizeNeedsNoChildLayout(previous: DesignDocument, next: DesignDoc
   return ids
 }
 const layoutDefaultKeys = Object.keys(defaultLayout())
-const sizingDefaultKeys = Object.keys(defaultSizing())
+// Cleared grid alignment deletes the key instead of hydrating alignSelf/justifySelf null (#6089).
+const sizingDefaultKeys = Object.keys(defaultSizing()).filter(key => key !== 'alignSelf' && key !== 'justifySelf')
 const pageLimitedEdits = new WeakMap<DesignDocument, readonly string[]>()
 /** Node ids whose latest layout stayed inside one page. Absent means a full resolve. */
 export function pageLimitedEditIds(document: DesignDocument): readonly string[] | undefined {

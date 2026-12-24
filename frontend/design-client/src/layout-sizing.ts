@@ -80,6 +80,13 @@ export function applyNodeSizing(
   options: SizingEditOptions = {},
 ): SizingNotice | undefined {
   const next = { ...defaultSizing(), ...node.sizing, ...patch }
+  // Explicit `undefined` clears a grid placement/alignment override by
+  // removing the key instead of serializing a divergent null sentinel.
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete (next as unknown as Record<string, unknown>)[key]
+  }
+  if (next.alignSelf == null) delete (next as unknown as Record<string, unknown>).alignSelf
+  if (next.justifySelf == null) delete (next as unknown as Record<string, unknown>).justifySelf
   // Any non-relative axis must not keep an orphan ratio that later locks the
   // schema floor, alters Sketch export, or overrides authored sizing (#4620).
   if (next.width !== 'relative') delete next.widthRatio

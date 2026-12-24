@@ -691,7 +691,6 @@ export const defaultSizing = (): Sizing => ({
   maxHeight: 1e7,
   absolute: false,
   alignSelf: null,
-  justifySelf: null,
   columnSpan: 1,
   rowSpan: 1,
 })
