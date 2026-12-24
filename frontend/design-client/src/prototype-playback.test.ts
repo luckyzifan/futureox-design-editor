@@ -68,7 +68,7 @@ test('drag, key, and mouse down or up navigate independently of hover end', () =
   expect(released.overlays).toEqual([])
   expect(prototypeEvent(d, state, a.id, 'after-delay').current).toBe(b.id)
 })
-test('Back peels the top overlay before leaving the current page', () => {
+test('Without page history, Back peels the top overlay before leaving the current page', () => {
   const { d, a, b } = fixture()
   const initial = initialPrototype(d)
   const opened = prototypeEvent(d, initial, a.id, 'click', { trigger: 'click', actions: [{ kind: 'overlay', target: b.id }] })

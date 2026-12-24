@@ -1771,13 +1771,10 @@ export function prototypeEvent(
           }
           break
         case 'back':
-          // Browser-style back peels the top overlay before leaving the page.
-          if (next.overlays.length) {
-            const removedOverlay = next.overlays.pop()
-            next.overlayPositions?.pop()
-            if (removedOverlay) unwindMaintainedInteractions(doc, next, [removedOverlay])
-            break
-          }
+          // Figma Back pops page navigation history, even when one or more
+          // overlays are open, and returns to the previous ordinary frame with
+          // every overlay dismissed. Swap overlay never pushes history, so
+          // Back from a swapped nested overlay still lands on that frame.
           if (next.history.length) {
             const target = next.history.pop()!
             const previous = next.historyTransitions?.pop()
@@ -1795,9 +1792,17 @@ export function prototypeEvent(
             navigate(target,a.transitionStyle ?? (previous?.style ? reverse[previous.style] : undefined), true)
             if (previous && a.springParams === undefined && a.springPreset === undefined && !a.transitionEasingVar)
               next.transitionSpringParams = previous.springParams
+            next.overlays = []
+            next.overlayPositions = []
+            break
           }
-          next.overlays = []
-          next.overlayPositions = []
+          // Without page history there is no previous frame to return to;
+          // retain the in-frame fallback of dismissing only the top overlay.
+          if (next.overlays.length) {
+            const removedOverlay = next.overlays.pop()
+            next.overlayPositions?.pop()
+            if (removedOverlay) unwindMaintainedInteractions(doc, next, [removedOverlay])
+          }
           break
         case 'overlay': {
           if (next.sketch && !a.overlayPosition &&
