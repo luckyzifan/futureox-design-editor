@@ -8,6 +8,7 @@ type ChordEvent = {
   ctrlKey: boolean
   altKey: boolean
   shiftKey: boolean
+  getModifierState?: (key: 'AltGraph') => boolean
 }
 
 function isEnter(event: ChordEvent) {
@@ -20,14 +21,14 @@ function isSpace(event: ChordEvent) {
 
 /** Mac desktop Figma presents with Option-Command-Return. Other platforms use Ctrl+Alt+Enter. */
 export function presentPrototypeChord(event: ChordEvent, platform: 'mac' | 'windows' | 'linux'): boolean {
-  if (event.shiftKey || !isEnter(event)) return false
+  if (event.getModifierState?.('AltGraph') || event.shiftKey || !isEnter(event)) return false
   if (platform === 'mac') return event.metaKey && event.altKey && !event.ctrlKey
   return event.ctrlKey && event.altKey && !event.metaKey
 }
 
 /** Inline prototype preview is Shift+Space in the Figma layout on every platform. */
 export function inlinePrototypePreviewChord(event: ChordEvent): boolean {
-  if (!event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return false
+  if (event.getModifierState?.('AltGraph') || !event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return false
   return isSpace(event)
 }
 

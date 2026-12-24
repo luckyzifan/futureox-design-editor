@@ -18,11 +18,11 @@ function isAllAssetsCombo(combo: string, platform: 'mac' | 'windows' | 'linux'):
 /** Sketch's All Assets shortcut is ⇧⌘E. Shift+E without Command stays the Figma eraser / prototype chord.
  * Honors explicit user shortcutOverrides bound to ⇧⌘E / Ctrl+Shift+E so capture phase never hijacks custom rebindings. */
 export function matchesAllAssetsShortcut(
-  event: { key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; repeat?: boolean; isComposing?: boolean },
+  event: { key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; repeat?: boolean; isComposing?: boolean; getModifierState?: (key: 'AltGraph') => boolean },
   platform: 'mac' | 'windows' | 'linux',
   overrides: Readonly<Record<string, string>> = effectiveShortcutOverrides({ profile: getShortcutProfile(), platform, uiMode: interfacePreference.getSnapshot().uiMode, desktop: true, profileExplicit: isShortcutProfileExplicit() }),
 ): boolean {
-  if (event.repeat || event.altKey || event.isComposing) return false
+  if (event.getModifierState?.('AltGraph') || event.repeat || event.altKey || event.isComposing) return false
   if (event.key.toLowerCase() !== 'e' || !event.shiftKey) return false
   const primaryMatches = platform === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
   if (!primaryMatches) return false

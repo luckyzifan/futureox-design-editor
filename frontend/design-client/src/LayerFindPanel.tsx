@@ -192,7 +192,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const start = Math.max(0, Math.floor(scroll / rowHeight) - 4)
   const end = Math.min(rows.length, start + Math.ceil(height / rowHeight) + 8)
   return <div className="layer-find" data-layer-find="open" onKeyDown={event => {
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.nativeEvent.getModifierState?.('AltGraph')) return
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
