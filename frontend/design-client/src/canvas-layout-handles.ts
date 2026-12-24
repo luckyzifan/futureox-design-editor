@@ -3,7 +3,7 @@ import {apply,boxPoints,bounds,inverse,worldMatrix} from './geometry'
 import {sketchReservesSpace} from './sketch-container-sizing'
 import {layoutGridProjectionJson} from './grid-overlay'
 export type LayoutBand={x:number;y:number;width:number;height:number}
-export type LayoutHandle={key:string;point:Point;axis:'x'|'y';padding?:number;property?:'gap'|'lineGap';sign:number;value:number;band:LayoutBand}
+export type LayoutHandle={key:string;point:Point;axis:'x'|'y';padding?:number;property?:'gap'|'lineGap';sign:number;value:number;band:LayoutBand;pair?:readonly [string,string]}
 export type GridCellRect={col:number;row:number;x:number;y:number;width:number;height:number;occupied:boolean}
 export type GridTrackDivider={axis:'col'|'row';index:number;position:number;start:number;end:number}
 export type GridOverlay={
@@ -439,27 +439,60 @@ export function layoutHandles(doc:DesignDocument,id:string):LayoutHandle[]{
     {key:'left',point:{x:left,y:n.height/2},axis:'x',padding:3,sign:1,value:left,band:{x:0,y:0,width:Math.max(0,left),height:n.height}},
   ]
   const children=n.children.map(id=>doc.nodes[id]).filter(c=>c&&(c.visible||sketchReservesSpace(doc,c))&&!c.sizing?.absolute).map(c=>({id:c.id,bounds:transformedBounds(c)}))
+  const pairKey=(a:string,b:string)=>a<b?a+'\0'+b:b+'\0'+a
+  const seenPairs=new Set<string>()
+  const addGapHandle=(axis:'x'|'y',length:'width'|'height',cross:'x'|'y',crossLength:'width'|'height',a:Bounds,b:Bounds,aId:string,bId:string,key:string,property:'gap'|'lineGap')=>{
+    const mid=(a[axis]+a[length]+b[axis])/2,across=(Math.max(a[cross],b[cross])+Math.min(a[cross]+a[crossLength],b[cross]+b[crossLength]))/2
+    const handle:LayoutHandle={key,axis,point:axis==='x'?{x:mid,y:across}:{x:across,y:mid},property,sign:1,value:property==='gap'?l.gap:l.lineGap,band:gapBand(a,b,axis)}
+    Object.defineProperty(handle,'pair',{value:[aId,bId] as const,enumerable:false})
+    seenPairs.add(pairKey(aId,bId))
+    handles.push(handle)
+  }
   // Adjacent geometric neighbours cover wrapped rows and grid gutters too.
   for(const axis of ['x','y'] as const){
     const length=axis==='x'?'width':'height',cross=axis==='x'?'y':'x',crossLength=axis==='x'?'height':'width',sorted=[...children].sort((a,b)=>a.bounds[axis]-b.bounds[axis])
+    const main=l.mode==='grid'?axis==='x':axis===(l.mode==='horizontal'?'x':'y')
     for(let i=0;i<sorted.length;i++){
       const a=sorted[i].bounds
-      let b:Bounds|undefined
+      let b:Bounds|undefined,bId:string|undefined
       for(let j=i+1;j<sorted.length;j++){
         const c=sorted[j].bounds
         // Negative gaps overlap adjacent children; the next child still starts
         // after the current one instead of waiting past the current end edge.
-        if(c[axis]>=a[axis]+.01&&Math.min(a[cross]+a[crossLength],c[cross]+c[crossLength])>Math.max(a[cross],c[cross])+.01){b=c;break}
+        if(c[axis]>=a[axis]+.01&&Math.min(a[cross]+a[crossLength],c[cross]+c[crossLength])>Math.max(a[cross],c[cross])+.01){b=c;bId=sorted[j].id;break}
       }
-      if(!b)continue
-      const main=l.mode==='grid'?axis==='x':axis===(l.mode==='horizontal'?'x':'y')
+      if(!b||!bId)continue
       if(!main&&!l.wrap&&l.mode!=='grid')continue
       if(main&&['space-between','space-around','space-evenly'].includes(l.justify))continue
-      const mid=(a[axis]+a[length]+b[axis])/2,across=(Math.max(a[cross],b[cross])+Math.min(a[cross]+a[crossLength],b[cross]+b[crossLength]))/2
-      handles.push({key:`${axis}-${i}`,axis,point:axis==='x'?{x:mid,y:across}:{x:across,y:mid},property:main?'gap':'lineGap',sign:1,value:main?l.gap:l.lineGap,band:gapBand(a,b,axis)})
+      addGapHandle(axis,length,cross,crossLength,a,b,sorted[i].id,bId,`${axis}-${i}`,main?'gap':'lineGap')
+    }
+    // Deep negative gaps can make adjacent flow children start at the same or
+    // decreasing coordinate, which the sorted geometric probe above misses.
+    if(l.mode!=='grid'&&!l.wrap&&main&&(main?l.gap:l.lineGap)<0&&!['space-between','space-around','space-evenly'].includes(l.justify)){
+      let next=handles.filter(h=>h.axis===axis&&h.padding===undefined).length
+      for(let i=0;i+1<children.length;i++){
+        const a=children[i],b=children[i+1]
+        if(seenPairs.has(pairKey(a.id,b.id)))continue
+        const A=a.bounds,B=b.bounds
+        if(Math.min(A[cross]+A[crossLength],B[cross]+B[crossLength])<=Math.max(A[cross],B[cross])+.01)continue
+        if(Math.max(A[axis],B[axis])>Math.min(A[axis]+A[length],B[axis]+B[length])+.01)continue
+        addGapHandle(axis,length,cross,crossLength,A,B,a.id,b.id,`${axis}-${next++}`,'gap')
+      }
     }
   }
   return handles
+}
+export function layoutHandleForPair(doc:DesignDocument,id:string,pair:readonly [string,string],axis:'x'|'y',key:string):LayoutHandle|undefined{
+  const n=doc.nodes[id],l=n?.layout;if(!n||!l||l.mode==='none')return undefined
+  const a=doc.nodes[pair[0]],b=doc.nodes[pair[1]]
+  if(!a||!b||a.sizing?.absolute||b.sizing?.absolute)return undefined
+  const A=transformedBounds(a),B=transformedBounds(b)
+  const length=axis==='x'?'width':'height',cross=axis==='x'?'y':'x',crossLength=axis==='x'?'height':'width'
+  const main=l.mode==='grid'?axis==='x':axis===(l.mode==='horizontal'?'x':'y')
+  const mid=(A[axis]+A[length]+B[axis])/2,across=(Math.max(A[cross],B[cross])+Math.min(A[cross]+A[crossLength],B[cross]+B[crossLength]))/2
+  const handle:LayoutHandle={key,axis,point:axis==='x'?{x:mid,y:across}:{x:across,y:mid},property:main?'gap':'lineGap',sign:1,value:main?l.gap:l.lineGap,band:gapBand(A,B,axis)}
+  Object.defineProperty(handle,'pair',{value:[pair[0],pair[1]] as const,enumerable:false})
+  return handle
 }
 export function adjustLayoutHandle(layout:AutoLayout,h:LayoutHandle,delta:number,{alt,shift,ctrl,gapMin}:{alt:boolean;shift:boolean;ctrl:boolean;gapMin:number}):AutoLayout{
   let value=h.value+delta*h.sign

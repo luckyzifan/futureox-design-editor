@@ -13,6 +13,33 @@ export type SizingEditOptions = { figma?: boolean; parentId?: string; wrapText?:
  * child set to Fill switches a Hug parent axis to Fixed in the same edit. */
 /** Convert a fixed child axis to Sketch's relative percentage without changing
  * its current resolved size. Stack children use the padded content capacity. */
+function relativeBase(doc: DesignDocument, parent: DesignNode, node: DesignNode, axis: SizingAxis): number {
+  const layout = parent.layout
+  if (!layout || layout.mode === 'none') return parent[axis]
+  const padding = axis === 'width'
+    ? layout.padding[1] + layout.padding[3]
+    : layout.padding[0] + layout.padding[2]
+  const capacity = parent[axis] - padding
+  const mainAxis = layout.mode === 'horizontal' ? 'width' : layout.mode === 'vertical' ? 'height' : undefined
+  if (!mainAxis || mainAxis !== axis) return capacity
+  const siblings = parent.children
+    .filter(id => id !== node.id)
+    .map(id => doc.nodes[id])
+    .filter((sibling): sibling is DesignNode => !!sibling && sibling.visible && !sibling.sizing?.absolute && sibling.kind !== 'slice')
+  const flowCount = siblings.length + (parent.children.includes(node.id) ? 1 : 0)
+  let remaining = capacity - layout.gap * Math.max(0, flowCount - 1)
+  for (const sibling of siblings) {
+    const mode = sibling.sizing?.[axis]
+    if (mode === 'relative') continue
+    if (mode === 'fill') {
+      remaining -= axis === 'width'
+        ? (sibling.sizing?.minWidth ?? 0.01)
+        : (sibling.sizing?.minHeight ?? 0.01)
+    } else remaining -= sibling[axis]
+  }
+  return remaining
+}
+
 export function sketchRelativeRatio(
   doc: DesignDocument,
   node: DesignNode,
@@ -21,17 +48,26 @@ export function sketchRelativeRatio(
 ): number | undefined {
   const parent = parentId ? doc.nodes[parentId] : undefined
   if (!parent) return undefined
-  const mode = parent.layout?.mode
-  const stack = mode === 'horizontal' || mode === 'vertical' || mode === 'grid'
-  const padding = stack && parent.layout
-    ? axis === 'width'
-      ? parent.layout.padding[1] + parent.layout.padding[3]
-      : parent.layout.padding[0] + parent.layout.padding[2]
-    : 0
-  const capacity = (stack ? parent[axis] - padding : parent[axis])
+  const capacity = relativeBase(doc, parent, node, axis)
   if (!(capacity > 0) || !Number.isFinite(capacity)) return undefined
   const ratio = node[axis] / capacity
   return Number.isFinite(ratio) && ratio >= 0 && ratio <= 100 ? ratio : undefined
+}
+
+function relativeSizingForParent(doc: DesignDocument, node: DesignNode, parent: DesignNode | undefined, saved: Sizing): Sizing {
+  const next: Sizing = { ...saved, absolute: false }
+  for (const axis of ['width', 'height'] as const) {
+    if (saved[axis] !== 'relative') continue
+    const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
+    const base = parent ? relativeBase(doc, parent, node, axis) : 0
+    const ratio = base > 0 && Number.isFinite(base) ? node[axis] / base : NaN
+    if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 100) next[ratioKey] = ratio
+    else {
+      next[axis] = 'fixed'
+      delete next[ratioKey]
+    }
+  }
+  return next
 }
 
 export function applyNodeSizing(
@@ -220,8 +256,14 @@ export function restoreCanvasDropSizing(
         continue
       }
       if (saved) {
-        const fixed = fixedSizing(saved)
-        node.sizing = clearNonLayoutSizing(fixed) ?? fixed
+        if (parent?.kind === 'frame' && (saved.width === 'relative' || saved.height === 'relative')) {
+          const next = relativeSizingForParent(doc, node, parent, saved)
+          clearGridPlacement(next)
+          node.sizing = next
+        } else {
+          const fixed = fixedSizing(saved)
+          node.sizing = clearNonLayoutSizing(fixed) ?? fixed
+        }
       } else delete node.sizing
       continue
     }
@@ -230,7 +272,14 @@ export function restoreCanvasDropSizing(
       continue
     }
     if (restore.has(id)) {
-      if (saved) node.sizing = { ...saved }
+      if (saved) {
+        const next = relativeSizingForParent(doc, node, parent, saved)
+        if (parent.layout?.mode === 'grid') node.sizing = next
+        else {
+          clearGridPlacement(next)
+          node.sizing = next
+        }
+      }
       else delete node.sizing
     }
   }

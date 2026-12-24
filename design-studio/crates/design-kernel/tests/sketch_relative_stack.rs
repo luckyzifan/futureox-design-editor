@@ -378,3 +378,26 @@ fn wrapped_lines_align_independently_of_their_items_and_reopen_in_the_same_order
         .sketch_wrap_alignment = Some(Stretch);
     assert!(doc.validate().is_err());
 }
+
+#[test]
+fn relative_percentages_use_remaining_line_space_after_fixed_and_gaps() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 29, "id": "d", "name": "Remaining relative",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["stack"]}],
+        "nodes": {
+            "stack": {
+                "id": "stack", "kind": "frame", "width": 100, "height": 50,
+                "children": ["fixed", "half"],
+                "layout": {"mode": "horizontal", "padding": [0, 0, 0, 0], "gap": 0}
+            },
+            "fixed": {"id": "fixed", "kind": "rectangle", "width": 50, "height": 50},
+            "half": {
+                "id": "half", "kind": "rectangle", "width": 40, "height": 50,
+                "sizing": {"width": "relative", "widthRatio": 0.5}
+            }
+        }
+    })).unwrap();
+    layout::resolve(&mut doc, &Fonts::new()).unwrap();
+    assert_box(&doc, "fixed", [0., 0., 50., 50.]);
+    assert_box(&doc, "half", [50., 0., 25., 50.]);
+}

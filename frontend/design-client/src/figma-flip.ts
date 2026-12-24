@@ -24,7 +24,10 @@ export function mirrorAutoLayoutNode(node: DesignNode, axis: FlipAxis, doc?: Des
   if (!layout || (layout.mode !== 'horizontal' && layout.mode !== 'vertical')) return false
   const affectsMain = (layout.mode === 'horizontal') === (axis === 'horizontal')
   const affectsCross = !affectsMain
-  if (affectsMain) layout.reverseFlow = !layout.reverseFlow
+  if (affectsMain) {
+    if (layout.stackingOrder) layout.stackingOrder = layout.stackingOrder === 'first-on-top' ? 'last-on-top' : 'first-on-top'
+    else layout.reverseFlow = !layout.reverseFlow
+  }
   const [top, right, bottom, left] = layout.padding
   layout.padding = axis === 'horizontal' ? [top, left, bottom, right] : [bottom, right, top, left]
   if (affectsMain) layout.justify = swapStartEnd(layout.justify) as typeof layout.justify

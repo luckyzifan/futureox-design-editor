@@ -70,6 +70,66 @@ const number = (value: number) => {
   return String(Math.round(value * 1e6) / 1e6)
 }
 const px = (value: number) => `${number(value)}px`
+function gradientBlurCssRadius(effect: Effect): number {
+  const gradient = effect.gradientBlur
+  if (!gradient) return Math.max(0, effect.radius)
+  if (gradient.sketch) {
+    const strongest = gradient.sketch.stops.reduce((max, stop) => Math.max(max, stop.strength), 0)
+    return Math.max(0, effect.radius * strongest)
+  }
+  return Math.max(0, effect.radius * Math.max(gradient.startCount, gradient.endCount, 1))
+}
+function colorControlFilterTerms(controls: Effect['colorControls']): string[] {
+  if (!controls) return []
+  const terms: string[] = []
+  if (controls.saturation !== 1) terms.push(`saturate(${number(controls.saturation * 100)}%)`)
+  if (controls.brightness !== 0) terms.push(`brightness(${number((1 + controls.brightness) * 100)}%)`)
+  if (controls.contrast !== 1) terms.push(`contrast(${number(controls.contrast * 100)}%)`)
+  if (controls.hue !== 0) terms.push(`hue-rotate(${number((controls.hue * 180) / Math.PI)}deg)`)
+  return terms
+}
+function variableCssToken(variable: { name?: string; codeSyntax?: { WEB?: string } } | undefined): string | undefined {
+  const explicit = sanitizeWebCodeSyntax(variable?.codeSyntax?.WEB)
+  if (explicit) return explicit
+  const raw = variable?.name?.normalize('NFKC').trim()
+  if (!raw) return undefined
+  let slug = raw.replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80)
+  if (!slug) return undefined
+  if (/^\d/.test(slug)) slug = `color-${slug}`
+  return `var(--${slug})`
+}
+function sketchFadeCssMask(fade: NonNullable<DesignNode['sketchFade']>, width: number, height: number): string {
+  const clamp = (value: number) => Math.max(0, Math.min(1, value))
+  if (fade.radial) {
+    const dx = (fade.to[0] - fade.from[0]) * width
+    const dy = (fade.to[1] - fade.from[1]) * height
+    const ratio = fade.ellipse || 1
+    let rx = Math.abs(dx), ry = Math.abs(dx * ratio)
+    if (Math.abs(dy) > 1e-9) {
+      if (Math.abs(dx) <= 1e-9) { rx = Math.abs(dy * ratio); ry = Math.abs(dy) }
+      else { rx = Math.hypot(dx, dy * ratio); ry = Math.hypot(dy, dx * ratio) }
+    }
+    const rxPercent = width > 0 ? (rx / width) * 100 : 50
+    const ryPercent = height > 0 ? (ry / height) * 100 : 50
+    const stops = fade.stops.map(stop => `rgba(0,0,0,${number(clamp(stop.alpha))}) ${number(stop.position * 100)}%`).join(',')
+    return `radial-gradient(ellipse ${number(rxPercent)}% ${number(ryPercent)}% at ${number(fade.from[0] * 100)}% ${number(fade.from[1] * 100)}%,${stops})`
+  }
+  const dx = (fade.to[0] - fade.from[0]) * width
+  const dy = (fade.to[1] - fade.from[1]) * height
+  const length = Math.hypot(dx, dy)
+  if (!(length > 0)) {
+    const stops = fade.stops.map(stop => `rgba(0,0,0,${number(clamp(stop.alpha))}) ${number(stop.position * 100)}%`).join(',')
+    return `linear-gradient(0deg,${stops})`
+  }
+  const ux = dx / length, uy = dy / length
+  const angle = number(((Math.atan2(ux, -uy) * 180) / Math.PI + 360) % 360)
+  const lineLength = Math.abs(width * ux) + Math.abs(height * uy)
+  const p0x = fade.from[0] * width, p0y = fade.from[1] * height
+  const base = lineLength > 0 ? 0.5 + ((p0x - width / 2) * ux + (p0y - height / 2) * uy) / lineLength : 0
+  const scale = lineLength > 0 ? length / lineLength : 1
+  const stops = fade.stops.map(stop => `rgba(0,0,0,${number(clamp(stop.alpha))}) ${number((base + stop.position * scale) * 100)}%`).join(',')
+  return `linear-gradient(${angle}deg,${stops})`
+}
 const TRANSPARENT_GRADIENT = 'linear-gradient(transparent,transparent)'
 // True in the engines that fade a single background layer; false in Firefox.
 const CROSS_FADE = 'background-image:-webkit-cross-fade(url(a.png),url(b.png),0%)'
@@ -786,7 +846,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   // parents require world composition, so explicitly report this limitation.
   if (new Set(entries.filter(e => rootSet.has(e.node.id)).map(e => e.parentId)).size > 1)
     warn('MULTIPLE_PARENT_SPACES', 'Selected roots have different parent spaces; each root keeps its local transform. Export a common ancestor for a spatially aligned composition.')
-  const effectDeclarations = (effects: Effect[], nodeId: string, emitWarnings: boolean, text = false) => {
+  const effectDeclarations = (effects: Effect[], nodeId: string, emitWarnings: boolean, text = false, includeGradientBlur = false) => {
     const shadows: string[] = [], filters: string[] = [], backdrop: string[] = []
     for (const effect of effects.filter(item => item.visible)) {
       if (effect.kind === 'shadow' || effect.kind === 'inner-shadow') {
@@ -800,16 +860,22 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
           else shadows.push(`${effect.kind === 'inner-shadow' ? 'inset ' : ''}${lit}`)
         }
         if (emitWarnings) warn('EFFECT_APPROXIMATION', text ? 'CSS text-shadow approximates the glyph shadow; spread and inner shadows are not representable.' : 'Browser CSS shadow and blur kernels differ from the native compositor.', nodeId)
-      } else if ((effect.kind === 'blur' || effect.kind === 'gaussian-blur' || effect.kind === 'background-blur') && !effect.gradientBlur) {
-        ;(effect.kind === 'background-blur' ? backdrop : filters).push(`blur(${px(effect.radius)})`)
-        if (emitWarnings) warn('EFFECT_APPROXIMATION', 'Browser CSS shadow and blur kernels differ from the native compositor.', nodeId)
+      } else if ((effect.kind === 'blur' || effect.kind === 'gaussian-blur' || effect.kind === 'background-blur')) {
+        const blurTarget = effect.kind === 'background-blur' ? backdrop : filters
+        if (!effect.gradientBlur || includeGradientBlur) {
+          blurTarget.push(`blur(${px(effect.gradientBlur ? gradientBlurCssRadius(effect) : effect.radius)})`)
+          if (effect.kind === 'background-blur') blurTarget.push(...colorControlFilterTerms(effect.colorControls))
+          if (effect.gradientBlur && includeGradientBlur) {
+            if (emitWarnings) warn('EFFECT_APPROXIMATION', 'Gradient blur is approximated with a uniform CSS blur in copied attributes.', nodeId)
+          } else if (emitWarnings) {
+            warn('EFFECT_APPROXIMATION', 'Browser CSS shadow and blur kernels differ from the native compositor.', nodeId)
+          }
+        } else if (emitWarnings) {
+          warn('UNSUPPORTED_EFFECT', `${effect.kind} with gradient blur is omitted; native material parameters remain in semantic context and canonical export.`, nodeId)
+        }
       } else if (effect.kind === 'glass') {
         const radius = effect.glass ? Math.max(1, effect.radius) : effect.radius
-        backdrop.push(`blur(${px(radius)})`)
-        if (effect.colorControls) {
-          if (effect.colorControls.saturation !== 1) backdrop.push(`saturate(${number(effect.colorControls.saturation * 100)}%)`)
-          if (effect.colorControls.brightness !== 0) backdrop.push(`brightness(${number((1 + effect.colorControls.brightness) * 100)}%)`)
-        }
+        backdrop.push(`blur(${px(radius)})`, ...colorControlFilterTerms(effect.colorControls))
         if (effect.glass && effect.glass.lightIntensity > 0) {
           shadows.push(`inset 0 1px 1px rgba(255,255,255,${number(Math.min(1, effect.glass.lightIntensity * 0.65))})`)
         }
@@ -1052,8 +1118,13 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     const strokes = n.strokes.filter(s => s.visible && s.paint.visible)
     const stroke = strokes[0]
     const strokeOutline = stroke?.paint.kind === 'solid' && (stroke.align === 'center' || stroke.align === 'outside')
-    const fills = n.fills.map((paint, index) => ({ paint, index })).filter(item => item.paint.visible).slice(0, 16)
-    if (n.fills.length > 16) warn('PAINT_LIMIT', 'Only the first 16 visible fills are exported.', n.id)
+    const plainGroupTintHost = n.kind === 'group' && !n.booleanOperation && !n.instance
+    const isTintPaint = (paint: Paint) => plainGroupTintHost || paint.id === 'sketch-instance-tint'
+    const visibleFills = n.fills.map((paint, index) => ({ paint, index })).filter(item => item.paint.visible && !isTintPaint(item.paint))
+    const tintFills = n.fills.filter(paint => paint.visible && paint.kind === 'solid' && paint.opacity > 0 && isTintPaint(paint))
+    if (tintFills.length) warn('EFFECT_APPROXIMATION', 'Sketch Tint recolors descendant pixels and cannot be represented as a CSS background.', n.id)
+    const fills = visibleFills.slice(0, 16)
+    if (visibleFills.length > 16) warn('PAINT_LIMIT', 'Only the first 16 visible fills are exported.', n.id)
     // Inline SVG keeps the authored network/boolean geometry. CSS cannot
     // express a path outline, so the previous bounding-box placeholder lost
     // every rounded corner and clipped vector shape.
@@ -1154,13 +1225,24 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
           : 'auto'
         return [{ css: wrap(value.css), scss: wrap(value.scss ?? value.css), size, prefixed: value.prefixed, prefixedScss: value.prefixedScss, fade: value.fade }]
       })
-      const solidFill = fills.length === 1 && fills[0].paint.kind === 'solid'
+      const glassTintLayers = n.effects.filter(fx => fx.visible && fx.kind === 'glass' && fx.glass &&
+        fx.glass.material !== 'clear' && !!fx.glass.tintColor).flatMap(fx => {
+        const glass = fx.glass, tint = glass?.tintColor
+        if (!glass || !tint) return []
+        const color = safeColor(tint, n.id)
+        if (!color) return []
+        const image = `linear-gradient(${color},${color})`
+        return [{ css: image, scss: image, size: 'auto' as const, prefixed: undefined, prefixedScss: undefined, fade: undefined }]
+      })
+      const solidFill = fills.length === 1 && fills[0].paint.kind === 'solid' && !glassTintLayers.length
         ? paintCss(fills[0].paint, n.id, n.width, n.height, `fills.${fills[0].index}.color`) : undefined
       if (solidFill?.css) {
         // A single solid paint is a background colour, not a fake gradient.
         declPair(`background-color:${solidFill.css}`, `background-color:${solidFill.scss ?? solidFill.css}`)
-      } else if (layers.length) {
+      } else if (layers.length || glassTintLayers.length) {
         layers.reverse()
+        // Glass tint sits over the filtered backdrop below the authored fills.
+        layers.push(...glassTintLayers)
         if (!layers.some(item => item.fade)) {
           declPair(`background-image:${layers.map(item => item.css).join(',')}`, `background-image:${layers.map(item => item.scss).join(',')}`)
         } else {
@@ -1197,10 +1279,11 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       }
     }
     let border: string | undefined
-    if ((!svgPainted || keepBoxPaint) && stroke?.paint.kind === 'solid') {
+    if ((!svgPainted || keepBoxPaint) && stroke && stroke.paint.kind !== 'image') {
       const strokeIndex = n.strokes.indexOf(stroke)
       const color = paintCss(stroke.paint, n.id, n.width, n.height, `strokes.${strokeIndex}.paint.color`)
-      if (color.css) {
+      const gradientStroke = stroke.paint.kind !== 'solid'
+      if (color.css && (!gradientStroke || n.kind !== 'text')) {
         const widthCss = px(stroke.width)
         const lineStyle = stroke.dash.trim() ? 'dashed' : 'solid'
         const weights = n.kind === 'text' ? undefined : individualStrokeWeights(n, stroke)
@@ -1210,6 +1293,14 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
           const token = color.scss ?? color.css
           declPair(`-webkit-text-stroke:${widthCss} ${color.css}`, `-webkit-text-stroke:${lengthToken(`strokes.${strokeIndex}.width`, stroke.width, 'px')} ${token}`)
           if (stroke.align !== 'center') warn('STROKE_ALIGNMENT_TEXT', 'Glyph strokes are centered; outside text stroke alignment is approximated.', n.id)
+        } else if (gradientStroke) {
+          // CSS has no gradient border colour; border-image carries the ramp on
+          // a transparent border box instead of silently dropping the stroke.
+          const widthScss = lengthToken(`strokes.${strokeIndex}.width`, stroke.width, 'px')
+          declPair(`border:${widthCss} ${lineStyle} transparent`, `border:${widthScss} ${lineStyle} transparent`)
+          declPair(`border-image-source:${color.css}`, `border-image-source:${color.scss ?? color.css}`)
+          declPair('border-image-slice:1', 'border-image-slice:1')
+          warn('STROKE_APPROXIMATION', 'Gradient strokes use CSS border-image; alignment, individual side widths, gradients on text and corner smoothing remain approximate.', n.id)
         } else if (weights && weights.some(value => value > 0)) {
           // Individual side weights are CSS border widths in top/right/bottom/left order.
           const sideCss = weights.map(px).join(' ')
@@ -1237,16 +1328,18 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
             strokeRules.push({ css: `${pseudo};border:${innerCss} ${lineStyle} ${color.css}}`, scss: `${pseudo};border:${innerScss} ${lineStyle} ${token}}` })
           }
         }
+      } else if (gradientStroke && n.kind === 'text') {
+        warn('UNSUPPORTED_GRADIENT', 'Gradient text strokes cannot be represented by CSS text stroke; the glyph stroke is omitted from copied attributes.', n.id)
       }
     }
     if (strokes.length) warn('STROKE_APPROXIMATION', svgPainted && !keepBoxPaint
       ? 'SVG strokes keep the path outline; center-dash phases, markers, width profiles and blend semantics may differ.'
       : 'CSS border approximates strokes; alignment, multiple strokes, dashes, joins, markers and width profiles may differ.', n.id)
-    const effectCss = effectDeclarations(n.effects, n.id, true, n.kind === 'text')
+    const effectCss = effectDeclarations(n.effects, n.id, true, n.kind === 'text', !!collect)
     let effectScss = effectCss
     if (scssSession && n.styleRefs?.effects) {
       const shared = resolved.designSystem?.styles[n.styleRefs.effects]
-      if (shared?.kind === 'effect' && Array.isArray(shared.value)) effectScss = scssSession.effectScss(n.styleRefs.effects, shared.name, effectDeclarations(shared.value as Effect[], n.id, false, n.kind === 'text'), effectCss)
+      if (shared?.kind === 'effect' && Array.isArray(shared.value)) effectScss = scssSession.effectScss(n.styleRefs.effects, shared.name, effectDeclarations(shared.value as Effect[], n.id, false, n.kind === 'text', !!collect), effectCss)
     }
     for (const css of effectCss) declarations.push(css)
     if (scssSession) for (const piece of effectScss) scssDeclarations.push(piece)
@@ -1314,26 +1407,9 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     if (collect && rootSet.has(n.id)) {
       const attributeDeclarations = [...declarations]
       if (n.sketchFade?.enabled) {
-        const fade = n.sketchFade
-        const clamp = (value: number) => Math.max(0, Math.min(1, value))
-        const stops = fade.stops.map(stop => `rgba(0,0,0,${number(clamp(stop.alpha))}) ${number(stop.position * 100)}%`).join(',')
-        const mask = fade.radial
-          ? `radial-gradient(circle at ${number(fade.from[0] * 100)}% ${number(fade.from[1] * 100)}%,${stops})`
-          : (() => {
-              const dx = fade.to[0] - fade.from[0]
-              const dy = fade.to[1] - fade.from[1]
-              const angle = number(((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360)
-              return `linear-gradient(${angle}deg,${stops})`
-            })()
+        const mask = sketchFadeCssMask(n.sketchFade, n.width, n.height)
         attributeDeclarations.push(`mask-image:${mask}`, `-webkit-mask-image:${mask}`)
         warn('EFFECT_APPROXIMATION', 'Sketch Fade is approximated with a CSS mask gradient; native ramps may differ.', n.id)
-      }
-      for (const fx of n.effects.filter(effect => effect.visible && effect.gradientBlur &&
-          (effect.kind === 'blur' || effect.kind === 'gaussian-blur' || effect.kind === 'background-blur'))) {
-        const blur = Math.max(0, fx.radius)
-        const property = fx.kind === 'background-blur' ? 'backdrop-filter' : 'filter'
-        attributeDeclarations.push(`${property}:blur(${px(blur)})`)
-        warn('EFFECT_APPROXIMATION', 'Gradient blur is approximated with a uniform CSS blur in copied attributes.', n.id)
       }
       if (n.textRuns?.length) warn('TEXT_RUNS','CSS attributes omit individually styled text runs.',n.id)
       collect(n, attributeDeclarations, border)
@@ -1489,54 +1565,87 @@ export function sketchCssAttributes(
     // inset/outer ring shadows so the copied attributes retain every stroke.
     const visibleStrokes = node.strokes.filter(item => item.visible && item.paint.visible && item.paint.opacity > 0 && item.width > 0)
     if (visibleStrokes.length > 1) {
-      const extra = visibleStrokes.slice(1).map(item => {
+      const extra = visibleStrokes.slice(1).flatMap(item => {
+        if (item.paint.kind !== 'solid') return []
         const color = cssColor(item.paint.color) ?? item.paint.color.trim().replace(/\s+/g, ' ')
         const mixSpace = /^color\(\s*display-p3\b/i.test(color) ? 'display-p3' : 'srgb'
         const ringColor = item.paint.opacity < 1
           ? `color-mix(in ${mixSpace}, ${color} ${number(Math.max(0, Math.min(1, item.paint.opacity)) * 100)}%, transparent)`
           : color
-        return `${item.align === 'outside' ? '' : 'inset '}0 0 0 ${px(item.width)} ${ringColor}`
+        const weights = individualStrokeWeights(node, item)
+        const uniformWidth = weights ? weights.every(value => value === weights[0]) : true
+        const prefix = item.align === 'outside' ? '' : 'inset '
+        if (!weights || uniformWidth) return [`${prefix}0 0 0 ${px(weights?.[0] ?? item.width)} ${ringColor}`]
+        const [top, right, bottom, left] = weights
+        return [
+          top > 0 ? `${prefix}0 ${px(top)} 0 0 ${ringColor}` : '',
+          bottom > 0 ? `${prefix}0 ${px(-bottom)} 0 0 ${ringColor}` : '',
+          left > 0 ? `${prefix}${px(left)} 0 0 0 ${ringColor}` : '',
+          right > 0 ? `${prefix}${px(-right)} 0 0 0 ${ringColor}` : '',
+        ].filter(Boolean)
       })
-      const shadowIndex = lines.findIndex(line => line.startsWith('box-shadow:'))
-      if (shadowIndex >= 0) {
-        lines[shadowIndex] = lines[shadowIndex].replace(/;\s*$/, `, ${extra.join(', ')};`)
-      } else {
-        lines.push(`box-shadow: ${extra.join(', ')};`)
+      if (extra.length) {
+        const shadowIndex = lines.findIndex(line => line.startsWith('box-shadow:'))
+        if (shadowIndex >= 0) {
+          lines[shadowIndex] = lines[shadowIndex].replace(/;\s*$/, `, ${extra.join(', ')};`)
+        } else {
+          lines.push(`box-shadow: ${extra.join(', ')};`)
+        }
       }
     }
-    // Replace resolved paint literals with bound WEB code syntax so copied CSS
-    // keeps variable references instead of baking the active mode value. Only
-    // the declaration kind owned by the binding is rewritten; an unbound
-    // stroke or shadow with the same literal must stay literal.
-    const replacements: { literal: string; token: string; property: 'fill' | 'stroke' }[] = []
+    // Replace resolved paint literals with bound color-variable references so
+    // copied CSS keeps variables (including stops and shadows) instead of
+    // baking the active mode value. A fresh Sketch variable has no WEB code
+    // syntax yet, so derive a bounded custom-property name from its name.
+    const replacements: { literal: string; token: string; property: 'fill' | 'stroke' | 'effect' }[] = []
+    const addReplacement = (literal: string | undefined, token: string, property: 'fill' | 'stroke' | 'effect') => {
+      if (!literal?.trim()) return
+      replacements.push({ literal: literal.trim(), token, property })
+      const normalized = cssColor(literal)
+      if (normalized && normalized !== literal.trim()) replacements.push({ literal: normalized, token, property })
+    }
     for (const [path, variableId] of Object.entries(node.bindings ?? {})) {
       const variable = document.designSystem?.variables[variableId]
-      const token = sanitizeWebCodeSyntax(variable?.codeSyntax?.WEB)
+      const token = variableCssToken(variable)
       if (!token) continue
       const fillMatch = /^fills\.(\d+)\.color$/.exec(path)
+      const fillStopMatch = /^fills\.(\d+)\.stops\.(\d+)\.color$/.exec(path)
       const strokeMatch = /^strokes\.(\d+)\.paint\.color$/.exec(path)
-      const paint = fillMatch ? node.fills[Number(fillMatch[1])] : strokeMatch ? node.strokes[Number(strokeMatch[1])]?.paint : undefined
-      if (paint?.color && paint.visible && paint.opacity > 0) {
-        const property = fillMatch ? 'fill' as const : 'stroke' as const
-        replacements.push({ literal: paint.color.trim(), token, property })
-        const normalized = cssColor(paint.color)
-        if (normalized && normalized !== paint.color.trim()) replacements.push({ literal: normalized, token, property })
+      const strokeStopMatch = /^strokes\.(\d+)\.paint\.stops\.(\d+)\.color$/.exec(path)
+      const effectMatch = /^effects\.(\d+)\.color$/.exec(path)
+      if (fillMatch) {
+        const paint = node.fills[Number(fillMatch[1])]
+        if (paint?.color && paint.visible && paint.opacity > 0) addReplacement(paint.color, token, 'fill')
+      } else if (fillStopMatch) {
+        const paint = node.fills[Number(fillStopMatch[1])]
+        const stop = paint?.stops[Number(fillStopMatch[2])]
+        if (stop?.color && paint?.visible && paint.opacity > 0) addReplacement(stop.color, token, 'fill')
+      } else if (strokeMatch) {
+        const paint = node.strokes[Number(strokeMatch[1])]?.paint
+        if (paint?.color && paint.visible && paint.opacity > 0) addReplacement(paint.color, token, 'stroke')
+      } else if (strokeStopMatch) {
+        const paint = node.strokes[Number(strokeStopMatch[1])]?.paint
+        const stop = paint?.stops[Number(strokeStopMatch[2])]
+        if (stop?.color && paint?.visible && paint.opacity > 0) addReplacement(stop.color, token, 'stroke')
+      } else if (effectMatch) {
+        const effect = node.effects[Number(effectMatch[1])]
+        if (effect?.visible && (effect.kind === 'shadow' || effect.kind === 'inner-shadow')) addReplacement(effect.color, token, 'effect')
       }
     }
     if (replacements.length) {
       const fillProperties = new Set(['background-color', 'background-image', 'color'])
-      const strokeProperties = new Set(['border', 'border-color', 'outline', '-webkit-text-stroke'])
+      const strokeProperties = new Set(['border', 'border-color', 'outline', '-webkit-text-stroke', 'border-image-source'])
+      const effectProperties = new Set(['box-shadow', 'text-shadow'])
       for (let index = 0; index < lines.length; index++) {
         let line = lines[index]
         const property = /^(-?[a-z-]+):/.exec(line)?.[1]
         if (!property) continue
-        const scoped = fillProperties.has(property)
-          ? replacements.filter(item => item.property === 'fill')
-          : strokeProperties.has(property)
-            ? replacements.filter(item => item.property === 'stroke')
-            : []
-        for (const { literal, token } of scoped) {
-          if (!literal) continue
+        const kind = fillProperties.has(property) ? 'fill'
+          : strokeProperties.has(property) ? 'stroke'
+          : effectProperties.has(property) ? 'effect' : undefined
+        if (!kind) continue
+        for (const { literal, token, property: owner } of replacements) {
+          if (owner !== kind || !literal) continue
           const escaped = literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
           const hex = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(literal)
           line = line.replace(new RegExp(`${hex ? '(?<![0-9a-f])' : ''}${escaped}${hex ? '(?![0-9a-f])' : ''}`, 'gi'), token)

@@ -159,10 +159,9 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
       const current = target.layout
       if (!current || (current.mode !== 'horizontal' && current.mode !== 'vertical')) return
       if (stackOrder(current) !== order) {
-        // Mirror the painter slots while preserving the flow's visual sequence.
-        const flowing = target.children.filter(id => !draft.nodes[id].sizing?.absolute).reverse()
-        let index = 0
-        target.children = target.children.map(id => draft.nodes[id].sizing?.absolute ? id : flowing[index++])
+        // Mirror every painter slot so Ignore Stack children also follow the
+        // stack's stacking order while preserving the flow's visual sequence.
+        target.children = [...target.children].reverse()
       }
       current.stackingOrder = order
       delete current.reverseFlow
@@ -237,6 +236,99 @@ function gridArrowChildren(
   return parent.children.map(child => slots.has(child) ? storage[cursor++] : child)
 }
 
+type WrapBox = { x: number; y: number; width: number; height: number; cx: number; cy: number }
+function wrapBox(node: DesignNode): WrapBox {
+  const [a, b, c, d, x, y] = node.transform
+  const w = node.width, h = node.height
+  const xs = [x, x + a * w, x + c * h, x + a * w + c * h]
+  const ys = [y, y + b * w, y + d * h, y + b * w + d * h]
+  const minX = Math.min(...xs), maxX = Math.max(...xs)
+  const minY = Math.min(...ys), maxY = Math.max(...ys)
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 }
+}
+
+function wrapStackArrowChildren(
+  doc: DesignDocument,
+  parent: DesignNode,
+  visual: string[],
+  selected: ReadonlySet<string>,
+  key: string,
+  edge: boolean,
+): string[] | undefined {
+  const layout = parent.layout
+  if (!layout?.wrap) return undefined
+  const horizontal = layout.mode === 'horizontal'
+  const crossKey = horizontal ? (key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0)
+    : (key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0)
+  if (!crossKey) return undefined
+  const boxes = new Map(visual.map(id => [id, wrapBox(doc.nodes[id])]))
+  const boxOf = (id: string) => boxes.get(id) ?? wrapBox(doc.nodes[id])
+  const crossStart = (id: string) => horizontal ? boxOf(id).y : boxOf(id).x
+  const crossEnd = (id: string) => horizontal ? boxOf(id).y + boxOf(id).height : boxOf(id).x + boxOf(id).width
+  const mainCenter = (id: string) => horizontal ? boxOf(id).cx : boxOf(id).cy
+  const lines: string[][] = []
+  const lineCross: number[] = []
+  for (const id of visual) {
+    const start = crossStart(id)
+    let found = lines.findIndex((line, index) => {
+      const overlap = Math.min(...line.map(item => crossEnd(item)), crossEnd(id)) -
+        Math.max(...line.map(item => crossStart(item)), start)
+      return overlap > 1e-6 || Math.abs((lineCross[index] ?? start) - start) <= 1e-6
+    })
+    if (found < 0) {
+      found = lines.length
+      lines.push([])
+      lineCross.push(start)
+    }
+    lines[found].push(id)
+  }
+  const sorted = lines.map((_, index) => index).sort((a, b) => lineCross[a] - lineCross[b]).map(index => lines[index])
+  const origin = new Map<string, { line: number; main: number }>()
+  sorted.forEach((line, lineIndex) => {
+    for (const id of line) origin.set(id, { line: lineIndex, main: mainCenter(id) })
+  })
+  const moving = [...selected].filter(id => origin.has(id)).sort((a, b) => {
+    const A = origin.get(a), B = origin.get(b)
+    if (!A || !B) return 0
+    return crossKey > 0 ? B.line - A.line || B.main - A.main : A.line - B.line || A.main - B.main
+  })
+  if (!moving.length) return undefined
+  const working = sorted.map(line => [...line])
+  let changed = false
+  for (const id of moving) {
+    const from = origin.get(id)
+    if (!from) continue
+    const target = edge ? (crossKey > 0 ? working.length - 1 : 0) : from.line + crossKey
+    if (target < 0 || target >= working.length || target === from.line && edge) continue
+    const originIndex = working[from.line].indexOf(id)
+    if (originIndex < 0) continue
+    if (!edge) {
+      // Swap with the item nearest the same main-axis column/row on the adjacent line.
+      const destination = working[target]
+      let nearest = -1, nearestDistance = Infinity
+      destination.forEach((other, index) => {
+        if (other === id) return
+        const distance = Math.abs(mainCenter(other) - from.main)
+        if (distance < nearestDistance - 1e-6) { nearest = index; nearestDistance = distance }
+      })
+      if (nearest >= 0) {
+        const other = destination[nearest]
+        working[from.line].splice(originIndex, 1, other)
+        destination.splice(nearest, 1, id)
+        changed = true
+        continue
+      }
+    }
+    working[from.line].splice(originIndex, 1)
+    const destination = working[target] ?? (working[target] = [])
+    const at = destination.findIndex(other => mainCenter(other) > from.main + 1e-6)
+    destination.splice(at < 0 ? destination.length : at, 0, id)
+    changed = true
+  }
+  if (!changed) return undefined
+  return working.flat()
+}
+
 /** Move through the layout in visual order, keeping independent and hidden
  * children in their storage slots. undefined delegates to ordinary movement.
  * Empty plans (including a cross-axis key) must not unpin a stack item. */
@@ -257,16 +349,28 @@ export function sketchStackArrowPlan(editor: Editor, key: string, edge: boolean)
   for (const id of stacks) {
     const parent = doc.nodes[id]
     if (parent.instance || parent.instanceOrigin) continue
-    if (parent.layout!.mode === 'grid') {
+    if (!parent.layout) continue
+    if (parent.layout.mode === 'grid') {
       const children = gridArrowChildren(doc, parent, selected, key, edge)
       if (children && !children.every((child, at) => child === parent.children[at])) plans.set(id, children)
       continue
     }
-    if (horizontal !== (parent.layout!.mode === 'horizontal')) continue
     const items = parent.children.filter(child => !doc.nodes[child].sizing?.absolute &&
       (doc.nodes[child].visible || sketchReservesSpace(doc, doc.nodes[child])))
     const slots = new Set(items)
-    let order = displayedLayerChildren(parent, items, true)
+    const visual = displayedLayerChildren(parent, items, true)
+    if (horizontal !== (parent.layout.mode === 'horizontal')) {
+      const wrapped = parent.layout.wrap ? wrapStackArrowChildren(doc, parent, visual, selected, key, edge) : undefined
+      if (wrapped) {
+        const storage = displayedLayerChildren(parent, wrapped, true)
+        if (!storage.every((child, i) => child === items[i])) {
+          let cursor = 0
+          plans.set(id, parent.children.map(child => slots.has(child) ? storage[cursor++] : child))
+        }
+      }
+      continue
+    }
+    let order = [...visual]
     if (towardEnd) order.reverse()
     if (edge) order = [...order.filter(child => selected.has(child)), ...order.filter(child => !selected.has(child))]
     else for (let i = 1; i < order.length; i++) {
