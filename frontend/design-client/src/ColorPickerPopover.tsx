@@ -18,9 +18,9 @@ import { clearBindingOverride } from './components'
 import { defaultMeshGradient, meshCssPreviewBackground } from './mesh-gradient'
 import { validColor } from './color'
 import {
-  aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, downgradeColorForDocument, effectiveContrastBackgroundRgb, formatCssColor, formatHex, formatPickerColor,
+  collectFileColors, colorWithNotation, colorWithRgbChannel, contrastBoundary, documentPickerColor, downgradeColorForDocument, effectiveContrastBackgroundRgb, fixContrastColor, formatCssColor, formatHex, formatPickerColor,
   gamutMark, hsbToRgb, hueCss, inferChannelDepth, nearestStopIndex, notationReadout, pageBackgroundRgb, parseColorInput, parseCssColorEntry, parsePickerColor, pickerCss,
-  pickerOpacityPercent, reencodeParsed, rgbToHsb, swatchPaint, withPickerOpacity, type ChannelDepth, type ColorNotation, type PickerSpace,
+  measureContrast, pickerOpacityPercent, reencodeParsed, rgbToHsb, swatchPaint, withPickerOpacity, type ChannelDepth, type ColorNotation, type ContrastCategory, type ContrastLevel, type ContrastStandard, type PickerSpace,
 } from './color-field'
 import { eyedropperChord, rememberGradientStop, rememberPaintChannel, type PaintChannel } from './eyedropper-target'
 import { useInterfacePreferences } from './interface-preference'
@@ -925,6 +925,10 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   const styleNameField = useRef<HTMLInputElement>(null), styleTrigger = useRef<HTMLButtonElement>(null)
   const notationTrigger = useRef<HTMLButtonElement>(null), notationMenu = useRef<HTMLDivElement>(null)
   const [notation, setNotation] = useState<ColorNotation>('HEX')
+  const [contrastEnabled, setContrastEnabled] = useState(true)
+  const [contrastStandard, setContrastStandard] = useState<ContrastStandard>('wcag')
+  const [contrastLevel, setContrastLevel] = useState<ContrastLevel>('AA')
+  const [contrastCategory, setContrastCategory] = useState<ContrastCategory>('normal')
   const [tab, setTab] = useState<'custom' | 'libraries'>('custom')
   const [variablesOpen, setVariablesOpen] = useState(false)
   const [styleName, setStyleName] = useState<string | null>(null)
@@ -1059,7 +1063,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
       window.removeEventListener('resize', place)
       document.removeEventListener('scroll', onScroll, true)
     }
-  }, [trigger, tab, notation, variablesOpen, namingStyle, depth, parsed?.space, eightBitSrgb, error, displayMode, clipped, kind, isVideo])
+  }, [trigger, tab, notation, variablesOpen, namingStyle, depth, parsed?.space, eightBitSrgb, error, displayMode, clipped, kind, isVideo, contrastEnabled, contrastStandard, contrastLevel, contrastCategory])
   useLayoutEffect(() => {
     (focusOpacity ? opacity : color).current?.focus({ preventScroll: true })
     return () => { if (trigger.current?.isConnected) trigger.current.focus({ preventScroll: true }) }
@@ -1208,10 +1212,23 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
     return fallback ? { rgb: fallback, againstLayer: false } : null
   }, [authoredDocument, editor?.state.page, effectiveNodeId, targetFillIndex, pageBackground, documentSpace])
   const backgroundRgb = backdropInfo?.rgb ?? null
-  const contrast = editable && parsed && backgroundRgb ? contrastAgainst(parsed, backgroundRgb) : null
+  const contrastMeasurement = editable && parsed && backgroundRgb
+    ? measureContrast(parsed, backgroundRgb, contrastStandard, contrastLevel, contrastCategory)
+    : null
+  const contrast = contrastEnabled && contrastMeasurement ? contrastMeasurement : null
   const colorSpace = editable ? parsed?.space : undefined
-  const boundary = useMemo(() => colorSpace && backgroundRgb ? aaBoundary(hue, colorSpace, backgroundRgb) : '',
-    [hue, colorSpace, backgroundRgb])
+  const boundary = useMemo(() => contrastEnabled && colorSpace && backgroundRgb
+    ? contrastBoundary(hue, colorSpace, backgroundRgb, contrastStandard, contrastLevel, contrastCategory)
+    : '', [contrastEnabled, hue, colorSpace, backgroundRgb, contrastStandard, contrastLevel, contrastCategory])
+  const contrastCategoryLabel: Record<ContrastCategory, string> = {
+    normal: tr('常规文本'), large: tr('大号文字'), graphics: tr('图形'),
+  }
+  const applyContrastFix = () => {
+    if (!parsed || !backgroundRgb) return
+    const fixed = fixContrastColor(parsed, backgroundRgb, contrastStandard, contrastLevel, contrastCategory)
+    if (!fixed) return
+    update({ color: formatPickerColor(fixed.space, fixed.rgb, depth, fixed.alpha, documentSpace) })
+  }
   const isMedia = kind === 'image' || kind === 'pattern' || !!isVideo
   const platform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? 'mac' : 'other'
   const chooseNotation = (next: ColorNotation) => { setCssDraft(null); setHexDraft(null); setNotation(next); setMenu(false) }
@@ -1365,13 +1382,23 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
       })}</div> : <p className="muted">{tr('此页还没有纯色')}</p>}
     </div> : <>
       {onKind && <div className="property-color-kinds" role="toolbar" aria-label={tr('填充类型')}>
-        {(['solid', 'linear', 'radial', 'angular', 'diamond', 'mesh', 'image', 'pattern'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
-        <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
-          disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>
-        <button ref={variableTrigger} type="button" aria-label={tr('变量')} aria-expanded={canBindVariable ? variablesOpen : undefined}
-          disabled={!canBindVariable} title={tr(canBindVariable ? '本地颜色变量' : '变量填色尚未提供')}
-          onClick={() => setVariablesOpen(value => !value)}>{typeIcon('variables')}</button>
-        <button type="button" aria-label={tr('去掉填充')} aria-pressed={false} onClick={() => onKind?.('none')}>{typeIcon('none')}</button>
+        <div className="property-color-kind-group" role="group" aria-label={tr('纯色与渐变')}>
+          <button type="button" aria-label={tr(kindLabel.solid)} aria-pressed={!isVideo && kind === 'solid'} onClick={() => onKind?.('solid')}>{typeIcon('solid')}</button>
+          <div className="property-color-kind-gradients" role="group" aria-label={tr('渐变类型')}>
+            {(['linear', 'radial', 'angular', 'diamond'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
+          </div>
+        </div>
+        <div className="property-color-kind-group" role="group" aria-label={tr('媒体与图案')}>
+          {(['mesh', 'image', 'pattern'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
+          <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
+            disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>
+        </div>
+        <div className="property-color-kind-group property-color-kind-actions" role="group" aria-label={tr('颜色操作')}>
+          <button ref={variableTrigger} type="button" aria-label={tr('变量')} aria-expanded={canBindVariable ? variablesOpen : undefined}
+            disabled={!canBindVariable} title={tr(canBindVariable ? '本地颜色变量' : '变量填色尚未提供')}
+            onClick={() => setVariablesOpen(value => !value)}>{typeIcon('variables')}</button>
+          <button type="button" aria-label={tr('去掉填充')} aria-pressed={false} onClick={() => onKind?.('none')}>{typeIcon('none')}</button>
+        </div>
       </div>}
       {onBlend && <label className="property-color-blend" data-color-popover-blend="">
         <span>{tr('混合模式')}</span>
@@ -1411,6 +1438,48 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
           onSelect={id => { onPreviewVariable?.(null); onBindVariable?.(id) }} onCancel={() => { onPreviewVariable?.(null); setVariablesOpen(false); variableTrigger.current?.focus({ preventScroll: true }) }} />
         </div>
         : <p className="muted">{tr('此文件还没有颜色变量')}</p>)}
+      {!isMedia && editable && parsed && backgroundRgb && <div className="property-color-contrast-tools" data-testid="color-contrast-tools">
+        <div className="property-color-contrast-toolbar">
+          <button type="button" className="property-color-contrast-toggle" data-testid="color-contrast-toggle"
+            aria-label={tr('对比度检查')} aria-pressed={contrastEnabled}
+            title={tr(contrastEnabled ? '隐藏对比度检查' : '显示对比度检查')}
+            onClick={() => setContrastEnabled(value => !value)}>
+            <span aria-hidden="true">◐</span><span>{tr('对比度')}</span>
+          </button>
+          {contrastEnabled && <>
+            <button type="button" data-testid="contrast-standard-wcag" aria-pressed={contrastStandard === 'wcag'}
+              onClick={() => setContrastStandard('wcag')}>WCAG 2.1</button>
+            <button type="button" data-testid="contrast-standard-apca" aria-pressed={contrastStandard === 'apca'}
+              onClick={() => setContrastStandard('apca')}>APCA</button>
+          </>}
+        </div>
+        {contrastEnabled && <>
+          <div className="property-color-contrast-options" role="group" aria-label={tr('对比度标准与类别')}>
+            {(['AA', 'AAA'] as const).map(level => <button type="button" key={level} data-testid={`contrast-level-${level.toLowerCase()}`}
+              aria-pressed={contrastLevel === level} onClick={() => setContrastLevel(level)}>{level}</button>)}
+            {(['normal', 'large', 'graphics'] as const).map(category => <button type="button" key={category}
+              data-testid={`contrast-category-${category}`} data-contrast-category={category}
+              aria-pressed={contrastCategory === category}
+              aria-label={contrastCategoryLabel[category]}
+              onClick={() => setContrastCategory(category)}>{tr({ normal: '文本', large: '大字', graphics: '图形' }[category])}</button>)}
+          </div>
+          <div className="property-color-contrast-result" data-testid="color-contrast-panel">
+            <span className="property-color-contrast-bg" data-testid="color-contrast-background" title={tr('对照背景色')}>
+              <i aria-hidden="true" style={{ background: `rgb(${backgroundRgb.map(c => Math.round(c * 255)).join(' ')})` }} />
+              <code>{formatHex(backgroundRgb.map(c => c * 255) as [number, number, number])}</code>
+            </span>
+            {contrast && <p className="property-color-contrast" data-grade={contrast.gradeToken}>
+              {contrastStandard === 'apca' ? `APCA Lc ${contrast.score.toFixed(0)}` : `${tr('对比度')} ${contrast.ratio.toFixed(2)}`}
+              {' · '}{tr(contrast.grade === '不足' ? '不足' : contrast.grade)}
+              {' · '}{tr('阈值')} {contrast.threshold}
+              {' · '}{tr(backdropInfo?.againstLayer ? '相对背景图层' : '相对页面背景')}
+            </p>}
+            <button type="button" className="property-color-contrast-fix" data-testid="color-contrast-fix"
+              disabled={!contrastMeasurement || contrastMeasurement.passes}
+              onClick={applyContrastFix}>{tr('修复对比度')}</button>
+          </div>
+        </>}
+      </div>}
       {!isMedia && editable && parsed && <div className="property-color-area" data-color-area role="application" aria-label={tr('饱和度与亮度')}
         style={{ backgroundColor: hueCss(parsed.space, hue), backgroundImage: 'linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,transparent)' }}
         onPointerDown={event => { rangeEvents.onPointerDown(event); pickArea(event) }}
@@ -1570,7 +1639,6 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} /></label>
         <span aria-hidden="true">%</span>
       </div>
-      {!isMedia && contrast && <p className="property-color-contrast" data-grade={contrast.gradeToken}>{tr('对比度')} {contrast.ratio.toFixed(2)} · {tr(contrast.grade)} · {tr(backdropInfo?.againstLayer ? '相对背景图层' : '相对页面背景')}</p>}
       {!isMedia && !editable && <label>{tr('显示方式')}<AppSelect<'native' | 'hex'>
         ariaLabel={tr('颜色显示方式')}
         value={displayMode}

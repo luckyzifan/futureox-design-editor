@@ -154,10 +154,20 @@ impl Document {
         })
     }
     pub fn requires_schema33(&self) -> bool {
-        let listed =
-            |style: &crate::font::TextStyle| !style.list.is_empty() || style.list_level.is_some();
-        let paragraph =
-            |p: &crate::font::TextParagraph| !p.list.is_empty() || p.list_level.is_some();
+        let listed = |style: &crate::font::TextStyle| {
+            !style.list.is_empty()
+                || style.list_level.is_some()
+                || style.list_start_offset.is_some()
+                || style.is_first_line_of_list.is_some()
+                || style.checklist_checked.is_some()
+        };
+        let paragraph = |p: &crate::font::TextParagraph| {
+            !p.list.is_empty()
+                || p.list_level.is_some()
+                || p.list_start_offset.is_some()
+                || p.is_first_line_of_list.is_some()
+                || p.checklist_checked.is_some()
+        };
         let raw = |value: &serde_json::Value| {
             value.get("list").is_some_and(|item| !item.is_null())
                 || value.get("listLevel").is_some_and(|item| !item.is_null())
@@ -618,14 +628,26 @@ impl Document {
                         if check20 {
                             flags |= S20_PARA_VALIGN;
                         }
-                        if check33 && (!p.list.is_empty() || p.list_level.is_some()) {
+                        if check33
+                            && (!p.list.is_empty()
+                                || p.list_level.is_some()
+                                || p.list_start_offset.is_some()
+                                || p.is_first_line_of_list.is_some()
+                                || p.checklist_checked.is_some())
+                        {
                             flags |= S33_LISTS;
                         }
                     }
                 }
             }
             if let Some(style) = n.text_style.as_deref() {
-                if check33 && (!style.list.is_empty() || style.list_level.is_some()) {
+                if check33
+                    && (!style.list.is_empty()
+                        || style.list_level.is_some()
+                        || style.list_start_offset.is_some()
+                        || style.is_first_line_of_list.is_some()
+                        || style.checklist_checked.is_some())
+                {
                     flags |= S33_LISTS;
                 }
                 if check37

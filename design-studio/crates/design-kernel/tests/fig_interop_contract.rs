@@ -2,6 +2,8 @@
 use futureox_design_kernel::{
     Engine, RenderOptions, View, fidelity::RasterProfile, fig, scene::Document,
 };
+use futureox_design_kernel::font::{Fonts, TextParagraph, TextRun};
+use futureox_design_kernel::scene::Node;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 fn tree(layer: Value) -> Value {
@@ -521,11 +523,10 @@ fn measure_list(
     (layout.width, layout.glyphs.len())
 }
 
-/// Ordered and unordered FIG lines use the existing list layout. A checklist
-/// stays plain and says so. The hyperlink is kept; maxLines and hangingList
-/// are named degradations.
+/// Ordered, unordered, and checklist FIG lines use the list layout. The
+/// hyperlink is kept; maxLines and hangingList are named degradations.
 #[test]
-fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
+fn fig_list_lines_keep_markers_indent_and_checked_state() {
     let mut fonts = futureox_design_kernel::font::Fonts::new();
     fonts
         .load(include_bytes!(
@@ -543,8 +544,8 @@ fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
     assert!(plain_node.text_style.as_ref().unwrap().list.is_empty());
     assert_eq!(ordered_node.text_style.as_ref().unwrap().list, "ordered");
     assert_eq!(bullet_node.text_style.as_ref().unwrap().list, "bullet");
-    assert!(check_node.text_style.as_ref().unwrap().list.is_empty());
-    assert!(ordered.schema_version >= 33 && bullet.schema_version >= 33);
+    assert_eq!(check_node.text_style.as_ref().unwrap().list, "checklist");
+    assert!(ordered.schema_version >= 33 && bullet.schema_version >= 33 && check.schema_version >= 33);
     let plain_layout = measure_list(plain_node, &fonts);
     let ordered_layout = measure_list(ordered_node, &fonts);
     let bullet_layout = measure_list(bullet_node, &fonts);
@@ -563,9 +564,10 @@ fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
         "bullet width {}",
         bullet_layout.0
     );
-    assert!((check_layout.0 - plain_layout.0).abs() < 1e-6);
+    assert!(check_layout.0 > plain_layout.0);
     assert_eq!(ordered_layout.1, plain_layout.1);
     assert_eq!(bullet_layout.1, 9);
+    assert_eq!(check_layout.1, 9);
     assert!(
         untranslated(&ordered, "fig-1-3").is_empty(),
         "{}",
@@ -573,10 +575,7 @@ fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
     );
     assert!(untranslated(&bullet, "fig-1-3").is_empty());
     let check_notes = untranslated(&check, "fig-1-3");
-    assert!(
-        check_notes.contains("CHECKLIST") && check_notes.contains("not drawn"),
-        "{check_notes}"
-    );
+    assert!(!check_notes.contains("CHECKLIST"), "{check_notes}");
     let mut cleared = ordered_node.clone();
     cleared.text_style.as_mut().unwrap().list.clear();
     let cleared_layout = measure_list(&cleared, &fonts);
@@ -594,6 +593,13 @@ fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
     assert_eq!(
         reopened.nodes["fig-1-3"].text_style.as_ref().unwrap().list,
         "ordered"
+    );
+    let reopened_check =
+        futureox_design_kernel::binfmt::decode(&futureox_design_kernel::binfmt::encode(&check))
+            .unwrap();
+    assert_eq!(
+        reopened_check.nodes["fig-1-3"].text_style.as_ref().unwrap().list,
+        "checklist"
     );
     let mut editor = futureox_design_kernel::editing::DocumentEditor::new(ordered.clone()).unwrap();
     let mut edited = editor.document().clone();
@@ -694,8 +700,9 @@ fn fig_text_list_data_and_mixed_levels_follow_the_line_records() {
         node.text_runs[1].paragraph.as_ref().unwrap().list_level,
         Some(1)
     );
+    assert_eq!(node.text_runs[1].paragraph.as_ref().unwrap().list_start_offset, Some(3));
     assert!(
-        untranslated(&mixed, "fig-1-3").contains("listStartOffset=3"),
+        !untranslated(&mixed, "fig-1-3").contains("listStartOffset=3"),
         "{}",
         untranslated(&mixed, "fig-1-3")
     );
@@ -703,7 +710,7 @@ fn fig_text_list_data_and_mixed_levels_follow_the_line_records() {
 }
 
 #[test]
-fn fig_instance_list_override_is_executable_and_checklist_is_named() {
+fn fig_instance_list_override_is_executable_and_keeps_checklist_checked() {
     let input = json!({"nodeChanges":[
         {"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT"},
         {"guid":{"sessionID":1,"localID":2},"type":"CANVAS","parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"a"}},
@@ -734,12 +741,11 @@ fn fig_instance_list_override_is_executable_and_checklist_is_named() {
         "list runs missing: {fields:?}"
     );
     assert_eq!(fields["textRuns"][0]["paragraph"]["list"], "ordered");
+    assert_eq!(fields["textRuns"][1]["paragraph"]["list"], "checklist");
+    assert_eq!(fields["textRuns"][1]["paragraph"]["checklistChecked"], true);
     let notes =
         doc.design_system.as_ref().unwrap().sketch_containers["figDocument"]["notes"].to_string();
-    assert!(
-        notes.contains("CHECKLIST") && notes.contains("not drawn"),
-        "{notes}"
-    );
+    assert!(!notes.contains("CHECKLIST"), "{notes}");
     assert!(!notes.contains("textData.lines"), "{notes}");
 }
 
@@ -3018,4 +3024,85 @@ fn issue_3710_fig_round_trip_preserves_explicit_instance_max_lines_clear() {
         1,
         "control instance still inherits the component cap"
     );
+}
+
+fn list_metadata_fonts() -> Fonts {
+    let mut fonts = Fonts::new();
+    fonts
+        .load(
+            &std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    fonts
+}
+
+fn list_metadata_node(text: &str, style: Value) -> Node {
+    serde_json::from_value(json!({
+        "id": "t", "kind": "text", "text": text, "fontSize": 20,
+        "width": 400, "height": 800, "textStyle": style,
+        "fills": [{"kind": "solid", "color": "#112233"}]
+    }))
+    .unwrap()
+}
+
+fn list_paragraph(value: TextParagraph) -> TextRun {
+    TextRun {
+        paragraph: Some(value),
+        ..TextRun::default()
+    }
+}
+
+#[test]
+fn ordered_start_offset_and_explicit_restart_numbers_follow_paragraph_metadata() {
+    let fonts = list_metadata_fonts();
+    let mut n = list_metadata_node("One\nTwo\nThree\nFour", json!({"list": "ordered"}));
+    n.text_runs = vec![
+        TextRun {
+            start: 0,
+            end: 3,
+            ..list_paragraph(TextParagraph {
+                list: "ordered".into(),
+                list_start_offset: Some(5),
+                is_first_line_of_list: Some(true),
+                ..TextParagraph::default()
+            })
+        },
+        TextRun {
+            start: 8,
+            end: 13,
+            ..list_paragraph(TextParagraph {
+                list: "ordered".into(),
+                list_start_offset: Some(1),
+                is_first_line_of_list: Some(true),
+                ..TextParagraph::default()
+            })
+        },
+    ]
+    .into();
+    let layout = fonts.node_layout(&n, None).unwrap();
+    let markers: Vec<_> = layout.list_markers.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(markers, ["5.", "6.", "1.", "2."]);
+}
+
+#[test]
+fn checklist_draws_checked_and_unchecked_markers() {
+    let fonts = list_metadata_fonts();
+    let mut n = list_metadata_node("Todo\nDone", json!({"list": "checklist"}));
+    n.text_runs = vec![TextRun {
+        start: 5,
+        end: 9,
+        ..list_paragraph(TextParagraph {
+            list: "checklist".into(),
+            checklist_checked: Some(true),
+            ..TextParagraph::default()
+        })
+    }]
+    .into();
+    let layout = fonts.node_layout(&n, None).unwrap();
+    let markers: Vec<_> = layout.list_markers.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(markers, ["\u{2610}", "\u{2611}"]);
 }

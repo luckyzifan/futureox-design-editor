@@ -239,7 +239,7 @@ export function createSessionViews(context: SessionViewContext) {
     }
     const layoutGrids = baseLayoutGrids.map((grid, index) => {
       const fields: Record<string, unknown> = {}
-      for (const field of ['color', 'sectionSize', 'gutterSize', 'offset']) {
+      for (const field of ['color', 'count', 'sectionSize', 'gutterSize', 'offset']) {
         const varId = gridBindings[`layoutGrids.${index}.${field}`]
         if (varId) fields[field] = { type: 'VARIABLE_ALIAS', id: varId }
       }

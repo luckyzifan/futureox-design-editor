@@ -39,7 +39,7 @@ const STROKE_OPACITY_RE = /^strokes\.(?:[0-9]|1[0-5])\.paint\.opacity$/
 const EFFECT_COLOR_RE = /^effects\.(?:[0-9]|1[0-5])\.color$/
 const EFFECT_FLOAT_RE = /^effects\.(?:[0-9]|1[0-5])\.(?:radius|x|y|spread)$/
 const LAYOUT_GRID_COLOR_RE = /^layoutGrids\.(?:[0-9]|[12][0-9]|3[01])\.color$/
-const LAYOUT_GRID_FLOAT_RE = /^layoutGrids\.(?:[0-9]|[12][0-9]|3[01])\.(?:sectionSize|gutterSize|offset)$/
+const LAYOUT_GRID_FLOAT_RE = /^layoutGrids\.(?:[0-9]|[12][0-9]|3[01])\.(?:count|sectionSize|gutterSize|offset)$/
 const TEXT_RUN_COLOR_RE = /^textRuns\.(?:[0-9]|[1-5][0-9]|6[0-3])\.color$/
 const COMPONENT_OVERRIDE_RE = /^componentOverrides\.[^\u0000-\u001f\u007f.]{1,128}$/
 export function bindingScopeNames(path: string, nodeKind?: DesignNode['kind']): readonly string[] | undefined {

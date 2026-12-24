@@ -157,7 +157,7 @@ test('FIG Balance and ending truncation stay on the style and keep the source st
   expect([...warnings]).toContainEqual(expect.stringContaining('UNKNOWN'))
 })
 
-test('FIG list lines become ordered or bullet text and checklist stays a named gap', () => {
+test('FIG list lines become ordered, bullet, or checklist text with their metadata', () => {
   const ordered = node('text')
   ordered.text = 'Alpha\nBeta'
   ordered.fontSize = 16
@@ -180,7 +180,11 @@ test('FIG list lines become ordered or bullet text and checklist stays a named g
     textData: { lines: [{ lineType: 'CHECKLIST' }, { lineType: 'CHECKLIST', isLineChecked: true }] },
   }, warnings)
   expect(check.textStyle?.list).toBeUndefined()
-  expect([...warnings].some(message => message.includes('CHECKLIST') && message.includes('not drawn'))).toBe(true)
+  expect(check.textRuns?.map(run => run.paragraph)).toMatchObject([
+    { list: 'checklist', checklistChecked: false },
+    { list: 'checklist', checklistChecked: true },
+  ])
+  expect([...warnings].some(message => message.includes('CHECKLIST'))).toBe(false)
 
   const linked = node('text')
   linked.text = 'Spec'

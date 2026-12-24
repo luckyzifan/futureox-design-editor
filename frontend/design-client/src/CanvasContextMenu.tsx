@@ -184,6 +184,14 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   close.current = onClose
   const [position, setPosition] = useState({ x, y })
   const [childPosition, setChildPosition] = useState<Point | null>(null)
+  const [scrollHints, setScrollHints] = useState({ top: false, bottom: false })
+  const updateScrollHints = () => {
+    const menu = root.current
+    if (!menu) return
+    const top = menu.scrollTop > 1
+    const bottom = menu.scrollTop + menu.clientHeight < menu.scrollHeight - 1
+    setScrollHints(previous => previous.top === top && previous.bottom === bottom ? previous : { top, bottom })
+  }
   const [branch, setBranch] = useState<OpenBranch | null>(null)
   const [pluginRows, setPluginRows] = useState<{ grant: string; name: string }[]>([])
   const maxHeight = useRowBoundMaxHeight(root, position.y)
@@ -242,6 +250,9 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     const menu = root.current
     if (menu) (menuButtons(menu)[0] ?? menu).focus({ preventScroll: true })
   }, [x, y, primaryBranch])
+  useLayoutEffect(() => {
+    updateScrollHints()
+  }, [position, maxHeight, origin, locale, branch, plugins, items.length])
   useLayoutEffect(() => {
     const menu = submenu.current, owner = root.current
     if (!flyout || !menu || !owner) return
@@ -657,7 +668,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       data-ui-mode={uiMode} data-menu-origin={origin} data-vector-context-menu={vectorTarget && vectorNodeTarget ? 'true' : undefined}
       style={{ left: position.x, top: position.y, maxHeight: maxHeight }} tabIndex={-1}
       onPointerDown={event => event.stopPropagation()} onPointerMove={syncPointerFocus} onPointerUp={event => event.stopPropagation()}
-      onPointerLeave={() => onLayerPreview?.(null)} onScroll={() => { if (flyout) closeBranch(false) }}
+      onPointerLeave={() => onLayerPreview?.(null)} onScroll={() => { updateScrollHints(); if (flyout) closeBranch(false) }}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}
       onContextMenu={event => { event.preventDefault(); event.stopPropagation() }} onKeyDown={event => onMenuKeyDown(event)}>
       {vectorTarget && vectorNodeTarget ? renderVectorMenu() : primaryBranch ? renderBranch(primaryBranch) : <>
@@ -732,6 +743,12 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         </>}
       </>}
     </div>
+    <div className="context-menu-scroll-hint" data-direction="top" data-testid="context-menu-scroll-top"
+      data-visible={scrollHints.top || undefined} aria-hidden="true"
+      style={{ left: position.x, top: position.y, width: 252 }} />
+    <div className="context-menu-scroll-hint" data-direction="bottom" data-testid="context-menu-scroll-bottom"
+      data-visible={scrollHints.bottom || undefined} aria-hidden="true"
+      style={{ left: position.x, top: position.y + Math.max(0, Math.min(maxHeight ?? 0, root.current?.clientHeight || maxHeight || 0) - 14), width: 252 }} />
     {flyout && <div ref={submenu} id={submenuId} role="menu" tabIndex={-1} aria-label={labels[flyout.name]}
       className="canvas-context-menu canvas-context-submenu" data-ui-mode={uiMode}
       style={{ left: childPosition?.x ?? -1000, top: childPosition?.y ?? -1000, maxHeight: childMaxHeight }}

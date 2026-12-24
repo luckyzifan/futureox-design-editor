@@ -177,10 +177,20 @@ export function ViewControls({
   const pixelList = useRef<HTMLDivElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const [pixelOpen, setPixelOpen] = useState(false)
+  const menuBody = useRef<HTMLDivElement>(null)
+  const [menuScroll, setMenuScroll] = useState({ top: false, bottom: false })
+  const updateMenuScroll = () => {
+    const body = menuBody.current
+    if (!body) return
+    const top = body.scrollTop > 1
+    const bottom = body.scrollTop + body.clientHeight < body.scrollHeight - 1
+    setMenuScroll(previous => previous.top === top && previous.bottom === bottom ? previous : { top, bottom })
+  }
   const closeMenu = (restoreFocus = false) => {
     if (menu.current) menu.current.open = false
     setMenuOpen(false)
     setPixelOpen(false)
+    setMenuScroll({ top: false, bottom: false })
     if (restoreFocus) menu.current?.querySelector('summary')?.focus({ preventScroll: true })
   }
   useEffect(() => {
@@ -191,6 +201,20 @@ export function ViewControls({
     document.addEventListener('pointerdown', dismiss, true); window.addEventListener('blur', blur)
     return () => { document.removeEventListener('pointerdown', dismiss, true); window.removeEventListener('blur', blur) }
   }, [])
+  useEffect(() => {
+    if (!menuOpen) return
+    const update = () => updateMenuScroll()
+    update()
+    const body = menuBody.current
+    body?.addEventListener('scroll', update, { passive: true })
+    window.addEventListener('resize', update)
+    const frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(update) : undefined
+    return () => {
+      body?.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
+      if (frame !== undefined) cancelAnimationFrame(frame)
+    }
+  }, [menuOpen])
   useEffect(() => {
     const root = menu.current
     if (!root) return
@@ -364,11 +388,18 @@ export function ViewControls({
       <details ref={menu} className="view-menu" onToggle={event => {
         if (event.target !== event.currentTarget) return
         setMenuOpen(event.currentTarget.open)
-        if (!event.currentTarget.open) setPixelOpen(false)
-        else if (!sketch) event.currentTarget.querySelector<HTMLInputElement>('input[role="spinbutton"]')?.focus()
+        if (!event.currentTarget.open) {
+          setPixelOpen(false)
+          setMenuScroll({ top: false, bottom: false })
+        } else {
+          document.dispatchEvent(new Event('shared-tooltip-dismiss'))
+          if (!sketch) event.currentTarget.querySelector<HTMLInputElement>('input[role="spinbutton"]')?.focus()
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => updateMenuScroll())
+        }
       }}>
         <ViewZoomSummary editor={editor} sketch={sketch} label={text.zoomView} />
-        <div className="view-menu-body" role={menuOpen ? 'dialog' : undefined} aria-label={menuOpen ? label('视图菜单', 'View menu') : undefined}>
+        <div ref={menuBody} className="view-menu-body" data-testid="view-menu-body" onScroll={updateMenuScroll} role={menuOpen ? 'dialog' : undefined} aria-label={menuOpen ? label('视图菜单', 'View menu') : undefined}>
+          <div className="menu-scroll-hint" data-direction="top" data-testid="view-menu-scroll-top" data-visible={menuScroll.top || undefined} aria-hidden="true" />
           {sketch && zoomSteps}
           <ViewZoomNumberField editor={editor} sketch={sketch} active={menuOpen} label={text.zoomRatio} onZoom={zoom} onCloseMenu={closeMenu} />
           {!sketch && zoomSteps}
@@ -557,6 +588,7 @@ export function ViewControls({
               {label('包含对象边界', 'Include object bounds')}
             </label>
           </details>}
+          <div className="menu-scroll-hint" data-direction="bottom" data-testid="view-menu-scroll-bottom" data-visible={menuScroll.bottom || undefined} aria-hidden="true" />
         </div>
       </details>
       {!compact && <><button type="button" title={text.zoomIn} onClick={() => stepZoom(1)}>

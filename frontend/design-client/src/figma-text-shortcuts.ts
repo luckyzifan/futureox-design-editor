@@ -88,7 +88,7 @@ function runAt(node: DesignNode, index: number) {
 export function listKindAt(node: DesignNode, index: number): TextListStyle | undefined {
   const own = runAt(node, index)?.paragraph?.list
   if (own === 'none') return undefined
-  if (own === 'bullet' || own === 'ordered') return own
+  if (own === 'bullet' || own === 'ordered' || own === 'checklist') return own
   return node.textStyle?.list
 }
 export function textSelectionIsList(node: DesignNode, range: readonly [number, number]) {
@@ -120,13 +120,21 @@ function paragraphOverride(node: DesignNode) {
 }
 function clearNodeList(node: DesignNode) {
   const style = ensureStyle(node)
-  const changed = style.list !== undefined || style.listLevel !== undefined ||
-    !!node.textRuns?.some(run => run.paragraph?.list !== undefined || run.paragraph?.listLevel !== undefined)
+  const changed = style.list !== undefined || style.listLevel !== undefined || style.listStartOffset !== undefined ||
+    style.checklistChecked !== undefined ||
+    !!node.textRuns?.some(run => run.paragraph?.list !== undefined || run.paragraph?.listLevel !== undefined ||
+      run.paragraph?.listStartOffset !== undefined || run.paragraph?.isFirstLineOfList !== undefined || run.paragraph?.checklistChecked !== undefined)
   delete style.list
   delete style.listLevel
+  delete style.listStartOffset
+  delete style.checklistChecked
+  delete style.isFirstLineOfList
   for (const run of node.textRuns ?? []) if (run.paragraph) {
     delete run.paragraph.list
     delete run.paragraph.listLevel
+    delete run.paragraph.listStartOffset
+    delete run.paragraph.isFirstLineOfList
+    delete run.paragraph.checklistChecked
   }
   return changed
 }
