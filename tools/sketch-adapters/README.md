@@ -1,0 +1,5 @@
+# Restricted Sketch plugin adaptations
+
+`DistributorAdapted.sketchplugin` is an independently implemented, restricted JavaScript adaptation of the local distribution workflow from [SketchDistributor 1.2.3](https://github.com/PEZ/SketchDistributor/tree/91d7405ccd951df367069177bd1a633fa04845a5) by Peter Strömberg (MIT), tracked in #5801. Import this folder (or a ZIP of the folder) using Futureox's Sketch-layout plugin manager.
+
+It provides four commands: horizontal, vertical, choose direction, repeat; edge or center spacing, negative spacing, cancellation, and per-document/page remembered settings. Two or more unrotated unlocked sibling layers are supported. It intentionally refuses mixed parents, locked or rotated layers and out-of-range input. The upstream CocoaScript package is **not** supported by this adapter and remains explicitly rejected. No native AppKit or arbitrary Objective-C access is added. UI uses existing host prompts, not the upstream Cocoa modal. This package does not claim official Sketch or upstream plugin endorsement.
