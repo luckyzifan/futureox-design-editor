@@ -16,6 +16,7 @@ import type { ShapeCreationSeed } from './shape-creation'
 import type { FadeHandle } from './sketch-fade-geometry'
 import type { SpatialHandle } from './spatial-canvas-controls'
 import type { TextPathPolyline } from './typography-advanced'
+import type { AutoLayoutDropPreview } from './auto-layout-drop'
 
 export type TextEditEntry = { id: string; session: number; page: string; token: number }
 export type GradientStopKeyboardTarget = { nodeId: string; paintId: string; index: number; channel?: 'fill' | 'stroke'; session: number; page: string; revision: number }
@@ -128,6 +129,7 @@ export type Drag = {
   transformBatch?: import('./selection-transform').SelectionTransformBatch
   pickIndex?: SpatialIndex
   layoutPointerOrigin?: Point
+  autoLayoutDrop?: AutoLayoutDropPreview | null
   creationSeed?: ShapeCreationSeed
   creationClick?: boolean
   figmaFrameClick?: { parent?: string; size?: ReturnType<typeof lastFigmaFrameSize> }

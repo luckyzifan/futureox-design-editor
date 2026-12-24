@@ -388,6 +388,13 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
             </g>
           )
         })}
+        {uiMode === 'figma' && ownedDrag?.kind === 'move' && ownedDrag.autoLayoutDrop && (() => {
+          const drop = ownedDrag.autoLayoutDrop
+          return <line data-testid="auto-layout-insert-drop-indicator" data-container-id={drop.containerId}
+            data-flow-mode={drop.mode} data-orientation={drop.orientation} data-insertion-index={drop.insertionIndex}
+            x1={drop.line.x1 - ox} y1={drop.line.y1 - oy} x2={drop.line.x2 - ox} y2={drop.line.y2 - oy}
+            stroke="#0c8ce9" strokeWidth={2} strokeLinecap="round" vectorEffect="non-scaling-stroke" pointerEvents="none" />
+        })()}
         {visibleFrameTitles.map((entry) => {
           const label = frameTitleLabels.get(entry.id)
           const matchedEntry = chromeScene === currentScene ? entry : chromeScene.entry(entry.id)

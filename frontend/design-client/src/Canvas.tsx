@@ -115,7 +115,7 @@ import { dispatchEditorShortcut, resolveEditorShortcut, shortcutTargetOwnsKeyboa
 import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayCells, gridOverlayPlan } from './grid-overlay'
-import { canvasDropFrame, insideParentFrame } from './canvas-drop'
+import { canvasDropFrame, insideParentFrame, moveStructureChanged } from './canvas-drop'; import { autoLayoutDropPreview } from './auto-layout-drop'
 import { cancelCanvasCameraAnimation, clearSketchRoundedRectangleMode, clearSketchTriangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode, isSketchTriangleMode } from './editor-commands'
 import { opensDirectLayerPicker } from './layer-lock'
 import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pendingEditsChanged } from './pending-edits'
@@ -2044,7 +2044,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     presented, liveDocument: state.doc, page: state.page, session: editor.sessionGeneration,
     selection: state.selection, ownedDrag, hold: cpuGestureChrome.current,
   })
-  const liveRotationChrome = ownedDrag?.kind === 'rotate'
+  const liveRotationChrome = ownedDrag?.kind === 'rotate' || (ownedDrag?.kind === 'move' && shownPixelDocument !== null && moveStructureChanged(shownPixelDocument, state.doc, state.page, selectionFeedback.ids))
   const domEditPreviewActive =
     editPreviewVisible && !gpuPreviewAvailable &&
     (vectorPreviewSupported || (!exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, view)))
@@ -5094,7 +5094,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const wasMoved = !!d.moved
       d.moved = dragThresholdPassed(d.screen, pointerScreen, wasMoved)
       if (!wasMoved && d.moved) setActiveTransformKind('move')
-      if (d.actionToken) actionTrace.sample(d.actionToken, { thresholdPassed: !!d.moved })
+      if (d.actionToken) actionTrace.sample(d.actionToken, { thresholdPassed: !!d.moved }); d.autoLayoutDrop = null
       if (!d.moved) return
       if (!d.cropFrame && duplicateMove !== !!d.duplicating) {
         dropGestureFollow()
@@ -5142,9 +5142,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const free = !insideParentFrame(d.sourceDocument || editor.state.doc, d.ids, placementPoint, d.sourceParents)
       if (!d.duplicating) editor.previewFreeMove(d.ids, free, uiMode === 'figma')
       if (!space.current && !free && !d.duplicating && d.ids.length === 1 && editor.previewLayoutOrder(d.ids[0], layoutPointer)) {
-        dropGestureFollow()
-        clearMoveGuides()
-        return
+        d.autoLayoutDrop = uiMode === 'figma' ? autoLayoutDropPreview(editor.state.doc, d.ids[0], layoutPointer) : null
+        dropGestureFollow(); clearMoveGuides(); return
       }
       const visual = remoteVisual ?? gestureVisualMatrix(d, e, p, pointerScreen)
       if (!visual) return
@@ -5265,6 +5264,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         if (d.actionToken) actionTrace.sample(d.actionToken, { renderRouteCode: 1, poseSubmittedSequence: gpuMove.current?.inputSequence?.() || 0 })
         pendingBoardMove.current = [patches, placement]
+        if (d.kind === 'move' && uiMode === 'figma' && !d.duplicating && !space.current && d.ids.length === 1 && placement && movePreview?.moveTarget) d.autoLayoutDrop = autoLayoutDropPreview(editor.state.doc, d.ids[0], placement.point, movePreview.moveTarget.target)
         // The compositor may follow later. The angle field and blue border read
         // the document, so a rotate sample has to publish before the next paint.
         return
@@ -5299,7 +5299,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (d.leafFollow) { d.leafFollow = null; dropGestureFollow() }
     if (pendingBoardMove.current) { pendingBoardMove.current = null; retainedMove.current?.restore() }
     editor.preview(patches,placement)
-    guidePoses.current.clear()
+    if (d.kind === 'move' && placement && uiMode === 'figma' && !space.current && !d.duplicating && d.ids.length === 1) d.autoLayoutDrop = autoLayoutDropPreview(editor.state.doc, d.ids[0], placement.point); guidePoses.current.clear()
     guideDocuments.current.set(editor.state.doc, { drag:d, guides:moveGuides })
     if (d.kind === 'resize' || d.kind === 'scale' || (geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) showMoveGuides(moveGuides)
     restoreGpuOverlays()

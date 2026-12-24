@@ -94,7 +94,7 @@ import { cloneValue } from './draft'
 import { clearStyleStack } from './style-stack'
 import { lockedSelectionIds, sketchSelectionCommands } from './canvas-menu-model'
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
-import { setMaskMode } from './mask-mode'
+import { isNamedMaskGroup, setMaskMode } from './mask-mode'
 import { deleteAndHealSelection, joinFigmaVectorEndpoints, requestFigmaVectorOperation, smoothJoinSelection, splitVectorSelection } from './figma-vector-menu'
 import { moveSketchLayersToFrame, promoteSketchLayers } from './sketch-hierarchy-commands'
 import { allowSketchLayerRename, sketchComponentAction } from './sketch-variants'
@@ -2159,6 +2159,14 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           const plan = prepareSelectionWrap(before, roots, { fresh: true })
           const first = before.nodes[plan.ids[0]]
           if (first.mask && roots.every(id => parents.get(id) === plan.parent)) {
+            const holder = before.nodes[plan.parent]
+            if (holder && isNamedMaskGroup(holder) &&
+                holder.children.length === roots.length && holder.children.every(id => roots.includes(id))) {
+              const unwrap = prepareSelectionUnwrap(before, [holder.id], { fresh: true })
+              editor.change('移除蒙版', draft => { applySelectionUnwrap(draft, unwrap) },
+                unwrap.entries.flatMap(entry => entry.children))
+              break
+            }
             editor.updateProperties([first.id], mask => {
               mask.mask = false
               delete mask.maskType
@@ -2166,7 +2174,6 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             }, '移除蒙版')
             break
           }
-          const crossParent = roots.some(id => parents.get(id) !== plan.parent)
           const group = node('group', 0, 0, plan.width, plan.height)
           configureSelectionWrapper(group, plan)
           group.name = interfacePreference.getSnapshot().locale === 'en' ? 'Mask group' : '蒙版组'
@@ -2178,19 +2185,24 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             mask.maskChain = 'start'
             if (draft.schemaVersion < 4) draft.schemaVersion = 4
             applySelectionWrap(draft, plan, group)
-          }, crossParent ? [group.id] : plan.ids)
+          }, [group.id])
           break
         }
         const targetId = selection[0]
         const target = targetId ? before.nodes[targetId] : undefined
         if (!target || target.instanceOrigin || (!target.visible && !target.mask)) break
         {
+          if (isNamedMaskGroup(target) && target.children.some(id => before.nodes[id]?.mask)) {
+            const plan = prepareSelectionUnwrap(before, [target.id], { fresh: true })
+            editor.change('移除蒙版', draft => { applySelectionUnwrap(draft, plan) },
+              plan.entries.flatMap(entry => entry.children))
+            break
+          }
           const parentId = parents.get(target.id)
           const holder = parentId ? before.nodes[parentId] : undefined
-          const isNamedMaskGroup = holder?.kind === 'group' &&
-            (holder.name === '蒙版组' || holder.name === 'Mask group')
-          const hasOtherMaskChild = isNamedMaskGroup && holder.children.some(cid => cid !== target.id && before.nodes[cid]?.mask)
-          if (target.mask && parentId && isNamedMaskGroup && !hasOtherMaskChild) {
+          const namedHolder = isNamedMaskGroup(holder)
+          const hasOtherMaskChild = namedHolder && holder !== undefined && holder.children.some(cid => cid !== target.id && before.nodes[cid]?.mask)
+          if (target.mask && parentId && namedHolder && !hasOtherMaskChild) {
             const plan = prepareSelectionUnwrap(before, [parentId], { fresh: true })
             editor.change('移除蒙版', draft => {
               applySelectionUnwrap(draft, plan)
