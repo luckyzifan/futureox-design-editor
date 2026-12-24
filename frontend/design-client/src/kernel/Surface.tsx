@@ -5,7 +5,7 @@ import { referenceFrameBytes } from './reference-frame-bytes'
 import { ProgressiveSurface } from './ProgressiveSurface'
 import { retainedPressureError, retainedPreviewStatus } from './navigation-coverage'
 import { documentLayerCount } from './document-layer-count'
-import { acceptFinishedReferenceFrame, coveringReferenceIndex, nextReferenceSlot, referenceResizePreviewMaxPixels } from './reference-zoom-frame'
+import { acceptFinishedReferenceFrame, coveringReferenceIndex, nextReferenceSlot, referenceCameraPreviewMaxPixels, referenceResizePreviewMaxPixels } from './reference-zoom-frame'
 import { displayQueries } from './host-display-policy'
 import type { ColorPresenter } from './color-presenter'
 import { allowsColorPresentation, effectiveBackend, canvasSamplingProfile } from './render-policy'
@@ -651,6 +651,20 @@ export function ReferenceSurface(
     document, pageId, backend, grid, checkerboard, transparent, pixelPreview, rasterProfile,
     animation?.clipId, props.presentationEpoch, displayCapability,
   ])
+  const frameContractMatches = (frame: DisplayedFrame | null, displayedDocument = displayed?.request.document) =>
+    !!frame &&
+    frame.request.document === document &&
+    frame.request.document === displayedDocument &&
+    frame.request.options.pageId === pageId &&
+    frame.request.epoch === (props.presentationEpoch || 0) &&
+    frame.request.backend === backend &&
+    frame.request.displayCapability === displayCapability &&
+    frame.request.options.grid === grid &&
+    !!frame.request.options.checkerboard === !!checkerboard &&
+    !!frame.request.options.transparent === !!transparent &&
+    (frame.request.options.pixelPreview || 0) === (pixelPreview || 0) &&
+    frame.request.options.rasterProfile === rasterProfile &&
+    frame.request.options.animation?.clipId === animation?.clipId
   const referenceScheduleKey = navigationPreviewScheduleKey({
     holdEnabled: isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_NAVIGATION_SCHEDULE_HOLD'),
     active: referenceNavigation.active && !animation && !pixelPreview,
@@ -753,12 +767,22 @@ export function ReferenceSurface(
     const dpr = devicePixelRatio
     const exact = makeRequest(dpr)
     const previous = displayedRef.current
+    const retainedGeometry = retainedFrames.current.map(frame =>
+      frame && !frame.request.preview && frameContractMatches(frame, previous?.request.document)
+        ? { view: frame.view, width: frame.width, height: frame.height } : null)
     const previewPixels = referenceResizePreviewMaxPixels({
       requested: view,
       frame: previous ? { view: previous.view, width: previous.width, height: previous.height } : null,
       width,
       height,
       pixelRatio: dpr,
+    }) ?? referenceCameraPreviewMaxPixels({
+      requested: view,
+      frames: retainedGeometry,
+      width,
+      height,
+      pixelRatio: dpr,
+      commandCamera: props.commandCamera === true && !animation && !pixelPreview && !transparent,
     })
     if (previewPixels !== undefined) {
       const preview = makeRequest(dpr, { maxPixels: previewPixels })
@@ -802,20 +826,16 @@ export function ReferenceSurface(
   ])
   const liveCamera = props.requestedView || view
   const retainedCandidates = retainedFrames.current.map(frame =>
-    frame && !frame.request.preview && frame.request.document === document &&
-    frame.request.document === displayed?.request.document &&
-    frame.request.options.pageId === pageId &&
-    frame.request.epoch === (props.presentationEpoch || 0) &&
-    frame.request.backend === backend &&
-    frame.request.displayCapability === displayCapability &&
-    frame.request.options.grid === grid &&
-    !!frame.request.options.checkerboard === !!checkerboard &&
-    !!frame.request.options.transparent === !!transparent &&
-    (frame.request.options.pixelPreview || 0) === (pixelPreview || 0) &&
-    frame.request.options.rasterProfile === rasterProfile &&
-    frame.request.options.animation?.clipId === animation?.clipId
+    frameContractMatches(frame) && !frame.request.preview
       ? { view: frame.view, width: frame.width, height: frame.height } : null)
-  const shownIndex = coveringReferenceIndex(liveCamera, retainedCandidates, width, height, displayed?.slot ?? 0)
+  // A displayed complete preview belongs in the coverage choice too: after a
+  // same-document camera jump the older exact frame is excluded from retention
+  // but can still overlap as a thin strip whose coverage would otherwise hide
+  // the full-viewport preview. Preview frames stay out of future retention.
+  const shownCandidates = retainedCandidates.map((candidate, index) =>
+    candidate ?? (displayed?.slot === index && displayed.request.preview && frameContractMatches(displayed)
+      ? { view: displayed.view, width: displayed.width, height: displayed.height } : null))
+  const shownIndex = coveringReferenceIndex(liveCamera, shownCandidates, width, height, displayed?.slot ?? 0)
   const shown = retainedCandidates[shownIndex] ? retainedFrames.current[shownIndex] : displayed
   const placed = shown ? frameTransform(liveCamera, shown.view) : { x: 0, y: 0, scale: 1 }
   const scaleOk = !shown || previewCameraScaleWithinLimit(shown.view.zoom, liveCamera.zoom)
