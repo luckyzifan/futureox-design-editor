@@ -31,7 +31,7 @@ import {
 import { SketchScriptCaseRepairRequiredError, type SketchScriptCaseRepair } from './rich-host/sketch-script-case-repair'
 import { createSketchSelectionListener, type SketchSelectionListener } from './rich-host/sketch-selection-listener'
 import { isNativePluginManifest, parseNativePluginManifest, type NativePluginManifest } from './rich-host/native-plugin'
-import { readNativeDocument, writeNativeDocument } from './native-plugin-rpc'
+import { createNativeDocumentTransaction } from './native-plugin-rpc'
 import { pluginEditorEvents } from './rich-host/ui-document'
 import { samplePlugin, upgradeLegacyBundledSampleFiles } from './sample-plugin'
 import { clearLastPlugin, rememberLastPlugin } from './last-plugin'
@@ -151,6 +151,7 @@ const copy = {
       invalid: '所选文件夹不是有效的插件，未安装插件，已有插件保持不变。',
       limit: '已达到本机插件数量上限，请先移除插件后再加载。',
       failed: '安装本机插件失败，已有插件保持不变。',
+      platformUnsupported: '此原生插件不包含适用于当前平台和架构的可执行文件，未安装插件，已有插件保持不变。',
       sketchCaseRepair: 'Sketch 插件清单中的脚本路径大小写与包内文件不一致。确认修复后将导入修正副本，原始插件包不会被修改。',
       sketchCaseAmbiguous: 'Sketch 插件包含仅大小写不同的歧义脚本路径，已拒绝导入。',
     },
@@ -290,6 +291,7 @@ const copy = {
       invalid: 'The selected folder is not a valid plugin. No plugin was installed and existing plugins were kept.',
       limit: 'The local plugin limit has been reached. Remove a plugin before loading another.',
       failed: 'Could not install the local plugin. Existing plugins were kept.',
+      platformUnsupported: 'This native plugin does not include an executable for this platform and architecture. No plugin was installed and existing plugins were kept.',
       sketchCaseRepair: 'The Sketch plugin manifest has case-mismatched script paths. Confirm repair to import a corrected copy; the original package is not modified.',
       sketchCaseAmbiguous: 'The Sketch plugin contains ambiguous script paths that differ only by letter case. Import was refused.',
     },
@@ -353,6 +355,7 @@ const FOLDER_INSTALL_ERROR_COPY: Record<string, keyof typeof copy.en.folderError
   PLUGIN_INSTALL_INVALID: 'invalid',
   PLUGIN_INSTALL_LIMIT: 'limit',
   PLUGIN_INSTALL_FAILED: 'failed',
+  PLUGIN_INSTALL_PLATFORM_UNSUPPORTED: 'platformUnsupported',
   PLUGIN_INSTALL_SKETCH_CASE_REPAIR: 'sketchCaseRepair',
   PLUGIN_INSTALL_SKETCH_CASE_AMBIGUOUS: 'sketchCaseAmbiguous',
 }
@@ -838,6 +841,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const selectionListener = useRef<SketchSelectionListener | null>(null)
   const runAbort = useRef<AbortController | null>(null)
   const nativeRun = useRef<{ grant: string } | null>(null)
+  const pendingNativeCancel = useRef<Promise<void>>(Promise.resolve())
   const endStorage = useRef<(() => void) | null>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
@@ -956,7 +960,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const unlisten = useRef<(() => void) | null>(null)
   const unbindDrop = useRef<(() => void) | null>(null)
   const nativeCleanup = useRef<(() => void) | null>(null)
-  const stopRef = useRef<(clearStatus?: boolean) => void>(() => {})
+  const stopRef = useRef<(clearStatus?: boolean) => Promise<void>>(() => Promise.resolve())
   const lastMode = useRef({ mode, uiMode })
   const lastEditor = useRef(editor)
   const lastOpen = useRef(open)
@@ -968,7 +972,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     } catch (error) { void error }
   }
 
-  function stop(clearStatus = false) {
+  function stop(clearStatus = false): Promise<void> {
     setSketchContinuation(null)
     generation.current += 1
     activePluginId.current = undefined
@@ -1017,18 +1021,23 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     // No-UI plugins (for example layout-kit) never created a sandbox window;
     // do not send a spurious closeUi request through the desktop host.
     if (hadUi) closeUiQuietly()
+    let cancelPromise: Promise<void> = Promise.resolve()
     if (activeNative) {
-      try {
-        const pending = desktop?.plugins?.cancelNative?.({ grant: activeNative.grant })
-        if (pending && typeof pending.catch === 'function') void pending.catch(error => { void error })
-      } catch (error) { void error }
+      const cancelNative = desktop?.plugins?.cancelNative
+      if (cancelNative) {
+        cancelPromise = Promise.resolve()
+          .then(() => cancelNative({ grant: activeNative.grant }))
+          .then(() => undefined, error => { void error })
+      }
     }
+    pendingNativeCancel.current = pendingNativeCancel.current.then(() => cancelPromise, () => cancelPromise)
     setCodegen([])
     if (clearStatus) {
       setStatus('')
     } else {
       setStatus(current => (current === text.desktopUi || current === text.webUi ? '' : current))
     }
+    return pendingNativeCancel.current
   }
 
   useEffect(() => () => { cancelLaunchRequests(); stop() }, [desktop])
@@ -1681,7 +1690,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const plugins = desktop?.plugins
     const runNative = plugins?.runNative
     if (!runNative) { setError(text.nativeUnavailable); return }
-    stop()
+    await stop()
     setPending(null)
     const token = generation.current
     const launchUiMode = interfacePreference.getSnapshot().uiMode
@@ -1692,7 +1701,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     let offRequest: (() => void) | null = null
     let uiOpened = false
     let nativeToken = ''
+    let tokenBound = false
+    let nativeClosed = false
+    const nativeTransaction = createNativeDocumentTransaction(editor)
     const cleanupNative = () => {
+      nativeClosed = true
       uiUnsubscribe?.()
       uiUnsubscribe = null
       offRequest?.()
@@ -1702,16 +1715,24 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const handleRequest = async (request: NativePluginHostRequest) => {
       const respond = plugins?.respondNativeHostRequest
       if (!respond) return
-      if (token !== generation.current || interfacePreference.getSnapshot().uiMode !== launchUiMode) {
+      if (!tokenBound) {
+        nativeToken = request.token
+        tokenBound = true
+      }
+      if (request.token !== nativeToken) {
+        try { await respond({ token: request.token, id: request.id, ok: false, error: 'Native plugin session is not active' }) }
+        catch (error) { void error }
+        return
+      }
+      if (nativeClosed || token !== generation.current || interfacePreference.getSnapshot().uiMode !== launchUiMode) {
         try { await respond({ token: request.token, id: request.id, ok: false, error: 'Plugin stopped' }) }
         catch (error) { void error }
         return
       }
-      nativeToken = request.token
       try {
         let result: unknown
-        if (request.method === 'document.read') result = readNativeDocument(editor, request.params)
-        else if (request.method === 'document.write') result = writeNativeDocument(editor, request.params)
+        if (request.method === 'document.read') result = nativeTransaction.read(request.params)
+        else if (request.method === 'document.write') result = nativeTransaction.write(request.params)
         else if (request.method === 'ui.open') {
           if (!plugins?.openUi) throw new Error('Plugin UI window is unavailable')
           const raw = request.params && typeof request.params === 'object' && !Array.isArray(request.params)
@@ -1756,7 +1777,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         await respond({ token: request.token, id: request.id, ok: true, result })
       } catch (cause) {
         const message = cause instanceof Error ? cause.message.slice(0, 300) : 'Native plugin host request failed'
-        try { await respond({ token: request.token, id: request.id, ok: false, error: message }) }
+        const rawCode = (cause as { code?: unknown } | null)?.code
+        const code = typeof rawCode === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(rawCode) ? rawCode : undefined
+        try { await respond({ token: request.token, id: request.id, ok: false, ...(code ? { code } : {}), error: message }) }
         catch (error) { if (token === generation.current) setError(error instanceof Error ? error.message : 'Native plugin host request failed') }
       }
     }
@@ -1769,14 +1792,25 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) }, launchUiMode)
     try {
       const reply = await runNative({ grant, input: command === undefined ? {} : { command } })
-      if (token !== generation.current) return
+      const currentRun = token === generation.current && !nativeClosed
+      if (reply.status === 'ok' && currentRun) nativeTransaction.commit()
+      else if (!nativeTransaction.rollback() && currentRun) {
+        setError('Native plugin document changes could not be rolled back')
+        return
+      }
+      if (!currentRun) return
       if (reply.status === 'cancelled') return
       if (reply.status !== 'ok') { setError(reply.message); return }
       const message = reply.messages.length ? reply.messages[reply.messages.length - 1].text : ''
       setStatus(message || text.finished(manifest.name))
     } catch (cause) {
+      if (!nativeTransaction.rollback() && token === generation.current) {
+        setError('Native plugin document changes could not be rolled back')
+        return
+      }
       if (token === generation.current) setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
+      if (nativeTransaction.active) nativeTransaction.rollback()
       if (nativeCleanup.current === cleanupNative) nativeCleanup.current = null
       cleanupNative()
       if (nativeRun.current === activeNative) nativeRun.current = null
@@ -2808,7 +2842,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             {desktop?.plugins?.showFolder ? (
               <button type="button" data-testid="plugin-show-folder" onClick={() => void openPluginsFolder()}>{text.showFolder}</button>
             ) : null}
-            <HostFileInput ref={archive} hidden accept=".zip,.figma,.sketchplugin,application/zip" data-testid="plugin-archive" onFiles={files => {
+            <HostFileInput ref={archive} hidden accept=".zip,.figma,.sketchplugin,.nativeplugin,application/zip" data-testid="plugin-archive" onFiles={files => {
               const file = files[0]
               if (file) void loadArchive(file)
             }} />

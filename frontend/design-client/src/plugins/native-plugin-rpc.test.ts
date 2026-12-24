@@ -32,6 +32,15 @@ it('reads bounded document snapshots without embedding image payloads', () => {
   expect(JSON.stringify(snapshot)).not.toContain('data:image')
 })
 
+it('#5935 document.read fails closed with PAGE_NOT_FOUND for an unknown explicit pageId', () => {
+  const { editor } = createEditor()
+  expect(readNativeDocument(editor, {}).pageId).toBe(editor.state.page)
+  expect(readNativeDocument(editor, { pageId: editor.state.page }).pageId).toBe(editor.state.page)
+  let rejection: unknown
+  try { readNativeDocument(editor, { pageId: 'does-not-exist-page-xyz' }) } catch (error) { rejection = error }
+  expect(rejection).toMatchObject({ code: 'PAGE_NOT_FOUND' })
+})
+
 it('writes node updates and creates shapes atomically with undo support', () => {
   const { editor, rect, text } = createEditor()
   const before = editor.authoredDocument

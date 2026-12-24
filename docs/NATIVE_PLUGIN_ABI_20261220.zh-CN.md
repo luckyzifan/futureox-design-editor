@@ -45,7 +45,7 @@ Native Echo.nativeplugin/
 
 ## 2. 宿主策略、签名、权限与可选沙箱
 
-策略只读自 `<userData>/native-plugin-policy.json`（每次执行重读；上限 128 KiB；禁止符号链接），不能由插件、文档、renderer 或环境变量提供：
+策略只读自 `<userData>/native-plugin-policy.json`（每次执行重读；上限 128 KiB；禁止符号链接；POSIX 下拒绝 group/world-writable 权限位；未知或拼错字段整份策略 fail-closed 拒绝），不能由插件、文档、renderer 或环境变量提供：
 
 ```json
 {
@@ -80,12 +80,12 @@ Native Echo.nativeplugin/
 - `signature` 可选；提供时验证 Ed25519（公钥 DER SPKI / 64 字节签名）对可执行文件原始字节，失败 `NATIVE_SIGNATURE_DENIED`；公钥只来自策略。
 - `permissions` 只接受上面 6 种权限；未在清单请求的权限不会生效（交集）。实际调用未授权方法返回错误响应。
 - `networkDomains` 与清单声明的交集作为有效网络 allowlist；无有效域名时 `network.fetch` 返回 `NATIVE_NETWORK_DENIED`。
-- `timeoutMs`：100–30000，默认 5000；`maxOutputBytes`：256–1048576，默认 65536（stdout/stderr 各自限制）。
+- `timeoutMs`：100–30000，默认 5000；`maxOutputBytes`：256–1048576，默认 65536（v2 下限制最终结果行与 stderr；单条 host-request 帧使用独立的单帧上限）。
 - `sandbox` 可选：宿主策略提供 `{ "command": [absPath, ...args] }`；宿主以 `command[0] [...args, executable]` 直接 `spawn`（无 shell）。路径必须存在且为可执行普通文件；失败/非法配置返回 `NATIVE_POLICY_DENIED`。macOS 可配置 `/usr/bin/sandbox-exec -p <profile>`；Linux 可配置 `bwrap`；Windows 需宿主提供包装器（例如受限令牌启动器）。不配置时走普通进程边界。
 
 ## 3. 进程协议 v1（兼容）
 
-宿主不传命令行参数、不经过 shell，验证后的可执行文件字节写入每次运行独立 0700 临时目录，空工作目录运行，环境变量仅保留系统最小集并注入 `FUTUREOX_NATIVE_PROTOCOL`、`FUTUREOX_NATIVE_PLUGIN_ID`、`FUTUREOX_NATIVE_PLATFORM`；运行结束删除临时目录。
+宿主不传命令行参数、不经过 shell，验证后的可执行文件字节写入每次运行独立 0700 临时目录，空工作目录运行，环境变量仅保留系统最小集并注入与协商协议一致的 `FUTUREOX_NATIVE_PROTOCOL`（v1 为 `1`，v2 为 `2`）、`FUTUREOX_NATIVE_PLUGIN_ID`、`FUTUREOX_NATIVE_PLATFORM`；超时/取消回收整个子进程树；运行结束删除临时目录。
 
 - 宿主向 stdin 写入一个 JSON（上限 64 KiB）并关闭：`{ "protocol": 1, "plugin": {...}, "host": { "platform": "darwin", "arch": "arm64" }, "input": ... }`。
 - 进程在 stdout 写一个 JSON：`{ "protocol": 1, "ok": true, "messages": [{ "type": "notify", "text": "..." }], "result": ... }`，或 `{ "protocol": 1, "ok": false, "error": "..." }`。
@@ -121,13 +121,13 @@ Native Echo.nativeplugin/
 ```json
 {"type":"host-response","id":"1","ok":false,"code":"NATIVE_PERMISSION_DENIED","error":"..."}
 ```
-`id` 在单次运行内必须唯一（字符串或数字，最多 80 字符）；宿主请求与响应各上限 256 KiB；`params`/`result` 必须是 JSON 可序列化值。
+`id` 在单次运行内必须唯一（字符串或数字，最多 80 字符）；单条 RPC 帧上限 4 MiB（可容纳 512 KiB `ui.open` HTML 的 JSON 转义），单次运行 stdout 累计上限 32 MiB，最终结果行与 stderr 另受策略 `maxOutputBytes` 限制；`params`/`result` 必须是 JSON 可序列化值。
 
 支持的宿主方法（全部受上面权限与策略限制）：
 
 | 方法 | 权限 | 参数/返回值 | 说明 |
 | --- | --- | --- | --- |
-| `document.read` | `document.read` | `{ pageId?, nodeIds?, limit? }` → `{ id, name, pageId, pages, selection, nodes, truncated }` | 通过桌面 renderer 读取当前文档快照；会限制 500 节点/100 ids，省略图片 data URL 只保留 `hasImage` |
+| `document.read` | `document.read` | `{ pageId?, nodeIds?, limit? }` → `{ id, name, pageId, pages, selection, nodes, truncated }` | 通过桌面 renderer 读取当前文档快照；显式传入不存在的 `pageId` 返回结构化 `PAGE_NOT_FOUND`，不静默回退；会限制 500 节点/100 ids，省略图片 data URL 只保留 `hasImage` |
 | `document.write` | `document.write` | `{ operations: [...] }` → `{ applied, createdIds, revision }` | 1–64 个 operation 在一个 editor undo 事务内执行并整体拒绝失败；支持 `update`（`name/text/visible/locked/opacity/width/height/x/y`）和 `create`（`rectangle/ellipse/frame/text`，可带 `parentId`） |
 | `storage.get` | `storage` | `{ key }` → `{ found, value }` | 持久化在本机宿主文件 `<userData>/native-plugin-storage.json`（原子临时文件替换，0600），不是云端存储 |
 | `storage.set` | `storage` | `{ key, value }` → `{ saved:true }` | 单值 JSON ≤128 KiB；单插件 total ≤1 MiB；最多 512 keys；整文件 ≤4 MiB |
