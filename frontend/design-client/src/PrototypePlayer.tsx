@@ -35,7 +35,7 @@ import {
   X,
 } from 'lucide-react'
 import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
-import { layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
+import { effectiveSketchOverlay, layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchOverlay } from './sketch-overlay'
 import { previewDisplayMode, previewHideHints, writePreviewPreference } from './prototype-preview-preferences'
 import { Overlay } from './PrototypeOverlay'
 import { SketchFramePicker } from './PrototypeSketchFramePicker'
@@ -497,11 +497,12 @@ export function PrototypePlayer({
       if (!layer) return []
       const viewport = sketch ? sketchViewport(doc, doc.nodes[id]) : undefined
       const box = viewport ? { ...layer.bounds, width: viewport.width, height: viewport.height } : layer.bounds
-      return [{ id, index, pageId, layers, box }]
+      const interaction = (sketch ? effectiveSketchOverlay(doc, doc.nodes[id], state.overlayPositions?.[index]?.sketchSource) : sketchOverlay(doc, doc.nodes[id]))?.interaction
+      return [{ id, index, pageId, layers, box, interaction }]
     })
-    const blockers = visibleOverlays.filter(({ id }) => sketchOverlay(doc, doc.nodes[id])?.interaction !== 2)
+    const blockers = visibleOverlays.filter(({ interaction }) => interaction !== 2)
     return { visibleOverlays, blockers }
-  }, [doc, parents, page.id, entries, state.overlays, sketch])
+  }, [doc, parents, page.id, entries, state.overlays, state.overlayPositions, sketch])
   const { visibleOverlays, blockers } = overlayState
   const blocked = blockers.length > 0
   const blockedOwner = (id: string, index = -1) => blockers.some(layer => {
@@ -1457,8 +1458,7 @@ export function PrototypePlayer({
     const position = state.overlayPositions?.[layer.index]
     if (!position?.sketchSource) continue
     const anchor = overlayAnchor(position.sketchSource) ?? position.sketchAnchor
-    const override = sketchFlowOverlay(doc, doc.nodes[position.sketchSource])
-    const align = overlayAlignment(override?.settings ?? sketchOverlay(doc, doc.nodes[layer.id])?.settings)
+    const align = overlayAlignment(effectiveSketchOverlay(doc, doc.nodes[layer.id], position.sketchSource)?.settings)
     placed.push({ layer, ...layoutSketchOverlay(align, { width: width / zoom, height: height / zoom }, layer.box, anchor) })
   } else for (const layer of visibleOverlays) {
     placed.push({ layer, ...layoutFigmaOverlayOffset(state.overlayPositions?.[layer.index], layer.box, { width, height }, scrollPosition, zoom, fixedIds, overlayAnchor) })
@@ -2129,7 +2129,7 @@ export function PrototypePlayer({
         style={{ position: 'relative', borderRadius: device.id === 'none' ? frameRadiiCss : (scaledDevice.screenRadius || undefined), overflow: 'hidden' }}
         onClickCapture={sketch ? event => {
           const top = visibleOverlays.at(-1)
-          if (!top || sketchOverlay(doc, doc.nodes[top.id])?.interaction !== 1) return
+          if (!top || top.interaction !== 1) return
           const p = state.overlayPositions?.[top.index], hit = event.target as HTMLElement
           if (!p?.toggle || hit.closest<HTMLElement>('[data-prototype-owner]')?.dataset.prototypeOwner === p.sketchSource ||
               hit.closest<HTMLElement>('[data-prototype-overlay]')?.dataset.prototypeOverlay === top.id) return
@@ -2417,8 +2417,8 @@ export function PrototypePlayer({
               ))}
           </div>}
           {visibleOverlays.map(({ id, index, pageId, layers, box }, visibleIndex) => {
-            const overlay = sketchOverlay(doc, doc.nodes[id])
             const position = state.overlayPositions?.[index]
+            const overlay = sketch ? effectiveSketchOverlay(doc, doc.nodes[id], position?.sketchSource) : sketchOverlay(doc, doc.nodes[id])
             const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
             const tint = sketchBackdrop(sketch ? overlay?.backdrop : undefined, doc)
             const authoredOverlayBackdrop = !sketch ? readAuthoredOverlayBackdropConfig(doc, doc.nodes[id]) : null

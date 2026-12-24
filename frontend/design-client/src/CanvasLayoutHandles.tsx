@@ -13,6 +13,8 @@ import {NumberField} from './fields'
 import {useProfessionalDialogText} from './professional-dialog-messages'
 import { rotatedResizeCursor } from './rotated-cursor'
 import { SKETCH_SELECTION } from './selection-blue'
+import { SketchScrollViewportHandles } from './SketchScrollViewportHandles'
+import { sketchScrollViewportSize } from './sketch-prototype-viewport'
 
 function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTargetCell=null,stackDrop=null}:{editor:Editor;view:CanvasCamera;size:CanvasSize;visible:boolean;uiMode?:UiMode;dropTargetCell?:{columnStart:number;rowStart:number}|null;stackDrop?:import('./stack-drag-preview').StackDropIndicator|null}){
   const {tr}=useProfessionalDialogText()
@@ -71,7 +73,9 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
       if (panel.doc.nodes[parent]?.locked) return null
     }
   }
-  if (!layoutGeometry && (!selectedGridChild || !childGridGeometry?.parentOverlay)) return null
+  const scrollArea = uiMode === 'sketch' && n.kind === 'frame' && !n.instanceOrigin && !!n.prototypeOverflow && n.prototypeOverflow !== 'none' &&
+    !!sketchScrollViewportSize(panel.doc, n)
+  if (!layoutGeometry && (!selectedGridChild || !childGridGeometry?.parentOverlay) && !scrollArea) return null
   const renderChildGridEmptyCells = () => {
     if (!selectedGridChild || !childGridGeometry?.parentOverlay) return null
     const colSpan = n.sizing?.columnSpan ?? 1
@@ -318,6 +322,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
           {stackDropMarkup}
         </svg>
         {renderChildGridSpanControls()}
+        <SketchScrollViewportHandles editor={editor} view={view} size={size} visible={visible} uiMode={uiMode}/>
       </div>
     )
   }
@@ -745,6 +750,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
         <button type="button" onClick={()=>setInput(null)}>{tr('完成')}</button>
       </div>
     })()}
+    <SketchScrollViewportHandles editor={editor} view={view} size={size} visible={visible} uiMode={uiMode}/>
   </div>
 }
 export const CanvasLayoutHandles = memo(CanvasLayoutHandlesImpl, (prev, next) =>
