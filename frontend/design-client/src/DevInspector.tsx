@@ -4,6 +4,7 @@ import { DEV_CODEGEN_LIMITS, generateDevCode, type DevCodePlatform, type DevCode
 import { devBoxModel, devExportRows, devHandoffCode, devTokenRows, type DevSyntax } from './dev-handoff'
 import { dispatchEditorCommand } from './editor-commands'
 import { selectionParentBounds } from './canvas-view'
+import { figmaPositionOffset, sketchFrameDistance } from './sketch-frame-distance'
 import { desktopBridge } from './desktop'
 import { devStatusApplies, devStatusLocked, setDevStatus } from './dev-status'
 import type { Editor } from './engine'
@@ -753,6 +754,10 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           // matching Inspector.tsx rather than raw unscaled local numbers.
           const units = unitsFor(layer.id)
           const bounds = selectionParentBounds(document, layer.id)
+          // Match the design inspector's displayed coordinate space.
+          const frameDistance = uiMode === 'sketch' ? sketchFrameDistance(document, layer.id, parents) : undefined
+          const positionOffset = uiMode === 'figma' ? figmaPositionOffset(document, layer.id, parents)
+            : frameDistance ? { x: frameDistance.offsetX, y: frameDistance.offsetY } : { x: 0, y: 0 }
           const radii = layer.radii ?? [0, 0, 0, 0]
           const hasRadius = radii.some(r => r > 0)
           const uniformRadius = hasRadius && radii.every(r => Math.abs(r - radii[0]) <= 1e-6)
@@ -762,8 +767,8 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
               : radii.map(r => formatLength(r * units.style)).join(' / '))
             : null
           return [
-          ['X', formatLength(bounds.x * units.parentX)],
-          ['Y', formatLength(bounds.y * units.parentY)],
+          ['X', formatLength((bounds.x + positionOffset.x) * units.parentX)],
+          ['Y', formatLength((bounds.y + positionOffset.y) * units.parentY)],
           [en ? 'Width' : '宽度', formatLength(layer.width * units.x)],
           [en ? 'Height' : '高度', formatLength(layer.height * units.y)],
           [en ? 'Opacity' : '不透明度', `${formatNumber(layer.opacity * 100)}%`],
