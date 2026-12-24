@@ -512,6 +512,118 @@ fn apply_sketch_color_override(
     Ok(false)
 }
 
+/// Sketch `flowDestination` symbol overrides retarget a hotspot/layer flow on
+/// an instance. Map them to the shared document-owned `prototypeInteractions`
+/// override so editing, playback and Sketch export all use one representation.
+fn flow_destination_override(
+    document: &Document,
+    value: &Value,
+    target_node_id: &str,
+) -> Option<Value> {
+    if value.is_null() {
+        return Some(json!([]));
+    }
+    let destination = value.as_str()?;
+    if destination.is_empty() || destination.eq_ignore_ascii_case("none") {
+        return Some(json!([]));
+    }
+    if destination.eq_ignore_ascii_case("back") {
+        return Some(json!([{
+            "trigger": "click",
+            "actions": [{ "kind": "back" }]
+        }]));
+    }
+    if destination.eq_ignore_ascii_case("automatic") {
+        return Some(json!([{
+            "trigger": "click",
+            "actions": [{
+                "kind": "navigate",
+                "target": target_node_id,
+                "value": "sketch-auto-link-right",
+                "transitionStyle": "none"
+            }]
+        }]));
+    }
+    let target = document.nodes.keys().find(|id| {
+        id.eq_ignore_ascii_case(destination) || sketch_id(id).eq_ignore_ascii_case(destination)
+    })?;
+    let overlay = document
+        .nodes
+        .get(target)
+        .is_some_and(|node| node.bindings.contains_key("sketchOverlay"));
+    Some(json!([{
+        "trigger": "click",
+        "actions": [{
+            "kind": if overlay { "overlay" } else { "navigate" },
+            "target": target,
+            "transitionStyle": "none"
+        }]
+    }]))
+}
+
+/// Map Sketch's `tintColor` override to editable paint data. Symbol/frame
+/// tints use the explicit container-tint paint id; other layers recolor their
+/// painted fill (or text color for text layers) without inventing a new model.
+fn apply_sketch_tint_color_override(
+    overrides: &mut crate::components::Overrides,
+    key: &str,
+    target_node: &Node,
+    color_val: &Value,
+    color_space: ColorSpace,
+) -> Result<bool> {
+    if target_node.kind == "text" && target_node.instance.is_none() {
+        return apply_sketch_color_override(
+            overrides, key, target_node, "color:text", color_val, color_space,
+        );
+    }
+    let alpha = color_alpha(color_val);
+    let css_color = if alpha != 1. || color_space == ColorSpace::DisplayP3 {
+        sketch_css_color(color_val, color_space, 1.)
+    } else {
+        gradient_stop_color(color_val, color_space)
+    };
+    let slot = overrides.entry(key.to_owned()).or_default();
+    let mut fills: Vec<Paint> = slot
+        .get("fills")
+        .and_then(|v| <Vec<Paint> as serde::Deserialize>::deserialize(v).ok())
+        .unwrap_or_else(|| target_node.fills.to_vec());
+    let container_tint = target_node.instance.is_some()
+        || target_node.kind == "frame"
+        || (target_node.kind == "group"
+            && !target_node.bindings.contains_key("sketchSourceShapeGroup"));
+    if container_tint {
+        if let Some(paint) = fills
+            .iter_mut()
+            .find(|paint| paint.id == crate::interop::SKETCH_INSTANCE_TINT)
+        {
+            paint.kind = "solid".into();
+            paint.color = css_color;
+            paint.opacity = alpha;
+            paint.visible = true;
+        } else {
+            let mut paint = blank_paint("solid");
+            paint.id = crate::interop::SKETCH_INSTANCE_TINT.into();
+            paint.color = css_color;
+            paint.opacity = alpha;
+            fills.push(paint);
+        }
+    } else if let Some(paint) = fills.iter_mut().find(|paint| paint.kind == "solid") {
+        paint.color = css_color;
+        paint.opacity = alpha;
+        paint.visible = true;
+    } else {
+        let mut paint = blank_paint("solid");
+        paint.color = css_color;
+        paint.opacity = alpha;
+        fills.push(paint);
+    }
+    slot.insert(
+        "fills".into(),
+        serde_json::to_value(&fills).map_err(|e| Error::MalformedJson(e.to_string()))?,
+    );
+    Ok(true)
+}
+
 /// Sketch's `fillColor` override is a Group/Symbol tint color: internally Sketch
 /// stores tints as the solid fill on a Group or Symbol Instance. Map it to an
 /// editable `fills` override so rendering, editing, undo and export all use the
@@ -1721,34 +1833,69 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
                         push_override(&mut overrides, key.clone(), "strokes".into(), strokes)?;
                         push_override(&mut overrides, key, "effects".into(), effects)?;
                     }
-                    "flowDestination" if value.is_string() => {
-                        stale_by_instance
-                            .entry(node.id.clone())
-                            .or_default()
-                            .push(json!({
-                                "_class": "overrideValue",
-                                "overrideName": raw_override_name,
-                                "value": value,
-                                "retainedOfficialOverride": true,
-                            }));
-                        retained_official_warnings.insert(
-                            "Sketch: flowDestination symbol override retained for export; interactive override playback is not modeled."
-                                .into(),
-                        );
+                    "flowDestination" if value.is_string() || value.is_null() => {
+                        if let Some(interactions) =
+                            flow_destination_override(document, value, &target_node.id)
+                        {
+                            push_override(
+                                &mut overrides,
+                                key,
+                                "prototypeInteractions".into(),
+                                interactions,
+                            )?;
+                        } else {
+                            // Keep an unresolved native target verbatim instead
+                            // of inventing a frame reference on export.
+                            stale_by_instance
+                                .entry(node.id.clone())
+                                .or_default()
+                                .push(json!({
+                                    "_class": "overrideValue",
+                                    "overrideName": raw_override_name,
+                                    "value": value,
+                                    "retainedOfficialOverride": true,
+                                }));
+                            retained_official_warnings.insert(
+                                "Sketch: unresolved flowDestination symbol override retained for export."
+                                    .into(),
+                            );
+                        }
                     }
                     "tintColor" if is_sketch_color_dict(value) => {
-                        stale_by_instance
-                            .entry(node.id.clone())
-                            .or_default()
-                            .push(json!({
-                                "_class": "overrideValue",
-                                "overrideName": raw_override_name,
-                                "value": value,
-                                "retainedOfficialOverride": true,
-                            }));
-                        retained_official_warnings.insert(
-                            "Sketch: tintColor symbol override retained for export.".into(),
-                        );
+                        if !apply_sketch_tint_color_override(
+                            &mut overrides,
+                            &key,
+                            target_node,
+                            value,
+                            color_space,
+                        )? {
+                            stale_by_instance
+                                .entry(node.id.clone())
+                                .or_default()
+                                .push(json!({
+                                    "_class": "overrideValue",
+                                    "overrideName": raw_override_name,
+                                    "value": value,
+                                    "retainedOfficialOverride": true,
+                                }));
+                            retained_official_warnings.insert(
+                                "Sketch: tintColor symbol override retained for export.".into(),
+                            );
+                        } else {
+                            let mut receipt = Map::new();
+                            receipt.insert("tintColor".into(), json!(true));
+                            if let Some(swatch) = value.get("swatchID").and_then(Value::as_str)
+                                && !swatch.is_empty()
+                                && swatch.len() <= 128
+                                && !swatch.chars().any(char::is_control)
+                            {
+                                receipt.insert("swatchID".into(), json!(swatch));
+                            }
+                            fill_color_receipts
+                                .entry(node.id.clone())
+                                .or_default()
+                                .insert(key.clone(), Value::Object(receipt));
+                        }
                     }
                     field if field.starts_with("color:") && is_sketch_color_dict(value) => {
                         if !apply_sketch_color_override(

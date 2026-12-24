@@ -75,6 +75,20 @@ function PropertyDialog({editor,base,draft,index,setId,value,close}:Session & {
     setProperty({...property,values})
     setFocusId(entry.do_objectID)
   }
+  const move = (i:number, delta:-1|1) => {
+    const to = i + delta
+    if (to < 0 || to >= property.values.length) return
+    const values = [...property.values]
+    const [moved] = values.splice(i, 1)
+    values.splice(to, 0, moved)
+    setProperty({...property, values})
+  }
+  const used = (valueName:string) => draft.rows.some(row => row.values[index] === valueName)
+  const remove = (i:number) => {
+    const current = property.values[i]
+    if (!current || property.values.length <= 1 || used(current.name)) return
+    setProperty({...property, values: property.values.filter((_,k) => k !== i)})
+  }
   const apply = (change:VariantDraft|undefined) => {
     if (change && commitVariantDraft(editor,setId,base,change)) close()
     else setError(label('文档已更改或变体不可编辑。','The document changed or a variant is unavailable.'))
@@ -96,16 +110,26 @@ function PropertyDialog({editor,base,draft,index,setId,value,close}:Session & {
             onClick={()=>add(property.values.length-1)}>⊕</button>
         </div>
         {property.values.map((v,i)=>
-          <input key={v.do_objectID} aria-label={label('值 ','Value ')+(i+1)}
-            value={v.name} autoFocus={focusId===v.do_objectID}
-            onFocus={e=>e.currentTarget.select()} onKeyDown={e=>{
-              const primary = shortcutPlatform() === 'mac' ? e.metaKey : e.ctrlKey
-              if(e.key !== 'Enter' || !primary || e.nativeEvent.isComposing || e.repeat) return
-              e.preventDefault()
-              add(i)
-            }}
-            onChange={e=>setProperty({...property,values:property.values.map((old,k)=>
-              k===i ? {...old,name:e.currentTarget.value} : old)})}/>
+          <div key={v.do_objectID} className="sketch-property-value-row">
+            <input aria-label={label('值 ','Value ')+(i+1)}
+              value={v.name} autoFocus={focusId===v.do_objectID}
+              onFocus={e=>e.currentTarget.select()} onKeyDown={e=>{
+                const primary = shortcutPlatform() === 'mac' ? e.metaKey : e.ctrlKey
+                if(e.key !== 'Enter' || !primary || e.nativeEvent.isComposing || e.repeat) return
+                e.preventDefault()
+                add(i)
+              }}
+              onChange={e=>setProperty({...property,values:property.values.map((old,k)=>
+                k===i ? {...old,name:e.currentTarget.value} : old)})}/>
+            <button type="button" aria-label={`${label('上移值','Move value up')} ${i+1}`} title={label('上移值','Move value up')}
+              disabled={i===0} onClick={()=>move(i,-1)}>↑</button>
+            <button type="button" aria-label={`${label('下移值','Move value down')} ${i+1}`} title={label('下移值','Move value down')}
+              disabled={i===property.values.length-1} onClick={()=>move(i,1)}>↓</button>
+            <button type="button" aria-label={`${label('删除值','Delete value')} ${i+1}`} title={used(v.name)
+              ? label('该值正被变体使用，无法删除。','This value is used by a variant and cannot be deleted.')
+              : label('删除值','Delete value')}
+              disabled={property.values.length<=1 || used(v.name)} onClick={()=>remove(i)}>×</button>
+          </div>
         )}
       </div>
       {value && <button type="button" disabled={dirty} onClick={()=>{

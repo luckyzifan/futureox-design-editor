@@ -341,18 +341,21 @@ test('removing a default nested master does not erase an alternate swap override
   expect(() => validateDocument(e.state.doc)).not.toThrow()
 })
 
-test('Select Containing Symbol and Enter Component Source reach the master from an instance or its child', async () => {
+test('Select Containing Symbol selects the enclosing component instance/source while Enter Component Source reaches the master', async () => {
   const { e, ids } = setup()
   try {
+    // A root component instance has no outer containing component; it must
+    // not jump to the master page.
     e.select([ids.a])
     await dispatchEditorCommand(e, 'select-containing-symbol')
-    expect(e.state.selection).toEqual([ids.button])
+    expect(e.state.selection).toEqual([ids.a])
 
     const child = originNode(e.state.doc, ids.a, e.state.doc.nodes[ids.label].componentKey!)
     e.select([child.id])
     await dispatchEditorCommand(e, 'select-containing-symbol')
-    expect(e.state.selection).toEqual([ids.button])
+    expect(e.state.selection).toEqual([ids.a])
 
+    // ⌘Return / Edit Component still reaches the master source.
     e.select([ids.a])
     await dispatchEditorCommand(e, 'edit-selection')
     expect(e.state.selection).toEqual([ids.button])

@@ -11,13 +11,14 @@ import './sketch-variants.css'
 export function SketchVariantEditor({editor,owner}:{editor:Editor;owner:DesignNode}) {
   const en = useInterfacePreferences().locale === 'en'
   const [opened,setOpened] = useState<{draft:VariantDraft; base:DesignDocument}|null>(null)
-  const incomplete = !owner.componentSet
-  const current = incomplete ? readVariantDraft(editor.authoredDocument, owner) : undefined
-  if (incomplete && !current) return <p className="muted" role="note">
+  const current = owner.children.length ? readVariantDraft(editor.authoredDocument, owner) : undefined
+  if (owner.children.length && !current) return <p className="muted" role="note">
     {en ? 'This set has unsupported members or property references. Sketch files keep the original configurations.'
       : '此变体集含有暂不支持的子项或属性引用。Sketch 文件会保留原始配置。'}
   </p>
-  const count = current && variantIssues(current).filter(Boolean).length
+  const count = current ? variantIssues(current).filter(Boolean).length : 0
+  const unused = current ? unusedVariantEntries(current) : { unusedProperties: [], unusedValues: [] }
+  const unusedCount = current ? unused.unusedProperties.length + new Set(unused.unusedValues).size : 0
   return <>
     <button type="button" data-sketch-edit-variants={owner.id}
       disabled={owner.locked || !owner.children.length}
@@ -28,7 +29,9 @@ export function SketchVariantEditor({editor,owner}:{editor:Editor;owner:DesignNo
         if (draft) setOpened({base,draft})
         else editor.notify(en ? 'This variant catalog cannot be edited safely.' : '无法安全编辑这些变体属性。')
       }}>
-      {count ? (en ? `Resolve issues (${count})` : `解决问题（${count}）`) : (en ? 'Edit variants…' : '编辑变体…')}
+      {count ? (en ? `Resolve issues (${count})` : `解决问题（${count}）`)
+        : unusedCount ? (en ? `Edit variants… (${unusedCount} unused)` : `编辑变体…（${unusedCount} 个未使用）`)
+        : (en ? 'Edit variants…' : '编辑变体…')}
     </button>
     {opened && <EditVariants {...opened} setId={owner.id} editor={editor} close={() => setOpened(null)}/>}
   </>

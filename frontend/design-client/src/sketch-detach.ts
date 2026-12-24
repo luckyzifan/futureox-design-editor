@@ -2,11 +2,10 @@ import { definitionOwner, detach, effectiveComponentProperties, instanceReferenc
 import { cloneValue } from './draft'
 import { detachMissing } from './components'
 import type { Editor } from './engine'
-import { allParents } from './geometry'
+import { allParents, inverse, multiply, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
 import type { ComponentInstance, DesignDocument, DesignNode } from './model'
 import { isEffectivelyLocked } from './layer-lock'
-import { variantOwner } from './sketch-variants'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 
 export type SketchDetachMode = 'instance' | 'contents'
@@ -20,8 +19,7 @@ function selectedRoots(editor: Editor, ids: readonly string[]) {
     const selected = doc.nodes[id]
     if (!selected?.instance && !selected?.component) return
     const root = doc.nodes[selected.instanceOrigin?.owner ?? id]
-    if (root.component && (variantOwner(doc, id, parents)?.componentSet === true ||
-        doc.nodes[parents.get(id) ?? '']?.componentSet ||
+    if (root.component && (
         readSketchNodeBinding(doc,root,'sketchForeignLibraryID') ||
         Object.values(doc.designSystem?.libraries ?? {}).some(lib => lib.componentIds.includes(id)))) return
     for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at))
@@ -42,47 +40,6 @@ function clearSymbol(doc: DesignDocument, layer: DesignNode) {
     deleteSketchNodeBinding(doc,layer,key)
 }
 
-function sketchLayerFlags(doc: DesignDocument, layer: DesignNode) {
-  const raw = readSketchNodeBinding(doc, layer, 'sketchLayerFlags')
-  if (raw === undefined) return {}
-  try {
-    const flags: unknown = JSON.parse(raw)
-    if (flags && typeof flags === 'object' && !Array.isArray(flags)) return flags as Record<string, unknown>
-  } catch { return {} }
-  return {}
-}
-
-/** Sketch detaches a symbol instance into an ordinary group. A local symbol
- * master is represented by a frame, so the instance must shed frame-only
- * properties and background fills (which would otherwise become group tints).
- * Imported Sketch symbol instances already carry the group kind. */
-function detachAsSketchGroup(doc: DesignDocument, layer: DesignNode) {
-  if (layer.kind === 'group') return
-  const flags = sketchLayerFlags(doc, layer)
-  const stored = flags.clippingBehavior
-  const clipping = (stored === 0 || stored === 1 || stored === 2) && (stored !== 2) === layer.clip
-    ? stored : layer.clip ? 1 : 2
-  delete layer.graphic
-  delete layer.devStatus
-  delete layer.guides
-  delete layer.strokeWeights
-  delete layer.layoutGrid
-  delete layer.layoutGrids
-  delete layer.prototypeOverflow
-  delete layer.sketchTemplate
-  if (layer.spatial) {
-    const { perspective: _perspective, preserve3d: _preserve3d, ...spatial } = layer.spatial
-    if (spatial.pose) layer.spatial = spatial
-    else delete layer.spatial
-  }
-  layer.fills = []
-  flags.clippingBehavior = clipping
-  flags.groupBehavior = 0
-  setSketchNodeBinding(doc, layer, 'sketchLayerFlags', JSON.stringify(flags))
-  layer.kind = 'group'
-  layer.clip = false
-}
-
 /** Generated layers use source metadata during layout. Once promoted, the
  * placement needs its own receipts, particularly for resizing and scale. */
 function copyLayout(doc: DesignDocument, before: DesignDocument, layer: DesignNode, source: DesignNode, instance: boolean) {
@@ -93,6 +50,31 @@ function copyLayout(doc: DesignDocument, before: DesignDocument, layer: DesignNo
     const value = readSketchNodeBinding(before,source,key)
     if (value !== undefined) setSketchNodeBinding(doc,layer,key,value)
   }
+}
+
+/** A detached variant source is an ordinary frame outside its variant set:
+ * Sketch variant sets only contain component sources and nested sections. */
+function detachVariantSource(doc: DesignDocument, id: string) {
+  const parents = allParents(doc)
+  let set: DesignNode | undefined
+  for (let at = parents.get(id); at && doc.nodes[at]; at = parents.get(at)) {
+    if (doc.nodes[at].componentSet) { set = doc.nodes[at]; break }
+  }
+  if (!set) return
+  const node = doc.nodes[id]
+  if (!node) return
+  const immediateParent = doc.nodes[parents.get(id) ?? '']
+  if (!immediateParent) return
+  const world = worldMatrix(doc, id, parents)
+  immediateParent.children = immediateParent.children.filter(child => child !== id)
+  const setParentId = parents.get(set.id)
+  const setParent = setParentId ? doc.nodes[setParentId] : undefined
+  const list = setParent?.children ?? doc.pages.find(page => page.children.includes(set.id))?.children
+  if (!list) return
+  const parentMatrix = setParent ? worldMatrix(doc, setParent.id, parents) : [1, 0, 0, 1, 0, 0] as DesignNode['transform']
+  node.transform = multiply(inverse(parentMatrix), world)
+  const at = list.indexOf(set.id)
+  list.splice(at < 0 ? list.length : at + 1, 0, id)
 }
 
 /** A resolved nested instance already knows its effective symbol and
@@ -131,7 +113,6 @@ function detachPlacement(doc: DesignDocument, before: DesignDocument, id: string
   if (!root.instance || !owner) return
   detach(doc,id,before)
   clearSymbol(doc,root)
-  detachAsSketchGroup(doc,root)
   // Restore just the first surviving instance on each branch. The kernel
   // regenerates its descendants, with paths relative to their new owner.
   const reveal = (child: string, retained?: DesignNode) => {
@@ -195,7 +176,10 @@ export function detachSketchSymbols(editor: Editor, mode: SketchDetachMode, ids 
     if (sources.size) {
       for (const n of Object.values(doc.nodes))
         if (n.instanceOrigin && n.instance && sources.has(n.instance.componentId)) delete n.instance
-      for (const id of sources) clearSymbol(doc,doc.nodes[id])
+      for (const id of sources) {
+        clearSymbol(doc,doc.nodes[id])
+        detachVariantSource(doc,id)
+      }
       detachMissing(before, doc)
     }
   },roots)

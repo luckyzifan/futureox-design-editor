@@ -55,7 +55,7 @@ test('multi-selection of Sketch instances is one undoable operation in both mode
     expect(result?.status,editor.state.message).toBe('committed')
     expect(editor.state.selection).toEqual([ids.a,ids.b])
     for(const id of [ids.a,ids.b]) {
-      expect(state().nodes[id].kind).toBe('group')
+      expect(state().nodes[id].kind).toBe('frame')
       expect(state().nodes[id].instance).toBeUndefined()
     }
     for(const id of keys) expect(!!state().nodes[id].instance).toBe(mode==='instance')
@@ -115,7 +115,7 @@ test('Figma keeps its original detach behavior and does not register Sketch keys
   expect(state().nodes[ids.a].instance).toBeUndefined()
 })
 
-test('detaching a component instance created from a vector yields a group with the same geometry, master and undo/redo (#5574)', async () => {
+test('detaching a component instance created from a vector keeps the frame container, geometry, master and undo/redo (#5574/#6039)', async () => {
   interfacePreference.set({uiMode:'sketch',locale:'zh-CN'})
   const doc = blank('分离组件实例')
   const rect = node('rectangle', 1214.33, 70.57, 33.44, 19.43)
@@ -144,7 +144,7 @@ test('detaching a component instance created from a vector yields a group with t
   await dispatchEditorCommand(editor, 'detach-instance')
   const afterDetach = editor.state.doc
   const detached = afterDetach.nodes[instanceId]
-  expect(detached.kind).toBe('group')
+  expect(detached.kind).toBe('frame')
   expect(detached.instance).toBeUndefined()
   expect(detached.component).toBeUndefined()
   expect(detached.name).toBe(instance.name)
@@ -178,7 +178,7 @@ test('detaching a component instance created from a vector yields a group with t
   expect(Object.values(editor.state.doc.nodes).some(n => n.component || n.instance)).toBe(false)
   editor.redo()
   editor.redo()
-  expect(editor.state.doc.nodes[instanceId].kind).toBe('group')
+  expect(editor.state.doc.nodes[instanceId].kind).toBe('frame')
   expect(editor.state.doc.nodes[instanceId].children).toEqual([inner.id])
   expect(editor.state.doc.nodes[master!.id].component).toBeTruthy()
 })

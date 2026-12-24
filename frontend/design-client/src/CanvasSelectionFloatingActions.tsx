@@ -9,6 +9,7 @@ import { normalizeSafePrototypeUrl } from './prototype'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { sketchComponentAction } from './sketch-variants'
+import { parentComponentId } from './component-navigation'
 
 export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloatingActions({
   editor,
@@ -31,6 +32,18 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
 }) {
   const shortcutProfile = useShortcutProfile()
   const shortcutProfileMode = useShortcutProfileMode()
+  const backTarget = uiMode === 'sketch'
+    ? parentComponentId(editor.state.doc, node.id, editor.parentMap(editor.state.doc)) : undefined
+  const backButton = backTarget ? (() => {
+    const corner = worldToScreen(displayView, apply(matrix, { x: 0, y: 0 }))
+    const left = Math.max(8, Math.min(corner.x, Math.max(8, size.width - 136)))
+    const top = Math.max(60, Math.min(corner.y - 26, Math.max(60, size.height - 32)))
+    const label = locale === 'en' ? 'Back to Parent' : '返回父组件'
+    return <button type="button" className="canvas-back-to-parent" data-testid="canvas-back-to-parent"
+      style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)`, zIndex: 25 }}
+      onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+      onClick={() => { editor.select([backTarget]); onRestoreFocus() }}>{label}</button>
+  })() : null
   if (node.kind === 'text' && node.textRuns?.some(r => r.link && normalizeSafePrototypeUrl(r.link))) {
     const safeUrl = node.textRuns.map(r => r.link && normalizeSafePrototypeUrl(r.link)).find((u): u is string => !!u)
     if (safeUrl) {
@@ -40,7 +53,7 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
       // (selectionSizePillLayout offsetY 21 + chip padding 5). Clear it with an
       // 8px gap so the link pill never overlaps it (#5192).
       const pillTop = Math.max(60, Math.min(anchor.y + 34, Math.max(60, size.height - 32)))
-      return <button type="button" className="canvas-text-link-pill" data-testid="canvas-text-link-pill"
+      return <>{backButton}<button type="button" className="canvas-text-link-pill" data-testid="canvas-text-link-pill"
         title={safeUrl}
         style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${pillLeft}px, ${pillTop}px, 0)`, zIndex: 25 }}
         onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
@@ -54,7 +67,7 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
             window.open(safeUrl, '_blank', 'noopener,noreferrer')
           }
         }}
-      >{({ en: 'Open link', 'zh-CN': '打开链接' } as const)[locale]}: {safeUrl}</button>
+      >{({ en: 'Open link', 'zh-CN': '打开链接' } as const)[locale]}: {safeUrl}</button></>
     }
   }
   if (uiMode === 'figma') {
@@ -76,9 +89,9 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
       </svg>
     </button>
   }
-  if (!node.component && !node.componentSet) return null
+  if (!node.component && !node.componentSet) return backButton
   const action = sketchComponentAction(editor.state.doc, [node.id], editor.parentMap())
-  if (!action.enabled || action.kind !== 'add') return null
+  if (!action.enabled || action.kind !== 'add') return backButton
   const corner = worldToScreen(displayView, apply(matrix, { x: node.width, y: 0 }))
   const variantLeft = Math.max(8, Math.min(corner.x + 10, Math.max(8, size.width - 32)))
   const variantTop = Math.max(60, Math.min(corner.y, Math.max(60, size.height - 32)))
@@ -91,7 +104,7 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
     desktop: !!desktopBridge(),
     profileExplicit: shortcutProfileMode !== 'follow-layout',
   }) ?? formatShortcutCombo(shortcutProfile === 'sketch-like' && platform === 'mac' ? 'Mod+Y' : 'Mod+Alt+K', platform)
-  return <button type="button" aria-label={label} title={`${label} (${addVariantShortcut})`} className="sketch-add-variant"
+  return <>{backButton}<button type="button" aria-label={label} title={`${label} (${addVariantShortcut})`} className="sketch-add-variant"
     data-sketch-add-variant={node.id} style={{ left: 0, top: 0, transform: `translate3d(${variantLeft}px, ${variantTop}px, 0)` }}
     onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
     onClick={() => {
@@ -99,9 +112,9 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
         void dispatchEditorCommand(editor, 'create-component')
       onRestoreFocus()
     }}>
-    <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-      <circle cx="6.5" cy="6.5" r="5.5" strokeDasharray="8 3.5" />
+    <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" strokeWidth="1.18" aria-hidden="true">
+      <circle cx="6.5" cy="6.5" r="5.5" strokeDasharray="8 3.5" strokeWidth="1.3" />
       <path d="M3.5 6.5h6M6.5 3.5v6" />
     </svg>
-  </button>
+  </button></>
 })
