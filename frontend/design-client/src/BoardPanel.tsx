@@ -260,7 +260,7 @@ export function BoardPanel({ editor, node, onEditSpecification }: {
                   onChange={(v) => {
                     if (locked) return
                     try {
-                      resizeTable(editor, node.id, v, board.columns || 3, locale)
+                      resizeTable(editor, node.id, Math.round(v), board.columns || 3, locale)
                     } catch (e) {
                       editor.notify(String(e))
                     }
@@ -275,7 +275,7 @@ export function BoardPanel({ editor, node, onEditSpecification }: {
                   onChange={(v) => {
                     if (locked) return
                     try {
-                      resizeTable(editor, node.id, board.rows || 3, v, locale)
+                      resizeTable(editor, node.id, board.rows || 3, Math.round(v), locale)
                     } catch (e) {
                       editor.notify(String(e))
                     }

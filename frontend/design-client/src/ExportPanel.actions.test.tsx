@@ -32,7 +32,7 @@ test('the top export offers TIFF and explains bit depth and transparency', async
     let menu = await openFormatMenu()
     expect(menu.className).toContain('app-select-menu')
     const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-    expect(options.map(option => option.dataset.value)).toEqual(['png', 'jpeg', 'webp', 'avif', 'svg', 'pdf-vector', 'pdf', 'tiff', 'heic', 'fig', 'sketch'])
+    expect(options.map(option => option.dataset.value)).toEqual(['png', 'jpeg', 'webp', 'avif', 'svg', 'pdf-vector', 'pdf', 'tiff', 'heic', 'fig', 'sketch', 'fd'])
     expect(options.find(option => option.dataset.value === 'tiff')?.textContent).toBe('TIFF')
     expect(options.find(option => option.dataset.value === 'heic')?.textContent).toBe('HEIC')
     await act(async () => { options.find(option => option.dataset.value === 'tiff')!.click() })

@@ -147,7 +147,7 @@ test('name collisions, the pixel budget, cancellation, failure and retry stay pe
   other.name = 'Other'
   round.name = 'Round'
   for (const shape of [left, right, other]) shape.exportSettings = [{ id: shape.id, format: 'svg', scale: 1, suffix: '@one' }]
-  round.exportSettings = [{ id: 'eps', format: 'eps', scale: 1, suffix: '@one' }]
+  round.exportSettings = [{ id: 'round-zero', format: 'png', scale: 0, suffix: '@one' }]
   doc.nodes = Object.fromEntries([left, right, other, round].map(shape => [shape.id, shape]))
   doc.pages[0].children = [left.id, right.id, other.id, round.id]
   const plan = planAllAssets(doc, { scope: 'page', pageId: doc.pages[0].id, revision: 2 })

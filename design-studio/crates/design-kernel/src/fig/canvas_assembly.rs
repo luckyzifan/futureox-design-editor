@@ -1071,6 +1071,18 @@ pub fn document_from_canvas_generated(
             let Some(rec) = records.get(&tid) else {
                 continue;
             };
+            // Keep the original modifier payload on the host group so strict FIG
+            // export can emit the host itself as TRANSFORM instead of nesting a
+            // synthesized wrapper around its child each round trip.
+            if let Some(modifiers) = rec.get("transformModifiers")
+                && let Ok(encoded) = serde_json::to_string(modifiers)
+                && encoded.len() <= 32 * 1024
+                && let Some(layer) = nodes.get_mut(&tid)
+            {
+                layer
+                    .bindings
+                    .insert("figTransformModifiers".into(), encoded);
+            }
             let Some(layer_snapshot) = nodes.get(&tid).cloned() else {
                 continue;
             };

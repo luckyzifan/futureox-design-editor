@@ -320,31 +320,27 @@ fn style_link_ref<'a>(
         .map(|id| (modern_key, id))
 }
 
-fn variant_map(name: &str) -> Option<BTreeMap<String, String>> {
+fn variant_pairs(name: &str) -> Option<Vec<(String, String)>> {
     if !name.contains('=') {
         return None;
     }
-    let mut map = BTreeMap::new();
-    for part in name.split(',') {
-        let (key, value) = part.trim().split_once('=')?;
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for part in name.split(", ") {
+        let (key, value) = part.split_once('=')?;
         let key = key.trim();
         let value = value.trim();
-        if key.is_empty()
-            || value.is_empty()
-            || key.len() > 128
-            || value.len() > 128
-            || key.chars().any(char::is_control)
-            || value.chars().any(char::is_control)
-            || map.contains_key(key)
+        if !crate::components::valid_variant_axis(key)
+            || !crate::components::valid_variant_value(value)
+            || pairs.iter().any(|(existing, _)| existing == key)
         {
             return None;
         }
-        map.insert(key.to_string(), value.to_string());
+        pairs.push((key.to_string(), value.to_string()));
     }
-    if map.is_empty() || map.len() > 16 {
+    if pairs.is_empty() || pairs.len() > 16 {
         None
     } else {
-        Some(map)
+        Some(pairs)
     }
 }
 
@@ -539,7 +535,7 @@ pub(super) fn apply_component_sets(
             node.component_set = true;
             continue;
         }
-        let mut parsed = Vec::new();
+        let mut parsed: Vec<(String, BTreeMap<String, String>, Vec<String>)> = Vec::new();
         let mut promoted = true;
         for child in &children {
             let Some(node) = doc.nodes.get(child) else {
@@ -551,15 +547,40 @@ pub(super) fn apply_component_sets(
                 break;
             };
             if component.variants.is_empty() {
-                match variant_map(&node.name) {
-                    Some(map) => parsed.push((child.clone(), map)),
+                match variant_pairs(&node.name) {
+                    Some(pairs) => {
+                        let order = pairs.iter().map(|(key, _)| key.clone()).collect();
+                        parsed.push((child.clone(), pairs.into_iter().collect(), order));
+                    }
                     None => {
                         promoted = false;
                         break;
                     }
                 }
+            } else if component.variants.iter().all(|(axis, value)| {
+                crate::components::valid_variant_axis(axis)
+                    && crate::components::valid_variant_value(value)
+            }) {
+                let mut order = Vec::new();
+                if let Some(raw) = node.bindings.get("figVariantOrder")
+                    && raw.len() <= 32 * 1024
+                    && let Ok(keys) = serde_json::from_str::<Vec<String>>(raw)
+                {
+                    for key in keys {
+                        if component.variants.contains_key(&key) && !order.contains(&key) {
+                            order.push(key);
+                        }
+                    }
+                }
+                for key in component.variants.keys() {
+                    if !order.contains(key) {
+                        order.push(key.clone());
+                    }
+                }
+                parsed.push((child.clone(), component.variants.clone(), order));
             } else {
-                parsed.push((child.clone(), component.variants.clone()));
+                promoted = false;
+                break;
             }
         }
         if !promoted {
@@ -569,7 +590,7 @@ pub(super) fn apply_component_sets(
             continue;
         }
         let mut all_axes: BTreeSet<String> = BTreeSet::new();
-        for (_, variants) in &parsed {
+        for (_, variants, _) in &parsed {
             for axis in variants.keys() {
                 all_axes.insert(axis.clone());
             }
@@ -583,15 +604,16 @@ pub(super) fn apply_component_sets(
         // Figma allows individual variants inside a COMPONENT_SET to omit an
         // axis present on sibling variants; fill missing axes with "Default"
         // before checking uniqueness so valid official sets stay promoted.
-        for (_, variants) in &mut parsed {
+        for (_, variants, order) in &mut parsed {
             for axis in &all_axes {
-                variants
-                    .entry(axis.clone())
-                    .or_insert_with(|| "Default".to_string());
+                if !variants.contains_key(axis) {
+                    variants.insert(axis.clone(), "Default".to_string());
+                    order.push(axis.clone());
+                }
             }
         }
         let mut combinations = BTreeSet::new();
-        if parsed.iter().any(|(_, variants)| {
+        if parsed.iter().any(|(_, variants, _)| {
             !combinations.insert(serde_json::to_string(variants).unwrap_or_default())
         }) {
             notes.push(format!(
@@ -599,13 +621,14 @@ pub(super) fn apply_component_sets(
             ));
             continue;
         }
-        for (child, variants) in parsed {
-            if let Some(component) = doc
-                .nodes
-                .get_mut(&child)
-                .and_then(|node| node.component.as_mut())
-            {
-                component.variants = variants;
+        for (child, variants, order) in parsed {
+            if let Some(node) = doc.nodes.get_mut(&child) {
+                if let Some(component) = node.component.as_mut() {
+                    component.variants = variants;
+                }
+                if let Ok(encoded) = serde_json::to_string(&order) {
+                    node.bindings.insert("figVariantOrder".into(), encoded);
+                }
             }
         }
         let node = doc.nodes.get_mut(&id).unwrap();

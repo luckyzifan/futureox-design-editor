@@ -229,7 +229,7 @@ describe('#5594 variant axis variable bindings', () => {
         delete component.variants.Tone
         component.variants.Hue = value
       }
-      renameVariantAxisBindingPaths(draft, 'Tone', 'Hue')
+      renameVariantAxisBindingPaths(draft, fixture.tone.set.id, 'Tone', 'Hue')
     })
     expect(resolveVariantAxisBinding(editor.state.doc, id, 'Hue')?.variableId).toBe('tone')
     expect(editor.state.doc.nodes[id].instance?.componentId).toBe(fixture.tone.members.Dark.id)

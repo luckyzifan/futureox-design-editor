@@ -48,6 +48,16 @@ export async function readDesignFile(file:File, signal?:AbortSignal, diagnostic?
     diagnostic?.stage(ImportStage.validate)
     return rasterizedPdfDocument(bytes, file.name.replace(/\.pdf$/i, ''))
   }
+  if (/\.ai$/i.test(file.name)) {
+    const bytes = new Uint8Array(await (diagnostic ? diagnostic.wait(ImportStage.read, () => file.arrayBuffer()) : file.arrayBuffer()))
+    diagnostic?.stage(ImportStage.decode)
+    if (bytes.length < 5 || String.fromCharCode(...bytes.subarray(0, 5)) !== '%PDF-')
+      throw new Error('仅支持 PDF 兼容的 Illustrator（.ai）文件')
+    const { importDesignBytes } = await import('./import-design-bytes')
+    const result = await importDesignBytes(bytes, 'pdf', file.name.replace(/\.[^.]+$/, ''), 'application/pdf', signal)
+    diagnostic?.stage(ImportStage.validate)
+    return result
+  }
   if (/\.(fig|jam|deck|sketch|pdf)$/i.test(file.name)) {
     const format = /\.sketch$/i.test(file.name) ? 'sketch' : /\.pdf$/i.test(file.name) ? 'pdf' : 'fig'
     return importFileInWorker(file, file.name.replace(/\.(fig|jam|deck|sketch|pdf)$/i, ''), format, signal, diagnostic)

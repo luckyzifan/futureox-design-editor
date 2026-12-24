@@ -595,7 +595,19 @@ pub(crate) fn variant_members<'a>(doc: &'a Document, set: &Node) -> Result<Vec<&
 }
 
 pub(crate) fn valid_variant_axis(name: &str) -> bool {
-    valid_key(name) && !name.trim().is_empty() && name.len() <= 128
+    valid_key(name)
+        && !name.trim().is_empty()
+        && name.len() <= 128
+        && !name.contains(',')
+        && !name.contains('=')
+}
+
+pub(crate) fn valid_variant_value(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 128
+        && !value.contains(',')
+        && !value.contains('=')
+        && !value.chars().any(char::is_control)
 }
 fn key(n: &Node) -> &str {
     n.component_key.as_deref().unwrap_or(&n.id)
@@ -1074,7 +1086,7 @@ fn validated_templates_seeded<'a>(
                     .any(|k| !valid_key(k) || k.len() > 256)
                 || c.variants
                     .iter()
-                    .any(|(k, v)| !valid_variant_axis(k) || v.trim().is_empty() || v.len() > 128)
+                    .any(|(k, v)| !valid_variant_axis(k) || !valid_variant_value(v))
             {
                 return Err("Invalid component properties".into());
             }
@@ -1262,46 +1274,7 @@ fn validated_templates_seeded<'a>(
         }
     }
     // References are a second graph, separate from the acyclic layer tree.
-    fn visit(
-        d: &Document,
-        sets: &ComponentSets<'_>,
-        templates: &Templates<'_>,
-        id: &str,
-        visiting: &mut BTreeSet<String>,
-        done: &mut BTreeSet<String>,
-    ) -> Result<(), String> {
-        if done.contains(id) {
-            return Ok(());
-        }
-        if visiting.len() >= 32 || !visiting.insert(id.into()) {
-            return Err("Cyclic component dependency".into());
-        }
-        let keys = templates.get(id).ok_or("Missing component node")?;
-        for node in keys.values() {
-            if let Some(i) = &d.nodes[node].instance {
-                visit(d, sets, templates, &i.component_id, visiting, done)?
-            }
-        }
-        for p in effective_properties_with_template(d, sets, keys, id)?.values() {
-            if p.kind == PropertyKind::InstanceSwap {
-                visit(
-                    d,
-                    sets,
-                    templates,
-                    p.default_value.as_str().unwrap(),
-                    visiting,
-                    done,
-                )?
-            }
-        }
-        visiting.remove(id);
-        done.insert(id.into());
-        Ok(())
-    }
-    let mut done = BTreeSet::new();
-    for n in d.nodes.values().filter(|n| n.component.is_some()) {
-        visit(d, &sets, &templates, &n.id, &mut BTreeSet::new(), &mut done)?
-    }
+    variant_bindings::validate_component_cycles(d, &sets, &templates)?;
     Ok(ValidatedTemplates {
         templates,
         sets,

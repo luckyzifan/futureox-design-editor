@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { publishLibrary } from './design-system'
 import { Editor } from './engine'
-import { blank, node } from './model'
+import { blank, node, type DesignDocument } from './model'
 import { prepareSketchLibraryFile } from './sketch-library-operations'
 import {
   registerSketchLibrary,
@@ -10,6 +10,18 @@ import {
   sketchLibraryRecord,
   sketchLibrarySourceFile,
 } from './sketch-library-registry'
+
+const workerFixture = vi.hoisted(() => ({ document: undefined as DesignDocument | undefined }))
+vi.mock('./import-file-worker', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./import-file-worker')>()
+  return {
+    ...actual,
+    importFileInWorker: vi.fn(async () => {
+      if (!workerFixture.document) throw new Error('missing fixture')
+      return { document: structuredClone(workerFixture.document), warnings: [] }
+    }),
+  }
+})
 
 beforeEach(() => {
   localStorage.clear()
@@ -65,6 +77,41 @@ test('prepared library files merge monotonically with a higher persisted registr
     expect(merged.package.version).toBe(6)
     expect(merged.updated).toBe(true)
   } finally {
+    editor.dispose()
+  }
+})
+
+test.each(['fig', 'fd'] as const)('reimporting an updated .%s library file advances past a higher persisted release', async (format) => {
+  const source = blank('Kit')
+  source.schemaVersion = 4
+  const component = node('frame', 0, 0, 100, 40)
+  component.name = 'Card'
+  component.component = { variants: {}, properties: {} }
+  source.nodes[component.id] = component
+  source.pages[0].children = [component.id]
+  const changed = structuredClone(source)
+  changed.nodes[component.id].name = 'Card updated'
+  const editor = new Editor(blank('Consumer'))
+  const file = {
+    name: `kit.${format}`, size: 8, lastModified: 1,
+    arrayBuffer: async () => new ArrayBuffer(8),
+  } as unknown as File
+  try {
+    workerFixture.document = source
+    const first = await prepareSketchLibraryFile(editor, file, 'en')
+    expect(first.package.version).toBe(1)
+    registerSketchLibrary({
+      id: first.package.id, name: first.package.name, version: 5, digest: first.package.digest,
+      package: { ...first.package, version: 5 }, enabled: true,
+    })
+    workerFixture.document = changed
+    const updated = await prepareSketchLibraryFile(editor, file, 'en')
+    expect(updated.package.digest).not.toBe(first.package.digest)
+    expect(updated.package.version).toBe(6)
+    expect(updated.updated).toBe(true)
+    expect(updated.sourceFormat).toBe(format)
+  } finally {
+    workerFixture.document = undefined
     editor.dispose()
   }
 })

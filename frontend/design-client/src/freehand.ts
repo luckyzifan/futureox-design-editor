@@ -140,24 +140,54 @@ function unpackFittedStroke(words: Float64Array): FittedStroke {
   }
 }
 
+/** Match the kernel's pixel dedup at the normalized arc-length resolution its
+ * width-profile validator requires. Long strokes can otherwise hold distinct
+ * pixel samples that collapse below 1e-6 normalized arc length and fail the
+ * whole fit. */
+function mergeNearbySamples(samples: FreehandSample[]): FreehandSample[] {
+  if (samples.length < 3) return samples
+  let total = 0
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i]
+    if (!Number.isFinite(s.x) || !Number.isFinite(s.y) || !Number.isFinite(s.pressure)) return samples
+    if (i > 0) total += Math.hypot(s.x - samples[i - 1].x, s.y - samples[i - 1].y)
+  }
+  if (!(total > 0)) return samples
+  const minimum = total * 1.000001e-6
+  const merged: FreehandSample[] = []
+  for (const sample of samples) {
+    const previous = merged.at(-1)
+    if (previous && Math.hypot(sample.x - previous.x, sample.y - previous.y) < minimum) {
+      previous.pressure = Math.max(previous.pressure, sample.pressure)
+    } else {
+      merged.push({ ...sample })
+    }
+  }
+  return merged
+}
 export function fitFreehand(samples: FreehandSample[], tolerance: number): FittedStroke {
   const packedFn = (kernelModule as { freehand_packed?: (triples: Float64Array, tolerance: number, pressureTolerance: number) => Float64Array }).freehand_packed
+  const prepared = mergeNearbySamples(samples)
   if (typeof packedFn === 'function') {
-    if (!samples.length) throw new Error('Invalid freehand samples or fitting tolerance')
-    const needed = samples.length * 3
+    if (!prepared.length) throw new Error('Invalid freehand samples or fitting tolerance')
+    const needed = prepared.length * 3
     if (scratchSamples.length < needed) {
       scratchSamples = new Float64Array(Math.max(needed, scratchSamples.length * 2))
     }
     const view = scratchSamples.subarray(0, needed)
-    for (let i = 0; i < samples.length; i++) {
-      const s = samples[i], base = i * 3
+    for (let i = 0; i < prepared.length; i++) {
+      const s = prepared[i], base = i * 3
       view[base] = s.x
       view[base + 1] = s.y
       view[base + 2] = s.pressure
     }
-    return unpackFittedStroke(packedFn(view, tolerance, 0.015))
+    const fitted = unpackFittedStroke(packedFn(view, tolerance, 0.015))
+    fitted.inputSamples = samples.length
+    return fitted
   }
-  return JSON.parse(kernelModule.freehand_json(JSON.stringify({ samples, tolerance, pressureTolerance: 0.015 })))
+  const fitted = JSON.parse(kernelModule.freehand_json(JSON.stringify({ samples: prepared, tolerance, pressureTolerance: 0.015 }))) as FittedStroke
+  fitted.inputSamples = samples.length
+  return fitted
 }
 /** A closed stroke samples both endpoints at the same seam point. Keep the
  * fitted widths identical there so a pressure profile remains valid and the
@@ -267,7 +297,7 @@ export function freehandNode(
   n.strokes = [{ ...stroke(color, width), ...(ends ?? {}), ...(pressure ? { widthProfile } : {}) }]
   if (tool === 'brush' && uiMode !== 'sketch') {
     applyDrawBrushStyle(n, { ...settings, color })
-    if (n.vectorBrush && samples.some(s => Boolean(s.tiltX) || Boolean(s.tiltY))) {
+    if (n.vectorBrush && samples.some(s => clampTiltAxis(s.tiltX) !== 0 || clampTiltAxis(s.tiltY) !== 0)) {
       const tiltSamples = buildBrushTiltSamples(samples)
       if (tiltSamples.length >= 2) {
         n.vectorBrush.tiltSamples = tiltSamples
@@ -279,6 +309,11 @@ export function freehandNode(
   return n
 }
 
+function clampTiltAxis(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(-90, Math.min(90, value))
+    : 0
+}
 function buildBrushTiltSamples(samples: readonly FreehandSample[]): BrushTiltSample[] {
   if (samples.length < 2) return []
   const cum: number[] = [0]
@@ -297,22 +332,22 @@ function buildBrushTiltSamples(samples: readonly FreehandSample[]): BrushTiltSam
     if (out.length && pos - out[out.length - 1].position < 1e-4) continue
     out.push({
       position: pos,
-      tiltX: Math.max(-90, Math.min(90, samples[i].tiltX ?? 0)),
-      tiltY: Math.max(-90, Math.min(90, samples[i].tiltY ?? 0)),
+      tiltX: clampTiltAxis(samples[i].tiltX),
+      tiltY: clampTiltAxis(samples[i].tiltY),
     })
   }
   const last = samples[samples.length - 1]
   if (out.length && 1 - out[out.length - 1].position >= 1e-4) {
     out.push({
       position: 1,
-      tiltX: Math.max(-90, Math.min(90, last.tiltX ?? 0)),
-      tiltY: Math.max(-90, Math.min(90, last.tiltY ?? 0)),
+      tiltX: clampTiltAxis(last.tiltX),
+      tiltY: clampTiltAxis(last.tiltY),
     })
   } else if (out.length >= 2) {
     out[out.length - 1] = {
       position: 1,
-      tiltX: Math.max(-90, Math.min(90, last.tiltX ?? 0)),
-      tiltY: Math.max(-90, Math.min(90, last.tiltY ?? 0)),
+      tiltX: clampTiltAxis(last.tiltX),
+      tiltY: clampTiltAxis(last.tiltY),
     }
   }
   return out
@@ -383,16 +418,12 @@ export class PencilInput {
         if (!release) previous.pressure = Math.max(previous.pressure, samplePressure)
       } else {
         if (target.length + (this.straightPrefix ?? 0) >= 8192) throw new Error('单笔超过 8192 个采样点，请分段绘制')
-        const hasTilt = event.pointerType === 'pen' && (Boolean(event.tiltX) || Boolean(event.tiltY))
+        const tiltX = clampTiltAxis(event.tiltX), tiltY = clampTiltAxis(event.tiltY)
+        const hasTilt = event.pointerType === 'pen' && (tiltX !== 0 || tiltY !== 0)
         target.push({
           ...point,
           pressure: samplePressure,
-          ...(hasTilt
-            ? {
-                tiltX: Math.max(-90, Math.min(90, event.tiltX ?? 0)),
-                tiltY: Math.max(-90, Math.min(90, event.tiltY ?? 0)),
-              }
-            : {}),
+          ...(hasTilt ? { tiltX, tiltY } : {}),
         })
       }
     }

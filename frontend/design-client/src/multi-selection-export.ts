@@ -1,5 +1,4 @@
 import {
-  SKETCH_EPS_REASON,
   fitSketchExport,
   formatLayerExportPath,
   layerExportColorOutput,
@@ -25,7 +24,7 @@ import { resourceLimits } from './resource-budget'
 
 export type MultiSelectionExportFile = { name: string; blob: Blob }
 
-type ExportFormat = 'png' | 'svg' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
+type ExportFormat = 'png' | 'svg' | 'eps' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
 
 type Row = {
   nodeId: string
@@ -71,9 +70,7 @@ export async function buildMultiSelectionExportFiles(
     const settings = node.exportSettings ?? []
     for (let index = 0; index < settings.length; index++) {
       const setting = settings[index]
-      const encodedForMode = layerExportEncoder(setting.format, options.figmaMode)
-      if (encodedForMode === 'eps') throw new Error(SKETCH_EPS_REASON)
-      const encoded = encodedForMode as ExportFormat
+      const encoded = layerExportEncoder(setting.format, options.figmaMode) as ExportFormat
       const size = readSketchExportSize(doc, node, index)
       if (size.value === 0) throw new Error('包含仅用于 Sketch 往返的格式或零倍率设置；请改用可执行格式和正倍率')
       const rowOpts = readLayerExportOptions(doc, node, index)
@@ -83,7 +80,7 @@ export async function buildMultiSelectionExportFiles(
       const box = rasterExportBounds
         ? rasterExportBounds(doc, pageId, target, encoded)
         : { x: 0, y: 0, width: Math.max(1, node.width), height: Math.max(1, node.height) }
-      const isVector = encoded === 'svg' || encoded === 'pdf-vector'
+      const isVector = encoded === 'svg' || encoded === 'eps' || encoded === 'pdf-vector'
       const scale = sketchExportScale(size, box)
       if (!Number.isFinite(scale) || scale <= 0) throw new Error('导出倍率必须为有效的正数')
       const pixels = isVector ? 0 : Math.ceil(Math.max(0, box.width) * scale) * Math.ceil(Math.max(0, box.height) * scale)
@@ -121,7 +118,7 @@ export async function buildMultiSelectionExportFiles(
     const customJpeg = row.encoded === 'jpeg' && needsCustomJpegTranscode(rasterOpts)
     const customWebp = row.encoded === 'webp' && needsLossyWebpTranscode(rasterOpts)
     const renderFormat = (customJpeg || customWebp ? 'png' : row.encoded) as
-      'svg' | 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
+      'svg' | 'eps' | 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
     const runOptions = {
       jpegQuality: row.encoded === 'jpeg' ? rowOpts.jpegQuality : undefined,
       svgIncludeId: row.encoded === 'svg' ? rowOpts.svgIncludeId : undefined,

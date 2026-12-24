@@ -23,7 +23,10 @@ export function DevComponentSources({ editor, document, node, parents, en, onCop
   const members = family?.componentSet ? variantMembers(document, family) : []
   if (!sourceNode && !node.component && !node.componentSet && !family) return null
   const linked = sourceId ? assetLink(document, 'symbols', sourceId) : undefined
-  const libraryId = linked?.library ?? readSketchNodeBinding(document, sourceNode ?? node, 'sketchForeignLibraryID')
+  const symbolId = sourceNode?.id ?? ''
+  const libraryByMembership = Object.entries(document.designSystem?.libraries ?? {})
+    .find(([, library]) => library.componentIds.includes(symbolId) || Object.values(library.nodeMap).includes(symbolId))?.[0]
+  const libraryId = linked?.library ?? readSketchNodeBinding(document, sourceNode ?? node, 'sketchForeignLibraryID') ?? libraryByMembership
   const libraryName = libraryId
     ? document.designSystem?.libraries[libraryId]?.name ?? libraryId
     : (en ? 'Current document' : '当前文档')
@@ -79,7 +82,9 @@ export function DevSharedStyles({ document, node, en, onCopy }: {
     if (!style) return []
     const category = field === 'textStyle' ? 'text' : 'layer'
     const linked = assetLink(document, category, id)
-    const library = linked ? document.designSystem?.libraries[linked.library]?.name ?? linked.library : undefined
+    const installed = document.designSystem?.sketchContainers?.sketchInstalledStyles as Record<string, string> | undefined
+    const libraryId = linked?.library ?? installed?.[id]
+    const library = libraryId ? document.designSystem?.libraries[libraryId]?.name ?? libraryId : undefined
     const path = library ? `${library}/${style.name}` : style.name
     const overridden = field === 'textStyle'
       ? isSketchTextStyleOverridden(document, node)

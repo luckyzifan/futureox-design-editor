@@ -27,12 +27,10 @@ use bindings::{
     has_unrepresentable_paint_binding, override_bindings_attached,
 };
 use grid::*;
-
 mod compat;
 mod easing;
 mod overlay;
 mod variables;
-
 fn fig_style_name(weight: f32, italic: bool) -> &'static str {
     let w = if weight.is_finite() { weight } else { 400. };
     match (w, italic) {
@@ -56,7 +54,6 @@ fn fig_style_name(weight: f32, italic: bool) -> &'static str {
         (_, true) => "Black Italic",
     }
 }
-
 // Layer defaults and TextData.styleOverrideTable entries are both
 // NodeChange messages, with the same FontVariation[] field.
 fn font_variations(
@@ -2751,7 +2748,14 @@ impl<'a> FigExporter<'a> {
             return Ok(());
         }
         let gid = self.node_guids[node_id];
-        let repeat_wrapper_gid = if is_fig_source_repeat(self.doc, n)
+        let source_transform_modifiers = fig_transform_modifiers(self.doc, n);
+        let is_transform_host = source_transform_modifiers.is_some();
+        let inherits_transform_repeat = parent_node.is_some_and(|parent| {
+            is_fig_source_transform(self.doc, parent)
+        }) && has_fig_node_binding(self.doc, n, "figSourceTransformRepeat");
+        let repeat_wrapper_gid = if !is_transform_host
+            && !inherits_transform_repeat
+            && is_fig_source_repeat(self.doc, n)
             && let Some(rep) = n.repeat.as_deref()
         {
             let wrap_gid = self.alloc_guid(1);
@@ -2841,7 +2845,9 @@ impl<'a> FigExporter<'a> {
 
         let source_text_path = is_fig_source_text_path(self.doc, n);
         let source_vector_brush = is_fig_source_vector_brush(self.doc, n);
-        let fig_type = if n.component.is_some() {
+        let fig_type = if is_transform_host {
+            "TRANSFORM"
+        } else if n.component.is_some() {
             "SYMBOL"
         } else if n.instance.is_some() {
             "INSTANCE"
@@ -2875,15 +2881,21 @@ impl<'a> FigExporter<'a> {
             }
         };
         m.insert("type".into(), json!(fig_type));
+        if let Some(modifiers) = source_transform_modifiers {
+            m.insert("transformModifiers".into(), Value::Array(modifiers));
+        }
         let mut exported_name = n.name.clone();
         if let Some(comp) = &n.component
             && parent_node.is_some_and(|p| p.component_set)
             && !comp.variants.is_empty()
         {
-            exported_name = comp
-                .variants
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
+            exported_name = fig_variant_order(self.doc, n, &comp.variants)
+                .into_iter()
+                .filter_map(|key| {
+                    comp.variants
+                        .get(&key)
+                        .map(|value| format!("{key}={value}"))
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
         }
@@ -5880,9 +5892,7 @@ impl<'a> FigExporter<'a> {
                 }
             }
             "set-variable" => {
-                let var_id = a
-                    .target_variable
-                    .as_deref()
+                let var_id = a.target_variable.as_deref()
                     .or_else(|| a.target_variable_data.as_ref()?.get("id")?.as_str())
                     .or(a.target.as_deref());
                 let mode = a
@@ -5912,6 +5922,7 @@ impl<'a> FigExporter<'a> {
                 {
                     m.insert("connectionType".into(), json!("SET_VARIABLE"));
                     m.insert("targetVariableID".into(), guid_json(vgid));
+                    m.insert("targetVariable".into(), json!({ "id": { "guid": guid_json(vgid) } }));
                     if let Some(mode) = mode {
                         let variable = self.doc.design_system.as_ref()?.variables.get(vid)?;
                         let mode_guid = self
@@ -6487,7 +6498,7 @@ fn finish_fig_owned(
     let fidelity_notes = std::mem::take(&mut data.fidelity_notes);
     let thumbnail = preview_font.and_then(|font| page_thumbnail(scoped, font));
     Ok((
-        archive_fig(data, thumbnail.as_deref())?,
+        archive_fig(data, thumbnail.as_ref())?,
         omitted_preset_formats,
         fidelity_notes,
     ))
@@ -6562,20 +6573,9 @@ pub(super) fn is_fig_source_vector_brush(doc: &Document, node: &Node) -> bool {
             || has_fig_node_untranslated(doc, node, "strokeBrushGuid="))
 }
 
-pub(super) fn is_fig_source_text_path(doc: &Document, node: &Node) -> bool {
-    node.text_path.as_deref().is_some_and(|tp| tp.normal == 0.0)
-        && is_fig_source_doc(doc)
-        && has_fig_node_binding(doc, node, "figTextPathStart")
-}
-
-pub(super) fn is_fig_source_repeat(doc: &Document, node: &Node) -> bool {
-    node.repeat.is_some()
-        && is_fig_source_doc(doc)
-        && (has_fig_node_binding(doc, node, "figSourceTransformRepeat")
-            || has_fig_node_binding(doc, node, "figTransformModifiers"))
-}
-
 mod repeat_modifier;
+mod transform_repeat;
+use transform_repeat::*;
 use repeat_modifier::encode_repeat_modifier;
 
 /// Encode an explicit compatibility `.fig` copy. Returns the archive, preset

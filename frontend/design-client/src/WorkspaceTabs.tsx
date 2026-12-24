@@ -123,7 +123,14 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
     if (ok) {
       // A discarded local draft was moved to the trash; reopening its deleted
       // ID can never succeed and would block every earlier closed document.
-      if (session.consumeDiscardedLocalDraft?.(tab.id)) return ok
+      if (session.consumeDiscardedLocalDraft?.(tab.id)) {
+        const stack = closedTabsBySession.get(session)
+        if (stack?.some(item => item.id === tab.id)) {
+          closedTabsBySession.set(session, stack.filter(item => item.id !== tab.id))
+          setClosedVersion(v => v + 1)
+        }
+        return ok
+      }
       const stack = closedTabsBySession.get(session) ?? []
       const next = [...stack.filter(item => item.id !== tab.id), { id: tab.id, name: tab.name }].slice(-20)
       closedTabsBySession.set(session, next)
@@ -138,6 +145,13 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
         const stack = closedTabsBySession.get(session)
         if (!stack?.length) return false
         const last = stack[stack.length - 1]
+        // A queued BUSY retry can open the tab outside this loop; drop the
+        // stale history entry and continue to the next closed document.
+        if (session.tabsSnapshot().some(tab => tab.id === last.id)) {
+          closedTabsBySession.set(session, stack.slice(0, -1))
+          setClosedVersion(v => v + 1)
+          continue
+        }
         let success = false, failed = false
         try { success = await session.requestWorkspaceTab(last.id) } catch { failed = true }
         if (success) {

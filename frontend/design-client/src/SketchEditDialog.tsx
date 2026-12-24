@@ -5,7 +5,7 @@ import { SketchSessionPreview } from './SketchSessionPreview'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { SketchSessionBridge } from './desktop'
 import { SketchEditSession } from './sketch-edit-session'
-import { modalKeyDown } from './modal-keyboard'
+import { modalKeyDown, useModalEscape } from './modal-keyboard'
 import { sketchLayerOption, sketchPageOption, sketchSessionLine, useProfessionalDialogText } from './professional-dialog-messages'
 export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBridge; onClose: () => void }) {
   const { locale, tr } = useProfessionalDialogText()
@@ -14,6 +14,7 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
   const [selected, setSelected] = useState(''), [name, setName] = useState(''), [pageId, setPageId] = useState('')
   useEffect(() => { controller.activate(); return () => controller.dispose() }, [controller])
   const close = async () => { if (await controller.close()) onClose() }
+  useModalEscape(true, () => { if (!state.pending) void close() })
   const s = state.session, blocked = state.pending || state.uncertain
   const offset = s?.layerOffset ?? 0
   const total = s?.layerCount ?? 0
@@ -25,7 +26,7 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
   }
   const en = locale === 'en'
   return <div className="modal-backdrop" data-desktop-dialog="true" onPointerDown={e => { if (e.target === e.currentTarget && !state.pending) void close() }}>
-    <section className="remote-modal dialog-structured sketch-preview-dialog sketch-edit-workspace" role="dialog" aria-modal="true" aria-labelledby="sketch-edit-title"
+    <section className="remote-modal dialog-structured sketch-preview-dialog sketch-edit-workspace" role="dialog" aria-modal="true" aria-labelledby="sketch-edit-title" tabIndex={-1}
       onKeyDown={event => modalKeyDown(event, () => { if (!state.pending) void close() })}>
       <header className="dialog-header">
         <div className="dialog-header-title">

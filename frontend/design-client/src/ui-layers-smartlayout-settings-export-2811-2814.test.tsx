@@ -662,7 +662,7 @@ test('#2813.3 VariablesWorkspace & VariablesPanel: Esc hierarchy, visible/focuse
 
 // ── #2814: Batch / Region / PDF export & Font dropdown interactions ──
 
-test('#2814.1 AllAssetsExport resets stale filter on scope switch, renders zero-match empty state, skips blocked EPS in Select listed, and localizes zh-CN statuses', async () => {
+test('#2814.1 AllAssetsExport resets stale filter on scope switch, renders zero-match empty state, selects executable EPS in Select listed, and localizes zh-CN statuses', async () => {
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
   const d = blank('Export Batch')
   d.schemaVersion = 40
@@ -700,10 +700,10 @@ test('#2814.1 AllAssetsExport resets stale filter on scope switch, renders zero-
   expect(fmtSelect.querySelector('.app-select-label')!.textContent).toBe('全部格式')
   expect(mount.querySelectorAll('.all-assets-task')).toHaveLength(2)
 
-  // Select listed skips blocked EPS.
+  // Select listed includes the executable vector EPS preset.
   const selectListed = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '勾选所列')!
   await act(async () => { selectListed.click() })
-  expect(mount.textContent).toContain('已选 1 / 2 项预设')
+  expect(mount.textContent).toContain('已选 2 / 2 项预设')
 
   // Export selected -> result status uses Chinese "已生成" (not raw English "delivered").
   const exportBtn = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '导出所选预设')!

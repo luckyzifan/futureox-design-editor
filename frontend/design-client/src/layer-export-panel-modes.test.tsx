@@ -108,7 +108,7 @@ test('Figma hides Sketch formats and shows an imported 512w preset instead of sc
   expect(await formatOptions(true)).toEqual([['png', 'PNG'], ['jpeg', 'JPG'], ['svg', 'SVG'], ['pdf', 'PDF']])
   expect(await formatOptions(false)).toEqual([
     ['png', 'PNG'], ['svg', 'SVG'], ['jpeg', 'JPEG'], ['jpg', 'JPG（Sketch）'], ['webp', 'WebP'], ['avif', 'AVIF'],
-    ['pdf', 'PDF'], ['pdf-vector', 'PDF（矢量）'], ['tiff', 'TIFF'], ['heic', 'HEIC'], ['eps', 'EPS（仅 Sketch 往返）'],
+    ['pdf', 'PDF'], ['pdf-vector', 'PDF（矢量）'], ['tiff', 'TIFF'], ['heic', 'HEIC'], ['eps', 'EPS'],
   ])
 })
 

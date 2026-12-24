@@ -108,7 +108,7 @@ import { requestSketchSend, sendCommands, type SendCommand } from './sketch-send
 import { chooseSmartLayout, editSmartLayout, isSmartLayoutCommand, smartLayoutCommandIds, type SmartLayoutCommand } from './sketch-smart-layout-menu'
 import { editSketchPrototype, isSketchPrototypeEdit, sketchPrototypeEditIds, type SketchPrototypeEdit } from './sketch-prototype-menu'
 import { editSketchStack, isSketchStackCommand, sketchStackCommandIds, type SketchStackCommand } from './sketch-stack-commands'
-import { fitSelectedBounds, fitSelectionWithHandles, fitSketchTopLevelFrameBounds, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
+import { fitBounds, fitSelectedBounds, fitSelectionWithHandles, fitSketchTopLevelFrameBounds, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { animateCanvasCamera } from './canvas-camera-animation'
 export { cancelCanvasCameraAnimation } from './canvas-camera-animation'
 import { recordSketchCanvasPosition, takeSketchCanvasPosition } from './sketch-zoom-back'
@@ -531,7 +531,23 @@ function fitSketchEditorSelection(editor: Editor, box: Bounds, size: { width: nu
     { ...viewport, y: unobstructedTop, height: bottom - unobstructedTop }, grips)
 }
 
+const editorSourceFitBounds = new WeakMap<Editor, Bounds>()
+/** Read-only large-document overview owns a blank Editor document; register
+ * the active source page's artboard bounds so fit commands frame that page
+ * instead of falling back to an empty document camera. */
+export function setEditorSourceFitBounds(editor: Editor, bounds: Bounds | undefined) {
+  if (bounds) editorSourceFitBounds.set(editor, bounds)
+  else editorSourceFitBounds.delete(editor)
+}
+
 export function fitEditorCamera(editor: Editor, size: { width: number; height: number }, onlySelection: boolean, uiMode: UiMode, animate = false) {
+  const sourceBounds = editorSourceFitBounds.get(editor)
+  if (sourceBounds) {
+    const target = fitBounds(sourceBounds, size)
+    if (animate && animateCanvasCamera(editor, target)) return
+    editor.setViewFromCommand(target)
+    return
+  }
   const selected = new Set(editor.state.selection)
   const sceneEntries = editor.entries()
   const visibleSelection = onlySelection ? scene(editor.state.doc, editor.state.page, undefined, true).filter(entry => selected.has(entry.id)) : []

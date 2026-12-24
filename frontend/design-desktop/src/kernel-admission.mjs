@@ -13,7 +13,7 @@ export function formatForNativePath(filePath) {
   throw new Error('Unsupported native document format')
 }
 
-const PENDING_NATIVE_FORMATS = new Set(['fd', 'sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'])
+const PENDING_NATIVE_FORMATS = new Set(['fd', 'sketch', 'fig', 'svg', 'svgz', 'ai', 'pdf', 'json'])
 
 /** File formats admitted into the OS/main pending-open queue (Finder / detached Open). */
 export function pendingFileFormatForNativePath(filePath) {

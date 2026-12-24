@@ -1,9 +1,143 @@
 //! Variant-axis variable binding validation, selection and override remapping.
-use super::{ComponentSets, Overrides, variant_members};
+use super::{
+    ComponentSets, Instance, Overrides, PropertyKind, Templates,
+    effective_properties_indexed, effective_properties_with_template, variant_members,
+};
 use crate::design_system::Modes;
 use crate::scene::{Document, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Component references form a second graph. Follow direct instances, nested
+/// override swaps and executable instance-swap property values so cycles are
+/// rejected before materialization would fail on an oversized expansion.
+pub(super) fn validate_component_cycles<'d>(
+    d: &'d Document,
+    sets: &ComponentSets<'d>,
+    templates: &Templates<'d>,
+) -> Result<(), String> {
+    fn override_component<'d>(
+        d: &'d Document,
+        templates: &Templates<'d>,
+        owner_node: &str,
+        instance: &'d Instance,
+        path: &str,
+        fields: &'d BTreeMap<String, Value>,
+    ) -> Option<&'d str> {
+        if let Some(swapped) = fields.get("swapComponent").and_then(Value::as_str)
+            && d.nodes.get(swapped).is_some_and(|n| n.component.is_some())
+        {
+            return Some(swapped);
+        }
+        if path == "$root" {
+            return Some(instance.component_id.as_str());
+        }
+        if let Some(target) = d.nodes.values().find_map(|n| {
+            let origin = n.instance_origin.as_ref()?;
+            if origin.owner.as_str() != owner_node || origin.key.as_str() != path {
+                return None;
+            }
+            n.instance.as_ref().map(|i| i.component_id.as_str())
+        }) {
+            return Some(target);
+        }
+        let mut component_id = instance.component_id.as_str();
+        let mut parts = path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            let keys = templates.get(component_id)?;
+            let node = keys.get(part).and_then(|node_id| d.nodes.get(*node_id))?;
+            let nested = node.instance.as_ref()?;
+            if parts.peek().is_none() {
+                return Some(nested.component_id.as_str());
+            }
+            component_id = nested.component_id.as_str();
+        }
+        None
+    }
+    fn visit<'d>(
+        d: &'d Document,
+        sets: &ComponentSets<'d>,
+        templates: &Templates<'d>,
+        id: &str,
+        visiting: &mut BTreeSet<String>,
+        done: &mut BTreeSet<String>,
+    ) -> Result<(), String> {
+        if done.contains(id) {
+            return Ok(());
+        }
+        if visiting.len() >= 32 || !visiting.insert(id.into()) {
+            return Err("Cyclic component dependency".into());
+        }
+        let keys = templates.get(id).ok_or("Missing component node")?;
+        for node in keys.values() {
+            let Some(i) = &d.nodes[node].instance else {
+                continue;
+            };
+            visit(d, sets, templates, &i.component_id, visiting, done)?;
+            for (path, fields) in &i.overrides {
+                if let Some(target) = fields.get("swapComponent").and_then(Value::as_str)
+                    && d.nodes.get(target).is_some_and(|n| n.component.is_some())
+                {
+                    visit(d, sets, templates, target, visiting, done)?;
+                }
+                if let Some(values) = fields.get("propertyValues").and_then(Value::as_object)
+                    && let Some(target) = override_component(d, templates, *node, i, path, fields)
+                {
+                    let props = effective_properties_indexed(d, sets, target)?;
+                    for (property, value) in values {
+                        if props
+                            .get(property)
+                            .is_some_and(|p| p.kind == PropertyKind::InstanceSwap)
+                            && let Some(target) = value.as_str().filter(|id| {
+                                d.nodes.get(*id).is_some_and(|n| n.component.is_some())
+                            })
+                        {
+                            visit(d, sets, templates, target, visiting, done)?;
+                        }
+                    }
+                }
+            }
+            if !i.property_values.is_empty() {
+                let target_keys = templates
+                    .get(i.component_id.as_str())
+                    .ok_or("Missing component node")?;
+                let props =
+                    effective_properties_with_template(d, sets, target_keys, &i.component_id)?;
+                for (property, value) in &i.property_values {
+                    if props
+                        .get(property)
+                        .is_some_and(|p| p.kind == PropertyKind::InstanceSwap)
+                        && let Some(target) = value.as_str().filter(|id| {
+                            d.nodes.get(*id).is_some_and(|n| n.component.is_some())
+                        })
+                    {
+                        visit(d, sets, templates, target, visiting, done)?;
+                    }
+                }
+            }
+        }
+        for p in effective_properties_with_template(d, sets, keys, id)?.values() {
+            if p.kind == PropertyKind::InstanceSwap {
+                visit(
+                    d,
+                    sets,
+                    templates,
+                    p.default_value.as_str().unwrap(),
+                    visiting,
+                    done,
+                )?
+            }
+        }
+        visiting.remove(id);
+        done.insert(id.into());
+        Ok(())
+    }
+    let mut done = BTreeSet::new();
+    for n in d.nodes.values().filter(|n| n.component.is_some()) {
+        visit(d, sets, templates, &n.id, &mut BTreeSet::new(), &mut done)?
+    }
+    Ok(())
+}
 
 /// Variant axis bindings belong to component instances and must name an axis
 /// on the selected main component. Override-scoped bindings can target nested

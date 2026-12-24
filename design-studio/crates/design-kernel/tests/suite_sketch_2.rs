@@ -118,3 +118,6 @@ mod issue_5261_text_style_roundtrip;
 
 #[path = "sketch_sections_stack_5871.rs"]
 mod sketch_sections_stack_5871;
+
+#[path = "sketch_text_interop_5905.rs"]
+mod sketch_text_interop_5905;

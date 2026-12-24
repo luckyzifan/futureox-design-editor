@@ -72,6 +72,40 @@ const CODE_LANGUAGES: readonly CodeLanguage[] = ['css', 'scss', 'tailwind', 'rea
 
 const DEV_LIVE_NODE_LIMIT = Math.min(DEV_CODEGEN_LIMITS.maxNodes, 200)
 
+type DevAdHocDraft = {
+  format: ExportSetting['format']
+  scale: string
+  suffix: string
+  affixMode: 'suffix' | 'prefix'
+}
+
+const DEFAULT_DEV_ADHOC_DRAFT: DevAdHocDraft = { format: 'png', scale: '1x', suffix: '', affixMode: 'suffix' }
+
+const DEV_ADHOC_FORMATS: readonly { value: ExportSetting['format']; label: string }[] = [
+  { value: 'png', label: 'PNG' },
+  { value: 'jpeg', label: 'JPG' },
+  { value: 'svg', label: 'SVG' },
+  { value: 'pdf', label: 'PDF' },
+  { value: 'pdf-vector', label: 'PDF (Vector)' },
+  { value: 'webp', label: 'WebP' },
+  { value: 'avif', label: 'AVIF' },
+  { value: 'tiff', label: 'TIFF' },
+  { value: 'heic', label: 'HEIC' },
+  { value: 'eps', label: 'EPS' },
+]
+
+function parseDevAdHocSize(raw: string): { unit: 'x' | 'w' | 'h'; value: number } | null {
+  const normalized = raw.trim().toLowerCase().replace(/×/g, 'x').replace(/px$/, 'x')
+  const match = /^([+]?(?:\d+\.?\d*|\.\d+))\s*([xwh])?$/.exec(normalized)
+  if (!match) return null
+  const value = Number(match[1])
+  if (!Number.isFinite(value) || value <= 0) return null
+  const unit = (match[2] ?? 'x') as 'x' | 'w' | 'h'
+  if (unit !== 'x' && (!Number.isInteger(value) || value < 1)) return null
+  if (unit === 'x' && value > 128) return null
+  return { unit, value }
+}
+
 function selectedSubtreeCount(document: DesignDocument, selection: readonly string[]): number {
   let count = 0
   const stack = [...selection]
@@ -533,6 +567,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const [copyNotice, setCopyNotice] = useState('')
   const [exportingKey, setExportingKey] = useState<string | null>(null)
   const [exportStatus, setExportStatus] = useState<{ kind: 'status' | 'alert'; text: string } | null>(null)
+  const [adHocDrafts, setAdHocDrafts] = useState<Record<string, DevAdHocDraft>>({})
   const mounted = useRef(true)
   const lastEmittedSyntax = useRef<DevSyntax>(syntax)
   useEffect(() => {
@@ -763,7 +798,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     try {
       const [{ exportImage, filename, layerExportTarget, rasterExportBounds }, {
         fitSketchExport, formatLayerExportStem, layerExportColorOutput, readLayerExportOptions, exportPdfQualityScale,
-        readSketchExportAffixMode, readSketchExportSize, SKETCH_EPS_REASON, sketchExportScale,
+        readSketchExportAffixMode, readSketchExportSize, sketchExportScale,
       }, { layerExportEncoder, layerExportNamingSetting }] =
         await Promise.all([
           import('./export'),
@@ -771,8 +806,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           import('./layer-export-choices'),
         ])
       const encoder = layerExportEncoder(row.setting.format, true)
-      if (encoder === 'eps') throw new Error(SKETCH_EPS_REASON)
-      const isVector = encoder === 'svg' || encoder === 'pdf-vector'
+      const isVector = encoder === 'svg' || encoder === 'eps' || encoder === 'pdf-vector'
       const rowOptions = readLayerExportOptions(document, row.layer, row.settingIndex)
       const presetTarget = layerExportTarget(document, page, row.layer, row.settingIndex, true)
       const size = readSketchExportSize(document, row.layer, row.settingIndex)
@@ -799,6 +833,73 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       const ext = row.setting.format === 'jpeg' ? 'jpg' : row.setting.format === 'pdf-vector' ? 'pdf' : svgGzip ? 'svgz' : row.setting.format
       const outName = ensureExportExtension(filename(formatLayerExportStem(row.layer.name, naming, affixMode)), ext)
       const saved = await saveSingleExport(outName, blob, en ? 'en' : 'zh-CN')
+      if (mounted.current) {
+        if (saved.status === 'cancelled') {
+          setExportStatus({ kind: 'status', text: en ? 'Export cancelled' : '已取消导出' })
+        } else if (saved.status === 'ok') {
+          setExportStatus({ kind: 'status', text: en ? `Exported ${saved.displayName}` : `已导出 ${saved.displayName}` })
+        } else {
+          setExportStatus({ kind: 'alert', text: en ? `Export failed: ${saved.message}` : `导出失败：${saved.message}` })
+        }
+      }
+    } catch (error) {
+      if (mounted.current) {
+        const detail = error instanceof Error ? error.message : String(error)
+        setExportStatus({ kind: 'alert', text: en ? `Export failed: ${detail}` : `导出失败：${detail}` })
+      }
+    } finally {
+      if (mounted.current) setExportingKey(null)
+    }
+  }
+  const exportAdHoc = async (layer: DesignNode) => {
+    const key = `adhoc:${layer.id}`
+    if (exportingKey !== null) return
+    setExportingKey(key)
+    setExportStatus(null)
+    try {
+      const draft = adHocDrafts[layer.id] ?? DEFAULT_DEV_ADHOC_DRAFT
+      const parsedSize = parseDevAdHocSize(draft.scale)
+      if (!parsedSize) throw new Error('导出倍率必须为 0.001–128 倍或有效的像素宽高')
+      const [{ exportImage, filename, layerExportTarget, rasterExportBounds }, {
+        fitSketchExport, formatLayerExportStem, layerExportColorOutput, readLayerExportOptions,
+        sketchExportScale,
+      }, { layerExportEncoder, layerExportNamingSetting }] =
+        await Promise.all([
+          import('./export'),
+          import('./export-metadata'),
+          import('./layer-export-choices'),
+        ])
+      const figmaMode = uiMode === 'figma'
+      const encoder = layerExportEncoder(draft.format, figmaMode)
+      const target = layerExportTarget(document, page, layer, 0, figmaMode)
+      const bounds = rasterExportBounds(document, page, target, encoder)
+      const scale = sketchExportScale(parsedSize, bounds)
+      if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
+      const isVector = encoder === 'svg' || encoder === 'eps' || encoder === 'pdf-vector'
+      const fitted = isVector ? target : fitSketchExport(target, parsedSize, 64_000_000)
+      const rowOptions = readLayerExportOptions(document, layer, 0)
+      const encoding = rowOptions.colorProfile === 'DISPLAY_P3' ? 'display-p3'
+        : rowOptions.colorProfile === 'SRGB' ? 'srgb' : ''
+      const colorOutput = layerExportColorOutput(document, layer.id, encoding)
+      const runOptions = {
+        jpegQuality: encoder === 'jpeg' ? rowOptions.jpegQuality : undefined,
+        svgIncludeId: encoder === 'svg' ? rowOptions.svgIncludeId : undefined,
+        svgOutlineText: encoder === 'svg' ? rowOptions.svgOutlineText : undefined,
+        svgSimplifyStroke: encoder === 'svg' ? rowOptions.svgSimplifyStroke : undefined,
+        svgCompression: encoder === 'svg' ? rowOptions.svgCompression : undefined,
+      }
+      const asset = await exportImage(document, page, encoder, scale, colorOutput, undefined, fitted, runOptions)
+      const svgGzip = encoder === 'svg' && rowOptions.svgCompression === 'gzip'
+      const setting = {
+        id: key,
+        format: draft.format,
+        scale: parsedSize.unit === 'x' ? parsedSize.value : 0,
+        suffix: draft.suffix,
+      }
+      const naming = layerExportNamingSetting(setting, parsedSize, figmaMode, encoder, draft.affixMode)
+      const ext = draft.format === 'jpeg' ? 'jpg' : draft.format === 'pdf-vector' ? 'pdf' : svgGzip ? 'svgz' : draft.format
+      const outName = ensureExportExtension(filename(formatLayerExportStem(layer.name, naming, draft.affixMode)), ext)
+      const saved = await saveSingleExport(outName, asset.blob, en ? 'en' : 'zh-CN')
       if (mounted.current) {
         if (saved.status === 'cancelled') {
           setExportStatus({ kind: 'status', text: en ? 'Export cancelled' : '已取消导出' })
@@ -1179,6 +1280,68 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           {exportingKey === row.key ? (en ? 'Exporting…' : '导出中…') : (en ? 'Export' : '导出')}
         </button>
       </li>)}</ul>}
+      {layers.filter(layer => !layer.exportSettings?.length).map(layer => {
+        const draft = adHocDrafts[layer.id] ?? DEFAULT_DEV_ADHOC_DRAFT
+        const updateDraft = (patch: Partial<DevAdHocDraft>) => setAdHocDrafts(previous => ({
+          ...previous,
+          [layer.id]: { ...(previous[layer.id] ?? DEFAULT_DEV_ADHOC_DRAFT), ...patch },
+        }))
+        const key = `adhoc:${layer.id}`
+        const exportLabel = en ? 'Export as' : '导出为'
+        return <div key={layer.id} className="dev-export-row dev-export-as" data-testid="dev-export-as"
+          data-layer-name={layer.name}>
+          <span>{exportLabel} · {layer.name}</span>
+          <AppSelect<ExportSetting['format']>
+            ariaLabel={en ? 'Export as format' : '导出为格式'}
+            triggerTestId="dev-export-as-format"
+            value={draft.format}
+            disabled={exportingKey !== null}
+            options={DEV_ADHOC_FORMATS}
+            onChange={format => updateDraft({ format })}
+          />
+          <input
+            type="text"
+            aria-label={en ? 'Export as scale' : '导出为倍率'}
+            data-testid="dev-export-as-scale"
+            value={draft.scale}
+            disabled={exportingKey !== null}
+            onChange={event => updateDraft({ scale: event.currentTarget.value })}
+          />
+          <AppSelect<'suffix' | 'prefix'>
+            ariaLabel={en ? 'Export as affix mode' : '导出为前后缀模式'}
+            triggerTestId="dev-export-as-affix-mode"
+            value={draft.affixMode}
+            disabled={exportingKey !== null}
+            options={[
+              { value: 'suffix', label: en ? 'Suffix' : '后缀' },
+              { value: 'prefix', label: en ? 'Prefix' : '前缀' },
+            ]}
+            onChange={affixMode => updateDraft({ affixMode })}
+          />
+          <input
+            type="text"
+            aria-label={draft.affixMode === 'prefix'
+              ? (en ? 'Export as prefix' : '导出为前缀')
+              : (en ? 'Export as suffix' : '导出为后缀')}
+            data-testid="dev-export-as-affix"
+            placeholder={draft.affixMode === 'prefix' ? (en ? 'Prefix' : '前缀') : (en ? 'Suffix' : '后缀')}
+            value={draft.suffix}
+            disabled={exportingKey !== null}
+            onChange={event => updateDraft({ suffix: event.currentTarget.value })}
+          />
+          <button
+            type="button"
+            className="dev-export-btn"
+            data-testid="dev-export-as-button"
+            disabled={exportingKey !== null}
+            aria-label={exportLabel}
+            title={en ? `Export ${layer.name} as` : `导出 ${layer.name} 为`}
+            onClick={() => void exportAdHoc(layer)}
+          >
+            {exportingKey === key ? (en ? 'Exporting…' : '导出中…') : exportLabel}
+          </button>
+        </div>
+      })}
       {exportStatus && <p role={exportStatus.kind}>{exportStatus.text}</p>}
       <button type="button" onClick={() => void dispatchEditorCommand(editor, 'copy-as-png')}>{en ? 'Copy PNG' : '复制 PNG'}</button>
     </section>

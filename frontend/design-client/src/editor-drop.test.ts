@@ -28,7 +28,12 @@ test('an open canvas imports layers, opens every design file in its own tab, and
   expect(classifyEditorDrop(names('a.fig', 'photo.png', 'notes.txt'), false)).toEqual({ kind: 'open-designs', indexes: [0], layerIndexes: [1], skippedIndexes: [2] })
   expect(classifyEditorDrop(names('notes.txt'), false)).toEqual({ kind: 'reject', reason: 'unsupported-format' })
   expect(classifyEditorDrop(names('board.jam'), false)).toEqual({ kind: 'open-designs', indexes: [0] })
-  expect(classifyEditorDrop(names('art.psd', 'vec.ai', 'ui.xd', 'pic.avif', 'README'), false)).toEqual({ kind: 'reject', reason: 'unsupported-format' })
+  expect(classifyEditorDrop(names('deck.deck'), true)).toEqual({ kind: 'open-designs', indexes: [0] })
+  expect(classifyEditorDrop(names('art.psd', 'vec.ai', 'ui.xd', 'pic.avif', 'README'), false)).toEqual({
+    kind: 'import-layers', indexes: [0, 1, 3], skippedIndexes: [2, 4],
+  })
+  expect(classifyEditorDrop(names('ui.xd', 'README'), false)).toEqual({ kind: 'reject', reason: 'unsupported-format' })
+  expect(classifyEditorDrop(names('vec.ai'), true)).toEqual({ kind: 'open-designs', indexes: [0] })
   expect(classifyEditorDrop([], false)).toEqual({ kind: 'ignore' })
 })
 

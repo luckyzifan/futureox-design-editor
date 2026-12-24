@@ -325,7 +325,7 @@ const en = {
   backendUnavailableDetail: 'Build or reinstall the desktop bundle before editing important work.',
   rejectedDownload(extension) {
     const ext = typeof extension === 'string' ? extension : ''
-    if (ext === '.fd') return 'This export format is not supported here. Use Save or Save As for .fd documents.'
+    if (ext === '.fd') return 'Direct .fd downloads are not supported here. Use the Export panel or Save As to write .fd documents.'
     if (ext === '.zip') return 'This .zip download is not supported here. An HTML / asset ZIP can only be written by the design export.'
     const shown = /^\.[a-z0-9]+$/.test(ext) ? ext : '(no extension)'
     return `This export format ${shown} is not supported here.`
@@ -481,7 +481,7 @@ const zhCN = {
   backendUnavailableDetail: '编辑重要文件前，请先构建或重新安装桌面应用包。',
   rejectedDownload(extension) {
     const ext = typeof extension === 'string' ? extension : ''
-    if (ext === '.fd') return '此处不支持该导出格式。请使用“保存”或“另存为”保存 .fd 文档。'
+    if (ext === '.fd') return '此处不支持直接下载 .fd。请使用导出面板或“另存为”写入 .fd 文档。'
     if (ext === '.zip') return '此处不支持导出 .zip。HTML / 素材 ZIP 只能通过设计导出写入。'
     const shown = /^\.[a-z0-9]+$/.test(ext) ? ext : '（无扩展名）'
     return `此处不支持导出格式 ${shown}。`

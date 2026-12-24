@@ -11,6 +11,7 @@ import { prunePrototypeReferences } from './prototype'
 import { roundSvgCoordinates, svgFileBytes } from './export-options'
 import { exportFileName, filename, svgExportFileName } from './export-names'
 import { AVIF_P3_UNSUPPORTED, detectPngColorSpaceTag } from './export-transcode'
+import { epsFromSvg } from './export-eps'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Scene } from './Renderer'
 import {compatibleRamps, type CompatibleRamps} from './svg-perceptual'
@@ -1295,7 +1296,7 @@ export const MAX_RASTER_BATCH_PIXELS = resourceLimits().maxRasterBatchPixels
 export type ExportSession = {
   exportImage: (
     pageId: string,
-    format: 'svg' | 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic',
+    format: 'svg' | 'eps' | 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic',
     scale?: number,
     colorOutput?: import('./color').ColorOutput,
     target?: ExportTarget,
@@ -1759,13 +1760,15 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
   ) => {
     const runOptions = typeof qualityOrRunOptions === 'object' ? qualityOrRunOptions : undefined
     const quality = typeof qualityOrRunOptions === 'number' ? qualityOrRunOptions : runOptions?.jpegQuality
-    if (!['png', 'svg', 'jpeg', 'webp', 'avif', 'pdf', 'pdf-vector', 'tiff', 'heic'].includes(format))
+    if (!['png', 'svg', 'eps', 'jpeg', 'webp', 'avif', 'pdf', 'pdf-vector', 'tiff', 'heic'].includes(format))
       throw new Error(`不支持的导出格式 ${String(format)}`)
     if (format === 'pdf-vector') return runPdfVector(pageId, target, colorOutput, scale, runOptions?.pdfRasterScale)
-    if (format !== 'svg')
+    if (format !== 'svg' && format !== 'eps')
       return (await runRasterBatch(pageId, [scale], target, colorOutput, format, undefined, undefined, pngDepth, quality))[0]
     if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
-      throw new Error('矢量 SVG 保留文档的 Display P3 配置，请选择 Display P3 或导出 PNG')
+      throw new Error(format === 'eps'
+        ? '矢量 EPS 保留文档的 Display P3 配置，请选择 Display P3 或导出 PNG'
+        : '矢量 SVG 保留文档的 Display P3 配置，请选择 Display P3 或导出 PNG')
     const { authored } = await ensurePrepared(pageId)
     const { source: rawSource, issues } = svgSourceFromAuthored(
       authored,
@@ -1784,7 +1787,13 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       runOptions?.svgSimplifyStroke !== false,
     )
     if (issues.length)
-      throw new Error(`SVG 暂不能无损保留${issues.join('、')}，请导出 PNG；原设计已保留`)
+      throw new Error(format === 'eps'
+        ? `EPS 暂不能无损保留${issues.join('、')}，请导出 SVG、PNG 或 PDF；原设计已保留`
+        : `SVG 暂不能无损保留${issues.join('、')}，请导出 PNG；原设计已保留`)
+    if (format === 'eps') {
+      const bytes = epsFromSvg(rawSource, targetName(authored, target))
+      return { name: `${filename(targetName(authored, target))}.eps`, blob: new Blob([new Uint8Array(bytes)], { type: 'application/postscript' }) }
+    }
     const bytes = svgFileBytes(rawSource, runOptions?.svgCompression === 'gzip' ? 'gzip' : 'none')
     return { name: svgExportFileName(targetName(authored, target)), blob: new Blob([new Uint8Array(bytes)], { type: 'image/svg+xml' }) }
   }
@@ -1820,7 +1829,7 @@ export async function exportPdfVector(
 export async function exportImage(
   doc: DesignDocument,
   pageId: string,
-  format: 'svg' | 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic',
+  format: 'svg' | 'eps' | 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic',
   scale = format === 'png' ? 2 : 1,
   colorOutput?: import('./color').ColorOutput,
   signal?: AbortSignal,

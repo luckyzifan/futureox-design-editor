@@ -2,7 +2,7 @@ import { normalizePrefixSuffix, type ExportAffixMode, type SketchExportSize } fr
 import type { ExportSetting } from './model'
 import { supportsAvifEncode } from './export'
 
-/** Sketch keeps every executable preset plus the round-trip EPS marker.
+/** Sketch keeps every executable preset including vector EPS.
  * Figma's export row is PNG, JPG, SVG, and PDF. */
 export const SKETCH_LAYER_EXPORT_FORMATS = [
   'png', 'svg', 'jpeg', 'jpg', 'webp', 'avif', 'pdf', 'pdf-vector', 'tiff', 'heic', 'eps',
@@ -54,7 +54,7 @@ export function layerExportFormatLabel(
     case 'pdf-vector': return tr('PDF（矢量）')
     case 'tiff': return 'TIFF'
     case 'heic': return 'HEIC'
-    case 'eps': return tr('EPS（仅 Sketch 往返）')
+    case 'eps': return tr('EPS')
     default: return format
   }
 }

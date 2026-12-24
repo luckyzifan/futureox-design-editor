@@ -1,5 +1,5 @@
 import { strToU8, zipSync } from 'fflate'
-import { digestToHex } from './shared/encoding'
+import { digestToHex, readBlobBytes } from './shared/encoding'
 import { assetPathKey, conflictingAssetPaths, safeAssetRelativePath } from './export-names'
 import {
   ALL_ASSETS_BUDGET_REASON,
@@ -95,7 +95,7 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return digestToHex(await crypto.subtle.digest('SHA-256', arrayBuffer(bytes)))
 }
 
-/** One preset, one target. JPG is the existing JPEG encoder. EPS and a zero scale never reach it. */
+/** One preset, one target. JPG is the existing JPEG encoder. A zero scale never reaches it. */
 export async function encodeAllAssetTask(
   task: AllAssetTask,
   document: DesignDocument,
@@ -108,9 +108,9 @@ export async function encodeAllAssetTask(
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
   const node = document.nodes[task.nodeId]
   if (!node) throw new Error('图层不存在')
-  if (task.format === 'eps' || task.scale === 0) throw new Error(task.blockReason || '该预设不能导出')
-  const format = (task.format === 'jpg' ? 'jpeg' : task.format) as 'png' | 'svg' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
-  const isVector = format === 'svg' || format === 'pdf-vector'
+  if (task.scale === 0) throw new Error(task.blockReason || '该预设不能导出')
+  const format = (task.format === 'jpg' ? 'jpeg' : task.format) as 'png' | 'svg' | 'eps' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
+  const isVector = format === 'svg' || format === 'eps' || format === 'pdf-vector'
   const exportScale = task.scale
   const settingIndex = node.exportSettings?.findIndex(s => s.id === task.settingId) ?? -1
   const rowOptions = settingIndex >= 0 ? readLayerExportOptions(document, node, settingIndex) : undefined
@@ -162,7 +162,7 @@ export async function encodeAllAssetTask(
         ? (await transcodePngBlob(asset.blob, 'webp', task.scale, transcodeOptions)).blob
         : asset.blob
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
-  const bytes = new Uint8Array(await finalBlob.arrayBuffer())
+  const bytes = await readBlobBytes(finalBlob)
   return { bytes, width: asset.width, height: asset.height }
 }
 

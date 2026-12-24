@@ -145,7 +145,15 @@ export async function appendDroppedFiles(
       // MIME rule, the bounded artifact import, SVGZ decoding and document
       // validation stay owned by importDesignBytes, not a direct importSvg call.
       const { importDesignBytes } = await import('./import-design-bytes')
-      const imported = await importDesignBytes(bytes, /\.svgz$/i.test(file.name) ? 'svgz' : 'svg', droppedLayerName(file.name), file.type)
+      const isAi = /\.ai$/i.test(file.name)
+      if (isAi && (bytes.length < 5 || String.fromCharCode(...bytes.subarray(0, 5)) !== '%PDF-'))
+        throw new Error('仅支持 PDF 兼容的 Illustrator（.ai）文件')
+      const imported = await importDesignBytes(
+        bytes,
+        isAi ? 'pdf' : /\.svgz$/i.test(file.name) ? 'svgz' : 'svg',
+        droppedLayerName(file.name),
+        isAi ? 'application/pdf' : file.type,
+      )
       assertCurrent()
       diagnostic?.stage(ImportStage.validate)
       for (const warning of imported.warnings) warningSet.add(warning)

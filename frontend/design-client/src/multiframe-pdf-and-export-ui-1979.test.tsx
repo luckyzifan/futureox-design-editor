@@ -140,10 +140,10 @@ test('ExportPanel separates image/vector vs design archive groups, hides Figma M
   const formatMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Export image format"]')!
   expect(formatMenu.className).toContain('app-select-menu')
   const formatOptions = [...formatMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-  expect(formatOptions.map(option => option.dataset.value)).toEqual(['png', 'jpeg', 'webp', 'avif', 'svg', 'pdf-vector', 'pdf', 'tiff', 'heic', 'fig', 'sketch'])
+  expect(formatOptions.map(option => option.dataset.value)).toEqual(['png', 'jpeg', 'webp', 'avif', 'svg', 'pdf-vector', 'pdf', 'tiff', 'heic', 'fig', 'sketch', 'fd'])
   expect(formatOptions.map(option => option.textContent)).toEqual([
     'PNG', 'JPEG', 'WebP (lossless / lossy)', 'AVIF', 'SVG / SVGZ (vector)', 'PDF (vector)',
-    'PDF (exact bitmap)', 'TIFF', 'HEIC', 'Figma (native .fig)', 'Sketch (editable)',
+    'PDF (exact bitmap)', 'TIFF', 'HEIC', 'Figma (native .fig)', 'Sketch (editable)', 'Futureox Design (lossless .fd)',
   ])
   await act(async () => { formatOptions[0].click() })
 

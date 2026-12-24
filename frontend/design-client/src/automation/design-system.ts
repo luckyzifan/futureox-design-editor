@@ -33,6 +33,7 @@ import { utf8ByteLength } from '../shared/encoding'
 import { resourceLimits } from '../resource-budget'
 import { variableModeLimit } from '../variable-limits'
 import { VARIANT_BINDING_PREFIX, variantBindingAxis } from '../variant-binding-paths'
+import { validVariantAxisName, validVariantMap, validVariantValue } from '../variant-names'
 import { bindVariantAxisVariable, unbindVariantAxisVariable } from '../variant-bindings'
 import { SKETCH_COLORS_COLLECTION, syncSketchSwatchTables } from '../sketch-swatch'
 
@@ -386,7 +387,7 @@ export function validateDesignSystemDocument(d: DesignDocument): void {
       const keys = template(d, n.id), names = new Set<string>(), targets = new Set<string>(), refs = new Set<string>()
       const variants = record(n.component.variants, 'variants')
       if (Object.keys(variants).length > 16 || Object.keys(n.component.properties).length > 128) throw new Error('Component property budget exceeded')
-      for (const [axis, value] of Object.entries(variants)) { key(axis, 'variant axis', 128); key(value, 'variant value', 128) }
+      if (!validVariantMap(variants)) throw new Error('Invalid variant axis or value')
       for (const [id, property] of Object.entries(n.component.properties)) {
         key(id); key(property.name, 'property name', 128)
         if (names.has(property.name)) throw new Error('Invalid or duplicate component property target')
@@ -412,6 +413,7 @@ export function validateDesignSystemDocument(d: DesignDocument): void {
       const combinations = new Set<string>()
       for (const id of Components.variantMembers(d, n)) {
         const variants = component(d, id).component!.variants, keys = Object.keys(variants).sort(), shape = JSON.stringify(keys)
+        if (!validVariantMap(variants)) throw new Error('Invalid variant axis or value')
         const combination = JSON.stringify(keys.map(k => [k, variants[k]]))
         if (!keys.length || (axes !== undefined && axes !== shape) || combinations.has(combination)) throw new Error('Variants must have matching axes and unique combinations')
         axes = shape; combinations.add(combination)
@@ -743,11 +745,14 @@ export const designSystemExtensions: AutomationExtension[] = [
     return created(c, Components.addVariant(d, n.id, pageOf(d, n.id)))
   }),
   extension('component.setVariants', 'Set variant axis values; component-set combinations must remain unique.', { componentId: str, variants: obj }, ['componentId', 'variants'], true, (d, p) => {
-    const n = component(d, p.componentId); n.component!.variants = record(p.variants, 'variants'); return { id: n.id }
+    const n = component(d, p.componentId), variants = record(p.variants, 'variants')
+    if (!validVariantMap(variants)) throw new Error('Invalid variant axis or value')
+    if (n.component) n.component.variants = variants; return { id: n.id }
   }),
   extension('component.addVariantAxis', 'Add a variant axis to every member of a component set.', { setId: str, name: str, defaultValue: str }, ['setId', 'name'], true, (d, p) => {
     const set = requiredNode(d, p.setId), name = key(p.name, 'axis name', 128), value = key(p.defaultValue ?? 'Default', 'axis value', 128)
     if (!set.componentSet) throw new Error('Node is not a component set')
+    if (!validVariantAxisName(name) || !validVariantValue(value)) throw new Error('Invalid variant axis or value')
     assertStructureUnlocked(d, set.id)
     const members = Components.variantMembers(d, set)
     for (const id of members) assertStructureUnlocked(d, id)

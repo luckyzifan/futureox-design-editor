@@ -29,7 +29,12 @@ export function NativeSketchDialog({ bridge, mode, onClose, onImportCompatibilit
     const overflow = document.body.style.overflow
     for (const { element } of background) element.setAttribute('inert', '')
     document.body.style.overflow = 'hidden'
-    const focus = () => container.current?.querySelector<HTMLElement>('button:not(:disabled),[tabindex="-1"]')?.focus({ preventScroll: true })
+    const focus = () => {
+      const root = container.current
+      const control = root?.querySelector<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)') ??
+        root?.querySelector<HTMLElement>('[tabindex="-1"]')
+      control?.focus({ preventScroll: true })
+    }
     let blurTimer: ReturnType<typeof setTimeout> | null = null
     const cancelPendingBlur = () => {
       if (blurTimer !== null) {

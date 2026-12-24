@@ -193,3 +193,140 @@ export function expressionVariables(expr?:Expr):Extract<Expr,{kind:'variable'}>[
   if(expr.kind==='ternary')return [...expressionVariables(expr.cond),...expressionVariables(expr.thenExpr),...expressionVariables(expr.elseExpr)]
   return []
 }
+
+export type PrototypeInteractionReference = {
+  condition?: { variable: string }
+  actions: PrototypeAction[]
+  endActions?: PrototypeAction[]
+}
+
+function actionVariableFields(action: PrototypeAction): string[] {
+  const refs: string[] = []
+  if (typeof action.targetVariable === 'string') refs.push(action.targetVariable)
+  if (typeof action.targetVariableData?.id === 'string') refs.push(action.targetVariableData.id)
+  if (action.kind === 'set-variable' && typeof action.target === 'string') refs.push(action.target)
+  if (typeof action.transitionDurationVar === 'string') refs.push(action.transitionDurationVar)
+  if (typeof action.transitionEasingVar === 'string') refs.push(action.transitionEasingVar)
+  refs.push(...expressionVariables(action.expression).map(variable => variable.id))
+  return refs
+}
+
+function actionCollectionFields(action: PrototypeAction): string[] {
+  const refs: string[] = []
+  if (typeof action.targetVariableSetId === 'string') refs.push(action.targetVariableSetId)
+  if (typeof action.targetVariableSetKey === 'string') refs.push(action.targetVariableSetKey)
+  return refs
+}
+
+/** Check document-level prototype interactions for dangling variable or
+ * collection references before a library release is uninstalled. */
+export function prototypeInteractionsReference(
+  interactions: Record<string, readonly PrototypeInteractionReference[]> | undefined,
+  foreign: (id: string) => boolean,
+): boolean {
+  if (!interactions) return false
+  for (const events of Object.values(interactions))
+    for (const event of events) {
+      if (typeof event.condition?.variable === 'string' && foreign(event.condition.variable)) return true
+      for (const action of allActions([...(event.actions ?? []), ...(event.endActions ?? [])])) {
+        if (actionVariableFields(action).some(foreign) || actionCollectionFields(action).some(foreign)) return true
+      }
+    }
+  return false
+}
+
+/** Remove dangling library prototype actions/conditions while keeping clean
+ * interactions valid. Transition variable fields fall back to literal motion. */
+export function stripPrototypeVariableReferences(
+  interactions: Record<string, PrototypeInteractionReference[]> | undefined,
+  foreign: (id: string) => boolean,
+): boolean {
+  if (!interactions) return false
+  let changed = false
+  const cleanActions = (actions: PrototypeAction[]): { actions: PrototypeAction[]; changed: boolean } => {
+    let mutated = false
+    const next: PrototypeAction[] = []
+    for (const action of actions) {
+      if (!action || typeof action !== 'object') {
+        mutated = true
+        continue
+      }
+      if (action.kind === 'if') {
+        if (expressionVariables(action.expression).some(variable => foreign(variable.id))) {
+          mutated = true
+          continue
+        }
+        const thenResult = Array.isArray(action.thenActions) ? cleanActions(action.thenActions) : undefined
+        const elseResult = Array.isArray(action.elseActions) ? cleanActions(action.elseActions) : undefined
+        if (thenResult?.changed || elseResult?.changed) {
+          mutated = true
+          next.push({
+            ...action,
+            ...(thenResult ? { thenActions: thenResult.actions } : {}),
+            ...(elseResult ? { elseActions: elseResult.actions } : {}),
+          })
+        } else next.push(action)
+        continue
+      }
+      if (typeof action.targetVariable === 'string' && foreign(action.targetVariable) ||
+          typeof action.targetVariableData?.id === 'string' && foreign(action.targetVariableData.id) ||
+          action.kind === 'set-variable' && typeof action.target === 'string' && foreign(action.target)) {
+        mutated = true
+        continue
+      }
+      if (expressionVariables(action.expression).some(variable => foreign(variable.id))) {
+        mutated = true
+        continue
+      }
+      if (typeof action.transitionDurationVar === 'string' && foreign(action.transitionDurationVar)) {
+        delete action.transitionDurationVar
+        mutated = true
+      }
+      if (typeof action.transitionEasingVar === 'string' && foreign(action.transitionEasingVar)) {
+        delete action.transitionEasingVar
+        mutated = true
+      }
+      const collectionFields = actionCollectionFields(action).filter(foreign)
+      if (collectionFields.length) {
+        const hasVariableTarget = typeof action.targetVariable === 'string' ||
+          typeof action.targetVariableData?.id === 'string' ||
+          (action.kind === 'set-variable' && typeof action.target === 'string')
+        for (const field of ['targetVariableSetId', 'targetVariableSetKey'] as const)
+          if (typeof action[field] === 'string' && foreign(action[field])) delete action[field]
+        mutated = true
+        if (action.kind === 'set-variable' && !hasVariableTarget) continue
+      }
+      next.push(action)
+    }
+    return { actions: next, changed: mutated }
+  }
+  for (const [id, events] of Object.entries(interactions)) {
+    let entryChanged = false
+    const retained = events.flatMap(event => {
+      if (typeof event.condition?.variable === 'string' && foreign(event.condition.variable)) {
+        entryChanged = true
+        return []
+      }
+      const actions = cleanActions(event.actions ?? [])
+      const endActions = event.endActions ? cleanActions(event.endActions) : undefined
+      if (!actions.actions.length && !endActions?.actions.length) {
+        entryChanged = true
+        return []
+      }
+      if (!actions.changed && !endActions?.changed) return [event]
+      entryChanged = true
+      const next: PrototypeInteractionReference = { ...event, actions: actions.actions }
+      if (endActions?.actions.length) next.endActions = endActions.actions
+      else delete next.endActions
+      return [next]
+    })
+    if (!retained.length) {
+      delete interactions[id]
+      changed = true
+    } else if (entryChanged) {
+      interactions[id] = retained
+      changed = true
+    }
+  }
+  return changed
+}

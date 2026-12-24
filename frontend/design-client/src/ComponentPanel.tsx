@@ -23,6 +23,7 @@ import { embeddedRasterUri } from './raster-assets'
 import { usePropertyText } from './property-interface-messages'
 import { dispatchEditorCommand } from './editor-commands'
 import { renameVariantAxisBindingPaths } from './variant-binding-paths'
+import { validVariantAxisName, validVariantValue } from './variant-names'
 import { VariantVariableBinding } from './VariantVariableBinding'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { effectivePrototypeInteractions } from './prototype'
@@ -783,7 +784,7 @@ export function ComponentPanel({
   const list = (axis:string) => listScope+'-'+encodeURIComponent(axis)
   const isValidVariantValue = (axis: string, candidate: string) => {
     const trimmed = candidate.trim()
-    if (!trimmed) return false
+    if (!validVariantValue(trimmed)) return false
     if (!ownVariantSet) return true
     const nextVariants = { ...variants, [axis]: trimmed }
     const keys = Object.keys(nextVariants)
@@ -797,6 +798,7 @@ export function ComponentPanel({
   const variantAxis = (axis: string, value?: string, axisIndex = 0, axisCount = 1) => <div key={axis} className="sketch-variant-axis">
     <DraftInput editor={editor} value={axis} aria-label={locale === 'en' ? 'Property name' : '属性名称'}
       disabled={!editableSet || locked} normalize={input => input.trim()} revertOnInvalid
+      validate={next => validVariantAxisName(next)}
       onCommit={next => editableSet && renameSketchVariantAxis(editor, editableSet.id, axis, next)} />
     {value === undefined
       ? <span>{choices(axis).join(', ')}</span>
@@ -894,7 +896,7 @@ export function ComponentPanel({
                 editor={editor}
                 disabled={locked}
                 normalize={input => input.trim()}
-                validate={next => next.length > 0}
+                validate={next => validVariantValue(next)}
                 revertOnInvalid
                 onCommit={(nextVal) => {
                   const trimmed = nextVal.trim()
@@ -1202,7 +1204,7 @@ export function ComponentPanel({
                 normalize={input => input.trim()}
                 validate={input => {
                   const trimmed = input.trim()
-                  if (!trimmed || ['__proto__', 'constructor', 'prototype'].includes(trimmed)) return false
+                  if (!validVariantAxisName(trimmed)) return false
                   if (trimmed === axis) return true
                   return !variantMembers(d, n).some(mid => {
                     const memberVariants = d.nodes[mid]?.component?.variants
@@ -1211,7 +1213,7 @@ export function ComponentPanel({
                 }}
                 onCommit={nextAxis => {
                   const trimmed = nextAxis.trim()
-                  if (!trimmed || trimmed === axis) return
+                  if (!validVariantAxisName(trimmed) || trimmed === axis) return
                   if (variantMembers(d, n).some(mid => {
                     const memberVariants = d.nodes[mid]?.component?.variants
                     return !!memberVariants && Object.hasOwn(memberVariants, trimmed)
@@ -1228,7 +1230,7 @@ export function ComponentPanel({
                       delete comp.variants[axis]
                       comp.variants[trimmed] = val
                     }
-                    renameVariantAxisBindingPaths(draft, axis, trimmed)
+                    renameVariantAxisBindingPaths(draft, n.id, axis, trimmed)
                     if (order.length) setVariantAxisOrder(draft, set, order)
                   })
                 }}

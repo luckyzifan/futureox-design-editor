@@ -165,6 +165,7 @@ export function ViewControls({
   const centerKey = shortcutLabel('center-selection', shortcut)
   const topFrameKey = shortcutLabel('zoom-top-level-frame', { ...shortcut, uiMode })
   const layoutGuidesKey = shortcutLabel('toggle-layout-guides', shortcut)
+  const overviewKey = shortcutLabel('toggle-overview', shortcut)
   const pixelGridKey = shortcutLabel('toggle-pixel-grid', shortcut)
   const pixelPreviewKey = shortcutLabel('toggle-pixel-preview', shortcut)
   const pixelSnapKey = shortcutLabel('toggle-pixel-snapping', shortcut)
@@ -443,7 +444,7 @@ export function ViewControls({
               }}>{label('布局设置…', 'Layout settings…')}{shortcutLabel('sketch-layout-settings', shortcut) && <kbd>{shortcutLabel('sketch-layout-settings', shortcut)}</kbd>}</button>
           </>}
           <label><input type="checkbox" data-testid="view-toggle-minimap" checked={viewState.showOverview}
-            onChange={e => editor.set({ showOverview: e.target.checked })} />{label('显示迷你地图', 'Show minimap')}{profile === 'sketch-like' && shortcut.platform === 'mac' && <kbd>⌃ M</kbd>}</label>
+            onChange={e => editor.set({ showOverview: e.target.checked })} />{label('显示迷你地图', 'Show minimap')}{overviewKey && <kbd>{overviewKey}</kbd>}</label>
           <label><input type="checkbox" aria-label={text.wheelZoom} checked={viewState.scrollWheelZoom}
             onChange={e => editor.setScrollWheelZoom(e.target.checked)}/>{text.wheelZoom}</label>
           <small>{platformModifierText(text.viewNavigationHelp, shortcut.platform)}</small>

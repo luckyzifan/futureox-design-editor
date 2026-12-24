@@ -32,6 +32,8 @@ export async function importDesignBytes(bytes: Uint8Array, format: StructuredImp
   if (format === 'pdf') {
     assertDocumentBytes(bytes.byteLength)
     signal?.throwIfAborted()
+    if (bytes.length < 5 || String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]) !== '%PDF-')
+      throw new Error('仅支持 PDF 兼容的 Illustrator（.ai）文件')
     const report = parseDocumentJson(import_pdf_report_json(bytes)) as { document: unknown; warnings?: string[] }
     const document = validateDocument(report.document)
     return { document, warnings: Array.isArray(report.warnings) ? report.warnings : [] }

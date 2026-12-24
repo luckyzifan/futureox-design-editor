@@ -1357,10 +1357,8 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("transitionTimeoutVar", "VariableData", false),
             ],
         ),
-        (
-            "PrototypeAction",
-            2,
-            vec![
+        ("PrototypeVariableTarget", 2, vec![("id", "VariableID", false)]),
+        ("PrototypeAction", 2, vec![
                 ("transitionNodeID", "GUID", false),
                 ("transitionType", "TransitionType", false),
                 ("transitionDuration", "float", false),
@@ -1373,6 +1371,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("navigationType", "NavigationType", false),
                 ("transitionPreserveScroll", "bool", false),
                 ("targetVariableID", "GUID", false),
+                ("targetVariable", "PrototypeVariableTarget", false),
                 ("mediaAction", "MediaAction", false),
                 ("transitionResetVideoPosition", "bool", false),
                 ("openUrlInNewTab", "bool", false),
@@ -2458,7 +2457,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("PrototypeAction", "transitionPreserveScroll") => 11,
                         ("PrototypeAction", "easingFunction") => 12,
                         ("PrototypeAction", "extraScrollOffset") => 13,
-                        ("PrototypeAction", "targetVariableID") => 14,
+                        ("PrototypeAction", "targetVariableID") => 14, ("PrototypeAction", "targetVariable") => 19,
                         ("PrototypeAction", "mediaAction") => 16,
                         ("PrototypeAction", "transitionResetVideoPosition") => 17,
                         ("PrototypeAction", "openUrlInNewTab") => 18,
@@ -2886,7 +2885,7 @@ mod schema_ordinals {
         assert_eq!(ordinal("Paint", "scale"), 12);
         assert_eq!(ordinal("Paint", "paintFilter"), 14);
         assert_eq!(ordinal("Paint", "colorVar"), 21);
-        assert_eq!(ordinal("Message", "blobs"), 6);
+        assert_eq!(ordinal("Message", "blobs"), 6); assert_eq!(ordinal("PrototypeAction", "targetVariable"), 19);
         assert_eq!(ordinal("NodeChange", "internalOnly"), 142);
         assert_eq!(ordinal("NodeChange", "isFillStyle"), 157);
         assert_eq!(ordinal("NodeChange", "inheritFillStyleID"), 158);

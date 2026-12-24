@@ -37,7 +37,7 @@ export function SourceOverviewImage({source,materials,view,width,height}:{source
   if(!boxes.length)return null
   const b=preview.bounds,s=view.zoom/preview.scale
   return <div className="source-overview-image" aria-hidden="true" data-world-scale={preview.scale} data-preview-dpr={String(dpr)}
-    style={{position:'absolute',inset:0,pointerEvents:'none',overflow:'hidden',clipPath:sourcePageClip(boxes,view,width,height)}}>
+    style={{position:'absolute',inset:0,pointerEvents:'none',overflow:'hidden',clipPath:sourcePageClip(boxes,view,width,height,true)}}>
     <img alt="" src={preview.src} draggable={false} style={{position:'absolute',left:0,top:0,maxWidth:'none',
       width:preview.width*s,height:preview.height*s,transform:`translate(${view.x+b.x*view.zoom}px,${view.y+b.y*view.zoom}px)`}}/>
   </div>

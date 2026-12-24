@@ -261,6 +261,55 @@ test('packed binary WASM freehand ABI matches freehand_json across large strokes
   expect(fitFreehand(dot, 0.8)).toEqual(expectedDot)
 })
 
+test('#6231 close pressure samples keep the whole stroke and remain valid against the kernel', () => {
+  const samples = [
+    { x: 0, y: 0, pressure: 0.2 },
+    { x: 0.0005, y: 0, pressure: 0.9 },
+    { x: 1000, y: 0, pressure: 0.2 },
+  ]
+  const fitted = fitFreehand(samples, 0.8)
+  expect(fitted.inputSamples).toBe(3)
+  expect(fitted.network.edges.length).toBeGreaterThan(0)
+  expect(fitted.widthProfile[0].position).toBe(0)
+  expect(fitted.widthProfile.at(-1)!.position).toBe(1)
+  expect(fitted.widthProfile.every((p, i) => i === 0 || p.position - fitted.widthProfile[i - 1].position >= 1e-6)).toBe(true)
+  expect(Math.max(...fitted.widthProfile.map(p => p.left))).toBeCloseTo(1.8, 10)
+  const n = freehandNode(uid(), samples, defaultBrush(), 1, 'brush', 'figma')
+  expect(() => validateDocument((() => {
+    const d = blank(); d.schemaVersion = 15; d.nodes[n.id] = n; d.pages[0].children = [n.id]; return d
+  })())).not.toThrow()
+})
+
+test('#6231 a single non-finite tilt axis is sanitized instead of rejecting the brush stroke', () => {
+  const input = new PencilInput(1, true), identity = (p: { clientX: number; clientY: number }) => ({ x: p.clientX, y: p.clientY })
+  input.append([
+    { ...event(0, 0, 0.5), tiltX: NaN, tiltY: 10 },
+    { ...event(10, 0, 0.6), tiltX: 5, tiltY: NaN },
+  ], identity)
+  expect(input.samples).toEqual([
+    { x: 0, y: 0, pressure: 0.5, tiltX: 0, tiltY: 10 },
+    { x: 10, y: 0, pressure: 0.6, tiltX: 5, tiltY: 0 },
+  ])
+  const samples = [
+    { x: 0, y: 0, pressure: 0.5, tiltX: NaN, tiltY: 10 },
+    { x: 10, y: 6, pressure: 0.7, tiltX: 5, tiltY: NaN },
+    { x: 24, y: 10, pressure: 0.6 },
+  ]
+  const n = freehandNode(uid(), samples, { ...defaultBrush(), style: 'heist' }, 1, 'brush', 'figma')
+  expect(n.vectorBrush?.tiltSamples?.length).toBeGreaterThanOrEqual(2)
+  expect(n.vectorBrush!.tiltSamples!.every(s => Number.isFinite(s.tiltX) && Number.isFinite(s.tiltY))).toBe(true)
+  expect(n.vectorBrush!.tiltSamples![0]).toMatchObject({ tiltX: 0, tiltY: 10 })
+  const d = blank(); d.schemaVersion = 38; d.nodes[n.id] = n; d.pages[0].children = [n.id]
+  expect(() => validateDocument(d)).not.toThrow()
+  const editor = new Editor(blank())
+  try {
+    expect(() => editor.addFreehand(n)).not.toThrow()
+    expect(editor.state.doc.nodes[n.id]).toBeDefined()
+  } finally {
+    editor.dispose()
+  }
+})
+
 test('#4491 pressure brush closed loops align the profile seam and stay stroke-only', () => {
   const loop = Array.from({ length: 121 }, (_, index) => {
     const angle = (index / 120) * Math.PI * 2

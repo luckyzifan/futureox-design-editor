@@ -126,7 +126,7 @@ test('#3483 Sketch inspector export format, presets, blend mode and grid options
   expect(formats.every(option => option.tagName === 'BUTTON')).toBe(true)
   expect(formats.map(option => [option.dataset.value, option.textContent])).toEqual([
     ['png', 'PNG'], ['svg', 'SVG'], ['jpeg', 'JPEG'], ['jpg', 'JPG（Sketch）'], ['webp', 'WebP'], ['avif', 'AVIF'],
-    ['pdf', 'PDF'], ['pdf-vector', 'PDF（矢量）'], ['tiff', 'TIFF'], ['heic', 'HEIC'], ['eps', 'EPS（仅 Sketch 往返）'],
+    ['pdf', 'PDF'], ['pdf-vector', 'PDF（矢量）'], ['tiff', 'TIFF'], ['heic', 'HEIC'], ['eps', 'EPS'],
   ])
   expect(formats.map(option => option.dataset.value)).toEqual([...SKETCH_LAYER_EXPORT_FORMATS])
   await pick(formats, 'svg')

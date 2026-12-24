@@ -4,6 +4,35 @@ import { previewCameraScaleWithinLimit, previewPlacementIntersects } from './til
 
 export type ShownReferenceFrame = { view: CanvasCamera; width: number; height: number }
 
+/** Bounded backing-store budget for the complete low-density CPU preview that
+ * fills a layout or panel resize before the slow exact frame arrives. */
+export const REFERENCE_RESIZE_PREVIEW_MAX_PIXELS = 131_072
+/** Small viewports finish their exact frame quickly enough without the extra
+ * low-density pass; above this budget the preview saves at least 2x pixels. */
+export const REFERENCE_RESIZE_PREVIEW_MIN_PIXELS = 262_144
+
+/** A retained CPU frame stays top-left anchored in the live camera. When the
+ * viewport grows past it (Figma/Sketch columns or a taller Sketch canvas),
+ * the uncovered strip would show only the page background until the full
+ * exact CPU pass finishes. Return a bounded pixel budget for one complete
+ * low-density preview so the whole viewport paints immediately. */
+export function referenceResizePreviewMaxPixels(input: {
+  requested: CanvasCamera
+  frame: ShownReferenceFrame | null
+  width: number
+  height: number
+  pixelRatio: number
+}): number | undefined {
+  const { requested, frame, width, height, pixelRatio } = input
+  if (!frame || !(width > 0) || !(height > 0) || !(pixelRatio > 0) ||
+      ![width, height, pixelRatio, requested.x, requested.y, requested.zoom].every(Number.isFinite)) return undefined
+  if (!(frame.width < width || frame.height < height)) return undefined
+  if (frameCovers(requested, frame.view, { width: frame.width, height: frame.height }, { width, height })) return undefined
+  const exactPixels = width * height * pixelRatio * pixelRatio
+  if (!Number.isFinite(exactPixels) || exactPixels <= REFERENCE_RESIZE_PREVIEW_MIN_PIXELS) return undefined
+  return REFERENCE_RESIZE_PREVIEW_MAX_PIXELS
+}
+
 /** CSS pixels of `frame` that land inside the requested viewport after the
  * same reprojection the reference surface uses. */
 export function referenceFrameCoveragePx(

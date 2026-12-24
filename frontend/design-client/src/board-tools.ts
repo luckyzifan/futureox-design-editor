@@ -13,6 +13,9 @@ import {
   type DesignNode,
   type DesignDocument,
   type Bounds,
+  TABLE_MAX_ROWS,
+  TABLE_MAX_COLUMNS,
+  TABLE_MAX_CELLS,
 } from './model'
 import type { Editor } from './engine'
 /** Figma's FigJam sticky-note palette (Apply colors in FigJam). */
@@ -173,8 +176,12 @@ export function boardObjects(
   root.name = boardToolLabel(tool, locale)
   if (tool === 'table') {
     const dims = tableDims ?? tableGridDimensionsForBox({ width, height })
-    const rows = Math.max(1, Math.min(50, Math.round(dims.rows)))
-    const columns = Math.max(1, Math.min(30, Math.round(dims.columns)))
+    if (!Number.isFinite(dims.rows) || !Number.isFinite(dims.columns))
+      throw new Error(locale !== 'zh-CN' ? 'Table rows and columns must be whole numbers.' : '表格行列必须是有效的整数')
+    const rows = Math.round(dims.rows), columns = Math.round(dims.columns)
+    if (rows < 1 || columns < 1 || rows > TABLE_MAX_ROWS || columns > TABLE_MAX_COLUMNS ||
+        rows * columns > TABLE_MAX_CELLS)
+      throw new Error(locale !== 'zh-CN' ? 'Tables support at most 50 rows, 30 columns, and 600 cells.' : '表格最多50行、30列、600个单元格')
     const cellW = Math.max(64, width / columns)
     const cellH = Math.max(40, height / rows)
     root.width = cellW * columns
@@ -336,16 +343,16 @@ export function boardShortcutContext(tool: string, selection: readonly string[],
   })
 }
 export function resizeTable(editor: Editor, id: string, rows: number, columns: number, locale: 'zh-CN' | 'en' = 'zh-CN') {
+  if (!Number.isInteger(rows) || !Number.isInteger(columns))
+    throw new Error(locale !== 'zh-CN' ? 'Table rows and columns must be whole numbers.' : '表格行列必须是整数')
   if (
-    !Number.isInteger(rows) ||
-    !Number.isInteger(columns) ||
     rows < 1 ||
     columns < 1 ||
-    rows > 50 ||
-    columns > 30 ||
-    rows * columns > 600
+    rows > TABLE_MAX_ROWS ||
+    columns > TABLE_MAX_COLUMNS ||
+    rows * columns > TABLE_MAX_CELLS
   )
-    throw new Error(locale === 'en' ? 'Tables support at most 50 rows, 30 columns, and 600 cells.' : '表格最多50行、30列、600个单元格')
+    throw new Error(locale !== 'zh-CN' ? 'Tables support at most 50 rows, 30 columns, and 600 cells.' : '表格最多50行、30列、600个单元格')
   if (isEffectivelyLocked(editor.state.doc, id, editor.parentMap())) return
   editor.change(
     '修改表格行列',
