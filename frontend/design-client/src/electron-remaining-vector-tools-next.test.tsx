@@ -297,13 +297,18 @@ test('Sketch Scissors selects and opens a shape it hits with no prior selection 
   await history(before)
 })
 
-test('set-tool-measure: actual Canvas final release reports distance and deltas without authored history', async () => {
+test('set-tool-measure: actual Canvas final release reports distance, persists the redline and undoes', async () => {
   await render([]); const before = editor.state.doc
   await activate('set-tool-measure'); await cancelDrag(100, 100, 120, 120); unchanged(before)
   await act(async () => pointer('pointerdown', 100, 100)); await act(async () => pointer('pointerup', 160, 180))
   const overlay = mount.querySelector('[data-testid="utility-gesture"]')!
   expect(overlay).not.toBeNull(); expect(overlay.querySelector('text')!.textContent).toBe('100.00 · ΔX 60.00 · ΔY 80.00')
-  expect(overlay.querySelector('polyline')!.getAttribute('points')).toBe('100,100 160,180'); unchanged(before)
+  expect(overlay.querySelector('polyline')!.getAttribute('points')).toBe('100,100 160,180')
+  const measures = (editor.state.doc.fdCompatibility?.extensions?.['design.futureox/dev-measures'] as any)?.items
+  expect(measures).toHaveLength(1)
+  expect(measures[0]).toMatchObject({ pageId: editor.state.page, from: { x: 100, y: 100 }, to: { x: 160, y: 180 } })
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
 })
 test('set-tool-offset-path: a drag bakes a new layer with the exact release offset and keeps the original (#5833)', async () => {
   const n = node('rectangle', 100, 100, 100, 80); await render([n]); await act(async () => editor.select([n.id])); const before = editor.state.doc

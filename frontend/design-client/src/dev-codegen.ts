@@ -1,4 +1,6 @@
 import { exportDevCssCode as exportDesignCode } from './automation/export'
+import { resolveDocumentFontFamily } from './font-family-resolution'
+import { focusDevCss } from './dev-handoff'
 import type { AutoLayout, DesignDocument, DesignNode, Effect, GridTrack, Paint, Stroke, TextCase, TextRun } from './model'
 import { convertCssLength } from './ruler-units'
 import { decomposeLayerMatrix } from './rotation-field'
@@ -782,7 +784,7 @@ function renderTailwindNode(
   // Text typography (pushed before the class attribute is assembled)
   if (node.kind === 'text') {
     const ts = node.textStyle
-    const family = document.fonts?.[ts?.fontId ?? 'default']?.family
+    const family = resolveDocumentFontFamily(document, ts?.fontId)
     if (family) classes.push(`font-[family-name:${family.replace(/\s+/g, '_').replace(/['"\\]/g, '')}]`)
     if (unit === 'px') classes.push(twFontSizeClass(round(node.fontSize * scale, 2), 'px'))
     else classes.push(`text-[${fmt(node.fontSize)}]`)
@@ -1762,7 +1764,7 @@ export function generateDevCode(document: DesignDocument, options: DevCodeOption
       devColorTokens: options.platform === 'css',
     })
     const raw = options.platform === 'scss' ? exported.scss ?? exported.css : exported.css
-    return convertCssUnits(raw, webUnit(options.unit), scale, remBase)
+    return convertCssUnits(focusDevCss(raw), webUnit(options.unit), scale, remBase)
   }
   const nodes = options.nodeIds.map(id => document.nodes[id]).filter(Boolean)
   if (!nodes.length) return ''

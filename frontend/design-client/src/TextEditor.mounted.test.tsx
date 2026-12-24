@@ -218,6 +218,9 @@ test('caret and edit border stay one CSS pixel wide at high zoom', async () => {
 })
 
 test('floating underline toggles off and a collapsed caret formats without throwing', async () => {
+  const previousMode = interfacePreference.getSnapshot().uiMode
+  interfacePreference.set({ uiMode: 'sketch' })
+  try {
   await render([1, 0, 0, 1, 0, 0])
   const area = input()
   const underline = toolbar().querySelector<HTMLButtonElement>('button[title="下划线"]')!
@@ -237,6 +240,9 @@ test('floating underline toggles off and a collapsed caret formats without throw
   const clear = Array.from(toolbar().querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent === '清除装饰')!
   await act(async () => clear.click())
   expect(mount.querySelector('[role="alert"]')).toBeNull()
+  } finally {
+    interfacePreference.set({ uiMode: previousMode })
+  }
 })
 
 test('a range bold shortcut previews partial weight before the edit is committed', async () => {
@@ -337,6 +343,11 @@ test.each(['figma', 'sketch'] as const)('%s leaves Escape with the active compos
     expect(editor.state.doc).toBe(before)
     expect(editor.canUndo).toBe(false)
     await act(async () => area.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'private' })))
+    await act(async () => {
+      area.setSelectionRange(0, area.value.length)
+      area.dispatchEvent(new Event('select', { bubbles: true }))
+      document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+    })
     const cancel = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '取消')
     expect(cancel).toBeDefined()
     await act(async () => cancel!.click())

@@ -519,6 +519,59 @@ function applyAncestorScaleForDevCss(document: DesignDocument, nodeIds: readonly
   return scaledNodes ? { ...document, nodes: scaledNodes } : document
 }
 
+
+export type DevAutoAsset = {
+  id: string
+  nodeId: string
+  name: string
+  kind: 'icon' | 'image'
+  format: 'svg' | 'png'
+}
+
+/** Bounded automatic discovery of icons and image-filled layers inside the
+ * selected subtrees for Figma-style Dev Mode Assets. Manual export presets are
+ * listed separately; discovery never mutates the document. */
+export function discoverDevAssets(document: DesignDocument, nodeIds: readonly string[]): DevAutoAsset[] {
+  const assets: DevAutoAsset[] = []
+  const seen = new Set<string>()
+  const hasImagePaint = (node: DesignNode) =>
+    [...node.fills, ...node.strokes.map(stroke => stroke.paint)].some(paint => paint.visible && paint.kind === 'image' && !!paint.image)
+  for (const rootId of nodeIds) {
+    const stack = [rootId]
+    while (stack.length && assets.length < 64) {
+      const id = stack.pop()
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      const node = document.nodes[id]
+      if (!node || !node.visible || node.kind === 'slice') continue
+      if (hasImagePaint(node)) {
+        assets.push({ id: `image:${node.id}`, nodeId: node.id, name: node.name, kind: 'image', format: 'png' })
+      } else if (node.kind === 'vector' || node.booleanOperation || node.network) {
+        assets.push({ id: `icon:${node.id}`, nodeId: node.id, name: node.name, kind: 'icon', format: 'svg' })
+      }
+      for (let index = node.children.length - 1; index >= 0; index--) stack.push(node.children[index])
+    }
+  }
+  return assets
+}
+
+/** Dev Mode shows the selected layer's own rules instead of the standalone
+ * page boilerplate (`*`, `html/body`, `.design-scene`). Node rules, run classes
+ * and their exact-paint supports keep their generated declarations intact. */
+export function focusDevCss(css: string): string {
+  const rules = css.trimEnd().split('\n').filter(line => {
+    const trimmed = line.trim()
+    if (!trimmed) return false
+    if (trimmed.startsWith('*{') || trimmed.startsWith('html,body') || trimmed.startsWith('.design-scene')) return false
+    if (trimmed.startsWith('.design-fallback-fill{') || (trimmed.startsWith('@supports') && trimmed.includes('.design-fallback-fill'))) return true
+    return trimmed.includes('#design-node-') || trimmed.includes('.design-node-')
+  })
+  if (!rules.length) return ''
+  // Keep the minimal positioning contract for a standalone layer snippet
+  // without the standalone page reset / scene wrapper boilerplate.
+  return ['.design-node{position:absolute;left:0;top:0;transform-origin:0 0;isolation:isolate}', ...rules].join('\n')
+}
+
 export function devHandoffCode(document: DesignDocument, pageId: string, nodeIds: readonly string[], syntax: DevSyntax, unit: DevUnit = 'px'): { text: string; error?: string } {
   const nodes = nodeIds.flatMap(id => document.nodes[id] ? [document.nodes[id]] : [])
   if (!nodes.length) return { text: '' }
@@ -526,7 +579,7 @@ export function devHandoffCode(document: DesignDocument, pageId: string, nodeIds
   if (syntax === 'css') {
     try {
       const targetDoc = applyAncestorScaleForDevCss(document, nodes.map(node => node.id), parents)
-      let css = exportDesignCode(targetDoc, { pageId, nodeIds: nodes.map(node => node.id), maxNodes: EXPORT_LIMITS.nodes, keepBoxPaint: true, devColorTokens: true }).css
+      let css = focusDevCss(exportDesignCode(targetDoc, { pageId, nodeIds: nodes.map(node => node.id), maxNodes: EXPORT_LIMITS.nodes, keepBoxPaint: true, devColorTokens: true }).css)
       const cssUnit: DevUnit = unit === 'dp' ? 'px' : unit
       if (cssUnit !== 'px') {
         css = css.replace(/var\(--[A-Za-z_0-9-]+\)|(-?(?:\d+(?:\.\d+)?|\.\d+))px\b/g, (match, raw) => raw === undefined ? match : formatDevCssLength(Number(raw), cssUnit))

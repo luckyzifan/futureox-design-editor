@@ -1,4 +1,5 @@
 import { parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
+import { resolveDocumentFontFamily } from '../font-family-resolution'
 import { resourceLimits } from '../resource-budget'
 import { assertDocumentJson } from '../document-capacity'
 import { immutableDocument } from '../immutable-document'
@@ -830,8 +831,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       const cssValue = px(fontSize)
       parts.push({ css: `font-size:${cssValue}`, scss: `font-size:${token('fontSize', fontSize, 'px', cssValue)}` })
     }
-    const font = style?.fontId ? document.fonts?.[style.fontId] : undefined
-    const family = `font-family:${font ? `${cssString(font.family)},sans-serif` : 'sans-serif'}`
+    const family = `font-family:${cssString(resolveDocumentFontFamily(document, style?.fontId))},sans-serif`
     parts.push({ css: family, scss: family })
     const weight = number(style?.weight ?? 400)
     parts.push({ css: `font-weight:${weight}`, scss: `font-weight:${token('textStyle.weight', style?.weight ?? 400, 'none', weight)}` })

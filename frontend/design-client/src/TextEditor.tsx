@@ -313,7 +313,8 @@ export function CanvasTextEditor({
     [toolbarSize, setToolbarSize] = useState({ width: 420, height: 44 }),
     [draftFontsRevision, setDraftFontsRevision] = useState(0),
     [, setTypingStyleRevision] = useState(0),
-    [caretAffinity, setCaretAffinity] = useState<CaretAffinity>('downstream')
+    [caretAffinity, setCaretAffinity] = useState<CaretAffinity>('downstream'),
+    [linkPromptOpen, setLinkPromptOpen] = useState(false)
   const caretAffinityRef = useRef<CaretAffinity>('downstream')
   const updateCaretAffinity = (next: CaretAffinity) => {
     if (caretAffinityRef.current === next) return
@@ -369,7 +370,7 @@ export function CanvasTextEditor({
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure)
     observer?.observe(element)
     return () => observer?.disconnect()
-  }, [viewport.width, viewport.height])
+  }, [viewport.width, viewport.height, selection[0], selection[1], linkPromptOpen])
   // IME pre-edit text stays out of the committed draft, but the canvas preview
   // must show the composed characters before the platform commits them.
   const previewDraft = useMemo(() => {
@@ -1217,6 +1218,11 @@ export function CanvasTextEditor({
   }
   const [fontWeightDraft, setFontWeightDraft] = useState<string | null>(null)
   const [linkDraft, setLinkDraft] = useState<string | null>(null)
+  useEffect(() => {
+    if (!linkPromptOpen || !linkInput.current) return
+    linkInput.current.focus({ preventScroll: true })
+    linkInput.current.select()
+  }, [linkPromptOpen])
   const linkDraftRef = useRef<string | null>(null)
   const setLinkInputDraft = (value: string | null) => {
     linkDraftRef.current = value
@@ -1235,6 +1241,7 @@ export function CanvasTextEditor({
     if (trimmed === '') {
       applyLink(undefined)
       setLinkInputDraft(null)
+      setLinkPromptOpen(false)
       setError('')
       if (restoreFocus) select(...selection)
       return true
@@ -1245,6 +1252,7 @@ export function CanvasTextEditor({
     }
     applyLink(trimmed)
     setLinkInputDraft(null)
+    setLinkPromptOpen(false)
     setError('')
     if (restoreFocus) select(...selection)
     return true
@@ -1366,6 +1374,10 @@ export function CanvasTextEditor({
   const boxTopY = Math.min(...boxCorners.map(c => c.y))
   const boxBottomY = Math.max(...boxCorners.map(c => c.y))
   const uiModeNow = interfacePreference.getSnapshot().uiMode
+  // Figma inline editing keeps the canvas clear for plain text. The rich
+  // toolbar appears for an explicit range, an existing link, or a request to
+  // edit a link (⌘K). Sketch keeps its always-visible formatting bar.
+  const showToolbar = uiModeNow === 'sketch' || hasRange || linkPromptOpen || !!linkedRunAtCaret
   const floatingToolbar = typeof globalThis.document !== 'undefined'
     ? globalThis.document.querySelector<HTMLElement>('.canvas-workspace > .floating-toolbar')
     : null
@@ -1431,9 +1443,10 @@ export function CanvasTextEditor({
         if (!root.current?.contains(related)) { diagnostic.event(InputPhase.blur); blurred.current = true; inspectorInteraction.current = false; finish() }
       }}
     >
-      <div
+      {showToolbar && <div
         ref={toolbar}
         className="rich-text-toolbar"
+        data-testid="canvas-text-toolbar"
         role="toolbar"
         aria-label={tr('文字格式')}
         style={{ zIndex: 21, left: toolbarLeft, top: toolbarTop, maxWidth: Math.max(0, viewport.width - 16), maxHeight: Math.max(0, viewport.height - topClearance - 8), pointerEvents: 'auto' }}
@@ -1593,7 +1606,10 @@ export function CanvasTextEditor({
           onBlur={() => {
             const draft = linkDraftRef.current
             if (draft !== null) commitLink(draft, false)
-            else setLinkDraft(null)
+            else {
+              setLinkDraft(null)
+              setLinkPromptOpen(false)
+            }
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
@@ -1601,6 +1617,7 @@ export function CanvasTextEditor({
               e.preventDefault()
               e.stopPropagation()
               setLinkInputDraft(null)
+              setLinkPromptOpen(false)
               setError('')
               select(...selection)
               return
@@ -1621,7 +1638,7 @@ export function CanvasTextEditor({
         <button type="button" onClick={() => finish(true, true)}>
           {tr('取消')}
         </button>
-      </div>
+      </div>}
       <div
       style={{
         position: 'absolute',
@@ -1787,6 +1804,7 @@ export function CanvasTextEditor({
             const range: [number, number] = [field.selectionStart, field.selectionEnd]
             clearMovedTypingStyle(range[0], range[1])
             setSelection(range)
+            setLinkPromptOpen(true)
             const target = linkInput.current
             if (target) {
               target.focus({ preventScroll: true })
