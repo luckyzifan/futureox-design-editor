@@ -7,6 +7,7 @@ import { displayedLayerChildren, layerFlowOrder } from './layer-order'
 import { editSketchStack, sketchStackArrowPlan } from './sketch-stack-commands'
 import { layoutHandleForPair, layoutHandles } from './canvas-layout-handles'
 import { restoreCanvasDropSizing } from './layout-sizing'
+import { sameStackDrop, stackDropPreview } from './stack-drag-preview'
 
 const editors: Editor[] = []
 afterEach(() => {
@@ -154,6 +155,26 @@ test('#6059 wrapped Stack arrow keys move items across rows', () => {
   expect(sketchStackArrowPlan(editor, 'ArrowRight', false)?.get(stack.id)).toEqual([a.id, b.id, d.id, c.id])
   editor.select([d.id])
   expect(sketchStackArrowPlan(editor, 'ArrowRight', false)?.size).toBe(0)
+})
+
+test('#6059 dragging inside a Stack reports a parent-local insertion indicator', () => {
+  const doc = blank('Insertion indicator')
+  doc.schemaVersion = 38
+  const stack = node('frame', 0, 0, 200, 60)
+  stack.layout = { ...defaultLayout(), mode: 'horizontal', gap: 0, padding: [0, 0, 0, 0], stackingOrder: 'last-on-top' }
+  const a = node('rectangle', 0, 0, 100, 60)
+  const b = node('rectangle', 100, 0, 100, 60)
+  stack.children = [a.id, b.id]
+  doc.nodes = { [stack.id]: stack, [a.id]: a, [b.id]: b }
+  doc.pages[0].children = [stack.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const start = stackDropPreview(editor, [a.id], { x: 50, y: 30 })
+  expect(start).toEqual({ frameId: stack.id, mode: 'horizontal', axis: 'x', x1: 100, y1: 0, x2: 100, y2: 60, before: b.id })
+  expect(sameStackDrop(start, { ...start! })).toBe(true)
+  const end = stackDropPreview(editor, [a.id], { x: 180, y: 30 })
+  expect(end).toMatchObject({ frameId: stack.id, axis: 'x', x1: 200, before: undefined })
+  expect(sameStackDrop(start, end)).toBe(false)
 })
 
 test('#6059 Alt-drag copy inside a Stack previews reordered flow before release', () => {

@@ -111,6 +111,7 @@ function drag({ delta = { x: 10, y: 2 }, shift = true, alt = false, ctrl = false
       stackDropPreview: () => undefined, previewLayoutOrder: () => reorder, previewFreeMove: () => {} },
     dragThresholdPassed, screenPoint: () => ({ x: 30 + delta.x, y: 40 + delta.y }),
     insideParentFrame: () => true,
+    setStackDrop: update => { assert.equal(update(null), null) }, sameStackDrop: Object.is,
     setGuides: value => { guides = { ...value } },
     translate: (x, y) => ({ x, y }),
     kernelSnapPoint: p => { pixelCalls++; return { x: Math.round(p.x), y: Math.round(p.y) } },
