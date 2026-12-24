@@ -3850,16 +3850,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 <hr />
                 <button onClick={() => { void switchDocument(demo()) }}>{menuText.openSample}</button>
                 {uiMode === 'sketch' && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { if (!commitPendingEdits(editor)) return; setMenu(false); setShowSketchData(true) }}>{menuText.sketchData}</button>}
-                <button type="button" disabled={!ready || exportAsset !== null} title={menuText.exportFigTitle} onClick={() => void generateFigExport()}>{menuText.exportFig}</button>
+                <button type="button" disabled={!ready || exportAsset !== null || sourceBrowsing} title={menuText.exportFigTitle} onClick={() => { if (!sourceBrowsing) void generateFigExport() }}>{menuText.exportFig}</button>
                 <button type="button" disabled={!ready || exportAsset !== null || !!source?.busy || !!source?.locked} title={menuText.exportSketchTitle} onClick={() => { if (source) { setMenu(false); void source.exportFile(); return } void generateSketchExport() }}>{menuText.exportSketch}</button>
                 <button type="button" disabled={!s.selection.length} onClick={() => { openExportPanel('selection-presets'); setMenu(false) }}>{menuText.exportSelectedLayers}</button>
-                <button type="button" onClick={() => { void generateExport('visual-svg'); setMenu(false) }}>{menuText.exportVisualSvg}</button>
+                <button type="button" disabled={sourceBrowsing} onClick={() => { if (!sourceBrowsing) { void generateExport('visual-svg'); setMenu(false) } }}>{menuText.exportVisualSvg}</button>
                 <button type="button" onClick={() => { openExportPanel('assets'); setMenu(false) }}>{menuText.exportAllAssets}<kbd>{formatShortcutCombo('Mod+Shift+E', shortcutContext.platform)}</kbd></button>
                 <button onClick={() => { openExportPanel(); setMenu(false) }}>{menuText.exportImages}</button>
                 <button type="button" disabled={!!source && !source.editingCanvas} onClick={() => { if (source && !source.editingCanvas) return; setShowFramesPdf(true); setMenu(false) }}>{menuText.exportFramesPdf}</button>
                 <button type="button" disabled={!!source && !source.editingCanvas} onClick={() => { if (source && !source.editingCanvas) return; setPrintDialogMode('page-setup'); setMenu(false) }}>{menuText.pageSetup}</button>
                 <button type="button" disabled={!!source && !source.editingCanvas} onClick={() => { if (source && !source.editingCanvas) return; setPrintDialogMode('print'); setMenu(false) }}>{menuText.printDocument}{uiMode !== 'sketch' && <kbd>{formatShortcutCombo('Mod+P', shortcutContext.platform)}</kbd>}</button>
-                {(['svg', 'png'] as const).map((format) => <button key={format} onClick={() => { void generateExport(format); setMenu(false) }}>{locale === 'en' ? 'Export' : '导出'} {format.toUpperCase()}{format === 'png' ? ' @2x' : ''}</button>)}
+                {(['svg', 'png'] as const).map((format) => <button key={format} disabled={sourceBrowsing} onClick={() => { if (!sourceBrowsing) { void generateExport(format); setMenu(false) } }}>{locale === 'en' ? 'Export' : '导出'} {format.toUpperCase()}{format === 'png' ? ' @2x' : ''}</button>)}
               </>
               return uiMode === 'figma' ? <>
                 <details className="figma-menu-group" data-figma-menu-section="file" open><summary>{figmaFileSectionLabel(locale)}</summary><div className="figma-menu-group-items">{fileActions}</div></details>
