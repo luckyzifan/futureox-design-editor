@@ -25,7 +25,8 @@ var Buffer = require('buffer').Buffer;
 var MAX_DEPTH = 100;
 var MAX_EXPORT_FILES = 120;
 var MAX_TOTAL_BYTES = 24 * 1024 * 1024;
-var MAX_CHUNK_BYTES = 1536 * 1024;
+// The host Buffer bridge accepts at most 1 MiB per binary call.
+var MAX_CHUNK_BYTES = 768 * 1024;
 var SUPPORTED_FORMATS = { png: 'png', jpg: 'jpg', jpeg: 'jpg', svg: 'svg', pdf: 'pdf' };
 
 function sanitizeSegment(raw) {
@@ -248,6 +249,7 @@ function buildRecursiveExportHtml() {
     'var el = function (id) { return document.getElementById(id); };' +
     'var exporting = false;' +
     'var collected = [];' +
+    'var pendingParts = Object.create(null);' +
     'var lastUrl = null;' +
     'var crcTable = (function () {' +
     '  var t = new Uint32Array(256);' +
@@ -402,10 +404,20 @@ function buildRecursiveExportHtml() {
     '  } else if (msg.type === "export-start") {' +
     '    exporting = true;' +
     '    collected = [];' +
+    '    pendingParts = Object.create(null);' +
     '    el("export-btn").disabled = true;' +
     '    setStatus("Exporting 0 / " + msg.total + "…", "");' +
+    '  } else if (msg.type === "export-item-part") {' +
+    '    if (!exporting || typeof msg.path !== "string" || !Number.isInteger(msg.index) || msg.index < 0 || msg.index >= 32 || typeof msg.base64 !== "string" || msg.base64.length > 1048576) return;' +
+    '    var pending = pendingParts[msg.path] || (pendingParts[msg.path] = []);' +
+    '    pending[msg.index] = msg.base64;' +
     '  } else if (msg.type === "export-item") {' +
-    '    var parts = Array.isArray(msg.chunks) ? msg.chunks : [msg.base64];' +
+    '    var parts = Array.isArray(msg.chunks) ? msg.chunks : Number.isInteger(msg.partCount) ? pendingParts[msg.path] : [msg.base64];' +
+    '    if (Number.isInteger(msg.partCount)) {' +
+    '      delete pendingParts[msg.path];' +
+    '      if (!parts || msg.partCount < 1 || msg.partCount > 32 || parts.length !== msg.partCount) return;' +
+    '      for (var part = 0; part < msg.partCount; part++) if (typeof parts[part] !== "string") return;' +
+    '    }' +
     '    var decoded = [];' +
     '    var totalBytes = 0;' +
     '    for (var i = 0; i < parts.length; i++) { var b = fromBase64(parts[i]); decoded.push(b); totalBytes += b.length; }' +
@@ -416,6 +428,7 @@ function buildRecursiveExportHtml() {
     '    setStatus("Exporting " + collected.length + " / " + msg.total + "…", "");' +
     '  } else if (msg.type === "export-complete") {' +
     '    exporting = false;' +
+    '    pendingParts = Object.create(null);' +
     '    el("export-btn").disabled = false;' +
     '    if (collected.length > 0) {' +
     '      triggerZipDownload(collected, msg.archiveName);' +
@@ -567,15 +580,26 @@ var onRun = function () {
                 skipped += 1;
                 continue;
               }
-              totalBytes += bytes.length;
-              exported += 1;
-              figma.ui.postMessage({
+              var chunks = toBase64Chunks(bytes);
+              var message = {
                 type: 'export-item',
                 path: item.path,
                 fileFormat: item.fileFormat,
                 total: plan.items.length,
-                chunks: toBase64Chunks(bytes),
-              });
+              };
+              if (chunks.length === 1) {
+                message.chunks = chunks;
+              } else {
+                // A single large JSON message has a separate host cap. Send
+                // bounded parts, then commit the item only after every part.
+                for (var j = 0; j < chunks.length; j++) {
+                  figma.ui.postMessage({ type: 'export-item-part', path: item.path, index: j, base64: chunks[j] });
+                }
+                message.partCount = chunks.length;
+              }
+              figma.ui.postMessage(message);
+              totalBytes += bytes.length;
+              exported += 1;
             } catch (layerError) {
               skipped += 1;
               if (!lastError && layerError && layerError.message) lastError = String(layerError.message);
