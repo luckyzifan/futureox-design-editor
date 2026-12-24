@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { utf8ByteLength } from './shared/encoding'
 import type { AnimationClip, Easing } from './animation'
 import { emptySystem } from './design-system'
@@ -7,6 +7,74 @@ import { useInterfacePreferences } from './interface-preference'
 import { uid } from './model'
 import { MOTION_TRACKS_SCHEMA, setTextAnimation, type TextMotionEffect } from './motion-tracks'
 import { cloneValue } from './draft'
+
+const EMPTY_EFFECTS: TextMotionEffect[] = []
+
+/** Number field with a local draft so empty, `-` or partially typed values are
+ * preserved; valid in-range values commit live, blur/Enter clamp and commit,
+ * and invalid drafts revert to the last committed value. */
+function MotionNumberInput({ name, label, value, min, max, onCommit }: {
+  name: string
+  label: string
+  value: number
+  min: number
+  max: number
+  onCommit: (value: number) => void
+}) {
+  const [draft, setDraft] = useState(String(value))
+  const committed = useRef(value)
+  const cancelling = useRef(false)
+  useEffect(() => {
+    if (committed.current === value) return
+    committed.current = value
+    setDraft(String(value))
+  }, [value])
+  const commit = (raw: string) => {
+    const trimmed = raw.trim()
+    const parsed = trimmed === '' ? NaN : Number(trimmed)
+    if (!Number.isFinite(parsed)) {
+      setDraft(String(committed.current))
+      return
+    }
+    const clamped = Math.max(min, Math.min(max, parsed))
+    const changed = clamped !== committed.current
+    committed.current = clamped
+    setDraft(String(clamped))
+    if (changed) onCommit(clamped)
+  }
+  return <label>{label} <input name={name} type="text" inputMode="decimal" autoComplete="off" spellCheck={false}
+    value={draft} onFocus={() => { cancelling.current = false }}
+    onChange={event => {
+      cancelling.current = false
+      const raw = event.currentTarget.value
+      setDraft(raw)
+      const trimmed = raw.trim()
+      if (!trimmed) return
+      const parsed = Number(trimmed)
+      if (!Number.isFinite(parsed) || parsed < min || parsed > max || parsed === committed.current) return
+      committed.current = parsed
+      onCommit(parsed)
+    }}
+    onBlur={event => {
+      if (cancelling.current) { cancelling.current = false; return }
+      commit(event.currentTarget.value)
+    }}
+    onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        event.stopPropagation()
+        commit(event.currentTarget.value)
+        event.currentTarget.blur()
+      } else if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        cancelling.current = true
+        setDraft(String(committed.current))
+        event.currentTarget.blur()
+      }
+    }} /></label>
+}
 
 export function MotionTextControls({ editor, clip, nodeId, easing }: {
   editor: Editor; clip: AnimationClip; nodeId: string; easing: Easing
@@ -21,8 +89,15 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
     staggerMs: 45, reverse: false, exit: false, easing,
   })
   const { doc } = editor.state
+  const effects = clip.motion?.textAnimations?.find(track => track.nodeId === nodeId)?.effects ?? EMPTY_EFFECTS
+  const effectsRef = useRef(effects)
+  useEffect(() => {
+    if (effectsRef.current === effects) return
+    effectsRef.current = effects
+    setEditIndex(undefined)
+  }, [effects])
   if (doc.nodes[nodeId]?.kind !== 'text') return null
-  const effects = clip.motion?.textAnimations?.find(track => track.nodeId === nodeId)?.effects ?? []
+  const editingIndex = editIndex !== undefined && editIndex >= 0 && editIndex < effects.length ? editIndex : undefined
   const styles = Object.entries(doc.designSystem?.motionTextStyles ?? {})
   const validName = !!name.trim() && utf8ByteLength(name.trim()) <= 200
   const props = { opacity: en ? 'Opacity' : '不透明度', x: en ? 'Horizontal offset' : '水平位移', y: en ? 'Vertical offset' : '垂直位移' }
@@ -35,6 +110,7 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
     })
     if (result.status === 'rejected') {
       setError(en ? 'Text animation parameters are out of range.' : '文字动画参数超出有效范围。')
+      setEditIndex(undefined)
       return
     }
     setError('')
@@ -52,11 +128,8 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
     })
   }
   const numeric = (field: 'amount' | 'durationMs' | 'staggerMs', label: string, min: number, max: number) =>
-    <label key={field}>{label} <input name={`motion-text-${field}`} type="number" value={effect[field]} min={min} max={max} step="any"
-      onChange={event => {
-        const value = event.target.valueAsNumber
-        if (Number.isFinite(value)) setEffect(previous => ({ ...previous, [field]: value }))
-      }} /></label>
+    <MotionNumberInput key={field} name={`motion-text-${field}`} label={label} value={effect[field]} min={min} max={max}
+      onCommit={value => setEffect(previous => ({ ...previous, [field]: value }))} />
   return <fieldset className="motion-extension" data-testid="motion-text-animation">
     <legend>{en ? 'Text animation' : '文字动画'}</legend>
     <label>{en ? 'Property' : '属性'} <select name="motion-text-property" value={effect.property} onChange={event => {
@@ -79,13 +152,13 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
       const exit = event.target.checked
       setEffect(previous => ({ ...previous, exit }))
     }} />{en ? 'Exit' : '退场'}</label>
-    <button type="button" disabled={editIndex === undefined && effects.length >= 8} data-testid="motion-text-add-effect"
+    <button type="button" disabled={editingIndex === undefined && effects.length >= 8} data-testid="motion-text-add-effect"
       onClick={() => {
         const next = [...effects], value = { ...effect, easing: cloneValue(easing) }
-        if (editIndex === undefined) next.push(value)
-        else next[editIndex] = value
+        if (editingIndex === undefined) next.push(value)
+        else next[editingIndex] = value
         edit(next)
-      }}>{editIndex === undefined ? (en ? 'Add effect' : '添加效果') : (en ? 'Update effect' : '更新效果')}</button>
+      }}>{editingIndex === undefined ? (en ? 'Add effect' : '添加效果') : (en ? 'Update effect' : '更新效果')}</button>
     {effects.length > 0 && <ol className="motion-text-effects">
       {effects.map((item, i) => <li key={i}>
         <button type="button" onClick={() => { setEffect(item); setEditIndex(i) }}>{props[item.property]} · {units[item.unit]}</button>

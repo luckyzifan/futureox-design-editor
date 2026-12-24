@@ -30,12 +30,16 @@ test('product limits scale with trusted memory and disk with conservative floors
     'maxExportSide', 'maxExportPixels', 'maxExportFileBytes', 'maxExportFolderFiles',
     'maxExportFolderTotalBytes', 'maxPdfBookFrames', 'maxPdfBookBytes', 'maxAssetZipEntries',
     'maxPdfImportNodes', 'maxPdfImportFonts', 'maxPdfImportTotalFontBytes', 'maxFigImageBytes',
-    'maxFigImageDimension', 'maxFigImagePixels', 'maxWebIrNodes', 'maxMotionAudioBytes',
+    'maxFigImageDimension', 'maxFigImagePixels', 'maxWebIrNodes',
     'maxFfmpegFrames', 'maxFfmpegFrameBytes', 'maxPluginImageBytes', 'maxSceneNodes',
     'maxCacheTiles', 'maxAutoRevisions', 'maxMilestoneRevisions', 'maxDocuments',
   ] as const) {
     expect(large[field], field).toBeGreaterThan(small[field])
   }
+  // Single-asset motion audio is fixed to the 8 MiB base64 / 6 MiB raw contract
+  // enforced by Rust animation_audio.rs so saved documents always reopen.
+  expect(small.maxMotionAudioBytes).toBe(6 * MiB)
+  expect(large.maxMotionAudioBytes).toBe(6 * MiB)
   expect(large.maxFillsPerLayer).toBe(128)
   expect(large.maxVariableModes).toBe(102)
   expect(large.maxCodegenNodes).toBe(1024)

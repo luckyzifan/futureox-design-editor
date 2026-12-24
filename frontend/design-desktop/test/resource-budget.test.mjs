@@ -23,6 +23,9 @@ test('host export and media limits derive from trusted memory and disk capacity'
     'maxFfmpegFrameBytes', 'maxFfmpegOutputBytes', 'maxPluginImageBytes', 'maxPluginZipBytes',
     'maxClipboardPacketBytes',
   ]) assert.ok(large[field] > small[field], field)
+  // Matches the Rust animation_audio.rs 8 MiB base64 (6 MiB raw) asset limit.
+  assert.equal(small.maxMotionAudioBytes, 6 * MiB)
+  assert.equal(large.maxMotionAudioBytes, 6 * MiB)
   assert.equal(Object.isFrozen(large), true)
 })
 

@@ -7,7 +7,7 @@ import { resourceLimits } from './resource-budget'
 
 export const MOTION_TRACKS_SCHEMA = 40
 const MAX_PATH_TRIM_COMMANDS = 4096
-const motionAudioAssetChars = Math.ceil(resourceLimits().maxMotionAudioBytes * 4 / 3)
+const motionAudioAssetChars = Math.ceil(resourceLimits().maxMotionAudioBytes / 3) * 4
 const MAX_MOTION_AUDIO_ASSET_CHARS = motionAudioAssetChars
 const MAX_MOTION_AUDIO_CLIP_CHARS = motionAudioAssetChars * 3
 const MAX_MOTION_AUDIO_DOC_CHARS = motionAudioAssetChars * 4

@@ -223,7 +223,10 @@ export function selectResourceLimits(input: ResourceBudgetInput): ResourceLimits
   const maxFigImageDimension = clamp(8192, 8192 * Math.sqrt(M / (512 * MIB)), 32768)
   const maxFigImagePixels = mem(16_777_216, 16, 268_435_456)
   const maxWebIrNodes = mem(10_000, 64 * KIB, 1_000_000)
-  const maxMotionAudioBytes = mem(6 * MIB, 64, 128 * MIB)
+  // Shared single-asset motion audio contract: 6 MiB raw encodes to the 8 MiB
+  // base64 character ceiling enforced by Rust `animation_audio.rs` and mirrored
+  // by `motion-tracks.ts`, so a saved asset cannot poison document reopening.
+  const maxMotionAudioBytes = 6 * MIB
   const maxDecodedAudioBytes = mem(256 * MIB, 2, 2 * GIB)
   const maxFfmpegFrames = mem(300, 8 * MIB, 20_000)
   const maxFfmpegFrameBytes = mem(8 * MIB, 32, 512 * MIB)

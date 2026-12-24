@@ -5,7 +5,7 @@ import type { AnimationClip } from './animation'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { uid } from './model'
-import { importMotionAudio, motionAudioFormats, type MotionAudioAsset, type MotionAudioTrack } from './motion-audio'
+import { importMotionAudio, motionAudioErrorMessage, motionAudioFormats, type MotionAudioAsset, type MotionAudioTrack } from './motion-audio'
 import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 
 export function MotionAudioControls({ editor, clip, time }: { editor: Editor; clip: AnimationClip; time: number }) {
@@ -100,7 +100,7 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
       })
       if (result.status === 'committed') setSelected(incoming[0].id)
     } catch (error) {
-      const detail = error instanceof Error && error.message ? error.message : (en ? 'Unknown error' : '未知错误')
+      const detail = motionAudioErrorMessage(error, en)
       setError(en ? `Audio could not be opened: ${detail}` : `无法打开音频：${detail}`)
     } finally { activeImport.current = false; setPending(false) }
   }

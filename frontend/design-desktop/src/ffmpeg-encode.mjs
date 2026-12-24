@@ -12,13 +12,17 @@ import { promisify } from 'node:util'
 import { hostResourceLimits } from './resource-budget.mjs'
 
 const hostLimits = hostResourceLimits()
+// 600 s stereo 48 kHz 16-bit PCM WAV plus header slack: bounded by the max
+// motion clip/audio duration and shared with Rust `ffmpeg_encode.rs`.
+export const MAX_MIXED_AUDIO_BYTES = 600 * 48_000 * 4 + 1024
+const maxDecodedWaveBytes = Math.min(hostLimits.maxDecodedAudioBytes, MAX_MIXED_AUDIO_BYTES)
 export const VIDEO_LIMITS = {
   maxFrames: Math.max(1800, hostLimits.maxFfmpegFrames * 6),
   sidecarMaxFrames: hostLimits.maxFfmpegFrames,
   maxFrameBytes: Math.max(hostLimits.maxFfmpegFrameBytes, Math.floor(hostLimits.maxFfmpegOutputBytes / 8)),
   maxTotalBytes: hostLimits.maxFfmpegOutputBytes,
   maxOutputBytes: hostLimits.maxFfmpegOutputBytes,
-  maxAudioBytes: hostLimits.maxMotionAudioBytes,
+  maxAudioBytes: maxDecodedWaveBytes,
   minFps: 1,
   maxFps: 60,
 }
@@ -33,22 +37,48 @@ const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const run = promisify(execFile)
 const audioDemuxers = new Map([['aac', 'aac'], ['mpa', 'mp3'], ['mp3', 'mp3'], ['wav', 'wav']])
 const maxAudioSourceBytes = hostLimits.maxMotionAudioBytes
-const maxDecodedWaveBytes = Math.min(hostLimits.maxDecodedAudioBytes, 600 * 48000 * 4 + 1024)
 
 function isAdtsSync(bytes, offset) {
   return offset + 1 < bytes.length && bytes[offset] === 0xff && (bytes[offset + 1] & 0xf6) === 0xf0
 }
 
-function isAacWithOptionalId3(bytes) {
-  if (isAdtsSync(bytes, 0)) return true
-  if (bytes.length < 12 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) return false
-  if (bytes[3] === 0xff || bytes[4] === 0xff) return false
-  if ((bytes[6] | bytes[7] | bytes[8] | bytes[9]) & 0x80) return false
+function skipId3v2(bytes) {
+  if (bytes.length < 10 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) return undefined
+  if (bytes[3] === 0xff || bytes[4] === 0xff) return undefined
+  if ((bytes[6] | bytes[7] | bytes[8] | bytes[9]) & 0x80) return undefined
   const tagSize = ((bytes[6] & 0x7f) << 21) | ((bytes[7] & 0x7f) << 14) | ((bytes[8] & 0x7f) << 7) | (bytes[9] & 0x7f)
   const footer = (bytes[5] & 0x10) ? 10 : 0
   let offset = 10 + tagSize + footer
   while (offset < bytes.length && bytes[offset] === 0) offset++
-  return isAdtsSync(bytes, offset)
+  return offset
+}
+
+function isAacWithOptionalId3(bytes) {
+  if (isAdtsSync(bytes, 0)) return true
+  const offset = skipId3v2(bytes)
+  return offset !== undefined && isAdtsSync(bytes, offset)
+}
+
+function isMpegAudioFrame(bytes, offset) {
+  if (offset + 2 >= bytes.length) return false
+  const first = bytes[offset], second = bytes[offset + 1], third = bytes[offset + 2]
+  if (first !== 0xff || (second & 0xe0) !== 0xe0) return false
+  if (((second >> 3) & 0x03) === 0x01) return false
+  if (((second >> 1) & 0x03) === 0x00) return false
+  const bitrateIndex = (third >> 4) & 0x0f
+  if (bitrateIndex === 0x00 || bitrateIndex === 0x0f) return false
+  if (((third >> 2) & 0x03) === 0x03) return false
+  return true
+}
+
+function isMpegAudioWithOptionalId3(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+    const offset = skipId3v2(bytes)
+    return offset !== undefined && isMpegAudioFrame(bytes, offset)
+  }
+  let offset = 0
+  while (offset < 4 && offset < bytes.length && bytes[offset] === 0) offset++
+  return isMpegAudioFrame(bytes, offset)
 }
 
 function motionAudioSource(value) {
@@ -60,7 +90,7 @@ function motionAudioSource(value) {
   const head = bytes.subarray(0, 12)
   const matches = value.format === 'wav' ? head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WAVE'
     : value.format === 'aac' ? isAacWithOptionalId3(bytes)
-    : head.toString('ascii', 0, 3) === 'ID3' || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)
+    : isMpegAudioWithOptionalId3(bytes)
   if (!matches) throw fail('INVALID_REQUEST', 'Motion audio format does not match its header')
   return bytes
 }

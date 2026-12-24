@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile, truncate, writeFile } from 'node:fs/promises'
+import { readFile, stat, truncate, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
@@ -8,6 +8,7 @@ import {
   createVideoEncoder,
   encodeVideoStreaming,
   encodeVideoWithSidecar,
+  MAX_MIXED_AUDIO_BYTES,
   pngFrameBuffers,
   resolveBundledFfmpegPath,
   VIDEO_LIMITS,
@@ -222,6 +223,58 @@ test('status hides the filesystem path and a second encode is busy', async () =>
   const done = await first
   assert.equal(done.status, 'ok')
   assert.equal(Object.hasOwn(done, 'path'), false)
+})
+
+test('#5981: sidecar accepts a >4 MiB mixed WAV within the bounded 600 s stereo PCM budget', async () => {
+  // 24 s stereo 48 kHz 16-bit PCM = 4.6 MiB, above the old hardcoded 4 MiB cap.
+  const audio = new Uint8Array(24 * 48_000 * 4 + 44)
+  assert.ok(audio.byteLength > 4 * 1024 * 1024)
+  assert.equal(VIDEO_LIMITS.maxAudioBytes, MAX_MIXED_AUDIO_BYTES)
+  assert.equal(MAX_MIXED_AUDIO_BYTES, 600 * 48_000 * 4 + 1024)
+  let stagedBytes = 0
+  const result = await encodeVideoWithSidecar({
+    ffmpegPath: '/opt/futureox/ffmpeg',
+    format: 'mp4',
+    fps: 12,
+    frames: [png, png],
+    audio,
+    sidecar: {
+      async request(_method, params) {
+        stagedBytes = (await stat(params.audioPath)).size
+        await writeFile(params.outputPath, ftyp)
+        return { bytes: ftyp.length, container: 'mp4' }
+      },
+    },
+  })
+  assert.equal(result.status, 'ok')
+  assert.equal(stagedBytes, audio.byteLength)
+})
+
+test('#5981: host accepts tagless MP3/MPA frame syncs but rejects reserved header fields', async () => {
+  const encoder = createVideoEncoder({
+    getSidecar: () => null,
+    resolvePath: () => ({ path: null, source: 'missing' }),
+  })
+  const frameBytes = bytes => {
+    const out = new Uint8Array(12)
+    out.set(bytes)
+    return out
+  }
+  // ID3v2 header claiming an empty tag followed by no complete MPEG frame.
+  const truncatedId3 = new Uint8Array([
+    0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xfb,
+  ])
+  const tagged = new Uint8Array([
+    0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
+    0x00, 0x00, 0x00, 0x00, 0xff, 0xfb, 0x50, 0xc4,
+  ])
+  assert.equal((await encoder.decodeAudio({ format: 'mp3', bytes: frameBytes([0xff, 0xfb, 0x50, 0xc4]) })).code, 'FFMPEG_UNAVAILABLE')
+  assert.equal((await encoder.decodeAudio({ format: 'mpa', bytes: frameBytes([0xff, 0xfd, 0x50, 0x80]) })).code, 'FFMPEG_UNAVAILABLE')
+  assert.equal((await encoder.decodeAudio({ format: 'mp3', bytes: tagged })).code, 'FFMPEG_UNAVAILABLE')
+  assert.equal((await encoder.decodeAudio({ format: 'mp3', bytes: truncatedId3 })).code, 'INVALID_REQUEST')
+  assert.equal((await encoder.decodeAudio({ format: 'mp3', bytes: frameBytes([0xff, 0xfb, 0x00, 0xc4]) })).code, 'INVALID_REQUEST')
+  assert.equal((await encoder.decodeAudio({ format: 'mp3', bytes: frameBytes([0xff, 0xfb, 0xf0, 0xc4]) })).code, 'INVALID_REQUEST')
+  assert.equal((await encoder.decodeAudio({ format: 'mp3', bytes: frameBytes([0xff, 0xf1, 0x50, 0x80]) })).code, 'INVALID_REQUEST')
 })
 
 test('#2680: decodeAudio accepts ID3v2-tagged ADTS .aac header and rejects non-ADTS after ID3', async () => {

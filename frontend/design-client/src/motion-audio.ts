@@ -7,6 +7,7 @@ import { resourceLimits } from './resource-budget'
 export const AUDIO_SAMPLE_RATE = 48_000
 const audioLimits = resourceLimits()
 export const MAX_MOTION_AUDIO_BYTES = audioLimits.maxMotionAudioBytes
+export const MAX_MOTION_AUDIO_BASE64_CHARS = Math.ceil(MAX_MOTION_AUDIO_BYTES / 3) * 4
 const MAX_DECODED_AUDIO_BYTES = audioLimits.maxDecodedAudioBytes
 export const motionAudioFormats = ['aac', 'mpa', 'mp3', 'wav'] as const
 export type MotionAudioAsset = { format: typeof motionAudioFormats[number]; data: string; durationMs: number }
@@ -20,27 +21,94 @@ export type MotionAudioTrack = {
   volume: number
   muted: boolean
 }
+export type MotionAudioErrorCode =
+  | 'invalid-selection'
+  | 'format-mismatch'
+  | 'too-large'
+  | 'unsupported-header'
+  | 'decode-budget'
+  | 'decoded-memory'
+  | 'host-rejected'
+  | 'missing-source'
+  | 'duration-mismatch'
+  | 'export-duration'
+export class MotionAudioError extends Error {
+  readonly code: MotionAudioErrorCode
+  constructor(code: MotionAudioErrorCode, message: string) {
+    super(message)
+    this.name = 'MotionAudioError'
+    this.code = code
+  }
+}
+const MOTION_AUDIO_ERROR_TEXT: Record<MotionAudioErrorCode, { zh: string; en: string }> = {
+  'invalid-selection': {
+    zh: `请选择不超过 ${Math.round(MAX_MOTION_AUDIO_BYTES / 1024 / 1024)} MiB 的 AAC、MPA、MP3 或 WAV 文件。`,
+    en: `Select an AAC, MPA, MP3, or WAV file up to ${Math.round(MAX_MOTION_AUDIO_BYTES / 1024 / 1024)} MiB.`,
+  },
+  'format-mismatch': { zh: '音频格式与文件内容不匹配。', en: 'The audio format does not match the file.' },
+  'too-large': { zh: '音频超出单文件大小限制。', en: 'Motion audio exceeds the file size limit.' },
+  'unsupported-header': { zh: '不支持的音频文件头。', en: 'Unsupported motion audio header.' },
+  'decode-budget': { zh: '音频超出解码时长或内存限制。', en: 'Motion audio exceeds the decoded duration or memory budget.' },
+  'decoded-memory': { zh: '音频超出解码内存限制。', en: 'Motion audio exceeds the decoded memory budget.' },
+  'host-rejected': { zh: '系统音频解码器拒绝了该文件。', en: 'Host motion audio decoder rejected the source.' },
+  'missing-source': { zh: '找不到保存的音频源。', en: 'Motion audio source is missing.' },
+  'duration-mismatch': { zh: '音频时长与保存的源不一致。', en: 'Motion audio duration differs from the saved source.' },
+  'export-duration': { zh: '音频导出时长超出预览范围。', en: 'Motion audio export duration is outside the preview range.' },
+}
+export function motionAudioErrorMessage(error: unknown, en: boolean): string {
+  const code = error instanceof MotionAudioError ? error.code : undefined
+  if (code && Object.hasOwn(MOTION_AUDIO_ERROR_TEXT, code)) {
+    return MOTION_AUDIO_ERROR_TEXT[code][en ? 'en' : 'zh']
+  }
+  return en ? 'The file could not be read or decoded.' : '文件无法读取或解码。'
+}
 
 function isAdtsSync(bytes: Uint8Array, offset: number) {
   return offset + 1 < bytes.length && bytes[offset] === 0xff && (bytes[offset + 1] & 0xf6) === 0xf0
 }
 
-function isAacWithOptionalId3(bytes: Uint8Array) {
-  if (isAdtsSync(bytes, 0)) return true
-  if (bytes.length < 12 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) return false
-  if (bytes[3] === 0xff || bytes[4] === 0xff) return false
-  if ((bytes[6] | bytes[7] | bytes[8] | bytes[9]) & 0x80) return false
+/** MPEG audio frame header (MP3/MPA): 11-bit sync, non-reserved version and
+ * non-zero layer bits (ADTS AAC uses layer 00), plus valid bitrate and sample
+ * rate indices. All fields live in the first three frame bytes. */
+function isMpegAudioFrame(bytes: Uint8Array, offset: number) {
+  if (offset + 2 >= bytes.length) return false
+  const first = bytes[offset], second = bytes[offset + 1], third = bytes[offset + 2]
+  if (first !== 0xff || (second & 0xe0) !== 0xe0) return false
+  if (((second >> 3) & 0x03) === 0x01) return false
+  if (((second >> 1) & 0x03) === 0x00) return false
+  const bitrateIndex = (third >> 4) & 0x0f
+  if (bitrateIndex === 0x00 || bitrateIndex === 0x0f) return false
+  if (((third >> 2) & 0x03) === 0x03) return false
+  return true
+}
+
+function skipId3v2(bytes: Uint8Array) {
+  if (bytes.length < 10 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) return undefined
+  if (bytes[3] === 0xff || bytes[4] === 0xff) return undefined
+  if ((bytes[6] | bytes[7] | bytes[8] | bytes[9]) & 0x80) return undefined
   const tagSize = ((bytes[6] & 0x7f) << 21) | ((bytes[7] & 0x7f) << 14) | ((bytes[8] & 0x7f) << 7) | (bytes[9] & 0x7f)
   const footer = (bytes[5] & 0x10) ? 10 : 0
   let offset = 10 + tagSize + footer
   while (offset < bytes.length && bytes[offset] === 0) offset++
-  return isAdtsSync(bytes, offset)
+  return offset
 }
 
-function hasLeadingZeroPadding(bytes: Uint8Array, limit: number) {
+function isAacWithOptionalId3(bytes: Uint8Array) {
+  if (isAdtsSync(bytes, 0)) return true
+  const offset = skipId3v2(bytes)
+  return offset !== undefined && isAdtsSync(bytes, offset)
+}
+
+function isMpegAudioWithOptionalId3(bytes: Uint8Array) {
+  if (bytes.length >= 3 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+    const offset = skipId3v2(bytes)
+    return offset !== undefined && isMpegAudioFrame(bytes, offset)
+  }
+  // Up to 4 bytes of legal zero padding before the first frame sync (seen on
+  // some encoders); a tagless standard MP3/MPA starts with 0xFF 0xFB/0xFD/etc.
   let offset = 0
-  while (offset < limit && offset < bytes.length && bytes[offset] === 0) offset++
-  return offset
+  while (offset < 4 && offset < bytes.length && bytes[offset] === 0) offset++
+  return isMpegAudioFrame(bytes, offset)
 }
 
 export function hasSupportedAudioHeader(format: MotionAudioAsset['format'], head: Uint8Array) {
@@ -55,11 +123,7 @@ export function hasSupportedAudioHeader(format: MotionAudioAsset['format'], head
     if (signature.startsWith('ADIF')) return true
     return isAacWithOptionalId3(head)
   }
-  // MP3/M2A: ID3v2, an MPEG frame sync at byte 0, or up to 4 bytes of legal
-  // zero padding before the first frame sync (seen on some encoders).
-  if (signature.startsWith('ID3')) return true
-  const offset = hasLeadingZeroPadding(head, 4)
-  return isAdtsSync(head, offset)
+  return isMpegAudioWithOptionalId3(head)
 }
 
 function decodeArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -84,29 +148,37 @@ async function decodeSource(
     // when the native decode consumed an exact view and failed.
     const source = bytes.byteLength === 0 ? fallbackBytes() : bytes
     const result = await decoder({ format, bytes: source })
-    if (result.status !== 'ok') throw Error('Host motion audio decoder rejected the source')
+    if (result.status !== 'ok') throw new MotionAudioError('host-rejected', 'Host motion audio decoder rejected the source')
     return context.decodeAudioData(decodeArrayBuffer(result.bytes))
   }
 }
 
 function decode(context: BaseAudioContext, asset: MotionAudioAsset) {
-  if (asset.data.length > MAX_MOTION_AUDIO_BYTES * 4 / 3) throw Error('Motion audio exceeds the file size limit')
+  if (asset.data.length > MAX_MOTION_AUDIO_BASE64_CHARS)
+    throw new MotionAudioError('too-large', 'Motion audio exceeds the file size limit')
   const bytes = base64ToBytes(asset.data)
-  if (!hasSupportedAudioHeader(asset.format, bytes)) throw Error('Unsupported motion audio header')
+  if (!hasSupportedAudioHeader(asset.format, bytes))
+    throw new MotionAudioError('unsupported-header', 'Unsupported motion audio header')
   return decodeSource(context, bytes, asset.format, () => base64ToBytes(asset.data))
 }
 
 export async function importMotionAudio(file: File): Promise<MotionAudioAsset> {
   const format = motionAudioFormats.find(item => file.name.toLowerCase().endsWith('.' + item))
-  if (!format || file.size < 12 || file.size > MAX_MOTION_AUDIO_BYTES) throw Error(`Select an AAC, MPA, MP3, or WAV file up to ${Math.round(MAX_MOTION_AUDIO_BYTES / 1024 / 1024)} MiB`)
+  if (!format || file.size < 12 || file.size > MAX_MOTION_AUDIO_BYTES)
+    throw new MotionAudioError('invalid-selection', `Select an AAC, MPA, MP3, or WAV file up to ${Math.round(MAX_MOTION_AUDIO_BYTES / 1024 / 1024)} MiB`)
   const bytes = new Uint8Array(await file.arrayBuffer())
-  if (!hasSupportedAudioHeader(format, bytes)) throw Error('The audio format does not match the file')
+  if (bytes.byteLength < 12 || bytes.byteLength > MAX_MOTION_AUDIO_BYTES)
+    throw new MotionAudioError('too-large', 'Motion audio exceeds the file size limit')
+  if (!hasSupportedAudioHeader(format, bytes))
+    throw new MotionAudioError('format-mismatch', 'The audio format does not match the file')
   const data = bytesToBase64(bytes)
+  if (data.length > MAX_MOTION_AUDIO_BASE64_CHARS)
+    throw new MotionAudioError('too-large', 'Motion audio exceeds the file size limit')
   const context = new OfflineAudioContext(2, 1, AUDIO_SAMPLE_RATE)
   const decoded = await decodeSource(context, bytes, format, () => base64ToBytes(data))
   const durationMs = decoded.duration * 1000
   if (durationMs < 1 || durationMs > 600_000 || decoded.length * decoded.numberOfChannels * 4 > MAX_DECODED_AUDIO_BYTES)
-    throw Error('Motion audio exceeds the decoded duration or memory budget')
+    throw new MotionAudioError('decode-budget', 'Motion audio exceeds the decoded duration or memory budget')
   return { format, data, durationMs }
 }
 
@@ -117,15 +189,16 @@ async function decodeTracks(context: BaseAudioContext, clip: AnimationClip, trac
   let decodedBytes = 0
   for (const id of ids) {
     const asset = Object.hasOwn(assets, id) && assets[id]
-    if (!asset) throw Error('Motion audio source is missing')
+    if (!asset) throw new MotionAudioError('missing-source', 'Motion audio source is missing')
     const buffer = await decode(context, asset)
     // MP3/AAC decoders apply encoder priming/padding differently across
     // platforms. A 3 ms budget rejected valid files on other OSes; 50 ms stays
     // far below a single animation frame and still detects wrong assets.
     if (Math.abs(buffer.duration * 1000 - asset.durationMs) > 50)
-      throw Error('Motion audio duration differs from the saved source')
+      throw new MotionAudioError('duration-mismatch', 'Motion audio duration differs from the saved source')
     decodedBytes += buffer.length * buffer.numberOfChannels * 4
-    if (decodedBytes > MAX_DECODED_AUDIO_BYTES) throw Error('Motion audio exceeds the decoded memory budget')
+    if (decodedBytes > MAX_DECODED_AUDIO_BYTES)
+      throw new MotionAudioError('decoded-memory', 'Motion audio exceeds the decoded memory budget')
     buffers.set(id, buffer)
   }
   return buffers
@@ -230,7 +303,8 @@ function encodeWave(buffer: AudioBuffer) {
 export async function mixMotionAudio(clip: AnimationClip, durationMs: number) {
   const tracks = (clip.motion?.audio ?? []).filter(track => !track.muted && track.volume > 0)
   if (!tracks.length) return
-  if (!(durationMs > 0 && durationMs <= 600_000)) throw Error('Motion audio export duration is outside the preview range')
+  if (!(durationMs > 0 && durationMs <= 600_000))
+    throw new MotionAudioError('export-duration', 'Motion audio export duration is outside the preview range')
   const context = new OfflineAudioContext(2, Math.ceil(durationMs * AUDIO_SAMPLE_RATE / 1000), AUDIO_SAMPLE_RATE)
   const buffers = await decodeTracks(context, clip, tracks)
   if (clip.repeat === 'loop' || clip.repeat === 'alternate') {

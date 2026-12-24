@@ -17,6 +17,10 @@ pub const MAX_FPS: u32 = 60;
 pub fn max_frames() -> u32 { super::capacity::ffmpeg_frame_limit() }
 pub fn max_frame_bytes() -> u64 { super::capacity::ffmpeg_frame_bytes_limit() }
 pub fn max_output_bytes() -> u64 { super::capacity::ffmpeg_output_bytes_limit() }
+/// 600 s stereo 48 kHz 16-bit PCM WAV plus header slack, matching the
+/// `mixMotionAudio` duration bound and `MAX_MIXED_AUDIO_BYTES` in the desktop
+/// `ffmpeg-encode.mjs` host wrapper.
+pub const MAX_MIXED_AUDIO_BYTES: u64 = 600 * 48_000 * 4 + 1024;
 const MAX_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -210,7 +214,7 @@ fn encode_plan_with_audio(
             let bytes = fs::metadata(&path)
                 .map_err(|_| "Mixed audio is missing")?
                 .len();
-            if bytes > 4 * 1024 * 1024 {
+            if bytes > MAX_MIXED_AUDIO_BYTES {
                 return Err("Mixed audio exceeds its byte budget".into());
             }
             let header = read_prefix(&path, 44)?;
@@ -754,6 +758,72 @@ esac
             strip_windows_verbatim_str("/tmp/futureox/frames"),
             "/tmp/futureox/frames"
         );
+    }
+
+    #[cfg(unix)]
+    fn write_canonical_mixed_wave(path: &Path, sample_bytes: u32) {
+        use std::io::Write;
+        let mut header = Vec::with_capacity(44);
+        header.extend_from_slice(b"RIFF");
+        header.extend_from_slice(&(sample_bytes + 36).to_le_bytes());
+        header.extend_from_slice(b"WAVEfmt ");
+        header.extend_from_slice(&[
+            16, 0, 0, 0, 1, 0, 2, 0, 128, 187, 0, 0, 0, 238, 2, 0, 4, 0, 16, 0,
+        ]);
+        header.extend_from_slice(b"data");
+        header.extend_from_slice(&sample_bytes.to_le_bytes());
+        let mut file = fs::File::create(path).unwrap();
+        file.write_all(&header).unwrap();
+        file.set_len(44 + u64::from(sample_bytes)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sidecar_mixed_audio_budget_covers_24s_and_stays_bounded_at_600s() {
+        let root = scratch("audio-budget");
+        let frames = root.join("frames");
+        write_magic_png(&frames, 1);
+        let ffmpeg = root.join("ffmpeg");
+        write_script(&ffmpeg, "#!/bin/sh\nexit 0\n");
+        let output = root.join("motion.mp4");
+        let audio = root.join("mixed.wav");
+        let request = EncodePngSequence {
+            ffmpeg: &ffmpeg,
+            frames_dir: &frames,
+            output: &output,
+            container: VideoContainer::Mp4,
+            fps: 12,
+            frame_count: 1,
+            timeout: Duration::from_secs(5),
+        };
+
+        // The 24 s / 12 fps sidecar case is ~4.6 MiB WAV, above the old 4 MiB cap.
+        let samples_24s = 24 * 48_000 * 4;
+        write_canonical_mixed_wave(&audio, samples_24s);
+        assert!(44 + u64::from(samples_24s) > 4 * 1024 * 1024);
+        let plan = encode_plan_with_audio(&request, Some(&audio)).unwrap();
+        let expected_audio = fs::canonicalize(&audio).unwrap();
+        let expected_audio = expected_audio.to_str().unwrap();
+        assert!(
+            plan.args
+                .windows(2)
+                .any(|pair| pair == ["-i", expected_audio]),
+            "{:?}",
+            plan.args
+        );
+
+        // The full 600 s stereo 48 kHz 16-bit PCM bound remains accepted.
+        let samples_600s = 600 * 48_000 * 4;
+        write_canonical_mixed_wave(&audio, samples_600s);
+        assert!(encode_plan_with_audio(&request, Some(&audio)).is_ok());
+
+        // Over the documented constant (aligned to 4-byte samples) is rejected.
+        let oversized = MAX_MIXED_AUDIO_BYTES - 44 + 4;
+        assert!(oversized.is_multiple_of(4) && 44 + oversized > MAX_MIXED_AUDIO_BYTES);
+        write_canonical_mixed_wave(&audio, u32::try_from(oversized).unwrap());
+        let error = encode_plan_with_audio(&request, Some(&audio)).unwrap_err();
+        assert!(error.contains("byte budget"), "{error}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
