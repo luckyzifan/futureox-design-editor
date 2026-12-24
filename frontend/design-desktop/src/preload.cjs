@@ -345,6 +345,11 @@ contextBridge.exposeInMainWorld(
       remove: value => invoke('design-knowledge-remove', value),
       search: value => invoke('design-knowledge-search', value),
     }),
+    codeConnect: Object.freeze({
+      list: value => invoke('code-connect-list', value),
+      save: value => invoke('code-connect-save', value),
+      remove: value => invoke('code-connect-remove', value),
+    }),
     ...(documentMemoryBytes === undefined ? {} : { documentCapacity: Object.freeze({ memoryBytes: documentMemoryBytes }) }),
     ...(hostDiskBudget === undefined ? {} : { resourceBudget: Object.freeze({
       ...(documentMemoryBytes === undefined ? {} : { memoryBytes: documentMemoryBytes }),

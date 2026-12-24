@@ -9,17 +9,24 @@ import {
   CODE_CONNECT_LABELS,
   CODE_CONNECT_LIMITS,
   OPEN_CODE_CONNECT_EVENT,
+  codeConnectHostAvailable,
   codeConnectMappingKey,
+  codeConnectMappingReferenceStatus,
   codeConnectSelectionTarget,
   codeConnectStoreVersion,
   codeConnectTargetForNode,
   collectCodeConnectTargets,
   listCodeConnectMappings,
+  loadCodeConnectMappings,
   removeCodeConnectMapping,
+  removeCodeConnectMappingPersisted,
   saveCodeConnectMapping,
+  saveCodeConnectMappingPersisted,
   subscribeCodeConnectStore,
+  type CodeConnectDraft,
   type CodeConnectMapping,
   type CodeConnectSaveError,
+  type CodeConnectSaveResult,
   type CodeConnectTarget,
 } from './code-connect'
 import './code-connect.css'
@@ -72,6 +79,16 @@ type Copy = {
   errorSnippet: string
   errorConflict: string
   errorLimit: string
+  persistentErrorLimit: string
+  errorStorage: string
+  staleMapping: string
+  persistentBadge: string
+  persistentSessionNote: string
+  persistentMappingsEmpty: string
+  persistentSaved: string
+  persistentRemoved: string
+  persistentEntryCount: (count: number) => string
+  persistentEntryHint: string
 }
 
 const COPY: Record<InterfaceLocale, Copy> = {
@@ -123,6 +140,16 @@ const COPY: Record<InterfaceLocale, Copy> = {
     errorSnippet: '代码片段最多 65536 个字符。',
     errorConflict: '该组件/实例和标签已有映射。请编辑现有映射，或更换标签。',
     errorLimit: `此文档的会话映射已达上限（${CODE_CONNECT_LIMITS.maxMappings} 条）。`,
+    persistentErrorLimit: `此文档的本机映射已达上限（${CODE_CONNECT_LIMITS.maxMappings} 条）。`,
+    errorStorage: '无法读取或写入本机 Code Connect 存储，请检查本机存储状态后重试。',
+    staleMapping: '已失效：目标组件已删除或已更改。',
+    persistentBadge: '本机持久',
+    persistentSessionNote: '代码连接（Code Connect）映射保存在本机资料中，重启应用后仍会保留，并与本机 MCP 工具共享；不会发送到 Figma 云服务或任何网络服务。设计文档本身不会被修改。',
+    persistentMappingsEmpty: '此文档还没有本机保存的 Code Connect 映射。',
+    persistentSaved: '已保存在本机。',
+    persistentRemoved: '已从本机映射中移除。',
+    persistentEntryCount: count => `此文档有 ${count} 条本机 Code Connect 映射`,
+    persistentEntryHint: '保存在本机并与本机 MCP 工具共享；不会修改设计文档或连接 Figma 云服务。',
   },
   en: {
     title: 'Code Connect',
@@ -172,6 +199,16 @@ const COPY: Record<InterfaceLocale, Copy> = {
     errorSnippet: 'Code snippet must be at most 65,536 characters.',
     errorConflict: 'A mapping already exists for this component/instance and label. Edit it or choose another label.',
     errorLimit: `This document has reached the session limit of ${CODE_CONNECT_LIMITS.maxMappings} mappings.`,
+    persistentErrorLimit: `This document has reached the local limit of ${CODE_CONNECT_LIMITS.maxMappings} mappings.`,
+    errorStorage: 'Code Connect mappings could not be read from or saved to the local store. Check local storage and try again.',
+    staleMapping: 'Stale: the target component was removed or changed.',
+    persistentBadge: 'Local persistent',
+    persistentSessionNote: 'Code Connect mappings are stored locally on this device, persist across app restarts, and are shared with local MCP tools. They are not sent to Figma cloud services or any network, and the design document is not modified.',
+    persistentMappingsEmpty: 'This document has no locally saved Code Connect mappings yet.',
+    persistentSaved: 'Saved locally.',
+    persistentRemoved: 'Removed from local mappings.',
+    persistentEntryCount: count => `This document has ${count} local Code Connect mapping${count === 1 ? '' : 's'}`,
+    persistentEntryHint: 'Stored locally and shared with local MCP tools; never modifies the design document or contacts Figma cloud services.',
   },
 }
 
@@ -183,12 +220,13 @@ function roleLabel(text: Copy, role: CodeConnectTarget['role']): string {
   return role === 'instance' ? text.roleInstance : text.roleComponent
 }
 
-function errorText(text: Copy, error: CodeConnectSaveError): string {
+function errorText(text: Copy, error: CodeConnectSaveError, persistent: boolean): string {
   switch (error.code) {
     case 'not_found': return text.errorNotFound
     case 'not_a_component': return text.errorNotComponent
     case 'mapping_conflict': return text.errorConflict
-    case 'limit_reached': return text.errorLimit
+    case 'limit_reached': return persistent ? text.persistentErrorLimit : text.errorLimit
+    case 'storage_error': return text.errorStorage
     case 'invalid_field':
       if (error.field === 'label') return text.errorLabel
       if (error.field === 'componentName') return text.errorComponentName
@@ -196,6 +234,26 @@ function errorText(text: Copy, error: CodeConnectSaveError): string {
       if (error.field === 'snippet') return text.errorSnippet
       return text.errorNode
   }
+}
+
+function useDocumentCodeConnect(document: DesignDocument) {
+  const host = codeConnectHostAvailable()
+  const version = useSyncExternalStore(subscribeCodeConnectStore, codeConnectStoreVersion, () => 0)
+  const [loadError, setLoadError] = useState(false)
+  useEffect(() => {
+    if (!host) {
+      setLoadError(false)
+      return
+    }
+    let cancelled = false
+    setLoadError(false)
+    void loadCodeConnectMappings(document.id).catch(() => {
+      if (!cancelled) setLoadError(true)
+    })
+    return () => { cancelled = true }
+  }, [document.id, host])
+  const mappings = useMemo(() => listCodeConnectMappings(document.id), [document.id, version])
+  return { host, mappings, loadError }
 }
 
 type FormState = {
@@ -230,10 +288,14 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
   const preferences = useInterfacePreferences()
   const text = copyFor(localeOverride ?? preferences.locale)
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
-  const version = useSyncExternalStore(subscribeCodeConnectStore, codeConnectStoreVersion, () => 0)
   const doc = state.doc
-  const mappings = useMemo(() => listCodeConnectMappings(doc.id), [doc.id, version])
+  const { host, mappings, loadError } = useDocumentCodeConnect(doc)
   const collected = useMemo(() => collectCodeConnectTargets(doc), [doc])
+  const mappingViews = useMemo(() => mappings.map(mapping => ({
+    mapping,
+    reference: codeConnectMappingReferenceStatus(doc, mapping),
+  })), [mappings, doc])
+  const activeMappingCount = mappingViews.filter(view => view.reference.valid).length
   const [form, setForm] = useState<FormState>(() => ({
     nodeId: initialTargetId(editor.state.doc, editor.state.selection, initialNodeId),
     label: '',
@@ -247,9 +309,18 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
   const dialogRef = useRef<HTMLElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
   const pointerDismissed = useRef(false)
+  const mountedRef = useRef(true)
+  const docIdRef = useRef(doc.id)
+  docIdRef.current = doc.id
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const listId = useId()
   const errorId = `${listId}-error`
   useModalOwnership(dialogRef, closeRef, returnFocus)
+  const badge = host ? text.persistentBadge : text.badge
+  const shownError = error ?? (loadError ? { ok: false as const, code: 'storage_error' as const } : null)
 
   const selectedTarget = form.nodeId ? codeConnectTargetForNode(doc, form.nodeId) : null
   const targetOptions = useMemo(() => {
@@ -282,37 +353,63 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
     setStatus('')
     clearForm()
   }
-  const save = (event: FormEvent) => {
-    event.preventDefault()
-    const result = saveCodeConnectMapping(doc, {
-      nodeId: form.nodeId,
-      label: form.label.trim(),
-      componentName: form.componentName.trim(),
-      source: form.source.trim(),
-      snippet: form.snippet.trim() ? form.snippet : undefined,
-    }, {
-      originalKey: editingKey ?? undefined,
-      revision: state.version,
-    })
+  const applySaveResult = (result: CodeConnectSaveResult) => {
     if (!result.ok) {
       setError(result)
       setStatus('')
       return
     }
     setError(null)
-    setStatus(text.saved)
+    setStatus(host ? text.persistentSaved : text.saved)
     setEditingKey(null)
     clearForm()
   }
-  const remove = (mapping: CodeConnectMapping) => {
-    const key = codeConnectMappingKey(mapping.nodeId, mapping.label)
-    if (!removeCodeConnectMapping(doc.id, key)) return
+  const save = (event: FormEvent) => {
+    event.preventDefault()
+    const draft: CodeConnectDraft = {
+      nodeId: form.nodeId,
+      label: form.label.trim(),
+      componentName: form.componentName.trim(),
+      source: form.source.trim(),
+      snippet: form.snippet.trim() ? form.snippet : undefined,
+    }
+    const options = { originalKey: editingKey ?? undefined, revision: state.version }
+    if (!host) {
+      applySaveResult(saveCodeConnectMapping(doc, draft, options))
+      return
+    }
+    const documentId = doc.id
+    const current = () => mountedRef.current && docIdRef.current === documentId
+    void saveCodeConnectMappingPersisted(doc, draft, options).then(result => {
+      if (current()) applySaveResult(result)
+    }, () => {
+      if (current()) applySaveResult({ ok: false, code: 'storage_error' })
+    })
+  }
+  const applyRemoveResult = (key: string, removed: boolean) => {
+    if (!removed) return
     if (editingKey === key) {
       setEditingKey(null)
       clearForm()
     }
     setError(null)
-    setStatus(text.removed)
+    setStatus(host ? text.persistentRemoved : text.removed)
+  }
+  const remove = (mapping: CodeConnectMapping) => {
+    const key = codeConnectMappingKey(mapping.nodeId, mapping.label)
+    if (!host) {
+      applyRemoveResult(key, removeCodeConnectMapping(doc.id, key))
+      return
+    }
+    const documentId = doc.id
+    const current = () => mountedRef.current && docIdRef.current === documentId
+    void removeCodeConnectMappingPersisted(documentId, key).then(removed => {
+      if (current()) applyRemoveResult(key, removed)
+    }, () => {
+      if (!current()) return
+      setError({ ok: false, code: 'storage_error' })
+      setStatus('')
+    })
   }
   const mappingTargetName = (mapping: CodeConnectMapping) => {
     const target = codeConnectTargetForNode(doc, mapping.nodeId)
@@ -327,14 +424,16 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
         <header className="dialog-header">
           <div className="dialog-header-title">
             <h2>{text.title}</h2>
-            <span className="dialog-badge">{text.badge}</span>
+            <span className="dialog-badge">{badge}</span>
           </div>
           <button ref={closeRef} autoFocus type="button" className="dialog-close-btn"
             aria-label={text.closeLabel} data-testid="code-connect-close" onClick={close}>×</button>
         </header>
         <div className="dialog-body">
-          <p className="dialog-status-note" role="note" data-testid="code-connect-session-note">{text.sessionNote}</p>
-          {error && <p id={errorId} role="alert" className="dialog-error" data-testid="code-connect-error">{errorText(text, error)}</p>}
+          <p className="dialog-status-note" role="note" data-testid="code-connect-session-note">
+            {host ? text.persistentSessionNote : text.sessionNote}
+          </p>
+          {shownError && <p id={errorId} role="alert" className="dialog-error" data-testid="code-connect-error">{errorText(text, shownError, host)}</p>}
           {status && <p role="status" data-testid="code-connect-status">{status}</p>}
           <div className="code-connect-layout">
             <div className="code-connect-column">
@@ -358,26 +457,31 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
               </>}
               <h3 className="code-connect-section-title">
                 {text.mappingsTitle} <span className="code-connect-table-note" data-testid="code-connect-mapping-count">
-                  {text.mappingsCount(mappings.length, CODE_CONNECT_LIMITS.maxMappings)}
+                  {text.mappingsCount(activeMappingCount, CODE_CONNECT_LIMITS.maxMappings)}
                 </span>
               </h3>
-              {mappings.length === 0 ? <p className="code-connect-notice" data-testid="code-connect-mappings-empty">{text.mappingsEmpty}</p> : (
+              {mappingViews.length === 0 ? <p className="code-connect-notice" data-testid="code-connect-mappings-empty">
+                {host ? text.persistentMappingsEmpty : text.mappingsEmpty}
+              </p> : (
                 <ul className="code-connect-list" aria-label={text.mappingsTitle} data-testid="code-connect-mappings">
-                  {mappings.map(mapping => {
+                  {mappingViews.map(({ mapping, reference }) => {
                     const key = codeConnectMappingKey(mapping.nodeId, mapping.label)
-                    return <li key={key} className="code-connect-mapping" data-testid="code-connect-mapping">
+                    const stale = !reference.valid
+                    return <li key={key} className={`code-connect-mapping${stale ? ' code-connect-mapping-stale' : ''}`}
+                      data-testid="code-connect-mapping" data-stale={stale ? 'true' : undefined}>
                       <span className="code-connect-target-name">{mapping.componentName}</span>
                       <span className="code-connect-meta">
                         <span>{mapping.label}</span>
                         <span>{mappingTargetName(mapping)}</span>
                       </span>
+                      {stale && <span className="code-connect-stale" data-testid="code-connect-mapping-stale">{text.staleMapping}</span>}
                       <code className="code-connect-source">{mapping.source}</code>
                       {mapping.snippet && <details>
                         <summary>{text.viewSnippet}</summary>
                         <pre className="code-connect-snippet">{mapping.snippet}</pre>
                       </details>}
                       <div className="code-connect-actions">
-                        <button type="button" className="dialog-btn" data-testid="code-connect-edit"
+                        <button type="button" className="dialog-btn" data-testid="code-connect-edit" disabled={stale}
                           aria-label={`${text.edit} ${mapping.componentName} (${mapping.label})`}
                           onClick={() => editMapping(mapping)}>{text.edit}</button>
                         <button type="button" className="dialog-btn" data-testid="code-connect-remove"
@@ -454,7 +558,7 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
           </div>
         </div>
         <footer className="dialog-footer">
-          <span className="dialog-status-note">{text.badge}</span>
+          <span className="dialog-status-note">{badge}</span>
           <div className="dialog-footer-end">
             <button type="button" className="dialog-btn" onClick={close}>{text.closeButton}</button>
           </div>
@@ -474,17 +578,19 @@ export function DevCodeConnectEntry({ editor, document, selection, locale }: {
   const text = copyFor(locale)
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const version = useSyncExternalStore(subscribeCodeConnectStore, codeConnectStoreVersion, () => 0)
+  const { host, mappings } = useDocumentCodeConnect(document)
   const context = useMemo(() => codeConnectSelectionTarget(document, selection), [document, selection])
-  const count = useMemo(() => listCodeConnectMappings(document.id).length, [document.id, version])
+  const count = useMemo(() => mappings.filter(mapping => codeConnectMappingReferenceStatus(document, mapping).valid).length, [mappings, document])
   return <section aria-label="Code Connect" className="dev-code-connect" data-testid="dev-code-connect">
     <h3>{text.title}</h3>
     <p className="muted" style={{ fontSize: 11, margin: '4px 0' }}>
       {context ? text.selectedTarget(context.name, roleLabel(text, context.role)) : text.noSelectedTarget}
     </p>
-    <p className="muted" style={{ fontSize: 11, margin: '4px 0' }}>{text.entryCount(count)}</p>
+    <p className="muted" style={{ fontSize: 11, margin: '4px 0' }}>
+      {host ? text.persistentEntryCount(count) : text.entryCount(count)}
+    </p>
     <button ref={triggerRef} type="button" data-testid="dev-code-connect-open" onClick={() => setOpen(true)}>{text.openButton}</button>
-    <p className="muted" style={{ fontSize: 11, margin: '4px 0' }}>{text.entryHint}</p>
+    <p className="muted" style={{ fontSize: 11, margin: '4px 0' }}>{host ? text.persistentEntryHint : text.entryHint}</p>
     {open && <CodeConnectDialog editor={editor} initialNodeId={context?.nodeId} locale={locale} returnFocus={triggerRef.current} onClose={() => setOpen(false)} />}
   </section>
 }

@@ -71,7 +71,6 @@ import {
 import { Sidecar } from './sidecar.mjs'
 import { createWorkspaceSqliteCodec, SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES, STARTUP_MEMORY, assertDocumentSerialization, windowsDocumentChildEnvironment, useFileBackedSource } from './document-capacity.mjs'
-
 import { designCopyDefaultName, exportFileByteLimit } from './export-save.mjs'
 import { appendMissingExtension } from './save-filename.mjs'
 import { registerVideoEncode } from './ffmpeg-encode.mjs'
@@ -620,6 +619,7 @@ const workspaceRoots = new WorkspaceRoots({
 })
 const automationBridge = registerAutomationBridge({
   locale: () => interfaceLocale,
+  codeConnect: { storePath: () => path.join(app.getPath('userData'), 'code-connect-v1.json') },
   workspace: {
     getRoot: () => workspaceRoots.current,
     verifyRoot: root => workspaceRoots.verify(root),

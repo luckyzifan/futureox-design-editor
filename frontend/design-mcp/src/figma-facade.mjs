@@ -1,7 +1,7 @@
 import { isRecord } from './framing.mjs'
 import { buildLocalDesignContext, DESIGN_CONTEXT_NODE_LIMIT } from './figma-design-context.mjs'
 import { FIGMA_COMPATIBILITY_TOOLS, callCompatibilityTool, connectedSessionIdProblem, isCompatibilityTool } from './figma-weave-tools.mjs'
-import { FIGMA_DESKTOP_TOOL_SPECS, callFigmaDesktopTool, clearCodeConnectSession, codeConnectMappingsFor, isFigmaDesktopTool } from './figma-desktop-tools.mjs'
+import { FIGMA_DESKTOP_TOOL_SPECS, callFigmaDesktopTool, clearCodeConnectSession, codeConnectComponentIdentity, codeConnectLabelMatches, codeConnectMappingsFor, isFigmaDesktopTool } from './figma-desktop-tools.mjs'
 import { REMOTE_FIGMA_TOOL_NAMES, REMOTE_FIGMA_TOOLS, callRemoteFigmaTool } from './figma-remote-tools.mjs'
 import { TemporaryAssetStore, curlForAsset, startTemporaryAssetServer } from './figma-assets.mjs'
 import { LocalWeaveRuntime, inspectMediaBytes } from './figma-weave.mjs'
@@ -828,11 +828,21 @@ export class FigmaFacade {
       result.assets = assetRecords
     }
     if (args.disableCodeConnect !== true) {
-      const mappings = codeConnectMappingsFor(identity.documentId, [resolved.localId, resolved.figmaId], parsed.clientFrameworks, {
-        stores: this.codeConnectStores,
-        sessionKey: context?.localSessionId ?? this.localSessionId ?? '',
-        session: identity.session,
-      })
+      let mappings
+      if (this.methodNames.has('codeConnect.list')) {
+        const listed = await this.call('codeConnect.list', {}, context, identity)
+        if (!listed.ok) return failure('get_design_context', listed.error?.code || 'code_connect_unavailable', listed.error?.message || 'The local Code Connect store is unavailable.', identity)
+        const raw = listed.result
+        if (!isRecord(raw) || !Array.isArray(raw.mappings) || raw.mappings.length > 2000)
+          return failure('get_design_context', 'invalid_backend', 'The local Code Connect host returned an invalid mapping list.', identity)
+        mappings = await this.hostCodeConnectMappingsForContext(raw.mappings, resolved, context, identity, parsed.clientFrameworks)
+      } else {
+        mappings = codeConnectMappingsFor(identity.documentId, [resolved.localId, resolved.figmaId], parsed.clientFrameworks, {
+          stores: this.codeConnectStores,
+          sessionKey: context?.localSessionId ?? this.localSessionId ?? '',
+          session: identity.session,
+        })
+      }
       if (mappings.length && typeof result.code === 'string') {
         const block = mappings.map(mapping => `/* Code Connect ${mapping.label}: ${mapping.componentName} (${mapping.source}) */\n${mapping.snippet}`).join('\n')
         result.code = `${result.code}\n${block}`
@@ -857,6 +867,60 @@ export class FigmaFacade {
       else result.screenshotError = shot.error
     }
     return done('get_design_context', identity, result)
+  }
+
+  async hostCodeConnectMappingsForContext(mappingList, resolved, context, identity, frameworks) {
+    if (!this.methodNames.has('node.get')) return []
+    const targetRead = await this.call('node.get', { id: resolved.localId }, context, identity)
+    if (!targetRead.ok) return []
+    const targetPayload = isRecord(targetRead.result?.node) ? targetRead.result.node : isRecord(targetRead.result) ? targetRead.result : null
+    const targetNode = isRecord(targetPayload) && typeof targetPayload.id === 'string' && targetPayload.id.length > 0 ? targetPayload : null
+    if (!targetNode) return []
+    const liveIdentity = codeConnectComponentIdentity(targetNode)
+    if (!liveIdentity) return []
+    const cache = new Map([[resolved.localId, targetNode]])
+    const readNodeFor = async id => {
+      if (cache.has(id)) return cache.get(id)
+      const read = await this.call('node.get', { id }, context, identity)
+      const payload = read.ok ? (isRecord(read.result?.node) ? read.result.node : isRecord(read.result) ? read.result : null) : null
+      const node = isRecord(payload) && typeof payload.id === 'string' && payload.id.length > 0 ? payload : null
+      cache.set(id, node)
+      return node
+    }
+    const order = []
+    for (const id of [resolved.localId, resolved.figmaId, liveIdentity.componentId]) {
+      if (typeof id === 'string' && id && !order.includes(id)) order.push(id)
+    }
+    const seenLabels = new Set()
+    const found = []
+    for (const candidateId of order) {
+      for (const mapping of mappingList) {
+        if (!isRecord(mapping) || typeof mapping.nodeId !== 'string' || typeof mapping.label !== 'string') continue
+        if (mapping.nodeId !== candidateId || seenLabels.has(mapping.label)) continue
+        if (mapping.componentId !== liveIdentity.componentId) continue
+        if (!codeConnectLabelMatches(frameworks, mapping.label)) continue
+        if (typeof mapping.componentName !== 'string' || typeof mapping.source !== 'string') continue
+        if (liveIdentity.role === 'instance') {
+          const componentNode = await readNodeFor(liveIdentity.componentId)
+          if (!componentNode) continue
+          const componentIdentity = codeConnectComponentIdentity(componentNode)
+          if (!componentIdentity || componentIdentity.role !== 'component' || componentIdentity.componentId !== liveIdentity.componentId) continue
+        }
+        if (candidateId !== resolved.localId) {
+          const mainNode = await readNodeFor(mapping.nodeId)
+          if (!mainNode) continue
+          const mainIdentity = codeConnectComponentIdentity(mainNode)
+          if (!mainIdentity || mainIdentity.componentId !== mapping.componentId) continue
+        }
+        seenLabels.add(mapping.label)
+        found.push({
+          nodeId: mapping.nodeId, componentId: mapping.componentId, label: mapping.label,
+          componentName: mapping.componentName, source: mapping.source,
+          snippet: typeof mapping.snippet === 'string' ? mapping.snippet : '',
+        })
+      }
+    }
+    return found
   }
 
   async resolvePreviewPage(resolved, context, identity) {
