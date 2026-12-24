@@ -98,28 +98,51 @@ export function formatDevCssLength(px: number, unit: DevUnit, rootFontSize = 16)
 }
 
 function createUnitPreference<T extends string>(storageKey: string, fallback: T, valid: (v: unknown) => v is T) {
-  let current: T = fallback
-  try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(storageKey) : null
-    if (valid(raw)) current = raw
-  } catch { /* Storage unavailable */ }
+  const readStored = (): T => {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(storageKey) : null
+      return valid(raw) ? raw : fallback
+    } catch { return fallback }
+  }
+  let current = readStored()
   const listeners = new Set<() => void>()
+  let eventWindow: Window | undefined
   const emit = () => { for (const listener of listeners) listener() }
+  const external = (event: StorageEvent) => {
+    if (event.key !== storageKey && event.key !== null) return
+    if (event.storageArea) {
+      try { if (event.storageArea !== localStorage) return } catch { return }
+    }
+    const next = readStored()
+    if (next === current) return
+    current = next
+    emit()
+  }
   return {
     getSnapshot: () => current,
     subscribe: (listener: () => void) => {
       listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      if (listeners.size === 1 && typeof window !== 'undefined') {
+        eventWindow = window
+        eventWindow.addEventListener('storage', external)
+      }
+      return () => {
+        listeners.delete(listener)
+        if (!listeners.size) {
+          eventWindow?.removeEventListener('storage', external)
+          eventWindow = undefined
+        }
+      }
     },
     set: (next: T) => {
       if (!valid(next) || next === current) return
       current = next
-      try { if (typeof localStorage !== 'undefined') localStorage.setItem(storageKey, next) } catch { /* ignore */ }
+      try { if (typeof localStorage !== 'undefined') localStorage.setItem(storageKey, next) } catch { emit(); return }
       emit()
     },
     reset: () => {
       current = fallback
-      try { if (typeof localStorage !== 'undefined') localStorage.removeItem(storageKey) } catch { /* ignore */ }
+      try { if (typeof localStorage !== 'undefined') localStorage.removeItem(storageKey) } catch { emit(); return }
       emit()
     },
   }

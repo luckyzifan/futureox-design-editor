@@ -152,6 +152,17 @@ export function useAdaptivePanels(macDesktop = false) {
       restoreRootAttribute(document.documentElement, 'lang', previous)
     })
   }, [preferences.locale])
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined') return
+    const root = document.documentElement
+    acquireRootEffect('enhanced-contrast', () => root.getAttribute('data-enhanced-contrast'))
+    if (preferences.figmaEnhancedContrast) root.setAttribute('data-enhanced-contrast', 'true')
+    else root.removeAttribute('data-enhanced-contrast')
+    return () => releaseRootEffect<string | null>('enhanced-contrast', previous => {
+      if (typeof document === 'undefined') return
+      restoreRootAttribute(document.documentElement, 'data-enhanced-contrast', previous)
+    })
+  }, [preferences.figmaEnhancedContrast])
   // Compact screens start with panels closed; opening one never hides the other's pending fields.
   const mode = preferences.uiMode
   const [compact, setCompact] = useState({ figma: { left: false, right: false }, sketch: { left: false, right: false } })

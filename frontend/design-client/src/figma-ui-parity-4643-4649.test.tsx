@@ -109,11 +109,11 @@ afterEach(async () => {
 describe('#4643 Figma canvas & block operations', () => {
   test('Keep Tool Selected defaults OFF in Figma, honors opt-in preference, and never leaks into Sketch', async () => {
     expect(interfacePreference.getSnapshot().figmaKeepToolSelected).toBe(false)
-    for (const tool of ['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section'] as const) {
+    for (const tool of ['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section', 'text', 'slice', 'pen'] as const) {
       expect(creationToolStaysArmed(tool, 'figma')).toBe(false)
     }
     interfacePreference.set({ uiMode: 'figma', figmaKeepToolSelected: true })
-    for (const tool of ['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section'] as const) {
+    for (const tool of ['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section', 'text', 'slice', 'pen'] as const) {
       expect(creationToolStaysArmed(tool, 'figma')).toBe(true)
       // Sketch non-conflict negative control: Sketch always disarms single-use shape/frame tools.
       expect(creationToolStaysArmed(tool, 'sketch')).toBe(false)

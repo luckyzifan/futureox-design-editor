@@ -5,6 +5,7 @@ import { dispatchEditorCommand, editorCommands } from './editor-commands'
 import { canvasActions, CanvasAction, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { worldMatrix } from './geometry'
 import { createKeyboardNudgeGesture } from './keyboard-nudge-gesture'
+import { interfacePreference } from './interface-preference'
 const editors: Editor[] = []
 afterEach(() => { for (const editor of editors.splice(0)) editor.dispose(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 function fresh() {
@@ -97,6 +98,19 @@ describe('actual fresh-canvas action routes', () => {
     editor.newDocument()
     expect(Object.keys(editor.state.doc.nodes)).toHaveLength(0)
     expect(finals(editor, CanvasAction.newDocument).at(-1)).toMatchObject({ actionOutcome: ActionOutcome.observed, actionSession: editor.sessionGeneration })
+  })
+  it('#6134 newDocument applies the Sketch new-document color profile and leaves Figma unmanaged', () => {
+    const editor = fresh()
+    try {
+      interfacePreference.set({ uiMode: 'sketch', sketchNewDocumentColorProfile: 'display-p3' })
+      editor.newDocument()
+      expect(editor.state.doc.colorManagement).toMatchObject({ documentSpace: 'display-p3', compositingSpace: 'display-p3' })
+      interfacePreference.set({ uiMode: 'figma' })
+      editor.newDocument()
+      expect(editor.state.doc.colorManagement).toBeUndefined()
+    } finally {
+      interfacePreference.reset()
+    }
   })
   it('aggregates a held keyboard nudge into one action and one undo', () => {
     const editor = fresh(); const id = editor.add('rectangle', { x: 0, y: 0, width: 10, height: 10 })

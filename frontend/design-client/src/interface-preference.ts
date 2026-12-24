@@ -384,3 +384,7 @@ export const interfacePreference = createInterfacePreference(
 export function useInterfacePreferences() { return useSyncExternalStore(interfacePreference.subscribe, interfacePreference.getSnapshot, () => DEFAULT_INTERFACE_PREFERENCES) }
 export { interfaceText } from './interface-messages'
 export function useInterfaceText() { return interfaceText[useInterfacePreferences().locale] }
+export function currentNewDocumentColorProfile(): SketchNewDocumentColorProfile | undefined {
+  const preferences = interfacePreference.getSnapshot()
+  return preferences.uiMode === 'sketch' ? preferences.sketchNewDocumentColorProfile : undefined
+}

@@ -1,5 +1,5 @@
 import type { Editor } from './engine'
-import type { InterfaceLocale } from './interface-preference'
+import { currentNewDocumentColorProfile, type InterfaceLocale, type SketchNewDocumentColorProfile } from './interface-preference'
 import { blankForLocale, node, paint, stroke, uid, validateDocument, type DesignDocument, type DesignNode } from './model'
 import { documentFromHomeTemplate } from './home-templates'
 import { remapReferences } from './components'
@@ -113,11 +113,11 @@ function text(document: DesignDocument, parent: DesignNode, x: number, y: number
   return item
 }
 
-function uiKitDocument(locale: InterfaceLocale, variant: 'components' | 'forms') {
+function uiKitDocument(locale: InterfaceLocale, variant: 'components' | 'forms', colorProfile: SketchNewDocumentColorProfile | undefined = currentNewDocumentColorProfile()) {
   const title = isEnglish(locale)
     ? (variant === 'components' ? 'UI Kit - Core components' : 'UI Kit - Form controls')
     : (variant === 'components' ? 'UI 组件库 - 基础组件' : 'UI 组件库 - 表单控件')
-  const document = blankForLocale(locale, title)
+  const document = blankForLocale(locale, title, colorProfile)
   const frame = addNode(document, node('frame', 0, 0, 880, 560))
   frame.name = title
   frame.fills = [paint('#f8fafc')]
@@ -172,9 +172,9 @@ function uiKitDocument(locale: InterfaceLocale, variant: 'components' | 'forms')
   return validateDocument(document)
 }
 
-function wireframeDocument(locale: InterfaceLocale, mobile: boolean) {
+function wireframeDocument(locale: InterfaceLocale, mobile: boolean, colorProfile: SketchNewDocumentColorProfile | undefined = currentNewDocumentColorProfile()) {
   const title = isEnglish(locale) ? (mobile ? 'Wireframe - Mobile' : 'Wireframe - Web') : (mobile ? '线框图 - 移动端' : '线框图 - 网页')
-  const document = blankForLocale(locale, title)
+  const document = blankForLocale(locale, title, colorProfile)
   const width = mobile ? 390 : 1440
   const height = mobile ? 844 : 900
   const frame = addNode(document, node('frame', 0, 0, width, height))
@@ -214,11 +214,11 @@ function wireframeDocument(locale: InterfaceLocale, mobile: boolean) {
   return validateDocument(document)
 }
 
-export function documentFromLibraryTemplate(id: string, locale: InterfaceLocale = 'zh-CN'): DesignDocument | undefined {
+export function documentFromLibraryTemplate(id: string, locale: InterfaceLocale = 'zh-CN', colorProfile: SketchNewDocumentColorProfile | undefined = currentNewDocumentColorProfile()): DesignDocument | undefined {
   if (id === 'figma-ui-kit-components' || id === 'figma-ui-kit-forms')
-    return uiKitDocument(locale, id === 'figma-ui-kit-forms' ? 'forms' : 'components')
-  if (id === 'figma-wireframe-mobile') return wireframeDocument(locale, true)
-  if (id === 'figma-wireframe-web') return wireframeDocument(locale, false)
+    return uiKitDocument(locale, id === 'figma-ui-kit-forms' ? 'forms' : 'components', colorProfile)
+  if (id === 'figma-wireframe-mobile') return wireframeDocument(locale, true, colorProfile)
+  if (id === 'figma-wireframe-web') return wireframeDocument(locale, false, colorProfile)
   return undefined
 }
 
@@ -293,16 +293,16 @@ export function documentFromCustomTemplate(id: string, locale: InterfaceLocale =
 }
 
 /** Resolve a home starter, ship template library entry or local custom template. */
-export function documentFromTemplate(id: string, locale: InterfaceLocale = 'zh-CN'): DesignDocument {
+export function documentFromTemplate(id: string, locale: InterfaceLocale = 'zh-CN', colorProfile: SketchNewDocumentColorProfile | undefined = currentNewDocumentColorProfile()): DesignDocument {
   if (id.startsWith('custom-')) {
     const custom = documentFromCustomTemplate(id, locale)
     if (custom) return custom
   }
   if (id.startsWith('figma-')) {
-    const library = documentFromLibraryTemplate(id, locale)
+    const library = documentFromLibraryTemplate(id, locale, colorProfile)
     if (library) return library
   }
-  return documentFromHomeTemplate(id, locale)
+  return documentFromHomeTemplate(id, locale, colorProfile)
 }
 
 export function figmaTemplateSummaries(locale: InterfaceLocale = 'zh-CN'): FigmaTemplateSummary[] {

@@ -90,9 +90,16 @@ const zhCN = {
   "sketchNewDocumentColorProfile": "新建文档默认色彩配置",
   "sketchNewDocumentColorProfileHelp": "指定 Sketch 模式下新建空白文档使用的默认色彩空间。",
   "savingMode": "当前保存方式",
-  "savingDesktop": "桌面端在修改停顿约 600 毫秒后安排本机恢复副本；支持本机文档库时，也会在完成编辑后保存到文档库。外部 .fd 文件请使用“保存”或“另存为”。",
-  "savingWeb": "浏览器端在修改停顿约 350 毫秒后安排保存到本机浏览器文档库。首次恢复完成后才会开始自动保存；清除网站数据会影响本机文件，请定期导出 .fd 备份。",
+  "savingDesktop": "桌面端在修改停顿约 {interval}后安排本机恢复副本；支持本机文档库时，也会在完成编辑后保存到文档库。外部 .fd 文件请使用“保存”或“另存为”。",
+  "savingWeb": "浏览器端在修改停顿约 {interval}后安排保存到本机浏览器文档库。首次恢复完成后才会开始自动保存；清除网站数据会影响本机文件，请定期导出 .fd 备份。",
   "savingHelp": "可在上方调整自动保存间隔与恢复版本保留数量。待完成的输入、拖动、恢复失败或存储错误可能延后保存，请以工作区保存状态和错误提示为准。",
+  "savingCardTitle": "自动保存与恢复保留",
+  "savingIntervalLabel": "自动保存间隔（秒）",
+  "savingIntervalHelp": "最后一次编辑提交后延迟多久开始自动保存。",
+  "savingRetentionLabel": "保留的恢复快照数量",
+  "savingRetentionHelp": "恢复快照达到该数量后，需要先恢复或舍弃旧快照才能继续写入。",
+  "savingIntervalError": "请输入 1 至 60 的自动保存间隔（秒）。",
+  "savingRetentionError": "请输入 1 至 64 的恢复快照数量。",
   "preferencesDocuments": "偏好与文档",
   "preferencesScope": "本页偏好保存在当前应用配置中，不会同步到其他设备。",
   "preferencesDesktop": "独立打开的本地窗口使用各自配置，偏好不保证跨窗口共享或在新窗口中恢复。",
@@ -413,9 +420,16 @@ const en: Record<InterfaceMessageKey, string> = {
   "sketchNewDocumentColorProfile": "New document color profile",
   "sketchNewDocumentColorProfileHelp": "Default color profile applied when creating a new blank document in Sketch mode.",
   "savingMode": "Current saving behavior",
-  "savingDesktop": "The desktop app schedules a local recovery copy after about 600 ms without changes. When a local document library is supported, completed edits also save there. Use Save or Save as for external .fd files.",
-  "savingWeb": "The browser schedules a save to its local document library after about 350 ms without changes. Autosave starts after initial recovery. Clearing site data affects local files; export .fd backups regularly.",
+  "savingDesktop": "The desktop app schedules a local recovery copy after about {interval} without changes. When a local document library is supported, completed edits also save there. Use Save or Save as for external .fd files.",
+  "savingWeb": "The browser schedules a save to its local document library after about {interval} without changes. Autosave starts after initial recovery. Clearing site data affects local files; export .fd backups regularly.",
   "savingHelp": "Adjust the autosave interval and recovery snapshot retention above. Pending input, dragging, recovery failures or storage errors can delay saving. Check workspace save status and errors.",
+  "savingCardTitle": "Autosave and recovery retention",
+  "savingIntervalLabel": "Autosave interval (seconds)",
+  "savingIntervalHelp": "Delay after the last accepted edit before autosave starts.",
+  "savingRetentionLabel": "Recovery snapshots retained",
+  "savingRetentionHelp": "Older recovery snapshots remain available until this limit is reached.",
+  "savingIntervalError": "Enter an autosave interval from 1 to 60 seconds.",
+  "savingRetentionError": "Enter a recovery snapshot limit from 1 to 64.",
   "preferencesDocuments": "Preferences and documents",
   "preferencesScope": "These preferences are saved in the current app profile and do not sync to other devices. ",
   "preferencesDesktop": "Separately opened local windows use their own profiles; preferences are not guaranteed to be shared across or restored in new windows. ",
@@ -645,6 +659,13 @@ const en: Record<InterfaceMessageKey, string> = {
   "homeTemplateIcons": "Icon grid"
 }
 export const interfaceText = { 'zh-CN': zhCN, en } as const
+const savingIntervalUnits = { 'zh-CN': '毫秒', en: 'ms' } as const
+export function formatSavingInterval(ms: number, locale: 'zh-CN' | 'en') {
+  return `${ms} ${savingIntervalUnits[locale]}`
+}
+export function savingModeDescription(template: string, intervalMs: number, locale: 'zh-CN' | 'en') {
+  return template.replace('{interval}', formatSavingInterval(intervalMs, locale))
+}
 export function platformModifierText(source: string, platform: 'mac' | 'windows' | 'linux') {
   if (platform === 'mac') return source.replaceAll('Ctrl / ⌘', '⌘')
   return source

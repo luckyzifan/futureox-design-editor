@@ -16,6 +16,8 @@ import { bindEditorSettings, DEFAULT_CANVAS_SETTINGS, SETTINGS_PREFERENCE_KEY, s
 import { shortcutPreference, SHORTCUT_PROFILE_KEY } from './shortcut-preference'
 import { dispatchEditorShortcut } from './editor-shortcuts'
 import { wheelCamera } from './canvas-camera'
+import { savingPreference, SAVING_PREFERENCES_KEY } from './saving-preferences'
+import { devUnitPreference, rulerUnitPreference, useDevUnit, useRulerUnit } from './ruler-units'
 
 let root: Root, mount: HTMLDivElement, canvas: HTMLDivElement, trigger: HTMLButtonElement, dom: any, editor: Editor
 const cleanups: (() => void)[] = []
@@ -26,6 +28,7 @@ beforeEach(() => {
   ;(window as any).coreDesktop = { renderDiagnostics: true, renderDiagnosticsDetail: true }
   vi.spyOn(console, 'log').mockImplementation(() => {})
   localStorage.clear(); pageMemoryPreference.reset(); settingsPreference.reset(); shortcutPreference.set('figma-like')
+  savingPreference.reset(); rulerUnitPreference.reset(); devUnitPreference.reset()
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
   canvas = document.createElement('div'); canvas.tabIndex = 0; canvas.dataset.testid = 'canvas'; document.body.append(canvas)
   trigger = document.createElement('button'); trigger.textContent = 'Settings trigger'; document.body.append(trigger); trigger.focus()
@@ -178,7 +181,9 @@ test('cross-window storage updates real Editor/checkboxes without echo writes an
 test.each([false, true])('saving explanation, autosave interval and recovery retention controls match desktop=%s', async desktop => {
   await act(async () => root.render(<Harness desktop={desktop} />)); await tab('保存与范围')
   const panel = dialog().querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])')!
-  expect(panel.textContent).toContain(desktop ? '600 毫秒' : '350 毫秒')
+  expect(panel.textContent).toContain('3000 毫秒')
+  expect(panel.textContent).not.toContain('600 毫秒')
+  expect(panel.textContent).not.toContain('350 毫秒')
   expect(panel.textContent).toContain('可在上方调整自动保存间隔与恢复版本保留数量')
   expect(panel.textContent).toContain(desktop ? '独立打开的本地窗口使用各自配置' : '使用其他浏览器或清除网站数据后，需要重新设置')
   expect(panel.querySelector('[data-workspace-control]')).not.toBeNull()
@@ -186,6 +191,102 @@ test.each([false, true])('saving explanation, autosave interval and recovery ret
   const retention = panel.querySelector<HTMLInputElement>('[data-testid="recovery-retention-limit"]')!
   expect(autosave.value).toBe('3'); expect(autosave.min).toBe('1'); expect(autosave.max).toBe('60')
   expect(retention.value).toBe('16'); expect(retention.min).toBe('1'); expect(retention.max).toBe('64')
+})
+
+test('saving interval and recovery retention draft edits commit on blur/Enter without per-keystroke clamping', async () => {
+  await act(async () => root.render(<Harness desktop />)); await tab('保存与范围')
+  const panel = dialog().querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])')!
+  const autosave = panel.querySelector<HTMLInputElement>('[data-testid="autosave-interval-seconds"]')!
+  const retention = panel.querySelector<HTMLInputElement>('[data-testid="recovery-retention-limit"]')!
+  const setInput = async (input: HTMLInputElement, value: string) => {
+    await act(async () => {
+      input.focus()
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  const keyOn = async (input: HTMLInputElement, key: string) => {
+    await act(async () => {
+      input.focus()
+      input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    })
+  }
+  await setInput(autosave, '')
+  expect(autosave.value).toBe(''); expect(savingPreference.getSnapshot().autosaveIdleMs).toBe(3000)
+  expect(panel.textContent).toContain('3000 毫秒')
+  await setInput(autosave, '15')
+  expect(autosave.value).toBe('15'); expect(savingPreference.getSnapshot().autosaveIdleMs).toBe(3000)
+  await keyOn(autosave, 'Enter')
+  expect(savingPreference.getSnapshot().autosaveIdleMs).toBe(15000)
+  expect(panel.textContent).toContain('15000 毫秒')
+  expect(JSON.parse(localStorage.getItem(SAVING_PREFERENCES_KEY)!).autosaveIdleMs).toBe(15000)
+
+  await setInput(retention, '')
+  expect(retention.value).toBe(''); expect(savingPreference.getSnapshot().recoveryLimit).toBe(16)
+  await setInput(retention, '32')
+  expect(retention.value).toBe('32'); expect(savingPreference.getSnapshot().recoveryLimit).toBe(16)
+  await act(async () => retention.blur())
+  expect(savingPreference.getSnapshot().recoveryLimit).toBe(32)
+  expect(JSON.parse(localStorage.getItem(SAVING_PREFERENCES_KEY)!).recoveryLimit).toBe(32)
+
+  await setInput(autosave, '0')
+  await act(async () => autosave.blur())
+  expect(autosave.value).toBe('0'); expect(autosave.getAttribute('aria-invalid')).toBe('true')
+  expect(savingPreference.getSnapshot().autosaveIdleMs).toBe(15000)
+  expect(panel.querySelector('[role="alert"]')?.textContent).toContain('1 至 60')
+  await keyOn(autosave, 'Escape')
+  expect(autosave.value).toBe('15'); expect(autosave.getAttribute('aria-invalid')).not.toBe('true')
+})
+
+test('cross-window storage sync updates saving preferences and unit prefs without echo writes', async () => {
+  function UnitProbe() {
+    const ruler = useRulerUnit(), dev = useDevUnit()
+    return <div data-testid="unit-probe" data-ruler={ruler} data-dev={dev} />
+  }
+  await act(async () => root.render(<><Harness /><UnitProbe /></>)); await tab('保存与范围')
+  const panel = dialog().querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])')!
+  const autosave = panel.querySelector<HTMLInputElement>('[data-testid="autosave-interval-seconds"]')!
+  const retention = panel.querySelector<HTMLInputElement>('[data-testid="recovery-retention-limit"]')!
+  const write = vi.spyOn(dom.window.Storage.prototype, 'setItem')
+  await act(async () => {
+    localStorage.setItem(SAVING_PREFERENCES_KEY, JSON.stringify({ autosaveIdleMs: 12000, recoveryLimit: 32 }))
+    window.dispatchEvent(new StorageEvent('storage', { key: SAVING_PREFERENCES_KEY }))
+  })
+  expect(autosave.value).toBe('12'); expect(retention.value).toBe('32')
+  expect(panel.textContent).toContain('12000 毫秒')
+  expect(write).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    localStorage.setItem('futureox.design.ruler-unit', 'mm')
+    localStorage.setItem('futureox.design.dev-unit', 'rem')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'futureox.design.ruler-unit' }))
+    window.dispatchEvent(new StorageEvent('storage', { key: 'futureox.design.dev-unit' }))
+  })
+  const probe = document.querySelector<HTMLElement>('[data-testid="unit-probe"]')!
+  expect(probe.dataset.ruler).toBe('mm'); expect(probe.dataset.dev).toBe('rem')
+  expect(write).toHaveBeenCalledTimes(3)
+  await act(async () => {
+    localStorage.removeItem(SAVING_PREFERENCES_KEY)
+    window.dispatchEvent(new StorageEvent('storage', { key: null }))
+  })
+  expect(autosave.value).toBe('3'); expect(retention.value).toBe('16')
+  expect(panel.textContent).toContain('3000 毫秒')
+  expect(write).toHaveBeenCalledTimes(3)
+})
+
+test('saving preference persistence failure is reported as session-only', async () => {
+  await act(async () => root.render(<Harness />)); await tab('保存与范围')
+  const panel = dialog().querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])')!
+  const autosave = panel.querySelector<HTMLInputElement>('[data-testid="autosave-interval-seconds"]')!
+  vi.spyOn(dom.window.Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota exceeded') })
+  await act(async () => {
+    autosave.focus()
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(autosave, '12')
+    autosave.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => autosave.blur())
+  expect(savingPreference.getSnapshot().autosaveIdleMs).toBe(12000)
+  expect(panel.textContent).toContain('12000 毫秒')
+  expect(dialog().querySelector('.settings-status')?.textContent).toContain('本次会话')
 })
 
 test('busy guard blocks every dismiss path and outside backdrop dismissal is clean after action finishes', async () => {

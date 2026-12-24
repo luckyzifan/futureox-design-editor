@@ -1,4 +1,5 @@
 import { blankForLocale, node, validateDocument, type DesignDocument } from './model'
+import { currentNewDocumentColorProfile, type SketchNewDocumentColorProfile } from './interface-preference'
 
 /** Blank starter frames at publicly documented device and icon sizes.
  * These are not copies of Sketch or Figma template artwork. */
@@ -16,13 +17,13 @@ export function homeTemplate(id: string) {
   return homeTemplates.find(template => template.id === id)
 }
 
-export function documentFromHomeTemplate(id: string, locale: 'zh-CN' | 'en' = 'zh-CN'): DesignDocument {
+export function documentFromHomeTemplate(id: string, locale: 'zh-CN' | 'en' = 'zh-CN', colorProfile: SketchNewDocumentColorProfile | undefined = currentNewDocumentColorProfile()): DesignDocument {
   const template = homeTemplate(id)
   if (!template) throw new Error(locale === 'en' ? 'Unknown starter template' : '未知的起步模板')
   const localizedName = locale === 'en' ? template.name : ({
     ios: 'iOS', macos: 'macOS', web: '网页', presentation: '演示文稿', 'icon-grid': '图标网格',
   } as Record<string, string>)[template.id] ?? template.name
-  const document = blankForLocale(locale, localizedName)
+  const document = blankForLocale(locale, localizedName, colorProfile)
   const page = document.pages[0]
   if (!page) throw new Error(locale === 'en' ? 'The starter template has no page' : '起步模板没有页面')
   if ('sizes' in template) {

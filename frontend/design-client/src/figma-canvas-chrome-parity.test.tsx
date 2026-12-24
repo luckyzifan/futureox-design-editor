@@ -1193,6 +1193,46 @@ for (const [kind, innerRadius] of [['polygon', false], ['star', true]] as const)
   })
 }
 
+test('#6134 Figma Keep Tool Selected keeps slice and text armed after creation; off restores Move', async () => {
+  interfacePreference.set({ uiMode: 'figma', figmaKeepToolSelected: false })
+  await render([])
+  const dragCreate = async (tool: 'slice' | 'text', x: number, y: number) => {
+    await act(async () => editor.set({ tool, selection: [] }))
+    await act(async () => pointer('pointerdown', x, y))
+    await act(async () => pointer('pointermove', x + 100, y + 60))
+    await act(async () => pointer('pointerup', x + 100, y + 60))
+    await flush()
+  }
+  await dragCreate('slice', 40, 40)
+  expect(editor.state.doc.nodes[editor.state.selection[0]]?.kind).toBe('slice')
+  expect(editor.state.tool).toBe('select')
+  interfacePreference.set({ figmaKeepToolSelected: true })
+  await dragCreate('slice', 180, 40)
+  expect(editor.state.doc.nodes[editor.state.selection[0]]?.kind).toBe('slice')
+  expect(editor.state.tool).toBe('slice')
+  await dragCreate('text', 40, 160)
+  expect(editor.state.doc.nodes[editor.state.selection[0]]?.kind).toBe('text')
+  expect(editor.state.tool).toBe('text')
+  interfacePreference.set({ figmaKeepToolSelected: false })
+})
+
+test('#6134 Figma Keep Tool Selected keeps pen armed after finishing a path', async () => {
+  interfacePreference.set({ uiMode: 'figma', figmaKeepToolSelected: true })
+  await render([])
+  const click = async (x: number, y: number) => {
+    await act(async () => pointer('pointerdown', x, y))
+    await act(async () => pointer('pointerup', x, y))
+  }
+  await act(async () => editor.set({ tool: 'pen', selection: [] }))
+  await click(100, 100); await click(220, 170)
+  expect(editor.state.doc.pages[0].children).toHaveLength(0)
+  await act(async () => key('Enter'))
+  await flush()
+  expect(editor.state.doc.pages[0].children).toHaveLength(1)
+  expect(editor.state.tool).toBe('pen')
+  interfacePreference.set({ figmaKeepToolSelected: false })
+})
+
 test('sketch selection draws eight circular handles and a sketch-colored size chip', async () => {
   interfacePreference.set({ uiMode: 'sketch' })
   const ellipse = node('ellipse', 40, 50, 120, 80)
