@@ -1,53 +1,66 @@
 import { describe, expect, test, vi } from 'vitest'
-import { boundedErrorSummary, createBoundedFailureReporter } from './bounded-error'
+import { boundedErrorCode, boundedErrorSummary, createBoundedFailureReporter } from './bounded-error'
 
 describe('bounded client error diagnostics', () => {
-  test('summaries stay single-line, strip control/bidi/path text and never split surrogates', () => {
-    const error = new Error('failed /Users/alice/private/project.fd\nstack\tat secret\u202e')
-    expect(boundedErrorSummary(error)).toBe('failed <path> stack at secret')
-    const long = boundedErrorSummary(new Error('x'.repeat(400)), 'fallback', 32)
-    expect(long.length).toBeLessThanOrEqual(32)
-    expect(long.endsWith('…')).toBe(true)
-    const summary = boundedErrorSummary(new Error('a\uD83D\uDE00'.repeat(20)), 'fallback', 12)
-    const last = summary.charCodeAt(summary.length - 2)
-    expect(last >= 0xd800 && last <= 0xdbff).toBe(false)
-    const throwing = {}
-    Object.defineProperty(throwing, 'message', { get() { throw new Error('hostile') } })
-    expect(boundedErrorSummary(throwing, 'fallback')).toBe('fallback')
-    expect(boundedErrorSummary('   ', 'fallback')).toBe('fallback')
+  test('summaries are content-free allowlisted error codes', () => {
+    const error = new Error('failed /Volumes/alice/private/project.fd token=secret\u202e')
+    expect(boundedErrorSummary(error)).toBe('OPERATION_FAILED')
+    expect(boundedErrorSummary({ code: 'TIMEOUT', message: '/Applications/Secret.app' })).toBe('TIMEOUT')
+    expect(boundedErrorSummary(error, 'FALLBACK_CODE')).toBe('OPERATION_FAILED')
+    expect(boundedErrorCode({ code: 'private-token', message: 'secret' })).toBe('OPERATION_FAILED')
+    const longCode = boundedErrorSummary(new Error('x'.repeat(400)), 'OPERATION_FAILED', 4)
+    expect(longCode).toBe('OPE…')
+    const hostile = {}
+    Object.defineProperty(hostile, 'code', { get() { throw new Error('hostile') } })
+    expect(boundedErrorSummary(hostile, 'fallback')).toBe('OPERATION_FAILED')
+    expect(boundedErrorSummary('   ', 'fallback')).toBe('OPERATION_FAILED')
   })
 
-  test('reporter emits one bounded line and records once per window with suppression count', () => {
+  test('reporter is silent by default and only emits content-free codes through an explicit sink', () => {
+    const quietRecord = vi.fn()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const errorWarn = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const quiet = createBoundedFailureReporter({ label: 'Quiet', record: quietRecord })
+      quiet(new Error('secret /Volumes/private/file.fd'))
+      expect(quietRecord).toHaveBeenCalledTimes(1)
+      expect(warn).not.toHaveBeenCalled()
+      expect(errorWarn).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+      errorWarn.mockRestore()
+    }
+
     let time = 10
     const record = vi.fn()
     const lines: string[] = []
     const report = createBoundedFailureReporter({ label: 'Local automation', record, sink: line => lines.push(line), now: () => time })
-    const first = new Error('first /home/bob/file.fd')
+    const first = new Error('first /Volumes/bob/file.fd token=secret')
     report(first)
     report(new Error('second\nline'))
     report(new Error('third'))
-    expect(lines).toEqual(['Local automation: first <path>'])
+    expect(lines).toEqual(['Local automation: OPERATION_FAILED'])
     expect(record).toHaveBeenCalledTimes(1)
     expect(record).toHaveBeenCalledWith(first)
     time = 5010
-    report(new Error('fourth'))
-    expect(lines).toEqual(['Local automation: first <path>', 'Local automation: fourth (+2)'])
+    report(Object.assign(new Error('fourth'), { code: 'TIMEOUT' }))
+    expect(lines).toEqual(['Local automation: OPERATION_FAILED', 'Local automation: TIMEOUT (+2)'])
     expect(record).toHaveBeenCalledTimes(2)
-    expect(lines.every(line => !/[\r\n]/.test(line))).toBe(true)
+    expect(lines.every(line => !/[\r\n]/.test(line) && !line.includes('secret') && !line.includes('/Volumes/'))).toBe(true)
     time = 1
-    report(new Error('clock reset'))
-    expect(lines.at(-1)).toBe('Local automation: clock reset')
+    report(Object.assign(new Error('clock reset'), { name: 'AbortError' }))
+    expect(lines.at(-1)).toBe('Local automation: ABORTED')
   })
 
   test('reporter includes only a valid local diagnostic request ID', () => {
     const requestId = 'diag-0123456789abcdef-7'
     const lines: string[] = []
     const report = createBoundedFailureReporter({ label: 'Worker', record: () => requestId, sink: line => lines.push(line) })
-    report(new Error('failure'))
-    expect(lines).toEqual([`Worker: failure [${requestId}]`])
+    report(new Error('/Users/alice/private.fd secret'))
+    expect(lines).toEqual([`Worker: OPERATION_FAILED [${requestId}]`])
     const uncorrelated = createBoundedFailureReporter({ label: 'Worker', record: () => '/Users/alice/private.fd', sink: line => lines.push(line) })
     uncorrelated(new Error('other'))
-    expect(lines.at(-1)).toBe('Worker: other')
+    expect(lines.at(-1)).toBe('Worker: OPERATION_FAILED')
   })
 
   test('reporter survives throwing sinks and records', () => {

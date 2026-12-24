@@ -101,7 +101,7 @@ import { PermissionCard } from './PermissionCard'
 import { ModelPickerPopover, placeFixedPopoverAboveAnchor, type PickerProvider } from './ModelPickerPopover'
 import { peekImageAssistantRequest, subscribeImageAssistant } from './image-assistant-session'
 import { assistantWindowHost } from '../assistant-window'
-import { assistantWindowMessages, assistantWindowPlan } from './assistant-window-projection'
+import { assistantWindowMessages, assistantWindowPlan, assistantWindowTransient } from './assistant-window-projection'
 import { ContextCompactionBar, DesignChangesPanel, TaskPlanCard } from './DesignChangesPanel'
 import { truncateLlmMessagesBeforeUser, truncateLlmMessagesThroughRow } from './conversation-history'
 import { ContextUsageRing } from './ContextUsageRing'
@@ -1173,6 +1173,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         })
       } else {
         llmMessages.current = compacted.messages
+        if (hasExternalMcpTaint(compacted.messages)) sessionTaintedRef.current = true
         setRows(current => [
           ...current,
           { id: `cmp-${crypto.randomUUID()}`, role: 'compaction', text: '上下文已压缩', compaction: compacted.info },
@@ -1230,6 +1231,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     writeResolverRef.current = null
     setLocalWritePrompt(null)
     resolver?.(allowed)
+  }, [])
+
+  const handlePermissionDecision = useCallback((decision: 'allow' | 'allow-session' | 'deny') => {
+    const resolver = permResolverRef.current
+    permResolverRef.current = null
+    setPendingPermission(null)
+    resolver?.(decision)
   }, [])
 
   const send = useCallback(async (
@@ -1311,7 +1319,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     if (editCut) {
       const cutMessages = sanitizeLlmMessages(editCut.llmMessages)
       llmMessages.current = cutMessages
-      sessionTaintedRef.current = hasExternalMcpTaint(cutMessages)
+      sessionTaintedRef.current = sessionTaintedRef.current || hasExternalMcpTaint(cutMessages)
       setEditingDraft(null)
     }
     pageDrafts.current.delete(pageId)
@@ -1643,6 +1651,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     plan: assistantWindowPlan(taskPlan),
     changeCount: designChanges.length,
     ...publishUndo(),
+    ...assistantWindowTransient({ error, permission: pendingPermission, write: localWritePrompt }),
   })
   useEffect(() => {
     const host = assistantWindowHost()
@@ -1659,15 +1668,18 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         editor.undo()
       }
       else if (event.kind === 'plan-dismiss') setTaskPlan(null)
+      else if (event.kind === 'stop') stopGeneration()
+      else if (event.kind === 'permission-decision') handlePermissionDecision(event.decision)
+      else if (event.kind === 'write-decision') decideLocalWrite(event.allow)
       else if (event.kind === 'closed') { publishedUndo.current = null; setPoppedOut(false) }
     })
-  }, [editor])
+  }, [editor, stopGeneration, handlePermissionDecision, decideLocalWrite])
   useEffect(() => {
     const host = assistantWindowHost()
     if (!host || !poppedOut) return
     const timer = setTimeout(() => { void host.update(assistantSnapshot()).catch(() => {}) }, 120)
     return () => clearTimeout(timer)
-  }, [poppedOut, rows, input, busy, locale, page?.name, editor, editor.sessionGeneration, editor.state.selection.length, snapshot.version, taskPlan, designChanges, sketchAppearance])
+  }, [poppedOut, rows, input, busy, locale, page?.name, editor, editor.sessionGeneration, editor.state.selection.length, snapshot.version, taskPlan, designChanges, sketchAppearance, error, pendingPermission, localWritePrompt])
 
   const popOutAssistant = async () => {
     const host = assistantWindowHost()
@@ -1873,7 +1885,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const keptRows = rows.slice(0, userIdx)
     const cutMessages = sanitizeLlmMessages(truncateLlmMessagesBeforeUser(rows, userIdx, llmMessages.current))
     llmMessages.current = cutMessages
-    sessionTaintedRef.current = hasExternalMcpTaint(cutMessages)
+    sessionTaintedRef.current = sessionTaintedRef.current || hasExternalMcpTaint(cutMessages)
     setRows(keptRows)
     void send(promptText)
   }
@@ -1882,7 +1894,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     if (busy) return
     const slicedRows = rows.slice(0, rowIndex + 1)
     const forkedMessages = sanitizeLlmMessages(truncateLlmMessagesThroughRow(rows, rowIndex, llmMessages.current))
-    const forkedTainted = hasExternalMcpTaint(forkedMessages)
+    const forkedTainted = sessionTaintedRef.current || hasExternalMcpTaint(forkedMessages)
     const forkedId = `fork-${crypto.randomUUID()}`
     const firstUser = slicedRows.find(r => r.role === 'user')?.text || '设计分支'
     const forked: SavedSession = {
@@ -1988,13 +2000,6 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       setSwitching(false)
     }
   }
-
-  const handlePermissionDecision = useCallback((decision: 'allow' | 'allow-session' | 'deny') => {
-    const resolver = permResolverRef.current
-    permResolverRef.current = null
-    setPendingPermission(null)
-    resolver?.(decision)
-  }, [])
 
   const targetLine = !page
     ? tr('指定页面已不存在')
@@ -2130,7 +2135,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               type="button"
               className="design-agent-unpin nomi-pill-btn"
               data-agent-unpin
-              title="取消页面固定，回到跟随当前页"
+              title={tr('取消页面固定，回到跟随当前页')}
               onClick={() => setPinned(null)}
             >
               {locale === 'en' ? 'Follow current page' : '跟随当前页'}

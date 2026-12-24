@@ -95,7 +95,11 @@ test('Figma document tabs rename, reorder by drag, switch with Ctrl+Tab and ⌘1
   await act(async () => { root.render(<WorkspaceTabs session={session()} activeId={editor.state.doc.id} editor={editor} />) })
   await act(async () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', ctrlKey: true, bubbles: true, cancelable: true }))
+  })
+  await act(async () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', code: 'Digit2', metaKey: true, bubbles: true, cancelable: true }))
+  })
+  await act(async () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', code: 'Digit1', metaKey: true, bubbles: true, cancelable: true }))
   })
   expect(calls).toEqual([`switch:beta-document`, 'switch:beta-document', `switch:${editor.state.doc.id}`])

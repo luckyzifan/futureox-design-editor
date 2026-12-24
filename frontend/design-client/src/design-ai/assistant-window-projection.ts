@@ -3,8 +3,14 @@
  * snapshot (#3069). Keeping this pure makes the IPC payload testable without a
  * second BrowserWindow and keeps the window a mirror, not a second owner.
  */
-import type { AssistantWindowMessage, AssistantWindowPlan, AssistantWindowTool } from '../assistant-window-contract'
-import type { AgentToolRecord } from './agent-loop'
+import type {
+  AssistantWindowMessage,
+  AssistantWindowPermission,
+  AssistantWindowPlan,
+  AssistantWindowTool,
+  AssistantWindowWriteConfirmation,
+} from '../assistant-window-contract'
+import type { AgentToolRecord, PermissionPrompt } from './agent-loop'
 import type { TaskPlanState } from './mcp-tool-bridge'
 
 const safeId = (value: string, fallback: string) => value.replace(/[^\w:-]/g, '-').slice(0, 128) || fallback
@@ -16,6 +22,10 @@ const MAX_MESSAGE_BYTES = 180_000
 const MAX_REASONING_BYTES = 20_000
 const MAX_TOOL_OUTPUT_BYTES = 4_000
 const MAX_TOOL_ERROR_BYTES = 1_000
+const MAX_ERROR_BYTES = 2_000
+const MAX_PERMISSION_SUMMARY_BYTES = 600
+const MAX_WRITE_LINES = 20
+const MAX_WRITE_LINE_BYTES = 500
 
 function clipUtf8(value: string, maxBytes: number): string {
   // Every UTF-16 code unit encodes to at most three UTF-8 bytes, so this fast
@@ -45,7 +55,53 @@ export function assistantWindowTool(tool: AgentToolRecord): AssistantWindowTool 
     ...(tool.mutated ? { mutated: true } : {}),
     ...(tool.output ? { output: clipUtf8(tool.output, MAX_TOOL_OUTPUT_BYTES) } : {}),
     ...(tool.error ? { error: clipUtf8(tool.error, MAX_TOOL_ERROR_BYTES) } : {}),
-    ...(tool.affectedNodeIds?.length ? { affectedNodeIds: tool.affectedNodeIds.slice(0, 32) } : {}),
+    ...(tool.affectedNodeIds?.length
+      ? { affectedNodeIds: tool.affectedNodeIds.slice(0, 32).map(id => safeId(typeof id === 'string' ? id : '', 'node')) }
+      : {}),
+  }
+}
+
+function permissionSummary(argumentsValue: Record<string, unknown> | undefined): string | undefined {
+  try {
+    const text = JSON.stringify(argumentsValue || {}, null, 2)
+    return text && text !== '{}' ? clipUtf8(text, MAX_PERMISSION_SUMMARY_BYTES) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Mirror transient parent UI state (errors, permission prompts, write confirmations) with hard bounds. */
+export function assistantWindowTransient(input: {
+  error?: string
+  permission?: PermissionPrompt | null
+  write?: { summary: string[]; pageName: string } | null
+}): { error?: string; permission?: AssistantWindowPermission; writeConfirmation?: AssistantWindowWriteConfirmation } {
+  let permission: AssistantWindowPermission | undefined
+  if (input.permission) {
+    const prompt = input.permission
+    const summary = permissionSummary(prompt.arguments)
+    permission = {
+      id: safeId(typeof prompt.id === 'string' ? prompt.id : '', 'permission'),
+      toolName: String(prompt.toolName || 'tool').slice(0, 120),
+      server: String(prompt.server || '').slice(0, 80),
+      reason: String(prompt.reason || '').slice(0, 300),
+      expiresAt: Number.isFinite(prompt.expiresAt) ? prompt.expiresAt : 0,
+      ...(prompt.allowSession !== undefined ? { allowSession: prompt.allowSession === true } : {}),
+      ...(summary ? { summary } : {}),
+    }
+  }
+  let writeConfirmation: AssistantWindowWriteConfirmation | undefined
+  if (input.write) {
+    writeConfirmation = {
+      pageName: String(input.write.pageName || '').slice(0, 200),
+      summary: (Array.isArray(input.write.summary) ? input.write.summary : []).slice(0, MAX_WRITE_LINES)
+        .map(line => clipUtf8(String(line ?? ''), MAX_WRITE_LINE_BYTES)),
+    }
+  }
+  return {
+    ...(input.error ? { error: clipUtf8(String(input.error), MAX_ERROR_BYTES) } : {}),
+    ...(permission ? { permission } : {}),
+    ...(writeConfirmation ? { writeConfirmation } : {}),
   }
 }
 

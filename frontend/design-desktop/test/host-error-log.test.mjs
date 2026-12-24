@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
   createHostErrorReporter, configureHostErrorLog, hostErrorLogEnabled, HOST_ERROR_LOG_ENV, HOST_ERROR_LOG_FILENAME,
-  HOST_ERROR_LOG_MAX_ENTRIES, HOST_ERROR_LOG_MAX_BYTES,
+  HOST_ERROR_LOG_MAX_ENTRIES, HOST_ERROR_LOG_MAX_BYTES, parseHostErrorLog, readHostErrorLogSnapshot, writeHostErrorLogExport,
 } from '../src/host-error-log.mjs'
 
 async function fixture(t) {
@@ -216,6 +216,37 @@ test('plugin storage purge failures are reported with fixed warning vocabulary a
   ] })
 })
 
+
+test('host error log snapshot is bounded, content-free and export refuses symlink targets (#6135)', async t => {
+  const f = await fixture(t)
+  assert.deepEqual(readHostErrorLogSnapshot(f.directory, 1000), { schema: 1, dropped: 0, entries: [] })
+  createHostErrorReporter({ ...f, enabled: true, now: () => 100 })('window-state-save')
+  assert.deepEqual(readHostErrorLogSnapshot(f.directory, 1000), {
+    schema: 1, dropped: 0,
+    entries: [{ time: 100, severity: 'warning', operation: 'window-state-save', suppressed: 0 }],
+  })
+  const parsed = parseHostErrorLog(JSON.stringify({
+    schema: 1, dropped: 2,
+    entries: [
+      { time: 100, severity: 'error', operation: 'window-open', suppressed: 3, message: 'secret', path: '/private' },
+      { operation: 'unknown-operation' },
+      { operation: '__proto__' },
+    ],
+  }), 1000)
+  assert.deepEqual(parsed.entries, [{ time: 100, severity: 'error', operation: 'window-open', suppressed: 3 }])
+  assert.equal(JSON.stringify(parsed).includes('secret'), false)
+  assert.equal(JSON.stringify(parsed).includes('/private'), false)
+  const target = path.join(f.root, 'host-errors.json')
+  const exported = await writeHostErrorLogExport(target, JSON.stringify(parsed), 2000)
+  assert.equal(exported.exportedAt, 2000)
+  assert.deepEqual(JSON.parse(await readFile(target, 'utf8')).entries, parsed.entries)
+  if (process.platform !== 'win32') assert.equal((await stat(target)).mode & 0o777, 0o600)
+  const victim = path.join(f.root, 'victim-host.json'); await writeFile(victim, 'keep')
+  const link = path.join(f.root, 'link-host.json'); await symlink(victim, link)
+  await assert.rejects(writeHostErrorLogExport(link, JSON.stringify(parsed), 2000))
+  assert.equal(await readFile(victim, 'utf8'), 'keep')
+  assert.throws(() => parseHostErrorLog('{"schema":1,"entries":[],"dropped":0,"secret":"x"}'.replace('"entries":[]', `"entries":[${Array(129).fill('{}').join(',')}]`)))
+})
 
 test('pre-existing non-owner-only directory is tightened and transient write failures recover (#5436)', { skip: process.platform === 'win32' }, async t => {
   const f = await fixture(t)

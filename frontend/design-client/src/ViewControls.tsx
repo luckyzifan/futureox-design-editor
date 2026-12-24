@@ -68,6 +68,8 @@ const ViewZoomNumberField = memo(function ViewZoomNumberField({
       value={liveZoom * 100}
       min={MIN_CANVAS_ZOOM * 100}
       max={MAX_CANVAS_ZOOM * 100}
+      clampMaximum
+      rejectInvalidOnSubmit
       onChange={(v) => onZoom(v / 100)}
       onSubmit={() => {
         // Enter applies the zoom, dismisses the dropdown and hands the

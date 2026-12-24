@@ -777,7 +777,7 @@ test('Sketch residual chords reach pages, matching, pixel grid, outlines and com
   expect(resolveShortcut(key('p', { code: 'KeyP', ctrlKey: true }), mac)?.command).toBe('toggle-pixel-preview')
   expect(resolveShortcut(key('\u0010', { code: 'KeyP', ctrlKey: true }), mac)?.command).toBe('toggle-pixel-preview')
   expect(resolveShortcut(key('p', { code: 'KeyP', metaKey: true }), mac)?.command).not.toBe('toggle-pixel-preview')
-  expect(resolveShortcut(key('c', { code: 'KeyC', ctrlKey: true, metaKey: true }), mac)).toBeNull()
+  expect(resolveShortcut(key('c', { code: 'KeyC', ctrlKey: true, metaKey: true }), mac)?.command).toBe('sketch-collapse-layers')
   // Sketch 2026.4: Convert to Outlines owns Alt+Cmd+O; Close Path has no chord.
   expect(resolveShortcut(key('o', { code: 'KeyO', metaKey: true, altKey: true }), mac)?.command).toBe('outline-stroke')
   expect(resolveShortcut(key('O', { code: 'KeyO', metaKey: true, shiftKey: true }), mac)?.command).toBeUndefined()

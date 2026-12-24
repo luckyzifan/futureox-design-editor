@@ -7,10 +7,17 @@ import type { CanvasCamera, CanvasSize } from './canvas-camera'
 import { canvasScrollAxis, scrollbarCamera } from './canvas-scrollbars'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
+function focusCanvas(element: HTMLElement) {
+  const canvas = element.closest('.editor-shell')?.querySelector<HTMLElement>('[data-testid="canvas"]')
+    ?? document.querySelector<HTMLElement>('[data-testid="canvas"]')
+  canvas?.focus({ preventScroll: true })
+}
+
 function CanvasScrollbarsImpl({ editor, entries, view, size, onPanGestureChange, contentBounds }: { editor: Editor; entries: readonly SceneEntry[]; view: CanvasCamera; size: CanvasSize; onPanGestureChange?: (active: boolean) => void;contentBounds?:import('./model').Bounds }) {
   const { tr } = useProfessionalDialogText()
   const bounds = useMemo(() => contentBounds??unionBounds(entries.filter(e => e.depth === 0).map(e => e.bounds)), [entries,contentBounds])
   const drag = useRef<{ action: UtilityAction; pointer: number; key: 'x' | 'y'; start: number; axis: ReturnType<typeof canvasScrollAxis>; view: CanvasCamera; session: number; page: string } | null>(null)
+  const container = useRef<HTMLDivElement>(null)
   const [held, setHeld] = useState(false)
   const callback = useRef(onPanGestureChange)
   callback.current = onPanGestureChange
@@ -20,6 +27,7 @@ function CanvasScrollbarsImpl({ editor, entries, view, size, onPanGestureChange,
     drag.current = null
     setHeld(false)
     callback.current?.(false)
+    if (container.current && typeof document !== 'undefined' && container.current.contains(document.activeElement)) focusCanvas(container.current)
   }, [editor, editor.sessionGeneration, editor.state.page])
   const axes = {
     x: canvasScrollAxis(bounds.x, bounds.width, view.x, view.zoom, size.width),
@@ -32,7 +40,7 @@ function CanvasScrollbarsImpl({ editor, entries, view, size, onPanGestureChange,
     const delta = (d.key === 'x' ? event.clientX : event.clientY) - d.start
     editor.setViewCoalesced({ ...d.view, [d.key]: scrollbarCamera(d.axis, d.axis.offset + delta, d.view.zoom) })
   }
-  return <div className="canvas-scrollbars" onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
+  return <div ref={container} className="canvas-scrollbars" onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
     {(['x', 'y'] as const).map(key => {
       const d = held ? drag.current : null
       const frozen = d?.key === key ? d.axis : undefined
@@ -54,12 +62,13 @@ function CanvasScrollbarsImpl({ editor, entries, view, size, onPanGestureChange,
           e.preventDefault(); e.currentTarget.focus({ preventScroll: true }); editor.hoverLayer(null, 'canvas')
           const camera = editor.flushPendingView()
           const axis = canvasScrollAxis(horizontal ? bounds.x : bounds.y, horizontal ? bounds.width : bounds.height, camera[key], camera.zoom, horizontal ? size.width : size.height)
-          if (!axis.scrollable) { action.block(ActionReason.notReady); return }
+          if (!axis.scrollable) { action.block(ActionReason.notReady); focusCanvas(e.currentTarget); return }
           if (!(e.target as Element).closest('.canvas-scrollbar-thumb')) {
             const r = e.currentTarget.getBoundingClientRect(), at = horizontal ? e.clientX - r.left : e.clientY - r.top
             const direction = at < axis.offset ? 1 : -1
             editor.set({ view: { ...camera, [key]: camera[key] + direction * (horizontal ? size.width : size.height) * .9 } })
             action.finish(editor.state.view[key] !== camera[key], { motionObserved: editor.state.view[key] !== camera[key] })
+            focusCanvas(e.currentTarget)
             return
           }
           drag.current = { action, pointer: e.pointerId, key, start: horizontal ? e.clientX : e.clientY, axis, view: camera, session: editor.sessionGeneration, page: editor.state.page }
@@ -73,13 +82,16 @@ function CanvasScrollbarsImpl({ editor, entries, view, size, onPanGestureChange,
           move(e); drag.current = null; editor.flushPendingView(); setHeld(false); callback.current?.(false)
           d.action.finish(editor.state.view[d.key] !== d.view[d.key], { motionObserved: editor.state.view[d.key] !== d.view[d.key] })
           if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+          focusCanvas(e.currentTarget)
         }}
         onPointerCancel={e => {
           if (drag.current?.pointer !== e.pointerId) return
           drag.current.action.cancel(); drag.current = null; editor.flushPendingView(); setHeld(false); callback.current?.(false)
+          focusCanvas(e.currentTarget)
         }} onLostPointerCapture={e => {
           if (drag.current?.pointer !== e.pointerId) return
           drag.current.action.cancel(ActionReason.lostCapture); drag.current = null; editor.flushPendingView(); setHeld(false); callback.current?.(false)
+          focusCanvas(e.currentTarget)
         }}
         onKeyDown={e => {
           if (editor.interactionActive) return

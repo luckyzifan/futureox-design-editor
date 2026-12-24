@@ -153,6 +153,44 @@ fn nearest(c: [Point; 4], p: Point) -> (f64, f64) {
     t = (lo + hi) / 2.;
     (t, (at(c, t) - p).length())
 }
+fn edge_in_cycle(network: &Network, skipped: usize) -> bool {
+    let Some(edge) = network.edges.get(skipped) else {
+        return false;
+    };
+    if edge.from == edge.to {
+        return true;
+    }
+    let mut adjacency: std::collections::HashMap<&str, Vec<&str>> =
+        std::collections::HashMap::new();
+    for (index, other) in network.edges.iter().enumerate() {
+        if index == skipped {
+            continue;
+        }
+        adjacency
+            .entry(other.from.as_str())
+            .or_default()
+            .push(other.to.as_str());
+        adjacency
+            .entry(other.to.as_str())
+            .or_default()
+            .push(other.from.as_str());
+    }
+    let mut stack = vec![edge.from.as_str()];
+    let mut seen = std::collections::HashSet::from([edge.from.as_str()]);
+    while let Some(current) = stack.pop() {
+        if current == edge.to.as_str() {
+            return true;
+        }
+        if let Some(neighbors) = adjacency.get(current) {
+            for &next in neighbors {
+                if seen.insert(next) {
+                    stack.push(next);
+                }
+            }
+        }
+    }
+    false
+}
 pub fn apply(mut r: Request) -> Result<ResultData, String> {
     if !r.point.finite()
         || !r.delta.finite()
@@ -194,6 +232,7 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
         return Err("Invalid curve parameter".into());
     }
     let e = r.network.edges[i].clone();
+    let mut suppress_open_fill = false;
     match r.action.as_str() {
         "nearest" => {}
         "bend" => {
@@ -334,6 +373,9 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
             {
                 return Err("Cut identity collision".into());
             }
+            if r.network.filled_faces.is_none() {
+                suppress_open_fill = edge_in_cycle(&r.network, i);
+            }
             r.network.vertices.extend([
                 Vertex {
                     id: v1.clone(),
@@ -362,17 +404,23 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
                 c2: curve.then_some(d),
             });
             if let Some(faces) = r.network.filled_faces.as_mut() {
-                for face in faces {
-                    if face.iter().any(|id| id == &e.id) && !face.iter().any(|id| id == &edge) {
-                        face.push(edge.clone());
-                    }
-                }
+                // The cut separates e.from from e.to and adds an independent tail
+                // edge from a distinct vertex, so every authored face that used
+                // the cut edge is now an open chain. Drop those faces instead of
+                // leaving broken references that paint a closing chord on drag.
+                faces.retain(|face| !face.iter().any(|id| id == &e.id));
             }
         }
         _ => return Err("Unknown vector tool action".into()),
     }
     if r.action != "nearest" {
-        r.network.paths()?;
+        let (fill, _) = r.network.paths()?;
+        if suppress_open_fill && fill.commands.is_empty() && r.network.filled_faces.is_none() {
+            // Cutting the last implicit cycle leaves no closed face at all.
+            // Keep that explicit so the renderer does not close the open
+            // chain with an implicit fill chord after an endpoint drag.
+            r.network.filled_faces = Some(Vec::new());
+        }
     }
     Ok(ResultData {
         network: r.network,
@@ -1200,6 +1248,135 @@ mod tests {
             };
             assert!((p - at(original, t)).length() < 1e-10)
         }
+    }
+    fn square_network(filled_faces: Option<Vec<Vec<String>>>) -> Network {
+        Network {
+            vertices: vec![
+                Vertex {
+                    id: "v0".into(),
+                    x: 0.,
+                    y: 0.,
+                },
+                Vertex {
+                    id: "v1".into(),
+                    x: 100.,
+                    y: 0.,
+                },
+                Vertex {
+                    id: "v2".into(),
+                    x: 100.,
+                    y: 100.,
+                },
+                Vertex {
+                    id: "v3".into(),
+                    x: 0.,
+                    y: 100.,
+                },
+            ],
+            edges: vec![
+                Edge {
+                    id: "e0".into(),
+                    from: "v0".into(),
+                    to: "v1".into(),
+                    c1: None,
+                    c2: None,
+                },
+                Edge {
+                    id: "e1".into(),
+                    from: "v1".into(),
+                    to: "v2".into(),
+                    c1: None,
+                    c2: None,
+                },
+                Edge {
+                    id: "e2".into(),
+                    from: "v2".into(),
+                    to: "v3".into(),
+                    c1: None,
+                    c2: None,
+                },
+                Edge {
+                    id: "e3".into(),
+                    from: "v3".into(),
+                    to: "v0".into(),
+                    c1: None,
+                    c2: None,
+                },
+            ],
+            filled_faces,
+            curve_modes: None,
+            fill_rule: "evenodd".into(),
+        }
+    }
+    #[test]
+    fn cut_drops_broken_filled_faces_and_leaves_no_closing_fill_chord() {
+        for explicit_faces in [true, false] {
+            let faces = explicit_faces
+                .then(|| vec![vec!["e0".into(), "e1".into(), "e2".into(), "e3".into()]]);
+            let mut r = request("cut");
+            r.network = square_network(faces);
+            r.edge = Some("e0".into());
+            r.point = Point::new(50., 0.);
+            r.parameter = Some(0.5);
+            r.nonce = "c1".into();
+            let out = apply(r).unwrap();
+            assert_eq!(out.network.filled_faces, Some(Vec::new()));
+            let dragged =
+                translate_vertices(out.network, &["c1:a".into()], Point::new(0., -30.)).unwrap();
+            assert!(dragged.paths().unwrap().0.commands.is_empty());
+            let mut node: crate::scene::Node = serde_json::from_value(serde_json::json!({
+                "id": "shape",
+                "kind": "vector",
+                "width": 100,
+                "height": 100,
+                "fills": [{"kind": "solid", "color": "#ff0000"}],
+            }))
+            .unwrap();
+            node.network = Some(std::sync::Arc::new(dragged));
+            let paths = crate::export::svg_paths(&node, &crate::font::Fonts::default()).unwrap();
+            assert!(
+                paths.fill.is_empty(),
+                "cut drag must not paint a closing fill chord: {}",
+                paths.fill
+            );
+        }
+    }
+    #[test]
+    fn cut_only_drops_filled_faces_that_reference_the_cut_edge() {
+        let mut network = square_network(Some(vec![vec![
+            "e0".into(),
+            "e1".into(),
+            "e2".into(),
+            "e3".into(),
+        ]]));
+        network.vertices.push(Vertex {
+            id: "v4".into(),
+            x: 200.,
+            y: 0.,
+        });
+        network.edges.push(Edge {
+            id: "e4".into(),
+            from: "v1".into(),
+            to: "v4".into(),
+            c1: None,
+            c2: None,
+        });
+        let mut r = request("cut");
+        r.network = network;
+        r.edge = Some("e4".into());
+        r.point = Point::new(150., 0.);
+        r.parameter = Some(0.5);
+        r.nonce = "d1".into();
+        let out = apply(r).unwrap();
+        assert_eq!(
+            out.network.filled_faces,
+            Some(vec![vec![
+                "e0".into(),
+                "e1".into(),
+                "e2".into(),
+                "e3".into(),
+            ]])
+        );
     }
     #[test]
     fn fill_region_splits_double_crossing_arch_including_chord_boundaries() {

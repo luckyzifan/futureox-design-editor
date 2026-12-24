@@ -1,7 +1,9 @@
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
-import { blank, node, effect, validateDocument, type GradientBlur } from './model'
+import { blank, node, effect, validateDocument, defaultLayoutGrid, type DesignNode, type GradientBlur } from './model'
 import { scaleSubtreePatches } from './selection-scale'
+import { defaultVectorBrush } from './vector-brush'
+import { insertInstance, stampKeys } from './components'
 const gradient:GradientBlur={start:[10,0],end:[10,40],startCount:.4,endCount:2,smooth:true}
 function fixture(){
  const doc=blank('Scale offsets and gradients');doc.schemaVersion=43
@@ -57,4 +59,37 @@ test('K clamps model limits and preserves signed offsets, ratios and Sketch ramp
  const fx=patches[active.id].effects![0];expect(fx.radius).toBe(1000);expect(fx.gradientBlur?.start).toEqual([1e7,-1e7]);expect(fx.gradientBlur?.end).toEqual([-1e7,1e7])
  expect(fx.gradientBlur?.sketch).toEqual(ramp.sketch)
  expect(patches[inactive.id].effects?.[0].inactiveGradientBlur?.baseRadius).toBe(1000)
+})
+test('#6138 K scales instance child pathOffset, textPath, vectorBrush and layout grids through overrides',()=>{
+ const line={fillRule:'nonzero' as const,vertices:[{id:'a',x:0,y:0},{id:'b',x:10,y:0}],edges:[{id:'e',from:'a',to:'b'}]}
+ const square={fillRule:'nonzero' as const,vertices:[{id:'a',x:0,y:0},{id:'b',x:10,y:0},{id:'c',x:10,y:10},{id:'d',x:0,y:10}],
+  edges:[{id:'ab',from:'a',to:'b'},{id:'bc',from:'b',to:'c'},{id:'cd',from:'c',to:'d'},{id:'da',from:'d',to:'a'}]}
+ const doc=blank('scale instance child placement fields');doc.schemaVersion=43
+ const main=node('frame',0,0,120,120);main.fills=[];main.component={variants:{},properties:{}}
+ main.layoutGrids=[{...defaultLayoutGrid(),gutter:8,margin:4}]
+ const offset=node('vector',0,0,20,20);offset.network=structuredClone(square);offset.pathOffset=4
+ const text=node('text',0,0,40,20);text.text='Hi';text.fontSize=12
+ text.textPath={network:structuredClone(line),offset:5,normal:3,reverse:false}
+ const brushed=node('vector',0,0,20,20);brushed.network=structuredClone(line)
+ brushed.vectorBrush=defaultVectorBrush(square);brushed.vectorBrush.width=16;brushed.vectorBrush.spacing=24;brushed.vectorBrush.scatter=2
+ const grid=node('frame',0,0,60,60);grid.fills=[]
+ grid.layoutGrid={...defaultLayoutGrid(),axis:'column',count:4,gutter:8,margin:4}
+ main.children=[offset.id,text.id,brushed.id,grid.id]
+ doc.nodes={[main.id]:main,[offset.id]:offset,[text.id]:text,[brushed.id]:brushed,[grid.id]:grid}
+ doc.pages[0].children=[main.id];stampKeys(doc,main.id)
+ const instanceId=insertInstance(doc,main.id,doc.pages[0].id,{x:200,y:0})
+ const patch=scaleSubtreePatches(doc,[instanceId],4,{x:200,y:0})[instanceId]
+ const overrides=patch.instance!.overrides
+ const key=(n:DesignNode)=>n.componentKey||n.id
+ expect(overrides[key(offset)].pathOffset).toBe(16)
+ const scaledPath=overrides[key(text)].textPath as NonNullable<DesignNode['textPath']>
+ expect(scaledPath.offset).toBe(20);expect(scaledPath.normal).toBe(12);expect(scaledPath.network.vertices[1]).toMatchObject({x:40,y:0})
+ const scaledBrush=overrides[key(brushed)].vectorBrush as NonNullable<DesignNode['vectorBrush']>
+ expect(scaledBrush.width).toBe(64);expect(scaledBrush.spacing).toBe(96);expect(scaledBrush.scatter).toBe(8)
+ expect(scaledBrush.source.vertices[1]).toMatchObject({x:40,y:0})
+ expect(overrides[key(grid)].layoutGrid).toMatchObject({gutter:32,margin:16,count:4})
+ const rootOverride=overrides.$root as {layoutGrids?:Array<Record<string,unknown>>}
+ expect(rootOverride.layoutGrids?.[0]).toMatchObject({gutter:32,margin:16,count:12})
+ const next=structuredClone(doc);Object.assign(next.nodes[instanceId],structuredClone(patch))
+ expect(validateDocument(JSON.parse(JSON.stringify(next)))).toEqual(next)
 })

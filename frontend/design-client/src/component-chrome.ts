@@ -196,7 +196,13 @@ export function componentPreviewShapes(doc: DesignDocument, rootId: string): Ass
     if (!node?.visible) return
     let matrix: Matrix
     try { matrix = multiply(inverseRoot, worldMatrix(doc, id)) } catch { return }
-    if (!matrix.every(Number.isFinite) || !(node.width > 0) || !(node.height > 0)) return
+    // Standard horizontal/vertical lines have one zero dimension but still
+    // carry a visible stroke; keep them in the preview. Other kinds need both
+    // dimensions to have a visible area.
+    const hasPreviewExtent = node.kind === 'line'
+      ? node.width >= 0 && node.height >= 0 && (node.width > 0 || node.height > 0)
+      : node.width > 0 && node.height > 0
+    if (!matrix.every(Number.isFinite) || !hasPreviewExtent) return
     const fill = previewFill(node)
     const stroke = previewStroke(node)
     if (node.kind === 'text') {

@@ -40,6 +40,22 @@ export type AssistantWindowPlan = {
   steps: AssistantWindowPlanStep[]
 }
 
+/** Bounded view of a pending tool permission prompt from the docked panel. */
+export type AssistantWindowPermission = {
+  id: string
+  toolName: string
+  server: string
+  reason: string
+  expiresAt: number
+  allowSession?: boolean
+  summary?: string
+}
+
+export type AssistantWindowWriteConfirmation = {
+  pageName: string
+  summary: string[]
+}
+
 export type AssistantWindowSnapshot = {
   locale: 'zh-CN' | 'en'
   title: string
@@ -60,6 +76,12 @@ export type AssistantWindowSnapshot = {
   canUndo?: boolean
   /** Single-use correlation with the exact canvas state displayed by the child. */
   undoToken?: string
+  /** Latest parent/provider error shown in the detached window. */
+  error?: string
+  /** Pending tool permission prompt; the detached window may resolve it. */
+  permission?: AssistantWindowPermission
+  /** Pending local-rules write confirmation; the detached window may resolve it. */
+  writeConfirmation?: AssistantWindowWriteConfirmation
 }
 
 export type AssistantWindowEvent =
@@ -69,6 +91,9 @@ export type AssistantWindowEvent =
   | { kind: 'plan-dismiss' }
   | { kind: 'close' }
   | { kind: 'closed' }
+  | { kind: 'stop' }
+  | { kind: 'permission-decision'; decision: 'allow' | 'allow-session' | 'deny' }
+  | { kind: 'write-decision'; allow: boolean }
 
 export type AssistantWindowHost = {
   open(snapshot: AssistantWindowSnapshot): Promise<{ status: 'ok' } | { status: 'cancelled' } | { status: 'error'; code: string; message: string }>

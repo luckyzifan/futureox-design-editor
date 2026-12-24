@@ -436,6 +436,16 @@ test('Sketch Control-T inserts a linked text style with the archived size and pa
   expect(editor!.canUndo).toBe(false)
 })
 
+test('Sketch Ctrl-T inserts a text style on Windows/Linux when no text layer is selected', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' })
+  applyInterfaceLayout('sketch')
+  await render()
+  const picker = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="置入文字样式"]')
+  await act(async () => canvas().focus())
+  await key('t', { code: 'KeyT', ctrlKey: true })
+  expect(picker()).not.toBeNull()
+})
+
 test('Space hides Sketch canvas guides and selection feedback until release without rewriting preferences', async () => {
   applyInterfaceLayout('sketch')
   await render()

@@ -210,17 +210,21 @@ test('assistant window subscription forwards undo and plan-dismiss events from t
   send({ kind: 'plan-dismiss' })
   send({ kind: 'prompt', text: 'hi' })
   send({ kind: 'draft', text: 'd' })
+  send({ kind: 'stop' })
+  send({ kind: 'permission-decision', decision: 'allow' })
+  send({ kind: 'write-decision', allow: true })
   send({ kind: 'closed' })
   send({ kind: 'unknown' })
   send(null)
   assert.deepEqual(received, [
     { kind: 'undo' }, { kind: 'plan-dismiss' }, { kind: 'prompt', text: 'hi' },
-    { kind: 'draft', text: 'd' }, { kind: 'closed' },
+    { kind: 'draft', text: 'd' }, { kind: 'stop' }, { kind: 'permission-decision', decision: 'allow' },
+    { kind: 'write-decision', allow: true }, { kind: 'closed' },
   ])
   unsubscribe()
   unsubscribe()
   send({ kind: 'undo' })
-  assert.equal(received.length, 5)
+  assert.equal(received.length, 8)
   assert.equal(events.listenerCount('design-desktop:assistant-event'), 0)
 })
 
@@ -1027,7 +1031,7 @@ test('local design settings expose fixed method lists and dispatch through their
     ['designSkills', 'design-skills', ['list', 'load', 'save', 'remove', 'toggle']],
     ['designKnowledge', 'design-knowledge', ['list', 'add', 'update', 'remove', 'search']],
     ['designMemory', 'design-memory', ['list', 'setEnabled', 'add', 'update', 'remove', 'clear', 'search']],
-    ['externalMcp', 'external-mcp', ['list', 'upsert', 'importJson', 'remove', 'setTrust', 'connect', 'disconnect', 'call']],
+    ['externalMcp', 'external-mcp', ['list', 'upsert', 'importJson', 'remove', 'setTrust', 'connect', 'disconnect', 'call', 'cancel']],
   ]
   for (const [name, route, methods] of services) {
     assert.equal(Object.isFrozen(api[name]), true)

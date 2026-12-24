@@ -182,6 +182,102 @@ function parseHexColor(input: string): [number, number, number, number] | null {
   return [r, g, b, a]
 }
 
+const CSS_COLOR_UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`
+const CSS_COLOR_FUNCTION = new RegExp(
+  `^color\\(\\s*(srgb|display-p3)\\s+(${CSS_COLOR_UNIT})\\s+(${CSS_COLOR_UNIT})\\s+(${CSS_COLOR_UNIT})(?:\\s*/\\s*(${CSS_COLOR_UNIT}))?\\s*\\)$`,
+  'i',
+)
+
+type ColorMatrix3 = [[number, number, number], [number, number, number], [number, number, number]]
+// CSS Color 4 matrices shared with the kernel's color management.
+const SRGB_TO_XYZ: ColorMatrix3 = [
+  [0.4123907992659595, 0.357584339383878, 0.1804807884018343],
+  [0.2126390058715104, 0.715168678767756, 0.0721923153607337],
+  [0.0193308187155919, 0.119194779794626, 0.9505321522496607],
+]
+const P3_TO_XYZ: ColorMatrix3 = [
+  [0.4865709486482162, 0.2656676931690931, 0.1982172852343625],
+  [0.2289745640697488, 0.6917385218365064, 0.079286914093745],
+  [0, 0.0451133818589026, 1.043944368900976],
+]
+
+function multiplyColorMatrix(matrix: ColorMatrix3, value: readonly [number, number, number]): [number, number, number] {
+  return matrix.map((row) => row[0] * value[0] + row[1] * value[1] + row[2] * value[2]) as [number, number, number]
+}
+
+function invertColorMatrix(matrix: ColorMatrix3): ColorMatrix3 {
+  const [[a, b, c], [d, e, f], [g, h, i]] = matrix
+  const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+  const cofactor: ColorMatrix3 = [
+    [e * i - f * h, c * h - b * i, b * f - c * e],
+    [f * g - d * i, a * i - c * g, c * d - a * f],
+    [d * h - e * g, b * g - a * h, a * e - b * d],
+  ]
+  return cofactor.map((row) => row.map((value) => value / det)) as ColorMatrix3
+}
+
+const XYZ_TO_SRGB = invertColorMatrix(SRGB_TO_XYZ)
+
+function signedChannel(value: number): number {
+  return value < 0 || Object.is(value, -0) ? -1 : 1
+}
+
+function decodeSrgbChannel(value: number): number {
+  const magnitude = Math.abs(value)
+  return signedChannel(value) * (magnitude <= 0.04045 ? magnitude / 12.92 : ((magnitude + 0.055) / 1.055) ** 2.4)
+}
+
+function encodeSrgbChannel(value: number): number {
+  const magnitude = Math.abs(value)
+  return signedChannel(value) * (magnitude <= 0.0031308 ? 12.92 * magnitude : 1.055 * magnitude ** (1 / 2.4) - 0.055)
+}
+
+function displayP3EncodedToSrgb(rgb: readonly [number, number, number]): [number, number, number] {
+  const linear = rgb.map(decodeSrgbChannel) as [number, number, number]
+  const xyz = multiplyColorMatrix(P3_TO_XYZ, linear)
+  return multiplyColorMatrix(XYZ_TO_SRGB, xyz).map(encodeSrgbChannel) as [number, number, number]
+}
+
+function parseLottieColorValue(input: string): { rgba: [number, number, number, number]; clipped: boolean } | null {
+  const trimmed = input.trim()
+  const hex = parseHexColor(trimmed)
+  if (hex) return { rgba: hex, clipped: false }
+  const match = CSS_COLOR_FUNCTION.exec(trimmed)
+  if (!match) return null
+  const channels: [number, number, number] = [Number(match[2]), Number(match[3]), Number(match[4])]
+  const alpha = match[5] === undefined ? 1 : Number(match[5])
+  if (
+    !channels.every((value) => Number.isFinite(value) && Math.abs(value) <= 65504) ||
+    !Number.isFinite(alpha) ||
+    alpha < 0 ||
+    alpha > 1
+  ) {
+    return null
+  }
+  const srgb = (match[1] ?? '').toLowerCase() === 'display-p3' ? displayP3EncodedToSrgb(channels) : channels
+  if (!srgb.every(Number.isFinite)) return null
+  const clamped = srgb.map((value) => Math.min(1, Math.max(0, value))) as [number, number, number]
+  const clipped = srgb.some((value) => value < 0 || value > 1)
+  return { rgba: [clamped[0], clamped[1], clamped[2], alpha], clipped }
+}
+
+function lottieColorRgba(
+  input: string,
+  fallback: [number, number, number, number],
+  warnings: Set<string>,
+  context: string,
+): [number, number, number, number] {
+  const parsed = parseLottieColorValue(input)
+  if (!parsed) {
+    warnings.add(`Color "${input}" on "${context}" is not supported in Lottie JSON export and was replaced by a fallback.`)
+    return fallback
+  }
+  if (parsed.clipped) {
+    warnings.add(`Color "${input}" on "${context}" exceeds the sRGB gamut and was clipped for Lottie JSON export.`)
+  }
+  return parsed.rgba
+}
+
 function cssEasingString(easing: Easing, durationMs: number, warnings: Set<string>): string {
   if (easing.kind === 'linear') return 'linear'
   if (easing.kind === 'hold') return 'steps(1, end)'
@@ -463,6 +559,60 @@ function trackChannelStops<T>(
   }))
 }
 
+function motionPathHasCurvature(path: MotionPath): boolean {
+  const pts = path.points
+  if (pts.length < 2) return false
+  for (const pt of pts) {
+    if (pt.inX !== undefined && Math.abs(pt.inX - pt.x) > 1e-6) return true
+    if (pt.inY !== undefined && Math.abs(pt.inY - pt.y) > 1e-6) return true
+    if (pt.outX !== undefined && Math.abs(pt.outX - pt.x) > 1e-6) return true
+    if (pt.outY !== undefined && Math.abs(pt.outY - pt.y) > 1e-6) return true
+  }
+  if (pts.length > 2) {
+    const first = pts[0]
+    const last = pts[pts.length - 1]
+    const dx = last.x - first.x
+    const dy = last.y - first.y
+    const scale = Math.max(1, Math.hypot(dx, dy))
+    for (let index = 1; index < pts.length - 1; index++) {
+      const pt = pts[index]
+      if (Math.abs(dx * (pt.y - first.y) - dy * (pt.x - first.x)) > 1e-6 * scale) return true
+    }
+  }
+  return false
+}
+
+function densifyMotionPathStops(
+  baseStops: ReadonlyArray<{ timeMs: number }>,
+  fps: number,
+  sampleValue: (timeMs: number) => number[],
+): Array<{ timeMs: number; value: number[]; easing: Easing }> {
+  const stops: Array<{ timeMs: number; value: number[]; easing: Easing }> = []
+  if (!baseStops.length) return stops
+  for (let index = 0; index < baseStops.length; index++) {
+    const current = baseStops[index]
+    if (index === baseStops.length - 1) {
+      stops.push({ timeMs: current.timeMs, value: sampleValue(current.timeMs), easing: { kind: 'linear' } })
+      break
+    }
+    const next = baseStops[index + 1]
+    const span = next.timeMs - current.timeMs
+    if (!(span > 0)) {
+      stops.push({ timeMs: current.timeMs, value: sampleValue(current.timeMs), easing: { kind: 'linear' } })
+      continue
+    }
+    const frameSpan = (span / 1000) * fps
+    const substeps = frameSpan >= 1
+      ? Math.min(240, Math.max(8, Math.ceil(frameSpan)))
+      : Math.max(1, Math.ceil(frameSpan * 8))
+    for (let step = 0; step < substeps; step++) {
+      const timeMs = step === 0 ? current.timeMs : current.timeMs + (span * step) / substeps
+      stops.push({ timeMs, value: sampleValue(timeMs), easing: { kind: 'linear' } })
+    }
+  }
+  return stops
+}
+
 type LottieBezierShape = {
   c: boolean
   v: Array<[number, number]>
@@ -656,6 +806,8 @@ function buildLottieGradientFill(
   width: number,
   height: number,
   name: string,
+  warnings: Set<string>,
+  context: string,
 ): Record<string, unknown> {
   const isRadial = paint.kind === 'radial'
   const stops = paint.stops.length >= 2
@@ -668,7 +820,7 @@ function buildLottieGradientFill(
   const alphaFloats: number[] = []
   let hasAlpha = false
   for (const st of stops) {
-    const rgba = parseHexColor(st.color) ?? [0.5, 0.5, 0.5, 1]
+    const rgba = lottieColorRgba(st.color, [0.5, 0.5, 0.5, 1], warnings, `${context} gradient stop`)
     const off = round4(Math.min(1, Math.max(0, st.offset)))
     colorFloats.push(off, round4(rgba[0]), round4(rgba[1]), round4(rgba[2]))
     if (rgba[3] < 0.999) hasAlpha = true
@@ -723,8 +875,12 @@ export function exportAnimationLottieJson(
   clip: AnimationClip,
   options: { fps?: number } = {},
 ): AnimationLottieExport {
-  const fps = Math.min(120, Math.max(1, Math.round(options.fps ?? 60)))
   const warnings = new Set<string>()
+  const requestedFps = options.fps ?? 60
+  const fps = Number.isFinite(requestedFps) ? Math.min(120, Math.max(1, Math.round(requestedFps))) : 60
+  if (!Number.isFinite(requestedFps)) {
+    warnings.add('Invalid fps was replaced with the default 60 FPS in Lottie JSON export.')
+  }
   const totalFrames = Math.max(1, Math.round(((clip.delayMs + clip.durationMs) / 1000) * fps))
   if (clip.repeat === 'alternate') {
     warnings.add('Alternate (ping-pong) repeat mode must be configured on the Lottie player runtime.')
@@ -824,15 +980,22 @@ export function exportAnimationLottieJson(
         center: apply(world, { x: pose.width * 0.5, y: pose.height * 0.5 }),
       }
     }
-    const posStops = trackChannelStops(
+    const validMotionPath = track.motionPath && validateMotionPath(track.motionPath) ? track.motionPath : undefined
+    const rawPosStops = trackChannelStops(
       track,
       'position',
       (p) => lottiePoseCenter(p),
       (v) => [v.x, v.y, 0],
-    ).map((stop) => {
-      const { center } = sampledWorld(stop.timeMs)
-      return { ...stop, value: [center.x + offsetX, center.y + offsetY, 0] }
-    })
+    )
+    const positionValueAt = (timeMs: number) => {
+      const { center } = sampledWorld(timeMs)
+      return [center.x + offsetX, center.y + offsetY, 0]
+    }
+    let posStops = rawPosStops.map((stop) => ({ ...stop, value: positionValueAt(stop.timeMs) }))
+    if (validMotionPath && motionPathHasCurvature(validMotionPath)) {
+      warnings.add(`Curved motionPath on "${name}" is baked into dense linear position keyframes in Lottie JSON.`)
+      posStops = densifyMotionPathStops(rawPosStops, fps, positionValueAt)
+    }
 
     const scaleStops = trackChannelStops(
       track,
@@ -884,7 +1047,7 @@ export function exportAnimationLottieJson(
       (v) => [v * 100],
     ).map((stop) => ({ ...stop, value: [sampledWorld(stop.timeMs).pose.opacity * 100] }))
 
-    const autoOrient = track.motionPath && validateMotionPath(track.motionPath) && track.motionPath.orientToPath ? 1 : 0
+    const autoOrient = validMotionPath?.orientToPath ? 1 : 0
     const ks = {
       o: buildLottieProperty(opacityStops, fps, warnings, clip.delayMs),
       r: buildLottieProperty(rotStops, fps, warnings, clip.delayMs),
@@ -905,7 +1068,7 @@ export function exportAnimationLottieJson(
         fontFamilies.set(fName, { fName, fFamily: fontFamily, fStyle, ascent: 75 })
       }
       const solidFill = initial.fills.find((f) => f.visible && f.kind === 'solid')
-      const rgba = solidFill ? (parseHexColor(solidFill.color) ?? [0, 0, 0, 1]) : [0, 0, 0, 1]
+      const rgba = lottieColorRgba(solidFill?.color ?? '#000000', [0, 0, 0, 1], warnings, `${name} text fill`)
       const lh = style?.lineHeightPixels ?? fontSize * (style?.lineHeight || 1.2)
       const align = style?.align
       const anchorX = align === 'center' ? 0 : align === 'end' ? -initial.width * 0.5 : initial.width * 0.5
@@ -1043,7 +1206,7 @@ export function exportAnimationLottieJson(
     if (visibleFills.length) {
       const f = visibleFills[0]
       if (f.kind === 'solid') {
-        const rgba = parseHexColor(f.color) ?? [0.5, 0.5, 0.5, 1]
+        const rgba = lottieColorRgba(f.color, [0.5, 0.5, 0.5, 1], warnings, `${name} fill`)
         shapeItems.push({
           ty: 'fl',
           c: { a: 0, k: [Number(rgba[0].toFixed(4)), Number(rgba[1].toFixed(4)), Number(rgba[2].toFixed(4)), 1] },
@@ -1053,7 +1216,7 @@ export function exportAnimationLottieJson(
           nm: 'Fill',
         })
       } else if (f.kind === 'linear' || f.kind === 'radial') {
-        shapeItems.push(buildLottieGradientFill(f, initial.width, initial.height, 'Gradient Fill'))
+        shapeItems.push(buildLottieGradientFill(f, initial.width, initial.height, 'Gradient Fill', warnings, name))
       } else {
         warnings.add(`Non-solid fill (${f.kind}) on "${name}" is omitted from Lottie JSON export.`)
       }
@@ -1063,7 +1226,7 @@ export function exportAnimationLottieJson(
     if (visibleStrokes.length) {
       const st = visibleStrokes[0]
       if (st.paint.kind === 'solid') {
-        const rgba = parseHexColor(st.paint.color) ?? [0, 0, 0, 1]
+        const rgba = lottieColorRgba(st.paint.color, [0, 0, 0, 1], warnings, `${name} stroke`)
         shapeItems.push({
           ty: 'st',
           c: { a: 0, k: [Number(rgba[0].toFixed(4)), Number(rgba[1].toFixed(4)), Number(rgba[2].toFixed(4)), 1] },
@@ -1268,9 +1431,26 @@ function smilTrackStops(track: AnimationTrack, durationMs: number): Array<{ time
       for (const key of list) add(key.timeMs, key.easing)
     }
   }
-  return [...byTime.entries()]
+  const sorted = [...byTime.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([timeMs, easing]) => ({ timeMs, easing }))
+  if (!sorted.length) return sorted
+  if (durationMs > 0 && sorted.length >= 2) {
+    if (sorted[0].timeMs > 0) {
+      sorted.unshift({ timeMs: 0, easing: { kind: 'linear' } })
+    }
+    const last = sorted[sorted.length - 1]
+    if (last.timeMs < durationMs) {
+      // The final authored keyframe has no outgoing authored segment; the
+      // padded tail holds its value, so its easing must not make the whole
+      // track discrete/sampled.
+      sorted[sorted.length - 1] = { ...last, easing: { kind: 'linear' } }
+      sorted.push({ timeMs: durationMs, easing: { kind: 'linear' } })
+    }
+  }
+  // A track's last keyframe easing never controls an outgoing segment.
+  sorted[sorted.length - 1] = { ...sorted[sorted.length - 1], easing: { kind: 'linear' } }
+  return sorted
 }
 
 function svgPathFromMotionPathReversed(mp: MotionPath): string {
@@ -1326,9 +1506,10 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     const name = node?.name || `Layer ${idx + 1}`
     const initial = sampleTrackPose(track, 0)
     const stops = smilTrackStops(track, clip.durationMs)
-    const hasSpring = stops.some((k) => k.easing.kind === 'spring')
-    const hasOvershoot = stops.some((k) => easingHasOvershoot(k.easing))
-    const hasHold = stops.some((k) => k.easing.kind === 'hold')
+    const easingStops = stops.slice(0, -1)
+    const hasSpring = easingStops.some((k) => k.easing.kind === 'spring')
+    const hasOvershoot = easingStops.some((k) => easingHasOvershoot(k.easing))
+    const hasHold = easingStops.some((k) => k.easing.kind === 'hold')
     if (hasSpring) {
       warnings.add(`Spring easing on "${name}" is sampled into dense linear SMIL keyframes.`)
     }
@@ -1348,12 +1529,12 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       ? [...baseFracs.map((f) => f / 2), ...baseFracs.slice(0, -1).reverse().map((f) => 1 - f / 2)]
       : baseFracs
     const keyTimesAttr = sampleFracs.map((f) => fmt(f, 4)).join(';')
-    const calcMode = denseSampling ? 'linear' : hasHold ? 'discrete' : stops.some((k) => k.easing.kind === 'cubic' || k.easing.kind === 'named') ? 'spline' : 'linear'
+    const calcMode = denseSampling ? 'linear' : hasHold ? 'discrete' : easingStops.some((k) => k.easing.kind === 'cubic' || k.easing.kind === 'named') ? 'spline' : 'linear'
     const forwardSplines = calcMode === 'spline'
-      ? stops.slice(0, -1).map((k) => smilSplineForEasing(k.easing, false, warnings))
+      ? easingStops.map((k) => smilSplineForEasing(k.easing, false, warnings))
       : []
     const reverseSplines = calcMode === 'spline'
-      ? stops.slice(0, -1).reverse().map((k) => smilSplineForEasing(k.easing, true, warnings))
+      ? easingStops.slice().reverse().map((k) => smilSplineForEasing(k.easing, true, warnings))
       : []
     const keySplinesAttr = calcMode === 'spline'
       ? ` keySplines="${(hasMirror ? [...forwardSplines, ...reverseSplines] : forwardSplines).join(';')}"`

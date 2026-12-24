@@ -13,9 +13,8 @@ import {
   mountLocalImageFiles,
   populateSketchData,
   refreshSketchData,
-  registerGlobalSketchDataset,
+  registerLocalSketchDatasets,
   removeSketchDataset,
-  registerSketchDataset,
   sketchDataRegistrySnapshot,
   subscribeSketchDataRegistry,
   type SketchDataOrder,
@@ -75,10 +74,7 @@ export function SketchDataDialog({
     try {
       const mountedList = await mountLocalDataFiles(files)
       if (editor.sessionGeneration !== session) return
-      for (const mounted of mountedList) {
-        registerSketchDataset(editor, mounted)
-        registerGlobalSketchDataset(mounted)
-      }
+      registerLocalSketchDatasets(editor, mountedList)
       const last = mountedList[mountedList.length - 1]
       if (last) setDatasetId(last.id)
       setField('')
@@ -99,8 +95,7 @@ export function SketchDataDialog({
       const folderName = firstRel && firstRel.includes('/') ? firstRel.split('/')[0] : fallbackLabel
       const mounted = await mountLocalImageFiles(folderName, Array.from(files))
       if (editor.sessionGeneration !== session) return
-      registerSketchDataset(editor, mounted)
-      registerGlobalSketchDataset(mounted)
+      registerLocalSketchDatasets(editor, [mounted])
       setDatasetId(mounted.id)
       setField('')
       setError('')

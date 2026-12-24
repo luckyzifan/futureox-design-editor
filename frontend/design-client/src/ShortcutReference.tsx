@@ -52,7 +52,7 @@ const sketchExtraRows = (platform: ShortcutPlatform): ExtraRows => ({
   edit: [
     { command: 'nudge-small', zh: '微调（小步长）', en: 'Nudge (small step)', combos: ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'] },
     { command: 'nudge-large', zh: '微调（大步长）', en: 'Nudge (large step)', combos: ['Shift+ArrowLeft', 'Shift+ArrowRight', 'Shift+ArrowUp', 'Shift+ArrowDown'] },
-    { command: 'collapse-layers', zh: '折叠所有编组', en: 'Collapse all groups', combos: platform === 'mac' ? ['Ctrl+Mod+C'] : [] },
+    { command: 'collapse-layers', zh: '折叠所有编组', en: 'Collapse all groups', combos: platform === 'mac' ? ['Ctrl+Mod+C'] : ['Mod+Alt+Shift+C'] },
   ],
   view: [
     { command: 'toggle-ui', zh: '演示模式（显示/隐藏界面）', en: 'Presentation mode (Show/Hide UI)', combos: ['Mod+.'] },

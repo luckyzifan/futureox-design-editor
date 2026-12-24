@@ -113,6 +113,7 @@ test('external-mcp-host imports mcp.json, connects to HTTP MCP, hides secrets, a
     assert.equal(connected.server.tools[1].danger, 'dangerous')
     assert.equal(JSON.stringify(connected).includes('super-secret-mcp-token'), false)
 
+    assert.equal((await host.setTrust({ name: 'brand', trustLevel: 'read-auto' })).status, 'ok')
     const called = await host.call({ server: 'brand', tool: 'get_brand_tokens', arguments: {} })
     assert.equal(called.status, 'ok')
     assert.match(JSON.stringify(called.result), /#C45425/)

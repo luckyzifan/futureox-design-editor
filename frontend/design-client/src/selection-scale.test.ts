@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { blank, node, paint, stroke, effect, validateDocument, defaultLayout, defaultSizing, type DesignDocument, type DesignNode } from './model'
-import { scaleAnchor, scaleInputFactor, scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
+import { prepareSelectionScaleBake, scaleAnchor, scaleInputFactor, scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
 import { insertInstance, stampKeys } from './components'
 import { zipSync, strToU8 } from 'fflate'
 import { parseDocumentJson } from './document-compact-json'
@@ -635,4 +635,24 @@ test('#4685 real imported Sketch artboard child with default relative sizing sca
   expect(after.sizing?.widthRatio).toBeCloseTo(160 / 300, 10)
   expect(after.sizing?.heightRatio).toBeCloseTo(120 / 300, 10)
   expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+})
+
+test('#6274 canvas K rejects generated instance children before writing any patch', () => {
+  const doc = blank('instance scale guard')
+  const generated = node('rectangle', 20, 20, 40, 40)
+  generated.instanceOrigin = { owner: 'owner', key: 'generated', source: 'source' }
+  const parent = node('frame', 0, 0, 200, 200)
+  parent.instance = { componentId: 'component', overrides: {}, propertyValues: {} }
+  const nested = node('rectangle', 10, 10, 30, 30)
+  parent.children = [nested.id]
+  doc.nodes = { [generated.id]: generated, [parent.id]: parent, [nested.id]: nested }
+  doc.pages[0].children = [generated.id, parent.id]
+  for (const target of [generated.id, nested.id]) {
+    const width = doc.nodes[target].width
+    expect(() => scaleSubtreePatches(doc, [target], 2, { x: 0, y: 0 }))
+      .toThrow('Layers nested inside component instances cannot be scaled')
+    expect(() => prepareSelectionScaleBake(doc, doc.pages[0].id, [target], 2))
+      .toThrow('Layers nested inside component instances cannot be scaled')
+    expect(doc.nodes[target].width).toBe(width)
+  }
 })

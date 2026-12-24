@@ -27,6 +27,7 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "丢弃修改并恢复": "Discard changes and restore",
   "保留修改，取消恢复": "Keep changes and cancel restore",
   "历史版本只读预览": "Read-only version preview",
+  "只读模式下不可恢复历史版本": "Restoring a version is unavailable in read-only mode",
   "退出预览": "Exit preview",
   "历史版本已恢复到本机存储；当前画布已保留，可重新打开查看": "The version was restored in local storage. The current canvas was kept. Reopen the design to view it.",
   "版本已不存在，请刷新列表": "That version no longer exists. Refresh the list.",
@@ -600,6 +601,7 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "在新窗口打开此设计": "Open this design in a new window",
   "停止跟随": "Stop following",
   "跟随视图": "Follow view",
+  "取消页面固定，回到跟随当前页": "Unpin page and follow current page",
   "共用本机文档库。未保存的编辑保留在各自窗口，版本冲突时可保存副本。": "These windows share the local design library. Unsaved edits stay in each window. If versions conflict, save a copy.",
   "本机联动已取消": "Local window sync was cancelled",
 

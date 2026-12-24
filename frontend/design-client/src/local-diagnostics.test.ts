@@ -23,26 +23,27 @@ test('local diagnostics dedupe one Error instance and ignore cancelled previews'
   expect(records.at(-1)?.code).toBe('PANEL_MODULE_LOAD_FAILED')
 })
 
-test('startup and background reporters emit one bounded line and one local diagnostic', async () => {
+test('startup and background reporters stay silent by default and record only classified diagnostics', async () => {
   await localDiagnostics.ready
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
   try {
     const before = localDiagnostics.snapshot().records.length
-    reportStartupPreviewReadError(new Error('read failed\n/Users/alice/private.fd'))
+    reportStartupPreviewReadError(new Error('read failed\n/Volumes/alice/private.fd token=secret'))
     reportStartupPreviewSaveError(new Error('save failed /home/bob/file.fd'))
     reportAutomationBootstrapFailure(new Error('bootstrap unavailable'))
     reportEditingHistoryWarmFailure(new Error('warm failed'))
-    const lines = warn.mock.calls.map(call => String(call[0]))
-    expect(lines).toHaveLength(4)
+    expect(warn).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
     const records = localDiagnostics.snapshot().records.slice(before)
-    expect(lines[0]).toBe(`[startup-preview] 读取预览失败: read failed <path> [${records[0].requestId}]`)
-    expect(lines.every((line, index) => line.endsWith(` [${records[index].requestId}]`))).toBe(true)
-    expect(lines.every(line => !line.includes('\n') && !line.includes('/Users/') && !line.includes('/home/'))).toBe(true)
     expect(records.map(row => row.component)).toEqual(['storage', 'storage', 'automation', 'workspace'])
     expect(records.map(row => row.code)).toEqual(['STORAGE_ERROR', 'STORAGE_ERROR', 'OPERATION_FAILED', 'OPERATION_FAILED'])
+    expect(JSON.stringify(records)).not.toContain('secret')
+    expect(JSON.stringify(records)).not.toContain('/Volumes/')
     reportStartupPreviewReadError(new Error('again'))
-    expect(warn).toHaveBeenCalledTimes(4)
+    expect(localDiagnostics.snapshot().records.length).toBe(before + 4)
   } finally {
     warn.mockRestore()
+    error.mockRestore()
   }
 })

@@ -45,7 +45,7 @@ export class LargeDocumentHost {
   // another scene. A new revision or document drops the map. Only the active
   // snapshot remains resolvable; remembered entries are not extra capabilities.
   #rememberedScenes = new Map()
-  constructor(request, dialog, window, cancel, getLocale = () => 'zh-CN', backendEpoch = undefined, onSource = () => {}, transferBudget) {
+  constructor(request, dialog, window, cancel, getLocale = () => 'zh-CN', backendEpoch = undefined, onSource = () => {}, transferBudget, admitPickedFile = undefined) {
     this.request = request
     this.dialog = dialog
     this.window = window
@@ -54,6 +54,7 @@ export class LargeDocumentHost {
     this.#backendEpoch = typeof backendEpoch === 'function' ? backendEpoch : undefined
     this.onSource = onSource
     this.transferBudget = transferBudget
+    this.admitPickedFile = admitPickedFile
   }
   #clearIfSidecarRestarted() {
     if (!this.#active || !this.#backendEpoch) return false
@@ -174,16 +175,20 @@ export class LargeDocumentHost {
       title: text.largeDocOpenTitle, properties:['openFile'], filters:[{name:'JSON / Sketch',extensions:['json','sketch']}],
     })
     if (selected.canceled || selected.filePaths.length !== 1 || window !== this.window() || window.isDestroyed()) return {status:'cancelled'}
-    const format=path.extname(selected.filePaths[0]).slice(1).toLowerCase()
+    let filePath = selected.filePaths[0]
+    if (typeof this.admitPickedFile === 'function') filePath = await this.admitPickedFile(filePath, new Set(['.json', '.sketch']))
+    if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) throw Error('Invalid selected file')
+    if (window !== this.window() || window.isDestroyed()) return {status:'cancelled'}
+    const format=path.extname(filePath).slice(1).toLowerCase()
     if(!['json','sketch'].includes(format))throw Error('Choose a JSON or Sketch source')
     if (this.#epoch >= Number.MAX_SAFE_INTEGER) throw Error('Large document session epoch exhausted')
     const owner = { documentId:randomUUID(), sessionEpoch:++this.#epoch }
     const openedBackendEpoch = this.#backendEpoch?.()
     this.#rememberedScenes.clear()
     this.onSource(null)
-    this.#active={window,backendEpoch:openedBackendEpoch,uncertain:false,sourcePath:selected.filePaths[0],opening:true,status:{owner,revision:0,name:path.basename(selected.filePaths[0]),format,expandedBytes:0,maxExpandedBytes:0,indexedObjects:0,dirty:false,undoCount:0,redoCount:0}}
+    this.#active={window,backendEpoch:openedBackendEpoch,uncertain:false,sourcePath:filePath,opening:true,status:{owner,revision:0,name:path.basename(filePath),format,expandedBytes:0,maxExpandedBytes:0,indexedObjects:0,dirty:false,undoCount:0,redoCount:0}}
     let result
-    try{result=admitLargeStatus(await this.request('large.open', {path:selected.filePaths[0],...owner,...(format==='sketch'?{openingPreview:true}:{})}), owner)}
+    try{result=admitLargeStatus(await this.request('large.open', {path:filePath,...owner,...(format==='sketch'?{openingPreview:true}:{})}), owner)}
     catch(error){
       if(this.#active){this.#active.opening=false;if(this.#active.snapshot?.openingMaterial!==undefined)this.#active.snapshot=undefined}
       if(error?.outcomeUnknown!==true || this.#clearIfSidecarRestarted()){this.#rememberedScenes.clear();this.#active=undefined}

@@ -211,6 +211,22 @@ pub struct PlanTree {
     pub frame_pair_drag_translation_delta: [f64; 2],
 }
 
+/// Keeps a sampled pose's kind-specific shape fields valid for the target node.
+/// `Pose::apply` copies `arc` and `corner_radius` onto the target node even
+/// during a cross-kind Smart Animate transition, so source-only arc/corner
+/// state must not leak onto a target kind that cannot carry it.
+fn sanitize_pose_for_target_kind(pose: &mut crate::animation::Pose, target_kind: &str) {
+    pose.kind = target_kind.to_owned();
+    if target_kind != "ellipse" {
+        pose.arc = None;
+    }
+    let corner_supported = matches!(target_kind, "polygon" | "star")
+        || (target_kind == "ellipse" && pose.arc.is_some());
+    if !corner_supported {
+        pose.corner_radius = 0.;
+    }
+}
+
 impl PlanTree {
     /// Build the plan for a transition between two scene SNAPSHOTS
     /// (`old_doc` -> `new_doc`) by aligning nodes on scene id
@@ -362,7 +378,7 @@ impl PlanTree {
                 let Some(new) = doc.nodes.get(id) else { return };
                 let a = crate::animation::Pose::from(old);
                 let b = crate::animation::Pose::from(new);
-                let pose = if crate::animation::compatible(&a, &b) {
+                let mut pose = if crate::animation::compatible(&a, &b) {
                     crate::animation::interpolate(&a, &b, t, 0.0, doc.color_management)
                 } else {
                     // Merge compatibility per style section: a compatible fill
@@ -390,6 +406,7 @@ impl PlanTree {
                     }
                     crate::animation::interpolate(&styled_old, &b, t, 0.0, doc.color_management)
                 };
+                sanitize_pose_for_target_kind(&mut pose, &new.kind);
                 let node = output.nodes.get_mut(id).unwrap();
                 pose.apply(node);
                 if old.kind == "text" && new.kind == "text" && old.text == new.text {
@@ -452,7 +469,7 @@ impl PlanTree {
         // still smart-animate between source and target frames.
         let old_pose = crate::animation::Pose::from(old_root);
         let new_pose = crate::animation::Pose::from(new_root);
-        let root_pose = if crate::animation::compatible(&old_pose, &new_pose) {
+        let mut root_pose = if crate::animation::compatible(&old_pose, &new_pose) {
             crate::animation::interpolate(&old_pose, &new_pose, progress, 0.0, doc.color_management)
         } else {
             let mut styled_old = old_pose.clone();
@@ -483,6 +500,7 @@ impl PlanTree {
                 doc.color_management,
             )
         };
+        sanitize_pose_for_target_kind(&mut root_pose, &new_root.kind);
         let root = output.nodes.get_mut(to).unwrap();
         let preserved_transform = root.transform;
         root_pose.apply(root);
@@ -1004,5 +1022,126 @@ mod tests {
         let sizing = sampled_hug.sizing.as_ref().expect("sizing retained");
         assert_eq!(sizing.width, crate::layout::SizeMode::Fixed);
         assert_eq!(sizing.height, crate::layout::SizeMode::Fixed);
+    }
+
+    fn root_pair_doc(old: Node, new: Node) -> Document {
+        let old_id = old.id.clone();
+        let new_id = new.id.clone();
+        let mut doc = Document {
+            reviews: Vec::new(),
+            design_system: None,
+            prototype: None,
+            fd_compatibility: None,
+            schema_version: 38,
+            color_management: None,
+            raster_profile: None,
+            id: "d".into(),
+            name: "d".into(),
+            pages: Vec::new(),
+            nodes: Default::default(),
+            fonts: BTreeMap::new(),
+            animations: Vec::new(),
+        };
+        doc.nodes.insert(old_id.clone(), old);
+        doc.nodes.insert(new_id.clone(), new);
+        doc.pages.push(crate::scene::Page {
+            guides: vec![],
+            id: "p".into(),
+            name: "P".into(),
+            children: vec![old_id, new_id],
+            background: "#ffffff".into(),
+            variable_modes: Default::default(),
+        });
+        doc
+    }
+
+    #[test]
+    fn smart_animate_cross_kind_root_clears_ellipse_arc_and_polygon_corner_radius() {
+        let mut ellipse = sample_node("a", "ellipse");
+        ellipse.arc = Some(crate::scene::EllipseArc {
+            start_angle: 0.,
+            sweep_angle: 3.14,
+            inner_radius: 0.2,
+        });
+        let frame = sample_node("b", "frame");
+        let doc = root_pair_doc(ellipse, frame);
+        let mid = PlanTree::sample_document(&doc, "a", "b", 0.5)
+            .expect("cross-kind root with ellipse arc must sample");
+        assert!(mid.nodes["b"].arc.is_none());
+        assert_eq!(mid.nodes["b"].corner_radius, 0.);
+
+        // Incompatible fills take the root fallback path; arc/corner still clear.
+        let mut old_ellipse = sample_node("a", "ellipse");
+        old_ellipse.arc = Some(crate::scene::EllipseArc {
+            start_angle: 0.,
+            sweep_angle: 3.14,
+            inner_radius: 0.2,
+        });
+        old_ellipse.corner_radius = 5.;
+        old_ellipse.fills = vec![serde_json::from_value(
+            serde_json::json!({"kind":"solid","color":"#ff0000","blend":"normal"}),
+        )
+        .unwrap()];
+        let mut frame = sample_node("b", "frame");
+        frame.fills = vec![serde_json::from_value(
+            serde_json::json!({"kind":"solid","color":"#0000ff","blend":"multiply"}),
+        )
+        .unwrap()];
+        let doc = root_pair_doc(old_ellipse, frame);
+        let mid = PlanTree::sample_document(&doc, "a", "b", 0.5)
+            .expect("incompatible cross-kind fallback must stay valid");
+        assert!(mid.nodes["b"].arc.is_none());
+        assert_eq!(mid.nodes["b"].corner_radius, 0.);
+
+        let mut polygon = sample_node("a", "polygon");
+        polygon.corner_radius = 12.;
+        let frame = sample_node("b", "frame");
+        let doc = root_pair_doc(polygon, frame);
+        let mid = PlanTree::sample_document(&doc, "a", "b", 0.5)
+            .expect("cross-kind root with polygon corner radius must sample");
+        assert_eq!(mid.nodes["b"].corner_radius, 0.);
+    }
+
+    #[test]
+    fn smart_animate_root_fallback_uses_full_paint_and_effect_compatibility() {
+        let mut old = sample_node("a", "frame");
+        old.fills = vec![serde_json::from_value(
+            serde_json::json!({"kind":"solid","color":"#ff0000","blend":"normal"}),
+        )
+        .unwrap()];
+        let mut new = sample_node("b", "frame");
+        new.fills = vec![serde_json::from_value(
+            serde_json::json!({"kind":"solid","color":"#0000ff","blend":"multiply"}),
+        )
+        .unwrap()];
+        let doc = root_pair_doc(old, new);
+        let mid = PlanTree::sample_document(&doc, "a", "b", 0.5).unwrap();
+        assert_eq!(mid.nodes["b"].fills[0].blend, "multiply");
+
+        let mut old = sample_node("a", "frame");
+        old.effects = vec![serde_json::from_value(serde_json::json!({
+            "kind":"blur",
+            "radius":4.,
+            "color":"#000000",
+            "gradientBlur":{"start":[0.,0.],"end":[1.,1.],"startCount":1.,"endCount":1.,"smooth":false}
+        }))
+        .unwrap()];
+        let mut new = sample_node("b", "frame");
+        new.effects = vec![serde_json::from_value(serde_json::json!({
+            "kind":"blur",
+            "radius":4.,
+            "color":"#000000",
+            "gradientBlur":{"start":[0.,0.],"end":[1.,1.],"startCount":1.,"endCount":1.,"smooth":true}
+        }))
+        .unwrap()];
+        let doc = root_pair_doc(old, new);
+        let mid = PlanTree::sample_document(&doc, "a", "b", 0.5).unwrap();
+        assert!(
+            mid.nodes["b"].effects[0]
+                .gradient_blur
+                .as_ref()
+                .unwrap()
+                .smooth
+        );
     }
 }

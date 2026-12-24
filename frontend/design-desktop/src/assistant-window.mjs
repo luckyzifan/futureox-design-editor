@@ -14,6 +14,12 @@ const MAX_PLAN_STEPS = 50
 const MAX_PLAN_TEXT = 500
 const MAX_DRAFT = 20_000
 const MAX_CONTEXT = 600
+const MAX_ERROR_BYTES = 2_000
+const MAX_PERMISSION_SUMMARY_BYTES = 600
+const MAX_PERMISSION_TEXT = 300
+const MAX_WRITE_PAGE = 200
+const MAX_WRITE_LINES = 20
+const MAX_WRITE_LINE_BYTES = 500
 const ID_PATTERN = /^[\w:-]{1,128}$/
 
 function defined(value) {
@@ -62,6 +68,36 @@ function planSnapshot(input) {
   return { title: input.title, steps }
 }
 
+function permissionSnapshot(input) {
+  record(input, ['id', 'toolName', 'server', 'reason', 'expiresAt', 'allowSession', 'summary'])
+  if (typeof input.id !== 'string' || !ID_PATTERN.test(input.id)) throw new Error('Invalid assistant permission id')
+  if (typeof input.toolName !== 'string' || !input.toolName || input.toolName.length > 120)
+    throw new Error('Invalid assistant permission tool')
+  if (typeof input.server !== 'string' || input.server.length > 80) throw new Error('Invalid assistant permission server')
+  if (typeof input.reason !== 'string' || input.reason.length > MAX_PERMISSION_TEXT)
+    throw new Error('Invalid assistant permission reason')
+  if (typeof input.expiresAt !== 'number' || !Number.isFinite(input.expiresAt) ||
+      input.expiresAt < 0 || input.expiresAt > 8_640_000_000_000_000) throw new Error('Invalid assistant permission expiry')
+  if (input.allowSession !== undefined && typeof input.allowSession !== 'boolean')
+    throw new Error('Invalid assistant permission session flag')
+  if (input.summary !== undefined && (typeof input.summary !== 'string' ||
+      Buffer.byteLength(input.summary) > MAX_PERMISSION_SUMMARY_BYTES)) throw new Error('Invalid assistant permission summary')
+  return defined({
+    id: input.id, toolName: input.toolName, server: input.server, reason: input.reason,
+    expiresAt: input.expiresAt, allowSession: input.allowSession, summary: input.summary,
+  })
+}
+
+function writeConfirmationSnapshot(input) {
+  record(input, ['pageName', 'summary'])
+  if (typeof input.pageName !== 'string' || input.pageName.length > MAX_WRITE_PAGE)
+    throw new Error('Invalid assistant write page')
+  if (!Array.isArray(input.summary) || input.summary.length > MAX_WRITE_LINES ||
+      input.summary.some(line => typeof line !== 'string' || Buffer.byteLength(line) > MAX_WRITE_LINE_BYTES))
+    throw new Error('Invalid assistant write summary')
+  return { pageName: input.pageName, summary: input.summary }
+}
+
 function messageSnapshot(input) {
   record(input, ['id', 'role', 'text', 'reasoning', 'tools'])
   if (typeof input.id !== 'string' || !ID_PATTERN.test(input.id)) throw new Error('Invalid assistant message id')
@@ -79,7 +115,7 @@ function messageSnapshot(input) {
 }
 
 function snapshot(input) {
-  record(input, ['locale', 'title', 'context', 'messages', 'draft', 'busy', 'appearance', 'sketchAppearance', 'theme', 'plan', 'changeCount', 'canUndo', 'undoToken'])
+  record(input, ['locale', 'title', 'context', 'messages', 'draft', 'busy', 'appearance', 'sketchAppearance', 'theme', 'plan', 'changeCount', 'canUndo', 'undoToken', 'error', 'permission', 'writeConfirmation'])
   if (!['zh-CN', 'en'].includes(input.locale)) throw new Error('Invalid assistant locale')
   if (typeof input.title !== 'string' || input.title.length > 200) throw new Error('Invalid assistant title')
   if (typeof input.context !== 'string' || input.context.length > MAX_CONTEXT) throw new Error('Invalid assistant context')
@@ -112,6 +148,13 @@ function snapshot(input) {
     }
     next.undoToken = input.undoToken
   }
+  if (input.error !== undefined) {
+    if (typeof input.error !== 'string' || Buffer.byteLength(input.error) > MAX_ERROR_BYTES)
+      throw new Error('Invalid assistant error')
+    next.error = input.error
+  }
+  if (input.permission !== undefined) next.permission = permissionSnapshot(input.permission)
+  if (input.writeConfirmation !== undefined) next.writeConfirmation = writeConfirmationSnapshot(input.writeConfirmation)
   return next
 }
 
@@ -161,10 +204,18 @@ export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, p
     const win = owner()
     if (win && state.parent === win) win.webContents.send('design-desktop:assistant-event', { kind: 'closed' })
   }
+  function notifyClosed(state) {
+    if (state.closed) return
+    state.closed = true
+    closedEvent(state)
+  }
   function close() {
     const state = active
     active = undefined
-    if (state && !state.child.isDestroyed()) state.child.destroy()
+    if (state) {
+      if (!state.child.isDestroyed()) state.child.destroy()
+      notifyClosed(state)
+    }
     return { status: 'ok' }
   }
   function child(event) {
@@ -189,6 +240,28 @@ export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, p
       delete state.snapshot.undoToken
       state.snapshot.canUndo = false
       win.webContents.send('design-desktop:assistant-event', { kind: 'undo', undoToken })
+      return { status: 'ok' }
+    }
+    if (value?.kind === 'stop') {
+      record(value, ['kind'])
+      const win = owner()
+      if (win && state.parent === win) win.webContents.send('design-desktop:assistant-event', { kind: 'stop' })
+      return { status: 'ok' }
+    }
+    if (value?.kind === 'permission-decision') {
+      record(value, ['kind', 'decision'])
+      if (!['allow', 'allow-session', 'deny'].includes(value.decision)) throw new Error('Invalid assistant event')
+      const win = owner()
+      if (win && state.parent === win) win.webContents.send('design-desktop:assistant-event',
+        { kind: 'permission-decision', decision: value.decision })
+      return { status: 'ok' }
+    }
+    if (value?.kind === 'write-decision') {
+      record(value, ['kind', 'allow'])
+      if (typeof value.allow !== 'boolean') throw new Error('Invalid assistant event')
+      const win = owner()
+      if (win && state.parent === win) win.webContents.send('design-desktop:assistant-event',
+        { kind: 'write-decision', allow: value.allow })
       return { status: 'ok' }
     }
     record(value, ['kind', 'text'])
@@ -258,10 +331,8 @@ export function createAssistantWindow({ session, BrowserWindow, ipcMain, root, p
     for (const name of ['will-navigate', 'will-frame-navigate', 'will-redirect', 'will-attach-webview'])
       contents.on(name, event => event.preventDefault())
     childWindow.on('closed', () => {
-      if (active === state) {
-        active = undefined
-        closedEvent(state)
-      }
+      if (active === state) active = undefined
+      notifyClosed(state)
     })
     contents.on('render-process-gone', () => {
       if (active === state) close()

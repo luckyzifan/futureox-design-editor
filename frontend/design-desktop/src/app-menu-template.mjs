@@ -211,7 +211,7 @@ export function buildApplicationMenuTemplate({
           { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
           { type: 'separator' },
           { label: 'Paste Style', ...nativeMenuShortcut('paste-properties', 'CmdOrCtrl+Alt+V', { platform, shortcutOverrides }), click: () => sendCommand('paste-properties') },
-          { label: 'Paste Style without Corners', ...(platform === 'darwin' ? { accelerator: 'Control+Alt+Command+V' } : {}), registerAccelerator: false, click: () => sendCommand('paste-properties-no-corners') },
+          { label: 'Paste Style without Corners', accelerator: crossPlatformAccelerator('Control+Alt+Command+V', 'Alt+Shift+V', platform), registerAccelerator: false, click: () => sendCommand('paste-properties-no-corners') },
           { type: 'separator' },
           { label: 'Paste Fills', click: () => sendCommand('paste-fills') },
           { label: 'Paste and Replace Fills', click: () => sendCommand('paste-replace-fills') },
@@ -352,7 +352,7 @@ export function buildApplicationMenuTemplate({
         { label: 'Edit Bitmap', click: () => sendCommand('edit-bitmap') },
         { label: 'Rasterize Selection', click: () => sendCommand('flatten-to-bitmap') },
         { type: 'separator' },
-        { label: 'Flatten', accelerator: 'CmdOrCtrl+E', registerAccelerator: false, click: () => sendCommand('flatten') },
+        { label: 'Flatten', click: () => sendCommand('flatten') },
         { label: 'Outline Stroke', accelerator: crossPlatformAccelerator('Shift+Command+O', 'CmdOrCtrl+Shift+O', platform), registerAccelerator: false, click: () => sendCommand('outline-stroke') },
         {
           label: 'Boolean Groups',

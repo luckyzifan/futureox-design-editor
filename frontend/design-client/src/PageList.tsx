@@ -126,7 +126,7 @@ const PageListView = memo(function PageListView({
   onCopyPageLink?: (id: string) => void | Promise<void>
 }) {
   const text = useInterfaceText()
-  const { locale, uiMode } = useInterfacePreferences()
+  const { locale, uiMode, interfaceScale } = useInterfacePreferences()
   const devLock = useFigmaDevMode() && uiMode === 'figma'
   const listId = useId()
   const pageMenuId = useId()
@@ -232,6 +232,14 @@ const PageListView = memo(function PageListView({
   // Page topology cannot change underneath a captured Canvas transaction.
   // Recheck at the action boundary: begin() may not emit a React update yet.
   const canMutatePages = () => !devLock && !editor.interactionActive && !editor.state.busy
+  // Splitting the page pane is local view state; it stays available in the
+  // read-only Figma Dev Mode and only pauses during an active canvas gesture.
+  const canResizePane = () => !editor.interactionActive && !editor.state.busy
+  const declaredScale = typeof document === 'undefined' ? NaN
+    : Number(document.documentElement.style.getPropertyValue('--workspace-ui-scale') || document.documentElement.getAttribute('data-interface-scale'))
+  const paneDragScale = Number.isFinite(declaredScale) && declaredScale > 0
+    ? declaredScale
+    : Number.isFinite(interfaceScale) && interfaceScale > 0 ? interfaceScale : 1
   const action = (fn: (id: string) => void | boolean, mutatesPages = false) => {
     if (devLock) { closeMenu(); return }
     let actionFocused = false
@@ -492,19 +500,33 @@ const PageListView = memo(function PageListView({
       aria-label={locale === 'en' ? 'Resize page list' : '调整页面列表高度'}
       aria-valuemin={minimum} aria-valuemax={maxPaneHeight} aria-valuenow={Math.min(effectivePaneHeight, maxPaneHeight)}
       onPointerDown={event => {
-        if (event.button !== 0 || !canMutatePages() || !commitPendingEdits(editor)) return
+        if (event.button !== 0 || !canResizePane() || !commitPendingEdits(editor)) return
+        event.preventDefault()
         drag.current = { mode: uiMode, pointer: event.pointerId, y: event.clientY, height: list.current?.parentElement?.clientHeight || paneHeight[uiMode] }
         event.currentTarget.focus()
-        event.currentTarget.setPointerCapture(event.pointerId)
+        event.currentTarget.setPointerCapture?.(event.pointerId)
       }}
       onPointerMove={event => {
         const active = drag.current
-        if (active?.pointer === event.pointerId && active.mode === uiMode) resize(active.height + event.clientY - active.y)
+        const matches = typeof event.pointerId !== 'number' || !active || active.pointer === event.pointerId
+        if (active && matches && active.mode === uiMode) resize(active.height + (event.clientY - active.y) / paneDragScale)
       }}
-      onLostPointerCapture={() => { drag.current = null }}
-      onPointerCancel={() => { drag.current = null }}
+      onPointerUp={event => {
+        const active = drag.current
+        if (!active || (typeof event.pointerId === 'number' && active.pointer !== event.pointerId)) return
+        drag.current = null
+        try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch (error) { void error }
+      }}
+      onLostPointerCapture={event => {
+        const active = drag.current
+        if (active && (typeof event.pointerId !== 'number' || active.pointer === event.pointerId)) drag.current = null
+      }}
+      onPointerCancel={event => {
+        const active = drag.current
+        if (active && (typeof event.pointerId !== 'number' || active.pointer === event.pointerId)) drag.current = null
+      }}
       onKeyDown={event => {
-        if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key) || !canMutatePages() || !commitPendingEdits(editor)) return
+        if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key) || !canResizePane() || !commitPendingEdits(editor)) return
         event.preventDefault(); event.stopPropagation()
         const height = list.current?.parentElement?.clientHeight || paneHeight[uiMode]
         resize(event.key === 'Home' ? minimum : event.key === 'End' ? maximum() : height + (event.key === 'ArrowUp' ? -16 : 16))

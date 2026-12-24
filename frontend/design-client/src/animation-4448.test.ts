@@ -296,8 +296,8 @@ describe('issue #4448 export pivots and SMIL roundtrip', () => {
     clip.repeat = 'alternate'
     const track = clip.tracks[0]
     track.keyframes = [
-      { timeMs: 0, value: rotatedPose(rect, 0), easing: linear },
-      { timeMs: 1000, value: rotatedPose(rect, 180), easing: overshoot },
+      { timeMs: 0, value: rotatedPose(rect, 0), easing: overshoot },
+      { timeMs: 1000, value: rotatedPose(rect, 180), easing: linear },
     ]
     delete track.authoredKeyframes
 

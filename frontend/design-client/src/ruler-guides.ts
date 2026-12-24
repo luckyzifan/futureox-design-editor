@@ -19,5 +19,7 @@ export function worldGuides(doc:DesignDocument,page:string,entries:readonly Scen
 }
 export function guidePosition(doc:DesignDocument,owner:string,axis:'x'|'y',point:Point){
   const m=worldMatrix(doc,owner),det=m[0]*m[3]-m[1]*m[2],x=point.x-m[4],y=point.y-m[5]
-  return axis==='x'?(m[3]*x-m[2]*y)/det:(-m[1]*x+m[0]*y)/det
+  if(!Number.isFinite(det)||Math.abs(det)<1e-12||!Number.isFinite(x)||!Number.isFinite(y))return 0
+  const position=axis==='x'?(m[3]*x-m[2]*y)/det:(-m[1]*x+m[0]*y)/det
+  return Number.isFinite(position)?position:0
 }

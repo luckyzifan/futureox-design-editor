@@ -47,6 +47,11 @@ function boxInOwner(
   const ownerMatrix = worldMatrix(doc, ownerId, parents)
   const relative = id === ownerId ? [1, 0, 0, 1, 0, 0] as Matrix : multiply(inverse(ownerMatrix), worldMatrix(doc, id, parents))
   let box = bounds(boxPoints(selectionLocalBounds(doc, id)).map(point => apply(relative, point)))
+  const node = doc.nodes[id]
+  if (textMetrics && node?.kind === 'text') {
+    const metrics = textMetrics(node)
+    if (metrics) box = textMeasurementBounds(box, node.width, relative, metrics)
+  }
   for (let at = parents.get(id); at; at = parents.get(at)) {
     const clip = doc.nodes[at]
     if (clip?.clip) {
@@ -61,11 +66,6 @@ function boxInOwner(
       box = { x, y, width: right - x, height: bottom - y }
     }
     if (at === ownerId) break
-  }
-  const node = doc.nodes[id]
-  if (textMetrics && node?.kind === 'text') {
-    const metrics = textMetrics(node)
-    if (metrics) box = textMeasurementBounds(box, node.width, relative, metrics)
   }
   return box
 }

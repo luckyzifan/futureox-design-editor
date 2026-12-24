@@ -3,6 +3,7 @@
 // ExtensionsService & AiSdkMcpPlugin (MIT License, Copyright (c) 2026 Cookieboty
 // and contributors).
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { lookup as systemLookup } from 'node:dns/promises'
 import { statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -10,19 +11,22 @@ import { BlockList, isIP } from 'node:net'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { writeFileAtomic } from './atomic-replace.mjs'
-import { sanitizeChildEnvironment } from './document-capacity.mjs'
 import { killProcessTree } from './process-tree.mjs'
 import { hasHostPathOrOsError } from './security.mjs'
 
-const fail = (error, code = error?.code || 'EXTERNAL_MCP') => {
-  const raw = typeof error?.message === 'string' ? error.message : ''
-  const message = !raw || hasHostPathOrOsError(raw) ? '外部 MCP 操作失败' : raw.slice(0, 500)
-  return {
-    status: 'error',
-    code: typeof code === 'string' && code ? code : 'EXTERNAL_MCP',
-    message,
-  }
+const UNSAFE_RUNTIME_ERROR_RE = /(?:^|[\s:])spawn\s|\b(?:ECONNREFUSED|ECONNRESET|ECONNABORTED|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|EPIPE)\b/i
+function publicErrorMessage(error, fallback = '外部 MCP 操作失败') {
+  const raw = typeof error === 'string' ? error : (typeof error?.message === 'string' ? error.message : '')
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!cleaned || hasHostPathOrOsError(cleaned) || UNSAFE_RUNTIME_ERROR_RE.test(cleaned)) return fallback
+  return cleaned.slice(0, 500)
 }
+
+const fail = (error, code = error?.code || 'EXTERNAL_MCP') => ({
+  status: 'error',
+  code: typeof code === 'string' && code ? code : 'EXTERNAL_MCP',
+  message: publicErrorMessage(error),
+})
 
 const TRUST_LEVELS = new Set(['ask', 'read-auto', 'auto'])
 const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
@@ -36,7 +40,12 @@ export const SUPPORTED_MCP_PROTOCOL_VERSIONS = Object.freeze(new Set(['2025-11-2
 const DANGEROUS_WORD_RE = /(?:^|[_-])(write|edit|delete|remove|drop|rm|exec|run|shell|bash|cmd|spawn|kill|send|post|put|patch|create|update|insert|modify|set|apply|install|uninstall|publish|deploy|commit|push|reset|format|truncate|upload|move|rename|chmod|chown|sudo|eval|system|grant|revoke)(?:$|[_-])/i
 const READONLY_WORD_RE = /^(get|list|read|search|find|query|inspect|describe|show|fetch|check|status|ping|whoami|count|stat|info|help|preview|view|lookup|resolve)(?:$|[_-])/i
 // Loader, runtime, and PATH/shell override keys must never be injected by external MCP configs.
-const BLOCKED_MCP_ENV_KEY_RE = /^(?:LD_.*|DYLD_.*|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|NODE_REDIRECT_WARNINGS|ELECTRON_.*|PATH|PATHEXT|COMSPEC|IFS|BASH_ENV|ENV|CDPATH|GLOBIGNORE|SHELLOPTS|BASHOPTS|PS4|ZDOTDIR|PYTHON.*|RUBYOPT|RUBYLIB|PERL5OPT|PERL5LIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|SSLKEYLOGFILE|GCONV_PATH|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS)$/i
+const BLOCKED_MCP_ENV_KEY_RE = /^(?:LD_.*|DYLD_.*|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|NODE_REDIRECT_WARNINGS|NODE_PATH|NODE_TLS_REJECT_UNAUTHORIZED|ELECTRON_.*|PATH|PATHEXT|COMSPEC|IFS|BASH_ENV|ENV|CDPATH|GLOBIGNORE|SHELLOPTS|BASHOPTS|PS4|ZDOTDIR|PYTHON.*|RUBYOPT|RUBYLIB|PERL5OPT|PERL5LIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|SSLKEYLOGFILE|GCONV_PATH|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|GIT_SSH_COMMAND|npm_config_.*|BASH_FUNC_.*)$/i
+// Child stdio servers inherit only the minimal OS environment, never host secrets.
+const CHILD_ENV_ALLOWLIST = new Set([
+  'PATH', 'PATHEXT', 'COMSPEC', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+  'USER', 'USERNAME', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'LC_CTYPE', 'LANGUAGE', 'TERM', 'TZ', 'PWD',
+])
 
 const ALWAYS_BLOCKED_IPS = new BlockList()
 for (const [address, prefix] of [
@@ -142,6 +151,18 @@ function sanitizeMcpEntryEnv(rawEnv) {
     if (BLOCKED_MCP_ENV_KEY_RE.test(key)) continue
     env[key] = v
     count += 1
+  }
+  return env
+}
+
+function sanitizeMcpBaseEnvironment(rawEnv) {
+  const env = {}
+  if (!rawEnv || typeof rawEnv !== 'object' || Array.isArray(rawEnv)) return env
+  for (const [k, v] of Object.entries(rawEnv)) {
+    if (typeof k !== 'string' || typeof v !== 'string') continue
+    if (!k || k.length > 128 || /[\r\n\0=]/.test(k)) continue
+    if (!CHILD_ENV_ALLOWLIST.has(k.toUpperCase())) continue
+    env[k] = v
   }
   return env
 }
@@ -263,6 +284,17 @@ export function parseMcpJsonImport(rawText, { allowLoopback = false, allowExplic
   return rawEntries.map(([name, cfg]) => normalizeServerEntry(name, cfg, { imported: true, allowLoopback, allowExplicitLoopback }))
 }
 
+function redactUrlCredentials(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl)
+    parsed.username = ''
+    parsed.password = ''
+    return parsed.toString()
+  } catch {
+    return ''
+  }
+}
+
 function redactServer(entry, runtime) {
   const base = {
     name: entry.name,
@@ -272,7 +304,7 @@ function redactServer(entry, runtime) {
     autoConnect: Boolean(entry.autoConnect),
     connected: Boolean(runtime?.connected),
     status: runtime?.status || 'idle',
-    error: runtime?.error || '',
+    error: runtime?.error ? publicErrorMessage(runtime.error, '') : '',
     tools: (runtime?.tools || []).map(t => ({
       name: t.name,
       description: t.description || '',
@@ -284,7 +316,7 @@ function redactServer(entry, runtime) {
   if (entry.transport === 'http') {
     return {
       ...base,
-      url: entry.url,
+      url: redactUrlCredentials(entry.url),
       headerKeys: Object.keys(entry.headers || {}),
     }
   }
@@ -423,18 +455,25 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
   let buffer = ''
   let bufferBytes = 0
   let stdoutDecoder = new StringDecoder('utf8')
-  let stderrDecoder = new StringDecoder('utf8')
   const pending = new Map()
   let closed = false
   let disposed = false
   let protocolVersion = ''
 
+  function takePending(id) {
+    const waiter = pending.get(id)
+    if (!waiter) return undefined
+    pending.delete(id)
+    clearTimeout(waiter.timer)
+    if (waiter.signal && waiter.onAbort) waiter.signal.removeEventListener('abort', waiter.onAbort)
+    return waiter
+  }
+
   function rejectAll(err) {
-    for (const { reject, timer } of pending.values()) {
-      clearTimeout(timer)
-      reject(err)
+    for (const id of [...pending.keys()]) {
+      const waiter = takePending(id)
+      waiter?.reject(err)
     }
-    pending.clear()
   }
 
   function stopProcess() {
@@ -476,19 +515,28 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
     proc.stdin.write(`${JSON.stringify(obj)}\n`)
   }
 
-  function rpc(method, params, timeoutMs = 15_000) {
+  function rpc(method, params, timeoutMs = 15_000, signal) {
+    if (signal?.aborted) {
+      return Promise.reject(Object.assign(new Error(`MCP 调用 ${entry.name}/${method} 已取消`), { code: 'MCP_CANCELLED' }))
+    }
     const id = nextId++
     return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        const waiter = takePending(id)
+        if (!waiter) return
+        waiter.reject(Object.assign(new Error(`MCP 调用 ${entry.name}/${method} 已取消`), { code: 'MCP_CANCELLED' }))
+        try { sendRaw({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id, reason: 'cancelled' } }) } catch {}
+      }
       const timer = setTimeout(() => {
-        pending.delete(id)
-        reject(new Error(`MCP 调用 ${entry.name}/${method} 超时`))
+        const waiter = takePending(id)
+        waiter?.reject(new Error(`MCP 调用 ${entry.name}/${method} 超时`))
       }, timeoutMs)
-      pending.set(id, { resolve, reject, timer })
+      pending.set(id, { resolve, reject, timer, signal, onAbort })
+      signal?.addEventListener?.('abort', onAbort, { once: true })
       try {
         sendRaw({ jsonrpc: '2.0', id, method, params })
       } catch (err) {
-        clearTimeout(timer)
-        pending.delete(id)
+        takePending(id)
         reject(err)
       }
     })
@@ -496,7 +544,7 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
 
   return {
     async connect() {
-      const safeBaseEnv = sanitizeChildEnvironment(baseEnv)
+      const safeBaseEnv = sanitizeMcpBaseEnvironment(baseEnv)
       const safeEntryEnv = sanitizeMcpEntryEnv(entry.env)
       const childEnv = { ...safeBaseEnv, ...safeEntryEnv }
       // Resolve PATH/PATHEXT/ComSpec strictly from trusted host baseEnv, never entry.env.
@@ -509,22 +557,15 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
         windowsHide: plan.windowsHide,
         ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       })
-      let stderr = ''
-      proc.on('error', err => {
+      proc.on('error', () => {
         if (closed) return
         closed = true
-        const detail = platform === 'win32'
-          ? `${entry.name}（${entry.command}）: ${err.message}${stderr ? `: ${stderr}` : ''}`
-          : `${entry.name}: ${err.message}`
-        const fatal = new Error(`无法启动 MCP ${detail}`)
+        const fatal = new Error(`无法启动 MCP 服务器 ${entry.name}`)
         rejectAll(fatal)
         stopProcess()
         if (!disposed) onFatal?.(fatal)
       })
-      proc.stderr?.on('data', chunk => {
-        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-        stderr = (stderr + stderrDecoder.write(bytes)).slice(-600)
-      })
+      proc.stderr?.on('data', () => {})
       proc.stdout?.on('data', chunk => {
         if (closed) return
         const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
@@ -551,9 +592,7 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
           let msg
           try { msg = JSON.parse(line) } catch { continue }
           if (msg && msg.id !== undefined && pending.has(msg.id)) {
-            const waiter = pending.get(msg.id)
-            pending.delete(msg.id)
-            clearTimeout(waiter.timer)
+            const waiter = takePending(msg.id)
             if (msg.error) waiter.reject(new Error(msg.error.message || `MCP error ${msg.error.code}`))
             else waiter.resolve(msg.result)
           }
@@ -563,9 +602,7 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
         if (closed) return
         closed = true
         proc = null
-        const tail = stderrDecoder.end()
-        if (tail) stderr = (stderr + tail).slice(-600)
-        const fatal = new Error(`MCP 服务器 ${entry.name} 已退出 (${code ?? signal ?? 'closed'})${stderr ? `: ${stderr}` : ''}`)
+        const fatal = new Error(`MCP 服务器 ${entry.name} 已退出 (${code ?? signal ?? 'closed'})`)
         rejectAll(fatal)
         if (!disposed) onFatal?.(fatal)
       })
@@ -582,8 +619,8 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
     getProtocolVersion() {
       return protocolVersion
     },
-    async callTool(toolName, args) {
-      return rpc('tools/call', { name: toolName, arguments: args || {} }, 30_000)
+    async callTool(toolName, args, { signal } = {}) {
+      return rpc('tools/call', { name: toolName, arguments: args || {} }, 30_000, signal)
     },
     dispose() {
       disposed = true
@@ -696,11 +733,17 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes 
     }
   }
 
-  async function rpc(method, params, timeoutMs = 20_000) {
+  async function rpc(method, params, timeoutMs = 20_000, signal) {
+    if (signal?.aborted) {
+      throw Object.assign(new Error(`MCP 调用 ${entry.name}/${method} 已取消`), { code: 'MCP_CANCELLED' })
+    }
     await ensureSafeTarget()
     const id = nextId++
     const ac = new AbortController()
-    const timer = setTimeout(() => ac.abort(), timeoutMs)
+    let timedOut = false, cancelled = false
+    const timer = setTimeout(() => { timedOut = true; ac.abort() }, timeoutMs)
+    const onAbort = () => { cancelled = true; ac.abort() }
+    signal?.addEventListener?.('abort', onAbort, { once: true })
     try {
       const headers = buildHeaders()
       const response = await fetchImpl(entry.url, {
@@ -713,8 +756,8 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes 
       const sid = response.headers.get('mcp-session-id')
       if (sid) sessionId = sid
       if (!response.ok) {
-        const text = await readBoundedResponseText(response, Math.min(maxResponseBytes, 64 * 1024), entry.name).catch(() => '')
-        throw new Error(`HTTP ${response.status}: ${(text || '').slice(0, 200)}`)
+        await response.body?.cancel?.().catch(() => {})
+        throw new Error(`MCP HTTP 服务器 ${entry.name} 请求失败 (${response.status})`)
       }
       const ctype = (response.headers.get('content-type') || '').toLowerCase()
       let payload = null
@@ -747,8 +790,15 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes 
       if (!payload) throw new Error('MCP HTTP 响应为空')
       if (payload.error) throw new Error(payload.error.message || `MCP error ${payload.error.code}`)
       return payload.result
+    } catch (error) {
+      if (cancelled || signal?.aborted) {
+        throw Object.assign(new Error(`MCP 调用 ${entry.name}/${method} 已取消`), { code: 'MCP_CANCELLED' })
+      }
+      if (timedOut) throw new Error(`MCP 调用 ${entry.name}/${method} 超时`, { cause: error })
+      throw error
     } finally {
       clearTimeout(timer)
+      signal?.removeEventListener?.('abort', onAbort)
     }
   }
 
@@ -768,8 +818,8 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch, maxResponseBytes 
     getProtocolVersion() {
       return protocolVersion
     },
-    async callTool(toolName, args) {
-      return rpc('tools/call', { name: toolName, arguments: args || {} }, 30_000)
+    async callTool(toolName, args, { signal } = {}) {
+      return rpc('tools/call', { name: toolName, arguments: args || {} }, 30_000, signal)
     },
     dispose() {
       sessionId = ''
@@ -782,11 +832,26 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
   const filePath = () => typeof storePath === 'function' ? storePath() : storePath
   /** @type {Map<string, { entry: any, client: any, connected: boolean, status: string, error: string, tools: any[] }>} */
   const runtimes = new Map()
+  const activeCalls = new Map()
   let serversCache = null
   let lastBackedUpCorruptRaw = null
   let autoConnectPromise = null
   let disposed = false
   const urlPolicy = { allowLoopback, allowExplicitLoopback }
+
+  function sameHttpOrigin(prev, entry) {
+    try {
+      return new URL(prev.url).origin === new URL(entry.url).origin
+    } catch {
+      return false
+    }
+  }
+
+  function sameStdioTarget(prev, entry) {
+    const prevArgs = Array.isArray(prev.args) ? prev.args : []
+    const nextArgs = Array.isArray(entry.args) ? entry.args : []
+    return prev.command === entry.command && prevArgs.length === nextArgs.length && prevArgs.every((value, index) => value === nextArgs[index])
+  }
 
   async function quarantineCorruptConfig(file, raw) {
     if (lastBackedUpCorruptRaw === raw) return
@@ -823,7 +888,12 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
       }
       const bag = parsed.mcpServers ?? {}
       for (const [name, cfg] of Object.entries(bag)) {
-        try { map.set(name, normalizeServerEntry(name, cfg, urlPolicy)) } catch {}
+        try {
+          map.set(name, normalizeServerEntry(name, cfg, urlPolicy))
+        } catch {
+          await quarantineCorruptConfig(file, raw)
+          throw Object.assign(new Error('本机外部 MCP 配置文件包含无效条目，已保留原文件与备份，未覆盖现有配置。'), { code: 'MCP_CONFIG_CORRUPT' })
+        }
       }
     }
     lastBackedUpCorruptRaw = null
@@ -853,6 +923,9 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
       try { rt.client?.dispose?.() } catch {}
       runtimes.delete(name)
     }
+    for (const active of activeCalls.values()) {
+      if (active.server === name) active.controller.abort()
+    }
   }
 
   const host = {
@@ -870,14 +943,17 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
       try {
         const map = await loadConfig()
         const entry = normalizeServerEntry(value?.name, value, urlPolicy)
-        // Preserve existing secrets if caller left headers/env omitted when updating metadata
+        // Preserve existing secrets only when the target endpoint is unchanged.
         const prev = map.get(entry.name)
         if (prev && entry.transport === prev.transport) {
-          if (entry.transport === 'http' && Object.keys(entry.headers).length === 0 && value?.preserveSecrets !== false && Object.keys(prev.headers || {}).length > 0) {
-            entry.headers = { ...prev.headers }
-          }
-          if (entry.transport === 'stdio' && Object.keys(entry.env).length === 0 && value?.preserveSecrets !== false && Object.keys(prev.env || {}).length > 0) {
-            entry.env = sanitizeMcpEntryEnv(prev.env)
+          const sameTarget = entry.transport === 'http' ? sameHttpOrigin(prev, entry) : sameStdioTarget(prev, entry)
+          if (sameTarget && value?.preserveSecrets !== false) {
+            if (entry.transport === 'http' && value?.headers === undefined && Object.keys(entry.headers).length === 0 && Object.keys(prev.headers || {}).length > 0) {
+              entry.headers = { ...prev.headers }
+            }
+            if (entry.transport === 'stdio' && value?.env === undefined && Object.keys(entry.env).length === 0 && Object.keys(prev.env || {}).length > 0) {
+              entry.env = sanitizeMcpEntryEnv(prev.env)
+            }
           }
         }
         const nextMap = new Map(map)
@@ -945,6 +1021,7 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
         await persistConfig(nextMap)
         serversCache = nextMap
         if (entry.enabled === false) disconnectOne(name)
+        else if (runtimes.has(name)) runtimes.get(name).entry = entry
         return { status: 'ok', server: redactServer(entry, runtimes.get(name)) }
       } catch (err) {
         return fail(err)
@@ -970,7 +1047,7 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
             if (runtimes.get(name) === rt) {
               rt.connected = false
               rt.status = 'error'
-              rt.error = String(err?.message || '连接失败')
+              rt.error = publicErrorMessage(err, '连接失败')
             }
           })
         const rt = { entry, client, connected: false, status: 'connecting', error: '', tools: [] }
@@ -989,7 +1066,7 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
           if (runtimes.get(name) === rt) {
             rt.connected = false
             rt.status = 'error'
-            rt.error = String(err?.message || '连接失败')
+            rt.error = publicErrorMessage(err, '连接失败')
           }
           try { client.dispose() } catch {}
           const code = typeof err?.code === 'string' && err.code.startsWith('MCP_') ? err.code : 'MCP_CONNECT'
@@ -1001,7 +1078,7 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
     },
 
     async autoConnectSaved({ concurrency = 3 } = {}) {
-      if (disposed) return { status: 'ok', attempted: [], connected: [], failed: [] }
+      disposed = false
       if (autoConnectPromise) return autoConnectPromise
       const maxConcurrency = Number.isSafeInteger(concurrency) && concurrency >= 1 ? Math.min(concurrency, 8) : 3
       const run = (async () => {
@@ -1053,6 +1130,19 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
       }
     },
 
+    async cancel(value) {
+      try {
+        const callId = typeof value === 'string' ? value : (value?.callId ?? value?.requestId ?? value?.id)
+        if (typeof callId !== 'string' || !callId) return fail(new Error('无效的 MCP 调用标识'), 'MCP_INVALID')
+        const active = activeCalls.get(callId)
+        if (!active) return { status: 'ok', cancelled: false }
+        active.controller.abort()
+        return { status: 'ok', cancelled: true }
+      } catch (err) {
+        return fail(err)
+      }
+    },
+
     async call(value) {
       try {
         const server = String(value?.server || '').trim()
@@ -1062,15 +1152,46 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
         if (!rt || !rt.connected) {
           return fail(new Error(`MCP 服务器 ${server} 尚未连接`), 'MCP_DISCONNECTED')
         }
-        const result = await rt.client.callTool(tool, args)
-        return { status: 'ok', result }
+        if (rt.entry?.enabled === false) return fail(new Error(`MCP 服务器 ${server} 已禁用`), 'MCP_DISABLED')
+        const toolSpec = (rt.tools || []).find(entry => entry?.name === tool)
+        if (!toolSpec) return fail(new Error(`MCP 服务器 ${server} 未公开工具：${tool}`), 'MCP_NOT_FOUND')
+        const trust = TRUST_LEVELS.has(rt.entry?.trustLevel) ? rt.entry.trustLevel : 'ask'
+        const danger = inferToolDanger(toolSpec)
+        if (trust === 'ask' || (trust === 'read-auto' && danger !== 'safe')) {
+          return fail(new Error(`外部 MCP 工具调用未获宿主策略允许（${trust}/${danger}）`), 'MCP_DENIED')
+        }
+        const rawCallId = value?.callId ?? value?.requestId
+        const callId = rawCallId === undefined ? randomUUID() : String(rawCallId)
+        if (!/^[a-zA-Z0-9._:-]{1,128}$/.test(callId) || activeCalls.has(callId)) {
+          return fail(new Error('无效或重复的 MCP 调用标识'), 'MCP_INVALID')
+        }
+        const controller = new AbortController()
+        const externalSignal = value?.signal
+        const onExternalAbort = () => controller.abort()
+        if (externalSignal?.aborted) controller.abort()
+        else externalSignal?.addEventListener?.('abort', onExternalAbort, { once: true })
+        activeCalls.set(callId, { controller, server })
+        try {
+          const result = await rt.client.callTool(tool, args, { signal: controller.signal })
+          return { status: 'ok', result }
+        } finally {
+          externalSignal?.removeEventListener?.('abort', onExternalAbort)
+          if (activeCalls.get(callId)?.controller === controller) activeCalls.delete(callId)
+        }
       } catch (err) {
-        return fail(err, 'MCP_CALL')
+        const code = err?.code === 'MCP_CANCELLED' ? 'MCP_CANCELLED' : 'MCP_CALL'
+        return fail(err, code)
       }
+    },
+
+    disconnectAll() {
+      for (const name of [...runtimes.keys()]) disconnectOne(name)
     },
 
     dispose() {
       disposed = true
+      for (const active of activeCalls.values()) active.controller.abort()
+      activeCalls.clear()
       for (const name of [...runtimes.keys()]) disconnectOne(name)
     },
   }

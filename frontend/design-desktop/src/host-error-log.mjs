@@ -1,8 +1,8 @@
 // Desktop-host diagnostic vocabulary. No renderer or exception data is accepted.
-import { chmodSync, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { renameWithRetrySync } from './atomic-replace.mjs'
+import { renameWithRetrySync, writeFileAtomic } from './atomic-replace.mjs'
 
 export const HOST_ERROR_LOG_ENV = 'CORE_HOST_ERROR_LOG'
 export const HOST_ERROR_LOG_DIRECTORY = 'error-log'
@@ -181,4 +181,70 @@ export function createHostErrorReporter(options) {
   return function report(operation) {
     (sharedHostErrorReporter ?? fallback)(operation)
   }
+}
+
+function ownEntry(info) {
+  return typeof process.getuid !== 'function' || typeof info.uid !== 'number' || info.uid === process.getuid()
+}
+
+function normalizeHostErrorEntry(value, now) {
+  if (!value || typeof value !== 'object') return null
+  const event = typeof value.operation === 'string' ? operations.get(value.operation) : undefined
+  if (!event) return null
+  const time = Number.isFinite(value.time) && value.time >= 0 && value.time <= now + 60000 ? value.time : now
+  const suppressed = Number.isSafeInteger(value.suppressed) && value.suppressed >= 0 ? Math.min(value.suppressed, 9999) : 0
+  return {
+    time,
+    severity: event[0] === 'warn' ? 'warning' : 'error',
+    operation: value.operation,
+    suppressed,
+  }
+}
+
+export function parseHostErrorLog(raw, now = Date.now()) {
+  if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > HOST_ERROR_LOG_MAX_BYTES) throw new Error('Invalid host error log')
+  const value = JSON.parse(raw)
+  if (value?.schema !== HOST_ERROR_LOG_SCHEMA || !Array.isArray(value.entries) || value.entries.length > HOST_ERROR_LOG_MAX_ENTRIES) {
+    throw new Error('Invalid host error log schema')
+  }
+  const dropped = Number.isSafeInteger(value.dropped) && value.dropped >= 0 ? Math.min(value.dropped, Number.MAX_SAFE_INTEGER - 1) : 0
+  return { schema: HOST_ERROR_LOG_SCHEMA, dropped, entries: value.entries.map(entry => normalizeHostErrorEntry(entry, now)).filter(Boolean) }
+}
+
+/** Read and validate this profile's bounded host log without creating files. */
+export function readHostErrorLogSnapshot(directory, now = Date.now()) {
+  const target = path.join(directory, HOST_ERROR_LOG_FILENAME)
+  let dirInfo
+  try {
+    dirInfo = lstatSync(directory)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { schema: HOST_ERROR_LOG_SCHEMA, dropped: 0, entries: [] }
+    throw error
+  }
+  if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) throw new Error('Unsafe host error log directory')
+  if (process.platform !== 'win32' && !ownEntry(dirInfo)) throw new Error('Unsafe host error log directory')
+  let fileInfo
+  try {
+    fileInfo = lstatSync(target)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { schema: HOST_ERROR_LOG_SCHEMA, dropped: 0, entries: [] }
+    throw error
+  }
+  if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) throw new Error('Unsafe host error log')
+  if (process.platform !== 'win32' && !ownEntry(fileInfo)) throw new Error('Unsafe host error log')
+  if (fileInfo.size > HOST_ERROR_LOG_MAX_BYTES) throw new Error('Host error log is oversized')
+  return parseHostErrorLog(readFileSync(target, 'utf8'), now)
+}
+
+export async function writeHostErrorLogExport(targetPath, raw, now = Date.now()) {
+  const parsed = parseHostErrorLog(raw, now)
+  try {
+    const info = lstatSync(targetPath)
+    if (info.isSymbolicLink() || !info.isFile()) throw new Error('Unsafe host error log export path')
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  const output = { schema: HOST_ERROR_LOG_SCHEMA, exportedAt: now, dropped: parsed.dropped, entries: parsed.entries }
+  await writeFileAtomic(targetPath, JSON.stringify(output, null, 2), { mode: 0o600 })
+  return output
 }

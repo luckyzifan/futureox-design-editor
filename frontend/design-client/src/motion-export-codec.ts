@@ -38,7 +38,10 @@ function releaseFrames<T>(frames: readonly T[] | undefined): void {
   mutable.fill(undefined)
 }
 
+const EMPTY_FRAMES_ERROR = 'Motion export requires at least one PNG frame'
+
 function decodeFirstPngSize(frames: readonly Uint8Array[], consume: boolean): { width: number; height: number } {
+  if (!Array.isArray(frames) || frames.length === 0) throw new Error(EMPTY_FRAMES_ERROR)
   const png = takePngFrame(frames, 0, consume)
   const { width, height } = decodePngRgba(png)
   return { width, height }
@@ -49,6 +52,7 @@ function decodePngSequence(
   delayMs: number,
   consume: boolean,
 ): { width: number; height: number; frames: MotionExportFrame[] } {
+  if (!Array.isArray(pngFrames) || pngFrames.length === 0) throw new Error(EMPTY_FRAMES_ERROR)
   const frames: MotionExportFrame[] = []
   let width = 0
   let height = 0
@@ -61,13 +65,6 @@ function decodePngSequence(
     }
     frames.push({ rgba: decoded.rgba, delayMs })
   }
-  if (!frames.length) {
-    // Empty input used to fail when decoding its first frame; keep that exact error.
-    const missing = pngFrames[0] as Uint8Array
-    const decoded = decodePngRgba(missing)
-    width = decoded.width
-    height = decoded.height
-  }
   return { width, height, frames }
 }
 
@@ -75,6 +72,9 @@ function encodeMotionExportRequest(
   request: Omit<MotionExportRequest, 'protocol' | 'id'>,
   consume: boolean,
 ): MotionExportResult {
+  if (!Array.isArray(request.pngFrames) || request.pngFrames.length === 0) {
+    throw new Error(EMPTY_FRAMES_ERROR)
+  }
   if (request.format === 'zip') {
     return {
       bytes: exportPngSequenceZip({ name: request.name, fps: request.fps, frames: request.pngFrames }),

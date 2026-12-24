@@ -1122,11 +1122,44 @@ export class DesignMcpBridge {
 
       // 3. External MCP Server Tool Call (tainted!)
       if (spec.source === 'external-mcp' && this.desktop?.externalMcp) {
-        const res = await this.desktop.externalMcp.call({
+        const signal = options.signal
+        const callId = `mcp-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`
+        const cancelHostCall = () => {
+          try {
+            const pending = this.desktop?.externalMcp?.cancel?.({ callId })
+            if (pending && typeof (pending as Promise<unknown>).catch === 'function') void (pending as Promise<unknown>).catch(error => { void error })
+          } catch (error) { void error }
+        }
+        let onAbort: (() => void) | undefined
+        const callPromise = this.desktop.externalMcp.call({
           server: spec.server,
           tool: spec.externalToolName || name,
           arguments: args,
+          callId,
         })
+        let res: Awaited<typeof callPromise> | null
+        try {
+          if (signal) {
+            const aborted = new Promise<null>(resolve => {
+              onAbort = () => {
+                cancelHostCall()
+                resolve(null)
+              }
+              if (signal.aborted) onAbort()
+              else signal.addEventListener('abort', onAbort, { once: true })
+            })
+            res = await Promise.race([callPromise, aborted])
+          } else {
+            res = await callPromise
+          }
+        } finally {
+          if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+        }
+        if (res === null) {
+          const msg = '外部 MCP 调用已取消'
+          const payload = { ok: false, cancelled: true, error: msg }
+          return { ok: false, data: payload, output: JSON.stringify(payload), error: msg, mutated: false }
+        }
         if (res.status !== 'ok') {
           const msg = res.status === 'error' ? res.message : '外部 MCP 调用失败'
           return { ok: false, output: JSON.stringify({ ok: false, error: msg }), error: msg, tainted: true, mutated: false }

@@ -91,7 +91,12 @@ export function paintRuler(
       ctx.restore()
     }
   }
-  if (selectionRange && selectionRange.end >= selectionRange.start) {
+  if (
+    selectionRange &&
+    selectionRange.end >= selectionRange.start &&
+    selectionRange.end >= 0 &&
+    selectionRange.start <= length
+  ) {
     ctx.fillStyle = '#0d99ff'
     ctx.font = palette.font
     if (axis === 'x') {

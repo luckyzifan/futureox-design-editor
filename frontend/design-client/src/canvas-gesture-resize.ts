@@ -29,6 +29,21 @@ export function resizeGestureArgs(
     snapPixels, undefined, d.view.zoom]
 }
 
+/** Signed uniform scale factor clamped to the supported range. Crossing the
+ * anchor or opposite edge mirrors the raw handle transform; keeping that sign
+ * clamps at the minimum instead of bouncing outward with the absolute
+ * determinant. */
+export function scaleGestureFactor(basis: Matrix, transform: Matrix, magnitude: number): number {
+  const axisSign = (x: number, y: number) => {
+    const length2 = x * x + y * y
+    if (!(length2 > 1e-12)) return 1
+    const scale = ((transform[0] * x + transform[2] * y) * x + (transform[1] * x + transform[3] * y) * y) / length2
+    return scale < 0 ? -1 : 1
+  }
+  const sign = axisSign(basis[0], basis[1]) < 0 || axisSign(basis[2], basis[3]) < 0 ? -1 : 1
+  return Math.max(.01, Math.min(1e4, magnitude * sign))
+}
+
 /** Screen-space direction of the handle a resize gesture grabbed. Local
  * corner diagonals and edge normals turn with the live gesture matrix, so a
  * drag across the opposite edge mirrors the double arrow like Figma. */

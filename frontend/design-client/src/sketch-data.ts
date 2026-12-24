@@ -429,21 +429,39 @@ export function setSketchDatasetEnabled(id: string, enabled: boolean): boolean {
   return persistGlobalDataRegistry({ datasets: current.datasets, disabledIds: nextDisabled })
 }
 
-export function registerGlobalSketchDataset(dataset: SketchDataset): { saved: boolean; dataset: SketchDataset } {
+function validateSketchDatasetId(dataset: SketchDataset) {
   if (!dataset.id || FORBIDDEN_KEYS.has(dataset.id) || dataset.id.startsWith('builtin-')) {
     throw new Error('数据集 ID 无效或已存在')
   }
+}
+
+function planGlobalSketchDatasets(datasets: readonly SketchDataset[]): SketchDataRegistryState {
   const current = sketchDataRegistrySnapshot()
-  const copy = cloneValue(dataset)
-  const filtered = current.datasets.filter(item => item.id !== copy.id)
-  if (filtered.length >= MAX_GLOBAL_DATASETS) {
-    throw new Error(`全局数据集数量已达上限 (${MAX_GLOBAL_DATASETS})`)
+  let nextDatasets = [...current.datasets]
+  let nextDisabled = [...current.disabledIds]
+  for (const dataset of datasets) {
+    validateSketchDatasetId(dataset)
+    const copy = cloneValue(dataset)
+    const filtered = nextDatasets.filter(item => item.id !== copy.id)
+    if (filtered.length >= MAX_GLOBAL_DATASETS) {
+      throw new Error(`全局数据集数量已达上限 (${MAX_GLOBAL_DATASETS})`)
+    }
+    nextDatasets = [...filtered, copy]
+    nextDisabled = nextDisabled.filter(id => id !== copy.id)
   }
-  const saved = persistGlobalDataRegistry({
-    datasets: [...filtered, copy],
-    disabledIds: current.disabledIds.filter(id => id !== copy.id),
-  })
-  return { saved, dataset: copy }
+  return { datasets: nextDatasets, disabledIds: nextDisabled }
+}
+
+export function registerGlobalSketchDatasets(datasets: readonly SketchDataset[]): { saved: boolean; datasets: SketchDataset[] } {
+  if (!datasets.length) return { saved: true, datasets: [] }
+  const plan = planGlobalSketchDatasets(datasets)
+  const saved = persistGlobalDataRegistry(plan)
+  return { saved, datasets: datasets.map(dataset => cloneValue(dataset)) }
+}
+
+export function registerGlobalSketchDataset(dataset: SketchDataset): { saved: boolean; dataset: SketchDataset } {
+  const result = registerGlobalSketchDatasets([dataset])
+  return { saved: result.saved, dataset: result.datasets[0] }
 }
 
 export function removeGlobalSketchDataset(id: string): boolean {
@@ -495,16 +513,52 @@ function changeDataset(editor: Editor, label: string, edit: (draft: DesignDocume
 }
 
 export function registerSketchDataset(editor: Editor, dataset: SketchDataset): SketchDataset {
+  return registerSketchDatasets(editor, [dataset])[0]
+}
+
+export function registerSketchDatasets(editor: Editor, datasets: readonly SketchDataset[]): SketchDataset[] {
+  if (!datasets.length) return []
+  const existing = editor.state.doc.designSystem?.sketchDatasets
+  const seen = new Set<string>()
+  for (const dataset of datasets) {
+    validateSketchDatasetId(dataset)
+    if (seen.has(dataset.id) || Object.hasOwn(existing ?? {}, dataset.id)) {
+      throw new Error('数据集 ID 无效或已存在')
+    }
+    seen.add(dataset.id)
+  }
   changeDataset(editor, '挂载 Sketch Data 数据集', doc => {
     const system = doc.designSystem ??= emptySystem()
     const library = system.sketchDatasets ??= {}
-    if (!dataset.id || FORBIDDEN_KEYS.has(dataset.id) || Object.hasOwn(library, dataset.id) || dataset.id.startsWith('builtin-')) {
-      throw new Error('数据集 ID 无效或已存在')
-    }
-    library[dataset.id] = cloneValue(dataset)
+    for (const dataset of datasets) library[dataset.id] = cloneValue(dataset)
     if (doc.schemaVersion < 38) doc.schemaVersion = 38
   })
-  return dataset
+  return [...datasets]
+}
+
+/** Register a multi-file mount in both the document and global registry as one
+ * transaction: validate everything first, then commit one document change and
+ * one registry persistence so a later file failure cannot leave earlier files mounted. */
+export function registerLocalSketchDatasets(editor: Editor, datasets: readonly SketchDataset[]): { saved: boolean; datasets: SketchDataset[] } {
+  if (!datasets.length) return { saved: true, datasets: [] }
+  const existing = editor.state.doc.designSystem?.sketchDatasets
+  const seen = new Set<string>()
+  for (const dataset of datasets) {
+    validateSketchDatasetId(dataset)
+    if (seen.has(dataset.id) || Object.hasOwn(existing ?? {}, dataset.id)) {
+      throw new Error('数据集 ID 无效或已存在')
+    }
+    seen.add(dataset.id)
+  }
+  const plan = planGlobalSketchDatasets(datasets)
+  changeDataset(editor, '挂载 Sketch Data 数据集', doc => {
+    const system = doc.designSystem ??= emptySystem()
+    const library = system.sketchDatasets ??= {}
+    for (const dataset of datasets) library[dataset.id] = cloneValue(dataset)
+    if (doc.schemaVersion < 38) doc.schemaVersion = 38
+  })
+  const saved = persistGlobalDataRegistry(plan)
+  return { saved, datasets: datasets.map(dataset => cloneValue(dataset)) }
 }
 
 export function removeSketchDataset(editor: Editor, id: string): void {
@@ -591,7 +645,9 @@ function flattenDatasetRecord(
 ): Record<string, string> {
   const flat: Record<string, string> = {}
   const walk = (entry: unknown, prefix: string, depth: number) => {
-    if (depth > 8 || JSON.stringify(entry)?.length > 100_000) return
+    // The source file is already bounded to 4 MB; scalar strings may carry
+    // embedded base64 images well above 100 KB and must not drop the record.
+    if (depth > 8) return
     if (Array.isArray(entry)) {
       const scalars = entry.filter(item => typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean')
       if (scalars.length && prefix) {
@@ -1141,6 +1197,9 @@ function applyDatasetItemToNode(
       }
       if (childChanged) return true
     }
+    // A container that matched none of its children must fail rather than
+    // painting an invisible/group-level image fill onto the container itself.
+    if (target.children.length > 0) return false
     const imgCandidate = isImageDataUri(rawItem)
       ? rawItem
       : record

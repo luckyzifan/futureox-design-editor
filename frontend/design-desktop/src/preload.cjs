@@ -299,7 +299,7 @@ contextBridge.exposeInMainWorld(
       update: value => invoke('assistant-update', value),
       close: () => invoke('assistant-close', undefined),
       subscribe: callback => subscribe('design-desktop:assistant-event', callback,
-        value => typeof value?.kind === 'string' && ['prompt', 'draft', 'undo', 'plan-dismiss', 'close', 'closed'].includes(value.kind)),
+        value => typeof value?.kind === 'string' && ['prompt', 'draft', 'undo', 'plan-dismiss', 'close', 'closed', 'stop', 'permission-decision', 'write-decision'].includes(value.kind)),
     }),
     designAi: Object.freeze({
       status: () => invoke('design-ai-status'),
@@ -341,6 +341,7 @@ contextBridge.exposeInMainWorld(
       connect: value => invoke('external-mcp-connect', value),
       disconnect: value => invoke('external-mcp-disconnect', value),
       call: value => invoke('external-mcp-call', value),
+      cancel: value => invoke('external-mcp-cancel', value),
     }),
     designSkills: Object.freeze({
       list: () => invoke('design-skills-list'),
@@ -463,6 +464,7 @@ contextBridge.exposeInMainWorld(
       Number.isSafeInteger(value.crashCount) && value.crashCount >= 0 && typeof value.gpuDisabled === 'boolean'),
     diagnostics: Object.freeze({ read: () => invoke('diagnostics-read'), write: value => invoke('diagnostics-write', value),
       exportJSON: value => invoke('diagnostics-export', value),
+      readHost: () => invoke('diagnostics-host-read'), exportHostJSON: () => invoke('diagnostics-host-export'),
       onError: callback => { if (typeof callback !== 'function') throw new TypeError('Expected a callback'); diagnosticListeners.add(callback); return () => diagnosticListeners.delete(callback) },
       onRecord: callback => subscribe('design-desktop:diagnostics-record', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) &&
