@@ -1579,14 +1579,15 @@ pub(crate) fn unmanaged_byte_space(
     }
 }
 
+pub(crate) fn convert_srgb8_to_display_p3(rgb: [u8; 3]) -> [u8; 3] {
+    let encoded = crate::color::encoded_srgb_to_display_p3(rgb.map(|c| f64::from(c) / 255.));
+    encoded.map(|value| (value.clamp(0., 1.) * 255.).round_ties_even() as u8)
+}
+
 fn convert_srgb_straight_to_display_p3(rgba: &mut [u8]) {
     for pixel in rgba.chunks_exact_mut(4) {
-        let encoded = crate::color::encoded_srgb_to_display_p3(
-            [pixel[0], pixel[1], pixel[2]].map(|c| f64::from(c) / 255.),
-        );
-        for (channel, value) in encoded.into_iter().enumerate() {
-            pixel[channel] = (value.clamp(0., 1.) * 255.).round_ties_even() as u8;
-        }
+        let converted = convert_srgb8_to_display_p3([pixel[0], pixel[1], pixel[2]]);
+        pixel[..3].copy_from_slice(&converted);
     }
 }
 
