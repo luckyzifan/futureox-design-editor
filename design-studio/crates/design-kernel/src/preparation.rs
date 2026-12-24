@@ -1055,7 +1055,8 @@ fn render_cpu_frame_uncached(
             *engine.tiled_renderer_mut() = Default::default();
         }
         let (bytes, degraded) = engine.render_degradable(options)?;
-        return Ok((bytes, "exact", degraded));
+        let mode = if degraded { "degraded-display" } else { "exact" };
+        return Ok((bytes, mode, degraded));
     }
     engine.prepare_frame(options)?;
     engine.resolve_layout_for_page(&options.page_id)?;
