@@ -9,7 +9,8 @@ import { applySelectionFont } from './font-management'
 import { unmatchedSourceFontRequests } from './font-matching'
 import { resolveListedFace } from './font-catalog'
 import { installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
-import { ImportOwner } from './import-ownership'
+import { ImportOwner, importStep } from './import-ownership'
+import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { MultiStylePanel } from './MultiStylePanel'
 import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
@@ -77,14 +78,31 @@ function SharedTextFontControl({ editor, nodes, sketch }: { editor: Editor; node
     .filter(request => request.digest || !resolveListedFace(request.name, localFonts))
     .map(request => request.name))]
   const apply = (selection: ResolvedFontSelection) => {
+    imports.invalidate()
     const result = applySelectionFont(editor, ids, selection.fontId,
       { weight: selection.weight, italic: selection.italic, detachSharedStyle: !sketch, allowSharedOverride: sketch }, selection.resource)
     if (result.status === 'blocked' || result.status === 'rejected') editor.notify(result.message)
   }
-  const selectFont = (id: string) => {
-    const result = applySelectionFont(editor, ids, id,
-      { detachSharedStyle: !sketch, allowSharedOverride: sketch })
-    if (result.status === 'blocked' || result.status === 'rejected') editor.notify(result.message)
+  const selectFont = async (id: string) => {
+    imports.invalidate()
+    const options = { detachSharedStyle: !sketch, allowSharedOverride: sketch }
+    if ((!isBundledTypeface(id) && !isBundledCjkTypeface(id)) || Object.hasOwn(editor.state.doc.fonts ?? {}, id)) {
+      const result = applySelectionFont(editor, ids, id, options)
+      if (result.status === 'blocked' || result.status === 'rejected') editor.notify(result.message, { key: 'operationFailedCanvasRetained', error: result.message })
+      return
+    }
+    if (!commitPendingEdits(editor)) return
+    const { page, selection } = editor.state
+    const request = imports.begin(editor)
+    try {
+      const resource = await importStep(request, () => isBundledCjkTypeface(id)
+        ? loadBundledCjkTypeface(id, request.signal) : loadBundledTypeface(id, request.signal))
+      if (editor.state.page !== page || editor.state.selection !== selection) return
+      const result = applySelectionFont(editor, ids, id, options, resource)
+      if (result.status === 'blocked' || result.status === 'rejected') editor.notify(result.message, { key: 'operationFailedCanvasRetained', error: result.message })
+    } catch (error) {
+      if (request.isCurrent()) editor.notify(String(error), { key: 'operationFailedCanvasRetained', error: String(error) })
+    } finally { request.finish() }
   }
   const importFiles = async (selectedFiles: FileList | File[]) => {
     const list = Array.from(selectedFiles)
@@ -111,7 +129,7 @@ function SharedTextFontControl({ editor, nodes, sketch }: { editor: Editor; node
       activeItalic={italicSet.size === 1 ? [...italicSet][0] : false}
       onSelectResolved={apply} onImportFiles={importFiles} />
     <select aria-label={tr('文字字体')} data-layer-typeface tabIndex={-1} className="sr-only-typeface-select"
-      value={fontId ?? 'default'} onChange={event => selectFont(event.currentTarget.value)}>
+      value={fontId ?? 'default'} onChange={event => void selectFont(event.currentTarget.value)}>
       <FontFaceOptions fonts={doc.fonts} />
     </select>
     {missing.length > 0 && <p role="status" aria-label={tr('原字体匹配状态')}>
