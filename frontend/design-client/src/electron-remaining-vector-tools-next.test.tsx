@@ -11,6 +11,7 @@ import { blank, node, uid, stroke, validateDocument, type DesignNode } from './m
 import { shortcutPreference } from './shortcut-preference'
 import { worldMatrix, apply } from './geometry'
 import { dispatchEditorCommand } from './editor-commands'
+import { setOffsetBakeCreatesLayerPreferred } from './offset-path-copy-preference'
 import { editableNetwork } from './editable-network'
 import { interfacePreference } from './interface-preference'
 
@@ -266,6 +267,27 @@ test.each([
   await history(before)
 })
 
+test('Sketch Scissors selects and opens a shape it hits with no prior selection (#5833)', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  const triangle = node('vector', 100, 100, 98, 52)
+  triangle.name = 'Triangle'
+  triangle.fills = []
+  triangle.strokes = [stroke('#1690e0', 3)]
+  triangle.network = {
+    vertices: [{ id: 'a', x: 0, y: 52 }, { id: 'b', x: 49, y: 0 }, { id: 'c', x: 98, y: 52 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }, { id: 'ca', from: 'c', to: 'a' }],
+    fillRule: 'nonzero',
+  }
+  const before = await render([triangle])
+  // Nothing is selected: the pointer hit must still own the cut.
+  await activate('set-tool-cut')
+  await clickPoint(149, 152)
+  const result = editor.state.doc.nodes[triangle.id]
+  expect(result.network?.edges.map(edge => edge.id)).toEqual(['ab', 'bc'])
+  expect(editor.state.selection).toEqual([triangle.id])
+  await history(before)
+})
+
 test('set-tool-measure: actual Canvas final release reports distance and deltas without authored history', async () => {
   await render([]); const before = editor.state.doc
   await activate('set-tool-measure'); await cancelDrag(100, 100, 120, 120); unchanged(before)
@@ -274,19 +296,42 @@ test('set-tool-measure: actual Canvas final release reports distance and deltas 
   expect(overlay).not.toBeNull(); expect(overlay.querySelector('text')!.textContent).toBe('100.00 · ΔX 60.00 · ΔY 80.00')
   expect(overlay.querySelector('polyline')!.getAttribute('points')).toBe('100,100 160,180'); unchanged(before)
 })
-test('set-tool-offset-path: selected vector receives exact release offset, cancel and one undo/redo', async () => {
+test('set-tool-offset-path: a drag bakes a new layer with the exact release offset and keeps the original (#5833)', async () => {
   const n = node('rectangle', 100, 100, 100, 80); await render([n]); await act(async () => editor.select([n.id])); const before = editor.state.doc
   await activate('set-tool-offset-path'); await cancelDrag(150, 140, 170, 140); unchanged(before)
   await act(async () => pointer('pointerdown', 150, 140)); await act(async () => pointer('pointerup', 175, 140))
-  const result = editor.state.doc.nodes[n.id]
+  // The drag bake honours the inspector's default "Create new layer": the
+  // original layer keeps its authored geometry while the copy carries the
+  // exact kernel offset outline.
+  const original = editor.state.doc.nodes[n.id]
+  expect(original.kind).toBe('rectangle')
+  expect(original.pathOffset).toBeUndefined()
+  expect(original.vectorGeometry).toBeUndefined()
+  expect(original.width).toBe(100); expect(original.height).toBe(80)
+  const copyId = editor.state.doc.pages[0].children.find(id => id !== n.id)!
+  const result = editor.state.doc.nodes[copyId]
   expect(result.kind).toBe('vector')
   expect(result.pathOffset).toBeUndefined()
   expect(result.vectorGeometry).toBeDefined()
+  expect(result.vectorGeometry!.cornerSource).toBeDefined()
   expect(result.width).toBeCloseTo(150)
   expect(result.height).toBeCloseTo(130)
   expect(() => validateDocument(editor.state.doc)).not.toThrow()
   await history(before)
 })
+test('set-tool-offset-path: with the copy preference off the drag bakes in place again (#5833)', async () => {
+  const n = node('rectangle', 100, 100, 100, 80); await render([n]); await act(async () => editor.select([n.id])); const before = editor.state.doc
+  setOffsetBakeCreatesLayerPreferred(false)
+  await activate('set-tool-offset-path')
+  await act(async () => pointer('pointerdown', 150, 140)); await act(async () => pointer('pointerup', 175, 140))
+  setOffsetBakeCreatesLayerPreferred(true)
+  const result = editor.state.doc.nodes[n.id]
+  expect(result.kind).toBe('vector')
+  expect(result.vectorGeometry?.cornerSource).toBeDefined()
+  expect(editor.state.doc.pages[0].children).toEqual([n.id])
+  await history(before)
+})
+
 test('set-tool-text-path: actual selected path creates linked text geometry and preserves source with history', async () => {
   const n = diagonal(); await render([n]); await act(async () => editor.select([n.id])); const before = editor.state.doc
   const network = editableNetwork(before.nodes[n.id])

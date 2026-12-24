@@ -5506,7 +5506,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           editor.preview(baked, undefined)
           publishGeometry(editor, d, baked)
         } catch (error) {
-          editor.notify(error instanceof Error ? error.message : String(error))
+          editor.notify(error instanceof Error ? error.message : String(error)); editor.cancel() // #5833: never commit the illegal similarity preview
         }
       }
     })
