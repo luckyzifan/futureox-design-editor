@@ -1,3 +1,4 @@
+import { variablePanelLabels } from './variable-panel-labels'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
@@ -173,7 +174,7 @@ const VariableCell = memo(function VariableCell({
           value={easingPresets.some(([key]) => key === value) ? String(value) : 'custom'}
           options={[
             ...easingPresets.map(([key, zh, en]) => ({ value: key, label: locale === 'en' ? en : zh })),
-            { value: 'custom', label: locale === 'en' ? 'Custom curve' : '自定义曲线' },
+            { value: 'custom', label: variablePanelLabels[locale].customCurve },
           ]}
           onChange={next => {
             const resolved = next === 'custom' ? 'cubic-bezier(0.42, 0, 1, 1)' : next
@@ -212,7 +213,7 @@ const VariableCell = memo(function VariableCell({
         style={{ fontSize: 11, padding: '1px 6px', marginTop: 2 }}
         onClick={() => run('重置变量覆盖', doc => { clearCollectionOverride(doc, collectionId, id, mode) })}
       >
-        {locale === 'en' ? 'Reset' : '重置'}
+        {variablePanelLabels[locale].reset}
       </button>
     )}
   </div>
@@ -268,7 +269,7 @@ function VariableDetails({ editor, id, variable, change, onClose, readOnly }: {
     <label className="variables-publish-toggle">
       <input type="checkbox" disabled={readOnly} checked={variable.hiddenFromPublishing === true}
         onChange={event => change('设置变量隐藏发布', draft => setVariableHiddenFromPublishing(draft, id, event.target.checked))} />
-      {locale === 'en' ? 'Hide from publishing' : '发布时隐藏'}
+      {variablePanelLabels[locale].hideFromPublishing}
     </label>
     <label>{tr('描述')}<VariableDescription editor={editor} id={id} value={variable.description || ''} change={change} readOnly={readOnly} /></label>
     {code('WEB', 'Web 代码名')}
@@ -514,7 +515,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
         setStatusNotice(locale === 'en' ? `Copied "${varName}"` : `已复制「${varName}」`)
       }
     } catch {
-      setError(locale === 'en' ? 'Clipboard unavailable' : '无法访问剪贴板')
+      setError(variablePanelLabels[locale].clipboardUnavailable)
     }
   }
   const addMode = () => {
@@ -645,7 +646,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
         onPointerDown={dragHandle?.onPointerDown} onPointerMove={dragHandle?.onPointerMove}
         onLostPointerCapture={dragHandle?.onLostPointerCapture}>
         {onReturnToCanvas && <button type="button" className="variables-return" autoFocus onClick={() => navigate(onReturnToCanvas)}>
-          <ArrowLeft size={15} aria-hidden="true" />{locale === 'en' ? 'Back to canvas' : '返回画布'}
+          <ArrowLeft size={15} aria-hidden="true" />{variablePanelLabels[locale].backToCanvas}
         </button>}
         <strong>{tr('本地变量')}</strong>
         {!onReturnToCanvas && <p>{tr('每次修改均可撤销，并随文档保存。名称使用 / 自动分组。')}</p>}
@@ -725,19 +726,19 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       <div className="variables-main">
         {!collection ? <div className="variables-empty"><strong>{tr('用变量统一颜色、尺寸与文案')}</strong><p>{tr('新建集合后，可为不同模式设置值，并绑定到图层。')}</p></div> : <>
           <div className="variables-collection-title"><DraftInput key={collectionId} editor={editor} disabled={readOnly} aria-label={tr('重命名集合')} value={collection.name} normalize={value => value.trim()} validate={validVariableName} onCommit={value => change('重命名变量集合', d => renameVariableCollection(d, collectionId, value))} />
-            <label className="variables-publish-toggle" title={locale === 'en' ? 'Hide collection from published libraries' : '在发布的组件库中隐藏此集合'}>
+            <label className="variables-publish-toggle" title={variablePanelLabels[locale].hideCollectionFromPublishedLibraries}>
               <input type="checkbox" disabled={readOnly} aria-label={locale === 'en' ? `Hide collection ${collection.name} from publishing` : `隐藏集合 ${collection.name} 的发布`} checked={collection.hiddenFromPublishing === true}
                 onChange={event => change('设置变量集合隐藏发布', d => setVariableCollectionHiddenFromPublishing(d, collectionId, event.target.checked))} />
-              {locale === 'en' ? 'Hide from publishing' : '发布时隐藏'}
+              {variablePanelLabels[locale].hideFromPublishing}
             </label>
             <button
               type="button"
               data-testid="extend-collection-btn"
-              aria-label={locale === 'en' ? 'Create extended collection' : '创建扩展集合'}
+              aria-label={variablePanelLabels[locale].createExtendedCollection}
               disabled={readOnly || inheritanceDepth >= MAX_COLLECTION_INHERITANCE_DEPTH}
               onClick={extendCurrentCollection}
             >
-              {locale === 'en' ? 'Extend' : '扩展集合'}
+              {variablePanelLabels[locale].extend}
             </button>
             <button
               type="button"
@@ -772,19 +773,19 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                 style={{ fontSize: 11, padding: '1px 6px' }}
                 onClick={() => navigate(() => { setSelected(collection.extendsCollectionId!); setRowPage(0); setModePage(0) })}
               >
-                {locale === 'en' ? 'Open parent' : '查看父集合'}
+                {variablePanelLabels[locale].openParent}
               </button>
             </div>
           )}
           <div className="variables-mode-bar">
           <div className="variables-mode-settings" title={tr('未指定当前模式时使用默认模式；页面与图层局部模式优先。')}>
             <label>{tr('当前模式')}<AppSelect disabled={readOnly} ariaLabel={collectionModeLabel(collection.name, '当前模式', locale)} value={system.activeModes[collectionId] ?? collection.defaultMode} options={collection.modes.map(mode => ({ value: mode, label: mode }))} onChange={next => run('切换主题', d => setVariableMode(d, collectionId, next))} /></label>
-            <label>{locale === 'en' ? 'Page mode' : '当前页模式'}<AppSelect
+            <label>{variablePanelLabels[locale].pageMode}<AppSelect
               disabled={readOnly}
               ariaLabel={locale === 'en' ? `${collection.name} page mode` : `${collection.name} 当前页模式`}
               value={doc.pages.find(p => p.id === editor.state.page)?.variableModes?.[collectionId] ?? '__inherit__'}
               options={[
-                { value: '__inherit__', label: locale === 'en' ? 'Auto (Document)' : '跟随文档' },
+                { value: '__inherit__', label: variablePanelLabels[locale].autoDocument },
                 ...collection.modes.map(mode => ({ value: mode, label: mode })),
               ]}
               onChange={next => {
@@ -797,14 +798,14 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
           <div className="variables-add-mode"><input aria-label={tr('新增模式名称')} disabled={readOnly} placeholder={tr('新增模式')} value={newMode} onChange={e => setNewMode(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); addMode() } }} />
             <AppSelect disabled={readOnly} ariaLabel={tr('复制模式值来源')} value={copyFrom !== null && collection.modes.includes(copyFrom) ? copyFrom : collection.defaultMode} options={collection.modes.map(mode => ({ value: mode, label: copyModeOption(mode, locale) }))} onChange={next => setCopyFrom(next)} />
-            <button type="button" disabled={readOnly || !validVariableName(newMode.trim()) || collection.modes.includes(newMode.trim()) || collection.modes.length >= resourceLimits().maxVariableModes} onClick={addMode}>{tr('添加模式')}</button><small>{modeCapacity(collection.modes.length, locale)}</small></div>
+            <button type="button" disabled={readOnly || !validVariableName(newMode.trim()) || collection.modes.includes(newMode.trim()) || collection.modes.length >= variableModeLimit()} onClick={addMode}>{tr('添加模式')}</button><small>{modeCapacity(collection.modes.length, locale)}</small></div>
           </div>
           <div className="variables-table-toolbar">
           <div className="variables-search"><input ref={searchInputRef} type="search" aria-label={tr('搜索变量')} placeholder={tr('搜索变量名称或分组')} value={query} onChange={e => navigate(() => { setQuery(e.target.value); setRowPage(0) })} />
             <AppSelect ariaLabel={tr('变量类型筛选')} value={kind} options={[{ value: 'all', label: tr('全部类型') }, ...variableKinds.map(kind => ({ value: kind, label: kindName(kind, locale) }))]} onChange={next => navigate(() => { setKind(next); setRowPage(0) })} />
             <span role="status">{variableCountStatus(filtered.length, variables.length, locale)}</span></div>
           <div className="variables-add">
-            {onReturnToCanvas ? <AppSelect value="" disabled={readOnly} ariaLabel={locale === 'en' ? 'Create variable' : '创建变量'}
+            {onReturnToCanvas ? <AppSelect value="" disabled={readOnly} ariaLabel={variablePanelLabels[locale].createVariable}
               placeholder={locale === 'en' ? '+ Create variable' : '+ 创建变量'}
               options={[
                 { value: '', label: locale === 'en' ? '+ Create variable' : '+ 创建变量', disabled: true },
@@ -812,7 +813,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               ]}
               onChange={next => { if (next) create(next as VariableKind) }} /> : variableKinds.map(kind => <button type="button" disabled={readOnly} key={kind} onClick={() => create(kind)}>+ {kindName(kind, locale)}</button>)}
             <button type="button" disabled={readOnly || !selectedRows.size} aria-keyshortcuts="Shift+Enter"
-              onClick={duplicate}>{locale === 'en' ? 'Duplicate selected' : '复制所选变量'}</button>
+              onClick={duplicate}>{variablePanelLabels[locale].duplicateSelected}</button>
           </div>
           </div>
           <div className="variables-pager"><span>{modePageStatus(columnPage * MODE_PAGE_SIZE + 1, Math.min((columnPage + 1) * MODE_PAGE_SIZE, collection.modes.length), collection.modes.length, locale)}</span>
@@ -877,17 +878,17 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                     }}
                   >
                     {overridden
-                      ? (locale === 'en' ? 'Overridden' : '已覆盖')
-                      : (locale === 'en' ? 'Inherited' : '继承')}
+                      ? (variablePanelLabels[locale].overridden)
+                      : (variablePanelLabels[locale].inherited)}
                   </span>
                 )}
-                {!inherited && <label className="variables-publish-toggle variables-row-publish-toggle" title={locale === 'en' ? 'Hide this variable from published libraries' : '在发布的组件库中隐藏此变量'}>
-                  <input type="checkbox" aria-label={locale === 'en' ? `Hide variable ${v.name} from publishing` : `隐藏变量 ${v.name} 的发布`} checked={v.hiddenFromPublishing === true}
+                {!inherited && <label className="variables-publish-toggle variables-row-publish-toggle" title={variablePanelLabels[locale].hideThisVariableFromPublishedLibraries}>
+                  <input type="checkbox" disabled={readOnly} aria-label={locale === 'en' ? `Hide variable ${v.name} from publishing` : `隐藏变量 ${v.name} 的发布`} checked={v.hiddenFromPublishing === true}
                     onChange={event => run('设置变量隐藏发布', d => setVariableHiddenFromPublishing(d, id, event.target.checked))} />
-                  {locale === 'en' ? 'Hide from publishing' : '发布时隐藏'}
+                  {variablePanelLabels[locale].hideFromPublishing}
                 </label>}
                 {!inherited && scopesForKind(v.kind).length > 0 && <details className="variables-scopes">
-                  <summary>{locale === 'en' ? 'Scopes' : '范围'}</summary>
+                  <summary>{variablePanelLabels[locale].scopes}</summary>
                   <label><input type="checkbox" disabled={readOnly} aria-label={locale === 'en' ? `${v.name} All scopes` : `${v.name} 全部范围`} checked={v.scopes === undefined}
                     onChange={event => {
                       if (event.target.checked) run('设置变量范围', d => setVariableScopes(d, id, undefined))
@@ -896,7 +897,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                         if (all.length) run('设置变量范围', d => setVariableScopes(d, id, [...all]))
                       }
                     }} />
-                    {locale === 'en' ? 'All scopes' : '全部范围'}</label>
+                    {variablePanelLabels[locale].allScopes}</label>
                   {scopesForKind(v.kind).map(scope => <label key={scope}>
                     <input type="checkbox" disabled={readOnly} aria-label={`${v.name} ${scopeName(scope, locale)}`}
                       checked={v.scopes?.includes(scope) ?? false}
@@ -919,7 +920,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                   aria-label={locale === 'en' ? `Reset override ${v.name}` : `重置覆盖 ${v.name}`}
                   onClick={() => run('重置变量覆盖', d => { clearCollectionOverride(d, collectionId, id) })}
                 >
-                  {locale === 'en' ? 'Reset override' : '重置覆盖'}
+                  {variablePanelLabels[locale].resetOverride}
                 </button>
               ) : (
                 <button type="button" disabled={readOnly} aria-label={deleteVariableLabel(v.name, locale)} onClick={() => requestRemoval({ kind: 'variable', id })}>{tr('删除')}</button>
@@ -1027,16 +1028,16 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                 input?.select?.()
               }}
             >
-              {locale === 'en' ? 'Rename Mode' : '重命名模式'}
+              {variablePanelLabels[locale].renameMode}
             </button>
             <button
               type="button"
               role="menuitem"
               style={itemStyle}
-              disabled={readOnly || !collection || collection.modes.length >= resourceLimits().maxVariableModes}
+              disabled={readOnly || !collection || collection.modes.length >= variableModeLimit()}
               onClick={() => duplicateMode(mode)}
             >
-              {locale === 'en' ? 'Duplicate Mode' : '复制模式'}
+              {variablePanelLabels[locale].duplicateMode}
             </button>
             <button
               type="button"
@@ -1044,7 +1045,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               style={itemStyle}
               onClick={() => exportMode(mode)}
             >
-              {locale === 'en' ? 'Export Mode' : '导出模式'}
+              {variablePanelLabels[locale].exportMode}
             </button>
             <button
               type="button"
@@ -1056,7 +1057,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                 requestRemoval({ kind: 'mode', id: collectionId, mode })
               }}
             >
-              {locale === 'en' ? 'Delete Mode' : '删除模式'}
+              {variablePanelLabels[locale].deleteMode}
             </button>
           </div>
         )
@@ -1084,7 +1085,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               setDetailsId(contextMenu.id)
             }}
           >
-            {locale === 'en' ? 'Edit Details' : '编辑详情'}
+            {variablePanelLabels[locale].editDetails}
           </button>
           <button
             type="button"
@@ -1100,7 +1101,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               }
             }}
           >
-            {locale === 'en' ? 'Duplicate' : '复制变量'}
+            {variablePanelLabels[locale].duplicate}
           </button>
           <button
             type="button"
@@ -1108,7 +1109,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             style={itemStyle}
             onClick={() => void copyVariableName(targetVar.name)}
           >
-            {locale === 'en' ? 'Copy Variable Name' : '复制变量名'}
+            {variablePanelLabels[locale].copyVariableName}
           </button>
           {isInherited && isOverridden && (
             <button
@@ -1142,7 +1143,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               }
             }}
           >
-            {locale === 'en' ? 'Delete' : '删除'}
+            {variablePanelLabels[locale].delete}
           </button>
         </div>
       )

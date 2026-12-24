@@ -52,7 +52,7 @@ export function applySketchListOptions(
       applyWholeTextStyle(node, {
         list: undefined,
         listLevel: undefined,
-        listStart: undefined,
+        listStart: undefined, listStartOffset: undefined, checklistChecked: undefined, isFirstLineOfList: undefined,
         listPrefix: undefined,
         listSuffix: undefined,
         listBullet: undefined,
@@ -63,6 +63,7 @@ export function applySketchListOptions(
     applyWholeTextStyle(node, {
       list: value.kind,
       listLevel: value.level > 0 ? value.level : undefined,
+      listStartOffset: undefined, checklistChecked: undefined, isFirstLineOfList: undefined,
       listStart: value.kind === 'ordered' && value.start !== 1 ? value.start : undefined,
       listPrefix: value.prefix || undefined,
       listSuffix: value.suffix || undefined,
@@ -92,7 +93,8 @@ export function requestSketchListOptionsDialog(editor: Editor): boolean {
 }
 
 export function sketchListOptionsValueFromStyle(style: {
-  list?: 'bullet' | 'ordered'
+  list?: 'bullet' | 'ordered' | 'checklist'
+  listStartOffset?: number
   listLevel?: number
   listStart?: number
   listPrefix?: string
@@ -101,9 +103,9 @@ export function sketchListOptionsValueFromStyle(style: {
   listNumberStyle?: TextListNumberStyle
 } | undefined): SketchListOptionsValue {
   return {
-    kind: style?.list ?? 'none',
+    kind: style?.list === 'checklist' ? 'bullet' : style?.list ?? 'none',
     level: style?.listLevel ?? 0,
-    start: style?.listStart ?? 1,
+    start: style?.listStartOffset ?? style?.listStart ?? 1,
     prefix: style?.listPrefix ?? '',
     suffix: style?.listSuffix ?? '',
     bullet: style?.listBullet ?? '',

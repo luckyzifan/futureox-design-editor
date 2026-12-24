@@ -651,8 +651,8 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         })
       }} /></label>
     <label>{english ? 'Reset video state' : '重置视频状态'}<input type="checkbox" role="switch" aria-label={english ? 'Reset video state' : '重置视频状态'}
-      disabled={layerLocked || action?.kind !== 'navigate' || floating && !!destination}
-      checked={action?.transitionResetVideoPosition === true}
+      disabled={layerLocked || !allNavigate || floating && !!destination}
+      checked={allNavigate && actions.every(action => action?.transitionResetVideoPosition === true)}
       onChange={change => {
         const enabled = change.currentTarget.checked
         update('修改视频重置', (_draft, event) => {

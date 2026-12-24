@@ -708,6 +708,7 @@ export function ComponentPanel({
   const sketch = uiMode === 'sketch'
   const locked = isEffectivelyLocked(d, n.id, parents)
   const instanceLocked = locked || (!!target && isEffectivelyLocked(d, target.id, parents))
+  const [htmlStatus, setHtmlStatus] = useState('')
   const [propertyName, setPropertyName] = useState(''),
     [axisName, setAxisName] = useState(''),
     [setPropName, setSetPropName] = useState(''),

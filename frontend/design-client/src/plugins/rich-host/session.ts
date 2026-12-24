@@ -103,23 +103,8 @@ import { handleSketchModelArchiveHostOp } from './sketch-model-archive'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
 import { effectBindingWrites, fillBindingWrites, layoutGridBindingWrites, strokeBindingWrites, variableBindPath, attachFillBindings, validateNewCollectionMode } from './figma-variable-bind'
-type PluginDraft = {
-  base: DesignDocument
-  document: DesignDocument
-  pageId: string
-  selection: string[]
-  dirty: boolean
-  newInstanceOverrides: Map<string, Map<string, Set<string>>>
-}
-type Hooks = {
-  onNotify?: (message: string) => void
-  onUi?: (ui: PluginUiState) => void
-  onPostMessage?: (message: unknown) => void
-  /** The guest finished itself with closePlugin. Host-initiated stop does not fire it. */
-  onClose?: (message: string) => void
-  /** Sections from the latest codegen generate event, or the reason it failed. */
-  onCodegen?: (output: PluginCodegenOutput) => void
-}
+import type { PluginDraft, Hooks, PluginPromptOutcome } from './session-types'
+export type { PluginPromptOutcome } from './session-types'
 export type PluginSessionOptions = {
   name: string
   pluginId: string
@@ -171,10 +156,6 @@ const KINDS = new Set<Kind>(['slice', 'frame', 'section', 'group', 'rectangle', 
 const TRANSFORM_KEYS = new Set(['x', 'y', 'rotation'])
 /** There is no account or collaboration session; the plugin still sees a stable local identity. */
 const LOCAL_USER = Object.freeze({ id: 'local', name: 'Local user', color: '#0D99FF', photoUrl: null })
-
-export type PluginPromptOutcome =
-  | { ok: true; value: string; values?: Record<string, string | number | boolean> }
-  | { ok: false; code: string; message: string }
 
 const IRREVERSIBLE_REPLAY_OPS = new Set([
   'postMessage', 'showUI', 'uiResize', 'uiShow', 'uiHide', 'uiClose',

@@ -1,10 +1,8 @@
-import { resourceLimits } from './resource-budget'
+import { MAX_DOCUMENT_VARIABLE_MODES, resourceLimits } from './resource-budget'
 
-/** Official Figma maximum modes per variable collection. */
-export const MAX_VARIABLE_MODES = 40
+/** Editing observes both the document format limit and the host memory budget. */
+export const MAX_VARIABLE_MODES = MAX_DOCUMENT_VARIABLE_MODES
 
-/** Effective product limit: the official 40-mode ceiling, bounded by the
- * trusted host memory budget (whose floor is 40). */
 export function variableModeLimit() {
-  return Math.min(MAX_VARIABLE_MODES, resourceLimits().maxVariableModes)
+  return Math.min(MAX_DOCUMENT_VARIABLE_MODES, resourceLimits().maxVariableModes)
 }

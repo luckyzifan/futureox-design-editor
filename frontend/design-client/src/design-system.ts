@@ -1219,9 +1219,7 @@ function stripHiddenFromPublishedLibrary(doc: DesignDocument) {
       if (hiddenVariables.has(id)) continue
       for (const [mode, raw] of Object.entries(variable.values)) {
         if (!raw || typeof raw !== 'object' || !('alias' in raw) || !hiddenVariables.has(raw.alias)) continue
-        try {
-          variable.values[mode] = variableValue(system, raw.alias, { ...system.activeModes, [variable.collection]: mode }, new Set(), variable.collection)
-        } catch { /* keep the authored fallback for admission to decide */ }
+        variable.values[mode] = variableValue(system, raw.alias, { ...system.activeModes, [variable.collection]: mode }, new Set(), variable.collection)
       }
     }
   }

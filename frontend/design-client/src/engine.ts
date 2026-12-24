@@ -143,12 +143,8 @@ import { overrideFieldSnapshot, changedOverrideFields } from './override-field-s
 import { disabledOverrideFields } from './disabled-override-fields'
 import type { Tool, View, PickSnapshot, EditorState, CanvasMoveIntent } from './engine-types'
 export type { Tool, View, PickSnapshot, EditorState } from './engine-types'
-/** Internal audit receipt, not replay authorization. The normalized document is
- * borrowed under the editor's immutable-snapshot contract; callers must not mutate it. */
-export type CommittedEditReceipt = Readonly<{
-  document: DesignDocument; documentId: string; session: number; revision: number; pageId: string
-  selection: readonly string[]; canUndo: boolean; canRedo: boolean
-}>
+import type { CommittedEditReceipt } from './engine-types'
+export type { CommittedEditReceipt } from './engine-types'
 type PointSelection = Pick<EditorState, 'editingVertex' | 'editingVertices'>
 type PointEditHistory = { layer: string; before: PointSelection; after: PointSelection; splitLayers?: string[] }
 type History = { doc: DesignDocument; page: string; selection: string[]; label: string; exemption?: FigmaDevMutationExemption

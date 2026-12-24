@@ -1,3 +1,4 @@
+import { ownsCanvasTextEntry } from './canvas-text-entry-owner'
 import { useCreationSeeds } from './use-creation-seeds'
 import type { CanvasProps } from './canvas-props'
 import { createCanvasEdgeAutoScroll, edgeAutoScrollDelta, EDGE_SCROLL_DRAG_KINDS, panCameraByDelta } from './canvas-edge-autoscroll'
@@ -279,21 +280,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const boardTextCreatedFor = useRef<string | null>(null)
   const editSpecification = useRef(onEditSpecification)
   editSpecification.current = onEditSpecification
-  const ownsTextEntry = useCallback((entry: TextEditEntry | null) => {
-    if (!entry || textEntryOwner.current !== entry ||
-        entry.session !== editor.sessionGeneration || entry.page !== editor.state.page ||
-        !editor.state.doc.nodes[entry.id]) return false
-    const { selection, doc } = editor.state
-    if (selection.includes(entry.id)) return true
-    if (!selection.length) return false
-    // Whiteboard objects keep their root selected while editing body text.
-    const boardRoots = selection.filter(id => !!doc.nodes[id]?.board)
-    if (!boardRoots.length) return false
-    const parents = editor.parentMap(doc)
-    for (let at = parents.get(entry.id); at; at = parents.get(at))
-      if (boardRoots.includes(at)) return true
-    return false
-  }, [editor])
+  const ownsTextEntry = useCallback((entry: TextEditEntry | null) =>
+    ownsCanvasTextEntry(editor, entry, textEntryOwner.current), [editor])
   const setTextEdit = useCallback((id: string | null) => {
     if (id && isSpecification(editor.state.doc.nodes[id])) {
       editSpecification.current?.(id)

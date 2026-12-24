@@ -93,3 +93,10 @@ export type CanvasMoveIntent = {
   preserveParent: boolean
   allowOversize?: boolean; startPoint?: Point
 }
+
+/** Internal audit receipt, not replay authorization. The normalized document is
+ * borrowed under the editor's immutable-snapshot contract; callers must not mutate it. */
+export type CommittedEditReceipt = Readonly<{
+  document: DesignDocument; documentId: string; session: number; revision: number; pageId: string
+  selection: readonly string[]; canUndo: boolean; canRedo: boolean
+}>
