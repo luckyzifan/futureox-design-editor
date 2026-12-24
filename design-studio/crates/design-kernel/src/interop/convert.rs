@@ -1347,10 +1347,10 @@ impl<'a> Importer<'a> {
             node.bindings
                 .insert("sketchLayerFromLibraryObjectID".into(), wire.into());
         }
-        node.graphic =
-            kind == "frame" && layer.get("groupBehavior").and_then(Value::as_i64) == Some(2);
-        node.sketch_template =
-            kind == "frame" && class != "symbolMaster" && bool_at(layer, "isTemplate");
+        // Sections default to unclipped; preserve an authored Sketch clip code.
+        if kind == "section" { node.clip = clipping == Some(1); }
+        node.graphic = kind == "frame" && layer.get("groupBehavior").and_then(Value::as_i64) == Some(2);
+        node.sketch_template = kind == "frame" && class != "symbolMaster" && bool_at(layer, "isTemplate");
         if kind == "frame" {
             let wire_id = sketch_id(&id);
             node.guides = crate::sketch::rulers::import(

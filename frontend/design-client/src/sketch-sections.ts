@@ -66,6 +66,24 @@ export function tileSketchSection(doc: DesignDocument, id: string, additions: re
   }
 }
 
+/** Tile copied roots under their source freeform Sections in one unit per
+ * Section. In-place/stepping policy stays with the caller. */
+export function tilePastedSketchSections(
+  doc: DesignDocument,
+  created: readonly string[],
+  plan: readonly { parent: string }[],
+) {
+  const grouped = new Map<string, string[]>()
+  for (const [i, id] of created.entries()) {
+    const parent = plan[i]?.parent
+    if (!parent || doc.nodes[parent]?.kind !== 'section') continue
+    const additions = grouped.get(parent)
+    if (additions) additions.push(id)
+    else grouped.set(parent, [id])
+  }
+  for (const [id, additions] of grouped) tileSketchSection(doc, id, additions)
+}
+
 export function sketchSectionCoversViewport(doc: DesignDocument, id: string, parents: ParentMap,
   view: CanvasCamera, size: { width: number; height: number }) {
   const section = doc.nodes[id]

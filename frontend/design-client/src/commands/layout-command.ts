@@ -37,13 +37,18 @@ const boundGeometry = (n: DesignNode, intent: 'add' | 'remove' = 'add') =>
 /** Shared UI/MCP intent admission. Structural locks reject, property locks
  * remain editable; neither policy filters explicit targets. Instances and
  * bound geometry require dedicated intent; the current phase does not detach. */
-function layoutAffectedAdmission(doc: DesignDocument, ids: readonly string[], intent: 'add' | 'remove') {
+function layoutAffectedAdmission(doc: DesignDocument, ids: readonly string[], intent: 'add' | 'remove', sketch = false) {
   if (!ids.length || ids.length > 1000 || new Set(ids).size !== ids.length) reject('invalid_params', 'Supply 1–1000 unique node identifiers')
   // Derive the policy from the real operation and target kinds, never request
-  // metadata. Existing frames retain identity/topology: these are properties.
+  // metadata. Existing frames (and Sketch Sections, which support native
+  // Stacks) retain identity/topology: stack switches are properties.
+  const isPropertyContainer = (id: string) => {
+    const kind = doc.nodes[id]?.kind
+    return kind === 'frame' || (sketch && kind === 'section')
+  }
   const propertyIntent = intent === 'remove'
-    ? ids.every(id => doc.nodes[id]?.kind === 'frame')
-    : ids.length === 1 && doc.nodes[ids[0]]?.kind === 'frame'
+    ? ids.every(isPropertyContainer)
+    : ids.length === 1 && isPropertyContainer(ids[0])
   const index = indexSelection(doc, ids, true, undefined, propertyIntent ? 'property' : 'structural')
   let count = 0
   const visit = (id: string) => {
@@ -72,8 +77,8 @@ function layoutAffectedAdmission(doc: DesignDocument, ids: readonly string[], in
   }
   return index
 }
-export function layoutCommandAdmission(doc: DesignDocument, ids: readonly string[], intent: 'add' | 'remove' = 'add') {
-  const index = layoutAffectedAdmission(doc, ids, intent)
+export function layoutCommandAdmission(doc: DesignDocument, ids: readonly string[], intent: 'add' | 'remove' = 'add', sketch = false) {
+  const index = layoutAffectedAdmission(doc, ids, intent, sketch)
   for (const id of index.ids) {
     for (let at = index.parents.get(id); at && doc.nodes[at]; at = index.parents.get(at)) {
       const p = doc.nodes[at]
@@ -99,7 +104,7 @@ function childOrder(doc: DesignDocument, children: readonly string[], mode: Layo
 }
 export interface LayoutAddPlan { pageId: string; target: string; wrapper?: DesignNode; wrap?: SelectionWrap; layout: AutoLayout; childOrder: string[]; changed: boolean; sketch?: boolean }
 export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], options: LayoutAddOptions, state: SelectionGeometryState, sketch = false): LayoutAddPlan {
-  const index = layoutCommandAdmission(doc, ids); fresh(state)
+  const index = layoutCommandAdmission(doc, ids, 'add', sketch); fresh(state)
   if (!['horizontal', 'vertical'].includes(options.mode) || (options.order !== undefined && !['scene', 'axis'].includes(options.order))) reject('invalid_params', 'Invalid layout mode or child order')
   const selected = index.ids.map(id => doc.nodes[id]), target = selected[0]
   if (!sketch && selected.some(n => n.kind === 'section')) reject('invalid_parent', 'Sections do not support Auto Layout')
@@ -169,7 +174,7 @@ export function applyLayoutAdd(doc: DesignDocument, plan: LayoutAddPlan, flow = 
 }
 export interface LayoutRemovePlan { pageId: string; ids: string[]; changedIds: string[]; sketch?: boolean }
 export function prepareLayoutRemove(doc: DesignDocument, ids: readonly string[], state: SelectionGeometryState, sketch = false): LayoutRemovePlan {
-  const index = layoutCommandAdmission(doc, ids, 'remove')
+  const index = layoutCommandAdmission(doc, ids, 'remove', sketch)
   fresh(state)
   // Explicit overlapping selections must all be processed, not just roots.
   for (const id of ids) {

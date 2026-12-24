@@ -23,7 +23,7 @@ import { applyDuplication, prepareDuplication, continueDuplication, duplicationC
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
 import { sketchComponentAction, setVariantAxisOrder, variantAxisOrder } from './sketch-variants'
 import { reorderVariantAxisInDoc, removeVariantAxisInDoc, reorderVariantValueInDoc, removeVariantValueInDoc } from './sketch-variant-draft'
-import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
+import { SKETCH_SECTION_PADDING, canNestSketchRoots, tilePastedSketchSections, tileSketchSection } from './sketch-sections'
 import { multiFramePasteTargets } from './multi-edit'
 import { restoreSketchContainerFit } from './sketch-container-sizing'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, layoutCommandAdmission } from './commands/layout-command'
@@ -2948,11 +2948,11 @@ export class Editor {
     if (requestedMode === undefined && !singleSketchStack) {
       // Infer the layout from authored geometry. A new Figma wrapper has no
       // outset, so an aligned selection starts with zero inferred padding.
-      const admitted = layoutCommandAdmission(this.state.doc, ids), roots = admitted.ids
+      const admitted = layoutCommandAdmission(this.state.doc, ids, 'add', sketch), roots = admitted.ids
       if (roots.some(id => this.state.doc.nodes[id].booleanOperation || this.state.doc.nodes[id].mask)) throw new Error('Boolean and mask containers require dedicated operations')
       if (roots.length === 1 && container(this.state.doc.nodes[roots[0]])) {
         const result = this.change(sketch ? sketchStackHistoryLabel('set', pref.locale) : '设置自动布局', doc => {
-          assertOwner(doc); layoutCommandAdmission(doc, ids)
+          assertOwner(doc); layoutCommandAdmission(doc, ids, 'add', sketch)
           const inferred = JSON.parse(inferred_layout_json(serializeDocumentJson(doc), roots[0]))
           const target = doc.nodes[roots[0]]
           const hugGroup = (inferred.direction === 'horizontal' || inferred.direction === 'vertical')
@@ -2994,7 +2994,7 @@ export class Editor {
       frame.layout = sketch ? { ...defaultLayout(), stackingOrder: 'first-on-top' } : defaultLayout(); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
       frame.transform = multiply(inverse(pm), translate(box.x - outset, box.y - outset))
       const result = this.change(sketch ? sketchStackHistoryLabel('create', pref.locale) : '创建自动布局', doc => {
-        assertOwner(doc); layoutCommandAdmission(doc, ids)
+        assertOwner(doc); layoutCommandAdmission(doc, ids, 'add', sketch)
         const docParents = allParents(doc)
         const worldById = new Map(roots.map(id => [id, worldMatrix(doc, id, docParents)]))
         const siblings = doc.nodes[parent]?.children || doc.pages.find(page => page.id === parent)!.children
@@ -4255,7 +4255,7 @@ export class Editor {
             if (sizing) d.nodes[id].sizing = sizing
           }
         }
-        if (interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, created)
+        if (interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, created); else if (advanceStep) tilePastedSketchSections(d, created, plan)
       }, created)
       const committed = this.commit()
       if (!committed) throw new Error(this.state.message || '未能粘贴图层')

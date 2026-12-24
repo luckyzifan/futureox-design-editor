@@ -84,9 +84,15 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
       : '请先移除编组色调，再将编组转换为画框。')
     return
   }
+  // Frames and Sections both host native Sketch Stacks. Keep an existing
+  // Stack when converting between them instead of stripping layout and
+  // forcing the user to re-author it. Conversions to groups/graphics still
+  // freeze and retire the stack, as do layout-bearing groups.
   const stacks = ids.filter(id => {
-    const mode = doc.nodes[id].layout?.mode
-    return mode === 'horizontal' || mode === 'vertical'
+    const source = doc.nodes[id], mode = source.layout?.mode
+    const preservesStack = (target === 'frame' || target === 'section') &&
+      (source.kind === 'frame' || source.kind === 'section')
+    return (mode === 'horizontal' || mode === 'vertical') && !preservesStack
   })
   const flagsById = new Map(ids.map(id => [id, readLayerFlags(doc, doc.nodes[id])]))
   if (ids.some(id => {
@@ -106,6 +112,7 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
     editor.notify(error.message)
     return
   }
+  const removedStacks = new Set(remove?.changedIds ?? [])
   // Sketch materializes a group's content bounds when changing it into a frame
   // or graphic. In the opposite direction it retains the authored frame, and
   // the layer-list/selection geometry derives its visible bounds from the children.
@@ -136,7 +143,7 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
       const n = draft.nodes[id], source = doc.nodes[id], flags = flagsById.get(id)!
       const code = target === 'section' ? 2 : clippingCode(source, flags)
       if (automaticName(source, typeOf(source), flags)) n.name = names[target][en ? 1 : 0]
-      if (source.layout?.mode === 'horizontal' || source.layout?.mode === 'vertical') {
+      if (removedStacks.has(id)) {
         captureStackPadding(source, flags)
         suspendSketchContainerFit(draft, n, source)
       }
