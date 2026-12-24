@@ -1,5 +1,6 @@
 import { useSyncExternalStore, type ComponentProps } from 'react'
 import { CanvasMaterialAndShapeHandlesSvg } from './CanvasMaterialAndShapeHandlesSvg'
+export { LayerFindHighlightOverlay } from './LayerFindHighlightOverlay'
 import { CanvasSceneAnnotationsSvg } from './CanvasSceneAnnotationsSvg'
 import { PrototypeWire } from './PrototypeWire'
 import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-frame'

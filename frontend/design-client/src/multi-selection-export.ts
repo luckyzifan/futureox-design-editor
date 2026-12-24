@@ -5,6 +5,7 @@ import {
   layerExportColorOutput,
   layerPresetTarget,
   readLayerExportOptions,
+  exportPdfQualityScale,
   readSketchExportAffixMode,
   readSketchExportSize,
   sketchExportScale,
@@ -127,6 +128,7 @@ export async function buildMultiSelectionExportFiles(
       svgOutlineText: row.encoded === 'svg' ? rowOpts.svgOutlineText : undefined,
       svgSimplifyStroke: row.encoded === 'svg' ? rowOpts.svgSimplifyStroke : undefined,
       svgCompression: row.encoded === 'svg' ? rowOpts.svgCompression : undefined,
+      pdfRasterScale: row.encoded === 'pdf-vector' ? exportPdfQualityScale(rowOpts.pdfQuality) : undefined,
     }
     const asset = await exportImage(doc, pageId, renderFormat, row.scale, colorOutput, options.signal, fitted, runOptions)
     let blob = asset.blob

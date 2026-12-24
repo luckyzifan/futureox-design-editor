@@ -9,6 +9,7 @@ import { commitPendingEdits } from './pending-edits'
 import { internalPageIds } from './fig-document'
 import { clearBindingOverride, templateMap } from './components'
 import { immutableDocument } from './immutable-document'
+import { safeRegex } from './batch-rename'
 
 /** Find classifications. Empty `types` means every classification. */
 export const layerFindTypes = ['text', 'frame', 'group', 'component', 'instance', 'shape', 'image', 'section', 'other'] as const
@@ -31,6 +32,8 @@ export type LayerFindOptions = {
   types: ReadonlySet<LayerFindType>
   /** Replace mode lists text layers whose copy matches. Names are ignored. */
   textOnly?: boolean
+  /** Treat query as a Unicode regular expression. Invalid or unsafe patterns fail closed. */
+  useRegex?: boolean
 }
 
 const shapeKinds = new Set<DesignNode['kind']>(['rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector'])
@@ -55,27 +58,52 @@ function escapeRegExp(value: string) {
 
 /** One regex for both the list and the replace spans: Unicode `i`+`u` folding
  * (e.g. Σ/ς/σ and S/s/ſ), deterministic on the original string. */
-function findPattern(query: string, matchCase: boolean, wholeWords: boolean): RegExp | null {
+function findPattern(query: string, matchCase: boolean, wholeWords: boolean, useRegex = false): RegExp | null {
   if (!query) return null
+  if (useRegex) {
+    const body = wholeWords ? `(?<![\\p{L}\\p{N}_])(?:${query})(?![\\p{L}\\p{N}_])` : query
+    try { return new RegExp(body, matchCase ? 'gu' : 'giu') } catch { return null }
+  }
   const body = wholeWords
     ? `(?<![\\p{L}\\p{N}_])${escapeRegExp(query)}(?![\\p{L}\\p{N}_])`
     : escapeRegExp(query)
   return new RegExp(body, matchCase ? 'gu' : 'giu')
 }
 
+/** Validate optional regex mode without throwing so the panel can show a
+ * localized, content-free notice and the finder fails closed. */
+export function layerFindRegexStatus(
+  query: string,
+  matchCase: boolean,
+  wholeWords: boolean,
+  useRegex: boolean,
+): 'ok' | 'invalid' | 'unsafe' | null {
+  if (!useRegex || !query || !query.trim()) return null
+  if (!findPattern(query, matchCase, wholeWords, true)) return 'invalid'
+  return safeRegex(query) ? 'ok' : 'unsafe'
+}
+
+type PatternHit = { start: number; end: number; groups: RegExpExecArray }
+
 /** A rejected partial match must not consume a later complete grapheme.
  * Reset the shared expression on every layer, including after a first hit. */
-function spansFromPattern(text: string, pattern: RegExp, firstOnly = false): Array<[number, number]> {
-  const spans: Array<[number, number]> = []
+function patternHits(text: string, pattern: RegExp, firstOnly = false): PatternHit[] {
+  const hits: PatternHit[] = []
   pattern.lastIndex = 0
   let match = pattern.exec(text)
-  if (!match) return spans
+  if (!match) return hits
   const boundaries = isPrintableAscii(text) ? null : graphemeBoundarySet(text)
   do {
     const start = match.index, end = pattern.lastIndex
     if (!boundaries || (boundaries.has(start) && boundaries.has(end))) {
-      spans.push([start, end])
+      hits.push({ start, end, groups: match })
       if (firstOnly) break
+      if (end === start) {
+        if (pattern.lastIndex >= text.length) break
+        const code = text.codePointAt(pattern.lastIndex)
+        if (code === undefined) break
+        pattern.lastIndex += code > 0xffff ? 2 : 1
+      }
     } else {
       // The next cluster can start inside this rejected span. Advancing to
       // its boundary also prevents re-entering a surrogate pair with /u.
@@ -85,7 +113,11 @@ function spansFromPattern(text: string, pattern: RegExp, firstOnly = false): Arr
     }
     match = pattern.exec(text)
   } while (match)
-  return spans
+  return hits
+}
+
+function spansFromPattern(text: string, pattern: RegExp, firstOnly = false): Array<[number, number]> {
+  return patternHits(text, pattern, firstOnly).map(hit => [hit.start, hit.end])
 }
 
 /** Spans of `query` in `text`. Case-insensitive search uses the Unicode `i` flag
@@ -93,8 +125,9 @@ function spansFromPattern(text: string, pattern: RegExp, firstOnly = false): Arr
  * A span is only replaceable when both ends are grapheme boundaries; a match
  * that cuts a combined cluster (e.g. `か` inside `か`+U+3099, `a` inside
  * `a`+U+0301, `👩` inside the woman-technician ZWJ sequence) is not offered. */
-export function layerFindTextSpans(text: string, query: string, matchCase: boolean, wholeWords: boolean): Array<[number, number]> {
-  const pattern = findPattern(query, matchCase, wholeWords)
+export function layerFindTextSpans(text: string, query: string, matchCase: boolean, wholeWords: boolean, useRegex = false): Array<[number, number]> {
+  if (useRegex && layerFindRegexStatus(query, matchCase, wholeWords, true) !== 'ok') return []
+  const pattern = findPattern(query, matchCase, wholeWords, useRegex)
   return pattern ? spansFromPattern(text, pattern) : []
 }
 
@@ -112,10 +145,11 @@ export function layerFindTextExcerpt(
   matchCase: boolean,
   wholeWords: boolean,
   max = 120,
+  useRegex = false,
 ): LayerFindExcerptSegment[] | undefined {
   const flat = text.replace(/\s+/g, ' ').trim()
   if (!flat) return undefined
-  const spans = layerFindTextSpans(flat, query, matchCase, wholeWords)
+  const spans = layerFindTextSpans(flat, query, matchCase, wholeWords, useRegex)
   if (!spans.length) return undefined
   const overflow = flat.length - max
   const start = overflow > 0
@@ -386,14 +420,16 @@ export function createLayerFindIndex(doc: DesignDocument): LayerFindIndex {
 
 export function layerFindResultsFromIndex(index: LayerFindIndex, options: LayerFindOptions): LayerFindResult[] {
   if (!options.query) return []
-  const asciiQuery = isPrintableAscii(options.query)
+  const regexMode = options.useRegex === true
+  if (regexMode && layerFindRegexStatus(options.query, options.matchCase, options.wholeWords, true) !== 'ok') return []
+  const asciiQuery = !regexMode && isPrintableAscii(options.query)
   const fastInsensitive = asciiQuery && !options.matchCase && !options.wholeWords
   const fastSensitive = asciiQuery && options.matchCase && !options.wholeWords
   const lowerQuery = fastInsensitive ? options.query.toLocaleLowerCase() : ''
   let pattern: RegExp | null | undefined
   const fallback = (value: string) => {
     // Compile the Unicode regex only when an entry cannot use the ASCII fast path.
-    if (pattern === undefined) pattern = findPattern(options.query, options.matchCase, options.wholeWords)
+    if (pattern === undefined) pattern = findPattern(options.query, options.matchCase, options.wholeWords, regexMode)
     return pattern !== null && spansFromPattern(value, pattern, true).length > 0
   }
   const matches = (value: string, lower: string, ascii: boolean) => {
@@ -537,6 +573,22 @@ export type LayerFindReplaceOutcome = {
   nextOffset?: number
 }
 
+type LayerFindReplacement = { start: number; end: number; value: string }
+
+function expandRegexReplacement(template: string, hit: PatternHit): string {
+  return template.replace(/\$(?:\$|&|\d{1,2})/g, token => {
+    if (token === '$$') return '$'
+    if (token === '$&') return hit.groups[0]
+    const index = Number(token.slice(1))
+    if (index >= 1 && index < hit.groups.length) return hit.groups[index] ?? ''
+    if (token.length === 3) {
+      const first = Number(token[1])
+      if (first >= 1 && first < hit.groups.length) return (hit.groups[first] ?? '') + token[2]
+    }
+    return token
+  })
+}
+
 /** Replace with a structured outcome so a rejected transaction keeps its
  * grapheme reason instead of being collapsed into a plain zero count. */
 export function replaceLayerFindTextDetailed(
@@ -548,14 +600,16 @@ export function replaceLayerFindTextDetailed(
   wholeWords: boolean,
   mode: 'one' | 'all' = 'all',
   fromOffset = 0,
+  useRegex = false,
 ): LayerFindReplaceOutcome {
-  const pattern = findPattern(query, matchCase, wholeWords)
+  if (useRegex && layerFindRegexStatus(query, matchCase, wholeWords, true) !== 'ok') return { changed: 0, editable: 0 }
+  const pattern = findPattern(query, matchCase, wholeWords, useRegex)
   if (!pattern || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return { changed: 0, editable: 0 }
   if (replacement.length > 100000) return { changed: 0, editable: 0 }
   const parents = editor.parentMap()
   const before = editor.state.doc
   const { hiddenPageIds: hidden, readOnlyLibraryNodes: libraryNodes } = layerFindExclusions(before)
-  const replacements = new Map<string, ReturnType<typeof layerFindTextSpans>>()
+  const replacements = new Map<string, LayerFindReplacement[]>()
   let editable = 0
   let nextOffset: number | undefined
   const minOffset = Math.max(0, Math.floor(fromOffset))
@@ -565,21 +619,23 @@ export function replaceLayerFindTextDetailed(
     const ownerPage = owningPageId(before, id, parents)
     if (!ownerPage || hidden.has(ownerPage) || isEffectivelyLocked(before, id, parents)) continue
     editable += 1
-    let spans: ReturnType<typeof layerFindTextSpans>
-    if (mode === 'one') {
-      const all = spansFromPattern(node.text, pattern, false)
-      const hit = all.find(([start]) => start >= minOffset)
-      spans = hit ? [hit] : []
-      if (hit) nextOffset = hit[0] + replacement.length
-    } else {
-      spans = spansFromPattern(node.text, pattern, false)
+    const all = patternHits(node.text, pattern, false)
+    const selected = mode === 'one' ? all.find(hit => hit.start >= minOffset) : undefined
+    const hits = mode === 'one' ? (selected ? [selected] : []) : all
+    const mapped = hits.map(hit => ({
+      start: hit.start,
+      end: hit.end,
+      value: useRegex ? expandRegexReplacement(replacement, hit) : replacement,
+    }))
+    if (!mapped.length) continue
+    replacements.set(id, mapped)
+    if (mode === 'one' && selected) {
+      nextOffset = selected.start + mapped[0].value.length
+      break
     }
-    if (!spans.length) continue
-    replacements.set(id, spans)
-    if (mode === 'one') break
   }
   if (!replacements.size) return { changed: 0, editable }
-  const directReplacements = new Map<string, ReturnType<typeof layerFindTextSpans>>()
+  const directReplacements = new Map<string, LayerFindReplacement[]>()
   for (const [id, spans] of replacements) {
     let inheritedFromBatch = false
     if (mode === 'all') {
@@ -613,8 +669,8 @@ export function replaceLayerFindTextDetailed(
         clearBindingOverride(draft, id, 'text')
       }
       for (let index = spans.length - 1; index >= 0; index--) {
-        const [start, end] = spans[index]
-        replaceTextRange(node, start, end, replacement)
+        const { start, end, value } = spans[index]
+        replaceTextRange(node, start, end, value)
       }
       updateTextLayerTitle(node, node.text, previousText)
       if (node.instanceOrigin) {
@@ -639,8 +695,8 @@ export function replaceLayerFindTextDetailed(
 }
 
 /** Count-only facade retained for callers that only need the changed count. */
-export function replaceLayerFindText(editor: Editor, targets: readonly { id: string }[], query: string, replacement: string, matchCase: boolean, wholeWords: boolean, mode: 'one' | 'all' = 'all'): number {
-  return replaceLayerFindTextDetailed(editor, targets, query, replacement, matchCase, wholeWords, mode).changed
+export function replaceLayerFindText(editor: Editor, targets: readonly { id: string }[], query: string, replacement: string, matchCase: boolean, wholeWords: boolean, mode: 'one' | 'all' = 'all', useRegex = false): number {
+  return replaceLayerFindTextDetailed(editor, targets, query, replacement, matchCase, wholeWords, mode, 0, useRegex).changed
 }
 
 /** Next is direction 1, previous is -1. No current hit starts at the corresponding end. */

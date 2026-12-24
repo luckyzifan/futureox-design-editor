@@ -19,6 +19,7 @@ import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { pruneInvalidIndexedBindings } from './paint-row-clipboard'
 import { MultiSelectionExportPanel } from './MultiSelectionExportPanel'
+import { ScaleInspector } from './ScaleInspector'
 import { AppSelect } from './AppSelect'
 import {smartSelection,smartSpacing} from './smart-selection'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
@@ -192,6 +193,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   })
   const selectionPivot = useSyncExternalStore(editor.subscribeSelectionPivot, () => editor.selectionPivot)
   const anglePivot = selectionPivot?.visible ? selectionPivotWorld(editor) : null
+  const scaleTool = useEditorPanelSlice(editor, panel => panel.tool === 'scale')
   const baseDoc = editor.state.doc
   const basePage = editor.state.page
   const parents = editor.parentMap(baseDoc)
@@ -630,6 +632,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
           })}
         </section>
       })()}
+      {scaleTool && !sketch && <ScaleInspector embedded key={`${editor.sessionGeneration}:${basePage}:${ids.join(',')}`} editor={editor} />}
       <fieldset className="inspector-edit-scope" disabled={sketch && anyLocked} data-testid="inspector-edit-scope">
       <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
       {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}

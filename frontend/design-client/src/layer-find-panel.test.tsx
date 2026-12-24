@@ -162,7 +162,7 @@ test('english labels use the native type names and sketch find stays on its own 
   expect(button('This page').getAttribute('aria-pressed')).toBe('true')
   expect(button('All pages')).not.toBeUndefined()
   await act(async () => button('Settings').click())
-  expect([...document.querySelectorAll('.layer-find-options label')].map(label => label.textContent)).toEqual(['Match case', 'Whole words'])
+  expect([...document.querySelectorAll('.layer-find-options label')].map(label => label.textContent)).toEqual(['Match case', 'Whole words', 'Regular expression'])
   await act(async () => { closeLayerFind() })
   await act(async () => { applyInterfaceLayout('sketch') })
   expect(document.querySelector('.layer-find')).toBeNull()

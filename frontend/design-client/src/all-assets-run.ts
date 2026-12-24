@@ -13,7 +13,7 @@ import {
   type AllAssetTask,
 } from './all-assets-plan'
 import { createExportSession, exportImage, layerExportTarget, type ExportSession } from './export'
-import { fitSketchExport, layerExportColorOutput, layerPresetTarget, readLayerExportOptions } from './export-metadata'
+import { exportPdfQualityScale, fitSketchExport, layerExportColorOutput, layerPresetTarget, readLayerExportOptions } from './export-metadata'
 import {
   needsCustomJpegTranscode,
   needsCustomPngTranscode,
@@ -127,6 +127,7 @@ export async function encodeAllAssetTask(
     svgOutlineText: format === 'svg' ? rowOptions.svgOutlineText : undefined,
     svgSimplifyStroke: format === 'svg' ? rowOptions.svgSimplifyStroke : undefined,
     svgCompression: format === 'svg' ? rowOptions.svgCompression : undefined,
+    pdfRasterScale: format === 'pdf-vector' ? exportPdfQualityScale(rowOptions.pdfQuality) : undefined,
   } : undefined
   const effectiveEncoding = rowOptions?.colorProfile === 'DISPLAY_P3' ? 'display-p3'
     : rowOptions?.colorProfile === 'SRGB' ? 'srgb' : encoding

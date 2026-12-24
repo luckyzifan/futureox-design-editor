@@ -302,7 +302,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   )
   if (s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
   if (sketchStyles && s.tool === 'graphic') return <GraphicTemplatePanel editor={editor} />
-  if (s.tool === 'scale') return <ScaleInspector key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />
+  if (s.tool === 'scale' && uiMode === 'sketch') return <ScaleInspector key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />
   if (ids.length > 1) return <MultiSelectionInspector editor={editor} nodes={selectedNodes} />
   if (!n) {
     const space = s.doc.colorManagement?.documentSpace
@@ -1222,6 +1222,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       <fieldset className="inspector-edit-scope" disabled={sketchPropertyLock} data-testid="inspector-edit-scope">
       {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className="inspector-scroll" onContextMenu={handleInspectorRowContextMenu}>
+        {uiMode === 'figma' && s.tool === 'scale' &&
+          <ScaleInspector embedded key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />}
         <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
         {isOffsetPathSupportedNode(n) && s.tool === 'offset-path' &&
           <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} activeTool />}

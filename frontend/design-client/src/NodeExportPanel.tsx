@@ -19,7 +19,9 @@ import {
   setSketchExportSize,
   sketchExportScale,
   type LayerExportColorProfile,
+  type ExportPdfQuality,
   type SketchExportSize,
+  exportPdfQualityScale,
   hasSubpixelExportBounds,
   SKETCH_EPS_REASON,
   sketchTrimsExport,
@@ -438,6 +440,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           svgOutlineText: format === 'svg' ? rowOpts.svgOutlineText : undefined,
           svgSimplifyStroke: format === 'svg' ? rowOpts.svgSimplifyStroke : undefined,
           svgCompression: format === 'svg' ? rowOpts.svgCompression : undefined,
+          pdfRasterScale: format === 'pdf-vector' ? exportPdfQualityScale(rowOpts.pdfQuality) : undefined,
         }
         const rawAsset = format==='svg' && approximate
           ? compatibleSketchSvg(document,request.page,fitted,scale,rowOpts.svgCompression)
@@ -943,13 +946,36 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
                 {en ? 'Simplify stroke' : '简化描边'}
               </label>
             </>}
+            {(setting.format === 'pdf' || setting.format === 'pdf-vector') && (
+              <label className="node-export-encoding">
+                {en ? 'PDF quality' : 'PDF 质量'}
+                <AppSelect<ExportPdfQuality>
+                  ariaLabel={indexed('PDF 质量', 'PDF quality', i)}
+                  value={rowOptions.pdfQuality}
+                  disabled={busy || exportLocked}
+                  options={[
+                    { value: 'low', label: en ? 'Standard (1×)' : '标准（1×）' },
+                    { value: 'medium', label: en ? 'High (1.5×)' : '高（1.5×）' },
+                    { value: 'high', label: en ? 'Highest (2×)' : '超高（2×）' },
+                  ]}
+                  onChange={pdfQuality => patchRow({ pdfQuality })}
+                />
+              </label>
+            )}
             {supportsNativePng && setting.format === 'png' && (
-              <label className="node-export-encoding">{tr('PNG 采样')} <SketchSelect aria-label={tr('PNG 采样')}
-                value={selectedSampling} disabled={busy}
-                onChange={event => setPngSampling(event.currentTarget.value as 'figma' | 'document')}>
-                <option value="figma">{tr('Figma 兼容')}</option>
-                <option value="document">{tr('文档采样')}</option>
-              </SketchSelect></label>
+              <label className="node-export-encoding">
+                {tr('PNG 采样')}
+                <AppSelect<'figma' | 'document'>
+                  ariaLabel={tr('PNG 采样')}
+                  value={selectedSampling}
+                  disabled={busy}
+                  options={[
+                    { value: 'figma', label: tr('Figma 兼容') },
+                    { value: 'document', label: tr('文档采样') },
+                  ]}
+                  onChange={value => setPngSampling(value)}
+                />
+              </label>
             )}
           </div>
         })()}

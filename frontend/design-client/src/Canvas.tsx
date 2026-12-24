@@ -193,7 +193,7 @@ import { presentedPenVertex, remapPointerAnchor } from './canvas-published-input
 import { hitPrototypeHead, hitPrototypeLink, jumpToNode, parsePrototypeLinkId, prototypeLinks, resolveSelectedPrototypeInteraction } from './canvas-navigation'
 import { CanvasPrototypeInteractionPopover } from './CanvasPrototypeInteractionPopover'
 import { PrototypeFlowBadges } from './PrototypeWire'
-import { CanvasAdjacentFrameButtons, CanvasMaterialAndShapeHandlesSvgLive, CanvasSceneAnnotationsSvgLive, PrototypeWireLive } from './CanvasHoverLeaves'
+import { CanvasAdjacentFrameButtons, CanvasMaterialAndShapeHandlesSvgLive, CanvasSceneAnnotationsSvgLive, LayerFindHighlightOverlay, PrototypeWireLive } from './CanvasHoverLeaves'
 import { usePrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
 import { createSliceFromLayer } from './slice-from-layer'
@@ -6978,7 +6978,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             </g>
           )}
           {!selectionChromeOn && <MeasurementGuides measurements={measurements} labels={measurementLabels} zoom={zoom}
-            hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} color={uiMode === 'sketch' ? sketchMeasureColor : SPACING_RED} />}
+            hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} color={uiMode === 'sketch' ? sketchMeasureColor : SPACING_RED} />}<LayerFindHighlightOverlay editor={editor} doc={state.doc} pageId={state.page} scene={currentScene} zoom={zoom} />
         </g>
         <CanvasHighZoomSelectionChrome
           zoom={zoom}
