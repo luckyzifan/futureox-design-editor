@@ -106,8 +106,8 @@ const PREFIX_ENTRY_LIMIT: usize = 8;
 const PREFIX_BYTE_LIMIT: usize = 64 * 1024 * 1024;
 
 mod display_budget;
-use display_budget::{display_pressure, display_surface_pixel_cap};
-
+pub(crate) use display_budget::display_pressure;
+use display_budget::display_surface_pixel_cap;
 mod pan_pixels;
 mod world_support_cache;
 use pan_pixels::{copy_packed_rect, fill_rgba8};

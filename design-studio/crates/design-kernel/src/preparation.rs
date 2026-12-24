@@ -1086,7 +1086,18 @@ fn render_cpu_frame_uncached(
     } else {
         None
     };
-    let frame = engine.render_tiled_frame(options, bounded)?;
+    let frame = match engine.render_tiled_frame(options, bounded) {
+        Ok(frame) => frame,
+        Err(error) if crate::renderer::display_pressure(&error) => {
+            // Do not publish partial tile residency after a failed exact pass.
+            // The same bounded display fallback already owns non-aligned views.
+            *engine.tiled_renderer_mut() = Default::default();
+            let (bytes, degraded) = engine.render_degradable(options)?;
+            let mode = if degraded { "degraded-display" } else { "exact" };
+            return Ok((bytes, mode, degraded));
+        }
+        Err(error) => return Err(error),
+    };
     let mode = if frame.exact_viewport {
         "exact"
     } else {

@@ -968,6 +968,31 @@ fn native_cpu_fractional_display_pressure_keeps_a_usable_degraded_frame() {
 }
 
 #[test]
+fn native_cpu_aligned_display_pressure_recovers_without_exact_cache_or_export() {
+    let mut session = Preparation {
+        lanes: [Lane::default(), Lane::default()], owner: session_owner(), sequence: 0, operation: 0,
+    };
+    session.request("canvas", "load_document", &[json!(json!({
+        "schemaVersion":5,"id":"cpu-aligned-pressure","name":"CPU aligned pressure",
+        "pages":[{"id":"p","name":"p","background":"#ffffff","children":["a"]}],
+        "nodes":{"a":{"id":"a","kind":"rectangle","transform":[1,0,0,1,20,20],"width":48,"height":48,
+            "fills":[{"kind":"solid","color":"#cc2244"}],"effects":[{"kind":"blur","radius":800,"color":"#000000"}]}}
+    }).to_string())]).unwrap();
+    let options = json!({"pageId":"p","width":256,"height":256,"transparent":false,
+        "rasterProfile":"analytic","view":{"zoom":2,"x":0,"y":0}});
+    let first = frame(&mut session, &options, Value::Null);
+    assert_eq!(first.metadata["cpuFrameMode"], "degraded-display");
+    assert_eq!(first.bytes.len(), 256 * 256 * 4);
+    assert!(first.bytes.chunks_exact(4).any(|p| p[0] > 140 && p[1] < 120 && p[2] < 140));
+    let again = frame(&mut session, &options, Value::Null);
+    assert_eq!(again.metadata["cpuFrameMode"], "degraded-display");
+    assert_eq!(again.bytes, first.bytes);
+    assert!(session.lanes[0].engine.tiled_renderer().is_none_or(|r| r.rendered_instruction().is_none()));
+    assert!(session.request("canvas", "render_png", &[json!(options.to_string())])
+        .err().expect("strict export should fail").contains("halo exceeds"));
+}
+
+#[test]
 fn native_cpu_rejects_invalid_damage_bounds() {
     let mut session = session();
     let error = session
