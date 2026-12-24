@@ -492,7 +492,10 @@ export function TextStylePanel({
   // uniform override shows that value, mixed runs fall back to the Mixed
   // presentation instead of the untouched layer weight.
   const runWeights = wholeTextRunValues(node, run => run?.weight ?? style.weight)
+  const runFontIds = wholeTextRunValues(node, run => run?.fontId ?? style.fontId ?? 'default')
+  const runItalics = wholeTextRunValues(node, run => !!(run?.italic ?? style.italic ?? false))
   const effectiveWeight = runWeights.length === 1 ? runWeights[0] : style.weight
+  const mixedFontStyle = runWeights.length > 1 || runFontIds.length > 1 || runItalics.length > 1
   const rawWeightField = (
     <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number"
       label={tr("字重")}
@@ -607,6 +610,7 @@ export function TextStylePanel({
           activeWeight={effectiveWeight}
           activeItalic={activeItalic}
           hostFont={resolvedHostFont}
+          mixed={runFontIds.length > 1}
           onSelectResolved={applyResolvedFont}
           onImportFiles={importFontFiles}
         />
@@ -637,6 +641,7 @@ export function TextStylePanel({
             activeWeight={effectiveWeight}
             activeItalic={activeItalic}
             hostFont={resolvedHostFont}
+            mixed={mixedFontStyle}
             onSelectResolved={applyResolvedFont}
           />
           {fontSizeField}
@@ -650,6 +655,7 @@ export function TextStylePanel({
             activeWeight={effectiveWeight}
             activeItalic={activeItalic}
             hostFont={resolvedHostFont}
+            mixed={mixedFontStyle}
             onSelectResolved={applyResolvedFont}
           />
           {weightField}

@@ -113,7 +113,7 @@ for (const uiMode of ['figma', 'sketch'] as const) {
       expect(button!.getAttribute('aria-expanded')).toBe('false')
     }
 
-    // 描边位置 (#3516): 居中 / 内部 / 外部, selected row updates stroke.align.
+    // 描边位置 (#3516, #6141): open lines only support centered stroke alignment.
     expect(triggerLabel(positionLabel)).toBe('居中')
     const align = await openMenu(positionLabel)
     expect(align.listbox.closest('[role="dialog"]')).toBeNull()
@@ -122,10 +122,16 @@ for (const uiMode of ['figma', 'sketch'] as const) {
       ['inside', '内部', 'false'],
       ['outside', '外部', 'false'],
     ])
-    await act(async () => { align.listbox.querySelector<HTMLButtonElement>('[data-value="inside"]')!.click() })
+    const insideOption = align.listbox.querySelector<HTMLButtonElement>('[data-value="inside"]')!
+    const outsideOption = align.listbox.querySelector<HTMLButtonElement>('[data-value="outside"]')!
+    expect(insideOption.disabled).toBe(true)
+    expect(outsideOption.disabled).toBe(true)
+    await act(async () => { insideOption.click() })
+    expect(menu(positionLabel)).not.toBeNull()
+    expect(triggerLabel(positionLabel)).toBe('居中')
+    expect(layer(line.id).strokes[0].align).toBe('center')
+    await act(async () => { align.button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
     expect(menu(positionLabel)).toBeNull()
-    expect(triggerLabel(positionLabel)).toBe('内部')
-    expect(layer(line.id).strokes[0].align).toBe('inside')
 
     // 端点 (#3517): 平头 / 圆头 / 方头.
     expect(triggerLabel('端点')).toBe('平头')
