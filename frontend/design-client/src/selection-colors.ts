@@ -68,13 +68,27 @@ export type SelectionColorsOptions = {
 /** Layers that contribute to one existing color entry, first reference first.
  * The entry is the authored color string already shown in the row. Hidden
  * and locked layers stay included. This does not read or write document state. */
-export function selectionColorLayerIds(group: SelectionColor): string[] {
+export function selectionColorLayerIds(group: SelectionColor, document?: DesignDocument): string[] {
   const ids: string[] = []
   const seen = new Set<string>()
   for (const use of group.uses) {
-    if (seen.has(use.id)) continue
-    seen.add(use.id)
-    ids.push(use.id)
+    let id = use.id
+    if (document) {
+      // Materialized instance descendants are internal implementation nodes.
+      // Selecting/hovering a color resolves them to the owning SymbolInstance(s)
+      // instead of leaking generated descendants into the selection.
+      const node = document.nodes[id]
+      let cursor = node
+      for (let guard = 0; cursor?.instanceOrigin && guard < 32; guard++) {
+        const owner = document.nodes[cursor.instanceOrigin.owner]
+        if (!owner) break
+        id = owner.id
+        cursor = owner
+      }
+    }
+    if (seen.has(id)) continue
+    seen.add(id)
+    ids.push(id)
   }
   return ids
 }
@@ -206,8 +220,13 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
 // A text run has no independent opacity field. Never change a variable or
 // shared style on behalf of one swatch. Gradients opt in via `includeGradients`
 // (for Sketch Selection Colors Combine Opacity).
-function opacityTarget(node: DesignNode, use: ColorUse, includeGradients = false): { opacity: number; color?: string } | undefined {
-  if (use.linked || node.bindings?.[use.path.replace(/color$/, 'opacity')]) return
+function opacityTarget(
+  node: DesignNode,
+  use: ColorUse,
+  includeGradients = false,
+  allowLinkedVariable = false,
+): { opacity: number; color?: string } | undefined {
+  if ((use.linked && !allowLinkedVariable) || node.bindings?.[use.path.replace(/color$/, 'opacity')]) return
   const parts = use.path.split('.')
   const [channel, index, tail] = parts
   if (channel === 'effects' && tail === 'color') return node.effects[Number(index)]
@@ -235,11 +254,12 @@ function useMatchesGroupColor(node: DesignNode, use: ColorUse, groupColor: strin
 }
 
 export function selectionColorOpacity(doc: DesignDocument, group: SelectionColor, includeGradients = false): number | 'mixed' | undefined {
+  const allowLinkedVariable = !!group.variable
   let value: number | 'mixed' | undefined
   for (const use of group.uses) {
     const node = doc.nodes[use.id]
     if (!node) continue
-    const target = opacityTarget(node, use, includeGradients)
+    const target = opacityTarget(node, use, includeGradients, allowLinkedVariable)
     if (!target) continue
     value = value === undefined || (typeof value === 'number' && Math.abs(value - target.opacity) <= 1e-6) ? target.opacity : 'mixed'
   }
@@ -248,12 +268,13 @@ export function selectionColorOpacity(doc: DesignDocument, group: SelectionColor
 
 export function selectionColorOpacityAverage(doc: DesignDocument, group: SelectionColor, includeGradients = false): number | undefined {
   const seen = new Set<object>()
+  const allowLinkedVariable = !!group.variable
   let sum = 0
   let count = 0
   for (const use of group.uses) {
     const node = doc.nodes[use.id]
     if (!node) continue
-    const target = opacityTarget(node, use, includeGradients)
+    const target = opacityTarget(node, use, includeGradients, allowLinkedVariable)
     if (!target || seen.has(target)) continue
     seen.add(target)
     sum += target.opacity
@@ -264,10 +285,11 @@ export function selectionColorOpacityAverage(doc: DesignDocument, group: Selecti
 
 export function captureSelectionColorOpacities(doc: DesignDocument, group: SelectionColor, includeGradients = false): Map<string, number> {
   const out = new Map<string, number>()
+  const allowLinkedVariable = !!group.variable
   for (const use of group.uses) {
     const node = doc.nodes[use.id]
     if (!node) continue
-    const target = opacityTarget(node, use, includeGradients)
+    const target = opacityTarget(node, use, includeGradients, allowLinkedVariable)
     if (target) out.set(`${use.id}\0${use.path}`, target.opacity)
   }
   return out
@@ -276,9 +298,10 @@ export function captureSelectionColorOpacities(doc: DesignDocument, group: Selec
 export function updateSelectionColorOpacity(node: DesignNode, group: SelectionColor, value: number, includeGradients = false) {
   if (!Number.isFinite(value) || value < 0 || value > 1) throw new Error('Invalid opacity')
   const updated = new Set<object>()
+  const allowLinkedVariable = !!group.variable
   for (const use of group.uses) {
     if (use.id !== node.id) continue
-    const target = opacityTarget(node, use, includeGradients)
+    const target = opacityTarget(node, use, includeGradients, allowLinkedVariable)
     if (!target || !useMatchesGroupColor(node, use, group.color)) throw new Error('选区颜色位置已变化')
     if (updated.has(target)) continue
     updated.add(target)
@@ -297,9 +320,10 @@ export function shiftSelectionColorOpacity(
 ) {
   if (!Number.isFinite(delta)) throw new Error('Invalid opacity delta')
   const updated = new Set<object>()
+  const allowLinkedVariable = !!group.variable
   for (const use of group.uses) {
     if (use.id !== node.id) continue
-    const target = opacityTarget(node, use, includeGradients)
+    const target = opacityTarget(node, use, includeGradients, allowLinkedVariable)
     if (!target || !useMatchesGroupColor(node, use, group.color)) throw new Error('选区颜色位置已变化')
     if (updated.has(target)) continue
     updated.add(target)
