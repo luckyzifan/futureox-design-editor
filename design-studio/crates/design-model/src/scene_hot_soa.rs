@@ -282,6 +282,111 @@ pub struct LbvhNode {
 const _: [(); 32] = [(); std::mem::size_of::<LbvhNode>()];
 const _: [(); 64] = [(); std::mem::align_of::<CacheLineF32x16>()];
 
+/// Adaptive 8-bit LSD radix sort for `(u64, u32)` Morton code pairs with
+/// single-pass histogram and constant-byte skip (`TAOCP` Vol. 3 §5.2.5).
+/// Stability preserves ascending slot order on duplicate Morton codes,
+/// matching `ordered.sort_unstable()` bit-for-bit.
+fn radix_sort_morton_pairs(items: &mut [(u64, u32)]) {
+    let n = items.len();
+    if n < 256 {
+        items.sort_unstable();
+        return;
+    }
+    let first_k = items[0].0;
+    let mut counts = [[0u32; 256]; 8];
+    for &(k, _) in items.iter() {
+        for pass in 0..8 {
+            counts[pass][((k >> (pass * 8)) & 0xff) as usize] += 1;
+        }
+    }
+    let n_u32 = n as u32;
+    let mut scratch = vec![(0u64, 0u32); n];
+    let mut src_is_items = true;
+    for pass in 0..8 {
+        let shift = pass * 8;
+        if counts[pass][((first_k >> shift) & 0xff) as usize] == n_u32 {
+            continue;
+        }
+        let hist = &mut counts[pass];
+        let mut total = 0u32;
+        for c in hist.iter_mut() {
+            let v = *c;
+            *c = total;
+            total += v;
+        }
+        if src_is_items {
+            for &item in items.iter() {
+                let b = ((item.0 >> shift) & 0xff) as usize;
+                let dst = hist[b] as usize;
+                hist[b] = (dst + 1) as u32;
+                scratch[dst] = item;
+            }
+        } else {
+            for &item in &scratch {
+                let b = ((item.0 >> shift) & 0xff) as usize;
+                let dst = hist[b] as usize;
+                hist[b] = (dst + 1) as u32;
+                items[dst] = item;
+            }
+        }
+        src_is_items = !src_is_items;
+    }
+    if !src_is_items {
+        items.copy_from_slice(&scratch);
+    }
+}
+
+/// Adaptive 8-bit LSD radix sort for `(u32, NodeId)` painter-rank pairs.
+fn radix_sort_ranked_ids(items: &mut [(u32, NodeId)]) {
+    let n = items.len();
+    if n < 256 {
+        items.sort_unstable_by_key(|&(rank, _)| rank);
+        return;
+    }
+    let first_k = items[0].0;
+    let mut counts = [[0u32; 256]; 4];
+    for &(k, _) in items.iter() {
+        for pass in 0..4 {
+            counts[pass][((k >> (pass * 8)) & 0xff) as usize] += 1;
+        }
+    }
+    let n_u32 = n as u32;
+    let mut scratch = vec![(0u32, NodeId::NONE); n];
+    let mut src_is_items = true;
+    for pass in 0..4 {
+        let shift = pass * 8;
+        if counts[pass][((first_k >> shift) & 0xff) as usize] == n_u32 {
+            continue;
+        }
+        let hist = &mut counts[pass];
+        let mut total = 0u32;
+        for c in hist.iter_mut() {
+            let v = *c;
+            *c = total;
+            total += v;
+        }
+        if src_is_items {
+            for &item in items.iter() {
+                let b = ((item.0 >> shift) & 0xff) as usize;
+                let dst = hist[b] as usize;
+                hist[b] = (dst + 1) as u32;
+                scratch[dst] = item;
+            }
+        } else {
+            for &item in &scratch {
+                let b = ((item.0 >> shift) & 0xff) as usize;
+                let dst = hist[b] as usize;
+                hist[b] = (dst + 1) as u32;
+                items[dst] = item;
+            }
+        }
+        src_is_items = !src_is_items;
+    }
+    if !src_is_items {
+        items.copy_from_slice(&scratch);
+    }
+}
+
 /// Flat Morton Z-Order Linear BVH with SIMD leaf SoA columns.
 #[derive(Clone, Debug, Default)]
 pub struct FlatLbvh {
@@ -372,7 +477,7 @@ impl FlatLbvh {
             .into_iter()
             .zip(finite_slots.into_iter().map(|(slot, _, _)| slot))
             .collect();
-        ordered.sort_unstable();
+        radix_sort_morton_pairs(&mut ordered);
 
         let count = ordered.len();
         let mut leaf_min_x = Vec::with_capacity(count);
@@ -668,7 +773,7 @@ impl TwoLevelLbvh {
                 ranked.push((cluster.soa.painter_ranks[s], cluster.soa.node_ids[s]));
             }
         });
-        ranked.sort_unstable_by_key(|&(rank, _)| rank);
+        radix_sort_ranked_ids(&mut ranked);
         ranked.into_iter().map(|(_, id)| id).collect()
     }
 }
@@ -793,5 +898,40 @@ mod tests {
         offsets[0] = [2000.0, 1500.0];
         verify_query(&tlas, &offsets, [2010.0, 1505.0, 2180.0, 1620.0]);
         verify_query(&tlas, &offsets, [15.0, 10.0, 190.0, 140.0]);
+    }
+
+    #[test]
+    fn radix_sorts_handle_invariant_min_max_bytes_and_match_std_sort_exactly() {
+        // Edge case where min_k and max_k share identical low bytes (0x0001 and
+        // 0x0100_0001) while interior keys differ in bytes 0..2.
+        let mut morton: Vec<(u64, u32)> = (0..512u32)
+            .map(|i| {
+                let k = match i {
+                    0 => 0x0000_0001u64,
+                    1 => 0x0100_0001u64,
+                    _ => ((i as u64).wrapping_mul(2654435761) & 0x00ff_ffff) | 0x0000_0002,
+                };
+                (k, i)
+            })
+            .collect();
+        let mut expected_morton = morton.clone();
+        expected_morton.sort();
+        radix_sort_morton_pairs(&mut morton);
+        assert_eq!(morton, expected_morton);
+
+        let mut ranked: Vec<(u32, NodeId)> = (0..1024u32)
+            .map(|i| {
+                let rank = match i {
+                    0 => 0x0000_0001u32,
+                    1 => 0x0100_0001u32,
+                    _ => (i.wrapping_mul(1103515245) & 0x00ff_ffff) + 2,
+                };
+                (rank, NodeId(i))
+            })
+            .collect();
+        let mut expected_ranked = ranked.clone();
+        expected_ranked.sort_by_key(|&(rank, _)| rank);
+        radix_sort_ranked_ids(&mut ranked);
+        assert_eq!(ranked, expected_ranked);
     }
 }

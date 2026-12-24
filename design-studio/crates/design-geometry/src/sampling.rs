@@ -2,15 +2,17 @@
 //!
 //! Fractions u,v are binary32 in [0,1]. Expand the bilinear polynomial into
 //! nine dyadic terms; accumulate their unrounded products as a signed integer
-//! with quantum 2^-447. 19 u32 limbs cover every finite f32 input, including
-//! cancellation and subnormals. Only the final result is rounded (ties-even).
-//! Exact zero has the canonical +0 encoding. No unsafe or host FMA is used.
+//! with quantum 2^-447. 10 u64 limbs (640 bits, TAOCP Vol. 2 §4.3.1) cover
+//! every finite f32 input, including cancellation and subnormals. Only the
+//! final result is rounded (ties-even). Exact zero has the canonical +0
+//! encoding. No unsafe or host FMA is used.
 
-const WORDS: usize = 19;
+const WORDS: usize = 10;
 
 #[derive(Default)]
-struct Accumulator([u32; WORDS]);
+struct Accumulator([u64; WORDS]);
 
+#[inline(always)]
 fn parts(v: f32) -> (u32, i32, bool) {
     let bits = v.to_bits();
     let exponent = (bits >> 23) & 255;
@@ -19,59 +21,115 @@ fn parts(v: f32) -> (u32, i32, bool) {
 }
 
 impl Accumulator {
-    fn word(&mut self, mut index: usize, mut value: u32, subtract: bool) {
+    #[inline(always)]
+    fn add_word(&mut self, mut index: usize, mut value: u64) {
         while value != 0 && index < WORDS {
-            let (next, carry) = if subtract {
-                self.0[index].overflowing_sub(value)
-            } else {
-                self.0[index].overflowing_add(value)
-            };
+            let (next, carry) = self.0[index].overflowing_add(value);
             self.0[index] = next;
-            value = u32::from(carry);
+            value = u64::from(carry);
             index += 1;
         }
     }
-    fn term(&mut self, a: f32, b: f32, c: f32, negate: bool) {
-        let (a, ae, negative) = parts(a);
-        let (b, be, _) = parts(b);
-        let (c, ce, _) = parts(c);
-        let product = u128::from(a) * u128::from(b) * u128::from(c);
+
+    #[inline(always)]
+    fn sub_word(&mut self, mut index: usize, mut value: u64) {
+        while value != 0 && index < WORDS {
+            let (next, borrow) = self.0[index].overflowing_sub(value);
+            self.0[index] = next;
+            value = u64::from(borrow);
+            index += 1;
+        }
+    }
+
+    #[inline(always)]
+    fn accumulate_product(&mut self, product: u128, shift: usize, subtract: bool) {
         if product == 0 {
             return;
         }
-        let shift = (ae + be + ce + 447) as usize;
-        for j in 0..3 {
-            let value = (product >> (32 * j)) as u32;
-            let index = shift / 32 + j;
-            let offset = shift % 32;
-            self.word(index, value << offset, negative ^ negate);
-            if offset != 0 {
-                self.word(index + 1, value >> (32 - offset), negative ^ negate);
+        let idx = shift >> 6;
+        let off = shift & 63;
+        let lo = product as u64;
+        let hi = (product >> 64) as u64;
+        if subtract {
+            if off == 0 {
+                self.sub_word(idx, lo);
+                if hi != 0 {
+                    self.sub_word(idx + 1, hi);
+                }
+            } else {
+                let w0 = lo << off;
+                let w1 = (lo >> (64 - off)) | (hi << off);
+                let w2 = hi >> (64 - off);
+                if w0 != 0 {
+                    self.sub_word(idx, w0);
+                }
+                if w1 != 0 {
+                    self.sub_word(idx + 1, w1);
+                }
+                if w2 != 0 {
+                    self.sub_word(idx + 2, w2);
+                }
+            }
+        } else if off == 0 {
+            self.add_word(idx, lo);
+            if hi != 0 {
+                self.add_word(idx + 1, hi);
+            }
+        } else {
+            let w0 = lo << off;
+            let w1 = (lo >> (64 - off)) | (hi << off);
+            let w2 = hi >> (64 - off);
+            if w0 != 0 {
+                self.add_word(idx, w0);
+            }
+            if w1 != 0 {
+                self.add_word(idx + 1, w1);
+            }
+            if w2 != 0 {
+                self.add_word(idx + 2, w2);
             }
         }
     }
-    fn rounded(mut self) -> f32 {
-        let negative = self.0[WORDS - 1] >> 31 != 0;
-        if negative {
-            self.0.iter_mut().for_each(|w| *w = !*w);
-            self.word(0, 1, false);
+
+    #[inline(always)]
+    fn add_scaled(&mut self, a_m: u32, a_e: i32, a_neg: bool, factor: u64, f_e: i32, negate: bool) {
+        if a_m == 0 || factor == 0 {
+            return;
         }
-        let Some(last) = self.0.iter().rposition(|w| *w != 0) else {
+        let product = u128::from(a_m) * u128::from(factor);
+        let shift = (a_e + f_e + 447) as usize;
+        self.accumulate_product(product, shift, a_neg ^ negate);
+    }
+
+    fn rounded(mut self) -> f32 {
+        let negative = (self.0[WORDS - 1] >> 63) != 0;
+        if negative {
+            let mut carry = 1u64;
+            for w in &mut self.0 {
+                let (next, c) = (!*w).overflowing_add(carry);
+                *w = next;
+                carry = u64::from(c);
+            }
+        }
+        let Some(last) = self.0.iter().rposition(|&w| w != 0) else {
             return 0.;
         };
-        let top = last * 32 + 31 - self.0[last].leading_zeros() as usize;
+        let top = last * 64 + 63 - self.0[last].leading_zeros() as usize;
         // A subnormal result rounds to multiples of 2^-149, i.e. bit 298.
         let shift = top.saturating_sub(23).max(298);
-        let index = shift / 32;
-        let offset = shift % 32;
-        let mut mantissa = self.0[index] >> offset;
-        if offset != 0 {
-            mantissa |= self.0[index + 1] << (32 - offset);
+        let index = shift >> 6;
+        let offset = shift & 63;
+        let mut mantissa = (self.0[index] >> offset) as u32;
+        if offset > 40 && index + 1 < WORDS {
+            mantissa |= (self.0[index + 1] << (64 - offset)) as u32;
         }
+        mantissa &= 0x00ff_ffff;
         let guard = shift - 1;
-        let guard_bit = self.0[guard / 32] & (1 << (guard % 32)) != 0;
-        let sticky = self.0[..guard / 32].iter().any(|w| *w != 0)
-            || self.0[guard / 32] & ((1 << (guard % 32)) - 1) != 0;
+        let g_idx = guard >> 6;
+        let g_off = guard & 63;
+        let guard_bit = (self.0[g_idx] & (1u64 << g_off)) != 0;
+        let sticky =
+            (self.0[g_idx] & ((1u64 << g_off) - 1)) != 0 || self.0[..g_idx].iter().any(|&w| w != 0);
         mantissa += u32::from(guard_bit && (sticky || mantissa & 1 != 0));
         let mut exponent = if top < 321 { 0 } else { top as i32 - 447 + 127 };
         if mantissa >= 0x1000000 {
@@ -136,16 +194,26 @@ pub fn bilinear_finite(p: [f32; 4], u: f32, v: f32) -> f32 {
     if lower.to_bits() == upper.to_bits() {
         return lower;
     }
+    let (um, ue, _) = parts(u);
+    let (vm, ve, _) = parts(v);
+    let u64m = u64::from(um);
+    let v64m = u64::from(vm);
+    let uv = u64m * v64m;
+    let uve = ue + ve;
+    let (p0m, p0e, p0n) = parts(p[0]);
+    let (p1m, p1e, p1n) = parts(p[1]);
+    let (p2m, p2e, p2n) = parts(p[2]);
+    let (p3m, p3e, p3n) = parts(p[3]);
     let mut sum = Accumulator::default();
-    sum.term(p[0], 1., 1., false);
-    sum.term(p[0], u, 1., true);
-    sum.term(p[0], v, 1., true);
-    sum.term(p[0], u, v, false);
-    sum.term(p[1], u, 1., false);
-    sum.term(p[1], u, v, true);
-    sum.term(p[2], v, 1., false);
-    sum.term(p[2], u, v, true);
-    sum.term(p[3], u, v, false);
+    sum.add_scaled(p0m, p0e, p0n, 1, 0, false);
+    sum.add_scaled(p0m, p0e, p0n, u64m, ue, true);
+    sum.add_scaled(p0m, p0e, p0n, v64m, ve, true);
+    sum.add_scaled(p0m, p0e, p0n, uv, uve, false);
+    sum.add_scaled(p1m, p1e, p1n, u64m, ue, false);
+    sum.add_scaled(p1m, p1e, p1n, uv, uve, true);
+    sum.add_scaled(p2m, p2e, p2n, v64m, ve, false);
+    sum.add_scaled(p2m, p2e, p2n, uv, uve, true);
+    sum.add_scaled(p3m, p3e, p3n, uv, uve, false);
     sum.rounded()
 }
 
@@ -170,10 +238,14 @@ pub fn lerp_finite(a: f32, b: f32, t: f32) -> f32 {
     if lower.to_bits() == upper.to_bits() {
         return lower;
     }
+    let (tm, te, _) = parts(t);
+    let (am, ae, an) = parts(a);
+    let (bm, be, bn) = parts(b);
+    let t64 = u64::from(tm);
     let mut sum = Accumulator::default();
-    sum.term(a, 1., 1., false);
-    sum.term(a, t, 1., true);
-    sum.term(b, t, 1., false);
+    sum.add_scaled(am, ae, an, 1, 0, false);
+    sum.add_scaled(am, ae, an, t64, te, true);
+    sum.add_scaled(bm, be, bn, t64, te, false);
     sum.rounded()
 }
 

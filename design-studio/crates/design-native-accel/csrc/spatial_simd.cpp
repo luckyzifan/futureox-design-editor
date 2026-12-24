@@ -118,13 +118,11 @@ void morton_encode_2d_neon(
 #define FUTUREOX_SPATIAL_TARGET_AVX512
 #endif
 
-inline unsigned ctz32_nonzero(uint32_t mask) noexcept {
+inline unsigned popcount16(unsigned int mask) noexcept {
 #if defined(_MSC_VER) && !defined(__clang__)
-    unsigned long lane = 0;
-    _BitScanForward(&lane, static_cast<unsigned long>(mask));
-    return static_cast<unsigned>(lane);
+    return static_cast<unsigned>(__popcnt(mask));
 #else
-    return static_cast<unsigned>(__builtin_ctz(mask));
+    return static_cast<unsigned>(__builtin_popcount(mask));
 #endif
 }
 
@@ -254,6 +252,8 @@ size_t aabb_intersect_avx512(
     const __m512 qy0 = _mm512_set1_ps(q_min_y);
     const __m512 qx1 = _mm512_set1_ps(q_max_x);
     const __m512 qy1 = _mm512_set1_ps(q_max_y);
+    const __m512i step = _mm512_set1_epi32(16);
+    __m512i idx_vec = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     size_t written = 0;
     size_t i = 0;
     for (; i + 16 <= count; i += 16) {
@@ -266,12 +266,12 @@ size_t aabb_intersect_avx512(
             _mm512_cmp_ps_mask(x0, qx1, _CMP_GT_OQ) |
             _mm512_cmp_ps_mask(y1, qy0, _CMP_LT_OQ) |
             _mm512_cmp_ps_mask(y0, qy1, _CMP_GT_OQ);
-        unsigned int hit_mask = static_cast<unsigned int>((~disj) & 0xFFFFu);
-        while (hit_mask != 0u) {
-            const unsigned int lane = ctz32_nonzero(hit_mask);
-            out_indices[written++] = static_cast<uint32_t>(i + lane);
-            hit_mask &= (hit_mask - 1u);
+        const __mmask16 hit = static_cast<__mmask16>(~disj);
+        if (hit != 0u) {
+            _mm512_mask_compressstoreu_epi32(out_indices + written, hit, idx_vec);
+            written += popcount16(static_cast<unsigned int>(hit));
         }
+        idx_vec = _mm512_add_epi32(idx_vec, step);
     }
     for (; i < count; ++i) {
         if (aabb_overlaps_scalar(
@@ -330,10 +330,26 @@ extern "C" size_t futureox_cpp_simd_aabb_intersect_soa(
         return 0;
     }
 #if defined(FUTUREOX_SPATIAL_NEON)
+    // Branchless NEON 4-lane hit compaction via bitmask + 16-entry LUT
+    // (Hacker's Delight / Algorithms for Modern Hardware). Because `written <= i`
+    // and `i + 4 <= count`, `written + 4 <= count` always holds so the 16-byte
+    // store never writes past `out_indices[count - 1]`.
+    alignas(16) static constexpr uint32_t BIT_WEIGHTS[4] = {1u, 2u, 4u, 8u};
+    alignas(16) static constexpr uint32_t COMPACT_OFFSETS[16][4] = {
+        {0u, 0u, 0u, 0u}, {0u, 0u, 0u, 0u}, {1u, 0u, 0u, 0u}, {0u, 1u, 0u, 0u},
+        {2u, 0u, 0u, 0u}, {0u, 2u, 0u, 0u}, {1u, 2u, 0u, 0u}, {0u, 1u, 2u, 0u},
+        {3u, 0u, 0u, 0u}, {0u, 3u, 0u, 0u}, {1u, 3u, 0u, 0u}, {0u, 1u, 3u, 0u},
+        {2u, 3u, 0u, 0u}, {0u, 2u, 3u, 0u}, {1u, 2u, 3u, 0u}, {0u, 1u, 2u, 3u},
+    };
+    static constexpr uint8_t POPCOUNT4[16] = {
+        0u, 1u, 1u, 2u, 1u, 2u, 2u, 3u,
+        1u, 2u, 2u, 3u, 2u, 3u, 3u, 4u,
+    };
     const float32x4_t qx0 = vdupq_n_f32(q_min_x);
     const float32x4_t qy0 = vdupq_n_f32(q_min_y);
     const float32x4_t qx1 = vdupq_n_f32(q_max_x);
     const float32x4_t qy1 = vdupq_n_f32(q_max_y);
+    const uint32x4_t weights = vld1q_u32(BIT_WEIGHTS);
     size_t written = 0;
     size_t i = 0;
     for (; i + 4 <= count; i += 4) {
@@ -343,18 +359,17 @@ extern "C" size_t futureox_cpp_simd_aabb_intersect_soa(
         const float32x4_t y1 = vld1q_f32(max_y + i);
         const uint32x4_t disj_x = vorrq_u32(vcltq_f32(x1, qx0), vcgtq_f32(x0, qx1));
         const uint32x4_t disj_y = vorrq_u32(vcltq_f32(y1, qy0), vcgtq_f32(y0, qy1));
-        const uint32x4_t disj = vorrq_u32(disj_x, disj_y);
-        // Fast skip when all 4 lanes are disjoint (`vminvq_u32(disj) == 0xFFFFFFFF`).
-        if (vminvq_u32(disj) != 0u) {
+        const uint32x4_t hit = vmvnq_u32(vorrq_u32(disj_x, disj_y));
+        const uint32_t mask = vaddvq_u32(vandq_u32(hit, weights));
+        if (mask == 0u) {
             continue;
         }
-        alignas(16) uint32_t lanes[4];
-        vst1q_u32(lanes, disj);
-        for (uint32_t lane = 0; lane < 4; ++lane) {
-            if (lanes[lane] == 0u) {
-                out_indices[written++] = static_cast<uint32_t>(i + lane);
-            }
-        }
+        const uint32x4_t packed = vaddq_u32(
+            vdupq_n_u32(static_cast<uint32_t>(i)),
+            vld1q_u32(COMPACT_OFFSETS[mask])
+        );
+        vst1q_u32(out_indices + written, packed);
+        written += POPCOUNT4[mask];
     }
     for (; i < count; ++i) {
         if (aabb_overlaps_scalar(

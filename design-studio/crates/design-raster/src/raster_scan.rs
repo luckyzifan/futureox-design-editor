@@ -91,6 +91,7 @@ struct ActiveEdge {
     order: u32,
     sign: i32,
 }
+
 impl ActiveEdge {
     #[inline(always)]
     fn from_edge(edge: Edge, order: u32, y: f64) -> Self {
@@ -110,6 +111,7 @@ impl ActiveEdge {
         self.ax + (y - self.ay) * self.dx / self.dy
     }
 }
+
 #[inline(always)]
 fn active_order(a: &ActiveEdge, b: &ActiveEdge) -> std::cmp::Ordering {
     a.x.total_cmp(&b.x).then_with(|| a.order.cmp(&b.order))
@@ -152,8 +154,11 @@ fn first_sample_row(ay: f64, rect_y: i32, sample: Option<usize>, rows: usize) ->
 #[derive(Default)]
 pub struct RasterWorkspace {
     edges: Vec<Edge>,
-    buckets: Vec<(usize, usize)>,
-    links: Vec<usize>,
+    /// Contiguous CSR bucket structure (`TAOCP` Vol. 3 §5.2.5 distribution counting).
+    bucket_offsets: Vec<u32>,
+    bucket_cursors: Vec<u32>,
+    edge_first_row: Vec<u32>,
+    bucket_edges: Vec<u32>,
     bucket_scratch: Vec<usize>,
     active: Vec<ActiveEdge>,
     next_order: u32,
@@ -164,8 +169,10 @@ impl RasterWorkspace {
 
     fn approx_bytes(&self) -> usize {
         self.edges.capacity() * std::mem::size_of::<Edge>()
-            + self.buckets.capacity() * std::mem::size_of::<(usize, usize)>()
-            + self.links.capacity() * std::mem::size_of::<usize>()
+            + self.bucket_offsets.capacity() * std::mem::size_of::<u32>()
+            + self.bucket_cursors.capacity() * std::mem::size_of::<u32>()
+            + self.edge_first_row.capacity() * std::mem::size_of::<u32>()
+            + self.bucket_edges.capacity() * std::mem::size_of::<u32>()
             + self.bucket_scratch.capacity() * std::mem::size_of::<usize>()
             + self.active.capacity() * std::mem::size_of::<ActiveEdge>()
     }
@@ -234,18 +241,25 @@ impl RasterWorkspace {
         self.next_order += 1;
     }
 
-    /// Compact surviving active edges and recompute their binary64 crossing in
-    /// one sequential pass over `self.active`, avoiding indirect `edges` gathers.
+    /// Update surviving active crossings in place using the original binary64
+    /// formula. On steady-state rows with no retirements only the 8-byte `x`
+    /// field is written, avoiding 56-byte struct copies.
     fn advance_active(&mut self, y: f64) -> Result<(), String> {
         let mut write = 0usize;
-        for read in 0..self.active.len() {
+        let len = self.active.len();
+        for read in 0..len {
             if read > 0 && (read & 255) == 0 {
                 checkpoint()?;
             }
-            let mut entry = self.active[read];
-            if entry.by > y {
-                entry.x = entry.crossing(y);
-                self.active[write] = entry;
+            if self.active[read].by > y {
+                let x = self.active[read].crossing(y);
+                if write == read {
+                    self.active[read].x = x;
+                } else {
+                    let mut entry = self.active[read];
+                    entry.x = x;
+                    self.active[write] = entry;
+                }
                 write += 1;
             }
         }
@@ -254,21 +268,20 @@ impl RasterWorkspace {
     }
 
     fn order_active(&mut self) -> Result<(), String> {
-        // Like tiny-skia's active-edge repair, exploit order from the preceding
-        // row. Crossings were recomputed with the original formula; never
-        // accumulate slope. Authored activation order resolves ties exactly
-        // like the old stable full sort. Bound insertion work before falling
-        // back on complex paths.
-        if self.active.len() <= 1 {
+        // Exploit coherence from the preceding row. Crossings were recomputed
+        // with the exact binary64 formula; never accumulate slope. Bound
+        // insertion work before falling back on complex crossings.
+        let len = self.active.len();
+        if len <= 1 {
             return Ok(());
         }
-        let limit = self.active.len().saturating_mul(4);
+        let limit = len.saturating_mul(4);
         let mut moves = 0usize;
-        for i in 1..self.active.len() {
+        for i in 1..len {
             if (i & 255) == 0 {
                 checkpoint()?;
             }
-            if !active_order(&self.active[i - 1], &self.active[i]).is_gt() {
+            if active_order(&self.active[i - 1], &self.active[i]).is_le() {
                 continue;
             }
             let value = self.active[i];
@@ -291,22 +304,49 @@ impl RasterWorkspace {
         Ok(())
     }
 
-    fn init_buckets(&mut self, rows: usize) {
-        self.buckets.clear();
-        self.buckets.resize(rows, (usize::MAX, usize::MAX));
-        self.links.clear();
-        self.links.resize(self.edges.len(), usize::MAX);
-    }
-
-    #[inline]
-    fn push_bucket(&mut self, bucket: usize, edge_index: usize) {
-        let (head, tail) = &mut self.buckets[bucket];
-        if *tail == usize::MAX {
-            *head = edge_index;
-        } else {
-            self.links[*tail] = edge_index;
+    /// Build contiguous CSR row buckets via 2-pass distribution counting
+    /// (`TAOCP` Vol. 3 §5.2.5), eliminating linked-list pointer chasing.
+    fn build_csr_buckets(
+        &mut self,
+        rows: usize,
+        mut row_of: impl FnMut(&Edge) -> usize,
+    ) -> Result<(), String> {
+        let edge_count = self.edges.len();
+        self.bucket_offsets.clear();
+        self.bucket_offsets.resize(rows + 1, 0);
+        self.edge_first_row.clear();
+        self.edge_first_row.reserve(edge_count);
+        let mut total = 0u32;
+        for i in 0..edge_count {
+            if i > 0 && (i & 255) == 0 {
+                checkpoint()?;
+            }
+            let first = row_of(&self.edges[i]);
+            if first < rows {
+                self.edge_first_row.push(first as u32);
+                self.bucket_offsets[first + 1] += 1;
+                total += 1;
+            } else {
+                self.edge_first_row.push(u32::MAX);
+            }
         }
-        *tail = edge_index;
+        for r in 1..=rows {
+            self.bucket_offsets[r] += self.bucket_offsets[r - 1];
+        }
+        self.bucket_cursors.clear();
+        self.bucket_cursors
+            .extend_from_slice(&self.bucket_offsets[..rows]);
+        self.bucket_edges.clear();
+        self.bucket_edges.resize(total as usize, 0);
+        for (i, &first) in self.edge_first_row.iter().enumerate() {
+            if first != u32::MAX {
+                let r = first as usize;
+                let dst = self.bucket_cursors[r] as usize;
+                self.bucket_cursors[r] = (dst + 1) as u32;
+                self.bucket_edges[dst] = i as u32;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn sample_spans(
@@ -352,51 +392,40 @@ impl RasterWorkspace {
             && rows > 0
             && rows <= self.edges.len().saturating_mul(8)
         {
-            self.init_buckets(rows);
-            for i in 0..self.edges.len() {
-                if i > 0 && (i & 255) == 0 {
-                    checkpoint()?;
-                }
-                let first = first_sample_row(self.edges[i].ay, rect.y, sample, rows);
-                if first < rows {
-                    self.push_bucket(first, i);
-                }
-            }
+            self.build_csr_buckets(rows, |e| first_sample_row(e.ay, rect.y, sample, rows))?;
             for row in 0..rows {
                 // Also runs on empty/retraced rows, before any output callback.
                 checkpoint()?;
                 let py = sample_row_y(rect.y, row, sample);
                 self.advance_active(py)?;
-                let head = self.buckets[row].0;
-                if head != usize::MAX {
-                    if self.links[head] == usize::MAX {
-                        if self.edges[head].by > py {
-                            self.activate(head, py);
+                let b_start = self.bucket_offsets[row] as usize;
+                let b_end = self.bucket_offsets[row + 1] as usize;
+                let b_len = b_end - b_start;
+                if b_len == 1 {
+                    let idx = self.bucket_edges[b_start] as usize;
+                    if self.edges[idx].by > py {
+                        self.activate(idx, py);
+                    }
+                } else if b_len > 1 {
+                    self.bucket_scratch.clear();
+                    for pos in b_start..b_end {
+                        if pos > b_start && ((pos - b_start) & 255) == 0 {
+                            checkpoint()?;
                         }
-                    } else {
-                        self.bucket_scratch.clear();
-                        let mut at = head;
-                        let mut count = 0usize;
-                        while at != usize::MAX {
-                            if count > 0 && (count & 255) == 0 {
-                                checkpoint()?;
-                            }
-                            if self.edges[at].by > py {
-                                self.bucket_scratch.push(at);
-                            }
-                            at = self.links[at];
-                            count += 1;
+                        let idx = self.bucket_edges[pos] as usize;
+                        if self.edges[idx].by > py {
+                            self.bucket_scratch.push(idx);
                         }
-                        if self.bucket_scratch.len() > 1 {
-                            let edges = &self.edges;
-                            self.bucket_scratch.sort_unstable_by(|&a, &b| {
-                                edges[a].ay.total_cmp(&edges[b].ay).then_with(|| a.cmp(&b))
-                            });
-                        }
-                        for i in 0..self.bucket_scratch.len() {
-                            let idx = self.bucket_scratch[i];
-                            self.activate(idx, py);
-                        }
+                    }
+                    if self.bucket_scratch.len() > 1 {
+                        let edges = &self.edges;
+                        self.bucket_scratch.sort_unstable_by(|&a, &b| {
+                            edges[a].ay.total_cmp(&edges[b].ay).then_with(|| a.cmp(&b))
+                        });
+                    }
+                    for i in 0..self.bucket_scratch.len() {
+                        let idx = self.bucket_scratch[i];
+                        self.activate(idx, py);
                     }
                 }
                 self.order_active()?;
@@ -456,35 +485,58 @@ impl RasterWorkspace {
             return Ok(true);
         }
         let rows = rows as usize;
-        self.init_buckets(rows);
-        for i in 0..self.edges.len() {
-            if i > 0 && (i & 255) == 0 {
-                checkpoint()?;
-            }
-            let first = ((self.edges[i].ay - f64::from(rect.y)) * 8. - 0.5)
-                .ceil()
-                .max(0.) as usize;
-            if first < rows {
-                self.push_bucket(first, i);
-            }
-        }
         let left_clip = f64::from(rect.x);
         let right_clip = f64::from(rect.right());
+        if self.edges.len() >= 16 && rows > 0 && rows <= self.edges.len().saturating_mul(16) {
+            self.build_csr_buckets(rows, |e| {
+                ((e.ay - f64::from(rect.y)) * 8. - 0.5).ceil().max(0.) as usize
+            })?;
+            for row in 0..rows {
+                checkpoint()?;
+                let y = f64::from(rect.y) + (row as f64 + 0.5) / 8.;
+                self.advance_active(y)?;
+                let b_start = self.bucket_offsets[row] as usize;
+                let b_end = self.bucket_offsets[row + 1] as usize;
+                for pos in b_start..b_end {
+                    if pos > b_start && ((pos - b_start) & 255) == 0 {
+                        checkpoint()?;
+                    }
+                    let idx = self.bucket_edges[pos] as usize;
+                    if self.edges[idx].by > y {
+                        self.activate(idx, y);
+                    }
+                }
+                self.order_active()?;
+                if !emit_crossings(&self.active, even_odd, |l, r| {
+                    let left = l.max(left_clip);
+                    let right = r.min(right_clip);
+                    if right <= left {
+                        Ok(true)
+                    } else {
+                        emit(row as u32, left, right)
+                    }
+                })? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        self.edges.sort_by(|a, b| a.ay.total_cmp(&b.ay));
+        let mut next = 0usize;
         for row in 0..rows {
             checkpoint()?;
             let y = f64::from(rect.y) + (row as f64 + 0.5) / 8.;
             self.advance_active(y)?;
-            let mut at = self.buckets[row].0;
-            let mut count = 0usize;
-            while at != usize::MAX {
-                if count > 0 && (count & 255) == 0 {
+            let mut scanned = 0usize;
+            while next < self.edges.len() && self.edges[next].ay <= y {
+                if scanned > 0 && (scanned & 255) == 0 {
                     checkpoint()?;
                 }
-                if self.edges[at].by > y {
-                    self.activate(at, y);
+                if self.edges[next].by > y {
+                    self.activate(next, y);
                 }
-                at = self.links[at];
-                count += 1;
+                next += 1;
+                scanned += 1;
             }
             self.order_active()?;
             if !emit_crossings(&self.active, even_odd, |l, r| {

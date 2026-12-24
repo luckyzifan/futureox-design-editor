@@ -921,6 +921,59 @@ size_t shade_solid_normal_masked_sse2(
     }
     return shaded;
 }
+FUTUREOX_SCAN_TARGET_AVX2
+size_t fill_opaque_solid_masked_avx2(
+    float* dst,
+    const float* masks,
+    size_t pixel_count,
+    const float color[4]
+) noexcept {
+    const __m128 vc128 = _mm_loadu_ps(color);
+    const __m256 vc256 = _mm256_insertf128_ps(_mm256_castps128_ps256(vc128), vc128, 1);
+    const __m256 zero = _mm256_setzero_ps();
+    const __m256 one = _mm256_set1_ps(1.0f);
+    size_t shaded = 0;
+    size_t i = 0;
+    for (; i + 8 <= pixel_count; i += 8) {
+        const __m256 vm = _mm256_loadu_ps(masks + i);
+        if (_mm256_movemask_ps(_mm256_cmp_ps(vm, zero, _CMP_LE_OQ)) == 0xff) {
+            continue;
+        }
+        if (_mm256_movemask_ps(_mm256_cmp_ps(vm, one, _CMP_EQ_OQ)) == 0xff) {
+            _mm256_storeu_ps(dst + (i + 0) * 4, vc256);
+            _mm256_storeu_ps(dst + (i + 2) * 4, vc256);
+            _mm256_storeu_ps(dst + (i + 4) * 4, vc256);
+            _mm256_storeu_ps(dst + (i + 6) * 4, vc256);
+            shaded += 8;
+            continue;
+        }
+        for (size_t k = 0; k < 8; ++k) {
+            const float cov = masks[i + k];
+            if (cov <= 0.0f) {
+                continue;
+            }
+            ++shaded;
+            if (cov == 1.0f) {
+                _mm_storeu_ps(dst + (i + k) * 4, vc128);
+            } else {
+                shade_solid_pixel_scalar(dst + (i + k) * 4, cov, color);
+            }
+        }
+    }
+    for (; i < pixel_count; ++i) {
+        const float cov = masks[i];
+        if (cov <= 0.0f) {
+            continue;
+        }
+        ++shaded;
+        if (cov == 1.0f) {
+            _mm_storeu_ps(dst + i * 4, vc128);
+        } else {
+            shade_solid_pixel_scalar(dst + i * 4, cov, color);
+        }
+    }
+    return shaded;
+}
 #endif
 
 } // namespace
@@ -1301,6 +1354,9 @@ extern "C" size_t futureox_cpp_simd_fill_opaque_solid_masked_f32x4(
         }
     }
 #elif defined(FUTUREOX_SCAN_X86_64)
+    if (pixel_count >= 8 && (futureox_cpu_features() & FUTUREOX_CPU_X86_AVX2) != 0u) {
+        return fill_opaque_solid_masked_avx2(dst, masks, pixel_count, color);
+    }
     const __m128 vc = _mm_loadu_ps(color);
     const __m128 zero = _mm_setzero_ps();
     const __m128 one = _mm_set1_ps(1.0f);

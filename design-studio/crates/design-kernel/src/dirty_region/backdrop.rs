@@ -1,5 +1,5 @@
 use super::{
-    BTreeMap, BoundsCache, DirtyRegion, Document, Fonts, Node, Transform, add_paint_rect,
+    BoundsCache, DirtyRegion, Document, Fonts, Node, ParentView, Transform, add_paint_rect,
     cached_subtree_bounds, subtree_retemplates, union_box,
 };
 
@@ -46,7 +46,7 @@ impl<'a> AncestorChain<'a> {
 
 fn ancestor_chain<'a>(
     doc: &'a Document,
-    parents: &'a BTreeMap<&'a str, &'a str>,
+    parents: ParentView<'a>,
     id: &'a str,
 ) -> Option<AncestorChain<'a>> {
     let mut chain = AncestorChain::new();
@@ -72,7 +72,7 @@ fn world_matrix_from_chain(doc: &Document, chain: &[&str]) -> Transform {
     matrix
 }
 
-fn world_matrix(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) -> Option<Transform> {
+fn world_matrix(doc: &Document, parents: ParentView<'_>, id: &str) -> Option<Transform> {
     let chain = ancestor_chain(doc, parents, id)?;
     Some(world_matrix_from_chain(doc, chain.as_slice()))
 }
@@ -151,7 +151,7 @@ pub(super) fn affected_outputs(
 
 pub(super) fn paint_backdrop_read(
     doc: &Document,
-    parents: &BTreeMap<&str, &str>,
+    parents: ParentView<'_>,
     id: &str,
     output: [f64; 4],
     region: &mut DirtyRegion,
@@ -203,7 +203,7 @@ mod tests {
 
     fn reference_world_matrix(
         doc: &Document,
-        parents: &BTreeMap<&str, &str>,
+        parents: ParentView<'_>,
         id: &str,
     ) -> Option<Transform> {
         let mut chain = Vec::new();
@@ -291,12 +291,13 @@ mod tests {
         ] {
             let doc = deep_document(depth);
             let parents = super::super::parent_map(&doc);
+            let parents_view = ParentView::Single(&parents);
             let leaf = format!("n{depth}");
-            let expected = reference_world_matrix(&doc, &parents, &leaf);
-            let actual = world_matrix(&doc, &parents, &leaf);
+            let expected = reference_world_matrix(&doc, parents_view, &leaf);
+            let actual = world_matrix(&doc, parents_view, &leaf);
             assert_bits_equal(actual, expected, &format!("depth {depth}"));
 
-            let chain = ancestor_chain(&doc, &parents, &leaf).unwrap();
+            let chain = ancestor_chain(&doc, parents_view, &leaf).unwrap();
             assert_eq!(chain.as_slice().len(), depth + 1, "chain depth {depth}");
             assert_eq!(chain.as_slice()[0], leaf.as_str());
             assert_eq!(chain.as_slice()[depth], "n0");
@@ -313,17 +314,19 @@ mod tests {
     fn world_matrix_missing_dangling_and_cyclic_parents_match_reference() {
         let doc = deep_document(2);
         let parents = super::super::parent_map(&doc);
+        let parents_view = ParentView::Single(&parents);
         assert_bits_equal(
-            world_matrix(&doc, &parents, "absent"),
-            reference_world_matrix(&doc, &parents, "absent"),
+            world_matrix(&doc, parents_view, "absent"),
+            reference_world_matrix(&doc, parents_view, "absent"),
             "missing node",
         );
 
         for (case, edge) in [("dangling", "ghost"), ("cycle", "n2")] {
             let mut parents = super::super::parent_map(&doc);
             parents.insert("n0", edge);
-            let expected = reference_world_matrix(&doc, &parents, "n2");
-            let actual = world_matrix(&doc, &parents, "n2");
+            let parents_view = ParentView::Single(&parents);
+            let expected = reference_world_matrix(&doc, parents_view, "n2");
+            let actual = world_matrix(&doc, parents_view, "n2");
             assert_bits_equal(actual, expected, case);
             assert!(actual.is_some(), "{case}");
         }

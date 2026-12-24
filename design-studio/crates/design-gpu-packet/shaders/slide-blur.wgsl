@@ -343,3 +343,150 @@ fn slideBoxTiledBlocks(
   }
   store_tile_mean(vec2<u32>(gx, gy), sum, window, inv);
 }
+
+// O(1)-query prefix-sum tiled box blur (`radius <= 56`, apron_len <= 128).
+// Uses two 8 KiB workgroup arrays (`16 * 128 * 4B` each = 16 KiB total,
+// strictly within WebGPU's 16 KiB minimum and Metal's 8 KiB single-array
+// sweet spot). Max packed prefix sum is `128 * 255 = 32,640 < 65,535`, so
+// R/B and G/A accumulate and subtract in parallel 16-bit lanes with zero
+// cross-lane carry or borrow, matching `slideBox` bit-for-bit.
+var<workgroup> shared_prefix_rb: array<u32, 2048>;
+var<workgroup> shared_prefix_ga: array<u32, 2048>;
+
+@compute @workgroup_size(16, 16)
+fn slideBoxTiledPrefix(
+  @builtin(workgroup_id) group: vec3<u32>,
+  @builtin(local_invocation_id) local_id: vec3<u32>,
+) {
+  let u0 = u(0u);
+  let u1 = u(1u);
+  let u9 = u(9u);
+  let horizontal = u9.y < 0.5;
+  let origin = u0.xy;
+  let width = u32(u0.z);
+  let height = u32(u0.w);
+  let radius = i32(u9.x);
+  if (radius <= 0 || radius > TILED_MAX_RADIUS || width == 0u || height == 0u) {
+    return;
+  }
+
+  let clamp_edges = u9.z > 0.5;
+  let src_origin = u1.xy;
+  let src_extent = u1.zw;
+  let src_size = vec2<i32>(vec2<f32>(src_extent));
+  let clamp_lo = src_origin + vec2<f32>(0.5);
+  let clamp_hi = src_origin + src_extent - vec2<f32>(0.5);
+  let fixed_limit = select(src_size.x, src_size.y, horizontal);
+  let var_limit = select(src_size.y, src_size.x, horizontal);
+  let var_src_origin = select(src_origin.y, src_origin.x, horizontal);
+  let var_clamp_lo = select(clamp_lo.y, clamp_lo.x, horizontal);
+  let var_clamp_hi = select(clamp_hi.y, clamp_hi.x, horizontal);
+  let fixed_origin = select(origin.x, origin.y, horizontal);
+  let var_origin = select(origin.y, origin.x, horizontal) + 0.5;
+
+  let lx = local_id.x;
+  let ly = local_id.y;
+  let apron_len = u32(16 + 2 * radius);
+  let tile_fixed_base = select(group.x * 16u, group.y * 16u, horizontal);
+  let tile_var_start = i32(select(group.y * 16u, group.x * 16u, horizontal)) - radius;
+  let lines_limit = select(width, height, horizontal);
+  let fixed_clamp_lo = select(clamp_lo.x, clamp_lo.y, horizontal);
+  let fixed_clamp_hi = select(clamp_hi.x, clamp_hi.y, horizontal);
+  let fixed_src_origin = select(src_origin.x, src_origin.y, horizontal);
+
+  // Coalesced 2D loads: horizontal scans vary X across lx; vertical scans vary
+  // line (X) across lx so adjacent lanes always fetch adjacent X texels.
+  let load_line = select(lx, ly, horizontal);
+  let load_tap_start = select(ly, lx, horizontal);
+  let line = tile_fixed_base + load_line;
+  var fixed_texel = 0;
+  var fixed_valid = false;
+  if (line < lines_limit) {
+    var fixed_q = fixed_origin + (f32(line) + 0.5);
+    if (clamp_edges) {
+      fixed_q = clamp(fixed_q, fixed_clamp_lo, fixed_clamp_hi);
+    }
+    fixed_texel = i32(floor(fixed_q - fixed_src_origin));
+    fixed_valid = fixed_texel >= 0 && fixed_texel < fixed_limit;
+  }
+  let load_row = load_line * TILED_STRIDE;
+  for (var tap_slot = load_tap_start; tap_slot < apron_len; tap_slot = tap_slot + 16u) {
+    var rb = 0u;
+    var ga = 0u;
+    if (fixed_valid) {
+      let var_coord = tile_var_start + i32(tap_slot);
+      let rgba = blur_tap_1d(
+        var_origin + f32(var_coord),
+        var_src_origin,
+        var_clamp_lo,
+        var_clamp_hi,
+        var_limit,
+        fixed_texel,
+        horizontal,
+        clamp_edges,
+      );
+      rb = (rgba.x & 255u) | ((rgba.z & 255u) << 16u);
+      ga = (rgba.y & 255u) | ((rgba.w & 255u) << 16u);
+    }
+    shared_prefix_rb[load_row + tap_slot] = rb;
+    shared_prefix_ga[load_row + tap_slot] = ga;
+  }
+  workgroupBarrier();
+
+  // Phase 1: 16 threads per line scan disjoint 8-tap sub-chunks locally.
+  let scan_row = ly * TILED_STRIDE;
+  let chunk_base = lx * 8u;
+  if (chunk_base < apron_len) {
+    let chunk_end = min(chunk_base + 8u, apron_len);
+    var acc_rb = 0u;
+    var acc_ga = 0u;
+    for (var k = chunk_base; k < chunk_end; k = k + 1u) {
+      acc_rb = acc_rb + shared_prefix_rb[scan_row + k];
+      acc_ga = acc_ga + shared_prefix_ga[scan_row + k];
+      shared_prefix_rb[scan_row + k] = acc_rb;
+      shared_prefix_ga[scan_row + k] = acc_ga;
+    }
+  }
+  workgroupBarrier();
+
+  // Phase 2a: sum preceding chunk totals into private registers before writes.
+  var base_rb = 0u;
+  var base_ga = 0u;
+  if (chunk_base < apron_len && lx > 0u) {
+    for (var b = 0u; b < lx; b = b + 1u) {
+      let tail = b * 8u + 7u;
+      base_rb = base_rb + shared_prefix_rb[scan_row + tail];
+      base_ga = base_ga + shared_prefix_ga[scan_row + tail];
+    }
+  }
+  workgroupBarrier();
+
+  // Phase 2b: finalize full inclusive prefix sums across each disjoint chunk.
+  if (chunk_base < apron_len && lx > 0u) {
+    let chunk_end = min(chunk_base + 8u, apron_len);
+    for (var k = chunk_base; k < chunk_end; k = k + 1u) {
+      shared_prefix_rb[scan_row + k] = shared_prefix_rb[scan_row + k] + base_rb;
+      shared_prefix_ga[scan_row + k] = shared_prefix_ga[scan_row + k] + base_ga;
+    }
+  }
+  workgroupBarrier();
+
+  let gx = group.x * 16u + lx;
+  let gy = group.y * 16u + ly;
+  if (gx >= width || gy >= height) {
+    return;
+  }
+
+  let my_line_slot = select(lx, ly, horizontal);
+  let my_var_offset = select(ly, lx, horizontal);
+  let window = u32(radius * 2 + 1);
+  let inv = 1.0 / f32(window);
+  let out_row = my_line_slot * TILED_STRIDE;
+  let end_idx = out_row + my_var_offset + window - 1u;
+  var sum = vec2<u32>(shared_prefix_rb[end_idx], shared_prefix_ga[end_idx]);
+  if (my_var_offset > 0u) {
+    let prev_idx = out_row + my_var_offset - 1u;
+    sum = sum - vec2<u32>(shared_prefix_rb[prev_idx], shared_prefix_ga[prev_idx]);
+  }
+  store_tile_mean(vec2<u32>(gx, gy), sum, window, inv);
+}

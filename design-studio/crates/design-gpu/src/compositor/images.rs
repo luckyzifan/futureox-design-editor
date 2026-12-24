@@ -124,8 +124,13 @@ pub(super) fn prepare(
 const ATLAS_SIDE: u32 = 1024;
 const ATLAS_MAX_IMAGE: u32 = 512;
 const ATLAS_PAD: u32 = 1;
-/// Shelf-pack the given float entries into stitched pages. Pages upload once
-/// and every slot records its page origin for placed grid compilation.
+/// Height-sorted Best-Fit multi-shelf packer for float atlas pages
+/// (`TAOCP` bin-packing heuristic). Sorting images by descending height keeps
+/// shelves tightly matched, minimizing page count and wasted vertical space.
+/// Each page uploads only its tight bounding box `(used_w, used_h)` (including
+/// the 1-px zero gutter around every slot, `ox >= 1, oy >= 1`) so small image
+/// sets avoid uploading unused 16 MiB empty space, and one reusable staging
+/// buffer serves every page.
 fn pack_atlas_pages(
     c: &mut Compositor<'_, '_, '_>,
     decoder: &mut Images,
@@ -136,52 +141,97 @@ fn pack_atlas_pages(
     )>,
     linear: bool,
 ) -> Result<(), String> {
+    if keys.is_empty() {
+        return Ok(());
+    }
     let mut sources = Vec::with_capacity(keys.len());
     for (key, uri, adjust) in keys {
         let source = decoder.image_at_selected_level(uri, key.1)?;
         sources.push((key, adjust, source));
     }
-    struct Page {
-        x: u32,
+    // Sort placement order by descending height (ties by descending width, then
+    // original index) without mutating `sources` indices.
+    let mut order: Vec<usize> = (0..sources.len()).collect();
+    order.sort_unstable_by(|&a, &b| {
+        let sa = sources[a].2.rect;
+        let sb = sources[b].2.rect;
+        sb.h.cmp(&sa.h)
+            .then_with(|| sb.w.cmp(&sa.w))
+            .then_with(|| a.cmp(&b))
+    });
+    struct Shelf {
         y: u32,
-        row_height: u32,
+        height: u32,
+        used_x: u32,
+    }
+    struct Page {
+        shelves: Vec<Shelf>,
+        used_w: u32,
+        used_h: u32,
         slots: Vec<(usize, [u32; 2])>,
     }
     let side = ATLAS_SIDE;
-    let fits = |page: &Page, slot_w: u32, slot_h: u32| {
-        (page.x + slot_w <= side && page.y + page.row_height.max(slot_h) <= side)
-            || (page.y + page.row_height + slot_h <= side)
-    };
-    let mut pages = Vec::new();
-    for (index, (_, _, source)) in sources.iter().enumerate() {
-        let slot_w = source.rect.w + ATLAS_PAD * 2;
-        let slot_h = source.rect.h + ATLAS_PAD * 2;
-        let available = pages.iter().rposition(|p| fits(p, slot_w, slot_h));
-        let page = match available {
-            Some(i) => &mut pages[i],
-            None => {
+    let mut pages: Vec<Page> = Vec::new();
+    for index in order {
+        let rect = sources[index].2.rect;
+        let slot_w = rect.w + ATLAS_PAD * 2;
+        let slot_h = rect.h + ATLAS_PAD * 2;
+        // Best-Fit: pick the existing shelf across all pages with minimal height
+        // slack (`shelf.height >= slot_h && shelf.used_x + slot_w <= side`).
+        let mut best_shelf: Option<(usize, usize, u32)> = None;
+        for (pi, page) in pages.iter().enumerate() {
+            for (si, shelf) in page.shelves.iter().enumerate() {
+                if slot_h <= shelf.height && shelf.used_x + slot_w <= side {
+                    let waste = shelf.height - slot_h;
+                    if best_shelf.is_none_or(|(_, _, w)| waste < w) {
+                        best_shelf = Some((pi, si, waste));
+                    }
+                }
+            }
+        }
+        if let Some((pi, si, _)) = best_shelf {
+            let page = &mut pages[pi];
+            let shelf = &mut page.shelves[si];
+            let x = shelf.used_x;
+            let y = shelf.y;
+            shelf.used_x += slot_w;
+            page.used_w = page.used_w.max(shelf.used_x);
+            page.slots.push((index, [x + ATLAS_PAD, y + ATLAS_PAD]));
+            continue;
+        }
+        // Otherwise open a new shelf on the first page with remaining vertical room.
+        let page_idx = pages
+            .iter()
+            .position(|p| p.used_h + slot_h <= side)
+            .unwrap_or_else(|| {
                 pages.push(Page {
-                    x: 0,
-                    y: 0,
-                    row_height: 0,
+                    shelves: Vec::new(),
+                    used_w: 0,
+                    used_h: 0,
                     slots: Vec::new(),
                 });
-                pages.last_mut().expect("just pushed")
-            }
-        };
-        if page.x + slot_w > side {
-            page.y += page.row_height;
-            page.x = 0;
-            page.row_height = 0;
-        }
-        page.slots
-            .push((index, [page.x + ATLAS_PAD, page.y + ATLAS_PAD]));
-        page.x += slot_w;
-        page.row_height = page.row_height.max(slot_h);
+                pages.len() - 1
+            });
+        let page = &mut pages[page_idx];
+        let y = page.used_h;
+        page.shelves.push(Shelf {
+            y,
+            height: slot_h,
+            used_x: slot_w,
+        });
+        page.used_w = page.used_w.max(slot_w);
+        page.used_h += slot_h;
+        page.slots.push((index, [ATLAS_PAD, y + ATLAS_PAD]));
     }
-    // Preserve shelf placement and source pins but stage only one 16 MiB page.
+    // Reuse one staging buffer across pages and upload only the tight `(used_w, used_h)`
+    // texture bounds (every slot retains its full 1-px zero gutter on all 4 sides).
+    let mut buffer = Vec::<f32>::new();
     for page in pages {
-        let mut buffer = vec![0.; (side * side * 4) as usize];
+        let page_w = page.used_w.min(side).max(1);
+        let page_h = page.used_h.min(side).max(1);
+        let needed = (page_w as usize) * (page_h as usize) * 4;
+        buffer.clear();
+        buffer.resize(needed, 0.0);
         for &(index, [x, y]) in &page.slots {
             let (_, adjust, source) = &sources[index];
             let baked = adjust
@@ -189,14 +239,14 @@ fn pack_atlas_pages(
                 .map(|a| adjusted_image_pixels(source, &a, linear));
             let pixels: &[Pixel] = baked.as_deref().unwrap_or(source.pixels.as_slice());
             for (row, data) in pixels.chunks_exact(source.rect.w as usize).enumerate() {
-                let dst = ((y as usize + row) * side as usize + x as usize) * 4;
+                let dst = ((y as usize + row) * page_w as usize + x as usize) * 4;
                 let values = futureox_design_kernel::native_accel::pixels_as_f32(data);
                 buffer[dst..dst + values.len()].copy_from_slice(values);
             }
         }
         let surface = c
             .frame
-            .upload_linear(Rect::new(0, 0, side, side), &buffer)?;
+            .upload_linear(Rect::new(0, 0, page_w, page_h), &buffer)?;
         for (index, [x, y]) in page.slots {
             let key = &sources[index].0;
             c.images.insert(key.clone(), surface);

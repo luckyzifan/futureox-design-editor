@@ -716,18 +716,55 @@ extern "C" void futureox_cpp_simd_quantize_rgba8_f32x4(
     const float32x4_t zero = vdupq_n_f32(0.0f);
     const float32x4_t one = vdupq_n_f32(1.0f);
     const float32x4_t c255 = vdupq_n_f32(255.0f);
-    for (size_t i = 0; i < pixel_count; ++i) {
+    const uint32x4_t exp_mask = vdupq_n_u32(0x7f800000u);
+    size_t i = 0;
+    // 4-pixel (64-byte cache line) unroll overlaps independent NEON pipes and
+    // amortizes the cross-lane `vmaxvq_u32` non-finite guard 4x.
+    for (; i + 4 <= pixel_count; i += 4) {
+        float* p0 = rgba_f32 + (i + 0) * 4;
+        float* p1 = rgba_f32 + (i + 1) * 4;
+        float* p2 = rgba_f32 + (i + 2) * 4;
+        float* p3 = rgba_f32 + (i + 3) * 4;
+        const float32x4_t v0 = vld1q_f32(p0);
+        const float32x4_t v1 = vld1q_f32(p1);
+        const float32x4_t v2 = vld1q_f32(p2);
+        const float32x4_t v3 = vld1q_f32(p3);
+        const float32x4_t ge0 = vbslq_f32(vcltq_f32(v0, zero), zero, v0);
+        const float32x4_t ge1 = vbslq_f32(vcltq_f32(v1, zero), zero, v1);
+        const float32x4_t ge2 = vbslq_f32(vcltq_f32(v2, zero), zero, v2);
+        const float32x4_t ge3 = vbslq_f32(vcltq_f32(v3, zero), zero, v3);
+        const float32x4_t r0 = vrndnq_f32(vmulq_f32(vbslq_f32(vcgtq_f32(ge0, one), one, ge0), c255));
+        const float32x4_t r1 = vrndnq_f32(vmulq_f32(vbslq_f32(vcgtq_f32(ge1, one), one, ge1), c255));
+        const float32x4_t r2 = vrndnq_f32(vmulq_f32(vbslq_f32(vcgtq_f32(ge2, one), one, ge2), c255));
+        const float32x4_t r3 = vrndnq_f32(vmulq_f32(vbslq_f32(vcgtq_f32(ge3, one), one, ge3), c255));
+        const uint32x4_t nf = vorrq_u32(
+            vorrq_u32(
+                vceqq_u32(vandq_u32(vreinterpretq_u32_f32(r0), exp_mask), exp_mask),
+                vceqq_u32(vandq_u32(vreinterpretq_u32_f32(r1), exp_mask), exp_mask)),
+            vorrq_u32(
+                vceqq_u32(vandq_u32(vreinterpretq_u32_f32(r2), exp_mask), exp_mask),
+                vceqq_u32(vandq_u32(vreinterpretq_u32_f32(r3), exp_mask), exp_mask)));
+        if (vmaxvq_u32(nf) == 0u) {
+            vst1q_f32(p0, unorm255_f32x4_neon(r0));
+            vst1q_f32(p1, unorm255_f32x4_neon(r1));
+            vst1q_f32(p2, unorm255_f32x4_neon(r2));
+            vst1q_f32(p3, unorm255_f32x4_neon(r3));
+        } else {
+            vst1q_f32(p0, vdivq_f32(r0, c255));
+            vst1q_f32(p1, vdivq_f32(r1, c255));
+            vst1q_f32(p2, vdivq_f32(r2, c255));
+            vst1q_f32(p3, vdivq_f32(r3, c255));
+        }
+    }
+    for (; i < pixel_count; ++i) {
         float* ptr = rgba_f32 + i * 4;
         const float32x4_t v = vld1q_f32(ptr);
-        // `vcltq_f32` / `vcgtq_f32` preserve both -0.0f and NaN lanes identically to Rust `f32::clamp`.
         const float32x4_t ge0 = vbslq_f32(vcltq_f32(v, zero), zero, v);
         const float32x4_t clamped = vbslq_f32(vcgtq_f32(ge0, one), one, ge0);
         const float32x4_t rounded = vrndnq_f32(vmulq_f32(clamped, c255));
-        // Non-finite (NaN/Inf) clamp lanes keep the original divide to preserve
-        // exact NaN bit patterns; every finite lane is an integer 0..=255.
         const uint32x4_t nonfinite = vceqq_u32(
-            vandq_u32(vreinterpretq_u32_f32(rounded), vdupq_n_u32(0x7f800000u)),
-            vdupq_n_u32(0x7f800000u));
+            vandq_u32(vreinterpretq_u32_f32(rounded), exp_mask),
+            exp_mask);
         if (vmaxvq_u32(nonfinite) == 0u) {
             vst1q_f32(ptr, unorm255_f32x4_neon(rounded));
         } else {
@@ -2198,8 +2235,10 @@ static inline blend_v4f bv_select(blend_v4m m, blend_v4f when_true, blend_v4f wh
     return vbslq_f32(m, when_true, when_false);
 }
 static inline bool bv_any(blend_v4m m) noexcept {
-    return (vgetq_lane_u32(m, 0) | vgetq_lane_u32(m, 1) | vgetq_lane_u32(m, 2) |
-            vgetq_lane_u32(m, 3)) != 0u;
+    return vmaxvq_u32(m) != 0u;
+}
+static inline bool bv_all(blend_v4m m) noexcept {
+    return vminvq_u32(m) != 0u;
 }
 static inline void bv_load_pixels4(
     const float* p,
@@ -2259,6 +2298,7 @@ static inline blend_v4f bv_select(blend_v4m m, blend_v4f when_true, blend_v4f wh
     return _mm_or_ps(_mm_and_ps(m, when_true), _mm_andnot_ps(m, when_false));
 }
 static inline bool bv_any(blend_v4m m) noexcept { return _mm_movemask_ps(m) != 0; }
+static inline bool bv_all(blend_v4m m) noexcept { return _mm_movemask_ps(m) == 0xF; }
 static inline void bv_load_pixels4(
     const float* p,
     blend_v4f& r,
@@ -2422,13 +2462,12 @@ static inline blend_v4f bv_blend_channel(
     }
 }
 
-template <bool MASKED>
-static unsigned composite_over_mode_impl(
+template <bool MASKED, uint32_t MODE>
+static unsigned composite_over_mode_specialized(
     float* dst,
     const float* src,
     const float* masks,
     size_t count,
-    uint32_t mode,
     float opacity,
     uint8_t* retry_flags
 ) noexcept {
@@ -2439,25 +2478,46 @@ static unsigned composite_over_mode_impl(
     bool any_retry = false;
     size_t i = 0;
     for (; i + 4 <= count; i += 4) {
-        blend_v4f dr, dg, db, da;
         blend_v4f sr, sg, sb, sa;
-        bv_load_pixels4(dst + i * 4, dr, dg, db, da);
         bv_load_pixels4(src + i * 4, sr, sg, sb, sa);
         blend_v4f alpha = opacity_v;
-        if (MASKED) {
+        if constexpr (MASKED) {
             alpha = bv_mul(opacity_v, bv_load(masks + i));
+        }
+        sa = bv_mul(sa, alpha);
+        // Fast skip: when all 4 source alphas are <= 0, `over_mode` returns
+        // `dst` untouched without loading or inspecting `dst`.
+        const blend_v4m src_zero = bv_le(sa, zero);
+        if (bv_all(src_zero)) {
+            continue;
         }
         sr = bv_mul(sr, alpha);
         sg = bv_mul(sg, alpha);
         sb = bv_mul(sb, alpha);
-        sa = bv_mul(sa, alpha);
+
+        blend_v4f dr, dg, db, da;
+        bv_load_pixels4(dst + i * 4, dr, dg, db, da);
+        const blend_v4m dst_zero = bv_le(da, zero);
+        // Fast copy: when all 4 destination pixels are transparent and all 4
+        // source pixels are active and finite, copy `src` directly and skip
+        // 6 FP divisions + blend math.
+        if (!bv_any(src_zero) && bv_all(dst_zero)) {
+            blend_v4m nonfinite = bv_not(bv_lt(bv_abs(sr), infinity));
+            nonfinite = bv_or(nonfinite, bv_not(bv_lt(bv_abs(sg), infinity)));
+            nonfinite = bv_or(nonfinite, bv_not(bv_lt(bv_abs(sb), infinity)));
+            nonfinite = bv_or(nonfinite, bv_not(bv_lt(bv_abs(sa), infinity)));
+            if (!bv_any(nonfinite)) {
+                bv_store_pixels4(dst + i * 4, sr, sg, sb, sa);
+                continue;
+            }
+        }
 
         blend_v4m group_retry = bv_false_mask();
         blend_v4f out_r;
         blend_v4f out_g;
         blend_v4f out_b;
         blend_v4f out_a;
-        if (mode == FUTUREOX_BLEND_PLUS_LIGHTER) {
+        if constexpr (MODE == FUTUREOX_BLEND_PLUS_LIGHTER) {
             const blend_v4f sum_r = bv_add(sr, dr);
             const blend_v4f sum_g = bv_add(sg, dg);
             const blend_v4f sum_b = bv_add(sb, db);
@@ -2484,9 +2544,9 @@ static unsigned composite_over_mode_impl(
             const blend_v4f srr = bv_unpremul(sr, sa);
             const blend_v4f srg = bv_unpremul(sg, sa);
             const blend_v4f srb = bv_unpremul(sb, sa);
-            const blend_v4f mr = bv_blend_channel(br, srr, mode, group_retry);
-            const blend_v4f mg = bv_blend_channel(bg, srg, mode, group_retry);
-            const blend_v4f mb = bv_blend_channel(bb, srb, mode, group_retry);
+            const blend_v4f mr = bv_blend_channel(br, srr, MODE, group_retry);
+            const blend_v4f mg = bv_blend_channel(bg, srg, MODE, group_retry);
+            const blend_v4f mb = bv_blend_channel(bb, srb, MODE, group_retry);
             const blend_v4f inv_da = bv_sub(one, da);
             const blend_v4f inv_sa = bv_sub(one, sa);
             const blend_v4f sa_da = bv_mul(sa, da);
@@ -2505,8 +2565,6 @@ static unsigned composite_over_mode_impl(
             out_a = bv_add(sa, bv_mul(da, inv_sa));
         }
 
-        const blend_v4m src_zero = bv_le(sa, zero);
-        const blend_v4m dst_zero = bv_le(da, zero);
         out_r = bv_select(src_zero, dr, bv_select(dst_zero, sr, out_r));
         out_g = bv_select(src_zero, dg, bv_select(dst_zero, sg, out_g));
         out_b = bv_select(src_zero, db, bv_select(dst_zero, sb, out_b));
@@ -2535,10 +2593,8 @@ static unsigned composite_over_mode_impl(
         const float d2 = d[2];
         const float d3 = d[3];
         bool retry = false;
-        blend_scalar_pixel(d, src + i * 4, mode, alpha, retry);
+        blend_scalar_pixel(d, src + i * 4, MODE, alpha, retry);
         if (retry) {
-            // `blend_scalar_pixel` already mutated `d`; restore the original
-            // pixel so the Rust oracle recomputes from the true input.
             d[0] = d0;
             d[1] = d1;
             d[2] = d2;
@@ -2548,6 +2604,50 @@ static unsigned composite_over_mode_impl(
         }
     }
     return any_retry ? 1u : 0u;
+}
+
+template <bool MASKED>
+static unsigned composite_over_mode_impl(
+    float* dst,
+    const float* src,
+    const float* masks,
+    size_t count,
+    uint32_t mode,
+    float opacity,
+    uint8_t* retry_flags
+) noexcept {
+    switch (mode) {
+    case FUTUREOX_BLEND_MULTIPLY:
+        return composite_over_mode_specialized<MASKED, FUTUREOX_BLEND_MULTIPLY>(dst, src, masks, count, opacity, retry_flags);
+    case FUTUREOX_BLEND_SCREEN:
+        return composite_over_mode_specialized<MASKED, FUTUREOX_BLEND_SCREEN>(dst, src, masks, count, opacity, retry_flags);
+    case FUTUREOX_BLEND_OVERLAY:
+        return composite_over_mode_specialized<MASKED, FUTUREOX_BLEND_OVERLAY>(dst, src, masks, count, opacity, retry_flags);
+    case FUTUREOX_BLEND_DARKEN:
+        return composite_over_mode_specialized<MASKED, FUTUREOX_BLEND_DARKEN>(dst, src, masks, count, opacity, retry_flags);
+    case FUTUREOX_BLEND_LIGHTEN:
+        return composite_over_mode_specialized<MASKED, FUTUREOX_BLEND_LIGHTEN>(dst, src, masks, count, opacity, retry_flags);
+    case FUTUREOX_BLEND_HARD_LIGHT:
+        return composite_over_mode_specialized<MASKED, FUTUREOX_BLEND_HARD_LIGHT>(dst, src, masks, count, opacity, retry_flags);
+    case FUTUREOX_BLEND_DIFFERENCE:
+        return composite_over_mode_specialized<MASKED, FUTUREOX_BLEND_DIFFERENCE>(dst, src, masks, count, opacity, retry_flags);
+    case FUTUREOX_BLEND_EXCLUSION:
+        return composite_over_mode_specialized<MASKED, FUTUREOX_BLEND_EXCLUSION>(dst, src, masks, count, opacity, retry_flags);
+    case FUTUREOX_BLEND_LINEAR_BURN:
+        return composite_over_mode_specialized<MASKED, FUTUREOX_BLEND_LINEAR_BURN>(dst, src, masks, count, opacity, retry_flags);
+    case FUTUREOX_BLEND_LINEAR_DODGE:
+        return composite_over_mode_specialized<MASKED, FUTUREOX_BLEND_LINEAR_DODGE>(dst, src, masks, count, opacity, retry_flags);
+    case FUTUREOX_BLEND_PLUS_LIGHTER:
+        return composite_over_mode_specialized<MASKED, FUTUREOX_BLEND_PLUS_LIGHTER>(dst, src, masks, count, opacity, retry_flags);
+    case FUTUREOX_BLEND_COLOR_DODGE:
+        return composite_over_mode_specialized<MASKED, FUTUREOX_BLEND_COLOR_DODGE>(dst, src, masks, count, opacity, retry_flags);
+    case FUTUREOX_BLEND_COLOR_BURN:
+        return composite_over_mode_specialized<MASKED, FUTUREOX_BLEND_COLOR_BURN>(dst, src, masks, count, opacity, retry_flags);
+    case FUTUREOX_BLEND_SOFT_LIGHT:
+        return composite_over_mode_specialized<MASKED, FUTUREOX_BLEND_SOFT_LIGHT>(dst, src, masks, count, opacity, retry_flags);
+    default:
+        return 1u;
+    }
 }
 
 #endif // FUTUREOX_PIXEL_NEON || FUTUREOX_PIXEL_X86_64

@@ -41,8 +41,13 @@ struct Slot<T> {
 
 /// Arena handing out generational handles; frees bump the generation so a
 /// recycled index never validates an old handle.
+/// Maintains an `O(1)` live counter and a compact `u64` occupancy bitset
+/// (512 slots per 64B cache line, TAOCP Vol. 4A §7.1.3) so sparse handle
+/// scans skip 64 dead slots per cycle using `trailing_zeros` / `w &= w - 1`.
 pub struct Arena<T> {
     slots: Vec<Slot<T>>,
+    live_bits: Vec<u64>,
+    live_count: usize,
     free: Vec<u32>,
 }
 
@@ -50,6 +55,8 @@ impl<T> Default for Arena<T> {
     fn default() -> Self {
         Arena {
             slots: Vec::new(),
+            live_bits: Vec::new(),
+            live_count: 0,
             free: Vec::new(),
         }
     }
@@ -59,20 +66,30 @@ impl<T> Arena<T> {
     pub fn alloc(&mut self, value: T) -> Handle {
         let index = match self.free.pop() {
             Some(index) => {
-                let slot = &mut self.slots[index as usize];
+                let idx = index as usize;
+                let slot = &mut self.slots[idx];
                 slot.live = true;
                 slot.value = Some(value);
                 slot.generation += 1;
+                self.live_bits[idx >> 6] |= 1u64 << (idx & 63);
+                self.live_count += 1;
                 (index & 0xff_ff_ff) | ((slot.generation as u32) << 24)
             }
             None => {
-                let index = self.slots.len() as u32;
+                let idx = self.slots.len();
+                let index = idx as u32;
                 debug_assert!(index < 0x80_00_00, "handle index space exhausted");
                 self.slots.push(Slot {
                     generation: 1,
                     live: true,
                     value: Some(value),
                 });
+                let word_idx = idx >> 6;
+                if word_idx >= self.live_bits.len() {
+                    self.live_bits.push(0);
+                }
+                self.live_bits[word_idx] |= 1u64 << (idx & 63);
+                self.live_count += 1;
                 index | (1 << 24)
             }
         };
@@ -86,6 +103,8 @@ impl<T> Arena<T> {
             return None;
         }
         slot.live = false;
+        self.live_bits[index >> 6] &= !(1u64 << (index & 63));
+        self.live_count -= 1;
         let value = slot.value.take();
         // Exhausted slots are retired; wrapping would resurrect stale handles.
         if slot.generation < u8::MAX {
@@ -114,22 +133,67 @@ impl<T> Arena<T> {
         }
     }
 
+    #[inline]
     pub fn len(&self) -> usize {
-        self.slots.iter().filter(|slot| slot.live).count()
+        self.live_count
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.live_count == 0
     }
 
     pub fn handles(&self) -> impl Iterator<Item = Handle> + '_ {
-        self.slots.iter().enumerate().filter_map(|(index, slot)| {
-            (slot.live).then_some(Handle::from_raw(
-                (index as u32 & 0xff_ff_ff) | ((slot.generation as u32) << 24),
-            ))
-        })
+        HandleBitIter {
+            slots: &self.slots,
+            bits: &self.live_bits,
+            word_idx: 0,
+            current_word: self.live_bits.first().copied().unwrap_or(0),
+            remaining: self.live_count,
+        }
     }
 }
+
+struct HandleBitIter<'a, T> {
+    slots: &'a [Slot<T>],
+    bits: &'a [u64],
+    word_idx: usize,
+    current_word: u64,
+    remaining: usize,
+}
+
+impl<T> Iterator for HandleBitIter<'_, T> {
+    type Item = Handle;
+
+    #[inline]
+    fn next(&mut self) -> Option<Handle> {
+        if self.remaining == 0 {
+            return None;
+        }
+        while self.current_word == 0 {
+            self.word_idx += 1;
+            if self.word_idx >= self.bits.len() {
+                return None;
+            }
+            self.current_word = self.bits[self.word_idx];
+        }
+        let bit = self.current_word.trailing_zeros() as usize;
+        self.current_word &= self.current_word - 1;
+        self.remaining -= 1;
+        let index = (self.word_idx << 6) | bit;
+        let generation = self.slots[index].generation;
+        Some(Handle::from_raw(
+            (index as u32 & 0xff_ff_ff) | ((generation as u32) << 24),
+        ))
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl<T> ExactSizeIterator for HandleBitIter<'_, T> {}
 
 fn split(handle: Handle) -> (usize, u8) {
     let raw = handle.raw();

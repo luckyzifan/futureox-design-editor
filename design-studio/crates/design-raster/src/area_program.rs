@@ -82,11 +82,11 @@ fn compact_interval_program(rect: Rect, mut data: Vec<f32>, samples: u32) -> Are
         };
     };
     let new_height = last_row - first_row + 1;
-    // Eight-sample area spans are emitted monotonically in header order.
-    // Move their trimmed headers first, then compact behind the read cursor.
-    // The four-phase sample emitter visits phases in Y order, so it must
-    // retain the general reordered copy below.
-    if samples == 8 {
+    // Both 8-sample area spans and 4-sample coherent spans (`SAMPLE_Y_ORDER = [0,1,2,3]`)
+    // are emitted strictly monotonically in header order. Move trimmed headers
+    // first, then compact span payloads in-place behind the read cursor with
+    // zero second allocation.
+    if samples == 8 || samples == 4 {
         let new_header = 4 + new_height * row_floats;
         let first = 4 + first_row * row_floats;
         if first_row > 0 {

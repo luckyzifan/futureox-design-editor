@@ -84,7 +84,12 @@ impl Kernel {
     };
 }
 
-const KERNEL_CACHE_SLOTS: usize = 4096;
+/// Collision-free 2D toroidal L1 kernel cache (`2 channels x 16 x 16 = 512`
+/// slots, ~36 KiB). Since `reach = 5` spans an `11 x 11` lattice window and
+/// `11 <= 16`, every cell in the active support window maps to a unique slot
+/// with zero intra-window hash collisions across both channels.
+const TOROIDAL_SIDE: usize = 16;
+const KERNEL_CACHE_SLOTS: usize = 2 * TOROIDAL_SIDE * TOROIDAL_SIDE;
 type KernelCache = [Kernel; KERNEL_CACHE_SLOTS];
 
 thread_local! {
@@ -92,24 +97,22 @@ thread_local! {
         const { std::cell::RefCell::new([Kernel::EMPTY; KERNEL_CACHE_SLOTS]) };
 }
 
+#[inline(always)]
 fn cached_kernel(
     cache: &mut KernelCache,
     channel_key: u64,
     channel_hash: u64,
     i: i64,
     j: i64,
-    i_hash: u64,
 ) -> Kernel {
-    let hash = i_hash.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ (j as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
-        ^ channel_key.wrapping_mul(0x1656_67B1_9E37_79F9);
-    // Fold before narrowing to a 32-bit wasm address.
-    let slot = (hash ^ (hash >> 32)) as usize & (KERNEL_CACHE_SLOTS - 1);
+    let slot = (((channel_key as usize) & 1) << 8)
+        | (((i as usize) & (TOROIDAL_SIDE - 1)) << 4)
+        | ((j as usize) & (TOROIDAL_SIDE - 1));
     let cached = cache[slot];
     if cached.valid && cached.channel == channel_key && cached.i == i && cached.j == j {
         return cached;
     }
-    let key = i_hash ^ mix(j as u64).rotate_left(21) ^ channel_hash;
+    let key = mix(i as u64) ^ mix(j as u64).rotate_left(21) ^ channel_hash;
     let center = [
         (i as f64 + uniform_hash(key, SLOT_HASH[0])) * SPACING,
         (j as f64 + uniform_hash(key, SLOT_HASH[1])) * SPACING,
@@ -135,11 +138,25 @@ fn cached_kernel(
     kernel
 }
 
+const SUPPORT_SQ: f64 = SUPPORT * SUPPORT;
+
+#[inline(always)]
 fn add_kernel(sum: &mut f64, kernel: Kernel, point: [f64; 2]) {
-    let d = [point[0] - kernel.center[0], point[1] - kernel.center[1]];
-    let along = d[0] * kernel.u0 + d[1] * kernel.u1;
-    let across = d[1] * kernel.u0 - d[0] * kernel.u1;
-    let rr = ((along / SIGMA_ALONG).powi(2) + (across / SIGMA_ACROSS).powi(2)).sqrt();
+    let d0 = point[0] - kernel.center[0];
+    let d1 = point[1] - kernel.center[1];
+    // Stage-1 reject: Euclidean distance beyond the support disc's outer bound
+    // provably clears `rr >= SUPPORT` without computing rotation, divisions, or sqrt.
+    if d0 * d0 + d1 * d1 > CELL_REACH_SQ {
+        return;
+    }
+    let along = d0 * kernel.u0 + d1 * kernel.u1;
+    let across = d1 * kernel.u0 - d0 * kernel.u1;
+    let rr_sq = (along / SIGMA_ALONG).powi(2) + (across / SIGMA_ACROSS).powi(2);
+    // Stage-2 reject: `sqrt` is IEEE-monotone, so `rr_sq >= 9.0` guarantees `rr >= 3.0`.
+    if rr_sq >= SUPPORT_SQ {
+        return;
+    }
+    let rr = rr_sq.sqrt();
     if rr >= SUPPORT {
         return;
     }
@@ -163,23 +180,22 @@ pub fn field(point: [f64; 2], channel: usize) -> f64 {
         let mut sum = 0.;
         for di in -reach..=reach {
             let i = base[0] + di;
-            let i_hash = mix(i as u64);
+            let dx = (point[0] - (i + 1) as f64 * SPACING)
+                .max(i as f64 * SPACING - point[0])
+                .max(0.);
+            let dx_sq = dx * dx;
+            if dx_sq > CELL_REACH_SQ {
+                continue;
+            }
             for dj in -reach..=reach {
                 let j = base[1] + dj;
-                // A kernel centre is jittered anywhere inside its own cell, so the
-                // cell bounds alone bound the distance to `point`. Cells whose
-                // whole reachable range clears the support disc cannot contribute
-                // and are skipped before any hash, sine, cosine or square root.
-                let dx = (point[0] - (i + 1) as f64 * SPACING)
-                    .max(i as f64 * SPACING - point[0])
-                    .max(0.);
                 let dy = (point[1] - (j + 1) as f64 * SPACING)
                     .max(j as f64 * SPACING - point[1])
                     .max(0.);
-                if dx * dx + dy * dy > CELL_REACH_SQ {
+                if dx_sq + dy * dy > CELL_REACH_SQ {
                     continue;
                 }
-                let kernel = cached_kernel(&mut cache, channel_key, channel_hash, i, j, i_hash);
+                let kernel = cached_kernel(&mut cache, channel_key, channel_hash, i, j);
                 add_kernel(&mut sum, kernel, point);
             }
         }
@@ -193,36 +209,31 @@ fn field_pair(point: [f64; 2]) -> [f64; 2] {
         (point[1] / SPACING).floor() as i64,
     ];
     let reach = ((SUPPORT * SIGMA_ALONG + SPACING) / SPACING).ceil() as i64;
-    let channel_keys = [0u64, 1u64];
     let channel_hashes = [mix(0).rotate_left(42), mix(1).rotate_left(42)];
     KERNEL_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         let mut sums = [0.; 2];
         for di in -reach..=reach {
             let i = base[0] + di;
-            let i_hash = mix(i as u64);
+            let dx = (point[0] - (i + 1) as f64 * SPACING)
+                .max(i as f64 * SPACING - point[0])
+                .max(0.);
+            let dx_sq = dx * dx;
+            if dx_sq > CELL_REACH_SQ {
+                continue;
+            }
             for dj in -reach..=reach {
                 let j = base[1] + dj;
-                let dx = (point[0] - (i + 1) as f64 * SPACING)
-                    .max(i as f64 * SPACING - point[0])
-                    .max(0.);
                 let dy = (point[1] - (j + 1) as f64 * SPACING)
                     .max(j as f64 * SPACING - point[1])
                     .max(0.);
-                if dx * dx + dy * dy > CELL_REACH_SQ {
+                if dx_sq + dy * dy > CELL_REACH_SQ {
                     continue;
                 }
-                for channel in 0..2 {
-                    let kernel = cached_kernel(
-                        &mut cache,
-                        channel_keys[channel],
-                        channel_hashes[channel],
-                        i,
-                        j,
-                        i_hash,
-                    );
-                    add_kernel(&mut sums[channel], kernel, point);
-                }
+                let k0 = cached_kernel(&mut cache, 0, channel_hashes[0], i, j);
+                add_kernel(&mut sums[0], k0, point);
+                let k1 = cached_kernel(&mut cache, 1, channel_hashes[1], i, j);
+                add_kernel(&mut sums[1], k1, point);
             }
         }
         sums

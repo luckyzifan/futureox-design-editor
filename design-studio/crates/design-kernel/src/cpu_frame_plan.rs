@@ -10,10 +10,8 @@ use crate::{
     scene::{Document, Node},
     zoom_support::{self, ZoomBounds},
 };
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use rustc_hash::FxHashMap;
+use std::{collections::HashSet, sync::Arc};
 
 pub(crate) struct PageHalo {
     pub pixels: i32,
@@ -46,8 +44,11 @@ impl PageHalo {
                 concealed.insert(id.to_owned());
             }
             let matrix = parent.concat(node.transform);
-            let own = if coherent { effect_halo(node, matrix) }
-                else { crate::geometry_snapshot::effect_read_halo(doc, node, matrix) };
+            let own = if coherent {
+                effect_halo(node, matrix)
+            } else {
+                crate::geometry_snapshot::effect_read_halo(doc, node, matrix)
+            };
             own.saturating_add(
                 node.children
                     .iter()
@@ -162,18 +163,24 @@ impl CpuFramePlan {
             let mut entries = Vec::new();
             let mut overflow = false;
             let mut first_tile_support = 0.;
-            crate::export::visit_backdrops(doc, &page.children, camera, false, |bounds, support| {
-                if !bounds.intersect(region).empty() {
-                    first_tile_support += support;
-                }
-                // At most 96 KiB of ordered bounds; larger pages retain the
-                // exact traversal including its per-tile dependency checks.
-                if !overflow && entries.len() < 4096 && entries.try_reserve(1).is_ok() {
-                    entries.push((bounds, support));
-                } else {
-                    overflow = true;
-                }
-            })?;
+            crate::export::visit_backdrops(
+                doc,
+                &page.children,
+                camera,
+                false,
+                |bounds, support| {
+                    if !bounds.intersect(region).empty() {
+                        first_tile_support += support;
+                    }
+                    // At most 96 KiB of ordered bounds; larger pages retain the
+                    // exact traversal including its per-tile dependency checks.
+                    if !overflow && entries.len() < 4096 && entries.try_reserve(1).is_ok() {
+                        entries.push((bounds, support));
+                    } else {
+                        overflow = true;
+                    }
+                },
+            )?;
             self.backdrops = if overflow {
                 Backdrops::Traverse
             } else {
@@ -245,7 +252,7 @@ struct Leaf {
     shape: Option<(Option<Rect>, Box<Prepared>)>,
 }
 pub(crate) struct FrameGeometry {
-    leaves: HashMap<*const Node, Leaf>,
+    leaves: FxHashMap<*const Node, Leaf>,
     empty: Arc<Vec<Contour>>,
     bytes: usize,
     limit: usize,
@@ -254,7 +261,7 @@ pub(crate) struct FrameGeometry {
 impl FrameGeometry {
     fn new() -> Self {
         Self {
-            leaves: HashMap::new(),
+            leaves: FxHashMap::default(),
             empty: Arc::default(),
             retiring: false,
             bytes: 0,
@@ -285,22 +292,20 @@ impl FrameGeometry {
         Some(result)
     }
     pub fn cull(&mut self, node: &Node, matrix: Transform, support: Rect) {
-        if self.retiring { return; }
+        if self.retiring {
+            return;
+        }
         let key = std::ptr::from_ref(node);
         let charge = 4 * (std::mem::size_of::<(*const Node, Leaf)>() + 16);
-        if self.bytes + charge <= self.limit
-            && !self.leaves.contains_key(&key)
-            && self.leaves.try_reserve(1).is_ok()
-        {
-            self.bytes += charge;
-            self.leaves.insert(
-                key,
-                Leaf {
+        if self.bytes + charge <= self.limit && self.leaves.try_reserve(1).is_ok() {
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.leaves.entry(key) {
+                self.bytes += charge;
+                slot.insert(Leaf {
                     support,
                     matrix,
                     shape: None,
-                },
-            );
+                });
+            }
         }
     }
     pub fn shape(
@@ -311,7 +316,9 @@ impl FrameGeometry {
         path: &Path,
         prepared: &Prepared,
     ) {
-        if self.retiring { return; }
+        if self.retiring {
+            return;
+        }
         self.cull(node, prepared.matrix, support);
         let Some(entry) = self.leaves.get_mut(&std::ptr::from_ref(node)) else {
             return;
@@ -365,7 +372,7 @@ impl FrameGeometry {
     /// Release other tiles' payloads and the key table before allocating layers.
     pub fn retire_if_finished(&mut self) {
         if self.retiring {
-            self.leaves = HashMap::new();
+            self.leaves = FxHashMap::default();
             self.bytes = 0;
         }
     }

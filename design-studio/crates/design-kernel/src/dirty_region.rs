@@ -384,80 +384,15 @@ fn outlined_stroke_translation_bounds(
     Some([bounds(node.transform)?, bounds(next)?])
 }
 
-/// Conservative production admission for skipping tile compilation. Complex
-/// scenes retain their existing exact compilation-witness path. Logical boxes
-/// are not a proof for text/path/connector/backdrop/layout dependencies.
-/// Parent chain index for mask-chain checks: child id -> parent id.
-fn parent_index(doc: &Document) -> BTreeMap<&str, &str> {
-    parent_index_pages(doc, None)
-}
-fn parent_index_pages<'a>(
-    doc: &'a Document,
-    only: Option<&std::collections::BTreeSet<&'a str>>,
-) -> BTreeMap<&'a str, &'a str> {
-    let mut parents = BTreeMap::new();
-    for page in &doc.pages {
-        if only.is_some_and(|pages| !pages.contains(page.id.as_str())) {
-            continue;
-        }
-        let mut stack: Vec<&String> = page.children.iter().collect();
-        while let Some(id) = stack.pop() {
-            if let Some(node) = doc.nodes.get(id) {
-                note_indexed();
-                for child in &node.children {
-                    parents.insert(child.as_str(), id.as_str());
-                }
-                stack.extend(node.children.iter());
-            }
-        }
-    }
-    parents
-}
+mod parent_map;
+use parent_map::{
+    BoundsCache, DamageContext, ParentMap, ParentView, parent_index, parent_map, parent_map_pages,
+};
 
-struct DamageContext<'a> {
-    document: &'a Document,
-    pages: Option<std::collections::BTreeSet<&'a str>>,
-    parents: BTreeMap<&'a str, &'a str>,
-    with_pages: std::cell::OnceCell<BTreeMap<&'a str, &'a str>>,
-}
-impl<'a> DamageContext<'a> {
-    fn new(document: &'a Document, pages: Option<&std::collections::BTreeSet<&'a str>>) -> Self {
-        Self {
-            document,
-            pages: pages.cloned(),
-            parents: parent_index_pages(document, pages),
-            with_pages: std::cell::OnceCell::new(),
-        }
-    }
-    fn including_pages(&self) -> &BTreeMap<&'a str, &'a str> {
-        self.with_pages.get_or_init(|| {
-            // The optical map includes page roots. The mask-chain map does
-            // not. Preserve the original traversal for ambiguous raw graphs.
-            let selected = |page: &&crate::scene::Page| {
-                self.pages
-                    .as_ref()
-                    .is_none_or(|ids| ids.contains(page.id.as_str()))
-            };
-            if self.document.pages.iter().filter(selected).any(|page| {
-                self.document.nodes.contains_key(&page.id)
-                    || page
-                        .children
-                        .iter()
-                        .any(|id| self.parents.contains_key(id.as_str()))
-            }) {
-                return parent_map_pages(self.document, self.pages.as_ref());
-            }
-            #[cfg(test)]
-            PARENT_MAP_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
-            let mut parents = self.parents.clone();
-            for page in self.document.pages.iter().filter(selected) {
-                for id in &page.children {
-                    parents.insert(id.as_str(), page.id.as_str());
-                }
-            }
-            parents
-        })
-    }
+#[inline]
+fn note_parent_map_construction() {
+    #[cfg(test)]
+    PARENT_MAP_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
 }
 /// Pages that own every edited id. None means an id is not under any page, so
 /// the caller keeps the full index.
@@ -498,7 +433,7 @@ fn edited_pages<'a>(
 fn foreign_connector_targets(
     doc: &Document,
     pages: &std::collections::BTreeSet<&str>,
-    parents: &BTreeMap<&str, &str>,
+    parents: &ParentMap<'_>,
     edited: &[&str],
 ) -> bool {
     for page in &doc.pages {
@@ -558,7 +493,7 @@ fn each_page_node<'a>(
     }
     true
 }
-fn inside_edited_subtree(parents: &BTreeMap<&str, &str>, endpoint: &str, edited: &str) -> bool {
+fn inside_edited_subtree(parents: &ParentMap<'_>, endpoint: &str, edited: &str) -> bool {
     let mut cursor = endpoint;
     loop {
         if cursor == edited {
@@ -1161,12 +1096,13 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
 /// Backdrops read their nearest isolated ancestor (or page). An edit in a
 /// different scope cannot reach them. Ancestor edits remain conservative since
 /// they may change isolation or move the entire dependent subtree.
-fn backdrop_reads_edited_scope(
+fn backdrop_reads_edited_scope<'a>(
     doc: &Document,
-    parents: &BTreeMap<&str, &str>,
+    parents: impl Into<ParentView<'a>>,
     backdrop: &str,
     edited: &[&str],
 ) -> bool {
+    let parents = parents.into();
     let mut root = backdrop;
     let scope = loop {
         if let Some(parent) = parents.get(root).copied() {
@@ -1436,9 +1372,18 @@ fn patch_damage_impl(
     // presence of colour settings, inert Sketch source metadata, or
     // animation clips does not make a local edit global.
     if !std::ptr::eq(before, after) {
-        if patch.fields.contains_key("colorManagement") && before.color_management != after.color_management { return full("doc-level:color-management"); }
-        if patch.fields.contains_key("designSystem") && before.design_system != after.design_system { return full("doc-level:design-system"); }
-        if patch.fields.contains_key("animations") && before.animations != after.animations { return full("doc-level:animations-changed"); }
+        if patch.fields.contains_key("colorManagement")
+            && before.color_management != after.color_management
+        {
+            return full("doc-level:color-management");
+        }
+        if patch.fields.contains_key("designSystem") && before.design_system != after.design_system
+        {
+            return full("doc-level:design-system");
+        }
+        if patch.fields.contains_key("animations") && before.animations != after.animations {
+            return full("doc-level:animations-changed");
+        }
     }
     let mut page_reordered_roots: Vec<String> = Vec::new();
     let mut final_page_stroke = false;
@@ -1613,7 +1558,7 @@ fn patch_damage_impl(
     // frame elsewhere in the document cannot move a pixel of this edit.
     // The previous whole-document gate turned every real scene containing a
     // single auto-layout frame into a full repaint per keystroke.
-    let propagation_chain = |doc: &Document, parents: &BTreeMap<&str, &str>, id: &str| {
+    let propagation_chain = |doc: &Document, parents: &ParentMap<'_>, id: &str| {
         let mut current = parents.get(id).copied();
         while let Some(node_id) = current {
             let Some(node) = doc.nodes.get(node_id) else {
@@ -1643,7 +1588,7 @@ fn patch_damage_impl(
     // propagation below; glass/refraction keeps the full fallback until its
     // nonlocal sampling dependency has a separate certificate.
     let edited: Vec<&str> = edited_ids;
-    let glass = |doc: &Document, parents: &BTreeMap<&str, &str>| {
+    let glass = |doc: &Document, parents: &ParentMap<'_>| {
         let mut hit = false;
         let _ = each_page_node(doc, scoped_pages.as_ref(), |id, n| {
             if n.backdrop_effect()
@@ -1733,13 +1678,13 @@ fn patch_damage_impl(
         &probe == new
     };
     for id in &edited {
-        if is_in_component_definition(before, &parents_before, id)
-            || is_in_component_definition(after, &parents_after, id)
+        if is_in_component_definition(before, ParentView::Single(parents_before), id)
+            || is_in_component_definition(after, ParentView::Single(parents_after), id)
         {
             return full("component-definition");
         }
-        if has_spatial_chain(before, &parents_before, id)
-            || has_spatial_chain(after, &parents_after, id)
+        if has_spatial_chain(before, ParentView::Single(parents_before), id)
+            || has_spatial_chain(after, ParentView::Single(parents_after), id)
         {
             return full("spatial-3d");
         }
@@ -1763,7 +1708,7 @@ fn patch_damage_impl(
     // A mask re-clips its following siblings, so an edit inside a masked
     // chain (or on the mask itself) must repaint the whole chain — bounded
     // subtree damage cannot express that.
-    let masked_chain = |doc: &Document, parents: &BTreeMap<&str, &str>, id: &str| {
+    let masked_chain = |doc: &Document, parents: &ParentMap<'_>, id: &str| {
         let mut current = Some(id);
         while let Some(node_id) = current {
             if doc.nodes.get(node_id).is_some_and(|n| n.mask)
@@ -1862,8 +1807,8 @@ fn patch_damage_impl(
         &TileGrid::new(1., [0.; 2], 512),
         [-1e9, -1e9, 2e9, 2e9],
         fonts,
-        &before_map,
-        &after_map,
+        before_map,
+        after_map,
         scoped_pages.as_ref(),
         backdrop_write,
         facts.no_background_blurs || final_stroke,
@@ -1925,61 +1870,6 @@ fn note_indexed() {}
 #[cfg(test)]
 fn note_indexed() {
     INDEXED_NODES.with(|count| count.set(count.get() + 1));
-}
-
-/// child id -> parent id, from page children lists and node children lists.
-fn parent_map_pages<'a>(
-    doc: &'a Document,
-    only: Option<&std::collections::BTreeSet<&'a str>>,
-) -> BTreeMap<&'a str, &'a str> {
-    #[cfg(test)]
-    PARENT_MAP_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
-    let mut map = BTreeMap::new();
-    for page in &doc.pages {
-        if only.is_some_and(|pages| !pages.contains(page.id.as_str())) {
-            continue;
-        }
-        for child in &page.children {
-            map.insert(child.as_str(), page.id.as_str());
-        }
-        if let Some(node) = doc.nodes.get(&page.id) {
-            for child in &node.children {
-                map.insert(child.as_str(), page.id.as_str());
-            }
-        }
-        let mut stack: Vec<&str> = page.children.iter().map(String::as_str).collect();
-        while let Some(id) = stack.pop() {
-            let Some(node) = doc.nodes.get(id) else {
-                continue;
-            };
-            note_indexed();
-            for child in &node.children {
-                map.insert(child.as_str(), id);
-                stack.push(child.as_str());
-            }
-        }
-    }
-    map
-}
-fn parent_map(doc: &Document) -> BTreeMap<&str, &str> {
-    #[cfg(test)]
-    PARENT_MAP_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
-    fn add<'a>(map: &mut BTreeMap<&'a str, &'a str>, children: &'a [String], parent: &'a str) {
-        for child in children {
-            map.insert(child.as_str(), parent);
-        }
-    }
-    let mut map = BTreeMap::new();
-    for page in &doc.pages {
-        add(&mut map, &page.children, &page.id);
-        if let Some(node) = doc.nodes.get(&page.id) {
-            add(&mut map, &node.children, &page.id);
-        }
-    }
-    for (id, node) in &doc.nodes {
-        add(&mut map, &node.children, id);
-    }
-    map
 }
 
 /// Effect support in page units, using the compiler's existing halo policy.
@@ -2274,16 +2164,22 @@ fn subtree_bounds_node_observed<F: FnMut(&str, Option<([f64; 4], Transform)>) ->
     observe(id, Some((bounds, m))).then_some(bounds)
 }
 
-fn subtree_bounds(
+fn subtree_bounds<'a>(
     doc: &Document,
-    parents: &BTreeMap<&str, &str>,
+    parents: impl Into<ParentView<'a>>,
     id: &str,
     fonts: Option<&Fonts>,
 ) -> Option<[f64; 4]> {
-    subtree_bounds_from(doc, id, parent_transform(doc, parents, id)?, fonts, false)
+    subtree_bounds_from(
+        doc,
+        id,
+        parent_transform(doc, parents.into(), id)?,
+        fonts,
+        false,
+    )
 }
 
-fn parent_transform(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) -> Option<Transform> {
+fn parent_transform(doc: &Document, parents: ParentView<'_>, id: &str) -> Option<Transform> {
     let mut ancestors = Vec::new();
     let mut cursor = id;
     while let Some(parent) = parents.get(cursor) {
@@ -2610,10 +2506,9 @@ pub(crate) fn page_paint_rects(
     page_paint_rects_cached(doc, page, fonts, camera, None, None)
 }
 
-type BoundsCache = BTreeMap<String, Option<[f64; 4]>>;
 fn cached_subtree_bounds(
     doc: &Document,
-    parents: &BTreeMap<&str, &str>,
+    parents: ParentView<'_>,
     id: &str,
     fonts: Option<&Fonts>,
     cache: &mut BoundsCache,
@@ -2654,7 +2549,29 @@ fn propagate_background_reads<'a>(
     fonts: Option<&Fonts>,
     ops: &[Op],
     caches: &mut [BoundsCache; 2],
-    parent_maps: Option<[&BTreeMap<&'a str, &'a str>; 2]>,
+    parent_maps: Option<[&ParentMap<'a>; 2]>,
+    pages: Option<&std::collections::BTreeSet<&'a str>>,
+) -> bool {
+    propagate_background_reads_views(
+        before,
+        after,
+        region,
+        fonts,
+        ops,
+        caches,
+        parent_maps.map(|[a, b]| [ParentView::Single(a), ParentView::Single(b)]),
+        pages,
+    )
+}
+
+fn propagate_background_reads_views<'a>(
+    before: &'a Document,
+    after: &'a Document,
+    region: &mut DirtyRegion,
+    fonts: Option<&Fonts>,
+    ops: &[Op],
+    caches: &mut [BoundsCache; 2],
+    parent_maps: Option<[ParentView<'a>; 2]>,
     pages: Option<&std::collections::BTreeSet<&'a str>>,
 ) -> bool {
     if region
@@ -2682,7 +2599,10 @@ fn propagate_background_reads<'a>(
         parents
     } else {
         owned_parents = [parent_map(before), parent_map(after)];
-        [&owned_parents[0], &owned_parents[1]]
+        [
+            ParentView::Single(&owned_parents[0]),
+            ParentView::Single(&owned_parents[1]),
+        ]
     };
     let mut candidates = Vec::new();
     let edited: Vec<_> = ops.iter().flat_map(op_targets).collect();
@@ -2886,11 +2806,7 @@ pub(crate) fn sketch_mask_range(
     })
 }
 
-fn edited_page_has_root_mask(
-    doc: &Document,
-    parents: &BTreeMap<&str, &str>,
-    edited: &[&str],
-) -> bool {
+fn edited_page_has_root_mask(doc: &Document, parents: &ParentMap<'_>, edited: &[&str]) -> bool {
     edited.iter().any(|id| {
         let mut cursor = *id;
         for _ in 0..doc.nodes.len().saturating_add(2) {
@@ -2920,7 +2836,7 @@ fn edited_page_has_root_mask(
 }
 
 fn containing_mask_owner<'a>(
-    parents: &BTreeMap<&'a str, &'a str>,
+    parents: &ParentMap<'a>,
     owners: &std::collections::HashSet<String>,
     id: &'a str,
 ) -> Option<&'a str> {
@@ -3103,14 +3019,14 @@ fn dirty_region_with_fonts(
         grid,
         viewport_world,
         fonts,
-        &before_parents,
-        &after_parents,
+        ParentView::Single(&before_parents),
+        ParentView::Single(&after_parents),
         None,
         None,
         false,
     )
 }
-fn is_in_component_definition(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) -> bool {
+fn is_in_component_definition(doc: &Document, parents: ParentView<'_>, id: &str) -> bool {
     let mut current = Some(id);
     for _ in 0..doc.nodes.len().saturating_add(1) {
         let Some(node_id) = current else {
@@ -3128,7 +3044,7 @@ fn is_in_component_definition(doc: &Document, parents: &BTreeMap<&str, &str>, id
     false
 }
 
-fn has_spatial_chain(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) -> bool {
+fn has_spatial_chain(doc: &Document, parents: ParentView<'_>, id: &str) -> bool {
     let mut current = Some(id);
     for _ in 0..doc.nodes.len().saturating_add(1) {
         let Some(node_id) = current else {
@@ -3164,8 +3080,8 @@ fn dirty_region_prepared<'a>(
     grid: &TileGrid,
     viewport_world: [f64; 4],
     fonts: Option<&Fonts>,
-    before_parents: &BTreeMap<&'a str, &'a str>,
-    after_parents: &BTreeMap<&'a str, &'a str>,
+    before_parents: ParentView<'a>,
+    after_parents: ParentView<'a>,
     pages: Option<&std::collections::BTreeSet<&'a str>>,
     backdrop_write: Option<(&str, [f64; 4])>,
     // A caller's proof that neither revision has a background-blur reader. The
@@ -3175,7 +3091,7 @@ fn dirty_region_prepared<'a>(
     no_background_blurs: bool,
 ) -> DirtyRegion {
     let mut region = full();
-    let mut caches = [BoundsCache::new(), BoundsCache::new()];
+    let mut caches = [BoundsCache::default(), BoundsCache::default()];
     if let Some((id, bounds)) = backdrop_write {
         for cache in &mut caches {
             cache.insert(id.into(), Some(bounds));
@@ -3203,7 +3119,7 @@ fn dirty_region_prepared<'a>(
             if in_before
                 && !accumulate(
                     before,
-                    &before_parents,
+                    before_parents,
                     id,
                     op,
                     &mut region,
@@ -3216,7 +3132,7 @@ fn dirty_region_prepared<'a>(
             if in_after
                 && !accumulate(
                     after,
-                    &after_parents,
+                    after_parents,
                     id,
                     op,
                     &mut region,
@@ -3232,7 +3148,7 @@ fn dirty_region_prepared<'a>(
         return DirtyRegion::everything("op target missing from both revisions");
     }
     if !no_background_blurs
-        && !propagate_background_reads(
+        && !propagate_background_reads_views(
             before,
             after,
             &mut region,
@@ -3326,7 +3242,7 @@ fn add_paint_rect(region: &mut DirtyRegion, bounds: [f64; 4]) {
 /// when the geometry cannot be bounded.
 fn accumulate<'a>(
     doc: &'a Document,
-    parents: &BTreeMap<&'a str, &'a str>,
+    parents: ParentView<'a>,
     id: &str,
     op: &Op,
     region: &mut DirtyRegion,

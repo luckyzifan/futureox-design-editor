@@ -373,12 +373,17 @@ impl RasterWorkspace {
         if rect.empty() {
             return Ok(mask);
         }
+        let fuse_quantize = quantize && sample.is_none();
+        let mut dirty_min = usize::MAX;
+        let mut dirty_max = 0usize;
         self.sample_spans(cs, rect, even_odd, sample, |row, l, r| {
+            let span = pixel_span(rect, row, l, r);
+            if fuse_quantize && !span.is_empty() {
+                dirty_min = dirty_min.min(span.start);
+                dirty_max = dirty_max.max(span.end);
+            }
             let delta = if sample.is_some() { 1. } else { 0.25 };
-            for (ci, chunk) in mask.data[pixel_span(rect, row, l, r)]
-                .chunks_mut(4096)
-                .enumerate()
-            {
+            for (ci, chunk) in mask.data[span].chunks_mut(4096).enumerate() {
                 if ci > 0 {
                     checkpoint()?;
                 }
@@ -389,8 +394,10 @@ impl RasterWorkspace {
             Ok(true)
         })?;
         // Individual planes are binary: quantization is an exact no-op.
-        if quantize && sample.is_none() {
-            for chunk in mask.data.chunks_mut(4096) {
+        // Keeping the tight `[dirty_min..dirty_max]` slice lets LLVM auto-vectorize
+        // `quantize_coverage` with NEON/AVX while skipping untouched margins.
+        if fuse_quantize && dirty_min < dirty_max {
+            for chunk in mask.data[dirty_min..dirty_max].chunks_mut(4096) {
                 checkpoint()?;
                 for value in chunk {
                     let quantized = quantize_coverage(*value);
@@ -457,9 +464,11 @@ impl RasterWorkspace {
             }
             return Ok(mask);
         }
+        let width = rect.w as usize;
+        let mut dirty_min = usize::MAX;
+        let mut dirty_max = 0usize;
         self.area_spans(cs, rect, even_odd, |row, left, right| {
-            let y = rect.y + (row / 8) as i32;
-            let row_base = (y - rect.y) as usize * rect.w as usize;
+            let row_base = (row / 8) as usize * width;
             let x_min = rect.x;
             let x_max = rect.right();
             let mut start = left.floor() as i32;
@@ -469,6 +478,12 @@ impl RasterWorkspace {
             }
             if end > x_max {
                 end = x_max;
+            }
+            if start < end {
+                let s_idx = row_base + (start - rect.x) as usize;
+                let e_idx = row_base + (end - rect.x) as usize;
+                dirty_min = dirty_min.min(s_idx);
+                dirty_max = dirty_max.max(e_idx);
             }
             // A pixel square is covered exactly when left <= px and px + 1 <= right.
             let mut full_lo = left.ceil() as i32;
@@ -502,10 +517,12 @@ impl RasterWorkspace {
             }
             Ok(true)
         })?;
-        for chunk in mask.data.chunks_mut(4096) {
-            checkpoint()?;
-            for a in chunk {
-                *a = a.clamp(0., 1.);
+        if dirty_min < dirty_max {
+            for chunk in mask.data[dirty_min..dirty_max].chunks_mut(4096) {
+                checkpoint()?;
+                for a in chunk {
+                    *a = a.clamp(0., 1.);
+                }
             }
         }
         Ok(mask)

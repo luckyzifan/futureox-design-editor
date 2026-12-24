@@ -604,7 +604,7 @@ fn image_semantics_survive_transport_eviction_without_embedding_uri_in_every_nod
     let id = context.semantics["r"].id;
     assert!(context.semantics["r"].key.len() < uri.len());
     context.entries.clear();
-    context.ages.clear();
+    context.lru.clear();
     context.bytes = 0;
     context.encode(scene(&mut engine), None, 0).unwrap();
     assert_eq!(context.semantics["r"].id, id);

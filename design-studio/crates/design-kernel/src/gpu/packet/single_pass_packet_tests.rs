@@ -128,7 +128,7 @@ fn single_pass_node_encoding_matches_reference_wire_bytes_and_source_identities(
         .map(|(k, v)| (k.clone(), v.id))
         .collect();
     ctx.entries.clear();
-    ctx.ages.clear();
+    ctx.lru.clear();
     ctx.image_transfer_keys.clear();
     ctx.image_transfer_sources.clear();
     ctx.bytes = 0;

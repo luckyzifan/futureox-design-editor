@@ -287,11 +287,137 @@ where
     result
 }
 
+/// Map a finite `f64` (with `-0.0` canonicalized to `+0.0`) onto a strictly
+/// order-preserving `u64` key (Hacker's Delight FloatFlip).
+#[inline(always)]
+pub(crate) fn f64_to_sortable_u64(v: f64) -> u64 {
+    let canonical = if v == 0.0 { 0.0 } else { v };
+    let bits = canonical.to_bits();
+    let mask = ((bits as i64) >> 63) as u64;
+    bits ^ ((mask >> 1) | (1u64 << 63))
+}
+
+/// Stable 8-bit LSD radix sort with single-pass histogram and constant-byte
+/// skip (`TAOCP` Vol. 3 §5.2.5 / *Algorithms for Modern Hardware*). Preserves
+/// original order on equal keys, retaining authored tie ranks automatically.
+pub(crate) fn radix_sort_by_u64_key<T: Copy>(items: &mut Vec<T>, key: impl Fn(&T) -> u64) {
+    let n = items.len();
+    if n < 256 {
+        items.sort_by(|a, b| key(a).cmp(&key(b)));
+        return;
+    }
+    let first_k = key(&items[0]);
+    let mut counts = [[0u32; 256]; 8];
+    for item in items.iter() {
+        let k = key(item);
+        for pass in 0..8 {
+            counts[pass][((k >> (pass * 8)) & 0xff) as usize] += 1;
+        }
+    }
+    let n_u32 = n as u32;
+    let mut scratch = Vec::with_capacity(n);
+    scratch.resize(n, items[0]);
+    let mut src_is_items = true;
+    for pass in 0..8 {
+        let shift = pass * 8;
+        if counts[pass][((first_k >> shift) & 0xff) as usize] == n_u32 {
+            continue;
+        }
+        let hist = &mut counts[pass];
+        let mut total = 0u32;
+        for c in hist.iter_mut() {
+            let v = *c;
+            *c = total;
+            total += v;
+        }
+        if src_is_items {
+            for item in items.iter() {
+                let b = ((key(item) >> shift) & 0xff) as usize;
+                let dst = hist[b] as usize;
+                hist[b] = (dst + 1) as u32;
+                scratch[dst] = *item;
+            }
+        } else {
+            for item in scratch.iter() {
+                let b = ((key(item) >> shift) & 0xff) as usize;
+                let dst = hist[b] as usize;
+                hist[b] = (dst + 1) as u32;
+                items[dst] = *item;
+            }
+        }
+        src_is_items = !src_is_items;
+    }
+    if !src_is_items {
+        items.copy_from_slice(&scratch);
+    }
+}
+
+/// 1-indexed cache-friendly Eytzinger binary search tree (Slotin, *Algorithms
+/// for Modern Hardware* §9.2). `positions[1..=n]` packs 8 `f64` keys per 64B
+/// cache line, keeping upper tree levels hot in L1; cold metadata `(rank, lo, hi)`
+/// is touched only at the 1–2 matched predecessor/successor slots.
+#[derive(Default)]
+struct EytzingerAxis {
+    /// 1-indexed keys (`positions[0]` unused sentinel).
+    positions: Vec<f64>,
+    /// Parallel 1-indexed metadata `(rank, cross_lo, cross_hi)`.
+    meta: Vec<(usize, f64, f64)>,
+}
+
+impl EytzingerAxis {
+    fn from_sorted(sorted: &[(f64, usize, f64, f64)]) -> Self {
+        let n = sorted.len();
+        if n == 0 {
+            return Self::default();
+        }
+        let mut positions = vec![0.0_f64; n + 1];
+        let mut meta = vec![(0usize, 0.0_f64, 0.0_f64); n + 1];
+        fn fill(
+            sorted: &[(f64, usize, f64, f64)],
+            positions: &mut [f64],
+            meta: &mut [(usize, f64, f64)],
+            k: usize,
+            i: &mut usize,
+        ) {
+            if k < positions.len() {
+                fill(sorted, positions, meta, k << 1, i);
+                let (pos, rank, lo, hi) = sorted[*i];
+                positions[k] = pos;
+                meta[k] = (rank, lo, hi);
+                *i += 1;
+                fill(sorted, positions, meta, (k << 1) | 1, i);
+            }
+        }
+        let mut cursor = 0usize;
+        fill(sorted, &mut positions, &mut meta, 1, &mut cursor);
+        Self { positions, meta }
+    }
+
+    /// Branchless search returning `(pred_node, succ_node)` in `1..=n` (`0` = none),
+    /// where `pred_node` is the largest key `< edge` and `succ_node` is the
+    /// smallest key `>= edge`.
+    #[inline(always)]
+    fn neighbors(&self, edge: f64) -> (usize, usize) {
+        let positions = self.positions.as_slice();
+        let len = positions.len();
+        if len <= 1 {
+            return (0, 0);
+        }
+        let mut k = 1usize;
+        while k < len {
+            k = (k << 1) + usize::from(positions[k] < edge);
+        }
+        let succ = k >> (k.trailing_ones() + 1);
+        let pred = k >> (k.trailing_zeros() + 1);
+        (pred, succ)
+    }
+}
+
 /// Immutable gesture targets. Positions with identical coordinates retain the
 /// earliest authored candidate. Queries inspect only neighbours of the three
 /// moving edges, while preserving parent/target/edge tie order exactly.
 pub struct Index {
-    axes: [Vec<(f64, usize, f64, f64)>; 2],
+    axes: [EytzingerAxis; 2],
 }
 impl Index {
     pub fn new(parent: Option<Rect>, siblings: &[Rect]) -> Self {
@@ -305,49 +431,50 @@ impl Index {
     }
     fn new_iter<I>(parent: Option<WorldRect>, siblings: I) -> Self
     where
-        I: Iterator<Item = WorldRect> + Clone,
+        I: Iterator<Item = WorldRect>,
     {
-        if parent.is_some_and(|r| !finite_rect(r)) || siblings.clone().any(|r| !finite_rect(r)) {
+        if parent.is_some_and(|r| !finite_rect(r)) {
             return Self {
                 axes: Default::default(),
             };
         }
-        let count = parent.is_some() as usize + siblings.clone().count();
-        let axes = std::array::from_fn(|slot| {
-            let axis = if slot == 0 { Axis::X } else { Axis::Y };
-            let mut entries = Vec::with_capacity(count * 3);
-            for (id, target) in parent.into_iter().chain(siblings.clone()).enumerate() {
-                if (axis == Axis::X && target.h == 0.) || (axis == Axis::Y && target.w == 0.) {
-                    continue;
-                }
-                let (lo, hi) = if slot == 0 {
-                    (
-                        f64::from(target.y),
-                        f64::from(target.y) + f64::from(target.h),
-                    )
-                } else {
-                    (
-                        f64::from(target.x),
-                        f64::from(target.x) + f64::from(target.w),
-                    )
+        let hint = parent.is_some() as usize + siblings.size_hint().0;
+        let mut entries_x = Vec::with_capacity(hint * 3);
+        let mut entries_y = Vec::with_capacity(hint * 3);
+        for (id, target) in parent.into_iter().chain(siblings).enumerate() {
+            if !finite_rect(target) {
+                return Self {
+                    axes: Default::default(),
                 };
-                for (edge, position) in candidates(target, axis).into_iter().enumerate() {
-                    entries.push((position, id * 3 + edge, lo, hi));
-                }
             }
-            // Signed zero is the same world position. Preserve authored rank
-            // when deduplicating it, just like the reference scan's ties.
-            entries.sort_by(|a, b| {
-                if a.0 == b.0 {
-                    a.1.cmp(&b.1)
-                } else {
-                    a.0.total_cmp(&b.0)
-                }
-            });
+            if target.h != 0. {
+                let lo = target.y;
+                let hi = target.y + target.h;
+                let [c0, c1, c2] = candidates(target, Axis::X);
+                entries_x.push((c0, id * 3, lo, hi));
+                entries_x.push((c1, id * 3 + 1, lo, hi));
+                entries_x.push((c2, id * 3 + 2, lo, hi));
+            }
+            if target.w != 0. {
+                let lo = target.x;
+                let hi = target.x + target.w;
+                let [c0, c1, c2] = candidates(target, Axis::Y);
+                entries_y.push((c0, id * 3, lo, hi));
+                entries_y.push((c1, id * 3 + 1, lo, hi));
+                entries_y.push((c2, id * 3 + 2, lo, hi));
+            }
+        }
+        let build_axis = |mut entries: Vec<(f64, usize, f64, f64)>| {
+            // Entries are emitted in strictly ascending authored `rank` (`id * 3 + edge`).
+            // Stable LSD radix sort on canonicalized `f64` keys preserves exact authored
+            // rank on equal coordinates (including `-0.0 == +0.0`).
+            radix_sort_by_u64_key(&mut entries, |e| f64_to_sortable_u64(e.0));
             entries.dedup_by(|a, b| a.0 == b.0);
-            entries
-        });
-        Self { axes }
+            EytzingerAxis::from_sorted(&entries)
+        };
+        Self {
+            axes: [build_axis(entries_x), build_axis(entries_y)],
+        }
     }
     pub fn snap(&self, moving: impl Into<WorldRect>, threshold: f64) -> Snap {
         let moving = moving.into();
@@ -356,22 +483,20 @@ impl Index {
         }
         let mut result = Snap::default();
         for (slot, axis) in [Axis::X, Axis::Y].into_iter().enumerate() {
-            let positions = &self.axes[slot];
+            let tree = &self.axes[slot];
             let mut best: Option<(f64, usize, usize, f64, f64, f64)> = None;
             for (edge_id, edge) in moving_edges(moving, axis).into_iter().enumerate() {
-                let right = positions.partition_point(|v| v.0 < edge);
-                for index in [
-                    right.checked_sub(1),
-                    (right < positions.len()).then_some(right),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    let (position, rank, lo, hi) = positions[index];
+                let (pred, succ) = tree.neighbors(edge);
+                for node in [pred, succ] {
+                    if node == 0 {
+                        continue;
+                    }
+                    let position = tree.positions[node];
                     let delta = position - edge;
                     if delta.abs() > threshold {
                         continue;
                     }
+                    let (rank, lo, hi) = tree.meta[node];
                     let replace = best.is_none_or(|(d, r, e, ..)| {
                         delta
                             .abs()
