@@ -62,6 +62,7 @@ import { ChevronDown, Component as ComponentGlyph, Contrast, Crosshair, Eye, Eye
 import { LayerVariableModes } from './LayerVariableModes'
 import { selectionFillRuleState, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
 import { applyMultiEditText, isMultiFrameSelection } from './multi-edit'
+import { canReduceImageSize, canRemoveImageBackground, canTrimImageTransparency } from './sketch-image-commands'
 
 /** Figma keeps one shared font family field and missing-font notice when every
  * selected text layer still points at the same face. Applying from the picker
@@ -915,6 +916,28 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
           /></label>
         })()}
       </section>}
+      {sketch && nodes.length > 0 && nodes.every(node => node.fills.some(fill => fill.kind === 'image' && !!fill.image && !fill.video)) &&
+        <section data-property-section="image" data-testid="sketch-multi-image-actions">
+          <h3>{tr('图像')}</h3>
+          <div className="field-grid">
+            <button type="button" data-testid="sketch-multi-image-bg-people" disabled={!canRemoveImageBackground(editor)}
+              onClick={() => void dispatchEditorCommand(editor, 'sketch-image-remove-bg-people')}>
+              {tr(en ? 'Remove Background from People' : '从人物移除背景')}
+            </button>
+            <button type="button" data-testid="sketch-multi-image-bg-object" disabled={!canRemoveImageBackground(editor)}
+              onClick={() => void dispatchEditorCommand(editor, 'sketch-image-remove-bg-object')}>
+              {tr(en ? 'Remove Background from Object' : '从对象移除背景')}
+            </button>
+            <button type="button" disabled={!canTrimImageTransparency(editor)}
+              onClick={() => void dispatchEditorCommand(editor, 'sketch-image-trim-transparency')}>
+              {tr(en ? 'Trim Transparency' : '裁剪透明区域')}
+            </button>
+            <button type="button" disabled={!canReduceImageSize(editor)}
+              onClick={() => void dispatchEditorCommand(editor, 'sketch-image-reduce-size')}>
+              {tr(en ? 'Reduce Image Size…' : '减小图像大小…')}
+            </button>
+          </div>
+        </section>}
       {sketch && <SketchMultiLayerStylePicker editor={editor} nodes={nodes} />}
       {(['fills', 'strokes', 'effects'] as const).map(field => <MultiStylePanel key={field} editor={editor} nodes={nodes}
         field={field} readUnits={readUnits} removeStacks={removeStacks} />)}

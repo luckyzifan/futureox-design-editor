@@ -659,10 +659,75 @@ const trailingMenus = (sketch = false): AppMenu[] => [
 /** App-owned top menu model for the Linux desktop shell (#3399). The order
  * matches the native Electron menu per layout so users see the same command
  * groups after the system menu bar is hidden. */
-export function buildAppMenuBarModel(uiMode: UiMode): AppMenu[] {
+export type AppMenuBarModelOptions = {
+  dataSources?: readonly { id: string; name: string; kind: string }[]
+  textFeatures?: readonly { tag: string; zh: string; en: string; checked?: boolean; defaultOn?: boolean }[]
+}
+
+const DEFAULT_SKETCH_DATA_SOURCES = [
+  { id: 'builtin-names', name: '姓名', en: 'Names', kind: 'text' },
+  { id: 'builtin-roles', name: '职位', en: 'Roles', kind: 'text' },
+  { id: 'builtin-cities', name: '城市', en: 'Cities', kind: 'text' },
+  { id: 'builtin-avatars', name: '本地头像', en: 'Local Avatars', kind: 'images' },
+  { id: 'builtin-tile-patterns', name: '平铺图案', en: 'Tile Patterns', kind: 'images' },
+  { id: 'builtin-team-json', name: '团队成员卡片 (JSON)', en: 'Team Member Cards (JSON)', kind: 'json' },
+] as const
+
+export function buildAppMenuBarModel(uiMode: UiMode, options: AppMenuBarModelOptions = {}): AppMenu[] {
   const sketch = uiMode === 'sketch'
   const trailing = trailingMenus(sketch)
-  return sketch
-    ? [fileMenu(true), editMenu(true), ...sketchMenus, trailing[0], viewMenu(true), ...trailing.slice(1)]
-    : [fileMenu(false), editMenu(false), viewMenu(false), ...figmaMenus, ...trailing]
+  if (!sketch) return [fileMenu(false), editMenu(false), viewMenu(false), ...figmaMenus, ...trailing]
+  const dataGroup: Label = { 'zh-CN': '数据', en: 'Data' }
+  const sources = options.dataSources?.length
+    ? options.dataSources.map(source => ({ id: source.id, name: source.name, en: source.name }))
+    : DEFAULT_SKETCH_DATA_SOURCES
+  const insertDataItems: AppMenuItem[] = sources.map(source =>
+    ({ type: 'command', id: `sketch-insert-data:${source.id}`, label: { 'zh-CN': source.name, en: source.en },
+      command: `sketch-insert-data:${source.id}` as AppMenuCommand, group: dataGroup }))
+  const populateDataItems: AppMenuItem[] = sources.map(source =>
+    ({ type: 'command', id: `sketch-populate-data:${source.id}`, label: { 'zh-CN': source.name, en: source.en },
+      command: `sketch-populate-data:${source.id}` as AppMenuCommand, group: dataGroup }))
+  const featureItems: AppMenuItem[] = options.textFeatures?.length
+    ? options.textFeatures.map(feature => ({
+        type: 'command', id: `text-feature-${feature.tag}`,
+        label: { 'zh-CN': feature.zh, en: feature.en },
+        command: `text-feature-${feature.tag}` as AppMenuCommand,
+        checked: feature.checked, group: { 'zh-CN': 'OpenType 字体特性', en: 'OpenType Features' },
+      }))
+    : [
+        cmd('text-feature-liga', '常用连字', 'Standard Ligatures', 'text-feature-liga'),
+        cmd('text-feature-dlig', '罕见连字', 'Discretionary Ligatures', 'text-feature-dlig'),
+        cmd('text-feature-tnum', '等宽数字', 'Tabular Numbers', 'text-feature-tnum'),
+      ]
+  const menus = sketchMenus.map(menu => {
+    if (menu.id === 'insert') {
+      const index = menu.items.findIndex(item => item.type === 'command' && item.command === 'place-image')
+      const items = [...menu.items]
+      items.splice(index >= 0 ? index + 1 : items.length, 0, ...insertDataItems)
+      return { ...menu, items }
+    }
+    if (menu.id === 'layer') {
+      const index = menu.items.findIndex(item => item.type === 'command' && item.command === 'sketch-refresh-data')
+      const items = menu.items.filter(item => !(item.type === 'command' && (item.command === 'sketch-refresh-data' || item.command === 'sketch-data-populate')))
+      const dataCommands: AppMenuItem[] = [
+        ...populateDataItems,
+        cmd('sketch-refresh-data', '刷新数据', 'Refresh Data', 'sketch-refresh-data'),
+        cmd('sketch-detach-data', '断开数据源', 'Disconnect from Data Source', 'sketch-detach-data'),
+        cmd('sketch-data-populate', '数据源…', 'Data Source…', 'sketch-data-populate'),
+      ]
+      if (index >= 0) items.splice(Math.min(index, items.length), 0, ...dataCommands)
+      return { ...menu, items }
+    }
+    if (menu.id === 'text') {
+      const first = menu.items.findIndex(item => item.type === 'command' && item.command === 'text-feature-liga')
+      const last = menu.items.findIndex(item => item.type === 'command' && item.command === 'text-feature-tnum')
+      if (first >= 0 && last >= first) {
+        const items = [...menu.items]
+        items.splice(first, last - first + 1, ...featureItems)
+        return { ...menu, items }
+      }
+    }
+    return menu
+  })
+  return [fileMenu(true), editMenu(true), ...menus, trailing[0], viewMenu(true), ...trailing.slice(1)]
 }

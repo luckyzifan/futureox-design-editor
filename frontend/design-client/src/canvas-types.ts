@@ -18,7 +18,7 @@ import type { SpatialHandle } from './spatial-canvas-controls'
 import type { TextPathPolyline } from './typography-advanced'
 import type { AutoLayoutDropPreview } from './auto-layout-drop'
 
-export type TextEditEntry = { id: string; session: number; page: string; token: number }
+export type TextEditEntry = { id: string; session: number; page: string; token: number; caret?: number }
 export type GradientStopKeyboardTarget = { nodeId: string; paintId: string; index: number; channel?: 'fill' | 'stroke'; session: number; page: string; revision: number }
 export type CanvasHandleTap = {
   id: string

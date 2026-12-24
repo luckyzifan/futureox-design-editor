@@ -23,7 +23,7 @@ const PERSISTENT_STATUS_KEYS = new Set<string>([
   'closeFailedDocumentRetained', 'workspaceSwitchFailedDocumentRetained', 'operationFailedCanvasRetained',
   'toolUnavailable', 'unknownToolCommand', 'devModeReadOnly', 'devModeCannotImportImages',
   'eyedropperLockedTarget', 'eyedropperUnsupportedTarget', 'saveBlockedObserver',
-  'textPathRequiresContinuousPath', 'bitmapEditLayerRequired', 'sketchFitRequiresLayout',
+  'textPathRequiresContinuousPath', 'bitmapEditLayerRequired', 'sketchFitRequiresLayout', 'sketchDataFailed',
   'sketchLibrarySourceUnavailable', 'sketchLibraryWorkspaceUnavailable', 'sketchLibraryImportFailed', 'sketchLibraryUninstallFailed',
   'sketchPageDeleteConfirmationUnavailable', 'sketchPageDeleteChanged', 'sketchPageDependencyChanged',
 ])

@@ -44,7 +44,7 @@ export { strokeHasInk } from './stroke-ink'
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
 import { validColor } from './color'
-import { copyReferencedRasterAssets } from './raster-assets'; import { cleanupDeletedDocumentReferences } from './pattern-source-cleanup'
+import { copyReferencedRasterAssets } from './raster-assets'; import { cleanupDeletedDocumentReferences } from './pattern-source-cleanup'; import { produceTextPathSyncedDraft } from './text-path-link'
 import { sanitizeDocumentColorsForUnmanaged } from './unmanaged-colors'
 import { clearWholeTextRunColor } from './text'
 import type { PaintColorTarget, SolidFillDraft, PropertyPreviewLease, PropertyPreviewResult, PropertyPreviewBoundary } from './property-preview'
@@ -1242,7 +1242,7 @@ export class Editor {
       // Finalize only the authored mutation before inspecting topology. This
       // keeps the check on plain structurally shared records and prevents any
       // component/connector/layout walk from observing an invalid tree.
-      let authored = produceDocumentDraft(before.doc, draft => { fn(draft as DesignDocument) })
+      let authored = produceTextPathSyncedDraft(before.doc, fn)
       if (before.doc.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(authored))
         authored = produceDocumentDraft(authored, draft => { draft.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA })
       const local = proveLocalEdit(before.doc, authored)

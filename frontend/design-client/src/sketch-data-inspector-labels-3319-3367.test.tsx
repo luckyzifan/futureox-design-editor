@@ -177,14 +177,14 @@ test('#3363/#3364/#3365 zh-CN Sketch data dialog title and dataset names stay Ch
   expect(title?.textContent).toBe('Sketch 本地数据填充')
   expect(title?.textContent).not.toContain('Sketch Data')
   const labels = await comboboxOptions(dialog, '数据集')
-  expect(labels).toEqual(['姓名 (14)', '职位 (8)', '城市 (8)', '本地头像 (6)', '团队成员卡片 (JSON) (6)'])
+  expect(labels).toEqual(['姓名 (14)', '职位 (8)', '城市 (8)', '本地头像 (6)', '平铺图案 (6)', '团队成员卡片 (JSON) (6)'])
   const joined = labels.join('\n')
-  for (const english of ['/ Names', '/ Roles', '/ Cities', '/ Local Avatars']) {
+  for (const english of ['/ Names', '/ Roles', '/ Cities', '/ Local Avatars', '/ Tile Patterns']) {
     expect(joined).not.toContain(english)
   }
   expect(dialog.querySelector('[data-testid="sketch-data-preview"]')?.textContent).toContain('林知夏')
   expect(listSketchDatasets(editor.state.doc, 'zh-CN').map(dataset => dataset.name))
-    .toEqual(['姓名', '职位', '城市', '本地头像', '团队成员卡片 (JSON)'])
+    .toEqual(['姓名', '职位', '城市', '本地头像', '平铺图案', '团队成员卡片 (JSON)'])
 })
 
 test('#3363/#3364/#3365 English Sketch data dialog keeps its English title and dataset names', async () => {
@@ -197,10 +197,10 @@ test('#3363/#3364/#3365 English Sketch data dialog keeps its English title and d
   expect(dialog.getAttribute('aria-label')).toBe('Sketch Data Population')
   expect(dialog.querySelector(':scope > header strong')?.textContent).toBe('Sketch Data Population')
   expect(await comboboxOptions(dialog, 'Dataset'))
-    .toEqual(['Names (12)', 'Roles (8)', 'Cities (8)', 'Local Avatars (6)', 'Team Member Cards (JSON) (6)'])
+    .toEqual(['Names (12)', 'Roles (8)', 'Cities (8)', 'Local Avatars (6)', 'Tile Patterns (6)', 'Team Member Cards (JSON) (6)'])
   expect(dialog.querySelector('[data-testid="sketch-data-preview"]')?.textContent).toContain('Alex Morgan')
   expect(listSketchDatasets(editor.state.doc, 'en').map(dataset => dataset.name))
-    .toEqual(['Names', 'Roles', 'Cities', 'Local Avatars', 'Team Member Cards (JSON)'])
+    .toEqual(['Names', 'Roles', 'Cities', 'Local Avatars', 'Tile Patterns', 'Team Member Cards (JSON)'])
 })
 
 test('#3367 Sketch frame picker rows fill the menu and truncate names on the right', async () => {

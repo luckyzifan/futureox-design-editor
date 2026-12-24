@@ -50,6 +50,8 @@ import { editableFillRows, isPlainSketchGroupTintHost, isSketchInstanceTintPaint
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { StrokeProfilePanel, syncIndividualStrokeWidth } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
+import { detachTextPath } from './text-path-link'
+import { SketchDataDialog } from './SketchDataDialog'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
 import { clearWholeTextRunColor, setWholeTextFontSize, wholeTextRunValues } from './text'
@@ -111,7 +113,7 @@ import {
   RotationOriginButton,
 } from './inspector-live-controls'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, RotateCcw, Palette, Crosshair, Component as ComponentGlyph, Contrast, Ellipsis } from 'lucide-react'
+import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, RotateCcw, Palette, Crosshair, Component as ComponentGlyph, Contrast, Ellipsis, Database } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
 import {
@@ -203,6 +205,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     to: PickerSpace
     error?: string
   } | null>(null)
+  const [textDataOpen, setTextDataOpen] = useState(false)
   const s = useEditorPanelSlice(editor, panel => ({
     doc: panel.doc,
     selection: panel.selection,
@@ -557,6 +560,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           </section>
         )}
         </div>
+        {textDataOpen && <SketchDataDialog editor={editor} onClose={() => setTextDataOpen(false)} />}
         {profileSwitch && (
           <div
             className="modal-backdrop"
@@ -1647,7 +1651,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <PropertyVariableSlot editor={editor} nodeId={n.id} path="text" kinds={['string', 'number']} preserveField
                   applyLabel="应用文字变量" boundPrefix={{ zh: '文字变量', en: 'Text variable' }} unbindLabel="解除文字变量"
                   searchLabel="搜索文字变量" filterLabel="文字变量集合" listLabel="文字变量" emptyLabel="没有匹配的文字变量" />
-              </> : <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />}
+              </> : <div className="sketch-text-input-row"><TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} /><button type="button" className="sketch-text-data-button" data-testid="sketch-text-data-button" aria-label={tr('数据')} title={tr('数据填充…')} onClick={() => setTextDataOpen(true)}><Database size={14} aria-hidden="true" /></button></div>}
               {n.textPath && (
                 <div className="text-path-controls" data-testid="text-path-controls">
                   <NumberField
@@ -1678,7 +1682,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     type="button"
                     className="text-path-detach-btn"
                     data-testid="detach-text-path"
-                    onClick={() => update(target => { delete target.textPath }, '解除路径文本')}
+                    onClick={() => update(target => { detachTextPath(target) }, '解除路径文本')}
                   >
                     {tr("从路径移除")}
                   </button>
@@ -2375,9 +2379,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   const controls = fx.colorControls || { space:'srgb' as const, brightness:0, contrast:1, saturation:1, hue:0 }
                   const isHue = key === 'hue'
                   const label = {brightness:'亮度',contrast:'对比度',saturation:'饱和度',hue:'色相'}[key]
+                  const sliderLabel = {brightness:'亮度滑块',contrast:'对比度滑块',saturation:'饱和度滑块',hue:'色相滑块'}[key]
+                  const reset = key === 'brightness' || isHue ? 0 : 1
                   return <NumberField key={key} label={tr(label)} historyLabel={label} unit={isHue ? 'angle' : 'number'} diagnosticFamily={2}
                     min={key === 'brightness' ? -1 : isHue ? -180 : 0} max={key === 'brightness' ? 1 : isHue ? 180 : 4}
-                    step={isHue ? 1 : 0.05} value={isHue ? controls.hue * 180 / Math.PI : controls[key]} onChange={v => update(n => {
+                    step={isHue ? 1 : 0.05} value={isHue ? controls.hue * 180 / Math.PI : controls[key]}
+                    sliderLabel={tr(sliderLabel)} sliderResetValue={reset}
+                    onChange={v => update(n => {
                       const target = n.effects[i]
                       target.colorControls = {...(target.colorControls || {space:'srgb' as const,brightness:0,contrast:1,saturation:1,hue:0}), [key]: isHue ? v * Math.PI / 180 : v}
                     },label)}/>

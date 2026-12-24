@@ -81,7 +81,8 @@ import { desktopBridge, type DesktopClipboard } from './desktop'
 import { assertClipboardSize as assertSize, CLIPBOARD_TEXT_PREFIX as TEXT_PREFIX, readEditorClipboard as readClipboard, writeWebGraphClipboard } from './clipboard-adapter'
 import { internalPageIds, pageDivider } from './fig-document'
 import { commitPendingEdits, pendingEditOwnsTarget } from './pending-edits'
-import { refreshSketchData } from './sketch-data'
+import { applySketchDataMenu, detachSketchData, refreshSketchData } from './sketch-data'
+import { detachTextPath, linkTextPathToSource } from './text-path-link'
 import { requestQuadTransform } from './quad-transform-session'
 import { canvasText } from './canvas-interface-messages'
 import { removePaintRow } from './paint-row-clipboard'
@@ -224,6 +225,7 @@ const sketchMenuCommands = [
   'rename-all',
   'rename-with-last-format',
   'sketch-refresh-data',
+  'sketch-detach-data',
   'sketch-transform',
   'sketch-grid-settings',
   'sketch-hide-grids',
@@ -260,7 +262,7 @@ export type EditorCommand =
   | 'paste-as-rich-text'
   | 'duplicate-without-interactions'
   | 'sketch-set-thumbnail'
-  | 'sketch-detach-all-contents' | SketchPrototypeEdit | 'sketch-copy-css' | 'copy-as-css' | 'copy-as-tailwind' | 'copy-as-swiftui' | 'copy-as-compose' | typeof sketchReplaceCommands[number] | FigmaDesktopMenuCommand | SketchPixelCommand | SketchStyleEffectCommand | SketchStyleCommandId | 'convert-groups-to-frames' | VectorFillRuleCommand | SketchBooleanCommand | AlignmentCommand | SketchFrameAlignmentCommand | SketchStackCommand | SmartLayoutCommand | 'sketch-toggle-smart-layout-pause' | 'sketch-choose-smart-layout' | 'sketch-toggle-template' | 'sketch-container-frame' | 'sketch-container-graphic' | 'sketch-container-group' | 'sketch-container-section' | 'section-selection' | 'sketch-move-to-frame' | 'sketch-move-up' | 'sketch-move-to-top' | 'select-children' | 'select-parent' | 'sketch-mask-outline' | 'sketch-mask-alpha' | 'bake-repeat' | 'tidy-selection' | 'rotate-180' | 'rotate-90-left' | 'rotate-90-right' | 'toggle-grid' | 'ignore-underlying-mask' | 'open-path' | 'toggle-text-bold' | 'toggle-text-italic' | 'toggle-text-strikethrough' | 'toggle-left-sidebar' | 'toggle-right-inspector' | 'toggle-both-sidebars' | 'sketch-design-tab' | 'sketch-prototype-tab' | 'graphic-selection' | 'edit-frame-bounds' | 'edit-selection' | 'close-path' | 'join-paths' | 'reverse-order' | 'select-containing-symbol' | 'toggle-outlines' | 'toggle-pixel-grid' | 'toggle-pixel-preview' | 'toggle-pixel-snapping' | DimensionNudgeCommand | 'copy-properties'|'paste-properties'|'copy-fills'|'copy-strokes'|'copy-effects' | SetToolCommand | `select-${SelectionQuery}` | 'rename' | 'new-page' | 'make-grid' | 'rotate-copies' | 'place-image' | 'sketch-create-interaction' | 'sketch-link-back' | 'sketch-auto-link-right' | 'set-prototype-start' | 'convert-to-hotspot' | 'remove-prototype-links' | 'frame-selection' | 'auto-layout' | 'remove-auto-layout' | 'auto-pin-contents' | 'auto-pin-selection' | 'create-component' | 'detach-instance' | 'mask-selection' | 'convert-section' | 'move-to-page' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'undo' | 'redo' | 'copy' | 'cut' | 'paste' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'paste-here' | 'delete' | 'duplicate' | 'duplicate-behind' | 'group' | 'ungroup' | 'select-all' | 'select-all-force' | 'select-all-top-level' | 'zoom-in' | 'zoom-out' | 'zoom-100' | 'zoom-fit' | 'zoom-selection' | 'zoom-top-level-frame' | 'zoom-next-frame' | 'zoom-previous-frame' | 'next-page' | 'previous-page' | 'eraser-or-prototype' | 'jump-to-node' | 'center-selection' | 'fit-frame-content' | 'flip-horizontal' | 'flip-vertical' | 'bring-to-front' | 'send-to-back' | 'bring-forward' | 'send-backward' | 'lock-selection' | 'unlock-selection' | 'hide-selection' | 'show-selection' | 'outline-stroke' | 'flatten' | 'flatten-to-bitmap' | 'convert-vector' | 'remove-stroke' | 'remove-fill' | 'swap-fills-and-strokes' | 'toggle-sketch-borders' | 'toggle-sketch-fills' | typeof sketchMenuCommands[number] | 'toggle-rotation-origin' | 'image-expand' | 'image-vectorize'
+  | 'sketch-detach-all-contents' | `sketch-insert-data:${string}` | `sketch-populate-data:${string}` | SketchPrototypeEdit | 'sketch-copy-css' | 'copy-as-css' | 'copy-as-tailwind' | 'copy-as-swiftui' | 'copy-as-compose' | typeof sketchReplaceCommands[number] | FigmaDesktopMenuCommand | SketchPixelCommand | SketchStyleEffectCommand | SketchStyleCommandId | 'convert-groups-to-frames' | VectorFillRuleCommand | SketchBooleanCommand | AlignmentCommand | SketchFrameAlignmentCommand | SketchStackCommand | SmartLayoutCommand | 'sketch-toggle-smart-layout-pause' | 'sketch-choose-smart-layout' | 'sketch-toggle-template' | 'sketch-container-frame' | 'sketch-container-graphic' | 'sketch-container-group' | 'sketch-container-section' | 'section-selection' | 'sketch-move-to-frame' | 'sketch-move-up' | 'sketch-move-to-top' | 'select-children' | 'select-parent' | 'sketch-mask-outline' | 'sketch-mask-alpha' | 'bake-repeat' | 'tidy-selection' | 'rotate-180' | 'rotate-90-left' | 'rotate-90-right' | 'toggle-grid' | 'ignore-underlying-mask' | 'open-path' | 'toggle-text-bold' | 'toggle-text-italic' | 'toggle-text-strikethrough' | 'toggle-left-sidebar' | 'toggle-right-inspector' | 'toggle-both-sidebars' | 'sketch-design-tab' | 'sketch-prototype-tab' | 'graphic-selection' | 'edit-frame-bounds' | 'edit-selection' | 'close-path' | 'join-paths' | 'reverse-order' | 'select-containing-symbol' | 'toggle-outlines' | 'toggle-pixel-grid' | 'toggle-pixel-preview' | 'toggle-pixel-snapping' | DimensionNudgeCommand | 'copy-properties'|'paste-properties'|'copy-fills'|'copy-strokes'|'copy-effects' | SetToolCommand | `select-${SelectionQuery}` | 'rename' | 'new-page' | 'make-grid' | 'rotate-copies' | 'place-image' | 'sketch-create-interaction' | 'sketch-link-back' | 'sketch-auto-link-right' | 'set-prototype-start' | 'convert-to-hotspot' | 'remove-prototype-links' | 'frame-selection' | 'auto-layout' | 'remove-auto-layout' | 'auto-pin-contents' | 'auto-pin-selection' | 'create-component' | 'detach-instance' | 'mask-selection' | 'convert-section' | 'move-to-page' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'undo' | 'redo' | 'copy' | 'cut' | 'paste' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'paste-here' | 'delete' | 'duplicate' | 'duplicate-behind' | 'group' | 'ungroup' | 'select-all' | 'select-all-force' | 'select-all-top-level' | 'zoom-in' | 'zoom-out' | 'zoom-100' | 'zoom-fit' | 'zoom-selection' | 'zoom-top-level-frame' | 'zoom-next-frame' | 'zoom-previous-frame' | 'next-page' | 'previous-page' | 'eraser-or-prototype' | 'jump-to-node' | 'center-selection' | 'fit-frame-content' | 'flip-horizontal' | 'flip-vertical' | 'bring-to-front' | 'send-to-back' | 'bring-forward' | 'send-backward' | 'lock-selection' | 'unlock-selection' | 'hide-selection' | 'show-selection' | 'outline-stroke' | 'flatten' | 'flatten-to-bitmap' | 'convert-vector' | 'remove-stroke' | 'remove-fill' | 'swap-fills-and-strokes' | 'toggle-sketch-borders' | 'toggle-sketch-fills' | typeof sketchMenuCommands[number] | 'toggle-rotation-origin' | 'image-expand' | 'image-vectorize'
 export const editorCommands: readonly EditorCommand[] = [...sketchStyleCommandIds, 'sketch-clip-content',
   'pin-left', 'pin-right', 'pin-top', 'pin-bottom', 'pin-all', 'pin-none', 'reset-pins',
   'toggle-mask-outlines', 'accessibility-settings', 'nudge-amount', 'sketch-text-on-path', 'detach-text-on-path',
@@ -286,6 +288,8 @@ export function resolveDesktopEditorCommand(name: string): EditorCommand | undef
     'simplify-vector': 'simplify-vector', 'offset-vector': 'offset-vector',
   }
   const canonical = aliases[name] ?? name
+  if (/^sketch-(?:insert|populate)-data:[^\u0000-\u001f\u007f]{1,256}$/.test(canonical)) return canonical as EditorCommand
+  if (/^text-feature-[A-Za-z0-9_]{1,4}$/.test(canonical)) return canonical as EditorCommand
   return editorCommands.includes(canonical as EditorCommand) ? canonical as EditorCommand : undefined
 }
 const copiedPackets = new WeakMap<Editor, string>()
@@ -850,7 +854,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       return target?.kind === 'text' && !!target.textPath && !target.locked
     })
     if (textIds.length) {
-      editor.update(textIds, target => { delete target.textPath }, '解除路径文本')
+      editor.update(textIds, target => { detachTextPath(target) }, '解除路径文本')
     }
     return
   }
@@ -881,7 +885,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     if (selectedNodes.some(n => n.kind !== 'text' && !isUsablePathShape(n))) return
     if (textLayer && !usable(textLayer)) return
     if (textLayer?.textPath) {
-      editor.update([textLayer.id], target => { delete target.textPath }, '解除路径文本')
+      editor.update([textLayer.id], target => { detachTextPath(target) }, '解除路径文本')
       return
     }
     if (textLayer) {
@@ -914,6 +918,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           target.width = shape.width
           target.height = Math.max(shape.height, 40)
           target.textPath = { network, offset: 0, normal: 0, reverse: false }
+          linkTextPathToSource(target, shape.id)
         }, [textLayer.id])
         return
       }
@@ -1656,6 +1661,26 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       }
       return
     }
+    if (command.startsWith('sketch-insert-data:') || command.startsWith('sketch-populate-data:')) {
+      if (interfacePreference.getSnapshot().uiMode !== 'sketch') return
+      const insertOnly = command.startsWith('sketch-insert-data:')
+      const datasetId = command.slice((insertOnly ? 'sketch-insert-data:' : 'sketch-populate-data:').length)
+      const locale = interfacePreference.getSnapshot().locale
+      const en = locale === 'en'
+      try {
+        const result = applySketchDataMenu(editor, datasetId, { insertOnly, locale: en ? 'en' : 'zh-CN' })
+        editor.notify(
+          result.mode === 'inserted'
+            ? (en ? `Inserted data layer from ${result.dataset.name}.` : `已从「${result.dataset.name}」插入数据图层`)
+            : (en ? `Populated ${result.populated} layer(s) from ${result.dataset.name}.` : `已向 ${result.populated} 个图层填充「${result.dataset.name}」`),
+          { key: 'sketchDataApplied', inserted: result.mode === 'inserted' ? 1 : 0, populated: result.mode === 'populated' ? result.populated : 0 },
+        )
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        editor.notify(message, { key: 'sketchDataFailed', error: message })
+      }
+      return
+    }
     switch (command) {
       case 'new-page': editor.addPage(); break
       case 'make-grid':
@@ -1754,6 +1779,19 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (!allowSketchLayerRename(editor,editor.state.selection) || lockedSelectionIds(editor).length) break
         applyLastBatchRename(editor)
         break
+      case 'sketch-detach-data': {
+        if (interfacePreference.getSnapshot().uiMode !== 'sketch') break
+        const locale = interfacePreference.getSnapshot().locale
+        const en = locale === 'en'
+        try {
+          const count = detachSketchData(editor)
+          editor.notify(en ? `Disconnected ${count} data layer(s).` : `已断开 ${count} 个图层的数据绑定`, { key: 'sketchDataApplied', inserted: 0, populated: count })
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          editor.notify(message, { key: 'sketchDataFailed', error: message })
+        }
+        break
+      }
       case 'sketch-refresh-data': {
         if (interfacePreference.getSnapshot().uiMode !== 'sketch') break
         const locale = interfacePreference.getSnapshot().locale

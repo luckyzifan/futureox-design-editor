@@ -5,7 +5,7 @@ import { emptySystem } from './design-system'
 import { interfacePreference } from './interface-preference'
 import { SKETCH_DATA_CATALOG_BYTES } from './sketch-data-contract'
 import { cloneValue } from './draft'
-import { paint, uid, type DesignDocument, type DesignNode, type Paint } from './model'
+import { node, paint, uid, type DesignDocument, type DesignNode, type Paint, type Point } from './model'
 import { graphemeBoundarySnapDown } from './intl-text'
 import { bytesToBase64, utf8ByteLength } from './shared/encoding'
 import { adler32, crc32 } from './shared/checksums'
@@ -138,6 +138,46 @@ export function makeSolidAvatarPngDataUrl(primary: [number, number, number], acc
   return `data:image/png;base64,${bytesToBase64(png)}`
 }
 
+/** Generate an offline 64x64 opaque tile pattern PNG without Canvas or network. */
+function makeTilePatternPngDataUrl(background: [number, number, number], foreground: [number, number, number], motif: (x: number, y: number) => boolean): string {
+  const w = 64, h = 64
+  const raw = new Uint8Array(h * (1 + w * 4))
+  let p = 0
+  for (let y = 0; y < h; y++) {
+    raw[p++] = 0
+    for (let x = 0; x < w; x++) {
+      const [r, g, b] = motif(x, y) ? foreground : background
+      raw[p++] = r; raw[p++] = g; raw[p++] = b; raw[p++] = 255
+    }
+  }
+  const zlen = 2 + 5 + raw.length + 4
+  const zlib = new Uint8Array(zlen)
+  zlib[0] = 0x78; zlib[1] = 0x01; zlib[2] = 0x01
+  zlib[3] = raw.length & 0xff; zlib[4] = (raw.length >>> 8) & 0xff
+  const nlen = (~raw.length) & 0xffff
+  zlib[5] = nlen & 0xff; zlib[6] = (nlen >>> 8) & 0xff
+  zlib.set(raw, 7)
+  new DataView(zlib.buffer).setUint32(7 + raw.length, adler32(raw), false)
+  const ihdr = new Uint8Array(13)
+  const idv = new DataView(ihdr.buffer)
+  idv.setUint32(0, w, false); idv.setUint32(4, h, false)
+  ihdr[8] = 8; ihdr[9] = 6
+  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+  const c1 = pngChunk('IHDR', ihdr), c2 = pngChunk('IDAT', zlib), c3 = pngChunk('IEND', new Uint8Array(0))
+  const png = new Uint8Array(sig.length + c1.length + c2.length + c3.length)
+  png.set(sig, 0); png.set(c1, sig.length); png.set(c2, sig.length + c1.length); png.set(c3, sig.length + c1.length + c2.length)
+  return `data:image/png;base64,${bytesToBase64(png)}`
+}
+
+const BUILTIN_TILE_PATTERNS = [
+  makeTilePatternPngDataUrl([245, 247, 250], [99, 102, 241], (x, y) => x % 16 < 3 && y % 16 < 3),
+  makeTilePatternPngDataUrl([255, 247, 237], [249, 115, 22], (x, y) => (x + y) % 16 < 3),
+  makeTilePatternPngDataUrl([240, 253, 244], [22, 163, 74], (x, y) => (Math.floor(x / 8) + Math.floor(y / 8)) % 2 === 0),
+  makeTilePatternPngDataUrl([239, 246, 255], [37, 99, 235], (x, y) => x % 16 === 0 || y % 16 === 0),
+  makeTilePatternPngDataUrl([253, 242, 248], [219, 39, 119], (x, y) => Math.abs(x % 16 - 8) + Math.abs(y % 16 - 8) <= 3),
+  makeTilePatternPngDataUrl([250, 245, 255], [124, 58, 237], (x, y) => ((x + y) % 16 < 8) !== (y % 16 < 8)),
+]
+
 const BUILTIN_AVATARS = [
   makeSolidAvatarPngDataUrl([37, 99, 235], [219, 234, 254]),
   makeSolidAvatarPngDataUrl([16, 185, 129], [209, 250, 229]),
@@ -190,6 +230,13 @@ const BUILTIN_DATASETS: SketchDataset[] = [
     kind: 'images',
     builtin: true,
     items: BUILTIN_AVATARS,
+  },
+  {
+    id: 'builtin-tile-patterns',
+    name: '平铺图案',
+    kind: 'images',
+    builtin: true,
+    items: BUILTIN_TILE_PATTERNS,
   },
   {
     id: 'builtin-team-json',
@@ -245,6 +292,13 @@ const BUILTIN_DATASETS_EN: SketchDataset[] = [
     kind: 'images',
     builtin: true,
     items: BUILTIN_AVATARS,
+  },
+  {
+    id: 'builtin-tile-patterns',
+    name: 'Tile Patterns',
+    kind: 'images',
+    builtin: true,
+    items: BUILTIN_TILE_PATTERNS,
   },
   {
     id: 'builtin-team-json',
@@ -1282,6 +1336,175 @@ export function populateSketchData(
   })
 
   return { populated, dataset }
+}
+
+function sketchDataInsertionCenter(editor: Editor): Point {
+  const view = editor.flushPendingView()
+  const size = editor.viewportSize()
+  const zoom = Number.isFinite(view.zoom) && view.zoom > 0 ? view.zoom : 1
+  const x = (size.width / 2 - view.x) / zoom
+  const y = (size.height / 2 - view.y) / zoom
+  return {
+    x: Number.isFinite(x) ? x : 0,
+    y: Number.isFinite(y) ? y : 0,
+  }
+}
+
+/** Insert a new data layer (or linked-data group for structured JSON) on the
+ * current page, bound so Refresh Data updates it later. */
+export function insertSketchData(
+  editor: Editor,
+  options: {
+    datasetId: string
+    order?: SketchDataOrder
+    field?: string
+    point?: Point
+    locale?: 'zh-CN' | 'en'
+  },
+): { inserted: number; ids: string[]; dataset: SketchDataset } {
+  const dataset = getSketchDataset(editor.state.doc, options.datasetId, options.locale)
+  if (!dataset) throw new Error('未找到指定的本地数据集')
+  const poolSize = dataset.records?.length || dataset.items.length
+  if (!poolSize) throw new Error('数据集为空')
+  const order: SketchDataOrder = options.order ?? 'sequential'
+  const pick = selectIndices(poolSize, 1, order, Date.now(), 0)[0] ?? 0
+  const record = dataset.records?.[pick % (dataset.records.length || 1)]
+  const rawItem = dataset.items[pick % dataset.items.length] ?? ''
+  const center = options.point ?? sketchDataInsertionCenter(editor)
+  const binding: SketchNodeDataBinding = {
+    datasetId: dataset.id,
+    order,
+    ...(options.field ? { field: options.field } : {}),
+    cursor: order === 'sequential' ? 1 % poolSize : pick + 1,
+  }
+  const nodesToInsert: DesignNode[] = []
+  let root: DesignNode
+  if (record) {
+    const fields = (dataset.fields?.length ? dataset.fields : Object.keys(record))
+    const padding = 16, gap = 8, maxWidth = 240
+    const children: DesignNode[] = []
+    let y = padding
+    for (const field of fields) {
+      const value = record[field]
+      if (value === undefined) continue
+      if (isImageDataUri(value)) {
+        const height = 120
+        const image = node('rectangle', padding, y, maxWidth, height)
+        image.name = field
+        image.fills = [{ ...paint('#ffffff', 'image'), image: value, fit: 'cover', visible: true }]
+        children.push(image)
+        y += height + gap
+      } else {
+        const height = 24
+        const text = node('text', padding, y, maxWidth, height)
+        text.name = field
+        text.text = value
+        text.fontSize = 14
+        children.push(text)
+        y += height + gap
+      }
+    }
+    if (!children.length) throw new Error('JSON 数据记录没有可用字段')
+    const groupHeight = y - gap + padding
+    const groupWidth = maxWidth + padding * 2
+    const group = node('group', center.x - groupWidth / 2, center.y - groupHeight / 2, groupWidth, groupHeight)
+    group.name = dataset.name
+    group.children = children.map(child => child.id)
+    group.sketchData = binding
+    root = group
+    nodesToInsert.push(group, ...children)
+  } else if (dataset.kind === 'text' || (!isImageDataUri(rawItem) && dataset.kind !== 'images')) {
+    const value = options.field && record ? record[options.field] : rawItem
+    if (value === undefined) throw new Error('数据集没有可用文本项')
+    const text = node('text', center.x - 120, center.y - 18, 240, 36)
+    text.name = dataset.name
+    text.text = value
+    text.fontSize = 16
+    text.sketchData = binding
+    root = text
+    nodesToInsert.push(text)
+  } else {
+    if (!isImageDataUri(rawItem)) throw new Error('数据集没有可用图像项')
+    const size = 160
+    const image = node('rectangle', center.x - size / 2, center.y - size / 2, size, size)
+    image.name = dataset.name
+    image.fills = [{ ...paint('#ffffff', 'image'), image: rawItem, fit: 'cover', visible: true }]
+    image.sketchData = binding
+    root = image
+    nodesToInsert.push(image)
+  }
+  const rootId = root.id
+  const result = editor.change(`插入 Sketch Data：${dataset.name}`, draft => {
+    const page = draft.pages.find(p => p.id === editor.state.page)
+    if (!page) throw new Error('当前页面不可用')
+    for (const item of nodesToInsert) draft.nodes[item.id] = item
+    page.children.push(rootId)
+    if (!dataset.id.startsWith('builtin-')) {
+      const system = draft.designSystem ??= emptySystem()
+      const catalog = system.sketchDatasets ??= {}
+      if (!Object.hasOwn(catalog, dataset.id)) catalog[dataset.id] = cloneValue(dataset)
+    }
+    if (draft.schemaVersion < 38) draft.schemaVersion = 38 as typeof draft.schemaVersion
+  }, [rootId])
+  if (result.status === 'rejected') throw new Error(result.message)
+  return { inserted: 1, ids: [rootId], dataset }
+}
+
+/** Menu/toolbar action: populate existing selection, or insert a new layer or
+ * linked-data group when the selection is empty (or insertOnly is requested). */
+export function applySketchDataMenu(
+  editor: Editor,
+  datasetId: string,
+  options: { insertOnly?: boolean; order?: SketchDataOrder; field?: string; locale?: 'zh-CN' | 'en'; point?: Point } = {},
+): { mode: 'inserted'; inserted: number; ids: string[]; dataset: SketchDataset } | { mode: 'populated'; populated: number; dataset: SketchDataset } {
+  if (options.insertOnly || editor.state.selection.length === 0) {
+    const result = insertSketchData(editor, { datasetId, order: options.order, field: options.field, locale: options.locale, point: options.point })
+    return { mode: 'inserted', ...result }
+  }
+  const result = populateSketchData(editor, { datasetId, order: options.order, field: options.field, locale: options.locale })
+  return { mode: 'populated', ...result }
+}
+
+/** Populate one materialized component override row from a data source. */
+export function populateSketchDataOverride(
+  editor: Editor,
+  childId: string,
+  options: { datasetId: string; order?: SketchDataOrder; field?: string; locale?: 'zh-CN' | 'en' },
+): { populated: number; dataset: SketchDataset } {
+  const dataset = getSketchDataset(editor.state.doc, options.datasetId, options.locale)
+  if (!dataset) throw new Error('未找到指定的本地数据集')
+  const child = editor.state.doc.nodes[childId]
+  if (!child || !child.instanceOrigin) throw new Error('请选择一个可覆盖的组件实例图层')
+  const poolSize = dataset.records?.length || dataset.items.length
+  if (!poolSize) throw new Error('数据集为空')
+  const order: SketchDataOrder = options.order ?? 'sequential'
+  const pick = selectIndices(poolSize, 1, order, Date.now(), 0)[0] ?? 0
+  const record = dataset.records?.[pick % (dataset.records.length || 1)]
+  const rawItem = dataset.items[pick % dataset.items.length] ?? ''
+  if (child.kind === 'text') {
+    let value = options.field && record && record[options.field] !== undefined
+      ? record[options.field]
+      : record ? matchRecordFieldForLayer(record, child.name) ?? rawItem : rawItem
+    if (value === undefined || isImageDataUri(value) || typeof value !== 'string') throw new Error('所选数据集不包含文本值')
+    editor.setSketchTextOverride(childId, value, value === '' ? { explicitBlank: true } : undefined)
+    return { populated: 1, dataset }
+  }
+  const fillIndex = child.fills.findIndex(fill => fill.kind === 'image')
+  const image = options.field && record && isImageDataUri(record[options.field])
+    ? record[options.field]
+    : record ? matchRecordFieldForLayer(record, child.name) : rawItem
+  if (!isImageDataUri(image)) throw new Error('所选数据集不包含图像值')
+  if (fillIndex >= 0) {
+    editor.updateProperties([childId], node => {
+      const fill = node.fills[fillIndex]
+      if (fill) fill.image = image
+    }, '覆盖实例图片数据')
+  } else {
+    editor.updateProperties([childId], node => {
+      node.fills = [...node.fills, { ...paint('#ffffff', 'image'), image, fit: 'cover', visible: true }]
+    }, '覆盖实例图片数据')
+  }
+  return { populated: 1, dataset }
 }
 
 export function countBoundSketchDataNodes(doc: DesignDocument, ids?: string[]): number {

@@ -37,6 +37,7 @@ import { frameSizePresetGate } from './frame-presets'
 import { sketchInsertTools, sketchToolMenu } from './interface-layout'
 import { rememberDocumentEditor } from './sketch-document-editor'
 import { SketchLibraryUpdateNotice } from './SketchLibraryUpdateNotice'
+import { applySketchDataMenu, listSketchDatasets } from './sketch-data'
 
 type Menu = 'insert' | 'shapes' | 'group' | 'tools' | 'combine' | 'view' | 'overflow'
 export type SketchToolbarGroupKey = 'create' | 'edit' | 'tools' | 'combine' | 'preview'
@@ -227,6 +228,18 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       selectionCommandAdmission(s.doc, s.selection, 'section-wrap', parents).ok,
   }
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
+  const isEnglish = locale === 'en'
+  const insertDataset = (datasetId: string, name: string) => {
+    setOpen(null)
+    try {
+      applySketchDataMenu(editor, datasetId, { insertOnly: true, locale: isEnglish ? 'en' : 'zh-CN' })
+      editor.notify(isEnglish ? `Inserted data layer from ${name}.` : `已从「${name}」插入数据图层`,
+        { key: 'sketchDataApplied', inserted: 1, populated: 0 })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      editor.notify(message, { key: 'sketchDataFailed', error: message })
+    }
+  }
   // canvasMenuItems only lists zoom-fit without a selection and never lists
   // zoom-100, so it cannot decide whether these global view commands are
   // available. Their shortcut commands work with or without a selection;
@@ -367,6 +380,11 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         </button>
         {onDataPopulate && <button type="button" role="menuitem" tabIndex={-1}
           onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data…')}</button>}
+        {listSketchDatasets(s.doc, locale).map(dataset => <button key={dataset.id} type="button" role="menuitem" tabIndex={-1}
+          data-menu-command={`sketch-insert-data:${dataset.id}`}
+          onClick={() => insertDataset(dataset.id, dataset.name)}>
+          {label('数据', 'Data')} · {dataset.name}
+        </button>)}
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onPresets() }}>{text.devicePresets}</button>
       </>, true, 'sketch-insert-tool')}
       <HostFileInput ref={imageInput} accept={RASTER_FILE_ACCEPT} multiple hidden onFiles={files => {

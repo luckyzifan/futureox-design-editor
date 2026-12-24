@@ -399,6 +399,42 @@ export function buildSketchMenus({
   shortcutOverrides = {},
   sendCommand,
 }) {
+  const english = interfaceLocale === 'en'
+  const fallbackDataSources = [
+    { id: 'builtin-names', name: english ? 'Names' : '姓名', kind: 'text' },
+    { id: 'builtin-roles', name: english ? 'Roles' : '职位', kind: 'text' },
+    { id: 'builtin-cities', name: english ? 'Cities' : '城市', kind: 'text' },
+    { id: 'builtin-avatars', name: english ? 'Local Avatars' : '本地头像', kind: 'images' },
+    { id: 'builtin-tile-patterns', name: english ? 'Tile Patterns' : '平铺图案', kind: 'images' },
+    { id: 'builtin-team-json', name: english ? 'Team Member Cards (JSON)' : '团队成员卡片 (JSON)', kind: 'json' },
+  ]
+  const dataSources = Array.isArray(sketchView.dataSources) && sketchView.dataSources.length
+    ? sketchView.dataSources : fallbackDataSources
+  const insertDataItems = dataSources.map(source => ({
+    id: `sketch-insert-data:${source.id}`,
+    label: source.name,
+    click: () => sendCommand(`sketch-insert-data:${source.id}`),
+  }))
+  const populateDataItems = dataSources.map(source => ({
+    id: `sketch-populate-data:${source.id}`,
+    label: source.name,
+    click: () => sendCommand(`sketch-populate-data:${source.id}`),
+  }))
+  const featureOptions = Array.isArray(sketchView.textFeatures) ? sketchView.textFeatures : []
+  const openTypeItems = featureOptions.length ? featureOptions.map(feature => ({
+    id: `text-feature-${feature.tag}`,
+    label: english ? feature.en : feature.zh,
+    type: 'checkbox',
+    checked: !!feature.checked,
+    click: item => {
+      if (item) item.checked = !item.checked
+      sendCommand(`text-feature-${feature.tag}`)
+    },
+  })) : [
+    { label: 'Standard Ligatures', click: () => sendCommand('text-feature-liga') },
+    { label: 'Discretionary Ligatures', click: () => sendCommand('text-feature-dlig') },
+    { label: 'Tabular Numbers', click: () => sendCommand('text-feature-tnum') },
+  ]
   const prototypeItems = family => Object.entries(sketchPrototypeMenu)
     .filter(([, [group]]) => group === family)
     .map(([id, [, zh, en]]) => ({ id, label: interfaceLocale === 'en' ? en : zh, click: () => sendCommand(id) }))
@@ -426,6 +462,7 @@ export function buildSketchMenus({
       { label: 'Hotspot', click: () => sendCommand('set-tool-hotspot') },
       { label: 'Slice', accelerator: 'E', registerAccelerator: false, click: () => sendCommand('set-tool-slice') },
       { label: 'Image…', click: () => sendCommand('place-image') },
+      { label: 'Data', submenu: insertDataItems },
       { type: 'separator' },
       { label: 'Frame Template…', click: () => sendCommand('sketch-insert-frame-template') },
       { label: 'Graphic Template…', click: () => sendCommand('sketch-insert-graphic-template') },
@@ -538,7 +575,10 @@ export function buildSketchMenus({
         { label: 'Replace Image with Fill', click: () => sendCommand('sketch-image-replace-with-fill') },
       ] },
       { label: 'Data', submenu: [
+        ...populateDataItems,
+        { type: 'separator' },
         { label: 'Refresh Data', accelerator: crossPlatformAccelerator('Control+Shift+D', 'CmdOrCtrl+Alt+Shift+D', platform), registerAccelerator: false, click: () => sendCommand('sketch-refresh-data') },
+        { label: 'Disconnect from Data Source', click: () => sendCommand('sketch-detach-data') },
         { label: 'Data Source…', click: () => sendCommand('sketch-data-populate') },
       ] },
       { type: 'separator' },
@@ -677,11 +717,7 @@ export function buildSketchMenus({
         { label: 'Align Middle', click: () => sendCommand('text-align-middle') },
         { label: 'Align Bottom', click: () => sendCommand('text-align-bottom') },
       ] },
-      { label: 'OpenType Features', submenu: [
-        { label: 'Standard Ligatures', click: () => sendCommand('text-feature-liga') },
-        { label: 'Discretionary Ligatures', click: () => sendCommand('text-feature-dlig') },
-        { label: 'Tabular Numbers', click: () => sendCommand('text-feature-tnum') },
-      ] },
+      { label: 'OpenType Features', submenu: openTypeItems },
       { label: 'Reverse Writing Direction', click: () => sendCommand('toggle-text-direction') },
       { type: 'separator' },
       { label: 'Convert to Outlines', click: () => sendCommand('outline-stroke') },

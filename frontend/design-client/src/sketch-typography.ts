@@ -3,7 +3,7 @@ import { isFigmaTextCommand, setTextAlignment, type FigmaTextCommand } from './f
 import { defaultTextStyle, type DesignDocument, type DesignNode, type TextRun, type TextStyle } from './model'
 import { applyWholeTextStyle, styleTextRange } from './text'
 import { sourceFonts, storeRemappedSourceFonts } from './font-matching'
-import { openTypeFeatureState } from './typography-advanced'
+import { OPENTYPE_GROUPS, openTypeFeatureState } from './typography-advanced'
 
 export const sketchTypographyCommands = [
   'text-change-typeface', 'text-list-options', 'text-kern-default', 'text-kern-none',
@@ -14,7 +14,7 @@ export const sketchTypographyCommands = [
   'text-baseline-default', 'text-baseline-superscript', 'text-baseline-subscript',
   'text-baseline-raise', 'text-baseline-lower',
 ] as const
-export type SketchTypographyCommand = typeof sketchTypographyCommands[number]
+export type SketchTypographyCommand = typeof sketchTypographyCommands[number] | `text-feature-${string}`
 const textAlignments = {
   'text-align-left': 'start', 'text-align-center': 'center', 'text-align-right': 'end', 'text-align-justify': 'justify',
 } as const
@@ -27,7 +27,8 @@ export function isTextAlignment(command: string): command is TextAlignment {
   return Object.hasOwn(textAlignments, command)
 }
 export function isSketchTypographyCommand(command: string): command is SketchTypographyCommand {
-  return (sketchTypographyCommands as readonly string[]).includes(command)
+  return (sketchTypographyCommands as readonly string[]).includes(command) ||
+    /^text-feature-[A-Za-z0-9_]{1,4}$/.test(command)
 }
 export function isTypographyCommand(command: string): command is TypographyCommand {
   return isSketchTypographyCommand(command) || isFigmaTextCommand(command) || isTextAlignment(command) ||
@@ -126,8 +127,8 @@ export function editSketchTypography(node: DesignNode, doc: DesignDocument,
     setFeatures(doc, node, range, tags, command === 'text-ligature-all' ? tags :
       command === 'text-ligature-none' ? tags.map(tag => '-' + tag) : [])
   } else if (command.startsWith('text-feature-')) {
-    const tag = command.slice(-4)
-    const defaultOn = tag === 'liga'
+    const tag = command.slice('text-feature-'.length)
+    const defaultOn = OPENTYPE_GROUPS.some(group => group.items.some(item => item.tag === tag && item.defaultOn))
     const enabled = rangeFeatureEnabled(node, range, tag, defaultOn)
     const nextValue = enabled ? (defaultOn ? ['-' + tag] : (isWholeRange(node, range) ? [] : ['-' + tag])) : [tag]
     setFeatures(doc, node, range, [tag], nextValue)

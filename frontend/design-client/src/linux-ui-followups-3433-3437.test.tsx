@@ -169,7 +169,7 @@ test('#3434 Sketch data dialog dataset, order and JSON field selects use the in-
   expect(datasetMenu.className).toContain('app-select-menu')
   expect(dialog.contains(datasetMenu)).toBe(true)
   expect([...datasetMenu.querySelectorAll('[role="option"]')].map(option => option.textContent))
-    .toEqual(['姓名 (14)', '职位 (8)', '城市 (8)', '本地头像 (6)', '团队成员卡片 (JSON) (6)'])
+    .toEqual(['姓名 (14)', '职位 (8)', '城市 (8)', '本地头像 (6)', '平铺图案 (6)', '团队成员卡片 (JSON) (6)'])
   const avatars = datasets.find(dataset => dataset.name === '本地头像')!
   await act(async () => {
     [...datasetMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]

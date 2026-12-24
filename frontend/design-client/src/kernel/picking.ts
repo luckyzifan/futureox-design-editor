@@ -615,6 +615,16 @@ export function kernelTextLayout(n: DesignNode, editing = false) {
   }
   return parsed
 }
+/** UTF-16 caret offset nearest to a node-local point in the active text layout. */
+export function kernelTextCaretOffset(n: DesignNode, point: Point): number | null {
+  if (!ready || !layoutEngine) return null
+  try {
+    return layoutEngine.hit_caret(JSON.stringify(n), point.x, point.y)
+  } catch {
+    return null
+  }
+}
+
 export type TextVerticalMeasurement = { capY: number | null; baselineY: number }
 
 /** Only measure with the same document fonts as the displayed geometry. */

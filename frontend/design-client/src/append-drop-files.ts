@@ -13,6 +13,7 @@ import { assertImportInputBytes } from './import-input-policy'
 import { GIF_FIRST_FRAME_RULE, WEBP_FIRST_FRAME_RULE, isGifImportFile } from './image-import'
 import { prepareDocumentForEditing } from './kernel/picking'
 import { node, paint, type DesignDocument, type Point } from './model'
+import { arrangeDroppedImages } from './drop-image-layout'
 import { fitImportedImageToFrame } from './sketch-import-fit'
 import { sketchLayerPreference } from './sketch-layer-preference'
 
@@ -180,11 +181,19 @@ export async function appendDroppedFiles(
     const targetContainerId = canvasDropFrame(doc, page, [], start, true) ?? null
     const targetContainer = targetContainerId ? doc.nodes[targetContainerId] : undefined
     let cursorX = start.x, cursorY = start.y
+    const gridImages = items.length > 1 && items.every(item => item.kind === 'image')
+    const imageSizes = items.flatMap(item => item.kind === 'image'
+      ? [scaleToFit && targetContainer?.kind === 'frame'
+        ? fitImportedImageToFrame(item.width, item.height, targetContainer) : { width: item.width, height: item.height }]
+      : [])
+    const placements = gridImages ? arrangeDroppedImages(imageSizes, start, spacing) : []
+    let imageIndex = 0
     for (const item of items) {
       if (item.kind === 'image') {
-        const fitted = scaleToFit && targetContainer?.kind === 'frame'
-          ? fitImportedImageToFrame(item.width, item.height, targetContainer) : { width: item.width, height: item.height }
-        const imageNode = node('rectangle', cursorX, cursorY, fitted.width, fitted.height)
+        const fitted = imageSizes[imageIndex]
+        const at = placements[imageIndex] ?? { x: cursorX, y: cursorY }
+        imageIndex++
+        const imageNode = node('rectangle', at.x, at.y, fitted.width, fitted.height)
         imageNode.name = item.name
         imageNode.fills = [{ ...paint('#ffffff'), kind: 'image', image: item.uri, fit: 'cover' }]
         doc.nodes[imageNode.id] = imageNode
