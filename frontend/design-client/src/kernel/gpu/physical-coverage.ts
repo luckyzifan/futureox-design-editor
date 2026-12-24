@@ -18,16 +18,34 @@ export function physicalCoverage(rows: readonly (PhysicalRect & { native: boolea
 
 /** Exact uncovered physical rectangles. Adjacent strips can stay separate:
  * this is a conservative admission proof, never a sampled quality estimate. */
-export function physicalCoverageGaps(rows:readonly PhysicalRect[],width:number,height:number):PhysicalRect[]{
-  const rects=rows.filter(r=>!r.blend&&r.width>0&&r.height>0)
-  const xs=[...new Set([0,width,...rects.flatMap(r=>[Math.max(0,Math.min(width,r.x)),Math.max(0,Math.min(width,r.x+r.width))])])].sort((a,b)=>a-b)
-  const gaps:PhysicalRect[]=[]
-  for(let i=1;i<xs.length;i++){
-    const left=xs[i-1],right=xs[i];if(right<=left)continue
-    const ys=rects.filter(r=>r.x<=left&&r.x+r.width>=right).map(r=>[Math.max(0,r.y),Math.min(height,r.y+r.height)]).filter(([a,b])=>b>a).sort((a,b)=>a[0]-b[0])
-    let y=0
-    for(const [a,b] of ys){if(a>y)gaps.push({x:left,y,width:right-left,height:a-y});y=Math.max(y,b)}
-    if(y<height)gaps.push({x:left,y,width:right-left,height:height-y})
+export function physicalCoverageGaps(rows: readonly PhysicalRect[], width: number, height: number): PhysicalRect[] {
+  // Every vertical strip uses the same top-to-bottom order. Keep the original
+  // rectangles untouched and sort their references only once.
+  const rects: PhysicalRect[] = []
+  const edges = new Set([0, width])
+  for (const row of rows) {
+    if (row.blend || !(row.width > 0 && row.height > 0)) continue
+    edges.add(Math.max(0, Math.min(width, row.x)))
+    edges.add(Math.max(0, Math.min(width, row.x + row.width)))
+    if (row.y < height && row.y + row.height > 0) rects.push(row)
+  }
+  const xs = [...edges].sort((a, b) => a - b)
+  rects.sort((a, b) => a.y - b.y)
+  const gaps: PhysicalRect[] = []
+  for (let i = 1; i < xs.length; i++) {
+    const left = xs[i - 1], right = xs[i]
+    if (right <= left) continue
+    let y = 0
+    for (const row of rects) {
+      if (!(row.x <= left && row.x + row.width >= right)) continue
+      const top = Math.max(0, row.y)
+      const bottom = Math.min(height, row.y + row.height)
+      if (!(bottom > top)) continue
+      if (top > y) gaps.push({ x: left, y, width: right - left, height: top - y })
+      y = Math.max(y, bottom)
+      if (y >= height) break
+    }
+    if (y < height) gaps.push({ x: left, y, width: right - left, height: height - y })
   }
   return gaps
 }

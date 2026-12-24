@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { blank } from '../model'
+import { blank, effect, node, type DesignDocument } from '../model'
 import { readFile } from 'node:fs/promises'
 import { URL as FileURL } from 'node:url'
 
@@ -29,13 +29,14 @@ vi.mock('./module', async original => {
 vi.mock('./canvas-effect-sampling', async original => {
   const actual = await original<any>()
   return {
+    ...actual,
     pageHasFilteredContent: (...args: any[]) => state.real ? actual.pageHasFilteredContent(...args) : true,
     pageHasSketchBackdrop: (...args: any[]) => state.real ? actual.pageHasSketchBackdrop(...args) : false,
   }
 })
 vi.mock('./tile-plan-aligned', async original => {
   const actual = await original<any>()
-  return { tilePrefetchRings: () => 0,
+  return { ...actual, tilePrefetchRings: () => 0,
   planTilesAligned: (bounds: any, zoom: number, _limit: number, phase = { x: 0, y: 0 }) => {
     if (state.real) return actual.planTilesAligned(bounds, zoom, _limit, phase)
     const x = Math.floor((bounds.x + bounds.width / 2) * zoom / 512) * 512 - 1
@@ -416,9 +417,53 @@ test('device loss combined with optional budget text remains an error, not a det
   } finally { await act(async () => f.root.unmount()) }
 })
 
-test.runIf(!!process.env.CORE_NAVIGATION_117_INPUT)('real 117 parsed input and production WASM addresses receive one current native tile after preview refusal', async () => {
+// The archive imported by check-sketch-edit.ts has 752 nodes and no filters.
+// Keep the previous, already filtered 753-node input usable as well.
+const read117 = async () => JSON.parse(await readFile(process.env.CORE_NAVIGATION_117_INPUT!, 'utf8')) as DesignDocument
+
+test.runIf(!!process.env.CORE_NAVIGATION_117_INPUT)('unfiltered 117 resumes exact rendering after preview refusal and release', async ({ skip }) => {
   state.real = true
-  const document = JSON.parse(await readFile(process.env.CORE_NAVIGATION_117_INPUT!, 'utf8'))
+  const document = await read117()
+  const nodes = Object.values(document.nodes)
+  if (nodes.length === 753) return skip()
+  expect(nodes).toHaveLength(752)
+  expect(nodes.filter(item => item.kind === 'text')).toHaveLength(106)
+  const f = await fixture(32, document)
+  try {
+    state.sequence++
+    await f.render({ view: { x: -100, y: -200, zoom: 1 } })
+    await act(async () => state.pending[0].reject(await compileBudget()))
+    await vi.waitFor(() => expect(state.pending).toHaveLength(2))
+    expect(state.pending[1].options.livePreview).toBe(true)
+    await act(async () => state.pending[1].reject(await compileBudget()))
+    expect(state.pending).toHaveLength(2)
+    state.active = false
+    await f.render()
+    await vi.waitFor(() => expect(state.pending).toHaveLength(3))
+    const exact = state.pending[2]
+    expect(exact.document).toBe(document)
+    expect(exact.options.rasterProfile).toBe('analytic')
+    expect(exact.options.livePreview).toBeUndefined()
+    // Authoritative sync carries the exact tile plan inline on this analytic page.
+    expect(exact.options.renderIntent).toBe('canvas')
+    expect(exact.options.tileViewport).toEqual([])
+    expect(exact.options.canonicalRepairTiles.length).toBeGreaterThan(0)
+    expect(exact.options.canonicalRepairTiles[0].zoom).toBe(2)
+    expect(f.props.onFallback).not.toHaveBeenCalled()
+  } finally { await act(async () => f.root.unmount()) }
+})
+
+test.runIf(!!process.env.CORE_NAVIGATION_117_INPUT)('filtered 117 variant uses production WASM for one native tile after preview refusal', async () => {
+  state.real = true
+  const document = await read117()
+  if (Object.keys(document.nodes).length === 752) {
+    // Explicitly exercise the filtered Figma case on a fresh in-memory copy.
+    const layer = node('rectangle', 200, 300)
+    layer.effects.push(effect('shadow'))
+    document.nodes[layer.id] = layer
+    document.pages[0].children.push(layer.id)
+    document.rasterProfile = 'figma'
+  }
   expect(Object.keys(document.nodes)).toHaveLength(753)
   const f = await fixture(32, document)
   try {
