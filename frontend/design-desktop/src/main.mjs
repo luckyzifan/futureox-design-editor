@@ -30,7 +30,7 @@ import { HOST_ERROR_LOG_DIRECTORY, configureHostErrorLog, hostErrorLogEnabled } 
 import { parseDiagnostics, sanitizeDiagnostic, normalizeDiagnosticSeverity, DIAGNOSTIC_LIMIT } from './diagnostic-store.mjs'
 import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout, isNativeShortcutCombo } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
-import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'
+import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'; import { startDesktopSketchMcp } from './sketch-mcp-host.mjs'
 import { SketchSessionHost } from './sketch-session.mjs'
 import { closeSourceBitmapSampler, serveSourceBitmap } from './source-bitmap.mjs'
 import { createElectronMemoryCleaner } from './memory-cleanup.mjs'
@@ -625,7 +625,7 @@ const automationBridge = registerAutomationBridge({
   ipcMain, getWindow: () => window, assertSender, dialog: fileDialog, messageBox: hostMessageBox, clipboard,
   getLocale: () => interfaceLocale,
   openPermissions: () => sendCommand('automation-settings'),
-  figmaMcp: config => startDesktopFigmaMcp(config, app.isPackaged ? process.resourcesPath : undefined),
+  figmaMcp: config => startDesktopFigmaMcp(config, app.isPackaged ? process.resourcesPath : undefined), sketchMcp: config => startDesktopSketchMcp(config, app.isPackaged ? process.resourcesPath : undefined),
   clientConfig: (config, format) => desktopMcpClientConfig(config, { format, resourcesPath: app.isPackaged ? process.resourcesPath : undefined }),
   storage: (method, params) => backend.request(method, params),
   audit: entry => backend.request('automation.audit.append', {

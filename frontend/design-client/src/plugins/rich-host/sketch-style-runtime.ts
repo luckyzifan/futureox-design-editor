@@ -192,6 +192,84 @@ export const SKETCH_STYLE_SOURCE = `
     })
   }
 
+  function makeSketchCornerState(node) {
+    const snap = host('readNode', { id: node.id })
+    return {
+      smoothing: typeof snap.cornerSmoothing === 'number' ? snap.cornerSmoothing : 0,
+      radii: [
+        Number(snap.topLeftRadius) || 0, Number(snap.topRightRadius) || 0,
+        Number(snap.bottomRightRadius) || 0, Number(snap.bottomLeftRadius) || 0,
+      ],
+      cornerStyle: snap.cornerStyle,
+    }
+  }
+  function writeSketchCorners(node, patch) {
+    const props = {}
+    if (patch.radii !== undefined) {
+      let radii = patch.radii
+      if (typeof radii === 'number') radii = [radii, radii, radii, radii]
+      if (!Array.isArray(radii) || !radii.length || radii.length > 4 || !radii.every(function (value) { return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e7 })) {
+        throw new Error('invalid_value: Sketch corners.radii must be a nonnegative number or array of up to four numbers')
+      }
+      const next = [0, 1, 2, 3].map(function (index) { return radii[Math.min(index, radii.length - 1)] })
+      props.topLeftRadius = next[0]
+      props.topRightRadius = next[1]
+      props.bottomRightRadius = next[2]
+      props.bottomLeftRadius = next[3]
+    }
+    if (patch.smoothing !== undefined) {
+      if (typeof patch.smoothing !== 'number' || !Number.isFinite(patch.smoothing) || patch.smoothing < 0 || patch.smoothing > 1) {
+        throw new Error('invalid_value: Sketch corners.smoothing must be a number in [0, 1]')
+      }
+      props.cornerSmoothing = patch.smoothing
+    }
+    if (Object.keys(props).length) host('patch', { id: node.id, props: props })
+  }
+  function makeSketchCorners(node) {
+    return new Proxy({}, {
+      get: function (_target, prop) {
+        const state = makeSketchCornerState(node)
+        if (prop === 'smoothing') return state.smoothing
+        if (prop === 'radii') {
+          const allSame = state.radii.every(function (value) { return value === state.radii[0] })
+          return allSame ? state.radii[0] : state.radii.slice()
+        }
+        if (prop === 'hasRadii') return state.radii.some(function (value) { return value > 0 })
+        if (prop === 'concentric') return false
+        if (prop === 'style') {
+          if (state.cornerStyle === 'angled') return 'Angled'
+          if (state.cornerStyle === 'inside-square') return 'InsideSquare'
+          if (state.cornerStyle === 'inside-arc') return 'InsideArc'
+          if (state.smoothing > 0) return 'Smooth'
+          return state.radii.some(function (value) { return value > 0 }) ? 'Rounded' : 'Auto'
+        }
+        if (prop === 'radiusAt') {
+          return function (index) {
+            if (!Number.isInteger(index) || index < 0) throw new Error('invalid_value: corners.radiusAt requires a nonnegative integer')
+            return state.radii[index % state.radii.length]
+          }
+        }
+        return undefined
+      },
+      set: function (_target, prop, value) {
+        if (prop === 'smoothing') { writeSketchCorners(node, { smoothing: value }); return true }
+        if (prop === 'radii') { writeSketchCorners(node, { radii: value }); return true }
+        if (prop === 'style') {
+          const mapped = String(value)
+          if (mapped === 'Smooth') writeSketchCorners(node, { smoothing: makeSketchCornerState(node).smoothing || 0.6 })
+          else if (mapped === 'Auto' || mapped === 'Rounded') writeSketchCorners(node, { smoothing: 0 })
+          else throw new Error('unsupported_api: Sketch corners.style ' + mapped + ' is not available in this local host')
+          return true
+        }
+        if (prop === 'concentric') {
+          if (value === true) throw new Error('unsupported_api: concentric Sketch corners are not available in this local host')
+          return true
+        }
+        return true
+      },
+    })
+  }
+
   function makeStyleProxy(node) {
     return new Proxy({}, {
       get: function (_t, prop) {
@@ -207,6 +285,7 @@ export const SKETCH_STYLE_SOURCE = `
         }
         if (prop === 'shadows' || prop === 'innerShadows') return makeSketchShadows(node, prop === 'innerShadows')
         if (prop === 'blurs') return makeSketchBlurs(node)
+        if (prop === 'corners') return makeSketchCorners(node)
         if (prop === 'blur') return makeSketchBlurs(node)[0]
         if (prop === 'fontSize' && node.type === 'TEXT') return node.fontSize
         if (prop === 'fontFamily' && node.type === 'TEXT') {

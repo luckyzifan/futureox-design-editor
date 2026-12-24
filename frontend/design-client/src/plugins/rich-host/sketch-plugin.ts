@@ -13,6 +13,7 @@ import { SKETCH_BUFFER_SHIM } from './sketch-buffer'
 import { SKETCH_QUERYSTRING_SHIM } from './sketch-querystring'
 import { SKETCH_BLENDING_SOURCE } from './sketch-style-blending'
 import { SKETCH_STYLE_SOURCE } from './sketch-style-runtime'
+import { SKETCH_2026_SOURCE } from './sketch-2026-runtime'
 import { SKETCH_SWATCH_SOURCE } from './sketch-swatch-runtime'
 import { SKETCH_FIND_SOURCE } from './sketch-find'
 import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
@@ -553,7 +554,7 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
     })
   }
 
-${SKETCH_RECTANGLE_SOURCE}${SKETCH_BLENDING_SOURCE}${SKETCH_STYLE_SOURCE}${SKETCH_COCOA_SELECTORS_SOURCE}${SKETCH_SWATCH_SOURCE}    function unwrapParent(parent) {
+${SKETCH_RECTANGLE_SOURCE}${SKETCH_BLENDING_SOURCE}${SKETCH_STYLE_SOURCE}${SKETCH_2026_SOURCE}${SKETCH_COCOA_SELECTORS_SOURCE}${SKETCH_SWATCH_SOURCE}    function unwrapParent(parent) {
     if (!parent) return figma.currentPage
     if (parent._figmaNode) return parent._figmaNode
     if (parent.id) return figma.getNodeById(parent.id) || figma.currentPage
@@ -579,7 +580,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     if (node.type === 'TEXT') return 'Text'
     if (node.type === 'COMPONENT') return 'SymbolMaster'
     if (node.type === 'INSTANCE') return 'SymbolInstance'
-    if (node.type === 'GROUP' || node.type === 'SECTION') return 'Group'
+    if (node.type === 'GROUP' || node.type === 'SECTION' || node.type === 'COMPONENT_SET') return 'Group'
     if (node.type === 'SLICE') return 'Slice'
     if (node.type === 'RECTANGLE' && node.sketchSourceBitmap === true) return 'Image'
     if (node.type === 'FRAME') {
@@ -672,7 +673,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       _figmaNode: node,
       get id() { return node.id },
       get type() { return sketchTypeOf(node) },
-      get isSection() { return node.type === 'SECTION' },
+      get isSection() { return __sketch2026IsSection(node) },
       get name() { return node.name },
       set name(v) {
         if (node.type === 'INSTANCE' && v === undefined) throw new Error('invalid_value: Sketch symbol instance name must be defined')
@@ -817,6 +818,10 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
           return host('listSketchSourceOverrides', { id: node.id }).map(function (row) {
             return {
               id: row.id, path: row.path, property: row.property,
+              textOverride: row.property === 'stringValue',
+              imageOverride: row.property === 'image',
+              symbolOverride: row.property === 'symbolID',
+              colorOverride: row.property === 'fillColor' || row.property === 'tintColor',
               get editable() { return row.editable },
               set editable(value) {
                 host('writeSketchSourceOverrideEditable', { id: node.id, overrideId: row.id, editable: value })
@@ -833,12 +838,24 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
               property: row.property,
               editable: row.editable,
               isDefault: row.isDefault,
+              textOverride: row.property === 'stringValue',
+              imageOverride: row.property === 'image',
+              symbolOverride: row.property === 'symbolID',
+              colorOverride: row.property === 'colorVariable',
               get value() { return row.value },
               set value(next) {
                 const str = String(next == null ? '' : next)
                 host('writeSketchInstanceOverride', { id: node.id, overrideId: row.id, value: str })
                 row.value = str
                 row.isDefault = false
+              },
+              reset: function () {
+                const fresh = host('sketch2026Host', { action: 'resetOverride', instanceId: node.id, overrideId: row.id })
+                if (fresh && fresh.row) {
+                  row.value = fresh.row.value
+                  row.isDefault = fresh.row.isDefault
+                  row.editable = fresh.row.editable
+                }
               },
               get affectedLayer() {
                 const found = figma.getNodeById(row.affectedLayerId)
@@ -898,6 +915,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         return out
       },
     }
+    __sketch2026InstallLayer(layer, node)
     selectionLayerNodes.set(layer, node)
     return layer
   }
@@ -1742,7 +1760,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   function makeDocument() {
-    return {
+    return __sketch2026InstallDocument({
       _figmaNode: figma.root,
       get id() { return figma.root.id || 'local-document' },
       get type() { return 'Document' },
@@ -1797,7 +1815,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       get sharedTextStyles() { __touchApi(); return makeSketchSharedStyles(host('readSketchSharedStyles', {}).textStyles) },
       get swatches() { __touchApi(); return makeSketchSwatches() },
       set swatches(value) { __touchApi(); throw new Error('unsupported_api: Sketch document.swatches array assignment is not supported in this local host') },
-    }
+    })
   }
 
   // Command context.document represents Sketch's legacy MSDocument where pages()
@@ -1933,6 +1951,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     if (opts && opts.parent != null) result.parent = opts.parent
     return result
   }
+  Group.VariantSet = function VariantSet(opts) { __touchApi(); return __sketch2026VariantSetConstructor(opts) }
 
   function ShapePath(opts) { __touchApi(); const st = opts && opts.shapeType ? String(opts.shapeType) : 'Rectangle'
     let n
@@ -2036,6 +2055,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     GradientType: { Linear: 'Linear', Radial: 'Radial', Angular: 'Angular' },
     PatternFillType: { Fill: 'Fill', Fit: 'Fit', Stretch: 'Stretch', Tile: 'Tile' },
     BlendingMode: SKETCH_BLENDING_MODE_ENUM,
+    CornerStyle: Object.freeze({ Auto: 'Auto', Rounded: 'Rounded', Smooth: 'Smooth', Angled: 'Angled', InsideSquare: 'InsideSquare', InsideArc: 'InsideArc' }),
   }
 
   const ScaleOrigin = {
@@ -2277,6 +2297,7 @@ ${SKETCH_FIND_SOURCE}
     SymbolMaster: SymbolMaster,
     SymbolInstance: SymbolInstance,
     Style: Style,
+    Library: Library,
     Swatch: makeSketchSwatchConstructor(),
     ScaleOrigin: ScaleOrigin,
     find: findLayers,
@@ -2326,7 +2347,7 @@ ${SKETCH_FIND_SOURCE}
     DataSupplier: DataSupplier,
     find: findLayers,
     export: exportLayers,
-    getLibraries: function () { return [] },
+    getLibraries: function (document) { return Library.getLibraries(document) },
     getStringFromUser: UI.getStringFromUser,
     version: { sketch: '101.0', api: '1.0.0' },
   })

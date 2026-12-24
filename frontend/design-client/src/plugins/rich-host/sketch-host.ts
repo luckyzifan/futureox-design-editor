@@ -17,6 +17,7 @@ import {
   resolveSketchBundleFilePath, SKETCH_BUNDLE_FILE_READ_MAX_BYTES,
 } from './sketch-bundle-files'
 import type { SketchProcessRequest, SketchProcessRunner } from './sketch-process'
+import { handleSketch2026HostOp } from './sketch-2026-host'
 
 type HostSupportOptions = {
   editor: Editor
@@ -265,6 +266,15 @@ export function createSketchHostSupport(options: HostSupportOptions) {
         const result = options.runSketchCommand(request)
         return { handled: true, value: result }
       }
+      const compat2026 = handleSketch2026HostOp(op, body, {
+        sketchCompatibility: options.sketchCompatibility,
+        document: options.stagedDocument,
+        pageId: () => options.editor.state.page,
+        requireDesignWrite: options.sessionBridge.requireDesignWrite,
+        flushQueued: options.sessionBridge.flushQueued,
+        execute: options.sessionBridge.execute,
+      })
+      if (compat2026.handled) return { handled: true, value: compat2026.value }
       return { handled: false }
     },
   }

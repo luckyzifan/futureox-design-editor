@@ -88,6 +88,7 @@ import { handleFigmaTextHostOp } from './figma-text-host'
 import { figmaPluginExportSettingsExtension, parseFigmaExportSettings, toFigmaExportSettings, type ParsedFigmaExportRow } from './figma-export-settings'
 import { resolvePageInsert } from './figma-page-order'
 import { sketchSourceOverrideExtension } from './sketch-source-override-plugin'
+import { sketch2026Extension } from './sketch-2026-host'
 import { handleSketchOverrideHostOp, sketchInstanceOverrideExtension } from './sketch-instance-overrides'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { handleSketchStyleValueHostOp } from './sketch-style-value'
@@ -183,7 +184,6 @@ const IRREVERSIBLE_REPLAY_OPS = new Set([
   'sketchSessionVariableSet', 'sketchSessionVariableDelete',
   'timerSchedule', 'export', 'loadFont',
 ])
-
 export type PluginSession = ReturnType<typeof createPluginSession>
 
 export function createPluginSession(editor: Editor, options: PluginSessionOptions) {
@@ -213,7 +213,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
     ...figmaPluginCompatExtensions,
-    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension, sketchSymbolCreateExtension, sketchSharedStyleExtension, sketchNativeGeometryExtension] : []),
+    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension, sketchSymbolCreateExtension, sketchSharedStyleExtension, sketchNativeGeometryExtension, sketch2026Extension] : []),
   ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,

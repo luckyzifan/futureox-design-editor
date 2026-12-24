@@ -82,6 +82,23 @@ test('plugin.run reaches the editor only for a write grant and does not log the 
   assert.equal((await write.send('execute', { method: 'shell.execute', documentId: editor.documentId, session: editor.session })).error.code, 'METHOD_NOT_FOUND')
 })
 
+test('sketch.run reaches the editor only for a write grant and never logs the source', async t => {
+  const read = fixture(t)
+  await read.auth()
+  const params = { code: "new (require('sketch').ShapePath)({ name: 'SECRET_SKETCH' })" }
+  assert.equal((await read.send('execute', { method: 'sketch.run', documentId: editor.documentId, session: editor.session, expectedRevision: 7, params })).error.code, 'PERMISSION_DENIED')
+  const write = fixture(t, { scope: 'write' })
+  await write.auth()
+  const result = await write.send('execute', { method: 'sketch.run', documentId: editor.documentId, session: editor.session, expectedRevision: 7, params })
+  assert.equal(result.result.ok, true)
+  assert.equal(write.calls.at(-1).request.method, 'sketch.run')
+  assert.equal(JSON.stringify(write.journal).includes('SECRET_SKETCH'), false)
+  const extra = await write.send('execute', { method: 'sketch.run', documentId: editor.documentId, session: editor.session, expectedRevision: 7, params: { ...params, fileKey: 'x' } })
+  assert.equal(extra.error.code, 'INVALID_PARAMS')
+  const missing = await write.send('execute', { method: 'sketch.run', documentId: editor.documentId, session: editor.session, params })
+  assert.equal(missing.error.code, 'REVISION_REQUIRED')
+})
+
 test('in-memory write grant requires explicit revision and preserves caller fences', async t => {
   const f = fixture(t, { scope: 'write' }); await f.auth()
   const { expectedRevision, ...missing } = request('node.create')

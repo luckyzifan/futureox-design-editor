@@ -246,9 +246,11 @@ export function useSketchWorkspaceActions({
         editor.notify(en ? 'Local MCP Server is already running.' : '本机 MCP 服务器已在运行。')
         return
       }
-      return desktop.automation!.enable({ scope: 'read' }).then(res => {
+      return desktop.automation!.enable({ scope: 'write' }).then(res => {
+        const url = res.sketchMcp?.url ?? res.figmaMcp?.url
         editor.notify(res.enabled
-          ? (en ? 'Local MCP Server started (read-only).' : '已启动本机 MCP 服务器（只读）。')
+          ? (url ? (en ? `Local MCP Server started: ${url}` : `已启动本机 MCP 服务器：${url}`)
+            : (en ? 'Local MCP Server started.' : '已启动本机 MCP 服务器。'))
           : (en ? 'Could not start MCP Server.' : '未能启动本机 MCP 服务器。'))
       })
     }).catch(err => editor.notify(String(err)))

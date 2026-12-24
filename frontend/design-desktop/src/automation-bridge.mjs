@@ -7,6 +7,7 @@ import { WorkspaceAutomationHost, isWorkspaceAutomationMethod, permitsAutomation
 import { createCodeConnectHost, isCodeConnectAutomationMethod } from './code-connect-host.mjs'
 import { createHostErrorFormatter } from './atomic-json-store.mjs'
 import { attachFigmaMcp, codexMcpToml } from './figma-mcp-host.mjs'
+import { attachSketchMcp } from './sketch-mcp-host.mjs'
 import { desktopText } from './native-locale.mjs'
 import { probeUnixDomainSocket } from './unix-domain-socket.mjs'
 import { hasHostPathOrOsError } from './security.mjs'
@@ -378,6 +379,19 @@ export class LocalAutomationBridge {
           send({ id, result })
           return
         }
+        if (request.method === 'sketch.run') {
+          if (state.scope !== 'write') throw fail('PERMISSION_DENIED', 'This connection only permits reading')
+          if (request.documentId !== state.editor.documentId || request.session !== state.editor.session) throw fail('STALE_SESSION', 'Every request must target the explicitly selected document and session')
+          if (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision < 0) throw fail('REVISION_REQUIRED', 'Writes require the observed expectedRevision')
+          const params = request.params
+          if (!ownKeys(params, ['code']) || typeof params.code !== 'string' || !params.code.trim() || params.code.length > 50000)
+            throw fail('INVALID_PARAMS', 'sketch.run requires bounded Sketch Plugin API code')
+          const result = await dispatch(id, 'execute', request, frameBytes)
+          this.audit(state, { method: 'sketch.run', scope: state.scope, requestId: id, status: result?.ok === false ? 'error' : 'ok', ...(result?.ok === false ? { code: result.error?.code || 'API_ERROR' } : {}), ...(Number.isSafeInteger(result?.revision) ? { revision: result.revision } : {}), durationMs: Date.now() - started })
+          audited = true
+          send({ id, result })
+          return
+        }
         const editorMethodList = state.editor.methods
         if (!state.editorMethods || state.editorMethodsSource !== editorMethodList || state.editorMethodsLength !== editorMethodList.length) {
           const map = new Map()
@@ -440,7 +454,7 @@ export class LocalAutomationBridge {
 }
 
 /** Only trusted main-frame IPC can bind the live editor or answer a host request. */
-export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dialog, messageBox: providedMessageBox, clipboard, audit, storage, workspace, codeConnect, codeConnectHost: providedCodeConnectHost, figmaMcp, openPermissions, clientConfig, getLocale, locale }) {
+export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dialog, messageBox: providedMessageBox, clipboard, audit, storage, workspace, codeConnect, codeConnectHost: providedCodeConnectHost, figmaMcp, sketchMcp, openPermissions, clientConfig, getLocale, locale }) {
   const showMessage = typeof providedMessageBox === 'function' ? providedMessageBox : createHostMessageBox({ dialog })
   const resolveLocale = getLocale ?? locale ?? (() => 'zh-CN')
   const text = () => desktopText[resolveLocale?.()] ?? desktopText['zh-CN']
@@ -516,6 +530,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
   })
   const bridge = new LocalAutomationBridge({ dispatch: dispatchRenderer, workspaceHost, codeConnectHost, onChange: changed, onAudit: enqueueAudit })
   const figma = typeof figmaMcp === 'function' ? attachFigmaMcp(bridge, figmaMcp) : null
+  const sketch = typeof sketchMcp === 'function' ? attachSketchMcp(bridge, sketchMcp) : null
   let editIdentity = '', editRevision = 0
   ipcMain.handle('design-desktop:automation-register', (event, value) => {
     assertSender(event, getWindow())
@@ -572,7 +587,8 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
       if (confirmation.response !== 1) return
       if (rootAtPrompt && workspace.getRoot() !== rootAtPrompt) throw fail('WRONG_ROOT', 'The workspace changed during confirmation; review and enable again')
       const config = await bridge.enable(scope, editor, grants)
-      const shown = figma ? await figma.afterEnable(config) : config
+      const withFigma = figma ? await figma.afterEnable(config) : config
+      const shown = sketch ? await sketch.afterEnable(withFigma) : withFigma
       const copy = await showMessage(window, {
         type: 'info', title: t.automationEnabledTitle, message: t.automationEnabledMessage(scope),
         detail: t.automationEnabledDetail(JSON.stringify(shown, null, 2)),
@@ -635,7 +651,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
     },
     disable: async value => { if (value !== undefined) throw fail('INVALID_REQUEST', 'Unexpected disable arguments'); await bridge.close(); return getStatus() },
     'copy-connection': value => {
-      if (value !== undefined && !(['stdio', 'codex', 'figma-stdio', 'figma-http', 'claude-code', 'kimi-cli-1', 'kimi-code', 'dsh'].includes(value) && clientConfig)) throw fail('INVALID_REQUEST', 'Unexpected connection arguments')
+      if (value !== undefined && !(['stdio', 'codex', 'figma-stdio', 'figma-http', 'sketch-stdio', 'sketch-http', 'claude-code', 'kimi-cli-1', 'kimi-code', 'dsh'].includes(value) && clientConfig)) throw fail('INVALID_REQUEST', 'Unexpected connection arguments')
       const connection = bridge.connection()
       if (!connection) return { copied: false }
       const config = value === undefined ? connection : clientConfig(connection, value)

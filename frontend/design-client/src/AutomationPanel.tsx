@@ -173,12 +173,17 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
             <div className="automation-copy-bar">
               <button type="button" disabled={!status?.enabled} onClick={()=>void task(async signal=>{const r=await bridge.copyConnection();if(!signal.aborted)setResult(r.copied?text.copied:text.notCopied)})}>{text.copyConnection}</button>
               {status?.figmaMcp?.url && <button type="button" disabled={!status.enabled} onClick={()=>void task(async signal=>{const r=await bridge.copyConnection('figma-http');if(!signal.aborted)setResult(r.copied?text.copied:text.notCopied)})}>{text.copyFigmaHttp}</button>}
+              {status?.sketchMcp?.url && <button type="button" disabled={!status.enabled} onClick={()=>void task(async signal=>{const r=await bridge.copyConnection('sketch-http');if(!signal.aborted)setResult(r.copied?text.copied:text.notCopied)})}>{text.copySketchHttp}</button>}
               <button type="button" disabled={!status?.enabled} onClick={()=>void task(async signal=>{const r=await bridge.copyConnection('figma-stdio');if(!signal.aborted)setResult(r.copied?text.copied:text.notCopied)})}>{text.copyFigmaStdio}</button>
+              <button type="button" disabled={!status?.enabled} onClick={()=>void task(async signal=>{const r=await bridge.copyConnection('sketch-stdio');if(!signal.aborted)setResult(r.copied?text.copied:text.notCopied)})}>{text.copySketchStdio}</button>
+              <button type="button" disabled={!status?.enabled} onClick={()=>void task(async signal=>{const r=await bridge.copyConnection('sketch-stdio');if(!signal.aborted)setResult(r.copied?text.copied:text.notCopied)})}>{text.copySketchStdio}</button>
               <button type="button" disabled={!status?.enabled} onClick={()=>void task(async signal=>{const r=await bridge.copyConnection('codex');if(!signal.aborted)setResult(r.copied?text.copied:text.notCopied)})}>{text.copyCodex}</button>
               <button type="button" disabled={!status?.enabled} onClick={()=>void task(async signal=>{const r=await bridge.copyConnection('stdio');if(!signal.aborted)setResult(r.copied?text.copied:text.notCopied)})}>{text.copyStdio}</button>
             </div>
             {status?.figmaMcp?.url && <p className="dialog-status-note">{text.figmaMcpUrl}{status.figmaMcp.url}{text.figmaMcpUrlRest}</p>}
             {status?.figmaMcp?.available === false && <p className="dialog-status-note">{text.figmaMcpUnavailable}{status.figmaMcp.reason}</p>}
+            {status?.sketchMcp?.url && <p className="dialog-status-note">{text.sketchMcpUrl}{status.sketchMcp.url}{text.sketchMcpUrlRest}</p>}
+            {status?.sketchMcp?.available === false && <p className="dialog-status-note">{text.sketchMcpUnavailable}{status.sketchMcp.reason}</p>}
           </> : <p className="dialog-status-note">{text.webOnly}</p>}
         </fieldset>
 

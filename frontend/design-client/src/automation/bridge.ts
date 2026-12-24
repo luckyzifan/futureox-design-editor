@@ -43,6 +43,7 @@ export interface AutomationBridgeStatus {
   enabled: boolean; scope?: 'read' | 'write'; sessionId?: string; documentId?: string; session?: number
   editor?: { documentId: string; session: number; name: string }
   figmaMcp?: { url?: string; transport?: 'http'; available?: boolean; reason?: string }
+  sketchMcp?: { url?: string; transport?: 'http'; available?: boolean; reason?: string }
   connectedClients: number; pendingRequests: number; journal: AutomationJournalEntry[]; auditError?: string
 }
 export interface AutomationConfig {
@@ -61,7 +62,7 @@ export interface DesktopAutomationTransport {
   status(): Promise<AutomationBridgeStatus>
   enable(value: { scope: 'read' | 'write'; workspaceScope?: 'read' | 'write'; settingsScope?: 'read' | 'write' }): Promise<AutomationBridgeStatus>
   disable(): Promise<AutomationBridgeStatus>
-  copyConnection(format?: 'stdio' | 'codex' | 'figma-stdio' | 'figma-http'): Promise<{ copied: boolean }>
+  copyConnection(format?: 'stdio' | 'codex' | 'figma-stdio' | 'figma-http' | 'sketch-stdio' | 'sketch-http'): Promise<{ copied: boolean }>
   onStatus(callback: (value: AutomationBridgeStatus) => void): () => void
   recordEdit(value: EditorEditEvent): Promise<{ accepted: boolean }>
   register(value: { documentId: string; session: number; name: string; methods: AutomationMethod[] } | null): Promise<unknown>
@@ -85,7 +86,15 @@ export interface BridgeDependencies {
 }
 const bridgeError = (code: string, message: string) => Object.assign(new Error(message), { code })
 const PLUGIN_RUN_KEYS = new Set(['code', 'description', 'fileKey'])
+const SKETCH_RUN_KEYS = new Set(['code'])
 /** Same bounds as the desktop bridge. plugin.run is not a design_* catalog method. */
+function sketchRunArguments(params: unknown): { code: string } | null {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return null
+  const value = params as Record<string, unknown>
+  if (Object.keys(value).some(key => !SKETCH_RUN_KEYS.has(key))) return null
+  if (typeof value.code !== 'string' || !value.code.trim() || value.code.length > 50_000) return null
+  return { code: value.code }
+}
 function pluginRunArguments(params: unknown): { code: string; description: string; fileKey: string } | null {
   if (!params || typeof params !== 'object' || Array.isArray(params)) return null
   const value = params as Record<string, unknown>
@@ -213,6 +222,21 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
         // structured error envelope.
         const outcome = await runAsync(() => import('../plugins/use-figma').then(module =>
           module.runUseFigmaCode(editor, { ...request, params, signal: controller.signal })))
+        check()
+        await respond(payload.requestId, outcome)
+        return
+      }
+      if (request.method === 'sketch.run') {
+        if (payload.scope !== 'write') throw bridgeError('PERMISSION_DENIED', 'This session only permits reading')
+        if (request.documentId !== documentId || request.session !== session) throw bridgeError('STALE_SESSION', 'Requests must target the selected document and session')
+        if (!Number.isSafeInteger(request.expectedRevision) || (request.expectedRevision as number) < 0) throw bridgeError('REVISION_REQUIRED', 'Writes require the observed expectedRevision')
+        if (request.expectedRevision !== revision) throw bridgeError('STALE_REVISION', 'The document changed. Read it again before run_code.')
+        if (editor.interactionActive) throw bridgeError('INTERACTION_ACTIVE', 'Finish or cancel the current editor gesture before automation edits')
+        if (hasPendingEdits(editor)) throw bridgeError('PENDING_EDITS', 'Finish the current text or property input before automation edits; the input has been preserved')
+        if (editor.state.busy) throw bridgeError('BUSY', 'The editor has an operation in progress')
+        if (!sketchRunArguments(request.params)) throw bridgeError('INVALID_PARAMS', 'sketch.run requires bounded Sketch Plugin API code')
+        const outcome = await runAsync(() => import('../plugins/use-sketch').then(module =>
+          module.runSketchCode(editor, { ...request, params: request.params, signal: controller.signal })))
         check()
         await respond(payload.requestId, outcome)
         return

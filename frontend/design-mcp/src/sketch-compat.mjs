@@ -5,11 +5,12 @@ import { canReadSymbolOverrides, readSymbolOverrides, symbolOverrides } from './
 import { canReadSketchLayerTree, canReadSketchLibraries, readSketchLayerTree, readSketchLibraries, sketchLayerTreeTool, sketchLibrariesTool } from './sketch-layer-tree.mjs'
 import { callSketchCommentTool, isSketchCommentTool, sketchCommentTools } from './sketch-comments.mjs'
 
-const limits = Object.freeze({ pages: 64, nodes: 10000, frames: 512, outputBytes: 96 * 1024 })
+const limits = Object.freeze({ pages: 64, nodes: 10000, frames: 512, sections: 512, outputBytes: 96 * 1024 })
 const format = 'futureox.sketch-local.v1'
 const guides = Object.freeze({
-  mcp: 'This is the partial local Sketch compatibility catalog in Futureox, not a Sketch application or HTTP service. It uses the existing authorized desktop bridge; read-only grants expose only read tools, while write-authorized grants may also offer bounded local comment, scale, component and stack writes. Call get_document_info to inspect the granted document, get_layer_tree_summary for a bounded layer hierarchy, and get_libraries for embedded local libraries. If offered, get_design_assets reads narrowly scoped local asset identifiers using the same document, session and revision. If offered, get_symbol_overrides reads direct text overrides for one attached local component instance. If offered, get_comments reads local review threads and save_comment, edit_comment and delete_comment manage them with explicit revision guards. Sketch symbols and stacks map to bounded Futureox component and layout operations only when listed by this grant. Native Sketch app screenshots, arbitrary code execution (run_code), remote Workspace comments and asset preset export are not supported. If get_screenshot is in this grant’s catalog, it returns a bounded Futureox CPU preview of one named-by-ID layer, not app pixels. This optional tool requires a runtime with zlib.crc32 (Node 22.2+ on Node 22); guides and document reads do not. For Futureox-native tools use the default catalog instead.',
-  use: 'Resolve the target in the returned page and frame lists by its local ID, not by name. Frames have local model dimensions and positions. The overview does not inspect selections or resolve Section membership. Use get_layer_tree_summary with an optional pageID or layerID and maxDepth to inspect structure before editing; truncated lines are not empty layers. For a rendered local layer call get_screenshot with the exact document and layer IDs if granted; a large layer may be uniformly scaled down to fit 1024 pixels per side. Writes appear only when the desktop grant allows them and require current documentId, session and expectedRevision guards. Local comments are automation-authored and never published remotely. For a rich native inspection switch to the default Futureox Design catalog.',
+  mcp: 'This is the partial local Sketch compatibility catalog in Futureox. It uses the existing authorized desktop bridge over stdio or the loopback Streamable HTTP endpoint (default http://localhost:31126/mcp); read-only grants expose only read tools, while write-authorized grants may also offer bounded local comment, scale, component, layout and isolated plugin run_code writes. Call get_document_info to inspect the granted document including Sections, Variant Sets and their Frames, get_layer_tree_summary for a bounded layer hierarchy, and get_libraries for embedded local libraries. If offered, get_design_assets reads narrowly scoped local asset identifiers using optional document, session and revision guards. If offered, get_symbol_overrides reads bounded local component overrides for one attached component instance, including nested text, image, shared style and color variable overrides. If offered, get_comments reads local review threads and save_comment, edit_comment and delete_comment manage them with explicit revision guards. Sketch symbols and stacks map to bounded Futureox component and layout operations only when listed by this grant. run_code executes bounded Sketch Plugin API JavaScript in the existing isolated QuickJS plugin host only for write-authorized grants; there is no host script, filesystem, process, or network expansion. Native Sketch app screenshots, remote Workspace comments and asset preset export are not supported. If get_screenshot is in this grant’s catalog, it returns a bounded Futureox CPU preview of one named-by-ID layer, not app pixels. This optional tool requires a runtime with zlib.crc32 (Node 22.2+ on Node 22); guides and document reads do not. For Futureox-native tools use the default catalog instead.',
+  use: 'Resolve the target in the returned page Sections, Variant Sets and Frame lists by its local ID, not by name. Frames inside Sections report their page-space positions and sectionID; Sections also report type and parentSectionID when nested. Use get_layer_tree_summary with an optional pageID or layerID and maxDepth to inspect structure before editing; truncated lines are not empty layers. For a rendered local layer call get_screenshot with the exact document and layer IDs if granted; a large layer may be uniformly scaled down to fit 1024 pixels per side. Writes appear only when the desktop grant allows them and require current documentId, session and expectedRevision guards. run_code accepts only bounded Sketch Plugin API code and targets the granted document revision. Local comments are automation-authored and never published remotely. For a rich native inspection switch to the default Futureox Design catalog.',
+  styling: 'Use shared local document styles and variables through get_design_assets (text-style and layer-style, including effect styles), get_layer_tree_summary and the granted Sketch/Futureox write operations. Shared style and color changes stay local to the authorized document; there is no remote library or cloud publishing.',
 })
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 const overviewOperation = 'design_document_get'
@@ -22,13 +23,19 @@ const passThroughOutput = tool => ({
   ...tool,
   description: `Sketch-local partial write bridge to the granted Futureox ${tool.name} operation. ${tool.description}`,
 })
+const guideTopics = ['mcp', 'use', 'styling']
 const guide = {
   name: 'get_guide', description: 'Read original local Futureox help for this partial Sketch compatibility catalog.',
-  inputSchema: { type: 'object', additionalProperties: false, required: ['topic'], properties: { topic: { type: 'string', enum: ['mcp', 'use'] } } },
+  inputSchema: { type: 'object', additionalProperties: false, required: ['topic'], properties: { topic: { type: 'string', enum: guideTopics } } },
   annotations: readOnly,
 }
+const runCodeTool = {
+  name: 'run_code', description: 'Run bounded Sketch Plugin API JavaScript in the existing isolated local QuickJS plugin host for one write-authorized document revision. No host filesystem, process, or network capability is added.',
+  inputSchema: { type: 'object', additionalProperties: false, required: ['code'], properties: { code: { type: 'string', minLength: 1, maxLength: 50000 } } },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+}
 const info = {
-  name: 'get_document_info', description: 'Read the authorized Futureox document overview and immediate page Frames/Graphics. This is a partial local Sketch-compatible view.',
+  name: 'get_document_info', description: 'Read the authorized Futureox document overview including page Sections, Variant Sets and Frames/Graphics (including Frames inside Sections). This is a partial local Sketch-compatible view.',
   inputSchema: { type: 'object', additionalProperties: false, properties: { targetDocumentID: { type: 'string', minLength: 1, maxLength: 512 } } },
   annotations: readOnly,
 }
@@ -36,12 +43,12 @@ const error = (method, code, message) => ({ ok: false, method, error: { code, me
 const validCounter = value => Number.isSafeInteger(value) && value >= 0
 const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 512
 const validName = value => typeof value === 'string'
-const unavailableFor = (assetKinds, names) => [
+const unavailableFor = (assetKinds, names, scope = 'read') => [
   ...(canReadSketchLayerTree(names) ? [] : ['get_layer_tree_summary']),
   ...(assetKinds.length ? [] : ['get_design_assets']),
   ...(canReadSketchLibraries(names) ? [] : ['get_libraries']),
   ...(names.has('design_review_list') ? [] : ['get_comments']),
-  'run_code',
+  ...(scope === 'write' ? [] : ['run_code']),
 ]
 const assetKindsFor = names => names.has(overviewOperation) ? sketchAssetKinds(names) : []
 
@@ -55,9 +62,21 @@ function documentOverview(reply, target, assetKinds, names) {
       !Array.isArray(doc.pages) || !isRecord(doc.nodes) || !validCounter(doc.nodeCount)) {
     return error(info.name, 'invalid_document_snapshot', 'The native overview did not match the granted document and editor session.')
   }
-  const tooLarge = () => error(info.name, 'document_limit', 'The local overview exceeds the page, node, frame or size limit; no partial overview was returned.')
+  const tooLarge = () => error(info.name, 'document_limit', 'The local overview exceeds the page, node, section, frame or size limit; no partial overview was returned.')
   if (doc.pages.length > limits.pages || doc.nodeCount > limits.nodes) return tooLarge()
+  const metadata = doc.designSystem?.sketchContainers?.nodeMetadata
+  const hasBinding = (node, key) => typeof node?.bindings?.[key] === 'string' ||
+    typeof metadata?.[node.id]?.bindings?.[key] === 'string'
+  const multiplyTransform = (parent, local) => [
+    parent[0] * local[0] + parent[2] * local[1],
+    parent[1] * local[0] + parent[3] * local[1],
+    parent[0] * local[2] + parent[2] * local[3],
+    parent[1] * local[2] + parent[3] * local[3],
+    parent[0] * local[4] + parent[2] * local[5] + parent[4],
+    parent[1] * local[4] + parent[3] * local[5] + parent[5],
+  ]
   let frameCount = 0
+  let sectionCount = 0
   const all = new Set()
   const pages = []
   for (const page of doc.pages) {
@@ -66,38 +85,55 @@ function documentOverview(reply, target, assetKinds, names) {
     }
     if (page.children.length > limits.nodes) return tooLarge()
     let layerCount = 0
-    const todo = [...page.children].map(id => ({ id, root: true }))
+    const todo = page.children.map(id => ({ id, parentKind: 'page', parentTransform: [1, 0, 0, 1, 0, 0], parentSectionID: null, root: true })).reverse()
     const frames = []
+    const sections = []
     while (todo.length) {
-      const { id, root } = todo.pop()
-      if (!validId(id) || all.has(id) || !Object.hasOwn(doc.nodes, id) ||
-          !isRecord(doc.nodes[id]) || doc.nodes[id].id !== id || !Array.isArray(doc.nodes[id].children)) {
+      const { id, parentKind, parentTransform, parentSectionID, root } = todo.pop()
+      const node = Object.hasOwn(doc.nodes, id) ? doc.nodes[id] : undefined
+      if (!validId(id) || all.has(id) || !isRecord(node) || node.id !== id || !Array.isArray(node.children)) {
         return error(info.name, 'invalid_document_snapshot', 'The native snapshot has an incomplete or inconsistent layer tree.')
       }
       all.add(id)
       if (all.size > limits.nodes) return tooLarge()
       layerCount++
-      const node = doc.nodes[id]
-      if (root && node.kind === 'frame') {
+      const transform = node.transform
+      const validGeometry = () => validName(node.name) && Array.isArray(transform) && transform.length === 6 &&
+        transform.every(Number.isFinite) && Number.isFinite(node.width) && Number.isFinite(node.height)
+      const variantSet = node.componentSet === true || (node.kind === 'section' && hasBinding(node, 'sketchInactiveVariantSpecs'))
+      const isSectionLike = node.kind === 'section' || variantSet
+      const nodeTransform = Array.isArray(transform) && transform.length === 6 && transform.every(Number.isFinite)
+        ? multiplyTransform(parentTransform, transform) : parentTransform
+      if (isSectionLike) {
+        if (++sectionCount > limits.sections) return tooLarge()
+        if (!validGeometry()) return error(info.name, 'invalid_document_snapshot', 'The native snapshot has invalid section geometry.')
+        sections.push({ id, name: node.name, type: variantSet ? 'VariantSet' : 'Section',
+          x: nodeTransform[4], y: nodeTransform[5], width: node.width, height: node.height,
+          ...(parentSectionID ? { parentSectionID } : {}) })
+      }
+      const isFrameLike = node.kind === 'frame' && !variantSet && (parentKind === 'page' || parentKind === 'section')
+      if (isFrameLike) {
         if (++frameCount > limits.frames) return tooLarge()
-        const transform = node.transform
-        if (!validName(node.name) || !Array.isArray(transform) || transform.length !== 6 ||
-            !transform.every(Number.isFinite) || !Number.isFinite(node.width) || !Number.isFinite(node.height)) {
-          return error(info.name, 'invalid_document_snapshot', 'The native snapshot has invalid frame geometry.')
-        }
+        if (!validGeometry()) return error(info.name, 'invalid_document_snapshot', 'The native snapshot has invalid frame geometry.')
         frames.push({ id, name: node.name, type: node.graphic ? 'Graphic' : 'Frame',
-          x: transform[4], y: transform[5], width: node.width, height: node.height })
+          x: nodeTransform[4], y: nodeTransform[5], width: node.width, height: node.height,
+          ...(parentSectionID ? { sectionID: parentSectionID } : {}) })
       }
       if (todo.length + node.children.length > limits.nodes) return tooLarge()
-      for (const childId of node.children) todo.push({ id: childId, root: false })
+      const childTransform = nodeTransform
+      const childKind = isSectionLike ? 'section' : node.kind === 'frame' ? 'frame' : (node.kind || 'layer')
+      const childSectionID = isSectionLike ? id : parentSectionID
+      for (let i = node.children.length - 1; i >= 0; i--) {
+        todo.push({ id: node.children[i], parentKind: childKind, parentTransform: childTransform, parentSectionID: childSectionID, root: false })
+      }
     }
-    pages.push({ id: page.id, name: page.name, layerCount, frames: frames.reverse() })
+    pages.push({ id: page.id, name: page.name, layerCount, frames, sections })
   }
   if (all.size !== doc.nodeCount) {
     return error(info.name, 'invalid_document_snapshot', 'The native snapshot does not contain the complete page layer trees.')
   }
   const result = { format, compatibility: 'partial-local', documentID: doc.id, fileName: doc.name, fileNameSource: 'authored-document-name', pages,
-    frameScope: 'immediate-page-frames-and-graphics', assetKinds, unsupported: unavailableFor(assetKinds, names) }
+    frameScope: 'page-sections-variants-and-frames', assetKinds, unsupported: unavailableFor(assetKinds, names, 'read') }
   if (Buffer.byteLength(JSON.stringify(result)) > limits.outputBytes) return tooLarge()
   return { ok: true, method: info.name, documentId: reply.documentId, session: reply.session, revision: reply.revision, result }
 }
@@ -136,6 +172,7 @@ export class SketchCompatibilityBackend {
       } } }] : []),
       ...(canReadSymbolOverrides(names) ? [symbolOverrides] : []),
       ...(await canReadSketchLayerPreview(native) ? [sketchLayerPreviewTool] : []),
+      ...(operation.scope === 'write' ? [runCodeTool] : []),
       ...passThroughTools(native).map(passThroughOutput)]
   }
 
@@ -143,7 +180,7 @@ export class SketchCompatibilityBackend {
     const known = name === guide.name || name === info.name || name === sketchAssets.name ||
       name === sketchLayerPreviewTool.name || name === symbolOverrides.name ||
       name === sketchLayerTreeTool.name || name === sketchLibrariesTool.name ||
-      isSketchCommentTool(name) || isPassThroughName(name)
+      name === runCodeTool.name || isSketchCommentTool(name) || isPassThroughName(name)
     if (!known) return error(name, 'unsupported_method', 'This Sketch tool is not implemented in the local compatibility catalog.')
     const operation = await this.authorizedOperation(context)
     const native = operation.listTools()
@@ -157,11 +194,51 @@ export class SketchCompatibilityBackend {
     if (name === symbolOverrides.name) return readSymbolOverrides(operation, canReadSymbolOverrides(names), args, context, this.terminalSignal)
     if (name === guide.name) {
       if (!isRecord(args) || Object.keys(args).some(key => key !== 'topic') || typeof args.topic !== 'string' || !args.topic) {
-        return error(name, 'invalid_params', 'Specify a single topic: mcp or use.')
+        return error(name, 'invalid_params', 'Specify a single topic: mcp, use or styling.')
       }
-      if (!Object.hasOwn(guides, args.topic)) return error(name, 'unsupported_topic', 'The local compatibility catalog only provides mcp and use guides.')
+      if (!Object.hasOwn(guides, args.topic)) return error(name, 'unsupported_topic', 'The local compatibility catalog only provides mcp, use and styling guides.')
       return { ok: true, method: name, result: { format, topic: args.topic, compatibility: 'partial-local', assetKinds,
-        unsupported: unavailableFor(assetKinds, names), modelText: guides[args.topic] } }
+        unsupported: unavailableFor(assetKinds, names, operation.scope) , modelText: guides[args.topic] } }
+    }
+    if (name === runCodeTool.name) {
+      if (operation.scope !== 'write') {
+        return error(name, 'unsupported_method', 'run_code requires a write-authorized desktop grant.')
+      }
+      if (!isRecord(args) || Object.keys(args).some(key => key !== 'code') ||
+          typeof args.code !== 'string' || !args.code.trim() || args.code.length > 50000) {
+        return error(name, 'invalid_params', 'Supply bounded Sketch Plugin API code of at most 50000 characters.')
+      }
+      if (typeof operation.execute !== 'function') {
+        return error(name, 'unsupported_method', 'The local bridge does not offer isolated plugin execution.')
+      }
+      const target = operation.target
+      const read = await operation.callTool(overviewOperation, {}, context)
+      context?.signal?.throwIfAborted()
+      this.terminalSignal?.throwIfAborted()
+      if (read?.ok !== true || read.documentId !== target.documentId || read.session !== target.session || !validCounter(read.revision)) {
+        return error(name, 'run_code_unavailable', 'The current document revision could not be read for run_code.')
+      }
+      const reply = await operation.execute({
+        method: 'sketch.run', params: { code: args.code }, documentId: target.documentId, session: target.session,
+        expectedRevision: read.revision,
+      }, context)
+      context?.signal?.throwIfAborted()
+      this.terminalSignal?.throwIfAborted()
+      if (reply?.ok !== true) {
+        const code = typeof reply?.error?.code === 'string' && /^[a-z0-9_.-]{1,80}$/i.test(reply.error.code)
+          ? reply.error.code : 'run_code_failed'
+        const message = typeof reply?.error?.message === 'string' && reply.error.message.trim()
+          ? reply.error.message.slice(0, 500) : 'The isolated Sketch plugin run did not complete.'
+        return error(name, code, message)
+      }
+      if (reply.documentId !== target.documentId || reply.session !== target.session || !validCounter(reply.revision)) {
+        return error(name, 'invalid_tool_response', 'The plugin run result did not match the authorized document and session.')
+      }
+      const result = isRecord(reply.result) ? reply.result : { modelText: typeof reply.result === 'string' ? reply.result.slice(0, 500) : '' }
+      if (Buffer.byteLength(JSON.stringify(result)) > limits.outputBytes) {
+        return error(name, 'run_code_limit', 'The plugin run result exceeds the local response budget; inspect the document for committed changes.')
+      }
+      return { ok: true, method: name, documentId: target.documentId, session: target.session, revision: reply.revision, result }
     }
     if (isPassThroughName(name)) {
       if (!passThroughTools(native).some(tool => tool.name === name)) {
