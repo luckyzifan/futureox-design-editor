@@ -351,6 +351,26 @@ export function invertSelectionMask(mask: Uint8Array): Uint8Array {
   return out
 }
 
+export type SelectionCombineMode = 'replace' | 'add' | 'subtract'
+
+/** Combine a fresh marquee/wand selection with the existing mask:
+ * Shift adds, Option/Alt subtracts, and an unmodified drag replaces it. */
+export function combineSelectionMasks(
+  base: Uint8Array | null,
+  next: Uint8Array,
+  mode: SelectionCombineMode,
+): Uint8Array {
+  if (mode === 'replace' || !base) return next
+  if (base.length !== next.length) throw new RangeError('Selection mask length mismatch')
+  const out = new Uint8Array(base.length)
+  if (mode === 'add') {
+    for (let i = 0; i < base.length; i++) out[i] = base[i] || next[i] ? 1 : 0
+  } else {
+    for (let i = 0; i < base.length; i++) out[i] = base[i] && !next[i] ? 1 : 0
+  }
+  return out
+}
+
 export function selectionMaskBounds(
   mask: Uint8Array,
   width: number,

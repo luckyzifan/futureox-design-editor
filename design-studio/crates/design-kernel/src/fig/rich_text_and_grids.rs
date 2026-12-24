@@ -643,22 +643,18 @@ pub(super) fn apply_line_lists(
             );
         }
         let mut items = Vec::with_capacity(apply_count);
+        let mut start_offset: Option<i64> = None;
+        let mut conflicting_offset = false;
         for (index, line) in lines.iter().take(apply_count).enumerate() {
             let kind = line_list_kind(str_of(line, "lineType").unwrap_or("PLAIN"), notes);
             if kind == FigListKind::Ordered
-                && line
-                    .get("listStartOffset")
-                    .and_then(Value::as_i64)
-                    .is_some_and(|offset| offset != 0)
+                && let Some(offset) = line.get("listStartOffset").and_then(Value::as_i64)
+                && offset != 0
             {
-                let offset = line
-                    .get("listStartOffset")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0);
-                push_note(
-                    notes,
-                    &format!("listStartOffset={offset} is not applied; ordered items start at 1"),
-                );
+                if start_offset.is_some_and(|current| current != offset) {
+                    conflicting_offset = true;
+                }
+                start_offset.get_or_insert(offset);
             }
             if kind == FigListKind::Ordered
                 && bool_of(line, "isFirstLineOfList") == Some(true)
@@ -688,7 +684,27 @@ pub(super) fn apply_line_lists(
         {
             style.list = listed[0].0.into();
             style.list_level = (listed[0].1 > 0).then_some(listed[0].1);
+            if style.list == "ordered" {
+                if let Some(offset) = start_offset {
+                    if !conflicting_offset && (1..=999_999).contains(&offset) {
+                        style.list_start = Some(offset as u32);
+                    } else {
+                        push_note(
+                            notes,
+                            &format!(
+                                "listStartOffset={offset} is not applied; ordered items start at 1"
+                            ),
+                        );
+                    }
+                }
+            }
             return;
+        }
+        if let Some(offset) = start_offset {
+            push_note(
+                notes,
+                &format!("listStartOffset={offset} is not applied; ordered items start at 1"),
+            );
         }
         style.list.clear();
         style.list_level = None;
@@ -736,6 +752,12 @@ pub(super) fn apply_line_lists(
         Some("ORDERED") => {
             style.list = "ordered".into();
             style.list_level = (level > 0).then_some(level);
+            if let Some(number) = data.get("lineNumber").and_then(Value::as_i64)
+                && (1..=999_999).contains(&number)
+                && number != 1
+            {
+                style.list_start = Some(number as u32);
+            }
         }
         Some("UNORDERED") => {
             style.list = "bullet".into();
@@ -754,6 +776,7 @@ pub(super) fn apply_line_lists(
     if let Some(number) = data.get("lineNumber").and_then(Value::as_i64)
         && number != 0
         && number != 1
+        && (style.list != "ordered" || !(1..=999_999).contains(&number))
     {
         push_note(
             notes,

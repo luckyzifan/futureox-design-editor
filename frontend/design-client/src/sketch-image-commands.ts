@@ -11,13 +11,12 @@ import {
   dataUriByteLength,
   decodeEmbeddedRasterRgba,
   downsampleRgba,
-  encodePngBytes,
-  encodePngDataUri,
   isOpaqueRgba,
   trimRgbaTransparency,
 } from './png-rgba'
 import { bytesToBase64 } from './shared/encoding'
 import { kernelTranscodeExportPngWithQuality } from './kernel/picking'
+import { managedRasterReducible, managedRasterTrimmable, encodePngBytesWithColorMetadata, encodePngDataUriWithColorMetadata } from './png-color-metadata'
 import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
 
 export const sketchImageCommandIds = [
@@ -78,15 +77,15 @@ export function canTrimImageTransparency(editor: Editor): boolean {
   const ids = mutableSelectedImageIds(editor)
   if (!ids.length || ids.length !== editor.topSelection().length) return false
   const doc = editor.state.doc
-  // Exact RGBA trimming re-encodes as untagged PNG: do not strip managed
-  // wide-gamut profiles, and only offer formats the exact decoder supports.
-  if (doc.colorManagement) return false
   return ids.every(id => {
     const n = doc.nodes[id]
     const fill = primaryImageFill(n)
     const uri = embeddedRasterUri(doc, fill?.image)
-    return !!uri && /^data:image\/(png|jpeg|webp|gif);base64,/.test(uri) && !n.network &&
-      !fill?.transform && (!fill?.tile || fill.tile.mode === 'none')
+    if (!uri || !/^data:image\/(png|jpeg|webp|gif);base64,/.test(uri) || n.network ||
+      fill?.transform || (fill?.tile && fill.tile.mode !== 'none')) return false
+    // Managed documents re-encode the exact 8-bit samples with source PNG
+    // color chunks copied verbatim; profile-bearing JPEG/WebP fail closed.
+    return !doc.colorManagement || managedRasterTrimmable(uri)
   })
 }
 
@@ -250,7 +249,7 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
       sawOptimal = true
       continue
     }
-    const nextUri = encodePngDataUri(trimmed.width, trimmed.height, trimmed.rgba)
+    const nextUri = encodePngDataUriWithColorMetadata(sourceUri, trimmed.width, trimmed.height, trimmed.rgba)
     const rect = mappedTrimRect(layer, fill, decoded.width, decoded.height, trimmed.x, trimmed.y, trimmed.width, trimmed.height)
     plans.push({ id, fillIndex, nextUri, rect })
   }
@@ -405,7 +404,7 @@ function strokeGeometry(
 }
 
 function encodeReducedImageUri(sourceUri: string, width: number, height: number, rgba: Uint8Array): string {
-  const pngBytes = encodePngBytes(width, height, rgba)
+  const pngBytes = encodePngBytesWithColorMetadata(sourceUri, width, height, rgba)
   // Preserve JPEG for opaque JPEG sources instead of inflating a photograph
   // into an untagged, unfiltered 32-bit RGBA PNG. Fall back to exact PNG only
   // when transparency or an unavailable encoder requires it.
@@ -616,9 +615,6 @@ export async function analyzeImageSizeReduction(
   let totalAfterBytes = 0
 
   for (const [rawUri, usage] of usageByUri.entries()) {
-    // The exact RGBA codec cannot carry a source ICC/cICP profile; never strip
-    // managed wide-gamut/HDR color by re-encoding an untagged PNG.
-    if (doc.colorManagement) continue
     if (!usage.orphan && usage.nodeIds.size === 0) continue
     if (scopedIds) {
       if (usage.orphan) continue
@@ -630,6 +626,7 @@ export async function analyzeImageSizeReduction(
     }
     const resolvedUri = embeddedRasterUri(doc, rawUri)
     if (!resolvedUri) continue
+    if (!usage.orphan && doc.colorManagement && !managedRasterReducible(resolvedUri)) continue
     const beforeBytes = dataUriByteLength(resolvedUri)
     const decoded = await decodeEmbeddedRasterRgba(resolvedUri)
     if (!decoded) continue

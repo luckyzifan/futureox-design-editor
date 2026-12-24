@@ -9,7 +9,7 @@ import {
   detachSketchData,
   sketchDataTargets,
   listSketchDatasets,
-  mountLocalDataFile,
+  mountLocalDataFiles,
   mountLocalImageFiles,
   populateSketchData,
   refreshSketchData,
@@ -42,6 +42,7 @@ export function SketchDataDialog({
   const dataFileInput = useRef<HTMLInputElement>(null)
   const imageFilesInput = useRef<HTMLInputElement>(null)
   const imageDirInput = useRef<HTMLInputElement>(null)
+  const dataDirInput = useRef<HTMLInputElement>(null)
   useLayoutEffect(() => {
     firstControl.current = dialog.current?.querySelector<HTMLElement>('[role="combobox"]') ?? null
   }, [])
@@ -68,22 +69,23 @@ export function SketchDataDialog({
 
   const boundCount = useMemo(() => sketchDataTargets(editor).length, [editor, s.doc, s.page, s.selection])
 
-  const handleMountDataFile = async (files: File[]) => {
+  const handleMountDataFiles = async (files: File[], folder = false) => {
     if (!files.length) return
     const session = editor.sessionGeneration
     try {
-      let lastId = datasetId
-      for (const file of Array.from(files)) {
-        const mounted = await mountLocalDataFile(file)
-        if (editor.sessionGeneration !== session) return
+      const mountedList = await mountLocalDataFiles(files)
+      if (editor.sessionGeneration !== session) return
+      for (const mounted of mountedList) {
         registerSketchDataset(editor, mounted)
         registerGlobalSketchDataset(mounted)
-        lastId = mounted.id
       }
-      setDatasetId(lastId)
+      const last = mountedList[mountedList.length - 1]
+      if (last) setDatasetId(last.id)
       setField('')
       setError('')
-      setStatus(tx('已挂载本地数据集', 'Mounted local dataset'))
+      setStatus(folder
+        ? tx(`已挂载 ${mountedList.length} 个本地数据集`, `Mounted ${mountedList.length} local dataset(s)`)
+        : tx('已挂载本地数据集', 'Mounted local dataset'))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
@@ -110,6 +112,10 @@ export function SketchDataDialog({
 
   const handlePopulate = () => {
     if (!activeDataset) return
+    if (!s.selection.length) {
+      setError(tx('请先选择需要填充的图层', 'Select layers to populate first'))
+      return
+    }
     try {
       const res = populateSketchData(editor, {
         datasetId: activeDataset.id,
@@ -173,21 +179,29 @@ export function SketchDataDialog({
           <div className="dialog-row" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <HostFileInput
               ref={dataFileInput}
-              accept=".json,.txt,application/json,text/plain"
+              accept=".json,.txt,image/png,image/jpeg,image/webp,image/gif,image/tiff"
               multiple
               hidden
-              onFiles={files => { void handleMountDataFile(files) }}
+              onFiles={files => { void handleMountDataFiles(files) }}
+            />
+            <HostFileInput
+              ref={dataDirInput}
+              accept=".json,.txt,image/png,image/jpeg,image/webp,image/gif,image/tiff"
+              multiple
+              directory
+              hidden
+              onFiles={files => { void handleMountDataFiles(files, true) }}
             />
             <HostFileInput
               ref={imageFilesInput}
-              accept="image/png,image/jpeg,image/webp"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/tiff"
               multiple
               hidden
               onFiles={files => { void handleMountImages(files, tx('本地图片组', 'Local Images')) }}
             />
             <HostFileInput
               ref={imageDirInput}
-              accept="image/png,image/jpeg,image/webp"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/tiff"
               multiple
               directory
               hidden
@@ -195,6 +209,9 @@ export function SketchDataDialog({
             />
             <button type="button" className="dialog-btn" onClick={() => dataFileInput.current?.click()}>
               {tx('挂载 JSON / TXT…', 'Mount JSON / TXT…')}
+            </button>
+            <button type="button" className="dialog-btn" onClick={() => dataDirInput.current?.click()}>
+              {tx('挂载数据目录…', 'Mount Data Folder…')}
             </button>
             <button type="button" className="dialog-btn" onClick={() => imageFilesInput.current?.click()}>
               {tx('挂载本地图片…', 'Mount Images…')}

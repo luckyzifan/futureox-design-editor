@@ -26,6 +26,7 @@ import { MAX_FIG_IMAGE_URI_BYTES, validateFigImageBytes } from './import-fig-ima
 import { isLocalVideoData } from './local-video-fill'
 import { defaultMeshGradient, validMeshGradient, type MeshGradient } from './mesh-gradient'
 import { localizedRuntimeError } from './runtime-error-i18n'
+import { TEXT_LIST_NUMBER_STYLES, validListAffix, validListBullet, validListStart, type TextListNumberStyle } from './list-options'
 export { defaultMeshGradient, validMeshGradient, type MeshGradient, type MeshPoint } from './mesh-gradient'
 export const MAX_GRADIENT_STOPS = resourceLimits().maxGradientStops
 export type Point = { x: number; y: number }
@@ -830,6 +831,15 @@ export type TextStyle = {
   listLevel?: number
   /** FIG-authored list spacing, kept separately from plain paragraph spacing. */
   listSpacing?: number
+  /** Ordered list starting number (1..999999). Absent means 1. */
+  listStart?: number
+  /** Optional text around each bullet or number marker. */
+  listPrefix?: string
+  listSuffix?: string
+  /** Custom bullet glyph; absent uses the level-specific bullet. */
+  listBullet?: string
+  /** Ordered marker style; absent cycles decimal/alpha/roman by level. */
+  listNumberStyle?: TextListNumberStyle
   fontId: string
   fallbacks: string[]
   weight: number
@@ -1824,6 +1834,12 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         (style.hangingList !== undefined && typeof style.hangingList !== 'boolean') ||
         !validTextList(style.list, style.listLevel) ||
         (style.listSpacing !== undefined && !finite(style.listSpacing, 0, 10000)) ||
+        (style.listStart !== undefined && (style.list !== 'ordered' || !validListStart(style.listStart))) ||
+        (style.listNumberStyle !== undefined && (style.list !== 'ordered' ||
+          !(TEXT_LIST_NUMBER_STYLES as readonly string[]).includes(style.listNumberStyle))) ||
+        (style.listBullet !== undefined && (style.list !== 'bullet' || !validListBullet(style.listBullet))) ||
+        (style.listPrefix !== undefined && ((style.list !== 'bullet' && style.list !== 'ordered') || !validListAffix(style.listPrefix))) ||
+        (style.listSuffix !== undefined && ((style.list !== 'bullet' && style.list !== 'ordered') || !validListAffix(style.listSuffix))) ||
         !Array.isArray(style.fallbacks) ||
         style.fallbacks.length > 16 ||
         (style.variations !== undefined && !validRangeAxes(style.variations)) ||

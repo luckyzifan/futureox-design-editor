@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   clearSelectionRgba,
   closeBitmapEdit,
+  combineSelectionMasks,
   commitEditedBitmapToLayer,
   createRectSelectionMask,
   cropRgbaToSelection,
@@ -14,7 +15,9 @@ import {
   selectionMaskBounds,
   type PixelBuffer,
   type PixelRect,
+  type SelectionCombineMode,
 } from './bitmap-pixel-edit'
+import { trimRgbaTransparency } from './png-rgba'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { ColorSwatchPicker } from './ColorInput'
@@ -57,9 +60,13 @@ export function BitmapEditOverlay({
   const [fillPickerCloseSignal, setFillPickerCloseSignal] = useState(0)
   const fillPickerOpenRef = useRef(false)
   const [mask, setMask] = useState<Uint8Array | null>(null)
+  const maskRef = useRef<Uint8Array | null>(null)
   const [dragRect, setDragRect] = useState<PixelRect | null>(null)
   const dragRectRef = useRef<PixelRect | null>(null)
   const dragStart = useRef<{ x: number; y: number } | null>(null)
+  const dragMode = useRef<SelectionCombineMode>('replace')
+  const dragBaseMask = useRef<Uint8Array | null>(null)
+  const confirmRef = useRef<() => void>(() => {})
   const stageCanvas = useRef<HTMLCanvasElement>(null)
   const overlayCanvas = useRef<HTMLCanvasElement>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
@@ -70,13 +77,17 @@ export function BitmapEditOverlay({
     closeBitmapEdit()
     onClose?.()
   }
+  const setSelectionMask = (next: Uint8Array | null) => {
+    maskRef.current = next
+    setMask(next)
+  }
 
   useEffect(() => {
     if (initialBuffer) {
       setBuffer({ width: initialBuffer.width, height: initialBuffer.height, data: new Uint8ClampedArray(initialBuffer.data) })
       setOriginalSize({ width: initialBuffer.width, height: initialBuffer.height })
       setCropAccum(null)
-      setMask(null)
+      setSelectionMask(null)
       setDirty(false)
       setError('')
       return
@@ -89,7 +100,7 @@ export function BitmapEditOverlay({
         setBuffer(decoded)
         setOriginalSize({ width: decoded.width, height: decoded.height })
         setCropAccum(null)
-        setMask(null)
+        setSelectionMask(null)
         setDirty(false)
       },
       err => {
@@ -149,7 +160,7 @@ export function BitmapEditOverlay({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
       const target = event.target as Element | null
       const colorPopoverOpen = fillPickerOpenRef.current || !!document.querySelector('.property-color-popover')
       if (colorPopoverOpen) {
@@ -164,7 +175,7 @@ export function BitmapEditOverlay({
       if (field) return
       event.preventDefault()
       event.stopPropagation()
-      dismiss()
+      confirmRef.current()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
@@ -179,6 +190,9 @@ export function BitmapEditOverlay({
     return { x, y }
   }
 
+  const selectionModeFor = (event: React.PointerEvent<HTMLCanvasElement>): SelectionCombineMode =>
+    event.altKey ? 'subtract' : event.shiftKey ? 'add' : 'replace'
+
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
     if (event.button !== 0 || !buffer) return
     event.preventDefault()
@@ -187,8 +201,12 @@ export function BitmapEditOverlay({
     if (!pt) return
     event.currentTarget.setPointerCapture?.(event.pointerId)
     dragStart.current = pt
+    const mode = selectionModeFor(event)
+    dragMode.current = mode
+    dragBaseMask.current = maskRef.current
     if (tool === 'magic-wand') {
-      setMask(magicWandSelect(buffer.data, buffer.width, buffer.height, pt.x, pt.y, tolerance, contiguous))
+      const wandMask = magicWandSelect(buffer.data, buffer.width, buffer.height, pt.x, pt.y, tolerance, contiguous)
+      setSelectionMask(combineSelectionMasks(maskRef.current, wandMask, mode))
       dragRectRef.current = null
       setDragRect(null)
     } else {
@@ -215,7 +233,16 @@ export function BitmapEditOverlay({
       const dist = Math.hypot(pt.x - dragStart.current.x, pt.y - dragStart.current.y)
       const dynamicTolerance = Math.max(0, Math.min(255, Math.round(dist * 2)))
       setTolerance(dynamicTolerance)
-      setMask(magicWandSelect(buffer.data, buffer.width, buffer.height, dragStart.current.x, dragStart.current.y, dynamicTolerance, contiguous))
+      const fresh = magicWandSelect(
+        buffer.data,
+        buffer.width,
+        buffer.height,
+        dragStart.current.x,
+        dragStart.current.y,
+        dynamicTolerance,
+        contiguous,
+      )
+      setSelectionMask(combineSelectionMasks(dragBaseMask.current, fresh, dragMode.current))
     }
   }
 
@@ -233,18 +260,20 @@ export function BitmapEditOverlay({
           }
         : dragRectRef.current
       if (finalRect) {
-        setMask(createRectSelectionMask(buffer.width, buffer.height, finalRect))
+        const fresh = createRectSelectionMask(buffer.width, buffer.height, finalRect)
+        setSelectionMask(combineSelectionMasks(dragBaseMask.current, fresh, dragMode.current))
       }
       dragRectRef.current = null
       setDragRect(null)
     }
     dragStart.current = null
+    dragBaseMask.current = null
   }
 
   const handleInvert = () => {
     if (!buffer) return
-    const base = mask ?? new Uint8Array(buffer.width * buffer.height)
-    setMask(invertSelectionMask(base))
+    const base = maskRef.current ?? new Uint8Array(buffer.width * buffer.height)
+    setSelectionMask(invertSelectionMask(base))
   }
 
   const handleFill = () => {
@@ -274,21 +303,44 @@ export function BitmapEditOverlay({
       height: cropped.bounds.height,
     })
     setBuffer({ width: cropped.width, height: cropped.height, data: cropped.data })
-    setMask(null)
+    setSelectionMask(null)
     setDirty(true)
   }
 
   const handleDone = () => {
-    if (buffer && dirty) {
-      const pngUrl = encodeRgbaToPngDataUrl(buffer.data, buffer.width, buffer.height)
-      const cropPayload =
+    if (buffer) {
+      let finalBuffer: PixelBuffer = buffer
+      let cropPayload =
         cropAccum && originalSize
           ? { sourceWidth: originalSize.width, sourceHeight: originalSize.height, rect: cropAccum }
           : undefined
-      commitEditedBitmapToLayer(editor, { nodeId: node.id, paintId }, pngUrl, cropPayload)
+      let changed = dirty
+      const pixels = new Uint8Array(buffer.data.buffer, buffer.data.byteOffset, buffer.data.byteLength)
+      const trimmed = trimRgbaTransparency(buffer.width, buffer.height, pixels)
+      if (trimmed.status === 'trimmed') {
+        finalBuffer = { width: trimmed.width, height: trimmed.height, data: new Uint8ClampedArray(trimmed.rgba) }
+        const originX = cropAccum?.x ?? 0
+        const originY = cropAccum?.y ?? 0
+        cropPayload = {
+          sourceWidth: originalSize?.width ?? buffer.width,
+          sourceHeight: originalSize?.height ?? buffer.height,
+          rect: {
+            x: originX + trimmed.x,
+            y: originY + trimmed.y,
+            width: trimmed.width,
+            height: trimmed.height,
+          },
+        }
+        changed = true
+      }
+      if (changed) {
+        const pngUrl = encodeRgbaToPngDataUrl(finalBuffer.data, finalBuffer.width, finalBuffer.height)
+        commitEditedBitmapToLayer(editor, { nodeId: node.id, paintId }, pngUrl, cropPayload)
+      }
     }
     dismiss()
   }
+  confirmRef.current = handleDone
 
   return (
     <div
@@ -302,6 +354,14 @@ export function BitmapEditOverlay({
       onKeyDown={event => {
         const target = event.target as Element | null
         const field = target?.closest?.('input,select,textarea')
+        if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+          if (!target?.closest?.('button,input,select,textarea,a,[role="button"]')) {
+            event.preventDefault()
+            event.stopPropagation()
+            confirmRef.current()
+            return
+          }
+        }
         modalKeyDown(event, () => {
           if (fillPickerOpenRef.current || document.querySelector('.property-color-popover')) {
             if (!target?.closest?.('.property-color-popover')) {
@@ -310,7 +370,7 @@ export function BitmapEditOverlay({
             }
             return
           }
-          if (!field) dismiss()
+          if (!field) confirmRef.current()
         })
       }}
       onPointerDown={e => e.stopPropagation()}

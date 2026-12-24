@@ -3,6 +3,67 @@
 use crate::math::Point;
 use crate::path::Path;
 
+pub(super) fn format_ordered_marker_style(level: usize, ordinal: usize, style: &str) -> String {
+    match style {
+        "decimal" => format!("{ordinal}."),
+        "alpha-lower" => format!("{}.", to_alpha_lower(ordinal)),
+        "alpha-upper" => format!("{}.", to_alpha_lower(ordinal).to_ascii_uppercase()),
+        "roman-lower" => format!("{}.", to_roman_lower(ordinal)),
+        "roman-upper" => format!("{}.", to_roman_lower(ordinal).to_ascii_uppercase()),
+        _ => format_ordered_marker(level, ordinal),
+    }
+}
+
+/// Compute one list marker while preserving the kernel's restart rules,
+/// optional ordered start number, marker style, custom bullet and affixes.
+pub(super) fn list_marker(
+    kind: &str,
+    level: usize,
+    style: &super::TextStyle,
+    soft_continuation: bool,
+    ordinals: &mut [usize; 5],
+    list_started: &mut bool,
+) -> Option<String> {
+    if !matches!(kind, "bullet" | "ordered") {
+        *ordinals = [0; 5];
+        *list_started = false;
+        return None;
+    }
+    for deeper in ordinals.iter_mut().skip(level + 1) {
+        *deeper = 0;
+    }
+    if soft_continuation {
+        return Some(String::new());
+    }
+    if kind == "bullet" {
+        *ordinals = [0; 5];
+        *list_started = false;
+        let core = if style.list_bullet.is_empty() {
+            super::LIST_BULLETS[level % super::LIST_BULLETS.len()].to_string()
+        } else {
+            style.list_bullet.clone()
+        };
+        return Some(format!(
+            "{}{}{}",
+            style.list_prefix, core, style.list_suffix
+        ));
+    }
+    if ordinals[level] == 0 {
+        ordinals[level] = if *list_started {
+            0
+        } else {
+            style.list_start.unwrap_or(1).saturating_sub(1) as usize
+        };
+        *list_started = true;
+    }
+    ordinals[level] += 1;
+    let marker = format_ordered_marker_style(level, ordinals[level], &style.list_number_style);
+    Some(format!(
+        "{}{}{}",
+        style.list_prefix, marker, style.list_suffix
+    ))
+}
+
 pub(super) fn format_ordered_marker(level: usize, ordinal: usize) -> String {
     match level % 3 {
         1 => format!("{}.", to_alpha_lower(ordinal)),

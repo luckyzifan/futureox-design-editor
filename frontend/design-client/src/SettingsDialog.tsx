@@ -33,7 +33,7 @@ import { requestSettingsSection, subscribeSettingsSection, type SettingsSection 
 import {
   isSketchDatasetEnabled,
   listSketchDatasets,
-  mountLocalDataFile,
+  mountLocalDataFiles,
   mountLocalImageFiles,
   registerGlobalSketchDataset,
   removeGlobalSketchDataset,
@@ -97,6 +97,7 @@ const SKETCH_SETTINGS_COPY = {
     imageFolder: 'Image Folder',
     addedFolder: (name: string) => `Added image folder "${name}".`,
     addTextJson: 'Add TXT / JSON…',
+    addDataFolder: 'Add Data Folder…',
     addImages: 'Add Images…',
     addFolder: 'Add Image Folder…',
     enable: 'Enable',
@@ -136,6 +137,7 @@ const SKETCH_SETTINGS_COPY = {
     imageFolder: '本地图片目录',
     addedFolder: (name: string) => `已添加图片目录「${name}」。`,
     addTextJson: '添加 TXT / JSON…',
+    addDataFolder: '添加数据目录…',
     addImages: '添加图片…',
     addFolder: '添加图片目录…',
     enable: '启用',
@@ -230,6 +232,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const nudgePersistence = useSyncExternalStore(nudgePreference.subscribe, nudgePreference.getPersistenceSnapshot)
   useSyncExternalStore(subscribeSketchDataRegistry, sketchDataRegistrySnapshot, sketchDataRegistrySnapshot)
   const dataFileInput = useRef<HTMLInputElement>(null)
+  const dataFolderInput = useRef<HTMLInputElement>(null)
   const dataImagesInput = useRef<HTMLInputElement>(null)
   const dataDirInput = useRef<HTMLInputElement>(null)
   const [dataStatus, setDataStatus] = useState('')
@@ -752,7 +755,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                 <HostFileInput
                   ref={dataFileInput}
                   data-testid="sketch-data-settings-file-input"
-                  accept=".json,.txt,application/json,text/plain"
+                  accept=".json,.txt,image/png,image/jpeg,image/webp,image/gif,image/tiff"
                   multiple
                   hidden
                   onFiles={async files => {
@@ -761,8 +764,30 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                     setDataStatus('')
                     try {
                       let savedAll = true
-                      for (const file of files) {
-                        const dataset = await mountLocalDataFile(file)
+                      for (const dataset of await mountLocalDataFiles(files)) {
+                        const res = registerGlobalSketchDataset(dataset)
+                        if (!res.saved) savedAll = false
+                      }
+                      setDataStatus(savedAll ? sketchCopy.addedGlobalData : sketchCopy.addedSessionData)
+                    } catch (err) {
+                      setDataError(err instanceof Error ? err.message : String(err))
+                    }
+                  }}
+                />
+                <HostFileInput
+                  ref={dataFolderInput}
+                  data-testid="sketch-data-settings-folder-input"
+                  accept=".json,.txt,image/png,image/jpeg,image/webp,image/gif,image/tiff"
+                  multiple
+                  directory
+                  hidden
+                  onFiles={async files => {
+                    if (!files.length) return
+                    setDataError('')
+                    setDataStatus('')
+                    try {
+                      let savedAll = true
+                      for (const dataset of await mountLocalDataFiles(files)) {
                         const res = registerGlobalSketchDataset(dataset)
                         if (!res.saved) savedAll = false
                       }
@@ -775,7 +800,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                 <HostFileInput
                   ref={dataImagesInput}
                   data-testid="sketch-data-settings-images-input"
-                  accept="image/png,image/jpeg,image/webp"
+                  accept="image/png,image/jpeg,image/webp,image/gif,image/tiff"
                   multiple
                   hidden
                   onFiles={async files => {
@@ -794,7 +819,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                 <HostFileInput
                   ref={dataDirInput}
                   data-testid="sketch-data-settings-dir-input"
-                  accept="image/png,image/jpeg,image/webp"
+                  accept="image/png,image/jpeg,image/webp,image/gif,image/tiff"
                   multiple
                   directory
                   hidden
@@ -815,6 +840,9 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                 />
                 <button type="button" className="primary" data-testid="sketch-data-add-text" onClick={() => dataFileInput.current?.click()}>
                   {sketchCopy.addTextJson}
+                </button>
+                <button type="button" data-testid="sketch-data-add-data-folder" onClick={() => dataFolderInput.current?.click()}>
+                  {sketchCopy.addDataFolder}
                 </button>
                 <button type="button" data-testid="sketch-data-add-images" onClick={() => dataImagesInput.current?.click()}>
                   {sketchCopy.addImages}

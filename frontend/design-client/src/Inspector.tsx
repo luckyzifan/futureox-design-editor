@@ -193,6 +193,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const [presetFrameId, setPresetFrameId] = useState<string | null>(null)
   const [blurToOpen, setBlurToOpen] = useState<string | null>(null)
   const [spatialOpen, setSpatialOpen] = useState<SpatialKind | null>(null)
+  const [profileSwitch, setProfileSwitch] = useState<{
+    from: PickerSpace
+    to: PickerSpace
+    error?: string
+  } | null>(null)
   const s = useEditorPanelSlice(editor, panel => ({
     doc: panel.doc,
     selection: panel.selection,
@@ -231,10 +236,27 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     setBlurToOpen(null)
     setSpatialOpen(null)
     setGlassToOpen(null)
+    setProfileSwitch(null)
   }, [selectionKey, editor.sessionGeneration])
   useEffect(() => {
     if (spatialOpen && !n?.spatial?.[spatialOpen]) setSpatialOpen(null)
   }, [spatialOpen, n?.spatial])
+  const applyProfileSwitch = (mode: 'assign' | 'convert') => {
+    const pending = profileSwitch
+    if (!pending) return
+    const outcome = editor.change(mode === 'convert' ? '转换文档色彩配置文件' : '指定文档色彩配置文件', doc => {
+      const current = (doc.colorManagement || defaultColorSettings()).documentSpace
+      if ((current === 'srgb' || current === 'display-p3') && (pending.to === 'srgb' || pending.to === 'display-p3')) {
+        rewriteDocumentColorsForSpace(doc, current, pending.to, mode)
+      }
+      if (!doc.colorManagement && doc.rasterProfile === 'analytic') doc.rasterProfile = 'figma'
+      doc.colorManagement = { ...(doc.colorManagement || defaultColorSettings()), documentSpace: pending.to }
+      if (pending.to !== 'display-p3') delete doc.colorManagement.compositingSpace
+      doc.schemaVersion = Math.max(doc.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
+    })
+    if (outcome.status === 'rejected') setProfileSwitch({ ...pending, error: outcome.message })
+    else setProfileSwitch(null)
+  }
   const blendMenuLabel = tr('混合模式')
   const previewingMenuBlend = useRef(false)
   const clearBlendPreview = () => {
@@ -338,15 +360,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               disabled={s.busy || editor.interactionActive}
               onClick={() => {
                 const current = (s.doc.colorManagement || defaultColorSettings()).documentSpace
-                const next = current === 'display-p3' ? 'srgb' : 'display-p3'
-                editor.change('切换文档色彩配置文件', doc => {
-                  if ((current === 'srgb' || current === 'display-p3') && (next === 'srgb' || next === 'display-p3'))
-                    rewriteDocumentColorsForSpace(doc, current as PickerSpace, next, 'convert')
-                  if (!doc.colorManagement && doc.rasterProfile === 'analytic') doc.rasterProfile = 'figma'
-                  doc.colorManagement = { ...(doc.colorManagement || defaultColorSettings()), documentSpace: next }
-                  if (next !== 'display-p3') delete doc.colorManagement.compositingSpace
-                  doc.schemaVersion = Math.max(doc.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
-                })
+                const from: PickerSpace = current === 'display-p3' ? 'display-p3' : 'srgb'
+                const next: PickerSpace = from === 'display-p3' ? 'srgb' : 'display-p3'
+                setProfileSwitch({ from, to: next })
               }}>⇄</button>
           </div>
         </section>}
@@ -534,6 +550,52 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           </section>
         )}
         </div>
+        {profileSwitch && (
+          <div
+            className="modal-backdrop"
+            role="presentation"
+            onPointerDown={event => {
+              if (event.target === event.currentTarget) setProfileSwitch(null)
+            }}
+          >
+            <div
+              className="modal-card"
+              role="dialog"
+              aria-modal="true"
+              aria-label={tr('更改文档色彩空间')}
+              data-testid="sketch-color-profile-switch-dialog"
+              tabIndex={-1}
+              onKeyDown={event => {
+                if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setProfileSwitch(null)
+                }
+              }}
+            >
+              <h3>{tr('更改文档色彩空间')}</h3>
+              <p>{tr('指定保留颜色数值，外观可能改变。转换会把未标记的 Hex 换算到新的色彩空间，以尽量保持外观。')}</p>
+              <p>{colorSpaceName(profileSwitch.from)} → {colorSpaceName(profileSwitch.to)}</p>
+              {profileSwitch.error && <p role="alert">{profileSwitch.error}</p>}
+              <div className="modal-actions">
+                <button type="button" onClick={() => setProfileSwitch(null)}>{tr('取消')}</button>
+                <button
+                  type="button"
+                  data-testid="sketch-color-profile-convert"
+                  disabled={profileSwitch.from !== 'srgb' && profileSwitch.from !== 'display-p3' ||
+                    profileSwitch.to !== 'srgb' && profileSwitch.to !== 'display-p3'}
+                  onClick={() => applyProfileSwitch('convert')}
+                >{tr('转换')}</button>
+                <button
+                  type="button"
+                  className="primary"
+                  data-testid="sketch-color-profile-assign"
+                  onClick={() => applyProfileSwitch('assign')}
+                >{tr('指定')}</button>
+              </div>
+            </div>
+          </div>
+        )}
       </aside>
     )
   }
