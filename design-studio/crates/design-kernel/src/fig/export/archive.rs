@@ -87,6 +87,9 @@ pub(super) fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<V
     if !files.retention.effect_flags.is_empty() {
         meta["futureox_effect_flags"] = json!(files.retention.effect_flags);
     }
+    if let Some(variable_collections) = files.retention.variable_collections {
+        meta["futureox_variable_collections"] = variable_collections;
+    }
     if !files.retention.network_handles.is_empty() {
         let handles: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u8>> =
             files

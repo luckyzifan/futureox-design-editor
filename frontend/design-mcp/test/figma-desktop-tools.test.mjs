@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { FIGMA_EXTENSION_TOOLS, FigmaFacade, spokenNodeId } from '../src/figma-facade.mjs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { createCodeConnectHost } from '../../design-desktop/src/code-connect-host.mjs'
+import { FIGMA_EXTENSION_TOOLS, FigmaFacade, fileKeyForDocument, spokenNodeId } from '../src/figma-facade.mjs'
 import {
   FIGMA_DESKTOP_TOOL_NAMES, FIGMA_DESKTOP_TOOL_SPECS, FIGMA_DESKTOP_WRITE_TOOLS, isFigmaCloudNodeId,
 } from '../src/figma-desktop-tools.mjs'
@@ -452,4 +456,131 @@ test('multi-framework results retain their previous 100-entry output bound and r
   assert.equal(read.mappings.length,100);assert.equal(read.truncated,true);assert.equal(read.totalMappingCount,103)
   const suggest=ok(await api.callTool('get_code_connect_suggestions',{nodeId:'comp'},{})).result
   assert.equal(suggest.suggestions.length,100);assert.equal(suggest.truncated,true);assert.equal(suggest.totalSuggestionCount,103)
+})
+
+test('Code Connect desktop tools share a persisted host store across facade lifetimes and invalidate stale references', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'futureox-mcp-code-connect-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const storePath = path.join(dir, 'code-connect-v1.json')
+  const nodes = {
+    'comp-1': component('comp-1', 'Button'),
+    'comp-2': component('comp-2', 'Card'),
+    'comp-3': component('comp-3', 'Deleted'),
+    'comp-1-copy': component('comp-1-copy', 'Button copy'),
+    'inst-1': instance('inst-1', 'comp-1'),
+    'plain-1': { id: 'plain-1', name: 'Layer' },
+  }
+  const methods = [
+    ...METHODS, 'page.list', 'context.get', 'variable.list', 'style.list',
+    'codeConnect.list', 'codeConnect.save', 'codeConnect.remove',
+  ]
+  const makeFacade = (host, { scope = 'write', revision = 4, localSessionId } = {}) => {
+    let currentRevision = revision
+    const calls = []
+    const execute = async request => {
+      calls.push(request.method)
+      const identity = { documentId: 'doc-1', session: 3, revision: currentRevision }
+      if (request.method === 'document.get') return { ok: true, method: request.method, ...identity, result: {} }
+      if (request.method === 'codeConnect.list') return { ok: true, method: request.method, ...identity, result: await host.list('doc-1') }
+      if (request.method === 'codeConnect.save') return { ok: true, method: request.method, ...identity, result: await host.save('doc-1', request.params) }
+      if (request.method === 'codeConnect.remove') return { ok: true, method: request.method, ...identity, result: await host.remove('doc-1', request.params) }
+      if (request.method === 'node.get') return { ok: true, method: request.method, ...identity, result: { node: nodes[request.params.id] ?? null } }
+      if (request.method === 'page.list') return { ok: true, method: request.method, ...identity, result: { pages: [{ id: 'page-1', name: 'Page' }] } }
+      if (request.method === 'node.find') return { ok: true, method: request.method, ...identity, result: { nodes: Object.values(nodes), nextCursor: null } }
+      if (request.method === 'context.get') {
+        const id = request.params.nodeIds?.[0] ?? 'comp-1'
+        return { ok: true, method: request.method, ...identity, result: { nodes: [{ id, name: nodes[id]?.name ?? 'Node', kind: 'frame' }], rootIds: [id] } }
+      }
+      if (request.method === 'variable.list' || request.method === 'style.list') return { ok: true, method: request.method, ...identity, result: [] }
+      return { ok: false, method: request.method, ...identity, error: { code: 'missing', message: request.method } }
+    }
+    const api = new FigmaFacade({
+      execute, scope, localSessionId, target: { documentId: 'doc-1', session: 3 },
+      methods: methods.map(name => ({
+        name, description: name, inputSchema: { type: 'object' },
+        mutates: ['batch.apply', 'workspace.open', 'codeConnect.save', 'codeConnect.remove', 'plugin.run'].includes(name),
+      })),
+    })
+    return { api, calls, setRevision: value => { currentRevision = value } }
+  }
+
+  const host1 = createCodeConnectHost({ storePath })
+  const first = makeFacade(host1, { localSessionId: 'session-a' })
+  const base = { nodeId: 'comp-1', fileKey: 'figma-file', source: 'src/Button.tsx', componentName: 'Button', label: 'React', snippet: 'export const Button = () => null' }
+  const added = ok(await first.api.callTool('add_code_connect_map', { ...base, mutationId: 'add-1' }, {}))
+  assert.equal(added.result.stored, true)
+  const replay = ok(await first.api.callTool('add_code_connect_map', { ...base, mutationId: 'add-1' }, {}))
+  assert.equal(replay.result.replayed, true)
+  assert.equal((await first.api.callTool('add_code_connect_map', { ...base, source: 'src/Other.tsx', mutationId: 'add-1' }, {})).error.code, 'mutation_conflict')
+  await first.api.close()
+
+  const host2 = createCodeConnectHost({ storePath })
+  const second = makeFacade(host2, { localSessionId: 'session-b', revision: 4 })
+  const inherited = ok(await second.api.callTool('get_code_connect_map', { nodeId: 'inst-1' }, {})).result
+  assert.equal(inherited.mappings[0].mappingNodeId, 'comp-1')
+  assert.equal(inherited.mappings[0].source, 'src/Button.tsx')
+  const suggestions = ok(await second.api.callTool('get_code_connect_suggestions', { nodeId: 'inst-1' }, {})).result
+  assert.equal(suggestions.suggestions[0].status, 'suggested')
+  second.setRevision(5)
+  const stale = await second.api.callTool('send_code_connect_mappings', {
+    fileKey: 'figma-file', mappings: [{ nodeId: 'comp-1', source: 'src/Button.tsx', componentName: 'Button', label: 'React' }],
+  }, {})
+  assert.equal(stale.error.code, 'stale_revision')
+  assert.equal(stale.error.details.mappingRevision, 4)
+  assert.equal(stale.error.details.currentRevision, 5)
+  const refreshed = ok(await second.api.callTool('add_code_connect_map', base, {}))
+  assert.equal(refreshed.result.refreshed, true)
+  const confirmed = ok(await second.api.callTool('send_code_connect_mappings', {
+    fileKey: 'figma-file', mappings: [{ nodeId: 'comp-1', source: 'src/Button.tsx', componentName: 'Button', label: 'React' }],
+  }, {}))
+  assert.equal(confirmed.result.confirmed, 1)
+  await second.api.close()
+
+  const host3 = createCodeConnectHost({ storePath })
+  const third = makeFacade(host3, { localSessionId: 'session-c', revision: 5 })
+  const persisted = ok(await third.api.callTool('get_code_connect_map', { nodeId: 'comp-1' }, {})).result
+  assert.equal(persisted.mappings[0].confirmed, true)
+  assert.equal(persisted.mappings[0].stale, false)
+  const pageNodeId = spokenNodeId('comp-1', [{ id: 'page-1' }])
+  const contextResult = ok(await third.api.callTool('get_design_context', {
+    fileKey: fileKeyForDocument('doc-1'), nodeId: pageNodeId, clientFrameworks: 'react', excludeScreenshot: true,
+  }, {})).result
+  assert.match(contextResult.code, /Code Connect React: Button/)
+  const vueContext = ok(await third.api.callTool('get_design_context', {
+    fileKey: fileKeyForDocument('doc-1'), nodeId: pageNodeId, clientFrameworks: 'vue', excludeScreenshot: true,
+  }, {})).result
+  assert.equal(vueContext.code.includes('Code Connect'), false)
+  assert.equal((await third.api.callTool('get_code_connect_map', { nodeId: 'comp-1-copy' }, {})).error.code, 'unsupported_remote_capability')
+
+  // An instance mapping becomes stale when its component link changes; it is
+  // surfaced as invalid and is not suggested, confirmed, or applied to code.
+  const instBase = { nodeId: 'inst-1', fileKey: 'figma-file', source: 'src/Inst.tsx', componentName: 'InstButton', label: 'React' }
+  ok(await third.api.callTool('add_code_connect_map', instBase, {}))
+  nodes['inst-1'] = instance('inst-1', 'comp-2')
+  const swapped = ok(await third.api.callTool('get_code_connect_map', { nodeId: 'inst-1' }, {})).result
+  const swappedMapping = swapped.mappings.find(mapping => mapping.mappingNodeId === 'inst-1')
+  assert.equal(swappedMapping.invalid, true)
+  assert.equal(swappedMapping.invalidReason, 'component_mismatch')
+  assert.equal(swappedMapping.stale, true)
+  const swappedSuggestions = ok(await third.api.callTool('get_code_connect_suggestions', { nodeId: 'inst-1' }, {})).result
+  assert.equal(swappedSuggestions.suggestions[0].source, null)
+  assert.equal(swappedSuggestions.suggestions[0].status, 'unmapped')
+  const swappedContext = ok(await third.api.callTool('get_design_context', {
+    fileKey: fileKeyForDocument('doc-1'), nodeId: spokenNodeId('inst-1', [{ id: 'page-1' }]), excludeScreenshot: true,
+  }, {})).result
+  assert.equal(swappedContext.code.includes('src/Inst.tsx'), false)
+  const notConfirmed = await third.api.callTool('send_code_connect_mappings', {
+    fileKey: 'figma-file', mappings: [{ nodeId: 'inst-1', source: 'src/Inst.tsx', componentName: 'InstButton', label: 'React' }],
+  }, {})
+  assert.equal(notConfirmed.error.code, 'not_found')
+
+  // Deleted nodes are invalid rather than applied to a different component.
+  ok(await third.api.callTool('add_code_connect_map', {
+    nodeId: 'comp-3', fileKey: 'figma-file', source: 'src/Deleted.tsx', componentName: 'Deleted', label: 'React',
+  }, {}))
+  delete nodes['comp-3']
+  const deletedMap = ok(await third.api.callTool('get_code_connect_map', { nodeId: 'comp-3' }, {})).result
+  assert.equal(deletedMap.mappings[0].invalid, true)
+  assert.equal(deletedMap.mappings[0].invalidReason, 'node_missing')
+  assert.equal((await third.api.callTool('get_code_connect_suggestions', { nodeId: 'comp-3' }, {})).error.code, 'unsupported_remote_capability')
 })

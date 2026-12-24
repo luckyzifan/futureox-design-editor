@@ -8,7 +8,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Editor } from './engine'
-import { blank, node, paint, stroke, type DesignDocument } from './model'
+import { blank, defaultTextStyle, node, paint, stroke, type DesignDocument } from './model'
 import { emptySystem } from './design-system'
 import { VariablesPanel } from './VariablesPanel'
 import type { ReactElement } from 'react'
@@ -621,4 +621,79 @@ test('extended variable collections UI creates child collection, shows inherited
   click(resetBtn)
   expect(e.state.doc.designSystem!.collections[childId].overrides).toBeUndefined()
   expect(mount.querySelector<HTMLElement>('[data-testid="variable-override-badge-v0"]')?.getAttribute('data-override-state')).toBe('inherited')
+})
+
+test('library token export toolbar downloads the collection bundle without mutating the document in zh-CN and en', async () => {
+  const doc = blank('Library export'), system = doc.designSystem = emptySystem()
+  doc.schemaVersion = 42
+  const lib = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
+  system.libraries[lib] = { name: 'UI Kit', version: 2, digest: 'digest-ui', componentIds: [], nodeMap: {} }
+  system.collections[`${lib}/theme`] = { name: 'Theme', modes: ['Light', 'Dark'], defaultMode: 'Light' }
+  system.activeModes[`${lib}/theme`] = 'Light'
+  system.variables[`${lib}/brand`] = {
+    name: 'colors/primary', kind: 'color', collection: `${lib}/theme`,
+    values: { Light: '#112233', Dark: '#445566' },
+  }
+  system.styles[`${lib}/body`] = {
+    name: 'Type/Body', kind: 'text', value: { ...defaultTextStyle(), fontSize: 16 },
+  }
+  system.sketchContainers = { sketchInstalledStyles: { [`${lib}/body`]: lib } }
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ ...previous, uiMode: 'sketch', locale: 'zh-CN' })
+  try {
+    const e = editor(doc)
+    const downloads: string[] = []
+    const blobs: Blob[] = []
+    if (!URL.createObjectURL) Object.assign(URL, { createObjectURL: () => 'blob:library', revokeObjectURL: () => {} })
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob: Blob | MediaSource) => {
+      blobs.push(blob as Blob)
+      return 'blob:library'
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    vi.spyOn(dom.window.HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      if (this.download) downloads.push(this.download)
+    })
+    await act(async () => root.render(<VariablesPanel editor={e} />))
+    const before = e.state.doc, version = e.state.version
+    click(button('导出库令牌'))
+    expect(downloads).toEqual(['UI Kit-v2-Theme.tokens.json'])
+    expect(blobs).toHaveLength(1)
+    expect(blobs[0].type).toBe('application/json')
+    expect(e.state.doc).toBe(before)
+    expect(e.state.version).toBe(version)
+    expect(e.canUndo).toBe(false)
+    act(() => { interfacePreference.set({ ...previous, uiMode: 'sketch', locale: 'en' }) })
+    click(button('Export library tokens'))
+    expect(downloads).toEqual(['UI Kit-v2-Theme.tokens.json', 'UI Kit-v2-Theme.tokens.json'])
+    expect(e.state.doc).toBe(before)
+  } finally {
+    act(() => { interfacePreference.set(previous) })
+  }
+})
+
+test('library token export toolbar fails closed with localized errors for unresolved library versions', async () => {
+  const doc = blank('Bad library export'), system = doc.designSystem = emptySystem()
+  doc.schemaVersion = 42
+  const lib = 'dddddddd-dddd-dddd-dddd-dddddddddddd'
+  system.libraries[lib] = { name: 'Broken UI', version: 0, digest: 'digest-broken', componentIds: [], nodeMap: {} }
+  system.collections[`${lib}/theme`] = { name: 'Theme', modes: ['Light'], defaultMode: 'Light' }
+  system.activeModes[`${lib}/theme`] = 'Light'
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ ...previous, uiMode: 'sketch', locale: 'zh-CN' })
+  try {
+    const e = editor(doc)
+    await act(async () => root.render(<VariablesPanel editor={e} />))
+    const before = e.state.doc
+    click(button('导出库令牌'))
+    expect(mount.querySelector('[role="alert"]')?.textContent).toContain('组件库版本或摘要无效')
+    expect(e.state.doc).toBe(before)
+    expect(e.canUndo).toBe(false)
+    act(() => { interfacePreference.set({ ...previous, uiMode: 'sketch', locale: 'en' }) })
+    expect(button('Export library tokens')).toBeTruthy()
+    click(button('Export library tokens'))
+    expect(mount.querySelector('[role="alert"]')?.textContent).toContain('The library version or digest could not be resolved.')
+    expect(e.state.doc).toBe(before)
+  } finally {
+    act(() => { interfacePreference.set(previous) })
+  }
 })

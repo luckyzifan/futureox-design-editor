@@ -190,6 +190,10 @@ name = "fig_interop_contract"
 path = "tests/fig_interop_contract.rs"
 
 [[test]]
+name = "fig_extended_collection_retention_1224"
+path = "tests/fig_extended_collection_retention_1224.rs"
+
+[[test]]
 name = "figma_partial_gradient"
 path = "tests/figma_partial_gradient.rs"
 

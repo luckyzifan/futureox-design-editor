@@ -4,6 +4,8 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { chmod, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { WorkspaceAutomationHost, isWorkspaceAutomationMethod, permitsAutomationMethod, validAutomationGrants } from './workspace-automation.mjs'
+import { createCodeConnectHost, isCodeConnectAutomationMethod } from './code-connect-host.mjs'
+import { createHostErrorFormatter } from './atomic-json-store.mjs'
 import { attachFigmaMcp, codexMcpToml } from './figma-mcp-host.mjs'
 import { desktopText } from './native-locale.mjs'
 import { probeUnixDomainSocket } from './unix-domain-socket.mjs'
@@ -90,10 +92,12 @@ function validateEditor(value) {
 
 /** Ephemeral, explicitly enabled local endpoint. No TCP, discovery file, or durable credential. */
 export class LocalAutomationBridge {
-  constructor({ dispatch, workspaceHost, onChange = () => {}, onAudit = () => {}, timeoutMs, captureTimeoutMs, frameBytes = MAX_AUTOMATION_FRAME_BYTES, temporaryRoot = tmpdir(), removeDirectory = (dir) => rm(dir, { recursive: true, force: true }), probeUnixSockets = probeUnixDomainSocket }) {
+  constructor({ dispatch, workspaceHost, codeConnectHost, codeConnect, onChange = () => {}, onAudit = () => {}, timeoutMs, captureTimeoutMs, frameBytes = MAX_AUTOMATION_FRAME_BYTES, temporaryRoot = tmpdir(), removeDirectory = (dir) => rm(dir, { recursive: true, force: true }), probeUnixSockets = probeUnixDomainSocket }) {
     this.dispatch = dispatch
     this.probeUnixSockets = probeUnixSockets
     this.workspaceHost = workspaceHost
+    const providedCodeConnectHost = codeConnectHost ?? (codeConnect && typeof codeConnect.methods === 'function' && typeof codeConnect.execute === 'function' ? codeConnect : undefined)
+    this.codeConnectHost = providedCodeConnectHost ?? createCodeConnectHost({ storePath: codeConnect?.storePath })
     this.onChange = onChange
     this.onAudit = onAudit
     this.journal = []
@@ -292,7 +296,7 @@ export class LocalAutomationBridge {
       this.onChange()
       try {
         const result = await Promise.race([
-          Promise.resolve().then(() => { if (controller.signal.aborted) throw controller.signal.reason; const payload = { kind, request, scope: state.scope, sessionId: state.sessionId, documentId: state.editor.documentId, session: state.editor.session, deadline: Date.now() + requestTimeoutMs }; return kind === 'execute' && isWorkspaceAutomationMethod(request?.method) ? this.workspaceHost.execute(payload, controller.signal) : this.dispatch(payload, controller.signal) }),
+          Promise.resolve().then(() => { if (controller.signal.aborted) throw controller.signal.reason; const payload = { kind, request, scope: state.scope, sessionId: state.sessionId, documentId: state.editor.documentId, session: state.editor.session, deadline: Date.now() + requestTimeoutMs }; return kind === 'execute' && isWorkspaceAutomationMethod(request?.method) ? this.workspaceHost.execute(payload, controller.signal) : kind === 'execute' && isCodeConnectAutomationMethod(request?.method) ? this.codeConnectHost.execute(payload, controller.signal) : this.dispatch(payload, controller.signal) }),
           new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })),
         ])
         if (this.active !== state) throw fail('SESSION_CLOSED', 'Local automation was disabled')
@@ -327,13 +331,13 @@ export class LocalAutomationBridge {
           authenticating = true
           const result = await dispatch(id, 'capabilities')
           authenticated = true; clearTimeout(authTimer)
-          send({ id, result: { ...result, ...(result?.capabilities ? { capabilities: { ...result.capabilities, methods: [...result.capabilities.methods.filter(method => !isWorkspaceAutomationMethod(method.name) && permitsAutomationMethod(method, state.scope)), ...(this.workspaceHost?.methods(state.sessionId) ?? [])] } } : {}), protocolVersion: AUTOMATION_PROTOCOL_VERSION, sessionId: state.sessionId, scope: state.scope, grants: state.grants ?? {} } })
+          send({ id, result: { ...result, ...(result?.capabilities ? { capabilities: { ...result.capabilities, methods: [...result.capabilities.methods.filter(method => !isWorkspaceAutomationMethod(method.name) && !isCodeConnectAutomationMethod(method.name) && permitsAutomationMethod(method, state.scope)), ...(this.workspaceHost?.methods(state.sessionId) ?? []), ...(this.codeConnectHost?.methods(state.scope) ?? [])] } } : {}), protocolVersion: AUTOMATION_PROTOCOL_VERSION, sessionId: state.sessionId, scope: state.scope, grants: state.grants ?? {} } })
           return
         }
         if (message.method === 'capabilities') {
           if (message.params !== undefined && !ownKeys(message.params, [])) throw fail('INVALID_REQUEST', 'Capabilities takes no arguments after authentication')
           const result = await dispatch(id, 'capabilities')
-          send({ id, result: { ...result, ...(result?.capabilities ? { capabilities: { ...result.capabilities, methods: [...result.capabilities.methods.filter(method => !isWorkspaceAutomationMethod(method.name) && permitsAutomationMethod(method, state.scope)), ...(this.workspaceHost?.methods(state.sessionId) ?? [])] } } : {}), protocolVersion: AUTOMATION_PROTOCOL_VERSION, sessionId: state.sessionId, scope: state.scope, grants: state.grants ?? {} } })
+          send({ id, result: { ...result, ...(result?.capabilities ? { capabilities: { ...result.capabilities, methods: [...result.capabilities.methods.filter(method => !isWorkspaceAutomationMethod(method.name) && !isCodeConnectAutomationMethod(method.name) && permitsAutomationMethod(method, state.scope)), ...(this.workspaceHost?.methods(state.sessionId) ?? []), ...(this.codeConnectHost?.methods(state.scope) ?? [])] } } : {}), protocolVersion: AUTOMATION_PROTOCOL_VERSION, sessionId: state.sessionId, scope: state.scope, grants: state.grants ?? {} } })
           return
         }
         if (message.method !== 'execute') throw fail('METHOD_NOT_FOUND', 'Unknown bridge method')
@@ -357,13 +361,13 @@ export class LocalAutomationBridge {
           const map = new Map()
           for (let i = 0; i < editorMethodList.length; i++) {
             const entry = editorMethodList[i]
-            if (!isWorkspaceAutomationMethod(entry.name)) map.set(entry.name, entry)
+            if (!isWorkspaceAutomationMethod(entry.name) && !isCodeConnectAutomationMethod(entry.name)) map.set(entry.name, entry)
           }
           state.editorMethods = map
           state.editorMethodsSource = editorMethodList
           state.editorMethodsLength = editorMethodList.length
         }
-        const method = state.editorMethods.get(request.method) ?? this.workspaceHost?.methods(state.sessionId)?.find(entry => entry.name === request.method)
+        const method = state.editorMethods.get(request.method) ?? this.workspaceHost?.methods(state.sessionId)?.find(entry => entry.name === request.method) ?? this.codeConnectHost?.methods('write')?.find(entry => entry.name === request.method)
         if (!method) throw fail('METHOD_NOT_FOUND', 'Unknown design automation method')
         if (!permitsAutomationMethod(method, state.scope, state.grants)) throw fail('PERMISSION_DENIED', 'This connection only permits reading')
         if (request.documentId !== state.editor.documentId || request.session !== state.editor.session) throw fail('STALE_SESSION', 'Every request must target the explicitly selected document and session')
@@ -412,7 +416,7 @@ export class LocalAutomationBridge {
 }
 
 /** Only trusted main-frame IPC can bind the live editor or answer a host request. */
-export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dialog, messageBox: providedMessageBox, clipboard, audit, storage, workspace, figmaMcp, openPermissions, clientConfig, getLocale, locale }) {
+export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dialog, messageBox: providedMessageBox, clipboard, audit, storage, workspace, codeConnect, codeConnectHost: providedCodeConnectHost, figmaMcp, openPermissions, clientConfig, getLocale, locale }) {
   const showMessage = typeof providedMessageBox === 'function' ? providedMessageBox : createHostMessageBox({ dialog })
   const resolveLocale = getLocale ?? locale ?? (() => 'zh-CN')
   const text = () => desktopText[resolveLocale?.()] ?? desktopText['zh-CN']
@@ -471,7 +475,22 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
       return answer.response === 1
     },
   }) : undefined
-  const bridge = new LocalAutomationBridge({ dispatch: dispatchRenderer, workspaceHost, onChange: changed, onAudit: enqueueAudit })
+  const codeConnectHost = providedCodeConnectHost ??
+    (codeConnect && typeof codeConnect.methods === 'function' && typeof codeConnect.execute === 'function'
+      ? codeConnect : createCodeConnectHost({ storePath: codeConnect?.storePath }))
+  const formatCodeConnectError = createHostErrorFormatter('CODE_CONNECT_STORAGE_ERROR', 'Code Connect storage failed')
+  const codeConnectResult = async operation => {
+    try { return await operation() } catch (error) { return formatCodeConnectError(error) }
+  }
+  for (const [name, action] of Object.entries({
+    list: value => codeConnectHost.listForRenderer(value),
+    save: value => codeConnectHost.saveForRenderer(value),
+    remove: value => codeConnectHost.removeForRenderer(value),
+  })) ipcMain.handle(`design-desktop:code-connect-${name}`, (event, value) => {
+    assertSender(event, getWindow())
+    return codeConnectResult(() => action(value))
+  })
+  const bridge = new LocalAutomationBridge({ dispatch: dispatchRenderer, workspaceHost, codeConnectHost, onChange: changed, onAudit: enqueueAudit })
   const figma = typeof figmaMcp === 'function' ? attachFigmaMcp(bridge, figmaMcp) : null
   let editIdentity = '', editRevision = 0
   ipcMain.handle('design-desktop:automation-register', (event, value) => {

@@ -106,6 +106,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'designSkills',
       'designKnowledge',
       'designMemory',
+      'codeConnect',
       'externalMcp',
       'fonts',
       'performTextCommand',
@@ -220,6 +221,20 @@ test('assistant window subscription forwards undo and plan-dismiss events from t
   send({ kind: 'undo' })
   assert.equal(received.length, 5)
   assert.equal(events.listenerCount('design-desktop:assistant-event'), 0)
+})
+
+test('Code Connect host methods use fixed desktop IPC channels and stay frozen', async () => {
+  const { api, calls } = load()
+  assert.equal(Object.isFrozen(api.codeConnect), true)
+  assert.deepEqual(Object.keys(api.codeConnect).sort(), ['list', 'remove', 'save'])
+  await api.codeConnect.list({ documentId: 'doc-1' })
+  await api.codeConnect.save({ documentId: 'doc-1' })
+  await api.codeConnect.remove({ documentId: 'doc-1' })
+  assert.deepEqual(calls, [
+    ['design-desktop:code-connect-list', { documentId: 'doc-1' }],
+    ['design-desktop:code-connect-save', { documentId: 'doc-1' }],
+    ['design-desktop:code-connect-remove', { documentId: 'doc-1' }],
+  ])
 })
 
 test('Figma keyboard layout updates use the fixed desktop IPC channel', async () => {

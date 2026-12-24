@@ -1,3 +1,4 @@
+import { desktopBridge } from './desktop'
 import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 
@@ -7,8 +8,11 @@ import type { DesignDocument, DesignNode } from './model'
  * main component, component set, or instance; the node+label pair is the key;
  * source/componentName/label are required; snippet is optional. Nothing here
  * touches a network service or Figma's cloud Code Connect store, and the design
- * document is never mutated. The store lives only in renderer memory for the
- * current app session, scoped per open document id. */
+ * document is never mutated. When the Electron host exposes `codeConnect`, the
+ * host-owned bounded JSON store persists mappings across app/MCP restarts and
+ * this module keeps a synchronized in-memory cache for synchronous UI reads.
+ * Browser and unit-test environments without a desktop host keep the previous
+ * session-only in-memory store. */
 export const CODE_CONNECT_LIMITS = Object.freeze({
   maxTargets: 100,
   maxMappings: 200,
@@ -44,6 +48,11 @@ export type CodeConnectMapping = {
   source: string
   snippet: string
   documentRevision: number
+  version?: string
+  confirmed?: boolean
+  confirmedRevision?: number | null
+  catalogRevision?: number
+  id?: string
 }
 
 export type CodeConnectDraft = {
@@ -56,7 +65,7 @@ export type CodeConnectDraft = {
 
 export type CodeConnectSaveError = {
   ok: false
-  code: 'invalid_field' | 'not_found' | 'not_a_component' | 'mapping_conflict' | 'limit_reached'
+  code: 'invalid_field' | 'not_found' | 'not_a_component' | 'mapping_conflict' | 'limit_reached' | 'storage_error'
   field?: keyof CodeConnectDraft
 }
 
@@ -148,9 +157,38 @@ export function codeConnectMappingKey(nodeId: string, label: string): string {
   return `${nodeId}\u0000${label}`
 }
 
+export type CodeConnectReferenceStatus =
+  | { valid: true }
+  | { valid: false; reason: 'node_missing' | 'not_a_component' | 'component_mismatch' }
+
+/** Validate a persisted mapping against the live document identity. Deleted
+ * nodes, non-component layers, and instances whose component link changed are
+ * stale and must never be applied to a different component. */
+export function codeConnectMappingReferenceStatus(document: DesignDocument, mapping: CodeConnectMapping): CodeConnectReferenceStatus {
+  const node = document.nodes[mapping.nodeId]
+  if (!node) return { valid: false, reason: 'node_missing' }
+  const identity = identityFor(node)
+  if (!identity) return { valid: false, reason: 'not_a_component' }
+  if (!mapping.componentId || identity.componentId !== mapping.componentId) {
+    return { valid: false, reason: 'component_mismatch' }
+  }
+  if (identity.role === 'instance') {
+    const component = document.nodes[identity.componentId]
+    if (!component) return { valid: false, reason: 'node_missing' }
+    const componentIdentity = identityFor(component)
+    if (!componentIdentity || componentIdentity.role !== 'component' || componentIdentity.componentId !== identity.componentId) {
+      return { valid: false, reason: 'component_mismatch' }
+    }
+  }
+  return { valid: true }
+}
+
 const stores = new Map<string, Map<string, CodeConnectMapping>>()
 const listeners = new Set<() => void>()
 let storeVersion = 0
+const HOST_MAX_MAPPINGS = 2000
+let loadSequence = 0
+const loadTokens = new Map<string, number>()
 
 function notify() {
   storeVersion += 1
@@ -191,11 +229,18 @@ export function listCodeConnectMappings(documentId: string): CodeConnectMapping[
   return store ? [...store.values()] : []
 }
 
-export function saveCodeConnectMapping(
-  document: DesignDocument,
-  input: CodeConnectDraft,
-  options: { originalKey?: string; replace?: boolean; revision?: number } = {},
-): CodeConnectSaveResult {
+type ValidCodeConnectDraft = {
+  ok: true
+  nodeId: string
+  label: string
+  componentName: string
+  source: string
+  snippet: string
+  componentId: string
+  role: CodeConnectRole
+}
+
+function validateCodeConnectDraft(document: DesignDocument, input: CodeConnectDraft): ValidCodeConnectDraft | CodeConnectSaveError {
   const { nodeId, label, componentName, source } = input
   if (typeof nodeId !== 'string' || !nodeId.trim() || nodeId.length > CODE_CONNECT_LIMITS.maxNodeId) {
     return { ok: false, code: 'invalid_field', field: 'nodeId' }
@@ -221,7 +266,17 @@ export function saveCodeConnectMapping(
   if (!node) return { ok: false, code: 'not_found', field: 'nodeId' }
   const identity = identityFor(node)
   if (!identity) return { ok: false, code: 'not_a_component', field: 'nodeId' }
+  return { ok: true, nodeId, label, componentName, source, snippet, ...identity }
+}
 
+export function saveCodeConnectMapping(
+  document: DesignDocument,
+  input: CodeConnectDraft,
+  options: { originalKey?: string; replace?: boolean; revision?: number } = {},
+): CodeConnectSaveResult {
+  const checked = validateCodeConnectDraft(document, input)
+  if (!checked.ok) return checked
+  const { nodeId, label, componentName, source, snippet, componentId } = checked
   const originalKey = typeof options.originalKey === 'string' && options.originalKey ? options.originalKey : undefined
   const existingStore = documentStore(document.id, false)
   if (originalKey && !existingStore?.has(originalKey)) {
@@ -245,7 +300,7 @@ export function saveCodeConnectMapping(
   const revision = typeof options.revision === 'number' && Number.isFinite(options.revision) ? options.revision : 0
   const mapping: CodeConnectMapping = {
     nodeId,
-    componentId: identity.componentId,
+    componentId,
     label,
     componentName,
     source,
@@ -268,8 +323,221 @@ export function removeCodeConnectMapping(documentId: string, key: string): boole
   return true
 }
 
-/** Test and session-reset hook. The UI never persists these mappings to disk. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+type HostCodeConnect = NonNullable<NonNullable<ReturnType<typeof desktopBridge>>['codeConnect']>
+
+function codeConnectHost(): HostCodeConnect | undefined {
+  const host = desktopBridge()?.codeConnect
+  if (!host || typeof host.list !== 'function' || typeof host.save !== 'function' || typeof host.remove !== 'function') return undefined
+  return host
+}
+
+export function codeConnectHostAvailable(): boolean {
+  return codeConnectHost() !== undefined
+}
+
+function hostError(code?: unknown) {
+  const resolved = typeof code === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(code) ? code : 'storage_error'
+  return Object.assign(new Error('Code Connect storage is unavailable'), { code: resolved })
+}
+
+function hostPayload(response: unknown): Record<string, unknown> | null {
+  if (!isRecord(response)) return null
+  if (response.status !== 'ok' && response.ok !== true) return null
+  return isRecord(response.result) ? response.result : response
+}
+
+function hostMapping(value: unknown): CodeConnectMapping | null {
+  if (!isRecord(value)) return null
+  const { nodeId, label, componentId, componentName, source, documentRevision } = value
+  if (typeof nodeId !== 'string' || !nodeId.trim() || nodeId.length > CODE_CONNECT_LIMITS.maxNodeId) return null
+  if (typeof label !== 'string' || !label.trim() || label.length > CODE_CONNECT_LIMITS.maxLabel) return null
+  if (typeof componentId !== 'string' || !componentId.trim() || componentId.length > CODE_CONNECT_LIMITS.maxNodeId) return null
+  if (typeof componentName !== 'string' || !componentName.trim() || componentName.length > CODE_CONNECT_LIMITS.maxComponentName) return null
+  if (typeof source !== 'string' || !source.trim() || source.length > CODE_CONNECT_LIMITS.maxSource) return null
+  if (value.snippet !== undefined && (typeof value.snippet !== 'string' || value.snippet.length > CODE_CONNECT_LIMITS.maxSnippet)) return null
+  if (typeof documentRevision !== 'number' || !Number.isSafeInteger(documentRevision) || documentRevision < 0) return null
+  if (value.version !== undefined && (typeof value.version !== 'string' || !value.version.trim() || value.version.length > 256)) return null
+  if (value.confirmed !== undefined && typeof value.confirmed !== 'boolean') return null
+  if (value.confirmedRevision !== undefined && value.confirmedRevision !== null &&
+      (typeof value.confirmedRevision !== 'number' || !Number.isSafeInteger(value.confirmedRevision) || value.confirmedRevision < 0)) return null
+  if (value.catalogRevision !== undefined && (typeof value.catalogRevision !== 'number' || !Number.isSafeInteger(value.catalogRevision) || value.catalogRevision < 0)) return null
+  if (value.id !== undefined && (typeof value.id !== 'string' || !value.id || value.id.length > 128)) return null
+  return {
+    nodeId, label, componentId, componentName, source,
+    snippet: typeof value.snippet === 'string' ? value.snippet : '',
+    documentRevision,
+    ...(typeof value.version === 'string' ? { version: value.version } : {}),
+    ...(typeof value.confirmed === 'boolean' ? { confirmed: value.confirmed } : {}),
+    ...(value.confirmedRevision === null || typeof value.confirmedRevision === 'number'
+      ? { confirmedRevision: value.confirmedRevision as number | null } : {}),
+    ...(typeof value.catalogRevision === 'number' ? { catalogRevision: value.catalogRevision } : {}),
+    ...(typeof value.id === 'string' ? { id: value.id } : {}),
+  }
+}
+
+function replaceDocumentMappings(documentId: string, mappings: readonly CodeConnectMapping[]) {
+  if (mappings.length === 0) {
+    if (stores.delete(documentId)) notify()
+    return
+  }
+  const next = new Map<string, CodeConnectMapping>()
+  for (const mapping of mappings) next.set(codeConnectMappingKey(mapping.nodeId, mapping.label), mapping)
+  stores.delete(documentId)
+  stores.set(documentId, next)
+  while (stores.size > CODE_CONNECT_LIMITS.maxDocuments) {
+    const oldest = stores.keys().next().value
+    if (typeof oldest !== 'string' || oldest === documentId) break
+    stores.delete(oldest)
+  }
+  notify()
+}
+
+function updateCachedMapping(documentId: string, mapping: CodeConnectMapping, originalKey?: string) {
+  const store = documentStore(documentId, true)
+  if (!store) return
+  const key = codeConnectMappingKey(mapping.nodeId, mapping.label)
+  if (originalKey && originalKey !== key) store.delete(originalKey)
+  store.set(key, mapping)
+  notify()
+}
+
+function removeCachedMapping(documentId: string, key: string) {
+  const store = documentStore(documentId, false)
+  if (!store?.has(key)) return false
+  store.delete(key)
+  if (store.size === 0) stores.delete(documentId)
+  notify()
+  return true
+}
+
+/** Load persisted mappings for one document from the desktop host. Concurrent
+ * loads for the same document resolve with last-request-wins semantics so a
+ * slower response from before a document switch cannot overwrite the cache. */
+export async function loadCodeConnectMappings(documentId: string): Promise<CodeConnectMapping[]> {
+  const host = codeConnectHost()
+  if (!host) return listCodeConnectMappings(documentId)
+  const token = ++loadSequence
+  loadTokens.set(documentId, token)
+  while (loadTokens.size > CODE_CONNECT_LIMITS.maxDocuments) {
+    const oldest = loadTokens.keys().next().value
+    if (typeof oldest !== 'string' || oldest === documentId) break
+    loadTokens.delete(oldest)
+  }
+  let response: unknown
+  try {
+    response = await host.list({ documentId })
+  } catch {
+    throw hostError()
+  }
+  const payload = Array.isArray(response) ? { mappings: response } : hostPayload(response)
+  if (!payload || !Array.isArray(payload.mappings) || payload.mappings.length > HOST_MAX_MAPPINGS) {
+    throw hostError(isRecord(response) ? response.code : undefined)
+  }
+  const mappings: CodeConnectMapping[] = []
+  const keys = new Set<string>()
+  for (const value of payload.mappings) {
+    const mapping = hostMapping(value)
+    if (!mapping) throw hostError()
+    const key = codeConnectMappingKey(mapping.nodeId, mapping.label)
+    if (keys.has(key)) throw hostError()
+    keys.add(key)
+    mappings.push(mapping)
+  }
+  if (loadTokens.get(documentId) !== token) return listCodeConnectMappings(documentId)
+  replaceDocumentMappings(documentId, mappings)
+  return mappings
+}
+
+function mapHostSaveError(response: unknown): CodeConnectSaveError {
+  const rawCode = isRecord(response) && typeof response.code === 'string' ? response.code : ''
+  const rawField = isRecord(response) && typeof response.field === 'string' ? response.field : undefined
+  const field = rawField === 'label' || rawField === 'componentName' || rawField === 'source' || rawField === 'snippet' || rawField === 'nodeId'
+    ? rawField : undefined
+  if (rawCode === 'mapping_conflict') return { ok: false, code: 'mapping_conflict', field: field ?? 'label' }
+  if (rawCode === 'not_found') return { ok: false, code: 'not_found', field: 'nodeId' }
+  if (rawCode === 'not_a_component') return { ok: false, code: 'not_a_component', field: 'nodeId' }
+  if (rawCode === 'limit_reached') return { ok: false, code: 'limit_reached', field: 'nodeId' }
+  if (rawCode === 'invalid_field') return { ok: false, code: 'invalid_field', field: field ?? 'nodeId' }
+  return { ok: false, code: 'storage_error' }
+}
+
+/** Save a mapping through the desktop host when available, otherwise use the
+ * session-only in-memory fallback. The design document is never modified. */
+export async function saveCodeConnectMappingPersisted(
+  document: DesignDocument,
+  input: CodeConnectDraft,
+  options: { originalKey?: string; replace?: boolean; revision?: number } = {},
+): Promise<CodeConnectSaveResult> {
+  const checked = validateCodeConnectDraft(document, input)
+  if (!checked.ok) return checked
+  const host = codeConnectHost()
+  if (!host) return saveCodeConnectMapping(document, input, options)
+  const originalKey = typeof options.originalKey === 'string' && options.originalKey ? options.originalKey : undefined
+  const existingStore = documentStore(document.id, false)
+  const key = codeConnectMappingKey(checked.nodeId, checked.label)
+  if (existingStore && !existingStore.has(key) && !originalKey && existingStore.size >= CODE_CONNECT_LIMITS.maxMappings) {
+    return { ok: false, code: 'limit_reached', field: 'nodeId' }
+  }
+  const revision = typeof options.revision === 'number' && Number.isSafeInteger(options.revision) && options.revision >= 0
+    ? options.revision : 0
+  const payload = {
+    documentId: document.id,
+    nodeId: checked.nodeId,
+    label: checked.label,
+    componentId: checked.componentId,
+    componentName: checked.componentName,
+    source: checked.source,
+    snippet: checked.snippet,
+    documentRevision: revision,
+    ...(originalKey ? { originalKey } : {}),
+    ...(options.replace === true ? { replace: true } : {}),
+  }
+  let response: unknown
+  try {
+    response = await host.save(payload)
+  } catch {
+    return { ok: false, code: 'storage_error' }
+  }
+  const responsePayload = hostPayload(response)
+  if (!responsePayload) return mapHostSaveError(response)
+  const mapping = hostMapping(responsePayload.mapping)
+  if (!mapping || mapping.nodeId !== checked.nodeId || mapping.label !== checked.label || mapping.componentId !== checked.componentId) {
+    return { ok: false, code: 'storage_error' }
+  }
+  updateCachedMapping(document.id, mapping, options.originalKey)
+  return { ok: true, mapping, created: responsePayload.created === true }
+}
+
+/** Remove one mapping through the desktop host when available. */
+export async function removeCodeConnectMappingPersisted(documentId: string, key: string): Promise<boolean> {
+  const host = codeConnectHost()
+  if (!host) return removeCodeConnectMapping(documentId, key)
+  const at = key.indexOf('\u0000')
+  if (at <= 0 || at !== key.lastIndexOf('\u0000')) return false
+  const nodeId = key.slice(0, at)
+  const label = key.slice(at + 1)
+  let response: unknown
+  try {
+    response = await host.remove({ documentId, nodeId, label })
+  } catch {
+    throw hostError()
+  }
+  const payload = hostPayload(response)
+  if (!payload || (payload.removed !== undefined && typeof payload.removed !== 'boolean')) {
+    throw hostError(isRecord(response) ? response.code : undefined)
+  }
+  removeCachedMapping(documentId, key)
+  return payload.removed !== false
+}
+
+/** Test and session-reset hook. It clears only the renderer cache; persisted
+ * mappings in the desktop host are intentionally untouched. */
 export function clearCodeConnectStore() {
+  loadTokens.clear()
   if (stores.size === 0) return
   stores.clear()
   notify()

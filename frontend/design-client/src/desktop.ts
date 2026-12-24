@@ -575,6 +575,23 @@ export interface DesktopBridge {
     search(body: { query: string; limit?: number }): Promise<DesktopResult<{ hits: DesignKnowledgeHit[] }>>
   }
   readonly designAi?: import('./design-ai/types').DesignAiBridge
+  readonly codeConnect?: {
+    list(request: { documentId: string }): Promise<DesktopResult<{ mappings: import('./code-connect').CodeConnectMapping[]; catalogRevision?: number }>>
+    save(request: {
+      documentId: string
+      nodeId: string
+      label: string
+      componentId: string
+      componentName: string
+      source: string
+      snippet?: string
+      version?: string
+      documentRevision: number
+      originalKey?: string
+      replace?: boolean
+    }): Promise<DesktopResult<{ mapping: import('./code-connect').CodeConnectMapping; created: boolean; unchanged?: boolean; refreshed?: boolean }>>
+    remove(request: { documentId: string; nodeId: string; label: string }): Promise<DesktopResult<{ removed: boolean }>>
+  }
   readonly renderDiagnostics?:boolean
   readonly renderDiagnosticsDetail?:boolean
   readonly diagnostics?: {

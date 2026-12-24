@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { CodeConnectHost, DevCodeConnectEntry } from './CodeConnectPanel'
 import { DevInspector } from './DevInspector'
 import { commandSearchEntries, filterCommandSearch, runCommandSearch } from './command-search'
-import { clearCodeConnectStore, listCodeConnectMappings, requestOpenCodeConnect } from './code-connect'
+import { clearCodeConnectStore, listCodeConnectMappings, loadCodeConnectMappings, requestOpenCodeConnect } from './code-connect'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { blank, node, type DesignDocument } from './model'
@@ -290,5 +290,140 @@ describe('Code Connect entries', () => {
     expect(field<HTMLSelectElement>('code-connect-target-select').value).toBe(instance.id)
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="code-connect-close"]')?.click())
     expect(dialog()).toBeNull()
+  })
+})
+
+describe('Code Connect persistent desktop host', () => {
+  function installHost(host: Record<string, unknown>) {
+    ;(window as unknown as { coreDesktop?: unknown }).coreDesktop = { version: 1, codeConnect: host }
+  }
+
+  function persisted(nodeId: string, componentId: string, label: string, componentName: string, source: string) {
+    return {
+      id: `${nodeId}-${label}`, nodeId, componentId, label, componentName, source,
+      snippet: '', documentRevision: 3, catalogRevision: 1, confirmed: false, confirmedRevision: null,
+    }
+  }
+
+  async function flush() {
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+  }
+
+  test('loads persisted mappings, saves and removes through the desktop host with persistent copy', async () => {
+    const { doc, button, instance } = setupDocument()
+    const current = makeEditor(doc)
+    const first = persisted(button.id, button.id, 'React', 'PersistedButton', 'src/Persisted.tsx')
+    const list = vi.fn(async () => ({ status: 'ok', mappings: [first] }))
+    const save = vi.fn(async (payload: Record<string, unknown>) => ({
+      status: 'ok', created: true,
+      mapping: {
+        id: 'saved-1', nodeId: payload.nodeId, componentId: payload.componentId, label: payload.label,
+        componentName: payload.componentName, source: payload.source, snippet: payload.snippet ?? '',
+        documentRevision: payload.documentRevision, catalogRevision: 2, confirmed: false, confirmedRevision: null,
+      },
+    }))
+    const remove = vi.fn(async () => ({ status: 'ok', removed: true }))
+    installHost({ list, save, remove })
+    await render(<DevCodeConnectEntry editor={current} document={current.state.doc} selection={[instance.id]} locale="en" />)
+    await flush()
+    expect(list).toHaveBeenCalledWith({ documentId: doc.id })
+    expect(document.querySelector('[data-testid="dev-code-connect"]')?.textContent).toContain('1 local Code Connect mapping')
+    expect(document.querySelector('[data-testid="dev-code-connect"]')?.textContent?.includes('Session-local')).toBe(false)
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="dev-code-connect-open"]')?.click())
+    await flush()
+    expect(document.querySelector('[data-testid="code-connect-session-note"]')?.textContent).toContain('persist across app restarts')
+    expect(document.querySelector('[data-testid="code-connect-session-note"]')?.textContent?.includes('not kept across app restarts')).toBe(false)
+    expect(document.querySelector('[data-testid="code-connect-dialog"]')?.textContent).toContain('PersistedButton')
+    expect(field<HTMLSelectElement>('code-connect-target-select').value).toBe(instance.id)
+
+    await setFieldValue(field<HTMLInputElement>('code-connect-label'), 'Vue')
+    await setFieldValue(field<HTMLInputElement>('code-connect-component-name'), 'VueButton')
+    await setFieldValue(field<HTMLInputElement>('code-connect-source'), 'src/Vue.tsx')
+    await act(async () => field<HTMLButtonElement>('code-connect-save').click())
+    await flush()
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({
+      documentId: doc.id, nodeId: instance.id, componentId: button.id, label: 'Vue',
+      componentName: 'VueButton', source: 'src/Vue.tsx', documentRevision: current.state.version,
+    }))
+    expect(document.querySelector('[data-testid="code-connect-status"]')?.textContent).toContain('Saved locally')
+    expect(document.querySelector('[data-testid="code-connect-mapping-count"]')?.textContent).toContain('2 / 200')
+    expect(document.querySelector('[data-testid="code-connect-dialog"]')?.textContent).toContain('VueButton')
+
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="code-connect-remove"]')?.click())
+    await flush()
+    expect(remove).toHaveBeenCalledWith({ documentId: doc.id, nodeId: button.id, label: 'React' })
+    expect(document.querySelector('[data-testid="code-connect-status"]')?.textContent).toContain('Removed from local mappings')
+    expect(document.querySelector('[data-testid="code-connect-dialog"]')?.textContent?.includes('PersistedButton')).toBe(false)
+    expect(listCodeConnectMappings(doc.id).map(mapping => mapping.label)).toEqual(['Vue'])
+  })
+
+  test('marks stale persisted mappings as invalid and keeps removal possible', async () => {
+    const { doc, button, card, instance } = setupDocument()
+    const current = makeEditor(doc)
+    // The instance now points at Button, but the persisted mapping recorded Card.
+    const stale = persisted(instance.id, card.id, 'React', 'StaleButton', 'src/Stale.tsx')
+    const list = vi.fn(async () => ({ status: 'ok', mappings: [stale] }))
+    const remove = vi.fn(async () => ({ status: 'ok', removed: true }))
+    installHost({ list, save: vi.fn(), remove })
+    await render(<DevCodeConnectEntry editor={current} document={current.state.doc} selection={[instance.id]} locale="en" />)
+    await flush()
+    expect(document.querySelector('[data-testid="dev-code-connect"]')?.textContent).toContain('0 local Code Connect mappings')
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="dev-code-connect-open"]')?.click())
+    await flush()
+    const mapping = document.querySelector<HTMLElement>('[data-testid="code-connect-mapping"]')
+    expect(mapping?.getAttribute('data-stale')).toBe('true')
+    expect(mapping?.querySelector('[data-testid="code-connect-mapping-stale"]')?.textContent).toContain('Stale')
+    expect(mapping?.querySelector<HTMLButtonElement>('[data-testid="code-connect-edit"]')?.disabled).toBe(true)
+    expect(document.querySelector('[data-testid="code-connect-mapping-count"]')?.textContent).toContain('0 / 200')
+    await act(async () => mapping?.querySelector<HTMLButtonElement>('[data-testid="code-connect-remove"]')?.click())
+    await flush()
+    expect(remove).toHaveBeenCalledWith({ documentId: doc.id, nodeId: instance.id, label: 'React' })
+    expect(document.querySelector('[data-testid="code-connect-mappings-empty"]')?.textContent).toContain('no locally saved')
+    expect(button.id).not.toBe(card.id)
+  })
+
+  test('shows localized zh-CN host error copy without leaking host paths', async () => {
+    const { doc, instance } = setupDocument()
+    const current = makeEditor(doc)
+    installHost({
+      list: vi.fn(async () => { throw new Error('/private/secret/code-connect.json') }),
+      save: vi.fn(), remove: vi.fn(),
+    })
+    await render(<DevCodeConnectEntry editor={current} document={current.state.doc} selection={[instance.id]} locale="zh-CN" />)
+    await flush()
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="dev-code-connect-open"]')?.click())
+    await flush()
+    const note = document.querySelector('[data-testid="code-connect-session-note"]')?.textContent ?? ''
+    expect(note).toContain('重启应用后仍会保留')
+    expect(note.includes('仅保存在本次应用会话内存中')).toBe(false)
+    const error = document.querySelector('[data-testid="code-connect-error"]')?.textContent ?? ''
+    expect(error).toContain('无法读取或写入本机')
+    expect(error.includes('/private/secret')).toBe(false)
+  })
+
+  test('last-request-wins reload prevents an older async list from overwriting newer mappings', async () => {
+    let resolveOld: (value: unknown) => void = () => {}
+    let resolveNew: (value: unknown) => void = () => {}
+    const oldList = new Promise(resolve => { resolveOld = resolve })
+    const newList = new Promise(resolve => { resolveNew = resolve })
+    let call = 0
+    installHost({ list: vi.fn(() => (++call === 1 ? oldList : newList)), save: vi.fn(), remove: vi.fn() })
+    const doc = blank('Race document')
+    const firstLoad = loadCodeConnectMappings(doc.id)
+    const secondLoad = loadCodeConnectMappings(doc.id)
+    const button = componentNode('Button')
+    const record = (label: string, componentName: string) => ({
+      nodeId: button.id, componentId: button.id, label, componentName,
+      source: `src/${componentName}.tsx`, snippet: '', documentRevision: 1,
+    })
+    resolveNew({ status: 'ok', mappings: [record('React', 'Newest')] })
+    await secondLoad
+    resolveOld({ status: 'ok', mappings: [record('React', 'Older')] })
+    await firstLoad
+    expect(listCodeConnectMappings(doc.id).map(mapping => mapping.componentName)).toEqual(['Newest'])
   })
 })

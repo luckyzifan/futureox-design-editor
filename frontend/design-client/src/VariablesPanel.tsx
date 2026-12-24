@@ -39,6 +39,7 @@ import {
   variableIndex, variableKinds, variableReferences, variableVisibleForBinding, type Variable, type VariableKind,
 } from './variable-editing'
 import { downloadVariableModeTokens, exportVariableModeTokens, importVariableModeTokens } from './variable-tokens'
+import { downloadLibraryTokens, exportLibraryTokens, libraryTokenExportErrorMessage } from './library-token-export'
 import { clearBindingOverride } from './components'
 import { AppSelect, type AppSelectOption } from './AppSelect'
 import { syncSketchSwatchTables } from './sketch-swatch'
@@ -519,6 +520,14 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       setError(reason instanceof Error ? reason.message : String(reason))
     }
   }
+  const exportLibrary = () => {
+    try {
+      downloadLibraryTokens(exportLibraryTokens(editor.state.doc, collectionId))
+      setError('')
+    } catch (reason) {
+      setError(libraryTokenExportErrorMessage(reason, locale))
+    }
+  }
   const details = detailsId && (system.variables[detailsId]?.collection === collectionId || effectiveMap?.has(detailsId))
     ? system.variables[detailsId]
     : undefined
@@ -710,6 +719,14 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               onClick={extendCurrentCollection}
             >
               {locale === 'en' ? 'Extend' : '扩展集合'}
+            </button>
+            <button
+              type="button"
+              data-testid="export-library-tokens"
+              title={tr('导出当前集合全部模式、变量与共享样式令牌')}
+              onClick={exportLibrary}
+            >
+              {tr('导出库令牌')}
             </button>
             <label className="variables-import">
               <span className="variables-import-trigger">{tr('导入模式')}</span>
