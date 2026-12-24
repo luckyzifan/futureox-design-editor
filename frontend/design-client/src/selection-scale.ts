@@ -445,7 +445,8 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
   const visit = (id: string, translate: number, root: boolean, shift?: Point, frameAncestorScaled = false) => {
     const n = doc.nodes[id]
     if (!n || patches[id]) return
-    if (!root && n.locked) return
+    // Locked descendants still follow their scaled parent: the matrix planner
+    // scales the whole subtree, so baking must keep them aligned (#5833).
     const parentScaled = !root
     const t = n.transform
     patches[id] = {

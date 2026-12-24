@@ -845,3 +845,25 @@ export function preciseHit(n: DesignNode, p: Point, tolerance: number): boolean 
   )
 }
 export { SpatialIndex } from './spatial-index'
+
+/** World bounds of one layer's subtree, optionally expressed in `basis`.
+ * Plain Sketch groups derive their rendered box from their children at draw
+ * time, so the stored width/height can be stale after child edits;
+ * container-sensitive math must measure the subtree instead (#5833). */
+export function subtreeWorldBox(doc: DesignDocument, id: string, parents: ParentMap = allParents(doc), basis?: Matrix): Bounds | undefined {
+  const isPlainGroup = (node: DesignNode) =>
+    node.kind === 'group' && !node.booleanOperation && !hasSketchSmartLayout(doc, node)
+  const leafBox = (nodeId: string): Bounds | undefined => {
+    const node = doc.nodes[nodeId]
+    if (!node) return undefined
+    if (isPlainGroup(node) && node.children.length) {
+      const nested = node.children.map(leafBox).filter((box): box is Bounds => box !== undefined)
+      return nested.length ? unionBounds(nested) : undefined
+    }
+    return bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height })
+      .map(corner => apply(worldMatrix(doc, nodeId, parents), corner)))
+  }
+  const box = leafBox(id)
+  if (!box || !basis) return box
+  return bounds(boxPoints(box).map(corner => apply(basis, corner)))
+}

@@ -5,6 +5,7 @@ import { useInterfacePreferences } from './interface-preference'
 import { kernelSvgPaths } from './kernel/picking'
 import type { DesignNode } from './model'
 import { isOffsetPathSupportedNode } from './offset-path-support'
+import { offsetBakeCreatesLayerPreferred, setOffsetBakeCreatesLayerPreferred } from './offset-path-copy-preference'
 import { PendingEditContext } from './pending-edit-context'
 
 /** Sketch Layer > Path > Offset inspector. The slider and number field preview
@@ -22,7 +23,7 @@ export function SketchOffsetPathPanel({ editor, node, activeTool = false }: {
   const panelRef = useRef<HTMLFieldSetElement>(null)
   const [original] = useState<number | undefined>(() => node.pathOffset)
   const [offset, setOffset] = useState<number>(() => node.pathOffset ?? 0)
-  const [createCopy, setCreateCopy] = useState(true)
+  const [createCopy, setCreateCopy] = useState(offsetBakeCreatesLayerPreferred)
   const [failure, setFailure] = useState('')
   const previewing = useRef(false)
   const isOpenPath = useMemo(() => {
@@ -123,7 +124,10 @@ export function SketchOffsetPathPanel({ editor, node, activeTool = false }: {
         />
       </PendingEditContext.Provider>
       <label className="sketch-check-row">
-        <input type="checkbox" checked={createCopy} onChange={event => setCreateCopy(event.currentTarget.checked)} />
+        <input type="checkbox" checked={createCopy} onChange={event => {
+          setOffsetBakeCreatesLayerPreferred(event.currentTarget.checked)
+          setCreateCopy(event.currentTarget.checked)
+        }} />
         {label('创建新图层（保留原路径）', 'Create new layer (keep the original)')}
       </label>
       {failure && <p role="alert">{failure}</p>}

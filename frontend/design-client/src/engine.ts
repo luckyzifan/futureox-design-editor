@@ -3,7 +3,7 @@ import { materializeGroupContent, applyInferredFrame, applyInferredHierarchyToFr
 import { utf8ByteLength } from './shared/encoding'
 import { freehandRecipe } from './freehand-placement'; import { resourceLimits } from './resource-budget'
 import { serializeDocumentJson } from './document-compact-json'
-import { pointNetworkPatch } from './vector-point-corners'
+import { pointNetworkPatch, withEditableCornerSource } from './vector-point-corners'
 import { movePreviewPoseLimit } from './kernel/render-flag-policy'
 import { transferNavigationInput } from './kernel/navigation-input'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
@@ -109,7 +109,7 @@ import { breakOpenPageMaskChain, creationToolStaysArmed } from './shape-creation
 import { isEmptyLeafAlphaMask } from './mask-coverage'
 import { deeperSelectionHit, interactivePath, navigateSelection, shallowSelectionHit, sketchDeleteSuccessor } from './selection-hierarchy'
 import * as Components from './components'
-import { allParents, worldMatrix, multiply, inverse, translate, apply, scene, unionBounds, boxPoints, bounds, contours, contoursToNetwork, SpatialIndex, hiddenActiveMaskSelectionEntry, type SceneEntry, type ParentMap, contains, pointInContours } from './geometry'
+import { allParents, worldMatrix, multiply, inverse, translate, apply, scene, subtreeWorldBox, unionBounds, boxPoints, bounds, contours, contoursToNetwork, SpatialIndex, hiddenActiveMaskSelectionEntry, type SceneEntry, type ParentMap, contains, pointInContours } from './geometry'
 import { restorePreservedMoveParents } from './canvas-preserved-parent'
 import {
   kernelSpatialDocument,
@@ -4745,8 +4745,8 @@ export class Editor {
     return ids.filter(id => {
       const n = source.nodes[id]
       if (!n) return false
-      const box = bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
-        .map(corner => apply(multiply(basis, worldMatrix(source, id, parents)), corner)))
+      const box = subtreeWorldBox(source, id, parents, basis) ?? // #5833 stale group frames
+        bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(corner => apply(multiply(basis, worldMatrix(source, id, parents)), corner)))
       // A non-finite pose proves nothing; such a member keeps its container.
       return [box.x, box.y, box.width, box.height].every(Number.isFinite) &&
         box.x <= target.width && box.x + box.width >= 0 && box.y <= target.height && box.y + box.height >= 0
@@ -5223,7 +5223,7 @@ export class Editor {
       baked.width = Math.max(box.width, 1e-6)
       baked.height = Math.max(box.height, 1e-6)
       baked.transform = multiply(source.transform, translate(box.x, box.y))
-      baked.vectorGeometry = geometry
+      baked.vectorGeometry = withEditableCornerSource(geometry) // #5833 keep the contour point-editable
       baked.radii = [0, 0, 0, 0]
       baked.smoothing = 0
       delete baked.arc

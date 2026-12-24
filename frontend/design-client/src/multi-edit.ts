@@ -1,6 +1,6 @@
 import type { Bounds, DesignDocument, DesignNode, Matrix } from './model'
 import type { Editor } from './engine'
-import { allParents, apply, around, bounds, boxPoints, inverse, multiply, scene, translate, worldMatrix } from './geometry'
+import { allParents, apply, around, bounds, boxPoints, inverse, multiply, scene, subtreeWorldBox, translate, worldMatrix } from './geometry'
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { flipAxisFromLocalDelta, mirrorAutoLayoutNode } from './figma-flip'
 import type { AlignCommand } from './align-engine'
@@ -162,7 +162,9 @@ export function multiFrameLocalTransform(
     const node = doc.nodes[id]
     if (!node || node.locked || node.instanceOrigin || node.kind === 'section') continue
     const wm = worldMatrix(doc, id, parents)
-    const worldBox = bounds(
+    // Sketch groups measure their children at render time; measure the subtree
+    // so a stale stored frame cannot misplace the rotation center (#5833).
+    const worldBox = subtreeWorldBox(doc, id, parents) ?? bounds(
       boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map((p) => apply(wm, p)),
     )
     const cx = worldBox.x + worldBox.width / 2
