@@ -12,6 +12,9 @@ import { rememberedGradientStop, rememberedPaintChannel, sampledPaintChannel, ty
 import { interfacePreference } from './interface-preference'
 import { recentColorsStore } from './recent-colors'
 import { isEffectivelyLocked } from './layer-lock'
+import { resourceLimits } from './resource-budget'
+import { screenToWorld } from './canvas-camera'
+import { applySharedStyleInDraft } from './shared-style-apply'
 
 const pickerText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
 
@@ -237,6 +240,98 @@ export function applySampledColorToNode(
   const fillIndex = at < 0 ? n.fills.length - 1 : at
   detach(`fills.${fillIndex}`, 'fills')
   clearWholeTextRunColor(n)
+}
+
+export type FigmaColorReference = {
+  variableId?: string
+  styleId?: string
+  channel: PaintChannel
+}
+
+function validColorVariable(editor: Editor, variableId: string | undefined) {
+  if (!variableId) return undefined
+  const variable = editor.state.doc.designSystem?.variables?.[variableId]
+  return variable?.kind === 'color' ? variableId : undefined
+}
+
+function validPaintStyle(editor: Editor, styleId: string | undefined) {
+  if (!styleId) return undefined
+  const style = editor.state.doc.designSystem?.styles?.[styleId]
+  return style?.kind === 'paint' ? styleId : undefined
+}
+
+/** Resolve the color variable or paint style actually used by a sampled layer.
+ * Shift+click in Figma applies this reference to the selected layer instead of
+ * flattening it to a raw HEX value (#6098). */
+export function figmaEyedropperReferenceForNode(editor: Editor, nodeId: string): FigmaColorReference | null {
+  const node = editor.state.doc.nodes[nodeId]
+  if (!node || node.kind === 'slice') return null
+  const bindings = node.bindings ?? {}
+  const fillIndex = node.fills.map((paint, index) => paint.visible ? index : -1).filter(index => index >= 0).at(-1)
+  if (fillIndex !== undefined) {
+    const variableId = validColorVariable(editor, bindings[`fills.${fillIndex}.color`] ?? bindings[`fills.${fillIndex}`])
+    if (variableId) return { variableId, channel: 'fill' }
+    const styleId = validPaintStyle(editor, node.styleRefs?.fills)
+    if (styleId) return { styleId, channel: 'fill' }
+  }
+  const strokeIndex = node.strokes.map((stroke, index) => stroke.visible && stroke.paint.visible ? index : -1).filter(index => index >= 0).at(-1)
+  if (strokeIndex !== undefined) {
+    const variableId = validColorVariable(editor, bindings[`strokes.${strokeIndex}.paint.color`] ?? bindings[`strokes.${strokeIndex}.paint`] ?? bindings[`strokes.${strokeIndex}`])
+    if (variableId) return { variableId, channel: 'stroke' }
+    const styleId = validPaintStyle(editor, node.styleRefs?.strokes)
+    if (styleId) return { styleId, channel: 'stroke' }
+  }
+  return null
+}
+
+function figmaHitNodeAtClient(editor: Editor, host: HTMLElement, clientX: number, clientY: number): string | null {
+  const rect = host.getBoundingClientRect()
+  if (clientX < rect.left || clientY < rect.top || clientX >= rect.right || clientY >= rect.bottom) return null
+  const view = editor.flushPendingView()
+  const world = screenToWorld(view, { x: clientX - rect.left, y: clientY - rect.top })
+  return editor.hit(world, true, undefined, view.zoom)
+}
+
+function bindFigmaColorReference(editor: Editor, ids: readonly string[], reference: FigmaColorReference): number {
+  let applied = 0
+  editor.change('吸管绑定颜色', draft => {
+    for (const id of ids) {
+      const node = draft.nodes[id]
+      if (!node || node.kind === 'slice') continue
+      const useStroke = reference.channel === 'stroke' && node.strokes.length > 0
+      if (reference.variableId) {
+        const variable = draft.designSystem?.variables?.[reference.variableId]
+        if (!variable || variable.kind !== 'color') continue
+        if (useStroke) {
+          if (!node.strokes.length) continue
+          const index = node.strokes.map((stroke, at) => stroke.visible && stroke.paint.visible ? at : -1).filter(at => at >= 0).at(-1) ?? 0
+          if (node.bindings) for (const key of Object.keys(node.bindings)) if (key.startsWith('strokes.')) delete node.bindings[key]
+          node.bindings = { ...node.bindings, [`strokes.${index}.paint.color`]: reference.variableId }
+          if (node.styleRefs?.strokes) {
+            delete node.styleRefs.strokes
+            if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+          }
+        } else {
+          let index = node.fills.map((paint, at) => paint.visible ? at : -1).filter(at => at >= 0).at(-1) ?? -1
+          if (index < 0) {
+            if (node.fills.length >= resourceLimits().maxFillsPerLayer) continue
+            node.fills.push(paint('#000000'))
+            index = node.fills.length - 1
+          }
+          if (node.bindings) for (const key of Object.keys(node.bindings)) if (key.startsWith('fills.')) delete node.bindings[key]
+          node.bindings = { ...node.bindings, [`fills.${index}.color`]: reference.variableId }
+          if (node.styleRefs?.fills) {
+            delete node.styleRefs.fills
+            if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+          }
+        }
+        applied++
+      } else if (reference.styleId) {
+        if (applySharedStyleInDraft(draft, id, useStroke ? 'strokes' : 'fills', reference.styleId)) applied++
+      }
+    }
+  })
+  return applied
 }
 
 function previewSampledColorOnSelection(
@@ -869,6 +964,38 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       }
       event.preventDefault(); event.stopImmediatePropagation()
       const activeReq = pending.get(editor)
+      if (!activeReq?.onPreview && interfacePreference.getSnapshot().uiMode === 'figma' && event.shiftKey) {
+        const hitId = figmaHitNodeAtClient(editor, host.current, event.clientX, event.clientY)
+        const reference = hitId ? figmaEyedropperReferenceForNode(editor, hitId) : null
+        if (reference) {
+          const targets = samplePaintTargetIds(editor)
+          if (drag) finishDrag(false)
+          cancelCanvasColorPicker(editor)
+          const applied = targets.length ? bindFigmaColorReference(editor, targets, reference) : 0
+          if (applied > 0) {
+            const label = (reference.variableId
+              ? editor.state.doc.designSystem?.variables?.[reference.variableId]?.name ?? reference.variableId
+              : editor.state.doc.designSystem?.styles?.[reference.styleId ?? '']?.name ?? reference.styleId) ?? ''
+            editor.notify(pickerText(`已绑定 ${label}`, `Bound ${label}`), { key: 'eyedropperColorBound', name: label })
+          } else {
+            editor.notify(pickerText('所选图层无法绑定该颜色变量或样式', 'The selected layer cannot bind that color variable or style'), { key: 'eyedropperBindUnavailable' })
+          }
+          if (editor.state.tool === 'eyedropper') editor.set({ tool: 'select' })
+          return
+        }
+        const targets = samplePaintTargetIds(editor)
+        const hasVisibleStroke = targets.some(id => {
+          const node = editor.state.doc.nodes[id]
+          return !!node && node.strokes.some(stroke => stroke.visible && stroke.paint.visible)
+        })
+        if (!hasVisibleStroke) {
+          if (drag) finishDrag(false)
+          cancelCanvasColorPicker(editor)
+          if (editor.state.tool === 'eyedropper') editor.set({ tool: 'select' })
+          editor.notify(pickerText('目标图层没有颜色变量或颜色样式；Shift+点击未修改填充', 'No color variable or style on the target layer; fill was not changed'), { key: 'eyedropperNoReference' })
+          return
+        }
+      }
       if (activeReq?.onPreview) {
         drag = {
           pointerId: event.pointerId,

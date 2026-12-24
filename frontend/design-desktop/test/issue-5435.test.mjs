@@ -6,7 +6,7 @@ import test from 'node:test'
 import vm from 'node:vm'
 import { buildApplicationMenuTemplate } from '../src/app-menu-template.mjs'
 import { buildViewMenu } from '../src/application-menu.mjs'
-import { parseInterfaceModeUpdate, parseShortcutProfile } from '../src/interface-menu-state.mjs'
+import { parseInterfaceModeUpdate, parseShortcutOverrides, parseShortcutProfile } from '../src/interface-menu-state.mjs'
 import { hostRustKernelFlagArguments, selectHostRustKernelFlags } from '../src/render-host-flags.mjs'
 
 const sketchView = {
@@ -137,4 +137,57 @@ test('#5435 shortcut profile updates are part of the validated atomic interface 
     assert.match(source, /if \(modeChanged \|\| profileChanged \|\| update\.changed\) rebuildApplicationMenu\(\)/)
     assert.match(source, /figmaKeyboardLayout,\s*shortcutProfile,\s*sketchMenu,\s*figmaMenu,/)
   })
+})
+
+test('#6104 decoupled native menus cover Figma layout grids, create component, select matching/inverse, collapse layers and UI chords', () => {
+  const figmaSketch = templateFor('darwin', 'figma', 'sketch-like')
+  assert.equal(find(figmaSketch, 'Layout Grids').accelerator, 'Control+L')
+  assert.equal(find(figmaSketch, 'Create Component').accelerator, 'CmdOrCtrl+Y')
+  assert.equal(find(figmaSketch, 'Select Matching').accelerator, 'CmdOrCtrl+Shift+M')
+  assert.equal(find(figmaSketch, 'Select Inverse').accelerator, undefined)
+  assert.equal(find(figmaSketch, 'Collapse Layers').accelerator, undefined)
+  assert.equal(find(figmaSketch, 'Show/Hide UI').accelerator, 'CmdOrCtrl+.')
+  assert.equal(find(figmaSketch, 'Minimize UI').accelerator, undefined)
+  assert.equal(find(figmaSketch, 'Align Left').accelerator, undefined)
+  const linuxFigmaSketch = templateFor('linux', 'figma', 'sketch-like')
+  assert.equal(find(linuxFigmaSketch, 'Layout Grids').accelerator, 'Alt+L')
+  assert.equal(find(linuxFigmaSketch, 'Collapse Layers').accelerator, undefined)
+  assert.equal(find(linuxFigmaSketch, 'Rulers').accelerator, 'Alt+R')
+  assert.equal(find(linuxFigmaSketch, 'Show/Hide UI').accelerator, 'CmdOrCtrl+.')
+  assert.equal(find(linuxFigmaSketch, 'Minimize UI').accelerator, undefined)
+  const sketchFigma = templateFor('linux', 'sketch', 'figma-like')
+  assert.equal(find(sketchFigma, 'Show Layout').accelerator, 'Shift+G')
+  assert.equal(find(sketchFigma, 'Select Matching Layers').accelerator, undefined)
+  assert.equal(find(sketchFigma, 'Show Grid').accelerator, undefined)
+  assert.equal(find(sketchFigma, 'Grid Settings…').accelerator, undefined)
+  assert.equal(find(sketchFigma, 'Layout Settings…').accelerator, undefined)
+  assert.equal(find(sketchFigma, 'Show Minimap').accelerator, undefined)
+  assert.equal(find(sketchFigma, 'Rulers').accelerator, 'Shift+R')
+  assert.equal(find(sketchFigma, 'Focus Layer List').accelerator, undefined)
+  assert.equal(find(sketchFigma, 'Collapse All Groups').accelerator, undefined)
+  assert.equal(find(sketchFigma, 'Reveal Selection in Layer List').accelerator, undefined)
+  assert.equal(find(sketchFigma, 'Paste as Rich Text').accelerator, undefined)
+  assert.equal(find(sketchFigma, 'Fit Layers to Pixel Bounds').accelerator, "CmdOrCtrl+Shift+'")
+  const macSketchFigma = templateFor('darwin', 'sketch', 'figma-like')
+  assert.equal(find(macSketchFigma, 'Show Grid').accelerator, undefined)
+  assert.equal(find(macSketchFigma, 'Focus Layer List').accelerator, undefined)
+  assert.equal(find(macSketchFigma, 'Collapse All Groups').accelerator, undefined)
+  assert.equal(find(macSketchFigma, 'Reveal Selection in Layer List').accelerator, undefined)
+  assert.equal(find(macSketchFigma, 'Show/Hide UI').accelerator, 'CmdOrCtrl+\\')
+})
+
+test('#6104 interface mode updates validate and apply layout shortcutOverrides atomically', async () => {
+  const current = {
+    sketchView, sketchThumbnailChecked: false, sketchStackState: null, sketchSharedStyleState: null,
+    sketchFrameOrder: 'ltr', sketchLibrarySwap: 'none', sketchLibraryEdit: 'none', sketchPause: null,
+    figmaView, figmaReview: { comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true },
+    editHistory: { canUndo: false, canRedo: false },
+  }
+  const update = parseInterfaceModeUpdate({ mode: 'sketch', shortcutOverrides: { rename: 'Mod+Alt+R' } }, current)
+  assert.deepEqual(update.shortcutOverrides, { rename: 'Mod+Alt+R' })
+  assert.throws(() => parseInterfaceModeUpdate({ mode: 'sketch', shortcutOverrides: { rename: 'bad chord' } }, current), /Invalid shortcut override/)
+  assert.throws(() => parseShortcutOverrides({ '../bad': 'Mod+R' }), /Invalid shortcut override/)
+  assert.throws(() => parseInterfaceModeUpdate({ mode: 'sketch', extra: true }, current), /Unsupported interface mode/)
+  const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
+  assert.match(main, /shortcutOverrides = update\.shortcutOverrides !== undefined \? update\.shortcutOverrides : modeChanged \? \{\} : shortcutOverrides/)
 })

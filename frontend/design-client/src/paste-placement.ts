@@ -1,4 +1,5 @@
-import type { Bounds } from './model'
+import { allParents, apply, bounds, boxPoints, multiply, translate, worldMatrix } from './geometry'
+import type { Bounds, DesignDocument, DesignNode } from './model'
 
 export type PastePlacementInput = {
   centerBox?: Bounds
@@ -44,4 +45,30 @@ export function pastePlacementOffset(input: PastePlacementInput): { dx: number; 
     dx: axis(localBounds.x, localBounds.width, box.width, outsideX),
     dy: axis(localBounds.y, localBounds.height, box.height, outsideY),
   }
+}
+
+/** Keep an ordinary paste of a component variant clear of its owning component
+ * set instead of stepping +10/+10 directly onto the source variant (#6098). */
+export function componentInstancePasteDelta(
+  doc: DesignDocument,
+  source: DesignNode,
+  delta: { x: number; y: number },
+): { x: number; y: number } {
+  let ownerSet: DesignNode | undefined
+  const parents = allParents(doc)
+  for (let parent = parents.get(source.id); parent; parent = parents.get(parent)) {
+    const node = doc.nodes[parent]
+    if (node?.componentSet) { ownerSet = node; break }
+  }
+  if (!ownerSet) return delta
+  const setWorld = worldMatrix(doc, ownerSet.id)
+  const setBox = bounds(boxPoints({ x: 0, y: 0, width: ownerSet.width, height: ownerSet.height }).map(point => apply(setWorld, point)))
+  const placedWorld = multiply(translate(delta.x, delta.y), source.transform)
+  const placedBox = bounds(boxPoints({ x: 0, y: 0, width: source.width, height: source.height }).map(point => apply(placedWorld, point)))
+  const overlaps = placedBox.x < setBox.x + setBox.width && placedBox.x + placedBox.width > setBox.x &&
+    placedBox.y < setBox.y + setBox.height && placedBox.y + placedBox.height > setBox.y
+  return overlaps ? {
+    x: delta.x + (setBox.x + setBox.width + 40 - placedBox.x),
+    y: delta.y + (setBox.y - placedBox.y),
+  } : delta
 }

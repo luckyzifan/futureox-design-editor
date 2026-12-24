@@ -718,7 +718,7 @@ export function TextStylePanel({
         const runs = node.textRuns ?? []
         const hasUnderline = node.text.length > 0 && runs.length > 0 && wholeTextRunValues(node, r => !!r?.underline).every(Boolean)
         const hasStrike = node.text.length > 0 && runs.length > 0 && wholeTextRunValues(node, r => !!r?.strikethrough).every(Boolean)
-        const decCopy = { en: { group: 'Decoration', none: 'None', underline: 'Underline', strike: 'Strikethrough' }, 'zh-CN': { group: '文本装饰', none: '无装饰', underline: '下划线', strike: '删除线' } }[locale]
+        const decCopy = { en: { group: 'Decoration', none: 'None', italic: 'Italic', underline: 'Underline', strike: 'Strikethrough' }, 'zh-CN': { group: '文本装饰', none: '无装饰', italic: '斜体', underline: '下划线', strike: '删除线' } }[locale]
         const toggleDecoration = (kind: 'none' | 'underline' | 'strikethrough') => {
           editor.updateProperties(ids, n => {
             if (!n.text.length) return
@@ -737,6 +737,8 @@ export function TextStylePanel({
         return (
           <div className="figma-text-decorations" data-testid="text-decoration-controls" role="group" aria-label={decCopy.group} style={{ display: 'flex', gap: 4 }}>
             <button type="button" aria-label={decCopy.none} title={decCopy.none} aria-pressed={!hasUnderline && !hasStrike} onClick={() => toggleDecoration('none')}>—</button>
+            <button type="button" data-testid="figma-text-italic-toggle" aria-label={decCopy.italic} title={decCopy.italic} aria-pressed={activeItalic}
+              onClick={() => update({ italic: !activeItalic })} style={{ fontStyle: 'italic' }}>I</button>
             <button type="button" aria-label={decCopy.underline} title={decCopy.underline} aria-pressed={hasUnderline} onClick={() => toggleDecoration('underline')} style={{ textDecoration: 'underline' }}>U</button>
             <button type="button" aria-label={decCopy.strike} title={decCopy.strike} aria-pressed={hasStrike} onClick={() => toggleDecoration('strikethrough')} style={{ textDecoration: 'line-through' }}>S</button>
           </div>

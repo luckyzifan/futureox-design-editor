@@ -2,6 +2,10 @@ import { presentChrome } from './english-chrome'
 import { interfacePreference, useInterfacePreferences, type InterfaceLocale, type UiMode } from './interface-preference'
 /** Explicit presentation catalog. Never apply this to document text, names, IDs or history labels. */
 export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
+  "斜体": "Italic",
+  "最大": "Max",
+  "断开": "Detach",
+  "同心自动圆角 · 修改圆角将断开": "Concentric auto corners — edit a radius to detach",
   "拖动排序": "Drag to reorder",
   "拖动调整叠放顺序": "Drag to change stacking order",
   "请先修正数值表达式": "Correct the numeric expression first",

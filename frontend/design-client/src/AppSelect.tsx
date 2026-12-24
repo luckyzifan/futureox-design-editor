@@ -70,6 +70,7 @@ export function AppSelect<T extends string>({
   menuTestId,
   minMenuWidth = 160,
   placeholder,
+  menuHeader,
   onOptionHover,
 }: {
   id?: string
@@ -87,6 +88,9 @@ export function AppSelect<T extends string>({
   menuTestId?: string
   minMenuWidth?: number
   placeholder?: ReactNode
+  /** Optional interactive header rendered inside the open listbox, such as a search
+   * field. Pointer events there stay inside the menu and are not dismissed. */
+  menuHeader?: ReactNode
 }) {
   const menuId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
@@ -290,6 +294,7 @@ export function AppSelect<T extends string>({
           aria-haspopup="listbox"
           aria-expanded={open}
           aria-controls={open ? menuId : undefined}
+          title={typeof (selected?.triggerLabel ?? selected?.label ?? placeholder) === 'string' ? String(selected?.triggerLabel ?? selected?.label ?? placeholder) : undefined}
           aria-activedescendant={open ? `${menuId}-option-${active}` : undefined}
           disabled={disabled}
           data-testid={triggerTestId}
@@ -310,9 +315,11 @@ export function AppSelect<T extends string>({
           className={`app-select-menu${menuClassName ? ` ${menuClassName}` : ''}`}
           data-testid={menuTestId}
           style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight }}
-          onMouseDown={event => event.preventDefault()}
+          onMouseDown={event => { if ((event.target as Element | null)?.closest?.('input,textarea,select')) return; event.preventDefault() }}
+          onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true) } }}
           onMouseLeave={() => emitHover(null)}
         >
+          {menuHeader && <div className="app-select-menu-header">{menuHeader}</div>}
           {options.map((option, index) => (
             <Fragment key={option.value}>
               {option.group && option.group !== options[index - 1]?.group && (

@@ -63,7 +63,9 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
     if (!firstVariant) return null
     const corner = worldToScreen(displayView, apply(matrix, { x: node.width / 2, y: node.height }))
     const left = Math.max(8, Math.min(corner.x - 12, Math.max(8, size.width - 32)))
-    const top = Math.max(60, Math.min(corner.y + 8, Math.max(60, size.height - 32)))
+    // Clear the W × H size pill, which extends 26px below the selection edge
+    // (selectionSizePillLayout offsetY 21 + chip padding 5). 34px keeps an 8px gap.
+    const top = Math.max(60, Math.min(corner.y + 34, Math.max(60, size.height - 32)))
     const label = ({ en: 'Add variant', 'zh-CN': '添加变体' })[locale]
     return <button type="button" aria-label={label} title={label} className="sketch-add-variant figma-add-variant"
       data-testid="canvas-add-variant-btn" data-figma-add-variant={node.id}

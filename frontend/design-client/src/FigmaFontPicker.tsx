@@ -1344,8 +1344,28 @@ export function FigmaFontStyleSelect({
     [docFonts, draftFonts],
   )
 
-  const styles = activeFamily?.styles ?? []
-  const selectedKey = activeStyle?.key ?? styles[0]?.key ?? ''
+  const baseStyles = activeFamily?.styles ?? []
+  const italicBase = activeStyle ?? baseStyles[0]
+  // Built-in/default families such as Noto Sans SC have no separate italic
+  // face. When the layer is synthetically italic (⌘I / textStyle.italic), the
+  // style menu must still show an italic selection instead of snapping back to
+  // Regular, and expose a synthetic italic choice. (#6098)
+  const syntheticItalic: UnifiedFontStyleOption | undefined =
+    activeItalic && !activeStyle?.italic
+      ? {
+          key: `synthetic-italic:${italicBase?.key ?? activeFontId}:${activeWeight}`,
+          label: tr('斜体'),
+          weight: activeWeight,
+          italic: true,
+          source: italicBase?.source ?? 'builtin',
+          fontId: italicBase?.fontId ?? (activeFontId || 'default'),
+          localFont: italicBase?.localFont,
+          postscript: italicBase?.postscript,
+          variable: italicBase?.variable,
+        }
+      : undefined
+  const styles = syntheticItalic ? [...baseStyles, syntheticItalic] : baseStyles
+  const selectedKey = syntheticItalic?.key ?? activeStyle?.key ?? styles[0]?.key ?? ''
   const { previewStyleOption, clearPreview: clearStylePreview } = useFontHoverPreview(
     editor,
     variant === 'inspector',

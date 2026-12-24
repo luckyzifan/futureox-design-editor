@@ -45,9 +45,9 @@ import { colorSpaceName, defaultColorSettings } from './color'
 import { documentFitsUnmanagedSrgb, rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
 import { FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
-import { editableFillRows, isPlainSketchGroupTintHost } from './sketch-tint-fills'
+import { editableFillRows, isPlainSketchGroupTintHost, isSketchInstanceTintPaint } from './sketch-tint-fills'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
-import { StrokeProfilePanel, syncSingleSideStrokeWeight } from './StrokeProfilePanel'
+import { StrokeProfilePanel, syncIndividualStrokeWidth } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
@@ -566,6 +566,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   // #5838: Frame/Symbol container Tints live in `n.fills` as an explicit
   // `sketch-instance-tint` placeholder; the Fills list edits only real fills.
   const fillRows = editableFillRows(n.fills)
+  const tintRows = uiMode === 'figma'
+    ? n.fills.map((paint, index) => ({ paint, index })).filter(row => isSketchInstanceTintPaint(row.paint))
+    : []
   const activeBackdrop = opaqueFill && backdropEffect(n.effects)
   const styleDescription = styleUnitDescription(s.doc, [n.id], parents)
   const constraintParent = s.doc.nodes[parents.get(n.id) || '']
@@ -1404,7 +1407,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             if (uiMode === 'figma' && hasCorners) {
               const showMore = n.smoothing > 0
               return <>
-                <CornerRadiusFields editor={editor} nodeId={n.id} radii={n.radii} tr={tr} update={update} leadingField={opacityControl} unitDescription={styleDescription} unitScale={units.style} />
+                <CornerRadiusFields editor={editor} nodeId={n.id} radii={n.radii} tr={tr} update={update} leadingField={opacityControl} unitDescription={styleDescription} unitScale={units.style} autoCorners={!!n.autoCorners} />
                 <div className="field-grid figma-appearance-pair">
                   <AppSelect<NodeBlend>
                     ariaLabel={tr("混合模式")}
@@ -1711,7 +1714,30 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </StylePropertyRow>
             </PaintRowShell>
           ))}
-          {!fillRows.length && uiMode !== 'figma' && <p className="muted">{tr("无填充")}</p>}
+          {tintRows.map(({ paint: p, index: i }) => (
+            <StylePropertyRow key={`figma-tint-${p.id}`} sketch={false} figmaFlat label={tr('色调')}
+              check={null} actions={listControls('fills', i, true)}>
+              <div data-testid="figma-sketch-tint-row">
+                <PaintEditor
+                  editor={editor}
+                  nodeId={n.id}
+                  maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
+                  value={p}
+                  onChange={(next) =>
+                    update((node, document) => {
+                      if (node.fills[i]) {
+                        const previousStops = node.fills[i].stops
+                        node.fills[i] = { ...next, id: node.fills[i].id, ...(isSketchInstanceTintPaint(p) ? { id: p.id } : {}) }
+                        clearWholeTextRunColor(node)
+                        reconcilePaintRowBindings(node, 'fills', i, previousStops, document)
+                      }
+                    }, '修改色调')
+                  }
+                />
+              </div>
+            </StylePropertyRow>
+          ))}
+          {!fillRows.length && !tintRows.length && uiMode !== 'figma' && <p className="muted">{tr("无填充")}</p>}
           {hasClosedVectorPath(n) && (
             <label className="labeled-select" data-testid="vector-fill-rule">
               {locale === 'en' ? 'Fill Rule' : '填充规则'}
@@ -1746,10 +1772,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 onChange={(v) =>
                   update((n) => {
                     if (uiMode === 'sketch') setSketchBorderWidth(n, i, v)
-                    else if (n.strokes[i]) {
-                      n.strokes[i].width = v
-                      if (i === 0) syncSingleSideStrokeWeight(n, v)
-                    }
+                    else if (n.strokes[i]) syncIndividualStrokeWidth(n, n.strokes[i], v, i === 0)
                   })
                 }
               />
@@ -1887,6 +1910,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 || (st.miterLimit !== undefined && Math.abs(st.miterLimit - 4) > 1e-4)
                 || !!(st.widthProfile && st.widthProfile.length)
                 || !!n.strokeWeights
+                || !!st.sideWeights
               const sidesLabel = { en: 'Individual stroke weights', 'zh-CN': '独立四边描边' }[locale]
               return (
                 <PaintRowShell key={st.id} {...paintRowProps('strokes', i, st.id)}>
@@ -1916,10 +1940,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     {weightField}
                     {i === 0 && supportsIndividualStrokes(n) && (
                       <button type="button" className="figma-stroke-sides-toggle" data-testid="figma-individual-strokes-toggle"
-                        aria-label={sidesLabel} title={sidesLabel} aria-pressed={!!n.strokeWeights}
+                        aria-label={sidesLabel} title={sidesLabel} aria-pressed={!!n.strokeWeights || !!st.sideWeights}
                         onClick={() => update(target => {
-                          if (target.strokeWeights) delete target.strokeWeights
-                          else {
+                          if (target.strokeWeights || target.strokes[0]?.sideWeights) {
+                            delete target.strokeWeights
+                            delete target.strokes[0]?.sideWeights
+                          } else {
                             const w = target.strokes[0]?.width ?? 1
                             target.strokeWeights = [w, w, w, w]
                           }
@@ -2023,16 +2049,16 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               {!fx.glass && <div className="field-grid effect-fields">
                 {(['radius', 'x', 'y', 'spread', 'opacity', 'amount'] as const)
                   .filter((k) =>
-                    ['color-controls','zoom-blur'].includes(fx.kind) ? false : fx.glass || fx.texture
+                    ['color-controls','zoom-blur'].includes(fx.kind) ? false : fx.glass
                       ? k === 'radius'
-                      : ['shadow', 'inner-shadow'].includes(fx.kind)
-                        ? k !== 'amount'
-                        : ['blur', 'gaussian-blur', 'motion-blur', 'background-blur'].includes(fx.kind)
-                          ? k === 'radius'
-                          : fx.kind === 'noise'
-                            ? k === 'opacity'
-                            : fx.kind === 'texture'
-                              ? ['amount', 'opacity'].includes(k)
+                      : fx.texture
+                        ? k === 'radius' || k === 'opacity'
+                        : ['shadow', 'inner-shadow'].includes(fx.kind)
+                          ? k !== 'amount'
+                          : ['blur', 'gaussian-blur', 'motion-blur', 'background-blur'].includes(fx.kind)
+                            ? k === 'radius'
+                            : fx.kind === 'noise'
+                              ? k === 'opacity'
                               : ['radius', 'amount', 'opacity'].includes(k),
                   )
                   .map((key) => (
@@ -2122,15 +2148,15 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     </label>
                     <div className="field-grid effect-fields">
                       <NumberField
-                        historyLabel="噪点密度"
-                        unit="percent"
+                        historyLabel="颗粒密度"
+                        unit="number"
                         diagnosticFamily={2}
-                        label={locale === 'en' ? 'Density %' : '密度 %'}
-                        value={noise.density * 100}
+                        label={tr('颗粒密度')}
+                        value={noise.density}
                         min={0}
-                        max={100}
-                        step={1}
-                        onChange={value => patchNoise(t => { t.density = Math.max(0, Math.min(1, value / 100)) }, '修改噪点密度')}
+                        max={1}
+                        step={0.05}
+                        onChange={value => patchNoise(t => { t.density = Math.max(0, Math.min(1, value)) }, '修改噪点密度')}
                       />
                       <NumberField
                         historyLabel="噪点种子"

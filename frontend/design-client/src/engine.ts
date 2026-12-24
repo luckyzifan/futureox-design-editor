@@ -18,7 +18,7 @@ import { collectFlattenTargets } from './shape-builder'
 import { copyFlattenStyleMetadata, flattenEditableNetworks, flattenMixedOperands, flattenOperandNode } from './commands/flatten-command'
 import { runOutlineCommand } from './commands/outline-command'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
-import { pastePlacementOffset } from './paste-placement'
+import { componentInstancePasteDelta, pastePlacementOffset } from './paste-placement'
 import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, repeatMatches, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
 import { sketchComponentAction, setVariantAxisOrder, variantAxisOrder } from './sketch-variants'
@@ -4426,18 +4426,18 @@ export class Editor {
     try { semantics = captureClipboardSemantics(content.document, Object.values(content.nodes), content.roots, { external: !internal }) }
     catch (error) { this.notify(error instanceof Error ? error.message : String(error)); return }
     if (content.roots.length === 1 && content.nodes[content.roots[0]].component && !hasClipboardSemantics(semantics)) {
-      const source = content.nodes[content.roots[0]]
+      const source = content.nodes[content.roots[0]], componentDelta = !placeIn && !position && !inPlace && content.document === this.state.doc ? componentInstancePasteDelta(content.document, source, delta) : delta
       let created = ''
       this.change('粘贴组件实例', (d) => {
         const componentId = Components.importDefinitions(d, content.document, source.id)
         copyReferencedRasterAssets(d, content.document, Object.values(content.nodes))
         created = Components.insertInstance(d, componentId, this.state.page, {
-          x: source.transform[4] + delta.x,
-          y: source.transform[5] + delta.y,
+          x: source.transform[4] + componentDelta.x,
+          y: source.transform[5] + componentDelta.y,
         }, placeIn)
         // insertInstance writes translation only. Mac paste of a rotated
         // instance keeps the full affine, then steps ordinary paste by delta.
-        const world = multiply(translate(delta.x, delta.y), source.transform)
+        const world = multiply(translate(componentDelta.x, componentDelta.y), source.transform)
         d.nodes[created].transform = placeIn && d.nodes[placeIn]
           ? multiply(inverse(worldMatrix(d, placeIn)), world)
           : world

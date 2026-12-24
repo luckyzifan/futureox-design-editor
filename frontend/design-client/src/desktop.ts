@@ -471,6 +471,7 @@ export type DesktopFigmaReviewVisibility = {
 }
 export type DesktopInterfaceLayoutState = {
   shortcutProfile?: import('./shortcut-profiles').ShortcutProfile
+  shortcutOverrides?: Readonly<Record<string, string>>
   sketchView?: DesktopSketchViewOptions
   sketchPause?: boolean | null
   figmaView?: DesktopFigmaViewOptions

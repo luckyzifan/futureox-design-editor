@@ -171,13 +171,18 @@ describe('Issue #5190', () => {
 
     const trigger = () => document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="替换组件"]')
     expect(trigger()?.textContent).toContain('RotMaster')
-    const search = document.querySelector<HTMLInputElement>('[data-testid="instance-swap-search"]')
+    // The swap search lives inside the single dropdown menu, not squeezed beside
+    // the trigger in a 240px inspector row (#6098).
+    expect(document.querySelector('[data-testid="instance-swap-search"]')).toBeNull()
+    await act(async () => trigger()?.click())
+    const menu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="替换组件"]')!
+    expect(menu).not.toBeNull()
+    const search = menu.querySelector<HTMLInputElement>('[data-testid="instance-swap-search"]')
     expect(search).not.toBeNull()
     await act(async () => {
       if (search) setInputValue(search, 'Icon')
     })
     expect(trigger()?.textContent).toContain('RotMaster')
-    await act(async () => trigger()?.click())
     const options = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"][aria-label="替换组件"] [role="option"]')]
     expect(options.some(option => option.textContent?.includes('IconMaster'))).toBe(true)
     expect(options.some(option => option.textContent?.includes('RotMaster'))).toBe(false)

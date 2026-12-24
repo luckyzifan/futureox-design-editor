@@ -1336,29 +1336,41 @@ export function ComponentPanel({
           {!sketch && source?.component?.description && (
             <p className="muted component-description-readout">{source.component.description}</p>
           )}
-          <label className={sketch ? "sketch-instance-choice" : "labeled-select"}>
-            {sketch ? <>
+          {sketch ? (
+            <label className="sketch-instance-choice">
               <Orbit size={16}/><span className="component-source">{set?.name || source?.name || tr('主组件缺失')}</span>
               <ChevronDown size={12}/>
-            </> : tr('替换组件')}
-            {!sketch && <input type="search" data-testid="instance-swap-search"
-              aria-label={({ en: 'Search components to swap', 'zh-CN': '搜索可替换组件' })[locale]}
-              placeholder={({ en: 'Filter components…', 'zh-CN': '搜索组件…' })[locale]}
-              value={swapQuery} onChange={e => setSwapQuery(e.currentTarget.value)} />}
-            <AppSelect
-              ariaLabel={tr('替换组件')}
-              value={target.instance.componentId}
-              disabled={instanceLocked}
-              minMenuWidth={180}
-              placeholder={swapSelectedLabel}
-              options={(sketch
-                ? sketchComponentEntries(d, target.instance.componentId).map(c => ({ value: c.id, label: c.name }))
-                : swapOptions
-                    .filter(item => item.value === target?.instance?.componentId || !swapQuery.trim() || item.label.toLowerCase().includes(swapQuery.trim().toLowerCase()))
-              )}
-              onChange={(next) => editor.swapInstance(target.id, next, sketch ? sketchPreserveInstanceSize : undefined)}
-            />
-          </label>
+              <AppSelect
+                ariaLabel={tr('替换组件')}
+                value={target.instance.componentId}
+                disabled={instanceLocked}
+                minMenuWidth={180}
+                placeholder={swapSelectedLabel}
+                options={sketchComponentEntries(d, target.instance.componentId).map(c => ({ value: c.id, label: c.name }))}
+                onChange={(next) => editor.swapInstance(target.id, next, sketchPreserveInstanceSize)}
+              />
+            </label>
+          ) : (
+            <div className="component-swap-field" data-testid="instance-swap-field">
+              <span className="component-swap-label">{tr('替换组件')}</span>
+              <AppSelect
+                ariaLabel={tr('替换组件')}
+                value={target.instance.componentId}
+                disabled={instanceLocked}
+                minMenuWidth={200}
+                placeholder={swapSelectedLabel}
+                menuHeader={<input type="search" data-testid="instance-swap-search"
+                  aria-label={({ en: 'Search components to swap', 'zh-CN': '搜索可替换组件' })[locale]}
+                  placeholder={({ en: 'Filter components…', 'zh-CN': '搜索组件…' })[locale]}
+                  value={swapQuery} autoFocus
+                  onChange={e => setSwapQuery(e.currentTarget.value)} />}
+                options={swapOptions
+                  .filter(item => !swapQuery.trim() || item.label.toLowerCase().includes(swapQuery.trim().toLowerCase()))
+                  .map(item => ({ ...item, triggerLabel: item.label }))}
+                onChange={(next) => editor.swapInstance(target.id, next)}
+              />
+            </div>
+          )}
           {set && (sketch ? variantAxisOrder(d,set,source.component!.variants)
             : Object.keys(source.component!.variants)).map(axis => {
             const live = [...new Set(siblings.map(id => d.nodes[id].component!.variants[axis]))]

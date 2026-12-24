@@ -7,12 +7,13 @@ import { cancelToolActivation } from './tool-activation'
 import { closeBatchRename } from './batch-rename-session'
 import { sketchToolbarSupportsTool, vectorEditFallbackTool } from './interface-layout'
 import { figmaToolbarTools } from './app-tool-catalog'
-import { isVectorEditableNode } from './vector-editing-depth'
+import { isVectorEditableNode, setVectorBranchArmed } from './vector-editing-depth'
 
 /** Editor and session state owned by one interface layout is cleared atomically
  * when the shell switches layouts. Document content and history stay intact. */
-export function resetUiModeRuntime(editor: Editor) {
+export function resetUiModeRuntime(editor: Editor, uiMode?: UiMode) {
   if (editor.interactionActive) editor.cancel()
+  setVectorBranchArmed(editor, false)
   resetInterfaceModeSessions()
   closeBatchRename(editor)
   clearSketchShapePreset(editor)
@@ -23,10 +24,12 @@ export function resetUiModeRuntime(editor: Editor) {
   const state = editor.state
   if (state.commentDraft !== undefined || state.commentSelection !== undefined ||
       state.sketchFadeEdit !== undefined || state.alignmentReference !== undefined ||
+      (uiMode === 'figma' && state.grid) ||
       state.message || state.messagePresentation !== undefined)
     editor.set({
       commentDraft: undefined, commentSelection: undefined, sketchFadeEdit: undefined,
-      alignmentReference: undefined, message: '', messagePresentation: undefined,
+      alignmentReference: undefined, ...(uiMode === 'figma' ? { grid: false } : {}),
+      message: '', messagePresentation: undefined,
     })
 }
 
