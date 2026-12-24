@@ -86,8 +86,13 @@ export function SketchFrameTemplates({editor}:{editor:Editor}) {
             <h3>{figmaLabels.library}</h3>
             {figmaTemplates.map(item => <button key={item.id} type="button" data-figma-template={item.id}
               onClick={() => {
-                if (!insertFigmaTemplate(editor, item.id, { locale })) editor.notify(tr('模板未创建'))
-                else editor.set({ tool: 'select' })
+                try {
+                  if (!insertFigmaTemplate(editor, item.id, { locale })) editor.notify(tr('模板未创建'))
+                  else editor.set({ tool: 'select' })
+                } catch (error) {
+                  const message = error instanceof Error && error.message ? error.message : tr('模板未创建')
+                  editor.notify(message, { key: 'operationFailedCanvasRetained', error: message })
+                }
               }}>
               <span>{item.name}</span><small>{item.description}</small>
             </button>)}

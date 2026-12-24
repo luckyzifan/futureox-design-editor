@@ -128,12 +128,30 @@ export type DesignDependencyMap = {
   variables: Map<string, string>
   styles: Map<string, string>
 }
+/** Sketch layout metadata stored in `bindings` is not a design-system variable.
+ * Mirrors the kernel's `is_sketch_layout_receipt_key` allowlist. */
+export const sketchLayoutReceiptBindings: ReadonlySet<string> = new Set([
+  'sketchSmartLayout',
+  'sketchLegacyConstraints',
+  'sketchFixedUnpinnedAxes',
+  'sketchStack',
+  'sketchModernLayout',
+  'sketchSourceTransform',
+])
+export function isSketchLayoutReceiptBinding(path: string) {
+  return sketchLayoutReceiptBindings.has(path)
+}
 function designReferences(n: DesignNode) {
   return [n, ...Object.values(n.instance?.overrides || {})] as Array<{
     bindings?: Record<string, string>
     styleRefs?: Record<string, string>
     variableModes?: Record<string, string>
   }>
+}
+function boundVariableIds(bindings: Record<string, string> | undefined) {
+  return Object.entries(bindings || {})
+    .filter(([path]) => !isSketchLayoutReceiptBinding(path))
+    .map(([, id]) => id)
 }
 /** Copy only resources used by the pasted graph. Every alias mode is reachable,
  * even if that mode is inactive at copy time. Cross-document collisions always
@@ -144,7 +162,7 @@ export function importDesignDependencies(
   nodes: DesignNode[],
 ): DesignDependencyMap {
   const references = nodes.flatMap(designReferences),
-    variables = new Set(references.flatMap((n) => Object.values(n.bindings || {}))),
+    variables = new Set(references.flatMap((n) => boundVariableIds(n.bindings))),
     styles = new Set(references.flatMap((n) => Object.values(n.styleRefs || {}))),
     collections = new Set(references.flatMap((n) => Object.keys(n.variableModes || {}))),
     result: DesignDependencyMap = {
@@ -464,7 +482,8 @@ export function remapDesignDependencies(n: DesignNode, ids: DesignDependencyMap)
       )
     if (references.bindings)
       for (const [field, id] of Object.entries(references.bindings))
-        references.bindings[field] = ids.variables.get(id) || id
+        if (!isSketchLayoutReceiptBinding(field))
+          references.bindings[field] = ids.variables.get(id) || id
     if (references.styleRefs)
       for (const [field, id] of Object.entries(references.styleRefs))
         references.styleRefs[field] = ids.styles.get(id) || id

@@ -3,7 +3,7 @@ import * as ComponentSlots from '../component-slots'
 /** Local document design-system automation. No network, renderer, or editor state. */
 import * as Components from '../components'
 import {
-  emptySystem, isMotionVariable, MOTION_VARIABLE_SCHEMA, setEffectiveNodeVariableMode, setVariableMode, variableValue,
+  emptySystem, isMotionVariable, isSketchLayoutReceiptBinding, MOTION_VARIABLE_SCHEMA, setEffectiveNodeVariableMode, setVariableMode, variableValue,
   type DesignSystem, type VariableValue,
 } from '../design-system'
 import {
@@ -196,6 +196,7 @@ function nodeReferences(d: DesignDocument, n: DesignNode) {
   for (let index = 0; index < refsList.length; index++) {
     const refs = refsList[index]
     for (const [path, id] of Object.entries(refs.bindings || {})) {
+      if (isSketchLayoutReceiptBinding(path)) continue
       const v = resource(d.designSystem?.variables, id, 'variable')
       if (!variableMatchesPath(path, v.kind)) throw new Error(`Variable/property type mismatch: ${path}`)
       if (path.startsWith(VARIANT_BINDING_PREFIX) && index === 0) {
