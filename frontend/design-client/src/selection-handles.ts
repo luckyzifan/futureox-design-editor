@@ -30,6 +30,9 @@ const unit = (p: Point, q: Point) => {
   const length = Math.hypot(q.x - p.x, q.y - p.y)
   return length > 1e-10 ? { x: (q.x - p.x) / length, y: (q.y - p.y) / length } : null
 }
+const pointCornerDirections: readonly Point[] = [
+  { x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }, { x: 0, y: -1 },
+]
 const cursorCache = new Map<string, string>()
 /** CSS cursors use screen-space directions, including reflected/rotated parents. */
 export function transformCursor(kind: 'resize' | 'rotate', angle: number) {
@@ -66,7 +69,12 @@ export function selectionHandles(corners: Point[], zoom: number) {
   const innerHalfPx = Math.max(0, halfPx - borderPx)
   return corners.map((p, index) => {
     const next = corners[(index + 1) % 4], prev = corners[(index + 3) % 4]
-    const u = unit(p, next) || { x: 1, y: 0 }, v = unit(p, prev) || { x: -u.y, y: u.x }
+    const nextDir = unit(p, next), prevDir = unit(p, prev)
+    // A collapsed edge derives its direction from the surviving edge.
+    // For a point, retain four distinct outward quadrants in corner order.
+    const fallback = pointCornerDirections[index % 4]
+    const u = nextDir ?? (prevDir ? { x: prevDir.y, y: -prevDir.x } : fallback)
+    const v = prevDir ?? { x: -u.y, y: u.x }
     const at = (x: number, y: number) => ({ x: p.x + (u.x * x + v.x * y) / zoom, y: p.y + (u.y * x + v.y * y) / zoom })
     const square = (half: number) => [at(-half, -half), at(half, -half), at(half, half), at(-half, half)]
     // Keep a stable exterior rotation target; the inner notch follows the
