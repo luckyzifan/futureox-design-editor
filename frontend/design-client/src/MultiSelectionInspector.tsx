@@ -28,7 +28,7 @@ import { propertyExpression } from './numeric-expression'
 import { ActionContextMenu } from './ActionContextMenu'
 import { DesignStatusToggle } from './DesignStatusToggle'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
-import type { Editor } from './engine'
+import type { CommittedEditReceipt, Editor } from './engine'
 import { type DesignNode, type NodeBlend, type TextStyle, blendModes } from './model'
 import { applyWholeTextStyle, setWholeTextFontSize } from './text'
 import { commonValue, resizeNodeDimension, selectionMetric, setNodePosition, type SelectionMetric } from './selection-properties'
@@ -53,7 +53,7 @@ import { commitPendingEdits } from './pending-edits'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
 import { isEffectivelyLocked } from './layer-lock'
-import { definitionOwner, family, switchVariant as switchComponentVariant } from './components'
+import { definitionOwner, family, instanceHasChanges, switchVariant as switchComponentVariant } from './components'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
 import { dispatchEditorCommand } from './editor-commands'
 import { sketchSelectionCommands } from './canvas-menu-model'
@@ -61,7 +61,8 @@ import { MultiSelectionCornerControls, MultiSelectionPrimitiveFields } from './M
 import { ChevronDown, Component as ComponentGlyph, Contrast, Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCw, SquaresUnite, Unlink2, UnlockKeyhole } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
 import { selectionFillRuleState, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
-import { applyMultiEditText, isMultiFrameSelection } from './multi-edit'
+import { editMultiEditText, isMultiFrameSelection } from './multi-edit'
+import { applyMultiInstanceDetach, applyMultiInstanceResetOverrides, applyMultiInstanceSwap } from './multi-instance'
 
 /** Figma keeps one shared font family field and missing-font notice when every
  * selected text layer still points at the same face. Applying from the picker
@@ -158,6 +159,8 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const en = locale === 'en'
   const [booleanMenu, setBooleanMenu] = useState<{ left: number; top: number; maxHeight: number } | null>(null)
   const [componentMenu, setComponentMenu] = useState<{ x: number; y: number; trigger: HTMLButtonElement } | null>(null)
+  const [instanceSwapQuery, setInstanceSwapQuery] = useState('')
+  const multiEditReceiptRef = useRef<CommittedEditReceipt | null>(null)
   const booleanOpen = !!booleanMenu
   const booleanTriggerRef = useRef<HTMLButtonElement>(null)
   const booleanMenuRef = useRef<HTMLDivElement>(null)
@@ -411,6 +414,18 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   )
   const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
   const sketchComponent = sketch ? sketchComponentAction(baseDoc, editor.topSelection(), parents) : undefined
+  const multiInstances = !sketch && nodes.length >= 2 && nodes.every(node => !!node.instance && !node.instanceOrigin)
+  const instanceComponentIds = multiInstances ? nodes.map(node => (node.instance ? node.instance.componentId : '')) : []
+  const sharedInstanceComponentId = multiInstances ? commonValue(instanceComponentIds) : undefined
+  const multiInstanceHasOverrides = multiInstances && nodes.some(node => instanceHasChanges(baseDoc, node.id))
+  const multiInstanceSwapOptions = useMemo(() => {
+    if (!multiInstances) return []
+    return Object.values(baseDoc.nodes).filter(node => !!node.component).map(component => {
+      const ownerSet = family(baseDoc, component.id, parents)
+      return { value: component.id, label: ownerSet ? `${ownerSet.name} / ${component.name}` : component.name }
+    })
+  }, [baseDoc, multiInstances, parents])
+  useEffect(() => { multiEditReceiptRef.current = null }, [textIds.join(','), editor])
   const instanceVariants = useMemo(() => {
     if (!nodes.length || !nodes.every(node => node.instance && !node.instanceOrigin)) return null
     const firstSource = nodes[0].instance && baseDoc.nodes[nodes[0].instance.componentId]
@@ -641,6 +656,49 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
           })}
         </section>
       })()}
+      {multiInstances && (
+        <section data-property-section="instance" data-testid="multi-instance-section" aria-label={tr('组件实例')}>
+          <h3>{tr('组件实例')}</h3>
+          <div className="component-swap-field" data-testid="multi-instance-swap-field">
+            <span className="component-swap-label">{tr('替换组件')}</span>
+            <AppSelect
+              ariaLabel={tr('替换组件')}
+              triggerTestId="multi-instance-swap-select"
+              menuTestId="multi-instance-swap-menu"
+              value={sharedInstanceComponentId ?? ''}
+              disabled={structureDisabled}
+              minMenuWidth={200}
+              placeholder={sharedInstanceComponentId === undefined ? tr('混合') : undefined}
+              menuHeader={<input type="search" data-testid="multi-instance-swap-search"
+                aria-label={en ? 'Search components to swap' : '搜索可替换组件'}
+                placeholder={en ? 'Filter components…' : '搜索组件…'}
+                value={instanceSwapQuery} autoFocus
+                onChange={event => setInstanceSwapQuery(event.currentTarget.value)} />}
+              options={multiInstanceSwapOptions.filter(item =>
+                !instanceSwapQuery.trim() || item.label.toLowerCase().includes(instanceSwapQuery.trim().toLowerCase()))}
+              onChange={(next) => {
+                if (!next || structureDisabled) return
+                applyMultiInstanceSwap(editor, ids, next)
+                setInstanceSwapQuery('')
+              }}
+            />
+          </div>
+          <div className="selection-actions component-actions">
+            <button type="button" data-testid="multi-instance-reset-overrides"
+              disabled={structureDisabled || !multiInstanceHasOverrides}
+              onClick={() => {
+                if (!structureDisabled && multiInstanceHasOverrides) applyMultiInstanceResetOverrides(editor, ids)
+              }}>
+              {tr('重置全部覆盖')}
+            </button>
+            <button type="button" data-testid="multi-instance-detach"
+              disabled={structureDisabled}
+              onClick={() => { if (!structureDisabled) applyMultiInstanceDetach(editor, ids) }}>
+              {tr('分离实例')}
+            </button>
+          </div>
+        </section>
+      )}
       {scaleTool && !sketch && <ScaleInspector embedded key={`${editor.sessionGeneration}:${basePage}:${ids.join(',')}`} editor={editor} />}
       <fieldset className="inspector-edit-scope" disabled={sketch && anyLocked} data-testid="inspector-edit-scope">
       <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
@@ -791,8 +849,11 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
                 if (multiEditTextDisabled) return
                 const nextVal = event.currentTarget.value
                 setMultiTextDraft(nextVal)
-                applyMultiEditText(editor, textIds, nextVal)
+                const outcome = editMultiEditText(editor, textIds, nextVal, multiEditReceiptRef.current ?? false)
+                multiEditReceiptRef.current = outcome.receipt ?? null
               }}
+              onFocus={() => { multiEditReceiptRef.current = null }}
+              onBlur={() => { multiEditReceiptRef.current = null }}
             />
           </label>
         )}
