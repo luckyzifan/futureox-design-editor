@@ -4,6 +4,9 @@ import { commitPendingEdits } from './pending-edits'
 import { arrangePatches } from './align-engine'
 import { interactivePath } from './selection-hierarchy'
 import { sketchDistributionPrompt } from './sketch-distribution'
+import { interfacePreference } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
+import { defaultSizing } from './model'
 
 export const alignmentCommands = {
   'align-left': { axis: 'x', mode: 'start', label: ['左对齐', 'Align Left'] },
@@ -35,18 +38,50 @@ export function isAlignmentCommand(command: string): command is AlignmentCommand
   return Object.hasOwn(alignmentCommands, command)
 }
 
+/** Sketch stack items use the top Inspector alignment controls to override
+ * their cross-axis alignment through sizing.alignSelf. */
+export function sketchStackAlignment(editor: Editor) {
+  if (interfacePreference.getSnapshot().uiMode !== 'sketch') return undefined
+  const { doc, selection } = editor.state
+  if (!selection.length || editor.state.busy || editor.interactionActive) return undefined
+  const ids = editor.topSelection()
+  if (!ids.length) return undefined
+  const parents = editor.parentMap(doc)
+  const parentId = parents.get(ids[0])
+  const parent = parentId ? doc.nodes[parentId] : undefined
+  const mode = parent?.layout?.mode
+  if (!parent || (mode !== 'horizontal' && mode !== 'vertical')) return undefined
+  if (ids.some(id => {
+    const node = doc.nodes[id]
+    return !node || parents.get(id) !== parentId || node.sizing?.absolute || node.instanceOrigin ||
+      isEffectivelyLocked(doc, id, parents)
+  })) return undefined
+  return { ids, parent, crossAxis: mode === 'horizontal' ? 'y' as const : 'x' as const }
+}
+
 /** The toolbar and Inspector expose the same existing parent/selection alignment contract. */
 export function alignmentAvailability(editor: Editor) {
   const { doc, busy, selection } = editor.state, parents = editor.parentMap()
   const available = !busy && !editor.interactionActive
+  const stack = sketchStackAlignment(editor)
   return {
-    align: available && selectionCommandAdmission(doc, selection, 'align', parents).ok,
+    align: available && (!!stack || selectionCommandAdmission(doc, selection, 'align', parents).ok),
     distribute: available && selectionCommandAdmission(doc, selection, 'distribute', parents).ok,
   }
 }
 export function alignSelection(editor: Editor, axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false) {
   editor.setLiveArrangement(null)
   if (!commitPendingEdits(editor)) return
+  if (!toTopLevelFrame && mode !== 'distribute') {
+    const stack = sketchStackAlignment(editor)
+    if (stack) {
+      if (axis !== stack.crossAxis) return
+      editor.updateProperties(stack.ids, node => {
+        node.sizing = { ...defaultSizing(), ...node.sizing, alignSelf: mode }
+      }, '修改自身对齐')
+      return
+    }
+  }
   if (!toTopLevelFrame && !alignmentAvailability(editor)[mode === 'distribute' ? 'distribute' : 'align']) return
   editor.align(axis, mode, toTopLevelFrame, mode === 'distribute' ? sketchDistributionPrompt(editor) : undefined)
 }
@@ -76,6 +111,10 @@ function showArrangementPreview(editor: Editor, patches: NonNullable<Editor['liv
 }
 
 export function previewAlignment(editor: Editor, axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false) {
+  if (!toTopLevelFrame && mode !== 'distribute' && sketchStackAlignment(editor)) {
+    editor.setLiveArrangement(null)
+    return
+  }
   if (!toTopLevelFrame && !alignmentAvailability(editor)[mode === 'distribute' ? 'distribute' : 'align']) {
     editor.setLiveArrangement(null)
     return

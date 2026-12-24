@@ -1,7 +1,7 @@
 import { nextSketchVariantValue, sketchVariantNames, variantMembers, variantOwner } from './sketch-variants'
 import { retainSketchVariantCopy } from './sketch-variant-draft'
 import { cloneValue } from './draft'
-import { readSketchNodeBinding } from './sketch-node-bindings'
+import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { tileSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { isSlotHost } from './component-slots'
 import { peekChangedNodes, equalValue } from './document-patch'
@@ -678,6 +678,19 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
           delete changed[field]
         }
       }
+      if (key === '$root') {
+        const sourceRoot = d.nodes[compId]
+        for (const field of ['width', 'height'] as const) {
+          if (!(field in changed) || !sameInstanceField(field, sourceRoot?.[field], changed[field])) continue
+          delete changed[field]
+          editInstance(d, owner, i => {
+            const rootOverride = i.overrides.$root
+            if (!rootOverride || !Object.hasOwn(rootOverride, field)) return
+            delete rootOverride[field]
+            if (!Object.keys(rootOverride).length) delete i.overrides.$root
+          })
+        }
+      }
       if (Object.keys(changed).length) setOverride(d, owner, key, changed)
     }
   }
@@ -946,6 +959,13 @@ export function detach(d: DesignDocument, id: string, previous = d) {
       // The nested definition was generated inside the outer instance and has no
       // surviving master; keep the layers rather than a dangling instance.
       delete n.instance
+    }
+  }
+  if (component) {
+    for (const key of ['sketchInferredGroupLayout', 'sketchSmartLayout']) {
+      if (readSketchNodeBinding(d, root, key) !== undefined) continue
+      const value = readSketchNodeBinding(previous, component, key)
+      if (value !== undefined) setSketchNodeBinding(d, root, key, value)
     }
   }
   delete root.instance

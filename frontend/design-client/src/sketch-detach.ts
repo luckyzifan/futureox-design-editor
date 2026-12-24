@@ -87,7 +87,8 @@ function detachAsSketchGroup(doc: DesignDocument, layer: DesignNode) {
  * placement needs its own receipts, particularly for resizing and scale. */
 function copyLayout(doc: DesignDocument, before: DesignDocument, layer: DesignNode, source: DesignNode, instance: boolean) {
   const keys = ['sketchFixedUnpinnedAxes','sketchStack','sketchLegacyConstraints','sketchModernLayout','sketchModernLayoutModeled',
-    'sketchLayerFlags','sketchContainerCorners','sketchSourceRoundedFill','sketchSourceRoundedFillImplicit','sketchSmartLayout']
+    'sketchLayerFlags','sketchContainerCorners','sketchSourceRoundedFill','sketchSourceRoundedFillImplicit',
+    'sketchInferredGroupLayout','sketchSmartLayout']
   if (instance) keys.push('instanceOf','sketchResponsiveSymbolInstance')
   for (const key of keys) {
     const value = readSketchNodeBinding(before,source,key)

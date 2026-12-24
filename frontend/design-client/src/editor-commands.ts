@@ -146,6 +146,7 @@ import { isSketchBooleanCommand, sketchBooleanCommands, sketchBooleanCommandIds,
 import { closeSelectionPath, joinSelectionPaths, openSelectionPath, reverseSelectionPath } from './sketch-path-commands'
 import { flattenSelectionToBitmap, sketchConvertToOutlines } from './sketch-flatten-bitmap'
 import { requestBitmapEdit, resizeSelectionToOriginalSize } from './bitmap-pixel-edit'
+import { markSvgRootAsSketchGraphic } from './sketch-svg-graphic'
 import { guidesLockedPreference, resetRulerOrigin } from './guides-preferences'
 import { requestPrintDialog } from './print-request'
 import { visitSketchSource } from './sketch-library-links'
@@ -1448,6 +1449,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           const svgTitle = titleMatch?.[1]?.replace(/\s+/g, ' ').trim().slice(0, 80)
           const imported = importSvg(input, svgTitle || (pasteLocale === 'en' ? 'Pasted vector' : '粘贴的矢量'))
           if (imported.warnings.length) importedWarnings = imported.warnings
+          if (interfacePreference.getSnapshot().uiMode === 'sketch') markSvgRootAsSketchGraphic(imported.document)
           normalized = packet(imported.document)
         } else if (content.image) {
           assertSize(content.image)

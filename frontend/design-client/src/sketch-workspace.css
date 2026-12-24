@@ -1158,24 +1158,31 @@
     margin-block: -25px 0;
     /* The closed disclosure occupies the reserved slot beside the axes. */
     pointer-events: none;
-    > :is(summary, .field-grid, .labeled-select) { pointer-events: auto; }
-    > summary {
+    > :is(summary, .sketch-constrain-size, .field-grid, .labeled-select) { pointer-events: auto; }
+    > summary, > .sketch-constrain-size {
       display: grid; place-items: center; margin-left: auto; margin-right: 0; width: 28px; height: 25px;
       color: var(--workspace-text); background: var(--workspace-field); border-radius: 8px;
       > span { display: none; }
-      &[aria-disabled=true] { opacity: .4; cursor: default; }
+      &::before { display: none; }
+      &[aria-disabled=true], &:disabled { opacity: .4; cursor: default; }
+      &[aria-pressed="true"] { color: var(--workspace-accent); }
     }
     &[open] > summary { color: var(--workspace-accent); }
   }
-  .figma-minmax-disclosure > summary {
+  .figma-minmax-disclosure > summary,
+  .figma-minmax-disclosure > .sketch-constrain-size {
     display: inline-flex; align-items: center; gap: 5px; line-height: 1.4;
     font-size: 11px; color: var(--workspace-muted); list-style: none;
+    border: 0; padding: 0; background: transparent;
     &::-webkit-details-marker { display: none; }
     &::before { content: "▸"; font-size: 9px; line-height: 1; transition: transform 120ms ease; }
     > svg { flex: none; }
+    &[aria-pressed="true"] { color: var(--workspace-accent); }
+    &[aria-pressed="true"]::before { transform: rotate(90deg); }
+    &:disabled { opacity: .4; cursor: default; }
   }
   .figma-minmax-disclosure[open] > summary::before { transform: rotate(90deg); }
-  .sketch-sizing-modes:not(:has(.number-field)) + .figma-minmax-disclosure > summary::before {
+  .sketch-sizing-modes:not(:has(.number-field)) + .figma-minmax-disclosure > :is(summary, .sketch-constrain-size)::before {
     display: none;
   }
   .font-management-panel {

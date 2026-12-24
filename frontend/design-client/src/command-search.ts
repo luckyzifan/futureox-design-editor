@@ -648,7 +648,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'flatten-to-bitmap') return canFlattenSelectionToBitmap(editor) ? undefined :
     phrase(locale, '请选择当前页面同一容器内的可见未锁定图层', 'Select unlocked visible layers in the same container')
   if (command === 'resize-to-original-size') return canResizeBitmapToOriginalSize(editor) ? undefined :
-    phrase(locale, '请选择包含图片的未锁定图层', 'Select an unlocked layer with an image fill')
+    phrase(locale, '请选择包含图片或无布局组件的未锁定图层', 'Select an unlocked layer with an image fill or a component without layout')
   if (command === 'edit-bitmap') return canEditBitmapSelection(editor) ? undefined :
     phrase(locale, '请选择单个可编辑的位图图层', 'Select one editable bitmap layer')
   if (command === 'set-prototype-start') return canSetPrototypeStart(editor) ? undefined :

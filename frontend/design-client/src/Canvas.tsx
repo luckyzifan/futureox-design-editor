@@ -124,7 +124,8 @@ import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
 import { clearLiveTextGeometry, setLiveTextGeometry } from './live-text-geometry'
 import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, selectionParentBounds, selectionChromeLocalBounds, vectorPointSnaps, type LiveGeometryPatch, type ResizeDimensionMatch } from './canvas-view'
-import { figmaConstraintGuideSegments } from './figma-constraint-guides'
+import { CanvasConstraintGuides } from './CanvasConstraintGuides'
+import { sketchFrameNestingDepth, sketchNestedFrameFill } from './sketch-frame-fill'
 import { fitBounds, fitSelectedBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
 import { PenPriority, TouchContacts, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
@@ -141,7 +142,7 @@ import { NativeSourceSurface } from './kernel/NativeSourceSurface'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
 import { needsDocumentRotation } from './kernel/interaction-limit'
 import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, paint, node, identity, defaultSizing, defaultTextStyle, defaultNodeName, isDefaultNodeName } from './model'
-import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance, regularShapeCornerRadiusLimit } from './geometry'
+import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance, regularShapeCornerRadiusLimit, allParents } from './geometry'
 
 import { importDroppedImages } from './canvas-drop-images'
 
@@ -5577,6 +5578,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             if (n.kind === 'slice' && parentLayout && parentLayout.mode !== 'none') {
               document.nodes[n.id].sizing = { ...defaultSizing(), ...document.nodes[n.id].sizing, absolute: true }
             }
+            if (uiMode === 'sketch' && d.creationTool === 'frame' && document.nodes[n.id].kind === 'frame') {
+              const fill = sketchNestedFrameFill(sketchFrameNestingDepth(document, parent, allParents(document)))
+              const createdFrame = document.nodes[n.id]
+              if (createdFrame.fills.length) createdFrame.fills[0].color = fill
+              else createdFrame.fills = [paint(fill)]
+            }
           }
         }
         if (wrapEnclosed) {
@@ -6841,27 +6848,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                   fill={selectionColor} fillOpacity={0.12} stroke={selectionColor} strokeWidth={2}
                   vectorEffect="non-scaling-stroke" pointerEvents="none"/> : null
               })}
-              {uiMode === 'figma' && showSelectionChrome && chromeSelected.length === 1 && (() => {
-                const entry = chromeSelected[0]
-                const parents = chromeParents
-                const parentId = parents.get(entry.id)
-                const parent = parentId ? chromeDocument.nodes[parentId] : undefined
-                if (!parent || parent.kind !== 'frame') return null
-                const parentEntry = chromeScene.entry(parent.id)
-                if (!parentEntry) return null
-                const segments = figmaConstraintGuideSegments(
-                  { width: parent.width, height: parent.height, matrix: parentEntry.matrix },
-                  selectionParentBounds(chromeDocument, entry.id),
-                  chromeDocument.nodes[entry.id]?.constraints,
-                )
-                if (!segments.length) return null
-                return <g data-testid="figma-constraint-guides" pointerEvents="none" fill="none">
-                  {segments.map(seg => (
-                    <line key={seg.key} data-testid="figma-constraint-guide" data-constraint-edge={seg.key} data-constraint-mode={seg.axis}
-                      x1={seg.x1} y1={seg.y1} x2={seg.x2} y2={seg.y2}
-                      stroke="#0d99ff" strokeDasharray="3 3" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-                  ))}
-                </g>
+              {showSelectionChrome && chromeSelected.length === 1 && (() => {
+                const entry = chromeSelected[0], parentId = chromeParents.get(entry.id)
+                const parentEntry = parentId ? chromeScene.entry(parentId) : undefined
+                return parentId && parentEntry ? <CanvasConstraintGuides doc={chromeDocument} entryId={entry.id} parentId={parentId}
+                  parentMatrix={parentEntry.matrix} uiMode={uiMode} stroke={uiMode === 'sketch' ? selectionColor : '#0d99ff'} /> : null
               })()}
               {uiMode === 'sketch' && showSelectionChrome && (() => {
                 const parents = chromeParents

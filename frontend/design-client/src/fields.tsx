@@ -93,12 +93,13 @@ function fieldTarget(editor: { state: { doc: { id: string }; page: string; selec
   return target
 }
 
-export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, displayText, testId, onSubmit, onCancel }: {
+export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, readOnly = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, displayText, testId, onSubmit, onCancel }: {
   label: string
   value: number
   onChange: (v: number) => void
   liveDimensionSteps?: boolean
   disabled?: boolean
+  readOnly?: boolean
   autoFocus?: boolean
   commitEqualValue?: boolean
   resolveInput?: (text: string, original: number) => { value: number; unitChanged?: boolean; commit?: (value: number) => void } | undefined
@@ -344,7 +345,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     if (!range.current) releaseGestureListeners()
   }
   const startScrub = (event: { button: number; isPrimary: boolean; pointerId: number; clientX: number; altKey: boolean; shiftKey: boolean; currentTarget: HTMLElement; preventDefault(): void; stopPropagation(): void }) => {
-    if (disabled || event.button !== 0 || !event.isPrimary || composing.current || !finish() || editor?.interactionActive) return false
+    if (disabled || readOnly || event.button !== 0 || !event.isPrimary || composing.current || !finish() || editor?.interactionActive) return false
     event.preventDefault(); event.stopPropagation()
     trackScrubModifiers(event)
     scrub.current = { pointer: event.pointerId, x: event.clientX, lastX: event.clientX, base: original.current, accumulated: 0, session: editor?.sessionGeneration }
@@ -520,8 +521,8 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       }}
       onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopScrub(true) } }}
     >{shownCaption}{shownUnit && <small title={shownUnit}>＊</small>}</span>
-    <input ref={input} data-document-number={editor ? '' : undefined} data-testid={testId} disabled={disabled} placeholder={placeholder} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}${locale === 'en' ? '; ' : '；'}${shownUnit}` : String(value)} defaultValue={displayText ?? shown(value)}
-      onFocus={(e) => { diagnostic.event(InputPhase.focus); if (!dirty.current) e.currentTarget.select() }}
+    <input ref={input} data-document-number={editor ? '' : undefined} data-testid={testId} disabled={disabled} readOnly={readOnly} placeholder={placeholder} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}${locale === 'en' ? '; ' : '；'}${shownUnit}` : String(value)} defaultValue={displayText ?? shown(value)}
+      onFocus={(e) => { if (readOnly) { e.currentTarget.blur(); return } diagnostic.event(InputPhase.focus); if (!dirty.current) e.currentTarget.select() }}
       onPointerDown={event => {
         if (event.button !== 0 || !event.isPrimary) return
         // Option/Alt over the input body scrubs like the caption handle; a plain
@@ -529,12 +530,12 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
         if (!(event.altKey || event.getModifierState?.('Alt'))) return
         startScrub(event)
       }}
-      onChange={(e) => { startDraft(); draftRevision.current++; diagnostic.start(); draft.current = e.currentTarget.value; dirty.current = true; setValidity(''); changed() }}
-      onCompositionStart={() => { startDraft(); draftRevision.current++; diagnostic.start(); diagnostic.event(InputPhase.compositionStart); composing.current = true; changed() }}
-      onCompositionEnd={(e) => { if (!composing.current) return; draftRevision.current++; diagnostic.event(InputPhase.compositionEnd); composing.current = false; draft.current = e.currentTarget.value; dirty.current = true; changed() }}
+      onChange={(e) => { if (readOnly || disabled) return; startDraft(); draftRevision.current++; diagnostic.start(); draft.current = e.currentTarget.value; dirty.current = true; setValidity(''); changed() }}
+      onCompositionStart={() => { if (readOnly || disabled) return; startDraft(); draftRevision.current++; diagnostic.start(); diagnostic.event(InputPhase.compositionStart); composing.current = true; changed() }}
+      onCompositionEnd={(e) => { if (readOnly || disabled || !composing.current) return; draftRevision.current++; diagnostic.event(InputPhase.compositionEnd); composing.current = false; draft.current = e.currentTarget.value; dirty.current = true; changed() }}
       onBlur={() => { diagnostic.event(InputPhase.blur); finish() }}
       onKeyDown={(e) => {
-        if (composing.current || e.nativeEvent.isComposing) return
+        if (readOnly || disabled || composing.current || e.nativeEvent.isComposing) return
         if (editor && !dirty.current && !e.altKey && e.ctrlKey !== e.metaKey && e.key.toLowerCase() === 'z' &&
             !modalOwnsKeyboard(e.currentTarget) && !editor.interactionActive && !editor.state.busy) {
           e.preventDefault()

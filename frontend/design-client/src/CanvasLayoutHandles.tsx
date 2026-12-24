@@ -9,6 +9,7 @@ import {apply,inverse,worldMatrix} from './geometry'
 import type {CanvasCamera,CanvasSize} from './canvas-camera'
 import {screenToWorld} from './canvas-camera'
 import {adjustLayoutHandle,formatGridTrackReadout,gridLayoutOverlay,layoutHandles,mutateGridTrackCount,resizeGridTrack,updateGridChildSpan,type GridTrackDivider,type LayoutHandle} from './canvas-layout-handles'
+import {sketchPaddingSelection} from './sketch-padding'
 import {NumberField} from './fields'
 import {useProfessionalDialogText} from './professional-dialog-messages'
 import { SKETCH_SELECTION } from './selection-blue'
@@ -298,7 +299,9 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     const local=apply(a.inverse,point(e,a.view)),delta=local[a.handle.axis]-a.start[a.handle.axis]
     a.moved ||= Math.abs(delta)*a.view.zoom>2;if(!a.moved)return
     const gapMin = a.handle.property ? layoutGapMinimum(a.layout.mode, a.handle.property, uiMode) : 0
-    const layout=adjustLayoutHandle(a.layout,a.handle,delta,{alt:e.altKey,shift:e.shiftKey,ctrl:e.ctrlKey,gapMin});editor.preview({[a.id]:{layout}})
+    const docNode = panel.doc.nodes[a.id]
+    const paddingSelection = docNode && uiMode === 'sketch' ? sketchPaddingSelection(panel.doc, docNode, a.layout) : undefined
+    const layout=adjustLayoutHandle(a.layout,a.handle,delta,{alt:e.altKey,shift:e.shiftKey,ctrl:e.ctrlKey,gapMin,paddingSelection});editor.preview({[a.id]:{layout}})
     setFeedback(String(a.handle.padding===undefined?layout[a.handle.property!]:layout.padding[a.handle.padding]))
   }
   const end=(e:React.PointerEvent)=>{
@@ -510,8 +513,9 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
           min={inputMin} max={LAYOUT_GAP_LIMIT}
           clampMinimum={!!inputProperty && inputMin===0}
           onChange={value=>{
+            const paddingSelection = uiMode === 'sketch' ? sketchPaddingSelection(panel.doc, n, nodeLayout) : undefined
             const layout = adjustLayoutHandle(nodeLayout, {...input.handle,value}, 0, {
-              alt:input.alt, shift:input.shift, ctrl:true, gapMin:inputMin,
+              alt:input.alt, shift:input.shift, ctrl:true, gapMin:inputMin, paddingSelection,
             })
             runUtilityAction(editor,CanvasAction.layoutHandle,ActionSource.properties,()=>editor.update([nodeId],{layout},'设置自动布局'))
             setInput(null)

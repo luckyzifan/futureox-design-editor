@@ -36,6 +36,7 @@ import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { SketchSmartLayoutEditor } from './SketchSmartLayoutEditor'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
 import { applyLayoutWrap, applyNodeSizing, notifySizingFixed, sketchRelativeRatio, type SizingNotice } from './layout-sizing'
+import { setSketchPaddingSelection, sketchPaddingSelection, type SketchPaddingSelection } from './sketch-padding'
 import { Maximize, LayoutDashboard, Rows3, Columns3, Grid2X2 } from 'lucide-react'
 const packed = ['start', 'center', 'end'] as const
 type PackedAlignment = typeof packed[number]
@@ -49,6 +50,16 @@ const alignments = [
   ['end', '终点'],
   ['stretch', '拉伸'],
 ] as const
+type ConstrainLimits = { minWidth?: number; maxWidth?: number; minHeight?: number; maxHeight?: number }
+const constrainMemoryByEditor = new WeakMap<Editor, Map<string, ConstrainLimits>>()
+function constrainMemoryFor(editor: Editor) {
+  let memory = constrainMemoryByEditor.get(editor)
+  if (!memory) {
+    memory = new Map()
+    constrainMemoryByEditor.set(editor, memory)
+  }
+  return memory
+}
 const figmaPackedAlignment = (value: PackedAlignment) =>
   value === 'center' ? 'unsafe-center' : value === 'end' ? 'unsafe-end' : 'start'
 function isUnstackedFrame(node: DesignNode | undefined): node is DesignNode {
@@ -128,6 +139,8 @@ export function LayoutPanel({
   const showPropertyLabels = uiMode === 'figma' && figmaPropertyLabels
   const [suggestion, setSuggestion] = useState<LayoutSuggestionPreview | null>(null)
   const [suggestionError, setSuggestionError] = useState('')
+  const [constrainOpen, setConstrainOpen] = useState(false)
+  const constrainMemory = constrainMemoryFor(editor)
   const selectionKey = ids.join(',')
   useEffect(() => {
     setSuggestion(null)
@@ -161,8 +174,11 @@ export function LayoutPanel({
   const alignValue = (sketchMode ? safeAlignment(layout.align) : layout.align) as AutoLayout['align']
   const gapMin = layoutGapMinimum(layout.mode, 'gap', uiMode)
   const lineGapMin = layoutGapMinimum(layout.mode, 'lineGap', uiMode)
-  const updateLayout = (patch: Partial<AutoLayout>) =>
-    editor.updateProperties(ids, target => setLayoutProperties(target, patch, sketchMode), '修改自动布局')
+  const updateLayout = (patch: Partial<AutoLayout>, paddingSelection?: SketchPaddingSelection) =>
+    editor.updateProperties(ids, (target, draft) => {
+      if (Object.keys(patch).length) setLayoutProperties(target, patch, sketchMode)
+      if (paddingSelection !== undefined && sketchMode) setSketchPaddingSelection(draft, target, paddingSelection)
+    }, '修改自动布局')
   const verticalFlow = layout.mode === 'vertical'
   const autoGap = uiMode === 'figma' && layout.mode !== 'grid' && justifyValue.startsWith('space-')
   const setAlignment = (row: PackedAlignment, column: PackedAlignment) => {
@@ -198,7 +214,7 @@ export function LayoutPanel({
     }, '修改响应式尺寸')
     notifySizingFixed(editor, notices[0])
   }
-  const setRelativeSize = (axis: 'width' | 'height') =>
+  const setRelativeSize = (axis: 'width' | 'height', extra: Partial<Sizing> = {}) =>
     editor.updateProperties(ids, (target, doc) => {
       const parent = doc.nodes[parents.get(target.id) || '']
       if (!parent || (parent.layout?.mode === 'grid')) return
@@ -207,8 +223,37 @@ export function LayoutPanel({
       const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
       // The shared sizing contract syncs text wrap: a width that is no longer
       // auto-width turns an auto-width text into a wrapped text box (#5840).
-      applyNodeSizing(doc, target, { [axis]: 'relative', [ratioKey]: ratio }, { parentId: parent.id })
+      applyNodeSizing(doc, target, { ...extra, [axis]: 'relative', [ratioKey]: ratio }, { parentId: parent.id })
     }, '修改响应式尺寸')
+  const constrainKey = (id: string, axis: 'width' | 'height') => `${editor.state.doc.id}:${id}:${axis}`
+  const sizingModeChange = (axis: 'width' | 'height', mode: Sizing['width']) => {
+    const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
+    if (!sketchMode) {
+      updateSize({ [axis]: mode, ...(mode === 'relative' ? { [ratioKey]: sizing[ratioKey] ?? 1 } : {}) })
+      return
+    }
+    const key = constrainKey(n.id, axis)
+    let remembered = constrainMemory.get(key)
+    if (mode === 'fixed' && sizing[axis] !== 'fixed') {
+      const limits = axis === 'width'
+        ? { minWidth: sizing.minWidth, maxWidth: sizing.maxWidth }
+        : { minHeight: sizing.minHeight, maxHeight: sizing.maxHeight }
+      const hasLimits = axis === 'width'
+        ? sizing.minWidth !== 0.01 || sizing.maxWidth !== 1e7
+        : sizing.minHeight !== 0.01 || sizing.maxHeight !== 1e7
+      if (hasLimits) constrainMemory.set(key, limits)
+      else constrainMemory.delete(key)
+    } else if (mode !== 'fixed' && sizing[axis] === 'fixed') {
+      remembered = constrainMemory.get(key)
+      constrainMemory.delete(key)
+    } else if (mode !== 'fixed') remembered = undefined
+    const restore = mode !== 'fixed' && sizing[axis] === 'fixed' && remembered ? remembered : {}
+    const clear = mode === 'fixed'
+      ? (axis === 'width' ? { minWidth: 0.01, maxWidth: 1e7 } : { minHeight: 0.01, maxHeight: 1e7 })
+      : {}
+    if (mode === 'relative' && (frameRelativeItem || relativeItem)) setRelativeSize(axis, { ...restore, ...clear })
+    else updateSize({ [axis]: mode, ...(mode === 'relative' ? { [ratioKey]: sizing[ratioKey] ?? 1 } : {}), ...restore, ...clear })
+  }
   const updateStackOrder = (order: StackingOrder) => editor.updateProperties(ids, (target, doc) => {
     const current = target.layout
     if (!current || (current.mode !== 'horizontal' && current.mode !== 'vertical')) return
@@ -266,8 +311,29 @@ export function LayoutPanel({
           <button type="button" onClick={() => { setSuggestion(null); setSuggestionError('') }}>{tr("取消")}</button>
         </div>}
       </div>
-  const minMaxUnavailable = sketchMode && sizing.width === 'fixed' && sizing.height === 'fixed' &&
-    sizing.minWidth === 0.01 && sizing.minHeight === 0.01 && sizing.maxWidth === 1e7 && sizing.maxHeight === 1e7
+  const minMaxUnavailable = sketchMode && sizing.width === 'fixed' && sizing.height === 'fixed'
+  const hasMinMaxLimits = sizing.minWidth !== 0.01 || sizing.minHeight !== 0.01 ||
+    sizing.maxWidth !== 1e7 || sizing.maxHeight !== 1e7
+  const constrainActive = sketchMode && !minMaxUnavailable && (constrainOpen || hasMinMaxLimits)
+  useEffect(() => {
+    if (sketchMode && minMaxUnavailable && constrainOpen) setConstrainOpen(false)
+  }, [sketchMode, minMaxUnavailable, constrainOpen])
+  useEffect(() => {
+    setConstrainOpen(false)
+  }, [n.id])
+  const toggleConstrain = () => {
+    if (minMaxUnavailable) return
+    if (constrainActive) {
+      constrainMemory.delete(constrainKey(n.id, 'width'))
+      constrainMemory.delete(constrainKey(n.id, 'height'))
+      setConstrainOpen(false)
+      if (hasMinMaxLimits) updateSize({ minWidth: 0.01, minHeight: 0.01, maxWidth: 1e7, maxHeight: 1e7 })
+    } else setConstrainOpen(true)
+  }
+  const widthFixed = sketchMode && sizing.width === 'fixed'
+  const heightFixed = sketchMode && sizing.height === 'fixed'
+  const fieldDisabledFor = (key: 'minWidth' | 'maxWidth' | 'minHeight' | 'maxHeight') =>
+    key === 'minWidth' || key === 'maxWidth' ? widthFixed : heightFixed
   const sizingControls = !parent?.graphic && <>
       {(n.kind !== 'text' || (!!geometry && (flow || (sketchMode && frameRelativeItem) || (unstackedFrameParent && (sizing.width === 'relative' || sizing.height === 'relative'))))) && <>
       {sketchMode && !embedded && <h4>{tr("响应式尺寸")}</h4>}
@@ -293,10 +359,7 @@ export function LayoutPanel({
         }
         return <Fragment key={axis}>
           <label className={uiMode === 'figma' ? 'labeled-select figma-sizing-mode-field' : 'labeled-select'} data-axis={axis}><span>{uiMode === 'figma' ? (axis === 'width' ? 'W' : 'H') : tr(modeLabel)}</span>
-            <MenuSelect<Sizing['width']> label={tr(modeLabel)} value={sizing[axis]} options={modeOptions} onChange={mode => {
-              if (mode === 'relative' && (frameRelativeItem || relativeItem)) setRelativeSize(axis)
-              else updateSize(mode === 'relative' ? { [axis]: mode, [ratioKey]: sizing[ratioKey] ?? 1 } : { [axis]: mode })
-            }} />
+            <MenuSelect<Sizing['width']> label={tr(modeLabel)} value={sizing[axis]} options={modeOptions} onChange={mode => sizingModeChange(axis, mode)} />
           </label>
           {axisRelativeEditable && existingRelative &&
             <NumberField historyLabel={ratioLabel} unit="percent" diagnosticFamily={axis === 'width' ? 3 : 4}
@@ -307,14 +370,73 @@ export function LayoutPanel({
       })}
       </div>
       </>}
-      <details className="figma-minmax-disclosure" key={sketchMode ? n.id + String(minMaxUnavailable) : 'bounds'}>
-        {sketchMode ? <summary aria-label={tr('最小 / 最大尺寸')} aria-disabled={minMaxUnavailable || undefined}
+      {sketchMode ? <div className="figma-minmax-disclosure sketch-minmax">
+        <button type="button" className="sketch-constrain-size" data-testid="sketch-constrain-size"
+          aria-label={tr('最小 / 最大尺寸')} aria-pressed={constrainActive} disabled={minMaxUnavailable}
           title={minMaxUnavailable ? (locale === 'en' ? 'Set a non-fixed width or height to use size limits' :
             '设置最小/最大尺寸需使用非固定宽度或高度') : tr('最小 / 最大尺寸')}
-          onClick={event => { if (minMaxUnavailable) event.preventDefault() }}>
-          {sketchMode && <Maximize size={14} aria-hidden="true" />}
-          <span>{tr("最小 / 最大尺寸")}</span>
-        </summary> : <summary>{tr("最小 / 最大尺寸")}</summary>}
+          onClick={toggleConstrain}>
+          <Maximize size={14} aria-hidden="true" />
+          <span>{tr('最小 / 最大尺寸')}</span>
+        </button>
+        {constrainActive && <div className="field-grid">
+          {(['minWidth', 'minHeight'] as const).map((key, i) => {
+            const scale = i ? units.y : units.x
+            const maxVal = i ? sizing.maxHeight : sizing.maxWidth
+            const labelText = tr(i ? '最小高度' : '最小宽度')
+            const baseVal = sizing[key] <= 0.01 ? 0 : sizing[key] * scale
+            const parseMin = (text: string) => {
+              try { return propertyExpression(text, baseVal, 'length') } catch { return NaN }
+            }
+            return (
+              <label className="number-field" key={key}>
+                <span title={labelText}>{labelText}</span>
+                <DraftInput aria-label={labelText} type="text" inputMode="decimal"
+                  disabled={fieldDisabledFor(key)}
+                  value={sizing[key] <= 0.01 ? '' : String(Number((sizing[key] * scale).toFixed(2)))}
+                  placeholder="—"
+                  validate={(text) => {
+                    const trimmed = text.trim()
+                    if (trimmed === '') return true
+                    const parsed = parseMin(trimmed)
+                    return Number.isFinite(parsed) && parsed / scale >= 0.01 && parsed / scale <= maxVal
+                  }}
+                  onCommit={(text) => {
+                    const trimmed = text.trim()
+                    updateSize({ [key]: trimmed === '' ? 0.01 : parseMin(trimmed) / scale })
+                  }} />
+              </label>
+            )
+          })}
+          {(['maxWidth', 'maxHeight'] as const).map((key, i) => {
+            const scale = i ? units.y : units.x
+            const minVal = i ? sizing.minHeight : sizing.minWidth
+            const baseVal = sizing[key] >= 1e7 ? (i ? n.height : n.width) * scale : sizing[key] * scale
+            const parseMax = (text: string) => {
+              try { return propertyExpression(text, baseVal, 'length') } catch { return NaN }
+            }
+            return (
+              <label className="number-field" key={key}>
+                <span title={tr(i ? '最大高度' : '最大宽度')}>{tr(i ? '最大高度' : '最大宽度')}</span>
+                <DraftInput aria-label={tr(i ? '最大高度' : '最大宽度')} type="text" inputMode="decimal"
+                  disabled={fieldDisabledFor(key)}
+                  value={sizing[key] >= 1e7 ? '' : String(Number((sizing[key] * scale).toFixed(2)))} placeholder="—"
+                  validate={(text) => {
+                    const trimmed = text.trim()
+                    if (trimmed === '') return true
+                    const parsed = parseMax(trimmed)
+                    return Number.isFinite(parsed) && parsed / scale >= minVal && parsed / scale <= 1e7
+                  }}
+                  onCommit={(text) => {
+                    const trimmed = text.trim()
+                    updateSize({ [key]: trimmed === '' ? 1e7 : parseMax(trimmed) / scale })
+                  }} />
+              </label>
+            )
+          })}
+        </div>}
+      </div> : <details className="figma-minmax-disclosure" key="bounds">
+        <summary>{tr("最小 / 最大尺寸")}</summary>
         <div className="field-grid">
           {(['minWidth', 'minHeight'] as const).map((key, i) => {
             const scale = i ? units.y : units.x
@@ -387,7 +509,7 @@ export function LayoutPanel({
             ) : field
           })}
         </div>
-      </details>
+      </details>}
       </>
   const Tag = embedded ? 'div' : 'section'
   const Heading = embedded ? 'h4' : 'h3'
@@ -735,7 +857,9 @@ export function LayoutPanel({
             onChange={e=>{const clip=e.currentTarget.checked; editor.updateProperties(ids,node=>{node.clip=clip},'裁剪超出内容')}}/>
           {locale === 'en' ? 'Clip content' : '裁剪内容'}
         </label>
-        <SketchStackControls key={n.id} layout={layout} units={units} suggestions={<>
+        <SketchStackControls key={n.id} layout={layout} units={units}
+          paddingSelection={sketchMode ? sketchPaddingSelection(editor.state.doc, n, layout) : undefined}
+          suggestions={<>
             {suggestions}
             {n.kind === 'frame' && <LayoutGuidePanel editor={editor} frame={n} ids={ids} />}
           </>}

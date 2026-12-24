@@ -2,7 +2,7 @@ import { usePropertyText } from './property-interface-messages'
 import { useEffect, useRef, useState } from 'react'
 import { AlignLeft, AlignCenterHorizontal, AlignRight, AlignStartVertical, AlignCenterVertical, AlignEndVertical, FlipHorizontal2, FlipVertical2, AlignHorizontalDistributeCenter, AlignVerticalDistributeCenter, MoreHorizontal, Grid2X2 } from 'lucide-react'
 import type { Editor } from './engine'
-import { alignmentAvailability, alignSelection, canTidySelection, previewAlignment, previewTidy, tidySelection } from './alignment-availability'
+import { alignmentAvailability, alignSelection, canTidySelection, previewAlignment, previewTidy, sketchStackAlignment, tidySelection } from './alignment-availability'
 import { useInterfacePreferences } from './interface-preference'
 import { dispatchEditorCommand } from './editor-commands'
 import { decomposeLayerMatrix, preferredNodeFlipAxis } from './rotation-field'
@@ -48,6 +48,7 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
   const { uiMode, locale, figmaPropertyLabels } = useInterfacePreferences()
   const availability = alignmentAvailability(editor)
   const sketch = uiMode === 'sketch'
+  const stackCrossAxis = sketch ? sketchStackAlignment(editor)?.crossAxis : undefined
   const showLabels = !sketch && figmaPropertyLabels
   const [optionHeld, setOptionHeld] = useState(false)
   const hovered = useRef<{ axis: 'x' | 'y'; mode: 'start' | 'center' | 'end' | 'distribute' } | null>(null)
@@ -100,7 +101,8 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
   ] as const
   const buttons = (controls: readonly typeof positions[number][]) => controls.map(([axis, mode, title, Icon]) => <button
     type="button" key={`${axis}:${mode}`} title={tr(title)} aria-label={tr(title)}
-    disabled={mode === 'distribute' ? !availability.distribute : !availability.align && !canAttemptFrame}
+    disabled={mode === 'distribute' ? !availability.distribute :
+      ((!availability.align || (stackCrossAxis !== undefined && axis !== stackCrossAxis)) && !canAttemptFrame)}
     onPointerEnter={sketch ? event => {
       hovered.current = { axis, mode }
       setOptionHeld(event.altKey)

@@ -461,12 +461,17 @@ export function layoutHandles(doc:DesignDocument,id:string):LayoutHandle[]{
   }
   return handles
 }
-export function adjustLayoutHandle(layout:AutoLayout,h:LayoutHandle,delta:number,{alt,shift,ctrl,gapMin}:{alt:boolean;shift:boolean;ctrl:boolean;gapMin:number}):AutoLayout{
+export function adjustLayoutHandle(layout:AutoLayout,h:LayoutHandle,delta:number,{alt,shift,ctrl,gapMin,paddingSelection}:{alt:boolean;shift:boolean;ctrl:boolean;gapMin:number;paddingSelection?:0|1|2}):AutoLayout{
   let value=h.value+delta*h.sign
   if(!ctrl)value=Math.round(value/(shift&&!alt?10:1))*(shift&&!alt?10:1)
   value=h.padding===undefined?Math.min(LAYOUT_GAP_LIMIT,Math.max(gapMin,value)):Math.min(LAYOUT_GAP_LIMIT,Math.max(0,value))
   const next={...layout,padding:[...layout.padding] as AutoLayout['padding']}
-  if(h.padding!==undefined){next.padding[h.padding]=value;if(alt)next.padding[(h.padding+2)%4]=value;if(alt&&shift)next.padding=[value,value,value,value]}
-  else if(h.property)next[h.property]=value
+  if(h.padding!==undefined){
+    const [top,right,bottom,left]=layout.padding
+    const mode=paddingSelection ?? (top!==bottom||left!==right?2:top===left?0:1)
+    if(mode===2)next.padding[h.padding]=value
+    else if(mode===0)next.padding=[value,value,value,value]
+    else{next.padding[h.padding]=value;next.padding[(h.padding+2)%4]=value}
+  } else if(h.property)next[h.property]=value
   return next
 }

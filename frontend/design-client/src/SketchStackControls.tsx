@@ -6,6 +6,7 @@ import { UnitNumberField } from './UnitNumberField'
 import { stackOrder } from './layer-order'
 import { safeAlignment } from './layout-properties'
 import { usePropertyText } from './property-interface-messages'
+import { inferSketchPaddingSelection, type SketchPaddingSelection } from './sketch-padding'
 import { LAYOUT_GAP_LIMIT, type AutoLayout, type StackingOrder } from './model'
 import './sketch-stack-controls.css'
 
@@ -14,12 +15,13 @@ type Props = {
   layout: AutoLayout
   units: { x: number; y: number }
   suggestions: ReactNode
-  update: (patch: Partial<AutoLayout>) => void
+  update: (patch: Partial<AutoLayout>, paddingSelection?: SketchPaddingSelection) => void
   setOrder: (order: StackingOrder) => void
   remove: () => void
+  paddingSelection?: SketchPaddingSelection
 }
 
-export function SketchStackControls({layout,units,suggestions,update,setOrder,remove}: Props) {
+export function SketchStackControls({layout,units,suggestions,update,setOrder,remove,paddingSelection}: Props) {
   const { locale, tr } = usePropertyText()
   const t = (zh: string, en: string) => locale === 'en' ? en : zh
   const vertical = layout.mode === 'vertical'
@@ -88,19 +90,45 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
       try { if (el.hidePopover && el.matches(':popover-open')) el.hidePopover() } catch { /* jsdom has no :popover-open */ }
     }
   }, [opened])
-  const [individual,setIndividual] = useState(false)
-  const [link,setLink] = useState(false)
+  const [localSelection, setLocalSelection] = useState<SketchPaddingSelection>(() => inferSketchPaddingSelection(layout.padding))
+  const selection = paddingSelection ?? localSelection
+  const separated = selection === 2
+  const linked = selection === 0
   const [top,right,bottom,left] = layout.padding
-  const separated = individual || top !== bottom || left !== right
-  const changePadding = (i: number, value: number) => {
-    const padding = [...layout.padding] as AutoLayout['padding']
-    if (link) padding.fill(value)
-    else {
-      padding[i] = value
-      if (!separated) padding[(i + 2) % 4] = value
-    }
-    update({padding})
+  const commitPadding = (padding: AutoLayout['padding'], nextSelection?: SketchPaddingSelection) => {
+    if (nextSelection !== undefined && paddingSelection === undefined) setLocalSelection(nextSelection)
+    update({padding}, nextSelection)
   }
+  const changeHorizontal = (value: number) => {
+    if (linked) {
+      commitPadding([value, value, value, value], 0)
+      return
+    }
+    commitPadding([top, value, bottom, value], selection)
+  }
+  const changeVertical = (value: number) => {
+    if (linked) {
+      // Typing into the paired vertical field unpairs it from the horizontal
+      // field instead of overwriting all four sides.
+      commitPadding([value, left, value, left], 1)
+      return
+    }
+    commitPadding([value, right, value, left], selection)
+  }
+  const changeSide = (i: number, value: number) => {
+    const padding = [...layout.padding] as AutoLayout['padding']
+    if (separated) padding[i] = value
+    else if (i === 0 || i === 2) {
+      padding[0] = value
+      padding[2] = value
+    } else {
+      padding[1] = value
+      padding[3] = value
+    }
+    commitPadding(padding, selection)
+  }
+  const mainAuto = ['space-between', 'space-around', 'space-evenly'].includes(safeAlignment(layout.justify))
+  const wrapAuto = layout.wrap && ['space-between', 'space-around', 'space-evenly'].includes(block)
   const settings = t('层叠设置','Stack Settings')
   const wrap = t('在堆栈中换行项目','Wrap items in stack')
   const paddingMode = t('切换单独填充','Toggle individual padding')
@@ -142,6 +170,7 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
         onChange={e=>update({justify:e.currentTarget.value as Alignment})}>{options(vertical,true)}</select></label>
       <UnitNumberField label={tr('项目间距')} historyLabel="项目间距" unit="length" diagnosticFamily={2}
         unitScale={vertical?units.y:units.x} caption={vertical?'↕':'↔'} value={layout.gap}
+        displayText={mainAuto ? 'Auto' : undefined} disabled={mainAuto} readOnly={mainAuto}
         min={-LAYOUT_GAP_LIMIT} max={LAYOUT_GAP_LIMIT} onChange={gap=>update({gap})}/>
       <label><Cross size={13}/><select aria-label={tr('交叉轴对齐')} value={itemAlign} onChange={e=>update({
         align:e.currentTarget.value as AutoLayout['align'], ...(layout.wrap && !layout.alignContent ? {sketchWrapAlignment:block} : {}),
@@ -154,29 +183,43 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
           onChange={e=>update({alignContent:undefined,sketchWrapAlignment:e.currentTarget.value as Alignment})}>{options(!vertical,true)}</select></label>
         <UnitNumberField label={tr('换行间距')} historyLabel="换行间距" unit="length" diagnosticFamily={2}
           unitScale={vertical?units.x:units.y} caption={vertical?'↔':'↕'} value={layout.lineGap}
+          displayText={wrapAuto ? 'Auto' : undefined} disabled={wrapAuto} readOnly={wrapAuto}
           min={-LAYOUT_GAP_LIMIT} max={LAYOUT_GAP_LIMIT} onChange={lineGap=>update({lineGap})}/>
       </>}
     </div>
     <div className="sketch-stack-padding">
-      {(separated ? [3,0,1,2] : [3,0]).map(i=>{
-        const label = separated ? ['上内边距','右内边距','下内边距','左内边距'][i] : i ? '水平内边距' : '垂直内边距'
-        return <UnitNumberField label={tr(label)} key={i} historyLabel={label} unit="length" diagnosticFamily={2}
-          unitScale={i%2 ? units.x:units.y} caption={separated ? ['↑','→','↓','←'][i] : i ? '⇥' : '↧'}
-          value={layout.padding[i]} min={0} max={1e5} onChange={value=>changePadding(i,value)}/>
-      })}
+      {separated
+        ? [3,0,1,2].map(i=>{
+          const label = ['上内边距','右内边距','下内边距','左内边距'][i]
+          return <UnitNumberField label={tr(label)} key={i} historyLabel={label} unit="length" diagnosticFamily={2}
+            unitScale={i%2 ? units.x:units.y} caption={['↑','→','↓','←'][i]}
+            value={layout.padding[i]} min={0} max={1e5} onChange={value=>changeSide(i,value)}/>
+        })
+        : [3,0].map(i=>{
+          const horizontalField = i === 3
+          const label = horizontalField ? '水平内边距' : '垂直内边距'
+          const linkedVertical = linked && !horizontalField
+          return <UnitNumberField label={tr(label)} key={i} historyLabel={label} unit="length" diagnosticFamily={2}
+            unitScale={i%2 ? units.x:units.y} caption={i ? '⇥' : '↧'}
+            value={layout.padding[i]}
+            displayText={linkedVertical ? '' : undefined}
+            placeholder={linkedVertical ? String(Number(layout.padding[3].toFixed(2))) : undefined}
+            min={0} max={1e5}
+            commitEqualValue={linkedVertical}
+            onChange={value=>horizontalField ? changeHorizontal(value) : changeVertical(value)}/>
+        })}
       <button type="button" title={paddingMode} aria-label={paddingMode} aria-pressed={separated} onClick={()=>{
-        const next = !separated
-        setIndividual(next)
-        // Individual fields own one side each; leaving Link active would
-        // silently write the edited value to all four sides again.
-        if (next) setLink(false)
-        if (separated && (top !== bottom || left !== right)) update({padding:[top,left,top,left]})
+        if (separated) {
+          const paired: AutoLayout['padding'] = [top,left,top,left]
+          const nextSelection: SketchPaddingSelection = top === left ? 0 : 1
+          if (top !== bottom || left !== right) commitPadding(paired, nextSelection)
+          else commitPadding(layout.padding, nextSelection)
+        } else commitPadding(layout.padding, 2)
       }}><SquareDashed size={14}/></button>
-      <button type="button" title={paddingLink} aria-label={paddingLink} aria-pressed={link} onClick={()=>{
-        if (link) { setLink(false); return }
-        setLink(true)
-        setIndividual(false)
-        if (top !== right || top !== bottom || top !== left) update({padding:[top,top,top,top]})
+      <button type="button" title={paddingLink} aria-label={paddingLink} aria-pressed={linked} onClick={()=>{
+        if (linked) { commitPadding(layout.padding, 1); return }
+        const value = layout.padding[3]
+        commitPadding([value, value, value, value], 0)
       }}><Square size={14}/></button>
     </div>
   </div>

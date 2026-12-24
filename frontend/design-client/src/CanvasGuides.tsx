@@ -51,6 +51,27 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const [guideMenu,setGuideMenu]=useState<{owner:string;id:string;axis:'x'|'y';x:number;y:number;page:string;session:number}|null>(null)
   const guidesLocked = useGuidesLocked()
   const rulerOrigin = useRulerOrigin(editor)
+  const frameOrigin = useMemo(() => {
+    if (uiMode !== 'sketch' || !panel.selection?.length) return null
+    const selectedDoc = panel.doc ?? editor.state.doc
+    const parents = editor.parentMap(selectedDoc)
+    const frames = new Set<string>()
+    for (const id of panel.selection) {
+      let found: string | undefined
+      for (let at: string | undefined = id; at && selectedDoc.nodes[at]; at = parents.get(at)) {
+        const candidate = selectedDoc.nodes[at]
+        if (candidate.kind === 'frame' && !candidate.graphic) { found = at; break }
+      }
+      if (!found) return null
+      frames.add(found)
+    }
+    if (frames.size !== 1) return null
+    const matrix = worldMatrix(selectedDoc, [...frames][0], parents)
+    if (!Number.isFinite(matrix[4]) || !Number.isFinite(matrix[5])) return null
+    return { x: matrix[4], y: matrix[5] }
+  }, [uiMode, panel.selection, panel.doc, editor])
+  const autoRulerOrigin = frameOrigin !== null && rulerOrigin.x === 0 && rulerOrigin.y === 0
+  const effectiveRulerOrigin = autoRulerOrigin && frameOrigin ? frameOrigin : rulerOrigin
   const { dark } = useSketchAppearance()
   const horizontalRulerCanvas = useRef<HTMLCanvasElement>(null), verticalRulerCanvas = useRef<HTMLCanvasElement>(null)
   const rulerPalette = useRef<{ key: string; palette: RulerPalette } | null>(null)
@@ -137,18 +158,18 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     const rangeX = selBounds && Number.isFinite(selBounds.width) && selBounds.width >= 0 ? {
       start: selBounds.x * view.zoom + view.x,
       end: (selBounds.x + selBounds.width) * view.zoom + view.x,
-      labelStart: fmt(selBounds.x, rulerOrigin.x),
-      labelEnd: fmt(selBounds.x + selBounds.width, rulerOrigin.x),
+      labelStart: fmt(selBounds.x, effectiveRulerOrigin.x),
+      labelEnd: fmt(selBounds.x + selBounds.width, effectiveRulerOrigin.x),
     } : null
     const rangeY = selBounds && Number.isFinite(selBounds.height) && selBounds.height >= 0 ? {
       start: selBounds.y * view.zoom + view.y,
       end: (selBounds.y + selBounds.height) * view.zoom + view.y,
-      labelStart: fmt(selBounds.y, rulerOrigin.y),
-      labelEnd: fmt(selBounds.y + selBounds.height, rulerOrigin.y),
+      labelStart: fmt(selBounds.y, effectiveRulerOrigin.y),
+      labelEnd: fmt(selBounds.y + selBounds.height, effectiveRulerOrigin.y),
     } : null
-    drawRulerCanvas(horizontalRulerCanvas.current, 'x', rulerTicks('x', view, size, rulerOrigin, pxPerUnit), size.width, palette, rangeX)
-    drawRulerCanvas(verticalRulerCanvas.current, 'y', rulerTicks('y', view, size, rulerOrigin, pxPerUnit), size.height, palette, rangeY)
-  }, [shown, view.x, view.y, view.zoom, size.width, size.height, rulerOrigin.x, rulerOrigin.y, pxPerUnit, uiMode, dark, panel.selection, panel.doc])
+    drawRulerCanvas(horizontalRulerCanvas.current, 'x', rulerTicks('x', view, size, effectiveRulerOrigin, pxPerUnit), size.width, palette, rangeX)
+    drawRulerCanvas(verticalRulerCanvas.current, 'y', rulerTicks('y', view, size, effectiveRulerOrigin, pxPerUnit), size.height, palette, rangeY)
+  }, [shown, view.x, view.y, view.zoom, size.width, size.height, effectiveRulerOrigin.x, effectiveRulerOrigin.y, pxPerUnit, uiMode, dark, panel.selection, panel.doc])
   if(!shown)return null
   const screenPoint=(e:{clientX:number;clientY:number})=>{const b=host.current!.getBoundingClientRect();return {x:e.clientX-b.left,y:e.clientY-b.top}}
   const location=(e:{clientX:number;clientY:number},camera=view)=>screenToWorld(camera,screenPoint(e))
@@ -380,8 +401,9 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       data-testid="ruler-origin"
       data-ruler-unit={rulerUnit}
       data-origin-custom={rulerOrigin.x !== 0 || rulerOrigin.y !== 0 ? 'true' : 'false'}
-      data-origin-x={rulerOrigin.x}
-      data-origin-y={rulerOrigin.y}
+      data-origin-auto={autoRulerOrigin ? 'true' : undefined}
+      data-origin-x={effectiveRulerOrigin.x}
+      data-origin-y={effectiveRulerOrigin.y}
       title={locale==='en'?`Ruler unit: ${rulerUnit} — drag to set origin, double-click to reset`:`${tr('拖动设置标尺原点，双击重设')}（标尺单位：${rulerUnit}）`}
       style={{ pointerEvents: 'auto', cursor: guidesLocked ? 'not-allowed' : 'move' }}
       onPointerDown={dragOrigin}
@@ -451,7 +473,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     {!guidesHidden&&selected&&selectedGuide&&(() => {
       // Frame guides store local offsets within the frame; only page guides
       // follow the page ruler's custom world origin.
-      const originOffset = selected.owner === page ? (selectedGuide.axis === 'x' ? rulerOrigin.x : rulerOrigin.y) : 0
+      const originOffset = selected.owner === page ? (selectedGuide.axis === 'x' ? effectiveRulerOrigin.x : effectiveRulerOrigin.y) : 0
       const displayedPosition = Number(((selectedGuide.position - originOffset) / pxPerUnit).toFixed(4))
       return <div className="guide-properties" onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
         <span>{tr(selected.owner===page?'页面参考线':'画板参考线')}</span>

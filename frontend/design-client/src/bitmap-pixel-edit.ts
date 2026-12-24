@@ -5,7 +5,7 @@ import { imageNaturalSize, imagePixelMatrix, imageUvTransform } from './image-cr
 import { embeddedRasterUri } from './raster-assets'
 import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference } from './interface-preference'
-import { container, type DesignNode, type Paint } from './model'
+import { container, type DesignDocument, type DesignNode, type Paint } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { adler32, crc32 } from './shared/checksums'
 import { convertEncoded, parseCssColorEntry, parsePickerColor } from './color-field'
@@ -29,6 +29,16 @@ export function isBitmapLayer(layer: DesignNode | undefined): boolean {
   return !!primaryImageFill(layer)
 }
 
+function isLayoutInstance(layer: DesignNode): boolean {
+  return !!layer.instance && !layer.instanceOrigin &&
+    !!layer.layout && layer.layout.mode !== 'none'
+}
+
+function canRestoreInstanceSize(doc: DesignDocument, layer: DesignNode): boolean {
+  return !!layer.instance && !layer.instanceOrigin && !isLayoutInstance(layer) &&
+    !!doc.nodes[layer.instance.componentId]?.component
+}
+
 export function canResizeBitmapToOriginalSize(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive) return false
   const ids = editor.topSelection()
@@ -37,7 +47,8 @@ export function canResizeBitmapToOriginalSize(editor: Editor): boolean {
   const parents = editor.parentMap(doc)
   return ids.some(id => {
     const layer = doc.nodes[id]
-    return !!layer && !isEffectivelyLocked(doc, id, parents) && !layer.instanceOrigin && !!primaryImageFill(layer)
+    return !!layer && !isEffectivelyLocked(doc, id, parents) && !layer.instanceOrigin &&
+      (!!primaryImageFill(layer) || canRestoreInstanceSize(doc, layer))
   })
 }
 
@@ -163,30 +174,38 @@ export async function resizeSelectionToOriginalSize(
   const parents = editor.parentMap(before)
   const targetIds = (options.ids ?? editor.topSelection()).filter(id => {
     const layer = before.nodes[id]
-    return !!layer && !isEffectivelyLocked(before, id, parents) && !layer.instanceOrigin && !!primaryImageFill(layer)
+    return !!layer && !isEffectivelyLocked(before, id, parents) && !layer.instanceOrigin &&
+      (!!primaryImageFill(layer) || canRestoreInstanceSize(before, layer))
   })
   if (!targetIds.length) return false
 
   const resolver = options.resolveSize ?? decodeImageNaturalSize
-  const resolved = new Map<string, { width: number; height: number; paintId: string }>()
+  const resolved = new Map<string, { width: number; height: number; paintId?: string }>()
   for (const id of targetIds) {
     const layer = before.nodes[id]
     const fill = primaryImageFill(layer)
-    if (!fill?.image) continue
-    const sourceUri = embeddedRasterUri(before, fill.image)
-    if (!sourceUri) throw new Error('缺少文档内嵌图片')
-    const size = await resolver(sourceUri)
-    if (
-      !Number.isFinite(size.width) ||
-      !Number.isFinite(size.height) ||
-      size.width < 1 ||
-      size.height < 1 ||
-      size.width > 1e6 ||
-      size.height > 1e6
-    ) {
-      throw new Error('图片原始尺寸无效')
+    if (fill?.image) {
+      const sourceUri = embeddedRasterUri(before, fill.image)
+      if (!sourceUri) throw new Error('缺少文档内嵌图片')
+      const size = await resolver(sourceUri)
+      if (
+        !Number.isFinite(size.width) ||
+        !Number.isFinite(size.height) ||
+        size.width < 1 ||
+        size.height < 1 ||
+        size.width > 1e6 ||
+        size.height > 1e6
+      ) {
+        throw new Error('图片原始尺寸无效')
+      }
+      resolved.set(id, { width: Math.round(size.width), height: Math.round(size.height), paintId: fill.id })
+    } else if (canRestoreInstanceSize(before, layer)) {
+      const componentId = layer.instance?.componentId
+      const master = componentId ? before.nodes[componentId] : undefined
+      if (!master || !Number.isFinite(master.width) || !Number.isFinite(master.height) ||
+          master.width <= 0 || master.height <= 0) throw new Error('组件原始尺寸无效')
+      resolved.set(id, { width: master.width, height: master.height })
     }
-    resolved.set(id, { width: Math.round(size.width), height: Math.round(size.height), paintId: fill.id })
   }
 
   if (
@@ -214,7 +233,7 @@ export async function resizeSelectionToOriginalSize(
         }
         layer.width = spec.width
         layer.height = spec.height
-        const fill = layer.fills.find(item => item.id === spec.paintId && item.kind === 'image')
+        const fill = spec.paintId ? layer.fills.find(item => item.id === spec.paintId && item.kind === 'image') : undefined
         if (fill) {
           delete fill.transform
           delete fill.tile

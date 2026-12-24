@@ -10,6 +10,8 @@ import type { Editor } from './engine'
 import { apply, inverse, worldMatrix } from './geometry'
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
 import { assertImportInputBytes } from './import-input-policy'
+import { interfacePreference } from './interface-preference'
+import { markSvgRootAsSketchGraphic } from './sketch-svg-graphic'
 import { GIF_FIRST_FRAME_RULE, WEBP_FIRST_FRAME_RULE, isGifImportFile } from './image-import'
 import { prepareDocumentForEditing } from './kernel/picking'
 import { node, paint, type DesignDocument, type Point } from './model'
@@ -147,6 +149,7 @@ export async function appendDroppedFiles(
       assertCurrent()
       diagnostic?.stage(ImportStage.validate)
       for (const warning of imported.warnings) warningSet.add(warning)
+      if (interfacePreference.getSnapshot().uiMode === 'sketch') markSvgRootAsSketchGraphic(imported.document)
       items.push({ kind: 'svg', document: prepareDocumentForEditing(imported.document) })
     } else {
       const decoded = await (decode === readImportImage ? readImportImage(file, diagnostic) : decode(file))

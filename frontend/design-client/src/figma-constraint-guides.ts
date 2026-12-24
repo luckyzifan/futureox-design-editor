@@ -13,6 +13,17 @@ export type FigmaConstraintGuideSegment = {
 /** Constraint guides live in the parent frame's axes. Compute them against the
  * parent's local box and transform the endpoints through its world matrix, so
  * rotated parents keep the guides aligned with and inside their own edges. */
+export function sketchConstraintGuideSegments(
+  parent: { width: number; height: number; matrix: Matrix },
+  child: Bounds,
+  constraints: Partial<Pick<Constraints, 'horizontal' | 'vertical'>> | undefined,
+): FigmaConstraintGuideSegment[] {
+  // Sketch pins are fixed edges: unpinned (scale) and fixed-center axes do not
+  // draw edge rails.
+  return figmaConstraintGuideSegments(parent, child, constraints).filter(segment =>
+    segment.axis !== 'scale' && segment.axis !== 'center')
+}
+
 export function figmaConstraintGuideSegments(
   parent: { width: number; height: number; matrix: Matrix },
   child: Bounds,
