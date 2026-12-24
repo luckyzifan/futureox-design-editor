@@ -663,6 +663,9 @@
   background: var(--workspace-hover);
 }
 .editor-shell[data-ui-mode="figma"] .inspector .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+.editor-shell[data-ui-mode="figma"] .inspector .field-grid.grid-track-template-fields { grid-template-columns: minmax(0, 1fr); }
+.editor-shell[data-ui-mode="figma"] .inspector .grid-track-template-fields > .number-field { grid-column: 1 / -1; min-width: 0; }
+.editor-shell[data-ui-mode="figma"] .inspector .grid-track-template-fields > .number-field input { min-width: 0; width: 100%; }
 .editor-shell[data-ui-mode="figma"] .inspector .alignment-controls { gap: 2px; margin: 4px 0 8px; }
 .editor-shell[data-ui-mode="figma"] .alignment-controls:not([data-property-labels]) > button {
   width: 26px;

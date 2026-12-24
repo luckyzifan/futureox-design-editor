@@ -17,6 +17,7 @@ import {
 } from './layout-sizing'
 
 const packed = ['start', 'center', 'end'] as const
+const alignments = [['start', '起点'], ['center', '居中'], ['end', '终点'], ['stretch', '拉伸']] as const
 const figmaPacked = (value: string) => value === 'center' ? 'unsafe-center' : value === 'end' ? 'unsafe-end' : 'start'
 
 type BoundKey = 'minWidth' | 'minHeight' | 'maxWidth' | 'maxHeight'
@@ -47,6 +48,15 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
     const parent = parentOf(node)
     return !!parent?.layout && parent.layout.mode !== 'none'
   }
+  const gridChild = nodes.every(node => !node.sizing?.absolute && parentOf(node)?.layout?.mode === 'grid')
+  const gridJustifyCommon = gridChild ? commonValue(nodes.map(node => node.sizing?.justifySelf ?? 'auto')) : undefined
+  const gridAlignCommon = gridChild ? commonValue(nodes.map(node => node.sizing?.alignSelf ?? 'auto')) : undefined
+  const gridColumnStarts = nodes.map(node => node.sizing?.columnStart === undefined ? '' : String(node.sizing.columnStart))
+  const gridRowStarts = nodes.map(node => node.sizing?.rowStart === undefined ? '' : String(node.sizing.rowStart))
+  const gridColumnStart = gridChild ? commonValue(gridColumnStarts) : undefined
+  const gridRowStart = gridChild ? commonValue(gridRowStarts) : undefined
+  const gridColumnSpan = gridChild ? commonValue(nodes.map(node => node.sizing?.columnSpan ?? 1)) : undefined
+  const gridRowSpan = gridChild ? commonValue(nodes.map(node => node.sizing?.rowSpan ?? 1)) : undefined
   const canHug = nodes.every(node => node.kind === 'text' || (!!node.layout && node.layout.mode !== 'none'))
   const canFill = nodes.every(node => flowChild(node) && !node.sizing?.absolute)
   const hasRelative = (axis: SizingAxis) => sizing.some(item => item[axis] === 'relative')
@@ -179,7 +189,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
       </label>
     </Fragment>)}
   </div>
-  const sizingBounds = <details className="figma-minmax-disclosure" open>
+  const sizingBounds = <details className="figma-minmax-disclosure">
     <summary>{tr('最小 / 最大尺寸')}</summary>
     <div className="field-grid">
       {boundField('minWidth', tr('最小宽度'), locale === 'en' ? 'Min W' : '最小宽')}
@@ -188,9 +198,88 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
       {boundField('maxHeight', tr('最大高度'), locale === 'en' ? 'Max H' : '最大高')}
     </div>
   </details>
+  const gridAlignOptions = (value: string | undefined): MenuSelectOption<string>[] => [
+    ...(value === undefined ? [{ value: '', label: tr('混合'), disabled: true }] : []),
+    { value: 'auto', label: tr('跟随容器') },
+    ...alignments.map(([key, label]) => ({ value: key, label: tr(label) })),
+  ]
+  const setGridCellAlign = (axis: 'horizontal' | 'vertical', value: string) => {
+    commit('修改网格单元格对齐', (target, draft) => applyNodeSizing(draft, target, axis === 'horizontal'
+      ? { justifySelf: value === 'auto' ? undefined : value as Sizing['justifySelf'] }
+      : { alignSelf: value === 'auto' ? undefined : value as Sizing['alignSelf'] }, {
+      figma: !sketch, parentId: parents.get(target.id),
+    }))
+  }
+  const gridControls = gridChild && <>
+    <div className="field-grid" data-testid="grid-cell-alignment">
+      <label className="labeled-select">
+        {tr('水平对齐')}
+        <MenuSelect
+          label={tr('水平单元格对齐')}
+          value={gridJustifyCommon ?? ''}
+          options={gridAlignOptions(gridJustifyCommon)}
+          onChange={justifySelf => setGridCellAlign('horizontal', justifySelf)}
+        />
+      </label>
+      <label className="labeled-select">
+        {tr('垂直对齐')}
+        <MenuSelect
+          label={tr('垂直单元格对齐')}
+          value={gridAlignCommon ?? ''}
+          options={gridAlignOptions(gridAlignCommon)}
+          onChange={alignSelf => setGridCellAlign('vertical', alignSelf)}
+        />
+      </label>
+    </div>
+    <div className="field-grid" data-testid="grid-child-placement">
+      <label className="number-field">
+        <span title={tr('起始列')}>{tr('起始列')}</span>
+        <DraftInput
+          aria-label={tr('起始列')}
+          type="number"
+          min={1}
+          max={64}
+          placeholder={gridColumnStart === undefined ? tr('混合') : tr('自动')}
+          value={gridColumnStart ?? ''}
+          validate={text => text.trim() === '' || (Number.isInteger(Number(text)) && Number(text) >= 1 && Number(text) <= 64)}
+          onCommit={text => commit('修改网格起始列', (target, draft) => applyNodeSizing(draft, target, {
+            columnStart: text.trim() === '' ? undefined : Number(text),
+          }, { figma: !sketch, parentId: parents.get(target.id) }))}
+        />
+      </label>
+      <label className="number-field">
+        <span title={tr('起始行')}>{tr('起始行')}</span>
+        <DraftInput
+          aria-label={tr('起始行')}
+          type="number"
+          min={1}
+          max={256}
+          placeholder={gridRowStart === undefined ? tr('混合') : tr('自动')}
+          value={gridRowStart ?? ''}
+          validate={text => text.trim() === '' || (Number.isInteger(Number(text)) && Number(text) >= 1 && Number(text) <= 256)}
+          onCommit={text => commit('修改网格起始行', (target, draft) => applyNodeSizing(draft, target, {
+            rowStart: text.trim() === '' ? undefined : Number(text),
+          }, { figma: !sketch, parentId: parents.get(target.id) }))}
+        />
+      </label>
+      <MixedNumberField historyLabel="跨列" diagnosticFamily={2} unit="number"
+        label={tr('跨列')} value={gridColumnSpan} min={1} max={64}
+        onChange={span => commit('修改网格跨列', (target, draft) => applyNodeSizing(draft, target, {
+          columnSpan: Math.max(1, Math.min(64, Math.round(span))),
+        }, { figma: !sketch, parentId: parents.get(target.id) }))}
+      />
+      <MixedNumberField historyLabel="跨行" diagnosticFamily={2} unit="number"
+        label={tr('跨行')} value={gridRowSpan} min={1} max={64}
+        onChange={span => commit('修改网格跨行', (target, draft) => applyNodeSizing(draft, target, {
+          rowSpan: Math.max(1, Math.min(64, Math.round(span))),
+        }, { figma: !sketch, parentId: parents.get(target.id) }))}
+      />
+    </div>
+  </>
   return <>
     {sizingModes}
     {sizingBounds}
+    {gridControls}
     {showIgnoreLayout && <label className="check-row">
       <input type="checkbox" aria-label={tr('忽略自动布局')}
         ref={element => { if (element) element.indeterminate = ignoreLayout === undefined }}

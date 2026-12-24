@@ -408,6 +408,96 @@ export function updateGridChildSpan(sizing:Sizing|undefined,axis:'col'|'row',del
   else base.rowSpan=Math.max(1,Math.min(cap,base.rowSpan+delta))
   return base
 }
+export function setGridChildSpan(sizing:Sizing|undefined,axis:'col'|'row',span:number):Sizing{
+  const base={...defaultSizing(),...sizing}
+  const cap=Math.max(1,Math.min(64,Math.round(Number.isFinite(span)?span:1)))
+  if(axis==='col')base.columnSpan=cap
+  else base.rowSpan=cap
+  return base
+}
+function gridTrackCount(layout:AutoLayout,axis:'col'|'row',currentRows:number):number{
+  if(axis==='col')return Math.max(1,Math.min(64,Math.max(layout.columns,layout.gridColumns?.length??0)))
+  return Math.max(1,Math.min(64,Math.max(currentRows,layout.gridRows?.length??0)))
+}
+function defaultGridTrack(layout:AutoLayout,axis:'col'|'row'):GridTrack{
+  if(axis==='col'||layout.fillRows)return {mode:'flex',value:1}
+  return {mode:'hug'}
+}
+function materializeGridTracks(layout:AutoLayout,axis:'col'|'row',currentRows:number):GridTrack[]{
+  const count=gridTrackCount(layout,axis,currentRows)
+  const explicit=axis==='col'?layout.gridColumns:layout.gridRows
+  return Array.from({length:count},(_,index)=>{
+    const track=explicit?.[index]
+    return track?{...track}:defaultGridTrack(layout,axis)
+  })
+}
+/** Compact track-pill label: `1fr`, `200px`, or `Auto`. */
+export function formatGridTrackPill(track:GridTrack|undefined):string{
+  if(!track||track.mode==='hug')return 'Auto'
+  const rounded=Number(track.value.toFixed(2))
+  return track.mode==='fixed'?`${rounded}px`:`${rounded}fr`
+}
+export function cycleGridTrack(layout:AutoLayout,axis:'col'|'row',index:number,currentRows:number,trackSizes:readonly number[]=[]):AutoLayout{
+  const count=gridTrackCount(layout,axis,currentRows)
+  if(index<0||index>=count)return {...layout}
+  const tracks=materializeGridTracks(layout,axis,currentRows)
+  const current=tracks[index]
+  const limits={...(current.min!==undefined?{min:current.min}:{}),...(current.max!==undefined?{max:current.max}:{})}
+  if(current.mode==='fixed')tracks[index]={mode:'flex',value:1,...limits}
+  else if(current.mode==='flex')tracks[index]={mode:'hug',...limits}
+  else tracks[index]={mode:'fixed',value:Math.max(16,Math.round(trackSizes[index]??100))}
+  const next={...layout}
+  if(axis==='col')next.gridColumns=tracks
+  else next.gridRows=tracks
+  return next
+}
+/** Insert one default track at `index` (0..count), preserving every other track. */
+export function insertGridTrack(layout:AutoLayout,axis:'col'|'row',index:number,currentRows:number):AutoLayout{
+  const count=gridTrackCount(layout,axis,currentRows)
+  if(count>=64||index<0||index>count)return {...layout}
+  const tracks=materializeGridTracks(layout,axis,currentRows)
+  tracks.splice(index,0,defaultGridTrack(layout,axis))
+  const next={...layout}
+  if(axis==='col'){
+    next.columns=count+1
+    next.gridColumns=tracks
+  }else next.gridRows=tracks
+  return next
+}
+/** Remove the track at `index` while keeping the grid at one or more tracks. */
+export function removeGridTrack(layout:AutoLayout,axis:'col'|'row',index:number,currentRows:number):AutoLayout{
+  const count=gridTrackCount(layout,axis,currentRows)
+  if(count<=1||index<0||index>=count)return {...layout}
+  const tracks=materializeGridTracks(layout,axis,currentRows)
+  tracks.splice(index,1)
+  const next={...layout}
+  if(axis==='col'){
+    next.columns=count-1
+    next.gridColumns=tracks
+  }else next.gridRows=tracks
+  return next
+}
+export function gridTrackIndexAt(overlay:GridOverlay,axis:'col'|'row',position:number):number{
+  const positions=axis==='col'?overlay.colPositions:overlay.rowPositions
+  const sizes=axis==='col'?overlay.colSizes:overlay.rowSizes
+  let best=0,bestDistance=Infinity
+  for(let index=0;index<positions.length;index++){
+    const start=positions[index],end=start+(sizes[index]??0)
+    const distance=position<start?start-position:position>end?position-end:0
+    if(distance<bestDistance){
+      best=index
+      bestDistance=distance
+      if(distance===0)break
+    }
+  }
+  return best
+}
+export function gridChildSpanForDrag(overlay:GridOverlay,axis:'col'|'row',startIndex:number,position:number):number{
+  const count=axis==='col'?overlay.columns:overlay.rows
+  const start=Math.max(0,Math.min(count-1,startIndex))
+  const target=gridTrackIndexAt(overlay,axis,position)
+  return Math.max(1,Math.min(count-start,target-start+1))
+}
 /** `bounds(boxPoints({x:0,y:0,width,height}).map(p=>apply(transform,p)))`, kept
  * allocation-free with the same point and arithmetic order. */
 function transformedBounds(n:DesignNode):Bounds{

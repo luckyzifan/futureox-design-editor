@@ -223,10 +223,22 @@ function hydrateNode(node: unknown): unknown {
   }
   return result
 }
+function hydrateSizingPatch(sizing: unknown): unknown {
+  const hydrated = hydrateSizing(sizing)
+  if (!isRecord(sizing) || !isRecord(hydrated)) return hydrated
+  const source = sizing as RecordValue
+  const result = hydrated as RecordValue
+  // Rust skips unset alignSelf/justifySelf. Keep a cleared alignment absent
+  // instead of turning a patch into an explicit null reset (#6089).
+  for (const key of ['alignSelf', 'justifySelf'] as const) {
+    if (!Object.hasOwn(source, key) || source[key] == null) delete result[key]
+  }
+  return result
+}
 function hydratePatch(patch: unknown): unknown {
   if (!isRecord(patch)) return patch
   const record = { ...(patch as RecordValue) }
-  if ('sizing' in record) record.sizing = hydrateSizing(record.sizing)
+  if ('sizing' in record) record.sizing = hydrateSizingPatch(record.sizing)
   if ('layout' in record) record.layout = hydrateLayout(record.layout)
   if ('constraints' in record) record.constraints = hydrateConstraints(record.constraints)
   if ('textStyle' in record) record.textStyle = hydrateTextStyle(record.textStyle)
