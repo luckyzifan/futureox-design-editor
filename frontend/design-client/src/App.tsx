@@ -3225,7 +3225,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             <ChevronDown size={14} />
           </button>
   }
-  const figmaInspectorDocked = uiMode === 'figma' && !showHome && !uiHidden && selectionShowsInspector && !agentDockDocked
+  const figmaInspectorDocked = uiMode === 'figma' && !showHome && !uiHidden && selectionShowsInspector
   const vectorChrome = vectorEditChrome(s.tool, s.vectorEditLatched ?? false)
   const figmaVectorEdit = uiMode === 'figma' && !figmaDev && vectorChrome.active
   const figmaViewsFloat = uiMode === 'figma' && !uiMinimized && !figmaVectorEdit
@@ -3451,7 +3451,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         const side = leftPanel.current?.contains(element) ? 'left' : rightPanel.current?.contains(element) ? 'right' : null
         if (side) panelFocus.current[side] = { element, side, session: editor.sessionGeneration, page: editor.state.page, selection: JSON.stringify(editor.state.selection), section: side === 'left' ? workspaceSection : activeProperties }
       }}
-      style={adaptivePanels.style}
+      style={agentDockDocked ? ({ ...adaptivePanels.style, '--workspace-inspector-width': 'clamp(320px, 28vw, 400px)' } as import('react').CSSProperties) : adaptivePanels.style}
       data-host={desktop ? 'electron' : 'web'}
       data-window-controls={insetWindowControls ? 'inset' : undefined}
       data-density={adaptivePanels.density}

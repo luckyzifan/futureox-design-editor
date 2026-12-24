@@ -119,6 +119,36 @@
 .command-search-filter-menu button[aria-checked="true"] {
   background: var(--workspace-selected);
 }
+.command-search-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 8px 14px 0;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--workspace-field);
+  flex: none;
+}
+.command-search-tabs button {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--workspace-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.command-search-tabs button[aria-selected="true"] {
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px #00000014;
+}
 .command-search-dialog input {
   width: calc(100% - 28px);
   margin: 10px 14px 8px;
@@ -128,6 +158,17 @@
   border-radius: 8px;
   background: var(--workspace-field);
   color: var(--workspace-text);
+}
+.command-search-section-heading {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  padding: 4px 10px 2px;
+  color: var(--workspace-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
 }
 .command-search-list {
   flex: 1 1 auto;
@@ -179,4 +220,218 @@
 .command-search-dialog input:focus-visible {
   outline: 2px solid var(--workspace-accent);
   outline-offset: 2px;
+}
+
+/* Shared lightweight dialogs used by ⌘K: selection options, local visual
+   component search and local First Draft. All are pure-local UI surfaces. */
+.selection-ai-options-backdrop,
+.local-component-search-backdrop,
+.first-draft-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1350;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(15, 23, 42, 0.32);
+}
+.selection-ai-options-dialog,
+.local-component-search-dialog,
+.first-draft-dialog {
+  width: min(460px, 94vw);
+  max-height: min(640px, 88vh);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  box-sizing: border-box;
+  border: 1px solid var(--workspace-border);
+  border-radius: 14px;
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  box-shadow: 0 24px 64px #1c191724;
+  font-size: 13px;
+}
+.local-component-search-dialog { width: min(620px, 94vw); }
+.local-component-search-dialog header,
+.first-draft-dialog header,
+.selection-ai-options-dialog header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.local-component-search-dialog header p,
+.first-draft-dialog header p {
+  margin: 4px 0 0;
+  color: var(--workspace-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.local-component-search-dialog header h2,
+.first-draft-dialog header h2,
+.selection-ai-options-dialog header h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.local-component-search-dialog header > button,
+.first-draft-dialog header > button,
+.selection-ai-options-dialog header > button {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--workspace-border);
+  background: transparent;
+  color: var(--workspace-muted);
+  font-size: 18px;
+}
+.selection-ai-options-body,
+.first-draft-dialog form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+}
+.selection-ai-options-body label,
+.first-draft-dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--workspace-muted);
+  font-size: 12px;
+}
+.selection-ai-options-dialog .app-select,
+.first-draft-dialog .app-select { width: 100%; }
+.local-component-search-dialog input[type="search"] {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 8px;
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+  font: inherit;
+}
+.first-draft-dialog input[type="text"] {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 8px;
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+  font: inherit;
+}
+.local-component-search-hint,
+.local-component-search-empty {
+  margin: 0;
+  color: var(--workspace-muted);
+  font-size: 11px;
+}
+.local-component-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: auto;
+  min-height: 0;
+  padding: 2px;
+}
+.local-component-search-results button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 54px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+.local-component-search-results button:hover {
+  background: var(--workspace-hover);
+  border-color: var(--workspace-border);
+}
+.local-component-search-thumb {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 40px;
+  height: 40px;
+  border-radius: 9px;
+  border: 1px solid var(--workspace-border);
+  background: var(--workspace-field);
+}
+.local-component-search-thumb i {
+  width: 9px;
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid #00000018;
+}
+.local-component-search-meta {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+.local-component-search-meta strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.local-component-search-meta small {
+  color: var(--workspace-muted);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.local-component-search-insert {
+  flex: none;
+  color: var(--workspace-accent);
+  font-size: 11px;
+}
+.selection-ai-options-dialog footer,
+.first-draft-dialog footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.selection-ai-options-dialog footer button,
+.first-draft-dialog footer button {
+  min-height: 30px;
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--workspace-border);
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  font: inherit;
+  font-size: 12px;
+}
+.selection-ai-options-dialog footer button.primary,
+.first-draft-dialog footer button.primary {
+  border: 0;
+  background: var(--workspace-accent);
+  color: #ffffff;
+}
+.selection-ai-options-dialog footer button:disabled,
+.first-draft-dialog footer button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.selection-ai-options-reason {
+  margin: 0;
+  color: var(--workspace-danger, #b42318);
+  font-size: 11.5px;
 }

@@ -5,6 +5,8 @@ export type SelectionAiAction =
   | 'rewrite-text'
   | 'shorten-text'
   | 'translate-text'
+  | 'replace-content'
+  | 'duplicate-with-new-content'
   | 'make-prototype'
 
 export type AgentTargetDetail = {

@@ -267,14 +267,15 @@ test('an image quick action surfaces the generator section inside the docked ass
   // Same path as the inspector / ⌘K "Make or edit image" entry.
   requestAgentSettings('image')
   await act(async () => { root!.render(<DesignAgentPanel editor={editor} desktop={host(body => quietTurn(body))} onClose={() => {}} />) })
-  expect(document.querySelector('.nomi-settings-modal')).toBeTruthy()
+  expect(document.querySelector('.image-assistant-dialog')).toBeTruthy()
+  expect(document.querySelector('.nomi-settings-modal')).toBeNull()
   expect(document.querySelector('.design-ai-image-panel')).toBeTruthy()
   // Closing keeps the pending request consumed: no modal reopens on re-render.
-  const close = document.querySelector<HTMLButtonElement>('.nomi-settings-modal button[aria-label="关闭设置"]')!
+  const close = document.querySelector<HTMLButtonElement>('.image-assistant-dialog button[aria-label="关闭图像生成"]')!
   await act(async () => { close.click() })
-  expect(document.querySelector('.nomi-settings-modal')).toBeNull()
+  expect(document.querySelector('.image-assistant-dialog')).toBeNull()
   await act(async () => { root!.render(<DesignAgentPanel editor={editor} desktop={host(body => quietTurn(body))} onClose={() => {}} />) })
-  expect(document.querySelector('.nomi-settings-modal')).toBeNull()
+  expect(document.querySelector('.image-assistant-dialog')).toBeNull()
 })
 
 test('a newer manual edit rejects the assistant result that was already in flight', async () => {

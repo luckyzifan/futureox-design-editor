@@ -84,8 +84,8 @@ export function createUnsupportedFeatureDiagnostic(
     feature: 'ai_object_select_inpaint',
     supportedFormats: Object.freeze(['generate', 'decompose', 'edit']),
     message:
-      '当前宿主不支持对象点选局部重绘 / 生成式填充（unsupported_feature: ai_object_select_inpaint）。请使用整图生成、整图修改或图层分解；精确导出与软件参考渲染基线不受影响。',
+      '当前宿主不支持擦除对象 / 对象点选局部重绘 / 生成式填充（unsupported_feature: ai_object_select_inpaint）。请使用整图生成、整图修改、分离主体（Isolate object）或图层分解；精确导出与软件参考渲染基线不受影响。',
     messageEn:
-      'Object-selection local inpainting / generative fill is not supported by this host (unsupported_feature: ai_object_select_inpaint). Use whole-image generation, whole-image edit, or layer decomposition; exact export and software reference rendering baselines remain unaffected.',
+      'Object erase / object-selection local inpainting / generative fill is not supported by this host (unsupported_feature: ai_object_select_inpaint). Use whole-image generation, whole-image edit, Isolate object, or layer decomposition; exact export and software reference rendering baselines remain unaffected.',
   })
 }

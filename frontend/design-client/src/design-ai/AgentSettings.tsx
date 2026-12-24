@@ -187,7 +187,7 @@ export function AgentSettings({
   const refresh = async (announce = false) => {
     if (!desktop?.designAgent) {
       setTone('error')
-      setMessage('桌面版会连接本机 Rust 助手。网页预览需要先启动 design-agent。')
+      setMessage('桌面版会连接本机设计助手。请从桌面应用打开设计助手并配置模型连接。')
       return null
     }
     const status = await desktop.designAgent.status()
