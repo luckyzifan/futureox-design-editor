@@ -68,7 +68,10 @@ export function gradientCanvasEditing(
   return !!edit && edit.nodeId === nodeId && edit.paintId === paintId && edit.session === session && edit.page === page
 }
 
-/** Delete the currently selected on-canvas gradient stop when >= 3 stops remain. */
+/** Consume Backspace/Delete while a canvas gradient stop is selected.
+ * Deletes the active stop only when >= 3 stops remain; at the 2-stop minimum
+ * (or for a stale/locked target) it owns the key as a safe no-op so the event
+ * can never fall through to deleting the whole layer. */
 export function tryDeleteActiveGradientStop(editor: {
   sessionGeneration: number
   state: { page: string; doc: { nodes: Record<string, { locked?: boolean; fills: { id: string; stops?: unknown[] }[]; strokes: { paint: { id: string; stops?: unknown[] } }[] }> } }
@@ -77,9 +80,9 @@ export function tryDeleteActiveGradientStop(editor: {
   const gEdit = gradientCanvasEdit()
   if (!gEdit || gEdit.session !== editor.sessionGeneration || gEdit.page !== editor.state.page || gEdit.selectedStop === undefined) return false
   const target = editor.state.doc.nodes[gEdit.nodeId]
-  if (!target || target.locked) return false
+  if (!target || target.locked) return true
   const paint = target.fills.find(f => f.id === gEdit.paintId) ?? target.strokes.find(s => s.paint.id === gEdit.paintId)?.paint
-  if (!paint || !paint.stops || paint.stops.length <= 2 || gEdit.selectedStop >= paint.stops.length) return false
+  if (!paint || !paint.stops || paint.stops.length <= 2 || gEdit.selectedStop >= paint.stops.length) return true
   const dropIndex = gEdit.selectedStop
   editor.updateProperties([gEdit.nodeId], (draftNode: any, document: any) => {
     const fillIndex = draftNode.fills.findIndex((f: { id: string }) => f.id === gEdit.paintId)

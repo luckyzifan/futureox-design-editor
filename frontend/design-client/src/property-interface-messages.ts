@@ -476,6 +476,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "平移 X": "Translate X",
   "平移 Y": "Translate Y",
   "色标": "Color stop",
+  "色标 HEX": "Color stop HEX",
   "宽": "Width",
   "高": "Height",
   "0 = 原始尺寸": "0 = original size",

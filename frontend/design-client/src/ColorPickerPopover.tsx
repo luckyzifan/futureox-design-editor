@@ -18,10 +18,11 @@ import { clearBindingOverride } from './components'
 import { defaultMeshGradient, meshCssPreviewBackground } from './mesh-gradient'
 import { validColor } from './color'
 import {
-  collectFileColors, colorWithNotation, colorWithRgbChannel, contrastBoundary, documentPickerColor, downgradeColorForDocument, effectiveContrastBackgroundRgb, fixContrastColor, formatCssColor, formatHex, formatPickerColor,
+  collectFileColors, colorWithNotation, colorWithRgbChannel, commitPaintReadout, paintReadout, contrastBoundary, documentPickerColor, downgradeColorForDocument, effectiveContrastBackgroundRgb, fixContrastColor, formatCssColor, formatHex, formatPickerColor,
   gamutMark, hsbToRgb, hueCss, inferChannelDepth, nearestStopIndex, notationReadout, pageBackgroundRgb, parseColorInput, parseCssColorEntry, parsePickerColor, pickerCss,
   measureContrast, pickerOpacityPercent, reencodeParsed, rgbToHsb, swatchPaint, withPickerOpacity, type ChannelDepth, type ColorNotation, type ContrastCategory, type ContrastLevel, type ContrastStandard, type PickerSpace,
 } from './color-field'
+import { paperDocument, useSketchAppearance } from './sketch-appearance'
 import { eyedropperChord, rememberGradientStop, rememberPaintChannel, type PaintChannel } from './eyedropper-target'
 import { useInterfacePreferences } from './interface-preference'
 import { executeDesignSystemOperation } from './automation/design-system'
@@ -763,8 +764,9 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     onScreenSample={supportsScreenEyeDropper() ? () => void session.sample((signal) => requestScreenColor(signal)) : undefined}
     onKind={onKind ? kindName => {
       const keepOpen = isEditableGradient(kindName) || kindName === 'mesh'
+      const draft = session.draft
       if (!session.commit()) return
-      onKind(kindName, keepOpen ? { keepOpen: true } : undefined)
+      onKind(kindName, { color: draft.color, opacity: Number(draft.opacity) / 100, ...(keepOpen ? { keepOpen: true } : {}) })
     } : undefined}
     onVideo={onVideo ? () => { if (session.commit()) onVideo() } : undefined}
     onBindVariable={fillTarget ? bindVariable : undefined}
@@ -923,6 +925,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
 }) {
   const { tr, locale } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
+  const { paper } = useSketchAppearance()
   useBodyOverlayPresence('colorPopoverOpen')
   const liveSolidFill = preview && kind === 'solid'
   const liveColor = liveSolidFill || liveGradient
@@ -1210,6 +1213,12 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     update({ color: formatPickerColor(parsed.space, [next[0] / 255, next[1] / 255, next[2] / 255], depth, parsed.alpha, documentSpace) })
   }
   const authoredDocument = editor?.authoredDocument ?? editor?.state.doc
+  // Mirror the canvas paper projection for contrast only; authored bytes and
+  // file swatches below stay untouched.
+  const displayedDocument = useMemo(
+    () => authoredDocument && paper ? paperDocument(authoredDocument, editor?.state.page ?? '', paper) : authoredDocument,
+    [authoredDocument, editor?.state.page, paper],
+  )
   const fileColors = useMemo(() => editor ? collectFileColors(authoredDocument ?? editor.state.doc, editor.state.page) : { styles: [], colors: [] },
     [editor, authoredDocument, editor?.state.page])
   const recentColors = useRecentColors()
@@ -1277,9 +1286,9 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   // The backdrop behind the target does not change while a live property
   // preview repaints the target itself. Reading the authored tree keeps the
   // full-page scene()/WCAG boundary out of 60Hz drag updates.
-  const pageBackground = authoredDocument?.pages.find(page => page.id === editor?.state.page)?.background ?? ''
+  const pageBackground = displayedDocument?.pages.find(page => page.id === editor?.state.page)?.background ?? ''
   const backdropInfo = useMemo(() => {
-    const resolved = effectiveContrastBackgroundRgb(authoredDocument, editor?.state.page, effectiveNodeId, targetFillIndex, documentSpace)
+    const resolved = effectiveContrastBackgroundRgb(displayedDocument, editor?.state.page, effectiveNodeId, targetFillIndex, documentSpace)
     if (resolved) return resolved
     const fallback = pageBackgroundRgb(pageBackground, documentSpace)
     return fallback ? { rgb: fallback, againstLayer: false } : null
@@ -1497,21 +1506,21 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     </div> : <>
       {(onKind || onBindVariable) && <div className="property-color-kinds" role="toolbar" aria-label={tr('填充类型')}>
         {onKind && <div className="property-color-kind-group" role="group" aria-label={tr('纯色与渐变')}>
-          <button type="button" aria-label={tr(kindLabel.solid)} aria-pressed={!isVideo && kind === 'solid'} onClick={() => onKind?.('solid')}>{typeIcon('solid')}</button>
+          <button type="button" title={tr(kindLabel.solid)} aria-label={tr(kindLabel.solid)} aria-pressed={!isVideo && kind === 'solid'} onClick={() => onKind?.('solid')}>{typeIcon('solid')}</button>
           <div className="property-color-kind-gradients" role="group" aria-label={tr('渐变类型')}>
-            {(uiMode === 'sketch' ? ['linear', 'radial', 'angular'] as const : ['linear', 'radial', 'angular', 'diamond'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
+            {(uiMode === 'sketch' ? ['linear', 'radial', 'angular'] as const : ['linear', 'radial', 'angular', 'diamond'] as const).map(id => <button type="button" key={id} title={tr(kindLabel[id])} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
           </div>
         </div>}
         {onKind && <div className="property-color-kind-group" role="group" aria-label={tr('媒体与图案')}>
-          {(uiMode === 'sketch' ? ['image'] as const : ['mesh', 'image', 'pattern'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
-          {uiMode !== 'sketch' && <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
+          {(uiMode === 'sketch' ? ['image'] as const : ['mesh', 'image', 'pattern'] as const).map(id => <button type="button" key={id} title={tr(kindLabel[id])} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
+          {uiMode !== 'sketch' && <button type="button" title={tr('视频')} aria-label={tr('视频')} aria-pressed={!!isVideo}
             disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>}
         </div>}
         <div className="property-color-kind-group property-color-kind-actions" role="group" aria-label={tr('颜色操作')}>
           <button ref={variableTrigger} type="button" aria-label={tr('变量')} aria-expanded={canBindVariable ? variablesOpen : undefined}
             disabled={!canBindVariable} title={tr(canBindVariable ? '本地颜色变量' : '变量填色尚未提供')}
             onClick={() => setVariablesOpen(value => !value)}>{typeIcon('variables')}</button>
-          {onKind && <button type="button" aria-label={tr('去掉填充')} aria-pressed={false} onClick={() => onKind?.('none')}>{typeIcon('none')}</button>}
+          {onKind && <button type="button" title={tr('去掉填充')} aria-label={tr('去掉填充')} aria-pressed={false} onClick={() => onKind?.('none')}>{typeIcon('none')}</button>}
         </div>
       </div>}
       {onBlend && <label className="property-color-blend" data-color-popover-blend="">
@@ -1908,6 +1917,13 @@ function opacityDraft(opacity: number) {
   return String(Object.is(value, -0) ? 0 : value)
 }
 
+function gradientStopHex(color: string) {
+  const parsed = parsePickerColor(color)
+  if (!parsed) return paintReadout(color)
+  const bytes = parsed.rgb.map(channel => Math.round(Math.max(0, Math.min(1, channel)) * 255)) as [number, number, number]
+  return formatHex(bytes).slice(1).toUpperCase()
+}
+
 /** Live gradient editor. Kind changes among linear/radial/angular/diamond keep this dialog mounted. */
 export function GradientPaintDialog({ trigger, paint: source, focusOpacity = false, nodeSize, blend, onBlend, onCreateStyle, onBindVariable, onBindVariableAt, onChange, onKind, onVideo, onClose, channel = 'fill' }: {
   trigger: RefObject<HTMLElement | null>
@@ -1967,7 +1983,13 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     stopOpacityDraftRef.current = next
     setStopOpacityDraftState(next)
   }
-  useEffect(() => { setStopOffsetDraft(null); setStopOpacityDraft(null) }, [stopsLength, source.id])
+  const [stopHexDraft, setStopHexDraftState] = useState<{ index: number; value: string } | null>(null)
+  const stopHexDraftRef = useRef<{ index: number; value: string } | null>(null)
+  const setStopHexDraft = (next: { index: number; value: string } | null) => {
+    stopHexDraftRef.current = next
+    setStopHexDraftState(next)
+  }
+  useEffect(() => { setStopOffsetDraft(null); setStopOpacityDraft(null); setStopHexDraft(null) }, [stopsLength, source.id])
   const [draft, setDraft] = useState<{ color?: string; opacity?: string }>({})
   const stopDrag = useRef<{ index: number; pointer: number; origin: number; moved: boolean } | null>(null)
   const [stopMenu, setStopMenu] = useState<{ index: number; stop: Paint['stops'][number]; x: number; y: number } | null>(null)
@@ -2003,6 +2025,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     ? opacityDraft(source.opacity)
     : pickerOpacityPercent(stop.color, documentSpace))
   const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
+  const showAngle = source.kind !== 'radial' || !!source.transform
   const bar = useRef<HTMLDivElement>(null)
   const hideStopMenu = (focus = false) => {
     if (focus && stopMenu) bar.current?.querySelectorAll<HTMLElement>('.gradient-stop-thumb')[stopMenu.index]
@@ -2097,6 +2120,21 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     const parsed = Number(cleaned)
     setStopOpacityDraft(null)
     if (Number.isFinite(parsed)) setStopOpacity(current.index, parsed)
+  }
+  const setStopHex = (index: number, text: string) => {
+    const sourceStop = stopsRef.current[index]
+    if (!sourceStop) return
+    const nextColor = commitPaintReadout(text, sourceStop.color, documentSpace)
+    if (!validColor(nextColor, managed) || nextColor === sourceStop.color) return
+    const stops = stopsRef.current.map((entry, at) => at === index ? { ...entry, color: nextColor } : entry)
+    updateStops(stops, index)
+  }
+  const commitStopHexDraft = (expectedIndex?: number) => {
+    const current = stopHexDraftRef.current
+    if (!current || (expectedIndex !== undefined && current.index !== expectedIndex)) return
+    setStopHexDraft(null)
+    const cleaned = current.value.trim()
+    if (cleaned) setStopHex(current.index, cleaned)
   }
   const distribute = (index: number) => {
     const { ordered, index: at } = sortedStops(stopsRef.current, index)
@@ -2411,51 +2449,53 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
         onClick={() => write(rotateGradientPaint(paintRef.current, 90, nodeSize))}>↻</button>
       <button type="button" aria-label={tr('删除色标')} title={tr('删除色标')} disabled={source.stops.length <= 2}
         onClick={() => removeStop(selected)}>–</button>
-      <div className="popover-gradient-angle">
+      {showAngle && <div className="popover-gradient-angle">
         <AngleDial
           value={source.angle}
           label={tr('渐变角度旋钮')}
           onChange={angle => write(setGradientAngle(paintRef.current, angle, nodeSize))}
         />
-        <input
-          ref={angleInput}
-          className="popover-gradient-angle-input"
-          aria-label={tr('渐变角度')}
-          inputMode="decimal"
-          value={angleDraft ?? String(Math.round(source.angle * 100) / 100)}
-          onChange={event => {
-            const raw = event.target.value
-            setAngleDraft(raw)
-            const cleaned = raw.trim().replace(/[°º˚]$/, '').trim()
-            if (!cleaned) return
-            const parsed = Number(cleaned)
-            if (Number.isFinite(parsed)) write(setGradientAngle(paintRef.current, parsed, nodeSize))
-          }}
-          onBlur={() => setAngleDraft(null)}
-          onKeyDown={event => {
-            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-            if (event.key === 'Enter') {
-              event.preventDefault()
-              event.stopPropagation()
-              const cleaned = (angleDraft ?? '').trim().replace(/[°º˚]$/, '').trim()
+        <span className="popover-gradient-angle-field">
+          <input
+            ref={angleInput}
+            className="popover-gradient-angle-input"
+            aria-label={tr('渐变角度')}
+            inputMode="decimal"
+            value={angleDraft ?? String(Math.round(source.angle * 100) / 100)}
+            onChange={event => {
+              const raw = event.target.value
+              setAngleDraft(raw)
+              const cleaned = raw.trim().replace(/[°º˚]$/, '').trim()
+              if (!cleaned) return
               const parsed = Number(cleaned)
-              if (cleaned && Number.isFinite(parsed)) write(setGradientAngle(paintRef.current, parsed, nodeSize))
-              setAngleDraft(null)
-              event.currentTarget.blur()
-              return
-            }
-            if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-              event.preventDefault()
-              event.stopPropagation()
-              const step = event.shiftKey ? 15 : event.altKey ? 0.1 : 1
-              const next = Math.round((paintRef.current.angle + (event.key === 'ArrowUp' ? step : -step)) * 100) / 100
-              setAngleDraft(String(next))
-              write(setGradientAngle(paintRef.current, next, nodeSize))
-            }
-          }}
-        />
-        <span aria-hidden="true">°</span>
-      </div>
+              if (Number.isFinite(parsed)) write(setGradientAngle(paintRef.current, parsed, nodeSize))
+            }}
+            onBlur={() => setAngleDraft(null)}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                event.stopPropagation()
+                const cleaned = (angleDraft ?? '').trim().replace(/[°º˚]$/, '').trim()
+                const parsed = Number(cleaned)
+                if (cleaned && Number.isFinite(parsed)) write(setGradientAngle(paintRef.current, parsed, nodeSize))
+                setAngleDraft(null)
+                event.currentTarget.blur()
+                return
+              }
+              if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                event.preventDefault()
+                event.stopPropagation()
+                const step = event.shiftKey ? 15 : event.altKey ? 0.1 : 1
+                const next = Math.round((paintRef.current.angle + (event.key === 'ArrowUp' ? step : -step)) * 100) / 100
+                setAngleDraft(String(next))
+                write(setGradientAngle(paintRef.current, next, nodeSize))
+              }
+            }}
+          />
+          <span className="popover-gradient-angle-unit" aria-hidden="true">°</span>
+        </span>
+      </div>}
       {stopMenu && <div ref={menu} role="menu" aria-label={en ? 'Gradient stop' : '渐变色标'}
         className="gradient-stop-context-menu" style={{ left: stopMenu.x, top: stopMenu.y }}
         onKeyDown={event => {
@@ -2504,8 +2544,28 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
               event.currentTarget.blur()
             }
           }} />
-        <button type="button" className="popover-gradient-stop-color" aria-label={`${tr('色标')} ${index + 1}`} title={item.color}
-          aria-pressed={index === selected} style={{ background: item.color }} onClick={() => setStopAt(index)} />
+        <span className="popover-gradient-stop-color-field">
+          <button type="button" className="popover-gradient-stop-color" aria-label={`${tr('色标')} ${index + 1}`} title={item.color}
+            aria-pressed={index === selected} style={{ background: item.color }} onClick={() => setStopAt(index)} />
+          <input type="text" className="popover-gradient-stop-hex" aria-label={`${tr('色标 HEX')} ${index + 1}`} title={tr('色标 HEX')}
+            spellCheck={false} value={stopHexDraft?.index === index ? stopHexDraft.value : gradientStopHex(item.color)}
+            onChange={event => setStopHexDraft({ index, value: event.target.value })}
+            onBlur={() => commitStopHexDraft(index)}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                event.stopPropagation()
+                commitStopHexDraft(index)
+                event.currentTarget.blur()
+              } else if (event.key === 'Escape' && stopHexDraftRef.current?.index === index) {
+                event.preventDefault()
+                event.stopPropagation()
+                setStopHexDraft(null)
+                event.currentTarget.blur()
+              }
+            }} />
+        </span>
         <input type="number" className="popover-gradient-stop-opacity" aria-label={`${tr('不透明度 %')} ${index + 1}`} title={tr('不透明度 %')}
           min={0} max={100} step={1}
           value={stopOpacityDraft?.index === index ? stopOpacityDraft.value : Math.round(Number(pickerOpacityPercent(item.color, documentSpace)) * 10) / 10}
