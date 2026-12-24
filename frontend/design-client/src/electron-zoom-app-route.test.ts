@@ -7,7 +7,8 @@ import * as commands from './editor-commands'
 // Executable source-route contract: run the actual desktop subscription's
 // command-routing tail with controlled dependencies. This is not a mounted App,
 // a synthetic copied routing implementation, or actual Electron GUI evidence.
-const app = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
+// Checked-out sources keep the platform line endings; this contract is about the statements.
+const app = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 // Anchor on the routing tail's menu reset and closing boundary instead of the
 // unrelated open-file error wording, so error-message changes cannot break the
 // zoom contract.

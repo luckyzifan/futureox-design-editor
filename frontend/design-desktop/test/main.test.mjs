@@ -375,7 +375,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   }
   globalThis[key] = state
   const src = new URL('../src/main.mjs', import.meta.url)
-  let source = await readFile(src, 'utf8')
+  let source = (await readFile(src, 'utf8')).replace(/\r\n/g, '\n')
   source = source.replace(
     /import (\{ app, BrowserWindow, [^}\n]+\}) from 'electron'/,
     `const $1 = globalThis[${JSON.stringify(key)}].electron`,
@@ -4141,5 +4141,40 @@ test('#5438 set-shortcut-overrides validates chords and rebuilds native menu acc
     assert.equal(plugins.find(item => item.label === 'Run Last Plugin').accelerator, undefined)
   } finally {
     await state.dispose()
+  }
+})
+
+test('the real host forwards the Windows cold-start build hold only next to a launch budget', async () => {
+  const savedHold = process.env.CORE_GPU_COLD_START_HOLD_MS
+  const savedBudget = process.env.CORE_GPU_COLD_START_FALLBACK_MS
+  try {
+    for (const [platform, hold, budget, expected] of [
+      ['win32', undefined, undefined, '--core-gpu-cold-start-hold-ms=120000'],
+      ['win32', '30000', undefined, '--core-gpu-cold-start-hold-ms=30000'],
+      // An explicit hold, including off, always wins over the Windows default.
+      ['win32', 'off', undefined, undefined],
+      // The hold extends a launch budget; without one nothing is forwarded.
+      ['win32', undefined, 'off', undefined],
+      ['win32', '30000', 'off', undefined],
+      ['darwin', undefined, undefined, undefined],
+      ['darwin', '30000', '8000', '--core-gpu-cold-start-hold-ms=30000'],
+      ['linux', '30000', undefined, undefined],
+    ]) {
+      for (const [name, value] of [['CORE_GPU_COLD_START_HOLD_MS', hold], ['CORE_GPU_COLD_START_FALLBACK_MS', budget]]) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      const state = await host({ platform })
+      try {
+        const args = state.windows[0]?.options?.webPreferences?.additionalArguments ?? []
+        assert.equal(args.some(arg => arg.startsWith('--core-gpu-cold-start-hold-ms=')), expected !== undefined, `${platform} hold=${hold} budget=${budget}`)
+        if (expected !== undefined) assert.equal(args.includes(expected), true, `${platform} hold=${hold} budget=${budget}`)
+      } finally { await state.dispose() }
+    }
+  } finally {
+    if (savedHold === undefined) delete process.env.CORE_GPU_COLD_START_HOLD_MS
+    else process.env.CORE_GPU_COLD_START_HOLD_MS = savedHold
+    if (savedBudget === undefined) delete process.env.CORE_GPU_COLD_START_FALLBACK_MS
+    else process.env.CORE_GPU_COLD_START_FALLBACK_MS = savedBudget
   }
 })

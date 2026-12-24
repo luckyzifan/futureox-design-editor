@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, expect, test, vi } from 'vitest'
 import {
-  MAX_GPU_COLD_START_FALLBACK_MS, MIN_GPU_COLD_START_FALLBACK_MS, PREVIEW_SILENCE_MS, gpuColdStartFallbackMs, gpuColdStartPrograms, gpuColdStartReference, previewSilenceMs,
+  MAX_GPU_COLD_START_FALLBACK_MS, MAX_GPU_COLD_START_HOLD_MS, MIN_GPU_COLD_START_FALLBACK_MS, MIN_GPU_COLD_START_HOLD_MS, PREVIEW_SILENCE_MS, gpuColdStartFallbackMs, gpuColdStartHoldMs, gpuColdStartPrograms, gpuColdStartReference, previewSilenceMs,
 } from './gpu-cold-start'
 import { renderFailureFields } from './render-failure-telemetry'
 import { blank } from '../model'
@@ -312,4 +312,218 @@ test('a quiescing worker owns its GPU permit until termination', async () => {
   } finally {
     for (const client of clients) client.dispose()
   }
+})
+
+test('the build hold is launch policy from the bridge alone', () => {
+  expect(gpuColdStartHoldMs(undefined)).toBeUndefined()
+  expect(gpuColdStartHoldMs({})).toBeUndefined()
+  for (const value of [120000, MIN_GPU_COLD_START_HOLD_MS, MAX_GPU_COLD_START_HOLD_MS])
+    expect(gpuColdStartHoldMs({ gpuColdStartHoldMs: value })).toBe(value)
+  // A malformed value keeps the launch budget as the only bound. Nothing coerces or clamps.
+  for (const value of [undefined, null, '120000', 0, 999, 180001, 1000.5, NaN, Infinity, true, {}, []])
+    expect(gpuColdStartHoldMs({ gpuColdStartHoldMs: value })).toBeUndefined()
+  // No other bridge field, and no document field, allows it.
+  const elsewhere = { renderPolicy: { gpuColdStartHoldMs: 120000 }, gpuColdStartFallbackMs: 8000 } as unknown as { gpuColdStartHoldMs?: unknown }
+  expect(gpuColdStartHoldMs(elsewhere)).toBeUndefined()
+  expect(gpuColdStartHoldMs({ gpuColdStartHoldMs: elsewhere })).toBeUndefined()
+})
+
+test('the worker pins the launch hold from the request flag, as it does the program policy', () => {
+  const source = readFileSync(new URL('./render-worker.ts', import.meta.url), 'utf8')
+  expect(source).toContain("if (request.coldStartHold === true) enableColdStartHold(() => diagnosticRequestId)")
+})
+
+test('only a host with the launch hold asks the worker for build pulses', async () => {
+  vi.useFakeTimers()
+  const Held = await launch(8000, { gpuColdStartHoldMs: 120000 })
+  const held = new Held(), worker = WorkerStub.instances[0]
+  try {
+    void held.render(blank(), preview(), false, 'webgpu').catch(() => {})
+    await waitForPosted(worker)
+    expect((worker.messages[0] as { coldStartHold?: boolean }).coldStartHold).toBe(true)
+  } finally { held.dispose() }
+  // A host without the hold forwards nothing, so its worker stays silent as before.
+  const Plain = await launch(8000)
+  const plain = new Plain(), plainWorker = WorkerStub.instances[0]
+  try {
+    void plain.render(blank(), preview(), false, 'webgpu').catch(() => {})
+    await waitForPosted(plainWorker)
+    expect(Object.hasOwn(plainWorker.messages[0], 'coldStartHold')).toBe(false)
+  } finally { plain.dispose() }
+})
+
+test('under the launch hold a compiling worker keeps its GPU attempt far past the budget until its first frame', async () => {
+  vi.useFakeTimers()
+  const KernelClient = await launch(8000, { gpuColdStartHoldMs: 120000 }), client = new KernelClient(), worker = WorkerStub.instances[0]
+  const stop = vi.spyOn(worker, 'terminate')
+  try {
+    const pending = client.render(blank(), preview(), false, 'webgpu')
+    await waitForPosted(worker)
+    worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuild: 1 } })
+    // 36 seconds in, and every pulse says the programs are still compiling.
+    for (let pulse = 1; pulse <= 18; pulse++) {
+      await vi.advanceTimersByTimeAsync(2000)
+      worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuildPulse: pulse } })
+    }
+    expect(timesGivenUp(worker)).toBe(0)
+    expect(stop).not.toHaveBeenCalled()
+    // The programs finish and the same request answers with its first GPU frame.
+    worker.onmessage?.({ data: { id: worker.messages[0].id, workProgress: 1, workStage: 1 } })
+    worker.onmessage?.({ data: { id: worker.messages[0].id, backend: 'gpu', buffer: new ArrayBuffer(0), milliseconds: 20 } })
+    expect((await pending).backend).toBe('gpu')
+    expect(timesGivenUp(worker)).toBe(0)
+  } finally { client.dispose() }
+})
+
+test('the launch hold still ends a build that never finishes', async () => {
+  vi.useFakeTimers()
+  const KernelClient = await launch(8000, { gpuColdStartHoldMs: 20000 }), client = new KernelClient(), worker = WorkerStub.instances[0]
+  const stop = vi.spyOn(worker, 'terminate')
+  try {
+    const pending = client.render(blank(), preview(), false, 'webgpu')
+    const rejected = expect(pending).rejects.toThrow('GPU 画布程序准备超时')
+    await waitForPosted(worker)
+    worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuild: 1 } })
+    for (let pulse = 1; pulse <= 9; pulse++) {
+      await vi.advanceTimersByTimeAsync(2000)
+      worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuildPulse: pulse } })
+    }
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(timesGivenUp(worker)).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    await rejected
+    expect(timesGivenUp(worker)).toBe(1)
+    // A later pulse renews nothing: the worker was asked to quiesce and is not ended at once.
+    worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuildPulse: 10 } })
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(timesGivenUp(worker)).toBe(1)
+    expect(worker.messages.at(-1)).toEqual({ command: 'quiesce' })
+    expect(stop).not.toHaveBeenCalled()
+  } finally { client.dispose() }
+})
+
+test('without the launch hold build pulses change nothing (negative control)', async () => {
+  for (const hold of [undefined, '120000']) {
+    vi.useFakeTimers()
+    const KernelClient = await launch(8000, { gpuColdStartHoldMs: hold })
+    const client = new KernelClient(), worker = WorkerStub.instances[0]
+    try {
+      const pending = client.render(blank(), preview(), false, 'webgpu')
+      const rejected = expect(pending).rejects.toThrow('GPU 画布程序准备超时')
+      await waitForPosted(worker)
+      worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuild: 1 } })
+      for (const pulse of [1, 2, 3]) {
+        await vi.advanceTimersByTimeAsync(2000)
+        worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuildPulse: pulse } })
+      }
+      await vi.advanceTimersByTimeAsync(2000)
+      await rejected
+      expect(timesGivenUp(worker)).toBe(1)
+    } finally { client.dispose() }
+  }
+})
+
+test('a repeated or malformed pulse is not liveness', async () => {
+  vi.useFakeTimers()
+  const KernelClient = await launch(8000, { gpuColdStartHoldMs: 120000 }), client = new KernelClient(), worker = WorkerStub.instances[0]
+  try {
+    const pending = client.render(blank(), preview(), false, 'webgpu')
+    const rejected = expect(pending).rejects.toThrow('GPU 画布程序准备超时')
+    await waitForPosted(worker)
+    worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuild: 1 } })
+    await vi.advanceTimersByTimeAsync(2000)
+    worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuildPulse: 1 } })
+    for (const stale of [1, 0, NaN, '2', 2.5]) {
+      await vi.advanceTimersByTimeAsync(1500)
+      worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuildPulse: stale } })
+    }
+    // 8 seconds after the one real pulse the budget ran out.
+    await vi.advanceTimersByTimeAsync(500)
+    await rejected
+    expect(timesGivenUp(worker)).toBe(1)
+  } finally { client.dispose() }
+})
+
+test('a pulse without a live owner renews nothing', async () => {
+  vi.useFakeTimers()
+  const KernelClient = await launch(8000, { gpuColdStartHoldMs: 120000 }), client = new KernelClient(), worker = WorkerStub.instances[0]
+  try {
+    const pending = client.render(blank(), preview(), false, 'webgpu')
+    await waitForPosted(worker)
+    const rejected = expect(pending).rejects.toThrow('画布预览超时')
+    await waitForPosted(worker)
+    for (let pulse = 1; pulse <= 15; pulse++) {
+      worker.onmessage?.({ data: { id: worker.messages[0].id + 1, gpuBuildPulse: pulse } })
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    await rejected
+    expect(timesGivenUp(worker)).toBe(0)
+  } finally { client.dispose() }
+})
+
+test('the first proof of constructed programs restores normal silence despite unrelated pulses', async () => {
+  vi.useFakeTimers()
+  const KernelClient = await launch(8000, { gpuColdStartHoldMs: 20000 }), client = new KernelClient(), worker = WorkerStub.instances[0]
+  try {
+    const pending = client.render(blank(), preview(), false, 'webgpu')
+    const rejected = expect(pending).rejects.toThrow('画布瓦片预览超时')
+    await waitForPosted(worker)
+    worker.onmessage?.({ data: { id: worker.messages[0].id, gpuBuild: 1 } })
+    await vi.advanceTimersByTimeAsync(6000)
+    worker.onmessage?.({ data: { id: worker.messages[0].id, workProgress: 1, workStage: 1 } })
+    for (let pulse = 1; pulse <= 14; pulse++) {
+      worker.onmessage?.({ data: { id: worker.messages[0].id + 1, gpuBuildPulse: pulse } })
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    await vi.advanceTimersByTimeAsync(1999)
+    // The ordinary 30-second silence bound counted from the proof answers at 36 seconds.
+    expect(timesGivenUp(worker)).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    await rejected
+    expect(timesGivenUp(worker)).toBe(1)
+  } finally { client.dispose() }
+})
+
+test.each(['finished', 'cancelled'])('a %s preview cannot reset the next request at its former build deadline', async outcome => {
+  vi.useFakeTimers()
+  const KernelClient = await launch(8000, { gpuColdStartHoldMs: 5000 })
+  const client = new KernelClient(), worker = WorkerStub.instances[0]
+  try {
+    const first = client.render(blank(), preview(), false, 'webgpu')
+    await waitForPosted(worker)
+    const id = worker.messages[0].id
+    worker.onmessage?.({ data: { id, gpuBuild: 1 } })
+    if (outcome === 'cancelled') {
+      client.cancelPreview()
+      await expect(first).rejects.toThrow()
+    } else {
+      worker.onmessage?.({ data: { id, backend: 'gpu', buffer: new ArrayBuffer(0), milliseconds: 1 } })
+      await first
+    }
+    const second = client.render(blank(), preview(), false, 'webgpu')
+    await vi.advanceTimersByTimeAsync(5001)
+    expect(timesGivenUp(worker)).toBe(0)
+    const next = worker.messages.at(-1)!.id
+    expect(next).not.toBe(id)
+    worker.onmessage?.({ data: { id: next, backend: 'gpu', buffer: new ArrayBuffer(0), milliseconds: 1 } })
+    expect((await second).backend).toBe('gpu')
+  } finally { client.dispose() }
+})
+
+test('a late pipeline can keep the same preview alive after device startup', async () => {
+  vi.useFakeTimers()
+  const KernelClient = await launch(8000, { gpuColdStartHoldMs: 60000 })
+  const client = new KernelClient(), worker = WorkerStub.instances[0]
+  try {
+    const pending = client.render(blank(), preview(), false, 'webgpu')
+    await waitForPosted(worker)
+    const id = worker.messages[0].id
+    worker.onmessage?.({ data: { id, workProgress: 1, workStage: 1 } })
+    for (let pulse = 1; pulse <= 16; pulse++) {
+      await vi.advanceTimersByTimeAsync(2000)
+      worker.onmessage?.({ data: { id, gpuBuildPulse: pulse } })
+    }
+    worker.onmessage?.({ data: { id, backend: 'gpu', buffer: new ArrayBuffer(0), milliseconds: 1 } })
+    expect((await pending).backend).toBe('gpu')
+  } finally { client.dispose() }
 })

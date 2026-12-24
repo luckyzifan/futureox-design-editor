@@ -108,6 +108,12 @@ export function canvasSamplingScale(view: CanvasCamera, dpr: number, width: numb
   catch { return requested }
 }
 
+/** The native scale already came from this DPR. Dividing it back by zoom
+ * can shift the pixel phase by one ULP and prevent an exact frame settling. */
+export function canvasSamplingDpr(view: CanvasCamera, dpr: number, scale: number) {
+  return scale === view.zoom * dpr ? dpr : scale / view.zoom
+}
+
 /** Raster density is zoom * devicePixelRatio.
  * Density changes are debounced by the surface, not rounded to a scale ladder.
  * Canonical world samples remain reusable during translation at that density.
@@ -129,7 +135,7 @@ export function canvasRasterPlan(
   const needed = options.samplingScale ?? view.zoom * dpr
   if (!Number.isFinite(needed) || needed <= 0) throw new Error('Invalid canvas sampling scale')
   const native = () => {
-    const ratio=needed===view.zoom*dpr ? dpr : needed/view.zoom
+    const ratio = canvasSamplingDpr(view, dpr, needed)
     const camera = { x: view.x * ratio, y: view.y * ratio, zoom: needed }
     return { mode: 'native' as const, scale: needed, camera,
       phase: { x: camera.x - Math.floor(camera.x), y: camera.y - Math.floor(camera.y) }, density: dpr }

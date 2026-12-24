@@ -42,6 +42,17 @@ if (gpuColdStartArguments.length) {
   gpuColdStartFallbackMs = Number(raw)
   if (!Number.isSafeInteger(gpuColdStartFallbackMs) || String(gpuColdStartFallbackMs) !== raw || gpuColdStartFallbackMs < 1000 || gpuColdStartFallbackMs > 29000) throw invalid()
 }
+// Same canonical numeric argument and launch bounds as the host's pure parser.
+const gpuColdStartHoldPrefix = '--core-gpu-cold-start-hold-ms='
+const gpuColdStartHoldArguments = process.argv.filter(value => value === '--core-gpu-cold-start-hold-ms' || value.startsWith(gpuColdStartHoldPrefix))
+let gpuColdStartHoldMs
+if (gpuColdStartHoldArguments.length) {
+  const raw = gpuColdStartHoldArguments[0].slice(gpuColdStartHoldPrefix.length)
+  const invalid = () => new TypeError('--core-gpu-cold-start-hold-ms must occur once with a decimal integer from 1000 to 180000 ms')
+  if (gpuColdStartHoldArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw)) throw invalid()
+  gpuColdStartHoldMs = Number(raw)
+  if (!Number.isSafeInteger(gpuColdStartHoldMs) || String(gpuColdStartHoldMs) !== raw || gpuColdStartHoldMs < 1000 || gpuColdStartHoldMs > 180000) throw invalid()
+}
 // Sandboxed preload accepts the same finite adapter choices as the host.
 const gpuAdapterPrefix = '--core-gpu-adapter-preference='
 const gpuAdapterArguments = process.argv.filter(value => value === '--core-gpu-adapter-preference' || value.startsWith(gpuAdapterPrefix))
@@ -577,6 +588,9 @@ contextBridge.exposeInMainWorld(
     // Launch budget, not an execution policy: it only bounds how long the
     // first canvas waits for GPU programs before exact CPU presentation.
     ...(gpuColdStartFallbackMs === undefined ? {} : { gpuColdStartFallbackMs }),
+    // Launch bound, not an execution policy: a worker that is still building
+    // the first GPU programs may keep its GPU attempt this long.
+    ...(gpuColdStartHoldMs === undefined ? {} : { gpuColdStartHoldMs }),
     // Launch policy, not an execution policy: a canvas may show its exact CPU
     // picture while its first GPU programs compile; the GPU takes over after.
     ...(gpuColdStartReference ? { gpuColdStartReference: true } : {}),

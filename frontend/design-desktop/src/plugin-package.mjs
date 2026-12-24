@@ -1439,6 +1439,11 @@ export function isWatchedFolderSelfRename(folder, name, platform = process.platf
 /** Reconcile live directory watches from the same bounded catalog scan. */
 export function createPluginCatalogWatcher(profile, refresh, watchDirectory = watch) {
   const watchers = new Map()
+  // Windows handles on descendants block renaming an entire plugin during
+  // replacement or removal. Watch the catalog once and filter notifications
+  // to the same bounded set of directories as other platforms.
+  const catalog = normalizeWatchedPath(path.join(profile, 'plugins'))
+  let watchedParents = new Set()
   // A watch that survived reconciliation can be replaced once immediately.
   // Repeated failures, including errors emitted just after fs.watch returns,
   // wait for a later catalog scan after the cooldown.
@@ -1457,7 +1462,10 @@ export function createPluginCatalogWatcher(profile, refresh, watchDirectory = wa
       if (closed) return
       // The profile watch sees creation/removal of the plugins directory itself.
       const ordered = [...folders].sort((left, right) => left.split(path.sep).length - right.split(path.sep).length)
-      const next = new Set([profile, ...ordered.slice(0, LOCAL_PLUGIN_WATCH_LIMIT)])
+      const selected = ordered.slice(0, LOCAL_PLUGIN_WATCH_LIMIT)
+      const subtree = process.platform === 'win32' && selected.find(folder => normalizeWatchedPath(folder) === catalog)
+      watchedParents = new Set(subtree ? selected.map(folder => normalizeWatchedPath(folder)) : [])
+      const next = new Set([profile, ...(subtree ? [subtree] : selected)])
       for (const [folder, watcher] of watchers) {
         if (next.has(folder)) confirmed.add(watcher)
         else { watchers.delete(folder); watcher.close() }
@@ -1473,11 +1481,15 @@ export function createPluginCatalogWatcher(profile, refresh, watchDirectory = wa
         if (failure && !failure.retryOnce) continue
         if (failure) failure.retryOnce = false
         try {
-          const watcher = watchDirectory(folder, { persistent: false }, (event, name) => {
+          const recursive = folder === subtree
+          const watcher = watchDirectory(folder, { persistent: false, recursive }, (event, name) => {
             if (closed || watchers.get(folder) !== watcher) return
             if (folder !== profile && event === 'rename' && isWatchedFolderSelfRename(folder, name)) {
               watchers.delete(folder)
               watcher.close()
+            } else if (recursive && name != null) {
+              const parent = path.dirname(path.resolve(folder, String(name)))
+              if (!watchedParents.has(normalizeWatchedPath(parent))) return
             }
             const isPluginsDir = name == null || (process.platform === 'win32'
               ? String(name).toLowerCase() === 'plugins'

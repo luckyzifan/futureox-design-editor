@@ -100,9 +100,8 @@ import { rendererJsFlags, selectRendererMaxOldSpaceMb } from './renderer-memory-
 import {
   applyWindowsShaderCacheFeatures,
   gpuPreferenceSwitches,
-  selectGpuColdStartFallbackMs,
-  selectGpuColdStartPrograms,
-  selectGpuColdStartReference,
+  selectGpuColdStartFallbackMs, selectGpuColdStartHoldMs,
+  selectGpuColdStartPrograms, selectGpuColdStartReference,
   selectGpuPreference,
   selectLinuxNoHardwareGpuFallback,
   selectNativeRenderTimeoutMs,
@@ -235,11 +234,10 @@ const guiTest = process.argv.includes('--desktop-gui-test')
 const isolatedProfile = process.argv.includes('--desktop-isolated-profile')
 const renderCheck = renderCheckConfig(process.argv, app.isPackaged)
 const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs(process.env.CORE_GPU_COLD_START_FALLBACK_MS, { platform: process.platform })
-// Trusted host pin for the tile scheduler's frame time budget (A/B only).
-// Without it the budget derives from the window display's refresh rate that
-// the host forwards below; renderer storage is never a budget source.
+// The trusted host can override display-derived frame timing for A/B tests.
 const tileFrameBudgetMs = selectTileFrameBudgetMs(process.env.CORE_TILE_FRAME_BUDGET_MS)
 const gpuColdStartReference = selectGpuColdStartReference(process.env.CORE_GPU_COLD_START_REFERENCE, { platform: process.platform, cpuOnly })
+const gpuColdStartHoldMs = selectGpuColdStartHoldMs(process.env.CORE_GPU_COLD_START_HOLD_MS, { platform: process.platform, reference: gpuColdStartReference })
 const gpuColdStartPrograms = selectGpuColdStartPrograms(process.env.CORE_GPU_COLD_START_PROGRAMS, { platform: process.platform, cpuOnly })
 // Host-owned HDR display launch policy, default off. A strict CPU launch has no
 // GPU display surface, so it never forwards the bit. The preload pins the value
@@ -2801,6 +2799,7 @@ async function buildWindow() {
         ...displayProbeArguments(displayProbe),
         ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]), ...(gpuBudgetMaxMiB > 4096 ? [`--core-gpu-budget-max-mib=${gpuBudgetMaxMiB}`] : []),
         ...(gpuColdStartFallbackMs === undefined || cpuOnly ? [] : [`--core-gpu-cold-start-fallback-ms=${gpuColdStartFallbackMs}`]),
+        ...(gpuColdStartHoldMs === undefined || gpuColdStartFallbackMs === undefined || cpuOnly ? [] : [`--core-gpu-cold-start-hold-ms=${gpuColdStartHoldMs}`]),
         ...(gpuColdStartReference && !cpuOnly ? ['--core-gpu-cold-start-reference'] : []),
         ...(gpuColdStartPrograms && !cpuOnly ? ['--core-gpu-cold-start-programs'] : []),
         ...(renderDiagnosticsEnabled?['--core-render-diagnostics',...(process.env.CORE_RENDER_DIAGNOSTICS==='detail'?['--core-render-diagnostics-detail']:[])]:[]),

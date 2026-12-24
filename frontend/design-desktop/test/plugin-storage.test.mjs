@@ -50,7 +50,7 @@ test('storage scopes come from canonical folder grants and opaque leases', async
     assert.throws(() => host.begin({ folderGrant: again.grant, archiveDigest: seen[0] }))
     host.end(active)
     await assert.rejects(() => host.call(active, { kind: 'keys' }))
-  } finally { await rm(root, { recursive: true, force: true }) }
+  } finally { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) }
 })
 
 function buildStoredZip(files) {
@@ -142,7 +142,7 @@ test('registry writes are serialized/atomic and unexpected cleanup failures are 
     assert.ok(reported.includes('plugin-storage-reconcile'))
     failPurge = false
     assert.deepEqual(await host.reconcileDeclaredScopes([scopes[0]]), [scopes[1]])
-  } finally { await rm(root, { recursive: true, force: true }) }
+  } finally { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) }
 })
 
 test('#2678 storage rejects archiveDigest, preserves scope across 1-byte archive upgrades, caps scopes, and purges uninstalled plugins', async () => {
@@ -228,7 +228,7 @@ test('#2678 storage rejects archiveDigest, preserves scope across 1-byte archive
     host.end(lease4)
     assert.equal(store.get('4'.repeat(64)).size, 1)
   } finally {
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -295,7 +295,7 @@ test('#4597 LRU-evicts inactive ad-hoc plugin storage scopes past capacity while
     host.end(reopen)
     await host.reconcileDeclaredScopes([declared])
   } finally {
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -348,6 +348,6 @@ test('plugin preferences persist across native processes and keep quotas atomic'
     assert.deepEqual(await read(restarted, { kind: 'get', key: image }), null)
   } finally {
     await Promise.all(backends.map(backend => backend.stop()))
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })

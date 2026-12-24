@@ -78,7 +78,7 @@ http.createServer((req, res) => {
   }
 })
 
-test('issue #2632 & #2633: live Rust design-agent enforces loopback auth, blocks credential exfil, handles Chinese PEM without panic, clears customSecrets, and writes 0o600 files', async () => {
+test('issue #2632 & #2633: live Rust design-agent enforces loopback auth, blocks credential exfil, handles Chinese PEM without panic, clears customSecrets, and writes 0o600 files', async t => {
   const bin = builtAgent()
   assert.ok(bin, 'futureox-design-agent binary must be built')
   const dir = await mkdtemp(path.join(tmpdir(), 'agent-live-sec-'))
@@ -90,6 +90,11 @@ test('issue #2632 & #2633: live Rust design-agent enforces loopback auth, blocks
     attackerHits += 1
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({ data: [] }))
+  })
+  t.after(async () => {
+    attacker.closeAllConnections?.()
+    attacker.close()
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
   await new Promise(resolve => attacker.listen(0, '127.0.0.1', resolve))
   const attackerUrl = `http://127.0.0.1:${attacker.address().port}/v1`
@@ -214,9 +219,6 @@ test('issue #2632 & #2633: live Rust design-agent enforces loopback auth, blocks
     assert.equal(restartedCfg.config.privacy.customSecretCount, 0)
   } finally {
     host2.dispose()
-    attacker.closeAllConnections?.()
-    attacker.close()
-    await rm(dir, { recursive: true, force: true })
   }
 })
 

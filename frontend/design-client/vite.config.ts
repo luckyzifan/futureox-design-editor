@@ -32,24 +32,27 @@ function dedupeKernelWasmAsset() {
  * HTML head with dozens of sub-96 KiB preload links delays HTML parsing and
  * bloats the cold-start shell.
  */
-function pruneSmallModulePreloads(maxSmallBytes = 96 * 1024) {
+function pruneSmallModulePreloads(maxSmallBytes = 96 * 1024, maxLinks = 8) {
   return {
     name: 'futureox-prune-small-modulepreloads',
     apply: 'build' as const,
     enforce: 'post' as const,
     generateBundle(_options: unknown, bundle: Record<string, { type: string; fileName?: string; code?: string; source?: unknown }>) {
-      const small = new Set<string>()
+      const sizes = new Map<string, number>()
       for (const item of Object.values(bundle)) {
-        if (item?.type === 'chunk' && typeof item.code === 'string' && typeof item.fileName === 'string' && item.code.length < maxSmallBytes)
-          small.add(item.fileName)
+        if (item?.type === 'chunk' && typeof item.code === 'string' && typeof item.fileName === 'string')
+          sizes.set(item.fileName, item.code.length)
       }
-      if (!small.size) return
       for (const item of Object.values(bundle)) {
         if (item?.type !== 'asset' || typeof item.fileName !== 'string' || !item.fileName.endsWith('.html') || typeof item.source !== 'string') continue
-        item.source = item.source.replace(
-          /[ \t]*<link rel="modulepreload"[^>]*href="\.?\/?(?:assets\/)?([^"]+\.js)"[^>]*>\r?\n?/g,
-          (tag: string, file: string) => small.has(file) || small.has(`assets/${file}`) ? '' : tag,
-        )
+        // Keep Home's largest shared chunks within the startup link budget.
+        const size = (file: string) => sizes.get(file) ?? sizes.get(`assets/${file}`) ?? 0
+        const tags = /[ \t]*<link rel="modulepreload"[^>]*href="\.?\/?(?:assets\/)?([^"]+\.js)"[^>]*>\r?\n?/g
+        const links = [...item.source.matchAll(tags)].map(match => match[1])
+          .filter(file => size(file) >= maxSmallBytes)
+          .sort((a, b) => size(b) - size(a))
+        const keep = new Set(links.slice(0, maxLinks))
+        item.source = item.source.replace(tags, (tag: string, file: string) => keep.has(file) ? tag : '')
       }
     },
   }

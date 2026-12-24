@@ -41,7 +41,8 @@ async function install(root, name, manifest, files) {
 }
 const figma = { id: 'qa.5391.figma', name: 'Figma', api: '1.0.0', main: 'code.js', editorType: ['figma'] }
 const sketch = { identifier: 'qa.5391.sketch', name: 'Sketch', commands: [{ name: 'Action', identifier: 'action', script: 'code.js', handler: 'onRun' }], menu: { items: ['action'], title: 'Sketch' } }
-const native = { id: 'qa.5391.native', name: 'Native', schema: NATIVE_PLUGIN_SCHEMA, version: '1.0.0', executables: { [nativePlatformKey() || 'linux-x64']: 'bin/native' }, permissions: ['notify'] }
+const nativePath = process.platform === 'win32' ? 'bin/native.exe' : 'bin/native'
+const native = { id: 'qa.5391.native', name: 'Native', schema: NATIVE_PLUGIN_SCHEMA, version: '1.0.0', executables: { [nativePlatformKey() || 'linux-x64']: nativePath }, permissions: ['notify'] }
 const marker = (root, id) => path.join(root, `plugin-disabled-${createHash('sha256').update(id).digest('hex')}`)
 async function waitFor(predicate) {
   const deadline = Date.now() + 3000
@@ -55,7 +56,7 @@ test('installed plugins can be disabled persistently without purging storage; gu
   const requests = []
   await install(root, 'Figma', figma, { 'code.js': 'figma.closePlugin()' })
   await install(root, 'Sketch.sketchplugin', sketch, { 'Contents/Sketch/code.js': 'function onRun() {}', 'Contents/Resources/tool': 'bytes' })
-  await install(root, 'Native.nativeplugin', native, { 'bin/native': '#!/bin/sh\nexit 0\n' })
+  await install(root, 'Native.nativeplugin', native, { [nativePath]: '#!/bin/sh\nexit 0\n' })
   let entry = makeHost(root, requests)
   try {
     const list = async () => (await entry.call('plugins-list')).plugins

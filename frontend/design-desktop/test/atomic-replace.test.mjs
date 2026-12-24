@@ -41,7 +41,22 @@ test('a permanent failure keeps its code and is never retried past the bound', a
     }),
     error => error.code === 'EBUSY',
   )
-  assert.equal(attempts, 3)
+  assert.equal(attempts, 10)
+})
+
+test('a writer that keeps losing to concurrent replacers is retried until they settle', async () => {
+  // Sixteen diagnostic writers replace one file at once (#2635): every rename
+  // the others beat is a transient access violation, not a failed write.
+  let calls = 0
+  const waits = []
+  const result = await renameWithRetry('from', 'to', {
+    platform: 'win32',
+    wait: async attempt => { waits.push(attempt) },
+    rename: async () => { if (++calls < 10) throw transient('EPERM'); return 'renamed' },
+  })
+  assert.equal(result, 'renamed')
+  assert.equal(calls, 10)
+  assert.deepEqual(waits, [1, 2, 3, 4, 5, 6, 7, 8, 9])
 })
 
 test('the synchronous variant retries the same transient set', () => {
@@ -60,6 +75,13 @@ test('the synchronous variant retries the same transient set', () => {
     () => renameWithRetrySync('from', 'to', { rename: () => { throw transient('EXDEV') } }),
     error => error.code === 'EXDEV',
   )
+  // Tearing down only ever races other processes, so it keeps the short budget.
+  let exhausted = 0
+  assert.throws(
+    () => renameWithRetrySync('from', 'to', { platform: 'win32', rename: () => { exhausted += 1; throw transient('EPERM') } }),
+    error => error.code === 'EPERM',
+  )
+  assert.equal(exhausted, 3)
 })
 
 test('macOS rename failures are reported immediately', async () => {

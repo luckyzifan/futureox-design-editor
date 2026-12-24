@@ -17,7 +17,7 @@ import { prepareStretchOutline } from './prepare-stretch-outline'
 import { KERNEL_MODULE_SHARE_COMMAND } from './module-sharing'
 import { createTileCostDiagnostics } from './tile-cost-diagnostics'
 import { setDeviceDiagnosticRequestContext, beginDeviceRecovery, deviceDiagnosticFields, deviceLifecyclePhase, type DeviceDiagnosticFields } from './gpu/device-lifecycle-diagnostics'
-import { enableColdStartPrograms, programBuildsSettled } from './gpu/program-builds'
+import { enableColdStartHold, enableColdStartPrograms, programBuildsSettled } from './gpu/program-builds'
 import { GridMeasurements } from './grid-measurements'
 import { RenderFailureAttempts, renderFailureFields, withRenderFailureStage } from './render-failure-telemetry'
 import { boundedPatchWire, supportsAcknowledgedPropertyPatch } from './authored-patch-transition'
@@ -1919,9 +1919,8 @@ self.onmessage = (e) => {
       poseSession.controller.abort()
     }
     pendingPose = undefined
-    // Last in the serialized queue: wait until every asynchronous GPU pipeline
-    // build has settled before closing the worker, so dropping the GPUDevice
-    // never blocks Chromium's GPU compositor thread.
+    // Drain all pending builds before dropping the device to avoid blocking
+    // Chromium's GPU compositor thread.
     void queue.run(async () => {
       await programBuildsSettled()
       try { self.postMessage({ quiesced: true }) } catch {}
@@ -1941,6 +1940,7 @@ self.onmessage = (e) => {
     return
   }
   if (request.coldStartPrograms === true) enableColdStartPrograms()
+  if (request.coldStartHold === true) enableColdStartHold(() => diagnosticRequestId)
   if (request.documentMemoryBytes !== undefined) {
     try { pinDocumentCapacity(request.documentMemoryBytes, 'trusted-worker-bootstrap') }
     catch (error) { self.postMessage({ id: request.id, error: String(error) }); return }

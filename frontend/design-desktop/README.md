@@ -77,6 +77,15 @@ npm run test:windows-ci
 prints each excluded suite (or single excluded case) with its measured reason in
 `test/windows-ci-exclusions.mjs`; excluded work is never counted as passing.
 
+Run the same FIG fixture in two isolated Electron profiles from this directory.
+The first launch uses `--core-cpu-only` and requires a nonempty CPU bitmap.
+The second requires native-density GPU presentation and a hardware WebGPU
+adapter. Both verify the host policy and reject automatic fallback.
+
+```sh
+node scripts/check-render-backends.mjs
+```
+
 The smoke test starts with its own hidden window and the normal Chromium sandbox. It opens a new design from Home, waits for a completed WASM-backed CPU canvas frame, checks the preload API and Rust health, and prints the frame result. The test wrapper removes the isolated profile and screenshot when it exits. Host unit tests exercise the package's Node paths. Run packaged GUI and GPU checks separately. [Local test commands](../../testing/README.md) · Package acceptance
 
 ### Optional GPU working-set ceiling
@@ -255,11 +264,19 @@ thread—which also presents CPU canvases—until those builds end; quiescing le
 the replacement exact CPU worker present immediately while the retired worker
 drains in the background.
 
-The budget is a trade-off for a machine whose first frame compiles in more than
-the budget but less than 30 s: that canvas shows the exact CPU frame sooner, yet
-does not wait for its GPU frame. Programs that finished compiling stay in Dawn's
-disk cache for later launches. On such a machine raise the budget or set `off`.
-A machine that needs minutes gets the CPU frame either way, only sooner.
+On Windows the exact CPU reference can keep the canvas visible while the
+first GPU pipelines compile. A worker with asynchronous pipeline builds
+pending for its current request reports progress every two seconds. The
+client renews its silence timer only for fresh reports from a live preview.
+This covers both device startup and later on-demand pipelines. The Windows
+default with CPU reference enabled caps the extension at 120 seconds per
+preview. Finishing or cancelling the preview removes its deadline. Stalled
+workers still time out after the ordinary silence budget.
+
+Set `CORE_GPU_COLD_START_HOLD_MS=off` to use the silence budget alone, or
+provide a decimal integer from 1000 through 180000 ms. Invalid values fail
+at startup. The host forwards no hold when the launch budget is off or on
+a strict CPU launch.
 
 For a Windows GPU launch, set `CORE_GPU_SHADER_CACHE_LIMITS=on` to opt into
 Chromium's `AggressiveShaderCacheLimits` feature (doubling Chromium's GPU disk
@@ -272,8 +289,7 @@ The setting applies before the first window and respects an explicit Chromium
 
 ### Windows: the CPU picture first, then the GPU
 
-The budget decides when a canvas stops waiting for its first GPU programs; until
-then it shows nothing. On Windows GPU launches the host enables
+On Windows GPU launches the host enables
 `CORE_GPU_COLD_START_REFERENCE=auto`, letting the exact CPU reference display
 the document immediately while the first GPU programs compile, with the GPU
 taking over seamlessly once its first exact frame is ready:
@@ -294,6 +310,9 @@ invalid values fail closed with a launch error on Windows. macOS, Linux, and
   already displays the document, the fallback commits immediately with no blank
   flash and releases only the GPU surface. When the GPU presents first, the
   reference unmounts at once and late CPU frames cannot take the display back.
+- Under the build hold a worker that keeps reporting programs in flight renews
+  the budget, so the reference may display for most of the hold; the first GPU
+  frame still ends it, and a build that outlives the hold commits the fallback.
 - An HDR host whose reference and GPU displays require different capabilities
   for a color-managed document keeps the GPU as the only display.
 - While the reference displays, its status label describes the canvas and the

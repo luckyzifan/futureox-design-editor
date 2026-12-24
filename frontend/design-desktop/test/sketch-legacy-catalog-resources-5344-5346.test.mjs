@@ -299,7 +299,7 @@ test('#5344/#5345/#5346 hydrates missing Contents/Resources for legacy catalog-s
       host.onWindowClosed()
     }
   } finally {
-    await rm(profileRoot, { recursive: true, force: true })
+    await rm(profileRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -386,6 +386,6 @@ test('#5344/#5345/#5346 legacy repair fails closed on manifest id mismatch or of
       host.onWindowClosed()
     }
   } finally {
-    await rm(profileRoot, { recursive: true, force: true })
+    await rm(profileRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })

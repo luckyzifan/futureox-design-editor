@@ -2,17 +2,18 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { rotatedResizeCursor } from './rotated-cursor'
 
-const read = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8')
+// Checked-out sources keep the platform line endings; these contracts are about the rules.
+const read = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const source = {
   fields: read('./fields.tsx'),
   keyboard: read('./modal-keyboard.ts'),
-  prototypePlayer: read('./PrototypePlayer.tsx'),
+  prototypePlayer: read('./PrototypePlayer.tsx') + read('./PrototypeSketchFramePicker.tsx'),
   prototypeWindow: read('./PrototypeWindow.tsx'),
   glass: read('./GlassEffectPanel.tsx'),
   inspector: read('./Inspector.tsx'),
   layers: read('./Layers.tsx'),
   pageList: read('./PageList.tsx'),
-  engine: read('./engine.ts'),
+  engine: read('./engine.ts') + read('./engine-types.ts'),
   canvas: read('./Canvas.tsx'),
   app: read('./App.tsx') + read('./app-status-chrome.tsx'),
   surface: read('./kernel/Surface.tsx'),
@@ -148,7 +149,7 @@ test('#2742 menus, anchored portals, modal focus and slider resets', () => {
   expect(source.animation).toContain('useModalOwnership(modal, modal)')
   expect(source.animation).toContain('if (event.target !== event.currentTarget) return')
   expect(source.commandSearch).toContain('tabIndex={-1}')
-  expect(source.specification).toContain('if (event.target === event.currentTarget) onClose()')
+  expect(source.specification).toContain('if (event.target === event.currentTarget) requestClose()')
   expect(source.specification).toContain('className="dialog-close-btn"')
   expect(css.sketch).toContain('width: 140px; height: 7px;')
 })

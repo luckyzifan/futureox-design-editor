@@ -9,9 +9,10 @@ test('recent documents coalesce rapid updates and report unreadable or unwritabl
   const root = await mkdtemp(path.join(tmpdir(), 'futureox-recents-'))
   try {
     const file = path.join(root, 'recent-documents-v1.json')
-    const a = path.join(root, 'alpha.fd')
-    const b = path.join(root, 'beta.fig')
-    const c = path.join(root, 'gamma.sketch')
+    // Entries follow the platform the store is told it serves, not the test host.
+    const a = '/designs/alpha.fd'
+    const b = '/designs/beta.fig'
+    const c = '/designs/gamma.sketch'
     const store = new RecentDocumentsStore({ filePath: file, platform: 'linux' })
     await store.load()
     assert.equal(store.add(a), true)
@@ -43,10 +44,11 @@ test('macOS keeps recent documents in memory/system only and never persists the 
   const root = await mkdtemp(path.join(tmpdir(), 'futureox-recents-macos-'))
   try {
     const file = path.join(root, 'recent-documents-v1.json')
-    const a = path.join(root, 'alpha.fd')
+    // Entries follow the platform the store is told it serves, not the test host.
+    const a = '/Designs/alpha.fd'
     const store = new RecentDocumentsStore({ filePath: undefined, platform: 'darwin', getSystemRecent: () => [a] })
     assert.deepEqual(await store.load(), [a])
-    assert.equal(store.add(path.join(root, 'beta.fd')), true)
+    assert.equal(store.add('/Designs/beta.fd'), true)
     store.clear()
     store.add(a)
     await store.flush()

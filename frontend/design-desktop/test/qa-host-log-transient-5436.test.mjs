@@ -18,7 +18,9 @@ test('opt-in host log recovers after transient destination failure and preserves
  const data=JSON.parse(await readFile(file,'utf8'))
  assert.deepEqual(data.entries.map(e=>e.operation),['startup','window-open','plugin-scan'])
  assert.deepEqual(await readdir(directory),[HOST_ERROR_LOG_FILENAME])
- assert.equal((await stat(file)).mode&0o777,0o600)
+ const info = await stat(file)
+ assert.ok(info.isFile())
+ if (process.platform !== 'win32') assert.equal(info.mode&0o777,0o600)
 })
 test('default-off and unsafe linked destination remain fail closed', {skip:process.platform==='win32'},async t=>{
  const root=await mkdtemp(path.join(tmpdir(),'futureox-hostlog-unsafe-'));t.after(()=>rm(root,{recursive:true,force:true}))

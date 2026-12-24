@@ -154,6 +154,9 @@ test('large host memory widens the desktop budget ceiling while constrained host
 
 test('startup limits only narrow the opt-in CPU tile pool and bound aggregate headroom', () => {
   const ample = selectMemoryGovernorPolicy({ documentMemoryBytes: 4 * GiB, available: 16 * GiB, total: 32 * GiB })
+  const large = selectMemoryGovernorPolicy({ documentMemoryBytes: 4 * GiB, available: 96 * GiB, total: 128 * GiB })
+  assert.ok(large.rendererBudgetBytes > 8 * GiB)
+  assert.equal(large.cpuTileWorkers, 8)
   assert.equal(ample.cpuTileWorkers, 8)
   assert.equal(ample.groupBudgetBytes, 8 * GiB)
   const constrained = selectMemoryGovernorPolicy({ documentMemoryBytes: 2 * GiB, total: 32 * GiB,

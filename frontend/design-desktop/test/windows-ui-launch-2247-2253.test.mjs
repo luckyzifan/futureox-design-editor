@@ -219,7 +219,9 @@ async function startDesktopHost({
     const deadline = Date.now() + 2000
     while (!state.quitCalls && Date.now() < deadline) await new Promise(resolve => setImmediate(resolve))
     delete globalThis[key]
-    await rm(root, { recursive: true, force: true })
+    // The host keeps writing its stores for a moment after the window is ready;
+    // Windows refuses to remove a directory that gains a file during removal.
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
   return state
 }

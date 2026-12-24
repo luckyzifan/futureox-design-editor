@@ -1121,3 +1121,26 @@ test('#5359 Linux preload exposes narrow onMenuUpdated subscription with validat
     assert.deepEqual(calls.at(-1), ['design-desktop:linux-menu-model', undefined])
   })
 })
+
+test('GPU cold-start build hold is an optional immutable launch argument, outside the execution policy', () => {
+  assert.equal(Object.hasOwn(load().api, 'gpuColdStartHoldMs'), false)
+  assert.equal(Object.hasOwn(load(['--core-cpu-only']).api, 'gpuColdStartHoldMs'), false)
+  for (const value of [1000, 120000, 180000]) {
+    const argv = [`--core-gpu-cold-start-hold-ms=${value}`]
+    const { api } = load(argv)
+    assert.equal(api.gpuColdStartHoldMs, value)
+    argv.length = 0
+    assert.equal(api.gpuColdStartHoldMs, value)
+    assert.deepEqual(Object.keys(api).filter(key => key === 'gpuColdStartHoldMs'), ['gpuColdStartHoldMs'])
+    assert.equal(Object.hasOwn(api.renderPolicy, 'gpuColdStartHoldMs'), false)
+  }
+})
+
+test('malformed or duplicate GPU cold-start build hold arguments reject before exposing a bridge', () => {
+  for (const argv of [
+    ['--core-gpu-cold-start-hold-ms'], ['--core-gpu-cold-start-hold-ms='], ['--core-gpu-cold-start-hold-ms=999'], ['--core-gpu-cold-start-hold-ms=0'],
+    ['--core-gpu-cold-start-hold-ms=180001'], ['--core-gpu-cold-start-hold-ms=0120000'], ['--core-gpu-cold-start-hold-ms=+120000'],
+    ['--core-gpu-cold-start-hold-ms=120000.0'], ['--core-gpu-cold-start-hold-ms=120000 '],
+    ['--core-gpu-cold-start-hold-ms=120000', '--core-gpu-cold-start-hold-ms=9000'],
+  ]) assert.throws(() => load(argv), /--core-gpu-cold-start-hold-ms/, argv.join(' '))
+})

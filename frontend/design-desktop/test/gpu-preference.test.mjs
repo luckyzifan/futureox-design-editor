@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
   DEFAULT_NATIVE_RENDER_TIMEOUT_MS, GPU_COLD_START_PROGRAMS, GPU_COLD_START_REFERENCE, GPU_PREFERENCES,
-  GPU_SHADER_CACHE_FEATURES, GPU_SHADER_CACHE_LIMITS, LINUX_GPU_PRECHECK, MAX_GPU_COLD_START_FALLBACK_MS,
+  GPU_SHADER_CACHE_FEATURES, GPU_SHADER_CACHE_LIMITS, LINUX_GPU_PRECHECK, MAX_GPU_COLD_START_FALLBACK_MS, MAX_GPU_COLD_START_HOLD_MS,
   MAX_NATIVE_RENDER_TIMEOUT_MS, MIN_NATIVE_RENDER_TIMEOUT_MS, applyWindowsShaderCacheFeatures,
-  detectLinuxHardwareGpu, gpuPreferenceSwitches, parseGpuColdStartFallbackMs, parseGpuColdStartPrograms,
+  detectLinuxHardwareGpu, gpuPreferenceSwitches, parseGpuColdStartFallbackMs, parseGpuColdStartHoldMs, parseGpuColdStartPrograms,
   parseGpuColdStartReference, parseGpuPreference, parseLinuxGpuPrecheck, parseNativeRenderTimeoutMs,
-  selectGpuColdStartFallbackMs, selectGpuColdStartPrograms, selectGpuColdStartReference, selectGpuPreference,
+  selectGpuColdStartFallbackMs, selectGpuColdStartHoldMs, selectGpuColdStartPrograms, selectGpuColdStartReference, selectGpuPreference,
   selectLinuxNoHardwareGpuFallback, selectNativeRenderTimeoutMs,
 } from '../src/gpu-preference.mjs'
 
@@ -259,4 +259,31 @@ test('Windows shader retention never overrides a configured experiment or change
     applyWindowsShaderCacheFeatures(commandLine, setting, options)
   assert.equal(writes, 1)
   assert.equal(switches.get('enable-features'), 'First<Trial,Second:level/2,AggressiveShaderCacheLimits')
+})
+
+test('the cold-start build hold applies to Windows, stays an integer within its bounds and honors an explicit off', () => {
+  assert.equal(selectGpuColdStartHoldMs(undefined, { platform: 'win32', reference: true }), 120000)
+  assert.equal(selectGpuColdStartHoldMs(undefined, { platform: 'win32', reference: false }), undefined)
+  for (const platform of ['darwin', 'linux']) assert.equal(selectGpuColdStartHoldMs(undefined, { platform }), undefined)
+  assert.equal(selectGpuColdStartHoldMs('auto', { platform: 'win32', reference: true }), 120000)
+  assert.equal(selectGpuColdStartHoldMs('auto', { platform: 'darwin' }), undefined)
+  assert.equal(selectGpuColdStartHoldMs('off', { platform: 'win32', reference: true }), undefined)
+  assert.equal(selectGpuColdStartHoldMs('30000', { platform: 'darwin' }), 30000)
+  assert.equal(MAX_GPU_COLD_START_HOLD_MS, 180000)
+  assert.equal(parseGpuColdStartHoldMs('1000'), 1000)
+  assert.equal(parseGpuColdStartHoldMs('180000'), 180000)
+})
+
+test('explicit invalid cold-start build holds fail without coercion or silent clamping', () => {
+  for (const value of ['', 'OFF', ' off', 'off\n', '030000', '+30000', '-30000', '30000.0', '30000.5', '0x10000', '999', '0', '180001', '9007199254740992', 'NaN', 'Infinity', null, 30000, {}, []])
+    assert.throws(() => parseGpuColdStartHoldMs(value), /CORE_GPU_COLD_START_HOLD_MS/)
+})
+
+test('the host selects the cold-start build hold before readiness and forwards it only next to a launch budget', async () => {
+  const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
+  assert.match(main, /const gpuColdStartHoldMs = selectGpuColdStartHoldMs\(process\.env\.CORE_GPU_COLD_START_HOLD_MS, \{ platform: process\.platform, reference: gpuColdStartReference \}\)/)
+  assert.ok(main.indexOf('const gpuColdStartHoldMs = ') < main.indexOf('.whenReady()'), 'The launch hold must be known before the first window')
+  // The hold extends a launch budget, so a strict CPU launch or a host without
+  // a budget never forwards it.
+  assert.match(main, /\.\.\.\(gpuColdStartHoldMs === undefined \|\| gpuColdStartFallbackMs === undefined \|\| cpuOnly \? \[\] : \[`--core-gpu-cold-start-hold-ms=\$\{gpuColdStartHoldMs\}`\]\),/)
 })

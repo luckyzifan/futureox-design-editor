@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { programBuildsSettled, trackProgramBuilds } from './program-builds'
 
 // Contract of the program-build count a worker uses before it ends itself.
@@ -108,4 +108,49 @@ describe('program builds in flight', () => {
     void frozen.createRenderPipelineAsync()
     await programBuildsSettled()
   })
+})
+
+// The launch hold's pulse: only the GPU boundary and the clock are fake.
+test('under the launch hold a counter leaves while builds are in flight and stops once they settle', async () => {
+  vi.resetModules()
+  vi.useFakeTimers()
+  try {
+    const { GPU_BUILD_PULSE_MS, enableColdStartHold, trackProgramBuilds } = await import('./program-builds')
+    const first = deferred()
+    const posted: { gpuBuildPulse: number }[] = []
+    const { device } = fakeDevice({ render: () => first.promise })
+    let owner = 7
+    enableColdStartHold(() => owner)
+    trackProgramBuilds(device, message => posted.push(message))
+    const build = device.createRenderPipelineAsync({} as GPURenderPipelineDescriptor)
+    await Promise.resolve(); await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(GPU_BUILD_PULSE_MS * 3 + 1)
+    // A change of owner must not credit the new request with the old build.
+    expect(posted).toEqual([1, 2, 3].map(gpuBuildPulse => ({ id: 7, gpuBuildPulse })))
+    owner = 8
+    await vi.advanceTimersByTimeAsync(GPU_BUILD_PULSE_MS)
+    expect(posted).toHaveLength(3)
+    owner = 7
+    first.resolve({})
+    await build
+    await vi.advanceTimersByTimeAsync(GPU_BUILD_PULSE_MS * 3)
+    expect(posted).toHaveLength(3)
+  } finally { vi.useRealTimers() }
+})
+
+test('without the launch hold nothing leaves the worker while builds are in flight (negative control)', async () => {
+  vi.resetModules()
+  vi.useFakeTimers()
+  try {
+    const { GPU_BUILD_PULSE_MS, trackProgramBuilds } = await import('./program-builds')
+    const first = deferred()
+    const posted: unknown[] = []
+    const { device } = fakeDevice({ render: () => first.promise })
+    trackProgramBuilds(device, message => posted.push(message))
+    const build = device.createRenderPipelineAsync({} as GPURenderPipelineDescriptor)
+    await vi.advanceTimersByTimeAsync(GPU_BUILD_PULSE_MS * 3)
+    expect(posted).toEqual([])
+    first.resolve({})
+    await build
+  } finally { vi.useRealTimers() }
 })

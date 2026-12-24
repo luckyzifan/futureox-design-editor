@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingScale, gestureRasterScale, gestureViewportCapture, motionRasterScale } from './canvas-raster-plan'
+import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingDpr, canvasSamplingScale, gestureRasterScale, gestureViewportCapture, motionRasterScale } from './canvas-raster-plan'
 import { displayTileBudget, MAX_DISPLAY_TILE_BYTES, planTiles, tilesCoverBounds } from './tile-cache'
 import { createRenderPolicy } from './render-policy'
 
@@ -9,6 +9,20 @@ const gesturePolicy = createRenderPolicy(false, false, false, false, true, true)
 const gestureRequest = { policy: gesturePolicy, active: true,
   request: { renderIntent: 'preview', rasterProfile: 'figma' } }
 const aheadRung = (scale: number) => 2 ** ((Math.ceil(Math.log2(scale) * 4) + 1) / 4)
+
+test('a Windows fit at 150% keeps the native pixel phase without rounding the sampling ratio', () => {
+  const view = { x: 35.57627450980391, y: 319.60254901960786, zoom: 0.05745098039215686 }
+  const dpr = 1.5, samplingScale = view.zoom * dpr
+  const plan = (ratio: number) => canvasRasterPlan(view, ratio, 960, 862, { samplingScale, exactPhase: true })
+  const reconstructed = samplingScale / view.zoom
+  expect(reconstructed).not.toBe(dpr)
+  expect(canvasRasterPhaseMatches(view, dpr, samplingScale, plan(reconstructed).phase)).toBe(false)
+  const ratio = canvasSamplingDpr(view, dpr, samplingScale)
+  expect(ratio).toBe(dpr)
+  expect(canvasRasterPhaseMatches(view, dpr, samplingScale, plan(ratio).phase)).toBe(true)
+  const headroom = samplingScale * 1.25
+  expect(canvasSamplingDpr(view, dpr, headroom)).toBe(headroom / view.zoom)
+})
 
 test('quarter-octave gesture density requires the explicit default-off flag', () => {
   const view = { x: .125, y: -.375, zoom: .55 }

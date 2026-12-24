@@ -123,6 +123,33 @@ export function selectGpuColdStartFallbackMs(value, { platform } = {}) {
   return platform === 'win32' ? WINDOWS_GPU_COLD_START_FALLBACK_MS : undefined
 }
 
+export const MAX_GPU_COLD_START_HOLD_MS = 180_000
+// Windows spends 20-35 s on the first canvas programs of a cold cache even on
+// a fast host and minutes on a slow one, while the exact CPU reference
+// already shows the document. A worker that is still building therefore
+// keeps its GPU attempt until this bound, and the budget above only bounds
+// how long that worker may stay silent between its builds.
+const WINDOWS_GPU_COLD_START_HOLD_MS = 120_000
+
+export function parseGpuColdStartHoldMs(value) {
+  if (value === 'off') return undefined
+  if (typeof value !== 'string' || !/^[1-9][0-9]*$/.test(value)) throw new TypeError(`CORE_GPU_COLD_START_HOLD_MS must be auto, off or a decimal integer from 1000 to ${MAX_GPU_COLD_START_HOLD_MS} ms`)
+  const hold = Number(value)
+  if (!Number.isSafeInteger(hold) || String(hold) !== value || hold < 1000 || hold > MAX_GPU_COLD_START_HOLD_MS)
+    throw new TypeError(`CORE_GPU_COLD_START_HOLD_MS must be auto, off or a decimal integer from 1000 to ${MAX_GPU_COLD_START_HOLD_MS} ms`)
+  return hold
+}
+
+/** Milliseconds a worker that announced GPU program construction may keep
+ * its first GPU attempt while its builds are still in flight. Undefined
+ * ends that attempt at the launch budget whatever the worker reports. */
+export function selectGpuColdStartHoldMs(value, { platform, reference = false } = {}) {
+  // An explicit value, including off, always wins over the platform default.
+  const configured = value === undefined || value === 'auto' ? undefined : parseGpuColdStartHoldMs(value)
+  if (configured !== undefined || value === 'off') return configured
+  return platform === 'win32' && reference ? WINDOWS_GPU_COLD_START_HOLD_MS : undefined
+}
+
 // While the first GPU programs compile on Windows, an application canvas can
 // show its exact CPU picture at once and let the GPU take over when its first
 // frame is ready. The launch budget then only decides how long the GPU keeps

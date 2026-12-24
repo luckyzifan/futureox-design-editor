@@ -35,6 +35,21 @@ export function gpuColdStartPrograms(host: { gpuColdStartPrograms?: unknown } | 
 export const gpuColdStartReferenceEnabled = gpuColdStartReference
 export const gpuColdStartProgramsEnabled = gpuColdStartPrograms
 
+export const MIN_GPU_COLD_START_HOLD_MS = 1000
+export const MAX_GPU_COLD_START_HOLD_MS = 180_000
+
+/** Launch policy. Only the immutable preload bridge supplies it: a preview
+ * whose worker announced GPU program construction and still has builds in
+ * flight may wait for its first GPU frame until this bound, the exact CPU
+ * reference displaying meanwhile. A malformed value keeps the launch budget
+ * as the only bound; neither storage nor a document nor a render request can
+ * set one, and it never selects the renderer of a request. */
+export function gpuColdStartHoldMs(host: { gpuColdStartHoldMs?: unknown } | undefined): number | undefined {
+  const value = host?.gpuColdStartHoldMs
+  return typeof value === 'number' && Number.isSafeInteger(value) &&
+    value >= MIN_GPU_COLD_START_HOLD_MS && value <= MAX_GPU_COLD_START_HOLD_MS ? value : undefined
+}
+
 /** Silence bound for one preview. Windows compiles this product's canvas
  * programs for a minute or more on a cold cache, so a preview whose worker has
  * announced GPU program construction waits only for the launch budget. The
