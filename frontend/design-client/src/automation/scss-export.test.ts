@@ -324,7 +324,7 @@ describe('selection SCSS color variables', () => {
     expect(result.css).toBe(plain.css)
     expect(result.scss).toContain('$One: 1;')
     expect(result.scss).not.toContain('$One: 1px')
-    expect(result.scss).toContain('opacity:#{$One * 0.01}')
+    expect(result.scss).toContain('opacity:$One')
     expect(result.scss).toContain('font-size:#{$One}px')
     expect(result.scss).toContain('$Fade: 0.5;')
     expect(result.scss).toContain('#{$Fade * 100%}')
@@ -428,21 +428,20 @@ describe('selection SCSS color variables', () => {
 })
 
 for (const active of ['low', 'high'] as const) {
-  it(`percent opacity aliases and legacy ratios preserve SCSS references in ${active} mode`, () => {
+  it(`canonical opacity aliases and legacy ratios preserve SCSS references in ${active} mode`, () => {
     const { document, system } = themed(['low', 'high'], active)
-    system.variables.percent = { name: 'Percent', kind: 'number', collection: 'theme', values: { low: 1, high: 50 } }
+    system.variables.percent = { name: 'Percent', kind: 'number', collection: 'theme', values: { low: 0.01, high: 0.5 } }
     system.variables.percentAlias = { name: 'PercentAlias', kind: 'number', collection: 'theme', values: { low: { alias: 'percent' }, high: { alias: 'percent' } } }
     system.variables.legacy = { name: 'Legacy', kind: 'number', collection: 'theme', values: { low: 0.25, high: 0.8 } }
     system.variables.legacyAlias = { name: 'LegacyAlias', kind: 'number', collection: 'theme', values: { low: { alias: 'legacy' }, high: { alias: 'legacy' } } }
     const text = add(document, node('text', 0, 0, 100, 60)); text.text = 'Bound'; text.fills = [paint('#123456')]
-    text.bindings = { opacity: 'percentAlias', fontSize: 'percentAlias', 'fills.0.opacity': 'percentAlias' }
+    text.bindings = { opacity: 'percentAlias', 'fills.0.opacity': 'percentAlias' }
     const ratio = add(document, node('rectangle', 120, 0, 80, 40)); ratio.bindings = { opacity: 'legacyAlias' }
     const plain = exportDesignCode(document), out = exportDesignCode(document, { syntax: 'scss' })
     expect(out.css).toBe(plain.css)
     expect(out.html).toBe(plain.html)
-    expect(out.scss).toContain('opacity:#{$PercentAlias * 0.01}')
-    expect(out.scss).toContain('font-size:#{$PercentAlias}px')
-    expect(out.scss).toContain('#{$PercentAlias * 1%}')
+    expect(out.scss).toContain('opacity:$PercentAlias')
+    expect(out.scss).toContain('#{$PercentAlias * 100%}')
     expect(out.scss).toContain('opacity:$LegacyAlias')
     expect(out.css).toContain(active === 'low' ? 'opacity:0.01' : 'opacity:0.5')
     expect(out.css).toContain(active === 'low' ? 'opacity:0.25' : 'opacity:0.8')
@@ -450,3 +449,21 @@ for (const active of ['low', 'high'] as const) {
     expectCompiles(out)
   })
 }
+
+// Generic opacity does not infer FIG percent semantics from inactive modes (#5816, #6354).
+it('preserves a valid active opacity alias while rejecting an out-of-range inactive mode on activation', () => {
+  const { document, system } = themed(['low', 'high'], 'low')
+  system.variables.opacity = { name: 'Opacity', kind: 'number', collection: 'theme', values: { low: 0.5, high: 50 } }
+  system.variables.alias = { name: 'OpacityAlias', kind: 'number', collection: 'theme', values: { low: { alias: 'opacity' }, high: { alias: 'opacity' } } }
+  const shape = add(document, node('rectangle', 0, 0, 80, 40)); shape.fills = [paint('#123456')]
+  shape.bindings = { opacity: 'alias', 'fills.0.opacity': 'alias' }
+  const before = JSON.stringify(document), plain = exportDesignCode(document), out = exportDesignCode(document, { syntax: 'scss' })
+  expect(out.css).toBe(plain.css)
+  expect(out.scss).toContain('opacity:$OpacityAlias')
+  expect(out.scss).toContain('#{$OpacityAlias * 100%}')
+  expect(out.warnings.some(w => w.code === 'SCSS_NUMBER_MISMATCH')).toBe(false)
+  expectCompiles(out)
+  expect(JSON.stringify(document)).toBe(before)
+  const high = structuredClone(document); high.designSystem!.activeModes.theme = 'high'
+  expect(() => exportDesignCode(high, { syntax: 'scss' })).toThrow(/Invalid paint parameters|opacity/i)
+})
