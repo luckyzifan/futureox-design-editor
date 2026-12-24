@@ -5,7 +5,7 @@ import { AppSelect } from './AppSelect'
 import { desktopBridge } from './desktop'
 import { formatShortcutCombo, recordSketchCommandBar, shortcutBindings, shortcutLabel, shortcutPlatform, toolShortcutLabel, type ShortcutAction } from './shortcut-profiles'
 import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
-import { applyShortcutOverride, recordShortcutCombo, reservedShortcutLabel, resetShortcutOverride, shortcutConflictCommand } from './shortcut-customization'
+import { applyShortcutOverride, recordShortcutCombo, reservedShortcutLabel, resetAllShortcutOverrides, resetShortcutOverride, shortcutConflictCommand } from './shortcut-customization'
 import { shortcutReferenceTitle } from './ShortcutReference'
 import { localizedToolCommands } from './tool-registry'
 
@@ -20,6 +20,7 @@ const copy = {
     keyboardLayoutHelp: '选择与系统键盘一致的布局后，Figma 快捷键会按该布局映射。',
     pressShortcut: '按下快捷键',
     reset: '恢复默认',
+    resetAll: '重置全部快捷键',
     commandBarInvalid: '请使用未被占用的 Command 组合键。',
     edit: '改键',
     recording: '按下新的快捷键…',
@@ -43,6 +44,7 @@ const copy = {
     keyboardLayoutHelp: 'Choose the layout matching your system keyboard; Figma shortcuts remap for that layout.',
     pressShortcut: 'Press shortcut',
     reset: 'Reset',
+    resetAll: 'Reset all shortcuts',
     commandBarInvalid: 'Use an available Command combination.',
     edit: 'Change',
     recording: 'Press a new shortcut…',
@@ -224,6 +226,9 @@ export function KeyboardProfileSettings() {
     <div className="keyboard-shortcut-reference" aria-label={local.quickReference}>
       <div className="keyboard-shortcut-reference-head">
         <strong>{local.quickReference}</strong>
+        <button type="button" className="keyboard-shortcut-reset" data-testid="shortcut-reset-all"
+          disabled={!Object.keys(shortcutOverrides).length && sketchCommandBar === DEFAULT_SKETCH_COMMAND_BAR}
+          onClick={() => { endEdit(false); setTemporary(!resetAllShortcutOverrides()) }}>{local.resetAll}</button>
         <input type="search" value={query} onChange={event => setQuery(event.currentTarget.value)}
           aria-label={local.searchLabel} placeholder={local.searchPlaceholder} />
       </div>

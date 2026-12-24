@@ -1,4 +1,4 @@
-import { interfacePreference, isShortcutCombo, isSketchCommandBarCombo, type InterfaceLocale } from './interface-preference'
+import { DEFAULT_SKETCH_COMMAND_BAR, interfacePreference, isShortcutCombo, isSketchCommandBarCombo, type InterfaceLocale } from './interface-preference'
 import {
   shortcutBindings, shortcutKeyFromKeyEvent, shortcutPlatform, type ShortcutContext, type ShortcutKey, type ShortcutPlatform,
 } from './shortcut-profiles'
@@ -128,6 +128,16 @@ export function applyShortcutOverride(command: string, combo: string, context: S
   const activeMode = context.uiMode ?? (context.profile === 'sketch-like' ? 'sketch' : 'figma')
   if (commandId === 'open-command-search' && activeMode === 'sketch' && !isSketchCommandBarCombo(combo)) return { ok: false, reason: 'invalid' }
   const current = interfacePreference.getSnapshot().shortcutOverrides
+  // Restore built-in aliases as a set, but never reintroduce a chord that
+  // another active custom binding occupied while this command was rebound.
+  const defaults = shortcutBindings(context, false).filter(binding => binding.command === commandId)
+  const signatures = new Set(defaults.map(binding => comboSignature(binding.combo, context.platform)))
+  if (signatures.has(comboSignature(combo, context.platform))) {
+    const other = shortcutBindings(context).find(binding => binding.command !== commandId &&
+      Object.hasOwn(current, binding.command) && signatures.has(comboSignature(binding.combo, context.platform)))
+    if (other) return { ok: false, reason: 'conflict', command: other.command }
+    return resetShortcutOverride(commandId) ? { ok: true } : { ok: false, reason: 'storage' }
+  }
   const persisted = interfacePreference.set({ shortcutOverrides: { ...current, [commandId]: combo } })
   return persisted ? { ok: true } : { ok: false, reason: 'storage' }
 }
@@ -141,5 +151,5 @@ export function resetShortcutOverride(command: string): boolean {
 }
 
 export function resetAllShortcutOverrides(): boolean {
-  return interfacePreference.set({ shortcutOverrides: {} })
+  return interfacePreference.set({ shortcutOverrides: {}, sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR })
 }
