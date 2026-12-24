@@ -131,6 +131,9 @@ const PageListView = memo(function PageListView({
   const listId = useId()
   const pageMenuId = useId()
   const [collapsed, setCollapsed] = useState<Record<UiMode, boolean>>(() => ({ figma: !defaultExpanded, sketch: false }))
+  const [compactOpen, setCompactOpen] = useState(false)
+  const compactTrigger = useRef<HTMLButtonElement>(null)
+  const compactMenu = useRef<HTMLDivElement>(null)
   const [paneHeight, setPaneHeight] = useState<Record<UiMode, number>>(() => ({ figma: defaultExpanded ? 104 : 209, sketch: 104 }))
   const [paneResized, setPaneResized] = useState<Record<UiMode, boolean>>(() => ({ figma: false, sketch: false }))
   const [parentHeight, setParentHeight] = useState(600)
@@ -222,6 +225,38 @@ const PageListView = memo(function PageListView({
   useEffect(() => {
     if (open && filterOpen && uiMode === 'figma') filterInput.current?.focus()
   }, [open, filterOpen, uiMode])
+  useEffect(() => {
+    if (uiMode !== 'sketch' || open || !compactOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (compactTrigger.current?.contains(target) || compactMenu.current?.contains(target)) return
+      setCompactOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault(); event.stopPropagation()
+      setCompactOpen(false)
+      compactTrigger.current?.focus({ preventScroll: true })
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [uiMode, open, compactOpen])
+  useEffect(() => {
+    if (open) setCompactOpen(false)
+  }, [open])
+  useEffect(() => {
+    setCompactOpen(false)
+  }, [activePage, docId, sessionGeneration])
+  useLayoutEffect(() => {
+    if (!compactOpen) return
+    const selected = compactMenu.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')
+      ?? compactMenu.current?.querySelector<HTMLElement>('[role="option"]')
+    selected?.focus({ preventScroll: true })
+  }, [compactOpen])
   useEffect(() => {
     const scroll = list.current, active = scroll?.querySelector('[aria-current="page"]')
     if (!open || !scroll || !active) return
@@ -361,26 +396,67 @@ const PageListView = memo(function PageListView({
       void dispatchEditorCommand(editor, event.key === 'PageDown' ? 'next-page' : 'previous-page')
     }}>
     <div className="pages-heading">
-      <button type="button" className="pages-current" aria-expanded={open} aria-controls={listId} aria-label={open ? text.collapsePages : text.expandPages}
-        onClick={() => setCollapsed(value => ({ ...value, [uiMode]: open }))}>
+      <button ref={compactTrigger} type="button" className="pages-current"
+        role={uiMode === 'sketch' && !open ? 'combobox' : undefined}
+        aria-expanded={uiMode === 'sketch' ? (open ? true : compactOpen) : open}
+        aria-haspopup={uiMode === 'sketch' && !open ? 'listbox' : undefined}
+        aria-controls={open ? listId : undefined}
+        aria-label={open ? text.collapsePages : uiMode === 'sketch' ? (current?.name || text.pages) : text.expandPages}
+        onClick={() => {
+          if (uiMode === 'sketch' && !open) { setCompactOpen(value => !value); return }
+          setCompactOpen(false)
+          setCollapsed(value => ({ ...value, [uiMode]: open }))
+        }}
+        onKeyDown={event => {
+          if (uiMode !== 'sketch' || open) return
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault(); event.stopPropagation()
+          setCompactOpen(true)
+        }}>
         {uiMode === 'figma' && (open ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}
+        {uiMode === 'sketch' && (open || compactOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}
         <span title={open ? text.pages : current?.name || text.pages}>{open ? text.pages : current?.name || text.pages}</span>
       </button>
-      <button type="button" ref={filterToggle} title={text.searchPages} aria-label={text.searchPages}
+      <button type="button" ref={filterToggle} className="pages-search-toggle" hidden={uiMode === 'sketch'} title={text.searchPages} aria-label={text.searchPages}
         aria-expanded={open && filterOpen} onClick={() => {
           if (open && filterOpen) { setFilterOpen(false); setSearch('') }
           else { setCollapsed(value => ({ ...value, [uiMode]: false })); setFilterOpen(true) }
         }}><Search size={16} /></button>
-      <button type="button" data-testid="add-page-divider" disabled={devLock || busy} title={locale === 'en' ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={locale === 'en' ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage({ divider: true }) } }}>―</button>
+      <button type="button" className="pages-divider-add" data-testid="add-page-divider" hidden={uiMode === 'sketch'} disabled={devLock || busy} title={locale === 'en' ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={locale === 'en' ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage({ divider: true }) } }}>―</button>
       {uiMode === 'sketch' && <button type="button" className="sketch-pages-toggle" data-testid="sketch-pages-toggle"
         title={open ? text.collapsePages : text.expandPages}
         aria-label={locale === 'en' ? (open ? 'Collapse page list' : 'Expand page list') : (open ? '折叠页面列表' : '展开页面列表')}
         aria-expanded={open} aria-controls={listId}
-        onClick={() => setCollapsed(value => ({ ...value, sketch: open }))}>
+        onClick={() => { setCompactOpen(false); setCollapsed(value => ({ ...value, sketch: open })) }}>
         {open ? <ChevronsDownUp size={16} /> : <ChevronsUpDown size={16} />}
       </button>}
       <button type="button" disabled={devLock || busy} title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}>{uiMode === 'sketch' ? <CirclePlus size={16}/> : <Plus size={16} />}</button>
     </div>
+    {uiMode === 'sketch' && !open && compactOpen && <div ref={compactMenu} className="sketch-pages-compact-menu" role="listbox"
+      aria-label={text.pageList}
+      onKeyDown={event => {
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
+        const options = [...(compactMenu.current?.querySelectorAll<HTMLElement>('[role="option"]:not(:disabled)') ?? [])]
+        if (!options.length) return
+        event.preventDefault(); event.stopPropagation()
+        const at = options.indexOf(document.activeElement as HTMLElement)
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+          : (at + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length
+        options[next]?.focus({ preventScroll: true })
+      }}>
+      {visiblePages.map(page => pageDivider(page)
+        ? <div key={page.id} className="sketch-pages-compact-divider" role="separator" aria-hidden="true" />
+        : <button type="button" key={page.id} role="option" aria-selected={activePage === page.id}
+            className={activePage === page.id ? 'selected' : undefined} data-page-option={page.id}
+            data-page-id={page.id} onClick={() => { setCompactOpen(false); switchToPage(page.id) }}
+            onKeyDown={event => {
+              if (event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault(); event.stopPropagation()
+              setCompactOpen(false); switchToPage(page.id)
+            }}>
+            <span>{page.name}</span>
+          </button>)}
+    </div>}
     <div id={listId} className="page-list-body" hidden={!open} style={{ height: effectivePaneHeight }}>
     {filterOpen && <label className="layer-search page-search"><Search size={14} /><input ref={filterInput}
       aria-label={text.searchPages} placeholder={text.searchPagesPlaceholder} value={search}

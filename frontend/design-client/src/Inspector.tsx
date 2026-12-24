@@ -40,7 +40,7 @@ import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { sketchPageColor, setSketchPageColor } from './sketch-page-color'
 import { SketchStartPoints } from './SketchStartPoints'
-import { SolidFillColorInput } from './ColorPickerPopover'
+import { FloatingColorPanelHost, SolidFillColorInput } from './ColorPickerPopover'
 import { PaintEditor, PAINT_BLENDS as blends, PencilCapSection } from './PaintEditor'
 import { colorSpaceName, defaultColorSettings } from './color'
 import { documentFitsUnmanagedSrgb, rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
@@ -163,7 +163,7 @@ const unmanagedColorProfileOrigin = new WeakMap<Editor, UnmanagedColorProfileOri
 
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
-export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenDocumentFonts, onPreviewSketchStart, onOpenPageVariables, onOpenPageStyles, onOpenPageExport, onEditSpecification, onRelaunchPlugin }: {
+type InspectorProps = {
   editor: Editor
   blurEffectIndex?: number
   blurStopIndex?: number
@@ -179,7 +179,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   onOpenPageExport?: () => void
   onEditSpecification?: (id: string) => void
   onRelaunchPlugin?: (request: { pluginId: string; command: string }) => void
-}) {
+}
+const InspectorContent = memo(function InspectorContent({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenDocumentFonts, onPreviewSketchStart, onOpenPageVariables, onOpenPageStyles, onOpenPageExport, onEditSpecification, onRelaunchPlugin }: InspectorProps) {
   const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
   const sketchStyles = uiMode === 'sketch'
   const spatialAllowed = allowSpatial && uiMode === 'figma'
@@ -2696,4 +2697,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     {presetFrameId === n.id && presetGate === 'ready' && <FramePresetPanel editor={editor} intent="apply" onClose={() => setPresetFrameId(null)} />}
     </>
   )
+})
+
+export const Inspector = memo(function Inspector(props: InspectorProps) {
+  return <FloatingColorPanelHost editor={props.editor}><InspectorContent {...props} /></FloatingColorPanelHost>
 })

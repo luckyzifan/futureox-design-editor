@@ -30,7 +30,7 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
 }) {
   const { tr, locale } = usePropertyText()
   const resetDraft = useRef<(() => void) | null>(null)
-  const scrub = useRef<{ pointer: number; x: number; accumulated: number } | null>(null)
+  const scrub = useRef<{ pointer: number; x: number; accumulated: number; emitted: number; originBase: number } | null>(null)
   if (value !== undefined) return <NumberField resolveInput={resolveExpression && onExpression ? (text, original) => {
     const result = resolveExpression(text, original, 0)
     if (result === undefined) return
@@ -66,13 +66,14 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
     const rounded = Math.round(owner.accumulated * 10000) / 10000
     if (!rounded) return
     if (onExpression) {
-      onExpression(`${rounded > 0 ? '+' : '-'}=${Math.abs(rounded)}`)
+      const relative = Math.round((rounded - owner.emitted) * 10000) / 10000
+      if (!relative) return
+      owner.emitted = rounded
+      onExpression(`${relative > 0 ? '+' : '-'}=${Math.abs(relative)}`)
       resetDraft.current?.()
       return
     }
-    const basesList = bases && bases.length ? bases : [0]
-    const base = basesList.reduce((sum, value) => sum + value, 0) / basesList.length
-    const next = Math.max(min, Math.min(max, base + rounded))
+    const next = Math.max(min, Math.min(max, owner.originBase + rounded))
     onChange(next)
     resetDraft.current?.()
   }
@@ -80,7 +81,9 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
     onPointerDown: (event: React.PointerEvent<HTMLSpanElement>) => {
       if (event.button !== 0 || event.isPrimary === false) return
       event.preventDefault(); event.stopPropagation()
-      scrub.current = { pointer: event.pointerId, x: event.clientX, accumulated: 0 }
+      const basesList = bases && bases.length ? bases : [0]
+      const originBase = basesList.reduce((sum, item) => sum + item, 0) / basesList.length
+      scrub.current = { pointer: event.pointerId, x: event.clientX, accumulated: 0, emitted: 0, originBase }
       event.currentTarget.setPointerCapture?.(event.pointerId)
     },
     onPointerMove: (event: React.PointerEvent<HTMLSpanElement>) => {

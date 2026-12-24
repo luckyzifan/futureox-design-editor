@@ -1585,6 +1585,13 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   return (
     <aside ref={panel} className="layers-panel" data-window-inactive={uiMode === 'sketch' && !windowFocused || undefined}
       data-option-active={uiMode === 'sketch' && optionActive ? 'true' : undefined}
+      onPointerMove={event => {
+        if (uiMode !== 'sketch') return
+        const active = event.altKey && !event.nativeEvent.getModifierState?.('AltGraph')
+        if (active === optionActiveRef.current) return
+        optionActiveRef.current = active
+        optionStore.set(active)
+      }}
       aria-label={tab === 'assets' ? text.componentAssetsLabel : text.pagesAndLayersLabel}>
       {documents}
       {showPages && showDocumentTitle && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}

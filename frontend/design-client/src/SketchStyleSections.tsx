@@ -160,8 +160,17 @@ export function SketchStyleSections({
         role="switch"
         className="sketch-style-check"
         aria-label={label}
-        title={label}
+        title={`${label} · ${tr('按住 Option 点击可快速删除')}`}
         checked={fx.visible}
+        onClick={event => {
+          if (!event.altKey) return
+          event.preventDefault()
+          onEditBlur?.(null)
+          update(target => {
+            const idx = target.effects.findIndex(item => item.id === fx.id)
+            if (idx >= 0) removeEffectRow(target, idx)
+          }, `删除${labelPrefix}`)
+        }}
         onChange={event => {
           const visible = event.currentTarget.checked
           if (!visible) onEditBlur?.(null)
@@ -440,7 +449,16 @@ export function SketchStyleSections({
                     role="switch"
                     className="sketch-style-check"
                     aria-label={`${tr('启用')} ${en ? 'Tint' : '色调'} ${i + 1}`}
+                    title={`${tr('启用')} ${en ? 'Tint' : '色调'} ${i + 1} · ${tr('按住 Option 点击可快速删除')}`}
                     checked={tint.visible}
+                    onClick={event => {
+                      if (!event.altKey) return
+                      event.preventDefault()
+                      update(target => {
+                        const idx = target.fills.findIndex(entry => entry.id === tint.id)
+                        if (idx >= 0) removePaintRow(target, 'fills', idx)
+                      }, '删除色调')
+                    }}
                     onChange={event => {
                       const visible = event.currentTarget.checked
                       update(target => {
@@ -570,7 +588,7 @@ export function SketchStyleSections({
         )}
       </section>
 
-      <SketchFadeSection editor={editor} key={n.id} doc={doc} node={n} update={update} />
+      <SketchFadeSection editor={editor} doc={doc} node={n} update={update} />
 
       <section data-property-section="blur" aria-label={en ? 'Blur' : '模糊'}>
         <CollapsibleHeader

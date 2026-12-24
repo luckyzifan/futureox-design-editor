@@ -3521,7 +3521,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (showHome && target.closest('.local-home,.settings-backdrop')) return
         const penCanvas = editor.state.tool === 'pen' && target.closest('[data-testid="canvas"]') && !target.closest('button,input,select,textarea')
         const richTextInspector = !!globalThis.document?.querySelector('.rich-text-editor') && isTextEditorKeepAliveTarget(target)
-        if (!(e.button === 0 && (panelRecoveryEntry(target) || canRefocusPendingPanelInput(target))) && !penCanvas && target !== document.activeElement && !pendingEditOwnsTarget(editor, target) && !target.closest('.rich-text-editor') && !richTextInspector && !commitPendingEditsAtPointer(editor, target, document.activeElement)) {
+        if (!(e.button === 0 && (panelRecoveryEntry(target) || canRefocusPendingPanelInput(target))) && !penCanvas && target !== document.activeElement && !pendingEditOwnsTarget(editor, target) && !target.closest('.rich-text-editor') && !richTextInspector && !commitPendingEditsAtPointer(editor, target, document.activeElement, uiMode === 'sketch' && target.closest('[data-testid="canvas"], .layers-panel, .layers-pages') ? { deferNavigation: true } : undefined)) {
           e.preventDefault(); e.stopPropagation(); return
         }
         if (!ready || switching || (transitionBlocksInput && !target.closest('[data-desktop-dialog],[data-workspace-tabs],[data-locale-switch]') && !openingNavigation(target,true))) {
@@ -4121,7 +4121,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           actions={uiMode === 'figma' && figmaInspectorDocked ? <><span className="avatar figma-local-avatar" aria-hidden="true">{translateProfessional('我', locale)}</span>{previewPrototype}{presentationChoices}{workspaceExport}</> : undefined}
           documentView={uiMode === 'sketch' && sketchDocumentInspector}
           prototype={uiMode === 'sketch' && activeProperties === 'prototype' && !sketchDocumentInspector && !showHome && !sourceBrowsing && !uiMinimized
-            ? <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
+            ? <SketchPrototypePopup editor={editor} armed={sketchHotspotArmed} english={english}
                 preview={sketchStart ? () => requestSketchPreview() : undefined}
                 playStart={requestSketchPreview}
                 close={() => switchSketchProperties('design')} />
