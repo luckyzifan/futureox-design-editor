@@ -3,6 +3,7 @@ import { expect, test } from 'vitest'
 import { compileSchema, decodeBinarySchema } from 'kiwi-schema'
 import { deflateSync, inflateSync, zipSync } from 'fflate'
 import { figArchive, importFig } from './import-fig'
+import { MAX_FIG_IMAGE_DIM } from './import-fig-image'
 import { validateDocument } from './model'
 
 const BROKEN_IMAGES = new Uint8Array(readFileSync(new URL(
@@ -107,10 +108,22 @@ test('#3783 placeholder recovery degrades high-precision and oversized images pe
   validateDocument(highPrecision.document)
   expect(Object.values(highPrecision.document.nodes).find(node => node.name === 'Photo')!.fills).toMatchObject([{ kind: 'solid', color: '#e5e7eb' }])
   expect(highPrecision.warnings.some(warning => warning.includes('占位填充') && /16-bit|High-precision|color-managed/.test(warning))).toBe(true)
+  // The dimension ceiling scales with the trusted startup memory budget the
+  // process pinned (8192px floor, up to 32768px), so the exact boundary of
+  // the captured ceiling is asserted instead of one stale tier's constant:
+  // an image exactly at the ceiling still imports as a fill, and one pixel
+  // past it degrades to the placeholder naming the limit on every host.
+  const maxDimension = MAX_FIG_IMAGE_DIM
+  const atLimit = PNG_1X1.slice()
+  new DataView(atLimit.buffer).setUint32(16, maxDimension)
+  const legal = importFig(figWithImage(atLimit))
+  validateDocument(legal.document)
+  expect(Object.values(legal.document.nodes).find(node => node.name === 'Photo')!.fills).toMatchObject([{ kind: 'image' }])
+  expect(legal.warnings.some(warning => warning.includes('占位填充'))).toBe(false)
   const wide = PNG_1X1.slice()
-  new DataView(wide.buffer).setUint32(16, 8193)
+  new DataView(wide.buffer).setUint32(16, maxDimension + 1)
   const oversized = importFig(figWithImage(wide))
   validateDocument(oversized.document)
   expect(Object.values(oversized.document.nodes).find(node => node.name === 'Photo')!.fills).toMatchObject([{ kind: 'solid', color: '#e5e7eb' }])
-  expect(oversized.warnings.some(warning => warning.includes('占位填充') && warning.includes('8192'))).toBe(true)
+  expect(oversized.warnings.some(warning => warning.includes('占位填充') && warning.includes(String(maxDimension)))).toBe(true)
 })

@@ -613,11 +613,25 @@ mod pdf_import {
 
     #[test]
     fn node_budget_is_enforced() {
-        let mut content = String::new();
-        for _ in 0..40_001 {
-            content.push_str("0 0 1 1 re f ");
-        }
-        let bytes = single_page(&content, "", false);
+        // The admission ceiling scales with the trusted host memory budget, so
+        // the boundary of the budget this process pinned is asserted instead
+        // of one stale tier's constant. Each painted rectangle allocates one
+        // node id and each page frame allocates one more, so a one-page
+        // document with `limit - 1` rectangles consumes exactly the allowance
+        // and imports, while one rectangle more fails closed on every host.
+        let limit = u64::try_from(futureox_design_kernel::capacity::pdf_import_node_limit())
+            .unwrap();
+        let content = |rectangles: u64| {
+            let mut content = String::new();
+            for _ in 0..rectangles {
+                content.push_str("0 0 1 1 re f ");
+            }
+            content
+        };
+        let exact = import_pdf(&single_page(&content(limit - 1), "", false))
+            .expect("exactly the pdf node allowance imports");
+        assert_eq!(exact.nodes.len() as u64, limit);
+        let bytes = single_page(&content(limit), "", false);
         let error = import_pdf(&bytes).unwrap_err();
         assert!(error.contains("node budget"), "{error}");
     }

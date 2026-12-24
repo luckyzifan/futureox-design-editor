@@ -3,7 +3,9 @@ import { resourceLimits } from './resource-budget'
 
 const figImageLimits = resourceLimits()
 export const MAX_FIG_IMAGE_URI_BYTES = figImageLimits.maxFigImageBytes
-const MAX_FIG_IMAGE_DIM = figImageLimits.maxFigImageDimension
+/** The dimension ceiling this process pinned, exported for boundary fixtures
+ * that must assert the exact admit/reject edge of the trusted startup budget. */
+export const MAX_FIG_IMAGE_DIM = figImageLimits.maxFigImageDimension
 const MAX_FIG_IMAGE_PIXELS = figImageLimits.maxFigImagePixels
 
 // Import marks the solid placeholder that replaces a missing or undecodable
