@@ -275,6 +275,24 @@ test('#4862 detach-tab-window saves, opens a peer window, and closes the source 
   expect(editor!.state.doc.id).toBe(nextId)
 })
 
+test('#6156 detach and merge window commands do nothing while a modal owns keyboard focus', async () => {
+  const { live } = installDesktopBridge()
+  await act(async () => { root.render(<App />) })
+  await flushUi()
+  await act(async () => { mount.querySelector<HTMLButtonElement>('[data-testid="home-new-design"]')!.click() })
+  await flushUi()
+  const dialog = document.createElement('div')
+  dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true')
+  const input = document.createElement('input')
+  dialog.append(input); document.body.append(dialog); input.focus()
+  await act(async () => dispatchCommand!('detach-tab-window'))
+  await flushUi()
+  expect(live.openWindow).not.toHaveBeenCalled()
+  await act(async () => dispatchCommand!('merge-all-windows'))
+  await flushUi()
+  expect(live.mergeAllWindows).not.toHaveBeenCalled()
+})
+
 test('#4862 merge-all-windows adds peer tabs and peer merge requests prepare saved tabs', async () => {
   const alpha = blank('Alpha')
   const rect = node('rectangle', 10, 10, 80, 40)

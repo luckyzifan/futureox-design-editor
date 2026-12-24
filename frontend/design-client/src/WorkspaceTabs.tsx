@@ -103,18 +103,23 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
         const stack = closedTabsBySession.get(session)
         if (!stack?.length) return false
         const last = stack[stack.length - 1]
-        let success = false
-        try { success = await session.requestWorkspaceTab(last.id) } catch { success = false }
+        let success = false, failed = false
+        try { success = await session.requestWorkspaceTab(last.id) } catch { failed = true }
         if (success) {
           closedTabsBySession.set(session, stack.slice(0, -1))
           setClosedVersion(v => v + 1)
           onActivateDocument?.()
           return true
         }
-        // A queued switch during another file operation is not a stale entry.
-        if (session.status?.busy) return false
-        closedTabsBySession.set(session, stack.slice(0, -1))
-        setClosedVersion(v => v + 1)
+        // Busy/cancelled/validation failures and queued BUSY retries keep the
+        // closed entry intact so a retry or later attempt can reopen it.
+        if (session.status?.busy || session.hasPendingWorkspaceTab?.(last.id)) return false
+        if (!failed && session.consumeUnavailableWorkspaceTab?.(last.id)) {
+          closedTabsBySession.set(session, stack.slice(0, -1))
+          setClosedVersion(v => v + 1)
+          continue
+        }
+        return false
       }
     })
     return !!opened

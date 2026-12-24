@@ -35,7 +35,8 @@ import { ensureKernelLayoutEngine, kernelLayoutReady } from './kernel/picking'
 import { BufferedAutosave } from './buffered-autosave'
 import { currentAutosaveIdleMs } from './saving-preferences'
 import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from './workspace-pager'
-import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
+import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WindowSourceBinding, WindowSourceReference, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
+import { MAX_WINDOW_MERGE_DOCUMENTS, normalizeWindowSourceBinding, type WorkspaceMergeDocument } from './window-transfer'
 const localizedSessionText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'history' | 'close' | 'tab'
@@ -164,55 +165,45 @@ export class DesktopSession {
   subscribeTabs = (listener: () => void) => { this.tabListeners.add(listener); return () => { this.tabListeners.delete(listener) } }
   tabsSnapshot = () => this.tabsValue
   /** Switches tabs immediately, or queues one switch when a file operation still owns the editor. */
-  requestWorkspaceTab(id: string) {
-    if (this.disposed || this.closeSnapshot !== undefined) return Promise.resolve(false)
-    const request = this.beginTabRequest(id)
-    if (id === this.currentDocument.id) return Promise.resolve(true)
-    if (this.active) { this.pendingTab = request; return Promise.resolve(false) }
-    return this.openWorkspaceRequest(request)
-  }
-  /** Add a document from Home as an inactive tab without adopting it into the
-   * canvas, or reuse the tab the document already owns. The caller supplies a
-   * listing entry; the host still owns whether the document can open later. */
-  addWorkspaceTab(id: string, name: string) {
-    if (this.disposed || this.closeSnapshot !== undefined || this.active) return false
-    if (id === this.currentDocument.id || this.tabsValue.some(tab => tab.id === id)) return true
-    if (!this.bridge.workspace) return false
-    const label = name.trim()
-    if (!label) return false
-    this.tabsValue = [...this.tabsValue, { id, name: label.slice(0, 200), persisted: true }]
-    this.tabListeners.forEach(listener => listener())
-    return true
-  }
-  /** Flush every open tab for a host-mediated window merge; fail closed if any tab cannot be saved. */
-  async prepareWorkspaceMerge(): Promise<Array<{ id: string; name: string }> | false> {
-    if (this.disposed || this.closeSnapshot !== undefined || this.active || !this.bridge.workspace || this.editor.interactionActive || this.editor.state.busy || !commitPendingEdits(this.editor)) return false
-    for (const tab of this.tabsValue) {
-      if (tab.id === this.currentDocument.id || !this.tabNeedsConfirmation(tab.id)) continue
-      if (this.active || this.disposed || !(await this.run('save', () => this.saveInactiveWorkspaceTab(tab.id)))) return false
+  requestWorkspaceTab(id: string) { if (this.disposed || this.closeSnapshot !== undefined || this.workspaceMergeHold) return Promise.resolve(false); const request = this.beginTabRequest(id); if (id === this.currentDocument.id) return Promise.resolve(true); if (this.active) { this.pendingTab = request; return Promise.resolve(false) } return this.openWorkspaceRequest(request) }
+  /** Add a document from Home as an inactive tab without adopting it into the canvas. */
+  addWorkspaceTab(id: string, name: string) { return this.addWorkspaceTabs([{ id, name }]) }
+  addWorkspaceTabs(documents: Array<{ id: string; name: string; source?: WindowSourceBinding }>) {
+    if (this.disposed || this.closeSnapshot !== undefined || this.workspaceMergeHold || !this.bridge.workspace) return false
+    const incoming: Array<{ id: string; name: string; source?: WindowSourceBinding }> = []
+    for (const document of documents) {
+      if (!document || typeof document.id !== 'string' || !document.id || document.id === this.currentDocument.id || this.tabsValue.some(tab => tab.id === document.id) || incoming.some(item => item.id === document.id)) continue
+      const label = typeof document.name === 'string' ? document.name.trim() : ''; if (!label) return false
+      let source: WindowSourceBinding | undefined; if (document.source !== undefined) { source = normalizeWindowSourceBinding(document.source); if (!source) return false }
+      incoming.push({ id: document.id, name: label.slice(0, 200), ...(source ? { source } : {}) })
     }
+    if (!incoming.length) return true
+    this.tabsValue = [...this.tabsValue, ...incoming.map(({ id, name }) => ({ id, name, persisted: true }))]
+    for (const document of incoming) if (document.source) this.installTransferredSourceBinding(document.id, document.source)
+    this.tabListeners.forEach(listener => listener()); return true
+  }
+  workspaceSourceForTransfer(id = this.currentDocument.id): WindowSourceReference | undefined { const binding = this.sourceBindings.get(id); return binding ? { handle: binding.handle, dirty: this.sourceDirtyDocuments.has(id), externalChanged: this.externalChangedDocuments.has(id) } : undefined }
+  flushActiveWorkspaceForTransfer() { return this.run('save', () => this.flushWorkspace()) }
+  /** Flush working copies for a window merge without writing any bound disk source. */
+  async prepareWorkspaceMerge(): Promise<WorkspaceMergeDocument[] | false> {
+    if (this.disposed || this.closeSnapshot !== undefined || this.active || this.workspaceMergeHold || !this.bridge.workspace || this.editor.interactionActive || this.editor.state.busy || !commitPendingEdits(this.editor)) return false
     const activeId = this.currentDocument.id, pristineBlank = this.isPristineBlank && !this.workspaceHeads.has(activeId)
-    if (!pristineBlank && (!this.workspaceHeads.has(activeId) || this.dirty || this.sourceDirty)) {
-      if (this.active || this.disposed || !(await this.save()) || this.dirty || this.sourceDirty) return false
-    }
-    if (this.editor.interactionActive || hasPendingEdits(this.editor)) return false
-    this.publish()
-    const documents: Array<{ id: string; name: string }> = []
-    for (const tab of this.tabsValue) {
-      if (tab.id === activeId && pristineBlank) continue
-      if (!tab.persisted) return false
-      documents.push({ id: tab.id, name: tab.name.slice(0, 200) })
-    }
-    return documents
+    if (!pristineBlank && (!this.workspaceHeads.has(activeId) || this.dirty) && (this.active || this.disposed || !(await this.run('save', () => this.flushWorkspace())) || this.dirty || this.editor.interactionActive || hasPendingEdits(this.editor))) return false
+    const documents: WorkspaceMergeDocument[] = []
+    for (const tab of this.tabsValue) { if (tab.id === activeId && pristineBlank) continue; if (!tab.persisted) return false; const source = this.workspaceSourceForTransfer(tab.id); documents.push({ id: tab.id, name: tab.name.slice(0, 200), ...(source ? { source } : {}) }) }
+    if (documents.length > MAX_WINDOW_MERGE_DOCUMENTS) return false
+    this.workspaceMergeHold = { documents: documents.map(doc => ({ ...doc, ...(doc.source ? { source: { ...doc.source } } : {}) })) }
+    this.editor.setMutationRestriction?.('窗口合并准备中，暂不可编辑', 'workspace-merge'); return documents
   }
+  releaseWorkspaceMerge() { if (!this.workspaceMergeHold) return; this.workspaceMergeHold = undefined; this.editor.setMutationRestriction?.(undefined, 'workspace-merge'); this.publish() }
+  finalizeWorkspaceMerge() { if (!this.workspaceMergeHold) return false; const held = this.workspaceMergeHold.documents, ok = !this.disposed && this.closeSnapshot === undefined && !this.editor.interactionActive && !this.editor.state.busy && !hasPendingEdits(this.editor) && !this.dirty && held.every(doc => { const tab = this.tabsValue.find(item => item.id === doc.id); return !!tab && tab.name === doc.name && tab.persisted }); if (!ok) this.releaseWorkspaceMerge(); return ok }
   // A tab that leaves the workspace reopens at the default fit unless the user
   // asked to remember each document's view. Switching between open tabs is unaffected.
-  private forgetTabView(id: string) {
-    if (!interfacePreference.getSnapshot().rememberViewport) this.editor.forgetWorkspaceTabView?.(id)
-  }
-  async closeWorkspaceTab(id: string) {
+  private forgetTabView(id: string) { if (!interfacePreference.getSnapshot().rememberViewport) this.editor.forgetWorkspaceTabView?.(id) }
+  async closeWorkspaceTab(id: string, options?: { transferred?: boolean }) {
+    if (this.workspaceMergeHold) return false
     let discardDraft = false
-    if (id !== this.currentDocument.id && this.tabNeedsConfirmation(id)) {
+    if (!options?.transferred && id !== this.currentDocument.id && this.tabNeedsConfirmation(id)) {
       if (this.active || this.closeSnapshot !== undefined) return false
       const targetTab = this.tabsValue.find(t => t.id === id)
       const decision = await this.promptLeave('tab', targetTab?.name)
@@ -220,7 +211,7 @@ export class DesktopSession {
       if (decision === 'save') {
         const saved = await this.run('save', () => this.saveInactiveWorkspaceTab(id))
         if (!saved) return false
-      } else if (this.localDrafts.has(id)) {
+      } else if (this.localDrafts.has(id) || this.sourceBindings.has(id)) {
         const discarded = await this.run('close', () => this.discardLocalDraft(id))
         if (!discarded) return false
       }
@@ -232,7 +223,7 @@ export class DesktopSession {
     if (id === this.currentDocument.id) {
       // Closing the visible tab may drop edits that exist only on the canvas
       // (not yet in the source file) or a draft that was never explicitly saved.
-      if (this.leaveNeedsConfirmation('tab')) {
+      if (!options?.transferred && this.leaveNeedsConfirmation('tab')) {
         if (this.active || this.closeSnapshot !== undefined) return false
         const confirmedSnapshot = this.generation
         const decision = await this.promptLeave('tab', this.currentDocument.name)
@@ -245,12 +236,13 @@ export class DesktopSession {
           if (!(await this.save()) || this.dirty || this.sourceDirty) return false
           this.localDrafts.delete(id)
         } else {
-          discardDraft = this.localDrafts.has(id)
+          discardDraft = this.localDrafts.has(id) || this.sourceBindings.has(id)
           // Suppress the navigation flush and a second prompt: the user already
           // chose not to keep this canvas.
           this.closeDiscardId = id
         }
       }
+      if (options?.transferred) this.closeDiscardId = id
       const next = this.tabsValue.find(t => t.id !== id && t.persisted)
       let navigated = false
       try {
@@ -312,19 +304,13 @@ export class DesktopSession {
       this.discardedDrafts.delete(oldest)
     }
   }
-  private closeDiscardId?: string
+  private closeDiscardId?: string; private workspaceMergeHold?: { documents: WorkspaceMergeDocument[] }; private unavailableTabId?: string
+  canOpenWindow = true
   private leaveTargetName?: string; private leaveTargetRevision?: number
   get pendingLeaveDocumentName() { return this.leaveTargetName }
   get pendingLeaveTargetRevision() { return this.leaveTargetRevision }
   get pendingLeaveRevision() { return this.leaveTargetRevision }
-  private async promptLeave(reason: LeaveReason, targetName?: string, targetRevision?: number): Promise<LeaveDecision> {
-    this.leaveTargetName = targetName; this.leaveTargetRevision = targetRevision
-    try {
-      return await this.confirmLeave(reason)
-    } finally {
-      this.leaveTargetName = undefined; this.leaveTargetRevision = undefined
-    }
-  }
+  private async promptLeave(reason: LeaveReason, targetName?: string, targetRevision?: number): Promise<LeaveDecision> { this.leaveTargetName = targetName; this.leaveTargetRevision = targetRevision; try { return await this.confirmLeave(reason) } finally { this.leaveTargetName = undefined; this.leaveTargetRevision = undefined } }
   private forgetHandle(handle?: string) {
     if (handle) void this.bridge.releaseDocument?.({ handle, forget: true }).catch(() => undefined)
   }
@@ -349,6 +335,9 @@ export class DesktopSession {
     this.sourceDirtyDocuments.delete(id); this.externalChangedDocuments.delete(id); this.editedDocuments.delete(id)
     this.sourceSavedText.set(id, savedText)
   }
+  private installTransferredSourceBinding(id: string, source: WindowSourceBinding) { const binding = normalizeWindowSourceBinding(source); if (!binding) return false; this.sourceBindings.set(id, { handle: binding.handle, displayName: binding.displayName, ...(binding.sourceKey ? { sourceKey: binding.sourceKey } : {}) }); this.applyReadonly(id, sourceReadonlyMessage(binding.readonly, binding.externalLock)); if (binding.dirty) this.sourceDirtyDocuments.add(id); else this.sourceDirtyDocuments.delete(id); if (binding.externalChanged) this.externalChangedDocuments.add(id); else this.externalChangedDocuments.delete(id); if (id === this.currentDocument.id) this.externalChange = !!binding.externalChanged; return true }
+  hasPendingWorkspaceTab(id: string) { return this.pendingTab?.id === id }
+  consumeUnavailableWorkspaceTab(id: string) { if (this.unavailableTabId !== id) return false; this.unavailableTabId = undefined; return true }
   private async focusSourceTab(id: string) {
     const store = this.bridge.workspace
     if (id === this.currentDocument.id) return true
@@ -359,9 +348,7 @@ export class DesktopSession {
     this.assertWorkspace(document, result, id)
     return this.adoptWorkspace(document, result, false, false)
   }
-  isWorkspacePersisted(id = this.currentDocument.id) {
-    return this.workspaceHeads.has(id)
-  }
+  isWorkspacePersisted(id = this.currentDocument.id) { return this.workspaceHeads.has(id) }
   async ensureCurrentWorkspacePersisted(): Promise<boolean> {
     if (this.workspaceHeads.has(this.currentDocument.id)) return true
     if (!this.bridge.workspace || this.portableFile || this.active || this.disposed) return false
@@ -377,9 +364,14 @@ export class DesktopSession {
     if (binding) {
       const source = this.bridge.source
       if (!source?.save) return false
-      const saved = await source.save({ handle: binding.handle, documentJson: nativeDesignJson(head.documentJson) })
+      const readonlyMessage = this.sourceReadonly.get(id); if (readonlyMessage) { this.editor.notify(readonlyMessage, { key: 'saveBlockedReadonlyFile' }); return false }
+      if (this.externalChangedDocuments.has(id)) { this.editor.notify('磁盘文件已变更。请重新加载，或另存为副本。', { key: 'diskFileChanged' }); return false }
+      const documentJson = nativeDesignJson(head.documentJson)
+      const saved = await source.save({ handle: binding.handle, documentJson })
       if (saved.status === 'cancelled') return false
       if (saved.status !== 'ok') return this.failed(saved)
+      this.sourceSavedText.set(id, { json: documentJson })
+      if (saved.displayName) binding.displayName = saved.displayName
       this.sourceDirtyDocuments.delete(id)
       this.externalChangedDocuments.delete(id)
       this.editedDocuments.delete(id)
@@ -612,6 +604,7 @@ export class DesktopSession {
       if (this.tabRequest !== request || !this.authorized(approved)) return false
       if (result.status !== 'ok') {
         if (result.status === 'cancelled') return false
+        if (result.code === 'WORKSPACE_NOT_FOUND') this.unavailableTabId = request.id
         return this.workspaceReadBusy(result) ? finishAdoption(await this.openCachedWorkspace(request, approved)) : this.failed(result)
       }
       // A newer revision can arrive through another window even for an open tab.
@@ -1508,10 +1501,12 @@ export class DesktopSession {
       if (this.bridge.live) {
         const initial = await this.bridge.live.initial()
         if (initial.status !== 'ok') return initial.status === 'cancelled' ? true : this.failed(initial)
+        this.canOpenWindow = initial.canOpenWindow !== false
         if (initial.documentId && this.bridge.workspace) {
           const opened = await this.bridge.workspace.open({ id: initial.documentId })
           if (opened.status !== 'ok') return opened.status === 'cancelled' ? false : this.failed(opened)
           const document = await this.parse(opened.documentJson)
+          if (initial.source && initial.documentId === document.id && !this.installTransferredSourceBinding(document.id, initial.source)) return false
           if (this.generation === 0 && !this.disposed) {
             const adopted = this.adoptWorkspace(document, opened)
             if (adopted) openedInitialDocument = true
@@ -2036,7 +2031,7 @@ export class DesktopSession {
   }
 
   dispose() {
-    this.disposed = true
+    this.disposed = true; this.workspaceMergeHold = undefined
     this.resetResidentCodec()
     this.wakePostAdoptDeferral?.()
     this.workspaceCopyPending = undefined
@@ -2134,7 +2129,7 @@ export class DesktopSession {
 
   private run<T = boolean>(operation: DesktopStatus['operation'], action: () => Promise<T>, managedOpening = false): Promise<T | false> {
     const trace = beginEditorAction(this.editor, operation === 'save' ? CanvasAction.save : operation === 'new' ? CanvasAction.newDocument : CanvasAction.import, ActionSource.lifecycle, 300 + ['save','new','open','recover','close'].indexOf(operation))
-    if (this.active || this.disposed || this.closeSnapshot !== undefined) {
+    if (this.active || this.disposed || this.closeSnapshot !== undefined || this.workspaceMergeHold) {
       trace.result(ActionOutcome.blocked, ActionReason.busy)
       trace.finish()
       if (this.active && !this.disposed && operation === 'open') {

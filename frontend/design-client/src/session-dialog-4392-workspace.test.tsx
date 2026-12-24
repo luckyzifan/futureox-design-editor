@@ -38,17 +38,21 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-function fakeSession(initialTabs: WorkspaceTab[], options: { closeResults?: boolean[]; activeId?: string; discarded?: string[]; rejectOpens?: string[] } = {}) {
+function fakeSession(initialTabs: WorkspaceTab[], options: { closeResults?: boolean[]; activeId?: string; discarded?: string[]; rejectOpens?: string[]; unavailable?: string[]; busy?: boolean } = {}) {
   let tabs = [...initialTabs]
   const listeners = new Set<() => void>()
   const calls: string[] = []
   const closeResults = [...(options.closeResults ?? [])]
   const discarded = new Set(options.discarded ?? [])
   const rejectOpens = new Set(options.rejectOpens ?? [])
+  const unavailable = new Set(options.unavailable ?? [])
   const notify = () => listeners.forEach(listener => listener())
   const session = {
     subscribeTabs(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     tabsSnapshot: () => tabs,
+    status: { busy: options.busy ?? false },
+    hasPendingWorkspaceTab: vi.fn((id: string) => options.busy === true && rejectOpens.has(id)),
+    consumeUnavailableWorkspaceTab: vi.fn((id: string) => unavailable.delete(id)),
     consumeDiscardedLocalDraft: vi.fn((id: string) => discarded.delete(id)),
     requestWorkspaceTab: vi.fn(async (id: string) => {
       calls.push(`switch:${id}`)
@@ -227,7 +231,7 @@ test('#4451 discarded draft close is not remembered and earlier closed tab still
   expect(fake.getTabs().map(tab => tab.id)).toEqual([alpha, 'beta-id'])
 })
 
-test('#4451 failed stale closed entry is popped so an earlier valid tab reopens', async () => {
+test('#6157 non-busy reopen failure and BUSY retry keep the closed history intact', async () => {
   const alpha = editor!.state.doc.id
   const initial: WorkspaceTab[] = [
     { id: alpha, name: 'Alpha', persisted: true },
@@ -235,6 +239,29 @@ test('#4451 failed stale closed entry is popped so an earlier valid tab reopens'
     { id: 'gamma-id', name: 'Gamma', persisted: true },
   ]
   const fake = fakeSession(initial, { rejectOpens: ['gamma-id'] })
+  await act(async () => { root!.render(<WorkspaceTabs session={fake.session} activeId={alpha} editor={editor} />) })
+  const middle = () => new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })
+  await act(async () => { document.querySelectorAll<HTMLElement>('.workspace-tab')[1].dispatchEvent(middle()) })
+  await act(async () => { await Promise.resolve() })
+  await act(async () => { document.querySelectorAll<HTMLElement>('.workspace-tab')[1].dispatchEvent(middle()) })
+  await act(async () => { await Promise.resolve() })
+  expect(fake.getTabs().map(tab => tab.id)).toEqual([alpha])
+  await act(async () => keydown(window, { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true }))
+  await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve() })
+  expect(fake.calls.filter(call => call.startsWith('switch:'))).toEqual(['switch:gamma-id'])
+  await act(async () => keydown(window, { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true }))
+  await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve() })
+  expect(fake.calls.filter(call => call.startsWith('switch:'))).toEqual(['switch:gamma-id', 'switch:gamma-id'])
+})
+
+test('#4451 failed stale closed entry is popped so an earlier valid tab reopens', async () => {
+  const alpha = editor!.state.doc.id
+  const initial: WorkspaceTab[] = [
+    { id: alpha, name: 'Alpha', persisted: true },
+    { id: 'beta-id', name: 'Beta', persisted: true },
+    { id: 'gamma-id', name: 'Gamma', persisted: true },
+  ]
+  const fake = fakeSession(initial, { rejectOpens: ['gamma-id'], unavailable: ['gamma-id'] })
   await act(async () => { root!.render(<WorkspaceTabs session={fake.session} activeId={alpha} editor={editor} />) })
   const middle = () => new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })
   await act(async () => { document.querySelectorAll<HTMLElement>('.workspace-tab')[1].dispatchEvent(middle()) })

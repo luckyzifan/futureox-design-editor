@@ -135,3 +135,23 @@ export async function appendVideoFile(editor: Editor, file: File, offset: { x: n
   if (result?.status === 'committed') editor.notify('已置入视频')
   return result
 }
+
+/** Place a batch of local videos in the tab/page captured before decoding.
+ * A tab/page switch invalidates the whole batch; later files never land in the
+ * newly active tab. */
+export async function appendVideoFiles(editor: Editor, files: File[], onError?: (error: unknown) => void) {
+  const session = editor.sessionGeneration, documentId = editor.state.doc.id, page = editor.state.page
+  const current = () => editor.sessionGeneration === session && editor.state.doc.id === documentId && editor.state.page === page
+  let index = 0
+  for (const file of files) {
+    if (!current()) { onError?.(new StaleImageImport()); break }
+    try {
+      await appendVideoFile(editor, file, { x: index * 24, y: index * 24 })
+      index++
+    } catch (error) {
+      onError?.(error)
+      if (error instanceof StaleImageImport) break
+    }
+    if (!current()) { onError?.(new StaleImageImport()); break }
+  }
+}

@@ -53,7 +53,7 @@ import { appendDroppedFiles, dropWorldPoint } from './append-drop-files'
 import { libraryHostKind, libraryRailVisible } from './library-chrome'
 import { ownedPropertyPreviewTarget } from './property-preview'
 import { hasCanvasColorPicker } from './canvas-color-picker'
-import { appendImageFiles, appendVideoFile, captureImageImportAnchor, StaleImageImport } from './append-image-files'
+import { appendImageFiles, appendVideoFiles, captureImageImportAnchor, StaleImageImport } from './append-image-files'
 import { LOCAL_VIDEO_ACCEPT } from './local-video-fill'
 import { enqueuePlaceImages, placeImagePickerGeneration, subscribePlaceImage, type PlaceImageItem } from './image-editing'
 import { createTiffRowCascade, imageData, inspectMultiPageTiffFile, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION, rasterMimeFromName } from './image-import'
@@ -154,9 +154,7 @@ import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { useFigExportReview } from './FigExportReview'
 import { fileMenuText } from './file-menu-messages'
-
 import { useSketchExportReview } from './SketchExportReview'
-
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
@@ -190,7 +188,7 @@ import {
   PanelRightOpen,
 } from 'lucide-react'
 import { Editor, type Tool } from './engine'
-import { desktopBridge, type DesktopOpenDialogResult, type DesktopPendingFile, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
+import { desktopBridge, type DesktopOpenDialogResult, type DesktopPendingFile, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand, type WindowSourceReference } from './desktop'
 import { renderExecutionPolicy } from './kernel/client'
 const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(m => ({ default: m.PluginPanel })))
 const WidgetCatalog = lazy(() => import('./plugins/WidgetCatalog').then(m => ({ default: m.WidgetCatalog })))
@@ -349,7 +347,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const fileMenuTrigger = useRef<HTMLButtonElement>(null)
   const desktopCommandRef = useRef<(name: DesktopCommand) => void>(() => {})
   const windowTabsBusy = useRef(false)
-  const mergePrepareBusy = useRef(false)
+  const mergePrepareBusy = useRef(false); const mergeRequestRef = useRef<string | null>(null)
   const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('layers')
   const [sketchComponents, setSketchComponents] = useState(false)
   const [sketchCategory, setSketchCategory] = useState<SketchComponentCategory>('symbols')
@@ -914,22 +912,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       editor.notify(locale === 'en'
         ? 'QuickTime MOV/M4V video fills are not supported; use WebM or MP4'
         : '暂不支持 QuickTime MOV/M4V 视频填充，请使用 WebM 或 MP4')
-    let index = 0
-    for (const file of videos) {
-      try {
-        // Cascade multi-file placements so every video stays visible instead
-        // of stacking all rectangles at one anchor.
-        await appendVideoFile(editor, file, { x: index * 24, y: index * 24 })
-        index++
-      }
-      catch (error) {
-        if (error instanceof StaleImageImport) editor.notify('图片导入期间画布已变化，请重新导入')
-        else {
-          const detail = error instanceof Error ? error.message : '视频导入失败'
-          editor.notify(detail, { key: 'imageImportFailed', error: detail })
-        }
-      }
-    }
+    await appendVideoFiles(editor, videos, error => {
+      if (error instanceof StaleImageImport) editor.notify('图片导入期间画布已变化，请重新导入')
+      else { const detail = error instanceof Error ? error.message : '视频导入失败'; editor.notify(detail, { key: 'imageImportFailed', error: detail }) }
+    })
   }
   const placeVideoInput = useRef<HTMLInputElement>(null)
   const placeImageInput = useRef<HTMLInputElement>(null)
@@ -2233,8 +2219,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [source, desktopSession, editor])
   async function detachActiveTabToNewWindow() {
     const live = desktop?.live
-    if (windowTabsBusy.current) return
-    if (!desktopSession?.supportsWorkspace || !live?.openWindow || showHomeRef.current || source || largeDocument ||
+    if (windowTabsBusy.current || modalOwnsKeyboard(document.activeElement)) return
+    if (!desktopSession?.supportsWorkspace || !live?.openWindow || !desktopSession.canOpenWindow || showHomeRef.current || source || largeDocument ||
         !ready || switching || desktopStatus.busy || desktopStatus.transitioning || editor.state.busy || editor.interactionActive) {
       editor.notify('当前标签页暂时无法移至新窗口', { key: 'detachTabWindowUnavailable' })
       return
@@ -2243,29 +2229,28 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     windowTabsBusy.current = true
     try {
       const id = editor.state.doc.id, generation = editor.sessionGeneration
-      const saved = await desktopSession.save()
-      if (!saved || editor.state.doc.id !== id || editor.sessionGeneration !== generation) {
-        if (!saved) editor.notify('设计尚未保存，标签页仍保留在当前窗口', { key: 'detachTabWindowSaveBlocked' })
+      const flushed = await desktopSession.flushActiveWorkspaceForTransfer()
+      if (!flushed || desktopSession.dirty || editor.state.doc.id !== id || editor.sessionGeneration !== generation) {
+        editor.notify('设计尚未保存，标签页仍保留在当前窗口', { key: 'detachTabWindowSaveBlocked' })
         return
       }
-      const result = await live.openWindow({ id })
+      const revision = desktopSession.status.revision, source = desktopSession.workspaceSourceForTransfer(id)
+      const result = await live.openWindow({ id, ...(source ? { source } : {}) })
       if (result.status !== 'ok') {
         if (result.status !== 'cancelled') editor.notify(result.message || '无法将标签页移至新窗口', { key: 'detachTabWindowOpenFailed', error: result.message || '' })
         return
       }
-      const closed = await desktopSession.closeWorkspaceTab(id)
+      if (desktopSession.dirty || desktopSession.status.revision !== revision || editor.state.doc.id !== id || editor.sessionGeneration !== generation) {
+        editor.notify('标签页已在新窗口打开，但未能关闭当前标签页', { key: 'detachTabWindowClosePending' }); return
+      }
+      const closed = await desktopSession.closeWorkspaceTab(id, { transferred: true })
       if (!closed) editor.notify('标签页已在新窗口打开，但未能关闭当前标签页', { key: 'detachTabWindowClosePending' })
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
-      editor.notify(detail, { key: 'detachTabWindowFailed', error: detail })
-    } finally {
-      windowTabsBusy.current = false
-    }
+    } catch (error) { const detail = error instanceof Error ? error.message : String(error); editor.notify(detail, { key: 'detachTabWindowFailed', error: detail }) } finally { windowTabsBusy.current = false }
   }
   async function mergeAllWindows() {
     const live = desktop?.live
-    if (windowTabsBusy.current) return
-    if (!desktopSession?.supportsWorkspace || !live?.mergeAllWindows) {
+    if (windowTabsBusy.current || modalOwnsKeyboard(document.activeElement)) return
+    if (!desktopSession?.supportsWorkspace || !live?.mergeAllWindows || !desktopSession.canOpenWindow) {
       editor.notify('当前窗口无法合并所有窗口', { key: 'mergeWindowsUnavailable' })
       return
     }
@@ -2284,11 +2269,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         editor.notify(result.message || '无法合并所有窗口', { key: 'mergeWindowsFailed', error: result.message || '' })
         return
       }
-      for (const document of result.documents) {
-        if (!desktopSession.addWorkspaceTab(document.id, document.name)) {
-          editor.notify('部分窗口未能合并为标签页', { key: 'mergeWindowsTabsIncomplete' })
-          return
-        }
+      if (!desktopSession.addWorkspaceTabs(result.documents)) {
+        editor.notify('部分窗口未能合并为标签页', { key: 'mergeWindowsTabsIncomplete' })
+        return
       }
       if (result.documents.length > 0) editor.notify(`已将 ${result.documents.length} 个设计合并到标签页`, { key: 'mergeWindowsMerged', count: result.documents.length })
     } catch (error) {
@@ -2736,8 +2719,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const live = desktop?.live
     const respondMerge = live?.respondMerge
     if (!live?.onMergeRequest || !respondMerge) return
-    return live.onMergeRequest(({ requestId }) => {
-      const respond = (ok: boolean, documents?: Array<{ id: string; name: string }>) => {
+    const offRequest = live.onMergeRequest(({ requestId }) => {
+      const respond = (ok: boolean, documents?: Array<{ id: string; name: string; source?: WindowSourceReference }>) => {
         void respondMerge({ requestId, ok, ...(documents ? { documents } : {}) }).catch(() => undefined)
       }
       if (mergePrepareBusy.current || !desktopSession?.supportsWorkspace || source || largeDocument ||
@@ -2750,13 +2733,28 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const documentId = editor.state.doc.id, session = editor.sessionGeneration
       void desktopSession.prepareWorkspaceMerge().then(documents => {
         mergePrepareBusy.current = false
-        if (!documents || editor.state.doc.id !== documentId || editor.sessionGeneration !== session) { respond(false); return }
+        if (!documents || editor.state.doc.id !== documentId || editor.sessionGeneration !== session) {
+          desktopSession.releaseWorkspaceMerge(); respond(false); return
+        }
+        mergeRequestRef.current = requestId
         respond(true, documents)
       }).catch(() => {
         mergePrepareBusy.current = false
-        respond(false)
+        desktopSession.releaseWorkspaceMerge(); respond(false)
       })
     })
+    const offAbort = live.onMergeAbort?.(({ requestId }) => {
+      if (mergeRequestRef.current !== requestId) return
+      mergeRequestRef.current = null; mergePrepareBusy.current = false; desktopSession?.releaseWorkspaceMerge()
+    })
+    const offCommit = live.onMergeCommit?.(({ requestId }) => {
+      if (mergeRequestRef.current !== requestId) { void respondMerge({ requestId, ok: false }).catch(() => undefined); return }
+      mergeRequestRef.current = null
+      const ok = desktopSession?.finalizeWorkspaceMerge() === true
+      if (!ok) editor.notify('合并窗口未能完成，当前窗口已保留', { key: 'mergeWindowsFailed', error: '' })
+      void respondMerge({ requestId, ok }).catch(() => desktopSession?.releaseWorkspaceMerge())
+    })
+    return () => { offRequest(); offAbort?.(); offCommit?.() }
   }, [desktop, desktopSession, source, largeDocument, ready, switching, desktopStatus.busy, desktopStatus.transitioning, editor])
   async function handlePendingImport(payload: Exclude<DesktopPendingFile, import('./desktop').DesktopFile>) {
     return handleDelegatedNativeOpen(payload)

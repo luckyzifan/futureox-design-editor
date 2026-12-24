@@ -42,7 +42,7 @@ import { isSupportedLaunchFilePath, launchFilesFromArgv, resolveAcceptanceProfil
 import { cleanupLocalWindowProfile, createLocalWindowProfile, resolvePrimaryUserDataProfile, seedLocalWindowProfile, sweepOrphanedLocalWindowProfiles } from './local-window-profile.mjs'
 import { createGpuCrashTracker } from './gpu-crash-policy.mjs'
 import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from './deep-link.mjs'
-import { mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizePeerMergeDocuments, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'
+import { mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizeInitialSourceBinding, sanitizePeerMergeDocuments, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'; import { attachTransferredSourceDocuments, encodeInitialSourceBinding, rendererSourceTransfer, resolveRendererMergeDocuments, resolveRendererSourceTransfer } from './local-peer-merge.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
 import { createAppMessageDialog } from './app-message-dialog.mjs'
@@ -154,11 +154,9 @@ let applicationMenu
 let editorMenuState
 let editorMenuItems = []
 let installedSketchPathAction = 'none'
-
 function sketchPathActionForMenu(focused) {
   return (focused || process.platform === 'linux') && rendererReady && editorMenuState?.mode === 'sketch' ? editorMenuState.sketchPathAction : 'none'
 }
-
 function refreshEditorMenu(focused = window?.isFocused?.() === true, notify = false) {
   if (interfaceMode === 'sketch' &&
       installedSketchPathAction !== sketchPathActionForMenu(focused) &&
@@ -174,14 +172,12 @@ function refreshEditorMenu(focused = window?.isFocused?.() === true, notify = fa
   }
   if (notify) notifyLinuxMenuUpdated()
 }
-
 function clearEditorMenuState() {
   editorMenuState = undefined
   shortcutRecording = false
   shortcutOverrides = {}
   refreshEditorMenu(false)
 }
-
 function notifyLinuxMenuUpdated() {
   if (process.platform !== 'linux' || !rendererReady || !window || window.isDestroyed?.()) return
   window.webContents?.send?.('design-desktop:menu-updated', { mode: interfaceMode, locale: interfaceLocale })
@@ -324,7 +320,7 @@ const localSessionId=peerWindowId ?? randomUUID()
 const primaryUserData = app.getPath('userData')
 let sharedProfileRoot = primaryUserData
 let workspaceRoot = primaryUserData
-let initialWorkspaceId
+let initialWorkspaceId; let initialSourceBinding = null
 let peerProfilePath = null
 if(peerWindowId!==undefined){
   if(!/^[0-9a-f-]{36}$/.test(peerWindowId)||!process.env.FORMA_LOCAL_WORKSPACE_ROOT||!path.isAbsolute(process.env.FORMA_LOCAL_WORKSPACE_ROOT))throw new Error('Invalid local window launch')
@@ -345,6 +341,7 @@ if(peerWindowId!==undefined){
     if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
   })
   initialWorkspaceId=process.env.FORMA_LOCAL_DOCUMENT_ID
+  const initialSourceRaw=process.env.FORMA_LOCAL_SOURCE_BINDING; initialSourceBinding=initialSourceRaw?sanitizeInitialSourceBinding(initialSourceRaw):null; if(initialSourceRaw&&!initialSourceBinding)throw new Error('Invalid local source launch')
   if(!/^[0-9a-f-]{36}$/.test(initialWorkspaceId||'')){
     cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
     peerProfilePath = null
@@ -523,7 +520,6 @@ const BACKEND_RESPAWN_BACKOFF_MS = [200, 600, 1500]
 let backendRespawnPromise = null
 let backendRespawnTimestamps = []
 let backendRespawnDisabled = false
-
 async function spawnRawSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
   let pluginStorageDb
   try { pluginStorageDb = path.join(await realpath(sharedProfileRoot), 'plugin-storage-v1.sqlite3') }
@@ -666,7 +662,7 @@ let closeRequestId
 let closeTimer
 let parentQuitRequestId = null
 let pendingParentMergeId = null
-let approvedMergeRequestId = null
+let approvedMergeRequestId = null; let mergeCommitRequestId = null; let peerInitialSourceHandle = null
 let mergeAllPending = false
 let childrenQuitPending = false
 let recoveryId = randomUUID()
@@ -740,7 +736,6 @@ const openDesignFileFilters = () => [
   { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
 ]
 let sketchInspectionEpoch = 0
-
 function grant(filePath, hash, directoryHandle, pendingPath, sourcePath = filePath, access = {}) {
   const handle = randomUUID()
   // Bound retained grants; old renderer capabilities are not accepted forever.
@@ -1708,7 +1703,7 @@ register('workspace-root-activate', rootAction(async value => {
   const request = record(value, ['selectionId'])
   return activateWorkspaceRoot(request.selectionId)
 }), 'workspace-root')
-register('live-initial',()=>({status:'ok',documentId:initialWorkspaceId||null,sessionId:localSessionId}),false)
+register('live-initial',()=>{ if(initialWorkspaceId&&initialSourceBinding&&!peerInitialSourceHandle){ peerInitialSourceHandle=grant(initialSourceBinding.path,initialSourceBinding.hash,undefined,undefined,initialSourceBinding.path,{readonly:initialSourceBinding.readonly,immutable:initialSourceBinding.immutable,externalLock:initialSourceBinding.externalLock}); grants.get(peerInitialSourceHandle).accepted=true; activeHandle=peerInitialSourceHandle } const source=peerInitialSourceHandle?rendererSourceTransfer(peerInitialSourceHandle,initialSourceBinding,portableSourceKey(initialSourceBinding.path)):undefined; return {status:'ok',documentId:initialWorkspaceId||null,sessionId:localSessionId,canOpenWindow:peerWindowId===undefined,...(source?{source}:{})} },false)
 if (peerWindowId !== undefined && process.connected) {
   process.on('message', value => {
     const lifecycle = parsePeerLifecycleMessage(value)
@@ -1720,7 +1715,7 @@ if (peerWindowId !== undefined && process.connected) {
       else if (windowOpening) void windowOpening.then(() => (window && !window.isDestroyed() ? window.close() : shutdown()), () => shutdown())
       else void shutdown()
     } else if (lifecycle?.type === 'merge-request') {
-      if (pendingParentMergeId !== null || approvedMergeRequestId !== null || closePending || closeFinalizing ||
+      if (pendingParentMergeId !== null || approvedMergeRequestId !== null || mergeCommitRequestId !== null || closePending || closeFinalizing ||
           pendingWorkspaceRoot || quitRequested || shutdownComplete || !rendererReady || !window || window.isDestroyed()) {
         sendPeerLifecycleMessage(process, 'merge-response', lifecycle.requestId, { ok: false })
         return
@@ -1728,18 +1723,22 @@ if (peerWindowId !== undefined && process.connected) {
       pendingParentMergeId = lifecycle.requestId
       window.webContents.send('design-desktop:merge-request', { requestId: lifecycle.requestId })
     } else if (lifecycle?.type === 'merge-abort') {
+      const matched = pendingParentMergeId === lifecycle.requestId || approvedMergeRequestId === lifecycle.requestId || mergeCommitRequestId === lifecycle.requestId
       if (pendingParentMergeId === lifecycle.requestId) pendingParentMergeId = null
       if (approvedMergeRequestId === lifecycle.requestId) approvedMergeRequestId = null
+      if (mergeCommitRequestId === lifecycle.requestId) mergeCommitRequestId = null
+      if (matched && window && !window.isDestroyed() && rendererReady) window.webContents.send('design-desktop:merge-abort', { requestId: lifecycle.requestId })
     } else if (lifecycle?.type === 'merge-commit') {
       if (approvedMergeRequestId !== lifecycle.requestId || !window || window.isDestroyed()) return
       approvedMergeRequestId = null
-      const committingWindow = window
+      const committingWindow = window, requestId = lifecycle.requestId
       void (async () => {
-        if (!(await sketchSessions.beforeWindowClose())) return
-        if (!(await commitWorkspaceSwitch())) return
+        const abortRenderer = () => { if (window === committingWindow && !committingWindow.isDestroyed() && rendererReady) committingWindow.webContents.send('design-desktop:merge-abort', { requestId }) }
+        if (!(await sketchSessions.beforeWindowClose())) { abortRenderer(); return }
+        if (!(await commitWorkspaceSwitch())) { abortRenderer(); return }
         if (window !== committingWindow || committingWindow.isDestroyed()) return
-        permitClose = true
-        committingWindow.close()
+        mergeCommitRequestId = requestId
+        committingWindow.webContents.send('design-desktop:merge-commit', { requestId })
       })().catch(() => hostErrors('peer-merge-commit'))
     }
   })
@@ -1749,17 +1748,23 @@ register('merge-response', value => {
   const answer = record(value, ['requestId', 'ok', 'documents'])
   if (typeof answer.requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(answer.requestId) ||
       typeof answer.ok !== 'boolean') throw new TypeError('Invalid merge response')
-  if (pendingParentMergeId === null || answer.requestId !== pendingParentMergeId) return { accepted: false }
-  if (!answer.ok) {
-    pendingParentMergeId = null
-    sendPeerLifecycleMessage(process, 'merge-response', answer.requestId, { ok: false })
+  if (mergeCommitRequestId !== null && answer.requestId === mergeCommitRequestId) {
+    mergeCommitRequestId = null
+    if (!answer.ok) return { accepted: true }
+    if (!window || window.isDestroyed()) return { accepted: false }
+    permitClose = true
+    window.close()
     return { accepted: true }
   }
+  if (pendingParentMergeId === null || answer.requestId !== pendingParentMergeId) return { accepted: false }
+  const fail = () => { pendingParentMergeId = null; approvedMergeRequestId = null; sendPeerLifecycleMessage(process, 'merge-response', answer.requestId, { ok: false }); if (window && !window.isDestroyed() && rendererReady) window.webContents.send('design-desktop:merge-abort', { requestId: answer.requestId }); return { accepted: true } }
+  if (!answer.ok) return fail()
   const documents = sanitizePeerMergeDocuments(answer.documents)
-  if (!documents) throw new TypeError('Invalid merge documents')
+  const resolved = documents ? resolveRendererMergeDocuments(documents, handle => validHandle(handle) && grants.get(handle)) : null
+  if (!resolved) return fail()
   pendingParentMergeId = null
   approvedMergeRequestId = answer.requestId
-  sendPeerLifecycleMessage(process, 'merge-response', answer.requestId, { ok: true, documents })
+  sendPeerLifecycleMessage(process, 'merge-response', answer.requestId, { ok: true, documents: resolved })
   return { accepted: true }
 }, false)
 register('live-claim-write',async value=>{
@@ -1804,7 +1809,8 @@ register('live-observe',async value=>{
   return {status:'ok',...result}
 },false)
 register('live-new-window',async value=>{
-  const request=record(value,['id']);workspaceIdentity(request.id)
+  const request=record(value,['id','source']);workspaceIdentity(request.id)
+  let source; if(request.source!==undefined){ source=resolveRendererSourceTransfer(request.source,handle=>validHandle(handle)&&grants.get(handle)); if(!source)throw Object.assign(new Error('Source file binding unavailable'),{code:'SOURCE_UNAVAILABLE'}) }
   // All peer processes are direct children of the main host, so its close gate
   // accounts for every launch it owns. A peer cannot create hidden descendants.
   if (peerWindowId !== undefined || closePending || closeFinalizing || pendingWorkspaceRoot || quitRequested)
@@ -1816,18 +1822,12 @@ register('live-new-window',async value=>{
     if (closePending || closeFinalizing || pendingWorkspaceRoot || quitRequested) throw Object.assign(new Error('Closing'), { code: 'BUSY' })
     try { await session.fromPartition('persist:forma-desktop')?.flushStorageData?.() } catch { /* Best-effort preference flush before seeding peer profile. */ }
     const id=randomUUID(),child=spawn(process.execPath,[...(app.isPackaged?[]:[app.getAppPath()]),`--local-peer=${id}`],{
-      detached:true,stdio:['ignore','ignore','ignore','ipc'],env:windowsDocumentChildEnvironment({...process.env,FORMA_LOCAL_WORKSPACE_ROOT:workspaceRoot,FORMA_LOCAL_PRIMARY_PROFILE:sharedProfileRoot,FORMA_LOCAL_DOCUMENT_ID:request.id}),
+      detached:true,stdio:['ignore','ignore','ignore','ipc'],env:windowsDocumentChildEnvironment({...process.env,FORMA_LOCAL_WORKSPACE_ROOT:workspaceRoot,FORMA_LOCAL_PRIMARY_PROFILE:sharedProfileRoot,FORMA_LOCAL_DOCUMENT_ID:request.id,...(source?{FORMA_LOCAL_SOURCE_BINDING:encodeInitialSourceBinding(source)}:{})}),
     })
     // Track before waiting for spawn; a simultaneous native close cannot overlook it.
     localChildren.add(child)
-    child.once('exit', () => {
-      localChildren.delete(child)
-      sweepOrphanedLocalWindowProfiles(workspaceRoot)
-    })
-    child.once('error', () => {
-      localChildren.delete(child)
-      sweepOrphanedLocalWindowProfiles(workspaceRoot)
-    })
+    const dropChild = () => { localChildren.delete(child); sweepOrphanedLocalWindowProfiles(workspaceRoot) }
+    child.once('exit', dropChild); child.once('error', dropChild)
     await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject)})
     child.unref()
     return {status:'ok',windowId:id}
@@ -1852,7 +1852,8 @@ register('merge-all-windows', async value => {
       return { status: 'error', code: merged.timedOut ? 'MERGE_TIMEOUT' : 'MERGE_FAILED',
         message: merged.timedOut ? text.mergeTimeout : text.mergeFailed }
     }
-    return { status: 'ok', documents: merged.documents }
+    const documents = attachTransferredSourceDocuments(merged.documents, source => { const handle = grant(source.path, source.hash, undefined, undefined, source.path, { readonly: source.readonly, immutable: source.immutable, externalLock: source.externalLock }); grants.get(handle).accepted = true; return rendererSourceTransfer(handle, source, portableSourceKey(source.path)) })
+    return { status: 'ok', documents }
   } finally { mergeAllPending = false }
 }, false)
 register('workspace-reveal-library', async (value) => {
@@ -2985,7 +2986,7 @@ async function buildWindow() {
     closeTimer = undefined
     closeAcknowledgedState = null
     pendingParentMergeId = null
-    approvedMergeRequestId = null
+    approvedMergeRequestId = null; mergeCommitRequestId = null
     clearTimeout(windowStateTimer)
     window = undefined
     rendererReady = false

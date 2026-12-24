@@ -14,7 +14,8 @@ import { fileURLToPath } from 'node:url'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES } from '../src/document-capacity.mjs'
 import { buildSketchMenus, buildTrailingMenus } from '../src/application-menu.mjs'
 import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from '../src/deep-link.mjs'
-import { LOCAL_PEER_LIFECYCLE_CHANNEL, mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizePeerMergeDocuments } from '../src/local-peer-lifecycle.mjs'
+import { LOCAL_PEER_LIFECYCLE_CHANNEL, mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizeHostSourceTransfer, sanitizeInitialSourceBinding, sanitizePeerMergeDocuments, sanitizeRendererSourceReference } from '../src/local-peer-lifecycle.mjs'
+import { encodeInitialSourceBinding, resolveRendererSourceTransfer } from '../src/local-peer-merge.mjs'
 import { createLocalWindowProfile, seedLocalWindowProfile } from '../src/local-window-profile.mjs'
 
 async function startDesktopHost({ platform = 'darwin', argvExtra = [], prepare } = {}) {
@@ -479,6 +480,33 @@ test('#4862 merge lifecycle messages reject malformed tab descriptors and timeou
   assert.ok(a.sent.some(m => m.type === 'merge-abort' && m.requestId === 'req-timeout'))
   assert.ok(b.sent.some(m => m.type === 'merge-abort' && m.requestId === 'req-timeout'))
   assert.equal(a.sent.some(m => m.type === 'merge-commit'), false)
+})
+
+test('#6156 peer merge and new-window source transfer keep paths host-owned and reject invalid descriptors', () => {
+  const docA = '10000000-0000-4000-8000-000000000001'
+  const handle = '20000000-0000-4000-8000-000000000001'
+  assert.deepEqual(sanitizeRendererSourceReference({ handle, dirty: true, externalChanged: false }), { handle, dirty: true, externalChanged: false })
+  assert.equal(sanitizeRendererSourceReference({ handle, dirty: true, path: '/secret/a.fd' }), null)
+  assert.equal(sanitizeRendererSourceReference({ handle: '/secret/a.fd', dirty: true }), null)
+  const host = { path: '/tmp/design.fd', hash: 'abc', readonly: false, immutable: false, externalLock: false, dirty: true, externalChanged: false }
+  assert.deepEqual(sanitizeHostSourceTransfer(host), host)
+  assert.equal(sanitizeHostSourceTransfer({ ...host, path: 'relative.fd' }), null)
+  assert.equal(sanitizeHostSourceTransfer({ ...host, path: '/tmp/design.txt' }), null)
+  assert.deepEqual(sanitizeInitialSourceBinding(encodeInitialSourceBinding(host)), host)
+  assert.equal(sanitizeInitialSourceBinding('../bad'), null)
+  assert.deepEqual(sanitizePeerMergeDocuments([{ id: docA, name: 'A', source: { handle, dirty: true, externalChanged: false } }]), [
+    { id: docA, name: 'A', source: { handle, dirty: true, externalChanged: false } },
+  ])
+  assert.equal(sanitizePeerMergeDocuments([{ id: docA, name: 'A', source: { handle, dirty: true, path: '/secret' } }]), null)
+  const tooMany = Array.from({ length: 65 }, (_, index) => ({ id: `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`, name: `Doc ${index}` }))
+  assert.equal(sanitizePeerMergeDocuments(tooMany), null)
+  const parsed = parsePeerLifecycleMessage({ channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: 'merge-response', requestId: 'req-source', ok: true, documents: [{ id: docA, name: 'A', source: host }] })
+  assert.deepEqual(parsed.documents[0].source, host)
+  const lookup = grant => ({ accepted: true, path: host.path, hash: host.hash, readonly: false, immutable: false, externalLock: false, ...grant })
+  assert.deepEqual(resolveRendererSourceTransfer({ handle, dirty: true, externalChanged: false }, () => lookup({})), host)
+  assert.deepEqual(resolveRendererSourceTransfer({ handle, dirty: true, externalChanged: false }, () => lookup({ readonly: true })), { ...host, readonly: true })
+  assert.equal(resolveRendererSourceTransfer({ handle, dirty: true, externalChanged: false }, () => lookup({ readOnly: true })), null)
+  assert.equal(resolveRendererSourceTransfer({ handle, dirty: true, externalChanged: false }, () => undefined), null)
 })
 
 test('#4862 Window menu detach/merge commands are wired and live merge moves peer tabs atomically', async () => {
