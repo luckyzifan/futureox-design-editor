@@ -79,18 +79,36 @@ function __sketchConvertRectToPageSpace(node, rect, makeRectValue) {
   const rectH = typeof rect.height === 'function' ? rect.height() : Number(rect.size ? rect.size.height : rect.height || 0)
   let x = rectX
   let y = rectY
+  let width = rectW
+  let height = rectH
   let at = node
   while (at && at.type !== 'PAGE' && at.type !== 'DOCUMENT') {
     const rt = at.relativeTransform
-    if (Array.isArray(rt) && Array.isArray(rt[0]) && Array.isArray(rt[1]) &&
-        (Math.abs(Number(rt[0][1]) || 0) > 1e-9 || Math.abs(Number(rt[1][0]) || 0) > 1e-9)) {
-      throw new Error('unsupported_api: convertRect_toCoordinateSpace_ cannot cross rotated ancestors in this host')
+    if (Array.isArray(rt) && Array.isArray(rt[0]) && Array.isArray(rt[1])) {
+      const sx = Number(rt[0][0]), sy = Number(rt[1][1])
+      const tx = Number(rt[0][2]), ty = Number(rt[1][2])
+      if (![sx, sy, tx, ty].every(Number.isFinite))
+        throw new Error('invalid_value: convertRect_toCoordinateSpace_ requires a finite ancestor transform')
+      if (Math.abs(Number(rt[0][1]) || 0) > 1e-9 || Math.abs(Number(rt[1][0]) || 0) > 1e-9)
+        throw new Error('unsupported_api: convertRect_toCoordinateSpace_ cannot cross rotated ancestors in this host')
+      // Frame guides are stored in owner-local coordinates, so do not
+      // misapply a page-space distance to a scaled/mirrored guide owner.
+      if (at.parent && at.parent.type === 'PAGE' && (at.type === 'FRAME' || at.type === 'SECTION') &&
+          (Math.abs(sx - 1) > 1e-9 || Math.abs(sy - 1) > 1e-9))
+        throw new Error('unsupported_api: convertRect_toCoordinateSpace_ cannot cross a scaled or mirrored artboard owner in this host')
+      const x0 = sx * x + tx, x1 = sx * (x + width) + tx
+      const y0 = sy * y + ty, y1 = sy * (y + height) + ty
+      x = Math.min(x0, x1)
+      y = Math.min(y0, y1)
+      width = Math.abs(x1 - x0)
+      height = Math.abs(y1 - y0)
+    } else {
+      x += Number(at.x) || 0
+      y += Number(at.y) || 0
     }
-    x += Number(at.x) || 0
-    y += Number(at.y) || 0
     at = at.parent
   }
-  return makeRectValue({ x: x, y: y, width: rectW, height: rectH })
+  return makeRectValue({ x: x, y: y, width: width, height: height })
 }
 
 function __installSketchRulerSurface(obj, node, touchApi, figma, legacyLayer, makeRectValue) {
