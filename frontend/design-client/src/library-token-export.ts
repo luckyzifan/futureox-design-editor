@@ -122,7 +122,7 @@ const paintFits = new Set(['cover', 'contain', 'stretch'])
 const strokeAligns = new Set(['inside', 'center', 'outside'])
 const strokeCaps = new Set(['butt', 'round', 'square'])
 const strokeJoins = new Set(['miter', 'round', 'bevel'])
-const strokeMarkers = new Set(['none', 'arrow', 'triangle', 'reversed-triangle', 'circle', 'diamond', 'square', 'bar'])
+const strokeMarkers = new Set(['none', 'arrow', 'triangle', 'reversed-triangle', 'circle', 'open-circle', 'diamond', 'square', 'open-square', 'bar'])
 const blendModeSet = new Set<string>(blendModes)
 const effectKinds = new Set([
   'shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture',

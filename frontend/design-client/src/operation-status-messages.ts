@@ -17,6 +17,7 @@ export type OperationStatus =
   | { key: 'sketchLibraryImportFailed' | 'sketchLibraryUninstallFailed'; error?: string }
   | { key: 'sketchPageDeleteConfirmationUnavailable' | 'sketchPageDeleteChanged' | 'sketchPageDependencyChanged' }
   | { key: 'sizingSetToFixed'; axis: 'width' | 'height'; layerName: string }
+  | { key: 'eyedropperAppliedVariable'; variableName: string }
   | { key: 'pdfFramesExported'; delivered: string; output: 'book' | 'separate'; count: number; rasterCount: number; rasterScale: number }
 export type MessagePresentation = Readonly<{ raw: string; status: OperationStatus }>
 /** Only explicitly tagged producers localize; arbitrary text is never interpreted. */
@@ -60,6 +61,7 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'sketchPageDeleteChanged': return 'The document changed. Select the page again.'
     case 'sketchPageDependencyChanged': return 'The component dependency changed. Select the page again.'
     case 'sizingSetToFixed': return `${status.axis === 'width' ? 'Width' : 'Height'} set to Fixed for ${status.layerName}`
+    case 'eyedropperAppliedVariable': return `Applied Color Variable ${status.variableName}`
     case 'pdfFramesExported': {
       const countText = status.output === 'book'
         ? `${status.count} ${status.count === 1 ? 'page' : 'pages'}`

@@ -691,6 +691,8 @@ export interface DesktopBridge {
   /** Write, reload and reveal the disk file a document was opened from. The host resolves the path from the accepted native handle. */
   readonly source?: SourceFileBridge
   readonly clipboard?: { read(): Promise<DesktopResult<DesktopClipboard>>; write(value: Omit<DesktopClipboard, 'pngScale' | 'figma' | 'figmaMeta'>): Promise<DesktopResult> }
+  /** Host-owned cross-window screen color sampling; no browser EyeDropper. */
+  pickScreenColor?(): Promise<DesktopResult<{ sRGBHex?: string }>>
   readonly version: 1
   readonly pluginUi?: {
     publish(request: { html: string }): Promise<DesktopResult<{ id: string; url: string }>>

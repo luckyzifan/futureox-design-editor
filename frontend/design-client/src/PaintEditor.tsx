@@ -7,6 +7,8 @@ import { pendingOperationEpoch } from './pending-edits'
 import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { GradientPaintDialog, LoosePaintColor, SolidFillColorInput, gradientKindText, gradientPreview, isEditableGradient, paintSummaryLabel } from './ColorPickerPopover'
+import { GradientPresetStrip } from './GradientPresetStrip'
+import { applyGradientPreset, rememberGradientInterpolation } from './gradient-presets'
 import { AngleDial } from './AngleDial'
 import { beginGradientCanvasEdit, endGradientCanvasEdit, gradientCanvasEdit, selectGradientCanvasMeshPoint, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { MeshGradientEditor } from './MeshGradientEditor'
@@ -36,7 +38,7 @@ import { AppSelect } from './AppSelect'
 import { formatPercent } from './numeric-expression'
 import { interfacePreference } from './interface-preference'
 import { rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
-import { applyGradientStops, flipGradientStops, sketchClassicInterpolation } from './gradient-paint-editing'
+import { applyGradientStops, flipGradientStops, rememberNewGradientInterpolation, sketchClassicInterpolation } from './gradient-paint-editing'
 import type { PencilCap } from './freehand'
 import type { Editor } from './engine'
 import {
@@ -142,6 +144,9 @@ export function preparePaintForKind(paint: Paint, next: Paint['kind']): Paint {
       { offset: 0, color: out.color || '#4f46e5' },
       { offset: 1, color: '#ffffff' },
     ]
+  }
+  if (isEditableGradient(next) && !isEditableGradient(paint.kind) && out.colorInterpolation === undefined) {
+    return rememberNewGradientInterpolation(out)
   }
   return out
 }
@@ -358,6 +363,7 @@ export function PaintEditor({
       </div>
   const paintOptionsLabel = tr(channel === 'fill' ? '填充选项' : uiMode === 'sketch' ? '边框选项' : '描边选项')
   const inline = !!target && !!editor?.canEditSolidFill(target)
+  const inlineOpacity = !!target && (inline || !!editor?.canEditSolidPaintOpacity(target))
   const normalizeInlineColor = (value: string) => {
     if (parseColorInput(value)?.opacity !== undefined) return normalizePaintEntry(value)
     return commitPaintReadout(value, latestPaint.current.color, editor?.state.doc.colorManagement?.documentSpace)
@@ -369,7 +375,9 @@ export function PaintEditor({
   const validInlineColor = (value: string) => !!parseColorInput(value.trim()) || validColor(value, !!editor?.authoredDocument.colorManagement)
   const decimalOpacity = /^(?:\d+(?:\.\d*)?|\.\d+)$/
   const updateInline = (patch: Pick<Partial<Paint>, 'color' | 'opacity'>) => {
-    if (target && editor?.canEditSolidFill(target)) onChange({ ...latestPaint.current, ...patch })
+    if (!target) return
+    if (patch.color !== undefined ? editor?.canEditSolidFill(target) : editor?.canEditSolidPaintOpacity(target) || editor?.canEditSolidFill(target))
+      onChange({ ...latestPaint.current, ...patch })
   }
   // Short numeric/hex readouts fit beside the swatch, alpha and row actions in
   // the default inspector width; long sRGB triples keep the wrapping layout.
@@ -388,7 +396,7 @@ export function PaintEditor({
       {videoError && <p role="alert">{tr(videoError)}</p>}
       {imageError && <p role="alert">{tr(imageError)}</p>}
       {videoLoading && <p role="status">{tr('正在解码视频首帧')}</p>}
-      <div className="paint-color-row" data-inline-solid={!gradientKind && inline || undefined} data-compact-readout={compactInlineReadout ? '' : undefined} data-gradient={!!gradientKind || undefined} onPointerDownCapture={() => { rememberPaintChannel(editor, channel); rememberGradientStop(editor, null) }}>
+      <div className="paint-color-row" data-inline-solid={!gradientKind && inlineOpacity || undefined} data-compact-readout={compactInlineReadout ? '' : undefined} data-gradient={!!gradientKind || undefined} onPointerDownCapture={() => { rememberPaintChannel(editor, channel); rememberGradientStop(editor, null) }}>
         {gradientKind ? <>
           <button ref={gradientTrigger} type="button" className="color-swatch-trigger" aria-label={tr('颜色')} aria-haspopup="dialog"
             aria-expanded={!!gradientPicker && !gradientPicker.focusOpacity} style={{ background: swatch }}
@@ -424,8 +432,21 @@ export function PaintEditor({
             </span>
           </> : <>
             <span className="paint-hex" title={p.kind === 'solid' ? p.color : paintSummaryLabel(p.kind, !!p.video, hex, tr)}>{paintSummaryLabel(p.kind, !!p.video, hex, tr)}</span>
-            <SolidFillColorInput target={target} label={tr('填充不透明度')} value={formatPercent(p.opacity * 100)} opacity kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel}
-              blend={p.blend} onBlend={blend => onChange({ ...p, blend })} />
+            {inlineOpacity ? <span className="paint-inline-alpha">
+              <DraftInput
+                aria-label={channel === 'stroke' ? tr(uiMode === 'sketch' ? '边框不透明度' : '描边不透明度') : tr('填充不透明度')}
+                diagnosticFamily={11}
+                value={formatPercent(p.opacity * 100)} inputMode="decimal"
+                onFocus={event => event.currentTarget.select()}
+                normalize={value => {
+                  const raw = value.trim().replace(/%$/, '').trim()
+                  return decimalOpacity.test(raw) ? String(Number(raw)) : raw
+                }}
+                validate={value => decimalOpacity.test(value) && Number(value) >= 0 && Number(value) <= 100}
+                onCommit={value => updateInline({ opacity: Number(value) / 100 })} />
+              <span aria-hidden="true">%</span>
+            </span> : <SolidFillColorInput target={target} label={tr('填充不透明度')} value={formatPercent(p.opacity * 100)} opacity kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel}
+              blend={p.blend} onBlend={blend => onChange({ ...p, blend })} />}
           </>}
         </> : (() => {
           const mesh = p.kind === 'mesh' ? (p.mesh ?? defaultMeshGradient()) : undefined
@@ -582,6 +603,7 @@ export function PaintEditor({
                 { value: 'oklch', label: locale === 'en' ? 'Vibrant' : '鲜艳' },
               ]}
               onChange={mode => {
+                rememberGradientInterpolation(mode)
                 onChange({ ...p, colorInterpolation: mode === 'oklab' || mode === 'oklch' ? mode : sketchClassicInterpolation(p.stops) })
               }}
             />
@@ -687,6 +709,7 @@ export function PaintEditor({
               </button>
             </div>
           ))}
+          <GradientPresetStrip doc={editor?.state.doc} paint={p} onApply={preset => onChange(applyGradientPreset(p, preset))} />
           <button
             className="text-button"
             onClick={() => {

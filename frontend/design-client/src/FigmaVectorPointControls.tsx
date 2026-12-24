@@ -21,8 +21,10 @@ const MARKERS: readonly { value: StrokeMarker; zh: string; en: string }[] = [
   { value: 'triangle', zh: '三角', en: 'Triangle' },
   { value: 'reversed-triangle', zh: '反向三角', en: 'Reversed triangle' },
   { value: 'circle', zh: '圆形', en: 'Circle' },
+  { value: 'open-circle', zh: '空心圆', en: 'Open circle' },
   { value: 'diamond', zh: '菱形', en: 'Diamond' },
   { value: 'square', zh: '方形', en: 'Square' },
+  { value: 'open-square', zh: '空心方形', en: 'Open square' },
   { value: 'bar', zh: '横线', en: 'Bar' },
 ]
 

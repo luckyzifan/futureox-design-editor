@@ -21,6 +21,7 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "设计助手": "Design assistant",
   "原型预览": "Prototype preview",
   "文档历史": "Document history",
+  "只读模式下不可恢复历史版本": "Restoring a version is unavailable in read-only mode",
   "检查设计": "Check designs",
   "组件目录": "Component catalog",
   "插件面板": "Plugin panel",

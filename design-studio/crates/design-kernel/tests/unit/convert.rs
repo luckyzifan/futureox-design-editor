@@ -4288,7 +4288,6 @@ fn border_markers_map_both_directions_with_honest_approximations() {
     let stroke = &node.strokes[0];
     assert_eq!(stroke.start_marker, crate::stroke::Marker::Arrow);
     assert_eq!(stroke.end_marker, crate::stroke::Marker::Triangle);
-    // Open markers approximate to their filled kernel shapes and say so.
     assert!(import_lossy_of(node).is_empty(), "exact codes need no note");
 
     let re = export_sketch(&back).unwrap();
@@ -4298,27 +4297,32 @@ fn border_markers_map_both_directions_with_honest_approximations() {
     assert_eq!(options["startMarkerType"], json!(1));
     assert_eq!(options["endMarkerType"], json!(2));
 
-    // Open variants map to the nearest filled shape with a note and round-trip their native code.
-    let encoded = gap_test_files(
-        json!([{"_class": "shapePath", "do_objectID": "n1",
-        "frame": {"x":0,"y":0,"width":30,"height":10},
-        "points": [{"point":"{0,0}"},{"point":"{1,1}"}],
-        "isClosed": false,
-        "style": {
-            "borders": [{"isEnabled": true, "fillType": 0, "thickness": 2,
-                         "color": {"red":0,"green":0,"blue":0,"alpha":1}}],
-            "borderOptions": {"startMarkerType": 4, "endMarkerType": 0}
-        }}]),
-        json!({}),
-    );
-    let back = import_sketch(&encoded).unwrap();
-    let node = &back.nodes["n1"];
-    assert_eq!(node.strokes[0].start_marker, crate::stroke::Marker::Circle);
-    assert!(
-        import_lossy_of(node)
-            .iter()
-            .any(|n| n.contains("marker-open-circle"))
-    );
+    // Open markers are native kernel markers and round-trip their exact Sketch codes without notes.
+    for (code, marker) in [
+        (4, crate::stroke::Marker::OpenCircle),
+        (6, crate::stroke::Marker::OpenSquare),
+    ] {
+        let encoded = gap_test_files(
+            json!([{"_class": "shapePath", "do_objectID": "n1",
+            "frame": {"x":0,"y":0,"width":30,"height":10},
+            "points": [{"point":"{0,0}"},{"point":"{1,1}"}],
+            "isClosed": false,
+            "style": {
+                "borders": [{"isEnabled": true, "fillType": 0, "thickness": 2,
+                             "color": {"red":0,"green":0,"blue":0,"alpha":1}}],
+                "borderOptions": {"startMarkerType": code, "endMarkerType": 0}
+            }}]),
+            json!({}),
+        );
+        let back = import_sketch(&encoded).unwrap();
+        let node = &back.nodes["n1"];
+        assert_eq!(node.strokes[0].start_marker, marker);
+        assert!(import_lossy_of(node).is_empty());
+        let re = export_sketch(&back).unwrap();
+        let re_files = read_zip(&re).unwrap();
+        let page = first_exported_page(&re_files);
+        assert_eq!(page["layers"][0]["style"]["borderOptions"]["startMarkerType"], json!(code));
+    }
 }
 
 #[test]

@@ -144,21 +144,24 @@ function slots(n:DesignNode, visit:(path:string, slot:Slot, bindable:boolean)=>v
   const paint = (p:Paint, path:string) => {
     if (p.kind==='solid') visit(path+'.color',p,true)
     if (['linear','radial','angular','diamond'].includes(p.kind))
-      p.stops.forEach((stop,i)=>visit(path+'.stops.'+i+'.color',stop,false))
+      p.stops.forEach((stop,i)=>visit(path+'.stops.'+i+'.color',stop,true))
     if (p.kind==='mesh' && p.mesh)
       p.mesh.points.forEach((pt,i)=>visit(path+'.mesh.points.'+i+'.color',pt,false))
   }
   n.fills.forEach((p,i)=>paint(p,'fills.'+i))
   n.strokes.forEach((s,i)=>paint(s.paint,'strokes.'+i+'.paint'))
   n.effects.forEach((e,i)=>{
-    if (['shadow','inner-shadow','noise'].includes(e.kind)) visit('effects.'+i+'.color',e,false)
+    if (['shadow','inner-shadow','noise'].includes(e.kind)) visit('effects.'+i+'.color',e,true)
+    if (e.glass?.tintColor) visit('effects.'+i+'.glass.tintColor',{
+      color:e.glass.tintColor, writeColor:color=>{if(e.glass) e.glass.tintColor=color},
+    },true)
     const noise=e.noise
     if (noise?.secondaryColor) visit('effects.'+i+'.noise.secondaryColor',{
       color:noise.secondaryColor, opacity:e.opacity,
       writeColor:color=>{noise.secondaryColor=color},
     },false)
   })
-  n.textRuns?.forEach((run,i)=>{if(run.color)visit('textRuns.'+i+'.color',run,false)})
+  n.textRuns?.forEach((run,i)=>{if(run.color)visit('textRuns.'+i+'.color',run,true)})
 }
 
 type ParsedRgba = { space: string; channels: number[]; alpha: number }

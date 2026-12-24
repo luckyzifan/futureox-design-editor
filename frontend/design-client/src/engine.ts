@@ -29,7 +29,6 @@ import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemov
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { clipboardRenderSnapshot, type ClipboardRenderSnapshot } from './clipboard-render-snapshot'
 import { SelectionCommandError, assertStructuralParent, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
-
 import { absoluteSizing, clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
 import { switchToGridLayout } from './layout-properties'
 import { uprightTransformPatches } from './text-transform'
@@ -40,7 +39,6 @@ import { layerExpanded } from './layer-tree'
 import { removeVariantAxisBindingPaths } from './variant-binding-paths'
 import { bindVariantAxisVariable, unbindVariantAxisVariable } from './variant-bindings'
 import { permitsFigmaDevMutation, type FigmaDevMutationExemption } from './editor-mutation-policy'
-
 export { strokeHasInk } from './stroke-ink'
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
@@ -49,6 +47,7 @@ import { copyReferencedRasterAssets } from './raster-assets'
 import { sanitizeDocumentColorsForUnmanaged } from './unmanaged-colors'
 import { clearWholeTextRunColor } from './text'
 import type { PaintColorTarget, SolidFillDraft, PropertyPreviewLease, PropertyPreviewResult, PropertyPreviewBoundary } from './property-preview'
+import { canEditSolidPaintOpacity } from './paint-opacity-edit'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason, closeCanvasActions } from './canvas-action-diagnostics'
 import { gestureCategory, patchCategory, type OperationCategory } from './canvas-operation-diagnostics'
@@ -154,7 +153,6 @@ function disabledOverrideFields(doc: DesignDocument, id: string): Set<string> | 
   const fields = sketchSourceDisabledFields(doc, sourceRoot, sourceNodeId)
   return fields.size ? fields : null
 }
-
 import type { Tool, View, PickSnapshot, EditorState } from './engine-types'
 export type { Tool, View, PickSnapshot, EditorState } from './engine-types'
 /** Internal audit receipt, not replay authorization. The normalized document is
@@ -1073,7 +1071,6 @@ export class Editor {
   // instead of one component.
   private pendingView: EditorState['view'] | null = null
   private commandView?: EditorState['view']
-
   /** Fit, typed zoom and zoom shortcuts publish a complete camera target. */
   setViewFromCommand(view: EditorState['view']) {
     this.setState({ view }, undefined, 'command')
@@ -1628,6 +1625,9 @@ export class Editor {
   }
   canEditSolidFill(target: PaintColorTarget) {
     return this.propertyTargetCurrent(this.state.doc, target)
+  }
+  canEditSolidPaintOpacity(target: PaintColorTarget) {
+    return canEditSolidPaintOpacity(this.state.doc, target)
   }
   private propertyTargetPaint(document: DesignDocument, target: PaintColorTarget) {
     const n = document.nodes[target.nodeId]

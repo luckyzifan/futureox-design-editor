@@ -506,6 +506,8 @@ impl Writer<'_> {
             Marker::Circle => "fx-marker-circle",
             Marker::Diamond => "fx-marker-diamond",
             Marker::Square => "fx-marker-square",
+            Marker::OpenCircle => "fx-marker-open-circle",
+            Marker::OpenSquare => "fx-marker-open-square",
             Marker::Bar => "fx-marker-bar",
         })
     }
@@ -542,6 +544,14 @@ impl Writer<'_> {
         let _ = writeln!(
             self.defs,
             "  <marker id=\"fx-marker-square\" {common}><rect x=\"-1.5\" y=\"-1.5\" width=\"3\" height=\"3\" fill=\"context-stroke\"/></marker>"
+        );
+        let _ = writeln!(
+            self.defs,
+            "  <marker id=\"fx-marker-open-circle\" {common}><circle cx=\"0\" cy=\"0\" r=\"1.125\" fill=\"none\" stroke=\"context-stroke\" stroke-width=\"0.75\"/></marker>"
+        );
+        let _ = writeln!(
+            self.defs,
+            "  <marker id=\"fx-marker-open-square\" {common}><rect x=\"-1.125\" y=\"-1.125\" width=\"2.25\" height=\"2.25\" fill=\"none\" stroke=\"context-stroke\" stroke-width=\"0.75\"/></marker>"
         );
         let _ = writeln!(
             self.defs,

@@ -4,6 +4,7 @@ import { AppSelect } from './AppSelect'
 import { LiveBlurEffectPanel } from './inspector-live-controls'
 import { canAddSketchEffect, degToRad, isMotionZoomBlur, isSketchProgressiveBlur, radToDeg, switchSketchBlurKind } from './blur-settings'
 import { ColorInput } from './ColorInput'
+import { SketchVariableColorInput } from './SketchVariableColorInput'
 import type { Editor } from './engine'
 import { NumberField } from './fields'
 import { GlassEffectPanel, createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
@@ -246,6 +247,8 @@ export function SketchStyleSections({
   const renderShadowRows = (entries: { fx: Effect; index: number }[], kindLabel: string) => {
     const groupIds = entries.map(entry => entry.fx.id)
     return entries.map(({ fx, index }, ordinal) => (
+      <div key={`shell:${fx.id}`} className="sketch-shadow-row-shell" data-paint-row="" data-paint-field="effects"
+        data-paint-index={index} data-paint-id={fx.id} style={{ display: 'contents' }}>
       <StylePropertyRow
         key={fx.id}
         sketch
@@ -288,7 +291,10 @@ export function SketchStyleSections({
             )
           })}
         </div>
-        <ColorInput
+        <SketchVariableColorInput
+          editor={editor}
+          nodeId={n.id}
+          variablePath={`effects.${index}.color`}
           label={tr('阴影颜色')}
           value={fx.color}
           opacity={fx.opacity}
@@ -342,6 +348,7 @@ export function SketchStyleSections({
           </label>
         )}
       </StylePropertyRow>
+      </div>
     ))
   }
 
@@ -469,7 +476,10 @@ export function SketchStyleSections({
                 }
               >
                 <div className="field-grid sketch-tint-fields">
-                  <ColorInput
+                  <SketchVariableColorInput
+                    editor={editor}
+                    nodeId={n.id}
+                    variablePath={`fills.${n.fills.findIndex(entry => entry.id === tint.id)}.color`}
                     label={en ? 'Tint color' : '色调颜色'}
                     value={tint.color}
                     onChange={color => update(target => {
@@ -733,6 +743,8 @@ export function SketchStyleSections({
                   extra={fx.glass && (
                     <GlassEffectPanel
                       effect={fx}
+                      nodeId={n.id}
+                      effectIndex={index}
                       mode="sketch"
                       styleScale={units.style}
                       styleDescription={styleDescription}

@@ -168,7 +168,7 @@ import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
 import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCenterPoint, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientOffsetAtLocal, gradientSupportsCrossAxis, maxCornerRadius as maxRectCornerRadius, rectangleCornerTarget, setGradientAngle, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
-import { endGradientCanvasEdit, gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit, tryDeleteActiveGradientStop } from './gradient-canvas-edit'
+import { endGradientCanvasEdit, gradientCanvasEdit, handleGradientCanvasKey, selectGradientCanvasStop, subscribeGradientCanvasEdit, tryDeleteActiveGradientStop } from './gradient-canvas-edit'
 import { reconcilePaintRowBindings, reconcileStopPreviewPatch } from './paint-row-clipboard'
 import { clampMeshCoordinate, localToMeshPoint } from './mesh-gradient'
 import { beginArcDrag, cornerRadiusAfterDrag, dragEllipseArc, ellipseArcClosed, ellipseArcInnerRadius, ellipseHandleHit, shapeParameterCaption, starInnerRadiusAfterDrag } from './shape-control-handles'
@@ -221,12 +221,10 @@ import { CanvasHighZoomSelectionChrome } from './CanvasHighZoomSelectionChrome'
 import { CanvasVectorAndPenSvg } from './CanvasVectorAndPenSvg'
 import { CanvasQuadTransform } from './CanvasQuadTransform'
 import { quadTransformSnapshot, subscribeQuadTransform } from './quad-transform-session'
-
 import {
   LATEST_ONLY_DRAGS, TRANSFORM_DRAGS, CAPTURED_TRANSFORMS, NON_POSE_DRAGS, ROTATE_RESIZE_SCALE,
   SELECTION_TOOLS, HOVER_TOOLS, SMART_HANDLE_KINDS, SELECTION_CHROME_EXCLUDED, CANVAS_POINTER_EXCLUDED,
 } from './canvas-interaction-kinds'
-
 export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: CanvasProps) {
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
   // Opt-in pans move the stage imperatively. Zoom still publishes through the committed camera.
@@ -2764,6 +2762,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (penRef.current || editor.state.tool === 'pen') rememberPenKeys(e.shiftKey, e.altKey)
       if (['Shift', 'Alt', 'Control', 'Meta'].includes(e.key) && replayDragModifiers(e)) return
       if(utility.active() && e.key!=='Escape'){e.preventDefault();return}
+      if (shortcutContext.uiMode === 'sketch' && e.target === host.current && handleGradientCanvasKey(editor, e)) { e.preventDefault(); return }
       // macOS Option can turn the digit into a symbol in KeyboardEvent.key.
       if (shortcutContext.uiMode === 'sketch' && shortcutContext.platform === 'mac' &&
           editor.state.tool === 'vector' && e.target === host.current && /^Digit[1-4]$/.test(e.code) &&
@@ -6547,6 +6546,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             data-testid={index === colorPick.center ? 'color-sample-point' : undefined} />)}
         </div>
         <p data-testid="color-sample-label">{colorPick.label}</p>
+        <p className="color-sample-secondary" data-testid="color-sample-values">{colorPick.hex} · {colorPick.rgb}</p>{colorPick.variable && <p className="color-sample-secondary" data-testid="color-sample-variable">{colorPick.variable.library ? `${colorPick.variable.library} / ${colorPick.variable.name}` : colorPick.variable.name}</p>}
       </div>}
       {drag.current?.kind==='rotate' && drag.current.rotationDegrees!==undefined && (() => {
         const rawScreen = drag.current.lastScreen ?? (cursorPoint.current || cursor ? {

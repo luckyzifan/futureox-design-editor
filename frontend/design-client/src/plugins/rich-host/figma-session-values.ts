@@ -52,6 +52,9 @@ export const FIGMA_ARROW_STROKE_CAPS: Record<string, { cap: Stroke['cap']; endMa
   REVERSED_TRIANGLE: { cap: 'butt', endMarker: 'reversed-triangle', figmaCap: 'REVERSED_TRIANGLE' },
   DIAMOND_FILLED: { cap: 'butt', endMarker: 'diamond', figmaCap: 'DIAMOND_FILLED' },
   CIRCLE_FILLED: { cap: 'butt', endMarker: 'circle', figmaCap: 'CIRCLE_FILLED' },
+  CIRCLE_OPEN: { cap: 'butt', endMarker: 'open-circle', figmaCap: 'CIRCLE_OPEN' },
+  SQUARE_FILLED: { cap: 'butt', endMarker: 'square', figmaCap: 'SQUARE_FILLED' },
+  SQUARE_OPEN: { cap: 'butt', endMarker: 'open-square', figmaCap: 'SQUARE_OPEN' },
 }
 
 export function toFigmaStrokeCap(stroke: Stroke | undefined, prefs: StrokeStylePrefs | undefined): string {
@@ -62,6 +65,9 @@ export function toFigmaStrokeCap(stroke: Stroke | undefined, prefs: StrokeStyleP
     if (marker === 'reversed-triangle') return 'REVERSED_TRIANGLE'
     if (marker === 'diamond') return 'DIAMOND_FILLED'
     if (marker === 'circle') return 'CIRCLE_FILLED'
+    if (marker === 'open-circle') return 'CIRCLE_OPEN'
+    if (marker === 'square') return 'SQUARE_FILLED'
+    if (marker === 'open-square') return 'SQUARE_OPEN'
   }
   return ({ butt: 'NONE', round: 'ROUND', square: 'SQUARE' } as Record<string, string>)[stroke?.cap ?? prefs?.cap ?? 'butt'] ?? 'NONE'
 }

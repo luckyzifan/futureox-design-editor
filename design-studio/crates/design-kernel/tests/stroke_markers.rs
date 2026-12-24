@@ -69,6 +69,8 @@ fn all_marker_kinds_preserve_native_roundtrip_and_exact_cpu_render() {
         "diamond",
         "square",
         "bar",
+        "open-circle",
+        "open-square",
     ] {
         let raw = json!({"schemaVersion":8,"id":"d","name":"markers","pages":[{"id":"p","name":"p","background":"#ffffff","children":["n"]}],"nodes":{"n":{"id":"n","kind":"line","width":60,"height":20,"transform":[1,0.125,-0.25,1,15.125,15.375],"strokes":[{"paint":{"kind":"solid","color":"#426bdf"},"width":3.5,"startMarker":marker,"endMarker":marker}]}}});
         let d: Document = serde_json::from_value(raw).unwrap();
@@ -104,6 +106,19 @@ fn all_marker_kinds_preserve_native_roundtrip_and_exact_cpu_render() {
         assert!(old.validate().is_err());
     }
 }
+#[test]
+fn open_markers_render_hollow_rings() {
+    for marker in [Marker::OpenCircle, Marker::OpenSquare] {
+        let mut s = stroke();
+        s.end_marker = marker;
+        let contours = stroke::expand(&[line()], &s, 0.01, 0.).unwrap();
+        // The ring spans roughly 3px..6px from the tip: its center stays hollow
+        // outside the 4px line body while the ring band is painted.
+        assert_eq!(winding(Point::new(70., 22.5), &contours), 0, "{marker:?}");
+        assert_ne!(winding(Point::new(70., 25.), &contours), 0, "{marker:?}");
+    }
+}
+
 #[test]
 fn marker_tip_is_included_in_native_hit_testing_under_affine_transform() {
     let n=serde_json::from_value(json!({"id":"n","kind":"line","width":60,"height":0.01,"network":{"vertices":[{"id":"a","x":10,"y":20},{"id":"b","x":70,"y":20}],"edges":[{"id":"e","from":"a","to":"b"}]},"strokes":[{"paint":{"kind":"solid","color":"#000000"},"width":4,"endMarker":"triangle"}]})).unwrap();

@@ -420,9 +420,7 @@ pub(crate) fn sketch_center_dashes(options: &Value) -> bool {
 
 /// Official Sketch `startMarkerType` / `endMarkerType` enum → kernel stroke marker (#4654):
 /// 0=None, 1=OpenArrow, 2=FilledArrow, 3=Line(T-bar), 4=OpenCircle, 5=FilledCircle,
-/// 6=OpenSquare, 7=FilledSquare. Open circle/square variants approximate to their
-/// filled kernel shapes and record a lossy note; the raw source code is also
-/// preserved via `sketchSourceMarkerTypes` for lossless round-trip.
+/// 6=OpenSquare, 7=FilledSquare. Open circle/square variants are native kernel markers.
 pub(crate) fn marker_of(code: i64, lossy: &mut Vec<String>) -> crate::stroke::Marker {
     use crate::stroke::Marker;
     match code {
@@ -430,15 +428,9 @@ pub(crate) fn marker_of(code: i64, lossy: &mut Vec<String>) -> crate::stroke::Ma
         1 => Marker::Arrow,
         2 => Marker::Triangle,
         3 => Marker::Bar,
-        4 => {
-            note_lossy(lossy, "marker-open-circle->filled-circle");
-            Marker::Circle
-        }
+        4 => Marker::OpenCircle,
         5 => Marker::Circle,
-        6 => {
-            note_lossy(lossy, "marker-open-square->filled-square");
-            Marker::Square
-        }
+        6 => Marker::OpenSquare,
         7 => Marker::Square,
         other => {
             note_lossy(lossy, &format!("marker-type-{other}-unsupported"));
@@ -459,7 +451,9 @@ pub(super) fn marker_code(marker: crate::stroke::Marker, lossy: &mut Vec<String>
             2
         }
         Marker::Bar => 3,
+        Marker::OpenCircle => 4,
         Marker::Circle => 5,
+        Marker::OpenSquare => 6,
         Marker::Square => 7,
         Marker::Diamond => {
             note_lossy(lossy, "marker-diamond-not-expressible");

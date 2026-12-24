@@ -911,6 +911,10 @@ export const designSystemExtensions: AutomationExtension[] = [
       const index = Number(path.split('.')[1])
       if (!Array.isArray(n.layoutGrids) || !Number.isInteger(index) || !n.layoutGrids[index]) throw new Error('Binding layout grid index does not exist')
     }
+    if (/^effects\.\d+\.glass\.tintColor$/.test(path)) {
+      const index = Number(path.split('.')[1])
+      if (!Number.isInteger(index) || !n.effects[index]?.glass) throw new Error('Binding effect glass tint does not exist')
+    }
     if (path.startsWith('strokes.') && path.split('.')[2] === 'paint' && path.split('.')[3] === 'stops') {
       const segments = path.split('.')
       const stroke = n.strokes[Number(segments[1])]
