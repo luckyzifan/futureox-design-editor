@@ -1,0 +1,12 @@
+{
+  "name": "Distributor (Restricted JS Adaptation)",
+  "identifier": "futureox.adapted.sketch.distributor",
+  "version": "1.0.0-js-adapted",
+  "description": "Local sibling-layer distribution by fixed edge or center spacing",
+  "commands": [
+    {"identifier":"distributor","name":"Distribute…","script":"distributor.js","handler":"distribute"},
+    {"identifier":"distributor-h","name":"Distribute Horizontally…","script":"distributor.js","handler":"horizontal"},
+    {"identifier":"distributor-v","name":"Distribute Vertically…","script":"distributor.js","handler":"vertical"},
+    {"identifier":"repeat","name":"Distribute Again","script":"distributor.js","handler":"repeat"}
+  ]
+}
