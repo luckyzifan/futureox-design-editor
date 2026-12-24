@@ -4,6 +4,7 @@ import { blank, node, paint, effect, stroke, validateDocument, defaultLayout, de
 import { layoutFixture } from '../layout-fixtures'
 import { componentFixture } from '../component-fixtures'
 import { emptySystem } from '../design-system'
+import { pathNetwork } from '../path-network'
 import { getDesignContext } from './context'
 import { decodeDocumentBinary } from '../kernel/binfmt'
 import { defaultTextStyle } from '../model'
@@ -484,6 +485,23 @@ describe('open-path strokes, P3, gradients, radii, and partial decorations (#590
     const result = exportDesignCode(document)
     expect(result.html).toContain('stroke-width="4"')
     expect(result.html).not.toContain('stroke-width="8"')
+  })
+
+  it('does not double or clip open subpaths when another subpath in the same path is closed (#5908)', () => {
+    const document = blank('Mixed open path stroke')
+    document.schemaVersion = 31
+    const mixed = node('vector', 0, 0, 80, 80)
+    mixed.network = pathNetwork('M0 0 L20 20 M40 0 H80 V40 H40 Z')
+    mixed.fills = [paint('#00ff00')]
+    mixed.strokes = [{ ...stroke('#ff0000', 4), align: 'inside' }]
+    document.nodes = { [mixed.id]: mixed }
+    document.pages[0].children = [mixed.id]
+    const result = exportDesignCode(document)
+    const svg = result.html.slice(result.html.indexOf('<svg'))
+    expect(svg).toContain('stroke-width="4"')
+    expect(svg).not.toContain('stroke-width="8"')
+    expect(svg).not.toContain('clip-path=')
+    expect(svg).not.toContain('mask=')
   })
 
   it('preserves Display-P3 shadows/rings, gradient interpolation, clamps radii, and keeps partial decorations on runs', () => {

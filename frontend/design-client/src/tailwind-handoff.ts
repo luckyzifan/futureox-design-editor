@@ -769,8 +769,10 @@ function vectorSvgHtml(node: DesignNode, _document?: DesignDocument): string | u
   const d = safePathD(node, false) ?? safePathD(node, true)
   if (d) paths.push(`<path d="${escapeAttr(d)}" />`)
   if (!paths.length) paths.push(`<rect x="${viewport.viewX}" y="${viewport.viewY}" width="${viewport.viewW}" height="${viewport.viewH}" rx="0" />`)
+  const fillRule = node.vectorGeometry?.fillRule ?? node.network?.fillRule
   const attrs = [
     `fill="${escapeAttr(fill)}"`,
+    fillRule === 'evenodd' || fillRule === 'nonzero' ? `fill-rule="${fillRule}"` : '',
     `stroke="${escapeAttr(stroke)}"`,
     strokeWidth !== undefined ? `stroke-width="${strokeWidth}"` : '',
     strokePaint?.dash?.trim() ? `stroke-dasharray="${escapeAttr(strokePaint.dash)}"` : '',
@@ -843,7 +845,7 @@ export function exportDesignTailwindHtml(
       .map(childId => renderNode(childId, depth + 1, hasFlow, false, layoutMode))
       .filter(Boolean)
 
-    const vectorHtml = renderedChildren.length === 0 ? vectorSvgHtml(node) : undefined
+    const vectorHtml = renderedAsVector ? vectorSvgHtml(node) : undefined
     if (vectorHtml) return `${indent}<${tag}${labelAttr}${classAttr}>${vectorHtml}</${tag}>`
     if (renderedChildren.length === 0) {
       return `${indent}<${tag}${labelAttr}${classAttr}></${tag}>`
