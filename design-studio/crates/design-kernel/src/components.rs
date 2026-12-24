@@ -981,7 +981,18 @@ pub fn validate(d: &Document) -> Result<(), String> {
 }
 
 fn validated_templates(d: &Document) -> Result<ValidatedTemplates<'_>, String> {
-    let mut templates = Templates::new();
+    validated_templates_seeded(d, Templates::new())
+}
+
+/// `seed` carries template walks that are already known to be valid for `d`,
+/// typically the cache built before a definition-defaults mutation. Template
+/// walks read only component flags, component keys, children and instance
+/// presence, so defaults that rewrite text, visibility or instance swap
+/// targets cannot invalidate them.
+fn validated_templates_seeded<'a>(
+    d: &'a Document,
+    mut templates: Templates<'a>,
+) -> Result<ValidatedTemplates<'a>, String> {
     if !has_components(d) {
         return Ok(ValidatedTemplates {
             templates,
@@ -2690,8 +2701,14 @@ pub(crate) fn resolve_roots_budgeted(
         }
     }
     if matches!(source, Cow::Owned(_)) {
-        drop(validated);
-        validated = validated_templates(&source)?;
+        // Definition defaults only rewrite text, visibility and instance swap
+        // targets, none of which can change a template walk, so the pre-
+        // mutation template cache seeds the revalidation instead of paying a
+        // full rebuild per mutated document. Every other check still runs
+        // against the mutated source: instance overrides re-validate against
+        // the swapped component, slot ownership and swap cycles re-walk.
+        let ValidatedTemplates { templates, .. } = validated;
+        validated = validated_templates_seeded(&source, templates)?;
     }
     let ValidatedTemplates {
         templates,
