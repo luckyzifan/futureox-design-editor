@@ -497,3 +497,30 @@ test('#6039 real WASM sketch import/export preserves hotspot and tint overrides'
   const again = parseDocumentJson(import_sketch_json(bytes)).document as DesignDocument
   expect(again.nodes['INST-1'].instance!.overrides.HOT.prototypeInteractions).toEqual(inst.overrides.HOT.prototypeInteractions)
 })
+
+test('#6039 real WASM Show fills as instances round-trips includeBackgroundColorInInstance', () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  const doc = blank('6039 show fills')
+  doc.schemaVersion = 43
+  const master = node('frame', 0, 0, 60, 40)
+  master.name = 'Panel'
+  master.component = { variants: {}, properties: {} }
+  master.fills = [paint('#ff0000')]
+  doc.nodes[master.id] = master
+  doc.pages[0].children = [master.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([master.id])
+  editor.updateProperties([master.id], (target, draft) => {
+    setSketchNodeBinding(draft, target, 'sketchIncludeBackgroundInInstance', 'false')
+  }, '设置实例显示填充')
+  const bytes = export_sketch_json(JSON.stringify(editor.authoredDocument))
+  const files = unzipSync(bytes)
+  const pageName = Object.keys(files).find(name => name.startsWith('pages/'))!
+  const page = JSON.parse(strFromU8(files[pageName]))
+  const exportedMaster = page.layers.find((layer: { _class: string }) => layer._class === 'symbolMaster')
+  expect(exportedMaster.includeBackgroundColorInInstance).toBe(false)
+  const again = parseDocumentJson(import_sketch_json(bytes)).document as DesignDocument
+  const importedMaster = Object.values(again.nodes).find(candidate => candidate.name === 'Panel')!
+  expect(readSketchNodeBinding(again, importedMaster, 'sketchIncludeBackgroundInInstance')).toBe('false')
+})

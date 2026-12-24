@@ -2,7 +2,7 @@
 //! inside that file's recorded line budget (#6039).
 
 use crate::scene::{Document, Node, Paint};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 /// Single native Sketch flow destination for an instance's
 /// `prototypeInteractions` override. Empty interactions are the explicit
@@ -60,11 +60,14 @@ pub(super) fn fill_color_override(
     path: &str,
     owner: &Node,
     value: &Value,
-    receipt: &Map<String, Value>,
+    receipt: &Value,
     images: &super::ExportedImages,
 ) -> Option<(String, Value)> {
     let native_path = super::exported_override_path(doc, component_id, path, Some(owner))?;
-    let tint_receipt = receipt.get("tintColor").and_then(Value::as_bool) == Some(true);
+    let tint_receipt = receipt
+        .get("tintColor")
+        .and_then(Value::as_bool)
+        == Some(true);
     let paint = serde_json::from_value::<Vec<Paint>>(value.clone())
         .ok()
         .and_then(|mut paints| {
