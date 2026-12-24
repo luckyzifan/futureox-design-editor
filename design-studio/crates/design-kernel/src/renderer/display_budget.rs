@@ -1,6 +1,6 @@
 use super::COMPOSITING_BYTES;
 
-pub(super) fn display_pressure(error: &str) -> bool {
+pub(crate) fn display_pressure(error: &str) -> bool {
     error == "Compositing memory budget exceeded"
         || error == "Combined filter dependency halo exceeds 2048 device pixels"
         || error == "Combined zoom source dependency halo exceeds 2048 device pixels"
