@@ -1,7 +1,7 @@
 import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
-import { blank, node } from './model'
+import { blank, node, type DesignDocument } from './model'
 import {
   canConvertToHotspot, canRemovePrototypeLinks, canSetPrototypeStart,
   convertSelectionToHotspot, removePrototypeLinks, setPrototypeStart, sketchPreviewFrames, sketchPreviewStart,
@@ -62,7 +62,7 @@ test('Convert to Hotspot Layer reuses the importer metadata and stays undoable',
   } finally { editor.dispose() }
 })
 
-test('Remove Links drops only the selected interactions and keeps undo history', () => {
+test('Remove All Interactions clears direct selected interactions and keeps undo history', () => {
   const { editor, frame, button } = fixture()
   try {
     editor.change('author links', draft => {
@@ -323,4 +323,96 @@ test('Prototype visibility on an instance affects only that placement and relati
     expect(played.nodes[button.id].opacity).toBe(1)
     expect(editor.state.doc).toBe(doc)
   } finally { editor.dispose() }
+})
+
+
+test('Remove All Interactions recursively clears the selection subtree and stays undoable', async () => {
+  const { removePrototypeLinks, canRemovePrototypeLinks } = await import('./sketch-prototype-actions')
+  const doc = blank('Remove all')
+  doc.schemaVersion = 39
+  const home = node('frame', 0, 0, 320, 640), group = node('group', 10, 10, 100, 100), leaf = node('rectangle', 5, 5, 30, 30)
+  const other = node('frame', 360, 0, 320, 640)
+  group.children = [leaf.id]; home.children = [group.id]
+  doc.nodes = { [home.id]: home, [group.id]: group, [leaf.id]: leaf, [other.id]: other }
+  doc.pages[0].children = [home.id, other.id]
+  doc.prototype = { startNode: other.id, interactions: {
+    [home.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: other.id }] }],
+    [group.id]: [{ trigger: 'hover', actions: [{ kind: 'navigate', target: other.id }] }],
+    [leaf.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: other.id }] }],
+    [other.id]: [{ trigger: 'click', actions: [{ kind: 'back' }] }],
+  } }
+  const editor = new Editor(doc)
+  try {
+    editor.select([home.id])
+    expect(canRemovePrototypeLinks(editor)).toBe(true)
+    const before = editor.authoredDocument
+    expect(removePrototypeLinks(editor)).toBe(true)
+    expect(editor.state.doc.prototype?.interactions?.[home.id]).toBeUndefined()
+    expect(editor.state.doc.prototype?.interactions?.[group.id]).toBeUndefined()
+    expect(editor.state.doc.prototype?.interactions?.[leaf.id]).toBeUndefined()
+    expect(editor.state.doc.prototype?.interactions?.[other.id]).toEqual([{ trigger: 'click', actions: [{ kind: 'back' }] }])
+    expect(editor.state.doc.prototype?.startNode).toBe(other.id)
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+  } finally { editor.dispose() }
+})
+
+test('Linking to a loose layer wraps it as an Overlay frame with FD round-trip and undo', async () => {
+  const { setSketchNavigation } = await import('./sketch-prototype-actions')
+  const { sketchOverlay } = await import('./sketch-overlay')
+  const { export_sketch_json, import_sketch_json } = await import('./generated/design-kernel/design_kernel')
+  const { parseDocumentJson } = await import('./document-compact-json')
+  const doc = blank('Auto overlay')
+  doc.schemaVersion = 39
+  const home = node('frame', 0, 0, 320, 640)
+  const button = node('rectangle', 20, 30, 80, 40); button.name = 'Open tooltip'
+  const loose = node('group', 500, 100, 120, 80); loose.name = 'Tooltip'
+  const icon = node('rectangle', 0, 0, 120, 80); icon.name = 'Icon'
+  home.children = [button.id]
+  loose.children = [icon.id]
+  doc.nodes = { [home.id]: home, [button.id]: button, [loose.id]: loose, [icon.id]: icon }
+  doc.pages[0].children = [home.id, loose.id]
+  doc.prototype = { startNode: home.id, interactions: {} }
+  const editor = new Editor(doc)
+  try {
+    const before = editor.authoredDocument
+    editor.select([button.id])
+    editor.change('连接原型画框', draft => setSketchNavigation(draft, [button.id], loose.id))
+    const after = editor.state.doc
+    const wrapperId = after.pages[0].children.find(id => id !== home.id)
+    expect(wrapperId).toBeTruthy()
+    const wrapper = after.nodes[wrapperId!]
+    expect(wrapper.kind).toBe('frame')
+    expect(wrapper.name).toBe('Tooltip')
+    expect(wrapper.children).toEqual([loose.id])
+    expect(wrapper.width).toBe(120)
+    expect(wrapper.height).toBe(80)
+    expect(after.nodes[loose.id].transform).toEqual([1, 0, 0, 1, 0, 0])
+    expect(sketchOverlay(after, wrapper)).toMatchObject({ interaction: 0 })
+    expect(after.prototype?.interactions?.[button.id][0].actions[0]).toMatchObject({ kind: 'overlay', target: wrapperId })
+    expect(after.prototype?.startNode).toBe(home.id)
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+    editor.redo()
+    const reopened = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document as DesignDocument
+    const reopenedWrapper = Object.values(reopened.nodes).find(item => item.kind === 'frame' && item.name === 'Tooltip')
+    const reopenedButton = Object.values(reopened.nodes).find(item => item.name === 'Open tooltip')
+    expect(reopenedWrapper).toBeDefined()
+    expect(reopenedButton).toBeDefined()
+    expect(sketchOverlay(reopened, reopenedWrapper)).toBeDefined()
+    expect(reopened.prototype?.interactions?.[reopenedButton!.id][0].actions[0]).toMatchObject({ target: reopenedWrapper!.id })
+  } finally { editor.dispose() }
+})
+
+test('A non-frame layer inside an existing frame still rejects direct linking', async () => {
+  const { setSketchNavigation } = await import('./sketch-prototype-actions')
+  const doc = blank('Invalid target')
+  doc.schemaVersion = 39
+  const home = node('frame', 0, 0, 320, 640)
+  const source = node('rectangle', 10, 10, 50, 20), inner = node('rectangle', 30, 30, 20, 20)
+  home.children = [source.id, inner.id]
+  doc.nodes = { [home.id]: home, [source.id]: source, [inner.id]: inner }
+  doc.pages[0].children = [home.id]
+  expect(() => setSketchNavigation(doc, [source.id], inner.id)).toThrow('无效的目标画框')
+  expect(doc.pages[0].children).toEqual([home.id])
 })

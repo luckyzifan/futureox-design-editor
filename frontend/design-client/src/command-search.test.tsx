@@ -465,13 +465,13 @@ test('native Prototype menu commands use their Sketch labels and admission reaso
   expect(row('set-prototype-start').reason).toBe('请选择一个未锁定的画框')
   expect(row('convert-to-hotspot').disabled).toBe(false)
   expect(row('remove-prototype-links').disabled).toBe(true)
-  expect(row('remove-prototype-links').reason).toBe('所选图层没有原型链接')
+  expect(row('remove-prototype-links').reason).toBe('所选图层及其子层没有原型交互')
   editor.select([frame.id])
   expect(row('set-prototype-start').disabled).toBe(false)
   expect(row('convert-to-hotspot').disabled).toBe(true)
   expect(row('set-prototype-start', 'en').label).toBe('Use Frame as Start Point')
   expect(row('convert-to-hotspot', 'en').label).toBe('Convert to Hotspot Layer')
-  expect(row('remove-prototype-links', 'en').label).toBe('Remove Links')
+  expect(row('remove-prototype-links', 'en').label).toBe('Remove All Interactions')
 })
 
 test('AI selection actions are discoverable from ⌘K and image actions stay fail-closed', async () => {

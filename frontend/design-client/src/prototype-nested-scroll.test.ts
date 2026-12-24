@@ -26,7 +26,11 @@ test('Independent nested scrolling clamps, clips interactions, skips pinned laye
   expect(scroll.doc.nodes[child.id].transform[5]).toBe(-20)
   expect(scroll.doc.nodes[inner.id].clip).toBe(true)
   expect(scroll.doc.nodes[pinned.id]).toBe(pinned)
-  expect(prototypeFixedViews(doc, root.id, true, true)).toBeNull()
+  const fixed = prototypeFixedViews(doc, root.id, true, true)!
+  expect(fixed.ids).toEqual([pinned.id])
+  expect(fixed.topIds).toEqual([pinned.id])
+  expect(fixed.fixed.nodes[pinned.id].visible).toBe(true)
+  expect(fixed.main.nodes[pinned.id].visible).toBe(false)
   expect(nestedPrototypeClip(scroll, lookup, lookup.get(child.id)!, 1)).toContain('20px')
   expect(nestedPrototypeScroll(scroll, entries, point, delta, offsets)).toEqual({ id: outer.id, x: 0, y: 60 })
   expect(nestedPrototypeScroll(scroll, entries, { x: 90, y: 195 }, delta, offsets)).toBeUndefined()
