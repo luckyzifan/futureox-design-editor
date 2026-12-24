@@ -19,21 +19,29 @@ export const SKETCH_LEGACY_COCOA_GLOBALS_SOURCE = String.raw`const __threadDicti
     preferredLanguages: function () { return [__locale] },
   }
   const __defaults = Object.create(null)
+  // Narrow local editor preferences, never native system defaults or a plist.
+  function __defaultValue(key) {
+    if (Object.prototype.hasOwnProperty.call(__defaults, key)) return __defaults[key]
+    if (key === 'nudgeDistanceSmall' || key === 'nudgeDistanceBig' || key === 'tryToFitToPixelBounds') {
+      return host('sketchNudgeDefaults', {})[key]
+    }
+    return undefined
+  }
   function __defaultsObject() {
     const keyOf = function (key) { return String(key == null ? '' : key) }
     return {
-      boolForKey: function (key) { return Boolean(__defaults[keyOf(key)]) },
-      objectForKey: function (key) { const v = __defaults[keyOf(key)]; return v === undefined ? null : v },
-      stringForKey: function (key) { const v = __defaults[keyOf(key)]; return v == null ? null : String(v) },
-      integerForKey: function (key) { const v = Number(__defaults[keyOf(key)]); return Number.isFinite(v) ? Math.trunc(v) : 0 },
-      doubleForKey: function (key) { const v = Number(__defaults[keyOf(key)]); return Number.isFinite(v) ? v : 0 },
-      arrayForKey: function (key) { const v = __defaults[keyOf(key)]; return Array.isArray(v) ? v : null },
+      boolForKey: function (key) { return Boolean(__defaultValue(keyOf(key))) },
+      objectForKey: function (key) { const v = __defaultValue(keyOf(key)); return v === undefined ? null : v },
+      stringForKey: function (key) { const v = __defaultValue(keyOf(key)); return v == null ? null : String(v) },
+      integerForKey: function (key) { const v = Number(__defaultValue(keyOf(key))); return Number.isFinite(v) ? Math.trunc(v) : 0 },
+      doubleForKey: function (key) { const v = Number(__defaultValue(keyOf(key))); return Number.isFinite(v) ? v : 0 },
+      arrayForKey: function (key) { const v = __defaultValue(keyOf(key)); return Array.isArray(v) ? v : null },
       setObject_forKey: function (value, key) { __defaults[keyOf(key)] = value; return undefined },
       setBool_forKey: function (value, key) { __defaults[keyOf(key)] = Boolean(value); return undefined },
       setInteger_forKey: function (value, key) { __defaults[keyOf(key)] = Math.trunc(Number(value)); return undefined },
       removeObjectForKey: function (key) { delete __defaults[keyOf(key)] },
       // CocoaScript underscore-selector spellings used by legacy plugins (#5579).
-      objectForKey_: function (key) { const v = __defaults[keyOf(key)]; return v === undefined ? null : v },
+      objectForKey_: function (key) { const v = __defaultValue(keyOf(key)); return v === undefined ? null : v },
       setObject_forKey_: function (value, key) { __defaults[keyOf(key)] = value; return undefined },
       removeObjectForKey_: function (key) { delete __defaults[keyOf(key)] },
       synchronize: function () { return true },
