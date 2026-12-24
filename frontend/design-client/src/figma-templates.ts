@@ -2,7 +2,10 @@ import type { Editor } from './engine'
 import type { InterfaceLocale } from './interface-preference'
 import { blankForLocale, node, paint, stroke, uid, validateDocument, type DesignDocument, type DesignNode } from './model'
 import { documentFromHomeTemplate } from './home-templates'
-import { remapReferences } from './components'
+import { importClipboardDependencies, remapReferences } from './components'
+import { remapDesignDependencies } from './design-system'
+import { validateDesignSystemDocument } from './automation/design-system'
+import { copyReferencedRasterAssets } from './raster-assets'
 import { utf8ByteLength } from './shared/encoding'
 
 const isEnglish = (locale: InterfaceLocale) => locale !== 'zh-CN'
@@ -350,6 +353,20 @@ export function insertFigmaTemplate(editor: Editor, id: string, options?: { loca
       for (const childId of item.children) collect(childId)
     }
     for (const rootId of roots) collect(rootId)
+    const selectedNodes = [...idMap.keys()]
+      .map(oldId => source.nodes[oldId])
+      .filter((item): item is DesignNode => !!item)
+    // Import reachable component definitions, shared styles/variables and font
+    // resources into the draft. Resource IDs colliding with the live document
+    // are remapped before any cloned node is published.
+    const dependencies = importClipboardDependencies(draft, source, selectedNodes, idMap)
+    copyReferencedRasterAssets(
+      draft,
+      source,
+      [...dependencies.nodeIds.keys()]
+        .map(oldId => source.nodes[oldId])
+        .filter((item): item is DesignNode => !!item),
+    )
     for (const [oldId, newId] of idMap) {
       const item = source.nodes[oldId]
       if (!item) continue
@@ -359,10 +376,8 @@ export function insertFigmaTemplate(editor: Editor, id: string, options?: { loca
       if (roots.includes(oldId)) {
         clone.transform = [clone.transform[0], clone.transform[1], clone.transform[2], clone.transform[3], clone.transform[4] + offsetX, clone.transform[5] + offsetY]
       }
-      if (clone.instance?.componentId) {
-        clone.instance.componentId = idMap.get(clone.instance.componentId) ?? clone.instance.componentId
-      }
-      remapReferences(clone, idMap, source)
+      remapReferences(clone, dependencies.nodeIds, source)
+      remapDesignDependencies(clone, dependencies.designSystem)
       draft.nodes[newId] = clone
     }
     const draftPage = draft.pages.find(page => page.id === currentPage.id) ?? draft.pages[0]
@@ -372,7 +387,7 @@ export function insertFigmaTemplate(editor: Editor, id: string, options?: { loca
     }
     created = roots.map(rootId => idMap.get(rootId)).filter((value): value is string => !!value)
     draft.schemaVersion = Math.max(draft.schemaVersion, source.schemaVersion) as DesignDocument['schemaVersion']
-  })
+  }, undefined, undefined, undefined, undefined, validateDesignSystemDocument)
   if (result.status === 'committed' && created.length) editor.select(created)
   return result.status === 'committed'
 }
