@@ -138,7 +138,7 @@ export type WorkspaceSaveDelta = {
 }
 export type WorkspaceRootSelection = { selectionId: string; displayName: string; isDefault: boolean }
 export interface WorkspaceRootBridge {
-  status(): Promise<DesktopResult<{ displayName: string; isDefault: boolean; canSwitch: boolean }>>
+  status(): Promise<DesktopResult<{ displayName: string; isDefault: boolean; canSwitch: boolean; workspaceId?: string }>>
   select(): Promise<DesktopResult<WorkspaceRootSelection>>
   useDefault(): Promise<DesktopResult<WorkspaceRootSelection>>
   /** Requests the existing native close handshake; activation occurs only after approval. */

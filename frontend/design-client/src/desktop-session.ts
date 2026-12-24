@@ -475,7 +475,7 @@ export class DesktopSession {
     if (this.tabsValue.some(tab => tab.id === id)) throw new Error('该设计已在标签页中打开，请先关闭标签页后再重命名')
     const store = this.bridge.workspace
     if (!store) throw new Error('本机文档库不可用')
-    return this.run('save', async () => {
+    return this.runHomeWrite(async () => {
       const head = await store.open({ id })
       if (head.status !== 'ok') { if (head.status === 'cancelled') return false; throw new Error(head.message) }
       if (head.deleted || head.id !== id) throw new Error('本机文档响应无效')
@@ -503,9 +503,12 @@ export class DesktopSession {
   async duplicateWorkspaceFile(id: string): Promise<boolean> {
     const store = this.bridge.workspace
     if (!store) throw new Error('本机文档库不可用')
-    return this.run('save', async () => {
+    return this.runHomeWrite(async () => {
       if (id === this.currentDocument.id && (this.dirty || hasPendingEdits(this.editor))) {
-        if (!(await this.saveCurrent()) || this.dirty) return false
+        if (!(await this.saveCurrent()) || this.dirty) {
+          if (this.conflict && this.error) throw new Error(this.error)
+          return false
+        }
       }
       const head = await store.open({ id })
       if (head.status !== 'ok') { if (head.status === 'cancelled') return false; throw new Error(head.message) }
@@ -2121,6 +2124,14 @@ export class DesktopSession {
       this.publishedStatus = status
       this.onStatus(status)
     }
+  }
+
+  /** Home writes share the gate but never clear the current editor's conflict/error banner. */
+  private runHomeWrite<T = boolean>(action: () => Promise<T>): Promise<T | false> {
+    const trace = beginEditorAction(this.editor, CanvasAction.save, ActionSource.lifecycle, 303); if (this.active || this.disposed || this.closeSnapshot !== undefined || this.workspaceMergeHold) { trace.result(ActionOutcome.blocked, ActionReason.busy); trace.finish(); return Promise.resolve(false) }
+    const previousOperation = this.operation; this.operation = 'save'; this.publish()
+    const task = Promise.resolve().then(action).then(result => { trace.result(result ? ActionOutcome.observed : ActionOutcome.cancelled, result ? ActionReason.none : ActionReason.unobserved); return result }).catch((error: unknown) => { trace.result(ActionOutcome.rejected, ActionReason.validation); throw error }).finally(() => { trace.finish(); if (this.active === task) this.active = null; this.operation = previousOperation; this.publish(); this.scheduleTabRetry() })
+    this.active = task; return task
   }
 
   private run<T = boolean>(operation: DesktopStatus['operation'], action: () => Promise<T>, managedOpening = false): Promise<T | false> {

@@ -20,7 +20,7 @@ import {
   loadHomeOrganization, moveHomeEntries, nextHomeSelection, removeHomeEntries, renameHomeFolder, restoreHomeFolder, saveHomeOrganization, toggleHomePin, toggleHomeStar,
   visibleHomeEntries, type HomeFolder, type HomeOrganization, type HomeSection, type HomeSortDirection, type HomeSortKey,
 } from './home-organization'
-import { isSafeHomeThumbnail, isSupportedHomeDropFile, useLocalHomeMeta } from './local-home-meta'
+import { isSafeHomeThumbnail, isSupportedHomeDropFile, localHomeMetaStore, useLocalHomeMeta } from './local-home-meta'
 import { sketchLibraryRecords, sketchLibrarySourceFile, subscribeSketchLibraryRegistry, type SketchLibraryRecord } from './sketch-library-registry'
 import './local-home.css'
 
@@ -117,9 +117,12 @@ export function clampFloatingMenuPosition(input: {
   return { left, top, ...(needsScroll ? { maxHeight: availableHeight } : {}) }
 }
 
-export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],onOpenLibrary,onManageLibraries,onResume,onContinue,onNew,onNewSpecification,onOpenFile,onDropFiles,onCreateTemplate,onSaveTemplate,onSettings}: {
+export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],workspaceId,onOpenLibrary,onManageLibraries,onResume,onContinue,onNew,onNewSpecification,onOpenFile,onDropFiles,onCreateTemplate,onSaveTemplate,onSettings}: {
  source:HomeSource;ready:boolean;busy?:boolean;startupError?:string;importError?:string;currentName:string;chooseLayout?:boolean
  libraries?:readonly HomeLibraryEntry[]
+ /** Opaque workspace ID for desktop-local metadata. `undefined` keeps the
+  * legacy web key; `null` means unresolved/unavailable (fail closed). */
+ workspaceId?:string|null
  onOpenLibrary?:(id:string)=>Promise<boolean>|void;onManageLibraries?:()=>void
  onResume:()=>void;onContinue?:(recentId?:string)=>Promise<boolean>;onNew:(folderId?:string|null)=>Promise<boolean|string>;onNewSpecification?:()=>Promise<boolean>
  onCreateTemplate?:(id:string)=>Promise<boolean>;onSaveTemplate?:(name:string)=>Promise<boolean>;onOpenFile:()=>Promise<boolean|'pending'>;onDropFiles?:(files:File[])=>Promise<boolean|'pending'>|void;onSettings:()=>void
@@ -136,9 +139,9 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const [sort,setSort]=useState<HomeSortKey>('updated'),[direction,setDirection]=useState<HomeSortDirection>('desc')
  const [format,setFormat]=useState<'all'|'fd'|'fig'|'sketch'>('all')
  const [section,setSection]=useState<HomeSection>('recent'),[folderId,setFolderId]=useState<string|null>(null)
- const [organization,setOrganization]=useState<HomeOrganization>(()=>loadHomeOrganization(typeof localStorage==='undefined'?null:localStorage))
+ const [organization,setOrganization]=useState<HomeOrganization>(()=>loadHomeOrganization(typeof localStorage==='undefined'?null:localStorage,workspaceId))
  const [selected,setSelected]=useState<string[]>([])
- const [loading,setLoading]=useState(false),[working,setWorking]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('')
+ const [loading,setLoading]=useState(false),[working,setWorking]=useState(false),[error,setError]=useState(''),[notice,setNoticeValue]=useState('')
  const [hasMore,setHasMore]=useState(false),[nextCursor,setNextCursor]=useState<HomeListCursor|null>(null),[loadingMore,setLoadingMore]=useState(false)
  const [deletedHasMore,setDeletedHasMore]=useState(false),[deletedNextCursor,setDeletedNextCursor]=useState<HomeListCursor|null>(null)
  const [menu,setMenu]=useState<{id:string;anchor:'cursor'|'button';x:number;y:number}|null>(null)
@@ -178,7 +181,16 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   return sourceErrorKind(value) === 'window' ? sourceErrorSummary(value) : value
  }
  const shown = (value: string) => translateProfessional(knownStatus(value), locale)
+ const showNotice=(value:string,undo:{folder:HomeFolder;membership:Record<string,string>}|null=null)=>{setFolderUndo(undo);setNoticeValue(value)}
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;ticket.current++}},[])
+ const scopeRef=useRef(workspaceId)
+ useLayoutEffect(()=>{
+  localHomeMetaStore.setScope(workspaceId)
+  if(scopeRef.current===workspaceId)return
+  scopeRef.current=workspaceId
+  setOrganization(loadHomeOrganization(typeof localStorage==='undefined'?null:localStorage,workspaceId))
+  setFolderUndo(null)
+ },[workspaceId])
  useLayoutEffect(()=>{
   const shell=root.current?.parentElement,previous=document.activeElement
   const background=[...(shell?.children||[])]
@@ -234,14 +246,31 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  },[menu])
  const commitOrganization=(next:HomeOrganization)=>{
   setOrganization(next)
-  try{if(typeof localStorage!=='undefined')saveHomeOrganization(localStorage,next)}catch{setNotice(text.homeOrganizationUnsaved)}
+  try{if(typeof localStorage==='undefined'||!saveHomeOrganization(localStorage,next,workspaceId))showNotice(text.homeOrganizationUnsaved)}catch{showNotice(text.homeOrganizationUnsaved)}
  }
- async function refresh(keepError=false,background=false,cursor?:HomeListCursor){
+ async function refresh(keepError=false,background=false,cursor?:HomeListCursor,minimumCount=0){
   const own=++ticket.current;if(!background)setLoading(true);if(!keepError)setError('')
   try{
    const current=latest.current
    let values:HomeEntry[],more=false,next:HomeListCursor|undefined
-   if(current.listPage){const page=await current.listPage({limit:RECENT_LIMIT,...(cursor?{cursor}:{})});values=page.entries;more=page.hasMore;next=page.nextCursor}
+   if(current.listPage){
+    const loadAll=cursor===undefined&&minimumCount>RECENT_LIMIT
+    values=[]
+    let pageCursor=cursor
+    const seen=new Set<string>()
+    for(;;){
+     const page=await current.listPage({limit:RECENT_LIMIT,...(pageCursor?{cursor:pageCursor}:{})})
+     values=cursor?page.entries:[...values,...page.entries]
+     more=page.hasMore;next=page.nextCursor
+     if(!loadAll||!more)break
+     if(!next)throw new Error('本地文档列表分页游标无效')
+     const key=`${next.updatedAt}:${next.id}`
+     if(seen.has(key))throw new Error('本地文档列表分页游标无效')
+     seen.add(key)
+     if(values.length>=minimumCount)break
+     pageCursor=next
+    }
+   }
    else values=await current.list(current.kind==='desktop-workspace'?RECENT_LIMIT:undefined)
    if(alive.current&&ticket.current===own){
     setEntries(previous=>cursor?mergeHomeEntries(previous,values):values)
@@ -251,7 +280,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   catch(e){if(alive.current&&ticket.current===own)setError(e instanceof Error?e.message:'读取本机设计失败')}
   finally{if(alive.current&&ticket.current===own)setLoading(false)}
  }
- async function reloadDeleted(cursor?:HomeListCursor){
+ async function reloadDeleted(cursor?:HomeListCursor,minimumCount=0){
   const current=latest.current
   const listDeletedPage=current.listDeletedPage
   const listDeleted=current.listDeleted ?? current.listTrash
@@ -259,7 +288,24 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   const own=++deletedTicket.current
   try{
    let values:HomeEntry[],more=false,next:HomeListCursor|undefined
-   if(listDeletedPage){const page=await listDeletedPage({limit:RECENT_LIMIT,...(cursor?{cursor}:{})});values=page.entries;more=page.hasMore;next=page.nextCursor}
+   if(listDeletedPage){
+    const loadAll=cursor===undefined&&minimumCount>RECENT_LIMIT
+    values=[]
+    let pageCursor=cursor
+    const seen=new Set<string>()
+    for(;;){
+     const page=await listDeletedPage({limit:RECENT_LIMIT,...(pageCursor?{cursor:pageCursor}:{})})
+     values=cursor?page.entries:[...values,...page.entries]
+     more=page.hasMore;next=page.nextCursor
+     if(!loadAll||!more)break
+     if(!next)throw new Error('本地文档列表分页游标无效')
+     const key=`${next.updatedAt}:${next.id}`
+     if(seen.has(key))throw new Error('本地文档列表分页游标无效')
+     seen.add(key)
+     if(values.length>=minimumCount)break
+     pageCursor=next
+    }
+   }
    else values=listDeleted?await listDeleted():[]
    if(alive.current&&deletedTicket.current===own){
     setDeletedEntries(previous=>cursor?mergeHomeEntries(previous,values):values)
@@ -267,6 +313,27 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    }
   }
   catch(e){if(alive.current&&deletedTicket.current===own)setError(e instanceof Error?e.message:'读取本机设计失败')}
+ }
+ async function collectDeletedIds(){
+  const current=latest.current
+  if(current.listDeletedPage){
+   const ids:string[]=[]
+   let cursor:HomeListCursor|undefined
+   const seen=new Set<string>()
+   for(;;){
+    const page=await current.listDeletedPage({limit:RECENT_LIMIT,...(cursor?{cursor}:{})})
+    for(const entry of page.entries)if(entry.deleted!==false)ids.push(entry.id)
+    if(!page.hasMore)break
+    if(!page.nextCursor)throw new Error('本地文档列表分页游标无效')
+    const key=`${page.nextCursor.updatedAt}:${page.nextCursor.id}`
+    if(seen.has(key))throw new Error('本地文档列表分页游标无效')
+    seen.add(key);cursor=page.nextCursor
+   }
+   return ids
+  }
+  const list=current.listDeleted ?? current.listTrash
+  if(!list)return deletedEntries.filter(entry=>entry.deleted).map(entry=>entry.id)
+  return (await list()).filter(entry=>entry.deleted).map(entry=>entry.id)
  }
  async function loadMore(){
   if(loadingMore||loading||working)return
@@ -277,16 +344,30 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   try{if(sectionRef.current==='trash')await reloadDeleted(cursor);else await refresh(true,true,cursor)}
   finally{if(alive.current)setLoadingMore(false)}
  }
+ const listDeleted = section === 'trash' && (source.listDeletedPage ?? source.listDeleted ?? source.listTrash)
  const listReady=ready||source.kind==='desktop-workspace'
+ const fullIndexActive = !listDeleted && section!=='templates' && section!=='libraries' && (
+  section==='drafts' || section==='starred' || section==='projects' ||
+  Boolean(query.trim()) || format!=='all' || sort!=='updated' || direction!=='desc'
+ )
+ const fullIndexDeleted = Boolean(listDeleted) && (Boolean(query.trim()) || format!=='all' || sort!=='updated' || direction!=='desc')
  useEffect(()=>{if(listReady)void refresh(false)},[listReady,source.kind])
  useEffect(()=>{
   if(section!=='trash'||!listReady||!(source.listDeletedPage??source.listDeleted??source.listTrash))return
   void reloadDeleted()
  },[section,listReady,source.listDeleted,source.listDeletedPage,source.listTrash])
+ useEffect(()=>{
+  if(!listReady||!fullIndexActive||!latest.current.listPage)return
+  void refresh(true,true,undefined,Infinity)
+ },[listReady,fullIndexActive,source.kind])
+ useEffect(()=>{
+  if(!listReady||!fullIndexDeleted||!latest.current.listDeletedPage)return
+  void reloadDeleted(undefined,Infinity)
+ },[listReady,fullIndexDeleted,source.kind])
  async function run(work:()=>Promise<boolean|'pending'>){
   if(operation.current||busy||!ready)return
-  operation.current=true;setWorking(true);setError('');setNotice('')
-  try{const result=await work();if(!alive.current)return;if(result===true)onResume();else if(result===false)setNotice('操作已取消或未完成，当前设计已保留。')}
+  operation.current=true;setWorking(true);setError('');showNotice('')
+  try{const result=await work();if(!alive.current)return;if(result===true)onResume();else if(result===false)showNotice('操作已取消或未完成，当前设计已保留。')}
   catch(e){if(alive.current)setError(e instanceof Error?e.message:'打开失败，当前设计已保留')}
   finally{operation.current=false;if(alive.current)setWorking(false)}
  }
@@ -296,10 +377,11 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  }
  async function operate(work:()=>Promise<boolean|'handled'>){
   if(operation.current||busy||!ready)return
-  operation.current=true;setWorking(true);setError('');setNotice('')
-  try{const ok=await work();if(alive.current&&ok===false)setNotice('操作已取消或未完成，当前设计已保留。')}
+  const loadedActive=entries.length,loadedDeleted=deletedEntries.length
+  operation.current=true;setWorking(true);setError('');showNotice('')
+  try{const ok=await work();if(alive.current&&ok===false)showNotice('操作已取消或未完成，当前设计已保留。')}
   catch(e){if(alive.current)setError(e instanceof Error?e.message:'打开失败，当前设计已保留')}
-  finally{operation.current=false;if(alive.current){setWorking(false);void refresh(true);if(sectionRef.current==='trash')void reloadDeleted()}}
+  finally{operation.current=false;if(alive.current){setWorking(false);void refresh(true,false,undefined,Math.max(RECENT_LIMIT,loadedActive));if(sectionRef.current==='trash')void reloadDeleted(undefined,Math.max(RECENT_LIMIT,loadedDeleted))}}
  }
  function commitRename(id:string,value:string){
   const previous=renaming
@@ -360,7 +442,6 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   // it only leaves the search input, and Home stays mounted.
   if(document.activeElement===search.current)search.current?.blur()
  }
- const listDeleted = section === 'trash' && (source.listDeletedPage ?? source.listDeleted ?? source.listTrash)
  const { ordered, orderedIds, orderedIdsKey, newest, previewKey, previewEntries } = useMemo(() => {
   const pool=(listDeleted?deletedEntries:entries).map(entry =>
     entry.format || !homeMeta.formats[entry.id] ? entry : { ...entry, format: homeMeta.formats[entry.id] }
@@ -470,7 +551,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   folderRenameCommit.current=true
   const next=renameHomeFolder(organization,id,rawValue)
   setFolderRenaming(null)
-  if(next!==organization){commitOrganization(next);setFolderUndo(null);setNotice(text.homeFolderRenamed)}
+  if(next!==organization){commitOrganization(next);showNotice(text.homeFolderRenamed)}
  }
  function deleteFolder(id:string){
   const folder=organization.folders.find(item=>item.id===id)
@@ -478,15 +559,14 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   const membership:Record<string,string>={}
   for(const [file,folderId] of Object.entries(organization.membership))if(folderId===id)membership[file]=folder.id
   commitOrganization(deleteHomeFolder(organization,id))
-  setFolderUndo({folder,membership})
-  setNotice(`${text.homeFolderDeleted} · ${folder.name}`)
+  showNotice(`${text.homeFolderDeleted} · ${folder.name}`,{folder,membership})
   if(folderId===id)setFolderId(null)
  }
  function undoFolderDelete(){
   if(!folderUndo)return
   const next=restoreHomeFolder(organization,folderUndo.folder,folderUndo.membership)
   if(next!==organization)commitOrganization(next)
-  setFolderUndo(null);setNotice(text.homeFolderRestored)
+  showNotice(text.homeFolderRestored)
  }
  function chooseSection(next:HomeSection){
   setSection(next);setFolderId(null);setQuery('');setFormat('all');setFolderDraft(null);folderCommit.current=false
@@ -588,7 +668,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   const folder=organization.folders.find(item=>`folder:${item.id}`===target)
   if(!folder)return
   commitOrganization(moveHomeEntries(organization,[id],folder.id))
-  setNotice(`${text.homeMovedToFolder} · ${folder.name}`)
+  showNotice(`${text.homeMovedToFolder} · ${folder.name}`)
  }
  function openPinnedFolder(id:string){
   chooseSection('projects');setFolderId(id)
@@ -634,7 +714,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   // Atomic pre-validation (AGENTS.md Rule 3): fail closed BEFORE mutating any
   // document if the selection contains any open tab (active or background) or a stale ID.
   if(!restore&&targets.some(id=>openIdSet.has(id))){
-   setNotice(text.trashCurrentDesignHint)
+   showNotice(text.trashCurrentDesignHint)
    return 'handled'
   }
   const allEntries=[...entries,...deletedEntries]
@@ -746,7 +826,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
       setMenu(null)
       void operate(async()=>{
         const ok=await latest.current.openInNewTab?.(entry.id,entry.name)
-        if(ok)setNotice(locale==='en'?`Opened “${entry.name}” in a new tab`:`已在新标签页中打开“${entry.name}”`)
+        if(ok)showNotice(locale==='en'?`Opened “${entry.name}” in a new tab`:`已在新标签页中打开“${entry.name}”`)
         return ok??false
       })
      }}>{locale==='en'?'Open in New Tab':'在新标签页中打开'}</button>}
@@ -757,7 +837,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      {!entry.deleted&&organization.folders.map(folder=><button key={folder.id} type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);commitOrganization(moveHomeEntries(organization,[entry.id],folder.id))}}>{text.homeMoveToFolder} · {folder.name}</button>)}
      {!entry.deleted&&organization.membership[entry.id]&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);commitOrganization(moveHomeEntries(organization,[entry.id],null))}}>{text.homeRemoveFromFolder}</button>}
      {ops?.exportFile&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(()=>ops.exportFile!(entry.id,entry.revision))}}>{text.homeExportEntry}</button>}
-     {ops?.reveal&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(async()=>{const ok=await ops.reveal!(entry.id);if(ok)setNotice(revealDone);return ok})}}>{revealLabel}</button>}
+     {ops?.reveal&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(async()=>{const ok=await ops.reveal!(entry.id);if(ok)showNotice(revealDone);return ok})}}>{revealLabel}</button>}
      {entry.deleted&&ops?.restore&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(async()=>{const ok=await ops.restore!(entry.id,entry.revision);if(ok)setSelected(current=>current.filter(id=>id!==entry.id));return ok})}}>{text.homeRestoreEntry}</button>}
      {entry.deleted&&ops?.purge&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);confirmTrashReturn.current=entryMenuTrigger.current;setConfirmTrash({kind:'purge',id:entry.id})}}>{locale==='en'?'Delete permanently':'永久删除'}</button>}
      {!entry.deleted&&ops?.trash&&<button type="button" role="menuitem" tabIndex={-1} disabled={isOpen} title={isOpen?text.trashCurrentDesignHint:undefined} aria-description={isOpen?text.trashCurrentDesignHint:undefined}
@@ -801,12 +881,13 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
       if(choice.kind==='folder'){deleteFolder(choice.id);return}
       void operate(async()=>{
         if(choice.kind==='empty'){
-          const purgedIds=deletedEntries.filter(entry=>entry.deleted).map(entry=>entry.id)
+          const listedIds=deletedHasMore?await collectDeletedIds().catch(()=>[]):[]
           const result=await latest.current.ops?.emptyTrash?.()
           if(!result)return false
           if(result.purged>0){
+           const purgedIds=[...new Set([...(result.purgedIds??[]),...listedIds,...deletedEntries.filter(entry=>entry.deleted).map(entry=>entry.id)])]
            if(purgedIds.length){setSelected(current=>current.filter(id=>!purgedIds.includes(id)));commitOrganization(removeHomeEntries(organization,purgedIds))}
-           setNotice(locale==='en'
+           showNotice(locale==='en'
             ? `${result.purged} designs permanently deleted${result.reclaimedBytes>0?` · ${Math.round(result.reclaimedBytes/1024)} KB reclaimed`:''}${result.warning?' · Space was not reclaimed; free disk space and retry':''}`
             : `已永久删除 ${result.purged} 个设计${result.reclaimedBytes>0?` · 回收 ${Math.round(result.reclaimedBytes/1024)} KB`:''}${result.warning?' · 尚未回收磁盘空间，请清理空间后重试':''}`)
           }
@@ -836,10 +917,10 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      }}/>}
    {(error||importError)&&<p role="alert" className="local-home-error">{shown(error||importError||'')}</p>}{notice&&<p role="status" className="local-home-notice">{shown(notice)}{folderUndo&&<button type="button" className="local-home-undo" data-home-command="undo-folder-delete" onClick={undoFolderDelete}>{text.homeUndo}</button>}</p>}
    {!ready&&<p className="activity-line" role={startupError?"alert":"status"}>{shown(startupError||"正在读取本机设计…")} {shown("文档操作暂不可用，仍可调整本机设置。")}{!startupError&&<span className="activity-track" aria-hidden="true"><i/></span>}</p>}
-   {showSearch&&<div className="local-home-filter"><label><Search size={16}/><input ref={search} aria-label={text.searchRecentDesigns} placeholder={text.searchDesignNames} value={query} onChange={e=>setQuery(e.target.value)}/></label>{showFiles&&<><button type="button" disabled={loading||disabled} onClick={()=>void (section==='trash'&&(source.listDeletedPage??source.listDeleted??source.listTrash)?reloadDeleted():refresh())}>{text.refresh}</button><AppSelect<'all'|'fd'|'fig'|'sketch'> ariaLabel={text.homeFormatFilter} value={format} onChange={setFormat} minMenuWidth={120} options={[{value:'all',label:text.homeFormatAll},{value:'fd',label:'.fd'},{value:'fig',label:'.fig'},{value:'sketch',label:'.sketch'}]}/><div role="group" aria-label={text.fileDisplay}><button type="button" aria-label={text.gridDisplay} aria-pressed={layout==='grid'} onClick={()=>setLayout('grid')}><Grid2X2 size={17}/></button><button type="button" aria-label={text.listDisplay} aria-pressed={layout==='list'} onClick={()=>setLayout('list')}><List size={17}/></button></div><div role="group" className="local-home-sort" aria-label={text.sortDesigns}><button type="button" aria-pressed={sort==='updated'} onClick={()=>chooseSort('updated')}>{text.sortByUpdated}</button><button type="button" aria-pressed={sort==='name'} onClick={()=>chooseSort('name')}>{text.sortByName}</button><button type="button" data-home-sort-direction={direction} aria-pressed={direction==='asc'} onClick={()=>setDirection(value=>value==='asc'?'desc':'asc')}>{direction==='asc'?text.homeSortAscending:text.homeSortDescending}</button></div></>}</div>}
+   {showSearch&&<div className="local-home-filter"><label><Search size={16}/><input ref={search} aria-label={text.searchRecentDesigns} placeholder={text.searchDesignNames} value={query} onChange={e=>setQuery(e.target.value)}/></label>{showFiles&&<><button type="button" disabled={loading||disabled} onClick={()=>void (section==='trash'&&(source.listDeletedPage??source.listDeleted??source.listTrash)?reloadDeleted(undefined,Math.max(RECENT_LIMIT,deletedEntries.length)):refresh(false,false,undefined,Math.max(RECENT_LIMIT,entries.length)))}>{text.refresh}</button><AppSelect<'all'|'fd'|'fig'|'sketch'> ariaLabel={text.homeFormatFilter} value={format} onChange={setFormat} minMenuWidth={120} options={[{value:'all',label:text.homeFormatAll},{value:'fd',label:'.fd'},{value:'fig',label:'.fig'},{value:'sketch',label:'.sketch'}]}/><div role="group" aria-label={text.fileDisplay}><button type="button" aria-label={text.gridDisplay} aria-pressed={layout==='grid'} onClick={()=>setLayout('grid')}><Grid2X2 size={17}/></button><button type="button" aria-label={text.listDisplay} aria-pressed={layout==='list'} onClick={()=>setLayout('list')}><List size={17}/></button></div><div role="group" className="local-home-sort" aria-label={text.sortDesigns}><button type="button" aria-pressed={sort==='updated'} onClick={()=>chooseSort('updated')}>{text.sortByUpdated}</button><button type="button" aria-pressed={sort==='name'} onClick={()=>chooseSort('name')}>{text.sortByName}</button><button type="button" data-home-sort-direction={direction} aria-pressed={direction==='asc'} onClick={()=>setDirection(value=>value==='asc'?'desc':'asc')}>{direction==='asc'?text.homeSortAscending:text.homeSortDescending}</button></div></>}</div>}
    {section==='templates'&&<>
     <div className="local-home-templates" aria-label={text.homeTemplates}>{filteredTemplates.length?filteredTemplates.map(template=><button key={template.id} type="button" data-home-template={template.id} disabled={disabled||!onCreateTemplate} onClick={()=>void run(()=>onCreateTemplate!(template.id))}><span className="local-home-placeholder" aria-hidden="true"><TemplatePreview id={template.id} locale={locale}/></span><span className="local-home-file-meta"><strong>{text[templateLabel(template.id)]}</strong><small>{'sizes' in template?template.sizes.join(' · '):`${template.width} × ${template.height}`}</small></span></button>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}</div>
-    {onSaveTemplate&&<form className="local-home-template-save" onSubmit={event=>{event.preventDefault();if(disabled||working||!templateName.trim())return;void onSaveTemplate(templateName).then(ok=>{if(ok){setTemplateName('');setNotice(templateSectionLabels.saved);setTemplateVersion(value=>value+1)}})}}><input aria-label={templateSectionLabels.saveName} placeholder={templateSectionLabels.saveName} value={templateName} disabled={disabled||working} onChange={event=>setTemplateName(event.target.value)}/><button type="submit" disabled={disabled||working||!templateName.trim()}>{templateSectionLabels.save}</button></form>}
+    {onSaveTemplate&&<form className="local-home-template-save" onSubmit={event=>{event.preventDefault();if(disabled||working||!templateName.trim())return;void onSaveTemplate(templateName).then(ok=>{if(ok){setTemplateName('');showNotice(templateSectionLabels.saved);setTemplateVersion(value=>value+1)}})}}><input aria-label={templateSectionLabels.saveName} placeholder={templateSectionLabels.saveName} value={templateName} disabled={disabled||working} onChange={event=>setTemplateName(event.target.value)}/><button type="submit" disabled={disabled||working||!templateName.trim()}>{templateSectionLabels.save}</button></form>}
     {templateSummaries.length>0&&<section className="figma-template-library" data-testid="figma-template-library" aria-label={templateSectionLabels.library}>
       <h3>{templateSectionLabels.library}</h3>
       <div className="local-home-templates">{templateSummaries.map(item=><button key={item.id} type="button" data-home-template={item.id} data-template-category={item.category} disabled={disabled||!onCreateTemplate} onClick={()=>void run(()=>onCreateTemplate!(item.id))}><span className="local-home-placeholder" aria-hidden="true"><TemplatePreview id={item.id} locale={locale}/></span><span className="local-home-file-meta"><strong>{item.name}</strong><small>{item.description}</small></span></button>)}</div>

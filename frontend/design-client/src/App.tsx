@@ -45,6 +45,8 @@ import { createSpecification, createSpecificationDocument, isSpecification, spec
 import type { SpecificationSession } from './SpecificationDialog'
 import { localHomeSource, admitHomeDocumentCommand, type HomeEntry } from './local-home-source'
 import { localHomeMetaStore, type HomeDesignFormat } from './local-home-meta'
+import { useHomeWorkspaceStorageId } from './home-workspace-scope'
+import { switchWorkspaceRootWithFeedback } from './workspace-root-switch'
 import { openDroppedBatch } from './drop-batch'
 import { offerLocalPngDrop } from './plugins/local-png-drop'
 import { interactivePath } from './selection-hierarchy'
@@ -92,7 +94,7 @@ import { applyInterfaceLayoutShortcut } from './layout-shortcut'
 import { useDesktopInterfaceSync } from './desktop-interface-sync'
 import { useLayoutTransition } from './layout-transition'
 import { bindEditorSettings } from './settings-preference'
-import { WorkspaceRootControls, chooseWorkspaceRoot } from './WorkspaceRootControls'
+import { WorkspaceRootControls } from './WorkspaceRootControls'
 import { getShortcutProfile, isShortcutProfileExplicit, useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { getPrototypeTab, setPrototypeTab, subscribePrototypeTab } from './prototype-chrome'
 import { inlinePrototypePreviewChord, pageHasFrame, presentPrototypeChord, prototypePlaybackReady } from './prototype-playback-shortcut'
@@ -402,6 +404,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showSketchData, setShowSketchData] = useState(false)
   const [showAnimation, setShowAnimation] = useState(false)
   const [desktop] = useState(desktopBridge); const savingPrefs = useSavingPreferences()
+  const workspaceStorageId = useHomeWorkspaceStorageId(desktop)
   const appMenuBarVisible = desktop?.platform === 'linux'
   const insetWindowControls = !!desktop && /Mac OS X/.test(navigator.userAgent)
   const adaptivePanels = useAdaptivePanels(insetWindowControls)
@@ -2953,19 +2956,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       },
     })
     async function readHomeDocument(entry: HomeEntry) {
-      const current = editor.authoredDocument; if (entry.deleted) return undefined
-      // A dirty current document is the freshest Home export even before its
-      // autosave lands; reading the SQLite head here exported the stale row.
-      if (current.id === entry.id && (!desktopSession || desktopSession.status.revision === entry.revision)) {
-        commitPendingEdits(editor)
-        return editor.authoredDocument
-      }
-      if (desktopSession) {
-        const peeked = await desktopSession.peekWorkspaceDocument(entry.id)
-        return peeked?.revision === entry.revision ? peeked.document : undefined
-      }
-      const record = await localOpen(entry.id)
-      return record?.revision === entry.revision ? record.document : undefined
+      if (entry.deleted) return undefined
+      // A dirty current document is the freshest Home export; the listing's revision can lag behind an autosave.
+      if (editor.authoredDocument.id === entry.id) { commitPendingEdits(editor); return editor.authoredDocument }
+      if (desktopSession) { const peeked = await desktopSession.peekWorkspaceDocument(entry.id); return peeked?.document.id === entry.id && peeked.revision >= entry.revision ? peeked.document : undefined }
+      const record = await localOpen(entry.id); return record?.document.id === entry.id && record.revision >= entry.revision ? record.document : undefined
     }
     async function exportHomeEntry(id: string, revision: number) {
       const document = await readHomeDocument({ id, name: '', revision, updatedAt: 0, deleted: false })
@@ -3586,6 +3581,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         } finally { request.finish(); cancelOpeningRead(openingToken); setImporting(false) }
       }} />}
       {showHome && homeSource && <LocalHome source={homeSource} ready={ready} startupError={startupError} importError={homeImportError} busy={switching || desktopStatus.busy}
+        workspaceId={workspaceStorageId}
         currentName={s.doc.name} onResume={resumeEditor}
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
         onNew={async folderId => { const doc = newBlankDocument(); const opened = await openWebDesign(() => createNewDocument(doc)); return opened && folderId ? doc.id : opened }}
@@ -4189,12 +4185,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {showSettings && <Suspense fallback={null}><SettingsDialog key={settingsSection ?? 'default'} editor={editor} desktop={!!desktop} initialSection={settingsSection} returnFocus={showHome ? homeSettingsFocus.current : fileMenuTrigger.current}
         busy={workspaceRootBusy} workspaceControls={desktop?.workspaceRoot && <>{!ready && <p role="status">{translateProfessional('设计尚未就绪，暂不能切换工作区目录。', locale)}</p>}<WorkspaceRootControls bridge={desktop.workspaceRoot}
           busy={workspaceRootBusy || !ready || desktopStatus.busy} onChoose={original => {
-            if (workspaceRootPending.current || !ready || desktopStatus.busy || !commitPendingEdits(editor)) return
-            workspaceRootPending.current = true; setWorkspaceRootBusy(true)
-            void chooseWorkspaceRoot(desktop.workspaceRoot!, original, () => setShowSettings(false))
-              .then(error => { if (error) editor.notify(`工作区切换失败，当前设计已保留：${error}`, { key: 'workspaceSwitchFailedDocumentRetained', error }) })
-              .catch(error => { const detail = String(error); editor.notify(`工作区切换失败，当前设计已保留：${detail}`, { key: 'workspaceSwitchFailedDocumentRetained', error: detail }) })
-              .finally(() => { workspaceRootPending.current = false; setWorkspaceRootBusy(false) })
+            if (workspaceRootPending.current) return
+            return switchWorkspaceRootWithFeedback({
+              bridge: desktop.workspaceRoot!, original, ready, busy: desktopStatus.busy,
+              commitPending: () => commitPendingEdits(editor), closeSettings: () => setShowSettings(false),
+              begin: () => { workspaceRootPending.current = true; setWorkspaceRootBusy(true); setHomeImportError('') },
+              finish: () => { workspaceRootPending.current = false; setWorkspaceRootBusy(false) },
+              onError: (detail, message) => { editor.notify(message, { key: 'workspaceSwitchFailedDocumentRetained', error: detail }); setHomeImportError(message) },
+            })
           }} /></>}
         onClose={() => { setShowSettings(false); setSettingsSection(undefined) }} /></Suspense>}
       {showColor && (
