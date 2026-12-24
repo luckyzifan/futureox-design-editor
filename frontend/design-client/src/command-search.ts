@@ -238,6 +238,7 @@ const catalog: readonly Spec[] = [
   { command: 'swap-fills-and-strokes', zh: '交换填充和描边', en: 'Swap fill and stroke', group: 'style', aliases: ['Swap Fills and Borders', 'swap fills and borders', '交换填充和边框', '⇧X'] },
   { command: 'delete', zh: '删除', en: 'Delete', group: 'clipboard' },
   { command: 'copy-properties', zh: '复制属性', en: 'Copy properties', group: 'clipboard', aliases: ['copy style', '拷贝样式', '拷贝属性'] },
+  { command: 'sketch-copy-layer-id', layout: 'sketch', zh: '拷贝图层 ID', en: 'Copy Layer ID', group: 'plugins', aliases: ['copy layer id', 'layer id', 'id', '图层 id', '图层id', '拷贝图层 id'] },
   { command: 'paste-properties', zh: '粘贴属性', en: 'Paste properties', group: 'clipboard', aliases: ['paste style', '粘贴样式'] },
   { command: 'paste-properties-no-corners', layout: 'sketch', zh: '粘贴样式而不保留角', en: 'Paste Style without Corners', group: 'clipboard', aliases: ['paste style without corners', '粘贴样式不含圆角', '粘贴样式不保留角'] },
   ...sketchSelectivePasteCommandIds.map((command): Spec => ({
@@ -458,7 +459,7 @@ const FIGMA_DEV_TOOL_COMMANDS: ReadonlySet<string> = new Set([
 const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set([
   'copy', 'copy-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
   'copy-as-text', 'copy-as-png', 'copy-as-svg', 'copy-as-css', 'copy-as-html',
-  'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose',
+  'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'sketch-copy-layer-id',
   'toggle-mask-outlines', 'accessibility-settings', 'nudge-amount',
   'toggle-show-slices', 'toggle-frame-outlines', 'toggle-keep-tool-selected', 'toggle-right-click-pan',
   'edit-selection', 'select-containing-symbol', 'select-none', 'select-variant', 'select-matching',
@@ -605,6 +606,10 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (action.kind === 'image-ai') return imageAiMenuReason(editor, action.action, locale)
   if (action.kind === 'insert-component' || action.kind === 'find-color' || action.kind === 'open-plugins' || action.kind === 'toggle-sketch-prototyping') return undefined
   if (action.kind === 'apply-style' || action.kind === 'bind-variable' || action.kind === 'place-template') return undefined
+  if (action.kind === 'command' && action.command === 'sketch-copy-layer-id') {
+    return editor.state.selection.some(id => Boolean(editor.state.doc.nodes[id]))
+      ? undefined : phrase(locale, '没有选中图层', 'Select at least one node')
+  }
   if (action.kind === 'sketch-action') {
     if (action.action === 'show-in-assets') {
       const sel = editor.topSelection()

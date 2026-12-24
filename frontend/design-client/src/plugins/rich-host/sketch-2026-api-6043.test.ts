@@ -168,3 +168,40 @@ it('supports Section/Variant Layer conversions, override reset and updateOverrid
   expect(Object.values(doc.nodes).some(n => n.kind === 'frame' && n.name === 'TempSection')).toBe(true)
   expect(text).toBeDefined()
 })
+
+it('lists and imports local Frame and Graphic templates through Document 2026 APIs', async () => {
+  const doc = blank('Sketch 2026 templates')
+  doc.schemaVersion = 32
+  const frame = node('frame', 0, 0, 120, 80)
+  frame.name = 'FrameTemplate'
+  frame.sketchTemplate = true
+  const graphic = node('frame', 200, 0, 60, 60)
+  graphic.name = 'GraphicTemplate'
+  graphic.graphic = true
+  graphic.sketchTemplate = true
+  doc.nodes = { [frame.id]: frame, [graphic.id]: graphic }
+  doc.pages[0].children = [frame.id, graphic.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const logs = await run(editor, `
+    const sketch = require('sketch')
+    const doc = sketch.getSelectedDocument()
+    const frames = doc.frameTemplates
+    const graphics = doc.graphicTemplates
+    if (frames.length !== 1 || frames[0].name !== 'FrameTemplate' || frames[0].objectType !== 'FrameTemplate') throw Error('frameTemplates mismatch: ' + JSON.stringify(frames.map(f => [f.name, f.objectType])))
+    if (graphics.length !== 1 || graphics[0].name !== 'GraphicTemplate' || graphics[0].objectType !== 'GraphicTemplate') throw Error('graphicTemplates mismatch')
+    const placed = frames[0].import()
+    const placedGraphic = graphics[0].import()
+    if (!placed || placed.name !== 'FrameTemplate' || placed.id === ${JSON.stringify(frame.id)}) throw Error('frame template import failed')
+    if (!placedGraphic || placedGraphic.name !== 'GraphicTemplate' || placedGraphic.id === ${JSON.stringify(graphic.id)}) throw Error('graphic template import failed')
+    if (placed.sketchTemplate) throw Error('imported template flag should be cleared')
+    console.log(JSON.stringify({ frame: placed.id, graphic: placedGraphic.id }))
+  `)
+  expect(logs.some(line => line.startsWith('ERR:'))).toBe(false)
+  const observed = JSON.parse(logs[0])
+  const next = editor.authoredDocument
+  expect(next.nodes[observed.frame]?.name).toBe('FrameTemplate')
+  expect(next.nodes[observed.frame]?.sketchTemplate).toBeUndefined()
+  expect(next.nodes[observed.graphic]?.name).toBe('GraphicTemplate')
+  expect(next.nodes[observed.graphic]?.sketchTemplate).toBeUndefined()
+})
