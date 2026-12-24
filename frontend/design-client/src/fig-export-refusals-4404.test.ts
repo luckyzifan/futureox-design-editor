@@ -40,12 +40,21 @@ test('#4404 unknown FIG preserve refusals mention the compatibility-copy path wi
   expect(figExportFailureText(raw, 'en')).toContain('Discard and continue exporting')
 })
 
-test('#4404 non-discardable Sketch refusals stay non-discardable', () => {
+test('#6106 Sketch proprietary .fig refusals offer an explicit discard-and-continue copy', () => {
   for (const raw of [
     'unsupported: FIG export cannot preserve Sketch Ignore Underlying Mask; wrap masked siblings in a Mask group before exporting',
     'unsupported: FIG export cannot preserve editable Sketch Fade',
+    'unsupported: FIG export cannot preserve editable Sketch Data bindings or datasets',
+    'unsupported: FIG export cannot preserve editable Sketch gradient interpolation',
+    'unsupported: FIG export cannot preserve editable cut corner styles',
+    'unsupported: FIG export cannot preserve Sketch corner settings on shared style `Card`',
+    'unsupported: FIG export cannot preserve a video paint',
+    'unsupported: FIG export cannot preserve gradient spreadMethod',
+    'unsupported: FIG export cannot preserve a custom pattern tile size or offset',
+    'unsupported: FIG cannot preserve component override nodes.2.nodes.3.fills style',
   ]) {
-    expect(figExportDiscardableRefusal(raw)).toBe(false)
-    expect(figExportDiscardableRefusal(new Error(raw))).toBe(false)
+    expect(figExportDiscardableRefusal(raw), raw).toBe(true)
+    expect(figExportDiscardableRefusal(new Error(raw)), raw).toBe(true)
+    expect(figExportFailureText(raw, 'zh-CN'), raw).toContain('丢弃后继续导出')
   }
 })

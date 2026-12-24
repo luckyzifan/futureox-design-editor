@@ -3090,7 +3090,7 @@ fn export_fig_relaxed_report_array(
     page_id: Option<&str>,
     preview_font: Option<&[u8]>,
 ) -> Result<js_sys::Array, JsValue> {
-    capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
+    capacity::check_export_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
     let document: scene::Document =
         serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let limit = 32 * 1024 * 1024;
@@ -3130,7 +3130,7 @@ fn encode_fig_json(
     ),
     JsValue,
 > {
-    capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
+    capacity::check_export_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
     let document: scene::Document =
         serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     // The archive can contain a small navigation preview. Its budget

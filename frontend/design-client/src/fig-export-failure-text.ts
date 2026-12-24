@@ -5,8 +5,8 @@ type RefusalText = { match: RegExp; zh: (m: RegExpExecArray) => string; en: (m: 
 const REFUSALS: readonly RefusalText[] = [
   {
     match: /FIG export cannot preserve Sketch Ignore Underlying Mask/,
-    zh: () => '无法导出原生 .fig：文档里有图层设置了「忽略底层蒙版」，而 .fig 没有对应字段。请先把这些图层和被遮罩的同级图层放进同一个蒙版组，或保留 .fd 原生文件。',
-    en: () => 'Cannot export native .fig: a layer uses “Ignore Underlying Mask”, which .fig cannot express. Wrap the masked siblings in a Mask group first, or keep the native .fd file.',
+    zh: () => '无法导出原生 .fig：文档里有图层设置了「忽略底层蒙版」，而 .fig 没有对应字段。请先把这些图层和被遮罩的同级图层放进同一个蒙版组，保留 .fd 原生文件，或选择「丢弃后继续导出」去掉该蒙版链中断设置。',
+    en: () => 'Cannot export native .fig: a layer uses “Ignore Underlying Mask”, which .fig cannot express. Wrap the masked siblings in a Mask group first, keep the native .fd file, or choose “Discard and continue exporting” to drop that mask-chain break from the copy.',
   },
   {
     match: /FIG export cannot preserve a painted or hidden Sketch outline mask/,
@@ -35,13 +35,13 @@ const REFUSALS: readonly RefusalText[] = [
   },
   {
     match: /FIG export cannot preserve editable Sketch Fade/,
-    zh: () => '无法导出原生 .fig：文档里有可编辑的 Sketch 渐隐（Fade）效果，而 .fig 没有对应字段。请保留 .fd 原生文件，或先移除该效果后重试。',
-    en: () => 'Cannot export native .fig: the document uses an editable Sketch Fade effect, which .fig cannot express. Keep the native .fd file, or remove that effect and try again.',
+    zh: () => '无法导出原生 .fig：文档里有可编辑的 Sketch 渐隐（Fade）效果，而 .fig 没有对应字段。请保留 .fd 原生文件，或选择「丢弃后继续导出」把该渐隐效果从副本里去掉。',
+    en: () => 'Cannot export native .fig: the document uses an editable Sketch Fade effect, which .fig cannot express. Keep the native .fd file, or choose “Discard and continue exporting” to drop that fade effect from the copy.',
   },
   {
     match: /FIG export cannot preserve editable Sketch Data bindings or datasets/,
-    zh: () => '无法导出原生 .fig：文档里有可编辑的 Sketch 数据绑定或数据集，而 .fig 没有对应字段。请保留 .fd 原生文件，或移除数据绑定后重试。',
-    en: () => 'Cannot export native .fig: the document uses editable Sketch data bindings or datasets, which .fig cannot express. Keep the native .fd file, or remove the bindings and try again.',
+    zh: () => '无法导出原生 .fig：文档里有可编辑的 Sketch 数据绑定或数据集，而 .fig 没有对应字段。请保留 .fd 原生文件，或选择「丢弃后继续导出」去掉数据绑定与数据集。',
+    en: () => 'Cannot export native .fig: the document uses editable Sketch data bindings or datasets, which .fig cannot express. Keep the native .fd file, or choose “Discard and continue exporting” to drop the bindings and datasets from the copy.',
   },
   {
     match: /FIG export cannot preserve populated slot contents(?: on instance `([^`]+)`)?/,
@@ -73,13 +73,13 @@ const REFUSALS: readonly RefusalText[] = [
   },
   {
     match: /FIG export cannot preserve (?:editable cut corner styles|editable Sketch gradient interpolation|Sketch corner settings)/,
-    zh: () => '无法导出原生 .fig：文档里有 .fig 无法保留的 Sketch 样式细节（切角样式、渐变插值或圆角设置）。请保留 .fd 原生文件，或先简化这些样式后重试。',
-    en: () => 'Cannot export native .fig: the document carries Sketch style details (cut corners, gradient interpolation or corner settings) that .fig cannot preserve. Keep the native .fd file, or simplify those styles and try again.',
+    zh: () => '无法导出原生 .fig：文档里有 .fig 无法保留的 Sketch 样式细节（切角样式、渐变插值或圆角设置）。请保留 .fd 原生文件，或选择「丢弃后继续导出」按标准 .fig 渐变与圆角样式继续导出。',
+    en: () => 'Cannot export native .fig: the document carries Sketch style details (cut corners, gradient interpolation or corner settings) that .fig cannot preserve. Keep the native .fd file, or choose “Discard and continue exporting” to continue with standard .fig gradients and corner styles.',
   },
   {
     match: /FIG export cannot preserve (?:this )?progressive blur/,
-    zh: () => '无法导出原生 .fig：文档里有 .fig 无法保留的渐进模糊（progressive blur）效果。请保留 .fd 原生文件，或移除该效果后重试。',
-    en: () => 'Cannot export native .fig: the document uses a progressive blur effect that .fig cannot preserve. Keep the native .fd file, or remove that effect and try again.',
+    zh: () => '无法导出原生 .fig：文档里有 .fig 无法保留的渐进模糊（progressive blur）效果。请保留 .fd 原生文件，或选择「丢弃后继续导出」把该模糊设置降级为普通模糊。',
+    en: () => 'Cannot export native .fig: the document uses a progressive blur effect that .fig cannot preserve. Keep the native .fd file, or choose “Discard and continue exporting” to downgrade it to a regular blur in the copy.',
   },
   {
     match: /FIG export cannot preserve (?:start\/end markers|two markers|a vector network with every fill face cleared)/,
@@ -93,23 +93,23 @@ const REFUSALS: readonly RefusalText[] = [
   },
   {
     match: /FIG export cannot preserve (?:a video paint|gradient spreadMethod)/,
-    zh: () => '无法导出原生 .fig：文档里有 .fig 无法保留的渐变或视频填充设置。请保留 .fd 原生文件，或移除该填充后重试。',
-    en: () => 'Cannot export native .fig: the document has a gradient or video paint setting that .fig cannot preserve. Keep the native .fd file, or remove that paint and try again.',
+    zh: () => '无法导出原生 .fig：文档里有 .fig 无法保留的渐变或视频填充设置。请保留 .fd 原生文件，或选择「丢弃后继续导出」丢弃该视频填充/重置渐变展开方式。',
+    en: () => 'Cannot export native .fig: the document has a gradient or video paint setting that .fig cannot preserve. Keep the native .fd file, or choose “Discard and continue exporting” to drop the video fill or reset the gradient spread mode.',
   },
   {
     match: /FIG export cannot preserve (?:disabled tile settings|a custom tile size, offset or image placement|a custom pattern tile size or offset|a dynamic pattern paint without a source layer|a dynamic pattern whose source layer is missing|style reference .+|shared style kind .+|variable scope .+|missing shared style `[^`]+`|color variable `[^`]+`|shared style id `[^`]+`|stroke geometry on layer .+|stroke geometry on shared style `[^`]+`)/,
-    zh: () => '无法导出原生 .fig：文档里有 .fig 无法保留的图案、变量或共享样式设置。请保留 .fd 原生文件，或移除对应的样式/变量/图案设置后重试。',
-    en: () => 'Cannot export native .fig: the document has pattern, variable or shared-style settings that .fig cannot preserve. Keep the native .fd file, or remove those settings and try again.',
+    zh: () => '无法导出原生 .fig：文档里有 .fig 无法保留的图案、变量或共享样式设置。请保留 .fd 原生文件，或选择「丢弃后继续导出」去掉对应的样式/变量/图案设置。',
+    en: () => 'Cannot export native .fig: the document has pattern, variable or shared-style settings that .fig cannot preserve. Keep the native .fd file, or choose “Discard and continue exporting” to drop those settings from the copy.',
   },
   {
     match: /FIG export cannot preserve (?:paint|effect|fill|stroke|text) style/,
-    zh: () => '无法导出原生 .fig：文档里的共享样式（填充、描边、效果或文字样式）无法完整写入 .fig。请保留 .fd 原生文件，或先解除或简化这些共享样式后重试。',
-    en: () => 'Cannot export native .fig: a shared style (fill, stroke, effect or text style) cannot be fully written to .fig. Keep the native .fd file, or detach or simplify those shared styles and try again.',
+    zh: () => '无法导出原生 .fig：文档里的共享样式（填充、描边、效果或文字样式）无法完整写入 .fig。请保留 .fd 原生文件，或选择「丢弃后继续导出」解除对应的共享样式引用。',
+    en: () => 'Cannot export native .fig: a shared style (fill, stroke, effect or text style) cannot be fully written to .fig. Keep the native .fd file, or choose “Discard and continue exporting” to detach that shared-style reference in the copy.',
   },
   {
     match: /FIG export cannot preserve (.+?) (paint|effect)/,
-    zh: m => `无法导出原生 .fig：文档里有 .fig 不支持的${m[2] === 'effect' ? '效果' : '填充'}（${m[1]}）。请保留 .fd 原生文件，或移除该${m[2] === 'effect' ? '效果' : '填充'}后重试。`,
-    en: m => `Cannot export native .fig: the document uses a ${m[1]} ${m[2]}, which .fig cannot preserve. Keep the native .fd file, or remove that ${m[2]} and try again.`,
+    zh: m => `无法导出原生 .fig：文档里有 .fig 不支持的${m[2] === 'effect' ? '效果' : '填充'}（${m[1]}）。请保留 .fd 原生文件，或选择「丢弃后继续导出」把该${m[2] === 'effect' ? '效果' : '填充'}从副本中去掉。`,
+    en: m => `Cannot export native .fig: the document uses a ${m[1]} ${m[2]}, which .fig cannot preserve. Keep the native .fd file, or choose “Discard and continue exporting” to drop that ${m[2]} from the copy.`,
   },
   {
     match: /FIG cannot locate component override/,
@@ -118,8 +118,8 @@ const REFUSALS: readonly RefusalText[] = [
   },
   {
     match: /FIG cannot (?:preserve|locate) component override (.+)\.?$/,
-    zh: m => `无法导出原生 .fig：组件实例的覆盖内容（${m[1].replace(/\.$/, '')}）无法保留。请保留 .fd 原生文件，或先移除该实例覆盖后重试。`,
-    en: m => `Cannot export native .fig: a component instance override (${m[1].replace(/\.$/, '')}) cannot be preserved. Keep the native .fd file, or remove that instance override and try again.`,
+    zh: m => `无法导出原生 .fig：组件实例的覆盖内容（${m[1].replace(/\.$/, '')}）无法保留。请保留 .fd 原生文件，移除该实例覆盖后重试，或选择「丢弃后继续导出」把无法保留的覆盖样式从副本中去掉。`,
+    en: m => `Cannot export native .fig: a component instance override (${m[1].replace(/\.$/, '')}) cannot be preserved. Keep the native .fd file, remove that instance override and try again, or choose “Discard and continue exporting” to drop the unrepresentable override style from the copy.`,
   },
   {
     match: /FIG page references content outside its scope: Missing main component/,
@@ -187,7 +187,16 @@ const DISCARDABLE: readonly RegExp[] = [
   /FIG export cannot preserve color-controls effect/,
   /FIG export cannot preserve set-visibility prototype action/,
   /FIG export cannot preserve a painted or hidden Sketch outline mask/,
+  /FIG export cannot preserve Sketch Ignore Underlying Mask/,
+  /FIG export cannot preserve editable Sketch Fade/,
+  /FIG export cannot preserve editable Sketch Data bindings or datasets/,
+  /FIG export cannot preserve (?:editable cut corner styles|editable Sketch gradient interpolation|Sketch corner settings)/,
+  /FIG export cannot preserve (?:a video paint|gradient spreadMethod)/,
+  /FIG export cannot preserve (?:disabled tile settings|a custom tile size, offset or image placement|a custom pattern tile size or offset|a dynamic pattern paint without a source layer|a dynamic pattern whose source layer is missing)/,
+  /FIG export cannot preserve .+ (?:paint|effect)$/,
+  /FIG export cannot preserve (?:this )?progressive blur/,
   /FIG cannot locate component override/,
+  /FIG cannot (?:preserve|locate) component override .+\.?$/,
   /FIG export cannot preserve populated slot contents/,
   /FIG export cannot preserve editable connectors?/,
   /FIG export cannot preserve (?:editable vector brush|path text|repeat group)/,

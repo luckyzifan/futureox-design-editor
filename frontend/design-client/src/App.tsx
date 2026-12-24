@@ -43,12 +43,15 @@ import { LocalHome, HomeCanvasGate } from './LocalHome'
 import { createSpecification, createSpecificationDocument, isSpecification, specificationText } from './specifications'
 import type { SpecificationSession } from './SpecificationDialog'
 import { localHomeSource, admitHomeDocumentCommand, type HomeEntry } from './local-home-source'
-import { localHomeMetaStore, openDroppedHomeFiles, type HomeDesignFormat } from './local-home-meta'
+import { localHomeMetaStore, type HomeDesignFormat } from './local-home-meta'
+import { openDroppedBatch } from './drop-batch'
 import { offerLocalPngDrop } from './plugins/local-png-drop'
 import { interactivePath } from './selection-hierarchy'
 import { documentFromTemplate, saveCustomTemplate } from './figma-templates'
 import { loadHomeArtboardPreview } from './home-artboard-preview'
 import { classifyEditorDrop } from './editor-drop'
+import { openDelegatedDialogFiles } from './dialog-import'
+import { importPickedFiles, isMissingNativeFilePath } from './picked-file-import'
 import { appendDroppedFiles, dropWorldPoint } from './append-drop-files'
 import { libraryHostKind, libraryRailVisible } from './library-chrome'
 import { ownedPropertyPreviewTarget } from './property-preview'
@@ -190,7 +193,7 @@ import {
   PanelRightOpen,
 } from 'lucide-react'
 import { Editor, type Tool } from './engine'
-import { desktopBridge, type DesktopOpenDialogResult, type DesktopPendingFile, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
+import { desktopBridge, type DesktopDelegatedOpenResult, type DesktopPendingFile, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
 import { renderExecutionPolicy } from './kernel/client'
 const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(m => ({ default: m.PluginPanel })))
 const WidgetCatalog = lazy(() => import('./plugins/WidgetCatalog').then(m => ({ default: m.WidgetCatalog })))
@@ -798,7 +801,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         const reason = importFailureText(error, locale, !showHome) ?? raw
         const block = mode === 'open' && /\.sketch$/i.test(f.name) ? sketchOpenBlock(raw) : null
         if (block) setLibraryGap({ file: f, error: raw, documentId: editor.state.doc.id, session: editor.sessionGeneration, onHome: showHomeRef.current })
-        else { editor.notify(reason, importInputStatus(error)); if (showHome) setHomeImportError(reason) }
+        else { editor.notify(reason, importInputStatus(error)); if (showHomeRef.current) setHomeImportError(reason) }
       }
       settleOpening(openingToken, 'failed')
       return false
@@ -2766,44 +2769,36 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setShowHome(false)
     requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({preventScroll:true}))
   }
-  function isMissingNativeFilePath(error: unknown, reason: string) {
-    return (
-      (!!error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'LOCAL_FILE_PATH_UNAVAILABLE') ||
-      /请选择本机|Choose a local \.fd file/i.test(reason)
-    )
-  }
-  async function openDroppedDesign(file: File, skippedCount = 0) {
-    const notifySkipped = () => {
-      if (skippedCount > 0) {
-        editor.notify(`已忽略其余 ${skippedCount} 个未同时导入的文件（一次只能打开一个设计文件）`)
-      }
-    }
+  async function openDroppedDesign(file: File, openInNewTab = true): Promise<boolean> {
     if (/\.fd$/i.test(file.name) && desktopSession && desktop?.openPickedFile) {
       setHomeImportError('')
       try {
         const opened = await desktopSession.openPicked(file)
-        if (opened) {
-          resumeEditor()
-          notifySkipped()
+        if (opened) { resumeEditor(); return true }
+        if (desktopSession.status.error) {
+          if (showHomeRef.current) setHomeImportError(desktopSession.status.error)
+          editor.notify(desktopSession.status.error)
         }
-        else if (desktopSession.status.error) {
-          if (showHome) setHomeImportError(desktopSession.status.error)
-          else editor.notify(desktopSession.status.error)
-        }
+        return opened
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
-        if (isMissingNativeFilePath(error, reason)) {
-          await importDesignFile(file, 'open')
-          notifySkipped()
-          return
-        }
-        if (showHome) setHomeImportError(reason)
-        else editor.notify(reason)
+        if (isMissingNativeFilePath(error, reason)) return importDesignFile(file, 'open', { openInNewTab })
+        if (showHomeRef.current) setHomeImportError(reason)
+        editor.notify(reason)
+        return false
       }
-      return
     }
-    await importDesignFile(file, 'open', { openInNewTab: uiMode === 'figma' && /\.(fig|jam|deck)$/i.test(file.name) })
-    notifySkipped()
+    return importDesignFile(file, 'open', { openInNewTab })
+  }
+  function openDroppedDesignBatch(files: readonly File[], skipped: readonly File[] = []) {
+    return openDroppedBatch(files, skipped, {
+      locale,
+      openOne: file => openDroppedDesign(file, true),
+      shouldStop: () => Boolean(largeDocumentRef.current),
+      isHome: () => showHomeRef.current,
+      homeError: setHomeImportError,
+      notify: message => { editor.notify(message, { key: 'designImportFailed', error: message }) },
+    })
   }
   function enterHome() {
     if (!ready || switching || desktopStatus.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
@@ -2823,8 +2818,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
   }
   async function handleDelegatedNativeOpen(
-    payload: Exclude<DesktopOpenDialogResult, { kind: 'fd' }>,
-    { throwOnError = false }: { throwOnError?: boolean } = {},
+    payload: DesktopDelegatedOpenResult,
+    { throwOnError = false, openInNewTab = false }: { throwOnError?: boolean; openInNewTab?: boolean } = {},
   ): Promise<boolean> {
     if (payload.kind === 'large') {
       if (desktop?.largeDocument && !largeDocumentRef.current && !source) {
@@ -2855,7 +2850,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       await importImageFiles([picked])
       return true
     }
-    return importDesignFile(picked, 'open')
+    return importDesignFile(picked, 'open', openInNewTab ? { openInNewTab: true } : undefined)
   }
   async function openPendingDesign(): Promise<boolean> {
     const imported = await desktop?.openPendingImport?.()
@@ -2892,6 +2887,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (outcome.status === 'delegated') {
         return handleDelegatedNativeOpen(outcome.payload, { throwOnError: true })
       }
+      if (outcome.status === 'delegated-files') {
+        const opened = await openDelegatedDialogFiles(outcome.payloads, {
+          locale, desktop,
+          importDesignFile: (picked, targetMode, options) => importDesignFile(picked, targetMode, options),
+          handleDelegatedNativeOpen,
+        })
+        if (opened) resumeEditor()
+        return opened
+      }
       return false
     }
     if (desktopSession && !desktop?.openPickedFile) {
@@ -2916,7 +2920,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         invalidateImports: () => fileImports.invalidate(),
         openLocalDesign,
         handleDelegatedNativeOpen,
-        importDesignFile: (picked, targetMode) => importDesignFile(picked, targetMode),
+        importDesignFile: (picked, targetMode, options) => importDesignFile(picked, targetMode, options),
         importImageFiles,
         closeOrphanLargeResult,
         openHiddenFileInput: targetMode => {
@@ -3482,16 +3486,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if(decision.kind==='ignore')return
         e.preventDefault();e.stopPropagation()
         if(decision.kind==='reject'){
-          const message=decision.reason==='multiple-design'
-            ?'请一次导入一个设计文件'
-            :decision.reason==='unsupported-format'
-              ?'不支持的文件格式；支持 .fd、.sketch、.fig、.jam、.deck、.svg、.svgz、.pdf、.json 以及 PNG、JPEG、WebP、GIF、TIFF 图片'
-              :'请先打开画布，再导入图片'
+          const message=decision.reason==='unsupported-format'
+            ?'不支持的文件格式；支持 .fd、.sketch、.fig、.jam、.deck、.svg、.svgz、.pdf、.json 以及 PNG、JPEG、WebP、GIF、TIFF 图片'
+            :'请先打开画布，再导入图片'
           if(showHome)setHomeImportError(message)
-          else if(decision.reason==='unsupported-format')editor.notify(message)
-          else editor.notify(message,{key:decision.reason==='multiple-design'?'singleDesignFileRequired':'openCanvasBeforeImageImport'})
+          if(decision.reason==='unsupported-format'||!showHome)editor.notify(message, decision.reason==='unsupported-format'?undefined:{key:'openCanvasBeforeImageImport'})
           return
         }
+        const skipped = decision.skippedIndexes?.map(index => files[index]) ?? []
         if(decision.kind==='import-layers'){
           if(figmaDev){editor.notify('开发模式只能查看，不能导入图片', { key: 'devModeCannotImportImages' });return}
           const droppedFiles = decision.indexes.map(index => files[index])
@@ -3516,7 +3518,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           catch (error) { editor.notify(error instanceof Error ? error.message : String(error)) }
           return
         }
-        void openDroppedDesign(files[decision.index], decision.skippedIndexes?.length ?? 0)
+        const layerFiles = (decision.layerIndexes ?? []).map(index => files[index])
+        void (async () => {
+          if (layerFiles.length && figmaDev) editor.notify('开发模式只能查看，不能导入图片', { key: 'devModeCannotImportImages' })
+          else if (layerFiles.length) await importDroppedFiles(layerFiles, dropWorldPoint(editor, e.clientX, e.clientY), 0)
+          await openDroppedDesignBatch(decision.indexes.map(index => files[index]), skipped)
+        })()
       }}
       onPointerDownCapture={(e) => {
         const target = e.target as Element
@@ -3616,7 +3623,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         onOpenLibrary={desktopSession?.supportsWorkspace ? id => libraryWorkspace.openLibrary(id) : undefined}
         onManageLibraries={() => { resumeEditor(); openLibraries() }}
         chooseLayout={!!desktop}
-        onDropFiles={files => openDroppedHomeFiles(files, openDroppedDesign, () => Boolean(largeDocumentRef.current))}
+        onDropFiles={async files => {
+          const decision = classifyEditorDrop(files, true)
+          if (decision.kind !== 'open-designs') return false
+          return openDroppedDesignBatch(
+            decision.indexes.map(index => files[index]),
+            decision.skippedIndexes?.map(index => files[index]) ?? [],
+          )
+        }}
         onOpenFile={openLocalDesign} onSettings={() => {
           homeSettingsFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
           openSettings()
@@ -3871,40 +3885,21 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         ref={file}
         accept={`.fd,.json,.svg,.svgz,.fig,.jam,.deck,.sketch,.pdf,${RASTER_FILE_ACCEPT}`}
         hidden
-        onFiles={async (files) => {
-          const f = files[0]
-          if (!f) return
-          if (/\.fd$/i.test(f.name) && importMode.current === 'open' && desktopSession && desktop?.openPickedFile) {
-            setHomeImportError('')
-            try {
-              const opened = await desktopSession.openPicked(f)
-              if (opened) {
-                if (!enteredCanvas.current && editor.preservedViewSession !== editor.sessionGeneration)
-                  setHomeOpenedSession(editor.sessionGeneration)
-                resumeEditor()
-              }
-              else if (desktopSession.status.error) {
-                if (showHome) setHomeImportError(desktopSession.status.error)
-                else editor.notify(desktopSession.status.error)
-              }
-            } catch (error) {
-              const reason = error instanceof Error ? error.message : String(error)
-              if (isMissingNativeFilePath(error, reason)) {
-                await importDesignFile(f, 'open')
-                return
-              }
-              if (showHome) setHomeImportError(reason)
-              else editor.notify(reason)
-            }
-          } else if (RASTER_IMPORT_EXTENSION.test(f.name)) {
-            if (showHome) {
-              const message = '请先打开画布，再导入图片'
-              setHomeImportError(message)
-              editor.notify(message, { key: 'openCanvasBeforeImageImport' })
-            }
-            else await importImageFiles([f])
-          } else await importDesignFile(f, importMode.current)
-        }}
+        multiple
+        onFiles={files => importPickedFiles(files, importMode.current, {
+          hasOpenPickedFile: Boolean(desktopSession && desktop?.openPickedFile),
+          openPicked: file => desktopSession ? desktopSession.openPicked(file) : Promise.resolve(false),
+          sessionError: () => desktopSession?.status.error,
+          importDesignFile, importImageFiles,
+          showHome: () => showHomeRef.current,
+          setHomeError: setHomeImportError,
+          notify: (message, options) => { if (options) editor.notify(message, options); else editor.notify(message) },
+          onFdOpened: () => {
+            if (!enteredCanvas.current && editor.preservedViewSession !== editor.sessionGeneration)
+              setHomeOpenedSession(editor.sessionGeneration)
+            resumeEditor()
+          },
+        })}
       />
       {leaveDialog}
       {!desktopPrompt && (desktopStatus.fileReadonly || desktopStatus.externalChange || (desktopStatus.workspaceObserver && !desktopStatus.fileReadonly) || desktopStatus.sourceChanged || (desktopStatus.conflict && !desktopStatus.externalChange)) && (

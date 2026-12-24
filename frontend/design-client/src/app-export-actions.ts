@@ -332,6 +332,31 @@ export function createExportActions({
         desktopPet.event('export')
         setExportRefusalChoice(null)
         notifySketchReady(sketchRasterizedPngText(saved.displayName || 'PNG', locale))
+      } else if (prompt.fallback === 'discard') {
+        const hasMesh = sketchExportMeshPresent(prompt.document)
+        let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
+        let report = await exportSketchReportInWorker(prompt.document, request.signal, { meshRasterSize, discardProprietary: true })
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        setExportRefusalChoice(null)
+        if (report.notices.length || hasMesh) {
+          const choice = await sketchReview.approve(report.notices, request.signal, { hasMesh })
+          if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+          if (!choice.approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
+          if (hasMesh && choice.meshRasterSize !== meshRasterSize) {
+            meshRasterSize = choice.meshRasterSize
+            report = await exportSketchReportInWorker(prompt.document, request.signal, { meshRasterSize, discardProprietary: true })
+            if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+          }
+        }
+        const { bytes, notices } = report
+        const saved = await saveSingleExportBytes(exportFileName(prompt.label, 'sketch'), bytes, { locale })
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
+        if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
+        trace.result(ActionOutcome.observed)
+        desktopPet.event('export')
+        const noticesText = notices.length ? ' ' + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''
+        notifySketchReady(sketchExportReadyBaseText(notices.length ? 'notices' : 'plain', locale) + noticesText)
       } else {
         const hasMesh = sketchExportMeshPresent(prompt.document)
         let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE

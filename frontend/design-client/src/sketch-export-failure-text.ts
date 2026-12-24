@@ -85,83 +85,83 @@ const ENTRIES: readonly RefusalEntry[] = [
   },
   {
     match: /Sketch export cannot preserve editable 3D effects/,
-    zh: () => '无法导出 Sketch：文档包含可编辑的 3D 变换或透视效果，Sketch 无法保留。请保留 .fd 原生文件；也可以选择「栅格化并导出 PNG」保留当前外观。',
-    en: () => 'Cannot export Sketch: the document contains editable 3D transforms or perspective effects that Sketch cannot keep. Keep the native .fd file; you can also choose “Rasterize and export PNG” to preserve the current appearance.',
+    zh: () => '无法导出 Sketch：文档包含可编辑的 3D 变换或透视效果，Sketch 无法保留。请保留 .fd 原生文件；也可以选择「丢弃专有属性并继续导出」（丢弃 3D 效果）或「栅格化并导出 PNG」保留当前外观。',
+    en: () => 'Cannot export Sketch: the document contains editable 3D transforms or perspective effects that Sketch cannot keep. Keep the native .fd file; you can also choose “Discard proprietary attributes and continue exporting” to omit the 3D effects, or “Rasterize and export PNG” to preserve the current appearance.',
   },
   {
     match: /Sketch export cannot preserve text on a path/,
-    zh: () => '无法导出 Sketch：路径文字无法在 Sketch 中保留为可编辑文字。请保留 .fd 原生文件；也可以选择「栅格化并导出 PNG」保留外观。',
-    en: () => 'Cannot export Sketch: text on a path cannot stay editable in Sketch. Keep the native .fd file; you can also choose “Rasterize and export PNG” to preserve the appearance.',
+    zh: () => '无法导出 Sketch：路径文字无法在 Sketch 中保留为可编辑文字。请保留 .fd 原生文件；也可以选择「丢弃专有属性并继续导出」把路径文字降级为普通文字，或选择「栅格化并导出 PNG」保留外观。',
+    en: () => 'Cannot export Sketch: text on a path cannot stay editable in Sketch. Keep the native .fd file; you can also choose “Discard proprietary attributes and continue exporting” to downgrade it to plain text, or “Rasterize and export PNG” to preserve the appearance.',
   },
   {
     match: /Sketch cannot preserve editable vector brush on layer `([^`]+)`/,
-    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 使用了可编辑矢量笔刷，Sketch 无法保留笔刷编辑。请保留原生 .fd 文件；也可以选择「栅格化并导出 PNG」保留外观。`,
-    en: (m, c) => `Cannot export Sketch: layer ${c.layer(m[1])} uses an editable vector brush that Sketch cannot keep editable. Preserve the native .fd document; you can also choose “Rasterize and export PNG” to keep its appearance.`,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 使用了可编辑矢量笔刷，Sketch 无法保留笔刷编辑。请保留原生 .fd 文件；也可以选择「丢弃专有属性并继续导出」丢弃矢量笔刷，或选择「栅格化并导出 PNG」保留外观。`,
+    en: (m, c) => `Cannot export Sketch: layer ${c.layer(m[1])} uses an editable vector brush that Sketch cannot keep editable. Preserve the native .fd document; you can also choose “Discard proprietary attributes and continue exporting” to omit the brush, or “Rasterize and export PNG” to keep its appearance.`,
   },
   {
     match: /Sketch export cannot preserve Luminance masks/,
-    zh: () => '无法导出 Sketch：亮度蒙版（Luminance mask）无法在 Sketch 中保留可编辑性。请保存原生 .fd/.fig，或导出 PNG/SVG/PDF 作为视觉输出。',
-    en: () => 'Cannot export Sketch: luminance masks cannot stay editable in Sketch. Save native FD/FIG, or export PNG/SVG/PDF for visual output.',
+    zh: () => '无法导出 Sketch：亮度蒙版（Luminance mask）无法在 Sketch 中保留可编辑性。请保存原生 .fd/.fig，或选择「丢弃专有属性并继续导出」按透明度蒙版导出，或导出 PNG/SVG/PDF 作为视觉输出。',
+    en: () => 'Cannot export Sketch: luminance masks cannot stay editable in Sketch. Save native FD/FIG, choose “Discard proprietary attributes and continue exporting” to export them as alpha masks, or export PNG/SVG/PDF for visual output.',
   },
   {
     match: /Sketch cannot preserve non-destructive repeated transforms on layer `([^`]+)`/,
-    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的非破坏性重复变换无法保留为可编辑设置。请保存原生 .fd/JSON，或导出 PNG/SVG/PDF 作为视觉输出。`,
-    en: (m, c) => `Cannot export Sketch: non-destructive repeated transforms on layer ${c.layer(m[1])} cannot stay editable. Save native FD/JSON, or export PNG/SVG/PDF for visual output.`,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的非破坏性重复变换无法保留为可编辑设置。请保存原生 .fd/JSON；也可以选择「丢弃专有属性并继续导出」只保留当前外观，或导出 PNG/SVG/PDF。`,
+    en: (m, c) => `Cannot export Sketch: non-destructive repeated transforms on layer ${c.layer(m[1])} cannot stay editable. Save native FD/JSON; you can also choose “Discard proprietary attributes and continue exporting” to keep only the current appearance, or export PNG/SVG/PDF.`,
   },
   {
     match: /Sketch export cannot preserve editable connector on layer `([^`]+)`/,
-    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的可编辑连接线及端点绑定无法保留。请保存原生 .fd/.fig 文件以保留连接线。`,
-    en: (m, c) => `Cannot export Sketch: the editable connector and endpoint bindings on layer ${c.layer(m[1])} cannot be kept. Save native FD/FIG to retain connectors.`,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的可编辑连接线及端点绑定无法保留。请保存原生 .fd/.fig 文件以保留连接线；也可以选择「丢弃专有属性并继续导出」移除连接线。`,
+    en: (m, c) => `Cannot export Sketch: the editable connector and endpoint bindings on layer ${c.layer(m[1])} cannot be kept. Save native FD/FIG to retain connectors; you can also choose “Discard proprietary attributes and continue exporting” to omit them.`,
   },
   {
     match: /Sketch export cannot preserve the clipping component set on layer `([^`]+)`/,
-    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的组件集带有裁剪，Sketch 分区无法裁剪内容。请保存原生 .fd/.fig 文件以保留该容器。`,
-    en: (m, c) => `Cannot export Sketch: component set on layer ${c.layer(m[1])} clips its contents, which Sketch sections cannot do. Save native FD/FIG to retain the container.`,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的组件集带有裁剪，Sketch 分区无法裁剪内容。请保存原生 .fd/.fig 文件以保留该容器；也可以选择「丢弃专有属性并继续导出」去掉组件集裁剪并继续导出可编辑 .sketch。`,
+    en: (m, c) => `Cannot export Sketch: component set on layer ${c.layer(m[1])} clips its contents, which Sketch sections cannot do. Save native FD/FIG to retain the container; you can also choose “Discard proprietary attributes and continue exporting” to drop component-set clipping and export an editable .sketch.`,
   },
   {
     match: /Sketch export cannot preserve component set on layer `([^`]+)`/,
-    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的组件集只能放在页面或分区下，Sketch 无法保留该层级。请保存原生 .fd/.fig 文件。`,
-    en: (m, c) => `Cannot export Sketch: component set on layer ${c.layer(m[1])} must sit directly under a page or section in Sketch. Save native FD/FIG to retain the component set.`,
+    zh: (m, c) => `无法导出 Sketch：图层 ${c.layer(m[1])} 的组件集只能放在页面或分区下，Sketch 无法保留该层级。请保存原生 .fd/.fig 文件；也可以选择「丢弃专有属性并继续导出」展开为普通图层。`,
+    en: (m, c) => `Cannot export Sketch: component set on layer ${c.layer(m[1])} must sit directly under a page or section in Sketch. Save native FD/FIG to retain the component set; you can also choose “Discard proprietary attributes and continue exporting” to flatten it into ordinary layers.`,
   },
   {
     match: /Sketch export cannot preserve assigned component slots on instance `([^`]+)`/,
-    zh: (m, c) => `无法导出 Sketch：实例 ${c.layer(m[1])} 的插槽内容无法保存为可编辑结构。请保存原生 .fd 文件以保留这些图层。`,
-    en: (m, c) => `Cannot export Sketch: the assigned slot contents on instance ${c.layer(m[1])} cannot be stored as editable structure. Save the native .fd document to keep these layers.`,
+    zh: (m, c) => `无法导出 Sketch：实例 ${c.layer(m[1])} 的插槽内容无法保存为可编辑结构。请保存原生 .fd 文件以保留这些图层；也可以选择「丢弃专有属性并继续导出」移除插槽内容。`,
+    en: (m, c) => `Cannot export Sketch: the assigned slot contents on instance ${c.layer(m[1])} cannot be stored as editable structure. Save the native .fd document to keep these layers; you can also choose “Discard proprietary attributes and continue exporting” to omit slot contents.`,
   },
   {
     match: /Sketch only supports sRGB or Display P3 document profiles/,
-    zh: () => '无法导出 Sketch：Sketch 仅支持 sRGB 或 Display P3 文档色彩配置。请保留原生文件，或先显式转换到 SDR 配置后再导出。',
-    en: () => 'Cannot export Sketch: Sketch only supports sRGB or Display P3 document profiles. Preserve the native file or explicitly convert to an SDR profile before exporting.',
+    zh: () => '无法导出 Sketch：Sketch 仅支持 sRGB 或 Display P3 文档色彩配置。请保留原生文件，或先显式转换到 SDR 配置后再导出；也可以选择「丢弃专有属性并继续导出」转换为 sRGB 副本。',
+    en: () => 'Cannot export Sketch: Sketch only supports sRGB or Display P3 document profiles. Preserve the native file or explicitly convert to an SDR profile before exporting; you can also choose “Discard proprietary attributes and continue exporting” to convert to an sRGB copy.',
   },
   {
     match: /Sketch export cannot preserve gradient spreadMethod/,
-    zh: () => '无法导出 Sketch：渐变展开方式（spreadMethod）无法在 Sketch 中保留。请保留 .fd 原生文件。',
-    en: () => 'Cannot export Sketch: gradient spreadMethod cannot be kept in Sketch. Keep the native .fd file.',
+    zh: () => '无法导出 Sketch：渐变展开方式（spreadMethod）无法在 Sketch 中保留。请保留 .fd 原生文件；也可以选择「丢弃专有属性并继续导出」重置为默认填充方式。',
+    en: () => 'Cannot export Sketch: gradient spreadMethod cannot be kept in Sketch. Keep the native .fd file; you can also choose “Discard proprietary attributes and continue exporting” to reset it to the default pad mode.',
   },
   {
     match: /Sketch export cannot preserve a dynamic pattern fill/,
-    zh: () => '无法导出 Sketch：动态图案填充无法在 Sketch 中保留为实时引用。请导出 FIG，或先把图案展开/扁平化。',
-    en: () => 'Cannot export Sketch: a dynamic pattern fill cannot stay live in Sketch. Export FIG or flatten the pattern first.',
+    zh: () => '无法导出 Sketch：动态图案填充无法在 Sketch 中保留为实时引用。请导出 FIG，或先把图案展开/扁平化；也可以选择「丢弃专有属性并继续导出」转换为纯色填充。',
+    en: () => 'Cannot export Sketch: a dynamic pattern fill cannot stay live in Sketch. Export FIG or flatten the pattern first; you can also choose “Discard proprietary attributes and continue exporting” to convert it to a solid fill.',
   },
   {
     match: /Sketch cannot preserve pattern spacing\/offset\/stagger/,
-    zh: () => '无法导出 Sketch：图片平铺的间距、偏移或错位排布无法保留。请保留 .fd 原生文件。',
-    en: () => 'Cannot export Sketch: pattern tile spacing, offset or stagger cannot be preserved. Keep the native .fd file.',
+    zh: () => '无法导出 Sketch：图片平铺的间距、偏移或错位排布无法保留。请保留 .fd 原生文件；也可以选择「丢弃专有属性并继续导出」重置为默认网格。',
+    en: () => 'Cannot export Sketch: pattern tile spacing, offset or stagger cannot be preserved. Keep the native .fd file; you can also choose “Discard proprietary attributes and continue exporting” to reset to a default grid.',
   },
   {
     match: /Sketch export cannot preserve (\S+) stroke paints/,
-    zh: m => `无法导出 Sketch：描边使用的 ${cleanLabel(m[1], 24)} 填充无法在 Sketch 中保留。请保留原生文件格式。`,
-    en: m => `Cannot export Sketch: ${cleanLabel(m[1], 24)} stroke paints cannot be preserved in Sketch. Use the native format instead.`,
+    zh: m => `无法导出 Sketch：描边使用的 ${cleanLabel(m[1], 24)} 填充无法在 Sketch 中保留。请保留原生文件格式；也可以选择「丢弃专有属性并继续导出」转换为纯色描边。`,
+    en: m => `Cannot export Sketch: ${cleanLabel(m[1], 24)} stroke paints cannot be preserved in Sketch. Use the native format instead; you can also choose “Discard proprietary attributes and continue exporting” to convert them to solid strokes.`,
   },
   {
     match: /Sketch cannot preserve HDR color/,
-    zh: () => '无法导出 Sketch：文档包含 Sketch 无法保留的 HDR 颜色。请保留 .fd 原生文件，或先显式色调映射到 SDR 副本。',
-    en: () => 'Cannot export Sketch: the document contains HDR colors Sketch cannot preserve. Keep the native .fd file or explicitly tone-map an SDR copy.',
+    zh: () => '无法导出 Sketch：文档包含 Sketch 无法保留的 HDR 颜色。请保留 .fd 原生文件，或先显式色调映射到 SDR 副本；也可以选择「丢弃专有属性并继续导出」裁剪到 SDR 色域。',
+    en: () => 'Cannot export Sketch: the document contains HDR colors Sketch cannot preserve. Keep the native .fd file or explicitly tone-map an SDR copy; you can also choose “Discard proprietary attributes and continue exporting” to clip into the SDR gamut.',
   },
   {
     match: /Sketch color .* (?:is outside the target .* gamut|:|requires)|Invalid Sketch color/,
-    zh: () => '无法导出 Sketch：部分颜色超出目标色彩空间或格式无效，无法无损写入 Sketch。请保留 .fd 原生文件，或先转换颜色。',
-    en: () => 'Cannot export Sketch: some colors fall outside the target color space or are invalid and cannot be written losslessly. Keep the native .fd file or convert the colors first.',
+    zh: () => '无法导出 Sketch：部分颜色超出目标色彩空间或格式无效，无法无损写入 Sketch。请保留 .fd 原生文件，或先转换颜色；也可以选择「丢弃专有属性并继续导出」裁剪到目标色域。',
+    en: () => 'Cannot export Sketch: some colors fall outside the target color space or are invalid and cannot be written losslessly. Keep the native .fd file or convert the colors first; you can also choose “Discard proprietary attributes and continue exporting” to clip into the target gamut.',
   },
   {
     match: /Sketch (?:cannot preserve this edited geometry|layer edit cannot preserve)|Source field .* is not supported by the Sketch save codec/,
@@ -170,8 +170,8 @@ const ENTRIES: readonly RefusalEntry[] = [
   },
   {
     match: /Sketch requires an explicit SDR profile conversion/,
-    zh: () => '无法导出 Sketch：当前色彩配置需要先显式转换为 SDR 才能导出。请保留原生文件，或先转换色彩配置。',
-    en: () => 'Cannot export Sketch: the current color profile needs an explicit SDR conversion before export. Preserve the native file or convert the profile first.',
+    zh: () => '无法导出 Sketch：当前色彩配置需要先显式转换为 SDR 才能导出。请保留原生文件，或先转换色彩配置；也可以选择「丢弃专有属性并继续导出」转换为 sRGB 副本。',
+    en: () => 'Cannot export Sketch: the current color profile needs an explicit SDR conversion before export. Preserve the native file or convert the profile first; you can also choose “Discard proprietary attributes and continue exporting” to convert to an sRGB copy.',
   },
   {
     match: /Sketch foreign layer style `([^`]+)` edit cannot preserve/,
@@ -302,12 +302,48 @@ export function sketchExportBlockedLayers(
   return labels
 }
 
-export type SketchExportFallbackKind = 'bake' | 'rasterize-png' | 'dedupe-fonts'
+export type SketchExportFallbackKind = 'bake' | 'discard' | 'rasterize-png' | 'dedupe-fonts'
+
+const DISCARDABLE_CODES: readonly SketchExportRefusalCode[] = [
+  'spatial-3d-effects', 'text-on-path', 'vector-brush', 'luminance-mask',
+  'repeated-transforms', 'connector', 'clipping-component-set', 'component-set-placement',
+  'assigned-component-slots', 'unsupported-color-profile', 'gradient-spread-method',
+  'dynamic-pattern', 'pattern-tile-spacing', 'unsupported-stroke-paint',
+  'hdr-color', 'color-out-of-gamut', 'sdr-profile-conversion',
+]
+
+const DISCARDABLE_TEXT: readonly RegExp[] = [
+  /Sketch export cannot preserve editable 3D effects/,
+  /Sketch export cannot preserve text on a path/,
+  /Sketch cannot preserve editable vector brush|Sketch export cannot preserve editable vector brush/,
+  /Sketch export cannot preserve Luminance masks/,
+  /Sketch cannot preserve non-destructive repeated transforms/,
+  /Sketch export cannot preserve editable connector/,
+  /Sketch export cannot preserve the clipping component set/,
+  /Sketch export cannot preserve component set on layer/,
+  /Sketch export cannot preserve assigned component slots/,
+  /Sketch only supports sRGB or Display P3/,
+  /Sketch export cannot preserve gradient spreadMethod/,
+  /Sketch export cannot preserve a dynamic pattern fill/,
+  /Sketch cannot preserve pattern spacing\/offset\/stagger/,
+  /Sketch export cannot preserve (\S+) stroke paints/,
+  /Sketch (?:cannot preserve HDR color|color .* (?:is outside the target .* gamut|:|requires))/,
+  /Sketch requires an explicit SDR profile conversion/,
+]
+
+/** True when the explicit "discard proprietary attributes and continue"
+ * compatibility copy can resolve this Sketch refusal. */
+export function sketchExportDiscardableRefusal(error: unknown): boolean {
+  const code = sketchExportRefusalCode(error)
+  if (code && DISCARDABLE_CODES.includes(code)) return true
+  const text = errorText(error)
+  return DISCARDABLE_TEXT.some(entry => entry.test(text))
+}
 
 /** Fallback the refusal dialog can offer: explicit font deduplication for
  * conflicting PostScript names (#5142), explicit vector baking for geometry,
- * or rasterized PNG export for unsupported features that have no editable
- * Sketch carrier. */
+ * explicit proprietary-attribute discard for `.sketch` compatibility copies,
+ * or rasterized PNG export for remaining unsupported features. */
 export function sketchExportFallbackKind(error: unknown): SketchExportFallbackKind | undefined {
   if (sketchFontConflict(error)) return 'dedupe-fonts'
   const text = errorText(error)
@@ -317,6 +353,7 @@ export function sketchExportFallbackKind(error: unknown): SketchExportFallbackKi
   if (sketchExportBakeableRefusal(error)) return 'bake'
   const imageAppearance = /image transform\/adjust|edited-image-appearance|preserve-appearance-limit/i.test(text)
   if (imageAppearance) return undefined
+  if (sketchExportDiscardableRefusal(error)) return 'discard'
   if (isKnownSketchRefusal(error)) return 'rasterize-png'
   return undefined
 }
@@ -390,6 +427,81 @@ const NOTICES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     match: /^(?:Sketch:\s*)?document-variable-modes-projected$/,
     zh: () => '多模式变量绑定仅按当前模式投影到 Sketch 色板，其他模式不会在 Sketch 中保留。',
     en: () => 'Multi-mode variable bindings were projected to the active mode in Sketch swatches; other modes are not preserved in Sketch.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-spatial-3d$/,
+    zh: () => '可编辑 3D 变换与透视效果已从 Sketch 兼容副本中丢弃；请保留 .fd 文件以继续编辑。',
+    en: () => 'Editable 3D transforms and perspective effects were discarded from the Sketch compatibility copy; keep the .fd file to keep them editable.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-text-path$/,
+    zh: () => '路径文字已降级为普通文字位置；请保留 .fd 文件以继续编辑路径文字。',
+    en: () => 'Text on a path was downgraded to a plain text position; keep the .fd file to keep editing path text.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-vector-brush$/,
+    zh: () => '可编辑矢量笔刷已从 Sketch 兼容副本中丢弃；请保留 .fd 文件以继续编辑笔刷。',
+    en: () => 'Editable vector brushes were discarded from the Sketch compatibility copy; keep the .fd file to keep editing brushes.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-luminance-mask$/,
+    zh: () => '亮度蒙版已按透明度蒙版导出；外观可能不同，请保留 .fd 文件以继续编辑亮度蒙版。',
+    en: () => 'Luminance masks were exported as alpha masks; appearance may differ, so keep the .fd file to keep editing luminance masks.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-repeated-transforms$/,
+    zh: () => '非破坏性重复变换已从 Sketch 兼容副本中丢弃，图层仅保留当前外观。',
+    en: () => 'Non-destructive repeated transforms were discarded from the Sketch compatibility copy; only the current appearance remains.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-connector$/,
+    zh: () => '可编辑连接线已从 Sketch 兼容副本中移除；请保留 .fd 或 .fig 文件以保留连接线。',
+    en: () => 'Editable connectors were removed from the Sketch compatibility copy; keep the .fd or .fig file to retain them.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-component-set-clip$/,
+    zh: () => '组件集的裁剪已移除；Sketch 分区不能裁剪内容，变体集将作为可编辑分区导出。',
+    en: () => 'Component-set clipping was removed because Sketch sections cannot clip; the variant set is exported as an editable section.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-component-set-placement$/,
+    zh: () => '嵌套的组件集容器已展开，变体图层将作为普通可编辑图层导出。',
+    en: () => 'Nested component-set containers were flattened; variant layers are exported as ordinary editable layers.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-component-slots$/,
+    zh: () => '实例插槽中已填充的内容已从 Sketch 兼容副本中移除；请保留 .fd 文件以保留插槽内容。',
+    en: () => 'Populated instance slot contents were removed from the Sketch compatibility copy; keep the .fd file to retain them.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-gradient-spread$/,
+    zh: () => '渐变的重复/反射展开方式已重置为默认填充方式；请保留 .fd 文件以保留展开方式。',
+    en: () => 'Gradient repeat/reflect spread modes were reset to the default pad mode; keep the .fd file to retain spread modes.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-dynamic-pattern$/,
+    zh: () => '动态图案填充已转换为纯色填充；请保留 .fd 或 .fig 文件以保留实时图案。',
+    en: () => 'Dynamic pattern fills were converted to solid fills; keep the .fd or .fig file to retain live patterns.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-pattern-tile-settings$/,
+    zh: () => '图片平铺的自定义间距、偏移或错位已重置为默认网格；请保留 .fd 文件以保留平铺设置。',
+    en: () => 'Custom image tile spacing, offset or stagger was reset to a default grid; keep the .fd file to retain tile settings.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-unsupported-stroke-paint$/,
+    zh: () => 'Sketch 不支持的描边填充已转换为纯色描边；请保留 .fd 文件以保留原描边。',
+    en: () => 'Stroke paints unsupported by Sketch were converted to solid strokes; keep the .fd file to retain the original strokes.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-color-clipped$/,
+    zh: () => '超出 sRGB / Display P3 色域或 HDR 的颜色已裁剪到目标 SDR 色域；请保留 .fd 文件以保留原始颜色。',
+    en: () => 'HDR or out-of-gamut colors were clipped into the target SDR gamut; keep the .fd file to retain the original colors.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?discarded-color-profile$/,
+    zh: () => '不兼容的文档色彩配置已转换为 sRGB；颜色可能与原稿不同，请保留 .fd 文件。',
+    en: () => 'An unsupported document color profile was converted to sRGB; colors may differ from the source, so keep the .fd file.',
   },
   {
     match: /^(?:Sketch:\s*)?duplicate-embedded-font-dropped:(.+)$/,

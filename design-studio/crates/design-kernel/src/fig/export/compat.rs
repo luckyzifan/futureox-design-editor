@@ -6,6 +6,7 @@ use super::{
     is_fig_source_vector_brush,
 };
 use crate::prototype::Action;
+use crate::scene::{Effect, GradientSpread, Paint};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -246,8 +247,16 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
     {
         discarded.insert("discarded-display-p3-compositing-space".to_owned());
     }
+    let node_ids: HashSet<String> = doc.nodes.keys().cloned().collect();
     if let Some(system) = &mut doc.design_system {
+        if !system.sketch_datasets.is_empty() {
+            system.sketch_datasets.clear();
+            discarded.insert("discarded-sketch-data".to_owned());
+        }
         for style in system.styles.values_mut() {
+            if style.sketch_corners.take().is_some() {
+                discarded.insert("discarded-sketch-corners".to_owned());
+            }
             if style.kind == "effect" && style.value.as_array().is_some() {
                 if let Some(effects) = style.value.as_array_mut() {
                     let mapping = discard_json_effects(effects, &mut discarded);
@@ -258,8 +267,10 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
                 let mapping = discard_typed_effects(&mut style.effects, &mut discarded);
                 remap_effect_bindings(&mut style.bindings, &mapping);
             }
+            discard_shared_style_features(style, &node_ids, &mut discarded);
         }
     }
+    let style_caps = style_capabilities(doc);
     let keep_draw_brushes: HashSet<String> = doc
         .nodes
         .iter()
@@ -282,6 +293,39 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
     for node in doc.nodes.values_mut() {
         let mapping = discard_typed_effects(&mut node.effects, &mut discarded);
         remap_effect_bindings(&mut node.bindings, &mapping);
+        node.effects
+            .retain_mut(|effect| discard_effect_features(effect, &mut discarded));
+        for paint in &mut node.fills {
+            discard_paint_features(paint, &node_ids, &mut discarded);
+        }
+        for stroke in &mut node.strokes {
+            discard_paint_features(&mut stroke.paint, &node_ids, &mut discarded);
+        }
+        if node.sketch_fade.take().is_some() {
+            discarded.insert("discarded-sketch-fade".to_owned());
+        }
+        if node.sketch_data.take().is_some() {
+            discarded.insert("discarded-sketch-data".to_owned());
+        }
+        if node.mask_chain == Some(crate::scene::MaskChain::Break) {
+            node.mask_chain = None;
+            discarded.insert("discarded-mask-chain-break".to_owned());
+        }
+        if node.auto_corners || node.corner_style.is_some() || node.corner_styles.is_some() {
+            node.auto_corners = false;
+            node.corner_style = None;
+            node.corner_styles = None;
+            discarded.insert("discarded-sketch-corners".to_owned());
+        }
+        let mut style_changed = false;
+        node.style_refs.retain(|field, id| {
+            let keep = style_field_encodable(&style_caps, id, field);
+            style_changed |= !keep;
+            keep
+        });
+        if style_changed {
+            discarded.insert("discarded-style-reference".to_owned());
+        }
         if !keep_draw_brushes.contains(&node.id) && node.vector_brush.take().is_some() {
             discarded.insert("discarded-vector-brush".to_owned());
         }
@@ -304,7 +348,8 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
                 instance.slot_contents.clear();
                 discarded.insert("discarded-slot-content".to_owned());
             }
-            for fields in instance.overrides.values_mut() {
+            let mut empty_paths = Vec::new();
+            for (path, fields) in instance.overrides.iter_mut() {
                 let mut mapping = None;
                 if let Some(effects) = fields.get_mut("effects").and_then(Value::as_array_mut) {
                     mapping = Some(discard_json_effects(effects, &mut discarded));
@@ -312,6 +357,13 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
                 if let Some(mapping) = mapping {
                     remap_json_effect_bindings(fields, &mapping);
                 }
+                discard_override_fields(fields, &style_caps, &node_ids, &mut discarded);
+                if fields.is_empty() {
+                    empty_paths.push(path.clone());
+                }
+            }
+            for path in empty_paths {
+                instance.overrides.remove(&path);
             }
         }
     }
@@ -457,6 +509,425 @@ fn remove_node_subtrees(doc: &mut Document, roots: &[String]) -> HashSet<String>
 /// frame. Two actions that place the same destination differently cannot both
 /// be encoded; the compatibility copy keeps the first placement and drops the
 /// conflicting per-action position instead of failing the whole export.
+fn effect_kind_supported(kind: &str) -> bool {
+    matches!(
+        kind,
+        "shadow"
+            | "inner-shadow"
+            | "blur"
+            | "gaussian-blur"
+            | "background-blur"
+            | "glass"
+            | "noise"
+            | "texture"
+    )
+}
+
+fn discard_effect_features(effect: &mut Effect, discarded: &mut BTreeSet<String>) -> bool {
+    if effect.gradient_blur.take().is_some() || effect.inactive_gradient_blur.take().is_some() {
+        discarded.insert("discarded-gradient-blur".to_owned());
+    }
+    if !effect_kind_supported(&effect.kind) {
+        discarded.insert("discarded-unsupported-effect".to_owned());
+        return false;
+    }
+    true
+}
+
+fn normalize_tile(paint: &mut Paint, discarded: &mut BTreeSet<String>) {
+    use crate::pattern_fill::{GRID, NONE, STAGGER_HORIZONTAL, STAGGER_VERTICAL};
+    let clear = {
+        let Some(tile) = paint.tile.as_mut() else {
+            return;
+        };
+        if tile.mode == NONE {
+            true
+        } else {
+            let mut changed = false;
+            if !matches!(
+                tile.mode.as_str(),
+                GRID | STAGGER_HORIZONTAL | STAGGER_VERTICAL
+            ) {
+                tile.mode = GRID.to_owned();
+                changed = true;
+            }
+            if tile.size != [0., 0.] {
+                tile.size = [0., 0.];
+                changed = true;
+            }
+            if tile.offset != [0., 0.] {
+                tile.offset = [0., 0.];
+                changed = true;
+            }
+            if changed {
+                discarded.insert("discarded-pattern-tile-settings".to_owned());
+            }
+            false
+        }
+    };
+    if clear {
+        paint.tile = None;
+        return;
+    }
+    if paint.kind == "image" && paint.transform.is_some() {
+        paint.transform = None;
+        discarded.insert("discarded-pattern-tile-settings".to_owned());
+    }
+}
+
+fn discard_paint_features(
+    paint: &mut Paint,
+    node_ids: &HashSet<String>,
+    discarded: &mut BTreeSet<String>,
+) {
+    if paint.color_interpolation.take().is_some() {
+        discarded.insert("discarded-sketch-gradient-interpolation".to_owned());
+    }
+    if paint
+        .spread_method
+        .take()
+        .is_some_and(|spread| spread != GradientSpread::Pad)
+    {
+        discarded.insert("discarded-gradient-spread".to_owned());
+    }
+    if paint.video.take().is_some() || paint.video_settings.take().is_some() {
+        discarded.insert("discarded-video-paint".to_owned());
+    }
+    if let Some(mesh) = paint.mesh.take() {
+        discarded.insert("discarded-mesh-gradient".to_owned());
+        if paint.kind == "mesh" {
+            paint.kind = "solid".into();
+            if let Some(first) = mesh.points.first() {
+                paint.color = first.color.clone();
+                paint.opacity = (paint.opacity * first.opacity).clamp(0., 1.);
+            }
+            paint.stops.clear();
+            paint.angle = 0.;
+            paint.transform = None;
+            paint.source_node_id = None;
+            paint.tile = None;
+        }
+    }
+    match paint.kind.as_str() {
+        "pattern" => {
+            let source_ok = paint
+                .source_node_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .is_some_and(|id| node_ids.contains(id));
+            if !source_ok {
+                paint.kind = "solid".into();
+                if paint.color.trim().is_empty() {
+                    paint.color = "#000000".into();
+                }
+                paint.stops.clear();
+                paint.angle = 0.;
+                paint.transform = None;
+                paint.tile = None;
+                paint.source_node_id = None;
+                discarded.insert("discarded-dynamic-pattern".to_owned());
+            } else {
+                normalize_tile(paint, discarded);
+            }
+        }
+        "image" => {
+            normalize_tile(paint, discarded);
+            if paint.image.is_none() {
+                paint.kind = "solid".into();
+                if paint.color.trim().is_empty() {
+                    paint.color = "#000000".into();
+                }
+                paint.tile = None;
+                paint.transform = None;
+                paint.adjust = None;
+                paint.fit = "cover".into();
+                discarded.insert("discarded-missing-image".to_owned());
+            }
+        }
+        "solid" | "linear" | "radial" | "angular" | "diamond" => {}
+        _ => {
+            paint.kind = "solid".into();
+            if paint.color.trim().is_empty() {
+                paint.color = "#000000".into();
+            }
+            paint.stops.clear();
+            paint.angle = 0.;
+            paint.transform = None;
+            paint.tile = None;
+            paint.source_node_id = None;
+            discarded.insert("discarded-unsupported-paint".to_owned());
+        }
+    }
+}
+
+fn discard_paint_json(
+    paint: &mut Value,
+    node_ids: &HashSet<String>,
+    discarded: &mut BTreeSet<String>,
+) {
+    let Some(object) = paint.as_object_mut() else {
+        return;
+    };
+    if object.remove("colorInterpolation").is_some() {
+        discarded.insert("discarded-sketch-gradient-interpolation".to_owned());
+    }
+    if object
+        .get("spreadMethod")
+        .and_then(Value::as_str)
+        .is_some_and(|spread| spread != "pad")
+    {
+        object.remove("spreadMethod");
+        discarded.insert("discarded-gradient-spread".to_owned());
+    }
+    if object.remove("video").is_some() || object.remove("videoSettings").is_some() {
+        discarded.insert("discarded-video-paint".to_owned());
+    }
+    if let Some(mesh) = object.remove("mesh") {
+        discarded.insert("discarded-mesh-gradient".to_owned());
+        if object.get("kind").and_then(Value::as_str) == Some("mesh") {
+            let color = mesh
+                .pointer("/points/0/color")
+                .and_then(Value::as_str)
+                .unwrap_or("#000000")
+                .to_owned();
+            object.insert("kind".into(), serde_json::json!("solid"));
+            object.insert("color".into(), serde_json::json!(color));
+            for key in ["stops", "angle", "transform", "sourceNodeId", "tile"] {
+                object.remove(key);
+            }
+        }
+    }
+    if object.get("kind").and_then(Value::as_str) == Some("pattern") {
+        let source_ok = object
+            .get("sourceNodeId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| node_ids.contains(id));
+        if !source_ok {
+            object.insert("kind".into(), serde_json::json!("solid"));
+            if !object
+                .get("color")
+                .and_then(Value::as_str)
+                .is_some_and(|color| !color.trim().is_empty())
+            {
+                object.insert("color".into(), serde_json::json!("#000000"));
+            }
+            for key in ["sourceNodeId", "tile", "stops", "angle", "transform"] {
+                object.remove(key);
+            }
+            discarded.insert("discarded-dynamic-pattern".to_owned());
+        }
+    }
+    let clear_tile = object
+        .get_mut("tile")
+        .and_then(Value::as_object_mut)
+        .is_some_and(|tile| {
+            if tile.get("mode").and_then(Value::as_str) == Some("none") {
+                return true;
+            }
+            let mut changed = false;
+            if !matches!(
+                tile.get("mode").and_then(Value::as_str),
+                Some("grid" | "stagger_horizontal" | "stagger_vertical")
+            ) {
+                tile.insert("mode".into(), serde_json::json!("grid"));
+                changed = true;
+            }
+            let zero = serde_json::json!([0.0, 0.0]);
+            if tile.get("size").is_some_and(|size| size != &zero) {
+                tile.insert("size".into(), zero.clone());
+                changed = true;
+            }
+            if tile.get("offset").is_some_and(|offset| offset != &zero) {
+                tile.insert("offset".into(), zero);
+                changed = true;
+            }
+            if changed {
+                discarded.insert("discarded-pattern-tile-settings".to_owned());
+            }
+            false
+        });
+    if clear_tile {
+        object.remove("tile");
+        return;
+    }
+    if object.get("kind").and_then(Value::as_str) == Some("image")
+        && object.get("tile").is_some()
+        && object.get("transform").is_some()
+    {
+        object.remove("transform");
+        discarded.insert("discarded-pattern-tile-settings".to_owned());
+    }
+}
+
+fn style_capabilities(doc: &Document) -> HashMap<String, [bool; 5]> {
+    let mut out = HashMap::new();
+    let Some(system) = &doc.design_system else {
+        return out;
+    };
+    for (id, style) in &system.styles {
+        let nonempty = style
+            .value
+            .as_array()
+            .is_some_and(|values| !values.is_empty());
+        let caps = match style.kind.as_str() {
+            "paint" => [
+                nonempty || (style.strokes.is_empty() && style.effects.is_empty()),
+                nonempty || !style.strokes.is_empty() || style.effects.is_empty(),
+                !style.effects.is_empty(),
+                false,
+                false,
+            ],
+            "effect" => [false, false, true, false, false],
+            "text" => [false, false, false, true, false],
+            "grid" => [false, false, false, false, true],
+            _ => [false; 5],
+        };
+        out.insert(id.clone(), caps);
+    }
+    out
+}
+
+fn style_field_encodable(caps: &HashMap<String, [bool; 5]>, id: &str, field: &str) -> bool {
+    let Some(caps) = caps.get(id) else {
+        return false;
+    };
+    match field {
+        "fills" => caps[0],
+        "strokes" => caps[1],
+        "effects" => caps[2],
+        "textStyle" => caps[3],
+        "layoutGrids" => caps[4],
+        _ => false,
+    }
+}
+
+fn discard_shared_style_features(
+    style: &mut crate::design_system::SharedStyle,
+    node_ids: &HashSet<String>,
+    discarded: &mut BTreeSet<String>,
+) {
+    match style.kind.as_str() {
+        "paint" => {
+            if let Ok(mut paints) = serde_json::from_value::<Vec<Paint>>(style.value.clone()) {
+                for paint in &mut paints {
+                    discard_paint_features(paint, node_ids, discarded);
+                }
+                if let Ok(value) = serde_json::to_value(&paints) {
+                    style.value = value;
+                }
+            } else if let Some(values) = style.value.as_array_mut() {
+                for value in values {
+                    discard_paint_json(value, node_ids, discarded);
+                }
+                if serde_json::from_value::<Vec<Paint>>(style.value.clone()).is_err() {
+                    style.value = serde_json::json!([]);
+                    discarded.insert("discarded-shared-style".to_owned());
+                }
+            } else {
+                style.value = serde_json::json!([]);
+                discarded.insert("discarded-shared-style".to_owned());
+            }
+            for stroke in &mut style.strokes {
+                discard_paint_features(&mut stroke.paint, node_ids, discarded);
+            }
+        }
+        "effect" => {
+            let mut mapping = None;
+            if let Some(effects) = style.value.as_array_mut() {
+                mapping = Some(discard_json_effects(effects, discarded));
+                effects.retain_mut(|effect| discard_effect_json(effect, discarded));
+            }
+            if let Some(mapping) = mapping {
+                remap_effect_bindings(&mut style.bindings, &mapping);
+            }
+            if serde_json::from_value::<Vec<Effect>>(style.value.clone()).is_err() {
+                style.value = serde_json::json!([]);
+                discarded.insert("discarded-shared-style".to_owned());
+            }
+        }
+        _ => {}
+    }
+    style
+        .effects
+        .retain_mut(|effect| discard_effect_features(effect, discarded));
+}
+
+fn discard_effect_json(effect: &mut Value, discarded: &mut BTreeSet<String>) -> bool {
+    let Some(object) = effect.as_object_mut() else {
+        return true;
+    };
+    if object.remove("gradientBlur").is_some() || object.remove("inactiveGradientBlur").is_some() {
+        discarded.insert("discarded-gradient-blur".to_owned());
+    }
+    if let Some(kind) = object.get("kind").and_then(Value::as_str)
+        && !effect_kind_supported(kind)
+    {
+        discarded.insert("discarded-unsupported-effect".to_owned());
+        return false;
+    }
+    true
+}
+
+fn discard_override_fields(
+    fields: &mut BTreeMap<String, Value>,
+    caps: &HashMap<String, [bool; 5]>,
+    node_ids: &HashSet<String>,
+    discarded: &mut BTreeSet<String>,
+) {
+    if let Some(Value::Object(refs)) = fields.get("styleRefs") {
+        let mut changed = false;
+        let keep: serde_json::Map<String, Value> = refs
+            .iter()
+            .filter_map(|(field, id)| {
+                let keep = id
+                    .as_str()
+                    .is_some_and(|id| style_field_encodable(caps, id, field));
+                changed |= !keep;
+                keep.then(|| (field.clone(), id.clone()))
+            })
+            .collect();
+        if changed {
+            discarded.insert("discarded-component-override-style".to_owned());
+            if keep.is_empty() {
+                fields.remove("styleRefs");
+            } else {
+                fields.insert("styleRefs".into(), Value::Object(keep));
+            }
+        }
+    }
+    if let Some(value) = fields.get_mut("fills") {
+        if let Ok(mut paints) = serde_json::from_value::<Vec<Paint>>(value.clone()) {
+            for paint in &mut paints {
+                discard_paint_features(paint, node_ids, discarded);
+            }
+            if let Ok(next) = serde_json::to_value(&paints) {
+                *value = next;
+            }
+        } else if let Some(values) = value.as_array_mut() {
+            for value in values {
+                discard_paint_json(value, node_ids, discarded);
+            }
+        }
+    }
+    if let Some(values) = fields.get_mut("strokes").and_then(Value::as_array_mut) {
+        for value in values {
+            if let Some(paint) = value.get_mut("paint") {
+                discard_paint_json(paint, node_ids, discarded);
+            }
+        }
+    }
+    let mut mapping = None;
+    if let Some(effects) = fields.get_mut("effects").and_then(Value::as_array_mut) {
+        mapping = Some(discard_json_effects(effects, discarded));
+    }
+    if let Some(mapping) = mapping {
+        remap_json_effect_bindings(fields, &mapping);
+    }
+    if let Some(effects) = fields.get_mut("effects").and_then(Value::as_array_mut) {
+        effects.retain_mut(|effect| discard_effect_json(effect, discarded));
+    }
+}
+
 fn discard_conflicting_overlay_positions(doc: &mut Document, discarded: &mut BTreeSet<String>) {
     let Some(mut prototype) = doc.prototype.take() else {
         return;

@@ -16,13 +16,17 @@ export type FileAccessNotice = { handle?: string; sourceKind?: 'portable' | 'ske
 /** Fixed-shape power snapshot forwarded by the trusted preload bridge.
  * `adaptive` is the host-owned switch; a disabled policy still reports state. */
 export type DesktopPowerSnapshot = Readonly<{ version: 1; state: 'ac' | 'battery' | 'unknown'; adaptive: boolean }>
-export type DesktopOpenDialogResult =
+export type DesktopOpenDialogFileResult =
   | ({ kind: 'fd' } & DesktopFile)
   | { kind: 'import' | 'image'; displayName: string; bytes: Uint8Array }
   | { kind: 'large'; displayName: string; large: DesktopResult<LargeDocumentStatus> }
+export type DesktopOpenDialogResult =
+  | DesktopOpenDialogFileResult
+  | { kind: 'files'; files: DesktopOpenDialogFileResult[] }
+export type DesktopDelegatedOpenResult = Exclude<DesktopOpenDialogFileResult, { kind: 'fd' }>
 export type DesktopPendingResult =
   | (DesktopFile & { kind?: 'fd' })
-  | (Exclude<DesktopOpenDialogResult, { kind: 'fd' }> & { pendingCount?: number })
+  | (DesktopDelegatedOpenResult & { pendingCount?: number })
 export type DesktopPendingFile = DesktopPendingResult
 export type DesktopFont = { id: string; family: string; style: string; postscript: string; index: number; sourceIndex?: number; weight?: number; italic?: boolean; variable?: boolean; axes?: ReadonlyArray<{ tag: string; min: number; max: number; default: number }> }
 export type DesktopFontData = { font: DesktopFont; data: string; index: number; sourceIndex: number; extracted: boolean }

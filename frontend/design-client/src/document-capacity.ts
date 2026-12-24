@@ -136,6 +136,12 @@ function utf8BytesScalar(value: string, at: number): number {
   }
   return bytes
 }
+/** Serialized export input is already in the renderer and rehydrates into a
+ * single model with no draft/history copy. Mirror the kernel's trusted 3/4
+ * export allowance so admitted large archives do not hit a fixed 64 MiB cliff. */
+export function exportDocumentBytes(policy = documentCapacity()) {
+  return Math.max(policy.documentBytes, Math.floor(policy.memoryBytes * 3 / 4))
+}
 export function assertDocumentBytes(bytes: number, policy = documentCapacity()) {
   if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > policy.documentBytes)
     throw new Error(`DOCUMENT_RESOURCE_LIMIT: ${bytes} serialized bytes exceed this session's ${policy.documentBytes}-byte document allowance (${policy.memoryBytes}-byte working-memory budget; ${DOCUMENT_REPRESENTATION_RESERVE}x heuristic reserve; ${policy.source})`)

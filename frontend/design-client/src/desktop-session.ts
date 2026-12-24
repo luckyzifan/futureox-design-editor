@@ -35,7 +35,7 @@ import { ensureKernelLayoutEngine, kernelLayoutReady } from './kernel/picking'
 import { BufferedAutosave } from './buffered-autosave'
 import { currentAutosaveIdleMs } from './saving-preferences'
 import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from './workspace-pager'
-import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
+import type { DesktopBridge, DesktopDelegatedOpenResult, DesktopFile, DesktopOpenDialogFileResult, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 const localizedSessionText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'history' | 'close' | 'tab'
@@ -1233,7 +1233,6 @@ export class DesktopSession {
   private managedOpening = false
   private wakePostAdoptDeferral?: () => void
   private pristineBlankGeneration: number | null
-
   constructor(
     private readonly bridge: DesktopBridge,
     private readonly editor: SessionEditor,
@@ -1313,7 +1312,6 @@ export class DesktopSession {
   private async encode(document: DesignDocument) {
     return materializeDocumentJson(await this.encodeText(document))
   }
-
   private encodeText(document: DesignDocument): Promise<DocumentText> {
     const codec = this.bridge.documentCodec
     if (codec?.encoding === 'json-stringify-v1' && codec.encodeIncremental) {
@@ -1331,11 +1329,9 @@ export class DesktopSession {
       json: await (codec?.encode(document) ?? Promise.resolve(serializeDocumentJson(document))),
     }))
   }
-
   private setBaselineText(text: DocumentText | null) {
     this.baselineTextValue = text
   }
-
   private advanceGeneration() {
     this.generation++
     this.wakePostAdoptDeferral?.()
@@ -1346,7 +1342,6 @@ export class DesktopSession {
     this.serializedGeneration = -1
     this.serializedText = undefined
   }
-
   private async captureSnapshot() {
     const generation = this.generation, document = this.currentDocument
     if (this.serializedGeneration === generation && this.serializedText) {
@@ -1394,7 +1389,6 @@ export class DesktopSession {
       this.publish()
     }
   }
-
   private async reconcileBaseline(compute?: ReturnType<typeof recoveryDelta>) {
     if (hasPendingEdits(this.editor) || this.workspaceDeltaPending) return
     if (!this.dirty) {
@@ -1500,7 +1494,7 @@ export class DesktopSession {
 
   async start(
     onPendingOpened?: () => void,
-    { deferLatest = false, deferPending = false, onPendingDelegated }: { deferLatest?: boolean; deferPending?: boolean; onPendingDelegated?: (payload: Exclude<DesktopOpenDialogResult, { kind: 'fd' }>) => Promise<boolean | void> | boolean | void } = {},
+    { deferLatest = false, deferPending = false, onPendingDelegated }: { deferLatest?: boolean; deferPending?: boolean; onPendingDelegated?: (payload: DesktopDelegatedOpenResult) => Promise<boolean | void> | boolean | void } = {},
   ) {
     this.publish()
     let openedInitialDocument = false
@@ -1693,7 +1687,8 @@ export class DesktopSession {
     | { status: 'opened' }
     | { status: 'cancelled' }
     | { status: 'error'; message: string }
-    | { status: 'delegated'; payload: Exclude<DesktopOpenDialogResult, { kind: 'fd' }> }
+    | { status: 'delegated'; payload: DesktopDelegatedOpenResult }
+    | { status: 'delegated-files'; payloads: DesktopOpenDialogFileResult[] }
   > {
     const open = this.bridge.openFileDialog
     if (!open) {
@@ -1701,14 +1696,20 @@ export class DesktopSession {
       if (opened) return { status: 'opened' }
       return this.error ? { status: 'error', message: this.error } : { status: 'cancelled' }
     }
-    let delegated: Exclude<DesktopOpenDialogResult, { kind: 'fd' }> | undefined
+    let delegated: DesktopDelegatedOpenResult | undefined
+    let delegatedFiles: DesktopOpenDialogFileResult[] | undefined
     const opened = await this.openFile(async () => {
       const result = await open()
       if (result.status !== 'ok') return result
+      if (result.kind === 'files') {
+        delegatedFiles = result.files
+        return { status: 'cancelled' }
+      }
       if (result.kind === 'fd') return result
       delegated = result
       return { status: 'cancelled' }
     })
+    if (delegatedFiles) return { status: 'delegated-files', payloads: delegatedFiles }
     if (delegated) return { status: 'delegated', payload: delegated }
     if (opened) return { status: 'opened' }
     return this.error ? { status: 'error', message: this.error } : { status: 'cancelled' }
@@ -1718,7 +1719,7 @@ export class DesktopSession {
     return open ? this.openFile(() => open(file), true) : Promise.resolve(false)
   }
   async openPending(
-    onDelegated?: (payload: Exclude<DesktopOpenDialogResult, { kind: 'fd' }>) => Promise<boolean | void> | boolean | void,
+    onDelegated?: (payload: DesktopDelegatedOpenResult) => Promise<boolean | void> | boolean | void,
   ): Promise<boolean> {
     if (onDelegated && this.bridge.openPendingImport) {
       const imported = await this.bridge.openPendingImport()
@@ -1735,7 +1736,7 @@ export class DesktopSession {
     }
     if (!this.bridge.openPendingDocument) return false
     let remaining = 0
-    let delegated: Exclude<DesktopOpenDialogResult, { kind: 'fd' }> | undefined
+    let delegated: DesktopDelegatedOpenResult | undefined
     const opened = await this.openFile(async () => {
       const result = await this.bridge.openPendingDocument!()
       if (result.status !== 'ok') return result

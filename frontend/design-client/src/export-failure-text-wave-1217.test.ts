@@ -106,8 +106,8 @@ test('color-controls refusal offers the localized discard-and-continue path only
   expect(figExportDiscardableRefusal(new Error(raw))).toBe(true)
   expect(figExportFailureText(raw, 'zh-CN')).toContain('丢弃后继续导出')
   expect(figExportFailureText(raw, 'en')).toContain('Discard and continue exporting')
-  expect(figExportDiscardableRefusal('unsupported: FIG export cannot preserve Sketch Ignore Underlying Mask')).toBe(false)
-  expect(figExportDiscardableRefusal('unsupported: FIG export cannot preserve editable Sketch Fade')).toBe(false)
+  expect(figExportDiscardableRefusal('unsupported: FIG export cannot preserve Sketch Ignore Underlying Mask')).toBe(true)
+  expect(figExportDiscardableRefusal('unsupported: FIG export cannot preserve editable Sketch Fade')).toBe(true)
 })
 
 test('FIG review explains lost Sketch reserve-space-when-hidden behavior', () => {

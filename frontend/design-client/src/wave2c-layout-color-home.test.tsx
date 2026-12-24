@@ -683,7 +683,7 @@ describe('#2161 — LocalHome, SketchComponentsView external libs, Floating C In
     })
     expect(restoreFn).toHaveBeenCalledWith('doc-3', 3)
 
-    // Drag-and-drop supported .sketch file invokes onDropFiles; unsupported .txt does not
+    // Drag-and-drop passes every file so App can open supported designs and report skipped mixed files.
     const sketchFile = new File(['{}'], 'System.sketch', { type: 'application/octet-stream' })
     const txtFile = new File(['hello'], 'notes.txt', { type: 'text/plain' })
     const dropEvent = new Event('drop', { bubbles: true, cancelable: true })
@@ -691,7 +691,7 @@ describe('#2161 — LocalHome, SketchComponentsView external libs, Floating C In
     await act(async () => {
       section.dispatchEvent(dropEvent)
     })
-    expect(onDropFiles).toHaveBeenCalledWith([sketchFile])
+    expect(onDropFiles).toHaveBeenCalledWith([sketchFile, txtFile])
   })
 
   test('SketchComponentsView exposes external libraries via source filter and uses onReturnToCanvas prop', async () => {

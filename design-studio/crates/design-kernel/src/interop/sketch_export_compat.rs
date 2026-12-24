@@ -2,8 +2,12 @@
 //! diagnostics. Kept out of `sketch_export.rs` so that the encoder remains
 //! within the repository line budget and every refusal carries a stable code
 //! the renderer can localize without exposing Rust wording or raw layer ids.
-use crate::scene::Document;
+use crate::blend::Pixel;
+use crate::color::{ColorOutput, ColorSettings, ColorSpace, ToneMap};
+use crate::scene::{Document, Effect, GradientSpread, Paint, Stroke};
 use serde_json::{Value, json};
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
 
 /// Options the host may supply for a Sketch compatibility export.
 #[derive(Clone, Debug)]
@@ -16,6 +20,10 @@ pub struct SketchExportOptions {
     /// conflicting embedded fonts that share a Sketch PostScript name instead
     /// of refusing the whole export (#4996). Strict export leaves this false.
     pub resolve_font_conflicts: bool,
+    /// Explicit compatibility copy: discard Sketch-proprietary features that
+    /// have no editable Sketch carrier instead of refusing the whole archive.
+    /// Default false keeps the strict exporter fail-closed.
+    pub discard_proprietary: bool,
 }
 
 impl Default for SketchExportOptions {
@@ -23,6 +31,7 @@ impl Default for SketchExportOptions {
         Self {
             mesh_raster_size: 512,
             resolve_font_conflicts: false,
+            discard_proprietary: false,
         }
     }
 }
@@ -41,7 +50,393 @@ impl SketchExportOptions {
             };
             options.mesh_raster_size = size as u32;
         }
+        if let Some(discard) = value.get("discardProprietary") {
+            let Some(flag) = discard.as_bool() else {
+                return Err("Invalid Sketch discard mode".into());
+            };
+            options.discard_proprietary = flag;
+            if flag {
+                options.resolve_font_conflicts = true;
+            }
+        }
         Ok(options)
+    }
+}
+
+/// Prepare the export copy. The strict exporter borrows the authored document;
+/// the explicit compatibility mode clones it and drops proprietary features
+/// before any refusal walk runs. The authored source is never mutated.
+pub(super) fn prepare_export_document<'a>(
+    doc: &'a Document,
+    options: &SketchExportOptions,
+    notices: Option<&mut BTreeSet<String>>,
+) -> Cow<'a, Document> {
+    if !options.discard_proprietary {
+        return Cow::Borrowed(doc);
+    }
+    let mut copy = doc.clone();
+    let mut discarded = BTreeSet::new();
+    discard_proprietary_features(&mut copy, &mut discarded);
+    if let Some(notices) = notices {
+        notices.extend(discarded);
+    }
+    Cow::Owned(copy)
+}
+
+fn soften_color_string(raw: &str, settings: ColorSettings, target: ColorSpace) -> Option<String> {
+    let (space, rgb, _) = crate::color::parse(raw, settings.document_space).ok()?;
+    if !matches!(space, ColorSpace::Pq | ColorSpace::Hlg) {
+        let converted = if space == target {
+            rgb
+        } else {
+            settings.from_working(settings.to_working(rgb, space), target)
+        };
+        if converted
+            .iter()
+            .all(|value| value.is_finite() && *value >= -1e-10 && *value <= 1. + 1e-10)
+        {
+            return None;
+        }
+    }
+    let straight = settings.parse_straight(raw).ok()?;
+    let pixel = Pixel::rgba(straight[0], straight[1], straight[2], straight[3]);
+    let out = settings
+        .prepare_output(ColorOutput {
+            space: target,
+            tone_map: ToneMap::Clip,
+        })
+        .apply(pixel);
+    let tag = if target == ColorSpace::DisplayP3 {
+        "display-p3"
+    } else {
+        "srgb"
+    };
+    Some(format!(
+        "color({tag} {:.10} {:.10} {:.10} / {:.10})",
+        f64::from(out[0]).clamp(0., 1.),
+        f64::from(out[1]).clamp(0., 1.),
+        f64::from(out[2]).clamp(0., 1.),
+        f64::from(out[3]).clamp(0., 1.)
+    ))
+}
+
+fn soften_paint(
+    paint: &mut Paint,
+    settings: ColorSettings,
+    target: ColorSpace,
+    discarded: &mut BTreeSet<String>,
+) {
+    if paint
+        .spread_method
+        .take()
+        .is_some_and(|spread| spread != GradientSpread::Pad)
+    {
+        discarded.insert("discarded-gradient-spread".to_owned());
+    }
+    if paint.kind == "pattern" {
+        paint.kind = "solid".into();
+        if paint.color.trim().is_empty() {
+            paint.color = "#000000".into();
+        }
+        paint.stops.clear();
+        paint.tile = None;
+        paint.source_node_id = None;
+        paint.transform = None;
+        paint.angle = 0.;
+        discarded.insert("discarded-dynamic-pattern".to_owned());
+    }
+    if paint.tile.is_some() {
+        use crate::pattern_fill::{ALIGN_START, GRID};
+        let Some(tile) = paint.tile.as_mut() else {
+            unreachable!();
+        };
+        let changed = tile.mode != GRID
+            || tile.size != [0., 0.]
+            || tile.offset != [0., 0.]
+            || tile.spacing != [0., 0.]
+            || tile.rotation != 0.
+            || tile.scale != 1.
+            || tile.alignment.iter().any(|value| value != ALIGN_START);
+        if changed {
+            tile.mode = GRID.into();
+            tile.size = [0., 0.];
+            tile.offset = [0., 0.];
+            tile.spacing = [0., 0.];
+            tile.rotation = 0.;
+            tile.scale = 1.;
+            tile.alignment = [ALIGN_START.into(), ALIGN_START.into()];
+            discarded.insert("discarded-pattern-tile-settings".to_owned());
+        }
+    }
+    if paint.kind == "image"
+        && paint.tile.is_some()
+        && paint
+            .transform
+            .is_some_and(|transform| transform != crate::math::Transform::default())
+    {
+        paint.transform = None;
+        discarded.insert("discarded-pattern-tile-settings".to_owned());
+    }
+    if let Some(next) = soften_color_string(&paint.color, settings, target) {
+        paint.color = next;
+        discarded.insert("discarded-color-clipped".to_owned());
+    }
+    for stop in &mut paint.stops {
+        if let Some(next) = soften_color_string(&stop.color, settings, target) {
+            stop.color = next;
+            discarded.insert("discarded-color-clipped".to_owned());
+        }
+    }
+    if let Some(mesh) = paint.mesh.as_mut() {
+        for point in &mut mesh.points {
+            if let Some(next) = soften_color_string(&point.color, settings, target) {
+                point.color = next;
+                discarded.insert("discarded-color-clipped".to_owned());
+            }
+        }
+    }
+}
+
+fn soften_stroke(
+    stroke: &mut Stroke,
+    settings: ColorSettings,
+    target: ColorSpace,
+    discarded: &mut BTreeSet<String>,
+) {
+    if !matches!(
+        stroke.paint.kind.as_str(),
+        "solid" | "linear" | "radial" | "angular"
+    ) {
+        let fallback = stroke
+            .paint
+            .stops
+            .first()
+            .map(|stop| stop.color.clone())
+            .filter(|color| !color.trim().is_empty())
+            .unwrap_or_else(|| {
+                if stroke.paint.color.trim().is_empty() {
+                    "#000000".into()
+                } else {
+                    stroke.paint.color.clone()
+                }
+            });
+        stroke.paint.kind = "solid".into();
+        stroke.paint.color = fallback;
+        stroke.paint.stops.clear();
+        stroke.paint.tile = None;
+        stroke.paint.source_node_id = None;
+        stroke.paint.mesh = None;
+        discarded.insert("discarded-unsupported-stroke-paint".to_owned());
+    }
+    soften_paint(&mut stroke.paint, settings, target, discarded);
+}
+
+fn soften_effect(
+    effect: &mut Effect,
+    settings: ColorSettings,
+    target: ColorSpace,
+    discarded: &mut BTreeSet<String>,
+) {
+    if let Some(next) = soften_color_string(&effect.color, settings, target) {
+        effect.color = next;
+        discarded.insert("discarded-color-clipped".to_owned());
+    }
+    if let Some(noise) = effect.noise.as_mut()
+        && let Some(secondary) = noise.secondary_color.as_deref()
+        && let Some(next) = soften_color_string(secondary, settings, target)
+    {
+        noise.secondary_color = Some(next);
+        discarded.insert("discarded-color-clipped".to_owned());
+    }
+    if let Some(glass) = effect.glass.as_mut()
+        && let Some(tint) = glass.tint_color.as_deref()
+        && let Some(next) = soften_color_string(tint, settings, target)
+    {
+        glass.tint_color = Some(next);
+        discarded.insert("discarded-color-clipped".to_owned());
+    }
+}
+
+fn soften_json_value(
+    value: &mut Value,
+    settings: ColorSettings,
+    target: ColorSpace,
+    discarded: &mut BTreeSet<String>,
+) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if child.is_string()
+                    && (key == "color" || key.to_ascii_lowercase().ends_with("color"))
+                {
+                    if let Some(raw) = child.as_str()
+                        && let Some(next) = soften_color_string(raw, settings, target)
+                    {
+                        *child = Value::String(next);
+                        discarded.insert("discarded-color-clipped".to_owned());
+                    }
+                } else {
+                    soften_json_value(child, settings, target, discarded);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                soften_json_value(item, settings, target, discarded);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn discard_proprietary_features(doc: &mut Document, discarded: &mut BTreeSet<String>) {
+    let original = doc.color_management.unwrap_or_default();
+    let target = if matches!(
+        original.document_space,
+        ColorSpace::Srgb | ColorSpace::DisplayP3
+    ) {
+        original.document_space
+    } else {
+        ColorSpace::Srgb
+    };
+    if !matches!(
+        original.document_space,
+        ColorSpace::Srgb | ColorSpace::DisplayP3
+    ) || original.compositing_space.is_some()
+    {
+        doc.color_management = Some(ColorSettings {
+            document_space: target,
+            compositing_space: None,
+            ..original
+        });
+        discarded.insert("discarded-color-profile".to_owned());
+    }
+    let settings = doc.color_management.unwrap_or_default();
+    if let Some(system) = &mut doc.design_system {
+        for style in system.styles.values_mut() {
+            if style.kind == "paint" {
+                if let Ok(mut paints) = serde_json::from_value::<Vec<Paint>>(style.value.clone()) {
+                    for paint in &mut paints {
+                        soften_paint(paint, settings, target, discarded);
+                    }
+                    if let Ok(value) = serde_json::to_value(&paints) {
+                        style.value = value;
+                    }
+                } else if let Some(values) = style.value.as_array_mut() {
+                    for value in values {
+                        soften_json_value(value, settings, target, discarded);
+                    }
+                    if serde_json::from_value::<Vec<Paint>>(style.value.clone()).is_err() {
+                        style.value = json!([]);
+                        discarded.insert("discarded-shared-style".to_owned());
+                    }
+                } else {
+                    style.value = json!([]);
+                    discarded.insert("discarded-shared-style".to_owned());
+                }
+                for stroke in &mut style.strokes {
+                    soften_stroke(stroke, settings, target, discarded);
+                }
+            }
+            for effect in &mut style.effects {
+                soften_effect(effect, settings, target, discarded);
+            }
+        }
+    }
+    let parent_of: HashMap<String, String> = doc
+        .nodes
+        .values()
+        .flat_map(|node| {
+            node.children
+                .iter()
+                .map(move |child| (child.clone(), node.id.clone()))
+        })
+        .collect();
+    let invalid_sets: BTreeSet<String> = doc
+        .nodes
+        .values()
+        .filter(|node| node.component_set)
+        .filter(|node| {
+            parent_of.get(&node.id).is_some_and(|parent| {
+                !doc.nodes
+                    .get(parent)
+                    .is_some_and(|parent| parent.kind == "section" || parent.component_set)
+            })
+        })
+        .map(|node| node.id.clone())
+        .collect();
+    for node in doc.nodes.values_mut() {
+        if node.spatial.take().is_some() {
+            discarded.insert("discarded-spatial-3d".to_owned());
+        }
+        if node.text_path.take().is_some() {
+            discarded.insert("discarded-text-path".to_owned());
+        }
+        if node.vector_brush.take().is_some() || node.dynamic_stroke.take().is_some() {
+            discarded.insert("discarded-vector-brush".to_owned());
+        }
+        if node.mask && node.mask_type.as_deref() == Some("luminance") {
+            node.mask_type = Some("alpha".into());
+            discarded.insert("discarded-luminance-mask".to_owned());
+        }
+        if node.repeat.take().is_some() {
+            discarded.insert("discarded-repeated-transforms".to_owned());
+        }
+        if node.connector.take().is_some() {
+            discarded.insert("discarded-connector".to_owned());
+        }
+        if node.component_set {
+            if node.clip {
+                node.clip = false;
+                discarded.insert("discarded-component-set-clip".to_owned());
+            }
+            if invalid_sets.contains(&node.id) {
+                node.component_set = false;
+                node.component_set_properties.clear();
+                if node.kind == "section" {
+                    node.kind = "frame".into();
+                }
+                discarded.insert("discarded-component-set-placement".to_owned());
+            }
+        }
+        if let Some(instance) = node.instance.as_mut() {
+            if !instance.slot_contents.is_empty() {
+                instance.slot_contents.clear();
+                discarded.insert("discarded-component-slots".to_owned());
+            }
+        }
+        for paint in &mut node.fills {
+            soften_paint(paint, settings, target, discarded);
+        }
+        for stroke in &mut node.strokes {
+            soften_stroke(stroke, settings, target, discarded);
+        }
+        for effect in &mut node.effects {
+            soften_effect(effect, settings, target, discarded);
+        }
+        for run in &mut node.text_runs {
+            if let Some(color) = run.color.as_deref()
+                && let Some(next) = soften_color_string(color, settings, target)
+            {
+                run.color = Some(next);
+                discarded.insert("discarded-color-clipped".to_owned());
+            }
+        }
+        for (key, value) in node.bindings.iter_mut() {
+            if (key == "color" || key.to_ascii_lowercase().ends_with("color"))
+                && let Some(next) = soften_color_string(value, settings, target)
+            {
+                *value = next;
+                discarded.insert("discarded-color-clipped".to_owned());
+            }
+        }
+        if let Some(instance) = node.instance.as_mut() {
+            for fields in instance.overrides.values_mut() {
+                for value in fields.values_mut() {
+                    soften_json_value(value, settings, target, discarded);
+                }
+            }
+        }
     }
 }
 

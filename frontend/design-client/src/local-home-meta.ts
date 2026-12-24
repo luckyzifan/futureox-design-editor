@@ -37,17 +37,23 @@ export function isSupportedHomeDropFile(file: Pick<File, 'name'>): boolean {
 }
 
 /** Open every dropped LocalHome design file in sequence instead of silently
- * discarding files 2..N (#5063). Stops early only when a blocking surface
- * (such as large-document mode) takes over. */
+ * discarding files 2..N (#5063/#6108). Stops early only when a blocking surface
+ * (such as large-document mode) takes over; failures are reported so files
+ * opened after Home unmounts never lose their error feedback. */
 export async function openDroppedHomeFiles(
   files: readonly File[],
-  openOne: (file: File) => Promise<void>,
+  openOne: (file: File) => Promise<boolean | void> | boolean | void,
   shouldStop?: () => boolean,
+  onFailure?: (file: File, error?: unknown) => void,
 ): Promise<false | 'pending'> {
   if (!files.length) return false
   for (const dropped of files) {
     if (shouldStop?.()) break
-    await openOne(dropped)
+    try {
+      if (await openOne(dropped) === false) onFailure?.(dropped)
+    } catch (error) {
+      onFailure?.(dropped, error)
+    }
   }
   return 'pending'
 }
