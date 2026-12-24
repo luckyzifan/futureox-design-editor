@@ -21,6 +21,9 @@ to the launched PID. It samples a 96 by 54 grid inside the center third of that
 window, with the cursor excluded. At least 24 points must have an RGB absolute
 difference sum of 9 or greater from the previous captured frame. The JSON
 contains timing samples, counts and test fingerprints. No screen images are saved.
+The auxiliary `anyChangeMs` timestamps record even single-channel changes on
+the sampled grid. Use them to distinguish weak motion from a stationary grid.
+They never contribute to the changing-window FPS or override a failed gate.
 
 Report changing-window FPS as the number of qualifying frames divided by the
 measured interval, alongside captured FPS and application requestAnimationFrame

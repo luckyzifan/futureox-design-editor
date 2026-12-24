@@ -19,7 +19,7 @@ private func milliseconds(_ ticks: UInt64) -> Double {
 private final class Meter: NSObject, SCStreamOutput, @unchecked Sendable {
     let queue = DispatchQueue(label: "window-frames")
     private var previous: [UInt32] = []
-    private var samples: [(Double, Int)] = []
+    private var samples: [(Double, Int, Bool)] = []
     private var start: Double?
     private var announced = false
 
@@ -35,8 +35,11 @@ private final class Meter: NSObject, SCStreamOutput, @unchecked Sendable {
         start = nil
         let frames = samples.filter { $0.0 >= t && $0.0 <= t + duration }
         let changes = frames.filter { $0.1 >= 24 }.map { $0.0 - t }
+        // Record weak motion separately. This does not relax the 24-point
+        // threshold. It distinguishes a still grid from low-contrast changes.
+        let anyChange = frames.filter { $0.2 }.map { $0.0 - t }
         let result: [String: Any] = ["durationMs": duration, "captured": frames.count,
-                                   "changedMs": changes, "sampleCount": previous.count]
+                                   "anyChangeMs": anyChange, "changedMs": changes, "sampleCount": previous.count]
         guard let data = try? JSONSerialization.data(withJSONObject: result) else { exit(5) }
         emit(String(decoding: data, as: UTF8.self))
     }
@@ -60,7 +63,7 @@ private final class Meter: NSObject, SCStreamOutput, @unchecked Sendable {
         // readout, toolbars and title. A single moving cursor is insufficient.
         let columns = 96, rows = 54
         if previous.isEmpty { previous = Array(repeating: 0, count: columns * rows) }
-        var changed = 0
+        var changed = 0, anyChange = false
         for y in 0..<rows {
             let row = base.advanced(by: (h * (rows + y) / (3 * rows)) * stride)
             for x in 0..<columns {
@@ -70,11 +73,12 @@ private final class Meter: NSObject, SCStreamOutput, @unchecked Sendable {
                 let distance = abs(Int(value & 255) - Int(prior & 255))
                     + abs(Int((value >> 8) & 255) - Int((prior >> 8) & 255))
                     + abs(Int((value >> 16) & 255) - Int((prior >> 16) & 255))
+                if distance > 0 { anyChange = true }
                 if distance >= 9 { changed += 1 }
                 previous[at] = value
             }
         }
-        if start != nil && samples.count < 8192 { samples.append((milliseconds(stamp), changed)) }
+        if start != nil && samples.count < 8192 { samples.append((milliseconds(stamp), changed, anyChange)) }
         if !announced { announced = true; emit("ready") }
     }
 }
