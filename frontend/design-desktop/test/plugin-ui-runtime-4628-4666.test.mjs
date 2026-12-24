@@ -908,6 +908,15 @@ test('#5847: plugin-ui-preload blocks file/directory pickers and file input clic
     assert.equal(prevented, 1)
     assert.ok(stopped >= 1)
 
+    let labelPrevented = 0
+    env.mockDocument.dispatchEvent('click', {
+      target: { tagName: 'LABEL', control: { tagName: 'INPUT', type: 'file' } },
+      preventDefault() { labelPrevented += 1 },
+      stopPropagation() {},
+      stopImmediatePropagation() {},
+    })
+    assert.equal(labelPrevented, 1, 'labels associated with a file input must not open the picker')
+
     let normalPrevented = 0
     const normalClick = {
       target: { tagName: 'BUTTON', type: 'button', parentElement: null, parentNode: null },
