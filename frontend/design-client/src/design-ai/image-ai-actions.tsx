@@ -12,10 +12,13 @@ import { requestAgentSettings } from './design-agent-dock'
 import type { DesignAiBridge } from './types'
 
 export type DesignImageAiAction = 'remove-background' | 'boost-resolution'
+export type DesignImageAiIsolateAction = 'isolate-object'
+export type DesignImageAiPlannedAction = 'erase-object'
 /** Menu-level actions: the two direct jobs plus the generate/edit entry that
- * opens the image panel (Figma 126 keeps Make/Edit image in the same Actions
- * surface as the one-click jobs). */
-export type DesignImageAiMenuAction = DesignImageAiAction | 'make-image'
+ * opens the image panel and the Figma 126 object actions. `erase-object` is
+ * intentionally admitted fail-closed until a host-owned local inpainting
+ * capability exists; no cloud or network fallback is attempted. */
+export type DesignImageAiMenuAction = DesignImageAiAction | 'make-image' | DesignImageAiIsolateAction | DesignImageAiPlannedAction
 
 const LABELS: Readonly<Record<DesignImageAiAction, readonly [string, string]>> = {
   'remove-background': ['去除背景（AI 抠图）', 'Remove background (AI)'],
@@ -24,8 +27,17 @@ const LABELS: Readonly<Record<DesignImageAiAction, readonly [string, string]>> =
 
 const MENU_LABELS: Readonly<Record<DesignImageAiMenuAction, readonly [string, string]>> = {
   'make-image': ['生成 / 改图（AI）', 'Make or edit image (AI)'],
+  'isolate-object': ['分离主体（Isolate object）', 'Isolate object'],
+  'erase-object': ['擦除对象（Erase object）', 'Erase object'],
   ...LABELS,
 }
+
+const ERASE_UNSUPPORTED: Readonly<Record<InterfaceLocale, string>> = {
+  'zh-CN': '当前宿主不支持对象擦除 / 局部重绘（需要本机局部重绘能力）',
+  en: 'Object erase / local inpainting is not supported by this host (requires a host-owned local inpainting capability)',
+}
+
+const ISOLATE_PROMPT = '分离主体：识别并分离画面中的主要对象，输出独立的透明前景主体图层，保持原构图、颜色、边缘与细节不变。'
 
 const PROMPTS: Readonly<Record<DesignImageAiAction, string>> = {
   'remove-background': '去除背景：分离主体与背景，输出透明前景主体层与背景层，保持原构图、颜色与细节不变。',
@@ -55,6 +67,10 @@ export function imageAiReason(editor: Editor, locale: InterfaceLocale, desktop =
 /** Make/Edit image only opens the generator panel, so it needs the desktop
  * bridge but not an existing selection or key: the panel itself guides both. */
 export function imageAiMenuReason(editor: Editor, action: DesignImageAiMenuAction, locale: InterfaceLocale, desktop = desktopBridge()): string | undefined {
+  if (action === 'erase-object') {
+    const base = imageAiReason(editor, locale, desktop)
+    return base ?? ERASE_UNSUPPORTED[locale]
+  }
   if (action !== 'make-image') return imageAiReason(editor, locale, desktop)
   return desktop?.designAi ? undefined : locale === 'en' ? 'Image AI needs the desktop app' : '请使用桌面版连接图片服务'
 }
@@ -128,12 +144,43 @@ export async function runDesignImageAi(
   )
 }
 
-/** Menu router: make-image opens the panel, the rest run one atomic job. */
+/** Isolate one subject as an independent transparent layer through the
+ * existing host-owned decompose capability. Requires an explicitly configured
+ * image service; never falls back to a network or cloud call on its own. */
+export async function runDesignImageIsolate(editor: Editor, channel?: DesignAiBridge): Promise<{ frameId: string; count: number }> {
+  const bridge = channel ?? desktopBridge()?.designAi
+  if (!bridge) throw new Error('请使用桌面版连接图片服务后再试。')
+  const image = selectedDesignAiImage(editor)
+  if (!image) throw new Error('请先选中一个只含单张嵌入式 PNG / JPEG 图片填充的图层。')
+  const status = await bridge.status()
+  if (status.status !== 'ok' || !status.configured) {
+    throw new Error('图片服务尚未连接：请打开「图像生成」连接火山方舟图片服务。')
+  }
+  const owner = captureDesignAiOwner(editor)
+  const anchor = designAiAnchor(editor)
+  const reply = await bridge.run({
+    requestId: crypto.randomUUID(),
+    mode: 'decompose',
+    model: 'pro',
+    size: '2K',
+    prompt: ISOLATE_PROMPT,
+    image,
+  })
+  if (reply.status === 'cancelled') throw new Error('图片任务已取消。')
+  if (reply.status !== 'ok') throw new Error(reply.message)
+  owner()
+  return importDesignAiLayers(editor, reply.result, anchor, owner, pngImageDimensions, '分离主体')
+}
+
+/** Menu router: make-image opens the panel, isolate uses decompose, erase is
+ * fail-closed on this host, and the rest run one atomic job. */
 export async function runDesignImageAiMenu(editor: Editor, action: DesignImageAiMenuAction, channel?: DesignAiBridge): Promise<{ frameId?: string; count?: number; opened?: boolean }> {
   if (action === 'make-image') {
     requestDesignImageAssistant()
     return { opened: true }
   }
+  if (action === 'erase-object') throw new Error(ERASE_UNSUPPORTED['zh-CN'])
+  if (action === 'isolate-object') return runDesignImageIsolate(editor, channel)
   return runDesignImageAi(editor, action, channel)
 }
 

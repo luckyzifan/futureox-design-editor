@@ -106,6 +106,7 @@ import { ContextCompactionBar, DesignChangesPanel, TaskPlanCard } from './Design
 import { truncateLlmMessagesBeforeUser, truncateLlmMessagesThroughRow } from './conversation-history'
 import { ContextUsageRing } from './ContextUsageRing'
 import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
+import { ImageAssistantDialog } from './ImageAssistantDialog'
 import {
   createUnsupportedFeatureDiagnostic,
   imageAttachmentLimitNotice,
@@ -294,6 +295,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [showJump, setShowJump] = useState(false)
   const [copiedRowId, setCopiedRowId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState<AgentSettingsSectionId | null>(null)
+  const [imageAssistantOpen, setImageAssistantOpen] = useState(false)
 
   const [initialSessionId] = useState(() => `page-${crypto.randomUUID()}`)
   const session = useRef(initialSessionId)
@@ -409,7 +411,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   useEffect(() => {
     const consume = () => {
       const section = takePendingAgentSettings()
-      if (section) setSettingsOpen(section)
+      if (section === 'image') setImageAssistantOpen(true); else if (section) setSettingsOpen(section)
     }
     consume()
     return subscribeAgentSettings(consume)
@@ -444,8 +446,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
   useEffect(() => {
     if (!active) return
-    if (peekImageAssistantRequest()) setSettingsOpen('images')
-    return subscribeImageAssistant(() => setSettingsOpen('images'))
+    if (peekImageAssistantRequest()) setImageAssistantOpen(true)
+    return subscribeImageAssistant(() => setImageAssistantOpen(true))
   }, [active])
 
   useEffect(() => {
@@ -2735,7 +2737,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                 className="nomi-pill-btn"
                 aria-label={tr('打开图像生成助手')}
                 title={tr('生成多图方案、修改原图或拆分为独立图层')}
-                onClick={() => setSettingsOpen('images')}
+                onClick={() => setImageAssistantOpen(true)}
               >
                 <ImagePlus size={12} />
                 <span>{tr('图像生成')}</span>
@@ -2866,9 +2868,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
       {active && lightboxSrc && <ImageLightbox src={lightboxSrc} locale={locale} onClose={() => setLightboxSrc(null)} />}
 
-      {settingsOpen && (
-        <AgentSettingsModal section={settingsOpen} editor={editor} locale={locale} onClose={() => setSettingsOpen(null)} />
-      )}
+      {imageAssistantOpen && <ImageAssistantDialog editor={editor} desktop={desktop} locale={locale} onClose={() => setImageAssistantOpen(false)} />}
+      {settingsOpen && <AgentSettingsModal section={settingsOpen} editor={editor} locale={locale} onClose={() => setSettingsOpen(null)} />}
     </aside>
   )
 }

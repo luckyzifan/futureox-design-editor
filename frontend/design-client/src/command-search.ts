@@ -69,9 +69,14 @@ import {
   requestOpenDesignAssistant,
   requestSelectionAi,
   selectionAiLabel,
+  selectionAiNeedsOptions,
   selectionAiReason,
   type SelectionAiAction,
 } from './design-ai/selection-ai-actions'
+import { openSelectionAiOptions } from './design-ai/selection-ai-options-session'
+import { openFirstDraft } from './design-ai/first-draft-session'
+import { openLocalComponentSearch } from './design-ai/local-component-search'
+import { componentVisualSearchAliases } from './design-ai/local-visual-search'
 import { pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
 import { pinyinSearchVariants } from './pinyin-search'
 
@@ -98,8 +103,18 @@ export type CommandSearchAction =
   | { kind: 'sketch-action'; action: SketchWorkspaceAction }
   | { kind: 'toggle-sketch-prototyping' }
   | { kind: 'agent-open' }
+  | { kind: 'first-draft' }
+  | { kind: 'local-visual-search' }
   | { kind: 'selection-ai'; action: SelectionAiAction }
   | { kind: 'image-ai'; action: DesignImageAiMenuAction }
+
+export type CommandSearchTab = 'all' | 'assets' | 'plugins' | 'actions'
+
+export function commandSearchTabForEntry(entry: Pick<CommandSearchEntry, 'action' | 'group'>): Exclude<CommandSearchTab, 'all'> {
+  if (entry.action.kind === 'insert-component' || entry.action.kind === 'apply-style' || entry.action.kind === 'bind-variable' || entry.action.kind === 'place-template') return 'assets'
+  if (entry.action.kind === 'run-plugin' || entry.action.kind === 'open-plugins' || entry.group === 'plugins') return 'plugins'
+  return 'actions'
+}
 
 const groupLabels: Readonly<Record<string, readonly [string, string]>> = {
   history: ['历史', 'History'], clipboard: ['剪贴板', 'Clipboard'], order: ['顺序', 'Order'],
@@ -520,7 +535,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   const block = editor.state.busy ? phrase(locale, '正在处理其他操作', 'Another operation is still running')
     : editor.interactionActive ? phrase(locale, '请先结束拖动，或按 Esc 取消', 'Finish the drag or press Esc') : undefined
   if (block) return block
-  if (action.kind === 'agent-open') return undefined
+  if (action.kind === 'agent-open' || action.kind === 'first-draft' || action.kind === 'local-visual-search') return undefined
   if (action.kind === 'selection-ai') return selectionAiReason(editor, action.action, locale)
   if (action.kind === 'image-ai') return imageAiMenuReason(editor, action.action, locale)
   if (action.kind === 'insert-component' || action.kind === 'find-color' || action.kind === 'open-plugins' || action.kind === 'toggle-sketch-prototyping') return undefined
@@ -1382,9 +1397,11 @@ export function commandSearchEntries(
     'rewrite-text': ['AI', 'rewrite', 'rewrite this', '改写', '重写', '润色', '改写文本'],
     'shorten-text': ['AI', 'shorten', 'shorten this', '浓缩', '缩写', '精简', '浓缩文本'],
     'translate-text': ['AI', 'translate', 'translate this', '翻译', '翻译文本'],
+    'replace-content': ['AI', 'replace content', 'replace text', 'auto layout', '替换内容', '批量替换', '自动布局'],
+    'duplicate-with-new-content': ['AI', 'duplicate', 'new content', 'duplicate with new content', '复制并填充', '新内容', '自动布局'],
     'make-prototype': ['AI', 'prototype', 'make prototype', '原型', '原型连线', '自动连线', '连线'],
   }
-  for (const action of ['rename-layers', 'rewrite-text', 'shorten-text', 'translate-text', 'make-prototype'] as const) {
+  for (const action of ['rename-layers', 'rewrite-text', 'shorten-text', 'translate-text', 'replace-content', 'duplicate-with-new-content', 'make-prototype'] as const) {
     push({
       id: `ai-${action}`,
       label: selectionAiLabel(action, locale),
@@ -1397,8 +1414,10 @@ export function commandSearchEntries(
     'make-image': ['AI', 'make image', 'edit image', '生成图片', '改图', '重绘', '生成图像', '图像生成'],
     'remove-background': ['AI', 'remove background', 'background', '抠图', '去背景', '去除背景', '抠图去背景'],
     'boost-resolution': ['AI', 'upscale', 'boost resolution', '超分', '提升分辨率', '放大图片'],
+    'isolate-object': ['AI', 'isolate object', 'isolate', 'split subject', '分离主体', '主体分离', '对象分离'],
+    'erase-object': ['AI', 'erase object', 'erase', 'inpaint', '擦除对象', '对象擦除', '局部重绘'],
   }
-  for (const action of ['make-image', 'remove-background', 'boost-resolution'] as const) {
+  for (const action of ['make-image', 'remove-background', 'boost-resolution', 'isolate-object', 'erase-object'] as const) {
     push({
       id: `ai-image-${action}`,
       label: designImageAiMenuLabel(action, locale),
@@ -1407,10 +1426,26 @@ export function commandSearchEntries(
       action: { kind: 'image-ai', action },
     })
   }
-  // The Sketch command bar indexes the document's local components/symbols,
-  // just like the unified native command bar. Keep the insertion action shared
-  // with Quick Insert so both surfaces edit through the same transaction.
-  if (mode === 'sketch') for (const row of componentSearchRows(editor, locale, mode, entries.length)) entries.push(row)
+  push({
+    id: 'ai-first-draft',
+    label: phrase(locale, 'First Draft 起稿…', 'First Draft…'),
+    aliases: ['AI', 'first draft', 'draft', 'firstdraft', '起稿', '初稿', '生成草稿', '主题起稿'],
+    detail: phrase(locale, '本地模板与主题预设', 'Local templates and theme presets'),
+    group: 'ai',
+    action: { kind: 'first-draft' },
+  })
+  push({
+    id: 'ai-local-visual-search',
+    label: phrase(locale, '在本地查找相似组件…', 'Search local components visually…'),
+    aliases: ['AI', 'visual search', 'similar components', 'search components', 'local components', '相似组件', '视觉检索', '本地组件', '组件检索', '查找组件'],
+    detail: phrase(locale, '仅当前文档与已启用本地组件库', 'Current document and enabled local libraries only'),
+    group: 'ai',
+    action: { kind: 'local-visual-search' },
+  })
+  // Both layouts index the document's local components/symbols. Keep the
+  // insertion action shared with Quick Insert so both surfaces edit through
+  // the same transaction.
+  for (const row of componentSearchRows(editor, locale, mode, entries.length)) entries.push(row)
   // The Sketch menu and the shared catalog can expose the same visible row
   // (for example Underline on ⌘U). Keep the first presentation only.
   entries.push(...librarySearchRows(editor, locale))
@@ -1442,6 +1477,7 @@ function componentSearchRows(editor: Editor, locale: InterfaceLocale, mode: UiMo
     const variant = Object.values(node.component!.variants).join(' / ')
     const aliases = [source, parent?.componentSet ? parent.name : '', variant]
     if (sketch) aliases.push('symbol', 'symbols', 'component', 'components', '符号', '组件')
+    aliases.push(...componentVisualSearchAliases(editor, node.id, locale))
     return {
       id: `insert-${node.id}`, label: name, aliases,
       detail: variant ? `${source} · ${variant}` : source, group: 'component', order: orderStart + index,
@@ -1514,6 +1550,40 @@ function foldedEntry(entry: CommandSearchEntry): FoldedCommandEntry {
   return folded
 }
 
+function asciiQuery(value: string): boolean {
+  return /^[a-z0-9]+$/.test(value)
+}
+
+/** Word-start / prefix matching for Latin queries. Substring-only hits inside
+ * an unrelated word (`ai` in tailwind/paint/straight) are excluded. */
+function foldedBoundaryHit(text: string, token: string): boolean {
+  if (!token) return false
+  if (!asciiQuery(token)) return text.includes(token)
+  const words = text.split(/[^a-z0-9]+/).filter(Boolean)
+  if (words.some(word => word === token || word.startsWith(token))) return true
+  if (token.length < 3) return false
+  const compactWords = words.join('')
+  let offset = 0
+  for (const word of words) {
+    if (compactWords.startsWith(token, offset)) return true
+    offset += word.length
+  }
+  return false
+}
+
+/** Same boundary rule for unspaced Latin queries such as `autolayout`. */
+function compactBoundaryHit(text: string, compact: string): boolean {
+  if (!asciiQuery(compact)) return text.toLowerCase().replace(/\s+/g, '').includes(compact)
+  const words = text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+  const compactWords = words.join('')
+  let offset = 0
+  for (const word of words) {
+    if (compactWords.startsWith(compact, offset)) return true
+    offset += word.length
+  }
+  return false
+}
+
 export function filterCommandSearch(entries: readonly CommandSearchEntry[], query: string): CommandSearchEntry[] {
   const normalized = fold(query)
   if (!normalized) {
@@ -1524,30 +1594,44 @@ export function filterCommandSearch(entries: readonly CommandSearchEntry[], quer
   }
   const tokens = normalized.split(' ').filter(Boolean)
   const compact = normalized.replace(/ /g, '')
+  const asciiCompact = asciiQuery(compact)
   const ranked: { entry: CommandSearchEntry; rank: number }[] = []
   for (const entry of entries) {
     const folded = foldedEntry(entry)
     const shortcutHit = !!compact && (compact === folded.shortcut || compact === folded.combo)
     // Unspaced queries match across word boundaries: `autolayout` finds
-    // "Add auto layout" without requiring the user to type the space.
-    const compactHit = !!compact && (folded.compactLabel.includes(compact) ||
-      folded.compactAliases.some(alias => alias.includes(compact)))
-    const tokenHit = tokens.every(token => folded.label.includes(token) || folded.aliases.some(alias => alias.includes(token)))
-    const fuzzyHit = !!compact && folded.fuzzy.some(candidate =>
+    // "Add auto layout" without requiring the user to type the space; Latin
+    // substrings only match at a word start so `ai` ignores tailwind/paint.
+    const compactHit = !!compact && (
+      asciiCompact
+        ? compactBoundaryHit(entry.label, compact) || entry.aliases.some(alias => compactBoundaryHit(alias, compact))
+        : folded.compactLabel.includes(compact) || folded.compactAliases.some(alias => alias.includes(compact))
+    )
+    const tokenHit = tokens.every(token =>
+      foldedBoundaryHit(folded.label, token) || folded.aliases.some(alias => foldedBoundaryHit(alias, token)))
+    const fuzzyHit = !!compact && (compact.length >= 3 || !asciiCompact) && folded.fuzzy.some(candidate =>
       isSubsequence(compact, candidate.compact) || isSubsequence(compact, candidate.initials))
     // Pinyin queries (`juxing`, `duiqi`, `zujian`) match Chinese labels and
-    // aliases by full syllable spelling or initials.
+    // aliases by full syllable spelling or initials. Short Latin queries only
+    // match exact syllables so `ai` does not hit Chinese words ending in "ai".
     const pinyinHit = compact.length >= 2 && folded.pinyin.some(candidate =>
-      candidate.full.includes(compact) || candidate.initials.includes(compact))
+      candidate.full === compact || candidate.initials === compact ||
+      (compact.length >= 3 && (candidate.full.includes(compact) || candidate.initials.includes(compact))))
     if (!shortcutHit && !tokenHit && !compactHit && !fuzzyHit && !pinyinHit) continue
     const pinyinExact = compact.length >= 2 && folded.pinyin.some(candidate => candidate.full === compact)
-    const pinyinPrefix = compact.length >= 2 && folded.pinyin.some(candidate => candidate.full.startsWith(compact))
+    const pinyinPrefix = compact.length >= 3 && folded.pinyin.some(candidate => candidate.full.startsWith(compact))
     const exactHit = shortcutHit || folded.label === normalized || folded.aliases.includes(normalized)
-    const baseRank = exactHit ? -1 : folded.label.startsWith(normalized) ? 0 : folded.label.includes(normalized) ? 1
-      : folded.aliases.some(alias => alias.startsWith(normalized)) ? 2
+    const labelBoundary = asciiQuery(normalized)
+      ? foldedBoundaryHit(folded.label, normalized)
+      : folded.label.startsWith(normalized) || folded.label.includes(normalized)
+    const aliasStarts = folded.aliases.some(alias => alias.startsWith(normalized))
+    const baseRank = exactHit ? -1 : folded.label.startsWith(normalized) ? 0 : labelBoundary ? 1
+      : aliasStarts ? 2
         : compactHit || pinyinExact || pinyinPrefix || tokenHit ? 3 : 4
     const fuzzyOnly = fuzzyHit && !shortcutHit && !tokenHit && !compactHit && !pinyinHit && !exactHit
-    ranked.push({ entry, rank: fuzzyOnly ? Math.max(baseRank, 5) : baseRank })
+    // AI quick actions form a dedicated top block for the "AI" keyword.
+    const aiBoost = entry.group === 'ai' && (normalized === 'ai' || tokens.includes('ai')) ? -2 : 0
+    ranked.push({ entry, rank: (fuzzyOnly ? Math.max(baseRank, 5) : baseRank) + aiBoost })
   }
   ranked.sort((a, b) => Number(a.entry.disabled) - Number(b.entry.disabled) ||
     a.rank - b.rank || commandRecentRank(a.entry.id) - commandRecentRank(b.entry.id) || a.entry.order - b.entry.order)
@@ -1599,7 +1683,14 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     return
   }
   if (action.kind === 'agent-open') { requestOpenDesignAssistant(editor); record(); return }
-  if (action.kind === 'selection-ai') { requestSelectionAi(editor, action.action); record(); return }
+  if (action.kind === 'first-draft') { openFirstDraft(); record(); return }
+  if (action.kind === 'local-visual-search') { openLocalComponentSearch(); record(); return }
+  if (action.kind === 'selection-ai') {
+    if (selectionAiNeedsOptions(action.action)) openSelectionAiOptions(action.action)
+    else requestSelectionAi(editor, action.action)
+    record()
+    return
+  }
   if (action.kind === 'image-ai') {
     try {
       const outcome = await runDesignImageAiMenu(editor, action.action)

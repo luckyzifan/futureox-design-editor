@@ -24,7 +24,8 @@ import { pluginLaunchGrant, requestOpenPlugins, requestOpenWidgetCatalog } from 
 import { commandSearchCopy } from './command-search-copy'
 import { requestCommandSearch } from './command-search-session'
 import { designImageAiMenuLabel, imageAiMenuReason, runDesignImageAiMenu, type DesignImageAiMenuAction } from './design-ai/image-ai-actions'
-import { requestOpenDesignAssistant, requestSelectionAi, selectionAiLabel, selectionAiReason, type SelectionAiAction } from './design-ai/selection-ai-actions'
+import { autoLayoutContentContext, requestOpenDesignAssistant, requestSelectionAi, selectionAiLabel, selectionAiNeedsOptions, selectionAiReason, type SelectionAiAction } from './design-ai/selection-ai-actions'
+import { SelectionAiOptionsDialog } from './design-ai/SelectionAiOptionsDialog'
 import { selectedDesignAiImage } from './design-ai/import-layers'
 import { sketchSelectivePasteCommandIds } from './sketch-selective-paste'
 import { bodyPortalScale } from './menu-placement-scale'
@@ -186,6 +187,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const [childPosition, setChildPosition] = useState<Point | null>(null)
   const [branch, setBranch] = useState<OpenBranch | null>(null)
   const [pluginRows, setPluginRows] = useState<{ grant: string; name: string }[]>([])
+  const [aiOptions, setAiOptions] = useState<SelectionAiAction | null>(null)
   const maxHeight = useRowBoundMaxHeight(root, position.y)
   const childMaxHeight = useRowBoundMaxHeight(submenu, childPosition?.y ?? null)
   const submenuId = useId()
@@ -501,9 +503,10 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const aiSelectionActions: SelectionAiAction[] = ['rename-layers']
   if (selectionNodes.some(node => node.kind === 'text' && node.text.trim()))
     aiSelectionActions.push('rewrite-text', 'shorten-text', 'translate-text')
+  if (autoLayoutContentContext(editor).textCount > 0) aiSelectionActions.push('replace-content', 'duplicate-with-new-content')
   if (selectionNodes.some(node => node.kind === 'frame' || node.kind === 'section')) aiSelectionActions.push('make-prototype')
   const aiImageActions: DesignImageAiMenuAction[] = selectedDesignAiImage(editor)
-    ? ['make-image', 'remove-background', 'boost-resolution'] : []
+    ? ['make-image', 'remove-background', 'boost-resolution', 'isolate-object', 'erase-object'] : []
   const aiSection = !empty && !layerPickerOnly && !figmaDevReadOnly && state.selection.length > 0 && <>
     <button type="button" role="menuitem" data-menu-command="ai-open-assistant"
       onClick={() => closeForAi(() => { requestOpenDesignAssistant(editor) })}>
@@ -513,7 +516,10 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       const reason = selectionAiReason(editor, action, locale)
       return <button key={action} type="button" role="menuitem" data-menu-command={`ai-${action}`}
         disabled={!!reason} title={reason}
-        onClick={() => closeForAi(() => { requestSelectionAi(editor, action) })}>
+        onClick={() => {
+          if (selectionAiNeedsOptions(action)) setAiOptions(action)
+          else closeForAi(() => { requestSelectionAi(editor, action) })
+        }}>
         <span className="context-label">{selectionAiLabel(action, locale)}</span>
       </button>
     })}
@@ -741,6 +747,8 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       onContextMenu={event => { event.preventDefault(); event.stopPropagation() }} onKeyDown={event => onMenuKeyDown(event, true)}>
       {renderBranch(flyout.name)}
     </div>}
+    {aiOptions && <SelectionAiOptionsDialog editor={editor} action={aiOptions} locale={locale}
+      onClose={() => { setAiOptions(null); restoreFocus.current = true; close.current() }} />}
   </>, document.body)
 }
 

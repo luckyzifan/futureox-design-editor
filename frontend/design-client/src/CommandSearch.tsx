@@ -1,6 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal, flushSync } from 'react-dom'
-import { commandSearchEntries, commandSearchCopy, commandSearchGroupLabel, filterCommandSearch, quickInsertEntries, quickInsertSwapTarget, runCommandSearch, type CommandSearchEntry } from './command-search'
+import { commandSearchEntries, commandSearchCopy, commandSearchGroupLabel, commandSearchTabForEntry, filterCommandSearch, quickInsertEntries, quickInsertSwapTarget, runCommandSearch, type CommandSearchEntry, type CommandSearchTab } from './command-search'
+import { SelectionAiOptionsHost } from './design-ai/SelectionAiOptionsDialog'
+import { LocalComponentSearchHost } from './design-ai/LocalComponentSearchDialog'
+import { FirstDraftHost } from './design-ai/FirstDraftDialog'
 import { closeCommandSearch, commandSearchReturnTarget, commandSearchScope, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch, type CommandSearchScope } from './command-search-session'
 import { desktopBridge } from './desktop'
 import { acceptedDeclaredPlugins, PLUGIN_HOST_EDITOR_TYPES, pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
@@ -17,8 +20,12 @@ import './command-search.css'
 /** Global command search. Query, highlight and focus live in the shell, not the document. */
 export function CommandSearch({ editor }: { editor: Editor }) {
   const token = useSyncExternalStore(subscribeCommandSearch, commandSearchSnapshot, () => 0)
-  if (!token) return null
-  return createPortal(<CommandSearchDialog key={token} editor={editor} scope={commandSearchScope()} />, document.body)
+  return <>
+    {token ? createPortal(<CommandSearchDialog key={token} editor={editor} scope={commandSearchScope()} />, document.body) : null}
+    <SelectionAiOptionsHost editor={editor} />
+    <LocalComponentSearchHost editor={editor} />
+    <FirstDraftHost editor={editor} />
+  </>
 }
 
 function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: CommandSearchScope }) {
@@ -46,6 +53,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const keyboardNavigation = useRef(false)
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
+  const [tab, setTab] = useState<CommandSearchTab>('all')
   const [group, setGroup] = useState<string | null>(null)
   const [filterOpen, setFilterOpen] = useState(false)
   const [plugins, setPlugins] = useState<DeclaredPlugin[]>([])
@@ -74,27 +82,38 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const entries = useMemo(() => inserting ? quickInsertEntries(editor, locale) : commandSearchEntries(editor, context, locale, { plugins }),
     [editor, context, locale, revision, inserting, plugins])
   const hideDisabledInFigma = uiMode === 'figma' && !inserting && !query.trim()
+  const showTabs = !inserting && uiMode === 'figma'
   const visiblePool = useMemo(() => hideDisabledInFigma ? entries.filter(entry => !entry.disabled) : entries, [entries, hideDisabledInFigma])
-  const groups = useMemo(() => [...new Set(visiblePool.map(entry => entry.group))], [visiblePool])
+  const tabPool = useMemo(() => showTabs && tab !== 'all' ? visiblePool.filter(entry => commandSearchTabForEntry(entry) === tab) : visiblePool, [visiblePool, showTabs, tab])
+  const groups = useMemo(() => [...new Set(tabPool.map(entry => entry.group))], [tabPool])
   const effectiveGroup = group && groups.includes(group) ? group : null
-  const scoped = useMemo(() => effectiveGroup ? visiblePool.filter(entry => entry.group === effectiveGroup) : visiblePool, [visiblePool, effectiveGroup])
+  const scoped = useMemo(() => effectiveGroup ? tabPool.filter(entry => entry.group === effectiveGroup) : tabPool, [tabPool, effectiveGroup])
   const filtered = useMemo(() => filterCommandSearch(scoped, query), [scoped, query])
-  const enabledIndices = useMemo(() => filtered.flatMap((entry, entryIndex) => entry.disabled ? [] : [entryIndex]), [filtered])
+  const results = useMemo(() => {
+    if (!showTabs || effectiveGroup) return filtered
+    const trimmed = query.trim().toLowerCase()
+    const aiQuery = !trimmed || /(^|\s)ai(\s|$)/.test(trimmed)
+    if (!aiQuery) return filtered
+    const aiEntries = filtered.filter(entry => entry.group === 'ai')
+    if (!aiEntries.length) return filtered
+    return [...aiEntries, ...filtered.filter(entry => entry.group !== 'ai')]
+  }, [filtered, showTabs, effectiveGroup, query])
+  const enabledIndices = useMemo(() => results.flatMap((entry, entryIndex) => entry.disabled ? [] : [entryIndex]), [results])
   const index = useMemo(() => {
-    if (!filtered.length) return 0
-    const clamped = Math.min(active, filtered.length - 1)
+    if (!results.length) return 0
+    const clamped = Math.min(active, results.length - 1)
     if (!enabledIndices.length) return clamped
     if (enabledIndices.includes(clamped)) return clamped
     return enabledIndices.find(entryIndex => entryIndex >= clamped) ?? enabledIndices[0]
-  }, [active, enabledIndices, filtered.length])
-  const selected = filtered[index]
+  }, [active, enabledIndices, results.length])
+  const selected = results[index]
   const moveActive = (direction: 1 | -1 | 'home' | 'end') => {
     keyboardNavigation.current = true
-    if (!filtered.length) return
+    if (!results.length) return
     if (!enabledIndices.length) {
-      setActive(direction === 'home' ? 0 : direction === 'end' ? filtered.length - 1 : current => {
-        const start = Math.min(current, filtered.length - 1)
-        return direction === 1 ? (start + 1) % filtered.length : (start - 1 + filtered.length) % filtered.length
+      setActive(direction === 'home' ? 0 : direction === 'end' ? results.length - 1 : current => {
+        const start = Math.min(current, results.length - 1)
+        return direction === 1 ? (start + 1) % results.length : (start - 1 + results.length) % results.length
       })
       return
     }
@@ -124,6 +143,9 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const chooseGroup = (next: string | null) => {
     // Switching a group narrows the same query; it never discards typed words.
     setGroup(next); setActive(0); closeFilter()
+  }
+  const chooseTab = (next: CommandSearchTab) => {
+    setTab(next); setGroup(null); setActive(0)
   }
   const activate = async (entry: CommandSearchEntry | undefined, swap = false) => {
     if (!entry || entry.disabled || running.current) return
@@ -241,15 +263,27 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
         {groups.map(item => <button type="button" role="menuitemradio" key={item} aria-checked={group === item}
           onClick={() => chooseGroup(item)}>{commandSearchGroupLabel(item, locale)}</button>)}
       </div>}
+      {showTabs && <div className="command-search-tabs" role="tablist" aria-label={text.tabsLabel}>
+        {([
+          ['all', text.tabAll],
+          ['assets', text.tabAssets],
+          ['plugins', text.tabPlugins],
+          ['actions', text.tabActions],
+        ] as const).map(([value, label]) => (
+          <button key={value} type="button" role="tab" data-command-tab={value} aria-selected={tab === value}
+            tabIndex={tab === value ? 0 : -1} onClick={() => chooseTab(value)}>{label}</button>
+        ))}
+      </div>}
       <input ref={input} role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={listId}
         aria-activedescendant={selected ? `${listId}-${selected.id}` : undefined} aria-label={text.search}
         placeholder={text.placeholder} value={query} onFocus={() => setFilterOpen(false)}
         onChange={event => { setQuery(event.target.value); setActive(0) }} />
-      {filtered.length ? <CommandSearchOptions
+      {results.length ? <CommandSearchOptions
         listId={listId}
         label={text.search}
-        entries={filtered}
+        entries={results}
         activeIndex={index}
+        aiSectionLabel={showTabs ? text.aiSection : ''}
         onActivate={(entry, event) => void activate(entry, swapModifier(event))}
         onHover={(event, entryIndex) => {
           const previous = lastPointer.current
@@ -268,14 +302,16 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
 
 const COMMAND_ROW_HEIGHT = 36
 const COMMAND_ROW_HEIGHT_DETAIL = 56
+const COMMAND_SECTION_HEIGHT = 26
 const COMMAND_VIRTUALIZE_AFTER = 70
 const COMMAND_OVERSCAN = 8
 
-function CommandSearchOptions({ listId, label, entries, activeIndex, onActivate, onHover }: {
+function CommandSearchOptions({ listId, label, entries, activeIndex, aiSectionLabel, onActivate, onHover }: {
   listId: string
   label: string
   entries: readonly CommandSearchEntry[]
   activeIndex: number
+  aiSectionLabel: string
   onActivate(entry: CommandSearchEntry, event: ReactMouseEvent<HTMLButtonElement>): void
   onHover(event: ReactMouseEvent<HTMLButtonElement>, entryIndex: number): void
 }) {
@@ -283,13 +319,20 @@ function CommandSearchOptions({ listId, label, entries, activeIndex, onActivate,
   const [scrollTop, setScrollTop] = useState(0)
   const [viewport, setViewport] = useState(360)
   const virtualized = entries.length > COMMAND_VIRTUALIZE_AFTER
+  const headingAt = (entryIndex: number) =>
+    !!aiSectionLabel && entries[entryIndex]?.group === 'ai' && entries[entryIndex - 1]?.group !== 'ai'
   const offsets = useMemo(() => {
     const next = [0]
-    for (const entry of entries) next.push(next.at(-1)! + (entry.reason || entry.detail ? COMMAND_ROW_HEIGHT_DETAIL : COMMAND_ROW_HEIGHT))
+    for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
+      const entry = entries[entryIndex]
+      const heading = aiSectionLabel && entry?.group === 'ai' && entries[entryIndex - 1]?.group !== 'ai' ? COMMAND_SECTION_HEIGHT : 0
+      const base = next[next.length - 1] ?? 0
+      next.push(base + heading + (entry?.reason || entry?.detail ? COMMAND_ROW_HEIGHT_DETAIL : COMMAND_ROW_HEIGHT))
+    }
     return next
-  }, [entries])
-  const rowHeightAt = (entryIndex: number) => entries[entryIndex]?.reason || entries[entryIndex]?.detail
-    ? COMMAND_ROW_HEIGHT_DETAIL : COMMAND_ROW_HEIGHT
+  }, [entries, aiSectionLabel])
+  const rowHeightAt = (entryIndex: number) => (headingAt(entryIndex) ? COMMAND_SECTION_HEIGHT : 0) +
+    (entries[entryIndex]?.reason || entries[entryIndex]?.detail ? COMMAND_ROW_HEIGHT_DETAIL : COMMAND_ROW_HEIGHT)
   useEffect(() => {
     setScrollTop(0)
     if (listRef.current) listRef.current.scrollTop = 0
@@ -318,7 +361,7 @@ function CommandSearchOptions({ listId, label, entries, activeIndex, onActivate,
     if (!entries.length) return
     if (!virtualized) {
       if (!list) return
-      const activeEl = list.children[activeIndex] as HTMLElement | undefined
+      const activeEl = list.querySelector<HTMLElement>(`[data-command-index="${activeIndex}"]`)
       if (!activeEl) return
       if (typeof activeEl.scrollIntoView === 'function') activeEl.scrollIntoView({ block: 'nearest' })
       const top = activeEl.offsetTop
@@ -348,15 +391,19 @@ function CommandSearchOptions({ listId, label, entries, activeIndex, onActivate,
     {entries.slice(start, end).map((entry, localIndex) => {
       const entryIndex = start + localIndex
       const detail = !!(entry.reason || entry.detail)
-      return <button type="button" key={entry.id} id={`${listId}-${entry.id}`} role="option" tabIndex={-1}
-        className="command-search-option" data-command={entry.id} aria-selected={entryIndex === activeIndex}
-        aria-disabled={entry.disabled || undefined} onMouseMove={event => onHover(event, entryIndex)}
-        onClick={event => onActivate(entry, event)}
-        style={virtualized ? { height: detail ? COMMAND_ROW_HEIGHT_DETAIL : COMMAND_ROW_HEIGHT } : undefined}>
-        <b>{entry.label}</b>
-        {entry.shortcut ? <kbd>{entry.shortcut}</kbd> : <span />}
-        {detail ? <span className="command-search-reason">{entry.reason || entry.detail}</span> : null}
-      </button>
+      const heading = headingAt(entryIndex)
+      return <Fragment key={entry.id}>
+        {heading && <div className="command-search-section-heading" role="presentation" data-command-section={entry.group}>{aiSectionLabel}</div>}
+        <button type="button" id={`${listId}-${entry.id}`} role="option" tabIndex={-1} data-command-index={entryIndex}
+          className="command-search-option" data-command={entry.id} data-command-group={entry.group} aria-selected={entryIndex === activeIndex}
+          aria-disabled={entry.disabled || undefined} onMouseMove={event => onHover(event, entryIndex)}
+          onClick={event => onActivate(entry, event)}
+          style={virtualized ? { height: detail ? COMMAND_ROW_HEIGHT_DETAIL : COMMAND_ROW_HEIGHT } : undefined}>
+          <b>{entry.label}</b>
+          {entry.shortcut ? <kbd>{entry.shortcut}</kbd> : <span />}
+          {detail ? <span className="command-search-reason">{entry.reason || entry.detail}</span> : null}
+        </button>
+      </Fragment>
     })}
     {virtualized && end < entries.length && <div className="command-search-list-spacer" style={{ height: offsets[entries.length] - offsets[end] }} aria-hidden="true" />}
   </div>

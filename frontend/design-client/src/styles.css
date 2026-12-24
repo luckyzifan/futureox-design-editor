@@ -4104,9 +4104,26 @@ html[data-reduced-motion=true] .animation-modal * {
 .prototype-inline-field { display: grid; gap: 3px; font-size: 11px; color: var(--workspace-muted); }
 .prototype-export-actions { display: inline-flex; flex-wrap: nowrap; gap: 6px; align-items: center; }
 .prototype-export-actions button { white-space: nowrap; }
-.editor-shell.design-agent-open .properties-workspace { display: flex; }
-.editor-shell.design-agent-open .properties-tabs,
-.editor-shell.design-agent-open .properties-content { display: none; }
+/* Docked assistant uses a readable chat column (>=320px) instead of the narrow
+   240px inspector slot; 1440x900 lands at ~400px. The right panel's Figma top
+   actions and zoom stay in their normal panel bars so opening the assistant
+   does not jump them into the header. */
+.editor-shell.design-agent-open {
+  --workspace-inspector-width: clamp(320px, 28vw, 400px);
+  grid-template-columns: 0px max-content minmax(0, 1fr) var(--workspace-inspector-width);
+}
+.editor-shell.design-agent-open.chrome-hide-layers { grid-template-columns: 0px 0 minmax(0, 1fr) var(--workspace-inspector-width); }
+.editor-shell.design-agent-open .properties-workspace {
+  display: flex;
+  width: var(--workspace-inspector-width);
+  min-width: 320px;
+}
+.editor-shell.design-agent-open .properties-content,
+.editor-shell.design-agent-open .properties-tab-buttons { display: none; }
+.editor-shell[data-ui-mode="sketch"].design-agent-open .properties-tabs { display: none; }
+.editor-shell.design-agent-open .properties-tabs { display: flex; }
+.editor-shell.design-agent-open .design-agent-dock { min-width: 320px; }
+.editor-shell.design-agent-open .canvas-workspace { min-width: 0; }
 .local-window-popover { position: fixed; top: auto; right: auto; }
 
 /* Figma: pages and layers from the window edge, bottom floating tools, white panels, design-tab inspector. */
