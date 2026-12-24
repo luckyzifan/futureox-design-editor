@@ -1,5 +1,6 @@
 import { usePropertyText } from './property-interface-messages'
 import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnostics'
+import { modalOwnsKeyboard } from './modal-keyboard'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type InputHTMLAttributes, type MutableRefObject } from 'react'
 import type { Editor } from './engine'
 import { PendingEditContext } from './pending-edit-context'
@@ -7,7 +8,7 @@ import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 
 /** Deferred document field: preserve invalid/conflicting drafts and veto lifecycle boundaries. */
 export function DraftInput({ value, onCommit, validate = () => true, normalize = (value) => value,
-  editor: explicitEditor, diagnosticFamily = InputFamily.generic, selectOnMount, resetRef, revertOnInvalid = false, ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'defaultValue' | 'onChange'> & {
+  editor: explicitEditor, diagnosticFamily = InputFamily.generic, selectOnMount, resetRef, revertOnInvalid = false, forwardHistoryKeys = false, ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'defaultValue' | 'onChange'> & {
   value: string
   onCommit: (value: string) => void
   validate?: (value: string) => boolean
@@ -20,6 +21,10 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
   revertOnInvalid?: boolean
   /** Imperative clean-draft reset for callers that apply a draft outside Enter/blur (e.g. ArrowUp/Down). */
   resetRef?: MutableRefObject<(() => void) | null>
+  /** Document numeric field: hand a clean draft's ⌘Z/⇧⌘Z to the document
+      command stack like single-value number fields (#5381); a typed draft
+      keeps native text undo ownership. */
+  forwardHistoryKeys?: boolean
 }) {
   const { tr } = usePropertyText()
   const inherited = useContext(PendingEditContext), editor = explicitEditor || inherited
@@ -109,11 +114,15 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
   // handler is not enough here: a window without focus never dispatches focus
   // events, while typed text still reaches the field.
   useLayoutEffect(() => { if (selectOnMount) input.current?.select() }, [selectOnMount])
-  useEffect(() => editor ? registerPendingEdit(editor, { dirty, commit: () => commit.current() }) : undefined, [editor, dirty])
+  useEffect(() => editor ? registerPendingEdit(editor, {
+    dirty,
+    ownsTarget: forwardHistoryKeys ? (target) => target === input.current : undefined,
+    commit: () => commit.current(),
+  }) : undefined, [editor, dirty, forwardHistoryKeys])
   useEffect(() => {
     if (!dirty()) { original.current = value; latest.current = value; setDraft(value); session.current = editor?.sessionGeneration }
   }, [value, dirty, editor?.state.doc, editor?.sessionGeneration])
-  return <input {...props} ref={input} value={draft}
+  return <input {...props} ref={input} value={draft} data-document-number={editor && forwardHistoryKeys ? '' : undefined}
     aria-invalid={dirty() ? !validate(normalize(draft)) : (draft !== '' && !validate(normalize(draft)))}
     onFocus={(event) => { startDraft(); diagnostic.event(InputPhase.focus); props.onFocus?.(event) }}
     onChange={(event) => { startDraft(); diagnostic.start(); latest.current = event.currentTarget.value; setDraft(latest.current); event.currentTarget.setCustomValidity(''); changed() }}
@@ -123,6 +132,15 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
     onKeyDown={(event) => {
       props.onKeyDown?.(event)
       if (event.defaultPrevented || composing.current || event.nativeEvent.isComposing) return
+      if (forwardHistoryKeys && editor && !dirty() && !event.altKey && event.ctrlKey !== event.metaKey &&
+          event.key.toLowerCase() === 'z' && !modalOwnsKeyboard(event.currentTarget) &&
+          !editor.interactionActive && !editor.state.busy) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.shiftKey) editor.redo()
+        else editor.undo()
+        return
+      }
       if (event.key === 'Enter' && finish()) event.currentTarget.blur()
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation(); diagnostic.cancel(); original.current = value; latest.current = value; setDraft(value); session.current = editor?.sessionGeneration

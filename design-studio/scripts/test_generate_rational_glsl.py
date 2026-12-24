@@ -59,6 +59,33 @@ class MaterialTests(unittest.TestCase):
             with self.assertRaises((KeyError, ValueError)):
                 generator["translate"](generator["material_source"](text))
 
+    def test_rational_filter_prechecked_tap_reuse_is_transcribed(self):
+        # #5827: rfChannel certifies the constant-tap fast path by sampling the
+        # first and last pixels before the big reduction, then reuses those
+        # certified bit patterns inside the tap loop. The WebGL2 program must
+        # mirror the WebGPU program statement for statement; a drift here
+        # changes which texels feed the exact filter.
+        wgsl = generator["SOURCE"].read_text()
+        glsl = (generator["DEST"]).read_text()
+        for wgsl_line, glsl_line in [
+            ("var prechecked:bool=false;", "bool prechecked=false;"),
+            ("var lastBits:u32=0u;", "uint lastBits=0u;"),
+            ("lastBits=bitcast<u32>(rfSource(point+axis*f32(reach))[channel]);",
+             "lastBits=floatBitsToUint(rfSource(point+axis*float(reach))[channel]);"),
+            ("prechecked=true;", "prechecked=true;"),
+            ("var sampleBits:u32;\n  if(tap==-reach){sampleBits=firstBits;}",
+             "uint sampleBits;\n  if(tap==-reach){sampleBits=firstBits;}"),
+            ("else if(prechecked&&tap==reach){sampleBits=lastBits;}",
+             "else if(prechecked&&tap==reach){sampleBits=lastBits;}"),
+            ("else{sampleBits=bitcast<u32>(rfSource(point+axis*f32(tap))[channel]);}",
+             "else{sampleBits=floatBitsToUint(rfSource(point+axis*float(tap))[channel]);}"),
+        ]:
+            self.assertIn(wgsl_line, wgsl, "WGSL anchor missing: " + wgsl_line)
+            self.assertIn(glsl_line, glsl, "generated GLSL anchor missing: " + glsl_line)
+        self.assertEqual(glsl.count("sampleBits=firstBits;"), 1)
+        self.assertEqual(glsl.count("sampleBits=lastBits;"), 1)
+        self.assertEqual(glsl.count("prechecked&&tap==reach"), 1)
+
     def test_check_mode_regenerates_all_generated_shaders(self):
         result = subprocess.run(
             [sys.executable, str(generator["ROOT"] / "design-studio/scripts/generate-rational-glsl.py"), "--check"],

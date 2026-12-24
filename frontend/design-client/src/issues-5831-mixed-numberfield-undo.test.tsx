@@ -1,0 +1,176 @@
+import { act, useSyncExternalStore } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { dispatchEditorCommand } from './editor-commands'
+import { Editor } from './engine'
+import { MixedNumberField } from './MixedNumberField'
+import { interfacePreference } from './interface-preference'
+import { nudgePreference } from './nudge-preference'
+import { propertyExpression } from './numeric-expression'
+import { blank, node, type DesignDocument } from './model'
+import { PendingEditContext } from './pending-edit-context'
+import { setNodePosition } from './selection-properties'
+import { installDom, installTestGlobals } from './test-dom'
+
+const DOM_GLOBALS = [
+  'window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Element', 'Node',
+  'Event', 'MouseEvent', 'KeyboardEvent', 'CompositionEvent', 'FocusEvent', 'localStorage', 'SVGElement',
+] as const
+// React selects its input-event plugin when first imported; install a DOM
+// before the static imports above evaluate, then swap in a fresh one per test.
+const bootstrap = await vi.hoisted(async () => {
+  const { installDom } = await import('./test-dom')
+  return installDom([
+    'window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Element', 'Node',
+    'Event', 'MouseEvent', 'KeyboardEvent', 'CompositionEvent', 'FocusEvent', 'localStorage', 'SVGElement',
+  ])
+})
+bootstrap.window.close()
+
+let dom: ReturnType<typeof installDom>
+let root: Root
+let mount: HTMLDivElement
+let editor: Editor
+let leftId: string
+let rightId: string
+let errors: unknown[][]
+
+beforeEach(() => {
+  interfacePreference.reset()
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  nudgePreference.reset()
+  dom = installDom([...DOM_GLOBALS])
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
+  const doc: DesignDocument = blank('117')
+  // Two rectangles at different X: the inspector renders the mixed branch.
+  const left = node('rectangle', 100, 0, 40, 40)
+  left.name = '左侧矩形'
+  const right = node('rectangle', 220, 0, 40, 40)
+  right.name = '右侧矩形'
+  doc.nodes = { [left.id]: left, [right.id]: right }
+  doc.pages[0].children = [left.id, right.id]
+  leftId = left.id
+  rightId = right.id
+  editor = new Editor(doc)
+  editor.select([leftId, rightId])
+  mount = document.createElement('div')
+  document.body.append(mount)
+  root = createRoot(mount)
+  errors = []
+  const original = console.error.bind(console)
+  vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args); original(...args) })
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  editor.dispose()
+  dom.window.close()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  expect(errors).toEqual([])
+})
+
+function selectionX() {
+  return [editor.state.doc.nodes[leftId].transform[4], editor.state.doc.nodes[rightId].transform[4]]
+}
+
+function Harness() {
+  const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
+  const ids = state.selection.filter(id => state.doc.nodes[id]?.kind === 'rectangle')
+  return <PendingEditContext.Provider value={editor}>
+    <MixedNumberField label="X" unit="length" diagnosticFamily={2} value={undefined}
+      min={-1e6} max={1e6} bases={ids.map(id => state.doc.nodes[id].transform[4])}
+      onExpression={expression => editor.updateProperties(ids, node => {
+        setNodePosition(node, 'x', propertyExpression(expression, node.transform[4], 'length'), editor.state.doc)
+      }, '修改 X')}
+      onChange={() => {}} />
+  </PendingEditContext.Provider>
+}
+
+async function focusMixedField() {
+  await act(async () => root.render(<Harness />))
+  const input = mount.querySelector<HTMLInputElement>('label.number-field.mixed-field input')!
+  await act(async () => input.focus())
+  expect(document.activeElement).toBe(input)
+  return input
+}
+
+function key(input: HTMLInputElement, descriptor: { key: string; code?: string; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean }) {
+  return new dom.window.KeyboardEvent('keydown', {
+    key: descriptor.key, code: descriptor.code ?? descriptor.key, bubbles: true, cancelable: true,
+    metaKey: !!descriptor.metaKey, ctrlKey: !!descriptor.ctrlKey, shiftKey: !!descriptor.shiftKey,
+  })
+}
+
+test('#5831 arrow nudges in a focused mixed field then Cmd+Z undoes the document transforms', async () => {
+  const input = await focusMixedField()
+  expect(input.value).toBe('')
+  expect(input.getAttribute('placeholder')).toBe('Mixed')
+  for (let index = 0; index < 3; index++) {
+    const event = key(input, { key: 'ArrowUp', code: 'ArrowUp' })
+    await act(async () => { input.dispatchEvent(event) })
+    expect(event.defaultPrevented).toBe(true)
+  }
+  expect(selectionX()).toEqual([103, 223])
+  const nudges = editor.state.version
+  for (let index = 0; index < 3; index++) {
+    const event = key(input, { key: 'z', code: 'KeyZ', metaKey: true })
+    await act(async () => { input.dispatchEvent(event) })
+    expect(event.defaultPrevented).toBe(true)
+  }
+  expect(editor.state.version).toBe(nudges + 3)
+  expect(selectionX()).toEqual([100, 220])
+  expect(document.activeElement).toBe(input)
+})
+
+test('#5831 Cmd+Shift+Z redoes the nudges undone from a focused mixed field', async () => {
+  const input = await focusMixedField()
+  for (let index = 0; index < 3; index++) {
+    await act(async () => { input.dispatchEvent(key(input, { key: 'ArrowUp', code: 'ArrowUp' })) })
+  }
+  for (let index = 0; index < 3; index++) {
+    await act(async () => { input.dispatchEvent(key(input, { key: 'z', code: 'KeyZ', metaKey: true })) })
+  }
+  expect(selectionX()).toEqual([100, 220])
+  const base = editor.state.version
+  for (let index = 0; index < 3; index++) {
+    const event = key(input, { key: 'z', code: 'KeyZ', metaKey: true, shiftKey: true })
+    await act(async () => { input.dispatchEvent(event) })
+    expect(event.defaultPrevented).toBe(true)
+  }
+  expect(editor.state.version).toBe(base + 3)
+  expect(selectionX()).toEqual([103, 223])
+})
+
+test('#5831 clean focused mixed field routes the Edit-menu undo command to document history', async () => {
+  const input = await focusMixedField()
+  for (let index = 0; index < 3; index++) {
+    await act(async () => { input.dispatchEvent(key(input, { key: 'ArrowUp', code: 'ArrowUp' })) })
+  }
+  expect(selectionX()).toEqual([103, 223])
+  expect(editor.state.version).toBe(3)
+  await act(async () => {
+    await dispatchEditorCommand(editor, 'undo')
+  })
+  expect(selectionX()).toEqual([102, 222])
+  expect(editor.state.message).toBe('撤销：修改 X')
+  expect(document.activeElement).toBe(input)
+})
+
+test('#5831 a typed mixed draft keeps undo ownership: Cmd+Z neither undoes the document nor steals the key', async () => {
+  const input = await focusMixedField()
+  for (let index = 0; index < 2; index++) {
+    await act(async () => { input.dispatchEvent(key(input, { key: 'ArrowUp', code: 'ArrowUp' })) })
+  }
+  expect(selectionX()).toEqual([102, 222])
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '2')
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+  const version = editor.state.version
+  const event = key(input, { key: 'z', code: 'KeyZ', metaKey: true })
+  await act(async () => { input.dispatchEvent(event) })
+  expect(event.defaultPrevented).toBe(false)
+  expect(editor.state.version).toBe(version)
+  expect(input.value).toBe('2')
+})
