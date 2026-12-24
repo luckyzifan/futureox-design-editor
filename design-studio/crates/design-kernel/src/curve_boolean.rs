@@ -1025,10 +1025,10 @@ fn resolve_with_cache(
                 && node.kind == "vector"
                 && !node.strokes.is_empty()
                 && !stroke_operands;
-            // A stroke-only compound already has its open centerlines in
-            // open_strokes. Synthesizing their implicit fill closures would
-            // also stroke the new chords when the compound path is resolved.
-            // Keep implicit closure for compounds with an active fill.
+            // A stroke-only union/compound already has its open centerlines
+            // in open_strokes. Synthesizing their implicit fill closures would
+            // also stroke the new chords when the result is resolved. Keep
+            // implicit closure only when the result has an active fill.
             let needs_implicit_open_fill =
                 !keep_open_strokes || node.fills.iter().any(|p| p.visible && p.opacity > 0.);
             let track_zero_seams = !stroke_operands && node.strokes.iter().any(stroke_paints_area);
@@ -1129,7 +1129,7 @@ fn resolve_with_cache(
                                     fill = Path::default();
                                 }
                             }
-                            if sketch_open && fill.commands.is_empty() {
+                            if needs_implicit_open_fill && sketch_open && fill.commands.is_empty() {
                                 append_open_fill_contours(&mut fill, &stroke);
                             }
                             fill
