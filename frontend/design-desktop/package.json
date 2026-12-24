@@ -22,6 +22,8 @@
     "test:release-inventory": "node --test test/release-inventory-records.test.mjs test/release-acceptance.test.mjs test/release-notice-companion.test.mjs test/release-staged-bundle-inventory.test.mjs",
     "test:release-harness": "node --test test/release-acceptance-harness.test.mjs test/external-mcp-clients.test.mjs test/journey-scratch.test.mjs test/staged-release-acceptance.test.mjs",
     "test:windows-ci": "node scripts/windows-ci-test.mjs",
+    "test:windows-native-gpu": "node scripts/check-windows-native-gpu.mjs",
+    "test:windows-render": "node scripts/build.mjs --fast --if-stale && node scripts/check-windows-native-gpu.mjs && node scripts/check-windows-appearance.mjs && node scripts/check-render-backends.mjs --check-byte-box",
     "test:preparation": "node --test test/runtime/preparation-runtime.test.mjs",
     "test:smoke": "node ../../scripts/run-test.mjs -- node scripts/smoke.mjs",
     "test:e2e-regression": "node ../../scripts/run-test.mjs -- node test/check-e2e-product-regression.mjs",

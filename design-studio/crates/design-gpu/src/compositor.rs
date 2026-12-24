@@ -607,6 +607,15 @@ enum BlurKernelKey {
         Option<[u32; 2]>,
     ),
 }
+fn node_tints(n: &GpuNode) -> &[GpuPaint] {
+    if n.tints.is_empty() {
+        n.tint.as_slice()
+    } else {
+        &n.tints
+    }
+}
+type ScalarLayer = (Surface, Vec<(Surface, String)>, Option<(Surface, bool)>);
+
 struct Compositor<'a, 'b, 'c> {
     frame: &'a mut Frame<'b>,
     scene: &'c GpuScene,
@@ -713,7 +722,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                 self.frame.draw(target, u, &inputs, true, None)?;
                 continue;
             }
-            let (source, under_shadows) = self.scalar_node(n, target, depth)?;
+            let (source, under_shadows, coverage) = self.scalar_node(n, target, depth)?;
             for (shadow, shadow_blend) in under_shadows.into_iter().rev() {
                 let next_target = self.merge(shadow, target, &shadow_blend, n.opacity, clip)?;
                 if next_target.id != target.id {
@@ -724,8 +733,7 @@ impl<'c> Compositor<'_, '_, 'c> {
             }
             let next = if n.passthrough {
                 self.interpolate(source, target, n.opacity, clip)?
-            } else if n.rotated_backdrop_bounds.is_some() {
-                let coverage = self.mask(&n.fill, 4)?;
+            } else if let Some(coverage) = coverage {
                 self.replace_backdrop(source, target, n, clip, coverage)?
             } else {
                 self.merge(source, target, &n.blend, n.opacity, clip)?
@@ -743,7 +751,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         n: &'c GpuNode,
         backdrop: Surface,
         depth: usize,
-    ) -> Result<(Surface, Vec<(Surface, String)>), String> {
+    ) -> Result<ScalarLayer, String> {
         if depth > 64 {
             return Err("Native GPU scene nesting exceeds 64".into());
         }
@@ -757,17 +765,12 @@ impl<'c> Compositor<'_, '_, 'c> {
         let tint_depth = self.inherited_tints.len();
         let inherited_tints = self.inherited_tints.clone();
         let has_children = !n.children.is_empty();
-        let own_tints: &'c [GpuPaint] = if !n.tints.is_empty() {
-            &n.tints
-        } else if let Some(tint) = &n.tint {
-            std::slice::from_ref(tint)
-        } else {
-            &[]
-        };
+        let own_tints = node_tints(n);
         if has_children {
             self.inherited_tints.extend(own_tints.iter());
         }
-        if let Some(fx) = futureox_design_kernel::scene::selected_backdrop(&n.effects) {
+        let backdrop_effect = futureox_design_kernel::scene::selected_backdrop(&n.effects);
+        if let Some(fx) = backdrop_effect {
             let sketch_backdrop = fx.sketch_backdrop
                 || fx
                     .gradient_blur
@@ -920,7 +923,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         if let Some(id) = mask_id {
             let empty = self.frame.empty(n.rect)?;
             let masked = if let Some(mask_node) = scene.nodes.get(id) {
-                let (raw, extra) = self.scalar_node(mask_node, empty, depth + 1)?;
+                let (raw, extra, _) = self.scalar_node(mask_node, empty, depth + 1)?;
                 let mut target = empty;
                 for (shadow, blend_mode) in extra {
                     let next =
@@ -1185,7 +1188,10 @@ impl<'c> Compositor<'_, '_, 'c> {
         if let Some(basis) = shadow_basis {
             self.release_except([basis], &[layer]);
         }
-        Ok((layer, under_shadows))
+        // Texture displacement can lower alpha without changing fill coverage.
+        let coverage = (backdrop_effect.is_some() && !silhouette_blurred)
+            .then_some((fill, n.rotated_backdrop_bounds.is_some()));
+        Ok((layer, under_shadows, coverage))
     }
     // Validate only tiles with pending ties after all clips and siblings.
     // Expected samples and replacements are opaque, so premultiplied and
@@ -1762,7 +1768,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         dst: Surface,
         n: &GpuNode,
         clip: Option<Surface>,
-        coverage: Surface,
+        (coverage, squared): (Surface, bool),
     ) -> Result<Surface, String> {
         let b = blend(&n.blend)?;
         self.frame.run(
@@ -1774,7 +1780,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                 if let Some(base) = n.sketch_backdrop_base {
                     u[36..40].copy_from_slice(&base);
                 }
-                u[40] = 1.;
+                u[40] = f32::from(squared);
                 u[188..192].copy_from_slice(&[
                     coverage.rect.x as f32,
                     coverage.rect.y as f32,
@@ -3080,13 +3086,7 @@ impl<'c> Compositor<'_, '_, 'c> {
             let tint_depth = self.inherited_tints.len();
             let inherited_tints = self.inherited_tints.clone();
             let has_children = !n.children.is_empty();
-            let own_tints: &'c [GpuPaint] = if !n.tints.is_empty() {
-                &n.tints
-            } else if let Some(tint) = &n.tint {
-                std::slice::from_ref(tint)
-            } else {
-                &[]
-            };
+            let own_tints = node_tints(n);
             if has_children {
                 self.inherited_tints.extend(own_tints.iter());
                 if !inherited_tints.is_empty() {
@@ -3296,7 +3296,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                     targets[i] = if n.passthrough {
                         self.interpolate(layers[i], old, n.opacity, mask)?
                     } else if let Some(coverage) = &coverage {
-                        self.replace_backdrop(layers[i], old, n, mask, coverage[i])?
+                        self.replace_backdrop(layers[i], old, n, mask, (coverage[i], true))?
                     } else if n.blend == "normal" && n.opacity < 1. {
                         self.replace_region(29., layers[i], old, n.opacity, mask)?
                     } else {
