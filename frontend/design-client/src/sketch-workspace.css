@@ -830,6 +830,8 @@
   --control-bg: var(--sketch-field);
 
   .editor-shell[data-ui-mode="sketch"] {
+    --workspace-canvas: inherit;
+    --kernel-status-ink: var(--sketch-secondary);
     --workspace-panel: var(--sketch-panel);
     --workspace-border: var(--sketch-line);
     --workspace-hover: var(--sketch-hover);

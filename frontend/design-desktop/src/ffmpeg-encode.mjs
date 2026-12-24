@@ -185,14 +185,11 @@ export function trustedStandardFfmpegPaths(platform = process.platform) {
   return TRUSTED_STANDARD_FFMPEG_PATHS[platform] ?? []
 }
 
-function lookupOnPath(name, env, check) {
-  const pathEnv = env.PATH || env.Path || ''
-  for (const directory of pathEnv.split(path.delimiter)) {
-    if (!directory) continue
-    const candidate = path.join(directory, name)
-    if (check(candidate)) return candidate
+function* ffmpegPathCandidates(name, env, paths) {
+  const pathEnv = env?.PATH || env?.Path || ''
+  for (const directory of pathEnv.split(paths.delimiter)) {
+    if (directory) yield paths.join(directory, name)
   }
-  return null
 }
 
 /**
@@ -213,10 +210,11 @@ export function resolveBundledFfmpegPath({
   isExecutable,
 } = {}) {
   const name = ffmpegExecutableName(platform)
+  const paths = platform === 'win32' ? path.win32 : path.posix
   const check = isExecutable ?? (exists ? candidate => Boolean(exists(candidate)) : candidate => defaultExecutableCheck(candidate, platform))
   const root = packaged ? resourcesPath : resourcesRoot
   if (typeof root === 'string' && root) {
-    const bundled = path.join(root, 'bin', name)
+    const bundled = paths.join(root, 'bin', name)
     if (check(bundled)) return { path: bundled, source: 'bundled' }
   }
   const hostOverride = typeof env?.FUTUREOX_FFMPEG_PATH === 'string' ? env.FUTUREOX_FFMPEG_PATH.trim() : ''
@@ -231,8 +229,9 @@ export function resolveBundledFfmpegPath({
     if (check(standardPath)) return { path: standardPath, source: 'host-standard' }
   }
   if (!packaged) {
-    const found = lookupOnPath(name, env ?? {}, check)
-    if (found) return { path: found, source: 'path' }
+    for (const candidate of ffmpegPathCandidates(name, env, paths)) {
+      if (check(candidate)) return { path: candidate, source: 'path' }
+    }
   }
   return { path: null, source: 'missing' }
 }
@@ -247,6 +246,7 @@ export async function resolveBundledFfmpegPathAsync({
   isExecutable,
 } = {}) {
   const name = ffmpegExecutableName(platform)
+  const paths = platform === 'win32' ? path.win32 : path.posix
   const check = isExecutable
     ? async candidate => Boolean(await isExecutable(candidate))
     : exists
@@ -254,7 +254,7 @@ export async function resolveBundledFfmpegPathAsync({
       : candidate => defaultExecutableCheckAsync(candidate, platform)
   const root = packaged ? resourcesPath : resourcesRoot
   if (typeof root === 'string' && root) {
-    const bundled = path.join(root, 'bin', name)
+    const bundled = paths.join(root, 'bin', name)
     if (await check(bundled)) return { path: bundled, source: 'bundled' }
   }
   const hostOverride = typeof env?.FUTUREOX_FFMPEG_PATH === 'string' ? env.FUTUREOX_FFMPEG_PATH.trim() : ''
@@ -268,10 +268,7 @@ export async function resolveBundledFfmpegPathAsync({
     if (await check(standardPath)) return { path: standardPath, source: 'host-standard' }
   }
   if (!packaged) {
-    const pathEnv = env?.PATH || env?.Path || ''
-    for (const directory of pathEnv.split(path.delimiter)) {
-      if (!directory) continue
-      const candidate = path.join(directory, name)
+    for (const candidate of ffmpegPathCandidates(name, env, paths)) {
       if (await check(candidate)) return { path: candidate, source: 'path' }
     }
   }

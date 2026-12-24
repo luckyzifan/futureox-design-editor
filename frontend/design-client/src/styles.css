@@ -1641,7 +1641,8 @@ footer button {
   width: max-content;
   min-width: 220px;
   max-width: min(340px, calc(100vw - 16px));
-  background: white;
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
   padding: 7px;
   border-radius: 9px;
   border: 1px solid var(--workspace-border);
@@ -1663,7 +1664,7 @@ footer button {
 .file-menu button > svg { flex: none; }
 .render-quality button[aria-pressed="true"] {
   background: var(--workspace-selected, #e5f4ff);
-  color: var(--workspace-accent, #0095ff);
+  color: var(--workspace-selected-ink, var(--workspace-text));
 }
 .file-menu hr {
   border: 0;
