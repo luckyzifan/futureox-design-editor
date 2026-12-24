@@ -1086,11 +1086,15 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       toggleSketchThumbnail(editor)
       return
     }
-    if (isAlignmentCommand(command) || isSketchFrameAlignment(command)) {
-      const inFrame = isSketchFrameAlignment(command)
-      if (inFrame && interfacePreference.getSnapshot().uiMode !== 'sketch') return
-      const { axis, mode } = alignmentCommands[inFrame ? sketchFrameAlignments[command] : command]
-      alignSelection(editor, axis, mode, inFrame)
+    if (isSketchFrameAlignment(command)) {
+      if (interfacePreference.getSnapshot().uiMode !== 'sketch') return
+      const { axis, mode } = alignmentCommands[sketchFrameAlignments[command]]
+      alignSelection(editor, axis, mode, true)
+      return
+    }
+    if (isAlignmentCommand(command)) {
+      const { axis, mode } = alignmentCommands[command]
+      alignSelection(editor, axis, mode, false)
       return
     }
     if (command === 'tidy-selection') {
