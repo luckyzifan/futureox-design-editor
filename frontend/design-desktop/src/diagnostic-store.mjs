@@ -71,14 +71,19 @@ export function parseDiagnosticExport(raw, now = Date.now()) {
 }
 export function createDiagnosticStore({adapter, now = Date.now, random = () => globalThis.crypto.getRandomValues(new Uint32Array(2)), delay = 250} = {}) {
   let records = [], dropped = 0, status = 'loading', timer, inFlight, dirty = false, loaded = false
-  let sequence = 0
+  let sequence = 0, busyRetries = 0
+  const maxBusyRetries = 3
   const session = Array.from(random(), value => value.toString(16).padStart(8, '0')).join('').slice(0,16)
   const listeners = new Set()
   let snapshot = {records, dropped, status}
   const notify = () => { snapshot = {records:records.slice(), dropped, status}; for (const listener of listeners) { try { listener() } catch {} } }
   const trim = () => { if (records.length > DIAGNOSTIC_LIMIT) { dropped = count(dropped + records.length - DIAGNOSTIC_LIMIT); records = records.slice(-DIAGNOSTIC_LIMIT) } }
   const serialize = () => JSON.stringify({schema:1, dropped, records})
-  const schedule = () => { if (loaded && !timer && !inFlight) timer = setTimeout(() => { timer = undefined; void flush() }, delay) }
+  const schedule = () => {
+    if (loaded && !timer && !inFlight && busyRetries < maxBusyRetries) {
+      timer = setTimeout(() => { timer = undefined; void flush() }, delay)
+    }
+  }
   const ready = Promise.resolve().then(() => adapter?.read()).then(raw => {
     if (raw != null) {
       const prior = parseDiagnostics(raw)
@@ -97,7 +102,22 @@ export function createDiagnosticStore({adapter, now = Date.now, random = () => g
     dirty = false
     const data = serialize()
     inFlight = Promise.resolve().then(() => { if (!adapter) throw new Error('No storage'); return adapter.write(data) })
-      .then(() => { status = dirty ? 'pending' : 'saved' }).catch(() => { status = 'session-only' }).finally(() => { inFlight = undefined; notify() })
+      .then(() => { busyRetries = 0; status = dirty ? 'pending' : 'saved' })
+      .catch(error => {
+        // The host owns this structured transient code; never retain error
+        // messages. Keep dirty data for a bounded delayed retry or explicit
+        // later flush. Re-serialize so new rows aren't lost during the write.
+        let busy = false
+        try { busy = error?.code === 'BUSY' } catch {}
+        if (busy) {
+          busyRetries = Math.min(busyRetries + 1, maxBusyRetries)
+          dirty = true
+          status = 'pending'
+        } else {
+          busyRetries = 0
+          status = 'session-only'
+        }
+      }).finally(() => { inFlight = undefined; notify() })
     await inFlight
     if (dirty) schedule()
   }
@@ -110,12 +130,12 @@ export function createDiagnosticStore({adapter, now = Date.now, random = () => g
       const requestId = supplied ?? `diag-${session}-${++sequence}`
       const row = sanitizeDiagnostic({...value, time:value?.time ?? time, requestId}, time)
       if (!row) return undefined
-      records = [...records, row]; trim(); dirty = true; status = 'pending'; notify(); schedule(); return requestId
+      records = [...records, row]; trim(); dirty = true; busyRetries = 0; status = 'pending'; notify(); schedule(); return requestId
     },
     snapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
     clear() {
-      records = []; dropped = 0; dirty = true; status = 'pending'; notify(); schedule()
+      records = []; dropped = 0; dirty = true; busyRetries = 0; status = 'pending'; notify(); schedule()
     },
     exportJSON: () => JSON.stringify({schema:1, exportedAt:now(), dropped, records}, null, 2),
   }
