@@ -83,7 +83,8 @@ import { sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-f
 import { fillFlowAxis } from './layout-sizing'
 import { selectionGesturePatches } from './selection-transform'
 import { cancelToolActivation } from './tool-activation'
-import { lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior } from './selection-handles'
+import { selectionHandles, selectionRotation, smallSelectionInterior } from './selection-handles'
+import { selectionRotateHandleAtPoint, sketchStrokeBodyMove } from './canvas-selection-boundary'
 import { LINE_ENDPOINT_CURSOR, lineEndpointDragPatch, lineEndpointHit, lineEndpointVertices } from './line-endpoint-handles'
 import { figmaRotationDegrees, formatFigmaAngle, panelRotationAfterDrag, panelRotationDegrees } from './rotation-field'
 import { scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
@@ -127,7 +128,7 @@ import { fitBounds, fitSelectedBounds, isNativePinch, revealInView, screenToWorl
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
 import { PenPriority, TouchContacts, capturePointerIds, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
 import { desktopBridge } from './desktop'
-import { stretchPreparationInput, kernelLayout, kernelStrokeHandles, initializePicking, kernelBounds, kernelSnapPoint, kernelHitWorld, kernelFillWorld, kernelTextLayout, kernelTextVerticalMeasurement, pickingGeometryEpoch, type StrokeHandle } from './kernel/picking'
+import { stretchPreparationInput, kernelLayout, kernelStrokeHandles, initializePicking, kernelBounds, kernelSnapPoint, kernelFillWorld, kernelTextLayout, kernelTextVerticalMeasurement, pickingGeometryEpoch, type StrokeHandle } from './kernel/picking'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, EditorState, Tool, View } from './engine'
@@ -3643,6 +3644,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (e.button === 0 && e.ctrlKey && !rotationShortcut.current && /Mac|iPhone|iPad/.test(navigator.platform)) return
     const rightClickPan = e.button === 2 && uiMode === 'figma' && interfacePreference.getSnapshot().figmaRightClickDragToPan
     const navigation = e.button === 1 || rightClickPan || space.current || editor.state.tool === 'hand'
+    if (!kind && !navigation && state.tool === 'select' && e.button === 0 && !space.current && displayViewRef.current.zoom > 16 && (target === host.current || target === stage.current) &&
+        !(uiMode === 'sketch' && deepSelectChord(e, shortcutPlatform()))) {
+      const rotateHandle = selectionRotateHandleAtPoint(transformHandles, screenToWorld(displayViewRef.current, screenPoint(e)), canRotateSelection, state.tool)
+      if (rotateHandle !== null) { kind = 'rotate'; handle = rotateHandle }
+    }
     if ((!navigation && (editor.state.busy || !geometryReady)) || (e.button !== 0 && e.button !== 1 && !rightClickPan)) {
       actionTrace.event(CanvasAction.pointer, ActionSource.pointer, ActionOutcome.blocked, editor.state.busy ? ActionReason.busy : !geometryReady ? ActionReason.notReady : ActionReason.unsupported)
       return
@@ -3730,14 +3736,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!navigation && uiMode === 'sketch' && s.tool === 'select' && e.button === 0 &&
         !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !selectionFeedback.readOnly &&
         (!kind || kind === 'resize' || kind === 'rotate') && s.selection.length === 1 && displayedSnapshot) {
-      const id = s.selection[0], document = displayedSnapshot.document
-      const node = document.nodes[id], entry = getDisplayedScene()?.entry(id)
-      if (entry && node && ['line', 'arrow', 'vector'].includes(node.kind) &&
-          node.strokes.some(stroke => stroke.visible && stroke.paint.visible && stroke.width > 0)) {
-        const corners = selectionMemberCorners(document, id, entry.matrix)
-        if (corners && lineSelectionBody(corners, capturedView.zoom, p) &&
-            kernelHitWorld(node, p, entry.matrix, capturedView.zoom, 0)) kind = 'move'
-      }
+      const id = s.selection[0], entry = getDisplayedScene()?.entry(id)
+      if (entry && sketchStrokeBodyMove(displayedSnapshot.document, id, entry.matrix, p, capturedView.zoom, kind, handle)) kind = 'move'
     }
     if (navigation) {
       // Navigation needs no selection bounds, hierarchy walk or editable
