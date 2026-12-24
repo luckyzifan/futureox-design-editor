@@ -99,8 +99,9 @@ test('a pen contact retires an in-progress palm stroke even when it is not prima
   expect(cancel).toHaveBeenCalled()
   expect(editor.interactionActive).toBe(true)
   await flushFrames()
-  await act(async () => pointer('pointerup', 600, 400, { pointerType: 'pen', pointerId: 21, isPrimary: false }))
-  // The palm stroke never reached the document; only the stylus dot did.
+  await act(async () => pointer('pointermove', 620, 410, { pointerType: 'pen', pointerId: 21, isPrimary: false }))
+  await act(async () => pointer('pointerup', 620, 410, { pointerType: 'pen', pointerId: 21, isPrimary: false }))
+  // The palm stroke never reached the document; only the stylus stroke did.
   expect(strokes()).toBe(1)
   const [x, y] = origin(editor.state.doc.pages[0].children[0])
   expect(Math.abs(x - 600)).toBeLessThan(4)
@@ -114,7 +115,8 @@ test('a resting palm inside the pen window neither draws nor moves the camera', 
   await act(async () => pointer('pointerdown', 100, 100, { pointerType: 'pen', pointerId: 21 }))
   await act(async () => pointer('pointerup', 100, 100, { pointerType: 'pen', pointerId: 21 }))
   await flushFrames()
-  expect(strokes()).toBe(1)
+  // Figma pencil click is a no-op, but the stylus contact still opens the palm window.
+  expect(strokes()).toBe(0)
   const before = editor.state.doc, view = { ...editor.state.view }
   await act(async () => pointer('pointerdown', 500, 500, { pointerId: 31 }))
   expect(editor.interactionActive).toBe(false)
@@ -128,11 +130,13 @@ test('a resting palm inside the pen window neither draws nor moves the camera', 
 test('a mouse still draws while the pen window is open', async () => {
   await render()
   await act(async () => pointer('pointerdown', 120, 120, { pointerType: 'pen', pointerId: 21 }))
-  await act(async () => pointer('pointerup', 120, 120, { pointerType: 'pen', pointerId: 21 }))
+  await act(async () => pointer('pointermove', 140, 130, { pointerType: 'pen', pointerId: 21 }))
+  await act(async () => pointer('pointerup', 150, 135, { pointerType: 'pen', pointerId: 21 }))
   await flushFrames()
   await act(async () => pointer('pointerdown', 700, 500, { pointerType: 'mouse', pointerId: 1 }))
   expect(editor.interactionActive).toBe(true)
-  await act(async () => pointer('pointerup', 700, 500, { pointerType: 'mouse', pointerId: 1 }))
+  await act(async () => pointer('pointermove', 720, 510, { pointerType: 'mouse', pointerId: 1 }))
+  await act(async () => pointer('pointerup', 740, 520, { pointerType: 'mouse', pointerId: 1 }))
   expect(strokes()).toBe(2)
 })
 

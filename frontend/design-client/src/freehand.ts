@@ -1,3 +1,4 @@
+import { dragThresholdPassed } from './canvas-pointer-intent'
 import { validColor } from './color'
 import * as kernelModule from './generated/design-kernel/design_kernel'
 import { applyDrawBrushStyle, isDrawBrushStyle, type DrawBrushStyle } from './draw-brush-style'
@@ -319,6 +320,9 @@ function buildBrushTiltSamples(samples: readonly FreehandSample[]): BrushTiltSam
 /** One pointer owns a stroke. Release events do not append a synthetic zero pressure. */
 export class PencilInput {
   samples: FreehandSample[] = []
+  /** Screen-space movement latch used to separate deliberate drags from clicks. */
+  moved = false
+  private startClient: Point | null = null
   private straightPrefix: number | null = null
   private straightSamples: FreehandSample[] = []
   private penPressure = 0
@@ -351,6 +355,9 @@ export class PencilInput {
     } else if (!straight) { this.straightPrefix = null; this.straightSamples = [] }
     for (const event of events) {
       if (event.pointerId !== this.pointerId) continue
+      const client = { x: event.clientX, y: event.clientY }
+      if (!this.startClient && Number.isFinite(client.x) && Number.isFinite(client.y)) this.startClient = client
+      else if (this.startClient) this.moved = dragThresholdPassed(this.startClient, client, this.moved)
       const point = map(event)
       const target = this.straightPrefix === null ? this.samples : this.straightSamples
       const previous = target.at(-1)
