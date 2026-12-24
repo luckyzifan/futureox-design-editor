@@ -251,9 +251,7 @@ pub(crate) fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) fn open_read_no_follow(path: &Path) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
+pub(crate) fn apply_no_follow(options: &mut OpenOptions) {
     // Native desktop ABI flags. No unsafe code or extra libc dependency is
     // needed. NONBLOCK prevents a raced regular-file→FIFO swap from hanging.
     #[cfg(target_os = "linux")]
@@ -276,6 +274,19 @@ pub(crate) fn open_read_no_follow(path: &Path) -> std::io::Result<File> {
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
+}
+
+pub(crate) fn open_read_no_follow(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    apply_no_follow(&mut options);
+    options.open(path)
+}
+
+pub(crate) fn open_read_write_no_follow(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    apply_no_follow(&mut options);
     options.open(path)
 }
 

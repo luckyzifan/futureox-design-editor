@@ -499,13 +499,14 @@ export class DesktopSession {
   }
   /** Home-level duplicate: fresh head read, new id and 副本 name, commit with a
    * null expected revision so SQLite creates the row. The open dirty document
-   * is flushed first so the copy is not the pre-edit SQLite row. */
+   * syncs only its local SQLite working copy; a bound external .fd is never
+   * written, so read-only or externally changed sources still duplicate. */
   async duplicateWorkspaceFile(id: string): Promise<boolean> {
     const store = this.bridge.workspace
     if (!store) throw new Error('本机文档库不可用')
     return this.run('save', async () => {
       if (id === this.currentDocument.id && (this.dirty || hasPendingEdits(this.editor))) {
-        if (!(await this.saveCurrent()) || this.dirty) return false
+        if (!commitPendingEdits(this.editor) || !(await this.flushWorkspace()) || this.dirty) return false
       }
       const head = await store.open({ id })
       if (head.status !== 'ok') { if (head.status === 'cancelled') return false; throw new Error(head.message) }
