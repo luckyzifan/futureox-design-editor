@@ -46,6 +46,7 @@ export function applyFontSubstitutions(document: DesignDocument, decisions: read
   let changedNodes = 0
   let changedReferences = 0
   let deferredInherited = 0
+  const linkedDecisions = new Map<string, FontDecision>()
   for (const target of targets.targets) {
     const node = document.nodes[target.id]
     const source = sourceFonts(document, node)
@@ -99,11 +100,12 @@ export function applyFontSubstitutions(document: DesignDocument, decisions: read
           ...(styleDecision.italic ? { italic: true } : {}),
         }
       }
-      if (linkedStyleId && !options.detachSharedStyle) applySharedTextStyleFont(document, linkedStyleId, styleDecision.fontId)
+      if (linkedStyleId && !options.detachSharedStyle) linkedDecisions.set(linkedStyleId, styleDecision)
       resolved.push(styleName)
       changed++
     }
-    changed += resolveSourceFonts(document, node, source, resolved)
+    // Source metadata confirms the same references already counted above.
+    resolveSourceFonts(document, node, source, resolved)
     if (changed) {
       if (options.detachSharedStyle && linkedStyleId) detachTextStyle(node)
       changedNodes++; changedReferences += changed
@@ -115,18 +117,28 @@ export function applyFontSubstitutions(document: DesignDocument, decisions: read
   for (const [styleId, style] of Object.entries(document.designSystem?.styles ?? {})) {
     if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
     const value = style.value as { fontId?: unknown; weight?: number; italic?: boolean; variations?: unknown }
-    if ((typeof value.fontId === 'string' ? value.fontId : 'default') !== 'default') continue
+    const previousFont = typeof value.fontId === 'string' ? value.fontId : 'default'
+    const linked = linkedDecisions.get(styleId)
     const { name, source } = sharedTextStyleFontSource(document, styleId)
-    if (!name || sourceNameResolved(source, name)) continue
-    const decision = byName.get(name)
+    // Keep linked-layer choices until this pass, before rewriting the stored
+    // identity, so the shared definition and its fidelity metadata agree.
+    const sourceName = name ?? linked?.name
+    const unresolved = !!sourceName && !sourceNameResolved(source, sourceName)
+    if (!linked && (previousFont !== 'default' || !unresolved)) continue
+    const decision = linked ?? (sourceName ? byName.get(sourceName) : undefined)
     if (!decision) continue
     if (options.detachSharedStyle) {
-      preservedSharedNames.add(name)
+      if (sourceName) preservedSharedNames.add(sourceName)
       continue
     }
+    const confirmed = unresolved && sourceName === decision.name
+    const weight = decision.weight === undefined ? undefined : Math.max(1, Math.min(1000, decision.weight))
+    const changed = previousFont !== decision.fontId || value.variations !== undefined ||
+      (weight !== undefined && value.weight !== weight) ||
+      (decision.italic !== undefined && !!value.italic !== decision.italic)
     value.fontId = decision.fontId
     delete value.variations
-    if (decision.weight !== undefined) value.weight = Math.max(1, Math.min(1000, decision.weight))
+    if (weight !== undefined) value.weight = weight
     if (decision.italic !== undefined) {
       if (decision.italic) value.italic = true
       else delete value.italic
@@ -135,15 +147,24 @@ export function applyFontSubstitutions(document: DesignDocument, decisions: read
     const system = document.designSystem!
     const fidelityValue = (system.sketchContainers?.sharedStyleFidelity as
       Record<string, { model?: { value?: unknown } }> | undefined)?.[styleId]?.model?.value
-    if (fidelityValue && typeof fidelityValue === 'object' && !Array.isArray(fidelityValue))
-      delete (fidelityValue as Record<string, unknown>).variations
-    const records = system.fontSources ??= {}
-    const record = records[styleId] ??= {
-      ...(source.style ? { style: source.style } : {}),
-      ...(source.digest ? { digest: source.digest } : {}),
+    if (fidelityValue && typeof fidelityValue === 'object' && !Array.isArray(fidelityValue)) {
+      const fidelity = fidelityValue as Record<string, unknown>
+      delete fidelity.variations
+      if (weight !== undefined) fidelity.weight = weight
+      if (decision.italic !== undefined) {
+        if (decision.italic) fidelity.italic = true
+        else delete fidelity.italic
+      }
     }
-    record.resolved = [...new Set([...(record.resolved ?? []), name])]
-    changedReferences++
+    if (confirmed && sourceName) {
+      const records = system.fontSources ??= {}
+      const record = records[styleId] ??= {
+        style: sourceName,
+        ...(source.digest ? { digest: source.digest } : {}),
+      }
+      record.resolved = [...new Set([...(record.resolved ?? []), sourceName])]
+    }
+    if (changed || confirmed) changedReferences++
   }
   pruneNonEmbeddedFontReferences(document, decisions.filter(decision => !preservedSharedNames.has(decision.name)).flatMap(decision => [
     decision.name, decision.fontId, decision.resource?.postscript, decision.resource?.family,
