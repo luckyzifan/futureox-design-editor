@@ -141,6 +141,11 @@ export function isolateModalBackground(container: HTMLElement) {
   }
 }
 
+// Body-level modals can stack (for example a leave confirmation opened from
+// within history or command search). Only the topmost owner may pull focus
+// back, so a lower owner can never steal focus from a newer confirmation.
+const modalOwnershipStack: symbol[] = []
+
 /** Move focus into a dialog, keep Tab inside it, and restore the opener on close.
  * Background siblings are inert so Esc and Tab are not delivered to the page chrome. */
 export function useModalOwnership(
@@ -154,6 +159,9 @@ export function useModalOwnership(
   useLayoutEffect(() => {
     const root = container.current
     if (!active || !root) return
+    const token = Symbol('modal-ownership')
+    modalOwnershipStack.push(token)
+    const isTopmost = () => modalOwnershipStack[modalOwnershipStack.length - 1] === token
     const preferred = restore.current
     const opener = preferred?.isConnected ? preferred
       : document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
@@ -195,7 +203,7 @@ export function useModalOwnership(
         (isElement(node) && !!node.closest('.property-color-popover'))
       )
     const retain = (event: FocusEvent) => {
-      if (retaining || !isNode(event.target)) return
+      if (!isTopmost() || retaining || !isNode(event.target)) return
       cancelPendingBlur()
       if (ownsNode(event.target)) return
       home()
@@ -216,7 +224,7 @@ export function useModalOwnership(
       blurTimer = setTimeout(() => {
         blurTimer = null
         const activeEl = document.activeElement
-        if (!root.isConnected || (activeEl && activeEl !== document.body && ownsNode(activeEl))) return
+        if (!isTopmost() || !root.isConnected || (activeEl && activeEl !== document.body && ownsNode(activeEl))) return
         home()
       }, 0)
     }
@@ -224,6 +232,8 @@ export function useModalOwnership(
     document.addEventListener('focusout', retainAfterBlur)
     return () => {
       cancelPendingBlur()
+      const stackIndex = modalOwnershipStack.lastIndexOf(token)
+      if (stackIndex >= 0) modalOwnershipStack.splice(stackIndex, 1)
       document.removeEventListener('focusin', retain)
       document.removeEventListener('focusout', retainAfterBlur)
       restoreBackground()

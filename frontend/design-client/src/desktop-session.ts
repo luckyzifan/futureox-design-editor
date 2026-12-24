@@ -37,6 +37,7 @@ import { currentAutoSaveEnabled, currentAutosaveIdleMs } from './saving-preferen
 import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from './workspace-pager'
 import type { DesktopBridge, DesktopDelegatedOpenResult, DesktopFile, DesktopOpenDialogFileResult, DesktopOpenDialogResult, DesktopResult, WindowSourceBinding, WindowSourceReference, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 import { MAX_WINDOW_MERGE_DOCUMENTS, normalizeWindowSourceBinding, type WorkspaceMergeDocument } from './window-transfer'
+import { notifySaveChanged, runWindowClose, type WindowCloseHost } from './desktop-session-close'
 const localizedSessionText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'history' | 'close' | 'tab'
@@ -1995,35 +1996,7 @@ export class DesktopSession {
       this.wakePostAdoptDeferral?.()
       return this.active.then(() => this.requestClose())
     }
-    return this.run('close', async () => {
-      if (this.editor.state.busy) {
-        this.editor.notify('设计计算尚未完成，暂未关闭窗口；请稍后重试', { key: 'closePendingCalculation' })
-        return false
-      }
-      const otherDirty = this.tabsValue.filter(tab => tab.id !== this.currentDocument.id && this.tabNeedsConfirmation(tab.id))
-      for (const tab of otherDirty) {
-        const decision = await this.promptLeave('close', tab.name)
-        if (decision === 'cancel') return false
-        if (decision === 'save') {
-          if (!(await this.saveInactiveWorkspaceTab(tab.id))) return false
-        } else if (this.localDrafts.has(tab.id)) {
-          if (!(await this.discardLocalDraft(tab.id))) return false
-        } else {
-          this.sourceDirtyDocuments.delete(tab.id)
-        }
-      }
-      const confirmedSnapshot = await this.leave('close')
-      if (!this.authorized(confirmedSnapshot)) return false
-      // A final fence covers edits arriving during asynchronous journal cleanup too.
-      await this.updateRecovery(confirmedSnapshot)
-      if (this.generation !== confirmedSnapshot || this.editor.state.busy) {
-        await this.updateRecovery()
-        this.editor.notify('关闭期间设计有新修改，窗口已保留', { key: 'closeChanged' })
-        return false
-      }
-      this.closeSnapshot = confirmedSnapshot
-      return true
-    })
+    return this.run('close', () => runWindowClose(this as unknown as WindowCloseHost))
   }
 
   dispose() {
@@ -2747,7 +2720,7 @@ export class DesktopSession {
       // A locked or externally changed disk file must not block quitting
       // by retrying an in-place save that the host will reject.
       const diskBound = this.portableFile || this.sourceBindings.has(this.currentDocument.id)
-      if (diskBound && (this.externalChange || this.fileReadonly)) return this.generation
+      if (diskBound && (this.externalChange || this.fileReadonly) && !confirm) return this.generation
       if (!confirm) {
         if (this.portableFile) {
           if (!(await this.saveCurrent()) || this.dirty) return null
@@ -2764,7 +2737,7 @@ export class DesktopSession {
       if (decision === 'save') {
         if (!(await this.saveCurrent()) || this.dirty) return null
         if (this.sourceDirty) {
-          this.editor.notify('保存期间设计有新修改，当前画布已保留；请再次保存')
+          notifySaveChanged(this.editor)
           return null
         }
         this.localDrafts.delete(this.currentDocument.id)
@@ -2787,7 +2760,7 @@ export class DesktopSession {
     if (decision === 'save') {
       if (!(await this.saveCurrent())) return null
       if (this.dirty) {
-        this.editor.notify('保存期间设计有新修改，当前画布已保留；请再次保存')
+        notifySaveChanged(this.editor)
         return null
       }
     }
@@ -2809,7 +2782,12 @@ export class DesktopSession {
     if (this.closeDiscardId === this.currentDocument.id) return false
     if (this.localDrafts.has(this.currentDocument.id))
       return !this.isDefaultBlank(this.currentDocument) || this.dirty
-    return this.sourceDirty
+    if (this.sourceDirty) return true
+    if (this.dirty && (reason === 'close' || reason === 'tab')) {
+      if (this.bridge.workspace && (this.workspaceWritable === false || this.workspaceWriteBlocked)) return true
+      if ((this.portableFile || this.sourceBindings.has(this.currentDocument.id)) && (this.externalChange || this.fileReadonly)) return true
+    }
+    return false
   }
 
   /** Flushes the current canvas into the working-copy library without touching

@@ -67,6 +67,18 @@ export const REOPEN_CLOSED_TAB_EVENT = 'futureox-reopen-closed-tab'
 export function requestReopenClosedTab() {
   if (typeof window !== 'undefined') window.dispatchEvent(new window.CustomEvent(REOPEN_CLOSED_TAB_EVENT))
 }
+/** Record a successfully closed tab in the shared reopen history. A discarded
+ * local draft was moved to the trash and can never be reopened. */
+export function recordClosedWorkspaceTab(session: DesktopSession, tab: { id: string; name: string }) {
+  const stack = closedTabsBySession.get(session) ?? []
+  if (session.consumeDiscardedLocalDraft?.(tab.id)) {
+    if (stack.some(item => item.id === tab.id)) closedTabsBySession.set(session, stack.filter(item => item.id !== tab.id))
+    return 'discarded' as const
+  }
+  const next = [...stack.filter(item => item.id !== tab.id), { id: tab.id, name: tab.name }].slice(-20)
+  closedTabsBySession.set(session, next)
+  return 'recorded' as const
+}
 
 function revealSourceLabel(platform: ReturnType<typeof shortcutPlatform>, en: boolean) {
   if (platform === 'mac') return en ? 'Show source file in Finder' : '在访达中显示源文件'
@@ -121,19 +133,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
   const closeTabWithHistory = async (tab: { id: string; name: string }) => {
     const ok = await session.closeWorkspaceTab(tab.id)
     if (ok) {
-      // A discarded local draft was moved to the trash; reopening its deleted
-      // ID can never succeed and would block every earlier closed document.
-      if (session.consumeDiscardedLocalDraft?.(tab.id)) {
-        const stack = closedTabsBySession.get(session)
-        if (stack?.some(item => item.id === tab.id)) {
-          closedTabsBySession.set(session, stack.filter(item => item.id !== tab.id))
-          setClosedVersion(v => v + 1)
-        }
-        return ok
-      }
-      const stack = closedTabsBySession.get(session) ?? []
-      const next = [...stack.filter(item => item.id !== tab.id), { id: tab.id, name: tab.name }].slice(-20)
-      closedTabsBySession.set(session, next)
+      recordClosedWorkspaceTab(session, tab)
       setClosedVersion(v => v + 1)
     }
     return ok

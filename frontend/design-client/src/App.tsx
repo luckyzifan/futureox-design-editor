@@ -71,7 +71,7 @@ import { keyboardNudgeActive, keyboardNudgeOwnsKey } from './keyboard-nudge-gest
 import { BatchRenameDialog } from './BatchRenameDialog'
 import { TextLinkDialog } from './TextLinkDialog'
 import { commandSearchCopy } from './command-search-copy'
-import { commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch } from './command-search-session'
+import { closeCommandSearch, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch } from './command-search-session'
 import { NativeSketchDialog } from './NativeSketchDialog'
 import { SketchGridSettingsDialog } from './SketchGridSettingsDialog'
 import type { SourceWorkspace } from './LargeDocumentWorkspace'
@@ -203,8 +203,9 @@ import { OPEN_PANEL_EVENT, type CommandPanelTarget } from './command-search-copy
 import { CodeConnectHost } from './CodeConnectPanel'
 import { requestReopenClosedTab } from './WorkspaceTabs'
 import { DesktopCatalog } from './DesktopCatalog'
+import { DesktopCloseFlow, useDesktopPromptController } from './desktop-close-flow'
 import { DesktopLeaveDialog } from './DesktopLeaveDialog'
-import { DesktopSession, type DesktopStatus, type LeaveDecision, type LeaveReason } from './desktop-session'
+import { DesktopSession, type DesktopStatus } from './desktop-session'
 import { blankForLocale, demo, uid, copyName, duplicateName, type DesignDocument } from './model'
 import {
   localOpen,
@@ -983,20 +984,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     (!!target.closest('.canvas-controls,.canvas-scrollbars,.source-page-picker,.source-page-list,[data-source-material-id],.source-board-navigation input') ||
       pan && editor.state.tool==='hand' && !!target.closest('[data-testid="canvas"]') &&
       !target.closest('button,input,select,textarea,[contenteditable="true"]'))
-  const [desktopPrompt, setDesktopPrompt] = useState<{
-    reason: LeaveReason; targetName?: string; targetRevision?: number; resolve: (decision: LeaveDecision) => void
-  } | null>(null)
-  const desktopSessionRef = useRef<DesktopSession | undefined>(undefined)
+  const { desktopPrompt, desktopSessionRef, confirmLeave, cancelDesktopPromptRef, dismissForLeaveRef } = useDesktopPromptController()
+  const [closeFlow] = useState(() => new DesktopCloseFlow())
   const [desktopSession] = useState(() => {
     if (!desktop || source) return undefined
     const session = new DesktopSession(
-      desktop, editor,
-      (reason) => new Promise<LeaveDecision>((resolve) => setDesktopPrompt({
-        reason,
-        targetName: desktopSessionRef.current?.pendingLeaveDocumentName,
-        targetRevision: desktopSessionRef.current?.pendingLeaveTargetRevision,
-        resolve,
-      })),
+      desktop, editor, confirmLeave,
       next => {
         if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !next.busy && !next.error &&
             next.operation === 'idle') {
@@ -1008,6 +1001,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     desktopSessionRef.current = session
     return session
   })
+  dismissForLeaveRef.current = () => {
+    closeCommandSearch()
+    setShowSettings(false)
+  }
   const s = useEditorPanelSlice(
     editor,
     panel => panel,
@@ -2622,49 +2619,25 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       pluginLaunchToken.current += 1; setMenu(false); setPluginPanelView('plugins')
       setPluginLaunch({ grant, ...(command ? { command } : {}), token: pluginLaunchToken.current })
     })
+    const closeContext = () => ({
+      ready, startupError, switching, desktopBusy: desktopStatus.busy, desktopTransitioning: desktopStatus.transitioning,
+      editor, desktop, desktopSession,
+      multipleWorkspaceTabs: !!desktopSession?.supportsWorkspace && desktopSession.tabsSnapshot().length > 1,
+      documentChooser,
+      isModalActive: () => modalOwnsKeyboard(document.activeElement),
+      commitEdits: () => commitPendingEdits(editor),
+      resumeEditor,
+      cancelPrompt: () => cancelDesktopPromptRef.current(),
+      dismissForLeave: () => dismissForLeaveRef.current(),
+    })
     const offClose = desktop?.onCloseRequested(({ requestId, intent }) => {
       if (largeDocument || source) return
-      // Tab-scoped close (⌘W) never closes the window while another workspace
-      // tab is open, in both Figma and Sketch layouts. The last tab falls
-      // through to the window close handshake with its dirty confirmation.
-      if (intent === 'tab' && desktopSession?.supportsWorkspace &&
-          desktopSession.tabsSnapshot().length > 1) {
-        const id = editor.state.doc.id, generation = editor.sessionGeneration
-        void desktop.respondToClose({ allow: false, requestId }).then(result => {
-          if (!result.accepted || !ready || switching || editor.state.busy || editor.interactionActive ||
-              modalOwnsKeyboard(document.activeElement) || editor.sessionGeneration !== generation ||
-              editor.state.doc.id !== id || !commitPendingEdits(editor)) return
-          return desktopSession.closeWorkspaceTab(id)
-        }).catch(error => editor.notify(String(error)))
-        return
-      }
-      if (intent === 'tab' && documentChooser.current) {
-        const dismiss = ready && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
-          !modalOwnsKeyboard(document.activeElement)
-        void desktop.respondToClose({ allow: false, requestId }).then(result => {
-          if (result.accepted && dismiss && documentChooser.current) resumeEditor()
-        }).catch(error => editor.notify(String(error)))
-        return
-      }
-      fileImports.invalidate()
-      // Release the settings portal's focus/inert ownership before a dirty
-      // document confirmation is rendered in the application root.
-      flushSync(() => setShowSettings(false))
-      // Pause the host's 20s unresponsive-renderer watchdog while the user
-      // reads the save-confirmation dialog or waits for a large save to finish.
-      void desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(error => { recordLocalError('desktop', error) })
-      void (ready && desktopSession ? desktopSession.requestClose() : Promise.resolve(false))
-        .then(async (approved) => {
-          const allow = approved && !!desktopSession?.closeReady
-          const response = await desktop.respondToClose({ allow, requestId })
-          if (!allow || !response.accepted) desktopSession?.cancelClose()
-        })
-        .catch((error) => {
-          desktopSession?.cancelClose()
-          const detail = String(error)
-          editor.notify(`关闭请求失败，设计已保留：${detail}`, { key: 'closeFailedDocumentRetained', error: detail })
-        })
+      const tabScoped = intent === 'tab' &&
+        ((!!desktopSession?.supportsWorkspace && desktopSession.tabsSnapshot().length > 1) || !!documentChooser.current)
+      if (!tabScoped) fileImports.invalidate()
+      closeFlow.handle({ requestId, ...(intent ? { intent } : {}) }, closeContext())
     })
+    if ((ready || startupError) && closeFlow.hasPendingStartupClose()) closeFlow.resumePending(closeContext())
     const offDeepLink = desktop?.onDeepLink?.(({ documentId, nodeId, pageId }) => {
       if (largeDocument || source) return
       void (async () => {
@@ -2701,7 +2674,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       })().catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
     })
     return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout, true); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.(); offDeepLink?.() }
-  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale, requestSketchPreview, sketchComponentsVisible])
+  }, [editor, desktopSession, desktop, ready, startupError, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale, requestSketchPreview, sketchComponentsVisible])
   useEffect(() => {
     const live = desktop?.live
     const respondMerge = live?.respondMerge
@@ -3162,7 +3135,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   // handshake. Keep its confirmation reachable while the main shell is hidden.
   const leaveDialog = desktopPrompt && <DesktopLeaveDialog name={desktopPrompt.targetName ?? s.doc.name} reason={desktopPrompt.reason} targetRevision={desktopPrompt.targetRevision} onDecision={(decision) => {
         desktopPrompt.resolve(decision)
-        setDesktopPrompt(null)
       }} />
   if (largeDocument && desktop?.largeDocument) return <><ErrorBoundary variant="panel" label="大文档工作区" onClose={() => { closeOrphanLargeResult(largeDocument.initialResult); setLargeDocument(null) }}><Suspense fallback={null}><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
     onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
