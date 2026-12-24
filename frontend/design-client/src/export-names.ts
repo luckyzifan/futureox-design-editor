@@ -1,9 +1,54 @@
+/** Host basename limits are UTF-8 byte counts, not UTF-16 code units, so a
+ * 100-character CJK layer name cannot pass frontend validation and then fail
+ * rename(2) with ENAMETOOLONG above NAME_MAX (255 bytes). */
 export const MAX_EXPORT_FILENAME_LENGTH = 180
 export const MAX_EXPORT_STEM_LENGTH = 172
 export const MAX_ASSET_PATH_LENGTH = 200
 const WINDOWS_RESERVED = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(?= *(?:\.|$))/i
 const WINDOWS_INVALID = /[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/
 const WINDOWS_INVALID_GLOBAL = /[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/g
+
+/** Count UTF-8 bytes without allocating an encoded copy. Lone surrogates are
+ * counted as the three-byte replacement sequence Node and browsers encode. */
+export function utf8ByteLength(value: string): number {
+  let bytes = 0
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code < 0x80) {
+      bytes += 1
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        index += 1
+      } else {
+        bytes += 3
+      }
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
+/** Slice to at most `maxBytes` UTF-8 bytes without splitting a code point. */
+export function truncateUtf8(value: string, maxBytes: number): string {
+  if (!(maxBytes > 0)) return ''
+  let bytes = 0
+  let end = 0
+  for (let index = 0; index < value.length;) {
+    const code = value.codePointAt(index)
+    if (code === undefined) break
+    const size = code < 0x80 ? 1 : code < 0x800 ? 2 : code <= 0xffff ? 3 : 4
+    if (bytes + size > maxBytes) break
+    bytes += size
+    index += code > 0xffff ? 2 : 1
+    end = index
+  }
+  return value.slice(0, end)
+}
 
 function wellFormed(value: string): string {
   let out = ''
@@ -30,9 +75,8 @@ function trimDotsAndSpaces(value: string): string {
   return value.replace(/^[. ]+|[. ]+$/g, '')
 }
 
-function truncateStem(value: string, maxLength: number): string {
-  const sliced = value.slice(0, Math.max(0, maxLength))
-  return /[\ud800-\udbff]$/.test(sliced) ? sliced.slice(0, -1) : sliced
+function truncateStem(value: string, maxBytes: number): string {
+  return truncateUtf8(value, maxBytes)
 }
 
 export function sanitizeWindowsReservedFilename(name: string) {
@@ -63,10 +107,10 @@ export function assetPathKey(path: string): string {
 }
 
 export function safeAssetRelativePath(path: string): boolean {
-  if (!path || path.length > MAX_ASSET_PATH_LENGTH) return false
+  if (!path || utf8ByteLength(path) > MAX_ASSET_PATH_LENGTH) return false
   const segments = path.split('/')
   return assetPathKey(segments[0]) !== 'manifest.json' && segments.every(segment =>
-    !!segment && segment.length <= MAX_EXPORT_FILENAME_LENGTH &&
+    !!segment && segment !== '.' && segment !== '..' && utf8ByteLength(segment) <= MAX_EXPORT_FILENAME_LENGTH &&
     !/[. ]$/.test(segment) && !WINDOWS_INVALID.test(segment) && !WINDOWS_RESERVED.test(segment))
 }
 
@@ -95,10 +139,10 @@ export function conflictingAssetPaths(paths: readonly string[]): Set<string> {
   return blocked
 }
 
-/** Sanitize a stem and bound it to the requested length without splitting a
- * surrogate pair or leaving trailing dots/spaces. */
-export function truncateExportStem(stem: string, maxLength: number): string {
-  const fitted = trimDotsAndSpaces(truncateStem(filename(stem), maxLength))
+/** Sanitize a stem and bound it to the requested UTF-8 byte count without
+ * splitting a code point or leaving trailing dots/spaces. */
+export function truncateExportStem(stem: string, maxBytes: number): string {
+  const fitted = trimDotsAndSpaces(truncateStem(filename(stem), maxBytes))
   return fitted || 'design'
 }
 
@@ -137,11 +181,11 @@ export function svgExportFileName(name: string, compressed = false): string {
 }
 
 /** Build a flat filename whose stem plus suffix and extension stay within the
- * host's 180-character basename limit. */
+ * host's 180-byte basename limit. */
 export function exportFileName(base: string, extension: string, suffix = ''): string {
   const ext = extension.replace(/^\./, '').toLowerCase()
   const tail = `${suffix}.${ext}`
-  const budget = Math.max(1, MAX_EXPORT_FILENAME_LENGTH - tail.length)
+  const budget = Math.max(1, MAX_EXPORT_FILENAME_LENGTH - utf8ByteLength(tail))
   const baseStem = stripExportExtension(filename(base), ext)
   const stem = trimDotsAndSpaces(truncateStem(filename(baseStem), budget)) || 'design'
   return `${stem}${tail}`
@@ -181,11 +225,11 @@ export function uniqueExportPath(relativePath: string, used: Set<string>): strin
   const dot = leaf.lastIndexOf('.')
   const extension = dot > 0 ? leaf.slice(dot) : ''
   const stem = dot > 0 ? leaf.slice(0, dot) : leaf
-  const leafBudget = Math.max(1, Math.min(MAX_EXPORT_FILENAME_LENGTH, MAX_ASSET_PATH_LENGTH - directory.length))
+  const leafBudget = Math.max(1, Math.min(MAX_EXPORT_FILENAME_LENGTH, MAX_ASSET_PATH_LENGTH - utf8ByteLength(directory)))
   const cleanStem = trimDotsAndSpaces(filename(stem)) || 'design'
   for (let counter = 2; ; counter += 1) {
     const marker = ` (${counter})`
-    const budget = Math.max(1, leafBudget - extension.length - marker.length)
+    const budget = Math.max(1, leafBudget - utf8ByteLength(extension) - utf8ByteLength(marker))
     const fitted = trimDotsAndSpaces(truncateStem(cleanStem, budget)) || 'design'
     const candidate = `${directory}${fitted}${marker}${extension}`
     const key = assetPathKey(candidate)

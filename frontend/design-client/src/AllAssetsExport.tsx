@@ -28,7 +28,7 @@ import { desktopBridge } from './desktop'
 import { reportDesktopProgress } from './desktop-progress'
 import { ColorSwatchPicker } from './ColorInput'
 import { revealSavedExport, saveMultipleExports, saveSingleExport } from './export-delivery'
-import { exportLeafName } from './export-names'
+import { exportLeafName, filename, truncateExportStem } from './export-names'
 import { DEFAULT_JPEG_MATTE, normalizeMatteHex } from './export-transcode'
 import { dispatchEditorCommand } from './editor-commands'
 import { AllAssetsThumbnail } from './AllAssetsThumbnail'
@@ -684,6 +684,6 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
 }
 
 function filenameBase(name: string): string {
-  return name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_').slice(0, 69)
-    .replace(/[\ud800-\udbff]$/, '').replace(/[. ]+$/g, '') || 'assets'
+  if (!name || /^[. ]*$/.test(name)) return 'assets'
+  return truncateExportStem(filename(name), 69)
 }

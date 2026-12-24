@@ -151,7 +151,7 @@ export async function encodeAllAssetTask(
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
   const transcodeOptions = {
     ...mergedRasterOptions,
-    colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' as const : 'srgb' as const,
+    ...(colorOutput?.space === 'display-p3' ? { colorSpace: 'display-p3' as const } : {}),
   }
   const finalBlob = customPng
     ? (await transcodePngBlob(asset.blob, 'png', task.scale, transcodeOptions)).blob

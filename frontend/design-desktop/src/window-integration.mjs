@@ -2,7 +2,12 @@ import path from 'node:path'
 import { lstat, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
-import { appendMissingExtension } from './save-filename.mjs'
+import {
+  appendMissingExtension,
+  isWindowsReservedFilename,
+  utf8ByteLength,
+  WINDOWS_INVALID_FILENAME_RE,
+} from './save-filename.mjs'
 import { writePrintPdfAtomic } from './print-pdf-write.mjs'
 
 export const MAC_TABBING_IDENTIFIER = 'futureox-design-document'
@@ -382,30 +387,50 @@ export async function runHostPrint({
           message: text.productExportExtension(path.extname(pdfPath), '.pdf'),
         }
       }
-      if (normalizedName.appended) {
-        let existing = null
-        try { existing = await lstat(pdfPath) }
+      const pdfBasename = path.basename(pdfPath)
+      if (
+        !pdfBasename ||
+        pdfBasename === '.' ||
+        pdfBasename === '..' ||
+        pdfBasename.includes('..') ||
+        utf8ByteLength(pdfBasename) > 180 ||
+        /[. ]$/.test(pdfBasename) ||
+        WINDOWS_INVALID_FILENAME_RE.test(pdfBasename) ||
+        isWindowsReservedFilename(pdfBasename)
+      ) {
+        return { status: 'error', code: 'PRINT_PDF_EXTENSION', message: text.exportSaveRejected }
+      }
+      let existing = null
+      try { existing = await lstat(pdfPath) }
+      catch (error) { if (error?.code !== 'ENOENT') throw error }
+      if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+        return { status: 'error', code: 'PRINT_PDF_EXTENSION', message: text.exportSaveRejected }
+      }
+      if (normalizedName.appended && existing) {
+        const confirmMessage = typeof messageBox === 'function'
+          ? messageBox
+          : typeof messageBox?.showMessageBox === 'function'
+            ? (target, opts) => messageBox.showMessageBox(target, opts)
+            : null
+        if (!confirmMessage) {
+          return { status: 'error', code: 'PRINT_PDF_EXTENSION', message: text.exportSaveRejected }
+        }
+        const answer = await confirmMessage(parentWindow, {
+          type: 'warning',
+          title: text.exportReplaceTitle,
+          message: text.exportReplaceMessage(pdfBasename),
+          detail: text.exportReplaceDetail('.pdf'),
+          buttons: [text.cancel, text.replace],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        })
+        if (answer.response !== 1) return { status: 'cancelled' }
+        let current = null
+        try { current = await lstat(pdfPath) }
         catch (error) { if (error?.code !== 'ENOENT') throw error }
-        if (existing) {
-          const confirmMessage = typeof messageBox === 'function'
-            ? messageBox
-            : typeof messageBox?.showMessageBox === 'function'
-              ? (target, opts) => messageBox.showMessageBox(target, opts)
-              : null
-          if (existing.isSymbolicLink() || !existing.isFile() || !confirmMessage) {
-            return { status: 'error', code: 'PRINT_PDF_EXTENSION', message: text.exportSaveRejected }
-          }
-          const answer = await confirmMessage(parentWindow, {
-            type: 'warning',
-            title: text.exportReplaceTitle,
-            message: text.exportReplaceMessage(path.basename(pdfPath)),
-            detail: text.exportReplaceDetail('.pdf'),
-            buttons: [text.cancel, text.replace],
-            defaultId: 0,
-            cancelId: 0,
-            noLink: true,
-          })
-          if (answer.response !== 1) return { status: 'cancelled' }
+        if (current && (current.isSymbolicLink() || !current.isFile())) {
+          return { status: 'error', code: 'PRINT_PDF_EXTENSION', message: text.exportSaveRejected }
         }
       }
     }

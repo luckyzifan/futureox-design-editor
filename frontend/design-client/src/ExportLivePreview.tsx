@@ -120,7 +120,7 @@ export function ExportLivePreview({
                 jpegMatteColor: matteColor,
                 webpLossless,
                 webpQuality: previewFormat === 'webp' ? effectiveWebpQuality : undefined,
-                colorSpace: colorSpace === 'display-p3' ? 'display-p3' : 'srgb',
+                ...(colorSpace === 'display-p3' ? { colorSpace: 'display-p3' as const } : {}),
               },
             )
             if (abort.signal.aborted) return

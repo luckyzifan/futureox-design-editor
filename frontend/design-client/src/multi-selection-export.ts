@@ -12,6 +12,7 @@ import {
   type SketchExportSize,
 } from './export-metadata'
 import { layerExportEncoder, layerExportNamingSetting } from './layer-export-choices'
+import { conflictingAssetPaths } from './export-names'
 import {
   needsCustomJpegTranscode,
   needsCustomPngTranscode,
@@ -36,6 +37,7 @@ type Row = {
   scale: number
   pixels: number
   isVector: boolean
+  exportName: string
 }
 
 const MAX_BATCH_PIXELS = resourceLimits().maxRasterBatchPixels
@@ -85,15 +87,20 @@ export async function buildMultiSelectionExportFiles(
       if (!Number.isFinite(scale) || scale <= 0) throw new Error('导出倍率必须为有效的正数')
       const pixels = isVector ? 0 : Math.ceil(Math.max(0, box.width) * scale) * Math.ceil(Math.max(0, box.height) * scale)
       if (!Number.isFinite(pixels) || pixels < 0) throw new Error('导出尺寸无效')
-      rows.push({ nodeId, name: node.name, setting, index, encoded, target, size, scale, pixels, isVector })
+      const affixMode = readSketchExportAffixMode(doc, node, index)
+      const naming = layerExportNamingSetting(setting, size, options.figmaMode, encoded, affixMode)
+      const exportName = formatLayerExportPath(node.name, naming, affixMode, encoded === 'svg' && rowOpts.svgCompression === 'gzip' ? 'svgz' : undefined)
+      rows.push({ nodeId, name: node.name, setting, index, encoded, target, size, scale, pixels, isVector, exportName })
     }
   }
   if (!rows.length) throw new Error('所选图层没有导出预设')
+  if (conflictingAssetPaths(rows.map(row => row.exportName)).size) {
+    throw new Error('导出设置生成了同名文件，请填写不同后缀')
+  }
   const totalPixels = rows.reduce((total, row) => total + row.pixels, 0)
   if (totalPixels > MAX_BATCH_PIXELS) throw new Error('批量导出总尺寸超过 6400 万像素，请拆分设置')
   let remaining = MAX_BATCH_PIXELS - totalPixels
   const files: MultiSelectionExportFile[] = []
-  const names = new Set<string>()
   for (const row of rows) {
     if (options.signal?.aborted) throw new Error('导出已取消')
     const node = doc.nodes[row.nodeId]
@@ -123,21 +130,14 @@ export async function buildMultiSelectionExportFiles(
     }
     const asset = await exportImage(doc, pageId, renderFormat, row.scale, colorOutput, options.signal, fitted, runOptions)
     let blob = asset.blob
-    const svgGzip = row.encoded === 'svg' && rowOpts.svgCompression === 'gzip'
     if (customPng || customJpeg || customWebp) {
       blob = (await transcodePngBlob(blob, row.encoded as 'png' | 'jpeg' | 'webp', row.scale, {
         ...rasterOpts,
-        colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
+        ...(colorOutput?.space === 'display-p3' ? { colorSpace: 'display-p3' as const } : {}),
       })).blob
     }
     if (asset.width && asset.height) remaining = Math.max(0, remaining + row.pixels - asset.width * asset.height)
-    const affixMode = readSketchExportAffixMode(doc, node, row.index)
-    const naming = layerExportNamingSetting(row.setting, row.size, options.figmaMode, row.encoded, affixMode)
-    const name = formatLayerExportPath(node.name, naming, affixMode, svgGzip ? 'svgz' : undefined)
-    const key = name.normalize('NFC').toLowerCase()
-    if (names.has(key)) throw new Error('导出设置生成了同名文件，请填写不同后缀')
-    names.add(key)
-    files.push({ name, blob })
+    files.push({ name: row.exportName, blob })
   }
   return files
 }
