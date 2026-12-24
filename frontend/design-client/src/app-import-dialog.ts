@@ -1,4 +1,4 @@
-import type { DesktopBridge, DesktopOpenDialogResult, DesktopResult, LargeDocumentStatus } from './desktop'
+import type { DesktopBridge, DesktopDelegatedOpenResult, DesktopOpenDialogFileResult, DesktopResult, LargeDocumentStatus } from './desktop'
 import type { DesktopSession } from './desktop-session'
 import { bytesForFile } from './host-picked-files'
 import { rasterMimeFromName } from './image-import'
@@ -18,10 +18,10 @@ export type AppImportDialogContext = Readonly<{
   invalidateImports(): void
   openLocalDesign(): Promise<boolean | 'pending'>
   handleDelegatedNativeOpen(
-    payload: Exclude<DesktopOpenDialogResult, { kind: 'fd' }>,
-    options?: { throwOnError?: boolean },
+    payload: DesktopDelegatedOpenResult,
+    options?: { throwOnError?: boolean; openInNewTab?: boolean },
   ): Promise<boolean>
-  importDesignFile(file: File, mode: AppImportDialogMode): Promise<boolean>
+  importDesignFile(file: File, mode: AppImportDialogMode, options?: { openInNewTab?: boolean }): Promise<boolean>
   importImageFiles(files: File[]): Promise<void>
   closeOrphanLargeResult(result: DesktopResult<LargeDocumentStatus> | undefined): void
   openHiddenFileInput(mode: AppImportDialogMode): void
@@ -65,34 +65,51 @@ export async function openAppImportDialog(
     const message = importFailureText(result.message, ctx.locale, !ctx.showHome) ?? result.message
     throw new Error(message)
   }
-  if (result.kind === 'fd') {
-    void ctx.desktop?.releaseDocument?.({ handle: result.handle, forget: true })
-      .catch(error => { recordLocalError('desktop', error) })
-    if (typeof result.documentJson !== 'string' || !result.documentJson) {
-      throw new Error(bilingual(ctx.locale, '原生文件响应缺少设计内容', 'Native file response is missing design content'))
+  const applyOne = async (item: DesktopOpenDialogFileResult, openInNewTab = false): Promise<boolean> => {
+    if (item.kind === 'fd') {
+      void ctx.desktop?.releaseDocument?.({ handle: item.handle, forget: true })
+        .catch(error => { recordLocalError('desktop', error) })
+      if (typeof item.documentJson !== 'string' || !item.documentJson) {
+        throw new Error(bilingual(ctx.locale, '原生文件响应缺少设计内容', 'Native file response is missing design content'))
+      }
+      const jsonName = /\.fd$/i.test(item.displayName)
+        ? item.displayName.replace(/\.fd$/i, '.json')
+        : `${item.displayName}.json`
+      const picked = new File([item.documentJson], jsonName, { type: 'application/json' })
+      return ctx.importDesignFile(picked, mode, openInNewTab ? { openInNewTab: true } : undefined)
     }
-    const jsonName = /\.fd$/i.test(result.displayName)
-      ? result.displayName.replace(/\.fd$/i, '.json')
-      : `${result.displayName}.json`
-    const picked = new File([result.documentJson], jsonName, { type: 'application/json' })
-    return ctx.importDesignFile(picked, mode)
-  }
-  if (result.kind === 'large') {
-    if (mode === 'open') {
-      return ctx.handleDelegatedNativeOpen(result, { throwOnError: true })
+    if (item.kind === 'large') {
+      if (mode === 'open') {
+        return ctx.handleDelegatedNativeOpen(item, { throwOnError: true, ...(openInNewTab ? { openInNewTab: true } : {}) })
+      }
+      ctx.closeOrphanLargeResult(item.large)
+      throw new Error(appendLargeUnsupportedMessage(ctx.locale))
     }
-    ctx.closeOrphanLargeResult(result.large)
-    throw new Error(appendLargeUnsupportedMessage(ctx.locale))
-  }
-  if (result.kind === 'image') {
-    if (ctx.showHome) {
-      ctx.notifyCanvasRequired()
-      return false
+    if (item.kind === 'image') {
+      if (ctx.showHome) {
+        ctx.notifyCanvasRequired()
+        return false
+      }
+      const picked = bytesToPickedFile(item.displayName, item.bytes, rasterMimeFromName(item.displayName))
+      await ctx.importImageFiles([picked])
+      return true
     }
-    const picked = bytesToPickedFile(result.displayName, result.bytes, rasterMimeFromName(result.displayName))
-    await ctx.importImageFiles([picked])
-    return true
+    const picked = bytesToPickedFile(item.displayName, item.bytes)
+    return ctx.importDesignFile(picked, mode, openInNewTab ? { openInNewTab: true } : undefined)
   }
-  const picked = bytesToPickedFile(result.displayName, result.bytes)
-  return ctx.importDesignFile(picked, mode)
+  if (result.kind === 'files') {
+    const failures: string[] = []
+    let opened = false
+    for (const item of result.files) {
+      try {
+        if (await applyOne(item, mode === 'open' && result.files.length > 1)) opened = true
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        failures.push(`${item.displayName}: ${reason}`)
+      }
+    }
+    if (failures.length) throw new Error(failures.join('; '))
+    return opened
+  }
+  return applyOne(result)
 }

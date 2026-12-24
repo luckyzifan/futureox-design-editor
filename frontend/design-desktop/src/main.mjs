@@ -51,6 +51,7 @@ import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
 import { createAppMessageDialog } from './app-message-dialog.mjs'
 import { createHostMessageBox } from './dialog-box.mjs'
 import { registerHostFilePicker } from './host-file-picker.mjs'
+import { createOpenFileDialogHandler } from './open-file-dialog.mjs'
 import { portableSourceKey } from './portable-source-key.mjs'
 import { app, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, desktopCapturer, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
 import path from 'node:path'
@@ -2155,33 +2156,18 @@ register('open', async (value) => {
   if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
   return readPortableDesign(selection.filePaths[0])
 })
-register('open-file-dialog', async (value) => {
-  if (value !== undefined) throw new Error('Unexpected arguments')
-  const selection = await fileDialog.showOpenDialog(window, {
-    title: desktopText[interfaceLocale].openDesign,
-    properties: ['openFile'],
-    filters: openFileFilters(),
-  })
-  if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
-  const selected = selection.filePaths[0]
-  if (typeof selected !== 'string' || selected.length > 32 * 1024 || selected.includes('\0') || !path.isAbsolute(selected)) {
-    throw Object.assign(new Error('Invalid native document path'), { code: 'INVALID_PATH' })
-  }
-  const extension = path.extname(selected).toLowerCase()
-  if (extension === '.fd') {
-    const opened = await readPortableDesign(selected)
-    return { ...opened, kind: 'fd' }
-  }
-  const opened = await readNativeImport(selected, { allowAncestorSymlinks: true })
-  if (opened?.status === 'ok' && (opened.kind === 'import' || opened.kind === 'large')) {
-    noteRecent(opened.resolvedPath ?? selected)
-  }
-  if (opened && typeof opened === 'object' && 'resolvedPath' in opened) {
-    const { resolvedPath: _resolvedPath, ...publicResult } = opened
-    return publicResult
-  }
-  return opened
-})
+register('open-file-dialog', createOpenFileDialogHandler({
+  fileDialog,
+  getWindow: () => window,
+  desktopText,
+  getLocale: () => interfaceLocale,
+  cancelled,
+  readPortableDesign,
+  readNativeImport,
+  noteRecent,
+  openFileFilters,
+  releaseGrant,
+}))
 // Host-owned picker for renderer import surfaces (Sketch Insert > Image… #3412,
 // Text inspector Import TTF/OTF #3430). The Linux app-owned file dialog replaces
 // Chromium's hidden file input; every platform gets localized title/button and

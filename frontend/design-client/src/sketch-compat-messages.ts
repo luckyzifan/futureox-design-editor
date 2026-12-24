@@ -128,11 +128,17 @@ export function exportRefusalChoiceCopy(
     ? bilingual(locale, '原生 .fig 导出已被拒绝', 'Native .fig export was refused')
     : bilingual(locale, 'Sketch 导出已被拒绝', 'Sketch export was refused')
   const notes = {
-    discard: bilingual(
-      locale,
-      '保存兼容副本前，请核对下一步列出的所有差异。可编辑源文档保持不变。',
-      'Review all changes before saving the compatibility copy. Your editable document stays unchanged.',
-    ),
+    discard: kind === 'fig'
+      ? bilingual(
+        locale,
+        '保存兼容副本前，请核对下一步列出的所有差异。可编辑源文档保持不变。',
+        'Review all changes before saving the compatibility copy. Your editable document stays unchanged.',
+      )
+      : bilingual(
+        locale,
+        '兼容副本会丢弃 Sketch 无法保留的专有属性（例如组件集裁剪、3D、路径文字、矢量笔刷、连接线、动态图案、图案平铺设置或超色域颜色），并继续导出可编辑 .sketch；保存前请核对全部兼容性说明。可编辑源文档保持不变。',
+        'The compatibility copy discards Sketch-proprietary attributes that Sketch cannot keep (for example component-set clipping, 3D, path text, vector brushes, connectors, dynamic patterns, tile settings or out-of-gamut colors) and continues exporting an editable .sketch. Review all compatibility notes before saving. Your editable source stays unchanged.',
+      ),
     'rasterize-png': bilingual(
       locale,
       'Sketch 无法保留这些可编辑特性。可以栅格化当前页面并导出 PNG 以保留外观，或取消并保留 .fd 原生文件。源文档保持不变。',

@@ -362,7 +362,6 @@ const MATERIALIZED_OVERRIDE_FIELDS: &[&str] = &[
     "layout",
     "sizing",
 ];
-
 fn materialized_path(prefix: &str, template: &crate::scene::Node) -> String {
     let key = template.component_key.as_deref().unwrap_or(&template.id);
     if prefix.is_empty() {
@@ -371,7 +370,6 @@ fn materialized_path(prefix: &str, template: &crate::scene::Node) -> String {
         format!("{prefix}/{key}")
     }
 }
-
 fn derive_materialized_children(
     doc: &Document,
     children: &[String],
@@ -6311,6 +6309,9 @@ fn encode_sketch(
     mut notices: Option<&mut BTreeSet<String>>,
     options: SketchExportOptions,
 ) -> Result<Vec<u8>> {
+    let prepared =
+        super::sketch_export_compat::prepare_export_document(doc, &options, notices.as_deref_mut());
+    let doc = prepared.as_ref();
     if crate::spatial::has_spatial(doc) {
         return Err(Error::SketchRefusal(SketchExportRefusal::Spatial3dEffects));
     }

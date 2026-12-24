@@ -668,11 +668,13 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   if (!dropped.length) return
   const supported = dropped.filter(isSupportedHomeDropFile)
   if (!supported.length) {
-   setError(locale === 'en' ? 'Unsupported file format. Drop .fd, .fig, or .sketch files.' : '不支持的文件格式，请拖入 .fd、.fig 或 .sketch 设计文件。')
+   setError(locale === 'en' ? 'Unsupported file format. Drop .fd, .fig, .sketch, .svg, .pdf, or .json files.' : '不支持的文件格式，请拖入 .fd、.fig、.sketch、.svg、.pdf 或 .json 设计文件。')
    return
   }
   if (onDropFiles) {
-   void run(async () => (await onDropFiles(supported)) ?? 'pending')
+   // Pass every dropped file so App can open all supported designs and report
+   // skipped mixed files through the active editor, even after Home unmounts.
+   void run(async () => (await onDropFiles(dropped)) ?? 'pending')
   }
  }
  function renderEntry(entry:HomeEntry,virtualIndex?:number){

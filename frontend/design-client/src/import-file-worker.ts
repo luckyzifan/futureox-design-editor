@@ -1,6 +1,6 @@
 import { assertImportInputBytes } from './import-input-policy'
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
-import { assertDocumentBytes, documentCapacity } from './document-capacity'
+import { assertDocumentBytes, documentCapacity, exportDocumentBytes } from './document-capacity'
 import { FIG_WARNING_LIMITS, FIG_WARNINGS_TRUNCATED } from './import-warnings'
 import type { ImportedDesign } from './import-svg'
 import { validateDocument, type DesignDocument } from './model'
@@ -140,7 +140,7 @@ export function importSketchWithLibraries(
 }
 
 function exportByteLimit() {
-  return Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
+  return Math.max(64 * 1024 * 1024, exportDocumentBytes())
 }
 
 function exportBytes(message: Record<string, unknown>, maxBytes: number, label: string) {
@@ -174,11 +174,12 @@ export function exportSketchInWorker(document: DesignDocument, signal?: AbortSig
 /** Compatibility export that also returns the per-layer lossy notices the
  * encoder recorded (`Sketch: fill-diamond->radial`), so the desktop export
  * worker reports the same specific loss the MCP path re-derives on re-import. */
-export function exportSketchReportInWorker(document: DesignDocument, signal?: AbortSignal, options?: { meshRasterSize?: number }):
+export function exportSketchReportInWorker(document: DesignDocument, signal?: AbortSignal, options?: { meshRasterSize?: number; discardProprietary?: boolean }):
   Promise<{ bytes: Uint8Array; notices: string[] }> {
   const maxBytes = exportByteLimit()
   const meshRasterSize = options?.meshRasterSize
-  return runFileWorker({ format: 'sketch-export-report', document, ...(meshRasterSize === undefined ? {} : { meshRasterSize }) }, [], 'Sketch 导出', (message) => {
+  const discardProprietary = options?.discardProprietary
+  return runFileWorker({ format: 'sketch-export-report', document, ...(meshRasterSize === undefined ? {} : { meshRasterSize }), ...(discardProprietary ? { discardProprietary: true } : {}) }, [], 'Sketch 导出', (message) => {
     const bytes = exportBytes(message, maxBytes, 'Sketch')
     const notices = message.notices
     if (!Array.isArray(notices) || notices.length > 64 ||

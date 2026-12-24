@@ -1023,6 +1023,33 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         setRefusalChoice(null)
         setStatus(tx(`已将当前页面栅格化并导出为 ${saved.displayName}；可编辑源文档保持不变。`,
           `Rasterized the current page to ${saved.displayName}; the editable source document is unchanged.`))
+      } else if (prompt.fallback === 'discard') {
+        const hasMesh = sketchExportMeshPresent(prompt.document)
+        let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
+        let report = await workers.exportSketchReportInWorker(prompt.document, controller.signal, { meshRasterSize, discardProprietary: true })
+        if (!current()) return
+        setRefusalChoice(null)
+        if (report.notices.length || hasMesh) {
+          const choice = await sketchReview.approve(report.notices, controller.signal, { hasMesh })
+          if (!current()) return
+          if (!choice.approved) { setStatus(tx('已取消导出', 'Export cancelled')); return }
+          if (hasMesh && choice.meshRasterSize !== meshRasterSize) {
+            meshRasterSize = choice.meshRasterSize
+            report = await workers.exportSketchReportInWorker(prompt.document, controller.signal, { meshRasterSize, discardProprietary: true })
+            if (!current()) return
+          }
+        }
+        const { bytes, notices } = report
+        const saved = await saveSingleExport(filename(prompt.label) + '.sketch',
+          new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }),
+          { title: tx('导出选区为 Sketch', 'Export selection as Sketch') })
+        if (controller.signal.aborted || request.current !== controller) return
+        if (saved.status === 'cancelled') { setStatus(tx('已取消导出', 'Export cancelled')); return }
+        if (saved.status !== 'ok') throw new Error(saved.message)
+        setRevealToken(saved.revealToken ?? null)
+        setStatus(tx(`已导出 Sketch 兼容副本 ${saved.displayName}（丢弃专有属性）。可编辑源文档保持不变。`,
+          `Exported Sketch compatibility copy ${saved.displayName} (proprietary attributes discarded). The editable source document is unchanged.`) +
+          (notices.length ? ' ' + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''))
       } else {
         const hasMesh = sketchExportMeshPresent(prompt.document)
         let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE

@@ -3083,6 +3083,7 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
     assert.ok(typeof fdResult.handle === 'string' && fdResult.handle.length > 0)
     assert.ok(!('path' in fdResult))
     assert.equal(dialogCalls.at(-1).title, '打开 Futureox Design 文件')
+    assert.deepEqual(dialogCalls.at(-1).properties, ['openFile', 'multiSelections'])
     assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('fd')))
     assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('heic') && filter.extensions.includes('heif')))
     assert.ok(!dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('*')))
@@ -3100,6 +3101,27 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
     const rejected = await state.invoke('open-file-dialog')
     assert.equal(rejected.status, 'error')
     assert.equal(rejected.code, 'UNSUPPORTED_FORMAT')
+
+    let batchPaths = [fdPath, svgPath]
+    state.electron.dialog.showOpenDialog = async (...args) => {
+      dialogCalls.push(args.at(-1))
+      return { canceled: false, filePaths: batchPaths }
+    }
+    const batch = await state.invoke('open-file-dialog')
+    assert.equal(batch.status, 'ok')
+    assert.equal(batch.kind, 'files')
+    assert.deepEqual(batch.files.map(file => [file.kind, file.displayName]), [
+      ['fd', 'branding.fd'],
+      ['import', 'icon.svg'],
+    ])
+    assert.ok(batch.files.every(file => !('path' in file) && !('resolvedPath' in file)))
+    assert.deepEqual(dialogCalls.at(-1).properties, ['openFile', 'multiSelections'])
+    // A failing item fails closed and releases earlier handles instead of returning a partial batch.
+    batchPaths = [fdPath, txtPath]
+    const partial = await state.invoke('open-file-dialog')
+    assert.equal(partial.status, 'error')
+    assert.equal(partial.code, 'UNSUPPORTED_FORMAT')
+    assert.equal(partial.kind, undefined)
   } finally {
     await rm(outside, { recursive: true, force: true })
     await state.dispose()

@@ -100,7 +100,7 @@ test('#4823 Sketch refusals localize every class, never leak UUIDs, and expose s
   const raw = `Sketch cannot preserve editable vector brush on layer \`${named.id}\` [sketch-refusal:vector-brush]`
   expect(sketchExportBlockedLayers(raw, doc, 'zh-CN')).toEqual(['主卡片'])
   expect(sketchExportFailureText(raw, 'zh-CN', id => doc.nodes[id]?.name)).toContain('主卡片')
-  expect(sketchExportFallbackKind(raw)).toBe('rasterize-png')
+  expect(sketchExportFallbackKind(raw)).toBe('discard')
   expect(sketchExportFallbackKind('Sketch rounded oval export requires an explicit vector conversion')).toBe('bake')
   // Unknown English kernel refusals collapse to a generic localized message.
   const unknown = sketchExportFailureNotice('Error: unsupported lossless conversion: Sketch internal failure 11111111-2222-3333-4444-555555555555', 'zh-CN')

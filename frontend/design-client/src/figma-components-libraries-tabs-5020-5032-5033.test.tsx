@@ -817,9 +817,11 @@ describe('Issue #5033: Workspace tabs, DraftInput recovery, window title & .fig 
     expect(setWindowTitle).toHaveBeenLastCalledWith('')
   })
 
-  test('5033.4: Dropping a .fig file onto canvas in Figma mode opens in a new workspace tab without prompting save-confirm', async () => {
+  test('5033.4: Dropped and multi-selected design files open in new workspace tabs without prompting save-confirm', async () => {
     const appSource = readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8')
-    expect(appSource).toContain("openInNewTab: uiMode === 'figma' && /\\.(fig|jam|deck)$/i.test(file.name)")
+    const pickedSource = readFileSync(path.resolve(process.cwd(), 'src/picked-file-import.ts'), 'utf8')
+    expect(pickedSource).toContain("const openInNewTab = mode === 'open' && files.length > 1")
+    expect(appSource).toContain('async function openDroppedDesign(file: File, openInNewTab = true)')
     expect(appSource).toContain('options?.openInNewTab')
     expect(appSource).toContain('createNewDocument(document, request, showImportedCanvas)')
 

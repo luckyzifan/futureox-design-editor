@@ -394,6 +394,28 @@ pub fn check_document_bytes(bytes: usize) -> Result<(), String> {
         Ok(())
     }
 }
+/// Serialized export input already lives in the renderer and is rehydrated
+/// into one model with no draft/history copy. Exports use three quarters of
+/// the same trusted host memory budget instead of the editing allowance, so a
+/// document admitted from a large archive (such as a 239 MB `.sketch`) can be
+/// exported without a fixed 64 MiB cliff while still remaining bounded.
+pub fn export_document_byte_limit() -> usize {
+    let base = document_byte_limit();
+    let export = (memory_budget_bytes().saturating_mul(3) / 4) as usize;
+    base.max(export)
+}
+pub fn check_export_document_bytes(bytes: usize) -> Result<(), String> {
+    let limit = export_document_byte_limit();
+    if bytes > limit {
+        Err(format!(
+            "{}: {bytes} serialized bytes exceed this session's {limit}-byte export allowance ({}-byte working-memory budget; 3/4 heuristic reserve)",
+            crate::error_codes::DOCUMENT_RESOURCE_LIMIT,
+            memory_budget_bytes()
+        ))
+    } else {
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -508,6 +530,15 @@ mod tests {
         let error = check_document_bytes(limit + 1).unwrap_err();
         assert!(error.contains("DOCUMENT_RESOURCE_LIMIT"));
         assert!(error.contains(&limit.to_string()));
+        let export = export_document_byte_limit();
+        assert!(export > limit);
+        assert_eq!(
+            export,
+            (memory_budget_bytes().saturating_mul(3) / 4) as usize
+        );
+        assert!(check_export_document_bytes(export).is_ok());
+        assert!(check_export_document_bytes(export + 1).is_err());
+        assert!(check_document_bytes(export).is_err());
     }
     /// Native Windows children use the desktop host's sampled budget. A
     /// malformed or out-of-range value must keep the fail-safe floor.

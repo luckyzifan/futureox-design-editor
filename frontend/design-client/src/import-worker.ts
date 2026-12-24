@@ -15,7 +15,7 @@ import { nodeFromKernel } from './document-patch'
 import { prepareSketchLayers } from './sketch-import-ids'
 type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; prepareRuntime?: DocumentPreparationRuntime } & ({ bytes: ArrayBuffer } | { file: File })
   | { document: DesignDocument; format: 'sketch-export' }
-  | { document: DesignDocument; format: 'sketch-export-report'; meshRasterSize?: number }
+  | { document: DesignDocument; format: 'sketch-export-report'; meshRasterSize?: number; discardProprietary?: boolean }
   | { document: DesignDocument; format: 'sketch-export-baked'; meshRasterSize?: number }
   | { document: DesignDocument; format: 'sketch-export-image-appearance'; resolveFontConflicts?: boolean; meshRasterSize?: number }
   | { document: DesignDocument; format: 'fig-export'; pageId?: string; cancellation?: SharedArrayBuffer }
@@ -113,7 +113,10 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       }
       const source = serializeDocumentJson(event.data.document)
       const meshRasterSize = event.data.meshRasterSize
-      const options = JSON.stringify(meshRasterSize === undefined ? {} : { meshRasterSize })
+      const options = JSON.stringify({
+        ...(meshRasterSize === undefined ? {} : { meshRasterSize }),
+        ...(event.data.discardProprietary ? { discardProprietary: true } : {}),
+      })
       const [archive, notices] = typeof kernel.export_sketch_report_options_json === 'function'
         ? kernel.export_sketch_report_options_json(source, options)
         : kernel.export_sketch_report_json(source)

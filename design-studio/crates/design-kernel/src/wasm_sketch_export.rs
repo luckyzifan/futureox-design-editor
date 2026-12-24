@@ -7,7 +7,7 @@ use wasm_bindgen::prelude::*;
 
 /// Compatibility export uses the same document admission and codec on both hosts.
 fn validated_document_json(json: &str) -> Result<scene::Document, JsValue> {
-    capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
+    capacity::check_export_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
     let document: scene::Document =
         serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     document.validate().map_err(|e| JsValue::from_str(&e))?;
