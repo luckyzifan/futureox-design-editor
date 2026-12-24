@@ -733,7 +733,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'flatten-to-bitmap') return canFlattenSelectionToBitmap(editor) ? undefined :
     phrase(locale, '请选择当前页面同一容器内的可见未锁定图层', 'Select unlocked visible layers in the same container')
   if (command === 'resize-to-original-size') return canResizeBitmapToOriginalSize(editor) ? undefined :
-    phrase(locale, '请选择包含图片的未锁定图层', 'Select an unlocked layer with an image fill')
+    phrase(locale, '请选择包含图片或无布局组件的未锁定图层', 'Select an unlocked image layer or a component instance without layout')
   if (command === 'edit-bitmap') return canEditBitmapSelection(editor) ? undefined :
     phrase(locale, '请选择单个可编辑的位图图层', 'Select one editable bitmap layer')
   if (command === 'set-prototype-start') return canSetPrototypeStart(editor) ? undefined :
@@ -925,7 +925,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     const topIds = editor.topSelection()
     const target = topIds.length === 1 ? doc.nodes[topIds[0]] : undefined
     if (!target || !canFitFrameContents(doc, target, (context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch'))
-      return phrase(locale, '请选择单个文字图层或包含内容的画框、分区', 'Select one text layer or a frame or section with content')
+      return phrase(locale, '请选择单个文字图层、带布局的组件实例或包含内容的画框、分区', 'Select one text layer, a component instance with layout, or a frame or section with content')
     return undefined
   }
   if (command === 'section-selection') {

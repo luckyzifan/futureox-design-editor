@@ -27,6 +27,7 @@ import { renameVariantAxisBindingPaths } from './variant-binding-paths'
 import { validVariantAxisName, validVariantValue } from './variant-names'
 import { VariantVariableBinding } from './VariantVariableBinding'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { readSketchSmartLayoutDirection, smartLayoutDirections } from './SketchSmartLayoutEditor'
 import { effectivePrototypeInteractions } from './prototype'
 import { isSketchHotspot } from './sketch-hotspot'
 import { sketchFrameTargets } from './sketch-prototype-actions'
@@ -1516,6 +1517,49 @@ export function ComponentPanel({
                 onChange={(next) => editor.swapInstance(target.id, next)}
               />
             </div>
+          )}
+          {sketch && source && (readSketchSmartLayoutDirection(d, source) !== 'none' ||
+            readSketchNodeBinding(d, source, 'sketchSmartLayout') !== undefined ||
+            readSketchNodeBinding(d, source, 'sketchInferredGroupLayout') !== undefined) && (
+            <button type="button" data-testid="sketch-size-instance-to-fit-content"
+              disabled={instanceLocked}
+              onClick={() => editor.change('调整实例以适应内容', draft => {
+                const instanceNode = draft.nodes[target.id]
+                if (!instanceNode?.instance) return
+                const master = draft.nodes[instanceNode.instance.componentId]
+                if (!master) return
+                const direction = readSketchSmartLayoutDirection(draft, master)
+                const spec = smartLayoutDirections.find(entry => entry.id === direction)
+                const raw = readSketchNodeBinding(draft, master, 'sketchSmartLayout')
+                let axis = spec?.axis
+                let anchor = spec?.anchor ?? 0
+                if (raw) {
+                  try {
+                    const parsed = JSON.parse(raw) as { axis?: unknown; anchor?: unknown }
+                    if (parsed.axis === 0 || parsed.axis === 1) axis = parsed.axis
+                    if (parsed.anchor === 0 || parsed.anchor === 1 || parsed.anchor === 2) anchor = parsed.anchor
+                  } catch { axis = spec?.axis; anchor = spec?.anchor ?? 0 }
+                }
+                const deltaWidth = instanceNode.width - master.width
+                const deltaHeight = instanceNode.height - master.height
+                instanceNode.width = master.width
+                instanceNode.height = master.height
+                if (axis === 0) {
+                  if (anchor === 1) instanceNode.transform[4] += deltaWidth / 2
+                  else if (anchor === 2) instanceNode.transform[4] += deltaWidth
+                } else if (axis === 1) {
+                  if (anchor === 1) instanceNode.transform[5] += deltaHeight / 2
+                  else if (anchor === 2) instanceNode.transform[5] += deltaHeight
+                }
+                const root = instanceNode.instance.overrides.$root
+                if (root) {
+                  delete root.width
+                  delete root.height
+                  if (!Object.keys(root).length) delete instanceNode.instance.overrides.$root
+                }
+              })}>
+              {en ? 'Size instance to fit content' : '调整实例以适应内容'}
+            </button>
           )}
           {set && (sketch ? variantAxisOrder(d,set,source.component!.variants)
             : Object.keys(source.component!.variants)).map(axis => {

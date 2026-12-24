@@ -24,6 +24,12 @@ const glyphs = {
   star: <polygon points="12 2.5 14.9 8.6 21.6 9.5 16.7 14.2 17.9 20.8 12 17.6 6.1 20.8 7.3 14.2 2.4 9.5 9.1 8.6" />,
   focus: <><circle cx="12" cy="12" r="3" fill="currentColor" /><path d="M12 1v4m0 14v4M1 12h4m14 0h4M4 9a9 9 0 0 1 5-5m6 0a9 9 0 0 1 5 5m0 6a9 9 0 0 1-5 5m-6 0a9 9 0 0 1-5-5"/></>,
   textZh: <path d="M11 2l2 4M2 6h20M7 6q3 10 14 15M17 6Q15 15 3 21" />,
+  'smart-ltr': <><path d="M3 8h12m0 0-3-3m3 3-3 3" /><path d="M21 16H9m0 0 3-3m-3 3 3 3" /></>,
+  'smart-rtl': <><path d="M21 8H9m0 0 3-3m-3 3 3 3" /><path d="M3 16h12m0 0-3-3m3 3-3 3" /></>,
+  'smart-h-center': <><path d="M12 3v18M4 8h5m6 0h5M7 16h3m4 0h3" /><circle cx="12" cy="8" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="16" r="1.5" fill="currentColor" stroke="none"/></>,
+  'smart-ttb': <><path d="M8 3v12m0 0-3-3m3 3 3-3" /><path d="M16 21V9m0 0-3 3m3-3 3 3" /></>,
+  'smart-btt': <><path d="M8 21V9m0 0-3 3m3-3 3 3" /><path d="M16 3v12m0 0-3-3m3 3 3-3" /></>,
+  'smart-v-center': <><path d="M3 12h18M8 4v5m0 6v5M16 7v3m0 4v3" /><circle cx="8" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="16" cy="12" r="1.5" fill="currentColor" stroke="none"/></>,
 }
 export function sketchLayerGlyph(node: DesignNode) {
   if (node.component || node.instance || node.componentSet) return 'component'

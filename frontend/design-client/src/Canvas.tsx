@@ -121,8 +121,7 @@ import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pending
 import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
 import { clearLiveTextGeometry, setLiveTextGeometry } from './live-text-geometry'
-import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, selectionParentBounds, selectionChromeLocalBounds, vectorPointSnaps, type LiveGeometryPatch, type ResizeDimensionMatch } from './canvas-view'
-import { figmaConstraintGuideSegments } from './figma-constraint-guides'
+import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, selectionChromeLocalBounds, vectorPointSnaps, type LiveGeometryPatch, type ResizeDimensionMatch } from './canvas-view'
 import { fitBounds, fitSelectedBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
 import { PenPriority, TouchContacts, capturePointerIds, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
@@ -171,6 +170,9 @@ import { reconcilePaintRowBindings, reconcileStopPreviewPatch } from './paint-ro
 import { clampMeshCoordinate, localToMeshPoint } from './mesh-gradient'
 import { beginArcDrag, cornerRadiusAfterDrag, dragEllipseArc, ellipseArcClosed, ellipseArcInnerRadius, ellipseHandleHit, shapeParameterCaption, starInnerRadiusAfterDrag } from './shape-control-handles'
 import { CanvasCreationGhostSvg } from './CanvasCreationGhostSvg'
+import { applySketchNestedFrameFill, applySketchPreviewFrameTint } from './sketch-frame-defaults'
+import { ConstraintGuidesOverlay } from './constraint-guides-overlay'
+import { SketchCreationAssist, isSketchCreationHoverTool } from './sketch-creation-assist'
 import { createDragSlot, previewVectorVertexDrag, vectorEdgeBendParameter, vectorEdgeBendPatch } from './vector-edit-gestures'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
@@ -3502,6 +3504,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const baseName = locale === 'en' ? 'Frame' : '画框'
       result.node.name = nextUniqueSketchFrameName(editor.state.doc, editor.state.page, baseName)
       if (result.click) result.node.clip = false
+      if (!result.click) applySketchPreviewFrameTint(editor.state.doc, editor.state.page, result.node, result.bounds)
     }
     if (d.creationTool === 'hotspot') {
       const box = result.click && d.hotspotBounds ? d.hotspotBounds : result.bounds
@@ -4680,7 +4683,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // that draw a pointer-position overlay need a React coordinate update.
     // Rotation used to republish the whole canvas on every sample so the degree
     // label could move. The follow layer writes that label directly.
-    if (!gestureFollow.current && (penRef.current || resume.draft || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || drag.current?.kind === 'rotate' || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
+    if (!gestureFollow.current && (penRef.current || resume.draft || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || drag.current?.kind === 'rotate' || (uiMode === 'sketch' && !drag.current && isSketchCreationHoverTool(editor.state.tool)) || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
       setCursor(previous => previous?.x === p.x && previous.y === p.y ? previous : p)
     if (editor.state.tool === 'pen' || penRef.current || resume.draft) rememberPenKeys(e.shiftKey, e.altKey)
     const d = drag.current
@@ -5541,6 +5544,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             page.children.splice(page.children.indexOf(n.id),1)
             document.nodes[parent].children.push(n.id)
             document.nodes[n.id].transform=multiply(inverse(worldMatrix(document,parent)),n.transform)
+            if (uiMode === 'sketch' && n.kind === 'frame' && !n.graphic && document.nodes[parent]?.kind === 'frame') applySketchNestedFrameFill(document, n.id, parent)
             const parentLayout = document.nodes[parent].layout
             if (n.kind === 'slice' && parentLayout && parentLayout.mode !== 'none') {
               document.nodes[n.id].sizing = { ...defaultSizing(), ...document.nodes[n.id].sizing, absolute: true }
@@ -6779,6 +6783,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             Keep it above tiles and responsive while that result refines. */}
         <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
           <ArrangementPreview editor={editor} entries={entries} zoom={zoom} enabled={uiMode === 'sketch' && !hidePanChrome && !ownedDrag} />
+          <SketchCreationAssist uiMode={uiMode} doc={state.doc} page={state.page} tool={state.tool} drag={drag.current} shapePreview={shapePreview} cursor={cursor} space={space.current} textEdit={!!textEdit} lastFrame={sketchSizes.current.frame} hidePanChrome={hidePanChrome} selectionColor={selectionColor} zoom={zoom} />
           {componentDrop && componentDrag?.point && <g data-testid="component-drop-preview" pointerEvents="none" transform={`translate(${componentDrag.point.x} ${componentDrag.point.y})`}>
             <rect width={componentDrop.width} height={componentDrop.height} fill={`color-mix(in srgb, ${COMPONENT_PURPLE} 10%, transparent)`}
               stroke={COMPONENT_PURPLE} strokeWidth={1 / zoom} strokeDasharray={`${4 / zoom} ${3 / zoom}`} vectorEffect="non-scaling-stroke" />
@@ -6801,28 +6806,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                   fill={selectionColor} fillOpacity={0.12} stroke={selectionColor} strokeWidth={2}
                   vectorEffect="non-scaling-stroke" pointerEvents="none"/> : null
               })}
-              {uiMode === 'figma' && showSelectionChrome && chromeSelected.length === 1 && (() => {
-                const entry = chromeSelected[0]
-                const parents = chromeParents
-                const parentId = parents.get(entry.id)
-                const parent = parentId ? chromeDocument.nodes[parentId] : undefined
-                if (!parent || parent.kind !== 'frame') return null
-                const parentEntry = chromeScene.entry(parent.id)
-                if (!parentEntry) return null
-                const segments = figmaConstraintGuideSegments(
-                  { width: parent.width, height: parent.height, matrix: parentEntry.matrix },
-                  selectionParentBounds(chromeDocument, entry.id),
-                  chromeDocument.nodes[entry.id]?.constraints,
-                )
-                if (!segments.length) return null
-                return <g data-testid="figma-constraint-guides" pointerEvents="none" fill="none">
-                  {segments.map(seg => (
-                    <line key={seg.key} data-testid="figma-constraint-guide" data-constraint-edge={seg.key} data-constraint-mode={seg.axis}
-                      x1={seg.x1} y1={seg.y1} x2={seg.x2} y2={seg.y2}
-                      stroke="#0d99ff" strokeDasharray="3 3" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-                  ))}
-                </g>
-              })()}
+              <ConstraintGuidesOverlay uiMode={uiMode} visible={showSelectionChrome} selected={chromeSelected} parents={chromeParents} document={chromeDocument} selectionColor={selectionColor} />
               {uiMode === 'sketch' && showSelectionChrome && (() => {
                 const parents = chromeParents
                 const ids = new Set(chromeSelected.map(entry => entry.id))

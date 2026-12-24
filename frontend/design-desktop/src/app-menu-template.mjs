@@ -148,6 +148,7 @@ export function buildApplicationMenuTemplate({
         ] : []),
         { label: 'Export Figma (.fig)', click: () => sendCommand('export-fig') },
         { label: 'Export Sketch (.sketch)', click: () => sendCommand('export-sketch') },
+        { label: 'Export Comments to CSV…', click: () => sendCommand('export-comments-csv') },
         { type: 'separator' },
         { label: 'Page Setup…', click: () => sendCommand('page-setup') },
         { label: 'Print…', ...nativeMenuShortcut('print-document', sketchMenu ? undefined : 'CmdOrCtrl+P', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('print-document') },

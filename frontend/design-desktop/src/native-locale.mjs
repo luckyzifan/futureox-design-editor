@@ -63,7 +63,7 @@ export async function writeInterfaceLocale(filename, locale) {
 }
 
 const menuLabels = {
-  'Edits are saved automatically': '编辑会自动保存', 'Export design copy (.fd)…': '导出设计副本 (.fd)…', 'Export…': '导出图像 / 资产…', 'Export Frames to PDF…': '将画框导出为 PDF…', 'Export PNG @2x': '导出 PNG @2x', 'Page Setup…': '打印设置…', 'Print…': '打印…', 'Save': '保存', 'Duplicate document': '复制文档', 'Revert to Saved': '恢复到上次保存', 'Place Image…': '置入图片…', 'Export Figma (.fig)': '导出 Figma（原生 .fig）', 'Export Sketch (.sketch)': '导出 Sketch（兼容格式）', 'Image…': '图片…',
+  'Edits are saved automatically': '编辑会自动保存', 'Export design copy (.fd)…': '导出设计副本 (.fd)…', 'Export…': '导出图像 / 资产…', 'Export Frames to PDF…': '将画框导出为 PDF…', 'Export PNG @2x': '导出 PNG @2x', 'Page Setup…': '打印设置…', 'Print…': '打印…', 'Save': '保存', 'Duplicate document': '复制文档', 'Revert to Saved': '恢复到上次保存', 'Place Image…': '置入图片…', 'Export Figma (.fig)': '导出 Figma（原生 .fig）', 'Export Sketch (.sketch)': '导出 Sketch（兼容格式）', 'Export Comments to CSV…': '导出评论为 CSV…', 'Image…': '图片…',
   'File': '文件', 'New': '新建', 'New Page': '新建页面', 'Open…': '打开…',
   'Reopen Closed Tab': '重新打开已关闭的标签页',
   'Appearance': '外观', 'System Default': '系统默认', 'Light': '浅色', 'Dark': '深色',

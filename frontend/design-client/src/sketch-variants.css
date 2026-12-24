@@ -92,6 +92,13 @@
 .sketch-frame-template-list button:hover { background: var(--sketch-hover, #f0f0f2); }
 .sketch-frame-template-list button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sketch-frame-template-list button small { flex-shrink: 0; color: var(--sketch-secondary, #797981); }
+.sketch-frame-template-list button .sketch-template-preview {
+  flex: 0 0 38px; width: 38px; height: 26px; display: flex; align-items: center; justify-content: center;
+  overflow: hidden; border-radius: 3px; border: 1px solid var(--sketch-border, #d9d9de);
+  background: #fff; padding: 1px;
+}
+.sketch-frame-template-list button .sketch-template-preview img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.sketch-frame-template-list button .sketch-template-name { flex: 1; min-width: 0; }
 
 .modal-backdrop .remote-modal.sketch-library-preview {
   accent-color: #595bff;

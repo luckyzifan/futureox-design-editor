@@ -584,12 +584,20 @@ export function layoutHandleForPair(doc:DesignDocument,id:string,pair:readonly [
   Object.defineProperty(handle,'pair',{value:[pair[0],pair[1]] as const,enumerable:false})
   return handle
 }
-export function adjustLayoutHandle(layout:AutoLayout,h:LayoutHandle,delta:number,{alt,shift,ctrl,gapMin}:{alt:boolean;shift:boolean;ctrl:boolean;gapMin:number}):AutoLayout{
+export type LayoutPaddingMode = 'individual' | 'paired' | 'unpaired'
+export function adjustLayoutHandle(layout:AutoLayout,h:LayoutHandle,delta:number,{alt,shift,ctrl,gapMin,paddingMode}:{alt:boolean;shift:boolean;ctrl:boolean;gapMin:number;paddingMode?:LayoutPaddingMode}):AutoLayout{
   let value=h.value+delta*h.sign
   if(!ctrl)value=Math.round(value/(shift&&!alt?10:1))*(shift&&!alt?10:1)
   value=h.padding===undefined?Math.min(LAYOUT_GAP_LIMIT,Math.max(gapMin,value)):Math.min(LAYOUT_GAP_LIMIT,Math.max(0,value))
   const next={...layout,padding:[...layout.padding] as AutoLayout['padding']}
-  if(h.padding!==undefined){next.padding[h.padding]=value;if(alt)next.padding[(h.padding+2)%4]=value;if(alt&&shift)next.padding=[value,value,value,value]}
-  else if(h.property)next[h.property]=value
+  if(h.padding!==undefined){
+    next.padding[h.padding]=value
+    if(paddingMode==='paired')next.padding=[value,value,value,value]
+    else if(paddingMode==='unpaired')next.padding[(h.padding+2)%4]=value
+    else if(paddingMode===undefined){
+      if(alt)next.padding[(h.padding+2)%4]=value
+      if(alt&&shift)next.padding=[value,value,value,value]
+    }
+  }else if(h.property)next[h.property]=value
   return next
 }

@@ -15,6 +15,8 @@ import { prepareDocumentForEditing } from './kernel/picking'
 import { node, paint, type DesignDocument, type Point } from './model'
 import { fitImportedImageToFrame } from './sketch-import-fit'
 import { sketchLayerPreference } from './sketch-layer-preference'
+import { interfacePreference } from './interface-preference'
+import { markSketchSvgGraphic } from './sketch-graphic'
 
 type DropItem =
   | { kind: 'image'; name: string; uri: string; width: number; height: number }
@@ -194,6 +196,7 @@ export async function appendDroppedFiles(
       } else {
         const aligned = alignSvgColorSpace(item.document, doc)
         const groups = appendDocument(doc, aligned, page, { x: cursorX, y: cursorY })
+        if (interfacePreference.getSnapshot().uiMode === 'sketch') markSketchSvgGraphic(doc, groups)
         let atX = cursorX
         for (const id of groups) {
           const group = doc.nodes[id]

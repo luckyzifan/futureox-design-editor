@@ -9,6 +9,8 @@ import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
 import { SketchIcon, sketchLayerGlyph } from './SketchIcon'
+import { readSketchSmartLayoutDirection } from './SketchSmartLayoutEditor'
+import type { SketchSmartLayoutDirection } from './SketchSmartLayoutEditor'
 import { isImageLayer, layerExpanded, LayerRowsCache, loweredLayerName, relatedLayerRows, visibleLayerBranch, type SketchLayerFilter } from './layer-tree'
 import { maskCropBySibling } from './mask-crop'
 import { CanvasContextMenu } from './CanvasContextMenu'
@@ -234,6 +236,22 @@ function booleanOperationTitle(operation: DesignNode['booleanOperation'], locale
   } as const
   const [zh, en] = labels[operation]
   return [zh, en][{ 'zh-CN': 0, en: 1 }[locale]]
+}
+
+const SMART_LAYOUT_GLYPHS: Record<Exclude<SketchSmartLayoutDirection, 'none'>, 'smart-ltr' | 'smart-h-center' | 'smart-rtl' | 'smart-ttb' | 'smart-v-center' | 'smart-btt'> = {
+  ltr: 'smart-ltr', 'h-center': 'smart-h-center', rtl: 'smart-rtl',
+  ttb: 'smart-ttb', 'v-center': 'smart-v-center', btt: 'smart-btt',
+}
+function sketchSmartLayoutGlyph(
+  doc: import('./model').DesignDocument,
+  node: import('./model').DesignNode,
+): 'smart-ltr' | 'smart-h-center' | 'smart-rtl' | 'smart-ttb' | 'smart-v-center' | 'smart-btt' | undefined {
+  let direction = readSketchSmartLayoutDirection(doc, node)
+  if (direction === 'none' && node.instance) {
+    const source = doc.nodes[node.instance.componentId]
+    if (source) direction = readSketchSmartLayoutDirection(doc, source)
+  }
+  return direction === 'none' ? undefined : SMART_LAYOUT_GLYPHS[direction]
 }
 
 const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, glyph, iconKind, iconSize = 13, iconColor, iconFill, sketchGlyph, sketchAspect, title }: {
@@ -1765,7 +1783,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               sketchSet = uiMode === 'sketch' && (n.componentSet || dormantVariantSet(s.doc,n)),
               startFrame = uiMode === 'sketch' && isSketchStartFrame(s.doc, id),
               figmaComponent = uiMode === 'figma' && !!(n.component || n.instance || n.componentSet),
-              { glyph, Icon, kind: iconKind } = layerGlyphForNode(n, uiMode, sketchSet),
+              baseGlyph = layerGlyphForNode(n, uiMode, sketchSet),
+              smartGlyph = uiMode === 'sketch' ? sketchSmartLayoutGlyph(s.doc, n) : undefined,
+              glyph = baseGlyph.glyph, Icon = baseGlyph.Icon, iconKind = smartGlyph ?? baseGlyph.kind,
               crop = maskCrops?.get(id),
               // Figma rows stay compact inside the 240px panel so the name keeps
               // readable width at deep levels alongside the crop cue and actions.
@@ -1994,7 +2014,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 </button>
                 <LayerHoverAttribute editor={editor} id={id} checkHighlight={checkHighlight} />
                 {uiMode === 'sketch' ? <DrawLayerThumbnail layer={n} glyph={glyph} iconKind={iconKind}
-                  sketchGlyph={sketchLayerGlyph(n) ?? undefined} sketchAspect={n.height > 0 ? n.width / n.height : 1}
+                  sketchGlyph={smartGlyph ?? sketchLayerGlyph(n) ?? undefined} sketchAspect={n.height > 0 ? n.width / n.height : 1}
                   title={booleanOperationTitle(n.booleanOperation, locale)}
                   iconSize={13}
                   iconColor={n.component || n.instance || n.componentSet || sketchSet ? 'var(--figma-component-purple, #9747ff)' : undefined}

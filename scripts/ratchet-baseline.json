@@ -21,7 +21,7 @@
     "design-studio/crates/design-kernel/src/scene.rs": 4218,
     "design-studio/crates/design-kernel/src/wasm.rs": 3806,
     "frontend/design-client/src/App.tsx": 4274,
-    "frontend/design-client/src/Canvas.tsx": 7192,
+    "frontend/design-client/src/Canvas.tsx": 7176,
     "frontend/design-client/src/engine.ts": 5245,
     "frontend/design-client/src/import-fig.ts": 3158,
     "frontend/design-client/src/kernel/ProgressiveSurface.tsx": 4788,
@@ -32,7 +32,7 @@
     "frontend/design-desktop/src/main.mjs": 3304
   },
   "counts": {
-    "client-inline-locale-branch": 1005,
+    "client-inline-locale-branch": 1004,
     "host-inline-locale-branch": 14,
     "client-raw-kernel-binding-import": 68,
     "client-notify-without-status": 267,
