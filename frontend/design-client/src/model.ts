@@ -29,6 +29,7 @@ import { isLocalVideoData } from './local-video-fill'
 import { defaultMeshGradient, validMeshGradient, type MeshGradient } from './mesh-gradient'
 import { localizedRuntimeError } from './runtime-error-i18n'
 import { TEXT_LIST_NUMBER_STYLES, validListAffix, validListBullet, validListStart, type TextListNumberStyle } from './list-options'
+import { validTextLinkUrl } from './safe-url'
 export { defaultMeshGradient, validMeshGradient, type MeshGradient, type MeshPoint } from './mesh-gradient'
 export const MAX_GRADIENT_STOPS = resourceLimits().maxGradientStops
 export type Point = { x: number; y: number }
@@ -1929,7 +1930,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (run.variations !== undefined && (d.schemaVersion < 38 || !validRangeAxes(run.variations))) ||
           (run.features !== undefined && (!Array.isArray(run.features) || run.features.length > 16 || run.features.some(f => !validOpenTypeFeature(f)))) ||
           (run.color != null && !color.test(run.color)) ||
-          (run.link != null && (typeof run.link !== 'string' || !wellFormed(run.link) || run.link.length > 4096 || /[\u0000-\u001f\u007f]/.test(run.link) || !/^(?:https?:\/\/|mailto:)/.test(run.link))) ||
+          (run.link != null && (typeof run.link !== 'string' || !wellFormed(run.link) || !validTextLinkUrl(run.link))) ||
           (run.letterSpacing !== undefined && !finite(run.letterSpacing, -1000, 1000)) ||
           (run.lineHeight !== undefined && !finite(run.lineHeight, 0.1, 10)) ||
           (run.fontId !== undefined &&

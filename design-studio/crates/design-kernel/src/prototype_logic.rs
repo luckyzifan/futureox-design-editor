@@ -198,6 +198,14 @@ pub fn validate_actions(
                 if expr_t != variable.kind && !(variable.kind == "color" && expr_t == "string") {
                     return Err("Prototype assignment expression type mismatch".into());
                 }
+                if variable.kind == "color"
+                    && expr_t == "string"
+                    && let Expr::Literal { value } = e
+                    && let Some(color) = value.as_str()
+                    && crate::color::pixel(doc.color_management, color, 1.).is_err()
+                {
+                    return Err("Prototype value type mismatch".into());
+                }
             }
         }
     }

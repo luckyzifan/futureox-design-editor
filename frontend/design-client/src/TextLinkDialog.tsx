@@ -3,6 +3,7 @@ import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown } from './modal-keyboard'
 import { styleTextRange } from './text'
+import { normalizeSafePrototypeUrl } from './safe-url'
 
 type TextLinkRequest = {
   editor: Editor
@@ -17,8 +18,8 @@ const copy = {
     title: '创建链接',
     label: '链接 URL',
     placeholder: 'https://example.com',
-    hint: '留空并确定可移除现有链接。仅支持 http:// 或 https:// 链接。',
-    invalid: '仅支持 http:// 或 https:// 链接',
+    hint: '留空并确定可移除现有链接。仅支持 http://、https:// 或 mailto: 链接。',
+    invalid: '仅支持 http://、https:// 或 mailto: 链接',
     remove: '移除链接',
     cancel: '取消',
     confirm: '确定',
@@ -28,8 +29,8 @@ const copy = {
     title: 'Create Link',
     label: 'Link URL',
     placeholder: 'https://example.com',
-    hint: 'Leave empty and confirm to remove an existing link. Only http:// and https:// URLs are supported.',
-    invalid: 'Only http:// and https:// links are supported',
+    hint: 'Leave empty and confirm to remove an existing link. Only http://, https://, and mailto: URLs are supported.',
+    invalid: 'Only http://, https://, and mailto: links are supported',
     remove: 'Remove link',
     cancel: 'Cancel',
     confirm: 'Confirm',
@@ -38,17 +39,10 @@ const copy = {
 } as const
 
 export function validateTextLinkUrl(raw: string): { ok: true; url: string | undefined } | { ok: false } {
-  const trimmed = raw.trim()
-  if (!trimmed) return { ok: true, url: undefined }
-  if (trimmed.length > 2048 || /[\u0000-\u001f\u007f-\u009f]/.test(trimmed)) return { ok: false }
-  if (!/^https?:\/\//i.test(trimmed)) return { ok: false }
-  try {
-    const parsed = new URL(trimmed)
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return { ok: false }
-    return { ok: true, url: trimmed }
-  } catch {
-    return { ok: false }
-  }
+  if (!raw.trim()) return { ok: true, url: undefined }
+  const url = normalizeSafePrototypeUrl(raw)
+  if (!url) return { ok: false }
+  return { ok: true, url }
 }
 
 export function applyTextLinkToNodes(editor: Editor, textIds: readonly string[], rawUrl: string): boolean {

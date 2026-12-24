@@ -1389,7 +1389,7 @@ export function PrototypePlayer({
       const cancelTop = animatePrototypeScroll(element, {
         left: scrollX ? targetLeft : 0,
         top: scrollY || overflow === undefined ? targetTop : 0,
-      }, state.transitionMs, state.transitionEasing)
+      }, state.transitionMs, state.transitionEasing, undefined, state.transitionSpringParams)
       cancels.push(cancelTop)
     }
     if (!cancels.length) return

@@ -68,7 +68,7 @@ export function validEasing(easing: unknown): easing is Easing {
 }
 
 export function sampleEasingValue(easing: Easing | undefined, progress: number, durationMs: number): number {
-  if (progress <= 0) return 0
+  if (!Number.isFinite(progress) || progress <= 0) return 0
   if (progress >= 1) return 1
   if (!easing || easing.kind === 'linear') return progress
   if (easing.kind === 'hold') return 0
@@ -113,42 +113,51 @@ export function sampleEasingValue(easing: Easing | undefined, progress: number, 
     return curve(easing.y1, easing.y2, (lo + hi) * 0.5)
   }
   if (easing.kind !== 'spring') return progress
-  const t = (progress * durationMs) / 1000
-  const omega = Math.sqrt(easing.stiffness / easing.mass)
-  const zeta = easing.damping / (2 * Math.sqrt(easing.stiffness * easing.mass))
-  const v = easing.velocity ?? 0
-  let displacement: number
-  if (Math.abs(zeta - 1) < 1e-7) {
-    displacement = (-1 + (v - omega) * t) * Math.exp(-omega * t)
-  } else if (zeta < 1) {
-    const wd = omega * Math.sqrt(1 - zeta * zeta)
-    displacement = Math.exp(-omega * zeta * t) * (-Math.cos(wd * t) + ((v - zeta * omega) / wd) * Math.sin(wd * t))
-  } else {
-    const q = Math.sqrt(zeta * zeta - 1)
-    const r1 = -omega / (zeta + q)
-    const r2 = -omega * (zeta + q)
-    const a = (v + r2) / (r1 - r2)
-    displacement = a * Math.exp(r1 * t) + (-1 - a) * Math.exp(r2 * t)
+  const mass = Number.isFinite(easing.mass) ? Math.max(0.0001, easing.mass) : 0.0001
+  const stiffness = Number.isFinite(easing.stiffness) ? Math.max(0.01, easing.stiffness) : 0.01
+  const damping = Number.isFinite(easing.damping) ? Math.max(0, easing.damping) : 0
+  const v = Number.isFinite(easing.velocity) ? easing.velocity : 0
+  const seconds = durationMs / 1000
+  if (!(Number.isFinite(seconds) && seconds > 0)) return 1
+  const omega = Math.sqrt(stiffness / mass)
+  const zeta = damping / (2 * Math.sqrt(stiffness * mass))
+  const curve = (t: number) => {
+    let displacement: number
+    if (Math.abs(zeta - 1) < 1e-7) {
+      displacement = (-1 + (v - omega) * t) * Math.exp(-omega * t)
+    } else if (zeta < 1) {
+      const wd = omega * Math.sqrt(1 - zeta * zeta)
+      displacement = Math.exp(-omega * zeta * t) * (-Math.cos(wd * t) + ((v - zeta * omega) / wd) * Math.sin(wd * t))
+    } else {
+      const q = Math.sqrt(zeta * zeta - 1)
+      const r1 = -omega / (zeta + q)
+      const r2 = -omega * (zeta + q)
+      const a = (v + r2) / (r1 - r2)
+      displacement = a * Math.exp(r1 * t) + (-1 - a) * Math.exp(r2 * t)
+    }
+    return 1 + displacement
   }
-  return 1 + displacement
+  const end = curve(seconds)
+  return curve(progress * seconds) + progress * (1 - end)
 }
 
 export function samplePathTrim(track: PathTrimTrack | undefined, timeMs: number): [number, number] {
+  const time = Number.isNaN(timeMs) ? 0 : timeMs
   const sampleAxis = (keys: readonly TrimKeyframe[] | undefined, fallback: number): number => {
     if (!keys?.length) return fallback
-    if (timeMs <= keys[0].timeMs) return keys[0].value
+    if (time <= keys[0].timeMs) return keys[0].value
     const last = keys[keys.length - 1]
-    if (timeMs >= last.timeMs) return last.value
+    if (time >= last.timeMs) return last.value
     let lo = 1
     let hi = keys.length - 1
     while (lo < hi) {
       const mid = (lo + hi) >>> 1
-      if (keys[mid].timeMs >= timeMs) hi = mid
+      if (keys[mid].timeMs >= time) hi = mid
       else lo = mid + 1
     }
     const a = keys[lo - 1], b = keys[lo]
     const span = b.timeMs - a.timeMs
-    const t = span > 0 ? sampleEasingValue(a.easing, (timeMs - a.timeMs) / span, span) : 1
+    const t = span > 0 ? sampleEasingValue(a.easing, (time - a.timeMs) / span, span) : 1
     return Math.max(0, Math.min(1, a.value + (b.value - a.value) * t))
   }
   return [sampleAxis(track?.start, 0), sampleAxis(track?.end, 1)]
