@@ -873,7 +873,9 @@ impl Writer<'_> {
             } else {
                 0.
             };
-            if style.hanging_list && matches!(style.list.as_str(), "bullet" | "ordered" | "checklist") {
+            if style.hanging_list
+                && matches!(style.list.as_str(), "bullet" | "ordered" | "checklist")
+            {
                 if emit_matrix && let Some(transform) = transform_attr(&node.transform) {
                     let _ = write!(out, " transform=\"{transform}\"");
                 }

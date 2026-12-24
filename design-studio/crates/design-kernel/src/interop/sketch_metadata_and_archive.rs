@@ -1119,9 +1119,9 @@ pub(super) fn import_sketch_parts(
         ) else {
             continue;
         };
-        if let Some(attributes) = style_object.pointer(
-            "/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes",
-        ) {
+        if let Some(attributes) = style_object
+            .pointer("/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes")
+        {
             shared_text_fonts.insert(id, attributes);
             if let Some(remote) = remote_id.filter(|id| !id.is_empty()) {
                 shared_text_fonts.insert(remote, attributes);
@@ -2192,7 +2192,11 @@ pub(super) fn import_sketch_parts(
     if doc.nodes.values().any(|n| n.graphic) {
         version = version.max(23);
     }
-    if doc.nodes.values().any(|n| n.sketch_layer_style_overridden || n.sketch_text_style_overridden) {
+    if doc
+        .nodes
+        .values()
+        .any(|n| n.sketch_layer_style_overridden || n.sketch_text_style_overridden)
+    {
         version = version.max(26);
     }
     if doc
@@ -2267,7 +2271,12 @@ pub(super) fn import_sketch_parts(
         doc.schema_version = doc.schema_version.max(3);
     }
     if library {
-        foreign_sets::remember_library_sources(&mut doc, page_index, document, &importer.identities)?;
+        foreign_sets::remember_library_sources(
+            &mut doc,
+            page_index,
+            document,
+            &importer.identities,
+        )?;
     }
     doc.share_repeated_rasters();
     Ok(doc)

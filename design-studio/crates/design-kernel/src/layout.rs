@@ -11,12 +11,12 @@ use std::collections::BTreeMap;
 pub(crate) mod axis;
 mod graphic_resize;
 mod grid_solver;
-mod text_constraints;
 mod relative;
+mod text_constraints;
 use axis::*;
-use relative::fit_relative_line;
 use graphic_resize::resize_graphic_member;
 use grid_solver::*;
+use relative::fit_relative_line;
 use text_constraints::{scale_text_for_constraint, scaled_source_text_box, text_constraint_scale};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -913,12 +913,7 @@ fn relative_size_with_mode(
     // The ratio covers the whole layout box, while the stored size is the
     // content dimension the inspector and renderer use.
     let size = (available * ratio - local_border).clamp(min, max);
-    Some((
-        axis,
-        size,
-        coeff * size + b.abs() * other + outset,
-        coeff,
-    ))
+    Some((axis, size, coeff * size + b.abs() * other + outset, coeff))
 }
 fn relative_size(
     n: &Node,

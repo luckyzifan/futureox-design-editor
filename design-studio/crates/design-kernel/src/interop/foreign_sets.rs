@@ -70,10 +70,7 @@ pub(super) fn remember_library_sources(
             }
         }
     }
-    if let Some(entries) = document
-        .get("foreignVariantSets")
-        .and_then(Value::as_array)
-    {
+    if let Some(entries) = document.get("foreignVariantSets").and_then(Value::as_array) {
         for entry in entries {
             if let Some(layer) = entry
                 .get("originalVariantSet")

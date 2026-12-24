@@ -8,7 +8,6 @@ import { emptySystem, isMotionVariable, MOTION_VARIABLE_SCHEMA, variableValue, t
 import { uid, type DesignDocument, type DesignNode } from './model'
 import { isPrototypeEasing, type PrototypeAction } from './prototype'
 import { utf8ByteLength } from './shared/encoding'
-import { variableModeLimit } from './variable-limits'
 import { VARIANT_BINDING_PREFIX, variantBindingAxis } from './variant-binding-paths'
 
 export type Variable = DesignSystem['variables'][string]

@@ -540,7 +540,11 @@ fn list_options_apply_start_number_prefix_suffix_number_style_and_custom_bullet(
 #[test]
 fn ordered_start_offset_and_explicit_restart_numbers_follow_paragraph_metadata() {
     let fonts = fonts();
-    let mut n = node("One\nTwo\nThree\nFour", serde_json::json!({"list":"ordered"}), 400.);
+    let mut n = node(
+        "One\nTwo\nThree\nFour",
+        serde_json::json!({"list":"ordered"}),
+        400.,
+    );
     n.text_runs = vec![
         TextRun {
             start: 0,
@@ -565,7 +569,11 @@ fn ordered_start_offset_and_explicit_restart_numbers_follow_paragraph_metadata()
     ]
     .into();
     let layout = fonts.node_layout(&n, None).unwrap();
-    let markers: Vec<_> = layout.list_markers.iter().map(|m| m.text.as_str()).collect();
+    let markers: Vec<_> = layout
+        .list_markers
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect();
     assert_eq!(markers, ["5.", "6.", "1.", "2."]);
 }
 
@@ -584,6 +592,10 @@ fn checklist_draws_checked_and_unchecked_markers() {
     }]
     .into();
     let layout = fonts.node_layout(&n, None).unwrap();
-    let markers: Vec<_> = layout.list_markers.iter().map(|m| m.text.as_str()).collect();
+    let markers: Vec<_> = layout
+        .list_markers
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect();
     assert_eq!(markers, ["\u{2610}", "\u{2611}"]);
 }

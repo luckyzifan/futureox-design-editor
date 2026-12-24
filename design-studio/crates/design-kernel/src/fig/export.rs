@@ -2293,7 +2293,6 @@ impl<'a> FigExporter<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn style_shell(
         &mut self,
         gid: (u32, u32),
@@ -2814,7 +2813,11 @@ impl<'a> FigExporter<'a> {
                     !stroke.start_marker.is_none()
                         || matches!(
                             stroke.end_marker,
-                            crate::stroke::Marker::Bar | crate::stroke::Marker::Square | crate::stroke::Marker::ReversedTriangle | crate::stroke::Marker::OpenCircle | crate::stroke::Marker::OpenSquare
+                            crate::stroke::Marker::Bar
+                                | crate::stroke::Marker::Square
+                                | crate::stroke::Marker::ReversedTriangle
+                                | crate::stroke::Marker::OpenCircle
+                                | crate::stroke::Marker::OpenSquare
                         )
                 }));
         let cut_styles = crate::individual_stroke::node_corner_styles(n);
@@ -3141,7 +3144,11 @@ impl<'a> FigExporter<'a> {
                     && (!first.start_marker.is_none()
                         || matches!(
                             first.end_marker,
-                            crate::stroke::Marker::Bar | crate::stroke::Marker::Square | crate::stroke::Marker::ReversedTriangle | crate::stroke::Marker::OpenCircle | crate::stroke::Marker::OpenSquare
+                            crate::stroke::Marker::Bar
+                                | crate::stroke::Marker::Square
+                                | crate::stroke::Marker::ReversedTriangle
+                                | crate::stroke::Marker::OpenCircle
+                                | crate::stroke::Marker::OpenSquare
                         ))
                 {
                     endpoint_styles = endpoint_cap_styles(net, first, !self.legacy_sketch_lines)?;
@@ -6568,35 +6575,8 @@ pub(super) fn is_fig_source_repeat(doc: &Document, node: &Node) -> bool {
             || has_fig_node_binding(doc, node, "figTransformModifiers"))
 }
 
-fn encode_repeat_modifier(rep: &crate::repeat::Repeat) -> Value {
-    if rep.rotation.abs() > 1e-6 {
-        json!({
-            "type": "REPEAT",
-            "repeatType": "RADIAL",
-            "visible": true,
-            "count": rep.count.max(2) as u64,
-            "order": if rep.rotation < 0.0 { "REVERSE" } else { "FORWARD" },
-        })
-    } else {
-        let axis = if rep.translation.y.abs() > 1e-6 && rep.translation.x.abs() <= 1e-6 {
-            "Y"
-        } else if rep.translation.x.abs() > 1e-6 && rep.translation.y.abs() > 1e-6 {
-            "X_AND_Y"
-        } else {
-            "X"
-        };
-        json!({
-            "type": "REPEAT",
-            "repeatType": "LINEAR",
-            "visible": true,
-            "count": rep.count.max(2) as u64,
-            "offset": { "x": rep.translation.x, "y": rep.translation.y },
-            "axis": axis,
-            "unitType": "PIXELS",
-            "order": "FORWARD",
-        })
-    }
-}
+mod repeat_modifier;
+use repeat_modifier::encode_repeat_modifier;
 
 /// Encode an explicit compatibility `.fig` copy. Returns the archive, preset
 /// formats, fidelity notes and discarded-feature notes, in that order.

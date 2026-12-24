@@ -6,7 +6,10 @@ use crate::scene::{Document, LayoutGrid, Node};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-pub(super) fn encode_layout_grids(doc: &Document, grids: &[LayoutGrid]) -> Result<Vec<Value>, Error> {
+pub(super) fn encode_layout_grids(
+    doc: &Document,
+    grids: &[LayoutGrid],
+) -> Result<Vec<Value>, Error> {
     grids
         .iter()
         .map(|g| {
@@ -32,10 +35,7 @@ pub(super) fn encode_layout_grids(doc: &Document, grids: &[LayoutGrid]) -> Resul
         .collect()
 }
 
-pub(super) fn encode_text_lines(
-    n: &Node,
-    style: &crate::font::TextStyle,
-) -> Option<Vec<Value>> {
+pub(super) fn encode_text_lines(n: &Node, style: &crate::font::TextStyle) -> Option<Vec<Value>> {
     let explicit_dir = matches!(style.direction.as_str(), "rtl" | "ltr");
     let layer_list = matches!(style.list.as_str(), "bullet" | "ordered" | "checklist");
     let has_run_list = n.text_runs.iter().any(|run| {
@@ -101,7 +101,11 @@ pub(super) fn encode_text_lines(
             line.insert("isFirstLineOfList".into(), json!(first));
             let offset = para_override
                 .and_then(|p| p.list_start_offset)
-                .or_else(|| (kind == "ordered" && first).then_some(style.list_start_offset).flatten())
+                .or_else(|| {
+                    (kind == "ordered" && first)
+                        .then_some(style.list_start_offset)
+                        .flatten()
+                })
                 .unwrap_or(0);
             line.insert("listStartOffset".into(), json!(offset));
             if kind == "checklist" {
@@ -161,7 +165,11 @@ pub(super) fn derive_overlay_frame_fields(
     if let Some(close) = pos.close_on_outside_click {
         fields.insert(
             "overlayBackgroundInteraction".into(),
-            json!(if close { "CLOSE_ON_CLICK_OUTSIDE" } else { "NONE" }),
+            json!(if close {
+                "CLOSE_ON_CLICK_OUTSIDE"
+            } else {
+                "NONE"
+            }),
         );
     }
     if !pos.background {
@@ -207,7 +215,8 @@ pub(super) fn collect_overlay_frame_settings(
         if !matches!(action.kind.as_str(), "overlay" | "swap-overlay") {
             continue;
         }
-        let (Some(target), Some(pos)) = (action.target.as_deref(), action.overlay_position.as_ref())
+        let (Some(target), Some(pos)) =
+            (action.target.as_deref(), action.overlay_position.as_ref())
         else {
             continue;
         };

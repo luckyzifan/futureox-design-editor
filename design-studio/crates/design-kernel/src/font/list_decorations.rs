@@ -42,8 +42,10 @@ pub(super) fn list_marker(
     if kind == "checklist" {
         *ordinals = [0; 5];
         *list_started = false;
-        let checked = attributes.and_then(|p| p.checklist_checked)
-            .or(style.checklist_checked).unwrap_or(false);
+        let checked = attributes
+            .and_then(|p| p.checklist_checked)
+            .or(style.checklist_checked)
+            .unwrap_or(false);
         return Some(LIST_CHECKLIST[usize::from(checked)].to_string());
     }
     if kind == "bullet" {
@@ -59,13 +61,22 @@ pub(super) fn list_marker(
             style.list_prefix, core, style.list_suffix
         ));
     }
-    if attributes.and_then(|p| p.is_first_line_of_list).unwrap_or(false) {
+    if attributes
+        .and_then(|p| p.is_first_line_of_list)
+        .unwrap_or(false)
+    {
         ordinals[level] = 0;
     }
     if let Some(start) = attributes.and_then(|p| p.list_start_offset) {
         ordinals[level] = start.saturating_sub(1) as usize;
     } else if ordinals[level] == 0 {
-        let start = style.list_start_offset.or_else(|| if *list_started { None } else { style.list_start });
+        let start = style.list_start_offset.or_else(|| {
+            if *list_started {
+                None
+            } else {
+                style.list_start
+            }
+        });
         ordinals[level] = start.unwrap_or(1).saturating_sub(1) as usize;
     }
     *list_started = true;

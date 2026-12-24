@@ -2112,7 +2112,11 @@ pub(super) fn apply_native_text_lists(
     if !matches!(kind, "bullet" | "ordered") {
         return;
     }
-    let marker = if kind == "ordered" { "{decimal}." } else { "{disc}" };
+    let marker = if kind == "ordered" {
+        "{decimal}."
+    } else {
+        "{disc}"
+    };
     let depth = usize::from(level.unwrap_or(0).min(4)) + 1;
     let lists: Vec<Value> = (0..depth)
         .map(|_| json!({"_class": "textList", "markerFormat": marker, "listOptions": 0}))
@@ -2126,7 +2130,10 @@ pub(super) fn native_paragraph_style(
 ) -> Map<String, Value> {
     let mut para = Map::new();
     para.insert("_class".into(), json!("paragraphStyle"));
-    para.insert("alignment".into(), json!(super::sketch_export::paragraph_alignment(&style.align)));
+    para.insert(
+        "alignment".into(),
+        json!(super::sketch_export::paragraph_alignment(&style.align)),
+    );
     if !style.line_height_auto {
         if !style.has_fixed_line_height() && style.line_box_baseline.is_empty() {
             para.insert("lineHeightMultiple".into(), json!(style.line_height));

@@ -984,7 +984,11 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("resolvedDataType", "VariableResolvedDataType", false),
             ],
         ),
-        ("VariableMapValue", 2, vec![("key", "string", false), ("value", "VariableData", false)]),
+        (
+            "VariableMapValue",
+            2,
+            vec![("key", "string", false), ("value", "VariableData", false)],
+        ),
         ("VariableMap", 2, vec![("values", "VariableMapValue", true)]),
         (
             "VariableSetMode",
@@ -2525,26 +2529,18 @@ fn encode_export_message(
 fn visit_node_changes<'a>(nodes: &'a [Value], f: &mut impl FnMut(&'a Value)) {
     for n in nodes {
         f(n);
-        if let Some(rows) = n
-            .get("textData")
-            .and_then(|td| td.get("styleOverrideTable"))
-            .and_then(Value::as_array)
-        {
-            visit_node_changes(rows, f);
-        }
-        if let Some(overrides) = n
-            .get("symbolData")
-            .and_then(|sd| sd.get("symbolOverrides"))
-            .and_then(Value::as_array)
-        {
-            visit_node_changes(overrides, f);
-        }
-        if let Some(table) = n
-            .get("vectorData")
-            .and_then(|vd| vd.get("styleOverrideTable"))
-            .and_then(Value::as_array)
-        {
-            visit_node_changes(table, f);
+        for (field, table) in [
+            ("textData", "styleOverrideTable"),
+            ("symbolData", "symbolOverrides"),
+            ("vectorData", "styleOverrideTable"),
+        ] {
+            if let Some(rows) = n
+                .get(field)
+                .and_then(|v| v.get(table))
+                .and_then(Value::as_array)
+            {
+                visit_node_changes(rows, f);
+            }
         }
     }
 }

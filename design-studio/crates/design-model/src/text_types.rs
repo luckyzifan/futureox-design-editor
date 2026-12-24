@@ -174,7 +174,8 @@ fn valid_list_bullet(value: &str) -> bool {
 }
 
 fn valid_list(list: &str, level: Option<u8>, allow_none: bool) -> bool {
-    let known = matches!(list, "" | "bullet" | "ordered" | "checklist") || (allow_none && list == "none");
+    let known =
+        matches!(list, "" | "bullet" | "ordered" | "checklist") || (allow_none && list == "none");
     known
         && match (list, level) {
             ("", None) | ("none", None) => true,

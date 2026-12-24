@@ -661,10 +661,7 @@ pub(super) fn apply_line_lists(
                     Some(offset) if offset == 0 => None,
                     Some(offset) if (1..=100_000).contains(&offset) => Some(offset as u32),
                     _ => {
-                        push_note(
-                            notes,
-                            &format!("listStartOffset={value} was ignored"),
-                        );
+                        push_note(notes, &format!("listStartOffset={value} was ignored"));
                         None
                     }
                 },
@@ -701,9 +698,7 @@ pub(super) fn apply_line_lists(
                 }
                 let first = listed[0].1;
                 match *kind {
-                    "ordered" => {
-                        item.list_start_offset.is_none() && !item.is_first_line_of_list
-                    }
+                    "ordered" => item.list_start_offset.is_none() && !item.is_first_line_of_list,
                     "checklist" => item.checklist_checked == first.checklist_checked,
                     _ => true,
                 }
@@ -815,7 +810,9 @@ pub(super) fn apply_line_lists(
         } else if number != 0 && number != 1 {
             push_note(
                 notes,
-                &format!("textListData.lineNumber={number} is not applied; ordered items start at 1"),
+                &format!(
+                    "textListData.lineNumber={number} is not applied; ordered items start at 1"
+                ),
             );
         }
     }

@@ -396,7 +396,8 @@ fn relative_percentages_use_remaining_line_space_after_fixed_and_gaps() {
                 "sizing": {"width": "relative", "widthRatio": 0.5}
             }
         }
-    })).unwrap();
+    }))
+    .unwrap();
     layout::resolve(&mut doc, &Fonts::new()).unwrap();
     assert_box(&doc, "fixed", [0., 0., 50., 50.]);
     assert_box(&doc, "half", [50., 0., 25., 50.]);

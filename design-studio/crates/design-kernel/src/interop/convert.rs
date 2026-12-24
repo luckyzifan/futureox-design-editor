@@ -60,7 +60,8 @@ pub enum Error {
     SketchRefusal(sketch_export_compat::SketchExportRefusal),
     Fig2Sketch(String),
     Pdf(String),
-    InvalidDocument(String), AmbiguousLibraryResource(String),
+    InvalidDocument(String),
+    AmbiguousLibraryResource(String),
 }
 
 impl std::fmt::Display for Error {
@@ -78,7 +79,10 @@ impl std::fmt::Display for Error {
             }
             Error::Fig2Sketch(m) => write!(f, "fig2sketch failed: {m}"),
             Error::Pdf(m) => write!(f, "pdf import failed: {m}"),
-            Error::InvalidDocument(m) => write!(f, "invalid imported document: {m}"), Error::AmbiguousLibraryResource(m) => write!(f, "ambiguous Sketch library resource: {m}"),
+            Error::InvalidDocument(m) => write!(f, "invalid imported document: {m}"),
+            Error::AmbiguousLibraryResource(m) => {
+                write!(f, "ambiguous Sketch library resource: {m}")
+            }
             Error::Unsupported(m) => write!(f, "unsupported lossless conversion: {m}"),
             Error::SketchRefusal(refusal) => {
                 write!(f, "unsupported lossless conversion: {refusal}")
@@ -4339,12 +4343,12 @@ mod sketch_canvas_grids;
 mod sketch_corner_source;
 #[path = "sketch_export.rs"]
 mod sketch_export;
-#[path = "sketch_foreign_styles.rs"]
-mod sketch_foreign_styles;
 #[path = "sketch_export_bake.rs"]
 mod sketch_export_bake;
 #[path = "sketch_export_compat.rs"]
 mod sketch_export_compat;
+#[path = "sketch_foreign_styles.rs"]
+mod sketch_foreign_styles;
 #[allow(unused_imports)]
 use sketch_export::*;
 #[cfg(not(target_arch = "wasm32"))]
@@ -4415,13 +4419,7 @@ pub fn import_fig_report(bytes: &[u8]) -> Result<FigImportReport> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn import_fig_report_files(
-    bytes: &[u8],
-    files: BTreeMap<String, Vec<u8>>,
-) -> Result<FigImportReport> {
-    finish_fig_report(bytes, crate::fig::import_fig_native_files(files))
-}
-
+pub(crate) use fig_import_report::import_fig_report_files;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "fig_import_report.rs"]
 mod fig_import_report;

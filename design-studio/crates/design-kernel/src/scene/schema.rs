@@ -65,7 +65,9 @@ impl Document {
     }
     pub fn requires_schema43(&self) -> bool {
         self.nodes.values().any(|node| {
-            node.text_runs.iter().any(|run| run.baseline_offset.is_some())
+            node.text_runs
+                .iter()
+                .any(|run| run.baseline_offset.is_some())
                 || node.instance.as_ref().is_some_and(|instance| {
                     instance.overrides.values().any(|fields| {
                         fields

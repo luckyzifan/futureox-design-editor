@@ -543,7 +543,9 @@ fn fig_list_lines_keep_markers_indent_and_checked_state() {
     assert_eq!(ordered_node.text_style.as_ref().unwrap().list, "ordered");
     assert_eq!(bullet_node.text_style.as_ref().unwrap().list, "bullet");
     assert_eq!(check_node.text_style.as_ref().unwrap().list, "checklist");
-    assert!(ordered.schema_version >= 33 && bullet.schema_version >= 33 && check.schema_version >= 33);
+    assert!(
+        ordered.schema_version >= 33 && bullet.schema_version >= 33 && check.schema_version >= 33
+    );
     let plain_layout = measure_list(plain_node, &fonts);
     let ordered_layout = measure_list(ordered_node, &fonts);
     let bullet_layout = measure_list(bullet_node, &fonts);
@@ -596,7 +598,11 @@ fn fig_list_lines_keep_markers_indent_and_checked_state() {
         futureox_design_kernel::binfmt::decode(&futureox_design_kernel::binfmt::encode(&check))
             .unwrap();
     assert_eq!(
-        reopened_check.nodes["fig-1-3"].text_style.as_ref().unwrap().list,
+        reopened_check.nodes["fig-1-3"]
+            .text_style
+            .as_ref()
+            .unwrap()
+            .list,
         "checklist"
     );
     let mut editor = futureox_design_kernel::editing::DocumentEditor::new(ordered.clone()).unwrap();
@@ -698,7 +704,14 @@ fn fig_text_list_data_and_mixed_levels_follow_the_line_records() {
         node.text_runs[1].paragraph.as_ref().unwrap().list_level,
         Some(1)
     );
-    assert_eq!(node.text_runs[1].paragraph.as_ref().unwrap().list_start_offset, Some(3));
+    assert_eq!(
+        node.text_runs[1]
+            .paragraph
+            .as_ref()
+            .unwrap()
+            .list_start_offset,
+        Some(3)
+    );
     assert!(
         !untranslated(&mixed, "fig-1-3").contains("listStartOffset=3"),
         "{}",

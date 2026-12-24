@@ -1073,7 +1073,10 @@ fn playable_action(
         },
         action,
     )?;
-    if let Some(raw_offset) = action.get("extraScrollOffset").filter(|value| !value.is_null()) {
+    if let Some(raw_offset) = action
+        .get("extraScrollOffset")
+        .filter(|value| !value.is_null())
+    {
         if kind != "scroll-to" {
             return Err("extraScrollOffset requires SCROLL_TO");
         }

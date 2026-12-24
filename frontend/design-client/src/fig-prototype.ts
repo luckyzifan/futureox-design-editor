@@ -1,6 +1,5 @@
 import { MAX_DOCUMENT_VARIABLE_MODES } from './resource-budget'
 import { emptySystem } from './design-system'
-import { MAX_VARIABLE_MODES } from './variable-limits'
 import { readFigOverlayFields } from './fig-overlay-settings'
 import type { DesignDocument } from './model'
 import { hasSchemaExtras, isPrototypeEasing, normalizeSafePrototypeUrl, type Interaction, type PrototypeAction } from './prototype'

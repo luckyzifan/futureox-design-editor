@@ -1,5 +1,6 @@
 use super::{Document, Error, FigImportReport, Result, import_fig_via_converter};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 pub(super) fn finish_fig_report(
     bytes: &[u8],
@@ -65,4 +66,11 @@ pub(super) fn finish_fig_report(
             })
         }
     }
+}
+
+pub(crate) fn import_fig_report_files(
+    bytes: &[u8],
+    files: BTreeMap<String, Vec<u8>>,
+) -> Result<FigImportReport> {
+    finish_fig_report(bytes, crate::fig::import_fig_native_files(files))
 }

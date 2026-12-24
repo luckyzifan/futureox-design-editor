@@ -4,7 +4,9 @@ use super::sketch_export::{
     sketch_id,
 };
 use super::sketch_styles::export_sketch_shared_text_style;
-use super::{Error, Result, SketchExportRefusal, apply_shared_style_fade, modern_blurs, shared_corners};
+use super::{
+    Error, Result, SketchExportRefusal, apply_shared_style_fade, modern_blurs, shared_corners,
+};
 use crate::math::Transform;
 use crate::scene::{Document, Paint};
 use serde_json::{Value, json};
@@ -240,9 +242,8 @@ pub(super) fn sync_foreign_text_styles(
             .and_then(|style| style.get("model"))
             .is_some_and(|stored| shared_style_model_matches(stored, shared));
         if !model_matches {
-            let exported = export_sketch_shared_text_style(
-                doc, &style_key, shared, system, images,
-            )?;
+            let exported =
+                export_sketch_shared_text_style(doc, &style_key, shared, system, images)?;
             if let Some(local) = entry.get_mut("localSharedStyle").filter(|v| v.is_object()) {
                 let old_id = local.get("do_objectID").cloned();
                 let old_value_id = local.pointer("/value/do_objectID").cloned();
@@ -265,4 +266,3 @@ pub(super) fn sync_foreign_text_styles(
     }
     Ok(())
 }
-

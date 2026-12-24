@@ -331,7 +331,9 @@ pub(super) fn attach_sketch_libraries_with(
                     collect_symbol_masters(set.get("layers"), &mut layers);
                 }
                 if layers.is_empty()
-                    && let Some(set) = entry.get("originalVariantSet").filter(|set| set.is_object())
+                    && let Some(set) = entry
+                        .get("originalVariantSet")
+                        .filter(|set| set.is_object())
                 {
                     collect_symbol_masters(set.get("layers"), &mut layers);
                 }
@@ -417,18 +419,21 @@ pub(super) fn attach_sketch_libraries_with(
                 .and_then(Value::as_str)
                 .is_none_or(|id| id.is_empty())
             {
-                entry["do_objectID"] =
-                    json!(sketch_id(&format!("{}:{}", master.owner_library_id, symbol)));
+                entry["do_objectID"] = json!(sketch_id(&format!(
+                    "{}:{}",
+                    master.owner_library_id, symbol
+                )));
             }
             entry["libraryID"] = json!(master.owner_library_id);
             entry["sourceLibraryName"] = json!(master.owner_name);
             if entry.get("originalVariantSet").is_none() {
-                entry["originalVariantSet"] = entry
-                    .get("variantSet")
-                    .cloned()
-                    .unwrap_or(Value::Null);
+                entry["originalVariantSet"] =
+                    entry.get("variantSet").cloned().unwrap_or(Value::Null);
             }
-            if let Some(set) = entry.get("variantSet").or_else(|| entry.get("originalVariantSet")) {
+            if let Some(set) = entry
+                .get("variantSet")
+                .or_else(|| entry.get("originalVariantSet"))
+            {
                 collect_image_refs(
                     set,
                     needed_images_by_lib
@@ -446,12 +451,7 @@ pub(super) fn attach_sketch_libraries_with(
                 .get("variantSet")
                 .or_else(|| entry.get("originalVariantSet"))
             {
-                collect_one_layer(
-                    set,
-                    &mut defined,
-                    &mut nested,
-                    &mut referenced_styles,
-                );
+                collect_one_layer(set, &mut defined, &mut nested, &mut referenced_styles);
             }
             pending.extend(nested);
             linked_variants.push((master.source_library, entry));
@@ -475,8 +475,10 @@ pub(super) fn attach_sketch_libraries_with(
             .and_then(Value::as_str)
             .is_none_or(|id| id.is_empty())
         {
-            entry["do_objectID"] =
-                json!(sketch_id(&format!("{}:{}", master.owner_library_id, symbol)));
+            entry["do_objectID"] = json!(sketch_id(&format!(
+                "{}:{}",
+                master.owner_library_id, symbol
+            )));
         }
         entry["libraryID"] = json!(master.owner_library_id);
         entry["sourceLibraryName"] = json!(master.owner_name);
@@ -789,11 +791,7 @@ fn collect_symbol_masters(layers: Option<&Value>, out: &mut Vec<Value>) {
     }
 }
 
-fn merge_library_swatches(
-    document: &mut Value,
-    shared: &[Value],
-    foreign: &[Value],
-) -> Result<()> {
+fn merge_library_swatches(document: &mut Value, shared: &[Value], foreign: &[Value]) -> Result<()> {
     if !shared.is_empty() {
         let root = document
             .as_object_mut()

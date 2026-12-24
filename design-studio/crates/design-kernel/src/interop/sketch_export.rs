@@ -1,7 +1,8 @@
 use super::sketch_canvas_grids;
 #[path = "sketch_export/stack_behavior.rs"]
 mod stack_behavior;
-#[path = "sketch_export/thumbnail.rs"] mod thumbnail;
+#[path = "sketch_export/thumbnail.rs"]
+mod thumbnail;
 use super::sketch_export_bake::baked_subtree;
 use super::sketch_export_compat::{
     MESH_RASTER_NOTE_PREFIX, NOISE_NOTE, SketchExportOptions, SketchExportRefusal, TEXTURE_NOTE,
@@ -5731,10 +5732,15 @@ pub(super) fn foreign_symbol_export(
         if !entry.contains_key("remoteToLocalIDMap") {
             entry.insert("remoteToLocalIDMap".into(), json!({}));
         }
-        if let Some(map) = entry.get_mut("remoteToLocalIDMap").and_then(Value::as_object_mut) {
+        if let Some(map) = entry
+            .get_mut("remoteToLocalIDMap")
+            .and_then(Value::as_object_mut)
+        {
             map.retain(|_, local| local.as_str().is_some_and(|id| doc.nodes.contains_key(id)));
             for local in map.values_mut() {
-                if let Some(n) = local.as_str().and_then(|id| doc.nodes.get(id)) { *local = json!(exported_layer_id(doc, &n.id)); }
+                if let Some(n) = local.as_str().and_then(|id| doc.nodes.get(id)) {
+                    *local = json!(exported_layer_id(doc, &n.id));
+                }
             }
         }
         if !entry.contains_key("symbolPrivate") {
@@ -6152,7 +6158,10 @@ fn same_json_value(a: &Value, b: &Value) -> bool {
     }
 }
 
-pub(super) fn shared_style_model_matches(stored: &Value, shared: &crate::design_system::SharedStyle) -> bool {
+pub(super) fn shared_style_model_matches(
+    stored: &Value,
+    shared: &crate::design_system::SharedStyle,
+) -> bool {
     same_json_value(stored, &shared_style_model(shared))
 }
 
@@ -6956,7 +6965,12 @@ fn encode_sketch(
         .unwrap_or_else(|| json!({}));
     push_json(&mut entries, "user.json", &user);
     push_json(&mut entries, "archive.json", &json!({"version": 1}));
-    if images.source_links.is_none() && let Some(preview) = thumbnail::sketch_thumbnail_preview(doc) && preview.len() <= 4 * 1024 * 1024 { entries.push(("previews/preview.png".into(), preview)); }
+    if images.source_links.is_none()
+        && let Some(preview) = thumbnail::sketch_thumbnail_preview(doc)
+        && preview.len() <= 4 * 1024 * 1024
+    {
+        entries.push(("previews/preview.png".into(), preview));
+    }
     entries.extend(page_entries);
     entries.extend(images.entries);
     write_sketch_zip(&entries)

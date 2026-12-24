@@ -157,7 +157,10 @@ fn candidates(system: &DesignSystem, space: ColorSpace) -> Vec<Candidate> {
                 let Some(slot) = k.strip_prefix("sketchSwatchID.") else {
                     continue;
                 };
-                let Some(wire) = v.as_str().filter(|s| futureox_design_foundation::id::is_uuid_shaped(s)) else {
+                let Some(wire) = v
+                    .as_str()
+                    .filter(|s| futureox_design_foundation::id::is_uuid_shaped(s))
+                else {
                     continue;
                 };
                 let Some(raw) = bindings
@@ -184,7 +187,8 @@ fn candidates(system: &DesignSystem, space: ColorSpace) -> Vec<Candidate> {
         }
         for candidate in &mut out {
             if candidate.dark_value.is_none()
-                && let Some(Some((light, dark))) = inferred.get(&candidate.wire.to_ascii_uppercase())
+                && let Some(Some((light, dark))) =
+                    inferred.get(&candidate.wire.to_ascii_uppercase())
                 && *light == candidate.value
             {
                 candidate.dark_value = Some(dark.clone());
@@ -347,7 +351,10 @@ pub(super) fn admit(doc: &mut Document) {
             });
         let values = if adaptive {
             let dark = dark_value.unwrap_or_else(|| value.clone());
-            BTreeMap::from([(LIGHT_MODE.into(), json!(value)), (DARK_MODE.into(), json!(dark))])
+            BTreeMap::from([
+                (LIGHT_MODE.into(), json!(value)),
+                (DARK_MODE.into(), json!(dark)),
+            ])
         } else {
             BTreeMap::from([(DEFAULT_MODE.into(), json!(value))])
         };
@@ -510,7 +517,10 @@ pub(super) fn admit(doc: &mut Document) {
 /// Switches live canvas appearance resolution for adaptive Sketch color
 /// collections (`Light` / `Dark` / `None` for Auto/primary default) and
 /// resolves bound node colors immediately.
-pub fn set_sketch_appearance(doc: &mut Document, mode: Option<&str>) -> std::result::Result<(), String> {
+pub fn set_sketch_appearance(
+    doc: &mut Document,
+    mode: Option<&str>,
+) -> std::result::Result<(), String> {
     let target_mode = match mode {
         None | Some("auto" | "Auto") => None,
         Some("light" | "Light") => Some(LIGHT_MODE),
@@ -641,7 +651,13 @@ fn build_adaptable_color_json(
     });
     let mut obj = existing
         .and_then(Value::as_object)
-        .filter(|m| m.get("_class").and_then(Value::as_str).is_some_and(|c| c.contains("AdaptableColor")) || use_alt_keys || (m.contains_key("light") && m.contains_key("dark")))
+        .filter(|m| {
+            m.get("_class")
+                .and_then(Value::as_str)
+                .is_some_and(|c| c.contains("AdaptableColor"))
+                || use_alt_keys
+                || (m.contains_key("light") && m.contains_key("dark"))
+        })
         .cloned()
         .unwrap_or_else(|| {
             let mut map = Map::new();
@@ -815,21 +831,21 @@ pub(super) fn export(document: &mut Value, doc: &Document) -> Result<()> {
                 "Missing native swatch definition".into(),
             ));
         }
-        let swatch_value = if let Some((light, dark)) = resolve_adaptive_pair(system, key, variable)?
-        {
-            if light != dark {
-                build_adaptable_color_json(None, &light, &dark, 1., None, settings)?
+        let swatch_value =
+            if let Some((light, dark)) = resolve_adaptive_pair(system, key, variable)? {
+                if light != dark {
+                    build_adaptable_color_json(None, &light, &dark, 1., None, settings)?
+                } else {
+                    hex_to_rgba(&light, 1., settings)?
+                }
             } else {
-                hex_to_rgba(&light, 1., settings)?
-            }
-        } else {
-            let value = crate::design_system::value(system, key, &system.active_modes)
-                .map_err(Error::InvalidDocument)?;
-            let raw = value
-                .as_str()
-                .ok_or_else(|| Error::Unsupported("Invalid native color variable".into()))?;
-            hex_to_rgba(raw, 1., settings)?
-        };
+                let value = crate::design_system::value(system, key, &system.active_modes)
+                    .map_err(Error::InvalidDocument)?;
+                let raw = value
+                    .as_str()
+                    .ok_or_else(|| Error::Unsupported("Invalid native color variable".into()))?;
+                hex_to_rgba(raw, 1., settings)?
+            };
         if document.get("sharedSwatches").is_none() {
             document["sharedSwatches"] = json!({"_class":"swatchContainer","objects":[]});
         }
@@ -949,7 +965,8 @@ mod tests {
             "light": {"_class": "color", "red": 1.0, "green": 1.0, "blue": 1.0, "alpha": 1.0},
             "dark": {"_class": "color", "red": 0.0, "green": 0.0, "blue": 0.2, "alpha": 1.0}
         });
-        let plain_accent = json!({"_class": "color", "red": 0.0, "green": 0.4, "blue": 1.0, "alpha": 1.0});
+        let plain_accent =
+            json!({"_class": "color", "red": 0.0, "green": 0.4, "blue": 1.0, "alpha": 1.0});
         let document = json!({
             "_class": "document",
             "do_objectID": "DOC-ADAPT",
@@ -1010,7 +1027,10 @@ mod tests {
         assert_eq!(doc.nodes[&layer].fills[0].color, "#ffffff");
         assert_eq!(doc.nodes[&layer].strokes[0].paint.color, "#0066ff");
         assert_eq!(
-            doc.nodes[&layer].bindings.get("fills.0.color").map(String::as_str),
+            doc.nodes[&layer]
+                .bindings
+                .get("fills.0.color")
+                .map(String::as_str),
             Some(SURFACE_SWATCH_ID)
         );
         // Live binding resolved the adaptable slot cleanly so lossy warning is cleared.
@@ -1038,9 +1058,7 @@ mod tests {
         assert_eq!(exported_surface["dark"]["blue"], 0.2);
 
         // Re-importing restores Light primary default and live Dark switching.
-        let mut reopened = import_sketch_report(&exported_while_dark)
-            .unwrap()
-            .document;
+        let mut reopened = import_sketch_report(&exported_while_dark).unwrap().document;
         let reopened_layer = reopened.pages[0].children[0].clone();
         assert_eq!(reopened.nodes[&reopened_layer].fills[0].color, "#ffffff");
         set_sketch_appearance(&mut reopened, Some("dark")).unwrap();
@@ -1077,7 +1095,8 @@ mod tests {
             },
             "pages": [{"_class": "MSJSONFileReference", "_ref_class": "MSImmutablePage", "_ref": "pages/PAGE-1"}]
         });
-        let page = json!({"_class": "page", "do_objectID": "PAGE-1", "name": "Page 1", "layers": []});
+        let page =
+            json!({"_class": "page", "do_objectID": "PAGE-1", "name": "Page 1", "layers": []});
         let doc = import_sketch_report(&build_sketch_zip(document, page))
             .unwrap()
             .document;

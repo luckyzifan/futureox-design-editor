@@ -30,7 +30,7 @@ export function SketchTemplateBrowser({editor,graphic,query='',swap=false,childr
       <option value="builtin">{en?'Default templates':'默认模板'}</option>
       {catalogs.has('local')&&<option value="local">{en?'Current Document':'当前文档'}</option>}
       {[...catalogs].filter(id=>id!=='local').map(id=><option key={id} value={id}>{sketchLibraryName(doc,id)}</option>)}
-    </select>}
+    </SketchSelect>}
     {current==='builtin' ? children : <section className="sketch-frame-template-list">
       {filtered.map(({node})=>
         <button key={node.id} type="button" data-template-source={node.id} onClick={()=>placeSketchTemplate(editor,node.id,{swap})}>

@@ -53,10 +53,7 @@ fn forty_modes_round_trip_and_41_modes_fail_closed() {
     assert_eq!(collection.modes.last().map(String::as_str), Some("M39"));
 
     let invalid = mode_collection(41);
-    assert_eq!(
-        invalid.validate().unwrap_err(),
-        "Invalid collection modes"
-    );
+    assert_eq!(invalid.validate().unwrap_err(), "Invalid collection modes");
 }
 
 #[test]
@@ -130,7 +127,8 @@ fn prototype_scroll_offset_reset_video_and_hidden_from_publishing_round_trip() {
     assert!(system.collections["private"].hidden_from_publishing);
     assert!(system.variables["secret"].hidden_from_publishing);
     assert!(system.styles["secret-style"].hidden_from_publishing);
-    let imported_action = &reopened.prototype.as_ref().unwrap().interactions["button-1"][0].actions[0];
+    let imported_action =
+        &reopened.prototype.as_ref().unwrap().interactions["button-1"][0].actions[0];
     assert_eq!(imported_action.kind, "scroll-to");
     assert_eq!(imported_action.scroll_offset.as_ref().unwrap().x, 12.5);
     assert_eq!(imported_action.scroll_offset.as_ref().unwrap().y, -4.0);

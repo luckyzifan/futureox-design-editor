@@ -3933,10 +3933,7 @@ fn sketch_tile_cells_ceil_to_native_whole_pixels_and_round_trip() {
         0.25
     );
     let reopened = import_sketch_report(&exported).unwrap().document;
-    let reopened_tile = reopened.nodes["pattern"].fills[0]
-        .tile
-        .as_ref()
-        .unwrap();
+    let reopened_tile = reopened.nodes["pattern"].fills[0].tile.as_ref().unwrap();
     assert_eq!(reopened_tile.size, [16., 12.]);
     assert_eq!(reopened_tile.scale, 0.25);
     assert_eq!(reopened_tile.resolve([16., 9.]), [4., 3.]);
@@ -4022,7 +4019,10 @@ fn sketch_bitmap_metadata_binding_and_new_crop_export_as_bitmap() {
     let layers = page["layers"].as_array().unwrap();
     assert_eq!(layers[0]["_class"], json!("bitmap"));
     assert_eq!(layers[1]["_class"], json!("bitmap"));
-    assert_eq!(layers[1]["clippingMask"], json!("{{0.25, 0.25}, {0.5, 0.5}}"));
+    assert_eq!(
+        layers[1]["clippingMask"],
+        json!("{{0.25, 0.25}, {0.5, 0.5}}")
+    );
 }
 
 #[test]
@@ -4032,7 +4032,11 @@ fn sketch_bitmap_alpha_dpi_and_style_corners_round_trip() {
         let mut encoder = png::Encoder::new(&mut png, 2, 2);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header().unwrap().write_image_data(&[255; 16]).unwrap();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[255; 16])
+            .unwrap();
     }
     let encoded = gap_test_files(
         json!([{
@@ -4067,7 +4071,13 @@ fn sketch_imported_tile_scale_drives_inspector_and_export() {
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let row: Vec<u8> = (0..10)
-            .flat_map(|x| if x % 2 == 0 { [255u8, 0, 0, 255] } else { [0u8, 0, 255, 255] })
+            .flat_map(|x| {
+                if x % 2 == 0 {
+                    [255u8, 0, 0, 255]
+                } else {
+                    [0u8, 0, 255, 255]
+                }
+            })
             .collect();
         encoder
             .write_header()
@@ -4313,12 +4323,18 @@ fn border_markers_map_both_directions_with_honest_approximations() {
     );
     let back = import_sketch(&encoded).unwrap();
     let node = &back.nodes["n1"];
-    assert_eq!(node.strokes[0].start_marker, crate::stroke::Marker::OpenCircle);
+    assert_eq!(
+        node.strokes[0].start_marker,
+        crate::stroke::Marker::OpenCircle
+    );
     assert!(import_lossy_of(node).is_empty());
     let re = export_sketch(&back).unwrap();
     let re_files = read_zip(&re).unwrap();
     let page = first_exported_page(&re_files);
-    assert_eq!(page["layers"][0]["style"]["borderOptions"]["startMarkerType"], json!(4));
+    assert_eq!(
+        page["layers"][0]["style"]["borderOptions"]["startMarkerType"],
+        json!(4)
+    );
 }
 
 #[test]

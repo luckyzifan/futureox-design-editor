@@ -6,7 +6,6 @@ import { figLayoutGrids } from './import-fig-properties'
 import { isFigCodeLayerRecord, isFigShaderPaint } from './import-fig-nodes'
 import type { UnsupportedFeatureDiagnostic } from './import-svg'
 import { validVariableCode, validVariableDescription, type Variable } from './variable-editing'
-import { MAX_VARIABLE_MODES } from './variable-limits'
 
 type FigRecord = Record<string, any>
 type Warnings = { add(message: string): unknown }
