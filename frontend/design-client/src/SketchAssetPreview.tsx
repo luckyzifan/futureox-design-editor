@@ -267,7 +267,7 @@ export function SketchAssetPreview({
   category,
   icon,
   parents,
-  backdrop,
+  backdrop = 'checker',
 }: {
   doc: DesignDocument
   item: Asset
@@ -286,5 +286,5 @@ export function SketchAssetPreview({
   }
   if (category === 'symbols' || category === 'frames' || category === 'graphics')
     return <NodePreview id={item.id} doc={doc} fallback={icon} parents={parents} backdrop={backdrop} />
-  return doc.designSystem?.styles[item.id] ? <StylePreview doc={doc} id={item.id} fallback={icon} backdrop={backdrop} /> : icon
+  return doc.designSystem?.styles[item.id] ? <StylePreview doc={doc} id={item.id} fallback={icon} backdrop={backdrop} /> : <span className="asset-source" data-preview-backdrop={backdrop}>{icon}</span>
 }

@@ -58,47 +58,59 @@ pub(super) fn remember_library_sources(
     document: &Value,
     identities: &super::SketchIdentities<'_>,
 ) -> Result<()> {
-    let mut pending: Vec<&Value> = pages.values().collect();
+    let mut pending: Vec<(&Value, &Value, bool)> = pages
+        .values()
+        .map(|layer| (layer, layer, false))
+        .collect();
     if let Some(entries) = document.get("foreignSymbols").and_then(Value::as_array) {
         for entry in entries {
             if let Some(layer) = entry
-                .get("originalMaster")
+                .get("symbolMaster")
                 .filter(|value| value.is_object())
-                .or_else(|| entry.get("symbolMaster").filter(|value| value.is_object()))
             {
-                pending.push(layer);
+                let source = entry
+                    .get("originalMaster")
+                    .filter(|value| value.is_object())
+                    .unwrap_or(layer);
+                pending.push((layer, source, true));
             }
         }
     }
     if let Some(entries) = document.get("foreignVariantSets").and_then(Value::as_array) {
         for entry in entries {
             if let Some(layer) = entry
-                .get("originalVariantSet")
+                .get("variantSet")
                 .filter(|value| value.is_object())
-                .or_else(|| entry.get("variantSet").filter(|value| value.is_object()))
             {
-                pending.push(layer);
+                let source = entry
+                    .get("originalVariantSet")
+                    .filter(|value| value.is_object())
+                    .unwrap_or(layer);
+                pending.push((layer, source, true));
             }
         }
     }
-    while let Some(layer) = pending.pop() {
+    while let Some((layer, source, foreign)) = pending.pop() {
         let set = layer["_class"] == "group" && layer["groupBehavior"] == 3;
         if !set && layer["_class"] != "symbolMaster" {
             if let Some(children) = layer["layers"].as_array() {
-                pending.extend(children);
+                pending.extend(children.iter().map(|child| (child, child, foreign)));
             }
             continue;
         }
-        let id = identities
-            .resolve(layer, super::native_id(layer))
-            .ok_or_else(|| Error::MissingPart("Sketch library component ID".into()))?;
+        let Some(id) = identities.resolve(layer, super::native_id(layer)) else {
+            if foreign {
+                continue;
+            }
+            return Err(Error::MissingPart("Sketch library component ID".into()));
+        };
         let n = doc.nodes.get_mut(id).ok_or_else(|| {
             Error::Unsupported("Cannot identify the original Sketch library component".into())
         })?;
         if (set && n.kind != "section")
             || (!set && n.component.is_none() && !n.bindings.contains_key("symbolID"))
             || n.bindings
-                .insert("sketchLibrarySource".into(), layer.to_string())
+                .insert("sketchLibrarySource".into(), source.to_string())
                 .is_some()
         {
             return Err(Error::Unsupported(

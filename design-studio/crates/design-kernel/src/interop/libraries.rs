@@ -522,15 +522,26 @@ pub(super) fn attach_sketch_libraries_with(
                 .or_default(),
             0,
         );
-        let entry = json!({
-            "_class": style.class_name,
-            "do_objectID": sketch_id(&format!("{}:{}", style.document_id, style_id)),
-            "libraryID": style.document_id,
-            "sourceLibraryName": style.name,
-            "symbolPrivate": false,
-            "remoteStyleID": style.remote_id,
-            "localSharedStyle": style.local,
-        });
+        let mut entry = style
+            .template
+            .clone()
+            .filter(|value| value.is_object())
+            .unwrap_or_else(|| json!({}));
+        entry["_class"] = json!(style.class_name);
+        if entry
+            .get("do_objectID")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.is_empty())
+        {
+            entry["do_objectID"] = json!(sketch_id(&format!("{}:{}", style.document_id, style_id)));
+        }
+        entry["libraryID"] = json!(style.document_id);
+        entry["sourceLibraryName"] = json!(style.name);
+        if entry.get("symbolPrivate").is_none() {
+            entry["symbolPrivate"] = json!(false);
+        }
+        entry["remoteStyleID"] = json!(style.remote_id);
+        entry["localSharedStyle"] = style.local.clone();
         style_ids.insert(style_id.clone());
         if let Some(local) = style.local.get("do_objectID").and_then(Value::as_str) {
             style_ids.insert(local.to_ascii_uppercase());
@@ -985,6 +996,7 @@ fn index_library_styles(
                     source_library,
                     document_id,
                     name,
+                    None,
                     styles,
                 )?;
             }
@@ -1018,6 +1030,7 @@ fn index_library_styles(
                     source_library,
                     owner_id,
                     owner_name,
+                    Some(entry.clone()),
                     styles,
                 )?;
                 if let Some(local_id) = local.get("do_objectID").and_then(Value::as_str)
@@ -1031,6 +1044,7 @@ fn index_library_styles(
                         source_library,
                         owner_id,
                         owner_name,
+                        Some(entry.clone()),
                         styles,
                     )?;
                 }
@@ -1049,6 +1063,7 @@ fn remember_library_style(
     source_library: usize,
     document_id: &str,
     name: &str,
+    template: Option<Value>,
     styles: &mut BTreeMap<String, Option<LibraryStyle>>,
 ) -> Result<()> {
     let Some(remote) = remote.filter(|id| !id.is_empty()) else {
@@ -1075,6 +1090,7 @@ fn remember_library_style(
             },
             remote_id: remote.to_owned(),
             local: local.clone(),
+            template: template.clone(),
         })
     });
     let _ = container;
@@ -1107,4 +1123,5 @@ struct LibraryStyle {
     container: &'static str,
     remote_id: String,
     local: Value,
+    template: Option<Value>,
 }

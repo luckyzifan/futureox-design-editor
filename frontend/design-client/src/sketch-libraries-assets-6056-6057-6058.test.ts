@@ -8,7 +8,9 @@ import { variantOwner } from './sketch-variants'
 import { assetLink, unlinkAsset } from './sketch-library-links'
 import { interfacePreference } from './interface-preference'
 import { registerSketchLibrary, reloadSketchLibraryRegistryFromStorage, resetSketchLibraryRegistryForTests } from './sketch-library-registry'
-import { export_sketch_json } from './generated/design-kernel/design_kernel'
+import { export_sketch_json, import_sketch_json } from './generated/design-kernel/design_kernel'
+import { parseDocumentJson } from './document-compact-json'
+import type { DesignDocument } from './model'
 import { unzipSync, strFromU8 } from 'fflate'
 
 function simpleLibrary(name: string, id: string) {
@@ -398,6 +400,47 @@ test('#6057 persisted library package enables Edit in Library after registry rel
     expect(editor2.authoredDocument.designSystem!.libraries[tplPkg.id]?.nodeMap[tpl.id]).toBeUndefined()
     expect(editor2.authoredDocument.nodes[localTpl]).toBeTruthy()
   } finally { editor2.dispose(); interfacePreference.reset() }
+})
+
+test('#6056 reopened sketch updates foreign layer and text styles on export', async () => {
+  const libId = uid()
+  const lib = simpleLibrary('SyncLib', libId)
+  const pkg = await packageOf(lib.doc, 1)
+  const consumer = blank('Consumer')
+  consumer.schemaVersion = 38
+  installLibrary(consumer, pkg)
+  const editor = new Editor(consumer)
+  let first: Uint8Array
+  try {
+    first = export_sketch_json(JSON.stringify(editor.authoredDocument))
+  } finally { editor.dispose() }
+  const reopened = parseDocumentJson(import_sketch_json(first)).document as DesignDocument
+  const sys = reopened.designSystem
+  expect(sys).toBeTruthy()
+  const containers = sys!.sketchContainers as Record<string, any>
+  expect(containers.foreignLayerStyles).toHaveLength(1)
+  expect(containers.foreignTextStyles).toHaveLength(1)
+  const layerKey = Object.keys(sys!.styles).find(key => sys!.styles[key].name === 'Card')!
+  const textKey = Object.keys(sys!.styles).find(key => sys!.styles[key].name === 'Heading')!
+  const layerStyle = sys!.styles[layerKey]
+  layerStyle.name = 'Card Updated'
+  layerStyle.value = [paint('#123456')]
+  layerStyle.sketchCorners = { enabled: true, radii: [14, 14, 14, 14], style: 0, smoothing: 0, prefersConcentric: false }
+  const textStyle = sys!.styles[textKey]
+  textStyle.name = 'Heading Updated'
+  ;(textStyle.value as Record<string, unknown>).fontSize = 42
+  ;(textStyle.value as Record<string, unknown>).color = '#654321'
+  const fidelity = containers.sharedStyleFidelity as Record<string, any>
+  fidelity[layerKey] = { ...(fidelity[layerKey] ?? {}), userDescription: 'Updated layer description' }
+  fidelity[textKey] = { ...(fidelity[textKey] ?? {}), userDescription: 'Updated text description' }
+  const second = export_sketch_json(JSON.stringify(reopened))
+  const raw = JSON.parse(strFromU8(unzipSync(second)['document.json']))
+  expect(raw.foreignLayerStyles[0].localSharedStyle.name).toBe('Card Updated')
+  expect(raw.foreignLayerStyles[0].localSharedStyle.userDescription).toBe('Updated layer description')
+  expect(raw.foreignLayerStyles[0].localSharedStyle.value.corners.radii[0]).toBe(14)
+  expect(raw.foreignTextStyles[0].localSharedStyle.name).toBe('Heading Updated')
+  expect(raw.foreignTextStyles[0].localSharedStyle.userDescription).toBe('Updated text description')
+  expect(JSON.stringify(raw.foreignTextStyles[0].localSharedStyle.value)).toContain('42')
 })
 
 test('#6057 locating a library adopts embedded foreign styles instead of duplicating them', async () => {

@@ -46,8 +46,8 @@ export function embeddedSketchLibraries(doc: DesignDocument): ExternalLibraryRef
     | Record<string, { bindings?: Record<string, unknown> }>
     | undefined
   for (const node of Object.values(doc.nodes)) {
-    const bindings = node.bindings ?? metadata?.[node.id]?.bindings
-    if (!bindings) continue
+    const bindings = { ...(metadata?.[node.id]?.bindings ?? {}), ...(node.bindings ?? {}) }
+    if (!Object.keys(bindings).length) continue
     const owner = bindings.sketchForeignLibraryID
     let name: unknown
     for (const key of ['sketchForeignSymbolRaw', 'sketchForeignVariantSetRaw']) {
