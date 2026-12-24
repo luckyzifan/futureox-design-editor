@@ -15,7 +15,7 @@ test('batching retains painter order and clips the quad without moving the sampl
 })
 test('effects, mixed fills, group opacity and blend modes are batch barriers',()=>{
  const a=item('#ffffff');expect(batchableSolid(a)).toBe(true)
- for(const patch of [{opacity:0.5},{blend:'multiply'},{children:['child']},{fills:[paint('#ffffff','linear')]},{fills:[{...paint('#ffffff'),opacity:0.5}]},{effects:[{kind:'blur'}]}])expect(batchableSolid({...a,...patch} as GpuNode)).toBe(false)
+ for(const patch of [{opacity:0.5},{blend:'multiply'},{children:['child']},{fills:[paint('#ffffff','linear')]},{fills:[{...paint('#ffffff'),opacity:0.5}]},{effects:[{kind:'blur'}]},{opticalPrefixNext:'next'}])expect(batchableSolid({...a,...patch} as GpuNode)).toBe(false)
 })
 test('offscreen items are culled while analytic bands retain their original address',()=>{
  const a=item('#ffffff',200),b=item('#223344');delete b.fill.analyticRect;b.fill.analytic!.bands=120

@@ -75,6 +75,14 @@ test.each([undefined, NaN, Infinity, -1, 7, 8.5])('unknown/malformed/insufficien
   expect(f.batchSizes).toEqual([])
   for (const order of f.order) expect(order).toEqual(nodes.map(n => Number(n.id)))
 })
+test('optical prefix consumers are solid batch barriers and retain painter order', async () => {
+  const nodes = Array.from({ length: 20 }, (_, i) => node(i + 1))
+  nodes[10].opticalPrefixNext = '12'
+  const f = fixture(nodes)
+  await f.draw()
+  expect(f.batchSizes).toEqual([10, 9])
+  for (const order of f.order) expect(order).toEqual(nodes.map(n => Number(n.id)))
+})
 test('one data array shared by four samples is charged once; submission does not reopen the arena', async () => {
   const f = fixture([]), data = new Float32Array(9 * SOLID_INSTANCE_FLOATS), u = parameters(bounds)
   for (const target of f.targets) f.driver.solidBatch(target.texture, u, data)

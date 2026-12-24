@@ -4719,6 +4719,9 @@ impl<'c> Compositor<'_, '_, 'c> {
 }
 
 #[cfg(test)]
+#[path = "compositor_optical_tests.rs"]
+mod compositor_optical_tests;
+#[cfg(test)]
 mod solid_batch_admission_tests;
 
 #[cfg(test)]

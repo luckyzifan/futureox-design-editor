@@ -474,6 +474,60 @@ pub fn knuth_plass_wrap_ranges(
     ranges
 }
 
+/// Pretty wrap keeps the greedy line count and orphan-avoiding final line,
+/// switching to the Knuth-Plass optimal-break solution only when both hold.
+pub fn pretty_wrap_ranges(
+    text: &str,
+    entries: &[(usize, f64)],
+    mut greedy: Vec<Range<usize>>,
+    maximum: f64,
+    insets: [f64; 2],
+    overflow_unbroken: bool,
+    measure: &impl Fn(usize) -> (bool, f64),
+    can_break: &impl Fn(usize) -> bool,
+    breaks: &[usize],
+) -> Vec<Range<usize>> {
+    if greedy.len() < 2 {
+        return greedy;
+    }
+    let paragraph = greedy[0].start..greedy[greedy.len() - 1].end;
+    avoid_orphan(
+        text,
+        entries,
+        &mut greedy,
+        maximum,
+        insets,
+        overflow_unbroken,
+        measure,
+        breaks,
+    );
+    // Bound the quadratic optimal pass during editing. Long paragraphs
+    // keep the existing greedy result with orphan protection.
+    if entries.is_empty() || entries.len() > 1024 {
+        return greedy;
+    }
+    let kp = knuth_plass_wrap_ranges(
+        entries,
+        paragraph,
+        maximum,
+        insets,
+        overflow_unbroken,
+        measure,
+        can_break,
+    );
+    let kp_orphan = kp
+        .last()
+        .is_some_and(|line| has_exactly_one_token(&text[line.clone()]));
+    let greedy_orphan = greedy
+        .last()
+        .is_some_and(|line| has_exactly_one_token(&text[line.clone()]));
+    if kp.len() == greedy.len() && !(kp_orphan && !greedy_orphan) {
+        kp
+    } else {
+        greedy
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -741,6 +795,231 @@ mod tests {
         assert_eq!(
             kp.iter().map(|r| text_slice(text, r)).collect::<Vec<_>>(),
             vec!["aaa", "bb cc", "ddddd"]
+        );
+    }
+
+    fn sequential_line_width(
+        entries: &[(usize, f64)],
+        measurements: &[(bool, f64)],
+        begin: usize,
+        end: usize,
+        list_indent: f64,
+        first_indent: f64,
+    ) -> f64 {
+        let mut visible_end = end;
+        while visible_end > begin && measurements[visible_end - 1].0 {
+            visible_end -= 1;
+        }
+        if visible_end <= begin {
+            return 0.0;
+        }
+        let mut advance = 0.0_f64;
+        for &(_, value) in &entries[begin..visible_end] {
+            advance += value;
+        }
+        advance - measurements[visible_end - 1].1
+            + list_indent
+            + if begin == 0 { first_indent } else { 0.0 }
+    }
+
+    #[test]
+    fn pretty_wrap_ranges_uses_the_knuth_plass_solution_when_its_contract_holds() {
+        let text = "aaa bb cc ddddd";
+        let entries: Vec<_> = text.grapheme_indices(true).map(|(i, _)| (i, 1.0)).collect();
+        let breaks: Vec<usize> = unicode_linebreak::linebreaks(text)
+            .map(|(i, _)| i)
+            .collect();
+        let bits = build_break_bitset(&entries, text.len(), &breaks);
+        let measure = |i: usize| (text[entries[i].0..].starts_with(' '), 0.0);
+        let can_break = |i: usize| break_bitset_contains(&bits, i);
+        let greedy = greedy_wrap_ranges(
+            &entries,
+            0..text.len(),
+            6.,
+            [0.; 2],
+            false,
+            measure,
+            can_break,
+        );
+        let pretty = pretty_wrap_ranges(
+            text,
+            &entries,
+            greedy.clone(),
+            6.,
+            [0.; 2],
+            false,
+            &measure,
+            &can_break,
+            &breaks,
+        );
+        let kp = knuth_plass_wrap_ranges(
+            &entries,
+            0..text.len(),
+            6.,
+            [0.; 2],
+            false,
+            measure,
+            can_break,
+        );
+        assert_ne!(pretty, greedy);
+        assert_eq!(pretty, kp);
+        assert_eq!(
+            pretty
+                .iter()
+                .map(|r| text_slice(text, r))
+                .collect::<Vec<_>>(),
+            vec!["aaa", "bb cc", "ddddd"]
+        );
+    }
+
+    #[test]
+    fn coalesce_cluster_advances_matches_btreemap_bits_for_bidi_reorders() {
+        use std::collections::BTreeMap;
+        let cases: &[&[(usize, f64)]] = &[
+            &[(10, 0.1), (20, 1.0), (10, 0.2), (10, 0.3)],
+            &[(10, -0.0)],
+            &[(20, -0.0), (10, -0.0), (20, -0.0), (10, 0.0)],
+            &[(5, 0.1), (5, 0.2), (5, 0.3), (5, 0.4)],
+            &[(10, 0.6), (20, -0.0), (10, 0.1), (10, -0.3)],
+        ];
+        for &case in cases {
+            let mut map = BTreeMap::new();
+            for &(byte, advance) in case {
+                *map.entry(byte).or_insert(0.0) += advance;
+            }
+            let expected: Vec<_> = map.into_iter().collect();
+            let actual = coalesce_cluster_advances(case.iter().copied(), case.len());
+            assert_eq!(actual.len(), expected.len(), "{case:?}");
+            for (actual, expected) in actual.iter().zip(&expected) {
+                assert_eq!(actual.0, expected.0, "{case:?}");
+                assert_eq!(actual.1.to_bits(), expected.1.to_bits(), "{case:?}");
+            }
+        }
+        let repro =
+            coalesce_cluster_advances([(10, 0.1), (20, 1.0), (10, 0.2), (10, 0.3)].into_iter(), 4);
+        assert_eq!(
+            repro[0].1.to_bits(),
+            0.6000000000000001_f64.to_bits(),
+            "BiDi merge must keep BTreeMap accumulation order"
+        );
+        let negative_zero = coalesce_cluster_advances([(10, -0.0)].into_iter(), 1);
+        assert_eq!(negative_zero[0].1.to_bits(), 0.0_f64.to_bits());
+    }
+
+    #[test]
+    fn knuth_plass_keeps_the_whole_line_with_a_hanging_negative_indent() {
+        let text = "aaa bbbb cccc";
+        let entries: Vec<_> = text.grapheme_indices(true).map(|(i, _)| (i, 1.0)).collect();
+        let breaks: Vec<usize> = unicode_linebreak::linebreaks(text)
+            .map(|(i, _)| i)
+            .collect();
+        let measure = |i: usize| (text[entries[i].0..].starts_with(' '), 0.0);
+        let can_break = |i: usize| {
+            breaks
+                .binary_search(&entries.get(i).map_or(text.len(), |entry| entry.0))
+                .is_ok()
+        };
+        let lines = knuth_plass_wrap_ranges(
+            &entries,
+            0..text.len(),
+            8.,
+            [0., -5.],
+            false,
+            measure,
+            can_break,
+        );
+        assert_eq!(lines, vec![0..text.len()]);
+    }
+
+    #[test]
+    fn knuth_plass_does_not_treat_wide_but_valid_slack_as_overflow() {
+        let text = "aaa bb cc ddddd";
+        let entries: Vec<_> = text
+            .grapheme_indices(true)
+            .map(|(i, _)| (i, 1_000_000.0))
+            .collect();
+        let breaks: Vec<usize> = unicode_linebreak::linebreaks(text)
+            .map(|(i, _)| i)
+            .collect();
+        let bits = build_break_bitset(&entries, text.len(), &breaks);
+        let measure = |i: usize| (text[entries[i].0..].starts_with(' '), 0.0);
+        let width = 6_000_000.0;
+        let greedy = greedy_wrap_ranges(
+            &entries,
+            0..text.len(),
+            width,
+            [0.; 2],
+            false,
+            measure,
+            |i| break_bitset_contains(&bits, i),
+        );
+        let kp = knuth_plass_wrap_ranges(
+            &entries,
+            0..text.len(),
+            width,
+            [0.; 2],
+            false,
+            measure,
+            |i| break_bitset_contains(&bits, i),
+        );
+        assert_ne!(kp, greedy);
+        assert_eq!(
+            kp.iter().map(|r| text_slice(text, r)).collect::<Vec<_>>(),
+            vec!["aaa", "bb cc", "ddddd"]
+        );
+    }
+
+    #[test]
+    fn knuth_plass_line_width_matches_greedy_accumulation_not_prefix_difference() {
+        let entries: Vec<_> = (0..5).map(|i| (i, 0.1)).collect();
+        let measurements = vec![(false, 0.0); entries.len()];
+        let width = sequential_line_width(&entries, &measurements, 1, 3, 0.0, 0.0);
+        assert_eq!(width.to_bits(), 0.2_f64.to_bits());
+        let mut prefix = 0.0_f64;
+        for _ in 0..3 {
+            prefix += 0.1;
+        }
+        let prefix_difference = prefix - 0.1;
+        assert_ne!(prefix_difference.to_bits(), width.to_bits());
+        let breaks = |i: usize| matches!(i, 1 | 3 | 5);
+        let measure = |_: usize| (false, 0.0);
+        let lines = knuth_plass_wrap_ranges(&entries, 0..5, 0.2, [0.; 2], false, measure, breaks);
+        assert_eq!(lines, vec![0..1, 1..3, 3..5]);
+    }
+
+    #[test]
+    fn knuth_plass_handles_an_overlong_word_without_abandoning_the_paragraph() {
+        let text = "aaa bb cc dddddddddddddddd";
+        let entries: Vec<_> = text.grapheme_indices(true).map(|(i, _)| (i, 1.0)).collect();
+        let breaks = |i: usize| matches!(i, 4 | 7 | 10 | 26);
+        let measure = |i: usize| (text[entries[i].0..].starts_with(' '), 0.0);
+        let greedy =
+            greedy_wrap_ranges(&entries, 0..text.len(), 6., [0.; 2], false, measure, breaks);
+        let split =
+            knuth_plass_wrap_ranges(&entries, 0..text.len(), 6., [0.; 2], false, measure, breaks);
+        assert_ne!(
+            split, greedy,
+            "whole-paragraph greedy fallback would miss DP"
+        );
+        assert_eq!(split.first().unwrap().start, 0);
+        assert_eq!(split.last().unwrap().end, text.len());
+        assert!(split.windows(2).all(|pair| pair[0].end == pair[1].start));
+        for line in &split {
+            let width = sequential_line_width(
+                &entries,
+                &(0..entries.len()).map(|i| measure(i)).collect::<Vec<_>>(),
+                entries.partition_point(|e| e.0 < line.start),
+                entries.partition_point(|e| e.0 < line.end),
+                0.0,
+                0.0,
+            );
+            assert!(width <= 6., "{line:?} width {width}");
+        }
+        let whole =
+            knuth_plass_wrap_ranges(&entries, 0..text.len(), 6., [0.; 2], true, measure, breaks);
+        assert!(
+            whole.iter().any(|line| line.start <= 10 && line.end >= 26),
+            "overflow_unbroken keeps the whole word: {whole:?}"
         );
     }
 }

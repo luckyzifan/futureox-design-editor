@@ -3357,7 +3357,12 @@ impl Fonts {
             overflow_unbroken,
             underline_styles,
             // Case expansions (ß -> SS, ﬃ -> FFI) must wrap as one authored cluster.
-            display.starts.iter().zip(&display.ends).any(|(s, e)| s != e).then_some(display.starts.as_slice()),
+            display
+                .starts
+                .iter()
+                .zip(&display.ends)
+                .any(|(s, e)| s != e)
+                .then_some(display.starts.as_slice()),
         )?;
         for glyph in &mut result.glyphs {
             glyph.cluster = display.starts[glyph.cluster];
@@ -3686,7 +3691,9 @@ impl Fonts {
                 // can consume its shaped run directly, including mixed BiDi text.
                 let entries = clusters::case_cluster_advances(
                     initial.iter().map(|g| (g.byte, g.wrap_advance)),
-                    initial.len(), &utf16, source_cluster_starts,
+                    initial.len(),
+                    &utf16,
+                    source_cluster_starts,
                 );
                 let breaks: Vec<_> = unicode_linebreak::linebreaks(value)
                     .map(|(p, _)| paragraph.start + p)
@@ -3705,7 +3712,7 @@ impl Fonts {
                 };
                 let can_break =
                     |index| futureox_design_text::wrap::break_bitset_contains(&break_bits, index);
-                let mut greedy = greedy_wrap_ranges(
+                let greedy = greedy_wrap_ranges(
                     &entries,
                     paragraph.clone(),
                     maximum,
@@ -3714,19 +3721,19 @@ impl Fonts {
                     &measure,
                     &can_break,
                 );
-                if style.wrap_style == "pretty" && style.writing_mode != "vertical" {
-                    futureox_design_text::wrap::avoid_orphan(
+                ranges = if style.wrap_style == "pretty" && style.writing_mode != "vertical" {
+                    futureox_design_text::wrap::pretty_wrap_ranges(
                         text,
                         &entries,
-                        &mut greedy,
+                        greedy,
                         maximum,
                         insets,
                         overflow_unbroken,
-                        measure,
+                        &measure,
+                        &can_break,
                         &breaks,
-                    );
-                }
-                ranges = if style.wrap_style == "balance"
+                    )
+                } else if style.wrap_style == "balance"
                     && style.writing_mode != "vertical"
                     && greedy.len() > 1
                 {

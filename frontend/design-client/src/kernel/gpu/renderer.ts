@@ -5005,7 +5005,7 @@ export class GpuRenderer {
         ? Math.min(MAX_SOLID_INSTANCES, solidRemaining!) : 0
       const ownTints = this.nodeOwnTints(n)
       const hasAnyTint = ownTints.length > 0 || this.inheritedTints.length > 0
-      if (this.optimized && this.allowSolidBatch && this.driver.solidBatch && !hasAnyTint && solidLimit >= 8 && batchableSolid(n)) {
+      if (this.optimized && this.allowSolidBatch && this.driver.solidBatch && !hasAnyTint && !opticalPrefix && solidLimit >= 8 && batchableSolid(n)) {
         const start = at
         const run: GpuNode[] = [n]
         while (run.length < solidLimit && at + 1 < ids.length && batchableSolid(this.scene.nodes[ids[at + 1]]))
