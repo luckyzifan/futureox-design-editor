@@ -5404,9 +5404,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (e.pointerId !== draft.input.pointerId) return
       try {
         draft.input.append(['nativeEvent' in e ? e.nativeEvent : e], draft.map, true, e.shiftKey)
-        const n = freehandNode(draft.id, draft.input.samples, draft.settings, draft.zoom, draft.tool, draft.uiMode, locale)
+        const n = draft.tool === 'pencil' && draft.uiMode === 'figma' && !draft.input.moved ? null : freehandNode(draft.id, draft.input.samples, draft.settings, draft.zoom, draft.tool, draft.uiMode, locale)
         cancelPencil(false)
-        if (n.opacity > 0) {
+        if (n && n.opacity > 0) {
           if (draft.localPreview && preflightSurfaceEligible.current && !editor.interactionActive && prepareStroke.current) {
             const geometry = stretchPreparationInput(n)
             if (geometry) prepareStroke.current(geometry)
