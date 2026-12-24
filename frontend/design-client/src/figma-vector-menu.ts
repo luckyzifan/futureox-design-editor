@@ -115,6 +115,7 @@ function joinEndpoints(network: Network, first: string, second: string): boolean
   const edgeA = incident(first)!, edgeB = incident(second)!
   if (edgeA.id === edgeB.id) return false
   const controlA = edgeA.from === first ? 'c1' : 'c2', controlB = edgeB.from === second ? 'c1' : 'c2'
+  const existingA = edgeA[controlA], existingB = edgeB[controlB]
   const neighborA = vertex(edgeA.from === first ? edgeA.to : edgeA.from)
   const neighborB = vertex(edgeB.from === second ? edgeB.to : edgeB.from)
   const length = Math.hypot(b.x - a.x, b.y - a.y)
@@ -124,20 +125,25 @@ function joinEndpoints(network: Network, first: string, second: string): boolean
     return true
   }
   const handle = (anchor: Point, neighbor: Point, existing: Point | undefined) => {
-    const direction = existing
+    const direction = existing && Math.hypot(anchor.x - existing.x, anchor.y - existing.y) > 1e-9
       ? { x: anchor.x - existing.x, y: anchor.y - existing.y }
       : { x: anchor.x - neighbor.x, y: anchor.y - neighbor.y }
     const magnitude = Math.hypot(direction.x, direction.y) || 1
     return { x: anchor.x + direction.x / magnitude * length / 3, y: anchor.y + direction.y / magnitude * length / 3 }
   }
-  const c1 = handle(a, neighborA, edgeA[controlA])
-  const c2 = handle(b, neighborB, edgeB[controlB])
-  // Mirror the existing handles across their anchors so the join is smooth on
-  // both sides instead of creating a cusp at the newly connected endpoints.
-  edgeA[controlA] = { x: 2 * a.x - c1.x, y: 2 * a.y - c1.y }
-  edgeB[controlB] = { x: 2 * b.x - c2.x, y: 2 * b.y - c2.y }
+  const c1 = handle(a, neighborA, existingA)
+  const c2 = handle(b, neighborB, existingB)
+  // A straight adjacent segment gets a mirrored bridge handle. An authored
+  // curve keeps its existing handle length; only the bridge aligns opposite it
+  // and the vertex becomes asymmetric so smooth dragging preserves both lengths.
+  if (!existingA) edgeA[controlA] = { x: 2 * a.x - c1.x, y: 2 * a.y - c1.y }
+  if (!existingB) edgeB[controlB] = { x: 2 * b.x - c2.x, y: 2 * b.y - c2.y }
   network.edges.push({ id: uid(), from: a.id, to: b.id, c1, c2 })
-  network.curveModes = { ...(network.curveModes ?? {}), [a.id]: 'mirrored', [b.id]: 'mirrored' }
+  network.curveModes = {
+    ...(network.curveModes ?? {}),
+    [a.id]: existingA ? 'asymmetric' : 'mirrored',
+    [b.id]: existingB ? 'asymmetric' : 'mirrored',
+  }
   return true
 }
 

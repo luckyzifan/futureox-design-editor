@@ -152,14 +152,16 @@ export function panImageTransform(
 }
 
 /** Rotate the placed image a quarter turn inside the crop frame. Figma keeps
- * the frame fixed and scales the turned image to cover it, so the transform
- * composes a box rotation with a cover scale and stays representable as the
- * fill's 2×3 matrix (no new schema field). */
+ * the frame fixed: Fill/cover scales the turned image to cover the frame and
+ * Fit/contain scales it to stay fully visible. Either way one uniform scale
+ * preserves aspect ratio and the result stays representable as the fill's 2×3
+ * matrix (no new schema field). */
 export function rotateImageTransform(
   transform: Matrix,
   width: number,
   height: number,
   clockwise = true,
+  fit: Paint['fit'] = 'cover',
 ): Matrix {
   if (!(width > 0) || !(height > 0)) return transform
   const pixels = imagePixelMatrix(transform, width, height)
@@ -172,10 +174,13 @@ export function rotateImageTransform(
   const top = Math.min(...corners.map(point => point.y)), bottom = Math.max(...corners.map(point => point.y))
   const spanX = right - left, spanY = bottom - top
   if (!(spanX > 1e-8) || !(spanY > 1e-8)) return transform
-  // Cover the fixed crop frame with one uniform scale so the image keeps its
-  // aspect ratio. Per-axis sx/sy (width/spanX, height/spanY) stretched a 16:9
-  // Fill image 3.56x when turned 90 degrees in a wide container.
-  const scale = Math.max(width / spanX, height / spanY)
+  // One uniform scale keeps the image aspect ratio for both modes. Per-axis
+  // sx/sy (width/spanX, height/spanY) stretched a 16:9 Fill image 3.56x when
+  // turned 90 degrees in a wide container. Fit/contain must not be forced to
+  // cover the frame, which zoomed a fitted square image 2x in a 2:1 frame.
+  const scale = fit === 'contain'
+    ? Math.min(width / spanX, height / spanY)
+    : Math.max(width / spanX, height / spanY)
   const centerX = (left + right) / 2, centerY = (top + bottom) / 2
   const place = (point: Point) => ({ x: cx + (point.x - centerX) * scale, y: cy + (point.y - centerY) * scale })
   const origin = place(turn(mapPixel(pixels, 0, 0)))

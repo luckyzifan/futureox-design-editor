@@ -6486,7 +6486,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             onApply={() => finishImageCropEdit(editor)}
             onCancel={() => cancelImageCropSession(editor)}
             onRotate={clockwise => applyCropPlacement(cropImageTransform && activeCropNode
-              ? rotateImageTransform(cropImageTransform, activeCropNode.width, activeCropNode.height, clockwise)
+              ? rotateImageTransform(cropImageTransform, activeCropNode.width, activeCropNode.height, clockwise, cropFill?.fit)
               : null)}
             onFlip={axis => applyCropPlacement(cropImageTransform && activeCropNode
               ? flipImageTransform(cropImageTransform, activeCropNode.width, activeCropNode.height, axis)

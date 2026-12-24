@@ -28,7 +28,7 @@ import {
 } from './image-editing'
 import { allParents, worldMatrix } from './geometry'
 import { boxFromPoints } from './ImageCropAndPlaceOverlay'
-import { panImageTransform, rotateImageTransform } from './image-crop'
+import { flipImageTransform, materializedImageTransform, panImageTransform, rotateImageTransform } from './image-crop'
 
 const PNG_1X1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+fX8AAAAASUVORK5CYII='
 
@@ -78,6 +78,51 @@ describe('image-editing (#1927)', () => {
     expect(fill.tile).toBeUndefined()
     expect(imageFillMode(fill)).toBe('fill')
     expect(imageFillMode({ ...base, fit: 'stretch' })).toBe('stretch')
+  })
+
+  test('#6138 image fill mode rejects mirrors and single-axis crops while pure quarter turns stay Fill/Fit', () => {
+    const base: Paint = { ...paint('#ffffff'), kind: 'image', image: PNG_1X1, fit: 'cover' }
+    const identity: Matrix = [1, 0, 0, 1, 0, 0]
+    const flipH = flipImageTransform(identity, 200, 100, 'horizontal')
+    const flipV = flipImageTransform(identity, 200, 100, 'vertical')
+    expect(imageFillMode({ ...base, transform: flipH })).toBe('crop')
+    expect(imageFillMode({ ...base, fit: 'contain', transform: flipH })).toBe('crop')
+    expect(imageFillMode({ ...base, transform: flipV })).toBe('crop')
+    // Center-scaled one axis only: a Fill/Fit placement with a single-axis crop,
+    // not a pure rotation.
+    const singleAxis: Matrix = [1, 0, 0, 2, 0, -0.5]
+    expect(imageFillMode({ ...base, transform: singleAxis })).toBe('crop')
+    expect(imageFillMode({ ...base, transform: [2, 0, 0, 1, -0.5, 0] })).toBe('crop')
+    const fitBase = materializedImageTransform({ fit: 'contain' }, 400, 200, { width: 200, height: 200 })
+    const rotatedFit = rotateImageTransform(fitBase, 400, 200, true, 'contain')
+    expect(imageFillMode({ ...base, fit: 'contain', transform: rotatedFit })).toBe('fit')
+    const rotatedFill = rotateImageTransform(identity, 100, 100, true)
+    expect(imageFillMode({ ...base, transform: rotatedFill })).toBe('fill')
+    expect(imageFillMode({ ...base, fit: 'contain', transform: rotatedFill })).toBe('fit')
+    const halfTurn = rotateImageTransform(rotatedFill, 100, 100, true)
+    expect(imageFillMode({ ...base, transform: halfTurn })).toBe('fill')
+    expect(imageFillMode({ ...base, transform: rotateImageTransform(halfTurn, 100, 100, true) })).toBe('fill')
+  })
+
+  test('#6138 switching Fill ↔ Fit keeps quarter-turn and mirror placement but resets a crop scale', () => {
+    const base: Paint = { ...paint('#ffffff'), kind: 'image', image: PNG_1X1, fit: 'contain' }
+    const identity: Matrix = [1, 0, 0, 1, 0, 0]
+    const flipH = flipImageTransform(identity, 200, 120, 'horizontal')
+    const flipV = flipImageTransform(identity, 200, 120, 'vertical')
+    const rotated = rotateImageTransform(materializedImageTransform({ fit: 'cover' }, 200, 120, { width: 100, height: 100 }), 200, 120, true)
+    const flippedRotated = flipImageTransform(rotated, 200, 120, 'horizontal')
+    for (const transform of [rotated, flipH, flipV, flippedRotated]) {
+      const toFill = applyImageFillMode({ ...base, transform }, 'fill')
+      expect(toFill.fit).toBe('cover')
+      expect(toFill.transform).toEqual(transform)
+      expect(toFill.transform).not.toBe(transform)
+      const toFit = applyImageFillMode(toFill, 'fit')
+      expect(toFit.fit).toBe('contain')
+      expect(toFit.transform).toEqual(transform)
+    }
+    const cropScale: Matrix = [2, 0, 0, 2, -0.5, -0.5]
+    expect(applyImageFillMode({ ...base, transform: cropScale }, 'fill').transform).toBeUndefined()
+    expect(applyImageFillMode({ ...base, transform: [1, 0, 0, 2, 0, -0.5] }, 'fit').transform).toBeUndefined()
   })
 
   test('live crop pans the image inside a fixed frame, commits once, and Esc restores the fill', () => {

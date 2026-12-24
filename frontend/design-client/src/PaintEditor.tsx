@@ -1348,7 +1348,7 @@ function ImageRotateButtons({ p, onChange, editor, width, height }: {
         return [1, 0, 0, 1, 0, 0] as Matrix
       }
     })()
-    const next = rotateImageTransform(base, frameWidth, frameHeight, clockwise)
+    const next = rotateImageTransform(base, frameWidth, frameHeight, clockwise, p.fit)
     if (editor) releaseImageCropSession(editor)
     const rotated: Paint = { ...p, transform: next }
     if (rotated.tile) delete rotated.tile

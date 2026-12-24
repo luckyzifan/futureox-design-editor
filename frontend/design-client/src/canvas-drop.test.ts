@@ -156,7 +156,9 @@ test('rotating a full-bleed child does not expel it on the next drag inside its 
   for (const index of [undefined, createCanvasDropIndex(doc, page)]) {
     expect(canvasDropFrame(doc, page, [n.id], { x: 105, y: 100 }, false, index, { retainMembership: true })).toBe(a.id)
     expect(canvasDropFrame(doc, page, [n.id], { x: 240, y: 100 }, false, index, { retainMembership: true })).toBeUndefined()
-    expect(canvasDropFrame(doc, page, [n.id], { x: 430, y: 100 }, false, index, { retainMembership: true })).toBeUndefined()
+    // Rotated linear 200x200 axes fit the equal-size sibling frame consistently
+    // with the page-root admission rule (#6138).
+    expect(canvasDropFrame(doc, page, [n.id], { x: 430, y: 100 }, false, index, { retainMembership: true })).toBe(b.id)
     expect(canvasDropFrame(doc, page, [n.id], { x: 430, y: 100 }, true, index, { retainMembership: true })).toBe(b.id)
   }
   e.begin('Move rotated child')
@@ -166,6 +168,35 @@ test('rotating a full-bleed child does not expel it on the next drag inside its 
   expect(allParents(e.state.doc).get(n.id)).toBe(a.id)
   e.undo()
   expect(e.state.doc.nodes[n.id].transform).toEqual(doc.nodes[n.id].transform)
+})
+
+test('#6138 rotated cross-frame and page-root drop admission use the same linear axis lengths', () => {
+  const doc = blank('rotated cross-frame drop')
+  const a = node('frame', 0, 0, 200, 200), b = node('frame', 300, 0, 120, 120)
+  const child = node('rectangle', 0, 0, 100, 100)
+  const angle = Math.PI / 4, c = Math.cos(angle), s = Math.sin(angle)
+  child.transform = [c, s, -s, c, 330, 10]
+  doc.nodes = { [a.id]: a, [b.id]: b, [child.id]: child }
+  doc.pages[0].children = [a.id, b.id, child.id]
+  const editor = new Editor(doc); editors.push(editor)
+  const point = { x: 360, y: 60 }
+  // Page-root drag into the 120x120 frame is admitted by the 100x100 linear axes.
+  expect(canvasDropFrame(editor.state.doc, editor.state.page, [child.id], point)).toBe(b.id)
+  // The same rotated layer dragged from sibling frame A must get the same verdict,
+  // even though its 45° world AABB is 141.4x141.4.
+  editor.change('Nest in frame A', draft => {
+    draft.nodes[a.id].children.push(child.id)
+    draft.pages[0].children = draft.pages[0].children.filter(id => id !== child.id)
+  })
+  expect(canvasDropFrame(editor.state.doc, editor.state.page, [child.id], point)).toBe(b.id)
+  // Genuinely oversized rotated dimensions are still refused in both positions.
+  editor.change('Widen rotated layer', draft => { draft.nodes[child.id].width = 140 })
+  expect(canvasDropFrame(editor.state.doc, editor.state.page, [child.id], point)).toBeUndefined()
+  editor.change('Return to page root', draft => {
+    draft.nodes[a.id].children = []
+    draft.pages[0].children.push(child.id)
+  })
+  expect(canvasDropFrame(editor.state.doc, editor.state.page, [child.id], point)).toBeUndefined()
 })
 
 test('#5382 Sketch uses current group geometry for camera and drop admission', () => {

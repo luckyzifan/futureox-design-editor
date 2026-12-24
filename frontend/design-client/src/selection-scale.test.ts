@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
-import { blank, node, paint, stroke, effect, validateDocument, defaultLayout, defaultSizing, type DesignDocument, type DesignNode } from './model'
+import { blank, node, paint, stroke, effect, validateDocument, defaultLayout, defaultLayoutGrid, defaultSizing, type DesignDocument, type DesignNode } from './model'
+import { defaultVectorBrush } from './vector-brush'
 import { scaleAnchor, scaleInputFactor, scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
 import { insertInstance, stampKeys } from './components'
 import { zipSync, strToU8 } from 'fflate'
@@ -635,4 +636,120 @@ test('#4685 real imported Sketch artboard child with default relative sizing sca
   expect(after.sizing?.widthRatio).toBeCloseTo(160 / 300, 10)
   expect(after.sizing?.heightRatio).toBeCloseTo(120 / 300, 10)
   expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+})
+
+test('#6138 K scales text baselineOffset and gradient blur anchors, radii and inactive ramps', () => {
+  const doc = blank('scale baseline and gradient blur')
+  doc.schemaVersion = 43
+  const text = node('text', 0, 0, 80, 20)
+  text.text = 'Hi'; text.fontSize = 12
+  text.textRuns = [{ start: 0, end: 2, fontSize: 12, letterSpacing: 1.5, baselineOffset: 6 }]
+  const shape = node('rectangle', 100, 0, 50, 50)
+  shape.effects = [
+    { ...effect('background-blur'), radius: 10, gradientBlur: {
+      start: [0, 0], end: [50, 0], startCount: 0.4, endCount: 2, smooth: true,
+    } },
+    { ...effect('background-blur'), radius: 10, inactiveGradientBlur: {
+      baseRadius: 10,
+      parameters: { start: [2, 4], end: [30, 40], startCount: 0.5, endCount: 1.5, smooth: true },
+    } },
+  ]
+  doc.nodes = { [text.id]: text, [shape.id]: shape }
+  doc.pages[0].children = [text.id, shape.id]
+  const editor = new Editor(doc); editors.push(editor)
+  editor.select([text.id])
+  const textBefore = editor.state.doc
+  expect(editor.scaleSelection(4)).toBe(true)
+  const scaledText = editor.state.doc.nodes[text.id]
+  expect(scaledText.fontSize).toBe(48)
+  expect(scaledText.textRuns?.[0].fontSize).toBe(48)
+  expect(scaledText.textRuns?.[0].letterSpacing).toBe(6)
+  expect(scaledText.textRuns?.[0].baselineOffset).toBe(24)
+  expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+  editor.undo(); expect(editor.state.doc).toEqual(textBefore)
+
+  editor.select([shape.id])
+  const shapeBefore = editor.state.doc
+  expect(editor.scaleSelection(4)).toBe(true)
+  const scaled = editor.state.doc.nodes[shape.id]
+  expect(scaled.effects[0].radius).toBe(40)
+  expect(scaled.effects[0].gradientBlur).toEqual({
+    start: [0, 0], end: [200, 0], startCount: 0.4, endCount: 2, smooth: true,
+  })
+  expect(scaled.effects[0].radius * scaled.effects[0].gradientBlur!.startCount).toBeCloseTo(16, 9)
+  expect(scaled.effects[0].radius * scaled.effects[0].gradientBlur!.endCount).toBeCloseTo(80, 9)
+  expect(scaled.effects[1].radius).toBe(40)
+  expect(scaled.effects[1].inactiveGradientBlur).toEqual({
+    baseRadius: 40,
+    parameters: { start: [8, 16], end: [120, 160], startCount: 0.5, endCount: 1.5, smooth: true },
+  })
+  expect(scaled.effects[1].inactiveGradientBlur!.baseRadius * scaled.effects[1].inactiveGradientBlur!.parameters.startCount).toBeCloseTo(20, 9)
+  expect(scaled.effects[1].inactiveGradientBlur!.baseRadius * scaled.effects[1].inactiveGradientBlur!.parameters.endCount).toBeCloseTo(60, 9)
+  expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+  editor.undo(); expect(editor.state.doc).toEqual(shapeBefore)
+})
+
+test('#6138 K scales instance child pathOffset, textPath, vectorBrush and layout grids through kernel-admitted overrides', () => {
+  const line = { fillRule: 'nonzero' as const,
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 10, y: 0 }],
+    edges: [{ id: 'e', from: 'a', to: 'b' }] }
+  const square = { fillRule: 'nonzero' as const,
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 10, y: 0 }, { id: 'c', x: 10, y: 10 }, { id: 'd', x: 0, y: 10 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }, { id: 'cd', from: 'c', to: 'd' }, { id: 'da', from: 'd', to: 'a' }] }
+  const doc = blank('scale instance child placement fields')
+  doc.schemaVersion = 43
+  const main = node('frame', 0, 0, 120, 120)
+  main.fills = []
+  main.component = { variants: {}, properties: {} }
+  main.layoutGrids = [{ ...defaultLayoutGrid(), gutter: 8, margin: 4 }]
+  const offset = node('vector', 0, 0, 20, 20)
+  offset.network = structuredClone(square)
+  offset.pathOffset = 4
+  const text = node('text', 0, 0, 40, 20)
+  text.text = 'Hi'; text.fontSize = 12
+  text.textPath = { network: structuredClone(line), offset: 5, normal: 3, reverse: false }
+  const brushed = node('vector', 0, 0, 20, 20)
+  brushed.network = structuredClone(line)
+  brushed.vectorBrush = defaultVectorBrush(square)
+  brushed.vectorBrush.width = 16; brushed.vectorBrush.spacing = 24; brushed.vectorBrush.scatter = 2
+  const grid = node('frame', 0, 0, 60, 60)
+  grid.fills = []
+  grid.layoutGrid = { ...defaultLayoutGrid(), axis: 'column', count: 4, gutter: 8, margin: 4 }
+  main.children = [offset.id, text.id, brushed.id, grid.id]
+  doc.nodes = { [main.id]: main, [offset.id]: offset, [text.id]: text, [brushed.id]: brushed, [grid.id]: grid }
+  doc.pages[0].children = [main.id]
+  stampKeys(doc, main.id)
+  const instanceId = insertInstance(doc, main.id, doc.pages[0].id, { x: 200, y: 0 })
+  const editor = new Editor(doc); editors.push(editor)
+  editor.select([instanceId])
+  const before = editor.state.doc
+  expect(editor.scaleSelection(4)).toBe(true)
+  const after = editor.state.doc
+  const overrides = after.nodes[instanceId].instance!.overrides
+  const key = (n: DesignNode) => n.componentKey || n.id
+  expect(overrides[key(offset)].pathOffset).toBe(16)
+  const scaledPath = overrides[key(text)].textPath as NonNullable<DesignNode['textPath']>
+  expect(scaledPath.offset).toBe(20)
+  expect(scaledPath.normal).toBe(12)
+  expect(scaledPath.network.vertices[1]).toMatchObject({ x: 40, y: 0 })
+  const scaledBrush = overrides[key(brushed)].vectorBrush as NonNullable<DesignNode['vectorBrush']>
+  expect(scaledBrush.width).toBe(64)
+  expect(scaledBrush.spacing).toBe(96)
+  expect(scaledBrush.scatter).toBe(8)
+  expect(scaledBrush.source.vertices[1]).toMatchObject({ x: 40, y: 0 })
+  expect(overrides[key(grid)].layoutGrid).toMatchObject({ gutter: 32, margin: 16, count: 4 })
+  const rootOverride = overrides.$root as { layoutGrids?: Array<Record<string, unknown>> }
+  expect(rootOverride.layoutGrids?.[0]).toMatchObject({ gutter: 32, margin: 16, count: 12 })
+  const materialized = (n: DesignNode) => Object.values(after.nodes).find(node =>
+    node.instanceOrigin?.owner === instanceId && node.instanceOrigin.key === key(n))
+  expect(materialized(offset)?.pathOffset).toBe(16)
+  expect(materialized(text)?.textPath?.offset).toBe(20)
+  expect(materialized(text)?.textPath?.network.vertices[1]).toMatchObject({ x: 40, y: 0 })
+  expect(materialized(brushed)?.vectorBrush?.width).toBe(64)
+  expect(materialized(grid)?.layoutGrid).toMatchObject({ gutter: 32, margin: 16 })
+  const admitted = validateDocument(JSON.parse(JSON.stringify(after)))
+  expect(admitted).toEqual(after)
+  const engine = new VectorEngine()
+  try { expect(() => engine.load_document(JSON.stringify(admitted))).not.toThrow() } finally { engine.free() }
+  editor.undo(); expect(editor.state.doc).toEqual(before)
 })

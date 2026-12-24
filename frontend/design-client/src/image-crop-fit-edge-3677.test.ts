@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { encode_png_rgba, VectorEngine } from './generated/design-kernel/design_kernel'
-import { cropImageNode } from './image-crop'
+import { cropImageNode, imageFrameSize, imagePixelMatrix, materializedImageTransform, rotateImageTransform } from './image-crop'
 import { blank, node, paint, validateDocument, type DesignDocument, type Matrix } from './model'
 
 function fixtureImage(width: number, height: number): string {
@@ -91,6 +91,42 @@ describe('#3677 Fit image non-destructive crop keeps half-pixel edge pixels', ()
     expect(changed).toEqual([])
     expect(transparentLosses).toBe(0)
     expect(pixel(after, 104, opaqueEdge.x, opaqueEdge.y)).toEqual([24, 34, 128, 255])
+  })
+
+  test('#6138 Fit image rotated 90° stays contained instead of zooming to cover', () => {
+    for (const [width, height] of [[80, 40], [40, 80]] as const) {
+      const { doc, id } = fixtureDocument(width, height)
+      const current = doc.nodes[id]
+      const base = materializedImageTransform(current.fills[0], current.width, current.height, { width, height })
+      const placed = imageFrameSize(base, current.width, current.height)
+      const rotated = rotateImageTransform(base, current.width, current.height, true, 'contain')
+      const rotatedSize = imageFrameSize(rotated, current.width, current.height)
+      // Uniform contain scale keeps the image axis ratio and pixel aspect; the
+      // rotated box fits inside the frame and touches one frame side.
+      expect(rotatedSize.width / rotatedSize.height).toBeCloseTo(placed.width / placed.height, 9)
+      expect(rotatedSize.width / placed.width).toBeCloseTo(rotatedSize.height / placed.height, 9)
+      const pixels = imagePixelMatrix(rotated, current.width, current.height)
+      const corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v]) => ({
+        x: pixels[0] * u + pixels[2] * v + pixels[4],
+        y: pixels[1] * u + pixels[3] * v + pixels[5],
+      }))
+      const spanX = Math.max(...corners.map(point => point.x)) - Math.min(...corners.map(point => point.x))
+      const spanY = Math.max(...corners.map(point => point.y)) - Math.min(...corners.map(point => point.y))
+      expect(spanX).toBeLessThanOrEqual(current.width + 1e-9)
+      expect(spanY).toBeLessThanOrEqual(current.height + 1e-9)
+      expect(Math.max(spanX / current.width, spanY / current.height)).toBeCloseTo(1, 9)
+      const next = structuredClone(doc)
+      next.nodes[id].fills[0].transform = rotated
+      const after = render(next)
+      // Center of the rotated contained image shows image pixels.
+      expect(pixel(after, 104, 45, 41)[3]).toBeGreaterThan(0)
+      // The 66x54 Fit frame is world 12..78 × 14..68. Landscape 80x40 turns
+      // into a 27x54 full-height column (empty left/right); portrait 40x80
+      // turns into a 66x33 full-width row (empty top/bottom). The old 2x cover
+      // rotation filled the entire frame instead.
+      const points: Array<[number, number]> = width > height ? [[25, 41], [75, 41]] : [[45, 18], [45, 62]]
+      for (const [x, y] of points) expect(pixel(after, 104, x, y)[3]).toBe(0)
+    }
   })
 
   test('negative control: 2x rendering of the same crop stays pixel exact', () => {

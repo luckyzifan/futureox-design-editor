@@ -2,6 +2,7 @@ import type { Bounds, CurveCommand, DesignDocument, DesignNode, Matrix, Paint, P
 import { allParents, apply, around, inverse, multiply, scene, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { numericExpression } from './numeric-expression'
+import { TEXT_BASELINE_OFFSET_LIMIT } from './schema-features'
 import { clamp } from './shared/format-helpers'
 
 export function scaleInputFactor(value: string, dimension?: number): number {
@@ -250,6 +251,11 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
     ...(stroke.dash ? { dash: scaleDash(stroke.dash, factor) } : {}),
     ...(stroke.dashOffset !== undefined ? { dashOffset: clamp(stroke.dashOffset * factor, -1e7, 1e7) } : {}),
   }))
+  const scaleGradientBlur = (gradient: NonNullable<DesignNode['effects'][number]['gradientBlur']>): NonNullable<DesignNode['effects'][number]['gradientBlur']> => ({
+    ...gradient,
+    start: gradient.start.map(value => clamp(value * factor, -1e7, 1e7)) as [number, number],
+    end: gradient.end.map(value => clamp(value * factor, -1e7, 1e7)) as [number, number],
+  })
   if (n.effects.length) patch.effects = n.effects.map(effect => ({
     ...effect,
     radius: clamp(effect.radius * factor, 0, 1000),
@@ -258,6 +264,13 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
     spread: clamp(effect.spread * factor, -1e7, 1e7),
     ...((effect.kind === 'glass' || effect.kind === 'texture') && !effect.glass && !effect.texture
       ? { amount: clamp(effect.amount * factor, -1e7, 1e7) } : {}),
+    ...(effect.gradientBlur ? { gradientBlur: scaleGradientBlur(effect.gradientBlur) } : {}),
+    ...(effect.inactiveGradientBlur ? {
+      inactiveGradientBlur: {
+        baseRadius: clamp(effect.inactiveGradientBlur.baseRadius * factor, 0, 1000),
+        parameters: scaleGradientBlur(effect.inactiveGradientBlur.parameters),
+      },
+    } : {}),
     ...(effect.zoomBlur ? { zoomBlur: { ...effect.zoomBlur, amount: clamp(effect.zoomBlur.amount * factor, 0, 1000) } } : {}),
     ...(effect.glass ? {
       glass: {
@@ -329,6 +342,7 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
         ...run,
         ...(run.fontSize !== undefined ? { fontSize: clamp(run.fontSize * factor, 1, 4096) } : {}),
         ...(run.letterSpacing !== undefined ? { letterSpacing: clamp(run.letterSpacing * factor, -1000, 1000) } : {}),
+        ...(run.baselineOffset !== undefined ? { baselineOffset: clamp(run.baselineOffset * factor, -TEXT_BASELINE_OFFSET_LIMIT, TEXT_BASELINE_OFFSET_LIMIT) } : {}),
         ...(scaledParagraph ? { paragraph: scaledParagraph } : {}),
       }
     })
@@ -341,7 +355,8 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
 const INSTANCE_SCALE_FIELDS = new Set([
   'width', 'height', 'transform', 'fontSize', 'textStyle', 'textRuns',
   'fills', 'strokes', 'strokeWeights', 'effects', 'radii', 'cornerRadius',
-  'layout', 'sizing', 'network', 'vectorGeometry', 'arc', 'points',
+  'layout', 'layoutGrid', 'layoutGrids', 'sizing', 'network', 'vectorGeometry',
+  'vectorBrush', 'textPath', 'pathOffset', 'arc', 'points',
   'innerRadius', 'clip', 'opacity', 'visible', 'blend', 'mask', 'repeat', 'constraints', 'spatial',
 ])
 type OverrideFields = Record<string, Record<string, unknown>>

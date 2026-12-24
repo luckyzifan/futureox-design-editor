@@ -152,6 +152,34 @@ test('rotating a 16:9 Fill image in a 400x200 frame covers with uniform scale an
   expect(restored.height).toBeCloseTo(225, 6)
 })
 
+test('#6138 rotating a Fit image keeps contain scale instead of forcing a 2x cover crop', () => {
+  const width = 400, height = 200
+  const contain = materializedImageTransform({ fit: 'contain' }, width, height, { width: 200, height: 200 })
+  expect(imageFrameSize(contain, width, height)).toEqual({ width: 200, height: 200 })
+  const cover = materializedImageTransform({ fit: 'cover' }, width, height, { width: 200, height: 200 })
+  const coverTurn = rotateImageTransform(cover, width, height, true, 'cover')
+  expect(imageFrameSize(coverTurn, width, height)).toEqual({ width: 400, height: 400 })
+  for (const clockwise of [true, false]) {
+    let rotated = contain
+    for (let turn = 0; turn < 4; turn++) {
+      rotated = rotateImageTransform(rotated, width, height, clockwise, 'contain')
+      const size = imageFrameSize(rotated, width, height)
+      expect(size.width).toBeCloseTo(200, 9)
+      expect(size.height).toBeCloseTo(200, 9)
+      const pixels = imagePixelMatrix(rotated, width, height)
+      const corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v]) => ({
+        x: pixels[0] * u + pixels[2] * v + pixels[4],
+        y: pixels[1] * u + pixels[3] * v + pixels[5],
+      }))
+      expect(Math.min(...corners.map(point => point.x))).toBeCloseTo(100, 9)
+      expect(Math.max(...corners.map(point => point.x))).toBeCloseTo(300, 9)
+      expect(Math.min(...corners.map(point => point.y))).toBeCloseTo(0, 9)
+      expect(Math.max(...corners.map(point => point.y))).toBeCloseTo(200, 9)
+    }
+    rotated.forEach((value, index) => expect(value).toBeCloseTo(contain[index], 9))
+  }
+})
+
 test('crop handle cursors follow the rotated image placement, not only the node matrix', () => {
   const identity: Matrix = [1, 0, 0, 1, 0, 0]
   const rotated = rotateImageTransform(identity, 100, 100, true)

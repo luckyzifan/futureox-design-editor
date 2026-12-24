@@ -116,10 +116,50 @@ test('Smooth Join Selection continues authored curves when joining two open endp
     const bridge = network.edges.find(edge => edge.from === 'a' && edge.to === 'd')!
     expect(bridge.c1).toBeDefined()
     expect(bridge.c2).toBeDefined()
-    expect(network.curveModes?.a).toBe('mirrored')
+    expect(network.curveModes?.a).toBe('asymmetric')
     expect(network.curveModes?.d).toBe('mirrored')
+    // The authored curve keeps its exact handle while the bridge aligns with it.
+    expect(network.edges.find(edge => edge.id === 'e1')?.c1).toEqual({ x: 18, y: 10 })
+    expect(network.edges.find(edge => edge.id === 'e1')?.c2).toEqual({ x: 34, y: 20 })
     editor.undo()
     expect(editor.authoredDocument).toEqual(before)
+  } finally { editor.dispose() }
+})
+
+test('#6138 Smooth Join keeps short adjacent curve handles while adding a long smooth bridge', () => {
+  const network: Network = {
+    vertices: [
+      { id: 'left', x: -100, y: 0 }, { id: 'a', x: 0, y: 0 },
+      { id: 'b', x: 300, y: 0 }, { id: 'right', x: 400, y: 0 },
+    ],
+    edges: [
+      { id: 'e1', from: 'left', to: 'a', c1: { x: -110, y: 0 }, c2: { x: -10, y: 0 } },
+      { id: 'e2', from: 'b', to: 'right', c1: { x: 310, y: 10 }, c2: { x: 410, y: 10 } },
+    ],
+    fillRule: 'nonzero',
+  }
+  const { editor, vector } = openPathEditor(network)
+  try {
+    editor.set({ editingVertex: 'a', editingVertices: ['a', 'b'] })
+    const before = editor.authoredDocument
+    expect(smoothJoinSelection(editor)).toBe(true)
+    const after = editor.authoredDocument.nodes[vector.id].network!
+    expect(after.edges.slice(0, 2)).toEqual(network.edges)
+    const bridge = after.edges[2]
+    expect(bridge).toMatchObject({ from: 'a', to: 'b' })
+    expect(bridge.c1?.x).toBeCloseTo(100, 9)
+    expect(bridge.c1?.y).toBeCloseTo(0, 9)
+    expect(bridge.c2?.x).toBeCloseTo(300 - 100 / Math.SQRT2, 9)
+    expect(bridge.c2?.y).toBeCloseTo(-100 / Math.SQRT2, 9)
+    expect(after.curveModes?.a).toBe('asymmetric')
+    expect(after.curveModes?.b).toBe('asymmetric')
+    // Existing handle lengths stay 10px/14.14px instead of being inflated to 100px.
+    expect(Math.hypot(after.edges[0].c2!.x, after.edges[0].c2!.y)).toBeCloseTo(10, 9)
+    expect(Math.hypot(after.edges[1].c1!.x - 300, after.edges[1].c1!.y)).toBeCloseTo(Math.hypot(10, 10), 9)
+    expect(editor.canUndo).toBe(true)
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+    expect(editor.canUndo).toBe(false)
   } finally { editor.dispose() }
 })
 

@@ -36,20 +36,55 @@ export const IMAGE_ADJUST_FIELDS: readonly { key: keyof ImageAdjust; zh: string;
   { key: 'shadows', zh: '阴影', en: 'Shadows' },
 ]
 
-/** Detect a pure centered 90°/180°/270° rotation transform (as produced by
- * Rotate 90° on an uncropped Fill/Fit image) so it does not falsely downgrade
- * the image fill mode to Crop or lock the Fit selector. */
-export function isPureRotatedImageTransform(m: Paint['transform'] | undefined): boolean {
-  if (!m || m.length !== 6 || !m.every(Number.isFinite)) return false
+type CenteredImageLinear = {
+  a: number; b: number; c: number; d: number
+  sx: number; sy: number; det: number
+  diagonal: boolean; antiDiagonal: boolean
+}
+
+function centeredImageLinear(m: Paint['transform'] | undefined): CenteredImageLinear | undefined {
+  if (!m || m.length !== 6 || !m.every(Number.isFinite)) return
   const [a, b, c, d, e, f] = m
-  const axisAligned = (Math.abs(b) < 1e-4 && Math.abs(c) < 1e-4) || (Math.abs(a) < 1e-4 && Math.abs(d) < 1e-4)
-  if (!axisAligned) return false
+  const diagonal = Math.abs(b) < 1e-4 && Math.abs(c) < 1e-4
+  const antiDiagonal = Math.abs(a) < 1e-4 && Math.abs(d) < 1e-4
+  if (!diagonal && !antiDiagonal) return
   const cx = a * 0.5 + c * 0.5 + e
   const cy = b * 0.5 + d * 0.5 + f
-  if (Math.abs(cx - 0.5) > 1e-3 || Math.abs(cy - 0.5) > 1e-3) return false
-  const sx = Math.hypot(a, b)
-  const sy = Math.hypot(c, d)
-  return Math.abs(Math.max(sx, sy) - 1) < 1e-3 || Math.abs(Math.min(sx, sy) - 1) < 1e-3
+  if (Math.abs(cx - 0.5) > 1e-3 || Math.abs(cy - 0.5) > 1e-3) return
+  const sx = Math.hypot(a, b), sy = Math.hypot(c, d)
+  if (!(sx > 1e-6) || !(sy > 1e-6)) return
+  return { a, b, c, d, sx, sy, det: a * d - b * c, diagonal, antiDiagonal }
+}
+
+/** Detect a pure centered 90°/180°/270° rotation transform (as produced by
+ * Rotate 90° on an uncropped Fill/Fit image) so it does not falsely downgrade
+ * the image fill mode to Crop or lock the Fit selector. Mirrors (negative
+ * determinant) and single-axis crop scales are not pure rotations. */
+export function isPureRotatedImageTransform(m: Paint['transform'] | undefined): boolean {
+  const linear = centeredImageLinear(m)
+  if (!linear || !(linear.det > 1e-9)) return false
+  if (linear.antiDiagonal) {
+    // Quarter turns swap the normalized axes; one axis stays 1 after a
+    // uniform pixel-space cover/contain scale in a non-square frame.
+    return linear.b * linear.c < 0 &&
+      (Math.abs(linear.sx - 1) < 1e-3 || Math.abs(linear.sy - 1) < 1e-3)
+  }
+  if (linear.a < 0 && linear.d < 0) return true // 180° rotation
+  // A positive diagonal transform is a pure 0° placement only at identity;
+  // positive single-axis scaling is a crop/stretch, not a rotation.
+  return linear.a > 0 && linear.d > 0 &&
+    Math.abs(linear.sx - 1) < 1e-3 && Math.abs(linear.sy - 1) < 1e-3
+}
+
+/** Centered quarter turns and mirrors produced by crop rotate/flip controls.
+ * Unlike a pure rotation this also accepts reflections, but still excludes
+ * positive-diagonal crop scaling so Fill ↔ Fit does not preserve a crop. */
+function preservesImageOrientation(m: Paint['transform'] | undefined): boolean {
+  const linear = centeredImageLinear(m)
+  if (!linear) return false
+  if (linear.antiDiagonal) return true
+  if (linear.a < 0 || linear.d < 0) return true
+  return Math.abs(linear.sx - 1) < 1e-3 && Math.abs(linear.sy - 1) < 1e-3
 }
 
 /** Infer canonical 4-state image fill mode from an authored Paint.
@@ -76,9 +111,11 @@ export function applyImageFillMode(p: Paint, mode: ImageFillMode): Paint {
     const { tile: _dropTile, ...rest } = p
     return { ...rest }
   }
-  const { tile: _dropTile, transform: _dropTransform, ...rest } = p
+  const { tile: _dropTile, transform, ...rest } = p
+  const orientation = transform && preservesImageOrientation(transform) ? [...transform] as Matrix : undefined
   return {
     ...rest,
+    ...(orientation ? { transform: orientation } : {}),
     fit: mode === 'fit' ? 'contain' : 'cover',
   }
 }
