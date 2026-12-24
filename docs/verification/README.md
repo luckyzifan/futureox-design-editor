@@ -1,5 +1,6 @@
 # 验证结论
 
+- [2026-12-24 静态图像与批量导出四项缺陷（#5942）](STATIC_BATCH_EXPORT_5942_20261224.zh-CN.md)（Display P3 JPEG 底色按渲染同源转换后合成并在 Rust 单元测试逐像素验证；预设管理器门控不可用 AVIF；批量 JPEG/WebP 选项纳入缓存键；桌面批量资产导出覆盖同名文件前确认；矢量 PDF 恢复色彩空间选择并透传显式输出；WASM 重建、定向 Vitest/桌面 Node/typecheck/契约与 ratchet 结果及未验证范围见记录）
 - [2026-12-24 发布组件清单与 Staged 验收检查记录（#88 / #85）](RELEASE_ACCEPTANCE_INVENTORY_20261224.zh-CN.md)（当前 `main` `50df0c585` 无包组件清单 `306/306` Rust、`13/13` JS、`124` 字体、`16` 图标、`2/2` 参考许可，`14/14` 通知一致；历史 `0.0.0.1` 三平台包哈希仅作历史记录；staged 缺侧车 fail-closed；补齐 `--bundle-dir`/`--electron-dist` 解析与测试；未做签名包及跨平台 GUI 验收，`releaseAcceptance: not_closed`）
 - [2026-12-23 精确认证、SIMD/SWAR 扫描与原生并行热路径](ROUND7_EXACT_CERTIFIED_SIMD_20261223.zh-CN.md)（sRGB 显示精确 float-bit 桶+直接写入、WGSL/GLSL 精确 divideRN/sqrtRN 估计+整数认证+回退、渐进式 JPEG 原生 DCT 块并行、不透明帧跳过反预乘、栅格/文本/Base64/几何微路径、Go fastscan MCP JSON SIMD/SWAR 扫描、前端/桌面/MCP 分配削减；Metal 109,629 语料 0 差异与配对 GPU/JPEG/Go/JS 测量，Rust/Go/TS 定向测试与类型检查通过；未做 Electron/跨平台实机验收）
 - [2026-12-24 连续缩放精修滤波列支持的场景计划短路](FILTER_COLUMN_SUPPORT_PLAN_SKIP_20261224.zh-CN.md)（`compiledFilterColumnSupport` 对已绑定原生场景计划用 `hasFilters`/`hasPrefixFilter` 能力位短路整场景扫描，回退扫描去掉逐节点过滤数组；合成 9,403 节点 Bun CPU 微基准无滤镜绑定路径 0.12346 → 0.00001 ms/调用、合格 blur 路径 0.14247 → 0.04353 ms/调用，新旧结果一致；定向 Vitest/typecheck/渲染契约/仓库契约/ratchet 通过；未做 Electron/GPU 实窗验收）
