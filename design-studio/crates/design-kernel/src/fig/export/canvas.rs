@@ -278,7 +278,7 @@ pub(super) fn encode_canvas_checked(
     let brush_insert_pos = node_changes.len();
     for (canvas_gid, page) in page_trees {
         for (ci, child_id) in page.children.iter().enumerate() {
-            exporter.encode_node_tree(child_id, canvas_gid, ci, None, None, &mut node_changes)?;
+            exporter.encode_node_tree(child_id, canvas_gid, ci, None, None, &mut node_changes, None)?;
         }
     }
     if !exporter.brush_changes.is_empty() {

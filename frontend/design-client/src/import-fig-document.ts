@@ -7,6 +7,7 @@ import { isFigCodeLayerRecord, isFigShaderPaint } from './import-fig-nodes'
 import type { UnsupportedFeatureDiagnostic } from './import-svg'
 import { validVariableCode, validVariableDescription, type Variable } from './variable-editing'
 import { validVariantAxisName, validVariantMap, validVariantValue } from './variant-names'
+import { applyFigVariableCollectionRetention } from './import-fig-variable-retention'
 
 type FigRecord = Record<string, any>
 type Warnings = { add(message: string): unknown }
@@ -723,7 +724,7 @@ function parseFigVersionTuple(record: FigRecord): readonly [number, number] {
 
 export type FigPaintSlots = Map<string, { fills?: Array<number | undefined>; strokes?: Array<number | undefined> }>
 
-export function importFigVariableNodes(doc: DesignDocument, records: Map<string, FigRecord>, ids?: Map<string, string>, paintSlots?: FigPaintSlots) {
+export function importFigVariableNodes(doc: DesignDocument, records: Map<string, FigRecord>, ids?: Map<string, string>, paintSlots?: FigPaintSlots, meta?: Record<string, unknown>) {
   const systemDoc = system(doc)
   let hasVariableData = Object.keys(systemDoc.variables).length > 0
   if (!hasVariableData) {
@@ -1173,6 +1174,7 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
   }
   if (unresolvedModes) pushFigNote(doc, 'FIG variable modes that do not name a local collection mode are retained as figVariableModes')
   normalizeFigOpacityBindings(doc)
+  applyFigVariableCollectionRetention(doc, records, meta)
 }
 
 function opacityBindingPath(path: string) {

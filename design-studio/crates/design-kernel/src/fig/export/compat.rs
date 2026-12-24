@@ -390,10 +390,6 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
             removed_roots.push(node.id.clone());
         }
         if let Some(instance) = node.instance.as_mut() {
-            if !instance.slot_contents.is_empty() {
-                instance.slot_contents.clear();
-                discarded.insert("discarded-slot-content".to_owned());
-            }
             let mut empty_paths = Vec::new();
             for (path, fields) in instance.overrides.iter_mut() {
                 let mut mapping = None;

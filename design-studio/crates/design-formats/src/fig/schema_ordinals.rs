@@ -207,6 +207,8 @@ fn local_variables_and_styles_use_figma_desktop_field_ids() {
     assert_eq!(ordinal("ComponentPropRef", "defID"), 2);
     assert_eq!(ordinal("ComponentPropNodeField", "SLOT_CONTENT_ID"), 4);
     assert_eq!(ordinal("ComponentPropRef", "componentPropNodeField"), 4);
+    assert_eq!(ordinal("NodeChange", "isSlot"), 463);
+    assert_eq!(ordinal("NodeChange", "isSlotContent"), 495);
     assert_eq!(ordinal("ExportSettings", "useAbsoluteBounds"), 9);
     assert_eq!(ordinal("NodeChange", "leadingTrim"), 322);
     assert_eq!(ordinal("NodeChange", "hangingPunctuation"), 337);

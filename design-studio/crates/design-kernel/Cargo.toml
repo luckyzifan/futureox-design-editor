@@ -302,3 +302,7 @@ path = "tests/issue_6063_sketch_prototype_roundtrip.rs"
 [[test]]
 name = "issue_6062_smart_animate"
 path = "tests/issue_6062_smart_animate.rs"
+
+[[test]]
+name = "issue_5855_cross_format"
+path = "tests/issue_5855_cross_format.rs"
