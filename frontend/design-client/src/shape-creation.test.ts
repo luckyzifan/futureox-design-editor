@@ -83,6 +83,17 @@ test('click defaults are 100 squares for frames and shapes; centre creation reta
   }
 })
 
+
+test('#6075 centered preset placement is opt-in, preserves fractional/snap centers and ignores ordinary drags', () => {
+  const seed=createShapeSeed('rectangle','center-click')
+  for(const snap of [false,true])for(const alt of [false,true]){
+    const click=resolveShapeCreation(seed,{...options,screenDistance:0,centerClick:true,snap,alt})
+    const a=snap?{x:10,y:-10}:anchor
+    expect(click.bounds).toEqual({x:a.x-50,y:a.y-50,width:100,height:100})
+    expect(resolveShapeCreation(seed,{...options,centerClick:true,snap,alt})).toEqual(resolveShapeCreation(seed,{...options,snap,alt}))
+  }
+  expect(resolveShapeCreation(seed,{...options,screenDistance:0}).bounds).toEqual({x:anchor.x,y:anchor.y,width:100,height:100})
+})
 test('a text click is auto width and a text drag is a fixed wrapping box', () => {
   const click = resolveShapeCreation(createShapeSeed('text', uid()), { ...options, screenDistance: 0 })
   expect(click.click).toBe(true)

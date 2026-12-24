@@ -9,7 +9,8 @@ import { Canvas } from './Canvas'
 import { Editor } from './engine'
 import { blank, node, uid, stroke, type DesignNode } from './model'
 import { shortcutPreference } from './shortcut-preference'
-import { worldMatrix } from './geometry'
+import { apply, worldMatrix } from './geometry'
+import { interfacePreference } from './interface-preference'
 import { dispatchEditorCommand } from './editor-commands'
 import { geometry_json } from './generated/design-kernel/design_kernel'
 
@@ -100,6 +101,38 @@ async function history(before: typeof editor.state.doc) {
   await act(async () => editor.redo()); expect(editor.state.doc).toEqual(after)
 }
 
+
+test.each([false,true])('#6075 Figma R single click centers the preset (frame=%s)',async inFrame=>{
+  interfacePreference.set({uiMode:'figma'})
+  try{
+    const frame=node('frame',100,100,500,400);const before=await render(inFrame?[frame]:[])
+    await act(async()=>host().dispatchEvent(new KeyboardEvent('keydown',{key:'r',code:'KeyR',bubbles:true,cancelable:true})))
+    expect(editor.state.tool).toBe('rectangle');await clickPoint(315,250)
+    const id=editor.state.selection[0],n=editor.state.doc.nodes[id];expect([n.width,n.height]).toEqual([100,100])
+    expect(inFrame?editor.state.doc.nodes[frame.id].children:editor.state.doc.pages[0].children).toEqual([id])
+    expect(apply(worldMatrix(editor.state.doc,id),{x:n.width/2,y:n.height/2})).toEqual({x:315,y:250})
+    expect(n.transform.slice(4)).toEqual(inFrame?[165,100]:[265,200])
+    await history(before)
+  }finally{await act(async()=>interfacePreference.reset())}
+})
+test.each(['figma','sketch'] as const)('#6075 %s drag retains normal corner anchor',async mode=>{
+  interfacePreference.set({uiMode:mode})
+  try{
+    const frame=node('frame',100,100,500,400);const before=await render([frame])
+    await activate('set-tool-rectangle');await act(async()=>pointer('pointerdown',315,250));await act(async()=>pointer('pointermove',375,290));await act(async()=>pointer('pointerup',375,290))
+    const id=editor.state.selection[0],n=editor.state.doc.nodes[id]
+    expect([n.width,n.height]).toEqual([60,40]);expect(apply(worldMatrix(editor.state.doc,id),{x:0,y:0})).toEqual({x:315,y:250})
+    await history(before)
+  }finally{await act(async()=>interfacePreference.reset())}
+})
+test('#6075 Sketch click does not inherit the Figma preset anchor',async()=>{
+  interfacePreference.set({uiMode:'sketch'})
+  try{
+    const before=await render([]);await activate('set-tool-rectangle');await clickPoint(315,250)
+    const id=editor.state.selection[0],n=editor.state.doc.nodes[id]
+    expect([n.width,n.height]).toEqual([100,100]);expect(n.transform.slice(4)).toEqual([315,250]);await history(before)
+  }finally{await act(async()=>interfacePreference.reset())}
+})
 test('convert-section: actual dispatcher preserves frame descendants/world geometry in one reversible edit', async () => {
   const frame = node('frame', 100, 100, 200, 160), child = node('rectangle', 20, 30, 40, 50)
   frame.layoutGrids = [{ axis: 'column', count: 3, gutter: 16, margin: 20, color: '#ff0000', opacity: 0.1, visible: false }]

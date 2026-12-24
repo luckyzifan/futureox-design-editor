@@ -15,6 +15,8 @@ export type ShapeCreationOptions = {
   alt?: boolean
   snap?: boolean
   clickSize?: Readonly<{ width: number; height: number }>
+  /** Center only a click-sized preset; ordinary dragging still uses Alt. */
+  centerClick?: boolean
 }
 export type ShapeCreationResult = {
   node: ShapeCreationSeed
@@ -100,12 +102,13 @@ export function resolveShapeCreation(seed: ShapeCreationSeed, options: ShapeCrea
   if (![anchor.x, anchor.y, pointer.x, pointer.y, screenDistance].every(Number.isFinite) || screenDistance < 0)
     throw new Error('Invalid shape creation gesture')
   const click = screenDistance < SHAPE_CLICK_DISTANCE
+  const centered = alt || (click && options.centerClick === true)
   const a = snap ? kernelSnapPoint(anchor) : { ...anchor }
   let delta: Point
   if (click) {
     const width = options.clickSize?.width ?? CLICK_DEFAULT_SIZE
     const height = seed.kind === 'line' ? 0 : options.clickSize?.height ?? CLICK_DEFAULT_SIZE
-    delta = { x: width / (alt ? 2 : 1), y: height / (alt ? 2 : 1) }
+    delta = { x: width / (centered ? 2 : 1), y: height / (centered ? 2 : 1) }
   } else {
     const b = snap ? kernelSnapPoint(pointer) : pointer
     delta = { x: b.x - a.x, y: b.y - a.y }
@@ -124,7 +127,7 @@ export function resolveShapeCreation(seed: ShapeCreationSeed, options: ShapeCrea
       delta = { x: Math.sign(delta.x || 1) * extent, y: Math.sign(delta.y || 1) * extent }
     }
   }
-  const start = alt ? { x: a.x - delta.x, y: a.y - delta.y } : a
+  const start = centered ? { x: a.x - delta.x, y: a.y - delta.y } : a
   const end = { x: a.x + delta.x, y: a.y + delta.y }
   const rawWidth = Math.abs(end.x - start.x), rawHeight = Math.abs(end.y - start.y)
   const width = Math.max(seed.kind === 'line' && rawWidth === 0 ? 1 : 0.01, rawWidth)
