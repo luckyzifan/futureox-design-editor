@@ -2071,6 +2071,27 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           if (selection.length === 1) {
             const target = before.nodes[selection[0]]
             if (!target || target.instanceOrigin || (!target.visible && !target.mask)) break
+            // A second ⌃⌘M on the mask group created by the first one unmasks
+            // (#5834): dissolve the group like the Figma branch. It must never
+            // promote the whole group into an outer mask clipping unrelated
+            // upper siblings; a renamed group without a mask child keeps the
+            // plain use-as-mask toggle below.
+            if (target.kind === 'group' && (target.name === '蒙版组' || target.name === 'Mask group')) {
+              const maskChildren = target.children.filter(id => before.nodes[id]?.mask)
+              if (maskChildren.length === 1) {
+                const plan = prepareSelectionUnwrap(before, [target.id], { fresh: true })
+                editor.change('移除蒙版', draft => { applySelectionUnwrap(draft, plan) })
+                break
+              }
+              if (maskChildren.length > 1) {
+                editor.updateProperties(maskChildren, mask => {
+                  mask.mask = false
+                  delete mask.maskType
+                  delete mask.maskChain
+                }, '移除蒙版')
+                break
+              }
+            }
             editor.updateProperties([target.id], (node, doc) => {
               node.mask = !node.mask
               if (node.mask) {

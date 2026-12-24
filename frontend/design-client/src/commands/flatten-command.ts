@@ -132,6 +132,14 @@ export function copyFlattenStyleMetadata(target: DesignNode, source: DesignNode)
   }
   if (source.sketchFade !== undefined) target.sketchFade = cloneValue(source.sketchFade)
   if (source.sketchLayerStyleOverridden) target.sketchLayerStyleOverridden = true
+  // Flatten keeps the flattened layer's own mask scope (#5834, matching
+  // desktop Sketch); lower layers' mask flags are ignored, so only `source`
+  // — the top-most named layer — may donate mask metadata.
+  if (source.mask) {
+    target.mask = true
+    if (source.maskType !== undefined) target.maskType = source.maskType
+    if (source.maskChain !== undefined) target.maskChain = source.maskChain
+  }
 }
 
 export function flattenOperandNode(

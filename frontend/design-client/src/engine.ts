@@ -5067,7 +5067,7 @@ export class Editor {
   transformSelection(m: Matrix, label = '变换图层') {
     if (this.selectionSplitsLocked()) return
     const doc = this.state.doc, ids = this.topSelection(), parents = this.parentMap()
-    const keepFramesUpright = interfacePreference.getSnapshot().uiMode === 'figma' && (m[0] * m[3] - m[1] * m[2]) < 0
+    const keepFramesUpright = (m[0] * m[3] - m[1] * m[2]) < 0
     const worlds = new Map(ids.map(id => [id, worldMatrix(doc, id, parents)]))
     const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worlds.get(id)!) })), parents, { keepFramesUpright })
     const targetIds = Object.keys(patches)

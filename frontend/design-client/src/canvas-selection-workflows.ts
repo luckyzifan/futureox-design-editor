@@ -1,5 +1,6 @@
 import { allParents, intersects, type ParentMap, type SceneEntry, type SpatialIndex } from './geometry'
-import { maskChild, type Bounds, type DesignDocument, type Point } from './model'
+import { hasActiveMaskChild, owningSiblingMask } from './mask-chain'
+import { type Bounds, type DesignDocument, type Point } from './model'
 import { kernelSpatialDocument } from './kernel/picking'
 import { interactivePath, marqueeScope } from './selection-hierarchy'
 import { createMatchingKeyCache, matchingLayerKey } from './selection-queries'
@@ -51,7 +52,7 @@ function marqueeIntersects(document: DesignDocument, entry: SceneEntry, area: Bo
   parents: ParentMap, clipCache: Map<string, SelectionConstraint>, skipClip: boolean,
   entriesById?: ReadonlyMap<string, SceneEntry>): boolean {
   const node = document.nodes[entry.id]
-  if (!skipClip && node?.kind === 'group' && maskChild(document, node) && entriesById) {
+  if (!skipClip && node?.kind === 'group' && hasActiveMaskChild(document, node) && entriesById) {
     // A mask group's bounds include clipped-away overflow of masked siblings.
     // Intersect only when at least one visible child intersects after masking (#4968).
     let hasVisibleChild = false
@@ -73,18 +74,20 @@ function marqueeContains(document: DesignDocument, entry: SceneEntry, area: Boun
   parents: ParentMap, clipCache: Map<string, SelectionConstraint>, skipClip: boolean,
   entriesById?: ReadonlyMap<string, SceneEntry>): boolean {
   const node = document.nodes[entry.id]
-  if (!skipClip && node?.kind === 'group' && maskChild(document, node) && entriesById) {
-    const mask = maskChild(document, node)!
-    const maskAt = node.children.indexOf(mask.id)
-    const breakAt = node.children.findIndex((child, index) => index > maskAt && document.nodes[child]?.maskChain === 'break')
-    const maskEntry = entriesById.get(mask.id)
+  if (!skipClip && node?.kind === 'group' && hasActiveMaskChild(document, node) && entriesById) {
+    // Each child is clipped by its own owning sibling mask (#5834): the
+    // nearest active mask below it, so several masks per container and hidden
+    // shape masks behave like the rendered result. A masked child is inside
+    // when its owner mask entry is; without an entry the child's own clip
+    // constraints below carry the hidden mask region.
     let hasVisibleChild = false
-    for (let index = 0; index < node.children.length; index++) {
-      const childEntry = entriesById.get(node.children[index])
+    for (const childId of node.children) {
+      const childEntry = entriesById.get(childId)
       if (!childEntry) continue
       hasVisibleChild = true
-      const masked = index > maskAt && (breakAt < 0 || index < breakAt)
-      if (masked && maskEntry) {
+      const owner = owningSiblingMask(document, node.id, childId)
+      const maskEntry = owner && !owner.self ? entriesById.get(owner.mask.id) : undefined
+      if (maskEntry) {
         if (!marqueeContains(document, maskEntry, area, parents, clipCache, skipClip, entriesById)) return false
       } else if (!marqueeContains(document, childEntry, area, parents, clipCache, skipClip, entriesById)) {
         return false
