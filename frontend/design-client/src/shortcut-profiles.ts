@@ -691,7 +691,8 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       { command: 'align-horizontal-center', combo: 'Alt+H' },
       { command: 'align-vertical-center', combo: 'Alt+V' },
       { command: 'distribute-horizontal', combo: 'Ctrl+Alt+H', physicalCode: 'KeyH' },
-      { command: 'distribute-vertical', combo: 'Ctrl+Alt+V', physicalCode: 'KeyV' },
+      // Ctrl+Alt+V is already Mod+Alt+V (paste properties) on Win/Linux.
+      { command: 'distribute-vertical', combo: platform === 'mac' ? 'Ctrl+Alt+V' : 'Ctrl+Alt+Shift+V', physicalCode: 'KeyV' },
       { command: 'tidy-selection', combo: 'Ctrl+Alt+T', physicalCode: 'KeyT' },
       { command: 'boolean-union', combo: 'Alt+Shift+U', physicalCode: 'KeyU' },
       { command: 'boolean-subtract', combo: 'Alt+Shift+S', physicalCode: 'KeyS' },
