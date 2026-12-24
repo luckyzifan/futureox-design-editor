@@ -171,15 +171,15 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
             tabIndex={-1}
             data-testid="sketch-reduce-size-dialog"
             aria-label={reduceState.scope === 'document'
-              ? (en ? 'Reduce File Size' : '缩减文件大小')
-              : (en ? 'Reduce Image Size' : '减少图像大小')}
+              ? (en ? 'Reduce File Size' : '减小文件大小')
+              : (en ? 'Reduce Image Size' : '减小图像大小')}
             onClick={e => e.stopPropagation()}
             onKeyDown={event => modalKeyDown(event, () => setReduceState(null))}
           >
             <h3>
               {reduceState.scope === 'document'
-                ? (en ? 'Reduce File Size' : '缩减文件大小')
-                : (en ? 'Reduce Image Size' : '减少图像大小')}
+                ? (en ? 'Reduce File Size' : '减小文件大小')
+                : (en ? 'Reduce Image Size' : '减小图像大小')}
             </h3>
             {reduceState.loading ? (
               <p>
@@ -199,8 +199,8 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
                 <ul className="sketch-reduce-size-list">
                   {reduceState.plan.items.slice(0, 8).map((item, idx) => (
                     <li key={idx}>
-                      <span>{item.layerNames[0] || (en ? 'Image' : '图像')}</span>
-                      <span>{item.naturalWidth}×{item.naturalHeight} → {item.targetWidth}×{item.targetHeight}</span>
+                      <span>{item.layerNames[0] || (item.removed ? (en ? 'Unused asset' : '未引用资源') : (en ? 'Image' : '图像'))}</span>
+                      <span>{item.naturalWidth}×{item.naturalHeight} → {item.removed ? (en ? 'Remove' : '移除') : `${item.targetWidth}×${item.targetHeight}`}</span>
                       <span>−{formatBytesDecimal(item.savedBytes)}</span>
                     </li>
                   ))}
@@ -218,6 +218,11 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
                   type="button"
                   data-testid="sketch-reduce-size-confirm"
                   onClick={() => {
+                    if (editor.readOnly) {
+                      setReduceState(null)
+                      editor.notify(en ? 'Read-only document cannot be modified.' : '只读文档无法修改。', { key: 'imageReduceReadOnly' })
+                      return
+                    }
                     const saved = reduceState.plan!.totalSavedBytes
                     const ok = applyImageSizeReduction(
                       editor,
@@ -234,6 +239,8 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
                           ? `Reduced image size by ${formatBytesDecimal(saved)}.`
                           : `已缩减图像体积约 ${formatBytesDecimal(saved)}。`,
                       )
+                    } else if (editor.readOnly) {
+                      editor.notify(en ? 'Read-only document cannot be modified.' : '只读文档无法修改。', { key: 'imageReduceReadOnly' })
                     } else {
                       editor.notify(
                         en

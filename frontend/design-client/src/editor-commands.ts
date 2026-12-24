@@ -26,6 +26,8 @@ import {
   type SketchSelectivePasteCommand,
 } from './sketch-selective-paste'
 import {
+  canReduceFileSize,
+  canReduceImageSize,
   isSketchImageCommand,
   replaceImageWithFill,
   requestReduceSizeDialog,
@@ -1021,11 +1023,31 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       return
     }
     if (isSketchImageCommand(command)) {
+      if (command === 'sketch-image-reduce-size' || command === 'sketch-reduce-file-size') {
+        const en = interfacePreference.getSnapshot().locale === 'en'
+        const scope = command === 'sketch-reduce-file-size' ? 'document' : 'selection'
+        if (editor.readOnly) {
+          editor.notify(en ? 'Read-only document cannot be modified.' : '只读文档无法修改。', { key: 'imageReduceReadOnly' })
+          action.result(ActionOutcome.blocked, ActionReason.validation)
+          return
+        }
+        const eligible = scope === 'document' ? canReduceFileSize(editor) : canReduceImageSize(editor)
+        if (!eligible) {
+          editor.notify(
+            scope === 'document'
+              ? (en ? 'This document has no embedded images to reduce.' : '当前文档没有可优化的嵌入图像。')
+              : (en ? 'Select unlocked image layers.' : '请选择未锁定的图像图层。'),
+            { key: scope === 'document' ? 'imageReduceNoImages' : 'imageReduceSelectLayers' },
+          )
+          action.result(ActionOutcome.blocked, ActionReason.validation)
+          return
+        }
+        if (!requestReduceSizeDialog(editor, scope)) action.result(ActionOutcome.blocked, ActionReason.notReady)
+        return
+      }
       if (command === 'sketch-image-replace') requestReplaceImagePicker(editor)
       else if (command === 'sketch-image-trim-transparency') await trimImageTransparency(editor)
       else if (command === 'sketch-image-replace-with-fill') replaceImageWithFill(editor)
-      else if (command === 'sketch-image-reduce-size') requestReduceSizeDialog(editor, 'selection')
-      else if (command === 'sketch-reduce-file-size') requestReduceSizeDialog(editor, 'document')
       else if (command === 'sketch-image-remove-bg-people') requestRemoveBackgroundSheet(editor, 'people')
       else if (command === 'sketch-image-remove-bg-object') requestRemoveBackgroundSheet(editor, 'object')
       return

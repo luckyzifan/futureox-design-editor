@@ -6,14 +6,18 @@ import { embeddedRasterUri } from './raster-assets'
 import { allParents, multiply, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { desktopBridge } from './desktop'
-import { uid, type DesignDocument, type DesignNode, type Paint } from './model'
+import { uid, type DesignDocument, type DesignNode, type Paint, type Stroke } from './model'
 import {
   dataUriByteLength,
   decodeEmbeddedRasterRgba,
   downsampleRgba,
+  encodePngBytes,
   encodePngDataUri,
+  isOpaqueRgba,
   trimRgbaTransparency,
 } from './png-rgba'
+import { bytesToBase64 } from './shared/encoding'
+import { kernelTranscodeExportPngWithQuality } from './kernel/picking'
 import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
 
 export const sketchImageCommandIds = [
@@ -92,6 +96,7 @@ export function canReplaceImageWithFill(editor: Editor): boolean {
 }
 
 export function canReduceImageSize(editor: Editor): boolean {
+  if (editor.readOnly) return false
   const ids = mutableSelectedImageIds(editor)
   return ids.length > 0 && ids.length === editor.topSelection().length
 }
@@ -106,7 +111,7 @@ export function canRemoveImageBackground(editor: Editor): boolean {
 }
 
 export function canReduceFileSize(editor: Editor): boolean {
-  if (editor.state.busy || editor.interactionActive) return false
+  if (editor.state.busy || editor.interactionActive || editor.readOnly) return false
   const doc = editor.state.doc
   const hasEmbedded = (p: Paint | undefined) =>
     p?.kind === 'image' && !!p.image && !p.video && embeddedRasterUri(doc, p.image) !== undefined
@@ -116,9 +121,15 @@ export function canReduceFileSize(editor: Editor): boolean {
     return (Array.isArray(fills) && fills.some(p => hasEmbedded(p as Paint))) ||
       (Array.isArray(strokes) && strokes.some(s => hasEmbedded((s as { paint?: Paint } | null)?.paint)))
   })
-  return Object.values(doc.nodes).some(
+  if (Object.values(doc.nodes).some(
     n => !n.instanceOrigin && (n.fills.some(hasEmbedded) || n.strokes.some(s => hasEmbedded(s.paint)) || hasOverride(n)),
-  )
+  )) return true
+  if (Object.values(doc.designSystem?.styles ?? {}).some(style => {
+    if (style.kind !== 'paint') return false
+    return (Array.isArray(style.value) && style.value.some(p => hasEmbedded(p as Paint))) ||
+      (Array.isArray(style.strokes) && style.strokes.some(s => hasEmbedded((s as { paint?: Paint } | null)?.paint)))
+  })) return true
+  return Object.values(doc.designSystem?.rasterAssets ?? {}).some(uri => isEmbeddedRasterUri(uri))
 }
 
 /** Replace the image fill source of a single image layer while preserving transform, corners, borders, shadows, and constraints. */
@@ -320,6 +331,10 @@ export type ImageReductionItem = {
   beforeBytes: number
   afterBytes: number
   savedBytes: number
+  /** Number of stored inline references this savings total accounts for. */
+  references: number
+  /** True when an unreferenced fd-raster table entry is removed. */
+  removed?: boolean
 }
 
 export type ImageReductionPlan = {
@@ -328,6 +343,105 @@ export type ImageReductionPlan = {
   totalBeforeBytes: number
   totalAfterBytes: number
   totalSavedBytes: number
+}
+
+type ReductionGeometry = {
+  nodeWidth: number
+  nodeHeight: number
+  scaleX: number
+  scaleY: number
+}
+
+type ReductionPaint = ReductionGeometry & {
+  fit: Paint['fit']
+  transform?: Paint['transform']
+  tiled: boolean
+  tile?: { size: [number, number]; scale?: number }
+}
+
+type ReductionUsage = {
+  paints: ReductionPaint[]
+  nodeIds: Set<string>
+  layerNames: Set<string>
+  storageCopies: number
+  orphan: boolean
+}
+
+const JPEG_REDUCTION_QUALITY = 90
+
+function nodeGeometry(node: Pick<DesignNode, 'width' | 'height'>, sx: number, sy: number): ReductionGeometry {
+  return {
+    nodeWidth: Math.max(1, node.width),
+    nodeHeight: Math.max(1, node.height),
+    scaleX: sx,
+    scaleY: sy,
+  }
+}
+
+/** The stroke expands the paint mapping envelope: center is half outside the
+ * path box on each side, outside adds the full width per side, inside stays in. */
+function strokeEnvelope(node: Pick<DesignNode, 'strokeWeights'>, stroke: Partial<Pick<Stroke, 'width' | 'align' | 'sideWeights'>> | undefined): number {
+  const weights = stroke?.sideWeights ?? node.strokeWeights
+  const width = weights ? Math.max(...weights) : (stroke?.width ?? 0)
+  if (!Number.isFinite(width) || width <= 0) return 0
+  if (stroke?.align === 'inside') return 0
+  if (stroke?.align === 'outside') return 2 * width
+  return width
+}
+
+function strokeGeometry(
+  node: Pick<DesignNode, 'width' | 'height' | 'strokeWeights'>,
+  sx: number,
+  sy: number,
+  stroke: Partial<Pick<Stroke, 'width' | 'align' | 'sideWeights'>> | undefined,
+): ReductionGeometry {
+  const expansion = strokeEnvelope(node, stroke)
+  return {
+    nodeWidth: Math.max(1, node.width + expansion),
+    nodeHeight: Math.max(1, node.height + expansion),
+    scaleX: sx,
+    scaleY: sy,
+  }
+}
+
+function encodeReducedImageUri(sourceUri: string, width: number, height: number, rgba: Uint8Array): string {
+  const pngBytes = encodePngBytes(width, height, rgba)
+  // Preserve JPEG for opaque JPEG sources instead of inflating a photograph
+  // into an untagged, unfiltered 32-bit RGBA PNG. Fall back to exact PNG only
+  // when transparency or an unavailable encoder requires it.
+  if (sourceUri.startsWith('data:image/jpeg;base64,') && isOpaqueRgba(rgba)) {
+    let jpegBytes: Uint8Array | undefined
+    try {
+      jpegBytes = kernelTranscodeExportPngWithQuality(pngBytes, 'jpeg', 1, JPEG_REDUCTION_QUALITY)
+    } catch {
+      jpegBytes = undefined // Keep the lossless fallback; the byte comparison still skips growth.
+    }
+    if (jpegBytes?.byteLength) return `data:image/jpeg;base64,${bytesToBase64(jpegBytes)}`
+  }
+  return `data:image/png;base64,${bytesToBase64(pngBytes)}`
+}
+
+function animationRasterRefs(doc: DesignDocument): Set<string> {
+  const refs = new Set<string>()
+  for (const clip of doc.animations ?? []) {
+    for (const track of clip.tracks ?? []) {
+      for (const key of track.keyframes ?? []) {
+        const value = key.value as { fills?: unknown; strokes?: unknown } | undefined
+        const scan = (paints: unknown) => {
+          if (!Array.isArray(paints)) return
+          for (const paint of paints) {
+            const image = (paint as Paint | null)?.image
+            if (typeof image === 'string' && image.startsWith('fd-raster:')) refs.add(image)
+          }
+        }
+        scan(value?.fills)
+        if (Array.isArray(value?.strokes)) {
+          scan(value.strokes.map(item => (item as { paint?: Paint } | null)?.paint))
+        }
+      }
+    }
+  }
+  return refs
 }
 
 /** Analyze oversized bitmap assets in selected layers or across the entire document. */
@@ -341,61 +455,161 @@ export async function analyzeImageSizeReduction(
   const scopedIds = targetNodeIds ? new Set(targetNodeIds) : null
   const maxFactor = Number.isFinite(maxScale) && maxScale > 0 ? maxScale : 2
 
-  // Required source resolution is computed after decoding each URI, because
-  // implicit cover/contain placement depends on the image's natural extent.
-  type Usage = {
-    paints: Array<{
-      nodeWidth: number
-      nodeHeight: number
-      scaleX: number
-      scaleY: number
-      fit: Paint['fit']
-      transform?: Paint['transform']
-      tiled: boolean
-    }>
-    nodeIds: Set<string>
-    layerNames: Set<string>
-  }
-  const usageByUri = new Map<string, Usage>()
-  const record = (id: string, name: string, width: number, height: number, sx: number, sy: number, p: Paint) => {
-    if (p.kind !== 'image' || !p.image || p.video) return
-    if (!embeddedRasterUri(doc, p.image)) return
-    let entry = usageByUri.get(p.image)
+  const usageByUri = new Map<string, ReductionUsage>()
+  const ensureUsage = (rawUri: string) => {
+    let entry = usageByUri.get(rawUri)
     if (!entry) {
-      entry = { paints: [], nodeIds: new Set(), layerNames: new Set() }
-      usageByUri.set(p.image, entry)
+      entry = { paints: [], nodeIds: new Set(), layerNames: new Set(), storageCopies: 0, orphan: false }
+      usageByUri.set(rawUri, entry)
     }
-    entry.paints.push({
-      nodeWidth: Math.max(1, width),
-      nodeHeight: Math.max(1, height),
-      scaleX: sx,
-      scaleY: sy,
-      fit: p.fit,
-      transform: p.transform,
-      tiled: !!p.tile && p.tile.mode !== 'none',
-    })
-    entry.nodeIds.add(id)
-    entry.layerNames.add(name)
+    return entry
   }
-  const inspectNode = (n: DesignNode) => {
+  const addStorageCopy = (rawUri: string, entry: ReductionUsage) => {
+    if (rawUri.startsWith('data:')) entry.storageCopies += 1
+    else if (rawUri.startsWith('fd-raster:')) entry.storageCopies = 1
+  }
+  const record = (
+    id: string | undefined,
+    name: string | undefined,
+    geometry: ReductionGeometry,
+    paint: Paint | undefined,
+    countStorage = true,
+  ) => {
+    if (!paint || paint.kind !== 'image' || !paint.image || paint.video) return
+    if (!embeddedRasterUri(doc, paint.image)) return
+    const rawUri = paint.image
+    const entry = ensureUsage(rawUri)
+    if (countStorage) addStorageCopy(rawUri, entry)
+    entry.paints.push({
+      ...geometry,
+      fit: paint.fit,
+      ...(paint.transform ? { transform: paint.transform } : {}),
+      tiled: !!paint.tile && paint.tile.mode !== 'none',
+      ...(paint.tile ? {
+        tile: {
+          size: [paint.tile.size[0], paint.tile.size[1]] as [number, number],
+          ...(paint.tile.scale !== undefined ? { scale: paint.tile.scale } : {}),
+        },
+      } : {}),
+    })
+    if (id) entry.nodeIds.add(id)
+    if (name) entry.layerNames.add(name)
+  }
+  const styleUserMap = new Map<string, Array<{ node: DesignNode; sx: number; sy: number; field: 'fills' | 'strokes' }>>()
+  const addStyleUser = (
+    styleId: string,
+    field: 'fills' | 'strokes',
+    node: DesignNode,
+    sx: number,
+    sy: number,
+  ) => {
+    let users = styleUserMap.get(styleId)
+    if (!users) {
+      users = []
+      styleUserMap.set(styleId, users)
+    }
+    users.push({ node, sx, sy, field })
+  }
+
+  const scaleById = new Map<string, { sx: number; sy: number }>()
+  for (const n of Object.values(doc.nodes)) {
     const wm = worldMatrix(doc, n.id, parents)
-    const sx = Math.hypot(wm[0], wm[1])
-    const sy = Math.hypot(wm[2], wm[3])
-    for (const fill of n.fills) record(n.id, n.name, n.width, n.height, sx, sy, fill)
-    for (const stroke of n.strokes) record(n.id, n.name, n.width, n.height, sx, sy, stroke.paint)
+    scaleById.set(n.id, { sx: Math.hypot(wm[0], wm[1]), sy: Math.hypot(wm[2], wm[3]) })
+  }
+  const originIndex = new Map<string, DesignNode>()
+  for (const n of Object.values(doc.nodes)) {
+    if (n.instanceOrigin) originIndex.set(`${n.instanceOrigin.owner}\0${n.instanceOrigin.key}`, n)
+  }
+
+  for (const n of Object.values(doc.nodes)) {
+    const scale = scaleById.get(n.id) ?? { sx: 1, sy: 1 }
+    const fillGeometry = nodeGeometry(n, scale.sx, scale.sy)
+    for (const fill of n.fills) record(n.id, n.name, fillGeometry, fill)
+    for (const stroke of n.strokes) {
+      if (!stroke) continue
+      record(n.id, n.name, strokeGeometry(n, scale.sx, scale.sy, stroke), stroke.paint)
+    }
+    for (const [field, styleId] of Object.entries(n.styleRefs ?? {})) {
+      if ((field === 'fills' || field === 'strokes') && typeof styleId === 'string' && styleId) {
+        addStyleUser(styleId, field, n, scale.sx, scale.sy)
+      }
+    }
     for (const [key, fields] of Object.entries(n.instance?.overrides ?? {})) {
+      if (!fields || typeof fields !== 'object') continue
+      // A materialized descendant carries the actual size/placement of the
+      // overridden layer; using the parent instance bounds overestimates the
+      // required source resolution and can skip otherwise valid reductions.
+      const target = key === '$root' ? n : originIndex.get(`${n.id}\0${key}`) ?? n
+      const targetScale = scaleById.get(target.id) ?? scale
+      const targetFillGeometry = nodeGeometry(target, targetScale.sx, targetScale.sy)
       const fills = (fields as { fills?: unknown }).fills
-      if (Array.isArray(fills)) for (const fill of fills) record(n.id, n.name, n.width, n.height, sx, sy, fill as Paint)
+      if (Array.isArray(fills)) {
+        for (const fill of fills) record(target.id, target.name, targetFillGeometry, fill as Paint)
+      }
       const strokes = (fields as { strokes?: unknown }).strokes
       if (Array.isArray(strokes)) {
         for (const stroke of strokes) {
-          const paint = (stroke as { paint?: Paint } | null)?.paint
-          if (paint) record(n.id, n.name, n.width, n.height, sx, sy, paint)
+          const candidate = stroke as Partial<Stroke> | null
+          if (!candidate?.paint) continue
+          record(
+            target.id,
+            target.name,
+            strokeGeometry(target, targetScale.sx, targetScale.sy, candidate),
+            candidate.paint,
+          )
+        }
+      }
+      const styleRefs = (fields as { styleRefs?: unknown }).styleRefs
+      if (styleRefs && typeof styleRefs === 'object' && !Array.isArray(styleRefs)) {
+        for (const [field, styleId] of Object.entries(styleRefs as Record<string, unknown>)) {
+          if ((field === 'fills' || field === 'strokes') && typeof styleId === 'string' && styleId) {
+            addStyleUser(styleId, field, target, targetScale.sx, targetScale.sy)
+          }
         }
       }
     }
   }
-  for (const n of Object.values(doc.nodes)) inspectNode(n)
+
+  for (const [styleId, style] of Object.entries(doc.designSystem?.styles ?? {})) {
+    if (style.kind !== 'paint') continue
+    const users = styleUserMap.get(styleId) ?? []
+    const paints = Array.isArray(style.value) ? style.value as Paint[] : []
+    for (const paint of paints) {
+      if (!paint || paint.kind !== 'image' || !paint.image || paint.video) continue
+      if (!embeddedRasterUri(doc, paint.image)) continue
+      // The style stores one shared copy regardless of how many layers link it.
+      addStorageCopy(paint.image, ensureUsage(paint.image))
+      for (const user of users) {
+        const geometry = user.field === 'strokes'
+          ? strokeGeometry(user.node, user.sx, user.sy, user.node.strokes[0] ?? { width: 1, align: 'center' })
+          : nodeGeometry(user.node, user.sx, user.sy)
+        record(user.node.id, user.node.name, geometry, paint, false)
+      }
+    }
+    for (const stroke of style.strokes ?? []) {
+      const paint = stroke?.paint
+      if (!paint || paint.kind !== 'image' || !paint.image || paint.video) continue
+      if (!embeddedRasterUri(doc, paint.image)) continue
+      addStorageCopy(paint.image, ensureUsage(paint.image))
+      for (const user of users) {
+        record(
+          user.node.id,
+          user.node.name,
+          strokeGeometry(user.node, user.sx, user.sy, stroke),
+          paint,
+          false,
+        )
+      }
+    }
+  }
+
+  const animationRefs = animationRasterRefs(doc)
+  for (const key of Object.keys(doc.designSystem?.rasterAssets ?? {})) {
+    if (usageByUri.has(key) || animationRefs.has(key) || !embeddedRasterUri(doc, key)) continue
+    const entry = ensureUsage(key)
+    entry.orphan = true
+    entry.storageCopies = 1
+  }
 
   const items: ImageReductionItem[] = []
   let totalBeforeBytes = 0
@@ -405,16 +619,41 @@ export async function analyzeImageSizeReduction(
     // The exact RGBA codec cannot carry a source ICC/cICP profile; never strip
     // managed wide-gamut/HDR color by re-encoding an untagged PNG.
     if (doc.colorManagement) continue
-    if (scopedIds && ![...usage.nodeIds].some(id => scopedIds.has(id))) continue
-    // Selection scope must not fork a shared asset into a duplicate copy while
-    // unselected layers still reference the original. Document scope updates all.
-    if (scopedIds && [...usage.nodeIds].some(id => !scopedIds.has(id))) continue
+    if (!usage.orphan && usage.nodeIds.size === 0) continue
+    if (scopedIds) {
+      if (usage.orphan) continue
+      const nodeIds = [...usage.nodeIds]
+      if (!nodeIds.some(id => scopedIds.has(id))) continue
+      // Selection scope must not fork a shared asset into a duplicate copy while
+      // unselected layers still reference the original. Document scope updates all.
+      if (nodeIds.some(id => !scopedIds.has(id))) continue
+    }
     const resolvedUri = embeddedRasterUri(doc, rawUri)
     if (!resolvedUri) continue
     const beforeBytes = dataUriByteLength(resolvedUri)
     const decoded = await decodeEmbeddedRasterRgba(resolvedUri)
     if (!decoded) continue
     const { width: natW, height: natH, rgba } = decoded
+    if (usage.orphan) {
+      items.push({
+        sourceUri: rawUri,
+        reducedUri: '',
+        layerNames: [],
+        nodeIds: [],
+        naturalWidth: natW,
+        naturalHeight: natH,
+        targetWidth: 0,
+        targetHeight: 0,
+        beforeBytes,
+        afterBytes: 0,
+        savedBytes: beforeBytes,
+        references: 1,
+        removed: true,
+      })
+      totalBeforeBytes += beforeBytes
+      continue
+    }
+    const references = Math.max(1, usage.storageCopies)
     let requiredScale = 0
     for (const paint of usage.paints) {
       const boxW = Math.max(1, paint.nodeWidth * paint.scaleX * maxFactor)
@@ -422,8 +661,14 @@ export async function analyzeImageSizeReduction(
       let width: number
       let height: number
       if (paint.tiled) {
-        width = boxW
-        height = boxH
+        // A tiled image occupies its resolved cell content extent, not just the
+        // layer box; intrinsic (size 0) cells depend on the source dimensions.
+        const tile = paint.tile
+        const tileScale = tile?.scale !== undefined && Number.isFinite(tile.scale) && tile.scale > 0 ? tile.scale : 1
+        const baseW = tile && tile.size[0] > 0 ? tile.size[0] : natW
+        const baseH = tile && tile.size[1] > 0 ? tile.size[1] : natH
+        width = Math.max(1, baseW * tileScale * paint.scaleX * maxFactor)
+        height = Math.max(1, baseH * tileScale * paint.scaleY * maxFactor)
       } else if (paint.transform) {
         // imagePixelMatrix: image UV -> node-local pixels. Its column lengths
         // are the full placed image extent in node pixels, so crops and zooms
@@ -447,17 +692,19 @@ export async function analyzeImageSizeReduction(
       requiredScale = Math.max(requiredScale, width / natW, height / natH)
     }
     if (!Number.isFinite(requiredScale) || requiredScale <= 0) continue
-    const scale = Math.min(1, requiredScale)
-    if (scale >= 1) continue
+    if (requiredScale >= 1) continue
+    const scale = requiredScale
     const dstW = Math.min(natW, Math.max(1, Math.round(natW * scale)))
     const dstH = Math.min(natH, Math.max(1, Math.round(natH * scale)))
     if (dstW >= natW && dstH >= natH) continue
     const resized = downsampleRgba(rgba, natW, natH, dstW, dstH)
-    const reducedUri = encodePngDataUri(dstW, dstH, resized)
+    const reducedUri = encodeReducedImageUri(resolvedUri, dstW, dstH, resized)
     const afterBytes = dataUriByteLength(reducedUri)
     if (afterBytes >= beforeBytes) continue
-    totalBeforeBytes += beforeBytes
-    totalAfterBytes += afterBytes
+    const beforeTotal = beforeBytes * references
+    const afterTotal = afterBytes * references
+    totalBeforeBytes += beforeTotal
+    totalAfterBytes += afterTotal
     items.push({
       sourceUri: rawUri,
       reducedUri,
@@ -467,9 +714,10 @@ export async function analyzeImageSizeReduction(
       naturalHeight: natH,
       targetWidth: dstW,
       targetHeight: dstH,
-      beforeBytes,
-      afterBytes,
-      savedBytes: beforeBytes - afterBytes,
+      beforeBytes: beforeTotal,
+      afterBytes: afterTotal,
+      savedBytes: beforeTotal - afterTotal,
+      references,
     })
   }
 
@@ -492,6 +740,7 @@ export function applyImageSizeReduction(
 ): boolean {
   if (!plan.items.length) return false
   if (
+    editor.readOnly ||
     editor.state.doc !== expectedDoc ||
     editor.sessionGeneration !== expectedEpoch ||
     editor.state.version !== expectedVersion ||
@@ -500,24 +749,39 @@ export function applyImageSizeReduction(
   ) {
     return false
   }
-  const replacements = new Map(plan.items.map(item => [item.sourceUri, item.reducedUri]))
-  const scoped = targetNodeIds ? new Set(targetNodeIds) : null
-  const label = plan.scope === 'document' ? '缩减文件大小' : '减少图像大小'
+  const planBySource = new Map(plan.items.map(item => [item.sourceUri, item]))
   const inlineReplacements = new Map<string, string>()
-  for (const [source, reduced] of replacements) {
-    if (source.startsWith('fd-raster:')) continue
-    inlineReplacements.set(source, reduced)
+  for (const item of plan.items) {
+    if (!item.removed && !item.sourceUri.startsWith('fd-raster:') && item.reducedUri) {
+      inlineReplacements.set(item.sourceUri, item.reducedUri)
+    }
   }
+  const scoped = targetNodeIds ? new Set(targetNodeIds) : null
+  const label = plan.scope === 'document' ? '减小文件大小' : '减小图像大小'
   const replacePaint = (paint: Paint | undefined) => {
-    if (paint?.kind === 'image' && paint.image && inlineReplacements.has(paint.image)) {
-      paint.image = inlineReplacements.get(paint.image)!
+    if (!paint || paint.kind !== 'image' || !paint.image) return
+    const item = planBySource.get(paint.image)
+    if (!item || item.removed) return
+    const inline = inlineReplacements.get(paint.image)
+    if (inline) paint.image = inline
+    const tile = paint.tile
+    if (tile && tile.mode !== 'none') {
+      const nextSize: [number, number] = [
+        tile.size[0] > 0 ? tile.size[0] : item.naturalWidth,
+        tile.size[1] > 0 ? tile.size[1] : item.naturalHeight,
+      ]
+      if (nextSize[0] !== tile.size[0] || nextSize[1] !== tile.size[1]) {
+        paint.tile = { ...tile, size: nextSize }
+      }
     }
   }
   const res = editor.change(label, draft => {
     const table = draft.designSystem?.rasterAssets
     if (table) {
-      for (const [source, reduced] of replacements) {
-        if (source.startsWith('fd-raster:') && Object.hasOwn(table, source)) table[source] = reduced
+      for (const item of plan.items) {
+        if (!item.sourceUri.startsWith('fd-raster:') || !Object.hasOwn(table, item.sourceUri)) continue
+        if (item.removed || !item.reducedUri) delete table[item.sourceUri]
+        else table[item.sourceUri] = item.reducedUri
       }
     }
     for (const n of Object.values(draft.nodes)) {
@@ -531,6 +795,33 @@ export function applyImageSizeReduction(
         if (Array.isArray(strokes)) {
           for (const stroke of strokes) replacePaint((stroke as { paint?: Paint } | null)?.paint)
         }
+      }
+    }
+    let linkedStyles: Set<string> | null = null
+    if (scoped) {
+      linkedStyles = new Set()
+      for (const n of Object.values(draft.nodes)) {
+        if (!scoped.has(n.id)) continue
+        for (const styleId of Object.values(n.styleRefs ?? {})) {
+          if (typeof styleId === 'string' && styleId) linkedStyles.add(styleId)
+        }
+        for (const fields of Object.values(n.instance?.overrides ?? {})) {
+          const refs = (fields as { styleRefs?: unknown }).styleRefs
+          if (!refs || typeof refs !== 'object' || Array.isArray(refs)) continue
+          for (const styleId of Object.values(refs as Record<string, unknown>)) {
+            if (typeof styleId === 'string' && styleId) linkedStyles.add(styleId)
+          }
+        }
+      }
+    }
+    for (const [styleId, style] of Object.entries(draft.designSystem?.styles ?? {})) {
+      if (linkedStyles && !linkedStyles.has(styleId)) continue
+      if (style.kind !== 'paint') continue
+      if (Array.isArray(style.value)) {
+        for (const paint of style.value) replacePaint(paint as Paint)
+      }
+      if (Array.isArray(style.strokes)) {
+        for (const stroke of style.strokes) replacePaint((stroke as { paint?: Paint } | null)?.paint)
       }
     }
   })

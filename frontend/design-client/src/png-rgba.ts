@@ -26,6 +26,12 @@ export function dataUriByteLength(uri: string): number {
 
 export type DecodedRgba = { width: number; height: number; rgba: Uint8Array }
 
+/** True when every pixel is fully opaque (alpha 255). */
+export function isOpaqueRgba(rgba: Uint8Array): boolean {
+  for (let i = 3; i < rgba.length; i += 4) if (rgba[i] !== 255) return false
+  return true
+}
+
 /** Exact lossless 8-bit PNG decoder supporting RGBA, RGB, Gray, Gray+Alpha, and Palette+tRNS. */
 export function decodePngBytes(bytes: Uint8Array): DecodedRgba | null {
   if (bytes.length < 33) return null
