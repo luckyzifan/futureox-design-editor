@@ -167,6 +167,40 @@ fn glass_controls_are_independent_and_angle_wrap_is_exact() {
 }
 
 #[test]
+fn glass_material_rejects_unbounded_legacy_fields_and_nonfinite_uniforms() {
+    for value in [
+        json!({"kind":"glass","color":"#000000","radius":1e300,"amount":1e300,"opacity":1e300}),
+        json!({"kind":"glass","color":"#000000","radius":-5,"amount":-5,"opacity":-5}),
+    ] {
+        let fx: Effect = serde_json::from_value(value).unwrap();
+        assert!(fx.validate_material().is_err());
+    }
+    let modern: Effect = serde_json::from_value(json!({
+        "kind":"glass","color":"#000000",
+        "glass":{"depth":10,"refraction":0.5,"dispersion":0.2,"lightAngle":45,"lightIntensity":0.5}
+    }))
+    .unwrap();
+    modern.validate_material().unwrap();
+    assert!(
+        GlassMaterial::new(&modern, 1e38)
+            .uniforms_checked()
+            .is_err()
+    );
+    assert!(GlassMaterial::new(&modern, 1.).uniforms_checked().is_ok());
+    let legacy: Effect = serde_json::from_value(
+        json!({"kind":"glass","color":"#000000","radius":12,"amount":14,"opacity":0.5}),
+    )
+    .unwrap();
+    legacy.validate_material().unwrap();
+    let uniforms = GlassMaterial::new(&legacy, 1.).uniforms_checked().unwrap();
+    assert!(
+        uniforms
+            .iter()
+            .all(|value| value.is_finite() && *value >= 0.)
+    );
+}
+
+#[test]
 fn glass_frost_minimum_does_not_change_authored_parameters() {
     let mut fx: Effect =
         serde_json::from_value(json!({"kind":"glass","radius":0,"color":"#000000",

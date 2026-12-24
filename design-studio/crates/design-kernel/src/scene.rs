@@ -1235,6 +1235,16 @@ impl Effect {
         {
             return Err("Invalid gradient blur parameters".into());
         }
+        if self.kind == "glass"
+            && (!self.radius.is_finite()
+                || !(0. ..=1000.).contains(&self.radius)
+                || !self.amount.is_finite()
+                || !(0. ..=1000.).contains(&self.amount)
+                || !self.opacity.is_finite()
+                || !(0. ..=1.).contains(&self.opacity))
+        {
+            return Err("Invalid glass parameters".into());
+        }
         if let Some(g) = &self.glass
             && (self.kind != "glass"
                 || self.texture.is_some()

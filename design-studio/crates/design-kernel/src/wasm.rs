@@ -1220,7 +1220,8 @@ pub fn glass_material_uniforms(effect: &str, scale: f64) -> Result<Vec<f32>, JsV
         return Err(JsValue::from_str("Invalid glass scale"));
     }
     Ok(crate::material::GlassMaterial::new(&fx, scale)
-        .uniforms()
+        .uniforms_checked()
+        .map_err(|e| JsValue::from_str(&e))?
         .to_vec())
 }
 #[wasm_bindgen]
