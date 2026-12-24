@@ -1387,7 +1387,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const [contextMenu, setContextMenu] = useState<Pick<CanvasContextMenuProps, 'x' | 'y' | 'worldPoint' | 'origin' | 'candidates' | 'layerPickerOnly' | 'vectorTarget'> | null>(null)
   const [layerMenuPreview, setLayerMenuPreview] = useState<string | null>(null)
   const hoverSuppressed = uiMode === 'sketch' && !sketchHighlights
-  const hoverOverride = contextMenu ? layerMenuPreview : undefined
+  const hoverOverride = contextMenu ? layerMenuPreview : state.commentDraft?.nodeId
   const previousCanvasUiMode = useRef(uiMode)
   useLayoutEffect(() => { const changed = previousCanvasUiMode.current !== uiMode; previousCanvasUiMode.current = uiMode; setContextMenu(null); setLayerMenuPreview(null); if (changed && (editor.state.commentDraft || editor.state.commentSelection)) editor.set({ commentDraft: undefined, commentSelection: undefined }) }, [editor, uiMode, state.page, editor.sessionGeneration])
   const [pen, setPen] = useState<Pen | null>(null)
@@ -1825,7 +1825,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       HOVER_TOOLS.has(editor.state.tool)
       ? (() => {
           const world = screenToWorld(displayedSnapshot.view, point)
-          let hit = displayedHoverHit(world, measureKeys.deep || (devInspect && state.tool === 'select'), false, true)
+          let hit = displayedHoverHit(world, measureKeys.deep || (devInspect && state.tool === 'select') || state.tool === 'comments' || state.tool === 'annotate', false, true)
           if (!hit && typeof document !== 'undefined') {
             const titleEl = document.elementFromPoint?.(client.x, client.y) ?? null
             hit = frameTitleHit(state.doc, state.page, frameTitleTargetId(titleEl)) ?? null
@@ -4695,7 +4695,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       editor.hoverLayer(performance.now() >= navigationUntil.current && !textEdit && !space.current && HOVER_TOOLS.has(editor.state.tool)
         // Inspect and vector edit use the leaf. Design selection follows the
         // click unless Command or Ctrl is held.
-        ? selectedHandleHover(p) ?? retainSmartHandleHover(displayedHoverHit(p, deep || editor.state.tool === 'vector' || (devInspect && editor.state.tool === 'select'), false, true), p) : null, 'canvas')
+        ? selectedHandleHover(p) ?? retainSmartHandleHover(displayedHoverHit(p, deep || editor.state.tool === 'vector' || (devInspect && editor.state.tool === 'select') || editor.state.tool === 'comments' || editor.state.tool === 'annotate', false, true), p) : null, 'canvas')
       return
     }
     d.lastInput = e

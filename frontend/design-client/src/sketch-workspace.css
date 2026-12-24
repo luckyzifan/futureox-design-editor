@@ -1203,7 +1203,7 @@
   pointer-events: none !important;
 }
 .editor-shell[data-ui-mode=sketch] > footer[data-dismiss=true] {
-  animation: sketch-dismiss-feedback 120ms 2s forwards;
+  animation: sketch-dismiss-feedback 120ms 4.2s forwards;
 }
 @keyframes sketch-dismiss-feedback { to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {

@@ -2398,7 +2398,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const count = moved.length
         const layerName = count === 1 ? before.nodes[moved[0]]?.name : undefined
         const subject = layerName || `${count} 个图层`
-        editor.notify(`已将 ${subject} 移动到 ${target.name}`, { key: 'layersMovedToPage', pageName: target.name, layerName, count })
+        editor.notify(`已将 ${subject} 移动到 ${target.name}`, { key: 'layersMovedToPage', pageName: target.name, layerName, count, pageId: target.id, nodeIds: moved })
         break
       }
       case 'group':

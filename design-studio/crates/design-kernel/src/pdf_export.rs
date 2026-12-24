@@ -825,8 +825,7 @@ fn visit_node(
     node: &Node,
     inherited_opacity: f64,
 ) -> Result<(), String> {
-    let progressive = node.sketch_fade.as_ref().is_some_and(|f| f.enabled);
-    let opacity = if progressive { 1. } else { node.opacity };
+    let opacity = node.opacity;
     let layer_opacity = (inherited_opacity * opacity).clamp(0., 1.);
     if !node.visible || layer_opacity <= 0. {
         return Ok(());
