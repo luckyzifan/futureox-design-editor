@@ -31,20 +31,37 @@ export function edgeAutoScrollDelta(
  * canvas viewport edge, re-projecting the active drag gesture each frame (#4982). */
 export function createCanvasEdgeAutoScroll(step: () => boolean) {
   let frame = 0
+  let ticking = false
+  let cancelled = false
+  const cancelFrame = () => {
+    if (frame) { cancelAnimationFrame(frame); frame = 0 }
+  }
   const tick = () => {
     frame = 0
-    if (step()) frame = requestAnimationFrame(tick)
+    if (cancelled) return
+    ticking = true
+    let keepGoing = false
+    try {
+      keepGoing = step()
+    } finally {
+      ticking = false
+    }
+    if (keepGoing && !frame && !cancelled && typeof requestAnimationFrame === 'function')
+      frame = requestAnimationFrame(tick)
   }
   return {
     sync(active: boolean) {
       if (!active) {
-        if (frame) { cancelAnimationFrame(frame); frame = 0 }
+        cancelled = true
+        cancelFrame()
         return
       }
-      if (!frame && typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(tick)
+      cancelled = false
+      if (!frame && !ticking && typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(tick)
     },
     stop() {
-      if (frame) { cancelAnimationFrame(frame); frame = 0 }
+      cancelled = true
+      cancelFrame()
     },
   }
 }

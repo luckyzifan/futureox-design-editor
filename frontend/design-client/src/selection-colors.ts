@@ -61,6 +61,8 @@ export type SelectionColorsOptions = {
   /** Keep Color Variable rows split by paint-level opacity even when Combine Opacity is enabled
    * (Sketch rule: Combine Opacity works with solid colors and gradients, not Color Variables). */
   splitVariableOpacity?: boolean
+  /** Exclude hidden layers and their descendants (Figma Selection Colors only counts visible layers). */
+  visibleOnly?: boolean
 }
 
 /** Layers that contribute to one existing color entry, first reference first.
@@ -89,6 +91,7 @@ export function selectionColors(
   const separateStyles = !!opts.separateStyles
   const splitOpacity = !!opts.splitOpacity
   const splitVariableOpacity = !!opts.splitVariableOpacity
+  const visibleOnly = !!opts.visibleOnly
   const seen = new Set<string>(), colors = new Map<string, SelectionColor>()
   // Parsing authored colors is the dominant cost when a selection repeats a
   // palette across many layers; cache the canonical form once per call.
@@ -102,7 +105,7 @@ export function selectionColors(
   }
   const visit = (id: string) => {
     const n = document.nodes[id]
-    if (!n || seen.has(id)) return
+    if (!n || seen.has(id) || (visibleOnly && !n.visible)) return
     seen.add(id)
     const add = (color: string | undefined, path: string, field: string, paintOpacity?: number) => {
       if (!color) return

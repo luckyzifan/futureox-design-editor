@@ -7,13 +7,14 @@ import {
   useRef,
   useState,
   type ButtonHTMLAttributes,
+  type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type Ref,
 } from 'react'
 import { createPortal } from 'react-dom'
 import { menuPlacementScale } from './menu-placement-scale'
-import { modalOwnsKeyboard } from './modal-keyboard'
+import { modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
 import './app-select.css'
 
 export type AppSelectOption<T extends string = string> = {
@@ -106,6 +107,7 @@ export function AppSelect<T extends string>({
     else if (triggerRef && typeof triggerRef === 'object') (triggerRef as { current: HTMLButtonElement | null }).current = node
   }, [triggerRef])
   const menu = useRef<HTMLDivElement>(null)
+  const released = useRef(false)
   const [open, setOpen] = useState(false)
   const [portal, setPortal] = useState<HTMLElement | null>(null)
   const [active, setActive] = useState(0)
@@ -193,6 +195,7 @@ export function AppSelect<T extends string>({
   const show = useCallback(() => {
     const button = trigger.current
     if (!button || disabled) return
+    released.current = false
     button.focus({ preventScroll: true })
     const dialogRoot = button.closest<HTMLElement>('[role="dialog"]')
     setPortal(dialogRoot ?? document.body)
@@ -202,12 +205,14 @@ export function AppSelect<T extends string>({
 
   const close = useCallback((restoreFocus = false) => {
     emitHover(null)
+    released.current = true
     setOpen(false)
     if (restoreFocus) trigger.current?.focus({ preventScroll: true })
   }, [emitHover])
 
   const choose = useCallback((next: T) => {
     emitHover(null)
+    released.current = true
     setOpen(false)
     trigger.current?.focus({ preventScroll: true })
     if (next !== value) onChange(next)
@@ -219,6 +224,7 @@ export function AppSelect<T extends string>({
     const onResize = () => place()
     const onScroll = (event: Event) => {
       if (containsTarget(menu.current, event.target)) return
+      released.current = true
       setOpen(false)
     }
     window.addEventListener('resize', onResize)
@@ -243,6 +249,7 @@ export function AppSelect<T extends string>({
     if (!open) return
     const outside = (event: Event) => {
       if (containsTarget(trigger.current, event.target) || containsTarget(menu.current, event.target)) return
+      released.current = true
       setOpen(false)
     }
     document.addEventListener('pointerdown', outside, true)
@@ -264,7 +271,20 @@ export function AppSelect<T extends string>({
       onDocumentHistory(event.shiftKey)
       return
     }
+    if (!open && (event.key === 'Enter' || (event.key === ' ' && !released.current))) {
+      event.preventDefault()
+      event.stopPropagation()
+      show()
+      return
+    }
+    if (!open && event.key === 'Escape' && !modalOwnsKeyboard(event.currentTarget)) {
+      event.preventDefault()
+      event.stopPropagation()
+      releaseFocusToCanvas(event.currentTarget)
+      return
+    }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!open && released.current && !modalOwnsKeyboard(event.currentTarget)) return
       event.preventDefault()
       if (!open) show()
       else {
@@ -319,6 +339,10 @@ export function AppSelect<T extends string>({
           data-testid={triggerTestId}
           data-document-history={onDocumentHistory ? '' : undefined}
           onClick={() => { if (open) close(true); else show() }}
+          onBlur={event => {
+            released.current = false
+            ;(triggerProps?.onBlur as ((event: ReactFocusEvent<HTMLButtonElement>) => void) | undefined)?.(event)
+          }}
           onKeyDown={event => {
             ;(triggerProps?.onKeyDown as ((event: ReactKeyboardEvent<HTMLButtonElement>) => void) | undefined)?.(event)
             if (!event.defaultPrevented) onTriggerKeyDown(event)

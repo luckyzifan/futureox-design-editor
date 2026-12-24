@@ -1450,6 +1450,15 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           const titleMatch = /<title[^>]*>([^<]{1,120})<\/title>/i.exec(input)
           const svgTitle = titleMatch?.[1]?.replace(/\s+/g, ' ').trim().slice(0, 80)
           const imported = importSvg(input, svgTitle || (pasteLocale === 'en' ? 'Pasted vector' : '粘贴的矢量'))
+          const hasGeometry = (id: string): boolean => {
+            const layer = imported.document.nodes[id]
+            if (!layer) return false
+            if (layer.kind !== 'frame' && layer.kind !== 'group') return true
+            return layer.children.some(hasGeometry)
+          }
+          const importedRootId = imported.document.pages[0]?.children[0]
+          if (!importedRootId || !hasGeometry(importedRootId))
+            throw new Error(pasteLocale === 'en' ? 'Clipboard SVG contains no importable layers' : '剪贴板中的 SVG 不包含可导入的图层')
           if (imported.warnings.length) importedWarnings = imported.warnings
           normalized = packet(imported.document)
         } else if (content.image) {
@@ -1489,7 +1498,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           }
           n.fills = [{ ...paint(), kind:'image', image:content.image, fit:'cover' }]
           doc.nodes[n.id] = n; doc.pages[0].children.push(n.id); normalized = packet(doc)
-        } else if (content.text) {
+        } else if (content.text && content.text.trim().length > 0) {
           assertSize(content.text)
           const doc = blank('粘贴的文字'), n = node('text', 0, 0, 240, 32)
           if (interfacePreference.getSnapshot().uiMode === 'figma') {
@@ -2702,14 +2711,15 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')) break
         const top = editor.topSelection()
         if (lockedSelectionIds(editor).length) break
-        if (isMultiFrameSelection(editor.state.doc, top)) {
+        const customPivot = selectionPivotWorld(editor)
+        if (!customPivot && isMultiFrameSelection(editor.state.doc, top)) {
           multiFrameLocalTransform(editor, top, command)
           break
         }
         const box = editor.selectionBounds()
-        if (!box) break
+        if (!box && !customPivot) break
         // A custom rotation origin owns every rotation of the current selection.
-        const center = selectionPivotWorld(editor) ?? selectionRotationCenterWorld(editor) ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        const center = customPivot ?? selectionRotationCenterWorld(editor) ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
         const matrix: DesignNode['transform'] = command === 'rotate-180'
           ? [-1, 0, 0, -1, 0, 0]
           : command === 'rotate-90-right'

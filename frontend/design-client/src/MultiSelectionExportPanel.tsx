@@ -252,7 +252,10 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
           : !currentNodes.some(node => (node.exportSettings?.length ?? 0) < resourceLimits().maxNodeExportSettings))}
         onClick={() => {
           if (!canEdit || !commitPendingEdits(editor)) return
-          editor.updateProperties(editableIds, (node, document) => {
+          const targetIds = !removeStacks && missingSettings
+            ? editableIds.filter(id => !(doc.nodes[id]?.exportSettings?.length))
+            : editableIds
+          editor.updateProperties(targetIds, (node, document) => {
             if (removeStacks) { clearSketchExportFormats(document, node); return }
             node.exportSettings ??= []
             if (node.exportSettings.length < resourceLimits().maxNodeExportSettings) node.exportSettings.push(nextLayerExportSetting(document, node))

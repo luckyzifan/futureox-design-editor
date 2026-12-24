@@ -99,6 +99,26 @@ for (const platform of ['MacIntel', 'Win32', 'Linux']) for (const desktop of [fa
   })
 }
 
+test('overlapping direction keys keep the second key repeats inside one held nudge (#6227)', async () => {
+  const n = node('rectangle', 20, 40, 100, 80), before = await render([n])
+  await act(async () => { editor.select([n.id]); nudgePreference.set({ small: 1, big: 10 }) })
+  await act(async () => {
+    key('ArrowRight')
+    key('ArrowDown')
+    key('ArrowDown', { repeat: true })
+    key('ArrowDown', { repeat: true })
+  })
+  expect(editor.state.doc.nodes[n.id].transform.slice(4)).toEqual([21, 43])
+  expect(editor.interactionActive).toBe(true)
+  expect(hasPendingEdits(editor)).toBe(true)
+  await act(async () => { key('ArrowDown', {}, 'keyup') })
+  expect(editor.interactionActive).toBe(false)
+  expect(hasPendingEdits(editor)).toBe(false)
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
+})
+
 test('Escape cancels only the active nudge; focus loss/selection change commit and stale held repeats do not restart', async () => {
   const a = node('rectangle', 20, 40, 100, 80), b = node('rectangle', 200, 40, 100, 80), before = await render([a, b])
   await act(async () => { editor.select([a.id]); key('ArrowRight'); key('ArrowRight', { repeat: true }); key('Escape') })

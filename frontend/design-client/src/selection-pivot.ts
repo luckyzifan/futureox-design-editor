@@ -1,5 +1,5 @@
 import type { Bounds, DesignDocument, Matrix, Point } from './model'
-import { apply, inverse, worldMatrix, type ParentMap } from './geometry'
+import { apply, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
 import { selectionMemberCorners, sharedRotationFrame } from './selection-outline'
 import { selectionScaleFrame } from './selection-scale'
 import type { Editor } from './engine'
@@ -45,6 +45,26 @@ export function normalizedPivotPoint(frame: { basis: Matrix; box: Bounds }, worl
   }
 }
 
+/** Whether a transform matrix is a pure rotation (no scale, skew or mirror). */
+export function isPureRotation(matrix: Matrix): boolean {
+  const det = matrix[0] * matrix[3] - matrix[1] * matrix[2]
+  return Math.abs(det - 1) < 1e-6 &&
+    Math.abs(matrix[0] - matrix[3]) < 1e-6 &&
+    Math.abs(matrix[1] + matrix[2]) < 1e-6 &&
+    Math.abs(matrix[0] * matrix[0] + matrix[1] * matrix[1] - 1) < 1e-6
+}
+
+/** Re-anchor a visible custom pivot to the same world point after a rotation
+ * reoriented or re-bounded the selection frame. */
+export function repinSelectionPivot(editor: Editor, world: Point): void {
+  if (!editor.selectionPivot?.visible || ![world.x, world.y].every(Number.isFinite)) return
+  const ids = editor.topSelection()
+  if (!ids.length) return
+  const frame = selectionRotationFrame(editor.state.doc, editor.state.page, ids, editor.parentMap())
+  if (![frame.box.x, frame.box.y, frame.box.width, frame.box.height].every(Number.isFinite)) return
+  editor.setSelectionPivot({ point: normalizedPivotPoint(frame, world), visible: true })
+}
+
 /** World point of the active custom pivot, or null when it is hidden or the
  * selection cannot be measured. */
 export function selectionPivotWorld(editor: Editor): Point | null {
@@ -58,6 +78,44 @@ export function selectionPivotWorld(editor: Editor): Point | null {
     x: frame.box.x + frame.box.width * pivot.point.x,
     y: frame.box.y + frame.box.height * pivot.point.y,
   })
+}
+
+/** Re-anchor the visible custom pivot to its unchanged world point when a
+ * document publication rotates the current selection (commands, inspector,
+ * canvas preview/drag and undo/redo all pass through this transition). */
+export function selectionPivotForRotation(
+  editor: Editor,
+  nextDoc: DesignDocument,
+  nextPage: string,
+  nextSelection: readonly string[],
+): SelectionPivot | null {
+  const pivot = editor.selectionPivot
+  if (!pivot?.visible || nextPage !== editor.state.page || nextDoc.id !== editor.state.doc.id) return null
+  const beforeSelection = editor.state.selection
+  if (beforeSelection.length !== nextSelection.length || beforeSelection.some((id, index) => id !== nextSelection[index])) return null
+  const ids = editor.topSelection()
+  if (!ids.length) return null
+  const beforeDoc = editor.state.doc
+  const beforeParents = editor.parentMap(beforeDoc)
+  const afterParents = editor.parentMap(nextDoc)
+  try {
+    for (const id of ids) {
+      if (!beforeDoc.nodes[id] || !nextDoc.nodes[id]) return null
+      const delta = multiply(worldMatrix(nextDoc, id, afterParents), inverse(worldMatrix(beforeDoc, id, beforeParents)))
+      if (!isPureRotation(delta) || Math.abs(Math.atan2(delta[1], delta[0])) <= 1e-6) return null
+    }
+  } catch {
+    return null
+  }
+  const beforeFrame = selectionRotationFrame(beforeDoc, editor.state.page, ids, beforeParents)
+  if (![beforeFrame.box.x, beforeFrame.box.y, beforeFrame.box.width, beforeFrame.box.height].every(Number.isFinite)) return null
+  const world = apply(beforeFrame.basis, {
+    x: beforeFrame.box.x + beforeFrame.box.width * pivot.point.x,
+    y: beforeFrame.box.y + beforeFrame.box.height * pivot.point.y,
+  })
+  const afterFrame = selectionRotationFrame(nextDoc, nextPage, ids, afterParents)
+  if (![afterFrame.box.x, afterFrame.box.y, afterFrame.box.width, afterFrame.box.height].every(Number.isFinite)) return null
+  return { point: normalizedPivotPoint(afterFrame, world), visible: true }
 }
 
 /** Center of the same rotation frame the canvas origin and drag use. Unlike a

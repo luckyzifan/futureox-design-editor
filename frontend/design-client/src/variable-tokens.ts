@@ -104,6 +104,7 @@ export function importVariableModeTokens(doc: DesignDocument, collectionId: stri
     ? fileMode
     : collection.defaultMode
   if (!mode) throw new Error('变量集合没有默认模式')
+  if (unsafe.has(mode)) throw new Error('变量模式名称无效')
   const tokens: ModeToken[] = []
   walkTokens(root, [], tokens)
   if (tokens.length > 4096) throw new Error('模式文件中的变量过多')
@@ -171,7 +172,7 @@ export function importVariableModeTokens(doc: DesignDocument, collectionId: stri
 
 function tokenParts(name: string) {
   const parts = name.split('/')
-  if (!parts.length || parts.some(part => !part || part.startsWith('$') || part.includes('{') || part.includes('}')))
+  if (!parts.length || parts.some(part => !part || unsafe.has(part) || part.startsWith('$') || part.includes('{') || part.includes('}')))
     throw new Error(`变量名称「${name}」不能作为令牌路径`)
   return parts
 }
@@ -180,20 +181,21 @@ function insertToken(root: Record<string, unknown>, parts: string[], token: Reco
   let cursor = root
   for (let index = 0; index < parts.length - 1; index++) {
     const key = parts[index]
-    const next = cursor[key]
+    const next = Object.hasOwn(cursor, key) ? cursor[key] : undefined
     if (next === undefined) {
-      const child: Record<string, unknown> = {}
-      cursor[key] = child
+      const child: Record<string, unknown> = Object.create(null)
+      Object.defineProperty(cursor, key, { value: child, enumerable: true, writable: true, configurable: true })
       cursor = child
       continue
     }
-    if (!next || typeof next !== 'object' || Array.isArray(next) || '$value' in next || '$type' in next)
+    if (!next || typeof next !== 'object' || Array.isArray(next) ||
+        Object.hasOwn(next, '$value') || Object.hasOwn(next, '$type'))
       throw new Error(`变量名称「${parts.join('/')}」与分组冲突`)
     cursor = next as Record<string, unknown>
   }
   const leaf = parts[parts.length - 1]
-  if (cursor[leaf] !== undefined) throw new Error(`变量名称「${parts.join('/')}」重复或与分组冲突`)
-  cursor[leaf] = token
+  if (Object.hasOwn(cursor, leaf)) throw new Error(`变量名称「${parts.join('/')}」重复或与分组冲突`)
+  Object.defineProperty(cursor, leaf, { value: token, enumerable: true, writable: true, configurable: true })
 }
 
 function referenceFor(system: DesignSystem, id: string, collectionId: string, chainSet?: ReadonlySet<string>) {

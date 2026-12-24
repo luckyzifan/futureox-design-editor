@@ -4,7 +4,10 @@ import { allParents, apply, around, bounds, boxPoints, inverse, multiply, scene,
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { flipAxisFromLocalDelta, mirrorAutoLayoutNode } from './figma-flip'
 import type { AlignCommand } from './align-engine'
-import { uprightTransformPatches, type WorldTransformTarget } from './text-transform'
+import { uprightNodeWorld, uprightTransformPatches, type WorldTransformTarget } from './text-transform'
+import { isEffectivelyLocked } from './layer-lock'
+import { clearBindingOverride } from './components'
+import { updateTextLayerTitle } from './text'
 
 /** Resolve the nearest enclosing frame or section ancestor of `id`, if any. */
 export function enclosingFrameId(
@@ -183,10 +186,11 @@ export function multiFrameLocalTransform(
             : [0, -1, 1, 0, 0, 0]
       worldOp = around({ x: cx, y: cy }, rot)
     }
-    targets.push({ id, world: multiply(worldOp, wm) })
-    if (keepFramesUpright && node.kind === 'frame' && !node.instance && node.layout &&
-        (node.layout.mode === 'horizontal' || node.layout.mode === 'vertical')) {
-      const axis = flipAxisFromLocalDelta(multiply(inverse(wm), multiply(worldOp, wm)))
+    const raw = multiply(worldOp, wm)
+    targets.push({ id, world: raw })
+    if (keepFramesUpright && node.kind === 'frame' && !node.instance && node.layout && node.layout.mode !== 'none') {
+      const actual = uprightNodeWorld(node, raw, keepFramesUpright)
+      const axis = flipAxisFromLocalDelta(multiply(inverse(actual), raw))
       if (axis) flips.set(id, axis)
     }
   }
@@ -212,20 +216,32 @@ export function multiFrameLocalTransform(
 /** Edit text content of all selected text nodes simultaneously in one atomic undo step. */
 export function applyMultiEditText(editor: Editor, ids: readonly string[], nextText: string): boolean {
   const doc = editor.state.doc
+  const parents = allParents(doc)
   const targets = ids.filter((id) => {
     const n = doc.nodes[id]
-    return !!n && n.kind === 'text' && !n.locked
+    return !!n && n.kind === 'text' && !isEffectivelyLocked(doc, id, parents)
   })
   if (!targets.length) return false
   editor.change('批量编辑文字', (draft) => {
     for (const id of targets) {
       const node: DesignNode | undefined = draft.nodes[id]
       if (!node || node.kind !== 'text') continue
+      const previousText = node.text
+      // Editing bound copy detaches the text variable so the variable value
+      // cannot restore the old text on the next resolve, matching Find/Replace.
+      if (node.bindings?.text) {
+        const next = { ...node.bindings }
+        delete next.text
+        if (Object.keys(next).length) node.bindings = next
+        else delete node.bindings
+        clearBindingOverride(draft, id, 'text')
+      }
       node.text = nextText
       // Clear stale run boundaries that could exceed the new grapheme length.
       if (node.textRuns?.length) {
         delete node.textRuns
       }
+      updateTextLayerTitle(node, node.text, previousText)
     }
   })
   return true

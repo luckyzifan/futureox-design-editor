@@ -39,6 +39,11 @@ export function uprightTextMatrix(matrix: Matrix, width: number, height: number)
   return rotationMagnitude(flipX) < rotationMagnitude(flipY) ? flipX : flipY
 }
 
+/** Actual authored world matrix after uprighting a text box or upright frame. */
+export function uprightNodeWorld(node: DesignNode, world: Matrix, keepFramesUpright: boolean): Matrix {
+  return shouldKeepUpright(node, keepFramesUpright) ? uprightTextMatrix(world, node.width, node.height) : world
+}
+
 /** Compute local transform patches for transformed roots and their descendants.
  * Non-text geometry keeps the ordinary affine reflection; any text leaf (and
  * regular frames when `keepFramesUpright` is enabled in Figma mode) that would

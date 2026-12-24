@@ -13,7 +13,7 @@ import { rotateNode, rotateNodeAroundWorld, selectionLocalBounds, selectionParen
 import { getLiveTextGeometry, subscribeLiveTextGeometry } from './live-text-geometry'
 import { nodeDegreesForPanelAngle, panelRotationDegrees, nodeFlipVertical } from './rotation-field'
 import { formatAngleDegrees } from './selection-handles'
-import { selectionPivotWorld } from './selection-pivot'
+import { repinSelectionPivot, selectionPivotWorld } from './selection-pivot'
 import { sketchFrameEdges, type SketchFrameDistance } from './sketch-frame-distance'
 import { usePropertyText } from './property-interface-messages'
 import { BlurEffectPanel } from './BlurEffectPanel'
@@ -191,9 +191,12 @@ export function RotationAngleField({
   const flipV = nodeFlipVertical(node.transform, node.id)
   return <NumberField historyLabel="旋转 °" diagnosticFamily={2} unit="angle" label={label}
     caption="∠" formatValue={formatAngleDegrees} value={angle}
-    onChange={v => update(target => anglePivot
-      ? rotateNodeAroundWorld(editor.state.doc, target, nodeDegreesForPanelAngle(v, uiMode, flipV), anglePivot, parents)
-      : rotateNode(target, nodeDegreesForPanelAngle(v, uiMode, flipV), selectionLocalBounds(editor.state.doc, target.id)))} />
+    onChange={v => {
+      update(target => anglePivot
+        ? rotateNodeAroundWorld(editor.state.doc, target, nodeDegreesForPanelAngle(v, uiMode, flipV), anglePivot, parents)
+        : rotateNode(target, nodeDegreesForPanelAngle(v, uiMode, flipV), selectionLocalBounds(editor.state.doc, target.id)))
+      if (selectionPivot?.visible && anglePivot) repinSelectionPivot(editor, anglePivot)
+    }} />
 }
 
 export function RotationOriginButton({

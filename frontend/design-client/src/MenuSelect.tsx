@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEventHandler } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { AnchoredMenu } from './anchored-menu'
+import { modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
 
 export type MenuSelectOption<T extends string = string> = {
   value: T
@@ -38,6 +39,7 @@ export function MenuSelect<T extends string>({
   onMenuMouseOut?: MouseEventHandler<HTMLDivElement>
 }) {
   const trigger = useRef<HTMLButtonElement>(null)
+  const released = useRef(false)
   const openChange = useRef(onOpenChange)
   openChange.current = onOpenChange
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
@@ -66,11 +68,13 @@ export function MenuSelect<T extends string>({
     const index = start !== undefined && start >= 0 && !options[start]?.disabled
       ? start : options[selectedIndex]?.disabled ? firstEnabled() : selectedIndex
     setActive(Math.max(0, index))
+    released.current = false
     setAnchor(trigger.current)
     setOpen(true)
     openChange.current?.(true)
   }
   const close = (restoreFocus = false) => {
+    released.current = true
     setOpen(false)
     setAnchor(null)
     openChange.current?.(false)
@@ -88,6 +92,7 @@ export function MenuSelect<T extends string>({
       const target = event.target
       if (!(target instanceof Element)) return
       if (target.closest('.menu-select-menu') || trigger.current?.contains(target)) return
+      released.current = true
       setOpen(false)
       setAnchor(null)
       openChange.current?.(false)
@@ -142,8 +147,22 @@ export function MenuSelect<T extends string>({
         if (open) close(false)
         else show()
       }}
+      onBlur={() => { released.current = false }}
       onKeyDown={event => {
+        if (!open && (event.key === 'Enter' || (event.key === ' ' && !released.current))) {
+          event.preventDefault()
+          event.stopPropagation()
+          show()
+          return
+        }
+        if (!open && event.key === 'Escape' && !modalOwnsKeyboard(event.currentTarget)) {
+          event.preventDefault()
+          event.stopPropagation()
+          releaseFocusToCanvas(event.currentTarget)
+          return
+        }
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          if (!open && released.current && !modalOwnsKeyboard(event.currentTarget)) return
           event.preventDefault()
           if (open) {
             const next = enabledIndex(active, event.key === 'ArrowDown' ? 1 : -1)

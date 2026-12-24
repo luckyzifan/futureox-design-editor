@@ -204,6 +204,15 @@ export function twFormatCssColor(color: string, opacity = 1): string {
   return `rgba(${byte(rgba.r)},${byte(rgba.g)},${byte(rgba.b)},${rounded})`
 }
 
+/** Sanitize a font family for a Tailwind `font-[family-name:...]` arbitrary
+ * value. Characters that can break JSX/template-literal output or the
+ * arbitrary-value brackets fail closed instead of leaking into classes. */
+export function twFontFamilyToken(family: string): string | undefined {
+  if (/[`${}<>\[\];\u0000-\u001f\u007f\u2028\u2029]/.test(family)) return undefined
+  const cleaned = family.replace(/\s+/g, '_').replace(/['"\\]/g, '')
+  return cleaned || undefined
+}
+
 /** Tailwind arbitrary color utility with complete handling for 3/4/6/8 digit
  * hex, rgb(a), hsl(a), display-p3/srgb, and CSS variables. */
 export function twColorUtility(prefix: string, color: string, opacity = 1): string {

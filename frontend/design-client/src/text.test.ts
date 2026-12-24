@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
-import { adjacentGraphemeBoundary, adjacentWordBoundary, applyWholeTextStyle, clearWholeTextRunColor, graphemeBoundaries, inlineTextPreviewSchema, paragraphRangeAt, replaceText, replaceTextRange, setWholeTextFontSize, styleTextRange, wordRangeAt } from './text'
-import { node, validateDocument, blank, copyName, defaultTextStyle } from './model'
+import { adjacentGraphemeBoundary, adjacentWordBoundary, applyWholeTextStyle, clearWholeTextRunColor, graphemeBoundaries, inlineTextPreviewSchema, paragraphRangeAt, replaceText, replaceTextRange, replaceTextRanges, setWholeTextFontSize, styleTextRange, wordRangeAt } from './text'
+import { MAX_TEXT_CODE_UNITS, node, validateDocument, blank, copyName, defaultTextStyle } from './model'
 test('inline text previews raise required extended and italic schema without lowering authored versions', () => {
   const n = node('text')
   n.textRuns = [{ start: 0, end: 5, weight: 400 }]
@@ -99,7 +99,7 @@ test('explicit replacement rejects grapheme splits, cross-edge joins and malform
     ['👩‍💻', 0, 2, 'x'], ['é', 0, 1, 'x'], ['😀', 1, 2, 'x'],
     ['ex', 1, 1, '\u0301'], ['👩💻', 2, 2, '\u200d'], ['🇦x🇧', 2, 3, ''],
     ['abc', 2, 1, 'x'], ['abc', 0, 4, 'x'], ['abc', .5, 1, 'x'],
-    ['abc', 0, 0, '\ud800'], ['abc', 0, 0, '\udfff'], ['a'.repeat(100000), 0, 0, 'a'],
+    ['abc', 0, 0, '\ud800'], ['abc', 0, 0, '\udfff'], ['a'.repeat(MAX_TEXT_CODE_UNITS), 0, 0, 'a'],
   ]
   for (const [text, start, end, inserted] of cases) {
     const n = node('text'); n.text = text; const before = structuredClone(n)
@@ -107,6 +107,29 @@ test('explicit replacement rejects grapheme splits, cross-edge joins and malform
   }
   const n = node('text'); n.text = 'é'; replaceTextRange(n, 0, 2, 'ó')
   expect(n.text).toBe('ó')
+})
+test('range edits use the dynamic text budget and shrinking over-limit text stays editable', () => {
+  const oversized = node('text'); oversized.text = 'a'.repeat(MAX_TEXT_CODE_UNITS + 2)
+  replaceTextRange(oversized, 0, 1, '')
+  expect(oversized.text).toHaveLength(MAX_TEXT_CODE_UNITS + 1)
+  const before = structuredClone(oversized)
+  expect(() => replaceTextRange(oversized, 0, 0, 'a'))
+    .toThrow(`文字不能超过 ${MAX_TEXT_CODE_UNITS} 个 UTF-16 单元`)
+  expect(oversized).toEqual(before)
+  const batched = node('text'); batched.text = 'abcdef'; batched.textRuns = [{ start: 0, end: 2, weight: 700 }, { start: 2, end: 6, weight: 400 }]
+  replaceTextRanges(batched, [[0, 2], [4, 6]], 'XY')
+  expect(batched.text).toBe('XYcdXY')
+  expect(batched.textRuns).toEqual([{ start: 0, end: 2, weight: 700 }, { start: 2, end: 6, weight: 400 }])
+  const richer = node('text'); richer.text = 'one two one'
+  richer.textRuns = [{ start: 0, end: 3, weight: 700 }, { start: 4, end: 7, weight: 400 }, { start: 8, end: 11, weight: 700 }]
+  replaceTextRanges(richer, [[0, 3], [8, 11]], 'X')
+  expect(richer.text).toBe('X two X')
+  expect(richer.textRuns).toEqual([{ start: 0, end: 1, weight: 700 }, { start: 2, end: 5, weight: 400 }, { start: 6, end: 7, weight: 700 }])
+  const mixed = node('text'); mixed.text = 'abcdef'
+  mixed.textRuns = [{ start: 0, end: 2, weight: 700 }, { start: 2, end: 6, weight: 400 }]
+  const beforeMixed = structuredClone(mixed)
+  replaceTextRanges(mixed, [[1, 5]], 'bcde')
+  expect(mixed).toEqual(beforeMixed)
 })
 test('copy names retain complete Unicode scalars and invalid UTF-16 cannot be saved', () => {
   const title = copyName('😀'.repeat(100), ' 副本')

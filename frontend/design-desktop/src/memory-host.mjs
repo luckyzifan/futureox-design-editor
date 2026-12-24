@@ -11,20 +11,31 @@ const SECRET_LEAK_RE = /(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A
 const MAX_ITEMS = 300
 
 const fail = createHostErrorFormatter('DESIGN_MEMORY', '设计记忆操作失败')
+const CORRUPT_CODE = 'MEMORY_STORE_CORRUPT'
+const CORRUPT_MESSAGE = '本机设计记忆文件已损坏，未覆盖或清空现有记忆。'
+const INVALID_MESSAGE = '本机设计记忆文件格式无效，未覆盖现有记忆。'
 
 const tokenize = text => new Set(tokenizeTextTerms(text, { includeCjkUnigrams: true }))
+
+function isValidItem(item) {
+  return Boolean(item) && typeof item === 'object' && !Array.isArray(item) &&
+    typeof item.id === 'string' && typeof item.content === 'string' && typeof item.category === 'string'
+}
 
 export function createDesignMemoryHost({ storePath } = {}) {
   const { load, persist, enqueue } = createAtomicJsonStore({
     storePath,
     emptyState: () => ({ enabled: true, items: [] }),
-    normalize: parsed => ({
-      enabled: parsed.enabled !== false,
-      items: Array.isArray(parsed.items) ? parsed.items : [],
-    }),
-    corruptCode: 'MEMORY_STORE_CORRUPT',
-    corruptMessage: '本机设计记忆文件已损坏，未覆盖或清空现有记忆。',
-    invalidMessage: '本机设计记忆文件格式无效，未覆盖现有记忆。',
+    normalize: parsed => {
+      const items = Array.isArray(parsed.items) ? parsed.items : []
+      if (!items.every(isValidItem)) {
+        throw Object.assign(new Error(INVALID_MESSAGE), { code: CORRUPT_CODE })
+      }
+      return { enabled: parsed.enabled !== false, items }
+    },
+    corruptCode: CORRUPT_CODE,
+    corruptMessage: CORRUPT_MESSAGE,
+    invalidMessage: INVALID_MESSAGE,
   })
 
   function evictUnpinnedOverflow(items, maxItems = MAX_ITEMS) {

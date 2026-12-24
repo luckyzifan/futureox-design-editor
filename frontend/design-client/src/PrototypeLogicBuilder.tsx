@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { logicActionLegend, useProfessionalDialogText } from './professional-dialog-messages'
 import { validatePrototype } from './automation/interactions'
 import type { DesignDocument, DesignNode } from './model'
-import type { Interaction, PrototypeAction } from './prototype'
+import { isPrototypeVariableModeAction, prototypeActionVariableTarget, type Interaction, type PrototypeAction } from './prototype'
 import type { Expr } from './prototype-logic'
 const literal = (): Expr => ({ kind: 'literal', value: true })
 type LogicVariable = { kind: string; name: string }
@@ -25,6 +25,7 @@ const literalKindFor = (value: Expr & { kind: 'literal' }): LiteralKind =>
 const LOGIC_ACTION_LABELS: Readonly<Record<string, readonly [zh: string, en: string]>> = {
   if: ['条件分支', 'Conditional (if)'],
   'set-variable': ['设置变量', 'Set variable'],
+  'set-variable-mode': ['设置变量模式', 'Set variable mode'],
   navigate: ['跳转到', 'Navigate to'],
   overlay: ['打开浮层', 'Open overlay'],
   'swap-overlay': ['替换浮层', 'Swap overlay'],
@@ -198,36 +199,77 @@ function Actions({ actions, onChange, doc, variables, pageNodeIds, depth = 0 }: 
   const { tr, locale } = useProfessionalDialogText()
   const update = (index: number, action: PrototypeAction) => onChange(actions.map((a, i) => i === index ? action : a))
   if (depth > 16) return <span role="alert">{tr('分支深度超过限制')}</span>
+  const collections = doc.designSystem?.collections || {}
   return <div>{actions.map((a, i) => {
+    const modeAction = isPrototypeVariableModeAction(a)
+    const variableTarget = prototypeActionVariableTarget(a) || ''
     const targets = ['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind)
       ? logicTargetsForAction(doc, pageNodeIds, a.kind, a.target)
       : []
-    return <fieldset key={i}><legend>{logicActionLegend(i + 1, locale)}</legend><select aria-label={tr('逻辑动作类型')} value={a.kind} onChange={e => {
-      const nextKind = e.target.value as PrototypeAction['kind']
+    const actionKind = modeAction ? 'set-variable-mode' : a.kind
+    return <fieldset key={i}><legend>{logicActionLegend(i + 1, locale)}</legend><select aria-label={tr('逻辑动作类型')} value={actionKind} onChange={e => {
+      const nextKind = e.target.value as PrototypeAction['kind'] | 'set-variable-mode'
       if (nextKind === 'if') update(i, { kind: 'if', expression: literal(), thenActions: [], elseActions: [] })
       else if (nextKind === 'set-variable') update(i, { kind: 'set-variable', target: variables[0]?.[0], expression: literalFor(variables[0]?.[1].kind) })
+      else if (nextKind === 'set-variable-mode') {
+        const first = Object.entries(collections)[0]
+        if (!first) return
+        update(i, { kind: 'set-variable', targetVariableSetId: first[0], targetVariableModeId: first[1].defaultMode ?? first[1].modes[0] })
+      }
       else if (nextKind === 'open-link') update(i, { kind: 'open-link', url: 'https://example.com', openInNewTab: true })
       else if (nextKind === 'back' || nextKind === 'close-overlay') update(i, { kind: nextKind })
       else {
         const nextTargets = logicTargetsForAction(doc, pageNodeIds, nextKind)
         update(i, { kind: nextKind, target: nextTargets[0]?.id })
       }
-    }}>{(['if', 'set-variable', 'navigate', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'back', 'close-overlay', 'scroll-to'] as const).map(k => <option key={k} value={k}>{LOGIC_ACTION_LABELS[k][locale === 'en' ? 1 : 0]}</option>)}</select>
+    }}>{(['if', 'set-variable', 'set-variable-mode', 'navigate', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'back', 'close-overlay', 'scroll-to'] as const).map(k => <option key={k} value={k} disabled={k === 'set-variable-mode' && !Object.keys(collections).length}>{LOGIC_ACTION_LABELS[k][locale === 'en' ? 1 : 0]}</option>)}</select>
     {a.kind === 'if' && <><Expression variables={variables} value={a.expression ?? literal()} onChange={expression => update(i, { ...a, expression })} /><h5>{tr('如果成立')}</h5><Actions doc={doc} variables={variables} pageNodeIds={pageNodeIds} depth={depth + 1} actions={a.thenActions || []} onChange={thenActions => update(i, { ...a, thenActions })} /><h5>{tr('否则')}</h5><Actions doc={doc} variables={variables} pageNodeIds={pageNodeIds} depth={depth + 1} actions={a.elseActions || []} onChange={elseActions => update(i, { ...a, elseActions })} /></>}
-    {a.kind === 'set-variable' && <><select aria-label={tr('赋值变量')} value={a.target || ''} onChange={e => { const v = doc.designSystem?.variables[e.target.value]; update(i, { ...a, target: e.target.value, value: undefined, expression: literalFor(v?.kind) }) }}>{variables.map(([id, v]) => <option key={id} value={id}>{v.name}</option>)}</select><Expression variables={variables} value={a.expression || { kind: 'literal', value: a.value ?? 0 }} onChange={expression => update(i, { ...a, value: undefined, expression })} /></>}
+    {a.kind === 'set-variable' && !modeAction && <><select aria-label={tr('赋值变量')} value={variableTarget} onChange={e => {
+      const nextTarget = e.target.value
+      const v = doc.designSystem?.variables[nextTarget]
+      const next: PrototypeAction = { ...a, target: nextTarget, expression: literalFor(v?.kind) }
+      delete next.value
+      delete next.targetVariable
+      delete next.targetVariableData
+      update(i, next)
+    }}>{variables.map(([id, v]) => <option key={id} value={id}>{v.name}</option>)}</select><Expression variables={variables} value={a.expression || { kind: 'literal', value: a.value ?? 0 }} onChange={expression => update(i, { ...a, value: undefined, expression })} /></>}
+    {modeAction && <>
+      <select aria-label={tr('变量集合')} value={a.targetVariableSetId || ''} onChange={e => {
+        const collection = collections[e.target.value]
+        update(i, { ...a, targetVariableSetId: e.target.value, targetVariableModeId: collection?.defaultMode ?? collection?.modes[0] })
+      }}>{Object.entries(collections).map(([id, collection]) => <option key={id} value={id}>{collection.name}</option>)}</select>
+      <select aria-label={tr('变量模式')} value={a.targetVariableModeId || ''} onChange={e => update(i, { ...a, targetVariableModeId: e.target.value })}>
+        {(collections[a.targetVariableSetId || '']?.modes || []).map(mode => <option key={mode} value={mode}>{mode}</option>)}
+      </select>
+    </>}
     {a.kind === 'open-link' && <input aria-label={tr('外部链接地址')} value={a.url || ''} onChange={e => update(i, { ...a, url: e.target.value })} />}
     {['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind) && <select aria-label={tr('逻辑目标')} value={a.target || ''} onChange={e => update(i, { ...a, target: e.target.value })}>{targets.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}</select>}
-    <button type="button" onClick={() => onChange(actions.filter((_, j) => i !== j))}>{tr('删除逻辑动作')}</button><button type="button" disabled={i === 0} onClick={() => { const next = [...actions];[next[i - 1], next[i]] = [next[i], next[i - 1]]; onChange(next) }}>{tr('上移')}</button>
+    <button type="button" onClick={() => onChange(actions.filter((_, j) => j !== i))}>{tr('删除逻辑动作')}</button><button type="button" disabled={i === 0} onClick={() => { const next = [...actions];[next[i - 1], next[i]] = [next[i], next[i - 1]]; onChange(next) }}>{tr('上移')}</button>
   </fieldset>})}<button type="button" disabled={actions.length >= 32 || depth >= 16} onClick={() => onChange([...actions, { kind: 'if', expression: literal(), thenActions: [], elseActions: [] }])}>{tr('添加条件分支')}</button><button type="button" disabled={actions.length >= 32} onClick={() => onChange([...actions, { kind: 'back' }])}>{tr('添加顺序动作')}</button></div>
 }
-export function PrototypeLogicBuilder({ doc, event, pageId, onChange }: { doc: DesignDocument; event: Interaction; pageId?: string; onChange: (a: PrototypeAction[]) => void }) {
+export function PrototypeLogicBuilder({ doc, event, pageId, ownerId: ownerIdProp, onChange }: { doc: DesignDocument; event: Interaction; pageId?: string; ownerId?: string; onChange: (a: PrototypeAction[]) => void }) {
   const { tr } = useProfessionalDialogText()
   const [draft, setDraft] = useState(event.actions), [error, setError] = useState('')
   useEffect(() => setDraft(event.actions), [event.actions])
-  const ownerId = useMemo(
-    () => Object.entries(doc.prototype?.interactions || {}).find(([, events]) => events.includes(event))?.[0],
-    [doc.prototype?.interactions, event],
-  )
+  const ownerId = useMemo(() => {
+    if (ownerIdProp) return ownerIdProp
+    const direct = Object.entries(doc.prototype?.interactions || {}).find(([, events]) => events.includes(event))?.[0]
+    if (direct) return direct
+    for (const node of Object.values(doc.nodes)) {
+      const overrides = node.instance?.overrides
+      if (!overrides) continue
+      for (const [key, fields] of Object.entries(overrides)) {
+        const list = fields?.prototypeInteractions
+        if (!Array.isArray(list) || !list.includes(event)) continue
+        if (key === '$root') return node.id
+        const inner = Object.values(doc.nodes).find(child =>
+          child.instanceOrigin?.owner === node.id &&
+          (child.instanceOrigin.key === key || child.instanceOrigin.source === key))
+        return inner?.id ?? node.id
+      }
+    }
+    return undefined
+  }, [doc, event, ownerIdProp])
   const resolvedPageId = useMemo(
     () => resolveLogicPageId(doc, ownerId, pageId),
     [doc, ownerId, pageId],

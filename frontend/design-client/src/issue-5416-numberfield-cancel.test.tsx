@@ -151,6 +151,51 @@ test('#5416 standalone NumberField cancels unpublished frames without onChange a
   }
 })
 
+test('#6227 number scrub clamps overshoot at min so reversing drag responds immediately', async () => {
+  const dom = installDom(['window','document','navigator','HTMLElement','HTMLInputElement','Element','Node','Event','MouseEvent','KeyboardEvent','localStorage'])
+  const frames = new Map<number, FrameRequestCallback>()
+  let frameId = 0
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true,
+    requestAnimationFrame: (frame: FrameRequestCallback) => { frames.set(++frameId, frame); return frameId },
+    cancelAnimationFrame: (id: number) => { frames.delete(id) },
+  })
+  const flush = () => { for (const [id, frame] of [...frames]) if (frames.delete(id)) frame(0) }
+  const pointer = (target: EventTarget, type: string, x: number) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x })
+    Object.defineProperties(event, { pointerId: { value: 7 }, isPrimary: { value: true } })
+    target.dispatchEvent(event)
+  }
+  const mount = document.createElement('div'); document.body.append(mount)
+  const root = createRoot(mount), values: number[] = []
+  function Harness() {
+    const [value, setValue] = useState(10)
+    return <NumberField label="Opacity" value={value} min={0} max={100} step={1}
+      onChange={next => { values.push(next); setValue(next) }} />
+  }
+  try {
+    await act(async () => root.render(<Harness />))
+    const scrub = mount.querySelector<HTMLElement>('.number-scrub')!
+    Object.assign(scrub, { setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false })
+    await act(async () => {
+      pointer(scrub, 'pointerdown', 100)
+      pointer(document, 'pointermove', -200)
+      flush()
+    })
+    expect(values.at(-1)).toBe(0)
+    // 300px of leftward overshoot must not become a dead zone: reversing 100px immediately reaches 100.
+    await act(async () => {
+      pointer(document, 'pointermove', -100)
+      flush()
+    })
+    expect(values.at(-1)).toBe(100)
+    await act(async () => { pointer(document, 'pointerup', -100); flush() })
+    expect(frames.size).toBe(0)
+  } finally {
+    await act(async () => root.unmount()); mount.remove()
+    dom.window.close(); vi.unstubAllGlobals()
+  }
+})
+
 test('#5416 unmount during offset scrub must not reopen the parent preview transaction', async () => {
   const dom = installDom(['window','document','navigator','HTMLElement','HTMLInputElement','HTMLButtonElement','Element','Node','Event','MouseEvent','KeyboardEvent','localStorage'])
   interfacePreference.set({ locale: 'en', uiMode: 'sketch' })

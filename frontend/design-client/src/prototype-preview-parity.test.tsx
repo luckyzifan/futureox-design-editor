@@ -190,7 +190,7 @@ describe('prototype preview layout & parity math', () => {
 })
 
 describe('mounted PrototypePlayer Figma & Sketch parity interactions', () => {
-  test('Figma Present supports Z scale cycle, Left/Right stepping, R restart, Cmd+\\ chrome toggle, sidebar, and overlay-first Escape', async () => {
+  test('Figma Present supports Z scale cycle, Left/Right stepping, R restart, Cmd+\\ chrome toggle, sidebar, and preserves overlays on unbound Escape', async () => {
     const { dom, host, root } = mountDom(1440, 900)
     const doc = blank('Present Deck')
     doc.schemaVersion = 39
@@ -279,13 +279,19 @@ describe('mounted PrototypePlayer Figma & Sketch parity interactions', () => {
       expect(overlayEl.style.background).toBe('transparent')
       expect(host.querySelector(`[data-testid="mock-transparent-overlay-${modal.id}"]`)).not.toBeNull()
 
-      // First Escape closes overlay ONLY; second Escape closes preview
+      // Unbound Escape in Figma Present preserves overlays instead of
+      // dismissing them like a bound key interaction (#6188).
       await act(async () => {
         player.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
       })
-      expect(host.querySelector('.prototype-overlay')).toBeNull()
+      expect(host.querySelector('.prototype-overlay')).not.toBeNull()
       expect(closed).toBe(0)
 
+      // Explicit outside click closes the top overlay; Escape then closes the preview.
+      const overlayBackdrop = host.querySelector<HTMLElement>(`[data-prototype-overlay="${modal.id}"]`)!
+      await act(async () => { overlayBackdrop.click() })
+      expect(host.querySelector('.prototype-overlay')).toBeNull()
+      expect(closed).toBe(0)
       await act(async () => {
         player.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
       })

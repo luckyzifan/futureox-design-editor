@@ -12,6 +12,7 @@ import {
   twBoundVariable,
   twColorUtility,
   twCornerClass,
+  twFontFamilyToken,
   twFontSizeClass,
   twFontWeightClass,
   twFormatCssColor,
@@ -44,6 +45,7 @@ function escapeAttr(text: string): string {
   return escapeHtml(text).replace(/\n/g, ' ')
 }
 function round(n: number): string {
+  if (!Number.isFinite(n)) return '0'
   const r = Math.round(n * 100) / 100
   return Object.is(r, -0) ? '0' : String(r)
 }
@@ -272,11 +274,18 @@ function gradientClass(paint: Paint, node: DesignNode): string | undefined {
   return css ? `bg-[${css.replace(/\s+/g, '_')}]` : undefined
 }
 
+function safeImageSource(image: string | undefined): string | undefined {
+  if (!image) return undefined
+  const source = image.trim()
+  if (!/^data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i.test(source) &&
+      !/^https?:\/\/[^\s"'()<>]+$/i.test(source)) return undefined
+  return source
+}
+
 function imageClasses(paint: Paint): string[] {
   if (paint.kind !== 'image' || !paint.image) return []
-  const source = paint.image.trim()
-  if (!/^data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i.test(source) &&
-      !/^https?:\/\/[^\s"'()<>]+$/i.test(source)) return []
+  const source = safeImageSource(paint.image)
+  if (!source) return []
   const fit = paint.fit === 'contain' ? 'bg-contain' : paint.fit === 'stretch' ? 'bg-[length:100%_100%]' : 'bg-cover'
   return [`bg-[url('${source.replace(/'/g, '%27')}')]`, fit, 'bg-center', 'bg-no-repeat']
 }
@@ -329,7 +338,8 @@ function tailwindFillClasses(node: DesignNode, document?: DesignDocument): strin
         return [`linear-gradient(${color},${color})`]
       }
       if (paint.kind === 'image') {
-        return paint.image && /^data:image\/|^https?:/i.test(paint.image) ? [`url('${paint.image.replace(/'/g, '%27')}')`] : []
+        const source = safeImageSource(paint.image)
+        return source ? [`url('${source.replace(/'/g, '%27')}')`] : []
       }
       const css = gradientCss(paint, node)
       return css ? [css] : []
@@ -345,7 +355,8 @@ function tailwindTextClasses(node: DesignNode, document: DesignDocument | undefi
   const ts = node.textStyle
   const fontId = ts?.fontId ?? 'default'
   const family = document?.fonts?.[fontId]?.family
-  if (family) classes.push(`font-[family-name:${family.replace(/\s+/g, '_').replace(/['"\\]/g, '')}]`)
+  const familyToken = family ? twFontFamilyToken(family) : undefined
+  if (familyToken) classes.push(`font-[family-name:${familyToken}]`)
   classes.push(twFontSizeClass(node.fontSize, unit))
   if (ts?.weight !== undefined) classes.push(twFontWeightClass(ts.weight))
   if (ts?.italic) classes.push('italic')
@@ -456,7 +467,8 @@ function twTextRunHtml(node: DesignNode, document?: DesignDocument, unit = 'px')
     if (run.lineHeight !== undefined) classes.push(`leading-[${twRound(run.lineHeight, 3)}]`)
     if (run.fontId) {
       const family = document?.fonts?.[run.fontId]?.family
-      if (family) classes.push(`font-[family-name:${family.replace(/\s+/g, '_').replace(/['"\\]/g, '')}]`)
+      const familyToken = family ? twFontFamilyToken(family) : undefined
+      if (familyToken) classes.push(`font-[family-name:${familyToken}]`)
     }
     if (run.textCase === 'upper') classes.push('uppercase')
     else if (run.textCase === 'lower') classes.push('lowercase')
@@ -852,7 +864,7 @@ export function exportDesignTailwindHtml(
     : bodyLines
   const snippet = [
     '<!-- Futureox Design approximate handoff Tailwind CSS HTML (Flex/Grid semantic layout) -->',
-    `<main class="${mainClass}">`,
+    `<main class="${escapeAttr(mainClass)}">`,
     ...contentLines,
     '</main>',
   ].join('\n')

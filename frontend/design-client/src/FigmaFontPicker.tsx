@@ -16,6 +16,7 @@ import { desktopBridge } from './desktop'
 import { pickedFilesToFiles } from './host-picked-files'
 import { menuPlacementScale } from './menu-placement-scale'
 import { useBodyOverlayPresence } from './workspace-body-state'
+import { modalOwnsKeyboard, releaseFocusToCanvas } from './modal-keyboard'
 import type { Editor } from './engine'
 import {
   activeDigestSourceFontKey,
@@ -681,7 +682,8 @@ export function FigmaFontPicker({
       setOpen(false)
       if (restore) {
         if (onRestoreFocus) onRestoreFocus()
-        else triggerRef.current?.focus({ preventScroll: true })
+        else if (!triggerRef.current || modalOwnsKeyboard(triggerRef.current)) triggerRef.current?.focus({ preventScroll: true })
+        else releaseFocusToCanvas(triggerRef.current)
       }
     },
     [clearFontPreview, onRestoreFocus, owner, cancelCatalog],
@@ -1179,6 +1181,7 @@ export function LinuxFontStyleMenu({
   const { tr } = usePropertyText()
   const trigger = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
+  const released = useRef(false)
   const [placement, setPlacement] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null)
   const [active, setActive] = useState(0)
   const open = placement !== null
@@ -1205,12 +1208,14 @@ export function LinuxFontStyleMenu({
     const top = opensBelow ? rect.bottom + 4 : Math.max(8, rect.top - maxHeight - 4)
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
     const selectedIndex = Math.max(0, styles.findIndex(style => style.key === selectedKey))
+    released.current = false
     setPlacement({ left, top, width, maxHeight })
     setActive(direction === 1 ? selectedIndex : styles.length - 1)
   }, [selectedKey, styles])
 
   const close = useCallback((restoreFocus = false) => {
     emitHover(null)
+    released.current = true
     setPlacement(null)
     if (restoreFocus) trigger.current?.focus({ preventScroll: true })
   }, [emitHover])
@@ -1252,8 +1257,22 @@ export function LinuxFontStyleMenu({
       aria-expanded={open}
       disabled={disabled || styles.length === 0}
       onClick={() => open ? close() : show()}
+      onBlur={() => { released.current = false }}
       onKeyDown={event => {
+        if (!open && (event.key === 'Enter' || (event.key === ' ' && !released.current))) {
+          event.preventDefault()
+          event.stopPropagation()
+          show()
+          return
+        }
+        if (!open && event.key === 'Escape' && !modalOwnsKeyboard(event.currentTarget)) {
+          event.preventDefault()
+          event.stopPropagation()
+          releaseFocusToCanvas(event.currentTarget)
+          return
+        }
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+        if (!open && released.current && !modalOwnsKeyboard(event.currentTarget)) return
         event.preventDefault()
         if (open) setActive(index => Math.max(0, Math.min(styles.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))))
         else show(event.key === 'ArrowDown' ? 1 : -1)

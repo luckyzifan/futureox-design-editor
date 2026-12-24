@@ -26,7 +26,7 @@ import {
 } from './design-system'
 import { download } from './persistence'
 import type { Interaction, PrototypeAction, PrototypeEasing, PrototypeOverflow, PrototypeScrollBehavior, SpringPreset } from './prototype'
-import { assignPrototypeScrollBehavior, parseBezierEasing, prototypeNeedsSchema12, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
+import { assignPrototypeScrollBehavior, editablePrototypeWireInteractions, isPrototypeVariableModeAction, parseBezierEasing, prototypeActionVariableTarget, prototypeCanvasInteractions, prototypeNeedsSchema12, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
 import { prototypeNeedsSchema38 } from './schema-features'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, defaultPrototypeNavigateTarget, outerPrototypeFrame, prototypeFlowsOnPage, topLevelPrototypeTargets } from './prototype-flows'
@@ -62,6 +62,53 @@ function includeTargetNode(
 
 function jsonClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
+}
+
+const PROTOTYPE_TRANSITION_ACTION_FIELDS = [
+  'transitionStyle', 'durationMs', 'easingCurve', 'springPreset', 'springParams',
+  'transitionShouldSmartAnimate', 'transitionOverridesEnabled', 'transitionPreserveScroll',
+  'transitionResetScrollPosition', 'transitionResetInteractiveComponents',
+  'transitionResetVideoPosition', 'transitionDurationVar', 'transitionEasingVar',
+] as const
+
+function prototypeTransitionFields(action: PrototypeAction): Partial<PrototypeAction> {
+  const fields: Partial<PrototypeAction> = {}
+  for (const key of PROTOTYPE_TRANSITION_ACTION_FIELDS) {
+    const value = action[key]
+    if (value !== undefined) (fields as Record<string, unknown>)[key] = value
+  }
+  return fields
+}
+
+function commonPrototypeValue<T>(values: readonly T[]): T | 'mixed' {
+  return values.length > 0 && values.every(value => Object.is(value, values[0])) ? values[0] : 'mixed'
+}
+
+function appendDefaultPrototypeInteraction(doc: DesignDocument, page: string, nodeId: string) {
+  const start = outerPrototypeFrame(doc, nodeId)
+  if (start && !doc.nodes[start].locked && prototypeFlowsOnPage(doc, page).length === 0)
+    addPrototypeFlow(doc, page, start)
+  const defaultTarget = defaultPrototypeNavigateTarget(doc, page, nodeId)
+  const actions: PrototypeAction[] = [{
+    kind: 'navigate',
+    ...(defaultTarget ? { target: defaultTarget } : {}),
+    /* An omitted target is Figma's explicit "None" destination; empty transition style is smart animate. 300ms ease-out matches a restrained Figma default. */
+    durationMs: 300,
+    easingCurve: 'ease-out',
+  }]
+  editablePrototypeWireInteractions(doc, nodeId).push({ trigger: 'click', actions })
+  doc.schemaVersion = Math.max(doc.schemaVersion, 12) as DesignDocument['schemaVersion']
+}
+
+function prototypeFeatureDocument(doc: DesignDocument, nodeId: string, events: Interaction[]): DesignDocument {
+  if (events === doc.prototype?.interactions[nodeId]) return doc
+  return {
+    ...doc,
+    prototype: {
+      ...(doc.prototype ?? { interactions: {} }),
+      interactions: { ...(doc.prototype?.interactions ?? {}), [nodeId]: events },
+    },
+  }
 }
 
 function styleKindBadgeLabel(kind: string, locale: 'zh-CN' | 'en'): string {
@@ -102,6 +149,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
   ),
     system = doc.designSystem || emptySystem(),
     n = doc.nodes[selection[0]]
+  const selectedNodes = selection.map(id => doc.nodes[id]).filter((node): node is DesignDocument['nodes'][string] => !!node)
+  const prototypeInteractionList = n ? prototypeCanvasInteractions(doc, n.id, true) || [] : []
   const { frameNodes, componentNodes, nonInstanceNodes, topLevelTargets } = useMemo(() => {
     const pageNodeIds = new Set<string>()
     const walk = (id: string) => {
@@ -215,17 +264,22 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
     )
   }
   const interaction = (index: number, fn: (e: Interaction) => void, reportError = true) => {
+    const nodeId = n?.id
     const result = editor.change('修改交互', (d) => {
-      const prototype = d.prototype
-      const event = prototype?.interactions[n.id]?.[index]
-      if (!prototype || !event) throw new Error('Interaction not found')
+      if (!nodeId) throw new Error('Interaction not found')
+      const list = prototypeCanvasInteractions(d, nodeId, true)
+      const event = list?.[index]
+      if (!list || !event) throw new Error('Interaction not found')
       fn(event)
-      validatePrototype(d, prototype)
-      if (prototypeNeedsSchema38(d)) d.schemaVersion = Math.max(d.schemaVersion, 38) as DesignDocument['schemaVersion']
-      if (hasExtendedPrototypeTriggers(d)) d.schemaVersion = Math.max(d.schemaVersion, 37) as DesignDocument['schemaVersion']
-      if (Object.values(prototype.interactions).some(events => events.some(e => hasLogic(e.actions) || (e.endActions ? hasLogic(e.endActions) : false))))
+      const direct = d.prototype?.interactions[nodeId]
+      if (d.prototype) validatePrototype(d, d.prototype)
+      if (list !== direct) validatePrototype(d, { interactions: { [nodeId]: jsonClone(list) } })
+      const featureDoc = prototypeFeatureDocument(d, nodeId, list)
+      if (prototypeNeedsSchema38(featureDoc)) d.schemaVersion = Math.max(d.schemaVersion, 38) as DesignDocument['schemaVersion']
+      if (hasExtendedPrototypeTriggers(featureDoc)) d.schemaVersion = Math.max(d.schemaVersion, 37) as DesignDocument['schemaVersion']
+      if (Object.values(featureDoc.prototype?.interactions ?? {}).some(events => events.some(e => hasLogic(e.actions) || (e.endActions ? hasLogic(e.endActions) : false))))
         d.schemaVersion = Math.max(d.schemaVersion, 15) as DesignDocument['schemaVersion']
-      if (prototypeNeedsSchema12(d)) d.schemaVersion = Math.max(d.schemaVersion, 12) as DesignDocument['schemaVersion']
+      if (prototypeNeedsSchema12(featureDoc)) d.schemaVersion = Math.max(d.schemaVersion, 12) as DesignDocument['schemaVersion']
     })
     if (reportError) setError(result.status === 'rejected' ? result.message : '')
     return result
@@ -236,6 +290,17 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
     if (value === undefined || value === '') delete (a as Record<string, unknown>)[key]
     else (a as Record<string, unknown>)[key] = value
   }
+  const selectedIds = selectedNodes.map(node => node.id)
+  const allSelectedFrames = selectedNodes.length > 0 && selectedNodes.every(node => node.kind === 'frame')
+  const selectedHasLocked = selectedNodes.some(node => node.locked)
+  const scrollBehaviorNodes = selectedNodes.filter(node => {
+    const outer = outerPrototypeFrame(doc, node.id)
+    return !!outer && outer !== node.id
+  })
+  const showScrollBehavior = selectedNodes.length > 0 && scrollBehaviorNodes.length === selectedNodes.length
+  const overflowValue = commonPrototypeValue(selectedNodes.map(node => node.prototypeOverflow ?? 'none' as PrototypeOverflow))
+  const deviceValue = commonPrototypeValue(selectedNodes.map(node => readPrototypeDevicePreset(doc, node)))
+  const scrollBehaviorValue = commonPrototypeValue(scrollBehaviorNodes.map(node => readPrototypeScrollBehavior(node)))
   const close = () => { if (tab !== 'variables' || commitPendingEdits(editor)) onClose() }
   const accessibility = embedded
     ? { role: 'region' as const, 'aria-label': tr('原型属性') }
@@ -529,34 +594,39 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
           )}
           {tab === 'prototype' && (
             <section>
-              {n && (
+              {selectedNodes.length > 0 && (
                 <>
-                  {selection.length === 1 && n.kind === 'frame' && (
+                  {allSelectedFrames && (
                     <>
                       <label className="labeled-select">
                         {tr('溢出滚动')}
-                        <MenuSelect<PrototypeOverflow>
+                        <MenuSelect<PrototypeOverflow | 'mixed'>
                           label={tr('溢出滚动')}
                           testId="prototype-overflow-scroll"
-                          value={n.prototypeOverflow ?? 'none'}
-                          disabled={n.locked}
+                          value={overflowValue}
+                          disabled={selectedHasLocked}
                           options={[
+                            ...(overflowValue === 'mixed' ? [{ value: 'mixed' as const, label: tr('混合'), disabled: true }] : []),
                             { value: 'none', label: tr('不滚动') },
                             { value: 'horizontal', label: tr('水平滚动') },
                             { value: 'vertical', label: tr('垂直滚动') },
                             { value: 'both', label: tr('双向滚动') },
                           ]}
-                          onChange={overflow => editor.updateProperties([n.id], frame => { frame.prototypeOverflow = overflow }, '设置原型溢出滚动')}
+                          onChange={overflow => {
+                            if (overflow === 'mixed') return
+                            editor.updateProperties(selectedIds, frame => { frame.prototypeOverflow = overflow }, '设置原型溢出滚动')
+                          }}
                         />
                       </label>
                       <label className="labeled-select">
                         {locale === 'en' ? 'Device frame' : '演示设备外框'}
-                        <MenuSelect<DeviceFramePresetId>
+                        <MenuSelect<DeviceFramePresetId | 'mixed'>
                           label={locale === 'en' ? 'Device frame' : '演示设备外框'}
                           testId="prototype-device-frame"
-                          value={readPrototypeDevicePreset(doc, n) as DeviceFramePresetId}
-                          disabled={n.locked}
+                          value={deviceValue}
+                          disabled={selectedHasLocked}
                           options={[
+                            ...(deviceValue === 'mixed' ? [{ value: 'mixed' as const, label: tr('混合'), disabled: true }] : []),
                             { value: 'none', label: locale === 'en' ? 'No device frame' : '无设备外框' },
                             { value: 'auto', label: locale === 'en' ? 'Auto-fit frame' : '自动匹配画板尺寸' },
                             ...DEVICE_FRAME_PRESETS.filter(p => p.id !== 'none').map(preset => ({
@@ -565,32 +635,66 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             })),
                           ]}
                           onChange={preset => {
+                            if (preset === 'mixed') return
                             editor.change('设置演示设备外框', draft => {
-                              const frame = draft.nodes[n.id]
-                              if (frame) writePrototypeDevicePreset(draft, frame, preset)
+                              for (const id of selectedIds) {
+                                const frame = draft.nodes[id]
+                                if (frame) writePrototypeDevicePreset(draft, frame, preset)
+                              }
                             })
                           }}
                         />
                       </label>
                     </>
                   )}
-                  {selection.length === 1 && outerPrototypeFrame(doc, n.id) && outerPrototypeFrame(doc, n.id) !== n.id && <label className="labeled-select">
+                  {showScrollBehavior && <label className="labeled-select">
                     {locale === 'en' ? 'Scroll behavior' : '滚动定位'}
-                    <MenuSelect<PrototypeScrollBehavior>
+                    <MenuSelect<PrototypeScrollBehavior | 'mixed'>
                       label={locale === 'en' ? 'Scroll behavior' : '滚动定位'}
                       testId="prototype-scroll-behavior"
-                      value={readPrototypeScrollBehavior(n)}
-                      disabled={n.locked}
+                      value={scrollBehaviorValue}
+                      disabled={selectedHasLocked}
                       options={[
+                        ...(scrollBehaviorValue === 'mixed' ? [{ value: 'mixed' as const, label: tr('混合'), disabled: true }] : []),
                         { value: 'scroll', label: locale === 'en' ? 'Scroll with parent' : '随内容滚动' },
                         { value: 'fixed', label: locale === 'en' ? 'Fixed' : '固定位置' },
                         { value: 'sticky', label: locale === 'en' ? 'Sticky' : '吸顶' },
                       ]}
                       onChange={behavior => {
-                        editor.updateProperties([n.id], (layer, draft) => { assignPrototypeScrollBehavior(layer, behavior, draft) }, '设置滚动定位行为')
+                        if (behavior === 'mixed') return
+                        editor.updateProperties(selectedIds, (layer, draft) => { assignPrototypeScrollBehavior(layer, behavior, draft) }, '设置滚动定位行为')
                       }}
                     />
                   </label>}
+                  {selection.length > 1 ? (
+                    <>
+                      <h3 className="prototype-interactions-heading" title={interactionsHeading(`${selectedNodes.length} ${tr('个图层')}`, locale)}>
+                        {locale === 'en' && <span className="prototype-interactions-heading-affix" data-prototype-heading-affix>Interactions for </span>}
+                        <span className="prototype-interactions-heading-name" data-prototype-layer-name>{selectedNodes.length} {tr('个图层')}</span>
+                        {locale !== 'en' && <span className="prototype-interactions-heading-affix" data-prototype-heading-affix> 的交互</span>}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          editor.change('添加交互', (d) => {
+                            for (const id of selectedIds) {
+                              if (d.nodes[id]) appendDefaultPrototypeInteraction(d, page, id)
+                            }
+                          })
+                        }
+                      >
+                        {tr('添加交互')}
+                      </button>
+                      {selectedNodes.map(node => {
+                        const list = prototypeCanvasInteractions(doc, node.id, true) || []
+                        if (!list.length) return null
+                        return <div className="prototype-batch-interaction-summary" data-testid="prototype-batch-interaction-summary" key={node.id}>
+                          <strong>{node.name}</strong> <span>{list.length}</span>
+                        </div>
+                      })}
+                    </>
+                  ) : n && (
+                    <>
                   <h3 className="prototype-interactions-heading" title={interactionsHeading(n.name, locale)}>
                     {locale === 'en' && <span className="prototype-interactions-heading-affix" data-prototype-heading-affix>Interactions for </span>}
                     <span className="prototype-interactions-heading-name" data-prototype-layer-name>{n.name}</span>
@@ -600,29 +704,13 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     type="button"
                     onClick={() =>
                       editor.change('添加交互', (d) => {
-                        d.prototype ??= { interactions: {} }
-                          const start = outerPrototypeFrame(d, n.id)
-                          if (start && !d.nodes[start].locked && prototypeFlowsOnPage(d, page).length === 0)
-                            addPrototypeFlow(d, page, start)
-                        const defaultTarget = defaultPrototypeNavigateTarget(d, page, n.id)
-                        const actions: PrototypeAction[] = [{
-                          kind: 'navigate',
-                          ...(defaultTarget ? { target: defaultTarget } : {}),
-                          /* An omitted target is Figma's explicit "None" destination; empty transition style is smart animate. 300ms ease-out matches a restrained Figma default. */
-                          durationMs: 300,
-                          easingCurve: 'ease-out',
-                        }]
-                        ;(d.prototype.interactions[n.id] ??= []).push({
-                          trigger: 'click',
-                          actions,
-                        })
-                        d.schemaVersion = Math.max(d.schemaVersion, 12) as DesignDocument['schemaVersion']
+                        appendDefaultPrototypeInteraction(d, page, n.id)
                       })
                     }
                   >
                     {tr('添加交互')}
                   </button>
-                  {(doc.prototype?.interactions[n.id] || []).map((e, i) => (
+                  {prototypeInteractionList.map((e, i) => (
                     <div className="interaction-card" key={i}>
                       <select
                         aria-label={tr('交互触发')}
@@ -787,26 +875,33 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         tr('条件等于'),
                         (next) => interaction(i, (ev) => { ev.condition!.equals = next }),
                       )}
-                      <PrototypeLogicBuilder doc={doc} pageId={page} event={e} onChange={actions => interaction(i, e => { e.actions = actions })}/>
+                      <PrototypeLogicBuilder doc={doc} pageId={page} ownerId={n.id} event={e} onChange={actions => interaction(i, e => { e.actions = actions })}/>
                       {e.actions.map((a, j) => a.kind === 'if' || a.expression ? null : (
                         <div className="feature-row" key={j}>
                           <select
                             aria-label={tr('交互动作')}
-                            value={
-                              a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId
-                                ? 'set-variable-mode'
-                                : a.kind
-                            }
+                            value={isPrototypeVariableModeAction(a) ? 'set-variable-mode' : a.kind}
                             onChange={(ev) =>
                               interaction(i, (e) => {
                                 const selected = ev.target.value
                                 if (!PROTOTYPE_ACTION_SELECT_VALUES.has(selected)) throw new Error('Unsupported prototype action')
+                                const previous = e.actions[j]
+                                const isValidTarget = (kind: PrototypeAction['kind'], candidate: string | undefined) => {
+                                  if (!candidate || candidate === n.id) return false
+                                  const node = doc.nodes[candidate]
+                                  if (!node || node.instanceOrigin || node.componentSet || node.kind === 'slice') return false
+                                  if (kind === 'navigate') return topLevelTargets.some(target => target.id === candidate)
+                                  if (kind === 'change-to') return componentNodes.some(component => component.id === candidate)
+                                  if (kind === 'scroll-to') return candidate !== n.id
+                                  return (node.kind === 'frame' && candidate !== n.id) ||
+                                    (kind === 'swap-with' && node.kind === 'section')
+                                }
                                 if (selected === 'set-variable-mode') {
                                   const firstEntry = Object.entries(system.collections)[0]
                                   e.actions[j] = {
                                     kind: 'set-variable',
                                     targetVariableSetId: firstEntry?.[0],
-                                    targetVariableModeId: firstEntry?.[1]?.modes[0],
+                                    targetVariableModeId: firstEntry?.[1]?.defaultMode ?? firstEntry?.[1]?.modes[0],
                                   }
                                   return
                                 }
@@ -819,12 +914,25 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   return
                                 }
                                 if (selected === 'navigate' || selected === 'overlay' || selected === 'swap-with' || selected === 'swap-overlay') {
-                                  const target = defaultPrototypeNavigateTarget(doc, page, n.id)
+                                  const previousDestinationKind = previous.kind === 'navigate' ||
+                                    previous.kind === 'overlay' || previous.kind === 'swap-with' || previous.kind === 'swap-overlay'
+                                  const preserved = previousDestinationKind && isValidTarget(selected, previous.target)
+                                    ? previous.target
+                                    : undefined
+                                  const fallback = defaultPrototypeNavigateTarget(doc, page, n.id)
+                                  const target = preserved ?? (isValidTarget(selected, fallback) ? fallback : undefined)
                                   e.actions[j] = {
                                     kind: selected,
                                     ...(target ? { target } : {}),
+                                    ...prototypeTransitionFields(previous),
                                     ...(selected === 'overlay'
-                                      ? { overlayPosition: { origin: 'center' as const, padding: 0, background: true } }
+                                      ? {
+                                          overlayPosition: previous.overlayPosition ?? {
+                                            origin: 'center' as const,
+                                            padding: 0,
+                                            background: true,
+                                          },
+                                        }
                                       : {}),
                                   }
                                   return
@@ -843,7 +951,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                     }
                                   }
                                   if (scrollFrameId) collectScroll(scrollFrameId)
-                                  const target = scrollCandidates[0] ?? nonInstanceNodes.find((x) => x.id !== n.id && !x.componentSet)?.id
+                                  const previousTarget = (previous.kind === 'navigate' || previous.kind === 'overlay' ||
+                                    previous.kind === 'swap-with' || previous.kind === 'swap-overlay' || previous.kind === 'scroll-to') &&
+                                    previous.target && previous.target !== n.id && previous.target !== scrollFrameId &&
+                                    doc.nodes[previous.target] && !doc.nodes[previous.target].componentSet
+                                    ? previous.target
+                                    : undefined
+                                  const target = previousTarget ?? scrollCandidates[0] ??
+                                    nonInstanceNodes.find((x) => x.id !== n.id && x.id !== scrollFrameId && !x.componentSet)?.id
                                   e.actions[j] = {
                                     kind: 'scroll-to',
                                     ...(target ? { target } : {}),
@@ -931,7 +1046,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               }
                             />
                           )}
-                          {a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId && (
+                          {isPrototypeVariableModeAction(a) && (
                             <div className="prototype-var-mode-editor">
                               <select
                                 data-testid="prototype-var-mode-collection"
@@ -941,7 +1056,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   interaction(i, (e) => {
                                     const col = system.collections[ev.target.value]
                                     e.actions[j].targetVariableSetId = ev.target.value
-                                    e.actions[j].targetVariableModeId = col?.modes[0]
+                                    e.actions[j].targetVariableModeId = col?.defaultMode ?? col?.modes[0]
                                   })
                                 }
                               >
@@ -959,7 +1074,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   })
                                 }
                               >
-                                {(system.collections[a.targetVariableSetId]?.modes || []).map((mode) => (
+                                {(a.targetVariableSetId ? system.collections[a.targetVariableSetId]?.modes ?? [] : []).map((mode) => (
                                   <option key={mode} value={mode}>{mode}</option>
                                 ))}
                               </select>
@@ -985,17 +1100,31 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             </select>
                           )}
                           {!['back', 'close-overlay', 'open-link', 'play-animation', 'pause-animation', 'stop-animation'].includes(a.kind) &&
-                            !(a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId) && (
+                            !isPrototypeVariableModeAction(a) && (
                             <select
                               aria-label={tr('动作目标')}
-                              value={a.target || ''}
+                              value={a.kind === 'set-variable' ? prototypeActionVariableTarget(a) || '' : a.target || ''}
                               onChange={(ev) =>
                                 interaction(i, (e) => {
                                   const nextTarget = ev.target.value
+                                  if (a.kind === 'set-variable') {
+                                    delete e.actions[j].targetVariable
+                                    delete e.actions[j].targetVariableData
+                                    if (nextTarget) {
+                                      e.actions[j].target = nextTarget
+                                      e.actions[j].value = variableValue(system, nextTarget)
+                                      delete e.actions[j].expression
+                                      const nextCollection = system.variables[nextTarget]?.collection
+                                      const nextMode = e.actions[j].targetVariableModeId
+                                      if (nextMode && !(system.collections[nextCollection ?? '']?.modes ?? []).includes(nextMode))
+                                        delete e.actions[j].targetVariableModeId
+                                    } else {
+                                      delete e.actions[j].target
+                                    }
+                                    return
+                                  }
                                   if (nextTarget) e.actions[j].target = nextTarget
                                   else delete e.actions[j].target
-                                  if (a.kind === 'set-variable' && nextTarget)
-                                    e.actions[j].value = variableValue(system, nextTarget)
                                 })
                               }
                             >
@@ -1082,13 +1211,20 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               <option value="hide">{locale === 'en' ? 'Hide' : '隐藏'}</option>
                             </select>
                           )}
-                          {a.kind === 'set-variable' && a.target && system.variables[a.target] && renderTypedValueField(
-                            `setvar-${n.id}-${i}-${j}`,
-                            system.variables[a.target].kind,
-                            a.value,
-                            tr('变量新值'),
-                            (next) => interaction(i, (ev) => { ev.actions[j].value = next }),
-                          )}
+                          {a.kind === 'set-variable' && !isPrototypeVariableModeAction(a) && (() => {
+                            const variableTarget = prototypeActionVariableTarget(a)
+                            const variable = variableTarget ? system.variables[variableTarget] : undefined
+                            return variable && renderTypedValueField(
+                              `setvar-${n.id}-${i}-${j}`,
+                              variable.kind,
+                              a.value,
+                              tr('变量新值'),
+                              (next) => interaction(i, (ev) => {
+                                ev.actions[j].value = next
+                                delete ev.actions[j].expression
+                              }),
+                            )
+                          })()}
                           {['navigate', 'swap-with', 'back', 'overlay', 'swap-overlay', 'change-to'].includes(a.kind) && <select aria-label={tr('过渡方式')} value={a.transitionStyle ?? ''} onChange={ev=>action(i,j,x=>{
                             const next = (ev.target.value || undefined) as PrototypeAction['transitionStyle']
                             if (next === undefined) delete x.transitionStyle
@@ -1660,7 +1796,12 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         type="button"
                         onClick={() =>
                           editor.change('删除交互', (d) => {
-                            d.prototype!.interactions[n.id].splice(i, 1)
+                            if (!n) return
+                            const list = prototypeCanvasInteractions(d, n.id, true)
+                            if (!list) return
+                            list.splice(i, 1)
+                            if (d.prototype && list === d.prototype.interactions[n.id] && !list.length)
+                              delete d.prototype.interactions[n.id]
                           })
                         }
                       >
@@ -1668,6 +1809,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                       </button>
                     </div>
                   ))}
+                    </>
+                  )}
                 </>
               )}
               <PrototypeFlowsPanel editor={editor} doc={doc} pageId={page} selection={selection}

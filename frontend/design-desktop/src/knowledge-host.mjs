@@ -16,6 +16,38 @@ const SEARCH_CACHE_MAX_DOCS = 32
 const SEARCH_CACHE_MAX_SOURCE_CHARS = 2_000_000
 
 const fail = createHostErrorFormatter('DESIGN_KB', '知识库操作失败')
+const CORRUPT_CODE = 'KNOWLEDGE_STORE_CORRUPT'
+const CORRUPT_MESSAGE = '本机知识库文件已损坏，未覆盖或清空现有文档。'
+const INVALID_MESSAGE = '本机知识库文件格式无效，未覆盖现有文档。'
+
+function isPlainRecord(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isValidChunk(value) {
+  return isPlainRecord(value) && typeof value.heading === 'string' && typeof value.text === 'string'
+}
+
+function isValidDoc(doc) {
+  if (!isPlainRecord(doc)) return false
+  if (typeof doc.id !== 'string' || typeof doc.title !== 'string' || typeof doc.content !== 'string') return false
+  if (doc.tags !== undefined && (!Array.isArray(doc.tags) || !doc.tags.every(tag => typeof tag === 'string'))) return false
+  if (doc.chunks !== undefined && (!Array.isArray(doc.chunks) || !doc.chunks.every(isValidChunk))) return false
+  return true
+}
+
+function safeTextEnd(text, end) {
+  const bounded = Math.max(0, Math.min(end, text.length))
+  if (bounded <= 0 || bounded >= text.length) return bounded
+  const last = text.charCodeAt(bounded - 1)
+  return last >= 0xd800 && last <= 0xdbff ? bounded - 1 : bounded
+}
+
+function truncateText(text, maxCodeUnits) {
+  if (maxCodeUnits <= 0 || !text) return ''
+  if (text.length <= maxCodeUnits) return text
+  return text.slice(0, safeTextEnd(text, maxCodeUnits))
+}
 
 export function chunkMarkdown(title, content) {
   const clean = String(content || '').replace(/\r\n/g, '\n').trim()
@@ -44,8 +76,12 @@ export function chunkMarkdown(title, content) {
       flush()
     }
     if (para.length > CHUNK_TARGET * 1.5) {
-      for (let i = 0; i < para.length; i += CHUNK_TARGET) {
-        chunks.push({ heading: currentHeading, text: para.slice(i, i + CHUNK_TARGET) })
+      let start = 0
+      while (start < para.length) {
+        let end = safeTextEnd(para, start + CHUNK_TARGET)
+        if (end <= start) end = Math.min(start + CHUNK_TARGET, para.length)
+        chunks.push({ heading: currentHeading, text: para.slice(start, end) })
+        start = end
       }
     } else {
       buf = buf ? `${buf}\n\n${para}` : para
@@ -61,10 +97,16 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
   const { load, persist, enqueue } = createAtomicJsonStore({
     storePath,
     emptyState: () => ({ docs: [] }),
-    normalize: parsed => ({ docs: Array.isArray(parsed.docs) ? parsed.docs : [] }),
-    corruptCode: 'KNOWLEDGE_STORE_CORRUPT',
-    corruptMessage: '本机知识库文件已损坏，未覆盖或清空现有文档。',
-    invalidMessage: '本机知识库文件格式无效，未覆盖现有文档。',
+    normalize: parsed => {
+      const docs = Array.isArray(parsed.docs) ? parsed.docs : []
+      if (!docs.every(isValidDoc)) {
+        throw Object.assign(new Error(INVALID_MESSAGE), { code: CORRUPT_CODE })
+      }
+      return { docs }
+    },
+    corruptCode: CORRUPT_CODE,
+    corruptMessage: CORRUPT_MESSAGE,
+    invalidMessage: INVALID_MESSAGE,
   })
 
   function statsOf(state) {
@@ -87,7 +129,7 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
       enabled: doc.enabled !== false,
       chunkCount: Array.isArray(doc.chunks) ? doc.chunks.length : 0,
       charCount: doc.charCount || 0,
-      preview: String(doc.content || '').slice(0, 180),
+      preview: truncateText(String(doc.content || ''), 180),
       updatedAt: doc.updatedAt,
     }
   }
@@ -198,7 +240,7 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
           if (state.docs.length >= MAX_DOCS) {
             return fail(new Error(`本地知识库最多保存 ${MAX_DOCS} 篇规范文档`), 'KB_LIMIT')
           }
-          const title = String(value?.title || '').trim().slice(0, 120)
+          const title = truncateText(String(value?.title || '').trim(), 120)
           const content = String(value?.content || '').trim()
           if (!title) return fail(new Error('请填写文档标题'), 'KB_INVALID')
           if (!content || content.length > MAX_DOC_CHARS) {
@@ -237,7 +279,7 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
           if (idx < 0) return fail(new Error('未找到该知识库文档'), 'KB_NOT_FOUND')
           const updated = { ...state.docs[idx] }
           if (value?.title !== undefined) {
-            const title = String(value.title).trim().slice(0, 120)
+            const title = truncateText(String(value.title).trim(), 120)
             if (title) updated.title = title
           }
           if (value?.enabled !== undefined) updated.enabled = Boolean(value.enabled)

@@ -49,6 +49,7 @@ import {
   type LayerSnapshot,
 } from './design-changes'
 import { captureDesignPreview } from '../automation/export'
+import { truncateText } from './text-bounds'
 
 export interface TaskPlanStep {
   id: string
@@ -187,7 +188,7 @@ function buildMetadataXml(editor: Editor, nodeId?: string, maxNodes = 260): stri
       `width="${Math.round(n.width)}"`,
       `height="${Math.round(n.height)}"`,
     ]
-    if (n.kind === 'text' && n.text) attrs.push(`text="${escapeXml(n.text.slice(0, 80))}"`)
+    if (n.kind === 'text' && n.text) attrs.push(`text="${escapeXml(truncateText(n.text, 80))}"`)
     if (!n.visible) attrs.push('visible="false"')
     if (!n.children.length) return `${indent}<${n.kind} ${attrs.join(' ')} />\n`
     const inner = n.children.map(cid => renderNode(cid, `${indent}  `)).join('')
@@ -743,7 +744,7 @@ export class DesignMcpBridge {
       ? `\n本地长期设计记忆（请在设计中遵循，如有新偏好可调用 design_memory_save 记录）：\n${this.activeMemories.slice(0, 10).map(m => `- [${m.category}${m.pinned ? '·置顶' : ''}] ${m.content}`).join('\n')}`
       : ''
     const kbBlock = this.activeKnowledgeHits.length
-      ? `\n本地设计规范知识库命中片段（可调用 design_knowledge_search 深入检索）：\n${this.activeKnowledgeHits.slice(0, 4).map(h => `- 《${h.title} / ${h.heading}》: ${h.text.slice(0, 320)}`).join('\n')}`
+      ? `\n本地设计规范知识库命中片段（可调用 design_knowledge_search 深入检索）：\n${this.activeKnowledgeHits.slice(0, 4).map(h => `- 《${h.title} / ${h.heading}》: ${truncateText(h.text, 320)}`).join('\n')}`
       : ''
     const activeCount = this.activeTools(gate).length
 
@@ -977,7 +978,7 @@ export class DesignMcpBridge {
           styles: filterList((stylesRes as { result?: unknown } | null)?.result),
           variables: filterList((varsRes as { result?: unknown } | null)?.result),
         }
-        return { ok: true, data, output: JSON.stringify(data).slice(0, 14_000) }
+        return { ok: true, data, output: boundedJson(data) }
       }
 
       if (name === 'design_tool_search') {
@@ -1004,7 +1005,7 @@ export class DesignMcpBridge {
         }
         const unlocked = scored.map(({ tool }) => ({
           name: tool.name,
-          description: tool.description.slice(0, 180),
+          description: truncateText(tool.description, 180),
           readOnly: tool.readOnly,
           server: tool.server,
         }))
@@ -1075,7 +1076,7 @@ export class DesignMcpBridge {
         return {
           ok: true,
           data: { query, hits },
-          output: JSON.stringify({ ok: true, query, count: hits.length, hits }).slice(0, 14_000),
+          output: boundedJson({ ok: true, query, count: hits.length, hits }),
         }
       }
 
@@ -1111,7 +1112,7 @@ export class DesignMcpBridge {
           ok: true,
           data: report,
           affectedNodeIds: report.affectedNodeIds,
-          output: JSON.stringify(report).slice(0, 14_000),
+          output: boundedJson(report),
         }
       }
 
@@ -1140,7 +1141,7 @@ export class DesignMcpBridge {
             data: res.result,
             tainted: true,
             mutated: false,
-            output: JSON.stringify({ ok: false, error: msg, result: res.result }).slice(0, 14_000),
+            output: boundedJson({ ok: false, error: msg, result: res.result }),
           }
         }
         return {
@@ -1148,7 +1149,7 @@ export class DesignMcpBridge {
           data: res.result,
           tainted: true,
           mutated: !spec.readOnly,
-          output: JSON.stringify(res.result).slice(0, 14_000),
+          output: boundedJson(res.result),
         }
       }
 
@@ -1191,7 +1192,7 @@ export class DesignMcpBridge {
         data: raw.result,
         mutated: !spec.readOnly,
         affectedNodeIds: affected,
-        output: JSON.stringify({ ok: true, revision: this.editor.state.version, result: raw.result }).slice(0, 14_000),
+        output: boundedJson({ ok: true, revision: this.editor.state.version, result: raw.result }),
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
@@ -1350,14 +1351,14 @@ function extractExternalMcpError(result: unknown): string {
           return block.type === 'text' && typeof block.text === 'string' ? block.text.trim() : ''
         })
         .filter(Boolean)
-      if (texts.length > 0) return texts.join('\n').slice(0, 2000)
+      if (texts.length > 0) return truncateText(texts.join('\n'), 2000)
     }
-    if (typeof rec.error === 'string' && rec.error.trim()) return rec.error.trim().slice(0, 2000)
+    if (typeof rec.error === 'string' && rec.error.trim()) return truncateText(rec.error.trim(), 2000)
     if (rec.error && typeof rec.error === 'object' && typeof (rec.error as Record<string, unknown>).message === 'string') {
       const msg = ((rec.error as Record<string, unknown>).message as string).trim()
-      if (msg) return msg.slice(0, 2000)
+      if (msg) return truncateText(msg, 2000)
     }
-    if (typeof rec.message === 'string' && rec.message.trim()) return rec.message.trim().slice(0, 2000)
+    if (typeof rec.message === 'string' && rec.message.trim()) return truncateText(rec.message.trim(), 2000)
   }
   return '外部 MCP 工具返回错误 (isError=true)'
 }
@@ -1428,25 +1429,69 @@ function firstSolidHex(node: DesignNode | undefined): string | null {
   return solid && solid.kind === 'solid' ? solid.color : null
 }
 
+const TOOL_TRUNCATION_NOTICE = 'Result exceeds the model text budget; narrow the request.'
+
+function stringifyJson(value: unknown): string {
+  const text = JSON.stringify(value)
+  return typeof text === 'string' ? text : 'null'
+}
+
+function cloneJsonValue(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (!value || typeof value !== 'object') return value
+  if (seen.has(value)) return null
+  seen.add(value)
+  let cloned: unknown
+  if (Array.isArray(value)) {
+    cloned = value.map(item => cloneJsonValue(item, seen))
+  } else {
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) out[key] = cloneJsonValue(item, seen)
+    cloned = out
+  }
+  seen.delete(value)
+  return cloned
+}
+
+function collectJsonArrays(value: unknown, out: unknown[][], depth = 0): void {
+  if (depth > 12 || !value || typeof value !== 'object') return
+  if (Array.isArray(value)) {
+    if (value.length > 1) out.push(value)
+    for (const item of value) collectJsonArrays(item, out, depth + 1)
+  } else {
+    for (const item of Object.values(value)) collectJsonArrays(item, out, depth + 1)
+  }
+}
+
+function boundedJsonFallback(data: unknown): string {
+  const record = data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : undefined
+  const ok = typeof record?.ok === 'boolean' ? record.ok : true
+  const error = typeof record?.error === 'string' ? truncateText(record.error.trim(), 500) : ''
+  return stringifyJson({ ok, truncated: true, ...(error ? { error } : {}), message: TOOL_TRUNCATION_NOTICE })
+}
+
 /** Serialize a tool payload without ever emitting truncated, invalid JSON:
  * shrink arrays until the text fits, then fall back to a compact notice. */
-function boundedJson(data: Record<string, unknown>, limit = 14_000) {
-  let current = data, text = JSON.stringify(current), truncated = false
-  const arrayKeys = Object.keys(data).filter(key => Array.isArray(data[key]))
-  while (text.length > limit) {
-    let shrunk = false
-    for (const key of arrayKeys) {
-      const array = current[key]
-      if (Array.isArray(array) && array.length > 1) {
-        current = { ...current, [key]: array.slice(0, Math.max(1, Math.floor(array.length / 2))) }
-        truncated = true; shrunk = true
-      }
+function boundedJson(data: unknown, limit = 14_000): string {
+  const full = stringifyJson(data)
+  if (full.length <= limit) return full
+  const root = cloneJsonValue(data)
+  const arrays: unknown[][] = []
+  collectJsonArrays(root, arrays)
+  const rootIsObject = Boolean(root) && typeof root === 'object' && !Array.isArray(root)
+  for (let step = 0; step < 64; step += 1) {
+    const candidate = rootIsObject
+      ? { ...(root as Record<string, unknown>), truncated: true }
+      : { ok: true, truncated: true, result: root }
+    const text = stringifyJson(candidate)
+    if (text.length <= limit) return text
+    let largest: unknown[] | null = null
+    for (const array of arrays) {
+      if (array.length > 1 && (!largest || array.length > largest.length)) largest = array
     }
-    if (!shrunk) break
-    text = JSON.stringify(truncated ? { ...current, truncated: true } : current)
+    if (!largest) break
+    largest.length = Math.max(1, Math.floor(largest.length / 2))
   }
-  if (text.length > limit) return JSON.stringify({ ok: true, truncated: true, message: 'Result exceeds the model text budget; narrow the request.' })
-  return text
+  return boundedJsonFallback(data)
 }
 
 async function runParallelDesignAudit(editor: Editor, rootNodeId?: string) {

@@ -2,7 +2,8 @@ import type { Editor } from './engine'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
 import { isChromeCommand, runChromeCommand } from './chrome-commands'
 import { lockedSelectionIds } from './canvas-menu-model'
-import { modalOwnsKeyboard, editableOwnsKeyboard } from './modal-keyboard'
+import { modalOwnsKeyboard, editableOwnsKeyboard, nativeFormControlOwnsKeyboard, observeFocusModality } from './modal-keyboard'
+export { nativeFormControlOwnsKeyboard, observeFocusModality }
 import { requestCommandSearch } from './command-search-session'
 import { requestLayerFind } from './layer-find-session'
 import { recordShortcutUse, requestShortcutReference } from './shortcut-reference-session'
@@ -58,8 +59,8 @@ export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, contex
   return binding
 }
 
-export function shortcutTargetOwnsKeyboard(target: EventTarget | null): boolean {
-  return editableOwnsKeyboard(target) || modalOwnsKeyboard(target) || paintRowOwnsKeyboard(target)
+export function shortcutTargetOwnsKeyboard(target: EventTarget | null, keyEvent?: Parameters<typeof paintRowOwnsKeyboard>[1]): boolean {
+  return editableOwnsKeyboard(target) || modalOwnsKeyboard(target) || paintRowOwnsKeyboard(target, keyEvent)
 }
 
 export type CanvasRichTextToggle = 'toggle-text-bold' | 'toggle-text-italic' | 'toggle-text-strikethrough'
@@ -137,7 +138,7 @@ export function applyOpacityDigit(editor: Editor, digit: number) {
 
 /** Runs the same command dispatcher as toolbar and context-menu actions. */
 export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey & { target: EventTarget | null; preventDefault(): void }, context: ShortcutContext): Promise<boolean> {
-  if (shortcutTargetOwnsKeyboard(event.target)) { opacityDigits.delete(editor); return false }
+  if (shortcutTargetOwnsKeyboard(event.target, event)) { opacityDigits.delete(editor); return false }
   const layout = shortcutContextForLayout(context)
   const binding = resolveEditorShortcut(editor, event, layout)
   if (binding?.command === 'opacity-digit') {

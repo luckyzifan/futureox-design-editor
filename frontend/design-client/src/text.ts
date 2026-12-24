@@ -1,4 +1,4 @@
-import { defaultTextStyle, type DesignDocument, type DesignNode, type TextCase, type TextRun, type TextStyle } from './model'
+import { MAX_TEXT_CODE_UNITS, defaultTextStyle, type DesignDocument, type DesignNode, type TextCase, type TextRun, type TextStyle } from './model'
 import { remapSourceFontRuns, type FontSourceRecord } from './font-matching'
 import {
   getGraphemeSegmenter,
@@ -292,6 +292,117 @@ export function replaceTextRange(node: DesignNode, start: number, end: number, i
   return applyTextRange(node, start, end, inserted, source)
 }
 
+/** Apply non-overlapping ascending half-open UTF-16 ranges in one linear pass.
+ * Concatenates the target text once and validates/remaps grapheme boundaries
+ * and runs once instead of re-segmenting the whole string per match. */
+export function replaceTextRanges(
+  node: DesignNode,
+  spans: readonly (readonly [number, number])[],
+  inserted: string,
+  source?: FontSourceRecord,
+) {
+  const old = node.text
+  if (node.kind !== 'text' && !node.connector) throw new Error('请选择完整字素范围')
+  if (typeof inserted !== 'string' || /[\uD800-\uDFFF]/u.test(inserted)) throw new Error('插入文字必须是有效的 UTF-16')
+  const valid = boundaries(old)
+  let previousEnd = 0
+  for (const span of spans) {
+    if (!Array.isArray(span) || span.length !== 2) throw new Error('请选择完整字素范围')
+    const [start, end] = span
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start > end || start < previousEnd || !valid.has(start) || !valid.has(end))
+      throw new Error('请选择完整字素范围')
+    previousEnd = end
+  }
+  const active = spans.filter(([start, end]) => old.slice(start, end) !== inserted)
+  if (!active.length) return
+  const nextLength = old.length + active.reduce((sum, [start, end]) => sum + inserted.length - (end - start), 0)
+  if (nextLength > MAX_TEXT_CODE_UNITS && nextLength > old.length)
+    throw new Error(`文字不能超过 ${MAX_TEXT_CODE_UNITS} 个 UTF-16 单元`)
+  const parts: string[] = []
+  let cursor = 0
+  for (const [start, end] of active) {
+    parts.push(old.slice(cursor, start), inserted)
+    cursor = end
+  }
+  parts.push(old.slice(cursor))
+  const text = parts.join('')
+  const nextBoundaries = boundaries(text)
+  let shift = 0
+  for (const [start, end] of active) {
+    const nextStart = start + shift, nextEnd = nextStart + inserted.length
+    if (!nextBoundaries.has(nextStart) || !nextBoundaries.has(nextEnd))
+      throw new Error('插入或删除会连接选区外的字素；请扩大选区并显式提供完整字素')
+    shift += inserted.length - (end - start)
+  }
+  const runs = node.textRuns ?? []
+  const pieces: { run: TextRun; origin: number }[] = []
+  let runIndex = 0
+  const emitRange = (from: number, to: number, offset: number) => {
+    if (from >= to) return
+    while (runIndex < runs.length && runs[runIndex].end <= from) runIndex++
+    let index = runIndex
+    while (index < runs.length) {
+      const run = runs[index]
+      if (run.end <= from) { index++; continue }
+      if (run.start >= to) break
+      const start = Math.max(run.start, from), end = Math.min(run.end, to)
+      if (start < end) pieces.push({ run: { ...run, start: start + offset, end: end + offset }, origin: index })
+      if (run.end >= to) break
+      index++
+    }
+    runIndex = index
+  }
+  let inheritIndex = 0
+  let eofInherited: number | undefined
+  const inheritedRunAt = (start: number) => {
+    if (start === old.length) {
+      eofInherited ??= runs.findIndex(run => run.end === start)
+      return eofInherited
+    }
+    while (inheritIndex < runs.length && runs[inheritIndex].end <= start) inheritIndex++
+    const run = runs[inheritIndex]
+    return run && run.start <= start && start < run.end ? inheritIndex : -1
+  }
+  let originalCursor = 0
+  shift = 0
+  for (const [start, end] of active) {
+    emitRange(originalCursor, start, shift)
+    if (inserted.length) {
+      const inherited = inheritedRunAt(start)
+      if (inherited >= 0) {
+        const nextStart = start + shift
+        pieces.push({
+          run: { ...runs[inherited], start: nextStart, end: nextStart + inserted.length },
+          origin: inherited,
+        })
+      }
+    }
+    shift += inserted.length - (end - start)
+    originalCursor = end
+  }
+  emitRange(originalCursor, old.length, shift)
+  const preserveOrigin = !!source?.runs
+  const merged: { run: TextRun; origin: number }[] = []
+  for (const piece of pieces) {
+    const prev = merged[merged.length - 1]
+    if (
+      prev &&
+      prev.run.end === piece.run.start &&
+      (!preserveOrigin || prev.origin === piece.origin) &&
+      sameRunStyle(prev.run, piece.run)
+    ) {
+      prev.run.end = piece.run.end
+    } else {
+      merged.push(piece)
+    }
+  }
+  if (merged.length > 4096 || merged.some(({ run }) => !nextBoundaries.has(run.start) || !nextBoundaries.has(run.end)))
+    throw new Error('文字样式区间必须位于完整字素边界且不超过 4096 段')
+  node.text = text
+  if (node.textRuns) node.textRuns = merged.map(({ run }) => run)
+  if (source?.runs) return remapSourceFontRuns(source, merged.map(({ origin }) => origin))
+}
+
 /** Figma plugin insertion selects a whole neighboring run, including its absent fields. */
 export function insertTextWithNeighborStyle(node: DesignNode, start: number, inserted: string, useStyle: 'BEFORE' | 'AFTER') {
   applyTextRange(node, start, start, inserted, undefined, useStyle === 'BEFORE')
@@ -302,8 +413,10 @@ function applyTextRange(node: DesignNode, start: number, end: number, inserted: 
   if ((node.kind !== 'text' && !node.connector) || !Number.isInteger(start) || !Number.isInteger(end) || start > end || !valid.has(start) || !valid.has(end))
     throw new Error('请选择完整字素范围')
   if (typeof inserted !== 'string' || /[\uD800-\uDFFF]/u.test(inserted)) throw new Error('插入文字必须是有效的 UTF-16')
+  const nextLength = old.length - (end - start) + inserted.length
+  if (nextLength > MAX_TEXT_CODE_UNITS && nextLength > old.length)
+    throw new Error(`文字不能超过 ${MAX_TEXT_CODE_UNITS} 个 UTF-16 单元`)
   const text = old.slice(0, start) + inserted + old.slice(end), nextEnd = start + inserted.length
-  if (text.length > 100000) throw new Error('文字不能超过 100000 个 UTF-16 单元')
   const nextBoundaries = boundaries(text)
   if (!nextBoundaries.has(start) || !nextBoundaries.has(nextEnd))
     throw new Error('插入或删除会连接选区外的字素；请扩大选区并显式提供完整字素')

@@ -28,6 +28,7 @@ import {
 import { lintDesignDocument, type DesignLintReport, type LintDesignOptions } from './design-linter'
 import { checkProviderQuota, providerQuotaMessage } from './local-ai-store'
 import { interfacePreference } from '../interface-preference'
+import { truncateText } from './text-bounds'
 
 export const MAX_AGENT_STEPS = 16
 
@@ -186,13 +187,13 @@ export function compactLlmMessages(messages: LlmMessage[], keepRecent = 4): {
   const bullets: string[] = []
   for (const msg of older) {
     if (msg.role === 'user' && msg.content.trim()) {
-      bullets.push(`- 用户需求：${msg.content.trim().slice(0, 140)}`)
+      bullets.push(`- 用户需求：${truncateText(msg.content.trim(), 140)}`)
     } else if (msg.role === 'assistant') {
       if (msg.toolCalls?.length) {
         bullets.push(`- 调用工具：${msg.toolCalls.map(t => t.name).join('、')}`)
       }
       if (msg.content.trim()) {
-        bullets.push(`- 助手结论：${msg.content.trim().slice(0, 180)}`)
+        bullets.push(`- 助手结论：${truncateText(msg.content.trim(), 180)}`)
       }
     }
   }

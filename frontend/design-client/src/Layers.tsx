@@ -670,16 +670,27 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     active.plan = layerDropPlan(editor.state.doc, editor.state.page, payload.ids, target, position, editor.parentMap(), visualFlow)
     setDrop(active.plan ? { id: target, position } : null)
   }
+  const dragEdgeZone = 24
+  const clampLayerDragPoint = (bounds: DOMRect, clientX: number, clientY: number) => {
+    // Keep reorder drags alive just past the vertical list edges, clamping to
+    // the edge so edge auto-scroll stays at maximum speed and the first/last
+    // drop target remains valid (#6249). A bounded horizontal tolerance still
+    // cancels deliberate drags away from the list.
+    if (clientX < bounds.left - dragEdgeZone || clientX > bounds.right + dragEdgeZone) return undefined
+    return {
+      clientX: Math.max(bounds.left, Math.min(bounds.right, clientX)),
+      clientY: Math.max(bounds.top, Math.min(bounds.bottom, clientY)),
+    }
+  }
   const computeAutoScrollDelta = (host: HTMLDivElement, bounds: DOMRect, clientX: number, clientY: number) => {
     if (host.scrollHeight <= host.clientHeight) return 0
     if (clientX < bounds.left || clientX > bounds.right || clientY < bounds.top || clientY > bounds.bottom) return 0
-    const edgeZone = 24
-    if (clientY < bounds.top + edgeZone && host.scrollTop > 0) {
-      const ratio = Math.min(1, Math.max(0.25, (bounds.top + edgeZone - clientY) / edgeZone))
+    if (clientY < bounds.top + dragEdgeZone && host.scrollTop > 0) {
+      const ratio = Math.min(1, Math.max(0.25, (bounds.top + dragEdgeZone - clientY) / dragEdgeZone))
       return -Math.max(4, Math.round(18 * ratio))
     }
-    if (clientY > bounds.bottom - edgeZone && host.scrollTop + host.clientHeight < host.scrollHeight) {
-      const ratio = Math.min(1, Math.max(0.25, (clientY - (bounds.bottom - edgeZone)) / edgeZone))
+    if (clientY > bounds.bottom - dragEdgeZone && host.scrollTop + host.clientHeight < host.scrollHeight) {
+      const ratio = Math.min(1, Math.max(0.25, (clientY - (bounds.bottom - dragEdgeZone)) / dragEdgeZone))
       return Math.max(4, Math.round(18 * ratio))
     }
     return 0
@@ -697,7 +708,8 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         return
       }
       const bounds = host.getBoundingClientRect()
-      const delta = computeAutoScrollDelta(host, bounds, pos.clientX, pos.clientY)
+      const point = clampLayerDragPoint(bounds, pos.clientX, pos.clientY)
+      const delta = point ? computeAutoScrollDelta(host, bounds, point.clientX, point.clientY) : 0
       if (!delta) {
         stopAutoScroll()
         return
@@ -710,7 +722,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       }
       host.scrollTop = nextTop
       setScroll(nextTop)
-      syncDragDropAtPoint(host, host.getBoundingClientRect(), pos.clientX, pos.clientY)
+      if (point) syncDragDropAtPoint(host, host.getBoundingClientRect(), point.clientX, point.clientY)
     }, 16)
   }
   const updateLayerPointerAt = (
@@ -803,11 +815,13 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     const host = list.current
     if (!host) { stopAutoScroll(); return }
     let bounds = host.getBoundingClientRect()
-    if (clientX < bounds.left || clientX > bounds.right || clientY < bounds.top || clientY > bounds.bottom) {
+    const dragPoint = clampLayerDragPoint(bounds, clientX, clientY)
+    if (!dragPoint) {
       stopAutoScroll(); active.plan = undefined; setDrop(null); return
     }
+    lastPointerPos.current = dragPoint
     if (allowScroll) {
-      const delta = computeAutoScrollDelta(host, bounds, clientX, clientY)
+      const delta = computeAutoScrollDelta(host, bounds, dragPoint.clientX, dragPoint.clientY)
       if (delta !== 0) {
         if (wasMoved) {
           const maxScroll = Math.max(0, host.scrollHeight - host.clientHeight)
@@ -823,7 +837,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         stopAutoScroll()
       }
     }
-    syncDragDropAtPoint(host, bounds, clientX, clientY)
+    syncDragDropAtPoint(host, bounds, dragPoint.clientX, dragPoint.clientY)
   }
   const moveLayerPointer = (event: React.PointerEvent<HTMLElement>) =>
     updateLayerPointerAt(event.pointerId, event.clientX, event.clientY, true, () => event.preventDefault(), event.nativeEvent)
@@ -1684,7 +1698,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
             moveSweepAt(sweep.current.pointer, lastPointerPos.current.clientX, lastPointerPos.current.clientY)
           }
           if (pointerDrag.current?.moved && !pointerDrag.current.range && lastPointerPos.current && list.current) {
-            syncDragDropAtPoint(list.current, list.current.getBoundingClientRect(), lastPointerPos.current.clientX, lastPointerPos.current.clientY)
+            const bounds = list.current.getBoundingClientRect()
+            const point = clampLayerDragPoint(bounds, lastPointerPos.current.clientX, lastPointerPos.current.clientY)
+            if (point) syncDragDropAtPoint(list.current, bounds, point.clientX, point.clientY)
           }
         }}
         onClick={(event) => {

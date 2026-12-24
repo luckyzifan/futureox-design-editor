@@ -1176,10 +1176,6 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
   min-width: 0;
   flex: 1;
 }
-.editor-shell[data-ui-mode="figma"] > footer[hidden] {
-  display: none !important;
-}
-
 /* AssetsPanel Component Set grouping & miniature preview cards */
 .component-set-group {
   border: 1px dashed var(--workspace-border);
@@ -2935,6 +2931,7 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
   --badge-warn-bg: #3a2c0f;
   --badge-danger-fg: #fca5a5;
   --badge-danger-bg: #3b1619;
+  --badge-danger-border: #7f2a2f;
   --badge-info-fg: #bfdbfe;
   --badge-info-bg: #12263a;
   --rail-heading: #2c2c2c;
