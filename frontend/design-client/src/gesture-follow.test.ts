@@ -2,7 +2,7 @@
 import { expect, test, vi } from 'vitest'
 import { blank, node } from './model'
 import { apply, around, rotate, translate } from './geometry'
-import { elementMatrix, followCamera, mountGestureFollow, isolatedGestureCrop, gestureHoleColor, screenWarp, visibleFollowBox, fillHoleFromBorder, cpuLeafTranslationPlan } from './gesture-follow'
+import { elementMatrix, followCamera, mountGestureFollow, isolatedGestureCrop, gestureHoleColor, screenWarp, visibleFollowBox, fillHoleFromBorder, cpuLeafTranslationPlan, retargetGestureFollowHold } from './gesture-follow'
 import { effect } from './model'
 
 test('a world translation becomes the same screen translation at the crop origin', () => {
@@ -172,6 +172,61 @@ test('the lifted canvas and commit hold retain the selected outline color', () =
         expect(outline.getAttribute('stroke')).toBe(color)
       } finally { layer?.destroy() }
     }
+  } finally {
+    canvas.mockRestore()
+    bounds.mockRestore()
+    host.remove()
+  }
+})
+
+test('a committed edit re-arms the hold on the live document, stale frames cannot release it (#5829)', () => {
+  const host = document.createElement('div')
+  host.innerHTML = '<div class="kernel-presentation" data-presentation-ready="true"><canvas></canvas></div>'
+  document.body.append(host)
+  const image = { data: new Uint8ClampedArray(0), width: 0, height: 0 }
+  const context = { scale() {}, drawImage() {}, clearRect() {}, setTransform() {}, fillRect() {},
+    getImageData: (_x: number, _y: number, width: number, height: number) => ({ ...image, data: new Uint8ClampedArray(width * height * 4), width, height }),
+    putImageData() {} }
+  const getContext = ((kind: string) => kind === '2d' ? context : null) as unknown as HTMLCanvasElement['getContext']
+  const canvas = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(getContext)
+  const bounds = vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 200))
+  try {
+    const doc1 = blank('held commit')
+    const doc2 = blank('nudged commit')
+    const layer = mountGestureFollow(host, {
+      box: { x: 20, y: 20, width: 40, height: 40 }, view: { x: 0, y: 0, zoom: 1 },
+      corners: [{x:20,y:20},{x:60,y:20},{x:60,y:60},{x:20,y:60}],
+      ids: ['shape'], hole: 'border', drawSelection: true,
+    })
+    expect(layer).not.toBeNull()
+    try {
+      layer!.holdForCommit()
+      layer!.waitFor(doc1)
+      // Only a same-session edit re-arms the wait on the live document.
+      retargetGestureFollowHold(layer, { kind: 'undo', session: 1 }, 1, doc2)
+      retargetGestureFollowHold(layer, { kind: 'edit', session: 2 }, 1, doc2)
+      expect(layer!.waiting).toBe(doc1)
+      retargetGestureFollowHold(layer, { kind: 'edit', session: 1 }, 1, doc2)
+      expect(layer!.waiting).toBe(doc2)
+      // The superseded revision's exact frame must not release the hold.
+      layer!.releaseIfPresented({ document: doc1 })
+      expect(host.querySelector('[data-testid="gesture-follow"]')).not.toBeNull()
+      // Exact pixels of the live document do.
+      layer!.releaseIfPresented({ document: doc2 })
+      expect(host.querySelector('[data-testid="gesture-follow"]')).toBeNull()
+    } finally { layer?.destroy() }
+    // An overlay still actively placing during a drag is never re-targeted.
+    const dragLayer = mountGestureFollow(host, {
+      box: { x: 20, y: 20, width: 40, height: 40 }, view: { x: 0, y: 0, zoom: 1 },
+      corners: [{x:20,y:20},{x:60,y:20},{x:60,y:60},{x:20,y:60}],
+      ids: ['shape'], hole: '#ffffff', drawSelection: true,
+    })
+    expect(dragLayer).not.toBeNull()
+    try {
+      retargetGestureFollowHold(dragLayer, { kind: 'edit', session: 1 }, 1, doc2)
+      expect(dragLayer!.waiting).toBeUndefined()
+      expect(dragLayer!.holding).toBe(false)
+    } finally { dragLayer?.destroy() }
   } finally {
     canvas.mockRestore()
     bounds.mockRestore()

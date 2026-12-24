@@ -282,6 +282,20 @@ export type GestureFollowLayer = {
   destroy(): void
 }
 
+/** A committed edit after release supersedes the document a held overlay waits
+ * for: that earlier commit's exact frame may never present, so the strict
+ * `frame.document === waiting` release would keep the dragged bitmap (and the
+ * concealed selection) frozen until the hold timeout. Re-arm the hold on the
+ * live document instead. This keeps the hold itself — the overlay still
+ * uncovers only when exact pixels of the current document replace it — and
+ * never touches an overlay that is still actively placing during a drag. */
+export function retargetGestureFollowHold(layer: GestureFollowLayer | null | undefined,
+  event: { kind: 'edit' | 'undo' | 'redo'; session: number },
+  sessionGeneration: number, document: DesignDocument): void {
+  if (event.kind !== 'edit' || event.session !== sessionGeneration || !layer?.holding) return
+  layer.waitFor(document)
+}
+
 /** Lift the current pixels of the selection and move them with the pointer.
  * The exact renderer keeps working underneath; this only covers it until the
  * committed picture is presented. A failed snapshot leaves the existing path. */
