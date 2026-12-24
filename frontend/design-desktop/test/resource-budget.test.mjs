@@ -18,7 +18,7 @@ test('host export and media limits derive from trusted memory and disk capacity'
   for (const field of [
     'maxExportFileBytes', 'maxArchiveExportFileBytes', 'maxExportFolderFiles',
     'maxExportFolderTotalBytes', 'maxDragExportFiles', 'maxDragExportTotalBytes',
-    'maxPdfBookFrames', 'maxPdfBookBytes', 'maxAssetZipEntries', 'maxProductPdfBytes',
+    'maxPdfBookBytes', 'maxAssetZipEntries', 'maxProductPdfBytes',
     'maxMotionBytes', 'maxMotionVideoBytes', 'maxRecentDocuments', 'maxFfmpegFrames',
     'maxFfmpegFrameBytes', 'maxFfmpegOutputBytes', 'maxPluginImageBytes', 'maxPluginZipBytes',
     'maxClipboardPacketBytes',
@@ -26,6 +26,10 @@ test('host export and media limits derive from trusted memory and disk capacity'
   // Matches the Rust animation_audio.rs 8 MiB base64 (6 MiB raw) asset limit.
   assert.equal(small.maxMotionAudioBytes, 6 * MiB)
   assert.equal(large.maxMotionAudioBytes, 6 * MiB)
+  assert.equal(small.maxPdfBookFrames, 512)
+  assert.equal(large.maxPdfBookFrames, 512)
+  assert.equal(small.maxPdfSetFiles, 512)
+  assert.equal(large.maxPdfSetFiles, 512)
   assert.equal(Object.isFrozen(large), true)
 })
 

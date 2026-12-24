@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { FrameRateHud } from './FrameRateHud'
-import { publishFrameHudWindow } from './kernel/frame-hud'
+import { clearFrameHud, publishFrameHudWindow } from './kernel/frame-hud'
 
 let container: HTMLElement
 let root: Root
@@ -52,4 +52,9 @@ test('shows only bounded cadence numbers when the host diagnostics switch is on'
   }))
   expect(hud!.textContent).toMatch(/input→submit P95 —|输入→提交 P95 —/)
   expect(hud!.textContent).not.toMatch(/0 ms|0 Hz/)
+  await act(async () => publishFrameHudWindow({ uiFrames: 59, uiRafHz: 59.44, uiIntervalCount: 58, uiIntervalP95Ms: 16.67 }))
+  expect(hud!.textContent).toContain('59 Hz')
+  await act(async () => clearFrameHud())
+  expect(hud!.textContent).not.toContain('59 Hz')
+  expect(hud!.textContent).toMatch(/UI rAF —|界面 rAF —/)
 })

@@ -793,13 +793,14 @@ async fn upsert_provider(
     State(core): State<AgentCore>,
     Json(req): Json<UpsertProviderRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    core.inner
-        .providers
-        .write()
-        .await
-        .upsert_with_clear_secret(req.provider, req.clear_secret)
-        .map_err(ApiError::bad_request)?;
-    Ok(Json(json!({ "ok": true })))
+    let active = {
+        let mut providers = core.inner.providers.write().await;
+        providers
+            .upsert_with_clear_secret(req.provider, req.clear_secret)
+            .map_err(ApiError::bad_request)?;
+        providers.active.clone()
+    };
+    Ok(Json(json!({ "ok": true, "active": active })))
 }
 
 async fn activate_provider(
@@ -923,6 +924,9 @@ struct PrivacyConfigUpdate {
     /// `None` (omitted) preserves existing allowlist; `Some([])` clears it.
     #[serde(default)]
     allowlist: Option<Vec<String>>,
+    /// Appends new allowlist entries without replacing the saved list.
+    #[serde(default)]
+    append_allowlist: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1053,6 +1057,16 @@ async fn update_config(
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
+            }
+            if let Some(append_allowlist) = p.append_allowlist {
+                for raw in append_allowlist {
+                    let entry = raw.trim().to_string();
+                    if !entry.is_empty()
+                        && !guard.privacy.allowlist.iter().any(|s| s.trim() == entry)
+                    {
+                        guard.privacy.allowlist.push(entry);
+                    }
+                }
             }
         }
         (
@@ -2207,11 +2221,32 @@ mod session_tests {
             Some(2)
         );
 
+        let appended_allowlist: Value = client
+            .post(format!("http://{addr}/v1/config"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "privacy": {
+                    "appendAllowlist": ["sk-proj-keep2222222222222222222222"]
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            appended_allowlist
+                .pointer("/privacy/allowlistCount")
+                .and_then(Value::as_u64),
+            Some(2)
+        );
+
         let tested: Value = client
             .post(format!("http://{addr}/v1/privacy/test"))
             .bearer_auth(&token)
             .json(&json!({
-                "text": "stored STORED-SECRET-42 new NEW-SECRET-99 typed TEMP-SECRET-777 keep sk-proj-keep1234567890abcdef1234 mask sk-proj-mask1234567890abcdef1234",
+                "text": "stored STORED-SECRET-42 new NEW-SECRET-99 typed TEMP-SECRET-777 keep sk-proj-keep1234567890abcdef1234 keep2 sk-proj-keep2222222222222222222222 mask sk-proj-mask1234567890abcdef1234",
                 "config": {
                     "enabled": true,
                     "strictEntropy": false,
@@ -2244,8 +2279,29 @@ mod session_tests {
             "stored allowlist must not be masked: {masked}"
         );
         assert!(
+            masked.contains("sk-proj-keep2222222222222222222222"),
+            "appended allowlist entry must not be masked: {masked}"
+        );
+        assert!(
             !masked.contains("sk-proj-mask1234567890abcdef1234"),
             "non-allowlisted key must be masked: {masked}"
+        );
+
+        let cleared_allowlist: Value = client
+            .post(format!("http://{addr}/v1/config"))
+            .bearer_auth(&token)
+            .json(&json!({ "privacy": { "allowlist": [] } }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            cleared_allowlist
+                .pointer("/privacy/allowlistCount")
+                .and_then(Value::as_u64),
+            Some(0)
         );
     }
 

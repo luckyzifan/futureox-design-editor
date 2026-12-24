@@ -358,10 +358,11 @@ test('only an explicit host budget changes GPU working admission and the worker 
   assert.equal(copied.gpuWorkingBudgetMiB, 4096)
   assert.equal(Object.isFrozen(copied), true)
   assert.equal(pinRenderPolicy(copied, { ...configured }), copied)
-  for (const budget of [undefined, 256, 1024, 4097, 0, -1, null, '4096', true, 4096.5, Infinity, NaN])
+  for (const budget of [undefined, 256, 1024, 65537, 0, -1, null, '4096', true, 4096.5, Infinity, NaN])
     assert.throws(() => pinRenderPolicy(copied, { ...configured, gpuWorkingBudgetMiB: budget }))
-  for (const budget of [255, 4097, null, '4096', true, Infinity, NaN])
+  for (const budget of [255, 65537, null, '4096', true, Infinity, NaN])
     assert.throws(() => pinRenderPolicy(undefined, { ...configured, gpuWorkingBudgetMiB: budget }))
+  assert.equal(pinRenderPolicy(undefined, { ...configured, gpuWorkingBudgetMiB: 6144 }).gpuWorkingBudgetMiB, 6144)
   assert.throws(() => pinRenderPolicy(ordinary, configured), /cannot change/)
 })
 

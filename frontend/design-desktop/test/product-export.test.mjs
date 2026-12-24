@@ -288,6 +288,15 @@ test('frame PDF sets validate every name, container, and entry before publishing
   }
 })
 
+test('frame PDF validator accepts a legal 9-digit startxref offset (>=100 MB)', () => {
+  const offset = 100_000_000
+  const tail = Buffer.from(`xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 1 >>\nstartxref\n${offset}\n%%EOF\n`)
+  const bytes = Buffer.alloc(offset + tail.length, 0x20)
+  bytes.write('%PDF-1.7\n', 0, 'latin1')
+  tail.copy(bytes, offset)
+  assert.deepEqual(validateProductExport('pdf', bytes), bytes)
+})
+
 test('publish writes the admitted bytes and refuses symlink or silent appended replacement', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'product-export-'))
   try {

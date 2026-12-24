@@ -61,6 +61,33 @@ pub(super) fn aliased_glyph_sources(
     candidates.into_values().flatten().collect()
 }
 
+/// Convert shaping UTF-16 cluster offsets to a UTF-8 source slice. Glyph
+/// clusters use UTF-16 code units, while Rust strings index UTF-8 bytes.
+pub(super) fn utf16_slice(text: &str, start: usize, end: usize) -> Option<&str> {
+    if start >= end {
+        return None;
+    }
+    let (mut units, mut from, mut to) = (0usize, None, None);
+    for (byte, ch) in text.char_indices() {
+        if units == start {
+            from = Some(byte);
+        }
+        if units == end {
+            to = Some(byte);
+            break;
+        }
+        units += ch.len_utf16();
+    }
+    if from.is_none() && units == start {
+        from = Some(text.len());
+    }
+    if to.is_none() && units == end {
+        to = Some(text.len());
+    }
+    let (from, to) = (from?, to?);
+    (from < to).then(|| text.get(from..to)).flatten()
+}
+
 /// ActualText is a PDF text string; a UTF-16BE byte-order mark is required.
 pub(super) fn begin_actual_text(out: &mut String, source: char) {
     out.push_str("/Span << /ActualText <FEFF");

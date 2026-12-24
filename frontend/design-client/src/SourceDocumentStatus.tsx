@@ -46,7 +46,7 @@ export function SourceDocumentStatus({source}:{source:SourceWorkspace}) {
     observer?.observe(element);window.addEventListener('resize',update)
     return()=>{observer?.disconnect();window.removeEventListener('resize',update);root.style.removeProperty('--sketch-status-offset')}
   },[showStatus,warnings.length,source.error,source.notice,pending])
-  if(!showStatus&&!warnings.length)return null
+  if(!showStatus&&!warnings.length&&!source.sourceChanged)return null
   const kind=source.error?sourceErrorKind(source.error):undefined
   const title=tr(source.error
     ? source.failureStage==='directory'?'目录未完成'
@@ -64,6 +64,10 @@ export function SourceDocumentStatus({source}:{source:SourceWorkspace}) {
       {source.error&&stages&&<ul className="source-stage-report" aria-label={tr('阶段结果')}>{(['directory','preview','refine','edit'] as const).map(stage=><li key={stage} data-stage={stage} data-status={stages[stage].status}>{tr(stages[stage].detail)}</li>)}</ul>}
       {source.error&&<details><summary>{tr('技术详情')}</summary><pre>{source.error}</pre></details>}
       {pending&&<span className="activity-track" aria-hidden="true" data-determinate={ratio!==undefined?'':undefined} style={ratio!==undefined?{ '--activity-progress': `${Math.round(ratio*100)}%` } as CSSProperties:undefined}><i/></span>}
+    </section>}
+    {source.sourceChanged&&<section className="source-status-card" role="status" data-testid="source-changed-banner">
+      <div className="source-status-title"><AlertCircle size={15}/><strong>{tr('源文件已在磁盘上变更。请重新打开，或另存为副本。')}</strong><button aria-label={tr('关闭状态提示')} onClick={source.dismissSourceChanged}><X size={14}/></button></div>
+      <button type="button" className="source-window-action" onClick={()=>void source.exportFile()}>{tr('另存为')}</button>
     </section>}
     {!source.error&&warnings.length>0&&<section className="source-compatibility-card" aria-label={tr('导入兼容提示')}><details open={warnings.some(isStaleOverrideWarning)||undefined}><summary>{warnings.length} {tr('项导入兼容提示')}</summary><ul>{warnings.map(warning=><li key={warning}>{isStaleOverrideWarning(warning)?importWarningText(warning,locale):tr(importWarningText(warning,locale))}</li>)}</ul></details><button aria-label={tr('关闭导入提示')} onClick={source.dismissWarnings}><X size={14}/></button></section>}
   </aside>

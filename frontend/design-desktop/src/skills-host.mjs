@@ -375,12 +375,25 @@ export function createDesignSkillsHost({ skillsDir, locale, reportError = report
           if (BUILTIN_DESIGN_SKILLS.some(s => s.name === slug)) {
             return fail(new Error('内置设计技能不可删除，可关闭启用开关'), 'SKILL_BUILTIN')
           }
-          if (dir) await rm(path.join(dir, slug), { recursive: true, force: true })
+          // Read and update disabled state BEFORE deleting the skill directory:
+          // a corrupt state file must fail closed without destroying the skill,
+          // and a state write failure must not leave a half-removed skill.
           const disabled = await loadDisabledSet()
-          if (disabled.has(slug)) {
+          const hadDisabled = disabled.has(slug)
+          if (hadDisabled) {
             const nextSet = new Set(disabled)
             nextSet.delete(slug)
             await persistDisabledSet(nextSet)
+          }
+          if (dir) {
+            try {
+              await rm(path.join(dir, slug), { recursive: true, force: true })
+            } catch (error) {
+              if (hadDisabled) {
+                try { await persistDisabledSet(disabled) } catch { reportSkillsError('skills-remove') }
+              }
+              throw error
+            }
           }
           return { status: 'ok' }
         } catch (err) {

@@ -214,7 +214,10 @@ export function selectResourceLimits(input: ResourceBudgetInput): ResourceLimits
   const maxPreviewPixels = mem(16 * MIB, 128, 256 * MIB)
   const maxExportFolderFiles = disk(256, 64 * MIB, 100_000)
   const maxDragExportFiles = mem(16, 32 * MIB, 256)
-  const maxPdfBookFrames = disk(512, 8 * MIB, 100_000)
+  // Matches Rust `pdf_export::MAX_BOOK_PAGES`: PDF frame books are capped at
+  // 512 pages at every host size so preflight never admits a book the kernel
+  // rejects after rasterizing its fallback pages.
+  const maxPdfBookFrames = 512
   const maxAssetZipEntries = disk(2001, 1 * MIB, 2_000_000)
   const maxProductHtmlZipBytes = mem(8 * MIB, 64, 512 * MIB)
   const maxMotionSvgBytes = mem(16 * MIB, 32, 1024 * MIB)

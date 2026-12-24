@@ -2,7 +2,7 @@ import { installTestGlobals } from '../../test-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { Editor } from '../../engine'
-import { blank, node, paint } from '../../model'
+import { blank, node, paint, stroke } from '../../model'
 import { VectorEngine, transcode_export_png } from '../../generated/design-kernel/design_kernel'
 import type { KernelOptions } from '../../kernel/client'
 import { openPlugin } from './index'
@@ -50,13 +50,30 @@ class ProductCpuWorker {
 }
 const installWorker = () => installTestGlobals({ Worker: ProductCpuWorker })
 
-function fixture() {
+function fixture(complex = false) {
   const doc = blank('Sketch export Buffer')
-  const rect = { ...node('rectangle', 4, 4, 38, 27), name: 'Badge', fills: [paint('#d32e45')] }
+  const rect = {
+    ...node('rectangle', 4, 4, 38, 27), name: 'Badge', fills: [paint('#d32e45')],
+    ...(complex ? { strokes: [stroke('#111827', 2)] } : {}),
+  }
   doc.nodes[rect.id] = rect
   doc.pages[0].children = [rect.id]
   const ed = new Editor(doc)
   ed.select([rect.id])
+  cleanup.push(() => ed.dispose())
+  return ed
+}
+
+function frameFixture() {
+  const doc = blank('Sketch artboard export')
+  const frame = { ...node('frame', 437.5, 146.49, 120, 80), name: '画框', fills: [paint('#ffffff')] }
+  const child = { ...node('rectangle', 10, 12, 25, 45), name: 'Red', fills: [paint('#ff0000')] }
+  frame.children = [child.id]
+  doc.nodes[frame.id] = frame
+  doc.nodes[child.id] = child
+  doc.pages[0].children = [frame.id]
+  const ed = new Editor(doc)
+  ed.select([frame.id])
   cleanup.push(() => ed.dispose())
   return ed
 }
@@ -80,7 +97,7 @@ const SELECTED = `const layer = sketch.getSelectedDocument().selectedLayers.laye
 
 it('sketch.export(output:false) resolves to a Buffer with real base64 and fails closed when read synchronously (#5365)', async () => {
   installWorker()
-  const r = await run(fixture(), `
+  const r = await run(fixture(true), `
     async function onRun() {
       ${SELECTED}
       const image = sketch.export(layer, { formats: 'png', output: false })
@@ -126,8 +143,63 @@ it('sketch.export(output:false) resolves to a Buffer with real base64 and fails 
   expect(r.pair).toEqual([[true, r.length], [true, r.length]])
 })
 
-it('keeps refusing raster bytes without the mounted product CPU worker', async () => {
+it('exports simple rectangles and artboards synchronously as real PNG Buffers for legacy plugins (#6077)', async () => {
   const r = await run(fixture(), `
+    function onRun() {
+      ${SELECTED}
+      const image = sketch.export(layer, { formats: 'png', output: false })
+      const base64 = image.toString('base64')
+      report({
+        thenType: typeof image.then,
+        isBuffer: Buffer.isBuffer(image),
+        firstBytes: Array.from(image.subarray(0, 8)),
+        width: image[16] * 16777216 + image[17] * 65536 + image[18] * 256 + image[19],
+        height: image[20] * 16777216 + image[21] * 65536 + image[22] * 256 + image[23],
+        base64Head: base64.slice(0, 24),
+        hostBase64: figma.base64Encode(image),
+        hexHead: image.toString('hex', 0, 8),
+      })
+    }`)
+  expect(r).toEqual({
+    thenType: 'undefined',
+    isBuffer: true,
+    firstBytes: PNG_SIGNATURE,
+    width: 38,
+    height: 27,
+    base64Head: expect.stringMatching(/^iVBORw0KGgo/),
+    hostBase64: expect.any(String),
+    hexHead: '89504e470d0a1a0a',
+  })
+  const frame = await run(frameFixture(), `
+    function onRun() {
+      ${SELECTED}
+      const image = sketch.export(layer, { formats: 'png', output: false, scales: '1x' })
+      const doubled = sketch.export(layer, { formats: 'png', output: false, scales: '2x' })
+      report({
+        isBuffer: Buffer.isBuffer(image),
+        firstBytes: Array.from(image.subarray(0, 8)),
+        width: image[16] * 16777216 + image[17] * 65536 + image[18] * 256 + image[19],
+        height: image[20] * 16777216 + image[21] * 65536 + image[22] * 256 + image[23],
+        doubled: Buffer.isBuffer(doubled),
+        doubledWidth: doubled[16] * 16777216 + doubled[17] * 65536 + doubled[18] * 256 + doubled[19],
+        doubledHeight: doubled[20] * 16777216 + doubled[21] * 65536 + doubled[22] * 256 + doubled[23],
+        base64Prefix: image.toString('base64').slice(0, 22),
+      })
+    }`)
+  expect(frame).toMatchObject({
+    isBuffer: true,
+    firstBytes: PNG_SIGNATURE,
+    width: 120,
+    height: 80,
+    doubled: true,
+    doubledWidth: 240,
+    doubledHeight: 160,
+    base64Prefix: expect.stringMatching(/^iVBORw0KGgo/),
+  })
+})
+
+it('keeps refusing asynchronous raster bytes for complex layers without the mounted product CPU worker', async () => {
+  const r = await run(fixture(true), `
     async function onRun() {
       ${SELECTED}
       let outcome
@@ -140,7 +212,7 @@ it('keeps refusing raster bytes without the mounted product CPU worker', async (
 
 it('keeps logging a pending export harmless', async () => {
   installWorker()
-  const result = await openPlugin(fixture(), buildSketchPluginBundle(
+  const result = await openPlugin(fixture(true), buildSketchPluginBundle(
     { name: 'Sketch export fixture', identifier: 'local.sketch.export.buffer', commands: [{ identifier: 'run', name: 'Run', script: 'cmd.js', handler: 'onRun' }] },
     new Map([['cmd.js', `
       const sketch = require('sketch/dom')

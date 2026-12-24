@@ -169,6 +169,67 @@ test('#4500 missing font replacement updates shared text styles and honors the l
   expect(mount.textContent).toContain('1 处可编辑引用')
 })
 
+test('#6017 locally installed plain source names are omitted from the panel and audit consistently', async () => {
+  const face = { id: 'installed-1', family: 'InstalledSource', style: 'Regular', postscript: 'InstalledSource-Regular', index: 0 }
+  const list = vi.fn(async () => ({ status: 'ok' as const, fonts: [face], truncated: false, skippedCollections: 0 }))
+  const read = vi.fn(async () => ({ status: 'cancelled' as const }))
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: { version: 1, fonts: { list, read } } })
+  try {
+    const doc = blank('Installed local source font')
+    doc.schemaVersion = 4
+    const text = node('text', 0, 0, 200, 30)
+    text.text = 'Installed font sample'
+    text.textStyle = { ...defaultTextStyle(), fontId: 'default' }
+    doc.nodes[text.id] = text
+    doc.pages[0].children.push(text.id)
+    doc.designSystem = emptySystem()
+    doc.designSystem.fontSources = { [text.id]: { style: 'InstalledSource-Regular' } }
+    const editor = new Editor(doc)
+    editors.push(editor)
+    await act(async () => root.render(<FontManagementPanel editor={editor} includeNative={false} />))
+    await vi.waitFor(() => expect(list).toHaveBeenCalled())
+    await vi.waitFor(() => expect(mount.querySelector('select[aria-label="替换 InstalledSource-Regular 的字体"]')).toBeNull())
+    expect(mount.textContent).not.toContain('缺失字体')
+    const auditSummary = mount.querySelector<HTMLElement>('[data-testid="embedded-fonts-audit"] summary')!
+    await act(async () => { auditSummary.click() })
+    expect(mount.querySelector('[data-font-status="missing"]')).toBeNull()
+  } finally {
+    delete (window as unknown as { coreDesktop?: unknown }).coreDesktop
+  }
+})
+
+test('#6017 audit remove binary uses the built-in replacement instead of the unrelated target font dropdown', async () => {
+  const serifBytes = new Uint8Array(readFileSync(new URL('../public/fonts/dejavu/DejaVuSerif.ttf', import.meta.url)))
+  const embedded = { ...dejavu, family: 'Embedded Test' }
+  const replacement = { family: 'Replacement Serif', data: Buffer.from(serifBytes).toString('base64'), index: 0 }
+  const doc = blank('Audit remove binary')
+  doc.schemaVersion = 4
+  doc.fonts = { embedded, replacement }
+  const text = node('text', 0, 0, 200, 30)
+  text.text = 'Remove binary sample'
+  text.textStyle = { ...defaultTextStyle(), fontId: 'embedded' }
+  doc.nodes[text.id] = text
+  doc.pages[0].children.push(text.id)
+  const editor = new Editor(doc)
+  editors.push(editor)
+  await act(async () => root.render(<FontManagementPanel editor={editor} includeNative={false} />))
+  const target = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="目标字体"]')!
+  await act(async () => { target.click() })
+  const option = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="目标字体"] [role="option"][data-value="replacement"]')!
+  await act(async () => { option.click() })
+  expect(target.textContent).toContain('Replacement Serif')
+  const auditSummary = mount.querySelector<HTMLElement>('[data-testid="embedded-fonts-audit"] summary')!
+  await act(async () => { auditSummary.click() })
+  const row = mount.querySelector<HTMLElement>('[data-testid="font-audit-row"][data-font-id="embedded"]')!
+  const removeButton = [...row.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => /移除嵌入|Remove binary/.test(button.textContent ?? ''))!
+  expect(removeButton).toBeTruthy()
+  await act(async () => { removeButton.click() })
+  await vi.waitFor(() => expect(editor.state.doc.fonts?.embedded).toBeUndefined())
+  expect(editor.state.doc.nodes[text.id].textStyle?.fontId).toBe('default')
+  expect(editor.state.doc.fonts?.replacement).toBeDefined()
+})
+
 test('fallback warns about text metrics and counts editable source references without replacing them (#1263)', async () => {
   const doc = blank('Missing metrics')
   doc.schemaVersion = 4

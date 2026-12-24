@@ -5,6 +5,7 @@ test('recording is opt-in and bounded; GPU waits are included, not double counte
   renderProfile.start()
   for (let i=0;i<600;i++) recordRenderProfile('pose', {total:25,compileMs:4,graphMs:18,checkpointMs:10,fieldMs:3,finishMs:3})
   expect(renderProfile.snapshot()).toHaveLength(512)
+  expect(renderProfile.snapshot().map(s => s.id)).toEqual(Array.from({ length: 512 }, (_, i) => i + 89))
   const bars=profileBars(renderProfile.snapshot()[0])
   expect(bars.reduce((sum,b)=>sum+b.ms,0)).toBe(25)
   expect(bars.find(b=>b.children)?.children?.map(b=>b.ms)).toEqual([3,10,5])

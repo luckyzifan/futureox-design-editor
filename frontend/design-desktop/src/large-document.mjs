@@ -60,6 +60,7 @@ export class LargeDocumentHost {
     if (this.#active.backendEpoch !== undefined && this.#backendEpoch() !== this.#active.backendEpoch) {
       this.#rememberedScenes.clear()
       this.#active = undefined
+      this.onSource(null)
       return true
     }
     return false
@@ -137,6 +138,7 @@ export class LargeDocumentHost {
       if (this.#active === active && (this.#clearIfSidecarRestarted() || isDefinitivelyAbsentLarge(error))) {
         this.#rememberedScenes.clear()
         this.#active = undefined
+        this.onSource(null)
         return { status: 'cancelled' }
       }
       throw error
@@ -161,6 +163,7 @@ export class LargeDocumentHost {
         if (this.#active === active && (this.#clearIfSidecarRestarted() || isDefinitivelyAbsentLarge(error))) {
           this.#rememberedScenes.clear()
           this.#active = undefined
+          this.onSource(null)
         } else {
           throw error
         }
@@ -177,6 +180,7 @@ export class LargeDocumentHost {
     const owner = { documentId:randomUUID(), sessionEpoch:++this.#epoch }
     const openedBackendEpoch = this.#backendEpoch?.()
     this.#rememberedScenes.clear()
+    this.onSource(null)
     this.#active={window,backendEpoch:openedBackendEpoch,uncertain:false,sourcePath:selected.filePaths[0],opening:true,status:{owner,revision:0,name:path.basename(selected.filePaths[0]),format,expandedBytes:0,maxExpandedBytes:0,indexedObjects:0,dirty:false,undoCount:0,redoCount:0}}
     let result
     try{result=admitLargeStatus(await this.request('large.open', {path:selected.filePaths[0],...owner,...(format==='sketch'?{openingPreview:true}:{})}), owner)}
@@ -529,6 +533,7 @@ export class LargeDocumentHost {
     this.#rememberedScenes.clear()
     const active = this.#active
     this.#active = undefined
+    this.onSource(null)
     if (!active) return
     try {
       await this.request('large.close', { owner: active.status.owner, expectedRevision: active.status.revision })

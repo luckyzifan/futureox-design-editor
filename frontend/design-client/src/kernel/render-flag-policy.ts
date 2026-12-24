@@ -143,7 +143,7 @@ export type RenderGenerationStatus = 'current' | 'stale' | 'invalid'
 
 export const RENDER_INVARIANT_BOUNDS = Object.freeze({
   maxPreviewScaleRatio: 2,
-  gpuWorkingBudgetMiB: Object.freeze({ min: 256, max: 4096 }),
+  gpuWorkingBudgetMiB: Object.freeze({ min: 256, max: 65536 }),
   cpuTileWorkers: Object.freeze({ min: 1, defaultMax: 8, hardMax: 16 }),
   desktopFullMathDefault: true,
 })
@@ -208,6 +208,6 @@ export function assertExactRenderInvariantDefaults(): void {
     !validGpuWorkingBudgetMiB(RENDER_INVARIANT_BOUNDS.gpuWorkingBudgetMiB.max) ||
     validGpuWorkingBudgetMiB(RENDER_INVARIANT_BOUNDS.gpuWorkingBudgetMiB.max + 1)
   ) {
-    throw new Error('CORE_GPU_WORKING_BUDGET_MIB bounds drifted from [256, 4096]')
+    throw new Error('CORE_GPU_WORKING_BUDGET_MIB bounds drifted from [256, 65536]')
   }
 }

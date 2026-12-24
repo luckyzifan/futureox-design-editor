@@ -96,3 +96,75 @@ test('issue #4489: the web tester keeps stored custom secrets when testing trans
   expect(result.maskedText).not.toContain('INTERNAL-STORED-01')
   expect(result.maskedText).not.toContain('INTERNAL-TYPED-02')
 })
+
+test('issue #6014: appending allowlist entries preserves existing ones and only explicit empty clears', async () => {
+  webStorage()
+  const first = await saveGatewayConfig(update({ allowlist: ['sk-proj-keepAAAA111111111111111111'] }), null)
+  expect(first.ok).toBe(true)
+  const appended = await saveGatewayConfig({
+    ...update({}),
+    privacy: { ...update({}).privacy, appendAllowlist: ['sk-proj-keepBBBB222222222222222222'] },
+  }, null)
+  expect(appended.ok).toBe(true)
+  expect((await getGatewayConfig(null)).privacy.allowlistCount).toBe(2)
+  const tested = await testPrivacyRedaction(
+    'allow sk-proj-keepAAAA111111111111111111 and sk-proj-keepBBBB222222222222222222 mask sk-proj-maskCCCC333333333333333333',
+    null,
+  )
+  expect(tested.maskedText).toContain('sk-proj-keepAAAA111111111111111111')
+  expect(tested.maskedText).toContain('sk-proj-keepBBBB222222222222222222')
+  expect(tested.maskedText).not.toContain('sk-proj-maskCCCC333333333333333333')
+  const cleared = await saveGatewayConfig({
+    ...update({}),
+    privacy: { ...update({}).privacy, allowlist: [] },
+  }, null)
+  expect(cleared.ok).toBe(true)
+  expect((await getGatewayConfig(null)).privacy.allowlistCount).toBe(0)
+})
+
+test('issue #6014: desktop tester forwards unsaved allowlist and form policy', async () => {
+  webStorage()
+  const testPrivacy = vi.fn(async (_body: { text: string; config?: Record<string, unknown> }) => ({
+    status: 'ok' as const,
+    maskedText: 'MASKED',
+    hits: [],
+    blockedKinds: [],
+  }))
+  const desktop = { version: 1 as const, designAgent: { testPrivacy } } as never
+  const result = await testPrivacyRedaction('token INTERNAL-ACME-42', desktop, ['INTERNAL-ACME-42'], {
+    enabled: true,
+    strictEntropy: true,
+    restoreOnReturn: false,
+    skipLocalhost: false,
+    kindActions: { CUSTOM: 'block' },
+    allowlist: ['allow-form-entry'],
+  })
+  expect(result.maskedText).toBe('MASKED')
+  expect(testPrivacy).toHaveBeenCalledTimes(1)
+  expect(testPrivacy.mock.calls[0][0].config).toMatchObject({
+    enabled: true,
+    strictEntropy: true,
+    restoreOnReturn: false,
+    skipLocalhost: false,
+    kindActions: { CUSTOM: 'block' },
+    customSecrets: ['INTERNAL-ACME-42'],
+    allowlist: ['allow-form-entry'],
+  })
+})
+
+test('issue #6014: desktop privacy tester failure stays fail-closed instead of falling back to JS regex', async () => {
+  webStorage()
+  const testPrivacy = vi.fn(async () => ({
+    status: 'error' as const,
+    code: 'AGENT_CONFIG_CORRUPT',
+    message: '本机隐私配置已损坏，已保留原文件与备份，没有继续修改。',
+  }))
+  const desktop = { version: 1 as const, designAgent: { testPrivacy } } as never
+  await expect(testPrivacyRedaction(
+    'key sk-proj-abcdefghijklmnop123456',
+    desktop,
+    [],
+    { allowlist: ['sk-proj-abcdefghijklmnop123456'] },
+  )).rejects.toMatchObject({ message: '本机隐私配置已损坏，已保留原文件与备份，没有继续修改。' })
+  expect(testPrivacy).toHaveBeenCalledTimes(1)
+})

@@ -945,7 +945,7 @@ fn dispatch(
                 ));
             }
             check_directory(backend, request.directory_id.as_deref(), &request.path)?;
-            backend.file_write_gate(&request.path)?;
+            let held_lock = backend.begin_file_save(&request.path)?;
             let mut saved = crate::storage::save_raw_guarded(
                 &request.path,
                 request.document,
@@ -961,7 +961,7 @@ fn dispatch(
                     None => warning,
                 });
             }
-            if let Err(error) = backend.note_file_saved(&saved.path, &saved.hash) {
+            if let Err(error) = backend.note_file_saved_with_lock(&saved.path, &saved.hash, held_lock) {
                 let warning = format!("File saved; the edit lock could not be refreshed: {error}");
                 saved.warning = Some(match saved.warning {
                     Some(old) => format!("{old}; {warning}"),

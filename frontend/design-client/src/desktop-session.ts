@@ -57,6 +57,7 @@ export type DesktopStatus = {
   /** Which store raised the last conflict. Source conflicts need disk actions. */
   conflictSource?: 'source' | 'workspace'
   fileReadonly?: boolean
+  fileMissing?: boolean
   externalChange?: boolean
   sourceChanged?: boolean
   workspaceObserver?: boolean
@@ -444,7 +445,7 @@ export class DesktopSession {
     } finally { trace.finish() }
   }
   /** Permanently delete every trashed document; the host also VACUUMs SQLite. */
-  async emptyWorkspaceTrash(): Promise<{ purged: number; reclaimedBytes: number }> {
+  async emptyWorkspaceTrash(): Promise<{ purged: number; reclaimedBytes: number; warning?: string }> {
     const trace = beginEditorAction(this.editor, CanvasAction.delete, ActionSource.menu, 333)
     try {
       const store = this.bridge.workspace
@@ -457,7 +458,7 @@ export class DesktopSession {
       }
       for (const document of result.documents) this.forgetPurgedDocument(document.id)
       trace.result(ActionOutcome.observed, ActionReason.none)
-      return { purged: result.documents.length, reclaimedBytes: result.reclaimedBytes ?? 0 }
+      return { purged: result.documents.length, reclaimedBytes: result.reclaimedBytes ?? 0, ...(result.warning ? { warning: result.warning } : {}) }
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
       throw error
@@ -840,17 +841,15 @@ export class DesktopSession {
     }
     this.publish()
   }
-  noteFileAccess(access: { handle?: string; sourceKind?: string; readonly?: boolean; externalLock?: boolean; changed?: boolean }) {
-    if (access.sourceKind && access.sourceKind !== 'portable') {
-      if (access.changed) { this.sourceChanged = true; this.publish() }
-      return
-    }
+  noteFileAccess(access: { handle?: string; sourceKind?: string; readonly?: boolean; externalLock?: boolean; changed?: boolean; missing?: boolean }) {
+    if (access.sourceKind && access.sourceKind !== 'portable') return // large/native source events never belong to an unrelated .fd editor
     if (!access.handle) return
     const nextReadonlyMessage = access.readonly !== undefined || access.externalLock !== undefined ? sourceReadonlyMessage(access.readonly, access.externalLock) : undefined
     let matchedCurrent = this.portableFile && this.handle === access.handle
     for (const [docId, binding] of this.sourceBindings) {
       if (binding.handle === access.handle) {
-        if (access.changed) this.externalChangedDocuments.add(docId)
+        if (access.changed && !access.missing) this.externalChangedDocuments.add(docId)
+        if (access.missing !== undefined) { if (access.missing) this.sourceMissing.add(docId); else this.sourceMissing.delete(docId) }
         if (access.readonly !== undefined || access.externalLock !== undefined) {
           if (nextReadonlyMessage) this.sourceReadonly.set(docId, nextReadonlyMessage)
           else this.sourceReadonly.delete(docId)
@@ -859,7 +858,7 @@ export class DesktopSession {
       }
     }
     if (!matchedCurrent) return
-    if (access.changed) this.externalChange = true
+    if (access.missing !== undefined) this.fileMissing = !!access.missing; if (access.changed && !access.missing) this.externalChange = true
     if (access.readonly !== undefined || access.externalLock !== undefined) {
       this.fileReadonly = !!nextReadonlyMessage
       this.editor.setMutationRestriction?.(nextReadonlyMessage, 'file-readonly')
@@ -901,9 +900,7 @@ export class DesktopSession {
       const readonlyMessage = sourceReadonlyMessage(result.readonly, result.externalLock)
       this.openingPortable = !this.bridge.source
       this.openingReadonly = readonlyMessage
-      this.externalChangedDocuments.delete(id)
-      this.externalChange = false
-      this.sourceChanged = false
+      this.externalChangedDocuments.delete(id); this.sourceMissing.delete(id); this.externalChange = false; this.sourceChanged = false; this.fileMissing = false
       const loaded = this.load(restored, !this.bridge.source || !this.supportsWorkspace, result.handle, result.displayName)
       this.openingPortable = false
       this.openingReadonly = undefined
@@ -1205,16 +1202,14 @@ export class DesktopSession {
   private portableFile = false
   private openingPortable = false
   private openingReadonly?: string
-  private fileReadonly = false
-  private externalChange = false
-  private sourceChanged = false
+  private fileReadonly = false; private fileMissing = false; private externalChange = false; private sourceChanged = false
   private workspaceWritable?: boolean
   private workspaceWriteBlocked = false
   private unsubscribeFile?: () => void
   private unsubscribeEdits?: () => void
   private sourceCompareTimer?: ReturnType<typeof setTimeout>
   private lastSourceEdit?: { id: string; version: number; kind: 'edit' | 'undo' | 'redo' }
-  private readonly recoveryHandles = new Set<string>()
+  private readonly recoveryHandles = new Set<string>(); private readonly sourceMissing = new Set<string>()
   private readonly unsubscribe: () => void
   private readonly unsubscribeDrafts: () => void
   private lastDirty?: boolean
@@ -1444,7 +1439,7 @@ export class DesktopSession {
       recoveryWarning: this.recoveryWarning,
       conflict: this.conflict,
       conflictSource: this.conflict ? this.conflictSource : undefined,
-      fileReadonly: this.fileReadonly,
+      fileReadonly: this.fileReadonly, fileMissing: this.fileMissing,
       externalChange: this.externalChange,
       sourceChanged: this.sourceChanged,
       workspaceObserver: this.workspaceWritable === false,
@@ -2058,7 +2053,7 @@ export class DesktopSession {
     this.unsubscribeEdits?.()
     this.unsubscribeFile?.()
     this.sourceSavedText.clear()
-    this.sourceBindings.clear(); this.sourceReadonly.clear(); this.sourceSavedGeneration.clear(); this.sourceDirtyDocuments.clear(); this.externalChangedDocuments.clear(); this.editedDocuments.clear(); this.localDrafts.clear(); this.discardedDrafts.clear()
+    this.sourceBindings.clear(); this.sourceReadonly.clear(); this.sourceMissing.clear(); this.sourceSavedGeneration.clear(); this.sourceDirtyDocuments.clear(); this.externalChangedDocuments.clear(); this.editedDocuments.clear(); this.localDrafts.clear(); this.discardedDrafts.clear()
   }
 
   private observe() {
@@ -2320,8 +2315,7 @@ export class DesktopSession {
     const sourceBinding = !handle ? this.sourceBindings.get(adoptedId) : undefined
     this.handle = handle ?? sourceBinding?.handle
     this.portableFile = !!handle && this.openingPortable
-    this.externalChange = handle ? false : this.externalChangedDocuments.has(adoptedId)
-    this.sourceChanged = false
+    this.externalChange = handle ? false : this.externalChangedDocuments.has(adoptedId); this.fileMissing = this.sourceMissing.has(adoptedId); this.sourceChanged = false
     const readonlyMessage = handle ? this.openingReadonly : this.sourceReadonly.get(adoptedId)
     if (readonlyMessage) {
       this.fileReadonly = true
@@ -2360,6 +2354,7 @@ export class DesktopSession {
       this.editor.notify(this.sourceReadonly.get(this.currentDocument.id) || this.openingReadonly || '此文件为只读或已锁定，请另存为副本')
       return false
     }
+    if (diskBound && !saveAs && this.fileMissing) { this.editor.notify('文件已从磁盘删除或移动。可另存为副本。', { key: 'diskFileChanged' }); return false }
     if (diskBound && !saveAs && this.externalChange) {
       this.editor.notify('磁盘文件已变更。请重新加载，或另存为副本。', { key: 'diskFileChanged' })
       return false
@@ -2412,10 +2407,9 @@ export class DesktopSession {
     // Only the exact submitted bytes were acknowledged. A newer edit remains dirty.
     this.handle = result.handle
     this.displayName = result.displayName
-    this.externalChangedDocuments.delete(document.id)
+    this.externalChangedDocuments.delete(document.id); this.sourceMissing.delete(document.id)
     if (this.currentDocument.id === document.id) {
-      this.externalChange = false
-      this.sourceChanged = false
+      this.fileMissing = false; this.externalChange = false; this.sourceChanged = false
       this.conflict = false
       this.conflictSource = undefined
     }
@@ -2948,7 +2942,7 @@ export class DesktopSession {
         }
         const snapshot=await this.captureSnapshot()
         if(this.disposed||this.recoveryPaused||this.generation!==snapshot.generation)return
-        const metadata = { displayName: this.displayName || this.currentDocument.name, handle: this.handle }
+        const metadata = { displayName: this.displayName || this.currentDocument.name, handle: this.handle, documentId: this.currentDocument.id }
         const documentDeflate = snapshot.encoding.documentDeflate
         if (documentDeflate && this.bridge.writeRecoveryDeflate) {
           result = await this.bridge.writeRecoveryDeflate({ ...metadata, documentDeflate })
@@ -2958,7 +2952,7 @@ export class DesktopSession {
           result = await this.bridge.writeRecovery({ ...metadata, documentJson })
         }
       } else {
-        result = await this.bridge.clearRecovery()
+        result = await this.bridge.clearRecovery({ documentId: this.currentDocument.id })
         if (result.status === 'ok') {
           for (const recoveryHandle of this.recoveryHandles) {
             result = await this.bridge.clearRecovery({ recoveryHandle })

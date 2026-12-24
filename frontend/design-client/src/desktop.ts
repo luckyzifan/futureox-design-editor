@@ -14,7 +14,7 @@ export type DesktopPickedFile = { displayName: string; bytes: Uint8Array; relati
 export type DesktopPickFilter = { name: string; extensions: readonly string[] }
 export type DesktopPickFilesRequest = { filters?: readonly DesktopPickFilter[]; multiple?: boolean; directory?: boolean }
 export type DesktopPickFilesResult = { files: DesktopPickedFile[] }
-export type FileAccessNotice = { handle?: string; sourceKind?: 'portable' | 'sketch' | 'large'; readonly?: boolean; immutable?: boolean; externalLock?: boolean; changed?: boolean }
+export type FileAccessNotice = { handle?: string; sourceKind?: 'portable' | 'sketch' | 'large'; readonly?: boolean; immutable?: boolean; externalLock?: boolean; changed?: boolean; missing?: boolean }
 /** Fixed-shape power snapshot forwarded by the trusted preload bridge.
  * `adaptive` is the host-owned switch; a disabled policy still reports state. */
 export type DesktopPowerSnapshot = Readonly<{ version: 1; state: 'ac' | 'battery' | 'unknown'; adaptive: boolean }>
@@ -153,7 +153,7 @@ export interface WorkspaceBridge {
   /** Permanently deletes a trashed document and its revision/asset rows. */
   purge?(request: { id: string; expectedRevision: number; mutationId: string }): Promise<DesktopResult<WorkspaceDocument>>
   /** Permanently deletes every trashed document and VACUUMs the local store. */
-  emptyTrash?(): Promise<DesktopResult<{ documents: WorkspaceDocument[]; reclaimedBytes?: number; bytesBefore?: number; bytesAfter?: number }>>
+  emptyTrash?(): Promise<DesktopResult<{ documents: WorkspaceDocument[]; reclaimedBytes?: number; bytesBefore?: number; bytesAfter?: number; warning?: string }>>
   revisions(request: { id: string; beforeRevision?: number; milestonesOnly?: boolean }): Promise<DesktopResult<{ revisions: WorkspaceDocument[]; hasMore?: boolean; nextBeforeRevision?: number }>>
   restore(request: { id: string; revision: number; expectedRevision: number; mutationId: string }): Promise<DesktopResult<WorkspaceOpened>>
   labelRevision?(request: { id: string; revision: number; title: string; note?: string }): Promise<DesktopResult<{ id: string; revision: number; milestoneTitle?: string; milestoneNote?: string | null; isMilestone: boolean }>>
@@ -228,6 +228,7 @@ export interface LargeDocumentBridge {
   redo(request:LargeDocumentRequest):Promise<DesktopResult<LargeDocumentStatus>>
   export(request:LargeDocumentRequest & {selection?:{pageId:string;nodeIds:string[]};selectionName?:string}):Promise<DesktopResult<LargeDocumentStatus&{exported:true;displayName:string}>>
   close(request:LargeDocumentRequest):Promise<DesktopResult>
+  onSourceChanged?(callback:(changed:boolean)=>void):()=>void
 }
 export type LocalPeer={id:string;name:string;documentId:string;pageId:string;view:[number,number,number];cursor:[number,number]|null;selection:string[]}
 /** Admission signals are structured: QUEUE_FULL or SUPERSEDED. */
@@ -852,13 +853,15 @@ export interface DesktopBridge {
     documentJson: string
     displayName?: string
     handle?: string
+    documentId?: string
   }): Promise<DesktopResult>
   writeRecoveryDeflate?(request: {
     documentDeflate: Uint8Array
     displayName?: string
     handle?: string
+    documentId?: string
   }): Promise<DesktopResult>
-  clearRecovery(request?: { recoveryHandle?: string }): Promise<DesktopResult>
+  clearRecovery(request?: { recoveryHandle?: string; documentId?: string }): Promise<DesktopResult>
   setDirty(dirty: boolean): Promise<void>
   onCommand(callback: (command: DesktopCommand) => void): () => void
   onCloseRequested(callback: (request: { requestId: string; intent?: 'tab' }) => void): () => void

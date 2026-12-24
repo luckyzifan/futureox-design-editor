@@ -11,13 +11,14 @@ import {
   base64DecodedByteLength,
   documentFontChoices,
   formatFontByteSize,
+  missingEditableSourceFontUsage,
   pruneUnusedEmbeddedFonts,
   removeEmbeddedFont,
   replaceFontReferences,
   searchFontChoices,
   unmatchedEditableSourceFontUsage,
 } from './font-management'
-import { abeezeeAbsentFaceDiagnosis, resolveListedFace } from './font-catalog'
+import { abeezeeAbsentFaceDiagnosis } from './font-catalog'
 import { bundledImportFonts, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-fonts'
 import { suggestDocumentFont, substituteMissingFonts, suggestionNote, type FontDecision } from './font-substitution'
@@ -126,20 +127,16 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   )
   const missing = useMemo(() => {
     const rows: { name: string; references: number; requiresDigest: boolean; suggestion: ReturnType<typeof suggestDocumentFont> }[] = []
-    for (const usage of rawMissingUsage) {
-      const plain = usage.references - usage.digestReferences
-      const resolved = plain > 0 && !!resolveListedFace(usage.name, localFonts)
-      const references = resolved ? usage.digestReferences : usage.references
-      if (!references) continue
+    for (const usage of missingEditableSourceFontUsage(doc, localFonts)) {
       rows.push({
         name: usage.name,
-        references,
-        requiresDigest: usage.digestReferences > 0,
+        references: usage.references,
+        requiresDigest: usage.requiresDigest,
         suggestion: suggestDocumentFont(usage.name, faces),
       })
     }
     return rows
-  }, [faces, localFonts, rawMissingUsage])
+  }, [doc, faces, localFonts])
   const visibleMissing = missing.slice(0, MAX_MISSING_ROWS)
   const hiddenMissing = missing.length - visibleMissing.length
   const fontTotals = useMemo(() => {
@@ -149,8 +146,8 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     return { count: fonts.length, bytes }
   }, [doc.fonts])
   const fontAudit = useMemo(
-    () => (auditOpen ? auditDocumentFonts(doc) : undefined),
-    [auditOpen, doc.fonts, doc.nodes, doc.designSystem],
+    () => (auditOpen ? auditDocumentFonts(doc, localFonts) : undefined),
+    [auditOpen, doc.fonts, doc.nodes, doc.designSystem, localFonts],
   )
   const localFontForChoice = (choice: string) => {
     if (!choice.startsWith(LOCAL_FONT_PREFIX)) return undefined
@@ -413,7 +410,6 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
           <small>{locale === 'en' ? 'No fonts used or embedded in this document.' : '当前文档暂未使用或嵌入字体。'}</small>
         ) : (
           fontAudit.entries.map(entry => {
-            const replacement = entry.fontId && entry.fontId === targetId ? 'default' : targetId
             const weightText = entry.weights.length ? entry.weights.join('/') : ''
             const statusText =
               entry.status === 'missing'
@@ -449,7 +445,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                           checked
                           aria-label={locale === 'en' ? `Embed ${entry.family}` : `嵌入 ${entry.family}`}
                           onChange={() => {
-                            const res = removeEmbeddedFont(editor, entry.fontId!, replacement)
+                            const res = removeEmbeddedFont(editor, entry.fontId!, 'default')
                             setMessage(
                               res.status === 'committed'
                                 ? {
@@ -465,7 +461,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                       <button
                         type="button"
                         onClick={() => {
-                          const res = removeEmbeddedFont(editor, entry.fontId!, replacement)
+                          const res = removeEmbeddedFont(editor, entry.fontId!, 'default')
                           setMessage(
                             res.status === 'committed'
                               ? {

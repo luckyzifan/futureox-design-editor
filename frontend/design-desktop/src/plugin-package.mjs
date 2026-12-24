@@ -21,6 +21,7 @@ import {
 } from './sketch-debug-sourcemap.mjs'
 import { adaptInstalledSketchCatalogScript } from './sketch-catalog-adaptations.mjs'
 import { readAdaptedFigmaCatalogFile } from './figma-catalog-adaptations.mjs'
+import { adaptGlyphPaletteResourceBytes } from './glyph-palette-offline.mjs'
 import {
   buildSketchManifestAdmission, SKETCH_MANIFEST_SCAN_BYTES,
 } from './sketch-manifest-admission.mjs'
@@ -1592,9 +1593,9 @@ async function resolvePackageRoot(root) {
   return rootReal
 }
 
-function packageFileLimit(relative, typeSource, uiLimit = PLUGIN_UI_BYTES, sketchScript = false, manifestLimit = PLUGIN_MANIFEST_BYTES) {
+function packageFileLimit(relative, typeSource, uiLimit = PLUGIN_UI_BYTES, sketchScript = false, manifestLimit = PLUGIN_MANIFEST_BYTES, typeSourceLimit = PLUGIN_SOURCE_BYTES) {
   return sketchScript ? PLUGIN_SKETCH_SCRIPT_BYTES
-    : typeSource ? PLUGIN_SOURCE_BYTES
+    : typeSource ? typeSourceLimit
       : relative === 'manifest.json' || relative === 'Contents/Sketch/manifest.json'
         ? manifestLimit
         : relative.endsWith('.html') ? uiLimit : PLUGIN_FILE_BYTES
@@ -1614,7 +1615,7 @@ function packageSizeLimitError(relative, typeSource, limit, manifestLimit = PLUG
 }
 
 /** Metadata-only resolution of a declared file: canonical path, containment, lstat and size limit. */
-async function resolvePackageFile(rootReal, relative, typeSource, sketchScript, uiLimit = PLUGIN_UI_BYTES, manifestLimit = PLUGIN_MANIFEST_BYTES) {
+async function resolvePackageFile(rootReal, relative, typeSource, sketchScript, uiLimit = PLUGIN_UI_BYTES, manifestLimit = PLUGIN_MANIFEST_BYTES, typeSourceLimit = PLUGIN_SOURCE_BYTES) {
   const candidate = path.resolve(rootReal, ...pluginRelativeParts(relative, typeSource, sketchScript))
   let fileReal
   try { fileReal = await realpath(candidate) }
@@ -1629,7 +1630,7 @@ async function resolvePackageFile(rootReal, relative, typeSource, sketchScript, 
   if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error('Plugin file escapes its folder')
   const stat = await lstat(fileReal)
   if (!stat.isFile()) throw new Error('Plugin file is not a file')
-  const limit = packageFileLimit(relative, typeSource, uiLimit, sketchScript, manifestLimit)
+  const limit = packageFileLimit(relative, typeSource, uiLimit, sketchScript, manifestLimit, typeSourceLimit)
   if (stat.size > limit) throw packageSizeLimitError(relative, typeSource, limit, manifestLimit)
   return { fileReal, stat, limit }
 }
@@ -1737,7 +1738,7 @@ function bundleFilesFromMap(contentMap) {
 }
 
 async function readBoundedBundleText(rootReal, relative, limit) {
-  const { fileReal, stat } = await resolvePackageFile(rootReal, relative, true, false, limit)
+  const { fileReal, stat } = await resolvePackageFile(rootReal, relative, true, false, PLUGIN_UI_BYTES, PLUGIN_MANIFEST_BYTES, limit)
   if (stat.size > limit) throw Object.assign(new Error('Plugin source file exceeds the size limit'), { code: 'PLUGIN_SOURCE_LIMIT' })
   const file = await open(fileReal, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
@@ -2774,9 +2775,10 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
           ? entry.resourceFiles?.get(name)
           : await readSketchResourceBytes(entry.sketchResourceRoot, name)
         if (!bytes) throw Object.assign(new Error(`Missing plugin resource ${name}`), { code: 'PLUGIN_FILE_MISSING' })
-        total += bytes.length
+        const output = adaptGlyphPaletteResourceBytes(entry.parsed.id, name, bytes) ?? bytes
+        total += output.length
         if (total > PLUGIN_SKETCH_RESOURCE_BYTES) throw new Error('Plugin resource response is too large')
-        files[name] = Buffer.from(bytes).toString('base64')
+        files[name] = Buffer.from(output).toString('base64')
       }
       assertEnabled(entry)
       if (grants.get(id) !== entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })

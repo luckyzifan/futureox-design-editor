@@ -164,6 +164,20 @@ test('database hardlinks, non-SQLite contents, WAL symlinks and recovery directo
   await assert.rejects(f.roots.verify(root))
 })
 
+test('a torn database header is admitted only with a valid hot rollback journal', async t => {
+  const f = await fixture(t); await f.roots.startup({ isolated: true })
+  const root = await f.roots.prepare(f.first), db = path.join(root.storagePath, 'workspace-v1.sqlite3')
+  await writeFile(db, Buffer.from([0xde, 0xad, 0xbe, 0xef, 0, 1, 2, 3]))
+  await assert.rejects(f.roots.verify(root), { code: 'WORKSPACE_INVALID' })
+  const journal = `${db}-journal`
+  await writeFile(journal, Buffer.from([0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7, 0, 0, 0, 0]))
+  await f.roots.verify(root)
+  await writeFile(journal, Buffer.from('not-a-hot-journal'))
+  await assert.rejects(f.roots.verify(root), { code: 'WORKSPACE_INVALID' })
+  await writeFile(journal, Buffer.from([0xd9, 0xd5, 0x05, 0xf9]))
+  await assert.rejects(f.roots.verify(root), { code: 'WORKSPACE_INVALID' })
+})
+
 test('staged identity replacement and symlink retargeting cannot activate a different root', async t => {
   const f = await fixture(t); await f.roots.startup({ isolated: true })
   f.selected.push(f.first)

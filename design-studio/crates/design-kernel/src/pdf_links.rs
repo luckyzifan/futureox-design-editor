@@ -34,7 +34,7 @@ pub(super) fn collect_text_links(
     page_height: f64,
     out: &mut Vec<PdfLinkAnnot>,
 ) {
-    if node.kind != "text"
+    if !(node.kind == "text" || node.derived_text_paint)
         || !node
             .text_runs
             .iter()

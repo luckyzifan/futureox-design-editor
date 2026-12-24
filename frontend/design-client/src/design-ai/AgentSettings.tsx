@@ -7,7 +7,7 @@
  * and contributors). Defaults to the `models` tab so all saved-connection and
  * provider-availability flows remain immediately accessible.
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   BarChart3,
   BookOpen,
@@ -238,6 +238,7 @@ export function AgentSettings({
     pendingRef.current = 'probe'; setPending('probe'); setProbeDetail(en ? 'Probing protocol endpoints and fetching models…' : '正在并行探测多协议端点与拉取模型…')
     try {
       const res = await desktop.designAgent.probe({
+        providerId: draftProviderId,
         presetId: selectedPresetId !== 'custom' ? selectedPresetId : undefined,
         baseUrl: baseUrl.trim(),
         secret: secret.trim() || undefined,
@@ -267,6 +268,7 @@ export function AgentSettings({
     pendingRef.current = 'models'; setPending('models'); setProbeDetail(en ? 'Fetching upstream model list…' : '正在拉取上游模型列表…')
     try {
       const res = await desktop.designAgent.models({
+        providerId: draftProviderId,
         baseUrl: baseUrl.trim(),
         secret: secret.trim() || undefined,
         wire,
@@ -304,7 +306,7 @@ export function AgentSettings({
         secret: trimmedSecret,
         wire,
       }
-      if (secrets.length > 1) payload.secrets = secrets
+      if (secrets.length > 1 || parsedExtras.length > 0) payload.secrets = secrets
       if (selectedPresetId && selectedPresetId !== 'custom') payload.preset_id = selectedPresetId
       if (fullUrl) payload.full_url = true
       if (selectedPreset?.codingPlan) payload.coding_plan = true
@@ -671,6 +673,9 @@ export function AgentSettings({
                     <textarea
                       aria-label={tr('备用密钥池')}
                       placeholder={tr('可选：每行填一个备用密钥')}
+                      autoComplete="off"
+                      spellCheck={false}
+                      style={{ WebkitTextSecurity: 'discard' } as unknown as CSSProperties}
                       value={extraSecrets}
                       onChange={event => setExtraSecrets(event.target.value)}
                     />

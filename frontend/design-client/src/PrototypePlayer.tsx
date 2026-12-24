@@ -724,6 +724,7 @@ export function PrototypePlayer({
         y: frame.y + (y - rect.top - offsetTop + host.scrollTop) / zoom }
       const move = nestedPrototypeScroll(nested, entries, point, { x: dx / zoom, y: dy / zoom }, offsets)
       if (!move) return false
+      if (offsets[move.id]?.x === move.x && offsets[move.id]?.y === move.y) return true
       offsets = { ...offsets, [move.id]: { x: move.x, y: move.y } }
       setNestedOffsets(offsets)
       return true

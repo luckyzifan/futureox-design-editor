@@ -75,7 +75,8 @@ import type { SourceWorkspace } from './LargeDocumentWorkspace'
 const LargeDocumentWorkspace = lazy(() => import('./LargeDocumentWorkspace').then(m => ({ default: m.LargeDocumentWorkspace })))
 import { SketchLibraryLocate } from './SketchLibraryLocate'
 import { sketchOpenBlock } from './sketch-library-locate'
-import { unmatchedEditableSourceFontUsage } from './font-management'
+import { missingEditableSourceFontUsage, unmatchedEditableSourceFontUsage } from './font-management'
+import { useHostLocalFonts } from './FigmaFontPicker'
 import { exportFdInWorker, importSketchWithLibraries, preparedImportFormat } from './import-file-worker'
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
@@ -3091,9 +3092,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (!openingActivity || openingActivity.phase === 'ready') return
     fileImports.invalidate()
     setImporting(false)
-    if (source?.busy) source.cancel()
+    if (source?.busy) source.cancel(); else if (desktop?.largeDocument && largeDocument && !source) void desktop.largeDocument.cancel().catch(error => { recordLocalError('desktop', error) })
     settleOpening(openingActivity.token, 'failed')
-  }, [openingActivity, fileImports, source, settleOpening])
+  }, [openingActivity, fileImports, source, desktop, largeDocument, settleOpening])
   const [hostFileDialogOpen, setHostFileDialogOpen] = useState(false)
   useEffect(() => {
     if (!desktop?.onFileDialogState) { setHostFileDialogOpen(false); return }
@@ -3169,10 +3170,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const showDesignCheck = !!designCheck && checkAvailable && designCheck.session === editor.sessionGeneration &&
     designCheck.pageId === s.page
   useEffect(() => { if (designCheck && !showDesignCheck) closeDesignCheck() }, [designCheck, showDesignCheck, closeDesignCheck])
-  const missingFontCount = useMemo(() => {
-    if (showHome || source) return 0
-    return unmatchedEditableSourceFontUsage(s.doc).length
-  }, [showHome, source, s.doc])
+  const missingSourceFontUsage = useMemo(() => showHome || source ? [] : unmatchedEditableSourceFontUsage(s.doc), [showHome, source, s.doc])
+  const hostLocalFonts = useHostLocalFonts(missingSourceFontUsage.some(row => row.references > row.digestReferences))
+  const missingFontCount = useMemo(() => showHome || source ? 0 : missingEditableSourceFontUsage(s.doc, hostLocalFonts).length, [showHome, source, s.doc, hostLocalFonts])
   // A large source workspace still owns the parent document's leave
   // handshake. Keep its confirmation reachable while the main shell is hidden.
   const leaveDialog = desktopPrompt && <DesktopLeaveDialog name={desktopPrompt.targetName ?? s.doc.name} reason={desktopPrompt.reason} targetRevision={desktopPrompt.targetRevision} onDecision={(decision) => {
@@ -3906,9 +3906,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }}
       />
       {leaveDialog}
-      {!desktopPrompt && (desktopStatus.fileReadonly || desktopStatus.externalChange || (desktopStatus.workspaceObserver && !desktopStatus.fileReadonly) || desktopStatus.sourceChanged || (desktopStatus.conflict && !desktopStatus.externalChange)) && (
+      {!desktopPrompt && (desktopStatus.fileReadonly || desktopStatus.fileMissing || desktopStatus.externalChange || (desktopStatus.workspaceObserver && !desktopStatus.fileReadonly) || desktopStatus.sourceChanged || (desktopStatus.conflict && !desktopStatus.externalChange)) && (
         <div className="desktop-conflict-stack" data-testid="desktop-conflict-stack">
-          {desktopStatus.fileReadonly && <div className="desktop-conflict" role="status" data-testid="file-readonly-banner">
+          {desktopStatus.fileMissing && <div className="desktop-conflict" role="alert" data-testid="file-missing-banner"><span>{translateProfessional('文件已从磁盘删除或移动。可另存为副本。', locale)}</span><button type="button" data-testid="file-missing-save-as" disabled={desktopStatus.busy} onClick={() => void desktopSession?.save(true)}>{translateProfessional('另存为', locale)}</button></div>}{desktopStatus.fileReadonly && <div className="desktop-conflict" role="status" data-testid="file-readonly-banner">
             <span>{translateProfessional('此文件为只读或已锁定，不能修改。可另存为副本。', locale)}</span>
             <button type="button" data-testid="file-readonly-save-as" disabled={desktopStatus.busy} onClick={() => void desktopSession?.save(true)}>{translateProfessional('另存为', locale)}</button>
           </div>}

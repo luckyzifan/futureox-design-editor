@@ -79,6 +79,12 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
     return { totalDocs: state.docs.length, enabledDocs, totalChunks, totalChars }
   }
 
+  function parseTags(value) {
+    return Array.isArray(value)
+      ? value.map(t => String(t).trim()).filter(Boolean).slice(0, 12)
+      : String(value ?? '').split(/[,，\s]+/).map(t => t.trim()).filter(Boolean).slice(0, 12)
+  }
+
   function viewDoc(doc) {
     return {
       id: doc.id,
@@ -204,9 +210,7 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
           if (!content || content.length > MAX_DOC_CHARS) {
             return fail(new Error(`文档内容不能为空且不超过 ${MAX_DOC_CHARS} 字符`), 'KB_INVALID')
           }
-          const tags = Array.isArray(value?.tags)
-            ? value.tags.map(t => String(t).trim()).filter(Boolean).slice(0, 12)
-            : String(value?.tags || '').split(/[,，\s]+/).map(t => t.trim()).filter(Boolean).slice(0, 12)
+          const tags = parseTags(value?.tags)
           const chunks = chunkMarkdown(title, content)
           const doc = {
             id: randomUUID(),
@@ -236,10 +240,12 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
           const idx = state.docs.findIndex(d => d.id === id)
           if (idx < 0) return fail(new Error('未找到该知识库文档'), 'KB_NOT_FOUND')
           const updated = { ...state.docs[idx] }
+          const previousTitle = updated.title
           if (value?.title !== undefined) {
             const title = String(value.title).trim().slice(0, 120)
             if (title) updated.title = title
           }
+          if (value?.tags !== undefined) updated.tags = parseTags(value.tags)
           if (value?.enabled !== undefined) updated.enabled = Boolean(value.enabled)
           if (value?.content !== undefined) {
             const content = String(value.content).trim()
@@ -247,6 +253,11 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
             updated.content = content
             updated.charCount = content.length
             updated.chunks = chunkMarkdown(updated.title, content)
+          } else if (updated.title !== previousTitle && Array.isArray(updated.chunks)) {
+            // Chunks before the first Markdown heading inherit the document title.
+            updated.chunks = updated.chunks.map(chunk => (
+              chunk && chunk.heading === previousTitle ? { ...chunk, heading: updated.title } : chunk
+            ))
           }
           updated.updatedAt = Date.now()
           const nextDocs = state.docs.slice()

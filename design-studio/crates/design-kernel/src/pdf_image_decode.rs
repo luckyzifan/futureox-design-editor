@@ -1,6 +1,10 @@
 //! Raster & JPEG header decoding helpers for PDF image XObjects.
 use crate::color::ColorSettings;
 
+/// PDF pages admit 14400 pt on each side; embedded frame fallbacks may be that
+/// tall even at 1x. The 128 MiB allocation guard still bounds decoded pixels.
+const MAX_PDF_IMAGE_SIDE: u32 = 14400;
+
 /// Untagged samples stay byte-for-byte and are declared sRGB. Explicit Display
 /// P3 PNGs preserve their P3 primaries & code values with a Display P3 ICCBased
 /// color space instead of being squashed to sRGB; other cICP/ICC inputs convert
@@ -34,8 +38,8 @@ pub(super) fn decode_image_for_pdf(bytes: &[u8]) -> Result<(image::RgbaImage, bo
         && let Some(linear) = crate::image_color::decode_cmyk_icc_jpeg(
             bytes,
             ColorSettings::default(),
-            8192,
-            8192,
+            MAX_PDF_IMAGE_SIDE,
+            MAX_PDF_IMAGE_SIDE,
             128 * 1024 * 1024,
             |_, _| Ok(()),
         )?
@@ -56,8 +60,8 @@ pub(super) fn decode_image_for_pdf(bytes: &[u8]) -> Result<(image::RgbaImage, bo
         .with_guessed_format()
         .map_err(|e| crate::raster_import::decode_failure(&container, e))?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
+    limits.max_image_width = Some(MAX_PDF_IMAGE_SIDE);
+    limits.max_image_height = Some(MAX_PDF_IMAGE_SIDE);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
     let mut decoder = reader

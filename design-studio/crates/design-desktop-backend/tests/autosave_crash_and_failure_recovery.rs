@@ -867,6 +867,18 @@ async fn crashed_hot_rollback_journal_and_unindexed_wal_recover_on_reopen_withou
         // Deliberately omit `-shm` so reopen must rebuild the WAL index cleanly.
         assert!(!wal_snap_dir.join("workspace.sqlite3-shm").exists());
         conn.close().await.unwrap();
+        let shm_snap_dir = ws.root.join("shm-recovery-snapshot");
+        fs::create_dir_all(&shm_snap_dir).unwrap();
+        fs::copy(
+            wal_snap_dir.join("workspace.sqlite3"),
+            shm_snap_dir.join("workspace.sqlite3"),
+        )
+        .unwrap();
+        fs::copy(
+            wal_snap_dir.join("workspace.sqlite3-wal"),
+            shm_snap_dir.join("workspace.sqlite3-wal"),
+        )
+        .unwrap();
 
         let reopened = WorkspaceStore::open(&wal_snap_dir.join("workspace.sqlite3"))
             .await
@@ -875,6 +887,34 @@ async fn crashed_hot_rollback_journal_and_unindexed_wal_recover_on_reopen_withou
         assert_eq!(head.entry.revision, 3);
         assert_eq!(head.document, rev3);
         reopened.close().await;
+
+        // Case C: a crash leaves an existing but zero-byte or truncated -shm.
+        // SQLite must still be given a writable recovery open to rebuild it.
+        for (label, shm_bytes) in [
+            ("zero-shm", Vec::new()),
+            ("truncated-shm", vec![0u8; 100]),
+        ] {
+            let dir = ws.root.join(label);
+            fs::create_dir_all(&dir).unwrap();
+            fs::copy(
+                shm_snap_dir.join("workspace.sqlite3"),
+                dir.join("workspace.sqlite3"),
+            )
+            .unwrap();
+            fs::copy(
+                shm_snap_dir.join("workspace.sqlite3-wal"),
+                dir.join("workspace.sqlite3-wal"),
+            )
+            .unwrap();
+            fs::write(dir.join("workspace.sqlite3-shm"), &shm_bytes).unwrap();
+            let recovered = WorkspaceStore::open(&dir.join("workspace.sqlite3"))
+                .await
+                .unwrap_or_else(|error| panic!("{label} recovery: {}", error.message));
+            let head = recovered.read(DOC_A, None).await.unwrap();
+            assert_eq!(head.entry.revision, 3, "{label}");
+            assert_eq!(head.document, rev3, "{label}");
+            recovered.close().await;
+        }
     }
 
     ws.sources

@@ -38,6 +38,29 @@ export function selectDisplayDither({ flag = false, env } = {}) {
   return flag === true || enabled
 }
 
+// Image sampling/packing execution bits are also launch-owned. Renderer
+// storage, documents and render requests can never enable them.
+export const IMAGE_MIPS_ENV = 'CORE_IMAGE_MIPS'
+export function parseImageMips(value) {
+  if (value === undefined || value === 'auto' || value === '0') return false
+  if (value === '1') return true
+  throw new TypeError(`${IMAGE_MIPS_ENV} must be 0, 1, auto or unset`)
+}
+export function selectImageMips({ flag = false, env } = {}) {
+  const enabled = parseImageMips(env)
+  return flag === true || enabled
+}
+export const IMAGE_ATLAS_ENV = 'CORE_IMAGE_ATLAS'
+export function parseImageAtlas(value) {
+  if (value === undefined || value === 'auto' || value === '0') return false
+  if (value === '1') return true
+  throw new TypeError(`${IMAGE_ATLAS_ENV} must be 0, 1, auto or unset`)
+}
+export function selectImageAtlas({ flag = false, env } = {}) {
+  const enabled = parseImageAtlas(env)
+  return flag === true || enabled
+}
+
 const COLOR_SPACES = Object.freeze(['srgb', 'display-p3'])
 const validBounds = bounds => bounds !== null && typeof bounds === 'object' &&
   ['x', 'y', 'width', 'height'].every(key => Number.isFinite(bounds[key])) &&

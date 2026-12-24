@@ -20,7 +20,8 @@ test('an explicit host budget supports 4 GiB without uint32 wrap or target-based
     expect(workingSetBudget(8192, 8192, true, 8192 ** 2, configured)).toBe(configured * MiB)
   }
   expect(workingSetBudget(512, 512, false, 0, 4096)).toBe(4_294_967_296)
-  for (const invalid of [0, 255, 4097, -1, 512.5, NaN, Infinity, '4096', null, true])
+  expect(workingSetBudget(512, 512, false, 0, 6144)).toBe(6442450944)
+  for (const invalid of [0, 255, 65537, -1, 512.5, NaN, Infinity, '4096', null, true])
     expect(() => workingSetBudget(1, 1, false, 0, invalid as number)).toThrow('Invalid GPU working budget')
 })
 test('the renderer receives a host budget without preallocating or changing other cache budgets', () => {
@@ -132,5 +133,5 @@ test('the display ledger shares the trusted ceiling and never exceeds native adm
   for (const [working, display] of [[256, 128], [512, 256], [768, 384], [2048, 512]]) {
     expect(displayTextureBudget(working)).toBe(display * 1024 ** 2)
   }
-  expect(() => displayTextureBudget(4097)).toThrow('Invalid GPU working budget')
+  expect(() => displayTextureBudget(65537)).toThrow('Invalid GPU working budget')
 })

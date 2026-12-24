@@ -4,6 +4,8 @@ import { renderDiagnostics } from './render-diagnostics.ts'
  * not sampled JS stacks or input-to-photon latency. GPU waits belong to graph
  * time and must never be added to it a second time. */
 export type RenderProfileSample = {
+  /** Stable within one recording even after the 512-entry ring evicts older samples. */
+  id: number
   kind: string; at: number; total: number; compile: number; load: number
   graph: number; finish: number; checkpoint: number; fields: number
   passPixels?: number; drawCalls?: number; textureBytes?: number
@@ -12,9 +14,10 @@ export type RenderProfileSample = {
 export type ProfileBar = { name: string; ms: number; children?: ProfileBar[] }
 const finite = (n: unknown) => typeof n === 'number' && Number.isFinite(n) ? Math.max(0, n) : 0
 let recording = false
+let nextId = 0
 const samples: RenderProfileSample[] = []
 export const renderProfile = {
-  start() { samples.length = 0; recording = true; renderDiagnostics.start() },
+  start() { samples.length = 0; nextId = 0; recording = true; renderDiagnostics.start() },
   pause() { recording = false; renderDiagnostics.pause() },
   get recording() { return recording },
   snapshot() { return samples.slice() },
@@ -22,7 +25,7 @@ export const renderProfile = {
 }
 export function recordRenderProfile(kind: string, result: Record<string, unknown>, elapsed?: number) {
   if (!recording) return
-  samples.push({ kind, at: performance.now(), total: finite(elapsed ?? result.total ?? result.milliseconds),
+  samples.push({ id: ++nextId, kind, at: performance.now(), total: finite(elapsed ?? result.total ?? result.milliseconds),
     compile: finite(result.compileMs), load: finite(result.loadMs), graph: finite(result.graphMs),
     finish: finite(result.finishMs), checkpoint: finite(result.checkpointMs), fields: finite(result.materialFieldBuildMs ?? result.fieldMs),
     passPixels: typeof result.passPixels === 'number' ? result.passPixels : undefined,

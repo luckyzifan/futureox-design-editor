@@ -56,6 +56,32 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+describe('source notifications and missing files', () => {
+  test('large/sketch source events never raise banners in an ordinary fd editor', async () => {
+    const f = fixture(); await f.session.start()
+    const session = f.session as unknown as { noteFileAccess(access: Record<string, unknown>): void }
+    session.noteFileAccess({ sourceKind: 'large', changed: true })
+    expect(f.session.status.sourceChanged).toBe(false)
+    expect(f.session.status.externalChange).toBe(false)
+    session.noteFileAccess({ sourceKind: 'sketch', changed: true })
+    expect(f.session.status.sourceChanged).toBe(false)
+  })
+
+  test('portable missing notifications surface a dedicated status and clear on reappearance', async () => {
+    const f = fixture()
+    Object.assign(f.bridge, { source: { save: vi.fn(), open: vi.fn(), reveal: vi.fn() } })
+    await f.session.start()
+    const session = f.session as unknown as { noteFileAccess(access: Record<string, unknown>): void; handle?: string; portableFile: boolean }
+    session.handle = 'opaque:missing'
+    session.portableFile = true
+    session.noteFileAccess({ handle: 'opaque:missing', sourceKind: 'portable', missing: true, changed: true })
+    expect(f.session.status.fileMissing).toBe(true)
+    expect(f.session.status.externalChange).toBe(false)
+    session.noteFileAccess({ handle: 'opaque:missing', sourceKind: 'portable', missing: false, changed: false })
+    expect(f.session.status.fileMissing).toBe(false)
+  })
+})
+
 describe('import adoption ownership', () => {
   test('a Finder import remains pending until the editor supplies its import handler', async () => {
     const f = fixture()

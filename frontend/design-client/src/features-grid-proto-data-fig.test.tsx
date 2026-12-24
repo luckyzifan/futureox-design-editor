@@ -298,14 +298,15 @@ test('2. Prototype media playback, transitionResetInteractiveComponents state re
   state = endPrototypeMaintainedTrigger(doc, state, hoverBtn.id, 'while-hovering')
   expect(state.layerVisibility?.[badge.id]).toBe(true)
 
-  // Hide badge again, then navigate with transitionResetInteractiveComponents: true
+  // Hide badge again, then navigate with transitionResetInteractiveComponents: true.
+  // Reset clears the destination frame only; the departing frame keeps its state.
   state = prototypeEvent(doc, state, visBtn.id, 'click')
   expect(state.layerVisibility?.[badge.id]).toBe(false)
   state = prototypeEvent(doc, state, navResetBtn.id, 'click')
   expect(state.current).toBe(frameB.id)
-  expect(state.instanceStates?.[inst.id]).toBeUndefined()
-  expect(state.layerVisibility?.[badge.id]).toBeUndefined()
-  expect(state.mediaRuntime?.[videoLayer.id]).toBeUndefined()
+  expect(state.instanceStates?.[inst.id]).toBe(compActive.id)
+  expect(state.layerVisibility?.[badge.id]).toBe(false)
+  expect(state.mediaRuntime?.[videoLayer.id]).toBeDefined()
 
   // Verify PrototypePlayer mounts <video data-testid="prototype-video-..."> for real video layers
   await withJsdom(async () => {

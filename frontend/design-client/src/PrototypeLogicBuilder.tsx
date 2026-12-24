@@ -220,14 +220,15 @@ function Actions({ actions, onChange, doc, variables, pageNodeIds, depth = 0 }: 
     <button type="button" onClick={() => onChange(actions.filter((_, j) => i !== j))}>{tr('删除逻辑动作')}</button><button type="button" disabled={i === 0} onClick={() => { const next = [...actions];[next[i - 1], next[i]] = [next[i], next[i - 1]]; onChange(next) }}>{tr('上移')}</button>
   </fieldset>})}<button type="button" disabled={actions.length >= 32 || depth >= 16} onClick={() => onChange([...actions, { kind: 'if', expression: literal(), thenActions: [], elseActions: [] }])}>{tr('添加条件分支')}</button><button type="button" disabled={actions.length >= 32} onClick={() => onChange([...actions, { kind: 'back' }])}>{tr('添加顺序动作')}</button></div>
 }
-export function PrototypeLogicBuilder({ doc, event, pageId, onChange }: { doc: DesignDocument; event: Interaction; pageId?: string; onChange: (a: PrototypeAction[]) => void }) {
+export function PrototypeLogicBuilder({ doc, event, pageId, ownerId: explicitOwnerId, onChange }: { doc: DesignDocument; event: Interaction; pageId?: string; ownerId?: string; onChange: (a: PrototypeAction[]) => void }) {
   const { tr } = useProfessionalDialogText()
   const [draft, setDraft] = useState(event.actions), [error, setError] = useState('')
   useEffect(() => setDraft(event.actions), [event.actions])
-  const ownerId = useMemo(
+  const discoveredOwnerId = useMemo(
     () => Object.entries(doc.prototype?.interactions || {}).find(([, events]) => events.includes(event))?.[0],
     [doc.prototype?.interactions, event],
   )
+  const ownerId = explicitOwnerId ?? discoveredOwnerId
   const resolvedPageId = useMemo(
     () => resolveLogicPageId(doc, ownerId, pageId),
     [doc, ownerId, pageId],

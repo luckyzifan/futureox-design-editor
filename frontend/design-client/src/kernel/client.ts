@@ -6,7 +6,7 @@ import { markRenderFailure, renderFailureFields } from './render-failure-telemet
 import { HandledTileDeliveryError } from './tile-admission'
 import { newWorkerCamera, publishWorkerPan } from './gpu/worker-offscreen-presenter'
 import { FrameMeasurements } from './frame-measurements'
-import { publishFrameHudWindow } from './frame-hud'
+import { clearFrameHud, publishFrameHudWindow } from './frame-hud'
 import { bindCanvasGrid, GridMeasurements } from './grid-measurements'
 import { documentPatch } from '../document-patch'
 import { boundedPatchWire, prepareAuthoredPatchTransition, supportsExactLeafAppendPatch, supportsExactTransformPatch } from './authored-patch-transition'
@@ -27,7 +27,7 @@ import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
 import { currentTileSchedulePolicy, subscribeTileSchedulePolicy } from './tile-schedule-source'
 export { currentTileSchedulePolicy } from './tile-schedule-source'
-import { hdrCompositingSetting as hostHdrCompositingSetting } from './host-display-policy'
+import { hdrCompositingSetting as hostHdrCompositingSetting, imageAtlasSetting as hostImageAtlasSetting, imageMipsSetting as hostImageMipsSetting } from './host-display-policy'
 import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartHoldMs as launchGpuColdStartHoldMs, gpuColdStartPrograms as launchGpuColdStartPrograms, gpuColdStartReference as launchGpuColdStartReference, previewSilenceMs } from './gpu-cold-start'
 import {residentFrameMessage} from './gpu/resident-frame'
 import { recordRenderProfile } from './render-profile'
@@ -156,10 +156,9 @@ function storedRenderFlag(key: string): string | null {
     return null
   }
 }
-/** Image mip-chain sampling is opt-in configuration, default off. Level
- * selection changes minified image bytes, so it ships behind the same
- * precedence chain as HDR: build-time env for gated checks, localStorage
- * for host toggles, pinned once per page load. */
+/** Image mip-chain sampling and atlas packing are opt-in execution policy.
+ * The desktop preload's immutable launch bits are authoritative; renderer
+ * storage is only a dev/web fallback for hosts that report no bit. */
 function storedSketchLayout(): boolean {
   try {
     const raw = localStorage.getItem('forma.interface-preferences.v1')
@@ -168,30 +167,23 @@ function storedSketchLayout(): boolean {
     return false
   }
 }
-function imageMipsSetting(): boolean {
-  if (import.meta.env.VITE_DESIGN_MIPS === '1') return true
-  if (import.meta.env.VITE_DESIGN_MIPS === '0') return false
-  if (!storedSketchLayout()) return false
-  try {
-    return localStorage.getItem('forma.render.mips') === '1'
-  } catch {
-    /* Storage is optional; single-tap sampling stays the default. */
-  }
-  return false
+function legacyStoredRenderFlag(key: string): string | null {
+  if (!storedSketchLayout()) return null
+  return storedRenderFlag(key)
 }
-/** Atlas packing of grid-sampled images is opt-in configuration, default
- * off. Packing is byte-exact by construction (zero-padded slots, placed
- * grids), so the bit only changes texture residency. */
+function imageMipsSetting(): boolean {
+  return hostImageMipsSetting({
+    hostRenderPolicy: desktopHost?.renderPolicy,
+    buildFlag: import.meta.env.VITE_DESIGN_MIPS,
+    storedFlag: legacyStoredRenderFlag('forma.render.mips'),
+  })
+}
 function imageAtlasSetting(): boolean {
-  if (import.meta.env.VITE_DESIGN_IMAGE_ATLAS === '1') return true
-  if (import.meta.env.VITE_DESIGN_IMAGE_ATLAS === '0') return false
-  if (!storedSketchLayout()) return false
-  try {
-    return localStorage.getItem('forma.render.atlas') === '1'
-  } catch {
-    /* Storage is optional; standalone textures stay the default. */
-  }
-  return false
+  return hostImageAtlasSetting({
+    hostRenderPolicy: desktopHost?.renderPolicy,
+    buildFlag: import.meta.env.VITE_DESIGN_IMAGE_ATLAS,
+    storedFlag: legacyStoredRenderFlag('forma.render.atlas'),
+  })
 }
 export const renderExecutionPolicy = hostRenderPolicy(
   !!desktopHost,
@@ -660,7 +652,7 @@ export class KernelClient {
       visibility();handle=requestAnimationFrame(frame)
       const timer=setInterval(()=>this.frameMeasurements.tick(),1000)
       document.addEventListener('visibilitychange',visibility)
-      this.stopFrameObservers=()=>{cancelAnimationFrame(handle);clearInterval(timer);document.removeEventListener('visibilitychange',visibility);this.frameMeasurements.reset();this.stopFrameObservers=undefined}
+      this.stopFrameObservers=()=>{cancelAnimationFrame(handle);clearInterval(timer);document.removeEventListener('visibilitychange',visibility);this.frameMeasurements.reset();clearFrameHud();this.stopFrameObservers=undefined}
     }
     return ()=>{if(--this.frameObservers===0)this.stopFrameObservers?.()}
   }

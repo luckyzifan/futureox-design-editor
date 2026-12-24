@@ -21,6 +21,7 @@ const realPublicFonts = path.join(root, 'frontend/design-client/public/fonts')
 test('public/fonts core vs offline extension pack split sheds >75 MiB while preserving core fallback fonts', () => {
   assert.equal(isExtensionFontPath('fonts/NotoSansSC.ttf'), false)
   assert.equal(isExtensionFontPath('fonts/OFL.txt'), false)
+  assert.equal(isExtensionFontPath('fonts/README.md'), false)
   assert.equal(isExtensionFontPath('fonts/source.json'), false)
   for (const family of CORE_RENDERER_FONT_FAMILIES) {
     assert.equal(isExtensionFontPath(`fonts/${family}`), false)
@@ -32,6 +33,7 @@ test('public/fonts core vs offline extension pack split sheds >75 MiB while pres
   const manifest = buildOfflineFontPackManifest(realPublicFonts)
   assert.equal(manifest.schema, 1)
   assert.equal(manifest.format, 'futureox-offline-font-pack')
+  assert.equal(manifest.entries.some(entry => entry.path === 'fonts/README.md'), false)
   // Core fonts (`NotoSansSC.ttf` + `inter` + `abeezee` + `dejavu`) stay ~21.5 MiB total
   // (~3.7 MiB inside app.asar once NotoSansSC.ttf is externalized to Resources/fonts/),
   // while the offline extension pack detaches ~75+ MiB (>78,000,000 bytes).
@@ -49,14 +51,18 @@ test('stageOfflineFontPack, packageRendererFilter, and resolveAuthenticatedOffli
     await mkdir(path.join(fakeFonts, 'poppins'), { recursive: true })
     await writeFile(path.join(fakeFonts, 'NotoSansSC.ttf'), 'noto-sc-bytes')
     await writeFile(path.join(fakeFonts, 'OFL.txt'), 'OFL-1.1')
+    await writeFile(path.join(fakeFonts, 'README.md'), 'font readme')
     await writeFile(path.join(fakeFonts, 'inter/Inter-Regular.ttf'), 'inter-core-bytes')
     await writeFile(path.join(fakeFonts, 'poppins/Poppins-Regular.ttf'), 'poppins-extension-bytes')
     await writeFile(path.join(fakeFonts, 'poppins/OFL.txt'), 'OFL-1.1-poppins')
+    await writeFile(path.join(fakeFonts, 'poppins/METADATA.pb'), 'name: "Poppins"\n')
 
     const packDir = path.join(temp, 'pack')
     const manifest = await stageOfflineFontPack({ publicFontsDir: fakeFonts, outputDir: packDir })
     assert.equal(manifest.summary.coreFontFiles, 2)
     assert.equal(manifest.summary.extensionFontFiles, 1)
+    assert.equal(manifest.entries.some(entry => entry.path === 'fonts/README.md'), false)
+    assert.equal(manifest.entries.some(entry => entry.path === 'fonts/poppins/METADATA.pb'), true)
 
     // Renderer staging with externalizeExtensionFonts excludes poppins while keeping inter.
     const fakeRenderer = path.join(temp, 'renderer-src')
@@ -84,6 +90,27 @@ test('stageOfflineFontPack, packageRendererFilter, and resolveAuthenticatedOffli
     assert.equal(await resolveAuthenticatedOfflineFont({ offlineFontPackRoot: packDir, pathname: '/fonts/inter/Inter-Regular.ttf' }), null)
     assert.equal(await resolveAuthenticatedOfflineFont({ offlineFontPackRoot: packDir, pathname: '/fonts/../manifest.json' }), null)
     assert.equal(await resolveAuthenticatedOfflineFont({ offlineFontPackRoot: packDir, pathname: '/fonts/poppins/OFL.txt' }), null)
+
+    // A symlinked pack root itself fails closed rather than following the link.
+    const packLink = path.join(temp, 'pack-link')
+    await symlink(packDir, packLink)
+    assert.equal(
+      await resolveAuthenticatedOfflineFont({ offlineFontPackRoot: packLink, pathname: '/fonts/poppins/Poppins-Regular.ttf' }),
+      null,
+    )
+
+    // Manifest entry tampering is rejected even when the manifest is otherwise valid JSON.
+    const manifestPath = path.join(packDir, 'manifest.json')
+    const originalManifest = await readFile(manifestPath, 'utf8')
+    const badPackSha = JSON.parse(originalManifest)
+    badPackSha.packSha256 = '0'.repeat(64)
+    await writeFile(manifestPath, `${JSON.stringify(badPackSha, null, 2)}\n`)
+    assert.equal(
+      await resolveAuthenticatedOfflineFont({ offlineFontPackRoot: packDir, pathname: '/fonts/poppins/Poppins-Regular.ttf' }),
+      null,
+    )
+    await writeFile(manifestPath, originalManifest)
+    assert.ok(await resolveAuthenticatedOfflineFont({ offlineFontPackRoot: packDir, pathname: '/fonts/poppins/Poppins-Regular.ttf' }))
 
     // Tampered bytes fail closed (`null`).
     const poppinsTarget = path.join(packDir, 'fonts/poppins/Poppins-Regular.ttf')

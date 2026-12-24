@@ -960,6 +960,7 @@ export function CanvasPrototypeInteractionPopover({
           doc={document}
           event={interaction}
           pageId={editor.state.page}
+          ownerId={sourceId}
           onChange={actions => { replaceActions(actions) }}
         />
       </div>}

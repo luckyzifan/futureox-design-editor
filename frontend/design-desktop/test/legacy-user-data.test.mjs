@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import {
@@ -94,6 +94,34 @@ test('the most recently active legacy profile wins when several exist', () => {
     const result = runLegacyUserDataMigration(planLegacyUserDataMigration({ appData, userData }))
     assert.equal(result.source, newest)
     assert.equal(readFileSync(path.join(userData, 'workspace-v1.sqlite3'), 'utf8'), 'ws:Forma Local')
+  } finally {
+    cleanup()
+  }
+})
+
+test('failed migration rolls back published files and rejects symlinked sources', () => {
+  const { root, appData, cleanup } = sandbox()
+  try {
+    const source = legacyProfile(appData, 'Forma Local', { wal: true })
+    const userData = path.join(appData, 'futureox-desgin')
+    const plan = planLegacyUserDataMigration({ appData, userData })
+    mkdirSync(userData, { recursive: true })
+    writeFileSync(path.join(userData, 'workspace-v1.sqlite3'), 'racing-target')
+    assert.throws(() => runLegacyUserDataMigration(plan), err => err.code === 'EEXIST')
+    assert.equal(readFileSync(path.join(userData, 'workspace-v1.sqlite3'), 'utf8'), 'racing-target')
+    assert.equal(existsSync(path.join(userData, 'catalog-v1.sqlite3')), false)
+    assert.equal(existsSync(path.join(userData, LEGACY_MIGRATION_MARKER)), false)
+    assert.equal(readdirSync(userData).some(name => name.endsWith('.tmp')), false)
+
+    const linkedTarget = path.join(appData, 'futureox-desgin-linked')
+    const victim = path.join(root, 'victim')
+    writeFileSync(victim, 'must-not-copy')
+    rmSync(path.join(source, 'workspace-v1.sqlite3-wal'))
+    symlinkSync(victim, path.join(source, 'workspace-v1.sqlite3-wal'))
+    const linkedPlan = planLegacyUserDataMigration({ appData, userData: linkedTarget, productNames: ['Forma Local'] })
+    assert.throws(() => runLegacyUserDataMigration(linkedPlan), err => err.code === 'ELOOP')
+    assert.equal(existsSync(path.join(linkedTarget, 'workspace-v1.sqlite3')), false)
+    assert.equal(existsSync(path.join(linkedTarget, LEGACY_MIGRATION_MARKER)), false)
   } finally {
     cleanup()
   }

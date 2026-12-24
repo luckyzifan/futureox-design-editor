@@ -148,7 +148,7 @@ pub(super) fn write(
         alpha_function(paint)?,
         String::new(),
     )?;
-    let source = capture(pdf, &bounds, |pdf| {
+    let source = capture_form_at(pdf, node.transform, &bounds, true, true, |pdf| {
         if interval {
             visit_siblings(pdf, settings, fonts, doc, &node.children[1..], 1.)
         } else {
@@ -529,14 +529,14 @@ pub(super) fn write_chain(
     }
     let local = local_box(doc, mask, fonts)?;
     let bounds = transformed_box(mask.transform, local)?;
-    let alpha = capture(pdf, &bounds, |pdf| {
+    let alpha = capture_form_at(pdf, node.transform, &bounds, true, true, |pdf| {
         if mask.mask_type.as_deref() == Some("outline") && mask.children.is_empty() {
             visit_node(pdf, settings, fonts, doc, &mask.mask_geometry(false), 1.)
         } else {
             visit_node(pdf, settings, fonts, doc, mask, 1.)
         }
     })?;
-    let source = capture(pdf, &bounds, |pdf| {
+    let source = capture_form_at(pdf, node.transform, &bounds, true, true, |pdf| {
         visit_siblings(pdf, settings, fonts, doc, &node.children[1..], 1.)
     })?;
     // A Luminance mask samples the mask material's grayscale, not its alpha.
@@ -587,7 +587,7 @@ pub(super) fn write_isolated(
     let bounds = transformed_box(Transform::default(), local_box(doc, node, fonts)?)?;
     let in_mask = pdf.in_mask;
     let isolated = node.blend != "pass-through";
-    let source = capture_form(pdf, &bounds, in_mask, isolated, |pdf| {
+    let source = capture_form_at(pdf, node.transform, &bounds, in_mask, isolated, |pdf| {
         visit_body(pdf, settings, fonts, doc, node, 1., "normal")
     })?;
     let state = pdf.gstate(opacity, "normal")?;
@@ -607,7 +607,7 @@ pub(super) fn write_isolated_blend(
     blend: &str,
 ) -> Result<(), String> {
     let bounds = transformed_box(Transform::default(), local_box(doc, node, fonts)?)?;
-    let source = capture_form(pdf, &bounds, false, true, |pdf| {
+    let source = capture_form_at(pdf, node.transform, &bounds, false, true, |pdf| {
         visit_body(pdf, settings, fonts, doc, node, 1., "normal")
     })?;
     let state = pdf.gstate(opacity, blend)?;
@@ -620,6 +620,23 @@ pub(super) fn capture(
     paint: impl FnOnce(&mut Pdf) -> Result<(), String>,
 ) -> Result<usize, String> {
     capture_form(pdf, bounds, true, true, paint)
+}
+
+/// Collect form contents under the same CTM that `draw_form` installs for
+/// its placement, so nested link annotations inherit the container transform.
+fn capture_form_at(
+    pdf: &mut Pdf,
+    placement: Transform,
+    bounds: &str,
+    in_mask: bool,
+    isolated: bool,
+    paint: impl FnOnce(&mut Pdf) -> Result<(), String>,
+) -> Result<usize, String> {
+    let outer = pdf.ctm;
+    pdf.ctm = outer.concat(placement);
+    let result = capture_form(pdf, bounds, in_mask, isolated, paint);
+    pdf.ctm = outer;
+    result
 }
 
 fn capture_form(

@@ -7,6 +7,9 @@ type Sink = (event: string, fields: Record<string, number>) => void
 // keeping every previous bucket edge. Consumers can distinguish version 1.
 const limits = [4.17, 6.95, 8, 8.34, 11.12, 16.67, 16.7, 25, 34, 50, 100, 250, 1000, 5000, 120000]
 const FRAME_STATS_VERSION = 2
+/** Very short windows produce meaningless 200–1000 Hz spikes; only publish
+ * cadence observations after a meaningful sampling span. */
+export const MIN_FRAME_WINDOW_MS = 250
 class Histogram {
   bins = limits.map(() => 0); count = 0; max = 0; capped = false
   add(ms: number) { if (!Number.isFinite(ms) || ms < 0) return; if(ms>120000)this.capped=true; ms = Math.min(ms, 120000); this.bins[Math.max(0, limits.findIndex(n => ms <= n))]++; this.count++; this.max = Math.max(this.max, ms) }
@@ -100,7 +103,7 @@ export class FrameMeasurements {
   private clearCorrelation() { this.uiAt=undefined;this.submitAt=undefined;this.requests.clear();this.latestSequence=0;this.submittedSequence=0;this.observedInput=0;this.lastAcceptedInput=0;this.previous=undefined;this.pendingInputEpoch=0 }
   private flush(reason:number, at=this.now()) {
     const duration=Math.max(0,at-this.start)
-    if (this.visible && duration > 0) {
+    if (this.visible && duration >= MIN_FRAME_WINDOW_MS) {
       const uiRafHz = 1000 * this.counters.uiFrames / duration
       const inputToSubmitP95Ms = this.latency.p95()
       try {

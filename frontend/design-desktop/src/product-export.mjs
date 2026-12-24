@@ -550,7 +550,7 @@ export function validateProductExport(kind, value, limit = productLimit(kind)) {
   if (kind === 'fd') return validateFd(bytes)
   if (kind === 'pdf') {
     const tail = bytes.subarray(-64).toString('latin1')
-    const offset = Number(/\nstartxref\n(\d{1,8})\n%%EOF\n$/.exec(tail)?.[1])
+    const offset = Number(/\nstartxref\n(\d{1,12})\n%%EOF\n$/.exec(tail)?.[1])
     if (bytes.toString('latin1', 0, 9) !== '%PDF-1.7\n' ||
         !Number.isSafeInteger(offset) || offset < 15 || offset >= bytes.length - 24 ||
         bytes.toString('latin1', offset, offset + 5) !== 'xref\n') reject('container')

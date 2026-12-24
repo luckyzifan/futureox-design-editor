@@ -75,7 +75,7 @@ function unwrapExportSource(doc: DesignDocument): DesignDocument {
 // node graph intact for instance and prototype references. Hide hotspots
 // only after layout so interaction metadata cannot change the artboard.
 const visualExports = new WeakMap<DesignDocument, DesignDocument>()
-function visualExportDocument(doc: DesignDocument): DesignDocument {
+export function visualExportDocument(doc: DesignDocument): DesignDocument {
   const immutable = immutableDocument(doc)
   const cached = immutable ? visualExports.get(doc) : undefined
   if (cached) return cached
@@ -1627,7 +1627,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     scale = 1,
   ) => {
     if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
-    if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
+    if ((inputDoc.colorManagement?.documentSpace === 'display-p3' ||
+        inputDoc.colorManagement?.compositingSpace === 'display-p3') &&
+        colorOutput && colorOutput.space !== 'display-p3')
       throw new Error('矢量 PDF 保留文档的 Display P3 配置，请选择 Display P3 或导出位图 PDF')
     const { authored: preparedAuthored, repeatedVisual } = await ensurePrepared(pageId)
     const authored = target.transparentBackground
@@ -1638,7 +1640,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
           : preparedAuthored
       : preparedAuthored
     const originalTarget = target
-    const output = colorOutput ?? (authored.colorManagement?.compositingSpace === 'display-p3'
+    const p3Document = authored.colorManagement?.documentSpace === 'display-p3' ||
+      authored.colorManagement?.compositingSpace === 'display-p3'
+    const output = colorOutput ?? (p3Document
       ? {space:'display-p3',toneMap:'none'} as const : undefined)
     if (requiresSpatialRaster(authored, target.kind === 'selection' ? target.nodeIds : [])) {
       const bitmap = (await runRasterBatch(pageId, [scale], originalTarget, output, 'pdf'))[0]
@@ -1713,7 +1717,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         if (root) shifted.nodes[id] = { ...root, transform: multiply(scaled, root.transform) }
       }
     }
-    if (colorOutput?.space === 'display-p3' && shifted.colorManagement?.compositingSpace !== 'display-p3') {
+    if (colorOutput?.space === 'display-p3' &&
+        shifted.colorManagement?.documentSpace !== 'display-p3' &&
+        shifted.colorManagement?.compositingSpace !== 'display-p3') {
       shifted = {
         ...shifted,
         schemaVersion: Math.max(3, shifted.schemaVersion) as DesignDocument['schemaVersion'],

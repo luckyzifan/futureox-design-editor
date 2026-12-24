@@ -309,6 +309,10 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       if (method === 'workspace.list') { if (state.workspaceFailure) throw Object.assign(new Error('Invalid workspace'), { code: state.workspaceFailure }); return { documents: [] } }
       if (method === 'catalog.list') return { projects: [], directories: [], files: [] }
       if (method === 'health') return { protocolVersion: 1, maxDocumentBytes: DOCUMENT_BYTE_LIMIT, documentTransferVersion: 1, documentCapacity: { memoryBytes: DOCUMENT_MEMORY_BYTES } }
+      if (method === 'file.poll') {
+        if (state.filePollError) throw state.filePollError
+        return { readonly: false, immutable: false, externalLock: false, hash: 'opened-hash', changed: false }
+      }
       if (method === 'fonts.list') {
         if (state.fontScanWait) await state.fontScanWait
         if (state.fontPartialOnce) {
@@ -1154,6 +1158,67 @@ test('recovery adoption works at full quota and retains source unless cleanup na
     await state.dispose()
   }
 })
+test('#5939 single-snapshot recovery dialog omits Next, shows metadata, and discards after confirmation', async () => {
+  const state = await host()
+  try {
+    assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')
+    state.recoveries.set('only', {
+      recoveryId: 'only', name: 'Only design',
+      updatedAt: Date.UTC(2026, 0, 2, 3, 4, 5),
+      hash: 'only-hash', sourcePath: '/tmp/source.fd', document: { name: 'Only design' },
+    })
+    state.messages.push({ response: 1 }, { response: 1 })
+    const result = await state.invoke('recovery-read')
+    assert.equal(result.status, 'cancelled')
+    assert.equal(state.recoveries.size, 0)
+    const prompt = state.prompts.find(item => item.title === desktopText.en.recoverTitle)
+    assert.ok(prompt)
+    assert.deepEqual(prompt.buttons, [desktopText.en.recoverCopy, desktopText.en.discardSnapshot, desktopText.en.cancel])
+    assert.equal(prompt.buttons.includes(desktopText.en.nextSnapshot), false)
+    assert.match(prompt.detail, /Snapshot 1 of 1/)
+    assert.match(prompt.detail, /Saved at:/)
+    assert.match(prompt.detail, /\/tmp\/source\.fd/)
+    assert.ok(state.prompts.some(item => item.title === desktopText.en.discardSnapshotTitle))
+  } finally { await state.dispose() }
+})
+
+test('#5939 each document owns an independent recovery snapshot slot', async () => {
+  const state = await host()
+  try {
+    assert.equal((await state.invoke('recovery-write', { documentId: 'doc-a', documentJson: '{"name":"A"}' })).status, 'ok')
+    assert.equal((await state.invoke('recovery-write', { documentId: 'doc-b', documentJson: '{"name":"B"}' })).status, 'ok')
+    const writes = state.requests.filter(request => request.method === 'recovery.write')
+    assert.equal(writes.length, 2)
+    const [a, b] = writes.map(request => request.params.recoveryId)
+    assert.notEqual(a, b)
+    assert.equal(state.recoveries.size, 2)
+    assert.equal((await state.invoke('recovery-write', { documentId: 'doc-a', documentJson: '{"name":"A2"}' })).status, 'ok')
+    assert.equal(state.requests.filter(request => request.method === 'recovery.write').at(-1).params.recoveryId, a)
+    assert.equal((await state.invoke('recovery-clear', { documentId: 'doc-a' })).status, 'ok')
+    assert.equal(state.recoveries.has(a), false)
+    assert.equal(state.recoveries.has(b), true)
+    assert.equal(state.recoveries.size, 1)
+  } finally { await state.dispose() }
+})
+
+test('#5939 externally deleted bound .fd publishes a visible missing-file notice', async () => {
+  const state = await host()
+  const file = path.join(state.root, 'deleted.fd')
+  await writeFile(file, '{}')
+  try {
+    state.open.push({ canceled: false, filePaths: [file] })
+    const opened = await state.invoke('open')
+    assert.equal(opened.status, 'ok')
+    state.filePollError = Object.assign(new Error('File does not exist'), { code: 'NOT_FOUND' })
+    // Remove the real file so the fs watcher (or 2s poll fallback) publishes.
+    await rm(file)
+    await state.waitFor(() => state.sent.some(([channel, payload]) =>
+      channel === 'design-desktop:file-access' && payload?.handle === opened.handle && payload?.missing === true))
+    const notice = state.sent.find(([channel, payload]) => channel === 'design-desktop:file-access' && payload?.handle === opened.handle && payload?.missing === true)[1]
+    assert.equal(notice.readonly, false)
+  } finally { await state.dispose() }
+})
+
 test('main rejects forged iframe sender and arbitrary path-bearing IPC before sidecar IO', async () => {
   const state = await host()
   try {
