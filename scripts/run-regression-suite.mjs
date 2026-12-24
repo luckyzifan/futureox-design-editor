@@ -44,6 +44,7 @@ export const REGRESSION_STAGES = [
         args: [
           '--test',
           'scripts/repo-contracts.test.mjs',
+          'tools/canvas-frame-meter/compare.test.mjs',
           'scripts/check-ratchets.test.mjs',
           'scripts/invoked.test.mjs',
           'scripts/test-entrypoints.test.mjs',

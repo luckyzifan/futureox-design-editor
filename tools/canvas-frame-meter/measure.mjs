@@ -11,6 +11,8 @@ import { resolve } from 'node:path'
 import { createTestScratch, closeTestElectron } from '../../scripts/lib/test-scratch.mjs'
 import { waitForNativeZoomFrame, assertNativeZoomFrame } from '../../frontend/design-desktop/scripts/lib/high-zoom-contract.mjs'
 
+import { collectFrameWindows } from './frame-windows.mjs'
+
 const require = createRequire(new URL('../../frontend/design-client/package.json', import.meta.url))
 const { _electron } = require('@playwright/test')
 const [meterPath, binary, filename, mode, input, inputHash, expectedFrame, ...extra] = process.argv.slice(2)
@@ -25,6 +27,13 @@ const fixture = input ? resolve(input) : fileURLToPath(new URL('../../testing/fi
 const digest = async () => createHash('sha256').update(await readFile(fixture)).digest('hex')
 const sha = await digest()
 assert.equal(sha, inputHash ?? 'd494693eadf269e7fa29e4cc56e893f5890c02f4d96f4561065c851818a85d70')
+const launchArgs = ['--desktop-isolated-profile']
+if (process.env.FUTUREOX_METER_DEV === '1') {
+  const desktop = fileURLToPath(new URL('../../frontend/design-desktop/', import.meta.url))
+  const { assertCurrentDesktopBuild } = await import('../../frontend/design-desktop/scripts/build-inputs.mjs')
+  await assertCurrentDesktopBuild(desktop, { expectedProfile: 'desktop-dev', expectedPlatform: 'darwin', expectedArch: process.arch })
+  launchArgs.unshift(desktop)
+}
 const scratch = await createTestScratch('meter-')
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
   !/^(CORE_|VITE_DESIGN_|ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(k)))
@@ -32,10 +41,14 @@ let app, child, meter
 const percentile = (series, p) => series.slice().sort((a, b) => a - b)[Math.ceil(series.length * p) - 1]
 const result = { fixtureSha256: sha, trials: [] }
 try {
-  app = await _electron.launch({ executablePath: resolve(binary), args: ['--desktop-isolated-profile'],
+  const diagnostics = process.env.FUTUREOX_METER_SUBMITS === '1'
+  if (diagnostics) env.CORE_RENDER_DIAGNOSTICS = 'detail'
+  app = await _electron.launch({ executablePath: resolve(binary), args: launchArgs,
     env: scratch.environment(env), chromiumSandbox: true, timeout: 45000 })
   child = app.process()
   const page = await app.firstWindow()
+  const epoch = Date.now()
+  if (diagnostics) result.windows = collectFrameWindows(page, epoch)
   let pageErrors = 0
   page.on('pageerror', () => pageErrors++)
   result.screen = await app.evaluate(({ BrowserWindow, screen, app }) => {
@@ -162,6 +175,7 @@ try {
         requestAnimationFrame(sample)
         window.finishTrial = () => { stop = true; return { intervals, changes, minZoom, maxZoom, minX, maxX, minProjectedX, maxProjectedX } }
       })
+      const begin = Date.now() - epoch
       const run = await capture(async () => {
         const start = performance.now()
         const ops = []
@@ -183,7 +197,7 @@ try {
       const settleMs = performance.now() - release
       const frame = await pixels()
       const intervals = run.changedMs.slice(1).map((t, i) => t - run.changedMs[i])
-      const trial = { kind, warmup, ...run, fps: 1000 * run.changedMs.length / run.durationMs, p95Ms: percentile(intervals, .95),
+      const trial = { kind, warmup, begin, ...run, fps: 1000 * run.changedMs.length / run.durationMs, p95Ms: percentile(intervals, .95),
         stalls: intervals.filter(t => t > 33.34).length, settleMs, camera, frame,
         finalZoom: Number(settled.cameraZoom), initialZoom: Number(first.cameraZoom) }
       result.trials.push(trial)
@@ -194,6 +208,10 @@ try {
       await pause(400)
       assert.deepEqual(await pixels(), result.open, 'late round trip changed compositor pixels')
     }
+  }
+  if (diagnostics) {
+    await pause(900)
+    assert.ok(result.windows.length > 0, 'missing worker submission diagnostics')
   }
   assert.equal(await digest(), sha)
   await writeFile(filename, JSON.stringify(result, null, 2), { flag: 'wx' })
