@@ -45,10 +45,19 @@ pub(super) fn fit_relative_line(
     for id in ids {
         let node = &doc.nodes[id];
         let border = outset(id);
-        if let Some((local_axis, size, extent, coeff)) =
+        if let Some((local_axis, mut size, mut extent, coeff)) =
             relative_size_with_mode(node, axis, available, border, sketch_stack)
         {
             if coeff <= 1e-9 {
+                // A quarter-turned Relative axis is orthogonal to the line:
+                // its authored local dimension keeps referencing the full
+                // container capacity instead of a remaining-space share.
+                if let Some((_, full_size, full_extent, _)) =
+                    relative_size_with_mode(node, axis, capacity, border, sketch_stack)
+                {
+                    size = full_size;
+                    extent = full_extent;
+                }
                 space -= extent;
                 uncoupled.push((id, local_axis, size));
             } else {

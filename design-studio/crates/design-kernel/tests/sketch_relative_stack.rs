@@ -48,15 +48,16 @@ fn assert_box(doc: &Document, id: &str, expected: [f64; 4]) {
 }
 
 #[test]
-fn relative_items_use_inner_size_and_fill_consumes_slack() {
+fn relative_items_use_remaining_line_space_and_fill_consumes_slack() {
     let mut doc = stack();
     doc.validate().unwrap();
     let fonts = Fonts::new();
     layout::resolve(&mut doc, &fonts).unwrap();
-    // Native Sketch 2026.3.1 detached stack, with 50pt fixed and three 10pt gaps.
-    assert_box(&doc, "fill", [20., 10., 7.5, 230.]);
-    assert_box(&doc, "quarter", [37.5, 10., 87.5, 115.]);
-    assert_box(&doc, "half", [135., 10., 175., 92.]);
+    // Native Sketch 2026.3.1 detached stack, with 50pt fixed, three 10pt gaps,
+    // and 0.01pt Fill minimum. Percentages apply to the remaining line space.
+    assert_box(&doc, "fill", [20., 10., 67.5075, 230.]);
+    assert_box(&doc, "quarter", [97.5075, 10., 67.4975, 115.]);
+    assert_box(&doc, "half", [175.005, 10., 134.995, 92.]);
     assert_box(&doc, "fixed", [320., 10., 50., 80.]);
     let before = doc.clone();
     layout::resolve(&mut doc, &fonts).unwrap();
@@ -66,13 +67,9 @@ fn relative_items_use_inner_size_and_fill_consumes_slack() {
     parent.width = 300.;
     parent.height = 200.;
     layout::resolve(&mut doc, &fonts).unwrap();
-    assert_box(&doc, "fill", [20., 10., 0.01, 170.]);
-    assert_box(&doc, "quarter", [30.01, 10., 169.99 / 3., 85.]);
-    assert_box(
-        &doc,
-        "half",
-        [40.01 + 169.99 / 3., 10., 169.99 * 2. / 3., 68.],
-    );
+    assert_box(&doc, "fill", [20., 10., 42.5075, 170.]);
+    assert_box(&doc, "quarter", [72.5075, 10., 42.4975, 85.]);
+    assert_box(&doc, "half", [125.005, 10., 84.995, 68.]);
     assert_box(&doc, "fixed", [220., 10., 50., 80.]);
     assert_eq!(doc.nodes["half"].sizing_value().width_ratio, Some(0.5));
 }
@@ -94,14 +91,14 @@ fn wrapped_vertical_relative_items_keep_their_percentage_and_minimum() {
         .min_height = 100.;
     let fonts = Fonts::new();
     layout::resolve(&mut doc, &fonts).unwrap();
-    assert_box(&doc, "quarter", [20., 10., 87.5, 115.]);
-    assert_box(&doc, "half", [20., 135., 175., 92.]);
+    assert_box(&doc, "quarter", [20., 10., 87.5, 110.]);
+    assert_box(&doc, "half", [20., 130., 175., 88.]);
     assert_box(&doc, "fixed", [203., 10., 50., 80.]);
     doc.nodes.get_mut("stack").unwrap().height = 190.;
     layout::resolve(&mut doc, &fonts).unwrap();
     assert_box(&doc, "quarter", [20., 10., 87.5, 100.]);
-    assert_box(&doc, "half", [115.5, 10., 175., 64.]);
-    assert_box(&doc, "fixed", [115.5, 84., 50., 80.]);
+    assert_box(&doc, "half", [115.5, 10., 175., 28.]);
+    assert_box(&doc, "fixed", [115.5, 48., 50., 80.]);
 }
 
 #[test]
@@ -179,8 +176,8 @@ fn relative_stack_border_option_counts_the_largest_protruding_border_and_round_t
     let fonts = Fonts::new();
     layout::resolve(&mut doc, &fonts).unwrap();
     assert_box(&doc, "outside", [20., 10., 50., 60.]);
-    assert_box(&doc, "center", [80., 10., 125., 85.]);
-    assert_box(&doc, "inside", [215., 10., 50., 60.]);
+    assert_box(&doc, "center", [80., 10., 65., 85.]);
+    assert_box(&doc, "inside", [155., 10., 50., 60.]);
 
     doc.nodes
         .get_mut("stack")
@@ -192,8 +189,8 @@ fn relative_stack_border_option_counts_the_largest_protruding_border_and_round_t
     layout::resolve(&mut doc, &fonts).unwrap();
     // Detached native Sketch 2026.3.1, with a 10pt outside/center/inside border.
     assert_box(&doc, "outside", [30., 20., 50., 60.]);
-    assert_box(&doc, "center", [105., 15., 100., 75.]);
-    assert_box(&doc, "inside", [220., 10., 50., 60.]);
+    assert_box(&doc, "center", [105., 15., 45., 75.]);
+    assert_box(&doc, "inside", [165., 10., 50., 60.]);
     let fields = export_sketch_layer_fields(&doc, "stack").unwrap();
     assert_eq!(fields["groupLayout"]["bordersAffectLayout"], true);
     let reopened = import_sketch_report(&export_sketch(&doc).unwrap())
