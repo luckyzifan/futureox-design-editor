@@ -555,3 +555,42 @@ test('rotated ancestors are rejected instead of silently misplacing guides', asy
   expect(code).toBe('unsupported_api')
   expect(message).toContain('rotated ancestors')
 })
+
+for (const route of ['zip', 'directory'] as const) {
+  for (const scenario of ['scale', 'mirror', 'owner-scale'] as const) {
+    test(`axis-aligned ancestor guide coordinates or explicit owner rejection (${route}/${scenario})`, async () => {
+      const d = blank('Axis-aligned rulers')
+      d.schemaVersion = 38
+      const frame = node('frame', 100, 100, 400, 300)
+      const group = node('group', 40, 50, 200, 120)
+      const rect = node('rectangle', 20, 30, 80, 40)
+      if (scenario === 'scale') group.transform = [2, 0, 0, 1.5, 40, 50]
+      if (scenario === 'mirror') group.transform = [-1, 0, 0, 1, 160, 50]
+      if (scenario === 'owner-scale') frame.transform = [2, 0, 0, 2, 100, 100]
+      group.children = [rect.id]
+      frame.children = [group.id]
+      for (const n of [frame, group, rect]) d.nodes[n.id] = n
+      d.pages[0].children = [frame.id]
+      const editor = new Editor(d)
+      try {
+        editor.select([rect.id])
+        const before = encodeDocumentBinary(editor.authoredDocument)
+        const bundle = await packaging(route)
+        if (scenario === 'owner-scale') {
+          await expect(openPlugin(editor, bundle, { command: 'leftGuide' })).rejects.toThrow('scaled or mirrored artboard owner')
+          expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
+          return
+        }
+        const run = await openPlugin(editor, bundle, { command: 'tripleGuides' })
+        run.close()
+        const want = scenario === 'scale' ? ['x:80', 'x:160', 'x:240'] : ['x:60', 'x:100', 'x:140']
+        expect(sorted(frameGuides(editor.authoredDocument, frame.id))).toEqual(want)
+        const after = encodeDocumentBinary(editor.authoredDocument)
+        editor.undo()
+        expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
+        editor.redo()
+        expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(after)
+      } finally { editor.dispose() }
+    })
+  }
+}
