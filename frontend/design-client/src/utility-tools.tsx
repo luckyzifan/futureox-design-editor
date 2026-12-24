@@ -5,6 +5,7 @@ import { canRemoveSketchScissorsSegment, removeSketchScissorsSegment } from './s
 import { reviewPoint } from './ReviewsPanel'
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor, Tool } from './engine'
+import { changeComment } from './editor-mutation-policy'
 import { type Point, type Matrix, type DesignNode, type DesignDocument, type ConnectorEndpoint, paint, node, stroke, uid } from './model'
 import { apply, authoredContours, inverse, multiply, worldMatrix, allParents, scene } from './geometry'
 import { booleanContours, type BooleanOp } from './vector'
@@ -889,7 +890,7 @@ export function useUtilityTools(
                       y: startWorld.y + (ev.clientY - startY) / zoom,
                     }
                     const nextNodeId = hit(nextWorld, true) || undefined
-                    editor.change('移动评论图钉', (doc) => {
+                    changeComment(editor, '移动评论图钉', (doc) => {
                       const target = doc.reviews?.find(item => item.id === r.id)
                       if (!target) return
                       if (nextNodeId && doc.nodes[nextNodeId]) {

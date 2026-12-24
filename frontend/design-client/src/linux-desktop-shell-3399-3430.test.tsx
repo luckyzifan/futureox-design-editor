@@ -487,3 +487,33 @@ test('Linux menu displays the current host commands, disabled states and literal
   await act(async () => { entries[1].click(); entries[0].click() })
   expect(received).toEqual(['sketch-document-settings'])
 })
+
+test('#5978 home blocks automation settings and does not register the hidden document', async () => {
+  const { default: App } = await import('./App')
+  const automation = {
+    status: vi.fn(async () => ({ enabled: false, connectedClients: 0, pendingRequests: 0, journal: [] })),
+    onStatus: vi.fn(() => () => {}),
+    register: vi.fn(async () => ({ status: 'ok' })),
+    respond: vi.fn(async () => ({ accepted: true })),
+    recordEdit: vi.fn(async () => ({ accepted: true })),
+    onRequest: vi.fn(() => () => {}),
+    onCancel: vi.fn(() => () => {}),
+  }
+  let command: ((name: DesktopCommand) => void) | undefined
+  const host = bridge({ automation: automation as unknown as NonNullable<DesktopBridge['automation']>, onCommand: callback => { command = callback; return () => {} } })
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: host })
+  await act(async () => {
+    root.render(<App />)
+    for (let i = 0; i < 60; i++) await Promise.resolve()
+  })
+  expect(command).toBeTruthy()
+  await act(async () => { command!('automation-settings') })
+  expect(document.querySelector('.automation-dialog')).toBeNull()
+  expect(automation.register).not.toHaveBeenCalled()
+  const resume = buttonsIn(document).find(button => button.textContent?.includes('继续编辑'))
+  expect(resume).toBeTruthy()
+  await act(async () => { resume!.click(); for (let i = 0; i < 80; i++) await Promise.resolve() })
+  await act(async () => { command!('automation-settings') })
+  await act(async () => { for (let i = 0; i < 100; i++) await Promise.resolve() })
+  expect(document.querySelector('.automation-dialog')).not.toBeNull()
+})

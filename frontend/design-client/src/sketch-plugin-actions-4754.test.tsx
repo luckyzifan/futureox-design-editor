@@ -40,7 +40,7 @@ test('#4754 Sketch app menu model carries the native plugin menu commands withou
   const plugins = menus.find(menu => menu.id === 'plugins')!
   expect(plugins.items.flatMap(item => item.type === 'command' ? [item.command] : [])).toEqual([
     'sketch-run-script', 'sketch-run-last-plugin', 'plugins', 'sketch-show-plugins-folder',
-    'sketch-start-mcp-server', 'sketch-copy-layer-id',
+    'sketch-start-mcp-server', 'automation-settings', 'sketch-copy-layer-id',
   ])
 })
 

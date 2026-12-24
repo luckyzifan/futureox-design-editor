@@ -6,6 +6,7 @@ import type { DesktopBridge } from './desktop'
 import { documentCapacity } from './document-capacity'
 import { useInterfacePreferences } from './interface-preference'
 import { automationScopeLabel, automationText } from './automation-interface-messages'
+import { AUTOMATION_RETENTION_MAX, AUTOMATION_RETENTION_MIN, publicAutomationError, validAutomationRetentionDays } from './automation-panel-errors'
 import { createEditorDesignAutomation } from './automation'
 import { captureDesignPreview, exportDesignCode, exportNativeDocument, exportDesignSvg } from './automation/export'
 import type { AutomationBridgeStatus, AutomationConfig, AutomationAuditRecord } from './automation/bridge'
@@ -54,26 +55,41 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
   useEffect(()=>{
     if(!bridge)return
     let alive=true
-    void bridge.status().then(s=>{if(alive)setStatus(s)}).catch(e=>{if(alive)setError(String(e))})
+    void bridge.status().then(s=>{if(alive)setStatus(s)}).catch(e=>{if(alive)setError(publicAutomationError(e,text))})
     const unsubscribe=bridge.onStatus(s=>{if(alive)setStatus(s)})
     return()=>{alive=false;unsubscribe()}
-  },[bridge])
+  },[bridge,text])
   useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview)},[preview])
   async function task(action:(signal:AbortSignal)=>Promise<void>|void){
     if(active.current)return
     const controller=new AbortController();active.current=controller;setBusy(true);setError('')
-    try{await action(controller.signal)}catch(e){if(mounted.current)setError(e instanceof Error?e.message:String(e))}
-    finally{if(active.current===controller)active.current=null;if(mounted.current)setBusy(false)}
+    let removeAbort=()=>{}
+    const aborted=new Promise<never>((_,reject)=>{
+      const onAbort=()=>reject(controller.signal.reason ?? new Error('cancelled'))
+      controller.signal.addEventListener('abort',onAbort,{once:true})
+      removeAbort=()=>controller.signal.removeEventListener('abort',onAbort)
+    })
+    try{
+      const work=Promise.resolve().then(()=>action(controller.signal))
+      void work.catch(()=>undefined)
+      await Promise.race([work,aborted])
+    }catch(e){
+      if(mounted.current&&!controller.signal.aborted)setError(publicAutomationError(e,text))
+    }finally{
+      removeAbort()
+      if(active.current===controller)active.current=null
+      if(mounted.current)setBusy(false)
+    }
   }
   const execute=(method:string,params:Record<string,unknown>={})=>{
     const response=api.execute({method,params,documentId:editor.state.doc.id,expectedRevision:editor.state.version,session:editor.sessionGeneration})
     if(!response.ok)throw new Error(`${response.error.code}: ${response.error.message}`)
     setResult(JSON.stringify(response.result,null,2).slice(0,30000));return response.result
   }
-  const readAudit=async(append=false)=>{
+  const readAudit=async(append=false,signal?:AbortSignal)=>{
     if(!bridge)return
     const rows=await bridge.auditHistory({limit:50,...(currentDocOnly?{documentId:editor.state.doc.id}:{}),...(auditSource==='all'?{}:{source:auditSource}),...(append&&nextAudit!==null?{beforeId:nextAudit}:{})})
-    if(!mounted.current)return
+    if(signal?.aborted||!mounted.current)return
     setAuditRows(previous=>append?[...previous,...rows.entries].slice(-500):rows.entries);setNextAudit(rows.hasMore?rows.nextBeforeId??null:null)
   }
   const publishProduct=async(kind:'fd'|'html-zip',filename:string,bytes:Uint8Array)=>{
@@ -88,13 +104,21 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
     download(filename,bytes as BlobPart,kind==='fd'?'application/octet-stream':'application/zip')
   }
   const saveNative=()=>{const data=exportNativeDocument(editor.state.doc);download('design.json',data.content,'application/json')}
-  const exportHtml=async(view=false)=>{
+  const exportHtml=async(view=false,signal?:AbortSignal)=>{
+    if(signal?.aborted)return
     const scopeSelection=htmlScope==='selection'
     if(view)setHtml(null)
     const data=exportDesignCode(editor.state.doc,{pageId:editor.state.page,nodeIds:scopeSelection?editor.state.selection:undefined,maxNodes:500,localOrigin:scopeSelection})
+    if(signal?.aborted)return
     setResult(JSON.stringify({warnings:data.warnings,bounds:data.bounds,assets:data.assets.map(a=>({...a,dataUrl:undefined}))},null,2))
     if(view){setHtml(sandboxedCodePreview(data));setHtmlSize({width:Math.max(1,data.bounds.width),height:Math.max(1,data.bounds.height)})}
-    else await publishProduct('html-zip','design-html.zip', await codeExportZipAsync(data))
+    else {const bytes=await codeExportZipAsync(data);if(signal?.aborted)return;await publishProduct('html-zip','design-html.zip',bytes)}
+  }
+  const saveAuditPreferences=()=>{
+    if(!config||!bridge)return
+    if(!validAutomationRetentionDays(config.retentionDays)){setError(text.retentionRange);return}
+    const value={auditEnabled:config.auditEnabled,retentionDays:config.retentionDays}, channel=bridge
+    void task(async signal=>{const next=await channel.configure(value);if(!signal.aborted&&mounted.current)setConfig(next)})
   }
   return <div className="modal-backdrop" onPointerDown={e=>{if(e.target===e.currentTarget&&!busy)onClose()}}>
     <section ref={dialogRef} tabIndex={-1} className="remote-modal dialog-structured automation-dialog" role="dialog" aria-modal="true" aria-label={text.title} onKeyDown={e=>modalKeyDown(e, onClose)}>
@@ -142,16 +166,16 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
               </label>
             </div>
             <div className="automation-action-grid">
-              <button type="button" onClick={()=>void task(async()=>setStatus(await bridge.enable({scope:'read',...selectedScopes()})))}>{text.enableRead}</button>
-              <button type="button" className="primary" onClick={()=>void task(async()=>setStatus(await bridge.enable({scope:'write',...selectedScopes()})))}>{text.enableWrite}</button>
-              <button type="button" disabled={!status?.enabled} onClick={()=>void task(async()=>setStatus(await bridge.disable()))}>{text.disable}</button>
+              <button type="button" onClick={()=>void task(async signal=>{const next=await bridge.enable({scope:'read',...selectedScopes()});if(!signal.aborted)setStatus(next)})}>{text.enableRead}</button>
+              <button type="button" className="primary" onClick={()=>void task(async signal=>{const next=await bridge.enable({scope:'write',...selectedScopes()});if(!signal.aborted)setStatus(next)})}>{text.enableWrite}</button>
+              <button type="button" disabled={!status?.enabled} onClick={()=>void task(async signal=>{const next=await bridge.disable();if(!signal.aborted)setStatus(next)})}>{text.disable}</button>
             </div>
             <div className="automation-copy-bar">
-              <button type="button" disabled={!status?.enabled} onClick={()=>void task(async()=>{const r=await bridge.copyConnection();setResult(r.copied?text.copied:text.notCopied)})}>{text.copyConnection}</button>
-              {status?.figmaMcp?.url && <button type="button" disabled={!status.enabled} onClick={()=>void task(async()=>{const r=await bridge.copyConnection('figma-http');setResult(r.copied?text.copied:text.notCopied)})}>{text.copyFigmaHttp}</button>}
-              <button type="button" disabled={!status?.enabled} onClick={()=>void task(async()=>{const r=await bridge.copyConnection('figma-stdio');setResult(r.copied?text.copied:text.notCopied)})}>{text.copyFigmaStdio}</button>
-              <button type="button" disabled={!status?.enabled} onClick={()=>void task(async()=>{const r=await bridge.copyConnection('codex');setResult(r.copied?text.copied:text.notCopied)})}>{text.copyCodex}</button>
-              <button type="button" disabled={!status?.enabled} onClick={()=>void task(async()=>{const r=await bridge.copyConnection('stdio');setResult(r.copied?text.copied:text.notCopied)})}>{text.copyStdio}</button>
+              <button type="button" disabled={!status?.enabled} onClick={()=>void task(async signal=>{const r=await bridge.copyConnection();if(!signal.aborted)setResult(r.copied?text.copied:text.notCopied)})}>{text.copyConnection}</button>
+              {status?.figmaMcp?.url && <button type="button" disabled={!status.enabled} onClick={()=>void task(async signal=>{const r=await bridge.copyConnection('figma-http');if(!signal.aborted)setResult(r.copied?text.copied:text.notCopied)})}>{text.copyFigmaHttp}</button>}
+              <button type="button" disabled={!status?.enabled} onClick={()=>void task(async signal=>{const r=await bridge.copyConnection('figma-stdio');if(!signal.aborted)setResult(r.copied?text.copied:text.notCopied)})}>{text.copyFigmaStdio}</button>
+              <button type="button" disabled={!status?.enabled} onClick={()=>void task(async signal=>{const r=await bridge.copyConnection('codex');if(!signal.aborted)setResult(r.copied?text.copied:text.notCopied)})}>{text.copyCodex}</button>
+              <button type="button" disabled={!status?.enabled} onClick={()=>void task(async signal=>{const r=await bridge.copyConnection('stdio');if(!signal.aborted)setResult(r.copied?text.copied:text.notCopied)})}>{text.copyStdio}</button>
             </div>
             {status?.figmaMcp?.url && <p className="dialog-status-note">{text.figmaMcpUrl}{status.figmaMcp.url}{text.figmaMcpUrlRest}</p>}
             {status?.figmaMcp?.available === false && <p className="dialog-status-note">{text.figmaMcpUnavailable}{status.figmaMcp.reason}</p>}
@@ -174,12 +198,12 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
             </select>
           </label>
           <div className="automation-copy-bar">
-            <button type="button" onClick={()=>void task(async()=>{const r=api.execute({method:'document.export',params:{format:'fd'}});if(!r.ok)throw new Error(r.error.message);const out=r.result as {base64:string;encoding?:string;filename?:string;mimeType?:string};if(out.encoding!=='base64')throw new Error(text.fdNotReady);const bytes=base64ToBytes(out.base64);await publishProduct('fd',out.filename??'design.fd',bytes)})}>{text.exportFd}</button>
-            <button type="button" onClick={()=>void task(()=>{const r=api.execute({method:'sketch.export',params:{}});if(!r.ok)throw new Error(r.error.message);const out=r.result as {base64:string;filename:string;mimeType:string;warnings:unknown[];lossless:boolean};const bytes=base64ToBytes(out.base64);download(out.filename,bytes,out.mimeType);setResult(JSON.stringify({lossless:out.lossless,warnings:out.warnings},null,2))})}>{text.exportSketch}</button>
-            <button type="button" onClick={()=>void task(()=>{const out=exportDesignSvg(editor.state.doc,{pageId:editor.state.page,maxNodes:500});download(out.filename,out.content ?? base64ToBytes(out.base64!),out.mimeType);setResult(JSON.stringify(out.warnings,null,2))})}>{text.exportSvg}</button>
-            <button type="button" onClick={()=>void task(()=>exportHtml(false))}>{text.exportHtml}</button>
-            <button type="button" onClick={()=>void task(()=>exportHtml(true))}>{text.previewHtml}</button>
-            <button type="button" onClick={()=>void task(saveNative)}>{text.exportJson}</button>
+            <button type="button" onClick={()=>void task(async signal=>{if(signal.aborted)return;const r=api.execute({method:'document.export',params:{format:'fd'}});if(!r.ok)throw new Error(r.error.message);const out=r.result as {base64:string;encoding?:string;filename?:string;mimeType?:string};if(out.encoding!=='base64')throw new Error(text.fdNotReady);if(signal.aborted)return;const bytes=base64ToBytes(out.base64);await publishProduct('fd',out.filename??'design.fd',bytes)})}>{text.exportFd}</button>
+            <button type="button" onClick={()=>void task(signal=>{if(signal.aborted)return;const r=api.execute({method:'sketch.export',params:{}});if(!r.ok)throw new Error(r.error.message);const out=r.result as {base64:string;filename:string;mimeType:string;warnings:unknown[];lossless:boolean};if(signal.aborted)return;const bytes=base64ToBytes(out.base64);download(out.filename,bytes,out.mimeType);setResult(JSON.stringify({lossless:out.lossless,warnings:out.warnings},null,2))})}>{text.exportSketch}</button>
+            <button type="button" onClick={()=>void task(signal=>{if(signal.aborted)return;const out=exportDesignSvg(editor.state.doc,{pageId:editor.state.page,maxNodes:500});if(signal.aborted)return;download(out.filename,out.content ?? base64ToBytes(out.base64!),out.mimeType);setResult(JSON.stringify(out.warnings,null,2))})}>{text.exportSvg}</button>
+            <button type="button" onClick={()=>void task(signal=>exportHtml(false,signal))}>{text.exportHtml}</button>
+            <button type="button" onClick={()=>void task(signal=>exportHtml(true,signal))}>{text.previewHtml}</button>
+            <button type="button" onClick={()=>void task(signal=>{if(!signal.aborted)saveNative()})}>{text.exportJson}</button>
           </div>
           <label className="dialog-field">
             <span>{text.importLabel}</span>
@@ -208,15 +232,15 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
               <div className="dialog-toolbar">
                 <label style={{display:'inline-flex',alignItems:'center',gap:6,margin:0}}><input type="checkbox" checked={currentDocOnly} onChange={e=>{setCurrentDocOnly(e.target.checked);setAuditRows([]);setNextAudit(null)}}/>{text.currentDocumentOnly}</label>
                 <label style={{display:'inline-flex',alignItems:'center',gap:6,margin:0}}>{text.source} <select aria-label={text.sourceLabel} value={auditSource} onChange={e=>{setAuditSource(e.target.value as typeof auditSource);setAuditRows([]);setNextAudit(null)}}><option value="all">{text.all}</option><option value="user">{text.manual}</option><option value="automation">{text.aiApi}</option></select></label>
-                <button type="button" className="dialog-btn" onClick={()=>void task(()=>readAudit())}>{text.viewAudit}</button>
-                <button type="button" className="dialog-btn" onClick={()=>void task(async()=>{const next=await bridge.config();if(mounted.current)setConfig(next)})}>{text.readAuditSettings}</button>
-                {nextAudit!==null&&<button type="button" className="dialog-btn" onClick={()=>void task(()=>readAudit(true))}>{text.loadOlder}</button>}
+                <button type="button" className="dialog-btn" onClick={()=>void task(signal=>readAudit(false,signal))}>{text.viewAudit}</button>
+                <button type="button" className="dialog-btn" onClick={()=>void task(async signal=>{const next=await bridge.config();if(!signal.aborted&&mounted.current)setConfig(next)})}>{text.readAuditSettings}</button>
+                {nextAudit!==null&&<button type="button" className="dialog-btn" onClick={()=>void task(signal=>readAudit(true,signal))}>{text.loadOlder}</button>}
                 {onHistory&&<button type="button" className="dialog-btn" onClick={() => { flushSync(onClose); onHistory() }}>{text.versions}</button>}
               </div>
               {config && <div className="dialog-toolbar">
                 <label style={{display:'inline-flex',alignItems:'center',gap:6,margin:0}}><input type="checkbox" checked={config.auditEnabled} onChange={e=>setConfig({...config,auditEnabled:e.target.checked})}/>{text.recordMetadata}</label>
-                <label style={{display:'inline-flex',alignItems:'center',gap:6,margin:0}}>{text.retentionDays} <input type="number" min={1} max={365} style={{width:72}} value={config.retentionDays} onChange={e=>setConfig({...config,retentionDays:Number(e.target.value)})}/></label>
-                <button type="button" className="dialog-btn" onClick={()=>void task(async()=>{const next=await bridge.configure({auditEnabled:config.auditEnabled,retentionDays:config.retentionDays});if(mounted.current)setConfig(next)})}>{text.saveAuditSettings}</button>
+                <label style={{display:'inline-flex',alignItems:'center',gap:6,margin:0}}>{text.retentionDays} <input type="number" min={AUTOMATION_RETENTION_MIN} max={AUTOMATION_RETENTION_MAX} step={1} style={{width:72}} value={config.retentionDays} onChange={e=>setConfig({...config,retentionDays:Number(e.target.value)})}/></label>
+                <button type="button" className="dialog-btn" onClick={saveAuditPreferences}>{text.saveAuditSettings}</button>
               </div>}
               {!!auditRows.length && <div style={{maxHeight:220,overflow:'auto',border:'1px solid var(--workspace-border)',borderRadius:6}}>
                 <table className="automation-audit-table"><thead><tr><th>{text.time}</th><th>{text.source}</th><th>{text.operation}</th><th>{text.revision}</th><th>{text.status}</th><th>{text.detail}</th></tr></thead><tbody>{auditRows.map((row,i)=><tr key={String(row.id??i)}><td>{typeof row.createdAt==='number'?new Date(row.createdAt).toLocaleString():String(row.createdAt??'')}</td><td>{row.source==='user'?text.manual:row.source==='automation'?text.aiApi:text.connectionEvent}</td><td>{String(row.summary??row.method??row.event??'')}</td><td>{String(row.revision??'—')}</td><td>{String(row.status??'')}</td><td><details><summary>{text.view}</summary><pre>{JSON.stringify(row,null,2)}</pre></details></td></tr>)}</tbody></table>

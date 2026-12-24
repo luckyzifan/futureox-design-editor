@@ -1,4 +1,6 @@
 import type { Editor } from '../engine'
+import { hasPendingEdits } from '../pending-edits'
+import { memoryPluginStorage } from './rich-host/client-storage'
 import { PluginApiError } from './rich-host/errors'
 import { parsePluginManifest, type PluginBundle } from './rich-host/manifest'
 import type { PluginController } from './rich-host/runtime'
@@ -31,6 +33,9 @@ export async function runUseFigmaCode(editor: Editor, request: PluginRunRequest 
   const fileKey = typeof params.fileKey === 'string' ? params.fileKey : null
   if (request.expectedRevision !== undefined && editor.state.version !== request.expectedRevision)
     return failure(editor, 'stale_revision', 'The document changed. Read it again before use_figma.')
+  if (editor.interactionActive) return failure(editor, 'interaction_active', 'Finish or cancel the current editor gesture before automation edits')
+  if (hasPendingEdits(editor)) return failure(editor, 'pending_edits', 'Finish the current text or property input before automation edits; the input has been preserved')
+  if (editor.state.busy) return failure(editor, 'busy', 'The editor has an operation in progress')
   const name = description.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 80) || 'use_figma'
   const bundle: PluginBundle = {
     manifest: parsePluginManifest({
@@ -43,7 +48,7 @@ export async function runUseFigmaCode(editor: Editor, request: PluginRunRequest 
   let controller: PluginController | undefined
   try {
     const { openPlugin } = await import('./rich-host/runtime')
-    controller = await openPlugin(editor, bundle, { signal: request.signal, fileKey, rejectOps: REJECT_OPS })
+    controller = await openPlugin(editor, bundle, { signal: request.signal, fileKey, rejectOps: REJECT_OPS, storage: memoryPluginStorage() })
     const revision = editor.state.version
     const closeMessage = controller.closeMessage
     const notifications = [...controller.notifications].slice(0, 20)

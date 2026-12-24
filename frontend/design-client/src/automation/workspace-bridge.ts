@@ -13,6 +13,7 @@ export interface WorkspaceAutomationSnapshot {
   pendingEdits: boolean
   interactionActive: boolean
 }
+export interface WorkspaceSessionContext { documentId: string; session: number; revision: number; storageRevision: number | null }
 export type WorkspaceAutomationOperation = 'workspace.open' | 'workspace.save' | 'workspace.restore' | 'settings.get' | 'settings.update'
 export interface WorkspaceAutomationGuard { documentId: string; session: number; expectedRevision: number; grantSessionId?: string }
 export interface WorkspaceAutomationAdapter {
@@ -82,8 +83,14 @@ export function createWorkspaceAutomationRenderer(editor: Editor, adapter: Works
       }
       const result = await adapter.execute(operation.method as WorkspaceAutomationOperation, operation.params,
         { documentId: state.documentId, session: state.session, expectedRevision: state.revision, grantSessionId: payload.sessionId }, signal)
-      // Navigation deliberately invalidates the old document grant. Never label
-      // a result from a different editor session as belonging to the old one.
+      if (operation.method === 'workspace.open' || operation.method === 'workspace.restore') {
+        // Navigation commits a new Editor session. Report that new truthful
+        // context once; the host revokes this connection after replying.
+        const after = inspect()
+        if (after.documentId !== params.id || after.session <= state.session || !plain(result))
+          throw failure('STALE_SESSION', 'The editor session did not switch to the requested document')
+        return { ...result, sessionContext: { documentId: after.documentId, session: after.session, revision: after.revision, storageRevision: after.storageRevision } satisfies WorkspaceSessionContext }
+      }
       check()
       return result
     },

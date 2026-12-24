@@ -1,6 +1,8 @@
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { Editor } from '../engine'
 import { blank } from '../model'
+import { registerPendingEdit } from '../pending-edits'
+import { installTestGlobals } from '../test-dom'
 import { runUseFigmaCode } from './use-figma'
 
 const editors: Editor[] = []
@@ -82,4 +84,46 @@ it('runs Plugin API code on the open document and rejects the use_figma unsuppor
   expect(image.ok).toBe(false)
   if (image.ok) return
   expect(image.error.message).toMatch(/createImageAsync/)
+})
+
+it('#5978 fences active gestures and pending input, and keeps use_figma clientStorage ephemeral', async () => {
+  const current = editor()
+  const params = (code: string, description = 'Fence') => ({ fileKey, description, code })
+  current.begin('Active drag')
+  expect(await runUseFigmaCode(current, { expectedRevision: current.state.version, params: params('figma.createRectangle()') }))
+    .toMatchObject({ ok: false, error: { code: 'interaction_active' } })
+  current.cancel()
+  const stop = registerPendingEdit(current, { dirty: () => true, commit: () => true })
+  expect(await runUseFigmaCode(current, { expectedRevision: current.state.version, params: params('figma.createRectangle()') }))
+    .toMatchObject({ ok: false, error: { code: 'pending_edits' } })
+  stop()
+  current.set({ busy: true })
+  expect(await runUseFigmaCode(current, { expectedRevision: current.state.version, params: params('figma.createRectangle()') }))
+    .toMatchObject({ ok: false, error: { code: 'busy' } })
+  current.set({ busy: false })
+
+  const writes = vi.fn()
+  installTestGlobals({ localStorage: { setItem: writes, getItem: () => null, removeItem: () => {} } })
+  try {
+    const stored = await runUseFigmaCode(current, { expectedRevision: current.state.version, params: params(`
+      ;(async () => {
+        await figma.clientStorage.setAsync('token', 'secret')
+        const value = await figma.clientStorage.getAsync('token')
+        if (value !== 'secret') throw new Error('missing in-run value')
+        figma.closePlugin('stored')
+      })()
+    `, 'Client storage') })
+    expect(stored).toMatchObject({ ok: true })
+    expect(writes).not.toHaveBeenCalled()
+    const fresh = await runUseFigmaCode(current, { expectedRevision: current.state.version, params: params(`
+      ;(async () => {
+        const value = await figma.clientStorage.getAsync('token')
+        if (value !== undefined) throw new Error('persisted value leaked')
+        figma.closePlugin('fresh')
+      })()
+    `, 'Client storage') })
+    expect(fresh).toMatchObject({ ok: true, result: { closeMessage: 'fresh' } })
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

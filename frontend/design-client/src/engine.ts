@@ -39,6 +39,7 @@ import { sketchLayerPreference } from './sketch-layer-preference'
 import { layerExpanded } from './layer-tree'
 import { removeVariantAxisBindingPaths } from './variant-binding-paths'
 import { bindVariantAxisVariable, unbindVariantAxisVariable } from './variant-bindings'
+import { permitsFigmaDevMutation, type FigmaDevMutationExemption } from './editor-mutation-policy'
 
 export { strokeHasInk } from './stroke-ink'
 import { applyTransformPlan } from './commands/apply-plan'
@@ -164,7 +165,7 @@ export type CommittedEditReceipt = Readonly<{
 }>
 type PointSelection = Pick<EditorState, 'editingVertex' | 'editingVertices'>
 type PointEditHistory = { layer: string; before: PointSelection; after: PointSelection; splitLayers?: string[] }
-type History = { doc: DesignDocument; page: string; selection: string[]; label: string
+type History = { doc: DesignDocument; page: string; selection: string[]; label: string; exemption?: FigmaDevMutationExemption
   undoSelection?: string[]; pointEdit?: PointEditHistory; afterPage?: string; afterSelection?: string[]; created?: string[] }
 type HistoryEntry = Omit<History, 'doc'>
 type CanvasMoveIntent = {
@@ -179,11 +180,6 @@ export class Editor {
   private mutationRestriction?:string
   private pasteRootContainer?:string
   private mutationReasons=new Map<string,string>()
-  private static readonly FIGMA_DEV_ALLOWED_LABELS = new Set([
-    '标记待开发', '清除交付状态',
-    '添加标注', '回复标注', '解决标注', '重新打开标注', '删除标注', '更新标注分类', '更新锚定属性',
-    '添加本地评论', '编辑本地评论', '回复本地评论', '删除评论回复', '解决评论', '重新打开评论', '删除本地评论', '移动评论图钉',
-  ])
   /** A navigation-only view may share camera/chrome without pretending that
    * its small UI document owns every cold source node. Reasons stack: a
    * file lock is not cleared by leaving Dev Mode. */
@@ -201,10 +197,10 @@ export class Editor {
   setPasteRootContainer(id?:string){this.pasteRootContainer=id}
   /** Any stacked host/session read-only restriction blocks creative tools. */
   get readOnly() { return !!this.mutationRestriction }
-  private restricted(label?:string){
+  private restricted(label?:string,exemption?:FigmaDevMutationExemption){
     if(!this.mutationRestriction)return false
     const keys=[...this.mutationReasons.keys()]
-    return !(keys.length===1&&keys[0]==='figma-dev'&&!!label&&Editor.FIGMA_DEV_ALLOWED_LABELS.has(label))
+    return !(keys.length===1&&keys[0]==='figma-dev'&&permitsFigmaDevMutation(exemption,label??''))
   }
   private publishedScene?: CanvasSceneBorrow
   /** Borrow Canvas's two existing slots; no extra geometry/history cache. */
@@ -1184,12 +1180,12 @@ export class Editor {
     if (this.state.doc.id !== id) cached.core.free()
   }
   reclaimInactiveTabHistories() { for (const cached of this.tabHistories.values()) if (cached.core !== this.historyCore) cached.core.free(); this.tabHistories.clear() }
-  private history(label: string): History {
+  private history(label: string, exemption?: FigmaDevMutationExemption): History {
     return {
       doc: this.state.doc,
       page: this.state.page,
       selection: [...this.state.selection],
-      label,
+      label, ...(exemption ? { exemption } : {}),
     }
   }
   private push(h: History, after: DesignDocument, source: EditorEditEvent['source'] = 'user', amendLast: boolean | CommittedEditReceipt = false): EditResult | undefined {
@@ -1215,6 +1211,7 @@ export class Editor {
     if (!amend || result.undoDepth > this.undoStack.length) this.undoStack.push({
       page: previous ? previous.page : h.page, selection: previous ? [...previous.selection] : h.undoSelection ?? h.selection,
       label: previous ? previous.label : h.label, pointEdit: previous ? previous.pointEdit : h.pointEdit,
+      exemption: previous ? previous.exemption : h.exemption,
       afterPage: this.state.page, afterSelection: [...this.state.selection],
       created: previous ? previous.created : h.created })
     this.undoStack = result.undoDepth ? this.undoStack.slice(-result.undoDepth) : []
@@ -1247,14 +1244,15 @@ export class Editor {
     // keeps the existing pre-change selection for every other command.
     historySelection?: readonly string[],
     pointEdit?: PointEditHistory,
+    exemption?: FigmaDevMutationExemption,
   ) {
-    if(this.restricted(label)){this.lastChangeOutcome='rejected';this.notify(this.mutationRestriction||'');return {status:'rejected' as const,revision:this.state.version,message:this.mutationRestriction||''}}
+    if(this.restricted(label,exemption)){this.lastChangeOutcome='rejected';this.notify(this.mutationRestriction||'');return {status:'rejected' as const,revision:this.state.version,message:this.mutationRestriction||''}}
     if (!this.transientPreviewWrite) this.clearTransientPreview()
     if (!this.propertyPreviewWrite && !this.settleOwnedPropertyPreview('edit')) {
       this.lastChangeOutcome = 'rejected'
       return { status: 'rejected' as const, revision: this.state.version, message: '请先完成颜色输入' }
     }
-    const before = this.history(label)
+    const before = this.history(label, exemption)
     if (historySelection !== undefined) before.selection = [...historySelection]
     if (pointEdit) before.pointEdit = pointEdit
     // Rebuild each color draft from the immutable lease base. Reverting an edit
@@ -2124,7 +2122,7 @@ export class Editor {
   }
   undo(source: EditorEditEvent['source'] = 'user') {
     this.clearTransientPreview()
-    if(this.restricted(this.undoStack.at(-1)?.label)){this.notify(this.mutationRestriction||'');return}
+    if(this.restricted(this.undoStack.at(-1)?.label,this.undoStack.at(-1)?.exemption)){this.notify(this.mutationRestriction||'');return}
     this.repeatedDuplicate = null
     // First Undo only cancels the owned draft or active drag transaction, not the preceding authored edit.
     if (this.propertyPreview) { this.cancelProperty(this.propertyPreview.lease); return }
@@ -2229,7 +2227,7 @@ export class Editor {
   }
   redo(source: EditorEditEvent['source'] = 'user') {
     this.clearTransientPreview()
-    if(this.restricted(this.redoStack.at(-1)?.label)){this.notify(this.mutationRestriction||'');return}
+    if(this.restricted(this.redoStack.at(-1)?.label,this.redoStack.at(-1)?.exemption)){this.notify(this.mutationRestriction||'');return}
     this.repeatedDuplicate = null
     if (!this.settleOwnedPropertyPreview('edit')) return
     const action = beginEditorAction(this, CanvasAction.redo, ActionSource.unknown, 229)

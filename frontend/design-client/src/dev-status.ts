@@ -1,6 +1,7 @@
 import type { Editor } from './engine'
 import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
+import { changeDevStatus } from './editor-mutation-policy'
 
 export type DevStatus = 'ready' | 'completed'
 
@@ -64,7 +65,7 @@ export function pageOfNode(document: DesignDocument, id: string, parents: Parent
 /** One undo step. Schema 37 is admitted by the editor when a status is set. */
 export function setDevStatus(editor: Editor, ids: readonly string[], status: DevStatus | null) {
   const unique = [...new Set(ids)]
-  return editor.change(status ? '标记待开发' : '清除交付状态', document => {
+  return changeDevStatus(editor, status ? '标记待开发' : '清除交付状态', document => {
     if (!unique.length) throw new Error('交付状态需要画板或分区')
     const parents = allParents(document)
     for (const id of unique) {

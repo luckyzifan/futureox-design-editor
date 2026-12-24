@@ -3,6 +3,7 @@ import { JSDOM } from 'jsdom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '../engine'
 import { blank, node } from '../model'
+import { registerPendingEdit } from '../pending-edits'
 import { attachDesktopAutomation, type DesktopAutomationRequest, type DesktopAutomationTransport, type BridgeDependencies } from './bridge'
 import type { AutomationResponse } from './types'
 import type { captureDesignPreview } from './export'
@@ -163,6 +164,23 @@ describe('live renderer automation bridge', () => {
     expect(missing).toMatchObject({ ok: false, error: { code: 'REVISION_REQUIRED' } })
     expect(Object.values(f.editor.state.doc.nodes).some(node => node.name === 'MCP card')).toBe(false)
   })
+  it('#5978 plugin.run preserves active gestures and pending input like shared automation writes', async () => {
+    const f = fixture(), fileKey = 'a'.repeat(32)
+    const code = "const rect = figma.createRectangle(); rect.name = 'Fenced plugin'; figma.closePlugin('done')"
+    f.editor.begin('Active drag')
+    const gesture = await f.call('plugin.run', { code, description: 'Fence', fileKey }, 'write')
+    expect(gesture).toMatchObject({ ok: false, error: { code: 'INTERACTION_ACTIVE' } })
+    f.editor.cancel()
+    const stop = registerPendingEdit(f.editor, { dirty: () => true, commit: () => true })
+    const pending = await f.call('plugin.run', { code, description: 'Fence', fileKey }, 'write')
+    expect(pending).toMatchObject({ ok: false, error: { code: 'PENDING_EDITS' } })
+    stop()
+    f.editor.set({ busy: true })
+    const busy = await f.call('plugin.run', { code, description: 'Fence', fileKey }, 'write')
+    expect(busy).toMatchObject({ ok: false, error: { code: 'BUSY' } })
+    f.editor.set({ busy: false })
+    expect(Object.values(f.editor.state.doc.nodes).some(node => node.name === 'Fenced plugin')).toBe(false)
+  })
 })
 
 describe('preview lifecycle and truthful capabilities', () => {
@@ -243,6 +261,20 @@ describe('native host-operation adapter', () => {
     const pending = f.send({ ...f.envelope(), kind: 'host', hostOperation: { method: 'workspace.open', params: {} } })
     f.editor.load(blank('Other document')); gate.resolve({ opened: true })
     expect(await pending).toMatchObject({ transportError: { code: 'STALE_SESSION' } })
+  })
+  it('#5978 keeps a trusted workspace navigation reply alive across its expected session switch', async () => {
+    const gate = deferred<unknown>()
+    const execute = vi.fn((_payload, value: AbortSignal) => { void value; return gate.promise })
+    const f = fixture(undefined, { execute }), target = blank('Navigation target')
+    const base = f.envelope()
+    const pending = f.send({ ...base, kind: 'host', request: { method: 'workspace.open', params: {}, documentId: base.documentId, session: base.session, expectedRevision: f.editor.state.version }, hostOperation: { method: 'workspace.open', params: { id: target.id } } })
+    await Promise.resolve()
+    f.editor.load(target)
+    const session = f.editor.sessionGeneration, revision = f.editor.state.version
+    gate.resolve({ id: target.id, name: target.name, revision: 2, updatedAt: 1, deleted: false,
+      sessionContext: { documentId: target.id, session, revision, storageRevision: 2 } })
+    expect(await pending).toMatchObject({ id: target.id, revision: 2, sessionContext: { documentId: target.id, session, revision } })
+    expect(f.register).toHaveBeenCalledTimes(2)
   })
 })
 

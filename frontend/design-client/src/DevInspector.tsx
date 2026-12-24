@@ -7,6 +7,7 @@ import { selectionParentBounds } from './canvas-view'
 import { desktopBridge } from './desktop'
 import { devStatusApplies, devStatusLocked, setDevStatus } from './dev-status'
 import type { Editor } from './engine'
+import { changeAnnotation } from './editor-mutation-policy'
 import { saveSingleExport } from './export-delivery'
 import { ensureExportExtension } from './export-names'
 import { allParents, type ParentMap } from './geometry'
@@ -328,7 +329,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
     if (!trimmed || trimmed.length > 10000) return
     const category = categories.find(c => c.id === categoryId)
     const properties = pinnedProps.slice(0, 64)
-    const result = editor.change('添加标注', doc => {
+    const result = changeAnnotation(editor, '添加标注', doc => {
       if (doc.schemaVersion < 10) doc.schemaVersion = 10
       ;(doc.reviews ??= []).push({
         id: uid(),
@@ -351,7 +352,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
   const submitReply = (reviewId: string) => {
     const trimmed = replyText.trim()
     if (!trimmed || trimmed.length > 10000) return
-    const result = editor.change('回复标注', doc => {
+    const result = changeAnnotation(editor, '回复标注', doc => {
       doc.reviews?.find(r => r.id === reviewId)?.messages.push({
         id: uid(), author: defaultReviewAuthor(en ? 'en' : 'zh-CN'), text: trimmed, createdAt: Date.now(),
       })
@@ -407,13 +408,13 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
               <button type="button" onClick={() => setReplyTarget(replyTarget === ann.id ? null : ann.id)}>
                 {en ? 'Reply' : '回复'}
               </button>
-              <button type="button" onClick={() => editor.change(ann.resolved ? '重新打开标注' : '解决标注', doc => {
+              <button type="button" onClick={() => changeAnnotation(editor, ann.resolved ? '重新打开标注' : '解决标注', doc => {
                 const target = doc.reviews?.find(r => r.id === ann.id)
                 if (target) target.resolved = !target.resolved
               })}>
                 {ann.resolved ? (en ? 'Reopen' : '重新打开') : (en ? 'Resolve' : '标为已解决')}
               </button>
-              <button type="button" onClick={() => editor.change('删除标注', doc => {
+              <button type="button" onClick={() => changeAnnotation(editor, '删除标注', doc => {
                 doc.reviews = (doc.reviews ?? []).filter(r => r.id !== ann.id)
               })}>
                 {en ? 'Delete' : '删除标注'}

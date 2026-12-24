@@ -220,6 +220,22 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     await click('查看持久化记录');expect(automation.auditHistory).toHaveBeenCalledWith({limit:50,documentId:editor.state.doc.id})
   })
 
+  it('#5978 cancel releases a pending async task without showing an abort error or stale result',async()=>{
+    let release!: (value:typeof config)=>void
+    const config={auditEnabled:false,retentionDays:30,maxAuditEntries:1000,preferredScope:'read' as const,updatedAt:0}
+    const pending=new Promise<typeof config>(resolve=>{release=resolve})
+    const automation={status:async()=>({enabled:false,connectedClients:0,pendingRequests:0,journal:[]}),onStatus:()=>()=>{},config:vi.fn(()=>pending),configure:vi.fn(async()=>config),auditHistory:vi.fn(async()=>({entries:[],hasMore:false}))}
+    await act(async()=>root.render(<AutomationDialog editor={editor} desktop={{automation} as unknown as DesktopBridge} onClose={()=>{}}/>))
+    await click('读取记录设置')
+    expect(button('取消当前操作')).toBeTruthy()
+    await click('取消当前操作')
+    expect(element.querySelector('[role=alert]')).toBeNull()
+    expect([...element.querySelectorAll('button')].some(b=>b.textContent==='取消当前操作')).toBe(false)
+    await act(async()=>{release(config);await Promise.resolve()})
+    expect(element.querySelector<HTMLInputElement>('input[type=number]')).toBeNull()
+    expect(element.querySelector('[role=alert]')).toBeNull()
+  })
+
   it('preview stylesheet cannot terminate its style tag',()=>{const r=exportDesignCode(editor.state.doc);r.css+='\n/* </style><script>bad()</script> */';const html=sandboxedCodePreview(r);expect(html).not.toContain('<script>');expect(html.match(/<\/style>/g)).toHaveLength(1)})
 
   it('downloads an actual Sketch archive and reimports through the file control with fidelity notices',async()=>{

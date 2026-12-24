@@ -9,6 +9,7 @@ import { createEditorDesignAutomation } from './index'
 import { captureDesignPreview, PREVIEW_FORMATS, PREVIEW_LIMITS } from './export'
 import { captureRaster, rasterMethods, rasterParams, RASTER_LIMITS } from './raster'
 import { createBoundedFailureReporter } from '../bounded-error'
+import { hasPendingEdits } from '../pending-edits'
 import { recordLocalError } from '../local-diagnostics'
 import { utf8ByteLength } from '../shared/encoding'
 
@@ -109,6 +110,7 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
   const pruneArtifacts = () => { for (const [id, a] of artifacts) if (a.expires <= Date.now()) artifacts.delete(id) }
   const capabilities = (scope: 'read' | 'write') => ({ ...api.capabilities(), vectorArtifact: { limits: SVG_ARTIFACT_LIMITS, storage: RASTER_LIMITS, transport: 'session-local handles; vector.read chunks; vector.release', embeddedFonts: 'whole local TTF/OTF plus bundled default; explicit redistribution permission' }, raster: { renderer: 'product-cpu-export', backend: 'cpu', limits: RASTER_LIMITS, pngTransparency: 'preserved', jpegQuality: 100, webpCompression: 'lossless', transport: 'session-local handles; raster.read chunks; raster.release' }, methods: methods.filter(method => scope === 'write' || !method.mutates), preview: { renderer: 'product-cpu-export', backend: 'cpu', formats: PREVIEW_FORMATS, screenshot: false, gpuDisplayPixelEquivalence: false, runtime: typeof Worker === 'function' ? 'worker-available-unprobed' : 'worker-unavailable', limits: PREVIEW_LIMITS, transport: 'Inline MCP image content for small PNG, JPEG, or WebP; exact bytes for every format in session-local resources' } })
   const active = new Map<string, AbortController>()
+  const navigating = new Set<AbortController>()
   let disposed = false
   let identity = ''
   const currentIdentity = () => `${editor.sessionGeneration}:${editor.state.doc.id}`
@@ -124,7 +126,7 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
     if (disposed || identity === currentIdentity()) return
     identity = currentIdentity()
     artifacts.clear()
-    for (const controller of active.values()) controller.abort(bridgeError('STALE_SESSION', 'The selected design session changed'))
+    for (const controller of active.values()) if (!navigating.has(controller)) controller.abort(bridgeError('STALE_SESSION', 'The selected design session changed'))
     // No paths, tokens, socket addresses, or generic IPC enter this renderer.
     void transport.register({ documentId: editor.state.doc.id, session: editor.sessionGeneration, name: editor.state.doc.name.slice(0, 256), methods })
       .catch(reportRegistrationFailure)
@@ -144,6 +146,9 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
     if (disposed || active.has(payload.requestId)) return
     const controller = new AbortController()
     active.set(payload.requestId, controller)
+    const hostOperation = payload.kind === 'host' ? payload.hostOperation?.method : undefined
+    const navigation = hostOperation === 'workspace.open' || hostOperation === 'workspace.restore'
+    if (navigation) navigating.add(controller)
     const documentId = editor.state.doc.id, session = editor.sessionGeneration, revision = editor.state.version
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined
     const pageId = editor.state.page
@@ -171,7 +176,15 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
       if (payload.kind === 'host') {
         if (!dependencies.host || !payload.hostOperation) throw bridgeError('HOST_UNAVAILABLE', 'The editor host operation adapter is unavailable')
         const result = await runAsync(() => dependencies.host!.execute(payload, controller.signal))
-        check()
+        if (navigation) {
+          const context = result && typeof result === 'object' && !Array.isArray(result) ? (result as { sessionContext?: unknown }).sessionContext : undefined
+          const validContext = context && typeof context === 'object' && !Array.isArray(context) &&
+            (context as Record<string, unknown>).documentId === editor.state.doc.id &&
+            (context as Record<string, unknown>).session === editor.sessionGeneration &&
+            (context as Record<string, unknown>).revision === editor.state.version &&
+            editor.sessionGeneration !== session
+          if (!validContext) throw bridgeError('STALE_SESSION', 'The navigation result does not match the active editor session')
+        } else check()
         // Only the private preparation response contains whole native bytes.
         // The external import-copy response remains bounded metadata.
         await respond(payload.requestId, result, payload.hostOperation.method === 'workspace.importCopy')
@@ -189,6 +202,9 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
         if (request.documentId !== documentId || request.session !== session) throw bridgeError('STALE_SESSION', 'Requests must target the selected document and session')
         if (!Number.isSafeInteger(request.expectedRevision) || (request.expectedRevision as number) < 0) throw bridgeError('REVISION_REQUIRED', 'Writes require the observed expectedRevision')
         if (request.expectedRevision !== revision) throw bridgeError('STALE_REVISION', 'The document changed. Read it again before use_figma.')
+        if (editor.interactionActive) throw bridgeError('INTERACTION_ACTIVE', 'Finish or cancel the current editor gesture before automation edits')
+        if (hasPendingEdits(editor)) throw bridgeError('PENDING_EDITS', 'Finish the current text or property input before automation edits; the input has been preserved')
+        if (editor.state.busy) throw bridgeError('BUSY', 'The editor has an operation in progress')
         const params = pluginRunArguments(request.params)
         if (!params) throw bridgeError('INVALID_PARAMS', 'plugin.run requires fileKey, description, and Plugin API code')
         // The QuickJS plugin host (plugins/rich-host) loads on the first
@@ -346,7 +362,7 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
         return
       }
       await respond(payload.requestId, { ...envelope, ok: false, error: { code: failure?.code ?? (controller.signal.aborted ? 'CANCELLED' : 'BRIDGE_ERROR'), message: failure?.message ?? 'Automation request failed', ...(failure?.details === undefined ? {} : { details: failure.details }) } })
-    } finally { clearTimeout(deadlineTimer); active.delete(payload.requestId) }
+    } finally { clearTimeout(deadlineTimer); navigating.delete(controller); active.delete(payload.requestId) }
   }
   const unsubscribeRequest = transport.onRequest(payload => { void receive(payload) })
   const unsubscribeCancel = transport.onCancel(({ requestId }) => active.get(requestId)?.abort(bridgeError('CANCELLED', 'The automation request was cancelled')))
