@@ -19,7 +19,12 @@ export function rectangularGradientBorder(n: DesignNode, s: Stroke) {
 }
 
 export function profileTopology(n: DesignNode) {
-  if (!n.network) return { branched: false, closed: n.kind !== 'line' }
+  if (!n.network) {
+    // Match the kernel's explicit stroke contour, not the implicitly closed fill.
+    if (n.kind === 'vector' && n.vectorGeometry && !n.pathOffset && !n.booleanOperation)
+      return { branched: false, closed: (n.vectorGeometry.stroke ?? n.vectorGeometry.fill).includes('close') }
+    return { branched: false, closed: n.kind !== 'line' }
+  }
   const degree = new Map<string, number>()
   const adjacency = new Map<string, string[]>()
   for (const e of n.network.edges)
