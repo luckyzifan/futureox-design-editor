@@ -413,16 +413,62 @@ test('revealInView keeps visible selections perfectly still and pans minimally o
   expect(bottom.y).toBe(800 - 48 - (900 + 80))
   // Zoom is never changed, including fractional cameras.
   const zoomed = { x: 12.5, y: -7.25, zoom: 0.75 }
-  const target = { x: -410, y: 358, width: 1922, height: 1080 }
+  const target = { x: -410, y: 358, width: 900, height: 700 }
   const panned = revealInView(zoomed, target, size)!
   expect(panned.zoom).toBe(zoomed.zoom)
   // The revealed bounds are inside the resulting viewport on both axes.
   expect(revealInView(panned, target, size)).toBe(null)
-  // A selection larger than the viewport centres instead of hugging an edge.
-  const huge = { x: -5000, y: -5000, width: 20000, height: 20000 }
+  // A wholly off-screen selection larger than the viewport centres so its
+  // mass becomes visible instead of hugging an edge.
+  const huge = { x: 2000, y: 3000, width: 20000, height: 20000 }
   const centred = revealInView(view, huge, size)!
   expect(centred.x).toBe(size.width / 2 - (huge.x + huge.width / 2))
   expect(centred.y).toBe(size.height / 2 - (huge.y + huge.height / 2))
+})
+
+test('revealInView keeps a partly visible oversized selection anchored instead of re-centring (#5807)', () => {
+  // Issue #5807 on real document 117: 矢量 2 selected at 1766.7% with the blue
+  // L at the lower-left of a 934×640 canvas; Ctrl-clicking the distant 矢量 3
+  // in the layer list produced a 238×10 selection union. The old union
+  // re-centre moved the camera to the empty middle of the union, evicting
+  // every selected layer (both endpoints landed off-screen) while the zoom
+  // readout stayed at 1766.7%.
+  const size = { width: 934, height: 640 }
+  const zoom = 17.667
+  const view = { zoom, x: -(1120 * zoom) + 120, y: -(260 * zoom) + 460 }
+  const bounds = { x: 1120, y: 260, width: 238, height: 10 }
+  const next = revealInView(view, bounds, size)!
+  // The oversized horizontal axis must stay anchored on the visible part.
+  expect(next.x).toBeCloseTo(view.x, 6)
+  expect(next.zoom).toBe(view.zoom)
+  // The previously visible 矢量 2 stays on screen after the reveal.
+  const onScreen = (camera: { x: number; y: number; zoom: number }, x: number, y: number) =>
+    x * camera.zoom + camera.x >= 0 && x * camera.zoom + camera.x <= size.width &&
+    y * camera.zoom + camera.y >= 0 && y * camera.zoom + camera.y <= size.height
+  expect(onScreen(next, 1120, 260)).toBe(true)
+  expect(onScreen(next, 1130, 270)).toBe(true)
+  // The old centre result is what evicted both selected endpoints.
+  const oldCentred = {
+    zoom,
+    x: size.width / 2 - (bounds.x + bounds.width / 2) * zoom,
+    y: size.height / 2 - (bounds.y + bounds.height / 2) * zoom,
+  }
+  const offScreen = (camera: { x: number; y: number; zoom: number }, x: number) =>
+    x * camera.zoom + camera.x < 0 || x * camera.zoom + camera.x > size.width
+  expect(offScreen(oldCentred, 1120)).toBe(true)
+  expect(offScreen(oldCentred, 1358)).toBe(true)
+  // Same rule vertically: a taller-than-viewport selection that is partly
+  // visible keeps its vertical camera axis while the fitting axis pans.
+  const tall = { x: -100, y: -300, width: 200, height: 1200 }
+  const pannedTall = revealInView({ x: 0, y: 0, zoom: 1 }, tall, size)!
+  expect(pannedTall.y).toBe(0)
+  expect(pannedTall.x).not.toBe(0)
+  // An oversized selection that misses the viewport entirely still centres.
+  const distant = { x: 1120, y: 260, width: 4700, height: 10 }
+  const far = { x: 0, y: 0, zoom: 1 }
+  const centred = revealInView(far, distant, size)!
+  expect(centred.zoom).toBe(1)
+  expect(centred.x).toBe(size.width / 2 - (distant.x + distant.width / 2))
 })
 
 test('keyboard zoom stops step through the Figma ladder and stay inside the camera clamp', () => {
