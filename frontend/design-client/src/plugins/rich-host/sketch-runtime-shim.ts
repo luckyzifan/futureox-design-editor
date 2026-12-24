@@ -2296,6 +2296,8 @@ ${SKETCH_FIND_SOURCE}
   }
 
   const dom = {
+    // Some released Sketch scripts access the same compatibility version via sketch/dom.
+    version: { sketch: '101.0', api: '1.0.0' },
     Document: Document,
     Layer: Layer,
     Page: Page,
@@ -2362,7 +2364,7 @@ ${SKETCH_FIND_SOURCE}
     export: exportLayers,
     getLibraries: function (document) { return Library.getLibraries(document) },
     getStringFromUser: UI.getStringFromUser,
-    version: { sketch: '101.0', api: '1.0.0' },
+    version: dom.version,
   })
   // Legacy Sketch API 1.x property (context.api().selectedDocument), used by
   // released plugins such as Groupie (#4249). Defined as a getter so every read
