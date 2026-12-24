@@ -1,11 +1,19 @@
 import { expect, test } from 'vitest'
 import { adjacentGraphemeBoundary, adjacentWordBoundary, applyWholeTextStyle, clearWholeTextRunColor, graphemeBoundaries, inlineTextPreviewSchema, paragraphRangeAt, replaceText, replaceTextRange, setWholeTextFontSize, styleTextRange, wordRangeAt } from './text'
 import { node, validateDocument, blank, copyName, defaultTextStyle } from './model'
-test('inline text previews raise only italic schema and never lower authored versions', () => {
+test('inline text previews raise required extended and italic schema without lowering authored versions', () => {
   const n = node('text')
   n.textRuns = [{ start: 0, end: 5, weight: 400 }]
   expect(inlineTextPreviewSchema(38, n)).toBe(38)
   expect(inlineTextPreviewSchema(10, n)).toBe(10)
+  expect(inlineTextPreviewSchema(2, n)).toBe(2)
+  for (const decoration of [{ color: '#113355' }, { link: 'https://example.com' }, { underline: true }, { strikethrough: true }]) {
+    n.textRuns = [{ start: 0, end: 5, ...decoration }]
+    expect(inlineTextPreviewSchema(2, n)).toBe(4)
+    expect(inlineTextPreviewSchema(43, n)).toBe(43)
+  }
+  n.textRuns = []; n.textStyle = { ...defaultTextStyle(), align: 'justify' }
+  expect(inlineTextPreviewSchema(2, n)).toBe(4)
   n.textRuns = [{ start: 0, end: 5, italic: true }]
   expect(inlineTextPreviewSchema(38, n)).toBe(38)
   expect(inlineTextPreviewSchema(10, n)).toBe(27)

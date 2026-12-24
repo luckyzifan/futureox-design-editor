@@ -10,14 +10,15 @@ import {
 
 export { graphemeBoundaries }
 
-/** Inline text previews may raise the document schema for italic runs but must
- * never lower an authored document. The kernel validates the previewed
- * document, so a downgrade would reject lists, truncation and later fields. */
+/** Match the kernel's extended text authoring admission in a temporary draft.
+ * Never lower the authored document schema, including when editing newer fields. */
 export function inlineTextPreviewSchema(
   version: DesignDocument['schemaVersion'],
   node: DesignNode,
 ): DesignDocument['schemaVersion'] {
-  return (node.textRuns?.some(run => run.italic) ? Math.max(27, version) : version) as DesignDocument['schemaVersion']
+  const extended = node.textRuns?.some(run => run.color !== undefined || run.link !== undefined || run.underline || run.strikethrough) ||
+    node.textStyle?.paragraphSpacing || node.textStyle?.paragraphIndent || node.textStyle?.align === 'justify'
+  return Math.max(version, extended ? 4 : version, node.textRuns?.some(run => run.italic) ? 27 : version) as DesignDocument['schemaVersion']
 }
 
 /** The layer tree title follows an auto-named text layer's first non-empty line. */
