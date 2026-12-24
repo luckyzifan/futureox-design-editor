@@ -698,6 +698,41 @@ fn stroke_operand(node: &Node) -> Result<Option<Path>, String> {
     Ok((!outline.commands.is_empty()).then_some(outline))
 }
 
+// A disjoint set of uniform open Sketch borders has no shared painted area.
+// XOR is therefore exactly the same editable open-centerline union. Be
+// conservative: prove separation using expanded control hulls, not only
+// centerline bounds; unsupported strokes/transforms keep the existing solver.
+fn disjoint_sketch_open_strokes(doc: &Document, fonts: &Fonts, node: &Node, children: &[String]) -> bool {
+    if node.kind != "vector" || node.fills.iter().any(|p| p.visible && p.opacity > 0.) || node.strokes.len() != 1 {
+        return false;
+    }
+    let stroke = &node.strokes[0];
+    if !stroke_paints_area(stroke) || stroke.align != "center" || !stroke.dash.is_empty()
+        || !stroke.width_profile.is_empty() || stroke.side_weights.is_some()
+        || !stroke.start_marker.is_none() || !stroke.end_marker.is_none() { return false; }
+    let pad = stroke.width * stroke.miter_limit.max(2.0) + 2.0;
+    if !pad.is_finite() { return false; }
+    let mut boxes: Vec<[f64; 4]> = Vec::new();
+    for child in children.iter().filter_map(|id| doc.nodes.get(id)).filter(|n| n.visible) {
+        if child.kind != "vector" || !child.children.is_empty() || child.boolean_operation.is_some()
+            || child.fills.iter().any(|p| p.visible && p.opacity > 0.) || child.strokes != node.strokes
+            || crate::interop::sketch_binding(doc, child, "sketchOpenPath") != Some("true") {
+            return false;
+        }
+        let [a, b, c, d, _, _] = child.transform.0;
+        if (a*a+b*b-1.).abs() > 1e-6 || (c*c+d*d-1.).abs() > 1e-6 || (a*c+b*d).abs() > 1e-6 { return false; }
+        let Ok(paths) = operand_local_paths(child, fonts) else { return false; };
+        let (_, path) = paths.into_pair();
+        if path.commands.is_empty() || path.commands.iter().any(|c| matches!(c, Command::Close)) { return false; }
+        let rect = path.control_bounds(child.transform);
+        let (Some(right), Some(bottom)) = (rect.checked_right(), rect.checked_bottom()) else { return false; };
+        let r = [rect.x as f64-pad, rect.y as f64-pad, right as f64+pad, bottom as f64+pad];
+        if boxes.iter().any(|b| !(r[2] < b[0] || b[2] < r[0] || r[3] < b[1] || b[3] < r[1])) { return false; }
+        boxes.push(r);
+    }
+    boxes.len() > 1
+}
+
 fn operand_zero_seams(network: &Network, transform: Transform) -> Vec<Point> {
     if !crate::stroke::has_zero_seam_edge(network) {
         return Vec::new();
@@ -1021,7 +1056,8 @@ fn resolve_with_cache(
             // centerlines of its operands with the parent's stroke. Open
             // centerlines stay separate unless Sketch explicitly assigns their
             // implicit closure to the fill.
-            let keep_open_strokes = (op == Operation::Union || op.compound_rule().is_some())
+            let disjoint_exclude = op == Operation::Exclude && disjoint_sketch_open_strokes(doc, fonts, node, &children);
+            let keep_open_strokes = (op == Operation::Union || disjoint_exclude || op.compound_rule().is_some())
                 && node.kind == "vector"
                 && !node.strokes.is_empty()
                 && !stroke_operands;
@@ -1105,7 +1141,7 @@ fn resolve_with_cache(
                             fill
                         } else {
                             let (mut fill, stroke) = local_paths()?;
-                            let sketch_open = op == Operation::Union && n.kind != "line"
+                            let sketch_open = (op == Operation::Union || disjoint_exclude) && n.kind != "line"
                                 && crate::interop::sketch_binding(doc, n, "sketchOpenPath") == Some("true");
                             // Network::paths already closes a chain whose last authored
                             // anchor equals its first. Re-appending that same chain to
@@ -1129,7 +1165,12 @@ fn resolve_with_cache(
                                     fill = Path::default();
                                 }
                             }
-                            if sketch_open && fill.commands.is_empty() {
+                            if sketch_open && !needs_implicit_open_fill && !boundary_in_fill
+                                && !n.fills.iter().any(|p| p.visible && p.opacity > 0.)
+                                && !stroke.commands.iter().any(|c| matches!(c, Command::Close))
+                            {
+                                fill = Path::default();
+                            } else if sketch_open && fill.commands.is_empty() {
                                 append_open_fill_contours(&mut fill, &stroke);
                             }
                             fill
