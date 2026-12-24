@@ -322,6 +322,10 @@ export function AppSelect<T extends string>({
           onKeyDown={event => {
             ;(triggerProps?.onKeyDown as ((event: ReactKeyboardEvent<HTMLButtonElement>) => void) | undefined)?.(event)
             if (!event.defaultPrevented) onTriggerKeyDown(event)
+            // A host Escape handler may restore canvas focus itself. Close
+            // the portal without stealing that focus on the next open.
+            else if (open && event.key === 'Escape' && !event.nativeEvent.isComposing &&
+                event.currentTarget.ownerDocument.activeElement !== event.currentTarget) close(false)
           }}
         >
           <span className="app-select-label">{selected?.triggerLabel ?? selected?.label ?? placeholder ?? ''}</span>

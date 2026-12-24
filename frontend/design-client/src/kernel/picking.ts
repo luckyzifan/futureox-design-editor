@@ -2022,6 +2022,14 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
   if (!Object.keys(patches).length) { layoutWire.set(document, json); return document }
   const nodes = { ...document.nodes }
   for (const [id, patch] of Object.entries(patches)) {
+    // Native layout elides both default nulls and absent grid overrides.
+    // Preserve the authored representation when a layout patch omits them.
+    const prior = nodes[id].sizing
+    if (prior && patch?.sizing) {
+      for (const key of ['alignSelf', 'justifySelf'] as const) {
+        if (prior[key] === null && !Object.hasOwn(patch.sizing, key)) patch.sizing[key] = null
+      }
+    }
     let next = { ...nodes[id], ...patch }
     for (const key of ['network', 'vectorGeometry', 'sizing', 'constraints'] as const)
       if (next[key] === null) delete next[key]

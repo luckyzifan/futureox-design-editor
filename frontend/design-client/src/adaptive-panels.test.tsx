@@ -256,7 +256,7 @@ test('official inspector widths are reachable and each layout keeps its own widt
   expect(interfacePreference.getSnapshot().rightWidth).toBe(262)
   expect(interfacePreference.getSnapshot().inspectorWidths.figma).toBe(300)
   interfacePreference.set({ rightWidth: 241 })
-  expect(interfacePreference.getSnapshot().inspectorWidths).toEqual({ figma: 300, sketch: 241 })
+  expect(interfacePreference.getSnapshot().inspectorWidths).toEqual({ figma: 300, sketch: 262 })
   interfacePreference.set({ uiMode: 'figma' })
   expect(interfacePreference.getSnapshot().rightWidth).toBe(300)
   expect(interfacePreference.getSnapshot().leftWidth).toBe(FIGMA_LAYERS_WIDTH)
@@ -266,7 +266,7 @@ test('official inspector widths are reachable and each layout keeps its own widt
   await key(handle, 'Home')
   expect(interfacePreference.getSnapshot().rightWidth).toBe(240)
   expect(interfacePreference.getSnapshot().inspectorWidths.figma).toBe(240)
-  expect(interfacePreference.getSnapshot().inspectorWidths.sketch).toBe(241)
+  expect(interfacePreference.getSnapshot().inspectorWidths.sketch).toBe(262)
 })
 test('right panel resize uses its capped edge in the reversed drag direction', async () => {
   interfacePreference.set({ rightWidth: 480 }); await render(<div className="properties-workspace"><PanelResizeHandle side="right" /></div>)

@@ -230,3 +230,41 @@ pub(super) fn prototype_variables_payload(doc: &Document) -> Result<Option<Value
         "variables": Value::Object(variables),
     })))
 }
+
+/// Single native Sketch flow destination for an instance's
+/// `prototypeInteractions` override. Empty interactions are the explicit
+/// "None" target; richer multi-event overrides have no one-flow archive form.
+pub(super) fn sketch_flow_destination_override(value: &Value) -> Option<String> {
+    let events = value.as_array()?;
+    if events.is_empty() {
+        return Some(String::new());
+    }
+    for event in events {
+        if event.get("condition").is_some() {
+            continue;
+        }
+        if !matches!(
+            event.get("trigger").and_then(Value::as_str),
+            Some("click" | "hover" | "mouse-down" | "while-hovering" | "while-pressing")
+        ) {
+            continue;
+        }
+        let actions = event.get("actions")?.as_array()?;
+        if actions.len() != 1 {
+            continue;
+        }
+        let action = &actions[0];
+        match action.get("kind").and_then(Value::as_str) {
+            Some("back") => return Some("back".into()),
+            Some("navigate") | Some("overlay") => {
+                let target = action.get("target").and_then(Value::as_str)?;
+                if action.get("value").and_then(Value::as_str) == Some("sketch-auto-link-right") {
+                    return Some("automatic".into());
+                }
+                return Some(super::sketch_id(target));
+            }
+            _ => {}
+        }
+    }
+    None
+}

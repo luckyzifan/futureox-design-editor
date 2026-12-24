@@ -192,7 +192,8 @@ test('Layers preferences control new style defaults, image fit, Shift proportion
   const plain = linkedTextStyle(editor.state.doc, editor.state.doc.nodes[text.id])!.style.value as Record<string, unknown>
   expect(plain.includeColor).toBe(false)
   expect(plain.includeAlignment).toBe(false)
-  expect(plain.color).toBeUndefined()
+  // A disabled style keeps its authored value for re-enabling (#6041).
+  expect(plain.color).toBe(text.fills[0].color)
   expect(plainTextStyle).toBeTruthy()
   editor.select([rect.id])
   expect(editSketchSharedStyle(editor, 'sketch-style-create')).toBe(true)
@@ -411,7 +412,8 @@ test('Sketch Layers settings expose and persist style, import, drawing and editi
   const persisted = JSON.parse(localStorage.getItem(SKETCH_LAYER_PREFERENCE_KEY)!) as Record<string, boolean>
   expect(persisted.importImageScaleToFit).toBe(true)
   expect(persisted.importPdfAsVector).toBe(false)
-  expect(persisted.newTextStyleIncludeColor).toBe(false)
+  expect(persisted.newTextStyleIncludeColor).toBe(true)
+  expect(persisted.newTextStyleIncludeAlignment).toBe(true)
   expect(persisted.closePathOnEndpoints).toBe(false)
 })
 

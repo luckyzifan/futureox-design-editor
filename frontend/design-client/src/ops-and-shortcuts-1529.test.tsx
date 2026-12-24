@@ -665,14 +665,14 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     await pressKey(canvasHost, '¬', { code: 'KeyL', metaKey: true, altKey: true })
     expect(editor.state.doc.nodes[stackId].layout).toBeUndefined()
 
-    // 4. ⇧⎋ (Shift+Escape) selects containing symbol master instead of clearing selection; ⇧⌘Y detaches instance.
+    // 4. ⇧⎋ (Shift+Escape) selects containing instance without leaving the page instead of clearing selection; ⌥⌘Y detaches instance.
     const nestedInInst = editor.state.doc.nodes[ids.a].children[1]
     await act(async () => { editor.select([nestedInInst]) })
     await pressKey(canvasHost, 'Escape', { code: 'Escape', shiftKey: true })
-    expect(editor.state.selection).toEqual([ids.button])
+    expect(editor.state.selection).toEqual([ids.a])
 
     await act(async () => { editor.select([ids.a]) })
-    await pressKey(canvasHost, 'Y', { code: 'KeyY', metaKey: true, shiftKey: true })
+    await pressKey(canvasHost, '¥', { code: 'KeyY', metaKey: true, altKey: true })
     expect(editor.state.doc.nodes[ids.a].instance).toBeUndefined()
     await act(async () => { editor.undo() })
     expect(editor.state.doc.nodes[ids.a].instance).toBeDefined()

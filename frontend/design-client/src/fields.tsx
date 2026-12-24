@@ -176,7 +176,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     setValidity('')
     changed()
   }
-  const finish = (revertInvalid = false) => {
+  const finish = (revertInvalid = false, keepResolverError = false) => {
     if (!dirty.current && !composing.current) return true
     if (composing.current) return false
     diagnostic.start()
@@ -198,7 +198,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     const stale = editor && (!ownsDraft() || value !== original.current)
     if (!draft.current.trim() || !finite || !Number.isFinite(v) || v < min || v > max || stale) {
       diagnostic.valid(false)
-      if (revertInvalid) {
+      if (revertInvalid && !(keepResolverError && !stale && reason)) {
         diagnostic.cancel()
         revertDraft()
         return true
@@ -584,7 +584,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
             document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
           }
         }
-        if (e.key === 'Enter' && finish(true)) {
+        if (e.key === 'Enter' && finish(true, true)) {
           const inDialog = !!e.currentTarget.closest('[role="dialog"],[popover],.layout-handle-input,.guide-properties')
           onSubmit?.()
           e.currentTarget.blur()

@@ -168,6 +168,9 @@ test('english labels use the native type names and sketch find stays on its own 
   expect(document.querySelector('.layer-find')).toBeNull()
   expect(document.querySelector('.sketch-layer-search [aria-label="Search layers"]')).not.toBeNull()
   const related = document.querySelector<HTMLButtonElement>('[aria-keyshortcuts="Control+F"]')!
+  // Sketch starts in focused mode (#6064). Begin the shortcut cycle unfiltered.
+  expect(related.getAttribute('aria-pressed')).toBe('true')
+  await act(async () => related.click())
   expect(related.getAttribute('aria-pressed')).toBe('false')
   const event = await key(window, 'f', { code: 'KeyF', ctrlKey: true })
   expect(event.defaultPrevented).toBe(true)

@@ -64,9 +64,9 @@ const button = (label: string) => [...document.querySelectorAll<HTMLButtonElemen
 test('#6064 section jump AppSelect is an invisible overlay and topbar/dark chrome CSS is tokenized', () => {
   const css = source('./sketch-workspace.css')
   expect(css).toContain('.sketch-section-jump .app-select')
-  expect(css).toContain('.sketch-section-jump .app-select > .app-select-trigger')
+  expect(css).toContain('.sketch-section-jump > .app-select > .app-select-trigger')
   expect(css).toContain('.sketch-section-jump .app-select-label')
-  expect(css).toMatch(/\.sketch-section-jump \.app-select[^}]*opacity:\s*0/)
+  expect(css).toMatch(/\.sketch-section-jump > \.app-select > \.app-select-trigger[^}]*opacity:\s*0/)
   expect(css).toContain('box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14)')
   expect(css).not.toContain('border: 1px solid #d7d7d7')
   expect(css).toContain('border: 1px solid var(--workspace-border)')

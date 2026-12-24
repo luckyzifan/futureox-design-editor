@@ -55,6 +55,7 @@ export function SketchAssetPicker({ title, searchLabel, emptyLabel, confirmLabel
                   <button
                     type="button"
                     role="option"
+                    data-value={id}
                     aria-selected={choice?.id === id}
                     className="sketch-asset-picker-option"
                     onClick={() => { setChosen(id); setError('') }}

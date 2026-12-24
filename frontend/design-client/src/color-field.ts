@@ -924,8 +924,10 @@ export function measureContrast(
     return { ratio: wcag.ratio, score, threshold, passes, grade, gradeToken: passes ? (level === 'AAA' ? 'aaa' : 'aa') : 'fail' }
   }
   const passes = wcag.ratio >= threshold
-  const grade = passes ? level : '不足'
-  return { ratio: wcag.ratio, score, threshold, passes, grade, gradeToken: passes ? (level === 'AAA' ? 'aaa' : 'aa') : 'fail' }
+  // The selected target determines pass/fail. Report the best WCAG level
+  // actually reached, including AAA when checking against the AA minimum.
+  const grade = wcag.ratio >= contrastThreshold(standard, 'AAA', category) ? 'AAA' : passes ? 'AA' : '不足'
+  return { ratio: wcag.ratio, score, threshold, passes, grade, gradeToken: grade === 'AAA' ? 'aaa' : passes ? 'aa' : 'fail' }
 }
 
 const contrastBoundaryCache = new Map<string, string>()

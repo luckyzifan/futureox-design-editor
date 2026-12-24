@@ -816,11 +816,7 @@ pub struct Stroke {
     #[serde(default = "center", skip_serializing_if = "is_center")]
     pub align: String,
     #[serde(default = "round", skip_serializing_if = "is_round")]
-    pub cap: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_cap: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_cap: Option<String>,
+    pub cap: String, #[serde(default, skip_serializing_if = "Option::is_none")] pub start_cap: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub end_cap: Option<String>,
     #[serde(default = "round", skip_serializing_if = "is_round")]
     pub join: String,
     /// SVG/FIG/Sketch miter limit. 4 is the historical renderer cap and is omitted.
@@ -2997,10 +2993,7 @@ impl Document {
         const REPEAT_THRESHOLD_BYTES: usize = 8 * 1024 * 1024;
         use foldhash::HashMapExt as _;
         let mut counts: foldhash::HashMap<std::sync::Arc<str>, usize> = foldhash::HashMap::new();
-        fn count_uri(
-            counts: &mut foldhash::HashMap<std::sync::Arc<str>, usize>,
-            uri: &std::sync::Arc<str>,
-        ) {
+        fn count_uri(counts: &mut foldhash::HashMap<std::sync::Arc<str>, usize>, uri: &std::sync::Arc<str>) {
             if uri.len() >= 4096 && uri.starts_with("data:image/") {
                 *counts.entry(uri.clone()).or_insert(0) += 1;
             }

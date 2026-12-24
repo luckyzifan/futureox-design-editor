@@ -1057,9 +1057,7 @@ fn strokes_from_paints(
                         paint,
                         width: entry_weight,
                         align: entry_align.into(),
-                        cap: entry_cap.0.into(),
-                        start_cap: None,
-                        end_cap: None,
+                        cap: entry_cap.0.into(), start_cap: None, end_cap: None,
                         join: entry_join.into(),
                         miter_limit: entry_miter,
                         dash: entry_dash.clone(),
@@ -1087,9 +1085,7 @@ fn strokes_from_paints(
                     paint,
                     width: weight,
                     align: align.into(),
-                    cap: cap.0.into(),
-                    start_cap: None,
-                    end_cap: None,
+                    cap: cap.0.into(), start_cap: None, end_cap: None,
                     join: join.into(),
                     miter_limit,
                     dash: dash.clone(),
@@ -2923,19 +2919,13 @@ pub(super) fn import(
                 unsupported.insert(format!("property assignment {key}"));
                 continue;
             };
-            if assignment
-                .pointer("/varValue/dataType")
-                .and_then(Value::as_str)
-                == Some("ALIAS")
-            {
+            if assignment.pointer("/varValue/dataType").and_then(Value::as_str) == Some("ALIAS") {
                 let expected_kind = match property.kind {
                     PropertyKind::Text => Some("string"),
                     PropertyKind::Boolean => Some("boolean"),
                     _ => None,
                 };
-                if let Some(variable) = assignment
-                    .pointer("/varValue/value")
-                    .and_then(|v| alias_target(v, &variables))
+                if let Some(variable) = assignment.pointer("/varValue/value").and_then(|v| alias_target(v, &variables))
                     && variables.kind_by_id.get(&variable).map(String::as_str) == expected_kind
                     && expected_kind.is_some()
                 {

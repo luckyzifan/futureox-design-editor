@@ -428,8 +428,7 @@ pub fn geometry_bounds_json(node: &str, matrix: &str) -> Result<String, JsValue>
     serde_json::to_string(&bounds::paths_bounds(&fill, &stroke, m))
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
-mod editor_geometry;
-mod vector_offset_edit;
+mod editor_geometry; mod vector_offset_edit;
 #[wasm_bindgen]
 pub fn vector_fill_region_json(
     network: &str,
@@ -1610,9 +1609,8 @@ pub fn color_project_bounded_sdr(
 ) -> Result<Vec<f32>, JsValue> {
     let settings: color::ColorSettings =
         serde_json::from_str(settings).map_err(|error| JsValue::from_str(&error.to_string()))?;
-    let target: color::ColorSpace =
-        serde_json::from_value(serde_json::Value::String(target.into()))
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+    let target: color::ColorSpace = serde_json::from_value(serde_json::Value::String(target.into()))
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
     Ok(settings
         .project_bounded_sdr_color(input, target)
         .map_err(|error| JsValue::from_str(&error))?

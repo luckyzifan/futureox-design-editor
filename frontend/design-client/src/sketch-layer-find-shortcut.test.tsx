@@ -175,6 +175,9 @@ test('Ctrl+F still filters related layers and text editing keeps Option+Command+
   await act(async () => { editor.select([editor.state.doc.nodes[frameId].children[0]]) })
   const before = kept()
   const related = document.querySelector<HTMLButtonElement>('[aria-keyshortcuts="Control+F"]')!
+  // Sketch starts in focused mode (#6064). Begin the shortcut cycle unfiltered.
+  expect(related.getAttribute('aria-pressed')).toBe('true')
+  await act(async () => related.click())
   expect(related.getAttribute('aria-pressed')).toBe('false')
   await act(async () => { press(canvas, { key: 'f', code: 'KeyF', ctrlKey: true }) })
   expect(related.getAttribute('aria-pressed')).toBe('true')

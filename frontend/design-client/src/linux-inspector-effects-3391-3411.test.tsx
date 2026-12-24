@@ -156,7 +156,7 @@ test('#3391 Sketch tint opacity field gets the full inspector row instead of a t
   expect(opacity).not.toBeNull()
   const scrub = opacity.closest('.number-field')!.querySelector('.number-scrub')!
   expect(scrub.textContent).toBe('不透明度')
-  expect(grid.querySelector('.labeled-select select[aria-label^="色调混合模式"]')).not.toBeNull()
+  expect(grid.querySelector('.labeled-select [role="combobox"][aria-label^="色调混合模式"]')).not.toBeNull()
   const sketch = sheet('./sketch-workspace.css')
   expect(declarations(sketch, '.editor-shell[data-ui-mode="sketch"] .inspector .sketch-tint-fields.field-grid'))
     .toMatchObject({ 'grid-template-columns': 'minmax(0, 1fr)' })
@@ -413,10 +413,10 @@ test('#3407 Figma color popover fill-kind row fits all eleven icons including �
   expect(sketchSwatch).not.toBeNull()
   click(sketchSwatch)
   const sketchButtons = [...document.querySelectorAll<HTMLButtonElement>('.property-color-popover .property-color-kinds button')]
-  expect(sketchButtons).toHaveLength(11)
-  expect(sketchButtons.at(-1)?.getAttribute('aria-label')).toBe('去掉填充')
-  // #4804: Sketch supports video fills like Figma; keep the entry reachable.
-  expect(sketchButtons.some(button => button.getAttribute('aria-label') === '视频')).toBe(true)
+  // Sketch exposes its seven native controls (#6064). Figma retains all eleven.
+  expect(sketchButtons.map(button => button.getAttribute('aria-label'))).toEqual([
+    '纯色', '线性渐变', '径向渐变', '角度渐变', '图片', '变量', '去掉填充',
+  ])
 })
 
 test('#3408 closing the fill color picker without edits does not announce a fill/opacity change', async () => {

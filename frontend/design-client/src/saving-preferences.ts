@@ -55,7 +55,7 @@ export function createSavingPreference(storage: () => PreferenceStorage | undefi
     let parsed: unknown
     try { parsed = raw ? JSON.parse(raw) : null } catch { parsed = null }
     const next = normalizeSavingPreferences(parsed)
-    if (next.autosaveIdleMs !== snapshot.autosaveIdleMs || next.recoveryLimit !== snapshot.recoveryLimit) snapshot = next
+    if (next.autoSave !== snapshot.autoSave || next.autosaveIdleMs !== snapshot.autosaveIdleMs || next.recoveryLimit !== snapshot.recoveryLimit) snapshot = next
   }
   const getSnapshot = () => { if (!initialized) read(); return snapshot }
   const external = (event: StorageEvent) => {
@@ -68,7 +68,7 @@ export function createSavingPreference(storage: () => PreferenceStorage | undefi
     getPersistenceSnapshot: () => { getSnapshot(); return persistence },
     set(patch: Partial<SavingPreferences>) {
       const next = normalizeSavingPreferences({ ...getSnapshot(), ...patch })
-      if (next.autosaveIdleMs !== snapshot.autosaveIdleMs || next.recoveryLimit !== snapshot.recoveryLimit) snapshot = next
+      if (next.autoSave !== snapshot.autoSave || next.autosaveIdleMs !== snapshot.autosaveIdleMs || next.recoveryLimit !== snapshot.recoveryLimit) snapshot = next
       let persisted = false
       try {
         const target = storage()

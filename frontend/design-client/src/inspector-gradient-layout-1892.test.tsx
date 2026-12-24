@@ -118,7 +118,12 @@ test.each(['figma', 'sketch'] as const)('%s admits gradients from imported solid
     for (const [label, kind] of [
       ['线性渐变', 'linear'], ['径向渐变', 'radial'], ['角度渐变', 'angular'], ['菱形渐变', 'diamond'],
     ]) {
-      await act(async () => document.querySelector<HTMLButtonElement>(`.property-color-popover button[aria-label="${label}"]`)!.click())
+      const kindButton = document.querySelector<HTMLButtonElement>(`.property-color-popover button[aria-label="${label}"]`)
+      if (uiMode === 'sketch' && kind === 'diamond') {
+        expect(kindButton).toBeNull()
+        continue
+      }
+      await act(async () => kindButton?.click())
       expect(container.querySelector('.paint-gradient-name')?.textContent).toBe(label)
       expect(document.querySelectorAll('.property-color-popover .gradient-stop-thumb')).toHaveLength(2)
       const fill = editor.authoredDocument.nodes[rect.id].fills[0]

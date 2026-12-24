@@ -646,6 +646,11 @@ pub(crate) fn outline_with_miter_limit(
     outline_geometry(cs, width, cap, join, limit, tolerance, &mut 0)
 }
 // Internal normalized units must not be tested against authored width limits.
+/// Independent caps require the complete outline for damage bounds.
+pub(crate) fn uniform_translation_caps(s: &crate::scene::Stroke) -> bool {
+    s.start_cap.is_none() && s.end_cap.is_none() && matches!(s.cap.as_str(), "butt" | "square")
+}
+
 pub(crate) fn resolved_start_cap(s: &crate::scene::Stroke) -> &str {
     s.start_cap.as_deref().unwrap_or(&s.cap)
 }

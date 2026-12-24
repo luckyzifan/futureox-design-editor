@@ -623,7 +623,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     )
     if (uiMode === 'sketch') {
       bindings.push({ command: 'edit-parent-component', combo: 'Mod+Shift+Enter' })
-      bindings.push({ command: 'copy-link', combo: 'Mod+Shift+C', physicalCode: 'KeyC' })
+      if (layout.desktop) bindings.push({ command: 'copy-link', combo: 'Mod+Shift+C', physicalCode: 'KeyC' })
       // On macOS Control+Alt+S is distinct from Subtract (Option+Command+S).
       // Windows/Linux already use Ctrl+Alt+S for Subtract, so Reset Overrides
       // takes a distinct chord there instead of masking the boolean command.

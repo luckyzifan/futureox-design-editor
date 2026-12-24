@@ -85,8 +85,11 @@ export function applyNodeSizing(
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) delete (next as unknown as Record<string, unknown>)[key]
   }
-  if (next.alignSelf == null) delete (next as unknown as Record<string, unknown>).alignSelf
-  if (next.justifySelf == null) delete (next as unknown as Record<string, unknown>).justifySelf
+  // Preserve explicit clears across separate grid edits. Ordinary sizing
+  // keeps native null defaults for lossless file round trips.
+  for (const key of ['alignSelf', 'justifySelf'] as const) {
+    if (node.sizing && !Object.hasOwn(node.sizing, key) && !Object.hasOwn(patch, key)) Reflect.deleteProperty(next, key)
+  }
   // Any non-relative axis must not keep an orphan ratio that later locks the
   // schema floor, alters Sketch export, or overrides authored sizing (#4620).
   if (next.width !== 'relative') delete next.widthRatio

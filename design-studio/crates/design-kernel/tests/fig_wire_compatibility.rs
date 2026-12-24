@@ -93,6 +93,9 @@ fn sketch_117_preserves_the_complete_legacy_kiwi_message() {
         expected,
         "legacy projection changed a field or blob"
     );
+    // The full native 117 import and export at 3737510a1 produces 8d0ac146
+    // with the v106 schema. Keep the complete field/blob comparison above
+    // and pin its byte representation independently of the RGBA oracle.
     // The projected payload gained the vertex style override table that
     // `handleMirroring` requires (#3721) and the per-segment paragraph
     // overrides #3750 now writes, so the v106 bytes are no longer the
@@ -100,7 +103,7 @@ fn sketch_117_preserves_the_complete_legacy_kiwi_message() {
     // is still projected losslessly, which the equality assertion above proves.
     assert_eq!(
         format!("{:x}", Sha256::digest(&rebuilt)),
-        "316aac298d25128f62d7b8413ea8e9e6fb1b9b2c2f83b5f6ff79d8f9cf435b8c"
+        "8d0ac1468217653402c2ed0221818bf997f03d1b928a3360a23c5235ece3b12a"
     );
     assert_eq!(
         removed,

@@ -48,7 +48,7 @@ vi.mock('./kernel/Surface', async () => {
 })
 let dom: any, root: Root, mount: HTMLElement, editor: Editor | undefined, errors: unknown[][]
 beforeEach(async () => {
-  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'localStorage'])
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLSelectElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'localStorage'])
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGlobal('devicePixelRatio', 1)
   vi.stubGlobal('CSS', { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, character => `\\${character}`) })
   dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
@@ -88,6 +88,25 @@ async function render() {
 }
 const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(value => value.textContent?.includes(text))!
 const canvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')!
+async function pickOption(scope: ParentNode, value: string, label?: string, previous?: string) {
+  const trigger = scope.querySelector<HTMLButtonElement>('[role="combobox"]' + (label ? '[aria-label="' + label + '"]' : ''))
+  if (!trigger && !label) {
+    const row = [...scope.querySelectorAll<HTMLButtonElement>('.sketch-asset-picker-list [role="option"]')]
+      .find(option => option.dataset.value === value)
+    if (!row) throw Error('Expected an asset option')
+    await act(async () => row.click())
+    expect(row.getAttribute('aria-selected')).toBe('true')
+    return
+  }
+  if (!trigger) throw Error('Expected a mounted combobox')
+  await act(async () => trigger.click())
+  const list = document.getElementById(trigger.getAttribute('aria-controls') ?? '')
+  if (!list) throw Error('Expected open selection list')
+  if (previous !== undefined) expect(list.querySelector('[aria-selected="true"]')?.getAttribute('data-value')).toBe(previous)
+  const choice = [...list.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.dataset.value === value)
+  if (!choice) throw Error('Expected an available option')
+  await act(async () => choice.click())
+}
 async function key(value: string, options: KeyboardEventInit = {}, type = 'keydown') { await act(async () => canvas().dispatchEvent(new KeyboardEvent(type, { key: value, code: value, bubbles: true, cancelable: true, ...options }))) }
 
 test('German Figma comma reaches Quick actions and returns to Settings in the generic layout', async () => {
@@ -358,9 +377,7 @@ test('Sketch Interaction arms the prototype tool and preserves an invisible hots
     const committed = editor!.authoredDocument
     expect(committed.nodes[hotspot.id].fills).toEqual([])
     expect(committed.prototype?.interactions[hotspot.id]).toEqual([{ trigger: 'click', actions: [] }])
-    const target = document.querySelector<HTMLSelectElement>('.sketch-interaction-panel [aria-label="链接到"]')!
-    expect(target.value).toBe('')
-    await act(async () => { target.value = frame.id; target.dispatchEvent(new Event('change', { bubbles: true })) })
+    await pickOption(document.querySelector('.sketch-interaction-panel')!, frame.id, '链接到', '')
     expect(editor!.authoredDocument.prototype?.interactions[hotspot.id][0].actions).toEqual([{ kind: 'navigate', target: frame.id, transitionStyle: 'none' }])
     await act(async () => editor!.undo())
     expect(editor!.authoredDocument).toEqual(committed)
@@ -1151,12 +1168,12 @@ test('Sketch Shift+X swaps paint rows in order, preserving border geometry and o
 
   await press()
   const updated = editor!.state.doc.nodes[layer.id]
-  expect(updated.fills.map(fill => [fill.color, fill.visible])).toEqual([['#1030f0', true], ['#8866aa', false]])
+  // #6037 pairs enabled rows. Hidden paints keep their original geometry.
+  expect(updated.fills).toEqual([gradient, expect.objectContaining({ color: '#1030f0', visible: true })])
   expect(updated.strokes[0]).toMatchObject({
-    width: 7, align: 'inside', dash: '4 2', visible: false,
-    paint: { kind: 'linear', stops: gradient.stops },
+    width: 7, align: 'inside', dash: '4 2', visible: true, paint: { color: '#00bb90' },
   })
-  expect(updated.strokes[1]).toMatchObject({ width: 3, visible: true, paint: { color: '#00bb90' } })
+  expect(updated.strokes[1]).toEqual(layer.strokes[1])
   const turnedIntoBorder = editor!.state.doc.nodes[fillOnly.id]
   expect(turnedIntoBorder.fills).toEqual([])
   expect(turnedIntoBorder.strokes).toHaveLength(1)
@@ -1645,11 +1662,7 @@ test('Sketch Command-Y creates an in-place instance and a source in one undo ste
   for (const send of [false, true]) {
     await act(async () => { editor!.select([selected.id]); canvas().focus() })
     await open()
-    if (!send) await act(async () => {
-      const destination = dialog().querySelector('select')!
-      destination.value = editor!.state.page
-      destination.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    if (!send) await pickOption(dialog(), editor!.state.page, '页面')
     const version = editor!.state.version
     await act(async () => dialog().querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
     expect(dialog()).toBeNull()
@@ -1698,11 +1711,7 @@ test('Sketch Y opens the symbol picker and inserts an existing source only after
   await cancel()
   expect(editor!.authoredDocument).toBe(initial)
   await open()
-  await act(async () => {
-    const list = picker().querySelector<HTMLSelectElement>('select')!
-    list.value = source.id
-    list.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  await pickOption(picker(), source.id)
   const version = editor!.state.version
   await act(async () => picker().querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
   const selected = editor!.state.selection[0]
@@ -1744,11 +1753,7 @@ test('Sketch Option-Command-R replaces the chosen instance or shared style in on
   const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')
   const select = (id: string) => act(async () => editor!.select([id]))
   const choose = async (id: string) => {
-    const list = dialog()!.querySelector<HTMLSelectElement>('select[size]')!
-    await act(async () => {
-      list.value = id
-      list.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await pickOption(dialog()!, id)
     await act(async () => dialog()!.querySelector<HTMLButtonElement>('button[type=submit]')!.click())
     expect(dialog()).toBeNull()
   }
@@ -2214,23 +2219,22 @@ test('Sketch Command-T opens the contextual typeface picker and keeps the edit r
   const before = editor!.authoredDocument
   const send = (target: HTMLElement, value: string, options: KeyboardEventInit = {}) =>
     act(async () => target.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true, ...options })))
-  const change = (select: HTMLSelectElement, value: string) => act(async () => {
-    select.value = value
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-  })
   const open = (target: HTMLElement) => send(target, 't', { code: 'KeyT', metaKey: true })
   await open(canvas())
   expect(showPicker).not.toHaveBeenCalled()
   await act(async () => editor!.select([text.id]))
   await open(canvas())
-  const layerFont = document.querySelector<HTMLSelectElement>('select[data-layer-typeface]')!
-  expect(document.activeElement).toBe(layerFont)
-  expect(showPicker).toHaveBeenCalledTimes(1)
+  const layerFont = document.querySelector<HTMLButtonElement>('[data-layer-typeface][role="combobox"]')!
+  expect(layerFont?.getAttribute('aria-expanded')).toBe('true')
+  expect(showPicker).not.toHaveBeenCalled()
   await send(layerFont, 'Escape')
+  expect(layerFont.getAttribute('aria-expanded')).toBe('false')
   expect(document.activeElement).toBe(canvas())
   expect(editor!.authoredDocument).toBe(before)
   await open(canvas())
-  await change(layerFont, 'latin')
+  const latin = document.querySelector<HTMLElement>('[role="option"][data-value="latin"]')
+  expect(latin).not.toBeNull()
+  await act(async () => latin?.click())
   expect(editor!.authoredDocument.nodes[text.id].textStyle?.fontId).toBe('latin')
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(before)
@@ -2661,15 +2665,12 @@ test('source Sketch prototype tabs and controls stay in sync with the toolbar bu
  expect(prototypeTab()?.getAttribute('aria-selected')).toBe('true')
  expect(document.querySelector('#prototype-properties')?.contains(panel()!)).toBe(true)
 
- const navigation = () => document.querySelector<HTMLSelectElement>('.sketch-interaction-panel select[aria-label="链接到"]')!
- expect(navigation().value).toBe(target.id)
- await act(async () => { navigation().value = other.id; navigation().dispatchEvent(new Event('change', { bubbles: true })) })
+ await pickOption(document.querySelector('.sketch-interaction-panel')!, other.id, '链接到', target.id)
  expect(sourceEditor.authoredDocument.prototype?.interactions[image.id][0].actions[0]).toMatchObject({ kind: 'navigate', target: other.id })
  const preserveScroll = () => document.querySelector<HTMLInputElement>('.sketch-interaction-panel input[aria-label="点击后保持滚动位置"]')!
  await act(async () => preserveScroll().click())
  expect(sourceEditor.authoredDocument.prototype?.interactions[image.id][0].actions[0]).toMatchObject({ transitionPreserveScroll: true })
- const visibility = () => document.querySelector<HTMLSelectElement>('.sketch-interaction-panel select[aria-label="显隐方式"]')!
- await act(async () => { visibility().value = 'hide'; visibility().dispatchEvent(new Event('change', { bubbles: true })) })
+ await pickOption(document.querySelector('.sketch-interaction-panel')!, 'hide', '显隐方式')
  expect(sourceEditor.authoredDocument.prototype?.interactions[image.id][0].actions[1]).toMatchObject({ kind: 'set-visibility', value: 'hide' })
  const fixed = () => document.querySelector<HTMLInputElement>('.sketch-interaction-panel input[aria-label="滚动时保持固定"]')!
  await act(async () => fixed().click())
@@ -2786,7 +2787,10 @@ test('Sketch keeps a separate prototype inspector and restores Figma controls on
   const sketchPrototype = () => document.querySelector<HTMLButtonElement>('#sketch-show-prototype')!
   expect(sketchPrototype().getAttribute('aria-pressed')).toBe('false')
   expect(document.querySelector('.embedded-design-tools')).toBeNull()
-  expect(document.querySelector('[data-testid="prototype-link"]')).toBeNull()
+  // Selected Sketch links remain visible in Design, without edit hit targets.
+  const wire = document.querySelector('[data-testid="prototype-link"]')
+  expect(wire).not.toBeNull()
+  expect(wire?.querySelector('[stroke="transparent"]')).toBeNull()
   expect(document.querySelector('.properties-content .inspector')).not.toBeNull()
   expect(preview()).toBeNull()
   await act(async () => sketchPrototype().click())

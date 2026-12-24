@@ -1745,44 +1745,6 @@ pub(super) fn curve_mode_of(
     }
 }
 
-/// Single native Sketch flow destination for an instance's
-/// `prototypeInteractions` override. Empty interactions are the explicit
-/// "None" target; richer multi-event overrides have no one-flow archive form.
-fn sketch_flow_destination_override(value: &Value) -> Option<String> {
-    let events = value.as_array()?;
-    if events.is_empty() {
-        return Some(String::new());
-    }
-    for event in events {
-        if event.get("condition").is_some() {
-            continue;
-        }
-        if !matches!(
-            event.get("trigger").and_then(Value::as_str),
-            Some("click" | "hover" | "mouse-down" | "while-hovering" | "while-pressing")
-        ) {
-            continue;
-        }
-        let actions = event.get("actions")?.as_array()?;
-        if actions.len() != 1 {
-            continue;
-        }
-        let action = &actions[0];
-        match action.get("kind").and_then(Value::as_str) {
-            Some("back") => return Some("back".into()),
-            Some("navigate") | Some("overlay") => {
-                let target = action.get("target").and_then(Value::as_str)?;
-                if action.get("value").and_then(Value::as_str) == Some("sketch-auto-link-right") {
-                    return Some("automatic".into());
-                }
-                return Some(sketch_id(target));
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 /// Kernel paint objects stored inside instance overrides (fig imports keep
 /// converted `fillPaints` there) become Sketch color override values.
 pub(super) fn override_object_to_sketch(
@@ -3794,7 +3756,7 @@ pub(super) fn export_prepared_layer(
                                     note_lossy(&mut lossy, "component-override-path-in-userInfo");
                                     continue;
                                 };
-                                if let Some(destination) = sketch_flow_destination_override(value) {
+                                if let Some(destination) = prototype_variables::sketch_flow_destination_override(value) {
                                     values.push(json!({
                                         "_class": "overrideValue",
                                         "overrideName": format!("{native_path}_flowDestination"),
@@ -3894,10 +3856,7 @@ pub(super) fn export_prepared_layer(
                             }
                             let canonical = crate::components::FIELDS.contains(&field.as_str())
                                 || matches!(field.as_str(), "swapComponent" | "propertyValues");
-                            let mut native_value =
-                                crate::interop::sketch_text_markup::override_native_value(
-                                    field, value, fields, &mut lossy,
-                                );
+                            let mut native_value = crate::interop::sketch_text_markup::override_native_value(field, value, fields, &mut lossy);
                             let name = if canonical {
                                 let native_field = match field.as_str() {
                                     "text" => "stringValue",
