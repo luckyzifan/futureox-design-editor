@@ -44,8 +44,7 @@ import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchPreviewFrames } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
-import { uid, type Bounds, type DesignDocument, type DesignNode } from './model'
-import { KernelSurface } from './kernel/Surface'
+import { type Bounds, type DesignDocument } from './model'
 import { KernelClient } from './kernel/client'
 import { desktopBridge } from './desktop'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
@@ -104,42 +103,8 @@ import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
 import { useInterfacePreferences } from './interface-preference'
-
-function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDocument, rootId: string): { document: DesignDocument; fromRootId: string } | undefined {
-  if (!settled.nodes[rootId] || !beforeDoc.nodes[rootId]) return undefined
-  const parents = allParents(settled)
-  let pageId = rootId
-  while (parents.has(pageId)) pageId = parents.get(pageId)!
-  const pageIndex = settled.pages.findIndex(p => p.id === pageId)
-  if (pageIndex === -1) return undefined
-  const nodes: Record<string, DesignNode> = { ...settled.nodes }
-  const cloneSubtree = (id: string): string => {
-    const src = beforeDoc.nodes[id]
-    const freshId = uid()
-    const copy: DesignNode = {
-      ...structuredClone(src),
-      id: freshId,
-      children: src.children.filter(child => !!beforeDoc.nodes[child]).map(cloneSubtree),
-    }
-    delete copy.instance
-    delete copy.instanceOrigin
-    delete copy.component
-    delete copy.componentSet
-    delete copy.componentKey
-    delete copy.layout
-    if (copy.kind !== 'text' && copy.sizing) {
-      if (copy.sizing.width === 'hug') copy.sizing.width = 'fixed'
-      if (copy.sizing.height === 'hug') copy.sizing.height = 'fixed'
-    }
-    delete copy.devStatus
-    nodes[freshId] = copy
-    return freshId
-  }
-  const fromRootId = cloneSubtree(rootId)
-  nodes[fromRootId] = { ...nodes[fromRootId], visible: false }
-  const pages = settled.pages.map((p, idx) => idx === pageIndex ? { ...p, children: [...p.children, fromRootId] } : p)
-  return { document: { ...settled, nodes, pages }, fromRootId }
-}
+import { PrototypeFrameLayer, StillFrame, usePrototypeFrameLayers, type PrototypeVisualLayer } from './prototype-frame-layers'
+import { buildChangeToBakeDocument } from './prototype-bake-document'
 
 type PressedElementRecord = {
   element: HTMLElement
@@ -1474,6 +1439,31 @@ export function PrototypePlayer({
     placed.push({ layer, ...layoutFigmaOverlayOffset(state.overlayPositions?.[layer.index], layer.box, { width, height }, scrollPosition, zoom, fixedIds, overlayAnchor) })
   }
   const renderedDoc = stickySplit?.main ?? fixedViews?.main ?? visibleDoc
+  // Keep the last complete preview picture mounted over the next screen until
+  // its own surface presents a frame. Instant hotspot navigation used to
+  // unmount the painted canvas immediately, exposing the blank page backdrop.
+  const transitionLayerVisible = animateBaseScreen && !!previous?.entry && progress < 1 &&
+    (lightweight || directionalTransition || state.transitionStyle === 'dissolve')
+  const activeVisualLayer = useMemo<PrototypeVisualLayer>(() => ({
+    key: current,
+    document: renderedDoc,
+    pageId: page.id,
+    width: contentRenderWidth,
+    height: contentRenderHeight,
+    x: -frame.x * zoom - scrollPosition.left,
+    y: -frame.y * zoom - scrollPosition.top,
+    zoom,
+    animation: animationSample,
+    left: (deviceFrameCrop ? deviceFrameLeft : 0) + scrollPosition.left,
+    top: (deviceFrameCrop ? deviceFrameTop : 0) + scrollPosition.top,
+    transform: slideOffset,
+    transformOrigin: `${contentWidth / 2 - scrollPosition.left}px ${contentHeight / 2 - scrollPosition.top}px`,
+    opacity: screenTransitionOpacity,
+    radii: frameRadiiCss || undefined,
+  }), [current, renderedDoc, page.id, contentRenderWidth, contentRenderHeight, frame.x, frame.y, zoom,
+    scrollPosition.left, scrollPosition.top, animationSample, deviceFrameCrop, deviceFrameLeft, deviceFrameTop,
+    slideOffset, contentWidth, contentHeight, screenTransitionOpacity, frameRadiiCss])
+  const { retainedVisualLayer, onActiveLayerPresented } = usePrototypeFrameLayers(activeVisualLayer)
   useEffect(() => () => {
     if (videoAsset) URL.revokeObjectURL(videoAsset.url)
   }, [videoAsset])
@@ -2187,11 +2177,23 @@ export function PrototypePlayer({
             background: 'transparent',
           }}
         >
-          {animateBaseScreen && previous?.entry && progress < 1 && (lightweight || directionalTransition || state.transitionStyle === 'dissolve') && <div key={previous.key} data-testid="prototype-previous-layer" aria-hidden="true" style={{ position: 'absolute', left: (deviceFrameCrop ? deviceFrameLeft : 0) + scrollPosition.left, top: (deviceFrameCrop ? deviceFrameTop : 0) + scrollPosition.top, width: previousFrameWidth, height: previousFrameHeight, borderRadius: frameRadiiCss || undefined, overflow: 'hidden', pointerEvents: 'none', zIndex: isOutOnly ? 2 : 0, transform: `translate(${previousOffset})`, opacity: state.transitionStyle === 'dissolve' ? 1 - slideProgress : lightweight ? 1 - progress : 1 }}>
+          {transitionLayerVisible && previous?.entry && <div key={previous.key} data-testid="prototype-previous-layer" aria-hidden="true" style={{ position: 'absolute', left: (deviceFrameCrop ? deviceFrameLeft : 0) + scrollPosition.left, top: (deviceFrameCrop ? deviceFrameTop : 0) + scrollPosition.top, width: previousFrameWidth, height: previousFrameHeight, borderRadius: frameRadiiCss || undefined, overflow: 'hidden', pointerEvents: 'none', zIndex: isOutOnly ? 2 : 0, transform: `translate(${previousOffset})`, opacity: state.transitionStyle === 'dissolve' ? 1 - slideProgress : lightweight ? 1 - progress : 1 }}>
             <StillFrame document={previous.document} pageId={previous.pageId} width={previousFrameWidth} height={previousFrameHeight} x={-previous.entry.bounds.x * zoom - previousScrollRef.current.left} y={-previous.entry.bounds.y * zoom - previousScrollRef.current.top} zoom={zoom} />
           </div>}
+          {retainedVisualLayer && <PrototypeFrameLayer
+            key={`visual:${retainedVisualLayer.key}`}
+            layer={retainedVisualLayer}
+            retained
+            hidden={transitionLayerVisible}
+          />}
+          <PrototypeFrameLayer
+            key={`visual:${activeVisualLayer.key}`}
+            layer={activeVisualLayer}
+            hidden={!!retainedVisualLayer && !transitionLayerVisible}
+            onPresentation={onActiveLayerPresented}
+          />
           <div
-            key={current}
+            key={`content:${current}`}
             style={{
               position: 'relative',
               left: deviceFrameCrop ? deviceFrameLeft : undefined,
@@ -2207,18 +2209,6 @@ export function PrototypePlayer({
               background: 'transparent',
             }}
           >
-              <div data-testid="prototype-frame-surface" style={{ position: 'absolute', left: scrollPosition.left, top: scrollPosition.top, width: contentRenderWidth, height: contentRenderHeight, pointerEvents: 'none' }}>
-                <StillFrame
-                  document={renderedDoc}
-                  pageId={page.id}
-                  width={contentRenderWidth}
-                  height={contentRenderHeight}
-                  x={-frame.x * zoom - scrollPosition.left}
-                  y={-frame.y * zoom - scrollPosition.top}
-                  zoom={zoom}
-                  animation={animationSample}
-                />
-              </div>
               {entries
                 .filter((e) => {
                   if (!descendants.has(e.id) || fixedIds.has(e.id) || stickyIds.has(e.id)) return false
@@ -2982,17 +2972,3 @@ export function PrototypePlayer({
     </div>
   )
 }
-
-const StillFrame = memo(function StillFrame({ document, pageId, width, height, x, y, zoom, animation, transparent }: {
-  document: DesignDocument
-  pageId: string
-  width: number
-  height: number
-  x: number
-  y: number
-  zoom: number
-  animation?: AnimationSample | null
-  transparent?: boolean
-}) {
-  return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} suppressLoadingPlaceholder animation={animation ?? undefined} transparent={transparent} gpuFallbackOnBusy />
-})
