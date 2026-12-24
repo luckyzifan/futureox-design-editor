@@ -1,4 +1,5 @@
-import { interfacePreference } from './interface-preference'
+import { interfacePreference, shortcutOverridesForProfile } from './interface-preference'
+import { getShortcutProfile } from './shortcut-preference'
 
 function isAllAssetsCombo(combo: string, platform: 'mac' | 'windows' | 'linux'): boolean {
   const parts = combo.split('+')
@@ -18,7 +19,7 @@ function isAllAssetsCombo(combo: string, platform: 'mac' | 'windows' | 'linux'):
 export function matchesAllAssetsShortcut(
   event: { key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; repeat?: boolean; isComposing?: boolean },
   platform: 'mac' | 'windows' | 'linux',
-  overrides: Readonly<Record<string, string>> = interfacePreference.getSnapshot().shortcutOverrides,
+  overrides: Readonly<Record<string, string>> = shortcutOverridesForProfile(interfacePreference.getSnapshot().shortcutOverrides, getShortcutProfile()),
 ): boolean {
   if (event.repeat || event.altKey || event.isComposing) return false
   if (event.key.toLowerCase() !== 'e' || !event.shiftKey) return false

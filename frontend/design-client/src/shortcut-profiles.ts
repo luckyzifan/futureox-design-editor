@@ -1,6 +1,6 @@
 import type { EditorCommand } from './editor-commands'
 import { TOOL_COMMANDS } from './tool-registry'
-import { interfacePreference, isSketchCommandBarCombo, type FigmaKeyboardLayout, type UiMode } from './interface-preference'
+import { interfacePreference, isSketchCommandBarCombo, shortcutOverridesForProfile, type FigmaKeyboardLayout, type ShortcutOverrides, type UiMode } from './interface-preference'
 import { sketchBooleanCommands, sketchBooleanCommandIds } from './sketch-boolean-commands'
 import { pixelPreviewShortcut } from '../../design-desktop/src/shortcut-platform.mjs'
 
@@ -354,7 +354,7 @@ function pixelPreviewBinding(platform: ShortcutPlatform): ShortcutBinding {
 
 /** Bindings belong to the active editor layout; portable editing keys are shared. */
 const bindingCache = new Map<string, readonly ShortcutBinding[]>()
-export function shortcutBindings(context: ShortcutContext): readonly ShortcutBinding[] {
+export function shortcutBindings(context: ShortcutContext, overridesOverride?: ShortcutOverrides): readonly ShortcutBinding[] {
   const layout = shortcutContextForLayout(context)
   const { profile, platform, desktop = false, uiMode } = layout
   // Design is the default Figma toolbelt. Draw is the documented exception that keeps B on the brush.
@@ -370,7 +370,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   const preferences = interfacePreference.getSnapshot()
   const commandBar = profile === 'sketch-like' && platform === 'mac'
     ? preferences.sketchCommandBar : 'Mod+K'
-  const overrideSignature = Object.entries(preferences.shortcutOverrides).sort(([a], [b]) => a.localeCompare(b))
+  const overrides = overridesOverride ?? shortcutOverridesForProfile(preferences.shortcutOverrides, profile)
+  const overrideSignature = Object.entries(overrides).sort(([a], [b]) => a.localeCompare(b))
     .map(([command, combo]) => `${command}=${combo}`).join(',')
   const cacheKey = `${commandBar}:${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}:${figmaDev ? 'dev' : 'design'}:${layout.vectorEdit ? 'vector-edit' : 'design'}:${layout.figjam ? 'figjam' : 'design'}:${layout.profileExplicit ? 'explicit' : 'layout'}:${overrideSignature}`
   const cached = bindingCache.get(cacheKey)
@@ -802,7 +803,6 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'text-align-right', combo: 'Mod+Shift+]', physicalCode: 'BracketRight' },
     )
   }
-  const overrides = preferences.shortcutOverrides
   const emittedOverrides = new Set<string>()
   const resolved: ShortcutBinding[] = []
   for (const binding of bindings) {

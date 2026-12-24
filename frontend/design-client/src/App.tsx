@@ -82,7 +82,7 @@ import { alignmentAvailability } from './alignment-availability'
 import { subscribeSettingsSection, type SettingsSection } from './settings-section'
 import { PanelResizeHandle, useAdaptivePanels } from './AdaptivePanels'
 import { useBodyWorkspaceState } from './workspace-body-state'
-import { interfaceText, interfacePreference, useInterfacePreferences } from './interface-preference'
+import { interfaceText, interfacePreference, shortcutOverridesForProfile, useInterfacePreferences } from './interface-preference'
 import { applyInterfaceLayoutShortcut } from './layout-shortcut'
 import { useDesktopInterfaceSync } from './desktop-interface-sync'
 import { useLayoutTransition } from './layout-transition'
@@ -261,7 +261,7 @@ import { ExportOwner } from './export-ownership'
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
   const workspaceCanvas = useRef<HTMLDivElement>(null)
   const previewCanvas = source?.canvas ?? workspaceCanvas
-  const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices, figmaEnhancedContrast, figmaScreenReader, shortcutOverrides } = useInterfacePreferences()
+  const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices, figmaEnhancedContrast, figmaScreenReader, shortcutOverrides: shortcutOverridesByScheme } = useInterfacePreferences()
   const figmaDevState = useFigmaDevMode()
   const figmaDev = uiMode === 'figma' && figmaDevState
   const [devSyntax, setDevSyntax] = useState<DevSyntax>('css')
@@ -584,11 +584,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => {
     if (!desktop?.setShortcutOverrides || !ownsWorkspaceShell) return
     let active = true
-    void desktop.setShortcutOverrides(shortcutOverrides).then(result => {
+    void desktop.setShortcutOverrides(shortcutOverridesForProfile(shortcutOverridesByScheme, shortcutProfile)).then(result => {
       if (active && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (active) editor.notify(String(error)) })
     return () => { active = false }
-  }, [desktop, editor, shortcutOverrides, ownsWorkspaceShell])
+  }, [desktop, editor, shortcutOverridesByScheme, shortcutProfile, ownsWorkspaceShell])
   useEffect(() => {
     if (!desktop?.setFigmaPropertyLabels || !ownsWorkspaceShell) return
     let active = true
@@ -1282,7 +1282,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useDesktopInterfaceSync({
     desktop, editor, uiMode, shortcutProfile, locale, enabled: ownsWorkspaceShell,
     sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping,
-    sketchCommandBar, sketchFrameOrder, sketchPause, librarySwap, libraryEdit, shortcutOverrides,
+    sketchCommandBar, sketchFrameOrder, sketchPause, librarySwap, libraryEdit, shortcutOverrides: shortcutOverridesForProfile(shortcutOverridesByScheme, shortcutProfile),
     snapPixels: !!s.snapPixels, grid: s.grid, rulers: !!s.rulers, showOverview: !!s.showOverview,
     pixelPreview: s.pixelPreview > 0, pixelGrid: !!s.pixelGrid, showAuthoredLayout: !!s.showAuthoredLayout,
     outlines: !!s.outlines, doc: s.doc, selection: s.selection,
@@ -2036,7 +2036,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       // when using Sketch layout (#4983).
       const activeProfile = getShortcutProfile()
       if (activeProfile === 'figma-like') return
-      const overrides = interfacePreference.getSnapshot().shortcutOverrides
+      const overrides = shortcutOverridesForProfile(interfacePreference.getSnapshot().shortcutOverrides, activeProfile)
       if (Object.keys(overrides).length > 0) {
         const matched = resolveShortcut(event, {
           profile: activeProfile,

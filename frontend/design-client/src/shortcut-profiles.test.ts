@@ -854,7 +854,7 @@ test('Figma ⌘J maps to Join Selection without changing Sketch agent shortcuts'
 })
 
 test('#4825 Sketch command bar recorder accepts extra-modifier chords and punctuation and records physicalCode', () => {
-  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN', sketchCommandBar: 'Mod+K', shortcutOverrides: {} })
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN', sketchCommandBar: 'Mod+K', shortcutOverrides: { figma: {}, sketch: {} } })
   try {
     expect(isReservedSketchCommandBarCombo('Mod+Ctrl+W')).toBe(false)
     expect(isReservedSketchCommandBarCombo('Mod+Alt+S')).toBe(false)

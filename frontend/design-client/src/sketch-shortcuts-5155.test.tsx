@@ -99,7 +99,7 @@ test('#5155.1 Sketch command bar routes sidebar/tab chrome commands and dedupes 
 })
 
 test('#5155.2 command bar recorder accepts punctuation/digits/space, rejects Mod+. and syncs open-command-search overrides', async () => {
-  interfacePreference.set({ uiMode: 'sketch', locale: 'en', sketchCommandBar: 'Mod+K', shortcutOverrides: {} })
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en', sketchCommandBar: 'Mod+K', shortcutOverrides: { figma: {}, sketch: {} } })
   shortcutPreference.set('sketch-like')
   expect(isSketchCommandBarCombo('Mod+/')).toBe(true)
   expect(isSketchCommandBarCombo('Mod+Space')).toBe(true)
@@ -117,7 +117,7 @@ test('#5155.2 command bar recorder accepts punctuation/digits/space, rejects Mod
   expect(applyShortcutOverride('open-command-search', 'Mod+.', context)).toEqual({ ok: false, reason: 'conflict', command: 'toggle-ui' })
   expect(applyShortcutOverride('open-command-search', 'Mod+/', context)).toEqual({ ok: true })
 
-  interfacePreference.set({ sketchCommandBar: 'Mod+K', shortcutOverrides: {} })
+  interfacePreference.set({ sketchCommandBar: 'Mod+K', shortcutOverrides: { figma: {}, sketch: {} } })
   await mount(<KeyboardProfileSettings />)
   const input = () => document.querySelector<HTMLInputElement>('[data-testid="sketch-command-key"]')!
   expect(input().value).toBe('⌘K')
@@ -126,11 +126,11 @@ test('#5155.2 command bar recorder accepts punctuation/digits/space, rejects Mod
   await act(async () => {
     edit.dispatchEvent(new KeyboardEvent('keydown', { key: '/', code: 'Slash', metaKey: true, bubbles: true, cancelable: true }))
   })
-  expect(interfacePreference.getSnapshot().shortcutOverrides['open-command-search']).toBe('Mod+/')
+  expect(interfacePreference.getSnapshot().shortcutOverrides.sketch['open-command-search']).toBe('Mod+/')
   expect(input().value).toBe('⌘/')
   await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="sketch-reset-command-key"]')!.click() })
   expect(interfacePreference.getSnapshot().sketchCommandBar).toBe('Mod+K')
-  expect(interfacePreference.getSnapshot().shortcutOverrides['open-command-search']).toBeUndefined()
+  expect(interfacePreference.getSnapshot().shortcutOverrides.sketch['open-command-search']).toBeUndefined()
   expect(input().value).toBe('⌘K')
 })
 

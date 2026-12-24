@@ -31,7 +31,7 @@ test('releasing the remapped preview key restores the previous camera, even afte
   const editor = new Editor(blank('Hold to preview'))
   const context: ShortcutContext = { platform: 'mac', profile: 'sketch-like', uiMode: 'sketch' }
   try {
-    interfacePreference.set({ shortcutOverrides: { 'preview-actual-size': 'Mod+Shift+J' } })
+    interfacePreference.set({ shortcutOverrides: { figma: {}, sketch: { 'preview-actual-size': 'Mod+Shift+J' } } })
     const view = { x: 30, y: 40, zoom: 2 }
     editor.setViewFromCommand(view)
     const press = { ...key('J', 'KeyJ'), metaKey: true, shiftKey: true }
