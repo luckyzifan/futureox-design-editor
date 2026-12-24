@@ -97,6 +97,15 @@ async function closePlayer() {
   expect(player()).toBeNull()
   expect(document.activeElement).toBe(canvas())
 }
+// The DeferredPanel loads the PrototypePlayer chunk on first use; a click only
+// schedules the mount. Yield event-loop turns until the panel is actually
+// mounted so the following assertions still inspect the real player (#5818).
+async function waitForPlayer() {
+  await act(async () => {
+    for (let i = 0; i < 200 && !player(); i++) await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  expect(player()).not.toBeNull()
+}
 test('Sketch page inspector plays any local start without editing or selecting it, then reveals a frame', async () => {
   applyInterfaceLayout('sketch')
   await render()
@@ -113,6 +122,7 @@ test('Sketch page inspector plays any local start without editing or selecting i
   const starts = () => [...document.querySelectorAll<HTMLButtonElement>('.sketch-start-point button:first-child')]
   expect(starts().map(btn => btn.textContent)).toEqual(['Welcome','Cart'])
   await act(async () => starts()[1].click())
+  await waitForPlayer()
   const picker = player()!.querySelector<HTMLElement>('[data-testid="prototype-frame-picker"]')!
   expect(picker.dataset.current).toBe(left.id)
   expect(picker.textContent).toContain('起点')
@@ -142,6 +152,7 @@ test('Sketch preview exposes cross-page frames through a nested Other Pages disc
   await act(async () => { editor!.load(doc); canvas().focus() })
   const starts = () => [...document.querySelectorAll<HTMLButtonElement>('.sketch-start-point button:first-child')]
   await act(async () => starts()[0].click())
+  await waitForPlayer()
   const picker = player()!.querySelector<HTMLDetailsElement>('[data-testid="prototype-frame-picker"]')!
   expect(picker.dataset.current).toBe(home.id)
   expect(picker.textContent).toContain('当前页')
@@ -401,8 +412,12 @@ test.each(['open','update'])('oversized %s does not send a partial or oversized 
     expect(host.close).toHaveBeenCalledTimes(1)
     expect(document.querySelector('.prototype-local-notice')?.textContent).toContain('64 MiB')
     const target=when==='open'?document.querySelector('.prototype-player')!:document.body
-    await act(async()=>target.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true})))
+    // Real Esc input is cancelable: the inline player claims Escape first on
+    // the window capture target, so exactly one handler may close (#5817).
+    let prevented=false
+    await act(async()=>{prevented=!target.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))})
     expect(exit).toHaveBeenCalledTimes(1)
+    expect(prevented).toBe(true)
     expect(owner.authoredDocument).toBe(before)
     expect(owner.state.selection).toEqual([frame.id])
   }finally{ fits.mockRestore() }

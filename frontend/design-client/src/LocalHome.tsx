@@ -771,7 +771,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     {!filtered&&<div className="local-home-empty-actions">
       {section==='trash'
         ? <button type="button" disabled={disabled} onClick={()=>chooseSection('recent')}>{text.homeRecent}</button>
-        : <><button type="button" disabled={disabled} onClick={()=>void run(onNew)}>{text.newDesign}</button>
+        : <><button type="button" data-testid="home-new-design-empty" disabled={disabled} onClick={()=>void run(onNew)}>{text.newBlankDesign}</button>
           <button type="button" disabled={disabled} onClick={()=>void run(onOpenFile)}>{text.openDesignFile}</button></>}
     </div>}
    </div>}</div>{currentHasMore&&<div className="local-home-load-more"><button type="button" data-testid="home-load-more" disabled={disabled||loadingMore} onClick={()=>void loadMore()}>{text.homeLoadMore}</button></div>}</>)}

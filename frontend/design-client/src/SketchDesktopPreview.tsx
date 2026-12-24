@@ -46,7 +46,11 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, re
     if (!inlineStart) return
     // Navigating replaces the focused hotspot. Esc must still close this
     // modal when Chromium restores focus to the now-inert editor body.
+    // The inline PrototypePlayer answers Escape first on the same window
+    // capture target and marks the event with preventDefault(); skipping
+    // claimed events keeps close() from firing twice (#5817).
     const dismiss=(event:KeyboardEvent)=>{
+      if (event.defaultPrevented) return
       if (event.key!=='Escape' || event.isComposing || event.repeat ||
           event.metaKey || event.shiftKey || event.ctrlKey || event.altKey) return
       event.preventDefault()
