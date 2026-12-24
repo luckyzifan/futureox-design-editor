@@ -1,4 +1,5 @@
 import { SKETCH_GUEST_FOUNDATION } from './sketch-guest-foundation'
+import { SKETCH_RULER_BRIDGE_SOURCE } from './sketch-ruler-bridge'
 import { SKETCH_RECTANGLE_SOURCE, SKETCH_SCALE_SOURCE } from './sketch-geometry-runtime'
 import { PluginApiError } from './errors'
 import { PLUGIN_LIMITS } from './limits'
@@ -33,6 +34,8 @@ import {
 } from '../../../../design-desktop/src/sketch-manifest-admission.mjs'
 import { adaptOriginalSketchPalettesFiles } from './sketch-palettes'
 import { SKETCH_PALETTE_SHIM } from './sketch-palette-shim'
+import { SKETCH_SYNC_PROMPT_COMPAT_SOURCE } from './sketch-sync-prompt-compat'
+import { SKETCH_LEGACY_COCOA_GLOBALS_SOURCE } from './sketch-legacy-cocoa-globals'
 
 export type { SketchCommandIndex, SketchCommandSpec, SketchManifestSubsetInfo }
 
@@ -58,6 +61,8 @@ export function parseSketchManifest(raw: unknown): {
 }
 
 const SKETCH_RUNTIME_SHIM = String.raw`${SKETCH_GUEST_FOUNDATION}
+${SKETCH_RULER_BRIDGE_SOURCE}
+${SKETCH_SYNC_PROMPT_COMPAT_SOURCE}
 function __createSketchRuntime(figma, onApiActivity, meta) {
   const __touchApi = typeof onApiActivity === 'function' ? onApiActivity : function () {}
   __installSketchNativeTask(host)
@@ -85,86 +90,7 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
     const value = raw.replace(/_/g, '-')
     return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})+$/.test(value) ? value : 'en-US'
   })()
-  const __threadDictionary = Object.create(null)
-  globalThis.NSThread = { mainThread: function () { return { threadDictionary: function () { return __threadDictionary } } } }
-  globalThis.NSLocale = {
-    currentLocale: function () { return {
-      localeIdentifier: function () { return __locale.replace('-', '_') },
-      languageCode: function () { return __locale.split('-')[0] || 'en' },
-      countryCode: function () { return __locale.split('-')[1] || '' },
-    } },
-    preferredLanguages: function () { return [__locale] },
-  }
-  const __defaults = Object.create(null)
-  function __defaultsObject() {
-    const keyOf = function (key) { return String(key == null ? '' : key) }
-    return {
-      boolForKey: function (key) { return Boolean(__defaults[keyOf(key)]) },
-      objectForKey: function (key) { const v = __defaults[keyOf(key)]; return v === undefined ? null : v },
-      stringForKey: function (key) { const v = __defaults[keyOf(key)]; return v == null ? null : String(v) },
-      integerForKey: function (key) { const v = Number(__defaults[keyOf(key)]); return Number.isFinite(v) ? Math.trunc(v) : 0 },
-      doubleForKey: function (key) { const v = Number(__defaults[keyOf(key)]); return Number.isFinite(v) ? v : 0 },
-      arrayForKey: function (key) { const v = __defaults[keyOf(key)]; return Array.isArray(v) ? v : null },
-      setObject_forKey: function (value, key) { __defaults[keyOf(key)] = value; return undefined },
-      setBool_forKey: function (value, key) { __defaults[keyOf(key)] = Boolean(value); return undefined },
-      setInteger_forKey: function (value, key) { __defaults[keyOf(key)] = Math.trunc(Number(value)); return undefined },
-      removeObjectForKey: function (key) { delete __defaults[keyOf(key)] },
-      synchronize: function () { return true },
-    }
-  }
-  globalThis.NSUserDefaults = { standardUserDefaults: __defaultsObject }
-  globalThis.NSDate = { date: function () { const ms = Date.now(); return {
-    timeIntervalSince1970: function () { return ms / 1000 },
-    timeIntervalSinceReferenceDate: function () { return ms / 1000 - 978307200 },
-  } } }
-  globalThis.NSMakeRect = function (x, y, width, height) { return { x: Number(x), y: Number(y), width: Number(width), height: Number(height) } }
-  globalThis.NSMakeSize = function (width, height) { return { width: Number(width), height: Number(height) } }
-  globalThis.NSMakePoint = function (x, y) { return { x: Number(x), y: Number(y) } }
-  globalThis.NSHomeDirectory = function () { return '/futureox-home' }
-  globalThis.NSClassFromString = function () { return null }
-  globalThis.Mocha = { sharedRuntime: function () { return { loadFrameworkWithName_inDirectory: function () { return true } } } }
-  let __sketchShouldKeepAround = false
-  const __sketchCOScript = {
-    setShouldKeepAround: function (value) {
-      const next = value === undefined ? true : Boolean(value)
-      if (__sketchShouldKeepAround === next) return
-      __sketchShouldKeepAround = next
-      if (!__sketchShouldKeepAround && typeof flushAndMaybeClose === 'function') flushAndMaybeClose()
-    },
-  }
-  Object.defineProperty(__sketchCOScript, 'shouldKeepAround', {
-    enumerable: true,
-    get: function () { return __sketchShouldKeepAround },
-    set: function (value) { __sketchCOScript.setShouldKeepAround(value) },
-  })
-  globalThis.COScript = { currentCOScript: function () { return __sketchCOScript } }
-  globalThis.AppController = { sharedInstance: function () { return {
-    pluginManager: function () { return { plugins: function () { return { objectForKey: function () { return null } } } } },
-    librariesController: function () { return { userLibraries: function () { host('readSketchLegacyTextStyles', {}); return legacyList([]) } } },
-  } } }
-  globalThis.MSApplicationMetadata = { metadata: function () { return { appVersion: '101.0' } } }
-  globalThis.BCSketchInfo = { shared: function () { return { metadata: function () { return { appVersion: '101.0' } } } } }
-  globalThis.NSOnState = 1
-  globalThis.NSOffState = 0
-  globalThis.NSImage = {
-    alloc: function () { return { initByReferencingFile: function (path) { return { path: String(path) } } } },
-    imageNamed: function () { return null },
-  }
-  globalThis.NSSavePanel = {
-    savePanel: function () { return {
-      canChooseFiles: true, canChooseDirectories: false, allowsMultipleSelection: false,
-      message: '', prompt: '', allowedFileTypes: [], nameFieldStringValue: '',
-      runModal: function () { return globalThis.NSModalResponseCancel },
-      URL: function () { return { path: function () { return '' } } },
-    } },
-  }
-  function __unsupportedOpenPanel() {
-    throw new Error('unsupported_api: Cocoa NSOpenPanel local file chooser is not supported in this isolated Sketch plugin host; use the document Export panel or a restricted local JavaScript adaptation')
-  }
-  globalThis.NSOpenPanel = Object.freeze({
-    openPanel: __unsupportedOpenPanel,
-    alloc: __unsupportedOpenPanel,
-  })
+  ${SKETCH_LEGACY_COCOA_GLOBALS_SOURCE}
   globalThis.nil = null
   const SVG_NAMED_COLORS = {
     transparent: { r: 0, g: 0, b: 0, a: 0 },
@@ -1621,6 +1547,14 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
       },
       select_byExpandingSelection: function (select, expand) { selectLegacyNode(node, Boolean(select), Boolean(expand)) },
+      select_byExtendingSelection_: function (select, extend) { selectLegacyNode(node, Boolean(select), Boolean(extend)) },
+      indexOfLayer_: function (child) {
+        __touchApi()
+        const id = child && child._figmaNode ? child._figmaNode.id : child && child.id
+        const index = typeof id === 'string' && id ? obj.layers().findIndex(function (item) { return (typeof item.id === 'function' ? item.id() : item.id) === id }) : -1
+        if (index < 0) throw new Error('invalid_value: indexOfLayer_ target is not a child of this layer')
+        return index
+      },
       select_byExtendingSelection: function (select, extend) { selectLegacyNode(node, Boolean(select), Boolean(extend)) },
       hasBackgroundColor: function () {
         const fills = Array.isArray(node.fills) ? node.fills : []
@@ -1686,6 +1620,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         } }
       }
     }
+    __installSketchRulerSurface(obj, node, __touchApi, figma, legacyLayer, __cocoaBridge.makeRectValue)
     __legacyCompat.installLayer(obj, node)
     legacyLayerCache.set(node.id, obj)
     return __augmentSketchNativeLayer(obj, node, false)
@@ -2101,9 +2036,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   const UI = {
-    getStringFromUser: function () {
-      throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompts are unavailable; use UI.getInputFromUser')
-    },
+    // Legacy synchronous prompt through the bounded replay bridge in sketch-sync-prompt-compat (#5787).
+    getStringFromUser: function (msg, initialValue) { __touchApi(); return __sketchGetStringFromUserBridge(isPromptSuspendError, msg, initialValue) },
     INPUT_TYPE: { string: 'string', selection: 'selection' },
     getTheme: function () { __touchApi(); return 'light' },
     message: function (msg) { __touchApi(); figma.notify(String(msg ?? '')) },
@@ -2399,6 +2333,7 @@ ${SKETCH_FIND_SOURCE}
       get: function () { return __sketchShouldKeepAround },
       set: function (value) { __sketchCOScript.setShouldKeepAround(value) },
     })
+    Object.defineProperty(globalThis.coscript, 'setShouldKeepAround', { configurable: true, enumerable: false, value: function (value) { __sketchCOScript.setShouldKeepAround(value === undefined ? true : Boolean(value)) } })
   }
   __installSketchCocoaDialog({
     host: host,
@@ -2828,6 +2763,8 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       identifier: function () { return __sketchMeta.id },
       name: function () { return __sketchMeta.name },
       version: function () { return __sketchMeta.version },
+      // Virtual bundle-root URL metadata only; nothing is loaded from it (#5785).
+      url: function () { return __makeSketchResourceUrl('Contents') },
       urlForResourceNamed: function (name) { return __sketchResourceUrl(name) },
       alertIcon: function () { return null },
     },
@@ -2881,10 +2818,14 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   }
   // Call-time Cocoa bridge stub (#4281): preserves empty-selection early exits
   // while resolving bounded dynamic delegates registered by the panel shim.
+  // Local Sketch model class names (#5773) resolve to inert comparison tokens
+  // without granting any native Objective-C access.
+  const __sketchModelClassNames = ['MSPage', 'MSArtboardGroup', 'MSLayerGroup', 'MSSymbolMaster', 'MSSymbolInstance', 'MSTextLayer', 'MSSliceLayer', 'MSBitmapLayer', 'MSShapePathLayer', 'MSShapeGroup', 'MSLayer']
   globalThis.NSClassFromString = function(className) {
     const name = String(className || '')
     const dynamic = __rt.resolveDynamicClass(name)
     if (dynamic) return dynamic
+    if (__sketchModelClassNames.indexOf(name) >= 0 && globalThis[name]) return globalThis[name]
     throw new Error('unsupported_api: Native macOS Cocoa class "' + name + '" via NSClassFromString is not supported in Futureox Design')
   }
 

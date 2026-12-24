@@ -404,6 +404,18 @@ function __installSketchCocoaDialog(options) {
       setState: function (s) { state.state = normalizeBoolState(s); return this },
       state: function () { return state.state },
       setNextKeyView: function () { return this },
+      // Visual-only button configuration used by legacy icon panels such as
+      // Sketch Guides (#5773): image and border state stay stored data.
+      setImage: function (image) { state.image = image || null; return this },
+      image: function () { return state.image || null },
+      setBordered: function (value) { state.bordered = Boolean(value); return this },
+      sizeToFit: function () { return this },
+      // The native target/action bridge is exactly where local panel support
+      // ends: native button clicks cannot reach the isolated guest.
+      setAction: function (selector) { state.actionSelector = String(selector == null ? '' : selector).slice(0, 120); return this },
+      setCOSJSTargetFunction: function () {
+        throw new Error('unsupported_api: Native NSButton target/action callbacks (setCOSJSTargetFunction) are not supported in this isolated Sketch plugin host; use the figma plugin UI or host prompts instead')
+      },
     }
     defineFrameProperty(button, state)
     return button
@@ -606,7 +618,12 @@ function __installSketchCocoaDialog(options) {
   globalThis.NSRadioButton = 4
   globalThis.NSRadioModeMatrix = 0
   globalThis.NSSwitchButton = 3
+  globalThis.NSMomentaryChangeButton = 5
   globalThis.NSMomentaryPushInButton = 7
+  globalThis.NSCommandKeyMask = 1048576
+  globalThis.NSAlternateKeyMask = 524288
+  globalThis.NSControlKeyMask = 262144
+  globalThis.NSShiftKeyMask = 131072
 
   function makeSuppressionButton() {
     const state = { title: '', state: 0 }
@@ -641,33 +658,61 @@ function __installSketchCocoaDialog(options) {
     const windowStub = {
       setInitialFirstResponder: function () {},
     }
+    const alertState = { accessoryView: null, layoutHook: null }
     const suppressionButton = makeSuppressionButton()
-    return {
+    const alert = {
       messageText: '',
       informativeText: '',
       icon: null,
-      accessoryView: null,
       alertStyle: 0,
       showsSuppressionButton: false,
       _buttons: [],
+      _buttonObjects: [],
       setMessageText: function (v) { this.messageText = clampText(v, 240); return this },
       setInformativeText: function (v) { this.informativeText = clampText(v, 500); return this },
       setIcon: function (v) { this.icon = v; return this },
-      setAccessoryView: function (v) { this.accessoryView = v; return this },
+      setAccessoryView: function (v) { alertState.accessoryView = v; return this },
       setShowsSuppressionButton: function (v) { this.showsSuppressionButton = Boolean(v); return this },
       suppressionButton: function () { return suppressionButton },
       addButtonWithTitle: function (title) {
         const label = clampText(title, 80)
-        if (this._buttons.length < MAX_BUTTONS) this._buttons.push(label)
-        return { title: function () { return label }, setNextKeyView: function () {} }
+        const button = {
+          title: function () { return label },
+          setNextKeyView: function () {},
+          // Legacy alert setup tweaks key equivalents on returned buttons
+          // (LayerRenamer #5579); the bounded local prompt has none to set.
+          setKeyEquivalentModifierMask: function () { return this },
+          setKeyEquivalent: function () { return this },
+        }
+        if (this._buttons.length < MAX_BUTTONS) {
+          this._buttons.push(label)
+          this._buttonObjects.push(button)
+        }
+        return button
       },
+      // Raw AppKit callers enumerate button objects after setup (#5579);
+      // the plain labels stay on _buttons for the bounded prompt request.
+      buttons: function () {
+        const list = this._buttonObjects.slice()
+        list.count = function () { return list.length }
+        return list
+      },
+      // COSAlertWindow registers its accessory layout here; showAlert invokes
+      // the raw alert's runModal directly, so the hook must live on the alert.
+      setPreRunModalHook: function (fn) { alertState.layoutHook = typeof fn === 'function' ? fn : null; return this },
       window: function () { return windowStub },
       runModal: function () {
+        if (typeof alertState.layoutHook === 'function') alertState.layoutHook()
         const title = clampText(this.messageText, 240)
         const info = clampText(this.informativeText, 500)
-        const extracted = this.accessoryView ? extractAlertForm(this.accessoryView) : { fields: [], controls: [] }
+        const extracted = alertState.accessoryView ? extractAlertForm(alertState.accessoryView) : { fields: [], controls: [] }
         const buttons = this._buttons.slice(0, MAX_BUTTONS)
         if (extracted.fields.length > 0) {
+          // A trailing literal Cancel button maps to the host prompt's cancel
+          // action; with three or more buttons the middle choices stay
+          // unreachable in the bounded form prompt (#5579 limitation).
+          const cancelIndex = buttons.length >= 3 && String(buttons[buttons.length - 1]).toLowerCase() === 'cancel'
+            ? buttons.length - 1 : 1
           let syncResult
           try {
             syncResult = host('promptInputSync', {
@@ -677,7 +722,7 @@ function __installSketchCocoaDialog(options) {
                 ...(title ? { title: title } : {}),
                 fields: extracted.fields,
                 ...(buttons[0] ? { confirmLabel: buttons[0] } : {}),
-                ...(buttons[1] ? { cancelLabel: buttons[1] } : {}),
+                ...(buttons[cancelIndex] ? { cancelLabel: buttons[cancelIndex] } : {}),
               },
             })
           } catch (error) {
@@ -689,7 +734,7 @@ function __installSketchCocoaDialog(options) {
           }
           const outcome = syncResult.outcome
           if (!outcome || !outcome.ok) {
-            if (outcome && outcome.code === 'user_cancelled') return globalThis.NSAlertSecondButtonReturn
+            if (outcome && outcome.code === 'user_cancelled') return globalThis.NSAlertFirstButtonReturn + cancelIndex
             throw new Error(((outcome && outcome.code) || 'ui_input_unavailable') + ': ' + ((outcome && outcome.message) || 'Interactive plugin configuration dialog failed'))
           }
           let values = outcome.values
@@ -733,6 +778,19 @@ function __installSketchCocoaDialog(options) {
         return globalThis.NSAlertFirstButtonReturn
       },
     }
+    // Dual accessor: alert.accessoryView() stays callable like CocoaScript
+    // while internal reads and setters keep working on the stored view.
+    Object.defineProperty(alert, 'accessoryView', {
+      configurable: true,
+      enumerable: true,
+      get: function () {
+        const current = alertState.accessoryView
+        const fn = function () { return current }
+        return fn
+      },
+      set: function (v) { alertState.accessoryView = v },
+    })
+    return alert
   }
 
   globalThis.NSAlert = makeClassToken('NSAlert', {
@@ -740,6 +798,7 @@ function __installSketchCocoaDialog(options) {
     new: makeAlert,
   })
 
+  const LEGACY_TEXT_STRING_METHODS = ['split', 'slice', 'substr', 'substring', 'match', 'replace', 'toLowerCase', 'toUpperCase', 'trim', 'indexOf', 'lastIndexOf', 'startsWith', 'endsWith', 'includes', 'concat', 'padStart', 'padEnd', 'charAt', 'charCodeAt']
   function makeLegacyCocoaTextValue(raw) {
     const text = String(raw == null ? '' : raw)
     const value = {
@@ -760,6 +819,10 @@ function __installSketchCocoaDialog(options) {
       valueOf: function () { return text },
     }
     value[Symbol.toPrimitive] = function () { return text }
+    for (let i = 0; i < LEGACY_TEXT_STRING_METHODS.length; i++) {
+      const name = LEGACY_TEXT_STRING_METHODS[i]
+      Object.defineProperty(value, name, { value: function () { return String.prototype[name].apply(text, arguments) } })
+    }
     return Object.freeze(value)
   }
 
@@ -859,12 +922,13 @@ function __installSketchCocoaDialog(options) {
       addButtonWithTitle: function (title) { return alert.addButtonWithTitle(title) },
       alert: function () { return alert },
       window: function () { return alert.window() },
-      runModal: function () {
-        layoutItems()
-        alert.setAccessoryView(root)
-        return alert.runModal()
-      },
+      // Layout happens at runModal in the bounded prompt; legacy callers
+      // still invoke layout() explicitly before touching accessory views.
+      layout: function () { layoutItems(); return window },
+      runModal: function () { return alert.runModal() },
     }
+    alert.setPreRunModalHook(function () { layoutItems() })
+    alert.setAccessoryView(root)
     return window
   }
 

@@ -304,6 +304,10 @@ function __installSketchNativeTask(host) {
   }
   globalThis.NSObject = function () {}
   globalThis.NSSelectorFromString = function (value) { return textOf(value) }
+  globalThis.NSStringFromClass = function (value) {
+    if (value && typeof value === 'object' && typeof value.__sketchClass === 'string') return value.__sketchClass
+    return String(value == null ? '' : value)
+  }
   globalThis.NSStringFromSelector = function (value) { return textOf(value) }
   function bridgeObject() { return {} }
   globalThis.MOBridgeSupportArgument = { alloc: function () { return { init: bridgeObject } } }
@@ -334,6 +338,9 @@ function __installSketchNativeTask(host) {
   }
   globalThis.NSBundle = { mainBundle: function () { return {
     resourcePath: function () { return 'Contents/Resources' },
+    // Virtual resource URL metadata; never used to load native frameworks (#5785).
+    resourceURL: function () { return __makeSketchResourceUrl('Contents/Resources') },
+    bundlePath: function () { return 'Contents' },
     pathForResource_ofType: function (name, ext) {
       return host('sketchResourceUrl', { name: ext ? String(name) + '.' + String(ext) : String(name) }) || null
     },

@@ -106,25 +106,38 @@ function __installSketchCocoaPanel(options) {
       if (!className || className.length > 160) throw new Error('invalid_value: Dynamic Objective-C class name is invalid')
       const methods = Object.create(null)
       let registered = false
+      const addInstanceMethod = function (selector, fn) {
+        const key = String(selector == null ? '' : selector)
+        if (!key || key.length > 200 || typeof fn !== 'function' || Object.keys(methods).length >= MAX_DYNAMIC_METHODS) {
+          throw new Error('plugin_limit: Dynamic Objective-C delegate exceeds host limits')
+        }
+        methods[key] = fn
+      }
       return {
-        addInstanceMethodWithSelector_function: function (selector, fn) {
-          const key = String(selector == null ? '' : selector)
-          if (!key || key.length > 200 || typeof fn !== 'function' || Object.keys(methods).length >= MAX_DYNAMIC_METHODS) {
-            throw new Error('plugin_limit: Dynamic Objective-C delegate exceeds host limits')
-          }
-          methods[key] = fn
-        },
+        // cocoascript-class (sketch-module-web-view delegates) uses the
+        // trailing-underscore selector form; both spellings take (selector, fn) (#5788).
+        addInstanceMethodWithSelector_function: addInstanceMethod,
+        addInstanceMethodWithSelector_function_: addInstanceMethod,
         addInstanceVariableWithName_typeEncoding: function (varName, _encoding) {
           const key = String(varName == null ? '' : varName)
           if (!key || key.length > 120) throw new Error('invalid_value: Dynamic Objective-C instance variable is invalid')
         },
         addProperty: function (_description) { return undefined },
         registerClass: function () {
-          if (registered) return
-          registered = true
-          if (dynamicClasses.size >= MAX_DYNAMIC_CLASSES) throw new Error('plugin_limit: Too many dynamic Objective-C delegate classes')
-          dynamicClasses.set(className, createDynamicClass(className, methods))
+          if (!registered) {
+            if (dynamicClasses.size >= MAX_DYNAMIC_CLASSES) throw new Error('plugin_limit: Too many dynamic Objective-C delegate classes')
+            dynamicClasses.set(className, createDynamicClass(className, methods))
+            registered = true
+          }
+          // The real Mocha registerClass hands back the registered class; cocoascript-class
+          // returns it directly and constructs delegate instances with .new() (#5788).
+          return dynamicClasses.get(className)
         },
+        // CocoaScript trailing-underscore selector spellings of the same
+        // accessors, used by legacy dynamic-delegate builders such as
+        // LayerRenamer 1.3 (#5579).
+        addInstanceMethodWithSelector_function_: function (selector, fn) { return this.addInstanceMethodWithSelector_function(selector, fn) },
+        addInstanceVariableWithName_typeEncoding_: function (varName, encoding) { return this.addInstanceVariableWithName_typeEncoding(varName, encoding) },
       }
     },
   })
@@ -229,6 +242,7 @@ function __installSketchCocoaPanel(options) {
     colorWithSRGBRed_green_blue_alpha: function (r, g, b, a) { return makeNSColor('srgb', r, g, b, a) },
     colorWithCalibratedRed_green_blue_alpha: function (r, g, b, a) { return makeNSColor('calibrated', r, g, b, a) },
     colorWithDeviceRed_green_blue_alpha: function (r, g, b, a) { return makeNSColor('device', r, g, b, a) },
+    colorWithRed_green_blue_alpha: function (r, g, b, a) { return makeNSColor('calibrated', r, g, b, a) },
     colorWithWhite_alpha: function (w, a) { return makeNSColor('white', w, w, w, a) },
   })
   const queryAllowedCharacterSet = makeClassToken('NSCharacterSet', { __sketchCharacterSet: 'url-query' })
@@ -347,6 +361,9 @@ function __installSketchCocoaPanel(options) {
     return {
       frame: function () { return rect },
       visibleFrame: function () { return rect },
+      // Legacy icon code branches on retina scale (Sketch Guides #5773);
+      // bounded local panels render at the logical 1x scale.
+      backingScaleFactor: function () { return 1 },
     }
   }
   globalThis.NSScreen = makeClassToken('NSScreen', {
@@ -696,6 +713,10 @@ function __installSketchCocoaPanel(options) {
     const contentView = makePanelView(contentRect, null)
     state.contentView = contentView
     contentView.__sketchPanelViewState.panel = null
+    // In AppKit the root contentView's superview is the window theme frame, never
+    // null; frameless sketch-module-web-view windows run constraint plumbing
+    // (fitSubviewToView) against it (#5788).
+    contentView.__sketchPanelViewState.superview = makePanelView(contentRect, null)
     const panel = {
       __sketchClass: className,
       __state: state,
@@ -708,8 +729,15 @@ function __installSketchCocoaPanel(options) {
         const delegate = state.delegate
         if (delegate && typeof delegate['windowDidMove:'] === 'function') delegate['windowDidMove:'](panel)
       },
+      // Two-argument setFrame:display: variant used by legacy floating panels
+      // such as Sketch Guides (#5773); animation flags are not applicable to
+      // the bounded local panel, so only the frame is applied.
+      setFrame_display: function (next) {
+        return panel.setFrame_display_animate(next)
+      },
       styleMask: function () { return state.styleMask },
       setStyleMask: function (mask) { state.styleMask = Number(mask) || 0; return panel },
+      setBackgroundColor: function (color) { state.backgroundColor = color || null; return panel },
       collectionBehavior: function () { return state.collectionBehavior },
       setCollectionBehavior: function (behavior) { state.collectionBehavior = Number(behavior) || 0; return panel },
       level: function () { return state.level },
@@ -814,6 +842,11 @@ function __installSketchCocoaPanel(options) {
       titleVisibility: 0,
       isMovableByWindowBackground: false,
       backgroundColor: null,
+      // Selector-form setters used by legacy floating panel setup code
+      // (Sketch Guides #5773); they mirror the plain properties above.
+      setTitlebarAppearsTransparent: function (value) { panel.titlebarAppearsTransparent = Boolean(value); return panel },
+      setTitleVisibility: function (value) { panel.titleVisibility = Number(value) || 0; return panel },
+      setMovableByWindowBackground: function (value) { panel.isMovableByWindowBackground = Boolean(value); return panel },
     }
     state.contentView.__sketchPanelViewState.panel = panel
     return panel

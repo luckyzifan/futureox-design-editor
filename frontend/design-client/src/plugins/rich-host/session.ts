@@ -287,12 +287,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let applying = 0
   const sketchHost = createSketchHostSupport({
     editor, mode, command: options.command, sketchCompatibility: options.sketchCompatibility === true,
-    sketchResources: options.sketchResources, sketchBundleFiles: options.sketchBundleFiles, hostLimits,
+    sketchResources: options.sketchResources, sketchBundleFiles: options.sketchBundleFiles, hostLimits, hasImage: hash => images.has(hash),
     commandCount: () => pendingOpCount() + Number(pluginStoreDirty),
     apply: work => { applying += 1; try { work() } finally { applying -= 1 } },
-    hasImage: hash => images.has(hash),
     putImage: (hash, mime, bytes, base64) => { images.set(hash, { mime, bytes, base64 }); imageUrls.set(dataUrlForImage(mime, base64), hash) },
     runSketchCommand: options.runSketchCommand,
+    sessionBridge: { document: () => stagedView(false).document, requireDesignWrite, flushQueued, execute },
   })
   let pluginStore: PluginDataStore = {}
   let pluginStoreDirty = false
