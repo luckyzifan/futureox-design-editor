@@ -808,11 +808,15 @@ export function pasteSelectiveProperties(
           throw Error(`边框数量超过上限（${MAX_STACK_ITEMS}），请使用“粘贴并替换边框”`)
         }
         const offset = n.strokes.length
-        const appended: Stroke[] = source.strokes.map(item => ({
-          ...cloneValue(item),
-          id: uid(),
-          paint: { ...cloneValue(item.paint), id: uid() },
-        }))
+        const appended: Stroke[] = source.strokes.map(item => {
+          const copied = {
+            ...cloneValue(item),
+            id: uid(),
+            paint: { ...cloneValue(item.paint), id: uid() },
+          }
+          if (copied.sideWeights === undefined) delete copied.strokeSide
+          return copied
+        })
         n.strokes = [...n.strokes, ...appended]
         const shifted = shiftIndexedBindings(source.bindings, 'strokes', offset)
         if (Object.keys(shifted).length) n.bindings = { ...n.bindings, ...shifted }
@@ -825,6 +829,9 @@ export function pasteSelectiveProperties(
         if (['rectangle', 'frame', 'section'].includes(n.kind) && !n.network) {
           if (source.strokeWeights) n.strokeWeights = [...source.strokeWeights]
           else delete n.strokeWeights
+        }
+        if (n.strokeWeights === undefined) {
+          for (const stroke of n.strokes) if (stroke.sideWeights === undefined) delete stroke.strokeSide
         }
         const nextBorderBindings = {
           ...Object.fromEntries(Object.entries(n.bindings || {}).filter(([k]) => !k.startsWith('strokes.') && !k.startsWith('strokeWeights.'))),

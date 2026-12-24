@@ -247,7 +247,7 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
         (p, set) => paintControls(p, set, t('填充颜色', 'Fill color')))}
       {stack(t('边框', 'Border'), s => s.strokes ?? [], () => stroke(), (s, set) => <>
         {paintControls(s.paint, change => set(item => change(item.paint)), t('边框颜色', 'Border color'))}
-        {field(t('宽度', 'Width'), s.width, 0, 10000, value => set(item => { item.width = value; delete item.sideWeights }))}
+        {field(t('宽度', 'Width'), s.width, 0, 10000, value => set(item => { item.width = value; delete item.sideWeights; delete item.strokeSide }))}
         <SketchSelect value={s.align} aria-label={t('边框位置', 'Border position')} onChange={e => {
           const align = e.target.value as Stroke['align']; set(item => { item.align = align })
         }}>

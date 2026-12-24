@@ -163,8 +163,8 @@ const hasBinding = (bindings: unknown) =>
 const paintRequires38 = (p: unknown) =>
   !!p && typeof p === 'object' && ((p as { kind?: unknown }).kind === 'mesh' ||
     (p as { mesh?: unknown }).mesh != null || (p as { colorInterpolation?: unknown }).colorInterpolation != null)
-const strokeHas38 = (s: { paint?: unknown; sideWeights?: unknown }) =>
-  s?.sideWeights !== undefined || paintRequires38(s?.paint)
+const strokeHas38 = (s: { paint?: unknown; sideWeights?: unknown; strokeSide?: unknown }) =>
+  s?.sideWeights !== undefined || s?.strokeSide !== undefined || paintRequires38(s?.paint)
 const brushHas38 = (b: unknown) =>
   !!b && typeof b === 'object' && (
     (b as { sourceBounds?: unknown }).sourceBounds != null ||

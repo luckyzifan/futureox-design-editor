@@ -579,7 +579,9 @@ impl Document {
                     flags |= S38_CUT_CORNERS;
                 }
                 if n.stroke_weights.is_some()
-                    || n.strokes.iter().any(|s| s.side_weights.is_some())
+                    || n.strokes
+                        .iter()
+                        .any(|s| s.side_weights.is_some() || s.stroke_side.is_some())
                     || n.bindings.keys().any(|k| k.starts_with("strokeWeights."))
                 {
                     flags |= S38_INDIV_STROKE;
@@ -693,7 +695,10 @@ impl Document {
                                 .get("strokes")
                                 .and_then(serde_json::Value::as_array)
                                 .is_some_and(|items| {
-                                    items.iter().any(|s| s.get("sideWeights").is_some())
+                                    items.iter().any(|s| {
+                                        s.get("sideWeights").is_some()
+                                            || s.get("strokeSide").is_some()
+                                    })
                                 })
                             || ov
                                 .get("bindings")
@@ -849,7 +854,10 @@ impl Document {
         if let Some(ds) = &self.design_system {
             for s in ds.styles.values() {
                 if check38 {
-                    if s.strokes.iter().any(|st| st.side_weights.is_some()) {
+                    if s.strokes
+                        .iter()
+                        .any(|st| st.side_weights.is_some() || st.stroke_side.is_some())
+                    {
                         flags |= S38_INDIV_STROKE;
                     }
                     let has_ci = |p: &serde_json::Value| {
@@ -948,7 +956,12 @@ impl Document {
                 .flat_map(|t| &t.keyframes)
             {
                 if check38 {
-                    if kf.value.strokes.iter().any(|s| s.side_weights.is_some()) {
+                    if kf
+                        .value
+                        .strokes
+                        .iter()
+                        .any(|s| s.side_weights.is_some() || s.stroke_side.is_some())
+                    {
                         flags |= S38_INDIV_STROKE;
                     }
                     if kf

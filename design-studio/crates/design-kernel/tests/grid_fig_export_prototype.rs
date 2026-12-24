@@ -419,6 +419,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
     hero.stroke_weights = Some(Box::new([2.0, 0.0, 4.0, 0.0]));
     hero.strokes = vec![Stroke {
         side_weights: None,
+        stroke_side: None,
         start_marker: Default::default(),
         end_marker: Default::default(),
         id: "s1".into(),

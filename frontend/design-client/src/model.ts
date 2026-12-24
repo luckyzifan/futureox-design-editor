@@ -178,6 +178,8 @@ export type StrokeMarker = 'none' | 'arrow' | 'triangle' | 'reversed-triangle' |
 export type Stroke = {
   /** Sketch widths per border, clockwise from the top. */
   sideWeights?: [number, number, number, number]
+  /** Explicit single-side selection retained when all side weights are zero (e.g. width 0). */
+  strokeSide?: 'top' | 'right' | 'bottom' | 'left'
   startMarker?: StrokeMarker
   endMarker?: StrokeMarker
   id: string
@@ -2054,6 +2056,11 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA) throw new Error('独立四边描边需要设计文件版本 38')
       if (!supportsIndividualStrokes(n) || !Array.isArray(n.strokeWeights) || n.strokeWeights.length !== 4 ||
           !n.strokeWeights.every(w => finite(w, 0, 10000)))
+        throw new Error('独立四边描边参数无效')
+    }
+    if (Array.isArray(n?.strokes) && n.strokes.some((s) => s?.strokeSide !== undefined)) {
+      if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA) throw new Error('独立四边描边需要设计文件版本 38')
+      if (n.strokes.some((s) => s?.strokeSide !== undefined && s.sideWeights === undefined && n.strokeWeights === undefined))
         throw new Error('独立四边描边参数无效')
     }
     if (n?.sketchFade != null) {

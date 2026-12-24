@@ -513,6 +513,7 @@ impl Projection<'_> {
             n.strokes.push(Stroke {
                 side_weights: crate::interop::sketch_border_weights(p)
                     .map_err(|note| Error::Invalid(note.into()))?,
+                stroke_side: None,
                 id: format!("{id}:border{i}"),
                 paint,
                 width: number(p, "thickness", 1.)?,

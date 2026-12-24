@@ -588,11 +588,11 @@ impl MeshSampler {
     }
 }
 
-const EXTENDED_HDR_CHUNK_TYPE: [u8; 4] = *b"foXf";
+pub(crate) const EXTENDED_HDR_CHUNK_TYPE: [u8; 4] = *b"foXf";
 const EXTENDED_HDR_MAGIC: [u8; 4] = *b"FXF1";
 use futureox_design_formats::png_crc32;
 
-fn insert_png_chunk_before_iend(
+pub(crate) fn insert_png_chunk_before_iend(
     png: &[u8],
     chunk_type: [u8; 4],
     data: &[u8],
@@ -630,7 +630,12 @@ fn insert_png_chunk_before_iend(
     Ok(out)
 }
 
-fn encode_extended_hdr_chunk(w: u32, h: u32, pixels: &[Pixel], settings: ColorSettings) -> Vec<u8> {
+pub(crate) fn encode_extended_hdr_chunk(
+    w: u32,
+    h: u32,
+    pixels: &[Pixel],
+    settings: ColorSettings,
+) -> Vec<u8> {
     let mut raw = Vec::with_capacity(pixels.len() * 16);
     for p in pixels {
         for c in p.0 {
@@ -704,7 +709,8 @@ pub(crate) fn decode_extended_hdr_png_chunk(
     }
     let w = u32::from_be_bytes(payload[5..9].try_into().unwrap());
     let h = u32::from_be_bytes(payload[9..13].try_into().unwrap());
-    if w == 0 || h == 0 || w > 8192 || h > 8192 || (w, h) != (ihdr_w, ihdr_h) {
+    let max_dim = crate::capacity::fig_image_dimension_limit();
+    if w == 0 || h == 0 || w > max_dim || h > max_dim || (w, h) != (ihdr_w, ihdr_h) {
         return Err("Extended HDR PNG dimensions do not match IHDR".into());
     }
     admit(w, h)?;

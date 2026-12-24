@@ -1047,7 +1047,7 @@ fn strokes_from_paints(
             {
                 if let Some(paint) = importer.paint(paint, &mut notes) {
                     strokes.push(Stroke {
-                        side_weights: None,
+                        side_weights: None, stroke_side: None,
                         start_marker: Marker::None,
                         end_marker: entry_cap.1,
                         id: String::new(),
@@ -1077,7 +1077,7 @@ fn strokes_from_paints(
         {
             if let Some(paint) = importer.paint(paint, &mut notes) {
                 strokes.push(Stroke {
-                    side_weights: None,
+                    side_weights: None, stroke_side: None,
                     start_marker: Marker::None,
                     end_marker: cap.1,
                     id: String::new(),

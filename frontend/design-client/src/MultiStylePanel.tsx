@@ -30,6 +30,8 @@ import {
   INDIVIDUAL_STROKE_SIDE_LABELS,
   individualStrokePresetWeights,
   individualStrokeSideOf,
+  syncExplicitStrokeSide,
+  syncExplicitStrokeSideFromWeights,
   syncSingleSideStrokeWeight,
   type IndividualStrokeSide,
 } from './StrokeProfilePanel'
@@ -368,7 +370,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
           positionField={choice('align', `${title}位置`, [['inside', '内部'], ['center', '居中'], ['outside', '外部']])}
         /> : number('width', `${title}粗细`, 0, 10000, true)}
         {!sketch && slot.index === 0 && selected.every(supportsIndividualStrokes) && (() => {
-          const sideModes = selected.map(n => individualStrokeSideOf(n.strokeWeights))
+          const sideModes = selected.map(n => individualStrokeSideOf(n.strokeWeights, n.strokes[0]?.strokeSide))
           const sharedSide = customSidesOpen && selected.every(n => n.strokeWeights !== undefined) ? 'custom' : commonValue(sideModes)
           const showCustomInputs = customSidesOpen || sideModes.includes('custom')
           const applySidePreset = (nextSide: IndividualStrokeSide) => {
@@ -380,9 +382,11 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
               if (nextSide === 'all') {
                 if (n.strokes[0] && n.strokes[0].width === 0 && prevMax > 0) n.strokes[0].width = prevMax
                 delete n.strokeWeights
+                if (n.strokes[0]) syncExplicitStrokeSide(n.strokes[0], 'all')
                 clearIndividualStrokeBindings(n)
               } else {
                 n.strokeWeights = individualStrokePresetWeights(nextSide, baseW, n.strokeWeights)
+                if (n.strokes[0]) syncExplicitStrokeSide(n.strokes[0], nextSide)
                 if (nextSide !== 'custom') {
                   clearZeroedIndividualStrokeBindings(n, n.strokeWeights)
                   if (n.strokes[0]) n.strokes[0].width = baseW
@@ -422,6 +426,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                     const evaluated = Math.max(0, Math.min(10000, propertyExpression(expr, next[sideIdx] * scale, 'length')))
                     next[sideIdx] = evaluated / scale
                     n.strokeWeights = next
+                    if (n.strokes[0]) syncExplicitStrokeSideFromWeights(n.strokes[0], next)
                   }, `批量修改${sideLabel}`)
                 }}
                 onChange={v => {
@@ -432,6 +437,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                     const next: [number, number, number, number] = n.strokeWeights ? [...n.strokeWeights] : [fallback, fallback, fallback, fallback]
                     next[sideIdx] = v / units(n.id).style
                     n.strokeWeights = next
+                    if (n.strokes[0]) syncExplicitStrokeSideFromWeights(n.strokes[0], next)
                   }, `批量修改${sideLabel}`)
                 }} />
             })}
