@@ -4,7 +4,7 @@ import { deleteAndHealVertex, pruneCurveModes } from './pen-geometry'
 import { splitEdge } from './vector'
 import type { Editor } from './engine'
 import { parsePickerColor } from './color-field'
-import { apply, inverse, multiply, toNetwork, translate } from './geometry'
+import { apply, cloneNetwork, inverse, multiply, toNetwork, translate } from './geometry'
 import { kernelBounds } from './kernel/picking'
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Effect, type Network, type Point, type Vertex } from './model'
@@ -499,6 +499,32 @@ function directedChain(network: Network) {
   }
   const end = network.vertices.find(vertex => vertex.id === id)
   if (end && edges.length === network.edges.length && !outgoing.has(id)) return { start, end, edges }
+}
+
+/** A simple directed open path may be resumed from either end. Work in
+ * forward drawing order and restore the original direction on commit. */
+export function sketchResumePath(node: DesignNode | undefined, endpoint: string) {
+  if (node?.kind !== 'vector' || !node.network || node.vectorGeometry) return
+  const chain = directedChain(node.network)
+  if (!chain || (endpoint !== chain.start.id && endpoint !== chain.end.id)) return
+  const reverse = endpoint === chain.start.id
+  const network = cloneNetwork(node.network)
+  if (reverse) reverseResumedPath(network)
+  return { network, last: endpoint, first: reverse ? chain.end.id : chain.start.id, resumeReversed: reverse }
+}
+
+export function reverseResumedPath(network: Network): void {
+  network.vertices.reverse()
+  network.edges = reverseEdges(network.edges)
+}
+
+/** Point radii are indexed by authored vertex order, not by array offset
+ * across a prepend. Map the original ids and seed any new point at zero. */
+export function retainResumedPointRadii(doc: DesignDocument, node: DesignNode, original: DesignNode, network: Network): void {
+  const radii = readPointCornerRadiiForNode(doc, original)
+  if (!radii || !original.network) return
+  const old = new Map(original.network.vertices.map((vertex, index) => [vertex.id, radii[index] ?? 0]))
+  setSketchNodeBinding(doc, node, 'sketchPointCornerRadii', JSON.stringify(network.vertices.map(vertex => old.get(vertex.id) ?? 0)))
 }
 
 function directedLoop(network: Network) {

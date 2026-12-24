@@ -181,7 +181,8 @@ import { isAlignmentCommand } from './alignment-availability'
 import { editablePointNetwork } from './editable-network'
 import { selectAllVectorAnchors, vectorEditChrome } from './figma-vector-edit'
 import { pointNetworkPatch } from './vector-point-corners'
-import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
+import { useSketchPenResume, resumePenAtBlank, prepareCommittedPenNetwork, penPresentation } from './canvas-sketch-pen-resume'
+import { PEN_HIT_PX, constrainToAngles, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
 
 import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedGroupHoverHit, selectedChildDragIntent, selectedOwnedDragIntent, selectedHitBehind, selectionPointerDown, frameTitleHit, frameTitleTargetId } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
@@ -1404,6 +1405,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const previousCanvasUiMode = useRef(uiMode)
   useLayoutEffect(() => { const changed = previousCanvasUiMode.current !== uiMode; previousCanvasUiMode.current = uiMode; setContextMenu(null); setLayerMenuPreview(null); if (changed && (editor.state.commentDraft || editor.state.commentSelection)) editor.set({ commentDraft: undefined, commentSelection: undefined }) }, [editor, uiMode, state.page, editor.sessionGeneration])
   const [pen, setPen] = useState<Pen | null>(null)
+  const resume = useSketchPenResume(editor, state, uiMode)
   const sketchInteraction = uiMode === 'sketch' && (sketchPrototype || state.sketchWire || state.tool === 'hotspot' ||
     state.selection.length === 1 && isSketchHotspot(state.doc, state.doc.nodes[state.selection[0]]))
   const penRef = useRef(pen)
@@ -2457,36 +2459,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (p.network.edges.length) {
       if (p.id) {
         const source = editor.state.doc.nodes[p.id]
-        if (source)
-          editor.update([p.id], (n) => {
+        if (source && (!p.resumeExisting || p.undo?.length))
+          editor.update([p.id], (n, document) => {
             n.kind = 'vector'
-            let network = structuredClone(p.network)
-            // Continuing an existing vector may branch or extend beyond its
-            // authored box. Grow/shift the local box while keeping the world
-            // geometry fixed; previously the box and translation never moved.
-            const probe = node('vector', 0, 0, 1, 1)
-            probe.network = structuredClone(network)
-            const boundsNow = kernelBounds(probe) || bounds(network.vertices)
-            const minX = Math.min(0, boundsNow.x)
-            const minY = Math.min(0, boundsNow.y)
-            const maxX = Math.max(n.width, boundsNow.x + boundsNow.width)
-            const maxY = Math.max(n.height, boundsNow.y + boundsNow.height)
-            const eps = 1e-6
-            if (minX < -eps || minY < -eps || maxX > n.width + eps || maxY > n.height + eps) {
-              const shift = { x: -minX, y: -minY }
-              for (const vertex of network.vertices) {
-                vertex.x += shift.x
-                vertex.y += shift.y
-              }
-              for (const edge of network.edges) {
-                for (const control of [edge.c1, edge.c2])
-                  if (control) { control.x += shift.x; control.y += shift.y }
-              }
-              n.transform = multiply(n.transform, translate(minX, minY))
-              n.width = Math.max(0.01, maxX - minX)
-              n.height = Math.max(0.01, maxY - minY)
-            }
-            n.network = network
+            n.network = prepareCommittedPenNetwork(p, document, n, source)
             delete n.vectorGeometry
             delete n.arc
             delete n.cornerRadius
@@ -2666,6 +2642,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       if (shortcutTargetOwnsKeyboard(e.target)) { nudge.finish(); return }
+      if (!['Shift', 'Alt', 'Control', 'Meta'].includes(e.key) && e.code !== 'Space') resume.clear()
       if ((e.key === ' ' || e.code === 'Space') && !e.repeat && !e.metaKey && !e.ctrlKey && !e.shiftKey && cursorPoint.current) {
         const readout = measureReadoutRef.current
         const text = readoutAtPoint(readout.lines, readout.pills, cursorPoint.current, readout.zoom, undefined, devUnitPreference.getSnapshot())
@@ -3667,6 +3644,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // moves the layer beneath in one gesture. Figma keeps the handle.
     if (kind === 'rotate' && uiMode === 'sketch' && deepSelectChord(e, shortcutPlatform())) kind = undefined
     if (kind !== 'resize' && kind !== 'vertex') handleTap.current = null
+    const offeredResume = resume.take(e, !kind)
     if (textEdit) {
       actionTrace.event(CanvasAction.pointer, ActionSource.pointer, ActionOutcome.blocked, ActionReason.editingText)
       host.current?.focus({ preventScroll: true })
@@ -3835,8 +3813,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       pencilFrame.current = requestAnimationFrame(pencilPreviewFrame)
       return
     }
-    if (s.tool === 'pen' && !space.current && e.button === 0 && !kind) {
-      let draft = penRef.current
+    const resumeOnBlank = resumePenAtBlank(offeredResume, s, p, zoom)
+    if ((s.tool === 'pen' || resumeOnBlank) && !space.current && e.button === 0 && !kind) {
+      if (resumeOnBlank) editor.set({ tool: 'pen' })
+      let draft = penRef.current ?? resumeOnBlank
       if (draft?.closed) {
         finishPen('select')
         releaseCapture()
@@ -4710,9 +4690,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // that draw a pointer-position overlay need a React coordinate update.
     // Rotation used to republish the whole canvas on every sample so the degree
     // label could move. The follow layer writes that label directly.
-    if (!gestureFollow.current && (penRef.current || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || drag.current?.kind === 'rotate' || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
+    if (!gestureFollow.current && (penRef.current || resume.draft || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || drag.current?.kind === 'rotate' || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
       setCursor(previous => previous?.x === p.x && previous.y === p.y ? previous : p)
-    if (editor.state.tool === 'pen' || penRef.current) rememberPenKeys(e.shiftKey, e.altKey)
+    if (editor.state.tool === 'pen' || penRef.current || resume.draft) rememberPenKeys(e.shiftKey, e.altKey)
     const d = drag.current
     if (!d) {
       const deep = deepSelectChord(e, shortcutPlatform())
@@ -5749,6 +5729,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const paired = previousTap?.id === id && previousTap.handle === handle && previousTap.alt === e.altKey &&
         previousTap.session === d.session && previousTap.page === d.page && previousTap.revision === revision
       handleTap.current = { id, handle, session: d.session, page: d.page, revision, screen: release, alt: e.altKey, paired }
+      if (resume.arm(handleTap.current)) setCursor(screenToWorld(d.view, release))
     }
     const previousTitleTap = titleTap.current
     titleTap.current = null
@@ -6032,7 +6013,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       endComponentDrag()
     }
   }
-  const penMatrix = pen?.id ? worldMatrix(state.doc, pen.id) : identity()
+  const displayedPen = pen ?? resume.draft
+  const { penMatrix, penLocalCursor, affordance } = penPresentation(displayedPen, state.doc, cursor, penKeys.shift, penKeys.alt, zoom)
   const textPathNode = useMemo(() => {
     if (state.tool !== 'select' || state.selection.length !== 1 || textEdit || hidePanChrome || ownedDrag) return null
     const candidate = state.doc.nodes[state.selection[0]]
@@ -6055,11 +6037,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     gesture.textPath = { mode, polyline, inverse: nodeInv, normal: sample.normalVec }
     editor.begin(mode === 'offset' ? '沿路径偏移' : '路径基线偏移')
   }
-  const penLocalCursor = pen && cursor ? (pen.id ? apply(inverse(penMatrix), cursor) : cursor) : null
-  const affordance = pen && penLocalCursor ? penAffordance(pen, penKeys.shift && pen.last ? (() => {
-    const from = pen.network.vertices.find(vertex => vertex.id === pen.last)
-    return from ? apply(inverse(penMatrix), constrainToAngles(apply(penMatrix, from), cursor!)) : penLocalCursor
-  })() : penLocalCursor, PEN_HIT_PX / zoom, penKeys.alt) : null
   const selectionChromeOn = !hideSelection && !hidePanChrome && marqueePreview === null && !!selected.length && !SELECTION_CHROME_EXCLUDED.has(state.tool)
   const measurementLabels = (overlay.commands.labels ?? []).filter(label => label.kind === 'measurement')
   const keyboardTarget = uiMode === 'figma' && keyboardPlacesTool(state.tool) && size.width > 0 && size.height > 0 &&
@@ -7107,7 +7084,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           rubber={rubber}
           creationGhost={creationGhost}
           guides={guides}
-          pen={pen}
+          pen={displayedPen}
           affordance={affordance}
           penLocalCursor={penLocalCursor}
           penShift={penKeys.shift}

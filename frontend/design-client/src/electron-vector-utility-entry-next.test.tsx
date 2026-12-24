@@ -14,6 +14,7 @@ import { setPrototypeTab } from './prototype-chrome'
 import { worldMatrix, apply } from './geometry'
 import { dispatchEditorCommand } from './editor-commands'
 import { sketchDefaultStyle } from './sketch-default-style'
+import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 
 // React must detect DOM input event support before its module is evaluated.
 // Match the existing real-text integration harness without suppressing errors.
@@ -361,6 +362,83 @@ test('set-tool-pen: an endpoint continues the selected vector and empty space st
   expect(editor.state.doc.nodes[line.id].network!.edges).toHaveLength(2)
 })
 
+test.each(['first','last'])('#6083 reenter and continue from %s endpoint',async(which)=>{
+  interfacePreference.set({uiMode:'sketch'})
+  try{
+    await render([]); await act(async()=>key('v')); await clickPoint(100,200)
+    await act(async()=>pointer('pointerdown',190,155));await act(async()=>pointer('pointermove',220,155));await act(async()=>pointer('pointerup',220,155))
+    await clickPoint(280,200); await act(async()=>key('Enter'))
+    const id=editor.state.selection[0], before=structuredClone(editor.state.doc.nodes[id]);expect(before.network!.vertices).toHaveLength(3);expect(before.network!.edges).toHaveLength(2);expect(before.network!.edges.some(e=>e.c1||e.c2)).toBe(true)
+    await act(async()=> key('Enter')); expect(editor.state.tool).toBe('vector')
+    const anchor=before.network!.vertices[which==='first'?0:2];const point=apply(worldMatrix(editor.state.doc,id),anchor)
+    const target=mount.querySelector('[data-testid="vector-anchor"][data-vertex-id="'+anchor.id+'"]')!;expect(target).not.toBeNull()
+    await act(async()=>pointer('pointerdown',point.x,point.y,{},target));await act(async()=>pointer('pointerup',point.x,point.y,{},target))
+    expect(editor.state.editingVertex).toBe(anchor.id)
+    const next={x:point.x+(which==='first'?-70:70),y:point.y+40}
+    await act(async()=>pointer('pointermove',next.x,next.y));const hint=!!mount.querySelector('[data-testid="pen-overlay"]');expect(hint).toBe(true)
+    await clickPoint(next.x,next.y);await act(async()=>key('Enter'))
+    const after=editor.state.doc.nodes[id]
+    expect(editor.state.doc.pages[0].children).toEqual([id]);expect(after.network!.vertices).toHaveLength(4);expect(after.network!.edges).toHaveLength(3)
+    expect(after.strokes).toEqual(before.strokes);expect(after.width).toBe(250);expect(after.height).toBe(85)
+    for(const old of before.network!.vertices){const now=after.network!.vertices.find(v=>v.id===old.id)!;expect(apply(worldMatrix(editor.state.doc,id),now)).toEqual(apply(before.transform,old))}
+    const added=after.network!.edges.find(e=>!before.network!.edges.some(old=>old.id===e.id))!;expect(which==='first'?added.to:added.from).toBe(anchor.id)
+    for(const old of before.network!.edges){const actual=after.network!.edges.find(e=>e.id===old.id)!;expect([actual.from,actual.to]).toEqual([old.from,old.to]);for(const prop of ['c1','c2'] as const)if(old[prop])expect(apply(worldMatrix(editor.state.doc,id),actual[prop]!)).toEqual(apply(before.transform,old[prop]!))}
+
+    await act(async()=>editor.undo());expect(editor.state.doc.nodes[id]).toEqual(before)
+  }finally{await act(async()=>interfacePreference.reset())}
+})
+
+test.each(['sketch','figma'] as const)('#6083 endpoint hover preserves %s point selection and does not author an edit', async mode => {
+  interfacePreference.set({uiMode:mode})
+  try {
+    const n=node('vector',100,100,160,60);n.network={fillRule:'evenodd',vertices:[{id:'a',x:0,y:0},{id:'b',x:80,y:60},{id:'c',x:160,y:0}],edges:[{id:'ab',from:'a',to:'b'},{id:'bc',from:'b',to:'c'}]}
+    await render([n]);await act(async()=>editor.select([n.id]));await act(async()=>key('Enter'));expect(editor.state.tool).toBe('vector')
+    const before=editor.authoredDocument
+    const target=mount.querySelector('[data-testid="vector-anchor"][data-vertex-id="a"]')!;expect(target).not.toBeNull()
+    await act(async()=>pointer('pointerdown',100,100,{},target));await act(async()=>pointer('pointerup',100,100,{},target))
+    expect(editor.state.editingVertex).toBe('a');expect(editor.state.tool).toBe('vector')
+    await act(async()=>pointer('pointermove',40,60));expect(!!mount.querySelector('[data-testid="pen-overlay"]')).toBe(mode==='sketch')
+    await act(async()=>key('Enter'));expect(editor.state.tool).toBe('select');expect(editor.authoredDocument).toBe(before);expect(editor.canUndo).toBe(false)
+  }finally{await act(async()=>interfacePreference.reset())}
+})
+test('#6083 Sketch interior, closed and dragged points never arm endpoint continuation',async()=>{
+  interfacePreference.set({uiMode:'sketch'})
+  try{
+    const n=node('vector',100,100,160,60);n.network={fillRule:'evenodd',vertices:[{id:'a',x:0,y:0},{id:'b',x:80,y:60},{id:'c',x:160,y:0}],edges:[{id:'ab',from:'a',to:'b'},{id:'bc',from:'b',to:'c'}]}
+    await render([n]);await act(async()=>editor.select([n.id]));await act(async()=>key('Enter'))
+    const press=(id:string,x:number,y:number)=>pointer('pointerdown',x,y,{},mount.querySelector('[data-testid="vector-anchor"][data-vertex-id="'+id+'"]')!)
+    await act(async()=>press('b',180,160));await act(async()=>pointer('pointerup',180,160));await act(async()=>pointer('pointermove',180,210));expect(mount.querySelector('[data-testid="pen-overlay"]')).toBeNull()
+    await act(async()=>press('a',100,100));await act(async()=>pointer('pointermove',90,90));await act(async()=>pointer('pointerup',90,90));expect(editor.state.tool).toBe('vector');expect(mount.querySelector('[data-testid="pen-overlay"]')).toBeNull()
+    await act(async()=>editor.undo());await act(async()=>editor.update([n.id],layer=>{layer.network!.edges.push({id:'ca',from:'c',to:'a'})},'close'))
+    await act(async()=>editor.set({tool:'vector',editingVertex:null,editingVertices:[]}));await act(async()=>press('a',100,100));await act(async()=>pointer('pointerup',100,100));await act(async()=>pointer('pointermove',40,60));expect(mount.querySelector('[data-testid="pen-overlay"]')).toBeNull()
+  }finally{await act(async()=>interfacePreference.reset())}
+})
+
+
+test('#6083 prepend preserves directional stroke markers, native point radii, and one undo',async()=>{
+  interfacePreference.set({uiMode:'sketch'})
+  try{
+    const n=node('vector',100,100,160,60);n.network={fillRule:'evenodd',vertices:[{id:'a',x:0,y:0},{id:'b',x:80,y:60},{id:'c',x:160,y:0}],edges:[{id:'ab',from:'a',to:'b'},{id:'bc',from:'b',to:'c'}]}
+    await render([n]);await act(async()=>editor.change('native style',d=>{d.schemaVersion=14;d.nodes[n.id].strokes=[{...stroke('#334455',3),startMarker:'circle',endMarker:'triangle'}];setSketchNodeBinding(d,d.nodes[n.id],'sketchPointCornerRadii',JSON.stringify([0,8,0]))}))
+    await act(async()=>editor.select([n.id]));await act(async()=>key('Enter'));const before=editor.authoredDocument;expect(readSketchNodeBinding(before,before.nodes[n.id],'sketchPointCornerRadii')).toBe('[0,8,0]')
+    const target=mount.querySelector('[data-testid="vector-anchor"][data-vertex-id="a"]')!; await act(async()=>pointer('pointerdown',100,100,{},target));await act(async()=>pointer('pointerup',100,100,{},target))
+    await act(async()=>pointer('pointermove',30,140));await clickPoint(30,140);await act(async()=>key('Enter'))
+    const after=editor.authoredDocument;expect(after.nodes[n.id].strokes).toEqual(before.nodes[n.id].strokes);expect(after.nodes[n.id].network!.vertices.slice(1).map(v=>v.id)).toEqual(['a','b','c'])
+    expect(readSketchNodeBinding(after,after.nodes[n.id],'sketchPointCornerRadii')).toBe('[0,0,8,0]')
+    await act(async()=>editor.undo());expect(editor.authoredDocument).toBe(before)
+  }finally{await act(async()=>interfacePreference.reset())}
+})
+test('#6083 undoing the only resumed draft point and committing is a document no-op',async()=>{
+  interfacePreference.set({uiMode:'sketch'})
+  try{
+    const n=node('vector',100,100,160,60);n.network={fillRule:'evenodd',vertices:[{id:'a',x:0,y:0},{id:'b',x:80,y:60},{id:'c',x:160,y:0}],edges:[{id:'ab',from:'a',to:'b'},{id:'bc',from:'b',to:'c'}]}
+    await render([n]);await act(async()=>editor.select([n.id]));await act(async()=>key('Enter'));const before=editor.authoredDocument
+    const target=mount.querySelector('[data-testid="vector-anchor"][data-vertex-id="c"]')!;await act(async()=>pointer('pointerdown',260,100,{},target));await act(async()=>pointer('pointerup',260,100,{},target))
+    await clickPoint(330,140);expect(editor.state.tool).toBe('pen')
+    await act(async()=>key('z',{metaKey:true}));await act(async()=>key('Enter'))
+    expect(editor.authoredDocument).toBe(before);expect(editor.canUndo).toBe(false)
+  }finally{await act(async()=>interfacePreference.reset())}
+})
 test('set-tool-eraser: a brush cuts a stroked line in one undo and cancel restores it', async () => {
   const line = node('line', 100, 100, 100, 100); line.fills = []; line.strokes = [stroke()]
   const locked = node('line', 300, 100, 100, 100); locked.fills = []; locked.strokes = [stroke()]; locked.locked = true

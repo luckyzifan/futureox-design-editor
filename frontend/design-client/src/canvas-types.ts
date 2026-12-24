@@ -191,6 +191,9 @@ export type Pen = PenDraft & {
   session: number
   page: string
   id?: string
+  /** Existing Sketch path was temporarily reversed for drawing from its first endpoint. */
+  resumeReversed?: boolean
+  resumeExisting?: boolean
 }
 
 export const emptyBox = { x: 0, y: 0, width: 0, height: 0 }
