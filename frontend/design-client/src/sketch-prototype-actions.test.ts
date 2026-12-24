@@ -360,7 +360,7 @@ test('Remove All Interactions recursively clears the selection subtree and stays
 test('Linking to a loose layer wraps it as an Overlay frame with FD round-trip and undo', async () => {
   const { setSketchNavigation } = await import('./sketch-prototype-actions')
   const { sketchOverlay } = await import('./sketch-overlay')
-  const { export_sketch_json, import_sketch_json } = await import('./generated/design-kernel/design_kernel')
+  const { export_sketch_json, import_sketch_json, forma_encode_json, forma_decode_json } = await import('./generated/design-kernel/design_kernel')
   const { parseDocumentJson } = await import('./document-compact-json')
   const doc = blank('Auto overlay')
   doc.schemaVersion = 39
@@ -401,6 +401,11 @@ test('Linking to a loose layer wraps it as an Overlay frame with FD round-trip a
     expect(reopenedButton).toBeDefined()
     expect(sketchOverlay(reopened, reopenedWrapper)).toBeDefined()
     expect(reopened.prototype?.interactions?.[reopenedButton!.id][0].actions[0]).toMatchObject({ target: reopenedWrapper!.id })
+    const fd = parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(editor.authoredDocument)))) as DesignDocument
+    const fdWrapper = Object.values(fd.nodes).find(item => item.kind === 'frame' && item.name === 'Tooltip')
+    const fdButton = Object.values(fd.nodes).find(item => item.name === 'Open tooltip')
+    expect(sketchOverlay(fd, fdWrapper)).toMatchObject({ interaction: 0 })
+    expect(fd.prototype?.interactions?.[fdButton!.id][0].actions[0]).toMatchObject({ kind: 'overlay', target: fdWrapper!.id })
   } finally { editor.dispose() }
 })
 
