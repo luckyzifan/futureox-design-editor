@@ -402,8 +402,14 @@ async fn bounded_cache_and_original_json_limit_and_list_limit_are_preserved() {
     let h = out["viewHash"].as_str().unwrap();
     sqlx::query("UPDATE revisions SET name='outside limit' WHERE document_id='10000000-0000-0000-0000-000000002711'").execute(&store.sqlite().await).await.unwrap();
     assert_eq!(oracle(&store, h, presence(1)).await["changed"], false);
+    // The production capacity can reach the fixed 32MiB JSON cap. A name
+    // as long as that capacity plus the list envelope cannot be serialized.
+    // A per-store test-only smaller retained-cache limit exercises the
+    // legal-but-uncached response independently of memory detected on CI.
+    const TEST_RETAINED_LIMIT: usize = 4 * 1024 * 1024;
+    store.heads_cache.lock().unwrap().test_retained_limit = Some(TEST_RETAINED_LIMIT);
     sqlx::query("UPDATE revisions SET name=? WHERE document_id=?")
-        .bind("x".repeat(crate::workspace::heads_cache_limit_bytes()))
+        .bind("x".repeat(TEST_RETAINED_LIMIT))
         .bind(ID)
         .execute(&store.sqlite().await)
         .await
