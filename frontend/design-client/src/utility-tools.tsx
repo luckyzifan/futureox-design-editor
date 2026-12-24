@@ -32,6 +32,7 @@ import { useProfessionalDialogText } from './professional-dialog-messages'
 import { findScissorsAnchor } from './vector-editing-depth'
 import { replaceVectorPaths } from './figma-vector-menu'
 import { isSingleContinuousTextPath } from './typography-advanced'
+import { offsetBakeCreatesLayerPreferred } from './offset-path-copy-preference'
 
 export const utilityToolNames: Partial<Record<Tool, string>> = {
   multiselect: '多选',
@@ -558,6 +559,10 @@ export function useUtilityTools(
         }
         if (tool === 'cut') {
           if (uiMode === 'sketch') {
+            // A scissors click owns the shape it hits: select it first so the
+            // single-selection guard can admit the cut instead of silently
+            // doing nothing on an unselected hit (#5833).
+            if (editor.state.selection.length !== 1 || editor.state.selection[0] !== n.id) editor.select([n.id])
             if (canRemoveSketchScissorsSegment(editor, n) &&
                 removeSketchScissorsSegment(editor, n, pick.edge, locale === 'en' ? 'Path' : '路径')) action.finish()
             else action.block(ActionReason.validation)
@@ -694,7 +699,11 @@ export function useUtilityTools(
       const id = g.node.id
       const offset = editor.state.doc.nodes[id]?.pathOffset ?? 0
       editor.cancel()
-      if (!editor.bakePathOffset(id, offset, false)) {
+      // The drag bakes exactly like the inspector's default: as a new layer
+      // that keeps the original. The bake cannot duplicate masked sources, so
+      // those keep the in-place bake (#5833).
+      const createCopy = !(g.node.mask || g.node.maskChain) && offsetBakeCreatesLayerPreferred()
+      if (!editor.bakePathOffset(id, offset, createCopy)) {
         offsetFailed = true
         g.action.block(ActionReason.validation)
       }

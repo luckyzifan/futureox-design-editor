@@ -109,7 +109,13 @@ test('baking an offset keeps the kernel outline and commits one editable change'
   expect(editor.bakePathOffset(rect.id, 5, false)).toBe(true)
   const result = editor.state.doc.nodes[rect.id]
   expect(result.pathOffset).toBeUndefined()
-  expect(result.vectorGeometry).toEqual(expected.geometry)
+  // #5833: the bake keeps the exact kernel outline and adds the derived
+  // contour as an editable corner source; rendering is unchanged.
+  expect(result.vectorGeometry!.fill).toEqual(expected.geometry.fill)
+  expect(result.vectorGeometry!.fillRule).toEqual(expected.geometry.fillRule)
+  expect(result.vectorGeometry!.cornerSource).toBeDefined()
+  expect(result.vectorGeometry!.cornerSource!.network.edges.length)
+    .toBe(result.vectorGeometry!.cornerSource!.network.vertices.length)
   expect(result.transform.slice(4)).toEqual([11, 19])
   expect(editor.state.busy).toBe(false)
   expect(() => export_sketch_json(JSON.stringify(editor.authoredDocument))).not.toThrow()

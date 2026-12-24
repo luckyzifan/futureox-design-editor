@@ -3,7 +3,7 @@ import { materializeGroupContent, applyInferredFrame, applyInferredHierarchyToFr
 import { utf8ByteLength } from './shared/encoding'
 import { freehandRecipe } from './freehand-placement'; import { resourceLimits } from './resource-budget'
 import { serializeDocumentJson } from './document-compact-json'
-import { pointNetworkPatch } from './vector-point-corners'
+import { pointNetworkPatch, withEditableCornerSource } from './vector-point-corners'
 import { movePreviewPoseLimit } from './kernel/render-flag-policy'
 import { transferNavigationInput } from './kernel/navigation-input'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
@@ -5223,7 +5223,7 @@ export class Editor {
       baked.width = Math.max(box.width, 1e-6)
       baked.height = Math.max(box.height, 1e-6)
       baked.transform = multiply(source.transform, translate(box.x, box.y))
-      baked.vectorGeometry = geometry
+      baked.vectorGeometry = withEditableCornerSource(geometry) // #5833 keep the contour point-editable
       baked.radii = [0, 0, 0, 0]
       baked.smoothing = 0
       delete baked.arc

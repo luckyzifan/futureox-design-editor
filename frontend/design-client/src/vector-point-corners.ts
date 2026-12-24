@@ -1,7 +1,7 @@
 import { strokeWalks } from './geometry'
-import { edit_vector_corners_json, edit_vector_corners_per_point_json } from './generated/design-kernel/design_kernel'
+import { edit_vector_corners_json, edit_vector_corners_per_point_json, vector_geometry_network_json } from './generated/design-kernel/design_kernel'
 import { MAX_SKETCH_RADIUS } from './canvas-material-handles'
-import type { DesignNode, Network, VectorCornerSource, VectorGeometry } from './model'
+import type { DesignNode, Edge, Network, VectorCornerSource, VectorGeometry, Vertex } from './model'
 
 type PointCorner =
   | { kind: 'rectangle'; index: number; radius: number; scale: 1 }
@@ -223,4 +223,45 @@ export function pointNetworkPatch(node: DesignNode, network: Network): Partial<D
     ? roundedGeometry(source, source.radii)
     : roundedGeometry(source, source.radii, network.vertices.map(point => authored.get(point.id)?.smoothing ?? prior.smoothing))
   return { ...common, network: undefined, vectorGeometry }
+}
+
+/** Derive the walk-ordered authored contour of one closed vectorGeometry so a
+ * baked node keeps an editable point network. Returns undefined when the
+ * geometry is not a single closed straight or cubic contour (#5833). */
+function bakedContourNetwork(geometry: VectorGeometry): Network | undefined {
+  let derived: Network
+  try { derived = JSON.parse(vector_geometry_network_json(JSON.stringify(geometry))) as Network }
+  catch { return undefined }
+  if (isClosedStraightContour(derived)) return derived
+  const walks = strokeWalks(derived)
+  if (walks.length !== 1 || !walks[0].closed || walks[0].edges.length !== derived.vertices.length) return undefined
+  const byId = new Map(derived.vertices.map(vertex => [vertex.id, vertex]))
+  const first = walks[0].edges[0]
+  const at = first.reverse ? first.edge.to : first.edge.from
+  if (!byId.has(at)) return undefined
+  const vertices: Vertex[] = [{ ...byId.get(at)! }]
+  const edges: Edge[] = []
+  for (const { edge, reverse } of walks[0].edges) {
+    const oriented: Edge = reverse
+      ? { ...edge, from: edge.to, to: edge.from, ...(edge.c2 ? { c1: { ...edge.c2 } } : {}), ...(edge.c1 ? { c2: { ...edge.c1 } } : {}) }
+      : { ...edge, ...(edge.c1 ? { c1: { ...edge.c1 } } : {}), ...(edge.c2 ? { c2: { ...edge.c2 } } : {}) }
+    edges.push(oriented)
+    if (!byId.has(oriented.to)) return undefined
+    if (edges.length < walks[0].edges.length) vertices.push({ ...byId.get(oriented.to)! })
+  }
+  const ordered: Network = {
+    vertices, edges, fillRule: derived.fillRule,
+    ...(derived.curveModes ? { curveModes: { ...derived.curveModes } } : {}),
+  }
+  return isClosedStraightContour(ordered) || isClosedMixedContour(ordered) ? ordered : undefined
+}
+
+/** Attach that contour as the editable corner source of a freshly baked
+ * offset geometry. Rendering is untouched; when no clean contour exists the
+ * geometry passes through unchanged, matching the previous bake exactly. */
+export function withEditableCornerSource(geometry: VectorGeometry): VectorGeometry {
+  if (geometry.cornerSource) return geometry
+  const network = bakedContourNetwork(geometry)
+  if (!network) return geometry
+  return { ...geometry, cornerSource: { network, radii: network.vertices.map(() => 0), smoothing: 0, scale: [1, 1] } }
 }
