@@ -74,6 +74,10 @@ name = "instanced_area_fills"
 path = "tests/instanced_area_fills.rs"
 
 [[test]]
+name = "stacked_glass_batch"
+path = "tests/stacked_glass_batch.rs"
+
+[[test]]
 name = "native"
 path = "tests/native.rs"
 

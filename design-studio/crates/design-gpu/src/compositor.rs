@@ -261,6 +261,7 @@ fn leaf_instances(
 ) -> Result<bool, String> {
     let start = out.len();
     let simple = n.opacity == 1.
+        && n.optical_prefix_next.is_none()
         && n.blend == "normal"
         && !n.passthrough
         && n.children.is_empty()
@@ -287,6 +288,7 @@ fn leaf_instances(
             || !n.fills.is_empty()
             || n.strokes.len() != 1
             || n.mask_id.is_some()
+            || n.optical_prefix_next.is_some()
         {
             return Ok(false);
         }
@@ -2604,9 +2606,6 @@ impl<'c> Compositor<'_, '_, 'c> {
                 continue;
             };
             at += 1;
-            if is_noop_leaf(n) {
-                continue;
-            }
             let has_prior = optical_prefix.is_some();
             if !omit_optics
                 && let Some(next) = n
@@ -2627,6 +2626,9 @@ impl<'c> Compositor<'_, '_, 'c> {
                     paint_before = Some(&ids[at - 1]);
                 }
             }
+            if is_noop_leaf(n) {
+                continue;
+            }
             if self.replay_texture(n, &mut targets, clip)? {
                 continue;
             }
@@ -2639,6 +2641,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                 let sampled_areas = self.frame.instanced_area_batch();
                 let mut instances: Vec<BatchInstance> = Vec::new();
                 if self.inherited_tints.is_empty()
+                    && optical_prefix.is_none()
                     && leaf_instances(scene, n, sampled_areas, &mut instances)?
                 {
                     let mut end = at;
@@ -2647,7 +2650,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                         let Some(next) = scene.nodes.get(&ids[end]) else {
                             break;
                         };
-                        if is_noop_leaf(next) {
+                        if is_noop_leaf(next) && next.optical_prefix_next.is_none() {
                             end += 1;
                             continue;
                         }
@@ -4726,11 +4729,14 @@ impl<'c> Compositor<'_, '_, 'c> {
 }
 
 #[cfg(test)]
+#[path = "compositor_optical_tests.rs"]
+mod compositor_optical_tests;
+
+#[cfg(test)]
 mod solid_batch_admission_tests {
     use super::*;
     use futureox_design_kernel::{Engine, RenderOptions};
     use serde_json::{Value, json};
-
     fn compile(children: Value, nodes: Value) -> GpuScene {
         let document = json!({
             "schemaVersion": 1, "id": "d", "name": "solid batch admission",
@@ -4753,7 +4759,6 @@ mod solid_batch_admission_tests {
     fn node<'a>(scene: &'a GpuScene, id: &str) -> &'a GpuNode {
         &scene.nodes[id]
     }
-
     #[test]
     fn whole_pixel_rectangle_runs_on_one_instanced_draw() {
         let scene = compile(json!(["a"]), json!({"a": solid("a", 10., 12., 40., 24.)}));
@@ -4762,7 +4767,6 @@ mod solid_batch_admission_tests {
         assert_eq!(rect_box(&scene, n), Some([1., 1., 81., 49.]));
         assert!(batchable(&scene, n));
     }
-
     #[test]
     fn fractional_edges_batch_through_the_exact_sampled_program() {
         let scene = compile(
@@ -4787,7 +4791,6 @@ mod solid_batch_admission_tests {
         out.clear();
         assert!(!leaf_instances(&scene, n, false, &mut out).unwrap());
     }
-
     #[test]
     fn rounded_and_rotated_rectangles_batch_through_the_sampled_program() {
         let mut rounded = solid("a", 10., 12., 40., 24.);
@@ -4805,7 +4808,6 @@ mod solid_batch_admission_tests {
             assert!(matches!(out[0].shape, BatchShape::Area { .. }), "{id}");
         }
     }
-
     #[test]
     fn translucent_solid_fill_keeps_its_layered_draw() {
         let mut painted = solid("a", 10., 12., 40., 24.);
@@ -4815,7 +4817,6 @@ mod solid_batch_admission_tests {
         assert_eq!(rect_box(&scene, n), None);
         assert!(!batchable(&scene, n));
     }
-
     #[test]
     fn gradients_images_and_multiple_fills_are_not_solid_instances() {
         let mut gradient = solid("a", 10., 12., 40., 24.);
@@ -4831,7 +4832,6 @@ mod solid_batch_admission_tests {
             assert!(!batchable(&scene, node(&scene, id)), "{id}");
         }
     }
-
     #[test]
     fn translucent_strokes_effects_opacity_and_blend_keep_their_draws() {
         let mut stroked = solid("a", 10., 12., 40., 24.);

@@ -12,30 +12,29 @@ pub fn coalesce_cluster_advances(
     let mut entries: Vec<(usize, f64)> = Vec::with_capacity(cap_hint);
     let mut monotonic = true;
     for (byte, advance) in glyphs {
-        if let Some(last) = entries.last_mut() {
-            if last.0 == byte {
-                last.1 += advance;
-                continue;
-            }
-            if byte < last.0 {
-                monotonic = false;
-            }
+        if let Some(last) = entries.last()
+            && byte < last.0
+        {
+            monotonic = false;
         }
         entries.push((byte, advance));
     }
-    if !monotonic && entries.len() > 1 {
+    if entries.len() > 1 && !monotonic {
         entries.sort_by_key(|e| e.0);
-        let mut write = 0usize;
-        for read in 1..entries.len() {
-            if entries[read].0 == entries[write].0 {
-                entries[write].1 += entries[read].1;
-            } else {
-                write += 1;
-                entries[write] = entries[read];
-            }
-        }
-        entries.truncate(write + 1);
     }
+    // Merge in original glyph order (stable sort preserved it within each
+    // byte), starting every sum from 0.0 exactly like BTreeMap's
+    // `or_default() += advance` so `-0.0` normalizes to `+0.0`.
+    let mut write = 0usize;
+    for read in 0..entries.len() {
+        if write > 0 && entries[write - 1].0 == entries[read].0 {
+            entries[write - 1].1 += entries[read].1;
+        } else {
+            entries[write] = (entries[read].0, 0.0 + entries[read].1);
+            write += 1;
+        }
+    }
+    entries.truncate(write);
     entries
 }
 
@@ -337,14 +336,76 @@ pub fn avoid_orphan(
     }
 }
 
+#[derive(Clone, Copy)]
+struct KnuthPlassNode {
+    index: usize,
+    segment_start: Option<usize>,
+}
+
+fn sequential_line_width(
+    entries: &[(usize, f64)],
+    measurements: &[(bool, f64)],
+    begin: usize,
+    end: usize,
+    list_indent: f64,
+    first_indent: f64,
+) -> f64 {
+    let mut visible_end = end;
+    while visible_end > begin && measurements[visible_end - 1].0 {
+        visible_end -= 1;
+    }
+    if visible_end <= begin {
+        return 0.0;
+    }
+    let mut advance = 0.0_f64;
+    for &(_, value) in &entries[begin..visible_end] {
+        advance += value;
+    }
+    advance - measurements[visible_end - 1].1
+        + list_indent
+        + if begin == 0 { first_indent } else { 0.0 }
+}
+
+struct LineWidths<'a> {
+    entries: &'a [(usize, f64)],
+    measurements: &'a [(bool, f64)],
+    sums: Vec<f64>,
+    sums_end: Vec<usize>,
+    list_indent: f64,
+    first_indent: f64,
+}
+
+impl LineWidths<'_> {
+    fn width(&mut self, node: usize, begin: usize, visible_end: usize) -> f64 {
+        if visible_end <= begin {
+            return 0.0;
+        }
+        if self.sums_end[node] < begin {
+            self.sums[node] = 0.0;
+            for &(_, value) in &self.entries[begin..visible_end] {
+                self.sums[node] += value;
+            }
+        } else {
+            for &(_, value) in &self.entries[self.sums_end[node]..visible_end] {
+                self.sums[node] += value;
+            }
+        }
+        self.sums_end[node] = visible_end;
+        self.sums[node] - self.measurements[visible_end - 1].1
+            + self.list_indent
+            + if begin == 0 { self.first_indent } else { 0.0 }
+    }
+}
+
 /// Knuth-Plass (1981, *Digital Typography*) optimal-raggedness dynamic
 /// programming line breaker over cluster entries and legal UAX#14 breaks.
 ///
 /// Minimizes the total squared slack `(budget - line_width)^2` across all
-/// non-final lines (with a mild penalty on single-cluster final lines) using
-/// feasible-window pruning so typical paragraphs run in `O(N * K)` time.
-/// Falls back to [`greedy_wrap_ranges`] when no legal break fits inside
-/// `maximum` (unbreakable token overflow).
+/// non-final lines (with a mild penalty on single-cluster final lines).
+/// Line widths are accumulated cluster-by-cluster in the same binary64 order
+/// as [`greedy_wrap_ranges`]. Overlong unbreakable runs keep an explicit
+/// overflow marker; when `overflow_unbroken` is false, character emergency
+/// breaks inside such runs let the rest of the paragraph stay on the DP path.
 pub fn knuth_plass_wrap_ranges(
     entries: &[(usize, f64)],
     paragraph: Range<usize>,
@@ -366,86 +427,129 @@ pub fn knuth_plass_wrap_ranges(
             can_break,
         );
     }
-    let mut prefix = Vec::with_capacity(n + 1);
-    prefix.push(0.0_f64);
-    let mut measurements = Vec::with_capacity(n);
-    let mut legal_breaks = Vec::new();
+    let measurements: Vec<_> = (0..n).map(&measure).collect();
+    let mut legal_breaks = Vec::with_capacity(n + 1);
     legal_breaks.push(0usize);
-    for (i, &(_, adv)) in entries.iter().enumerate() {
-        prefix.push(prefix[i] + adv);
-        measurements.push(measure(i));
+    for i in 0..n {
         if i + 1 == n || can_break(i + 1) {
             legal_breaks.push(i + 1);
         }
     }
-    let m = legal_breaks.len();
+    let mut nodes = Vec::with_capacity(n + 1);
+    nodes.push(KnuthPlassNode {
+        index: 0,
+        segment_start: None,
+    });
+    for pair in legal_breaks.windows(2) {
+        let (begin, end) = (pair[0], pair[1]);
+        if !overflow_unbroken
+            && end > begin + 1
+            && sequential_line_width(
+                entries,
+                &measurements,
+                begin,
+                end,
+                list_indent,
+                first_indent,
+            ) > maximum
+        {
+            for index in (begin + 1)..end {
+                nodes.push(KnuthPlassNode {
+                    index,
+                    segment_start: Some(begin),
+                });
+            }
+        }
+        nodes.push(KnuthPlassNode {
+            index: end,
+            segment_start: None,
+        });
+    }
+    let m = nodes.len();
+    let non_negative = entries.iter().all(|&(_, advance)| advance >= 0.0);
+    let mut widths = LineWidths {
+        entries,
+        measurements: &measurements,
+        sums: vec![0.0_f64; m],
+        sums_end: vec![0usize; m],
+        list_indent,
+        first_indent,
+    };
     let mut cost = vec![f64::INFINITY; m];
+    let mut overflowed = vec![false; m];
     let mut prev = vec![usize::MAX; m];
     cost[0] = 0.0;
-
-    // For each legal end, only the last non-hanging cluster contributes
-    // trailing tracking. Each cluster is examined at most once across all
-    // ends, even when many feasible starts share a long whitespace suffix.
-    let mut visible_end = 0;
+    let mut visible_end = 0usize;
     for j in 1..m {
-        let end = legal_breaks[j];
-        if let Some(last) = (legal_breaks[j - 1]..end).rfind(|&i| !measurements[i].0) {
+        let end = nodes[j].index;
+        if let Some(last) = (nodes[j - 1].index..end).rfind(|&i| !measurements[i].0) {
             visible_end = last + 1;
         }
         let is_last = end == n;
-        let mut best_cost = f64::INFINITY;
+        let segment_start = nodes[j].segment_start;
+        let mut best: Option<(bool, f64)> = None;
         let mut best_prev = usize::MAX;
-        for i in (0..j).rev() {
-            let begin = legal_breaks[i];
-            let width = if visible_end <= begin {
-                0.0
-            } else {
-                let raw = prefix[visible_end] - prefix[begin];
-                let indent = list_indent + if begin == 0 { first_indent } else { 0.0 };
-                raw - measurements[visible_end - 1].1 + indent
-            };
-            if width > maximum {
-                // Prefix advances are non-negative, so earlier starts only widen.
-                if i + 1 == j {
-                    // Single unbreakable segment exceeds `maximum`; allow an
-                    // emergency transition so DP stays feasible when greedy
-                    // would keep the run whole.
-                    if cost[i].is_finite() {
-                        let overflow = width - maximum;
-                        let candidate = cost[i] + 1e12 + overflow * overflow;
-                        if candidate < best_cost {
-                            best_cost = candidate;
-                            best_prev = i;
-                        }
-                    }
-                }
+        let mut i = j;
+        while i > 0 {
+            i -= 1;
+            let begin = nodes[i].index;
+            if let Some(start) = segment_start
+                && begin < start
+            {
                 break;
             }
-            if !cost[i].is_finite() {
+            let width = widths.width(i, begin, visible_end);
+            if !width.is_finite() {
                 continue;
             }
-            let slack = (maximum - width).max(0.0);
-            let badness = if is_last {
-                // Penalize tiny orphan tails lightly without distorting full lines.
-                if end - begin == 1 && j > 1 {
-                    slack * slack * 0.05
+            let over = width > maximum;
+            if (!over || j == i + 1) && cost[i].is_finite() {
+                let candidate_overflow = overflowed[i] || over;
+                let candidate_cost = if over {
+                    let excess = width - maximum;
+                    cost[i] + excess * excess
                 } else {
-                    0.0
+                    let slack = (maximum - width).max(0.0);
+                    let badness = if !is_last {
+                        slack * slack
+                    } else if end - begin == 1 && begin > 0 {
+                        slack * slack * 0.05
+                    } else {
+                        0.0
+                    };
+                    cost[i] + badness
+                };
+                if candidate_cost.is_finite()
+                    && best.is_none_or(|(overflow, value)| {
+                        candidate_overflow < overflow
+                            || (candidate_overflow == overflow && candidate_cost < value)
+                    })
+                {
+                    best = Some((candidate_overflow, candidate_cost));
+                    best_prev = i;
                 }
-            } else {
-                slack * slack
-            };
-            let candidate = cost[i] + badness;
-            if candidate < best_cost {
-                best_cost = candidate;
-                best_prev = i;
+            }
+            // With non-negative advances (and no negative first-line indent for
+            // a non-zero start), earlier starts only widen. i == 0 is kept
+            // because a negative hanging first indent can narrow the whole line.
+            if over && non_negative && i > 0 {
+                if i > 1 {
+                    if segment_start.is_none() || segment_start == Some(0) {
+                        i = 1;
+                        continue;
+                    }
+                    break;
+                }
             }
         }
-        cost[j] = best_cost;
-        prev[j] = best_prev;
+        if let Some((overflow, value)) = best {
+            cost[j] = value;
+            overflowed[j] = overflow;
+            prev[j] = best_prev;
+        }
     }
-
-    if !cost[m - 1].is_finite() || (!overflow_unbroken && cost[m - 1] >= 1e12) {
+    let mut cur = m - 1;
+    if !cost[cur].is_finite() || prev[cur] == usize::MAX {
         return greedy_wrap_ranges(
             entries,
             paragraph,
@@ -456,9 +560,7 @@ pub fn knuth_plass_wrap_ranges(
             can_break,
         );
     }
-
     let mut cuts = Vec::new();
-    let mut cur = m - 1;
     while cur > 0 {
         let p = prev[cur];
         if p == usize::MAX {
@@ -472,7 +574,7 @@ pub fn knuth_plass_wrap_ranges(
                 can_break,
             );
         }
-        cuts.push((legal_breaks[p], legal_breaks[cur]));
+        cuts.push((nodes[p].index, nodes[cur].index));
         cur = p;
     }
     cuts.reverse();
@@ -487,6 +589,64 @@ pub fn knuth_plass_wrap_ranges(
             from..to
         })
         .collect()
+}
+
+/// Pretty wrap keeps the greedy line count and orphan-avoiding final line,
+/// switching to the Knuth-Plass optimal-break solution only when both hold.
+pub fn pretty_wrap_ranges(
+    text: &str,
+    entries: &[(usize, f64)],
+    paragraph: Range<usize>,
+    maximum: f64,
+    insets: [f64; 2],
+    overflow_unbroken: bool,
+    measure: &impl Fn(usize) -> (bool, f64),
+    can_break: &impl Fn(usize) -> bool,
+    breaks: &[usize],
+) -> Vec<Range<usize>> {
+    let mut greedy = greedy_wrap_ranges(
+        entries,
+        paragraph.clone(),
+        maximum,
+        insets,
+        overflow_unbroken,
+        measure,
+        can_break,
+    );
+    avoid_orphan(
+        text,
+        entries,
+        &mut greedy,
+        maximum,
+        insets,
+        overflow_unbroken,
+        measure,
+        breaks,
+    );
+    if entries.is_empty() {
+        return greedy;
+    }
+    let measurements: Vec<_> = (0..entries.len()).map(measure).collect();
+    let kp = knuth_plass_wrap_ranges(
+        entries,
+        paragraph,
+        maximum,
+        insets,
+        overflow_unbroken,
+        |i| measurements[i],
+        can_break,
+    );
+    let kp_orphan = kp
+        .last()
+        .is_some_and(|line| has_exactly_one_token(&text[line.clone()]));
+    let greedy_orphan = greedy
+        .last()
+        .is_some_and(|line| has_exactly_one_token(&text[line.clone()]));
+    if kp.len() == greedy.len() && !(kp_orphan && !greedy_orphan) {
+        kp
+    } else {
+        greedy
+    }
 }
 
 #[cfg(test)]
@@ -696,6 +856,207 @@ mod tests {
         assert_eq!(
             kp.iter().map(|r| text_slice(text, r)).collect::<Vec<_>>(),
             vec!["aaa", "bb cc", "ddddd"]
+        );
+    }
+
+    #[test]
+    fn pretty_wrap_ranges_uses_the_knuth_plass_solution_when_its_contract_holds() {
+        let text = "aaa bb cc ddddd";
+        let entries: Vec<_> = text.grapheme_indices(true).map(|(i, _)| (i, 1.0)).collect();
+        let breaks: Vec<usize> = unicode_linebreak::linebreaks(text)
+            .map(|(i, _)| i)
+            .collect();
+        let bits = build_break_bitset(&entries, text.len(), &breaks);
+        let measure = |i: usize| (text[entries[i].0..].starts_with(' '), 0.0);
+        let can_break = |i: usize| break_bitset_contains(&bits, i);
+        let greedy = greedy_wrap_ranges(
+            &entries,
+            0..text.len(),
+            6.,
+            [0.; 2],
+            false,
+            measure,
+            can_break,
+        );
+        let pretty = pretty_wrap_ranges(
+            text,
+            &entries,
+            0..text.len(),
+            6.,
+            [0.; 2],
+            false,
+            &measure,
+            &can_break,
+            &breaks,
+        );
+        let kp = knuth_plass_wrap_ranges(
+            &entries,
+            0..text.len(),
+            6.,
+            [0.; 2],
+            false,
+            measure,
+            can_break,
+        );
+        assert_ne!(pretty, greedy);
+        assert_eq!(pretty, kp);
+        assert_eq!(
+            pretty
+                .iter()
+                .map(|r| text_slice(text, r))
+                .collect::<Vec<_>>(),
+            vec!["aaa", "bb cc", "ddddd"]
+        );
+    }
+
+    #[test]
+    fn coalesce_cluster_advances_matches_btreemap_bits_for_bidi_reorders() {
+        use std::collections::BTreeMap;
+        let cases: &[&[(usize, f64)]] = &[
+            &[(10, 0.1), (20, 1.0), (10, 0.2), (10, 0.3)],
+            &[(10, -0.0)],
+            &[(20, -0.0), (10, -0.0), (20, -0.0), (10, 0.0)],
+            &[(5, 0.1), (5, 0.2), (5, 0.3), (5, 0.4)],
+            &[(10, 0.6), (20, -0.0), (10, 0.1), (10, -0.3)],
+        ];
+        for &case in cases {
+            let mut map = BTreeMap::new();
+            for &(byte, advance) in case {
+                *map.entry(byte).or_insert(0.0) += advance;
+            }
+            let expected: Vec<_> = map.into_iter().collect();
+            let actual = coalesce_cluster_advances(case.iter().copied(), case.len());
+            assert_eq!(actual.len(), expected.len(), "{case:?}");
+            for (actual, expected) in actual.iter().zip(&expected) {
+                assert_eq!(actual.0, expected.0, "{case:?}");
+                assert_eq!(actual.1.to_bits(), expected.1.to_bits(), "{case:?}");
+            }
+        }
+        let repro =
+            coalesce_cluster_advances([(10, 0.1), (20, 1.0), (10, 0.2), (10, 0.3)].into_iter(), 4);
+        assert_eq!(
+            repro[0].1.to_bits(),
+            0.6000000000000001_f64.to_bits(),
+            "BiDi merge must keep BTreeMap accumulation order"
+        );
+        let negative_zero = coalesce_cluster_advances([(10, -0.0)].into_iter(), 1);
+        assert_eq!(negative_zero[0].1.to_bits(), 0.0_f64.to_bits());
+    }
+
+    #[test]
+    fn knuth_plass_keeps_the_whole_line_with_a_hanging_negative_indent() {
+        let text = "aaa bbbb cccc";
+        let entries: Vec<_> = text.grapheme_indices(true).map(|(i, _)| (i, 1.0)).collect();
+        let breaks: Vec<usize> = unicode_linebreak::linebreaks(text)
+            .map(|(i, _)| i)
+            .collect();
+        let measure = |i: usize| (text[entries[i].0..].starts_with(' '), 0.0);
+        let can_break = |i: usize| {
+            breaks
+                .binary_search(&entries.get(i).map_or(text.len(), |entry| entry.0))
+                .is_ok()
+        };
+        let lines = knuth_plass_wrap_ranges(
+            &entries,
+            0..text.len(),
+            8.,
+            [0., -5.],
+            false,
+            measure,
+            can_break,
+        );
+        assert_eq!(lines, vec![0..text.len()]);
+    }
+
+    #[test]
+    fn knuth_plass_does_not_treat_wide_but_valid_slack_as_overflow() {
+        let text = "aaa bb cc ddddd";
+        let entries: Vec<_> = text
+            .grapheme_indices(true)
+            .map(|(i, _)| (i, 1_000_000.0))
+            .collect();
+        let breaks: Vec<usize> = unicode_linebreak::linebreaks(text)
+            .map(|(i, _)| i)
+            .collect();
+        let bits = build_break_bitset(&entries, text.len(), &breaks);
+        let measure = |i: usize| (text[entries[i].0..].starts_with(' '), 0.0);
+        let width = 6_000_000.0;
+        let greedy = greedy_wrap_ranges(
+            &entries,
+            0..text.len(),
+            width,
+            [0.; 2],
+            false,
+            measure,
+            |i| break_bitset_contains(&bits, i),
+        );
+        let kp = knuth_plass_wrap_ranges(
+            &entries,
+            0..text.len(),
+            width,
+            [0.; 2],
+            false,
+            measure,
+            |i| break_bitset_contains(&bits, i),
+        );
+        assert_ne!(kp, greedy);
+        assert_eq!(
+            kp.iter().map(|r| text_slice(text, r)).collect::<Vec<_>>(),
+            vec!["aaa", "bb cc", "ddddd"]
+        );
+    }
+
+    #[test]
+    fn knuth_plass_line_width_matches_greedy_accumulation_not_prefix_difference() {
+        let entries: Vec<_> = (0..5).map(|i| (i, 0.1)).collect();
+        let measurements = vec![(false, 0.0); entries.len()];
+        let width = sequential_line_width(&entries, &measurements, 1, 3, 0.0, 0.0);
+        assert_eq!(width.to_bits(), 0.2_f64.to_bits());
+        let mut prefix = 0.0_f64;
+        for _ in 0..3 {
+            prefix += 0.1;
+        }
+        let prefix_difference = prefix - 0.1;
+        assert_ne!(prefix_difference.to_bits(), width.to_bits());
+        let breaks = |i: usize| matches!(i, 1 | 3 | 5);
+        let measure = |_: usize| (false, 0.0);
+        let lines = knuth_plass_wrap_ranges(&entries, 0..5, 0.2, [0.; 2], false, measure, breaks);
+        assert_eq!(lines, vec![0..1, 1..3, 3..5]);
+    }
+
+    #[test]
+    fn knuth_plass_handles_an_overlong_word_without_abandoning_the_paragraph() {
+        let text = "aaa bb cc dddddddddddddddd";
+        let entries: Vec<_> = text.grapheme_indices(true).map(|(i, _)| (i, 1.0)).collect();
+        let breaks = |i: usize| matches!(i, 4 | 7 | 10 | 26);
+        let measure = |i: usize| (text[entries[i].0..].starts_with(' '), 0.0);
+        let greedy =
+            greedy_wrap_ranges(&entries, 0..text.len(), 6., [0.; 2], false, measure, breaks);
+        let split =
+            knuth_plass_wrap_ranges(&entries, 0..text.len(), 6., [0.; 2], false, measure, breaks);
+        assert_ne!(
+            split, greedy,
+            "whole-paragraph greedy fallback would miss DP"
+        );
+        assert_eq!(split.first().unwrap().start, 0);
+        assert_eq!(split.last().unwrap().end, text.len());
+        assert!(split.windows(2).all(|pair| pair[0].end == pair[1].start));
+        for line in &split {
+            let width = sequential_line_width(
+                &entries,
+                &(0..entries.len()).map(|i| measure(i)).collect::<Vec<_>>(),
+                entries.partition_point(|e| e.0 < line.start),
+                entries.partition_point(|e| e.0 < line.end),
+                0.0,
+                0.0,
+            );
+            assert!(width <= 6., "{line:?} width {width}");
+        }
+        let whole =
+            knuth_plass_wrap_ranges(&entries, 0..text.len(), 6., [0.; 2], true, measure, breaks);
+        assert!(
+            whole.iter().any(|line| line.start <= 10 && line.end >= 26),
+            "overflow_unbroken keeps the whole word: {whole:?}"
         );
     }
 }

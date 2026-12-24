@@ -7,7 +7,7 @@ export const MAX_SOLID_INSTANCES = 20000
 export function batchableSolid(n: GpuNode | undefined): n is GpuNode {
   const p=n?.fills[0]
   return !!n && n.opacity===1 && n.blend==='normal' && !n.children.length &&
-    !n.effects.length && !n.strokes.length && n.fills.length===1 &&
+    !n.effects.length && !n.opticalPrefixNext && !n.strokes.length && n.fills.length===1 &&
     !!p?.visible && p.kind==='solid' && p.opacity===1 && p.blend==='normal' &&
     (!!n.fill.analytic || !!n.fill.analyticRect)
 }

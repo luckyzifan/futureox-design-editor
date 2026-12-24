@@ -3714,7 +3714,7 @@ impl Fonts {
                 };
                 let can_break =
                     |index| futureox_design_text::wrap::break_bitset_contains(&break_bits, index);
-                let mut greedy = greedy_wrap_ranges(
+                let greedy = greedy_wrap_ranges(
                     &entries,
                     paragraph.clone(),
                     maximum,
@@ -3723,19 +3723,19 @@ impl Fonts {
                     &measure,
                     &can_break,
                 );
-                if style.wrap_style == "pretty" && style.writing_mode != "vertical" {
-                    futureox_design_text::wrap::avoid_orphan(
+                ranges = if style.wrap_style == "pretty" && style.writing_mode != "vertical" {
+                    futureox_design_text::wrap::pretty_wrap_ranges(
                         text,
                         &entries,
-                        &mut greedy,
+                        paragraph.clone(),
                         maximum,
                         insets,
                         overflow_unbroken,
-                        measure,
+                        &measure,
+                        &can_break,
                         &breaks,
-                    );
-                }
-                ranges = if style.wrap_style == "balance"
+                    )
+                } else if style.wrap_style == "balance"
                     && style.writing_mode != "vertical"
                     && greedy.len() > 1
                 {
