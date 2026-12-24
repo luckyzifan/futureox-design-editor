@@ -579,6 +579,11 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       get hasClippingMask() { return host('readSketchMask', { id: node.id }).masksSiblings },
       set hasClippingMask(value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
       setHasClippingMask: function (value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
+      setNameIsFixed: function (value) {
+        if (node.type !== 'TEXT' || (value !== 0 && value !== 1 && value !== false && value !== true)) throw new Error('invalid_value: setNameIsFixed requires a text layer and boolean or 0/1')
+        __touchApi()
+        __sketch2026Call('setLayerFlag', { id: node.id, flag: 'nameIsFixed', value: Boolean(value) })
+      },
       isClippingMask: function () { return host('readSketchMask', { id: node.id }).masksSiblings },
       styleAttributes: function () { return __sketchTextStyleAttributes(node) },
       addAttribute_value_forRange: function (name, value, range) { __sketchAddAttributeForRange(node, name, value, range) },
