@@ -3,7 +3,7 @@
   "fileLines": {
     "design-studio/crates/design-desktop-backend/src/large_document.rs": 4133,
     "design-studio/crates/design-gpu/src/compositor.rs": 4910,
-    "design-studio/crates/design-gpu/src/device.rs": 4395,
+    "design-studio/crates/design-gpu/src/device.rs": 4381,
     "design-studio/crates/design-kernel/src/dirty_region.rs": 3313,
     "design-studio/crates/design-kernel/src/effects.rs": 3076,
     "design-studio/crates/design-kernel/src/fig.rs": 3921,
@@ -29,7 +29,7 @@
     "frontend/design-client/src/kernel/gpu/webgpu.ts": 4951,
     "frontend/design-client/src/kernel/render-worker.ts": 5536,
     "frontend/design-client/src/plugins/rich-host/session.ts": 3105,
-    "frontend/design-desktop/src/main.mjs": 3331
+    "frontend/design-desktop/src/main.mjs": 3327
   },
   "counts": {
     "client-inline-locale-branch": 1007,
