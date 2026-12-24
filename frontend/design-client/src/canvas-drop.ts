@@ -76,7 +76,7 @@ function dropFrameGeometry(doc: DesignDocument, page: string, node: DesignNode, 
 /** Frame-local geometry handles rotation. The optional gesture index avoids a
  * full scene walk on every pointermove; it never caches camera-space pixels. */
 export function canvasDropFrame(doc: DesignDocument, page: string, roots: readonly string[], point: Point, force = false, index?: CanvasDropIndex,
-  { pruneClippedRoots = false, allowOversize = false, detachedRoot, retainMembership = false }: { pruneClippedRoots?: boolean; allowOversize?: boolean; detachedRoot?: DesignNode; retainMembership?: boolean } = {}): string | undefined {
+  { pruneClippedRoots = false, allowOversize = false, detachedRoot, retainMembership = false, moveStart }: { pruneClippedRoots?: boolean; allowOversize?: boolean; detachedRoot?: DesignNode; retainMembership?: boolean; moveStart?: Point } = {}): string | undefined {
   const gesture = index?.document === doc.id && index.page === page ? index : undefined
   const indexed = gesture ?? createCanvasDropIndex(doc, page)
   const moving=new Set(roots),parents=indexed.parents
@@ -145,6 +145,17 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     if(entry.ancestors.some(id=>doc.nodes[id].clip&&!kernelFillWorld(doc.nodes[id],point,worldMatrix(doc,id,parents),1)))continue
     if(!force&&roots.some(id=>(!allowOversize || rootNode(id)?.children.length !== 0) && memberExceedsFrame(n,inv,id)))continue
     if (checkStructure && !canReparentRoots(doc, n.id, roots, parents)) continue
+    // A Sketch group grabbed over an already-overlapping sibling frame is
+    // being moved in its current parent, not entering a new drop target.
+    if (uiMode === 'sketch' && !force && moveStart && retainMembership && roots.length === 1 &&
+        rootNode(roots[0])?.kind === 'group' && n.kind === 'frame' && (!n.layout || n.layout.mode === 'none')) {
+      const parentId = parents.get(roots[0])
+      const parent = parentId ? doc.nodes[parentId] : undefined
+      if (parent && parent.id !== n.id && parent.kind === 'frame' && (!parent.layout || parent.layout.mode === 'none') &&
+          parents.get(n.id) === parent.id && kernelFillWorld(n, moveStart, world, 1) &&
+          kernelFillWorld(parent, moveStart, worldMatrix(doc, parent.id, parents), 1) &&
+          kernelFillWorld(parent, point, worldMatrix(doc, parent.id, parents), 1)) return parent.id
+    }
     return n.id
   }
   // Sketch keeps a layer in its frame while its bounding box still intersects
