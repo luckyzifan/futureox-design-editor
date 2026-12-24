@@ -20,6 +20,7 @@ import { inspectorDockLeft } from './ColorPickerPopover'
 import {
   applySharedStyleInDraft,
   compatibleSharedStyle as compatibleStyle,
+  deleteSharedStyleInDraft,
   detachSharedStyleFieldInDraft,
   type SharedStyleField,
   type SharedStyleRecord as StyleRecord,
@@ -65,16 +66,6 @@ function strokePaletteBindings(current: DesignNode) {
     out[`fills.${parts[1]}.${parts.slice(3).join('.')}`] = id
   }
   return Object.keys(out).length ? out : undefined
-}
-
-function clearStyleRefs(refs: Record<string, string>, styleId: string): string[] {
-  const removed: string[] = []
-  for (const [refField, refId] of Object.entries(refs)) {
-    if (refId !== styleId) continue
-    delete refs[refField]
-    removed.push(refField)
-  }
-  return removed
 }
 
 function captureStyleRecord(field: SharedStyleField, current: DesignNode, name: string): StyleRecord {
@@ -341,27 +332,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   const deleteStyle = (styleId: string) => {
-    editor.change('删除共享样式', draft => {
-      if (!draft.designSystem?.styles[styleId]) return
-      const fields: SharedStyleField[] = ['fills', 'strokes', 'textStyle', 'effects', 'layoutGrids']
-      for (const candidate of Object.values(draft.nodes)) {
-        if (candidate.styleRefs) {
-          for (const f of fields) {
-            if (candidate.styleRefs?.[f] === styleId) detachSharedStyleFieldInDraft(candidate, f, draft)
-          }
-        }
-        const overrides = candidate.instance?.overrides
-        if (!overrides) continue
-        for (const [overrideKey, overrideFields] of Object.entries(overrides)) {
-          const refs = overrideFields.styleRefs
-          if (!refs || typeof refs !== 'object' || Array.isArray(refs)) continue
-          clearStyleRefs(refs as Record<string, string>, styleId)
-          if (!Object.keys(refs).length) delete overrideFields.styleRefs
-          if (!Object.keys(overrideFields).length) delete overrides[overrideKey]
-        }
-      }
-      delete draft.designSystem.styles[styleId]
-    })
+    editor.change('删除共享样式', draft => { deleteSharedStyleInDraft(draft, styleId) })
     if (renamingId === styleId) setRenamingId(null)
   }
 

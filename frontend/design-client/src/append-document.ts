@@ -74,7 +74,7 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
   if (target.prototype?.startNode && semantics.prototype) delete semantics.prototype.startNode
   const ids = new Map(nodes.map(n => [n.id, uid()]))
   const dependencies = importClipboardDependencies(target, source, clipboardDependencyNodes(nodes, semantics), ids)
-  copyReferencedRasterAssets(target, source, nodes)
+  copyReferencedRasterAssets(target, source, nodes, [], semantics.animations)
   // An unstamped component template uses its source UUID as the semantic key.
   // Keep that key when its actual target node ID changes.
   const sourceKeys = new Set<string>()

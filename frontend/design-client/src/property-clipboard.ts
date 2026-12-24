@@ -231,7 +231,7 @@ export function copyProperties(source: DesignDocument, id: string, kind: Propert
   document.rasterProfile = source.rasterProfile
   const deps = importDesignDependencies(document, source, [carrier])
   importFonts(document, source, [carrier])
-  copyReferencedRasterAssets(document, source, [carrier])
+  copyReferencedRasterAssets(document, source, [carrier], [], [])
   remapDesignDependencies(carrier, deps)
   document.nodes[carrier.id] = carrier
   document.pages[0].children = [carrier.id]
@@ -495,7 +495,7 @@ export function pasteProperties(
   const deps = importDesignDependencies(target, packet.document, [source])
   if (!managed) sanitizeDesignSystemForUnmanaged(target.designSystem, false)
   importFonts(target, packet.document, [source])
-  copyReferencedRasterAssets(target, packet.document, [source])
+  copyReferencedRasterAssets(target, packet.document, [source], [], [])
   remapDesignDependencies(source, deps)
   const sourceIsPrimitive = ['polygon', 'star'].includes(source.kind)
   const sourceIsBox = ['rectangle', 'frame', 'section'].includes(source.kind)
@@ -728,7 +728,7 @@ export function pasteSelectiveProperties(
   if (mode === 'image-as-fill') {
     const imageFill = source.fills.find(f => f.kind === 'image' && !!f.image)
     if (!imageFill?.image) throw Error('剪贴板中没有可用的图像')
-    copyReferencedRasterAssets(target, packet.document, [source])
+    copyReferencedRasterAssets(target, packet.document, [source], [], [])
     pasteImageAsFill(target, ids, imageFill.image)
     return
   }
@@ -749,7 +749,7 @@ export function pasteSelectiveProperties(
   keepReferences(source, allowedKeys)
   const deps = importDesignDependencies(target, packet.document, [source])
   if (!managed) sanitizeDesignSystemForUnmanaged(target.designSystem, false)
-  if (isFills || isBorders) copyReferencedRasterAssets(target, packet.document, [source])
+  if (isFills || isBorders) copyReferencedRasterAssets(target, packet.document, [source], [], [])
   remapDesignDependencies(source, deps)
 
   if (isFills) {
