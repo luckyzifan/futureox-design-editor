@@ -190,7 +190,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-test('#2750: legacy Sketch 2x SVG preset preserves preset record while exporting 24x24 intrinsic SVG', async () => {
+test('#6040: Sketch 2x SVG preset preserves preset record and honors user scale in layer and batch SVG exports', async () => {
   const { dom, root } = mountDom()
   const blobs: Blob[] = []
   vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => {
@@ -229,7 +229,7 @@ test('#2750: legacy Sketch 2x SVG preset preserves preset record while exporting
   expect(scaleInput.value).toBe('2x')
   expect(editor.state.doc.nodes[board.id].exportSettings?.[0]).toMatchObject({ format: 'svg', scale: 2 })
 
-  // Exporting via layer inspector produces 24x24 intrinsic dimensions (not 48x48).
+  // Exporting via layer inspector honors the configured 2x SVG viewport scale.
   const previewBtn = [...document.querySelectorAll('button')].find(b => b.textContent === '预览并导出此图层')!
   await act(async () => {
     previewBtn.click()
@@ -238,18 +238,9 @@ test('#2750: legacy Sketch 2x SVG preset preserves preset record while exporting
     await vi.waitFor(() => expect(blobs).toHaveLength(1))
   })
   const svg = await blobs[0].text()
-  expect(svg).toMatch(/width="24" height="24" viewBox="0 0 24 24"/)
-  expect(svg).not.toContain('width="48"')
-  expect(svg).not.toContain('height="48"')
+  expect(svg).toMatch(/width="48" height="48" viewBox="0 0 24 24"/)
 
-  // Reopening the exported SVG preserves the 24x24 artboard dimensions.
-  const reopened = importSvg(svg, 'camping.svg')
-  const reopenedRootId = reopened.document.pages[0].children[0]
-  const reopenedRoot = reopened.document.nodes[reopenedRootId]
-  expect(reopenedRoot.width).toBe(24)
-  expect(reopenedRoot.height).toBe(24)
-
-  // All-Assets batch export of the same 2x SVG preset also outputs 24x24.
+  // All-Assets batch export of the same 2x SVG preset also outputs 48x48.
   const plan = planAllAssets(editor.state.doc, {
     scope: 'page',
     pageId: editor.state.page,
@@ -263,7 +254,7 @@ test('#2750: legacy Sketch 2x SVG preset preserves preset record while exporting
   })
   expect(run.counts.delivered).toBe(1)
   const batchSvg = new TextDecoder().decode(run.items[0].bytes!)
-  expect(batchSvg).toMatch(/width="24" height="24" viewBox="0 0 24 24"/)
+  expect(batchSvg).toMatch(/width="48" height="48" viewBox="0 0 24 24"/)
 })
 
 test('#2768: Figma switching 2x PNG -> SVG -> PDF locks scale at 1x, clears @2x suffix, and exports 139x110 SVG', async () => {

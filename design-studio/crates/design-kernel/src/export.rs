@@ -474,8 +474,7 @@ impl Engine {
                 };
                 if node.kind == "frame"
                     && !node.fills.is_empty()
-                    && crate::interop::sketch_binding(doc, node, "sketchOmitFrameFillInExport")
-                        == Some("true")
+                    && !crate::interop::sketch_frame_fill_included(doc, node)
                 {
                     ids.push(node.id.clone());
                 }

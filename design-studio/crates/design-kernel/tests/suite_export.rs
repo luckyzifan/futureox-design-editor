@@ -19,3 +19,6 @@ mod wave_1218_export_refusal;
 
 #[path = "fig_missing_override_export.rs"]
 mod fig_missing_override_export;
+
+#[path = "issue_6040_sketch_fill.rs"]
+mod issue_6040_sketch_fill;

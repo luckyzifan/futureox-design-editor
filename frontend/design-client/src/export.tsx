@@ -1303,6 +1303,7 @@ export type ExportSession = {
     pageId: string,
     target?: ExportTarget,
     colorOutput?: import('./color').ColorOutput,
+    scale?: number,
   ) => Promise<VectorPdfExportAsset>
   exportRasterBatch: (
     pageId: string,
@@ -1622,7 +1623,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     pageId: string,
     target: ExportTarget = { kind: 'page' },
     colorOutput?: ColorOutput,
+    scale = 1,
   ) => {
+    if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
     if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
       throw new Error('矢量 PDF 保留文档的 Display P3 配置，请选择 Display P3 或导出位图 PDF')
     const { authored: preparedAuthored, repeatedVisual } = await ensurePrepared(pageId)
@@ -1637,8 +1640,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     const output = colorOutput ?? (authored.colorManagement?.compositingSpace === 'display-p3'
       ? {space:'display-p3',toneMap:'none'} as const : undefined)
     if (requiresSpatialRaster(authored, target.kind === 'selection' ? target.nodeIds : [])) {
-      const bitmap = (await runRasterBatch(pageId, [1], originalTarget, output, 'pdf'))[0]
-      return { ...bitmap, scale: 1, vector: true as const, fallback: true as const }
+      const bitmap = (await runRasterBatch(pageId, [scale], originalTarget, output, 'pdf'))[0]
+      return { ...bitmap, vector: true as const, fallback: true as const }
     }
     let doc: DesignDocument
     ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
@@ -1660,15 +1663,15 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     if (issues.includes('线性光广色域/HDR 合成'))
       throw new Error('矢量 PDF 无法保留广色域或 HDR 的蒙版合成，请选择输出编码并导出 PNG 或位图 PDF')
     if (issues.length) {
-      const bitmap = (await runRasterBatch(pageId, [1], originalTarget, output, 'pdf'))[0]
-      return { ...bitmap, scale: 1, vector: true as const, fallback: true as const }
+      const bitmap = (await runRasterBatch(pageId, [scale], originalTarget, output, 'pdf'))[0]
+      return { ...bitmap, vector: true as const, fallback: true as const }
     }
     const viewport = targetBoundsWithCache(doc, pageId, target, sessionScenes)
     const clip = sketchSiblingClip(doc, target)
     const box = clip && clip !== 'complex' ? clippedSiblingBounds(viewport, clip) : viewport
     // PDF user space accepts fractional MediaBox sizes. Rounding changed a
     // 100.4×50.4 export to 100×50 and rejected 0.4pt hairlines outright.
-    const width = box.width, height = box.height
+    const width = box.width * scale, height = box.height * scale
     if (!(width >= 0.01 && height >= 0.01) || width > 14400 || height > 14400)
       throw new Error('矢量 PDF 单边尺寸必须在 0.01–14400 pt 之间')
     assertActive()
@@ -1702,6 +1705,13 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     if (target.kind === 'slice' && target.backgroundColor && !target.transparentBackground) {
       shifted = withExportBackdrop(shifted, pageId, { x: 0, y: 0, width: box.width, height: box.height }, target.backgroundColor).doc
     }
+    if (scale !== 1) {
+      const scaled: Matrix = [scale, 0, 0, scale, 0, 0]
+      for (const id of shifted.pages[0].children) {
+        const root = shifted.nodes[id]
+        if (root) shifted.nodes[id] = { ...root, transform: multiply(scaled, root.transform) }
+      }
+    }
     if (colorOutput?.space === 'display-p3' && shifted.colorManagement?.compositingSpace !== 'display-p3') {
       shifted = {
         ...shifted,
@@ -1721,7 +1731,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       blob: new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }),
       width,
       height,
-      scale: 1,
+      scale,
       vector: true as const,
     }
   }
@@ -1739,7 +1749,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     const quality = typeof qualityOrRunOptions === 'number' ? qualityOrRunOptions : runOptions?.jpegQuality
     if (!['png', 'svg', 'jpeg', 'webp', 'avif', 'pdf', 'pdf-vector', 'tiff', 'heic'].includes(format))
       throw new Error(`不支持的导出格式 ${String(format)}`)
-    if (format === 'pdf-vector') return runPdfVector(pageId, target, colorOutput)
+    if (format === 'pdf-vector') return runPdfVector(pageId, target, colorOutput, scale)
     if (format !== 'svg')
       return (await runRasterBatch(pageId, [scale], target, colorOutput, format, undefined, undefined, pngDepth, quality))[0]
     if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
@@ -1784,10 +1794,11 @@ export async function exportPdfVector(
   target: ExportTarget = { kind: 'page' },
   signal?: AbortSignal,
   colorOutput?: ColorOutput,
+  scale = 1,
 ): Promise<VectorPdfExportAsset> {
   const session = createExportSession(doc, signal)
   try {
-    return await session.exportPdfVector(pageId, target, colorOutput)
+    return await session.exportPdfVector(pageId, target, colorOutput, scale)
   } finally {
     session.dispose()
   }

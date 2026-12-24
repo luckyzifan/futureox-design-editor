@@ -1,4 +1,5 @@
 import { strToU8, zipSync } from 'fflate'
+import { svgFileBytes } from './export-options'
 import { digestToHex } from './shared/encoding'
 import { assetPathKey, conflictingAssetPaths, safeAssetRelativePath } from './export-names'
 import {
@@ -111,7 +112,7 @@ export async function encodeAllAssetTask(
   if (task.format === 'eps' || task.scale === 0) throw new Error(task.blockReason || '该预设不能导出')
   const format = (task.format === 'jpg' ? 'jpeg' : task.format) as 'png' | 'svg' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
   const isVector = format === 'svg' || format === 'pdf-vector'
-  const exportScale = isVector ? 1 : task.scale
+  const exportScale = task.scale
   const settingIndex = node.exportSettings?.findIndex(s => s.id === task.settingId) ?? -1
   const rowOptions = settingIndex >= 0 ? readLayerExportOptions(document, node, settingIndex) : undefined
   const presetTarget = settingIndex >= 0 && rowOptions
@@ -152,13 +153,16 @@ export async function encodeAllAssetTask(
     ...mergedRasterOptions,
     colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' as const : 'srgb' as const,
   }
-  const finalBlob = customPng
-    ? (await transcodePngBlob(asset.blob, 'png', task.scale, transcodeOptions)).blob
-    : customJpeg
-      ? (await transcodePngBlob(asset.blob, 'jpeg', task.scale, transcodeOptions)).blob
-      : lossyWebp
-        ? (await transcodePngBlob(asset.blob, 'webp', task.scale, transcodeOptions)).blob
-        : asset.blob
+  const svgGzip = format === 'svg' && rowOptions?.svgCompression === 'gzip'
+  const finalBlob = svgGzip
+    ? new Blob([new Uint8Array(svgFileBytes(await asset.blob.text(), 'gzip'))], { type: 'image/svg+xml' })
+    : customPng
+      ? (await transcodePngBlob(asset.blob, 'png', task.scale, transcodeOptions)).blob
+      : customJpeg
+        ? (await transcodePngBlob(asset.blob, 'jpeg', task.scale, transcodeOptions)).blob
+        : lossyWebp
+          ? (await transcodePngBlob(asset.blob, 'webp', task.scale, transcodeOptions)).blob
+          : asset.blob
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
   const bytes = new Uint8Array(await finalBlob.arrayBuffer())
   return { bytes, width: asset.width, height: asset.height }

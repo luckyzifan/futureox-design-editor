@@ -735,6 +735,8 @@ export interface KernelPdfBookPageSpec {
   background?: string | null
   rasterPngDataUri?: string | null
   worldToPage?: Matrix
+  title?: string | null
+  comments?: readonly { text: string; author?: string }[]
 }
 export function kernelPdfVectorPages(
   document: DesignDocument,

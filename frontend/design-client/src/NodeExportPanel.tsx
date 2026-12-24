@@ -88,10 +88,12 @@ import {
 } from './export-transcode'
 import { buildLayerDragExportFiles, deliverExportDrag } from './export-drag'
 import { presentExportError } from './export-error-text'
+import { svgFileBytes } from './export-options'
 import { EXPORT_PREVIEW_DEBOUNCE_MS } from './export-preview-debounce'
 import { usePropertyText } from './property-interface-messages'
 import { useInterfacePreferences } from './interface-preference'
 import { breakOpenPageMaskChain } from './shape-creation'
+import { createSliceFromLayer, slicePlacementBlocked } from './slice-from-layer'
 
 type Preview = { name: string; url: string; blob: Blob; pdf: boolean; pdfVector: boolean; tiff: boolean; heic: boolean }
 
@@ -351,63 +353,13 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
     const inner = tr(wrapped[1])
     return inner === wrapped[1] ? shown : inner
   }
-  const slicePlacementBlocked = useMemo(() => {
-    if (figmaMode || node.kind === 'slice') return false
-    const doc = editor.state.doc, parents = editor.parentMap(doc)
-    for (let at: string | undefined = node.id; at && doc.nodes[at]; at = parents.get(at)) {
-      const current = doc.nodes[at]
-      if (at === node.id ? !!current.instanceOrigin : !!(current.instance || current.instanceOrigin)) return true
-      if (current.componentSet) return true
-    }
-    return false
-  }, [editor, figmaMode, node.id, node.kind, editor.state.doc])
-  const createSliceFromLayer = () => {
-    if (busy || exportLocked || slicePlacementBlocked || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
-    const currentDoc = editor.state.doc
-    const sourceParents = editor.parentMap(currentDoc)
-    for (let at: string | undefined = node.id; at && currentDoc.nodes[at]; at = sourceParents.get(at)) {
-      const current = currentDoc.nodes[at]
-      if (at === node.id ? !!current.instanceOrigin : !!(current.instance || current.instanceOrigin)) return
-      if (current.componentSet) return
-    }
-    let sliceId = ''
-    const result = editor.change('创建切片', draft => {
-      const current = draft.nodes[node.id]
-      if (!current || isEffectivelyLocked(draft, current.id, editor.parentMap(draft))) return
-      const parents = editor.parentMap(draft)
-      const parentId = parents.get(current.id)
-      const parentNode = parentId ? draft.nodes[parentId] : undefined
-      if (parentNode?.componentSet || parentNode?.instance || parentNode?.instanceOrigin) return
-      let slice: DesignNode
-      if (parentNode && container(parentNode) && (!parentNode.layout || parentNode.layout.mode === 'none')) {
-        const box = selectionParentBounds(draft, current.id)
-        slice = createNode('slice', box.x, box.y, Math.max(1, box.width), Math.max(1, box.height))
-        const at = parentNode.children.indexOf(current.id)
-        parentNode.children.splice(at < 0 ? parentNode.children.length : at + 1, 0, slice.id)
-      } else {
-        const matrix = worldMatrix(draft, current.id, parents)
-        const box = bounds(boxPoints({ x: 0, y: 0, width: current.width, height: current.height }).map(point => apply(matrix, point)))
-        slice = createNode('slice', box.x, box.y, Math.max(1, box.width), Math.max(1, box.height))
-        const page = draft.pages.find(entry => entry.id === editor.state.page)
-        if (!page) return
-        page.children.push(slice.id)
-        breakOpenPageMaskChain(draft, page.children, slice)
-      }
-      slice.name = current.name
-      slice.exportSettings = current.exportSettings?.length
-        ? current.exportSettings.map(item => ({ ...item, id: uid() }))
-        : [defaultLayerExportSetting()]
-      draft.nodes[slice.id] = slice
-      if (sketchTrimsExport(draft, current)) setSketchExportTrim(draft, slice, true)
-      slice.exportSettings.forEach((_, i) => {
-        const size = readSketchExportSize(draft, current, i)
-        if (size.unit !== 'x') setSketchExportSize(draft, slice, i, size)
-        if (readSketchExportAffixMode(draft, current, i) === 'prefix') setSketchExportAffixMode(draft, slice, i, 'prefix')
-      })
-      if (draft.schemaVersion < 10) draft.schemaVersion = 10
-      sliceId = slice.id
-    })
-    if (result.status === 'committed' && sliceId) editor.select([sliceId])
+  const slicePlacementBlockedNow = useMemo(
+    () => slicePlacementBlocked(editor.state.doc, node.id, editor.parentMap(editor.state.doc)),
+    [editor, node.id, editor.state.doc],
+  )
+  const createSlice = () => {
+    if (busy || exportLocked || slicePlacementBlockedNow) return
+    createSliceFromLayer(editor, node.id)
   }
   async function generate(save: false | 'single' | 'folder' = false) {
     if(busy || !commitExportEdits(editor))return
@@ -433,7 +385,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         if (size.value === 0)
           throw new Error('包含仅用于 Sketch 往返的格式或零倍率设置；请改用可执行格式和正倍率')
         const isVector = format === 'svg' || format === 'pdf-vector'
-        const scale = isVector ? 1 : sketchExportScale(size, box)
+        const scale = sketchExportScale(size, box)
         const pixels = isVector
           ? 0 : Math.ceil(box.width * scale) * Math.ceil(box.height * scale)
         return { setting, format, target, box, size, scale, pixels }
@@ -490,6 +442,10 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           ? compatibleSketchSvg(document,request.page,fitted,scale)
           : await exportImage(document, request.page, (customJpeg || customWebp) ? 'png' : format, scale, colorOutput, request.signal, fitted, runOptions)
         let blob = rawAsset.blob
+        const svgGzip = format === 'svg' && rowOpts.svgCompression === 'gzip'
+        if (svgGzip) {
+          blob = new Blob([new Uint8Array(svgFileBytes(await blob.text(), 'gzip'))], { type: 'image/svg+xml' })
+        }
         if (needsTranscode && (format === 'png' || format === 'jpeg' || format === 'webp')) {
           const transcoded = await transcodePngBlob(rawAsset.blob, format, scale, {
             ...rasterOpts,
@@ -502,7 +458,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         if(!request.isCurrent())throw new Error('导出已取消：图层或文档已变化')
         const affixMode = readSketchExportAffixMode(request.document, layer, settingIndex)
         const naming = layerExportNamingSetting(setting, size, figmaMode, format, affixMode)
-        const name=formatLayerExportPath(layer.name,naming,affixMode)
+        const name=formatLayerExportPath(layer.name,naming,affixMode,svgGzip?'svgz':undefined)
         const url=URL.createObjectURL(blob);urls.current.push(url)
         if(next.some(p=>p.name.normalize('NFC').toLowerCase()===name.normalize('NFC').toLowerCase()))throw new Error('导出设置生成了同名文件，请填写不同后缀')
         next.push({name,url,blob,pdf:format==='pdf'||format==='pdf-vector',pdfVector:format==='pdf-vector'&&!rawAsset.fallback,tiff:format==='tiff',heic:format==='heic'})
@@ -554,8 +510,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
     } catch(error){if(request.isCurrent())desktopPet.event('error');release();if(mounted.current)setMessage(request.signal.aborted?'导出已取消':String(error))}
     finally{owner.current.cancel(request);if(mounted.current)setBusy(false)}
   }
-  const includeFrameFill = node.kind === 'frame' && !node.graphic
-    ? isSketchFrameFillIncludedInExport(editor.state.doc, node) : true
+  const includeFrameFill = node.kind === 'frame' ? isSketchFrameFillIncludedInExport(editor.state.doc, node) : true
   return <section aria-label={tr('图层导出设置')} className="node-export-panel" data-ui-mode={figmaModeProp !== undefined ? (figmaModeProp ? 'figma' : 'sketch') : uiMode} data-property-section="export">
     <div className="section-title">
       <h3>{tr('导出')}</h3>
@@ -592,11 +547,11 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             type="button"
             className="text-button create-slice-button"
             aria-label={en ? 'Create Slice' : '创建切片'}
-            title={slicePlacementBlocked
+            title={slicePlacementBlockedNow
               ? (en ? 'Slices cannot be placed inside component instances or component sets' : '不能在组件实例或组件集内创建切片')
               : (en ? 'Create Slice from Layer' : '从图层创建切片')}
-            disabled={busy || exportLocked || slicePlacementBlocked}
-            onClick={createSliceFromLayer}
+            disabled={busy || exportLocked || slicePlacementBlockedNow}
+            onClick={createSlice}
           >
             {en ? 'Slice' : '创建切片'}
           </button>
@@ -624,11 +579,11 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         />
       </div>
     )}
-    {!figmaMode && node.kind === 'frame' && !node.graphic && (
+    {!figmaMode && node.kind === 'frame' && (
       <label className="check-row sketch-export-frame-fill">
         <input
           type="checkbox"
-          aria-label={en ? 'Include fill in exports' : '导出中包含背景色'}
+          aria-label={en ? 'Include fills as content' : '导出中包含背景色'}
           checked={includeFrameFill}
           disabled={busy || exportLocked}
           onChange={event => {
@@ -639,7 +594,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             }, '修改画板背景导出')
           }}
         />
-        {en ? 'Include fill in exports' : '导出中包含背景色'}
+        {en ? 'Include fills as content' : '导出中包含背景色'}
       </label>
     )}
     {figmaMode && node.kind === 'frame' && !node.graphic && (
@@ -811,8 +766,14 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
               const index = settings.findIndex(item => item.id === setting.id)
               if (index < 0) return
               const item = settings[index]
+              const previousFormat = item.format
               item.format = nextFormat
-              if (figmaMode && isFigmaVectorExportFormat(nextFormat)) {
+              const nextEncoder = layerExportEncoder(nextFormat, figmaMode)
+              const previousEncoder = layerExportEncoder(previousFormat, figmaMode)
+              const nextVector = nextEncoder === 'svg' || nextEncoder === 'pdf-vector'
+              const resetVector = figmaMode ? isFigmaVectorExportFormat(nextFormat)
+                : nextVector && previousEncoder !== 'svg' && previousEncoder !== 'pdf-vector'
+              if (resetVector) {
                 const previous = readSketchExportSize(doc, target, index)
                 const fixed: SketchExportSize = { unit: 'x', value: 1 }
                 setSketchExportSize(doc, target, index, fixed)
@@ -821,7 +782,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             })
           }}
         />
-        {(figmaMode || ['png', 'jpeg', 'jpg', 'webp'].includes(setting.format)) && <button
+        {(figmaMode || ['png', 'jpeg', 'jpg', 'webp', 'svg'].includes(setting.format)) && <button
           type="button"
           className="node-export-options-trigger"
           aria-label={indexed('导出选项', 'Export options', i)}
@@ -840,7 +801,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           })
         }}>−</button>
         </fieldset>
-        {!figmaMode && openOptionsId === setting.id && ['png', 'jpeg', 'jpg', 'webp'].includes(setting.format) && (() => {
+        {!figmaMode && openOptionsId === setting.id && ['png', 'jpeg', 'jpg', 'webp', 'svg'].includes(setting.format) && (() => {
           const rowOptions = readLayerExportOptions(editor.state.doc, node, i)
           const patchRow = (patch: Parameters<typeof setLayerExportOptions>[3]) => {
             if (!commitPendingEdits(editor)) return
@@ -851,8 +812,9 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           }
           const isPng = setting.format === 'png'
           const isJpeg = setting.format === 'jpeg' || setting.format === 'jpg'
+          const isSvg = setting.format === 'svg'
           return <div className="node-export-options-popover sketch-export-format-options" data-testid={`sketch-export-options-${i}`} role="group" aria-label={indexed('格式导出选项', 'Format export options', i)}>
-            <label className="check-row">
+            {!isSvg && <label className="check-row">
               <input
                 type="checkbox"
                 aria-label={en ? 'Save for the web' : '存储为 Web 所用格式'}
@@ -861,7 +823,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
                 onChange={e => patchRow({ saveForWeb: e.currentTarget.checked })}
               />
               {en ? 'Save for the web' : '存储为 Web 所用格式'}
-            </label>
+            </label>}
             {isPng && (
               <label className="check-row">
                 <input
@@ -886,6 +848,39 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
                 {en ? 'Progressive JPG' : '渐进式 JPG'}
               </label>
             )}
+            {isSvg && <>
+              <label className="check-row">
+                <input type="checkbox" aria-label={en ? 'Include "id" attribute' : '包含 "id" 属性'}
+                  checked={rowOptions.svgIncludeId} disabled={busy || exportLocked}
+                  onChange={e => patchRow({ svgIncludeId: e.currentTarget.checked })} />
+                {en ? 'Include "id" attribute' : '包含 "id" 属性'}
+              </label>
+              <label className="check-row">
+                <input type="checkbox" aria-label={en ? 'Outline text' : '文字转轮廓'}
+                  checked={rowOptions.svgOutlineText} disabled={busy || exportLocked}
+                  onChange={e => patchRow({ svgOutlineText: e.currentTarget.checked })} />
+                {en ? 'Outline text' : '文字转轮廓'}
+              </label>
+              <label className="check-row">
+                <input type="checkbox" aria-label={en ? 'Simplify stroke' : '简化描边'}
+                  checked={rowOptions.svgSimplifyStroke} disabled={busy || exportLocked}
+                  onChange={e => patchRow({ svgSimplifyStroke: e.currentTarget.checked })} />
+                {en ? 'Simplify stroke' : '简化描边'}
+              </label>
+              <label className="node-export-encoding">
+                {en ? 'Compression' : '压缩'}
+                <AppSelect<'none' | 'gzip'>
+                  ariaLabel={indexed('SVG 压缩', 'SVG compression', i)}
+                  value={rowOptions.svgCompression}
+                  disabled={busy || exportLocked}
+                  options={[
+                    { value: 'none', label: en ? 'None (.svg)' : '无（.svg）' },
+                    { value: 'gzip', label: en ? 'Lossless gzip (.svgz)' : '无损 gzip（.svgz）' },
+                  ]}
+                  onChange={svgCompression => patchRow({ svgCompression })}
+                />
+              </label>
+            </>}
           </div>
         })()}
         {figmaMode && openOptionsId === setting.id && (() => {

@@ -21,6 +21,7 @@ import {
 import { exportFileName, uniqueExportPath } from './export-names'
 import { layerExportEncoder, layerExportNamingSetting } from './layer-export-choices'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
+import { svgFileBytes } from './export-options'
 import type { DesignDocument, ExportSetting } from './model'
 
 export type DragExportFile = {
@@ -36,6 +37,7 @@ const MIME_BY_EXT: Record<string, string> = {
   webp: 'image/webp',
   avif: 'image/avif',
   svg: 'image/svg+xml',
+  svgz: 'image/svg+xml',
   pdf: 'application/pdf',
   tiff: 'image/tiff',
   heic: 'image/heic',
@@ -99,7 +101,7 @@ export async function buildLayerDragExportFiles(
       if (size.value === 0) continue
       const box = rasterExportBounds(doc, pageId, target, format)
       const isVector = format === 'svg' || format === 'pdf-vector'
-      const scale = isVector ? 1 : sketchExportScale(size, box)
+      const scale = sketchExportScale(size, box)
       const fitted = isVector ? target : fitSketchExport(target, size, remaining)
       const rowEnc = rowOpts?.colorProfile === 'DISPLAY_P3' ? 'display-p3' : 'srgb'
       const colorOutput = layerExportColorOutput(doc, layer.id, rowEnc)
@@ -120,6 +122,10 @@ export async function buildLayerDragExportFiles(
         svgSimplifyStroke: format === 'svg' ? rowOpts.svgSimplifyStroke : undefined,
       } : undefined)
       let blob = asset.blob
+      const svgGzip = format === 'svg' && rowOpts?.svgCompression === 'gzip'
+      if (svgGzip) {
+        blob = new Blob([new Uint8Array(svgFileBytes(await blob.text(), 'gzip'))], { type: 'image/svg+xml' })
+      }
       if (customPng || customJpeg || customWebp) {
         const transcoded = await transcodePngBlob(asset.blob, format as 'png' | 'jpeg' | 'webp', scale, {
           ...rasterOpts,
@@ -129,7 +135,7 @@ export async function buildLayerDragExportFiles(
       }
       const bytes = await readBlobBytes(blob)
       if (!iconPng && format === 'png') iconPng = bytes
-      const ext = setting.format === 'jpeg' ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
+      const ext = setting.format === 'jpeg' ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : svgGzip ? 'svgz' : setting.format
       const affixMode = settingIndex >= 0 ? readSketchExportAffixMode(doc, layer, settingIndex) : 'suffix'
       const naming = layerExportNamingSetting(setting, size, figmaMode, format, affixMode)
       const stem = formatLayerExportStem(layer.name || 'layer', naming, affixMode)

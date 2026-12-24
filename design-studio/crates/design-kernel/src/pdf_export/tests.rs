@@ -697,6 +697,7 @@ fn multi_frame_pdf_book_emits_distinct_mediaboxes_shared_fonts_and_valid_xref() 
             background: None,
             raster_png_data_uri: None,
             world_to_page: None,
+            ..Default::default()
         },
         PdfBookPageSpec {
             page_id: "p".into(),
@@ -708,6 +709,7 @@ fn multi_frame_pdf_book_emits_distinct_mediaboxes_shared_fonts_and_valid_xref() 
             background: Some("#ffffff".into()),
             raster_png_data_uri: None,
             world_to_page: None,
+            ..Default::default()
         },
     ];
     let pdf = engine.export_pdf_vector_pages(&specs).unwrap();
@@ -764,6 +766,7 @@ fn section_nested_frame_pdf_book_lands_inside_mediabox() {
         background: None,
         raster_png_data_uri: None,
         world_to_page: None,
+        ..Default::default()
     }];
     let pdf = engine.export_pdf_vector_pages(&specs).unwrap();
     assert_xref_offsets(&pdf);
@@ -1888,6 +1891,7 @@ fn pdf_respects_sketch_include_fill_in_exports_false_for_page_and_book() {
             background: None,
             raster_png_data_uri: None,
             world_to_page: None,
+            ..Default::default()
         }])
         .unwrap();
     let book_content = content_stream(&book);
@@ -2079,6 +2083,7 @@ fn issue_4680_multipage_pdf_book_subsets_truetype_font_with_tounicode_and_widths
                 background: Some("#ffffff".into()),
                 raster_png_data_uri: None,
                 world_to_page: None,
+                ..Default::default()
             })
             .collect();
     let pdf = engine.export_pdf_vector_pages(&pages).unwrap();
@@ -2165,4 +2170,84 @@ fn issue_4680_multipage_pdf_book_subsets_truetype_font_with_tounicode_and_widths
         extracted_text.contains("Scale Me") && extracted_text.contains("Low Contrast"),
         "ToUnicode CMap must preserve selectable/copyable text, got: {extracted_text:?}"
     );
+}
+
+#[test]
+fn pdf_book_titles_add_bottom_band_and_comments_emit_text_annotations_6040() {
+    let mut engine = Engine::new();
+    engine.load_font(&kernel_font_bytes()).unwrap();
+    let doc = document(
+        json!({
+            "f": {
+                "id": "f", "name": "Screen", "kind": "frame",
+                "width": 120., "height": 80., "transform": [1., 0., 0., 1., 0., 0.],
+                "clip": true, "children": [],
+                "fills": [{"kind": "solid", "color": "#ffffff"}]
+            }
+        }),
+        &["f"],
+    );
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let specs: Vec<PdfBookPageSpec> = serde_json::from_value(json!([{
+        "pageId": "p", "nodeIds": ["f"], "width": 120., "height": 80.,
+        "title": "Screen", "comments": [
+            {"text": "Review note", "author": "Alice"},
+            {"text": "第二条评论", "author": "Bob"}
+        ]
+    }]))
+    .unwrap();
+    let pdf = engine.export_pdf_vector_pages(&specs).unwrap();
+    assert_xref_offsets(&pdf);
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("/MediaBox [0 0 120 108]"), "{text:.500}");
+    assert!(text.contains("/Subtype /Text"));
+    assert!(text.contains("/Contents (Review note)"));
+    assert!(text.contains("/T (Alice)"));
+    assert!(text.contains("<FEFF7B2C4E8C67618BC48BBA>"));
+    let stream = content_stream(&pdf);
+    assert!(stream.matches("> Tj").count() >= 6, "{stream}");
+}
+
+#[test]
+fn pdf_book_omits_graphic_fill_by_default_and_honors_explicit_include_6040() {
+    let mut doc = document(
+        json!({
+            "g": {
+                "id": "g", "name": "Graphic", "kind": "frame", "graphic": true,
+                "width": 100., "height": 80., "transform": [1., 0., 0., 1., 0., 0.],
+                "clip": true, "children": ["ink"],
+                "fills": [{"kind": "solid", "color": "#ff0000"}]
+            },
+            "ink": {
+                "id": "ink", "kind": "rectangle", "width": 20., "height": 20.,
+                "transform": [1., 0., 0., 1., 10., 10.],
+                "fills": [{"kind": "solid", "color": "#0000ff"}]
+            }
+        }),
+        &["g"],
+    );
+    doc.schema_version = 23;
+    let omitted = encode_pdf_vector(&doc, "p", 100., 80., None).unwrap();
+    let omitted_content = content_stream(&omitted);
+    assert!(!omitted_content.contains("1 0 0 rg"), "{omitted_content}");
+    assert!(omitted_content.contains("0 0 1 rg"), "{omitted_content}");
+
+    doc.nodes
+        .get_mut("g")
+        .unwrap()
+        .bindings
+        .insert("sketchOmitFrameFillInExport".into(), "false".into());
+    let included = encode_pdf_vector(&doc, "p", 100., 80., None).unwrap();
+    let included_content = content_stream(&included);
+    assert!(included_content.contains("1 0 0 rg"), "{included_content}");
+
+    doc.nodes
+        .get_mut("g")
+        .unwrap()
+        .bindings
+        .insert("sketchOmitFrameFillInExport".into(), "true".into());
+    let explicit_omit = encode_pdf_vector(&doc, "p", 100., 80., None).unwrap();
+    assert!(!content_stream(&explicit_omit).contains("1 0 0 rg"));
 }

@@ -20,6 +20,7 @@ import {
 } from './export-transcode'
 import type { DesignDocument, ExportSetting } from './model'
 import { resourceLimits } from './resource-budget'
+import { svgFileBytes } from './export-options'
 
 export type MultiSelectionExportFile = { name: string; blob: Blob }
 
@@ -81,7 +82,7 @@ export async function buildMultiSelectionExportFiles(
         ? rasterExportBounds(doc, pageId, target, encoded)
         : { x: 0, y: 0, width: Math.max(1, node.width), height: Math.max(1, node.height) }
       const isVector = encoded === 'svg' || encoded === 'pdf-vector'
-      const scale = isVector ? 1 : sketchExportScale(size, box)
+      const scale = sketchExportScale(size, box)
       if (!Number.isFinite(scale) || scale <= 0) throw new Error('导出倍率必须为有效的正数')
       const pixels = isVector ? 0 : Math.ceil(Math.max(0, box.width) * scale) * Math.ceil(Math.max(0, box.height) * scale)
       if (!Number.isFinite(pixels) || pixels < 0) throw new Error('导出尺寸无效')
@@ -122,6 +123,10 @@ export async function buildMultiSelectionExportFiles(
     }
     const asset = await exportImage(doc, pageId, renderFormat, row.scale, colorOutput, options.signal, fitted, runOptions)
     let blob = asset.blob
+    const svgGzip = row.encoded === 'svg' && rowOpts.svgCompression === 'gzip'
+    if (svgGzip) {
+      blob = new Blob([new Uint8Array(svgFileBytes(await blob.text(), 'gzip'))], { type: 'image/svg+xml' })
+    }
     if (customPng || customJpeg || customWebp) {
       blob = (await transcodePngBlob(blob, row.encoded as 'png' | 'jpeg' | 'webp', row.scale, {
         ...rasterOpts,
@@ -131,7 +136,7 @@ export async function buildMultiSelectionExportFiles(
     if (asset.width && asset.height) remaining = Math.max(0, remaining + row.pixels - asset.width * asset.height)
     const affixMode = readSketchExportAffixMode(doc, node, row.index)
     const naming = layerExportNamingSetting(row.setting, row.size, options.figmaMode, row.encoded, affixMode)
-    const name = formatLayerExportPath(node.name, naming, affixMode)
+    const name = formatLayerExportPath(node.name, naming, affixMode, svgGzip ? 'svgz' : undefined)
     const key = name.normalize('NFC').toLowerCase()
     if (names.has(key)) throw new Error('导出设置生成了同名文件，请填写不同后缀')
     names.add(key)
