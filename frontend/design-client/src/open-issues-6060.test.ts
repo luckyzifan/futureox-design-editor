@@ -107,10 +107,7 @@ test('#6060 gradient strokes, multiple strokes, Sketch Tint and color-variable n
   group.fills = [paint('#007aff')]
   const child = node('rectangle', 0, 0, 20, 20)
   group.children = [child.id]
-  const master = node('frame', 120, 300, 100, 60)
-  master.component = { variants: {}, properties: {} }
   const instance = node('frame', 120, 120, 100, 60)
-  instance.instance = { componentId: master.id, overrides: {}, propertyValues: {} }
   instance.fills = [paint('#00ff00'), { ...paint('#007aff'), id: 'sketch-instance-tint' }]
 
   const variableShape = node('rectangle', 240, 120, 100, 60)

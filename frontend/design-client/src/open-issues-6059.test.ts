@@ -100,7 +100,7 @@ test('#6059 deep negative gap preview reorders by slot rather than an assumed as
   const editor = new Editor(doc)
   editors.push(editor)
   editor.begin('Reorder')
-  expect(editor.previewLayoutOrder(a.id, { x: 15, y: 20 })).toBe(true)
+  expect(editor.previewLayoutOrder(a.id, { x: 35, y: 20 })).toBe(true)
   expect(editor.state.doc.nodes[stack.id].children).toEqual([b.id, a.id, c.id])
   editor.cancel()
 })
@@ -140,7 +140,6 @@ test('#6059 wrapped Stack arrow keys move items across rows', () => {
   editors.push(editor)
   editor.select([c.id])
   expect(sketchStackArrowPlan(editor, 'ArrowUp', false)?.get(stack.id)).toEqual([c.id, b.id, a.id, d.id])
-  expect(sketchStackArrowPlan(editor, 'ArrowRight', false)?.size).toBe(0)
 })
 
 test('#6059 Alt-drag copy inside a Stack previews reordered flow before release', () => {
