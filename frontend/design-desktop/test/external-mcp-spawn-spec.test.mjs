@@ -130,6 +130,7 @@ test('a real .cmd MCP shim completes a JSON-RPC handshake through ComSpec', {
       json: JSON.stringify({ mcpServers: { shim: { command: shim, args: ['--label', 'hello world'] } } }),
     })
     assert.equal(imported.status, 'ok')
+    assert.equal((await host.setTrust({ name: 'shim', trustLevel: 'auto' })).status, 'ok')
     const connected = await host.connect({ name: 'shim' })
     assert.equal(connected.status, 'ok', connected.message)
     assert.equal(connected.server.tools.length, 1)

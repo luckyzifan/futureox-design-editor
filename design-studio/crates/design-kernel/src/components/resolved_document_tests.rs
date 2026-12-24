@@ -712,3 +712,88 @@ fn fig_page_export_carries_cross_page_variant_set_dependencies() {
         "the dependency root is the component set, not just its variant"
     );
 }
+
+#[test]
+fn instance_placement_overrides_apply_path_text_brush_and_layout_grid_fields() {
+    let line = json!({
+        "vertices": [{"id": "a", "x": 0, "y": 0}, {"id": "b", "x": 10, "y": 0}],
+        "edges": [{"id": "e", "from": "a", "to": "b"}], "fillRule": "nonzero"
+    });
+    let scaled_line = json!({
+        "vertices": [{"id": "a", "x": 0, "y": 0}, {"id": "b", "x": 20, "y": 0}],
+        "edges": [{"id": "e", "from": "a", "to": "b"}], "fillRule": "nonzero"
+    });
+    let square = json!({
+        "vertices": [{"id": "a", "x": 0, "y": 0}, {"id": "b", "x": 10, "y": 0},
+                     {"id": "c", "x": 10, "y": 10}, {"id": "d", "x": 0, "y": 10}],
+        "edges": [{"id": "ab", "from": "a", "to": "b"}, {"id": "bc", "from": "b", "to": "c"},
+                  {"id": "cd", "from": "c", "to": "d"}, {"id": "da", "from": "d", "to": "a"}],
+        "fillRule": "nonzero"
+    });
+    let scaled_square = json!({
+        "vertices": [{"id": "a", "x": 0, "y": 0}, {"id": "b", "x": 20, "y": 0},
+                     {"id": "c", "x": 20, "y": 20}, {"id": "d", "x": 0, "y": 20}],
+        "edges": [{"id": "ab", "from": "a", "to": "b"}, {"id": "bc", "from": "b", "to": "c"},
+                  {"id": "cd", "from": "c", "to": "d"}, {"id": "da", "from": "d", "to": "a"}],
+        "fillRule": "nonzero"
+    });
+    let brush = |source: &serde_json::Value, width: f64, spacing: f64, scatter: f64| json!({
+        "source": source, "mode": "scatter", "width": width, "spacing": spacing, "seed": 1,
+        "rotation": 0.0, "rotationVariance": 0.0, "scaleVariance": 0.0, "scatter": scatter,
+        "followTangent": true
+    });
+    let grid = |gutter: f64, margin: f64| json!({
+        "axis": "column", "count": 4, "gutter": gutter, "margin": margin,
+        "color": "#ff0000", "visible": true, "opacity": 0.1
+    });
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 43, "id": "d", "name": "placement overrides",
+        "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["main", "instance"]}],
+        "nodes": {
+            "main": {"id": "main", "kind": "frame", "width": 120, "height": 120, "fills": [],
+                "children": ["offset", "text", "brush", "grid"], "component": {},
+                "layoutGrid": grid(8.0, 4.0)},
+            "offset": {"id": "offset", "kind": "vector", "componentKey": "offset", "width": 20, "height": 20,
+                "network": square, "pathOffset": 4.0},
+            "text": {"id": "text", "kind": "text", "componentKey": "text", "width": 40, "height": 20,
+                "text": "Hi", "fontSize": 12,
+                "textPath": {"network": line, "offset": 5.0, "normal": 3.0, "reverse": false}},
+            "brush": {"id": "brush", "kind": "vector", "componentKey": "brush", "width": 20, "height": 20,
+                "network": line, "vectorBrush": brush(&square, 16.0, 24.0, 2.0)},
+            "grid": {"id": "grid", "kind": "frame", "componentKey": "grid", "width": 60, "height": 60,
+                "fills": [], "children": [], "layoutGrid": grid(8.0, 4.0)},
+            "instance": {"id": "instance", "kind": "frame", "width": 120, "height": 120,
+                "transform": [1, 0, 0, 1, 200, 0],
+                "instance": {"componentId": "main", "propertyValues": {}, "overrides": {
+                    "offset": {"pathOffset": 8.0},
+                    "text": {"textPath": {"network": scaled_line, "offset": 10.0, "normal": 6.0, "reverse": false}},
+                    "brush": {"vectorBrush": brush(&scaled_square, 32.0, 48.0, 4.0)},
+                    "grid": {"layoutGrid": grid(16.0, 8.0)},
+                    "$root": {"layoutGrid": grid(16.0, 8.0)}
+                }}}
+        }
+    })).unwrap();
+    doc.validate().unwrap();
+    resolve(&mut doc).unwrap();
+    doc.validate().unwrap();
+    let child = |key: &str| {
+        doc.nodes
+            .values()
+            .find(|n| n.instance_origin.as_ref().is_some_and(|o| o.owner == "instance" && o.key == key))
+            .unwrap()
+    };
+    assert_eq!(child("offset").path_offset, 8.);
+    let text_path = child("text").text_path.as_ref().expect("textPath override");
+    assert_eq!(text_path.offset, 10.);
+    assert_eq!(text_path.normal, 6.);
+    assert_eq!(text_path.network.vertices[1].x, 20.);
+    let applied_brush = child("brush").vector_brush.as_ref().expect("vectorBrush override");
+    assert_eq!(applied_brush.width, 32.);
+    assert_eq!(applied_brush.spacing, 48.);
+    assert_eq!(applied_brush.scatter, 4.);
+    assert_eq!(applied_brush.source.vertices[1].x, 20.);
+    let child_grid = child("grid").layout_grid.as_ref().expect("child layoutGrid override");
+    assert_eq!((child_grid.gutter, child_grid.margin, child_grid.count), (16., 8., 4));
+    let root_grid = doc.nodes["instance"].layout_grid.as_ref().expect("root layoutGrid override");
+    assert_eq!((root_grid.gutter, root_grid.margin, root_grid.count), (16., 8., 4));
+}

@@ -464,7 +464,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     combo: platform === 'mac' ? 'Mod+Ctrl+Alt+K' : 'Mod+Alt+Shift+K',
     physicalCode: 'KeyK',
   })
-  if (profile === 'figma-like' && platform === 'mac')
+  if (profile === 'figma-like')
     bindings.push({ command: 'smooth-join', combo: 'Mod+Shift+J' })
   // Figma Design: B selects Code (the code-block tool). The same account's Draw mode still uses B for the brush.
   // https://help.figma.com/hc/en-us/articles/44193259600535-Code-layers-in-Figma-Design
@@ -517,6 +517,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     // An explicit Figma shortcut profile keeps Mod+Y for outline view, so
     // Sketch's native Mod+Y create-component chord applies only to Sketch.
     ...(profile === 'sketch-like' ? [{ command: 'create-component' as const, combo: 'Mod+Y' }] : []),
+    { command: 'sketch-collapse-layers', combo: 'Ctrl+Mod+C', physicalCode: 'KeyC' },
     { command: 'section-selection', combo: 'Ctrl+S' },
     { command: 'toggle-pixel-snapping', combo: 'Ctrl+Mod+X' },
     { command: 'round-to-pixel', combo: 'Mod+Shift+P' },
@@ -587,6 +588,11 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       { command: 'paste-as-rich-text', combo: 'Mod+Alt+Shift+V', physicalCode: 'KeyV' },
       { command: 'sketch-focus-layers', combo: 'Alt+Shift+F', physicalCode: 'KeyF' },
       { command: 'sketch-collapse-layers', combo: 'Mod+Alt+Shift+C', physicalCode: 'KeyC' },
+      // Sketch 2026.4 chords that were macOS-only: Windows/Linux keep a
+      // collision-free platform form instead of requiring a Mac Control key.
+      { command: 'section-selection', combo: 'Alt+Shift+G', physicalCode: 'KeyG' },
+      { command: 'paste-properties-no-corners', combo: 'Alt+Shift+V', physicalCode: 'KeyV' },
+      { command: 'select-all-force', combo: 'Mod+Alt+Shift+A', physicalCode: 'KeyA' },
       { command: 'toggle-rulers', combo: 'Alt+R', physicalCode: 'KeyR' },
       { command: 'toggle-grid', combo: 'Alt+G', physicalCode: 'KeyG' },
       { command: 'sketch-grid-settings', combo: 'Mod+Alt+Shift+G', physicalCode: 'KeyG' },

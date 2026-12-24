@@ -664,7 +664,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       onClick={() => { onCollapseLayers(); restoreFocus.current = true; close.current() }}>
       <span className="context-label">{locale === 'en' ? 'Collapse layers' : '折叠图层'}</span>
       {uiMode === 'sketch'
-        ? shortcutPlatform() === 'mac' && <kbd>{formatShortcutCombo('Ctrl+Mod+C', 'mac')}</kbd>
+        ? <kbd>{formatShortcutCombo(shortcutPlatform() === 'mac' ? 'Ctrl+Mod+C' : 'Mod+Alt+Shift+C', shortcutPlatform())}</kbd>
         : <kbd>{formatShortcutCombo('Alt+L', shortcutPlatform())}</kbd>}
     </button>}
   </>

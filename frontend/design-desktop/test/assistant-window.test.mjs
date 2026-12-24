@@ -145,3 +145,73 @@ test('detached undo must match the current snapshot and cannot be replayed', asy
   assert.throws(() => event(sender(), { kind: 'undo', text: 'extra' }), /Invalid desktop request/)
   assert.throws(() => event(sender(), { kind: 'unknown' }), /Invalid assistant event/)
 })
+
+// #6010: close/dock/Esc/Cmd+W must reliably notify the parent so popout state resets.
+test('#6010 every close path sends exactly one closed event and clears the active window', async () => {
+  const { host, state, received, handlers, sender, child } = fixture()
+  await host.open(state)
+  received.length = 0
+  handlers.get('design-assistant:event')(sender(), { kind: 'close' })
+  assert.equal(child().isDestroyed(), true)
+  assert.deepEqual(received, [{ kind: 'closed' }])
+  assert.equal(host.update(state).status, 'cancelled')
+
+  await host.open(state)
+  received.length = 0
+  let prevented = false
+  const modifier = process.platform === 'darwin' ? { meta: true } : { control: true }
+  child().webContents.emit('before-input-event', { preventDefault() { prevented = true } }, {
+    type: 'keyDown', isComposing: false, alt: false, shift: false, ...modifier, code: 'KeyW',
+  })
+  assert.equal(prevented, true)
+  assert.equal(child().isDestroyed(), true)
+  assert.deepEqual(received, [{ kind: 'closed' }])
+
+  await host.open(state)
+  received.length = 0
+  assert.equal(host.close().status, 'ok')
+  assert.equal(child().isDestroyed(), true)
+  assert.deepEqual(received, [{ kind: 'closed' }])
+
+  await host.open(state)
+  received.length = 0
+  child().destroy()
+  assert.deepEqual(received, [{ kind: 'closed' }])
+  assert.equal(host.update(state).status, 'cancelled')
+})
+
+test('#6010 snapshots mirror bounded transient state and relay detached actions', async () => {
+  const { host, state, received, handlers, sender, childSent } = fixture()
+  const permission = {
+    id: 'p1', toolName: 'design_batch_apply', server: 'futureox-design', reason: '请求修改画布',
+    expiresAt: Date.now() + 60_000, allowSession: true, summary: '{"ok":true}',
+  }
+  const transient = {
+    ...state,
+    error: '供应商报错',
+    permission,
+    writeConfirmation: { pageName: 'Page 1', summary: ['改标题'] },
+  }
+  assert.equal((await host.open(transient)).status, 'ok')
+  assert.deepEqual(handlers.get('design-assistant:read')(sender()), transient)
+  assert.equal(host.update(transient).status, 'ok')
+  assert.equal(childSent.at(-1).error, '供应商报错')
+  const event = handlers.get('design-assistant:event')
+  event(sender(), { kind: 'stop' })
+  assert.deepEqual(received.at(-1), { kind: 'stop' })
+  event(sender(), { kind: 'permission-decision', decision: 'allow' })
+  assert.deepEqual(received.at(-1), { kind: 'permission-decision', decision: 'allow' })
+  event(sender(), { kind: 'write-decision', allow: false })
+  assert.deepEqual(received.at(-1), { kind: 'write-decision', allow: false })
+  assert.throws(() => event(sender(), { kind: 'permission-decision', decision: 'maybe' }), /Invalid assistant event/)
+  assert.throws(() => event(sender(), { kind: 'write-decision', allow: 'yes' }), /Invalid assistant event/)
+  assert.throws(() => event(sender(), { kind: 'stop', extra: true }), /Invalid desktop request/)
+  await assert.rejects(host.open({ ...state, error: 'x'.repeat(2001) }), /assistant error/)
+  await assert.rejects(host.open({ ...state, permission: { ...permission, id: 'bad id' } }), /permission id/)
+  await assert.rejects(host.open({ ...state, permission: { ...permission, expiresAt: Number.NaN } }), /permission expiry/)
+  await assert.rejects(host.open({ ...state, permission: { ...permission, summary: 'x'.repeat(601) } }), /permission summary/)
+  await assert.rejects(host.open({ ...state, permission: { ...permission, extra: true } }), /Invalid desktop request/)
+  await assert.rejects(host.open({ ...state, writeConfirmation: { pageName: 'p', summary: Array.from({ length: 21 }, () => 'x') } }), /write summary/)
+  await assert.rejects(host.open({ ...state, writeConfirmation: { pageName: 'p', summary: ['x'.repeat(501)] } }), /write summary/)
+  await assert.rejects(host.open({ ...state, writeConfirmation: { pageName: 'p', summary: ['ok'], extra: true } }), /Invalid desktop request/)
+})

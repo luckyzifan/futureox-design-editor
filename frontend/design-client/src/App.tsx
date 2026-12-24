@@ -114,7 +114,7 @@ import { SketchReplacementDialog, SketchSelectionReplacementDialog, sketchReplac
 import { resetSketchLayerStyle } from './sketch-layer-style'
 import { SketchImageDialogs } from './SketchImageDialogs'
 import { resetSketchTextStyle, subscribeOpenAssetInView } from './sketch-text-style'
-import { matchesTypefaceShortcut } from './typeface-shortcut'
+import { matchesTypefaceShortcut, sketchTextStyleInsertionChord } from './typeface-shortcut'
 import { AppStatusFooter, ExportAssetPreviewModal } from './app-status-chrome'
 export { ExportAssetPreviewModal } from './app-status-chrome'
 import { activateTool } from './tool-activation'
@@ -2134,7 +2134,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (editable) return
       const insert = !event.metaKey && !event.altKey && (
         (event.code === 'KeyC' || event.code === 'KeyY') && !event.ctrlKey ? 'symbol' :
-          event.code === 'KeyT' && event.ctrlKey && onMac ? 'text' : undefined
+          event.code === 'KeyT' && sketchTextStyleInsertionChord(event, shortcutPlatform(), editor.topSelection().some(id => editor.state.doc.nodes[id]?.kind === 'text')) ? 'text' : undefined
       )
       if (insert) {
         if (openSketchInsertion(insert)) {

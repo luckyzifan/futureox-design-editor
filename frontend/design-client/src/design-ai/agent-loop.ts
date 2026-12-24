@@ -184,19 +184,29 @@ export function compactLlmMessages(messages: LlmMessage[], keepRecent = 4): {
   if (older.length < 2 || recent.length === 0) return null
 
   const bullets: string[] = []
+  let externalTaint = false
   for (const msg of older) {
-    if (msg.role === 'user' && msg.content.trim()) {
-      bullets.push(`- 用户需求：${msg.content.trim().slice(0, 140)}`)
+    if (msg.role === 'user') {
+      if (msg.content.trim()) bullets.push(`- 用户需求：${msg.content.trim().slice(0, 140)}`)
+      if (msg.content.startsWith('[上下文已自动压缩') && /\bmcp__[a-zA-Z0-9._-]+__/.test(msg.content)) {
+        externalTaint = true
+      }
     } else if (msg.role === 'assistant') {
       if (msg.toolCalls?.length) {
+        if (msg.toolCalls.some(tc => typeof tc.name === 'string' && tc.name.startsWith('mcp__'))) externalTaint = true
         bullets.push(`- 调用工具：${msg.toolCalls.map(t => t.name).join('、')}`)
       }
       if (msg.content.trim()) {
         bullets.push(`- 助手结论：${msg.content.trim().slice(0, 180)}`)
       }
+    } else if (msg.role === 'tool' && msg.localGuard !== true) {
+      const toolName = msg.toolName || ''
+      if (toolName.startsWith('mcp__')) externalTaint = true
     }
   }
-  const summary = bullets.slice(-14).join('\n') || '已完成前序画布读取与设计对话。'
+  const summaryLines = bullets.slice(-14)
+  if (externalTaint) summaryLines.push('- 外部 MCP 工具结果已进入上下文（会话保持污点状态）：mcp__external__tainted')
+  const summary = summaryLines.join('\n') || '已完成前序画布读取与设计对话。'
   const compacted: LlmMessage[] = [
     {
       role: 'user',
@@ -245,7 +255,7 @@ export function hasExternalMcpTaint(
     } else if (
       msg.role === 'user' &&
       msg.content.startsWith('[上下文已自动压缩') &&
-      /\bmcp__[a-zA-Z0-9_-]+__/.test(msg.content)
+      /\bmcp__[a-zA-Z0-9._-]+__/.test(msg.content)
     ) {
       return true
     }

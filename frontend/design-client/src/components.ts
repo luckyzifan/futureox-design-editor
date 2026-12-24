@@ -54,6 +54,7 @@ export const overrideFields = [
   'fontSize',
   'textStyle',
   'textRuns',
+  'textPath',
   'visible',
   'locked',
   'opacity',
@@ -73,6 +74,7 @@ export const overrideFields = [
   'constrainProportions',
   'targetAspectRatio',
   'exportSettings',
+  'layoutGrid',
   'layoutGrids',
   'fixedToViewport',
   'stickyScroll',
@@ -84,7 +86,9 @@ export const overrideFields = [
   'constraints',
   'network',
   'vectorGeometry',
+  'vectorBrush',
   'points',
+  'pathOffset',
   'innerRadius',
   'clip',
   'mask',
@@ -478,6 +482,7 @@ function sameInstanceField(field: string, a: unknown, b: unknown) {
   return instanceOverrideCollections.has(field) && absentInstanceField(a) && absentInstanceField(b)
 }
 function overrideFieldDefault(field: string) {
+  if (field === 'pathOffset') return 0
   if (['bindings', 'styleRefs', 'variableModes'].includes(field)) return {}
   if (['textRuns', 'fills', 'strokes', 'effects', 'exportSettings', 'layoutGrids'].includes(field)) return []
   return null

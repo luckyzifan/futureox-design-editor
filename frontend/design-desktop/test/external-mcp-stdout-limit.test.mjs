@@ -92,6 +92,7 @@ async function startFixture(t, tool, size, { connect = true } = {}) {
     json: JSON.stringify({ mcpServers: { [NAME]: { command: process.execPath, args: [server, pidFile, tool, String(size)] } } }),
   })
   assert.equal(imported.status, 'ok', imported.message)
+  assert.equal((await host.setTrust({ name: NAME, trustLevel: 'auto' })).status, 'ok')
   if (connect) {
     const connected = await host.connect({ name: NAME })
     assert.equal(connected.status, 'ok', connected.message)
@@ -205,7 +206,7 @@ test('stdio child crash clears connected state and preserves split multibyte UTF
     host.dispose()
     await rm(dir, { recursive: true, force: true })
   })
-  assert.equal((await host.upsert({ name: 'utf8svc', command: process.execPath, args: [script] })).status, 'ok')
+  assert.equal((await host.upsert({ name: 'utf8svc', command: process.execPath, args: [script], trustLevel: 'auto' })).status, 'ok')
   const connected = await host.connect({ name: 'utf8svc' })
   assert.equal(connected.status, 'ok', connected.message)
   assert.equal(connected.server.tools[0].description, CHINESE_TEXT)
@@ -280,7 +281,7 @@ test('HTTP external MCP enforces response byte cap and sends notifications/initi
     await rm(dir, { recursive: true, force: true })
   })
   assert.equal(mcpHost.MAX_HTTP_RESPONSE_BYTES, LINE_LIMIT)
-  assert.equal((await host.upsert({ name: 'strict-http', transport: 'http', url: `http://127.0.0.1:${port}/mcp` })).status, 'ok')
+  assert.equal((await host.upsert({ name: 'strict-http', transport: 'http', url: `http://127.0.0.1:${port}/mcp`, trustLevel: 'auto' })).status, 'ok')
   const connected = await host.connect({ name: 'strict-http' })
   assert.equal(connected.status, 'ok', connected.message)
   assert.equal(initializedNotified, true)

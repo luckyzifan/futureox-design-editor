@@ -6,16 +6,22 @@
 import { useEffect, useState } from 'react'
 import { ShieldAlert } from 'lucide-react'
 import type { PermissionPrompt } from './agent-loop'
-import { useAgentText } from './agent-english'
+import { translateAgent, useAgentText } from './agent-english'
+import type { InterfaceLocale } from '../interface-preference'
 
 export function PermissionCard({
   prompt,
   onDecide,
+  summary: summaryOverride,
+  locale,
 }: {
   prompt: PermissionPrompt
   onDecide: (decision: 'allow' | 'allow-session' | 'deny') => void
+  summary?: string
+  locale?: InterfaceLocale
 }) {
-  const { tr } = useAgentText()
+  const agentText = useAgentText()
+  const tr = (source: string) => locale ? translateAgent(source, locale) : agentText.tr(source)
   const [leftSec, setLeftSec] = useState(() => Math.max(0, Math.ceil((prompt.expiresAt - Date.now()) / 1000)))
 
   useEffect(() => {
@@ -30,7 +36,7 @@ export function PermissionCard({
     return () => window.clearInterval(timer)
   }, [prompt.id, prompt.expiresAt, onDecide])
 
-  const summary = JSON.stringify(prompt.arguments || {}, null, 2).slice(0, 600)
+  const summary = summaryOverride ?? JSON.stringify(prompt.arguments || {}, null, 2).slice(0, 600)
 
   return (
     <div className="nomi-perm" role="region" aria-label={tr("确认设计操作权限")}>

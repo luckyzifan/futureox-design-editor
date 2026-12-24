@@ -228,6 +228,18 @@ body > * *::-webkit-scrollbar-button {
 .canvas-scrollbar:hover,
 .canvas-scrollbar:focus-visible { background: transparent; --canvas-scrollbar-thumb-color: #3c4658d0; }
 .canvas-scrollbar:active { --canvas-scrollbar-thumb-color: #3c4658d0; }
+:root[data-figma-appearance="dark"] .canvas-scrollbar,
+:root[data-sketch-appearance="dark"] .canvas-scrollbar {
+  --canvas-scrollbar-thumb-color: #c7d0ddb3;
+}
+:root[data-figma-appearance="dark"] .canvas-scrollbar:hover,
+:root[data-figma-appearance="dark"] .canvas-scrollbar:focus-visible,
+:root[data-figma-appearance="dark"] .canvas-scrollbar:active,
+:root[data-sketch-appearance="dark"] .canvas-scrollbar:hover,
+:root[data-sketch-appearance="dark"] .canvas-scrollbar:focus-visible,
+:root[data-sketch-appearance="dark"] .canvas-scrollbar:active {
+  --canvas-scrollbar-thumb-color: #eef2f8e0;
+}
 .prototype-player[data-transition-kind="smart"] .prototype-hotspot { opacity: 0; transition: opacity 180ms var(--workspace-ease, ease); }
 .prototype-player[data-transition-progress="1"] .prototype-hotspot { opacity: 1; }
 /* Controlled layout-switch entrance (#5258). layout-transition.ts sets
@@ -683,6 +695,7 @@ html[data-reduced-motion="true"] .editor-shell[data-layout-transition] .editor-w
 .prototype-flows > header h3 { flex: 1 1 auto; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
 .embedded-design-tools .design-tools .prototype-flows > header h3 { margin: 0; line-height: 28px; min-height: 28px; font-size: 11px; }
 .prototype-flows > header > button { flex: 0 0 auto; white-space: nowrap; margin-bottom: 0; min-height: 28px; }
+.embedded-design-tools .design-tools .prototype-flows > header > button { margin-bottom: 0; }
 .prototype-flows h3 { margin: 0; }
 .embedded-design-tools .design-tools .prototype-interactions-heading { margin: 8px 0 6px; font-size: 11px; line-height: 1.4; }
 .prototype-flow {

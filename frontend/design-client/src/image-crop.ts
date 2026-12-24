@@ -159,7 +159,7 @@ export function rotateImageTransform(
   width: number,
   height: number,
   clockwise = true,
-  fit: 'cover' | 'contain' = 'cover',
+  fit: Paint['fit'] = 'cover',
 ): Matrix {
   if (!(width > 0) || !(height > 0)) return transform
   const pixels = imagePixelMatrix(transform, width, height)

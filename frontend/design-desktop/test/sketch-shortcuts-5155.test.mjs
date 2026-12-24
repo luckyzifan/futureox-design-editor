@@ -78,7 +78,7 @@ test('#5155.5 Sketch native menus use platform accelerators without Windows/Linu
     assert.equal(leaf(arrange, 'Move to Front').accelerator, 'CmdOrCtrl+Alt+]')
     assert.equal(leaf(arrange, 'Move to Parent').accelerator, 'CmdOrCtrl+Alt+Shift+Up')
     assert.equal(leaf(arrange, 'Ignore Stack').accelerator, 'CmdOrCtrl+Shift+I')
-    assert.equal(leaf(arrange, 'Group as Section').accelerator, undefined)
+    assert.equal(leaf(arrange, 'Group as Section').accelerator, 'Alt+Shift+G')
 
     const template = buildApplicationMenuTemplate({
       platform, interfaceMode: 'sketch', interfaceLocale: 'en', figmaKeyboardLayout: 'us-qwerty',

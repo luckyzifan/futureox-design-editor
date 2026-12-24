@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect,test,vi } from 'vitest'
 import { installTestGlobals } from './test-dom'
-test.each(['BUSY','PERMISSION_DENIED'] as const)('#6135 desktop adapter preserves transient BUSY only (%s)',async code=>{
+test.each(['BUSY','PERMISSION_DENIED'] as const)('#6135 desktop adapter preserves structured BUSY and host-disabled state (%s)',async code=>{
   vi.resetModules()
   let writes=0, persisted: string|undefined
   installTestGlobals({coreDesktop:{diagnostics:{
@@ -18,7 +18,7 @@ test.each(['BUSY','PERMISSION_DENIED'] as const)('#6135 desktop adapter preserve
     await store.ready
     const id=store.record({component:'workspace',code:'STORAGE_ERROR'})
     await store.flush()
-    expect(store.snapshot().status).toBe(code==='BUSY'?'pending':'session-only')
+    expect(store.snapshot().status).toBe(code==='BUSY'?'pending':'host-disabled')
     await store.flush()
     expect(writes).toBe(code==='BUSY'?2:1)
     if(code==='BUSY'){

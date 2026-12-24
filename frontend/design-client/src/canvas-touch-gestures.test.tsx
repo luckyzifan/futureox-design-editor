@@ -57,13 +57,14 @@ async function render(tool: 'pencil' | 'select' = 'pencil') {
   await act(async () => { root.render(<Canvas editor={editor} />); for (let i = 0; i < 6; i++) await Promise.resolve() })
   host().focus()
 }
-type Contact = { pointerType?: 'touch' | 'pen' | 'mouse'; pointerId?: number; isPrimary?: boolean; buttons?: number; target?: Element }
+type Contact = { pointerType?: 'touch' | 'pen' | 'mouse'; pointerId?: number; isPrimary?: boolean; buttons?: number; button?: number; timeStamp?: number; target?: Element }
 function pointer(type: string, x: number, y: number, options: Contact = {}) {
-  const { pointerType = 'touch', pointerId = 11, isPrimary = true, buttons = type === 'pointerup' || type === 'pointercancel' ? 0 : 1, target = host() } = options
-  const event = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons })
+  const { pointerType = 'touch', pointerId = 11, isPrimary = true, buttons = type === 'pointerup' || type === 'pointercancel' ? 0 : 1, button = 0, timeStamp, target = host() } = options
+  const event = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button, buttons })
   Object.defineProperties(event, {
     pointerId: { value: pointerId }, isPrimary: { value: isPrimary }, pointerType: { value: pointerType },
   })
+  if (timeStamp !== undefined) Object.defineProperty(event, 'timeStamp', { value: timeStamp })
   target.dispatchEvent(event); return event
 }
 async function flushFrames(at = 0) {
@@ -214,4 +215,110 @@ test('a two finger pan moves the camera without zooming or drawing', async () =>
   await act(async () => pointer('pointerup', 540, 450, { pointerId: 12, isPrimary: false }))
   await act(async () => pointer('pointerup', 340, 350, { pointerId: 11 }))
   expect(editor.interactionActive).toBe(false)
+})
+
+test('a rejected palm contact released outside the canvas cannot hijack a later finger', async () => {
+  await render()
+  const view = { ...editor.state.view }
+  await act(async () => {
+    pointer('pointerdown', 200, 200, { pointerType: 'pen', pointerId: 21, timeStamp: 1_000 })
+    pointer('pointerup', 200, 200, { pointerType: 'pen', pointerId: 21, timeStamp: 1_010 })
+  })
+  await flushFrames()
+  // The resting palm is rejected during the pen window without being captured.
+  await act(async () => pointer('pointerdown', 50, 50, { pointerId: 31, timeStamp: 1_100 }))
+  expect(editor.interactionActive).toBe(false)
+  // It slides off the canvas and lifts over another element, so the canvas
+  // host never sees this release.
+  await act(async () => pointer('pointerup', 50, 50, { pointerId: 31, timeStamp: 1_200, target: document.body }))
+  await flushFrames()
+  // Long after the pen window, one finger still draws instead of pairing with a ghost contact.
+  await act(async () => pointer('pointerdown', 300, 300, { pointerId: 41, timeStamp: 5_000 }))
+  expect(editor.interactionActive).toBe(true)
+  await act(async () => pointer('pointermove', 400, 300, { pointerId: 41, timeStamp: 5_010 }))
+  await act(async () => pointer('pointerup', 400, 300, { pointerId: 41, timeStamp: 5_020 }))
+  expect(strokes()).toBe(1)
+  expect(editor.state.view).toEqual(view)
+})
+
+test('a finger rejected by an existing stroke cannot pair with a later finger', async () => {
+  await render()
+  const view = { ...editor.state.view }
+  await act(async () => pointer('pointerdown', 200, 200, { pointerType: 'mouse', pointerId: 1 }))
+  await act(async () => pointer('pointermove', 220, 210, { pointerType: 'mouse', pointerId: 1 }))
+  await act(async () => pointer('pointerdown', 50, 50, { pointerId: 31, isPrimary: false }))
+  await act(async () => pointer('pointerup', 50, 50, { pointerId: 31, isPrimary: false, target: document.body }))
+  await act(async () => pointer('pointerup', 240, 220, { pointerType: 'mouse', pointerId: 1 }))
+  await flushFrames()
+  expect(strokes()).toBe(1)
+  await act(async () => pointer('pointerdown', 300, 300, { pointerId: 41 }))
+  expect(editor.interactionActive).toBe(true)
+  await act(async () => pointer('pointermove', 400, 300, { pointerId: 41 }))
+  await act(async () => pointer('pointerup', 400, 300, { pointerId: 41 }))
+  expect(strokes()).toBe(2)
+  expect(editor.state.view).toEqual(view)
+})
+
+test('promoting a third finger into the pinch pair captures it', async () => {
+  await render('select')
+  const captured: number[] = [], held = new Set<number>()
+  vi.spyOn(host(), 'setPointerCapture').mockImplementation((id: number) => { held.add(id); captured.push(id) })
+  vi.spyOn(host(), 'hasPointerCapture').mockImplementation((id: number) => held.has(id))
+  await act(async () => {
+    pointer('pointerdown', 300, 300, { pointerId: 11 })
+    pointer('pointerdown', 500, 300, { pointerId: 12, isPrimary: false })
+    pointer('pointerdown', 700, 300, { pointerId: 13, isPrimary: false })
+  })
+  expect(held.has(13)).toBe(false)
+  captured.length = 0
+  await act(async () => pointer('pointerup', 500, 300, { pointerId: 12, isPrimary: false }))
+  expect(captured).toContain(13)
+  expect(held.has(13)).toBe(true)
+})
+
+test.each([2, 5])('a pen press with button %i released outside cannot lock out touch', async button => {
+  await render()
+  const view = { ...editor.state.view }
+  await act(async () => pointer('pointerdown', 200, 200, { pointerType: 'pen', pointerId: 21, button, timeStamp: 1_000 }))
+  await act(async () => pointer('pointerup', 200, 200, { pointerType: 'pen', pointerId: 21, button, timeStamp: 1_010, target: document.body }))
+  await flushFrames()
+  await act(async () => pointer('pointerdown', 300, 300, { pointerId: 41, timeStamp: 5_000 }))
+  expect(editor.interactionActive).toBe(true)
+  await act(async () => pointer('pointermove', 400, 300, { pointerId: 41, timeStamp: 5_010 }))
+  await act(async () => pointer('pointerup', 400, 300, { pointerId: 41, timeStamp: 5_020 }))
+  expect(strokes()).toBe(1)
+  expect(editor.state.view).toEqual(view)
+})
+
+test('a pen press blocked by a busy editor cannot lock out touch', async () => {
+  await render()
+  const view = { ...editor.state.view }
+  await act(async () => editor.set({ busy: true }))
+  await act(async () => pointer('pointerdown', 200, 200, { pointerType: 'pen', pointerId: 21, timeStamp: 1_000 }))
+  await act(async () => pointer('pointerup', 200, 200, { pointerType: 'pen', pointerId: 21, timeStamp: 1_010, target: document.body }))
+  await act(async () => editor.set({ busy: false }))
+  await flushFrames()
+  await act(async () => pointer('pointerdown', 300, 300, { pointerId: 41, timeStamp: 5_000 }))
+  expect(editor.interactionActive).toBe(true)
+  await act(async () => pointer('pointermove', 400, 300, { pointerId: 41, timeStamp: 5_010 }))
+  await act(async () => pointer('pointerup', 400, 300, { pointerId: 41, timeStamp: 5_020 }))
+  expect(strokes()).toBe(1)
+  expect(editor.state.view).toEqual(view)
+})
+
+test('a finger press blocked by a busy editor cannot pair with a later finger', async () => {
+  await render()
+  const view = { ...editor.state.view }
+  await act(async () => editor.set({ busy: true }))
+  await act(async () => pointer('pointerdown', 100, 100, { pointerId: 31, timeStamp: 1_000 }))
+  expect(editor.interactionActive).toBe(false)
+  await act(async () => pointer('pointerup', 100, 100, { pointerId: 31, timeStamp: 1_010, target: document.body }))
+  await act(async () => editor.set({ busy: false }))
+  await flushFrames()
+  await act(async () => pointer('pointerdown', 300, 300, { pointerId: 41, timeStamp: 5_000 }))
+  expect(editor.interactionActive).toBe(true)
+  await act(async () => pointer('pointermove', 400, 300, { pointerId: 41, timeStamp: 5_010 }))
+  await act(async () => pointer('pointerup', 400, 300, { pointerId: 41, timeStamp: 5_020 }))
+  expect(strokes()).toBe(1)
+  expect(editor.state.view).toEqual(view)
 })

@@ -27,9 +27,11 @@ import { createDesignMemoryHost } from './memory-host.mjs'
 import { createDesignKnowledgeHost } from './knowledge-host.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
-import { diagnosticFileAdapter, writeDiagnosticExport } from './diagnostic-file.mjs'
-import { HOST_ERROR_LOG_DIRECTORY, configureHostErrorLog, hostErrorLogEnabled } from './host-error-log.mjs'
-import { parseDiagnostics, sanitizeDiagnostic, normalizeDiagnosticSeverity, DIAGNOSTIC_LIMIT } from './diagnostic-store.mjs'
+import { writeDiagnosticExport } from './diagnostic-file.mjs'
+import { exportJsonWithConfirmation } from './diagnostic-export.mjs'
+import { HOST_ERROR_LOG_DIRECTORY, configureHostErrorLog, hostErrorLogEnabled, readHostErrorLogSnapshot, writeHostErrorLogExport } from './host-error-log.mjs'
+import { normalizeDiagnosticSeverity } from './diagnostic-store.mjs'
+import { createHostDiagnosticLog } from './host-diagnostic-log.mjs'
 import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout, isNativeShortcutCombo } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'; import { startDesktopSketchMcp } from './sketch-mcp-host.mjs'
@@ -357,42 +359,16 @@ let window
 let rendererReady = false
 const diagnosticsProfileRoot = peerProfilePath && sharedProfileRoot === peerProfilePath ? primaryUserData : sharedProfileRoot
 const hostDiagnosticEnabled = hostErrorLogEnabled(process.env)
-const diagnosticFiles = diagnosticFileAdapter(path.join(diagnosticsProfileRoot, 'diagnostics'))
-let hostDiagnosticSequence = 0, hostDiagnosticChain = Promise.resolve()
-const hostDiagnosticSession = randomUUID().replaceAll('-', '').slice(0, 16)
-function writeHostDiagnostic(input, direct = false) {
-  if (!hostDiagnosticEnabled) return
-  const now = Date.now()
-  const row = sanitizeDiagnostic({ ...input, requestId: `diag-${hostDiagnosticSession}-${++hostDiagnosticSequence}`, time: input?.time ?? now }, now)
-  if (!row) return
-  if (!direct && window && !window.isDestroyed?.() && rendererReady) {
-    try { window.webContents?.send?.('design-desktop:diagnostics-record', row); return } catch {}
-  }
-  hostDiagnosticChain = hostDiagnosticChain.then(async () => {
-    let state = { schema: 1, dropped: 0, records: [] }
-    try {
-      const raw = await diagnosticFiles.read()
-      if (raw) state = parseDiagnostics(raw)
-    } catch {}
-    if (!state.records.some(entry => entry.requestId === row.requestId)) state.records.push(row)
-    if (state.records.length > DIAGNOSTIC_LIMIT) {
-      const drop = state.records.length - DIAGNOSTIC_LIMIT
-      state.dropped = Math.min(Number.MAX_SAFE_INTEGER - 1, state.dropped + drop)
-      state.records = state.records.slice(-DIAGNOSTIC_LIMIT)
-    }
-    await diagnosticFiles.write(JSON.stringify(state))
-  }).catch(() => {})
-}
+const hostDiagnostic = createHostDiagnosticLog({
+  enabled: hostDiagnosticEnabled,
+  directory: path.join(diagnosticsProfileRoot, 'diagnostics'),
+  canPush: () => Boolean(window && !window.isDestroyed?.() && rendererReady),
+  push: row => { window.webContents?.send?.('design-desktop:diagnostics-record', row) },
+})
 const hostErrors = configureHostErrorLog({
   enabled: hostDiagnosticEnabled,
   directory: path.join(diagnosticsProfileRoot, HOST_ERROR_LOG_DIRECTORY),
-  onRecord: row => writeHostDiagnostic({
-    time: row.time,
-    severity: normalizeDiagnosticSeverity(row.severity),
-    component: 'desktop',
-    code: 'HOST_ERROR',
-    operation: row.operation,
-  }),
+  onRecord: row => hostDiagnostic.record({ time: row.time, severity: normalizeDiagnosticSeverity(row.severity), component: 'desktop', code: 'HOST_ERROR', operation: row.operation }),
 })
 if (!desktopProfile && peerWindowId === undefined) {
   // 3917bba91 renamed the app (Forma* → futureox-desgin*), which re-homes every
@@ -636,8 +612,10 @@ const automationBridge = registerAutomationBridge({
     ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
   }),
 })
-const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), fileDialog, () => window, () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('sketch', filePath), hostMessageBox)
-const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), fileDialog, () => window, () => backend.cancelLargeDocument(), () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('large', filePath), transferBudget)
+let admitPicked = async () => { throw Object.assign(new Error('Native file admission unavailable'), { code: 'INVALID_PATH' }) }
+const admitPickedForHost = (file, extensions) => admitPicked(file, extensions)
+const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), fileDialog, () => window, () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('sketch', filePath), hostMessageBox, admitPickedForHost)
+const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), fileDialog, () => window, () => backend.cancelLargeDocument(), () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('large', filePath), transferBudget, admitPickedForHost)
 let detachMemoryWindow = () => {}
 const memoryCleaner = createElectronMemoryCleaner({
   getWindow: () => window,
@@ -668,17 +646,28 @@ let quitRequested = false
 function processExitReason(reason) { return ['clean-exit','abnormal-exit','killed','crashed','oom','launch-failed','integrity-failure','memory-eviction'].indexOf(reason)+1 }
 const gpuCrashTracker = createGpuCrashTracker()
 app.on('child-process-gone', (_event, details) => {
-  if (details.type !== 'GPU') return
+  const type = details?.type
+  if (type !== 'GPU' && type !== 'Utility' && type !== 'Network') return
+  if (type !== 'GPU') {
+    if (details.reason !== 'clean-exit' && !quitRequested && !permitClose) {
+      hostDiagnostic.record({
+        component: type === 'Utility' ? 'render' : 'desktop',
+        code: type === 'Utility' ? 'UTILITY_CRASHED' : 'NETWORK_CRASHED',
+        severity: 'error',
+      })
+    }
+    return
+  }
   const status = gpuCrashTracker.record(details.reason, quitRequested || permitClose)
   terminalDiagnostics.record('gpu-exit', { exitCode: details.exitCode, reasonCode: status.reasonCode, quitRequested, permitClose })
   terminalDiagnostics.flush()
   if (details.reason !== 'clean-exit' && !quitRequested && !permitClose) {
-    writeHostDiagnostic({ component: 'render', code: 'GPU_CRASHED', severity: 'error' })
+    hostDiagnostic.record({ component: 'render', code: 'GPU_CRASHED', severity: 'error' })
   }
   if (window && !window.isDestroyed() && rendererReady) window.webContents.send('design-desktop:gpu-process-gone', status)
 })
-process.on('uncaughtExceptionMonitor', () => { writeHostDiagnostic({ component: 'runtime', code: 'UNCAUGHT_ERROR', severity: 'error' }, true) })
-process.on('unhandledRejection', () => { writeHostDiagnostic({ component: 'runtime', code: 'UNHANDLED_REJECTION', severity: 'error' }, true) })
+process.on('uncaughtExceptionMonitor', () => { hostDiagnostic.recordFatalSync({ component: 'runtime', code: 'UNCAUGHT_ERROR', severity: 'error' }) })
+process.on('unhandledRejection', () => { hostDiagnostic.record({ component: 'runtime', code: 'UNHANDLED_REJECTION', severity: 'error' }, { direct: true }) })
 let hostReady = false
 let windowOpening
 let detachedOpenDialog = false
@@ -1092,7 +1081,7 @@ const externalMcp = createExternalMcpHost({
 })
 registerMethods('external-mcp', externalMcp, [
   ['list', 'list', true], 'upsert', ['import-json', 'importJson'], 'remove',
-  ['set-trust', 'setTrust'], 'connect', 'disconnect', 'call',
+  ['set-trust', 'setTrust'], 'connect', 'disconnect', 'call', 'cancel',
 ])
 const designSkills = createDesignSkillsHost({
   skillsDir: () => path.join(app.getPath('userData'), 'design-skills'),
@@ -1545,29 +1534,24 @@ function sendCommand(command) {
   }
   deliver()
 }
-let diagnosticWritePending = false
-register('diagnostics-read', async () => hostDiagnosticEnabled ? ({ok:true, data:await diagnosticFiles.read()}) : {ok:false, error:{code:'PERMISSION_DENIED'}}, false)
-register('diagnostics-write', async value => {
-  if (!hostDiagnosticEnabled) return {ok:false, error:{code:'PERMISSION_DENIED'}}; if (diagnosticWritePending) return {ok:false, error:{code:'BUSY'}}
-  diagnosticWritePending = true
-  try { await diagnosticFiles.write(value); return {ok:true} } finally { diagnosticWritePending = false }
-}, false)
+register('diagnostics-read', async () => hostDiagnosticEnabled ? ({ok:true, data:await hostDiagnostic.read()}) : {ok:false, error:{code:'PERMISSION_DENIED'}}, false)
+register('diagnostics-write', async value => hostDiagnosticEnabled ? hostDiagnostic.write(value) : {ok:false, error:{code:'PERMISSION_DENIED'}}, false)
 register('diagnostics-export', async value => {
   if (typeof value !== 'string') throw new TypeError('Invalid diagnostic export')
-  const selection = await fileDialog.showSaveDialog(window, {
-    title: interfaceLocale === 'en' ? 'Export local error log' : '导出本地错误日志',
-    defaultPath: 'local-errors.json',
-    filters: [{ name: interfaceLocale === 'en' ? 'JSON document' : 'JSON 文档', extensions: ['json'] }],
-    properties: ['showOverwriteConfirmation', 'createDirectory'],
-  })
-  if (selection.canceled || !selection.filePath) return cancelled()
-  let target = selection.filePath
-  if (!path.extname(target)) target += '.json'
-  if (path.extname(target).toLowerCase() !== '.json') {
-    return resultError({ code: 'INVALID_PATH' }, interfaceLocale)
-  }
-  await writeDiagnosticExport(target, value)
-  return { status: 'ok', displayName: path.basename(target) }
+  const result = await exportJsonWithConfirmation({ dialog: fileDialog, window, messageBox: hostMessageBox,
+    text: desktopText[interfaceLocale], title: interfaceLocale === 'en' ? 'Export local error log' : '导出本地错误日志',
+    filterName: desktopText[interfaceLocale].jsonDocumentFilter, defaultPath: 'local-errors.json',
+    write: target => writeDiagnosticExport(target, value) })
+  return result.status === 'error' ? resultError({ code: 'INVALID_PATH' }, interfaceLocale) : result
+}, false)
+register('diagnostics-host-read', async () => hostDiagnosticEnabled ? ({ok:true, data:JSON.stringify(readHostErrorLogSnapshot(path.join(diagnosticsProfileRoot, HOST_ERROR_LOG_DIRECTORY)))}) : {ok:false, error:{code:'PERMISSION_DENIED'}}, false)
+register('diagnostics-host-export', async () => {
+  if (!hostDiagnosticEnabled) return resultError({ code: 'PERMISSION_DENIED' }, interfaceLocale)
+  const result = await exportJsonWithConfirmation({ dialog: fileDialog, window, messageBox: hostMessageBox,
+    text: desktopText[interfaceLocale], title: desktopText[interfaceLocale].exportHostErrorLogTitle,
+    filterName: desktopText[interfaceLocale].jsonDocumentFilter, defaultPath: 'host-errors.json',
+    write: target => writeHostErrorLogExport(target, JSON.stringify(readHostErrorLogSnapshot(path.join(diagnosticsProfileRoot, HOST_ERROR_LOG_DIRECTORY)))) })
+  return result.status === 'error' ? resultError({ code: 'INVALID_PATH' }, interfaceLocale) : result
 }, false)
 let windowRefresh
 register('renderer-ready', (locale) => {
@@ -2084,6 +2068,7 @@ const { admitPickedFilePath, readNativeImport, readPickedFontFile } = createNati
   IMPORT_INPUT_MAX_BYTES, IMPORT_IMAGE_EXTENSIONS, IMPORT_DESIGN_EXTENSIONS,
   RASTER_IMPORT_BYTE_LIMIT, SVG_IMPORT_BYTE_LIMIT, IMPORT_FONT_EXTENSIONS, IMPORT_FONT_BYTE_LIMIT,
 })
+admitPicked = admitPickedFilePath
 
 registerMethods('large-document', largeDocuments, [
   'status', 'open', 'read', 'children',
@@ -2119,7 +2104,8 @@ register('sketch-inspect', async (value) => {
     properties: ['openFile'], filters: [{ name: desktopText[interfaceLocale].sketchFileFilter, extensions: ['sketch'] }],
   })
   if (selection.canceled || selection.filePaths.length !== 1 || window !== requester || requester.isDestroyed()) return cancelled()
-  const selected = selection.filePaths[0]
+  const selected = await admitPickedFilePath(selection.filePaths[0], new Set(['.sketch']))
+  if (window !== requester || requester.isDestroyed() || sketchInspectionEpoch !== epoch) return cancelled()
   if (formatForNativePath(selected) !== 'sketch') throw new Error('Choose a .sketch file')
   const documentId = randomUUID()
   // Extension is routing only. Rust reads bounded bytes and validates the actual archive.
@@ -2854,11 +2840,11 @@ async function buildWindow() {
     terminalDiagnostics.record('renderer-exit',{exitCode:details.exitCode,reasonCode:processExitReason(details.reason),quitRequested,permitClose})
     terminalDiagnostics.flush()
     if (!quitRequested && !permitClose && details?.reason !== 'clean-exit') {
-      writeHostDiagnostic({
+      hostDiagnostic.record({
         component: 'render',
         code: details?.reason === 'oom' ? 'OUT_OF_MEMORY' : 'RENDERER_CRASHED',
         severity: 'error',
-      }, true)
+      }, { direct: true })
     }
   })
   window.webContents.on('before-input-event', (event, input) => {
@@ -2882,7 +2868,8 @@ async function buildWindow() {
       void automationBridge.close()
     }
   })
-  let oomRecoveryPrompted = false
+  let crashRecoveryPrompted = false
+  window.webContents.on('did-finish-load', () => { crashRecoveryPrompted = false })
   window.webContents.on('render-process-gone', (_event, details) => {
     clearEditorMenuState()
     applyWindowProgress(ownedWindow, -1)
@@ -2898,14 +2885,16 @@ async function buildWindow() {
       void closeFallback(closeRequestId)
       return
     }
-    if (!details || details.reason !== 'oom' || oomRecoveryPrompted || quitRequested || permitClose ||
+    if (details?.reason === 'clean-exit' || crashRecoveryPrompted || quitRequested || permitClose ||
         smoke || inactiveAcceptance || renderCheck) return
-    oomRecoveryPrompted = true
+    crashRecoveryPrompted = true
     const text = desktopText[interfaceLocale]
+    const oom = details?.reason === 'oom'
     void hostMessageBox(window, {
       type: 'warning', buttons: [text.reload, text.closeWindow], defaultId: 0, cancelId: 1, noLink: true,
-      message: text.rendererOutOfMemoryMessage, detail: text.rendererOutOfMemoryDetail,
-      title: text.rendererOutOfMemoryTitle,
+      message: oom ? text.rendererOutOfMemoryMessage : text.rendererCrashedMessage,
+      detail: oom ? text.rendererOutOfMemoryDetail : text.rendererCrashedDetail,
+      title: oom ? text.rendererOutOfMemoryTitle : text.rendererCrashedTitle,
     }).then(choice => {
       if (choice.response === 0 && window === ownedWindow && window && !window.isDestroyed()) {
         window.webContents.reload()
@@ -2974,7 +2963,7 @@ async function buildWindow() {
     designAi.dispose()
     imageSegmentation.dispose()
     designAgent.dispose()
-    externalMcp.dispose()
+    externalMcp.disconnectAll()
     pluginHost.onWindowClosed()
     petHost?.detachEditor(ownedWindow)
     clearTimeout(closeTimer)
@@ -3133,7 +3122,7 @@ else {
       pendingCommands.push(jumpCommand)
     }
   })
-  app.on('activate', () => { if (hostReady && !quitRequested) void createWindow().catch(reportWindowError) })
+  app.on('activate', () => { if (hostReady && !quitRequested) void createWindow().then(() => externalMcp.autoConnectSaved()).catch(reportWindowError) })
   app.on('window-all-closed', () => { if (process.platform !== 'darwin' || quitRequested || peerWindowId !== undefined) void shutdown() })
   app.on('before-quit', (event) => {
     if (shutdownComplete) return
@@ -3282,7 +3271,7 @@ else {
       await backend?.stop()
       await sqliteCodec.close()
       if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
-      await hostDiagnosticChain
+      await hostDiagnostic.flush()
       app.exit(1)
     })
 }
@@ -3293,7 +3282,7 @@ async function shutdown() {
     shutdownPromise = (async () => {
       await activePluginLoadPromise
       await pluginHost.closeWatcher()
-      petHost?.dispose()
+      petHost?.dispose(); externalMcp.dispose()
       powerHost?.dispose()
       await automationBridge.close()
       await windowStateWrites
@@ -3320,7 +3309,7 @@ async function shutdown() {
       recoveredSources.clear()
       if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
       else sweepOrphanedLocalWindowProfiles(workspaceRoot)
-      await hostDiagnosticChain
+      await hostDiagnostic.flush()
       shutdownComplete = true
       app.quit()
     })()

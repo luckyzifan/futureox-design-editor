@@ -91,54 +91,201 @@ function expandRenameToken(token: string, values: TokenValues, matchedText?: str
 function expandTokens(template: string, values: TokenValues, matchedText?: string) {
   return template.replace(renameToken, token => expandRenameToken(token, values, matchedText))
 }
+type RegexAtom =
+  | { kind: 'any' }
+  | { kind: 'literal'; char: string }
+  | { kind: 'predicate'; predicate: 'd' | 'w' | 's' }
+  | { kind: 'unknown' }
+
+type RegexFrame = {
+  quantified: boolean
+  alternation: boolean
+  last: { atom: RegexAtom; quantified: boolean } | null
+}
+
+function regexQuantifierEnd(pattern: string, at: number) {
+  const char = pattern[at]
+  if (char === '*' || char === '+' || char === '?') return at + 1
+  if (char === '{') {
+    const match = /^\{\d+(?:,\d*)?\}/.exec(pattern.slice(at))
+    if (match) return at + match[0].length
+  }
+  return null
+}
+
+function regexAtomsOverlap(a: RegexAtom, b: RegexAtom) {
+  if (a.kind === 'unknown' || b.kind === 'unknown' || a.kind === 'any' || b.kind === 'any') return true
+  const matches = (predicate: 'd' | 'w' | 's', char: string) =>
+    predicate === 'd' ? /[0-9]/.test(char) : predicate === 'w' ? /[A-Za-z0-9_]/.test(char) : /\s/.test(char)
+  if (a.kind === 'literal' && b.kind === 'literal') return a.char.toLowerCase() === b.char.toLowerCase()
+  if (a.kind === 'predicate' && b.kind === 'literal') return matches(a.predicate, b.char)
+  if (a.kind === 'literal' && b.kind === 'predicate') return matches(b.predicate, a.char)
+  if (a.kind === 'predicate' && b.kind === 'predicate') {
+    const disjoint = (a.predicate === 's' && b.predicate !== 's') || (b.predicate === 's' && a.predicate !== 's')
+    return !disjoint
+  }
+  return true
+}
+
+function pushRegexAtom(frame: RegexFrame, atom: RegexAtom, quantified: boolean) {
+  if (quantified && frame.last?.quantified && regexAtomsOverlap(frame.last.atom, atom)) return false
+  frame.last = { atom, quantified }
+  if (quantified) frame.quantified = true
+  return true
+}
+
+function readQuantifiedAtom(pattern: string, at: number) {
+  const end = regexQuantifierEnd(pattern, at)
+  if (end === null) return { quantified: false, next: at }
+  // `a+?`, `a*?`, `a??` and `a{1,2}?` use the trailing question mark as a
+  // laziness modifier rather than a second quantifier.
+  return { quantified: true, next: pattern[end] === '?' ? end + 1 : end }
+}
+
 /** Fail closed on patterns that could backtrack catastrophically or that the
  * replacement syntax cannot express safely. The message never echoes the
  * pattern or the engine error text. */
 function safeRegex(pattern: string) {
   if (/\\[1-9]/.test(pattern) || /\(\?<[=!]/.test(pattern)) return false
-  // Reject any group that already contains a quantifier and is quantified
-  // again, at any nesting depth. A flat regex could not see `((a+))+` or an
-  // overlapping alternation such as `(a|aa)+`, both of which backtrack
-  // exponentially on a long layer name.
-  const groups: { quantified: boolean; alternation: boolean }[] = []
-  let inClass = false
-  for (let at = 0; at < pattern.length; at++) {
+  // Reject any quantified group that already contains a quantifier or an
+  // overlapping alternation (`(a+)+`, `((a+))+`, `(a|aa)+`), and reject
+  // adjacent overlapping quantified atoms at every nesting depth including
+  // the top level (`a+a+`, `.*.*`, `\w+\w+`). A single linear scan tracks the
+  // last atom per group so a keystroke cannot trigger exponential backtracking.
+  const root: RegexFrame = { quantified: false, alternation: false, last: null }
+  const frames: RegexFrame[] = [root]
+  const current = () => frames[frames.length - 1]
+  let at = 0
+  while (at < pattern.length) {
     const char = pattern[at]
     if (char === '\\') {
-      if ((pattern[at + 1] === 'p' || pattern[at + 1] === 'P') && pattern[at + 2] === '{') {
-        at += 3
-        while (at < pattern.length && pattern[at] !== '}') at++
-      } else {
-        at++
+      let next = at + 1
+      if (next >= pattern.length) return false
+      const escaped = pattern[next]
+      let atom: RegexAtom
+      if (escaped === 'b' || escaped === 'B') {
+        current().last = null
+        at = next + 1
+        continue
       }
+      if ((escaped === 'p' || escaped === 'P') && pattern[next + 1] === '{') {
+        const close = pattern.indexOf('}', next + 2)
+        if (close < 0) return false
+        next = close + 1
+        atom = { kind: 'unknown' }
+      } else if (escaped === 'd' || escaped === 'D' || escaped === 'w' || escaped === 'W' || escaped === 's' || escaped === 'S') {
+        next += 1
+        atom = escaped === 'd' || escaped === 'w' || escaped === 's'
+          ? { kind: 'predicate', predicate: escaped }
+          : { kind: 'unknown' }
+      } else if (escaped === 'k' && pattern[next + 1] === '<') {
+        const close = pattern.indexOf('>', next + 2)
+        if (close < 0) return false
+        next = close + 1
+        atom = { kind: 'unknown' }
+      } else if (escaped === 'x' && /^[0-9a-fA-F]{2}$/.test(pattern.slice(next + 1, next + 3))) {
+        next += 3
+        atom = { kind: 'unknown' }
+      } else if (escaped === 'u' && pattern[next + 1] === '{') {
+        const close = pattern.indexOf('}', next + 2)
+        if (close < 0) return false
+        next = close + 1
+        atom = { kind: 'unknown' }
+      } else if (escaped === 'u' && /^[0-9a-fA-F]{4}$/.test(pattern.slice(next + 1, next + 5))) {
+        next += 5
+        atom = { kind: 'unknown' }
+      } else if (escaped === 'c' && next + 1 < pattern.length) {
+        next += 2
+        atom = { kind: 'unknown' }
+      } else {
+        const literal = escaped === 'n' ? '\n' : escaped === 'r' ? '\r' : escaped === 't' ? '\t'
+          : escaped === 'f' ? '\f' : escaped === 'v' ? '\v' : escaped === '0' ? '\0' : escaped
+        next += 1
+        atom = { kind: 'literal', char: literal }
+      }
+      const quantifier = readQuantifiedAtom(pattern, next)
+      if (!pushRegexAtom(current(), atom, quantifier.quantified)) return false
+      at = quantifier.next
       continue
     }
-    if (inClass) { if (char === ']') inClass = false; continue }
-    if (char === '[') { inClass = true; continue }
+    if (char === '[') {
+      let close = at + 1
+      if (pattern[close] === '^') close++
+      if (pattern[close] === ']') close++
+      let closed = false
+      while (close < pattern.length) {
+        const item = pattern[close]
+        if (item === '\\') {
+          const escaped = pattern[close + 1]
+          if ((escaped === 'p' || escaped === 'P' || escaped === 'u') && pattern[close + 2] === '{') {
+            const end = pattern.indexOf('}', close + 3)
+            if (end < 0) return false
+            close = end + 1
+          } else {
+            close += 2
+          }
+        } else if (item === ']') {
+          close += 1
+          closed = true
+          break
+        } else {
+          close += 1
+        }
+      }
+      if (!closed) return false
+      const quantifier = readQuantifiedAtom(pattern, close)
+      if (!pushRegexAtom(current(), { kind: 'unknown' }, quantifier.quantified)) return false
+      at = quantifier.next
+      continue
+    }
     if (char === '(') {
-      if (pattern[at + 1] === '?') at++
-      groups.push({ quantified: false, alternation: false })
+      let next = at + 1
+      if (pattern[next] === '?') {
+        if (pattern[next + 1] === '<') {
+          const close = pattern.indexOf('>', next + 2)
+          if (close < 0) return false
+          next = close + 1
+        } else {
+          next += 2
+        }
+      }
+      if (next > pattern.length) return false
+      frames.push({ quantified: false, alternation: false, last: null })
+      at = next
       continue
     }
     if (char === ')') {
-      const group = groups.pop()
-      if (!group) return false
-      const next = pattern[at + 1]
-      const quantified = next === '*' || next === '+' || next === '{'
-      if (quantified && (group.quantified || group.alternation)) return false
-      if (quantified) {
-        at++
-        if (pattern[at] === '{') { while (at < pattern.length && pattern[at] !== '}') at++ }
-      }
-      if (groups.length) groups[groups.length - 1].quantified = true
+      if (frames.length === 1) return false
+      const frame = frames.pop()
+      if (!frame) return false
+      const quantifier = readQuantifiedAtom(pattern, at + 1)
+      if (quantifier.quantified && (frame.quantified || frame.alternation)) return false
+      const parent = frames[frames.length - 1]
+      if (!pushRegexAtom(parent, { kind: 'unknown' }, quantifier.quantified || frame.quantified)) return false
+      // A nested group marks its parent as already complex, preserving the
+      // original rejection of `((a+))+` at any nesting depth.
+      parent.quantified = true
+      at = quantifier.next
       continue
     }
-    if (char === '|' && groups.length) groups[groups.length - 1].alternation = true
-    if ((char === '*' || char === '+' || char === '{') && groups.length) {
-      groups[groups.length - 1].quantified = true
+    if (char === '|') {
+      current().alternation = true
+      current().last = null
+      at += 1
+      continue
     }
+    if (char === '^' || char === '$') {
+      current().last = null
+      at += 1
+      continue
+    }
+    if (char === '*' || char === '+' || char === '?') return false
+    if (char === '{' && regexQuantifierEnd(pattern, at) !== null) return false
+    const quantifier = readQuantifiedAtom(pattern, at + 1)
+    if (!pushRegexAtom(current(), { kind: 'literal', char }, quantifier.quantified)) return false
+    at = quantifier.next
   }
-  return groups.length === 0
+  return frames.length === 1
 }
 /** Escape a literal string for verbatim matching inside a RegExp. */
 function escapeRegExpLiteral(value: string) {

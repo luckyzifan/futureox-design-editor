@@ -599,15 +599,28 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
   max-width: 100%;
   margin-inline-start: auto;
 }
-.editor-shell[data-ui-mode="figma"] .property-context-actions > button,
-.editor-shell[data-ui-mode="figma"] .property-context-actions .multi-boolean-popover > button {
+/* Outrank `.editor-shell .properties-content .panel-tabs button:not(.app-select-trigger)`
+   in styles.css so the quick icon buttons keep their square 22px frame instead
+   of inheriting 20px glyph typography and horizontal padding. */
+.editor-shell[data-ui-mode="figma"] .properties-content .panel-tabs .property-context-actions > button:not(.design-status-check),
+.editor-shell[data-ui-mode="figma"] .properties-content .panel-tabs .property-context-actions .multi-boolean-popover > button {
   display: grid;
   place-items: center;
   padding: 0;
   width: 22px;
   height: 22px;
+  min-width: 22px;
+  min-height: 22px;
   flex: none;
   font-size: 12px;
+  line-height: 1;
+}
+.editor-shell[data-ui-mode="figma"] .properties-content .panel-tabs .property-context-actions > button > svg,
+.editor-shell[data-ui-mode="figma"] .properties-content .panel-tabs .property-context-actions .multi-boolean-popover > button > svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  flex: none;
 }
 /* "Check designs" is a labelled action, not a square icon button. */
 .editor-shell[data-ui-mode="figma"] .property-context-actions > button.design-status-check {

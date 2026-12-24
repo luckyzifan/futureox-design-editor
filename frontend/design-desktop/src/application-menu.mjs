@@ -363,7 +363,7 @@ export function buildSketchSelectSubmenu(sendCommand, renameFormat = false, plat
   return [
     { label: 'Select', submenu: [
       { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
-      { label: 'Select All Including Locked and Hidden', ...(platform === 'darwin' ? { accelerator: 'Control+Command+A' } : {}), registerAccelerator: false, click: () => sendCommand('select-all-force') },
+      { label: 'Select All Including Locked and Hidden', accelerator: crossPlatformAccelerator('Control+Command+A', 'CmdOrCtrl+Alt+Shift+A', platform), registerAccelerator: false, click: () => sendCommand('select-all-force') },
       { label: 'Select All Frames and Graphics', accelerator: crossPlatformAccelerator('Shift+Command+A', 'CmdOrCtrl+Shift+A', platform), registerAccelerator: false, click: () => sendCommand('select-all-top-level') },
       { label: 'Select Matching Layers', accelerator: 'CmdOrCtrl+Shift+M', registerAccelerator: false, click: () => sendCommand('select-matching') },
       { label: 'Select Next', accelerator: 'Tab', registerAccelerator: false, click: () => sendCommand('sketch-select-next') },
@@ -824,7 +824,7 @@ export function buildSketchMenus({
       { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', registerAccelerator: false, click: sendIfEnabled(sendCommand, 'group') },
       { label: 'Group as Frame', accelerator: 'CmdOrCtrl+F', registerAccelerator: false, click: () => sendCommand('frame-selection') },
       { label: 'Group as Graphic', click: () => sendCommand('graphic-selection') },
-      { label: 'Group as Section', ...(platform === 'darwin' ? { accelerator: 'Control+S' } : {}), registerAccelerator: false, click: () => sendCommand('section-selection') },
+      { label: 'Group as Section', accelerator: crossPlatformAccelerator('Control+S', 'Alt+Shift+G', platform), registerAccelerator: false, click: () => sendCommand('section-selection') },
       { id: 'editor-ungroup', label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', registerAccelerator: false, click: sendIfEnabled(sendCommand, 'ungroup') },
     ],
   }]
@@ -914,7 +914,7 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
       { label: 'Flatten', accelerator: 'CmdOrCtrl+E', registerAccelerator: false, click: () => sendCommand('flatten') },
       { type: 'separator' },
       { label: 'Join Selection', accelerator: 'CmdOrCtrl+J', registerAccelerator: false, click: () => sendCommand('join-paths') },
-      { label: 'Smooth Join Selection', accelerator: platform === 'darwin' ? 'Shift+Command+J' : undefined, registerAccelerator: false, click: () => sendCommand('smooth-join') },
+      { label: 'Smooth Join Selection', accelerator: crossPlatformAccelerator('Shift+Command+J', 'CmdOrCtrl+Shift+J', platform), registerAccelerator: false, click: () => sendCommand('smooth-join') },
       { label: 'Delete and Heal Selection', accelerator: platform === 'darwin' ? 'Shift+Backspace' : 'Shift+Delete', registerAccelerator: false, click: () => sendCommand('delete-and-heal') },
       { id: 'editor-split-vector', label: 'Split Vector', click: sendIfEnabled(sendCommand, 'split-vector') },
       { type: 'separator' },

@@ -125,7 +125,7 @@ import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAli
 import { figmaConstraintGuideSegments } from './figma-constraint-guides'
 import { fitBounds, fitSelectedBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
-import { PenPriority, TouchContacts, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
+import { PenPriority, TouchContacts, capturePointerIds, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
 import { desktopBridge } from './desktop'
 import { stretchPreparationInput, kernelLayout, kernelStrokeHandles, initializePicking, kernelBounds, kernelSnapPoint, kernelHitWorld, kernelFillWorld, kernelTextLayout, kernelTextVerticalMeasurement, pickingGeometryEpoch, type StrokeHandle } from './kernel/picking'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
@@ -206,7 +206,7 @@ import { presentChrome } from './english-chrome'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
 import { hitOutlineTarget } from './canvas-outline-hits'
 import { createCanvasGuideIndex } from './canvas-guide-index'
-import { resizeGestureArgs, resizeTransformCursor } from './canvas-gesture-resize'
+import { resizeGestureArgs, resizeTransformCursor, scaleGestureFactor } from './canvas-gesture-resize'
 import { ShapeBuilderCanvasOverlay } from './ShapeBuilderCanvasOverlay'
 
 const InteractiveCropBar = lazy(() => import('./ImageCropAndPlaceOverlay').then(({ InteractiveCropBar }) => ({ default: InteractiveCropBar })))
@@ -1998,23 +1998,27 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const measurementFonts = measurementDocument?.fonts
   const selectionMeasurementBounds = useMemo(() => {
     const sceneRef = getDisplayedScene()
-    const base = selectionBox && state.selection.length === 1
-      ? clippedEntryBounds(measurementDocument, sceneRef?.entry(state.selection[0]), id => sceneRef?.entry(id)) ?? selectionBox
+    let entry = selectionBox && state.selection.length === 1 ? sceneRef?.entry(state.selection[0]) : undefined
+    if (entry && uiMode === 'sketch' && measureKeys.text && state.selection.length === 1) {
+      const node = state.doc.nodes[state.selection[0]]
+      if (node?.kind === 'text' && geometryReady) {
+        const metrics = kernelTextVerticalMeasurement(node, state.doc.fonts)
+        if (metrics) entry = { ...entry, bounds: textMeasurementBounds(entry.bounds, node.width, worldMatrix(state.doc, node.id), metrics) }
+      }
+    }
+    return entry
+      ? clippedEntryBounds(measurementDocument, entry, id => sceneRef?.entry(id)) ?? selectionBox
       : selectionBox
-    if (!base || !(uiMode === 'sketch' && measureKeys.text && state.selection.length === 1)) return base
-    const node = state.doc.nodes[state.selection[0]]
-    if (!node || node.kind !== 'text' || !geometryReady) return base
-    const metrics = kernelTextVerticalMeasurement(node, state.doc.fonts)
-    return metrics ? textMeasurementBounds(base, node.width, worldMatrix(state.doc, node.id), metrics) : base
   }, [uiMode, measureKeys.text, state.selection, state.doc, selectionBox, measurementDocument, geometryReady])
   const measurementEpoch = pickingGeometryEpoch()
   const measurementBounds = useMemo(() => {
     const sceneRef = getDisplayedScene()
-    const box = clippedEntryBounds(measurementDocument, measurementEntry, id => sceneRef?.entry(id))
-    if (!box) return null
-    if (measurementText?.kind !== 'text' || !geometryReady) return box
-    const metrics = kernelTextVerticalMeasurement(measurementText, measurementFonts)
-    return metrics ? textMeasurementBounds(box, measurementText.width, measurementEntry!.matrix, metrics) : box
+    let entry = measurementEntry
+    if (entry && measurementText?.kind === 'text' && geometryReady) {
+      const metrics = kernelTextVerticalMeasurement(measurementText, measurementFonts)
+      if (metrics) entry = { ...entry, bounds: textMeasurementBounds(entry.bounds, measurementText.width, entry.matrix, metrics) }
+    }
+    return clippedEntryBounds(measurementDocument, entry, id => sceneRef?.entry(id))
   }, [measurementEntry, measurementText, measurementFonts, measurementDocument, measurementEpoch, geometryReady])
   /** Rotated frames measure in their own axes. The world AABB path stays for
    * page roots and unrelated layers where it is already exact. */
@@ -3334,6 +3338,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
     window.addEventListener('blur', blur)
+    const pointerRelease = (event: PointerEvent) => { if ((event.pointerType === 'pen' || event.pointerType === 'touch') && !host.current?.hasPointerCapture?.(event.pointerId)) gesturePointerEnd(event.pointerId) }
+    window.addEventListener('pointerup', pointerRelease, true); window.addEventListener('pointercancel', pointerRelease, true)
     const releaseMarquee = () => { marqueeHeld.current = false; setMarqueeKeyHeld(false) }
     const visibility = () => {
       if (!document.hidden) return
@@ -3364,7 +3370,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     return () => {
       nudge.dispose()
       unsubscribeNudge()
-      window.removeEventListener('pointerdown', pointer, true)
+      window.removeEventListener('pointerdown', pointer, true); window.removeEventListener('pointerup', pointerRelease, true); window.removeEventListener('pointercancel', pointerRelease, true)
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
       window.removeEventListener('blur', blur)
@@ -3565,10 +3571,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const pair = contacts.pair(), ids = contacts.ids()
     if (!pair || !ids) return
     pinch.current = { ids, from: pair, base: pendingBase() }
-    for (const pointerId of ids) {
-      try { host.current?.setPointerCapture(pointerId) }
-      catch { /* A contact that has ended is cleaned up by its up or cancel event. */ }
-    }
+    capturePointerIds(host.current, ids)
   }
   /** Returns true when this finger move drove the pinch camera. */
   function gesturePointerMove(e: React.PointerEvent): boolean {
@@ -3605,6 +3608,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     flushView()
     const pair = contacts.pair(), ids = contacts.ids()
     pinch.current = pair && ids ? { ids, from: pair, base: pendingBase() } : null
+    if (ids) capturePointerIds(host.current, ids)
     return true
   }
   function start(
@@ -5060,7 +5064,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (d.actionToken) actionTrace.sample(d.actionToken, { thresholdPassed: !!d.moved })
       if (!d.moved) return
       if (!d.cropFrame && duplicateMove !== !!d.duplicating) {
-        dropGestureFollow()
+        dropGestureFollow(); pendingBoardMove.current = null; retainedMove.current?.restore(); endGpuMove()
         try {
           d.ids = editor.moveDuplication(duplicateMove, d.originalIds || d.ids)
           d.duplicating = duplicateMove
@@ -5125,14 +5129,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const traced = visual.resizeArgs ?? ((d.kind === 'resize' || d.kind === 'scale') ? resizeGestureArgs(editor, d, e, p) : null)
       transform = traced ? resizeWithTrace(d, ...traced) : visual.matrix
       if (d.kind === 'scale' && traced) {
-        const det = transform[0] * transform[3] - transform[1] * transform[2]
-        const rawFactor = Math.sqrt(Math.abs(det))
+        const rawFactor = Math.sqrt(Math.abs(transform[0] * transform[3] - transform[1] * transform[2]))
         if (Number.isFinite(rawFactor) && rawFactor > 0) {
-          const factor = Math.max(.01, Math.min(1e4, rawFactor))
+          const factor = scaleGestureFactor(traced[0], transform, rawFactor)
           const anchorWorld = apply(traced[0], resizeAnchorPoint(traced[1], traced[4], traced[6]))
-          d.scaleFactor = factor
-          d.scaleAnchorWorld = anchorWorld
-          if (det < 0 || transform[0] <= 0 || transform[3] <= 0 || factor !== rawFactor) transform = around(anchorWorld, [factor, 0, 0, factor, 0, 0])
+          d.scaleFactor = factor; d.scaleAnchorWorld = anchorWorld
+          transform = around(anchorWorld, [factor, 0, 0, factor, 0, 0])
         } else { d.scaleFactor = undefined; d.scaleAnchorWorld = undefined }
       }
       if (d.kind === 'resize' || d.kind === 'scale') moveGuides = visual.guides
@@ -6329,25 +6331,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           finishPen()
           return
         }
-        if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
-          const hitId = displayedHit(world(e))
-          if (hitId && requestImageCrop(editor, hitId)) {
-            e.preventDefault()
-            editor.select([hitId])
-            return
-          }
-        }
         const tap = handleTap.current
         handleTap.current = null
         if (tap?.paired && tap.alt === e.altKey && (!e.altKey || (typeof tap.handle === 'number' && tap.handle >= 4)) && e.button === 0 &&
             !e.shiftKey && !e.metaKey && !e.ctrlKey && host.current?.contains(e.target as Node)) {
-          const live = editor.state
+          const live = editor.state, point = screenPoint(e), child = live.doc.nodes[tap.id]
           const matchesTap = () => !drag.current && !editor.interactionActive && !editor.state.busy &&
             editor.sessionGeneration === tap.session && editor.state.page === tap.page && editor.state.version === tap.revision &&
             editor.state.tool === (typeof tap.handle === 'number' ? 'select' : 'vector') &&
             editor.state.selection.length === 1 && editor.topSelection()[0] === tap.id
-          const point = screenPoint(e)
-          const child = live.doc.nodes[tap.id]
           const stack = child?.layout?.mode === 'horizontal' || child?.layout?.mode === 'vertical'
           // Chromium rounds dblclick coordinates to CSS pixels after the
           // pointer events have reported the fractional handle position.
@@ -6370,6 +6362,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             if (!parent?.layout || !['horizontal', 'vertical'].includes(parent.layout.mode) ||
                 child.sizing?.absolute || child.sizing?.[axis] === 'fill') return
             if (commitPendingEdits(editor) && matchesTap()) fillFlowAxis(editor, tap.id, parent.id, axis, uiMode === 'figma')
+            return
+          }
+        }
+        if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
+          const hitId = displayedHit(world(e))
+          if (hitId && requestImageCrop(editor, hitId)) {
+            e.preventDefault()
+            editor.select([hitId])
             return
           }
         }
@@ -6476,7 +6476,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             onApply={() => finishImageCropEdit(editor)}
             onCancel={() => cancelImageCropSession(editor)}
             onRotate={clockwise => applyCropPlacement(cropImageTransform && activeCropNode
-              ? rotateImageTransform(cropImageTransform, activeCropNode.width, activeCropNode.height, clockwise)
+              ? rotateImageTransform(cropImageTransform, activeCropNode.width, activeCropNode.height, clockwise, cropFill?.fit)
               : null)}
             onFlip={axis => applyCropPlacement(cropImageTransform && activeCropNode
               ? flipImageTransform(cropImageTransform, activeCropNode.width, activeCropNode.height, axis)

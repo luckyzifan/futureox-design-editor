@@ -93,7 +93,7 @@ function fieldTarget(editor: { state: { doc: { id: string }; page: string; selec
   return target
 }
 
-export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, displayText, testId, onSubmit, onCancel }: {
+export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampMaximum = false, clampRelative = false, rejectInvalidOnSubmit = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, displayText, testId, onSubmit, onCancel }: {
   label: string
   value: number
   onChange: (v: number) => void
@@ -105,7 +105,11 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   min?: number
   max?: number
   clampMinimum?: boolean
+  clampMaximum?: boolean
   clampRelative?: boolean
+  /** Keep an invalid draft and report validity on Enter instead of rolling it
+   * back; menu fields use this so rejected input shows a prompt and stays open. */
+  rejectInvalidOnSubmit?: boolean
   step?: number
   unitDescription?: string
   /** Stable semantic label for history; independent from localized presentation. */
@@ -192,6 +196,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     const finite = Number.isFinite(v)
     if (finite) {
       if (clampMinimum && v < min) v = min
+      if (clampMaximum && v > max) v = max
       if (clampRelative && isRelativeNumericExpression(draft.current)) v = Math.max(min, Math.min(max, v))
       else if (v < min) v = min
     }
@@ -584,7 +589,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
             document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
           }
         }
-        if (e.key === 'Enter' && finish(true)) {
+        if (e.key === 'Enter' && finish(!rejectInvalidOnSubmit)) {
           const inDialog = !!e.currentTarget.closest('[role="dialog"],[popover],.layout-handle-input,.guide-properties')
           onSubmit?.()
           e.currentTarget.blur()

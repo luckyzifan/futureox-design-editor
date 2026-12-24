@@ -4,11 +4,12 @@
 html, body, #root { height: 100%; margin: 0; }
 body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f2f3f5; color: #1b1d22; }
 .assistant-window { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; background: #ffffff; color: inherit; }
-.assistant-window > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-bottom: 1px solid #e3e5ea; background: #ffffff; }
+.assistant-window > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-bottom: 1px solid #e3e5ea; background: #ffffff; -webkit-app-region: drag; user-select: none; }
 .assistant-window > header div { display: grid; min-width: 0; }
 .assistant-window > header strong { font-size: 13px; }
 .assistant-window > header small { color: #5c6270; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
-.assistant-window button { border: 1px solid #d8dbe2; border-radius: 7px; background: #f7f8fa; color: inherit; padding: 5px 9px; font: inherit; cursor: pointer; }
+.assistant-window > header button { -webkit-app-region: no-drag; }
+.assistant-window button { border: 1px solid #d8dbe2; border-radius: 7px; background: #f7f8fa; color: inherit; padding: 5px 9px; font: inherit; cursor: pointer; -webkit-app-region: no-drag; }
 .assistant-window button:hover:not(:disabled) { background: #eceef2; }
 .assistant-window button:disabled { opacity: .5; cursor: default; }
 .assistant-window button.primary { background: #595bff; border-color: #595bff; color: #fff; }
@@ -31,14 +32,20 @@ body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 .assistant-composer textarea:focus-visible { outline: 2px solid #595bff; outline-offset: 1px; }
 .assistant-composer > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .assistant-composer > div span { color: #6a7080; font-size: 11px; }
+.assistant-composer-actions { display: flex; align-items: center; gap: 6px; }
+.assistant-stop { display: inline-flex; align-items: center; gap: 4px; }
+.assistant-permission { display: grid; gap: 6px; }
+.assistant-write-confirm { padding: 10px 14px; border-top: 1px solid #e3e5ea; background: #ffffff; }
 .assistant-composer p[role="alert"] { margin: 0; color: #b42318; font-size: 12px; }
 :root[data-theme="dark"] body { background: #1f2023; color: #f1f2f5; }
 :root[data-theme="dark"] .assistant-window,
 :root[data-theme="dark"] .assistant-window > header,
 :root[data-theme="dark"] .assistant-composer,
+:root[data-theme="dark"] .assistant-write-confirm,
 :root[data-theme="dark"] .assistant-canvas-state { background: #242426; }
 :root[data-theme="dark"] .assistant-window > header,
 :root[data-theme="dark"] .assistant-composer,
+:root[data-theme="dark"] .assistant-write-confirm,
 :root[data-theme="dark"] .assistant-canvas-state { border-color: #3a3a3d; }
 :root[data-theme="dark"] .assistant-window > header small,
 :root[data-theme="dark"] .assistant-row b,

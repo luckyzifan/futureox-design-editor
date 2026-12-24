@@ -35,6 +35,34 @@ function buildTabSpans(widths: readonly number[]): TabSpan[] {
     return span
   })
 }
+function layoutScale(element?: HTMLElement | null) {
+  if (typeof document === 'undefined') return 1
+  const root = document.documentElement
+  const declared = root?.getAttribute('data-interface-scale')
+  const raw = root?.style.getPropertyValue('--workspace-ui-scale') || declared
+  const parsed = Number(raw)
+  if (Number.isFinite(parsed) && parsed > 0) return parsed
+  if (element && typeof getComputedStyle === 'function') {
+    const shell = element.closest<HTMLElement>('.editor-shell')
+    if (shell) {
+      const zoom = Number.parseFloat(getComputedStyle(shell).zoom)
+      if (Number.isFinite(zoom) && zoom > 0) return zoom
+    }
+  }
+  const preferenceScale = interfacePreference.getSnapshot().interfaceScale
+  if (Number.isFinite(preferenceScale) && preferenceScale > 0) return preferenceScale
+  return 1
+}
+/** Widths used by layout reads (`clientWidth`, `scrollLeft`, tail width) are in
+ * unzoomed CSS layout pixels, while getBoundingClientRect is scaled by the
+ * editor shell's CSS zoom. Prefer offsetWidth and only convert a rect fallback. */
+function layoutWidth(element: HTMLElement, observedWidth?: number) {
+  const width = element.offsetWidth
+  if (Number.isFinite(width) && width > 0) return width
+  const rectWidth = element.getBoundingClientRect().width
+  if (Number.isFinite(rectWidth) && rectWidth > 0) return rectWidth / layoutScale(element)
+  return typeof observedWidth === 'number' && Number.isFinite(observedWidth) && observedWidth > 0 ? observedWidth : 0
+}
 export const REOPEN_CLOSED_TAB_EVENT = 'futureox-reopen-closed-tab'
 export function requestReopenClosedTab() {
   if (typeof window !== 'undefined') window.dispatchEvent(new window.CustomEvent(REOPEN_CLOSED_TAB_EVENT))
@@ -73,6 +101,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
   const { locale } = useInterfacePreferences()
   const en = locale === 'en'
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const [expanded, setExpanded] = useState(true)
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const [overflow, setOverflow] = useState({ left: false, right: false })
@@ -80,7 +109,13 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
   const metrics = useRef<TabMetrics>({ elements: [], widths: [], spans: [], total: 0, viewportWidth: 0, measured: false })
   const frame = useRef<number | null>(null)
   const listId = useId()
-  async function open(work: () => Promise<boolean>) { if (busy) return; setBusy(true); try { return await work() } finally { setBusy(false) } }
+  async function open(work: () => Promise<boolean>) {
+    if (busyRef.current) return false
+    busyRef.current = true
+    setBusy(true)
+    try { return await work() }
+    finally { busyRef.current = false; setBusy(false) }
+  }
   const [closedVersion, setClosedVersion] = useState(0)
   const closedTabs = closedTabsBySession.get(session) ?? []
   const closeTabWithHistory = async (tab: { id: string; name: string }) => {
@@ -97,7 +132,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
     return ok
   }
   const reopenClosedTab = async () => {
-    if (busy || !closedTabsBySession.get(session)?.length) return false
+    if (busyRef.current || !closedTabsBySession.get(session)?.length) return false
     const opened = await open(async () => {
       while (true) {
         const stack = closedTabsBySession.get(session)
@@ -134,13 +169,15 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
     const blank = blankForLocale(prefs.locale, undefined, prefs.uiMode === 'sketch' ? prefs.sketchNewDocumentColorProfile : undefined)
     return typeof session.newDocument === 'function' ? session.newDocument(blank) : session.replace(blank)
   })
+  const switchToTab = async (id: string) => {
+    if (id === activeId) { void session.requestWorkspaceTab(id); onActivateDocument?.(); return true }
+    const switched = await session.requestWorkspaceTab(id)
+    if (switched) onActivateDocument?.()
+    return switched
+  }
   const activateDocument = (id: string) => {
-    if (id === activeId) { void session.requestWorkspaceTab(id); onActivateDocument?.(); return Promise.resolve(true) }
-    return open(async () => {
-      const switched = await session.requestWorkspaceTab(id)
-      if (switched) onActivateDocument?.()
-      return switched
-    })
+    if (id === activeId) return switchToTab(id)
+    return open(() => switchToTab(id))
   }
   const [renaming, rename] = useState<string>()
   const pendingRename = useRef<string | null>(null)
@@ -162,9 +199,16 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
     const rank = new Map(order.map((id, i) => [id, i]))
     return [...tabs].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length))
   }, [order, tabs])
+  const currentShown = () => {
+    const latest = session.tabsSnapshot()
+    const currentOrder = orders.get(session) ?? []
+    if (!currentOrder.length) return latest
+    const rank = new Map(currentOrder.map((id, i) => [id, i]))
+    return [...latest].sort((a, b) => (rank.get(a.id) ?? currentOrder.length) - (rank.get(b.id) ?? currentOrder.length))
+  }
   const measureTabs = (list: HTMLDivElement) => {
     const elements = [...list.querySelectorAll<HTMLElement>(TAB_SELECTOR)]
-    const widths = elements.map(tab => tab.getBoundingClientRect().width)
+    const widths = elements.map(tab => layoutWidth(tab))
     const spans = buildTabSpans(widths)
     const last = spans[spans.length - 1]
     const total = last ? last.left + last.width : 0
@@ -266,12 +310,14 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
           for (const entry of entries) {
             const target = entry.target as HTMLElement
             if (target === list) {
-              const width = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+              const width = target.clientWidth > 0
+                ? target.clientWidth
+                : entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
               if (Number.isFinite(width) && width > 0) current.viewportWidth = width
             } else {
               const index = current.elements.indexOf(target)
               if (index < 0) continue
-              const width = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+              const width = layoutWidth(target, entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width)
               if (!Number.isFinite(width)) continue
               current.widths[index] = width
               current.spans = buildTabSpans(current.widths)
@@ -300,7 +346,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
   useEffect(() => {
     const switchDocument = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
-          busy || editor?.state.busy || editor?.interactionActive) return
+          busyRef.current || editor?.state.busy || editor?.interactionActive) return
       if (shortcutTargetOwnsKeyboard(event.target) &&
           (!editableOwnsKeyboard(event.target) || modalOwnsKeyboard(event.target) || paintRowOwnsKeyboard(event.target))) return
       const available = shown.filter(tab => tab.id === activeId || tab.persisted)
@@ -356,68 +402,72 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
   const menuSource = menuTab ? session.sourceNameFor?.(menuTab.id) : undefined
   function beginRename(id: string) {
     setMenu(null)
-    if (!editor || busy || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    if (!editor || busyRef.current || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     if (id === activeId) { rename(id); return }
     pendingRename.current = id
     void activateDocument(id).then(ok => { if (!ok) pendingRename.current = null })
   }
   async function closeOtherTabs(id: string) {
     setMenu(null)
-    if (busy) return
-    if (id !== activeId) {
-      const switched = await activateDocument(id)
-      if (!switched) return
-    }
-    const others = session.tabsSnapshot().filter(tab => tab.id !== id)
-    if (!others.length) return
-    setBusy(true)
-    try {
+    if (busyRef.current) return
+    await open(async () => {
+      if (id !== activeId) {
+        const switched = await switchToTab(id)
+        if (!switched) return false
+      }
+      const others = session.tabsSnapshot().filter(tab => tab.id !== id)
       for (const tab of others) {
         if (!await closeTabWithHistory(tab)) break
       }
-    } finally { setBusy(false) }
+      return true
+    })
   }
   async function closeTabsToRight(id: string) {
     setMenu(null)
-    if (busy) return
-    const index = shown.findIndex(tab => tab.id === id)
-    if (index < 0 || index >= shown.length - 1) return
-    const toClose = shown.slice(index + 1)
-    if (!toClose.length) return
-    if (toClose.some(tab => tab.id === activeId)) {
-      const switched = await activateDocument(id)
-      if (!switched) return
-    }
-    setBusy(true)
-    try {
+    if (busyRef.current) return
+    await open(async () => {
+      let ordered = currentShown()
+      let index = ordered.findIndex(tab => tab.id === id)
+      if (index < 0 || index >= ordered.length - 1) return false
+      let toClose = ordered.slice(index + 1)
+      if (!toClose.length) return false
+      if (toClose.some(tab => tab.id === activeId)) {
+        const switched = await switchToTab(id)
+        if (!switched) return false
+        ordered = currentShown()
+        index = ordered.findIndex(tab => tab.id === id)
+        if (index < 0 || index >= ordered.length - 1) return false
+        toClose = ordered.slice(index + 1)
+      }
       for (const tab of toClose) {
         if (!await closeTabWithHistory(tab)) break
       }
-    } finally { setBusy(false) }
+      return true
+    })
   }
   async function closeAllTabs() {
     setMenu(null)
-    if (busy) return
-    const all = session.tabsSnapshot()
-    if (!all.length) return
-    setBusy(true)
-    try {
+    if (busyRef.current) return
+    await open(async () => {
       // Close every open tab, including the right-clicked one. A real session
       // falls back to a fresh blank document after the final tab closes.
-      for (const tab of all) {
+      for (const tab of session.tabsSnapshot()) {
         if (!await closeTabWithHistory(tab)) break
       }
-    } finally { setBusy(false) }
+      return true
+    })
   }
   async function duplicateTab(id: string) {
     setMenu(null)
-    if (!editor || busy || editor.state.busy || editor.interactionActive) return
-    if (id !== activeId) {
-      pendingRename.current = null
-      const switched = await activateDocument(id)
-      if (!switched) return
-    }
-    await open(() => session.duplicateDocument())
+    if (!editor || busyRef.current || editor.state.busy || editor.interactionActive) return
+    await open(async () => {
+      if (id !== activeId) {
+        pendingRename.current = null
+        const switched = await switchToTab(id)
+        if (!switched) return false
+      }
+      return session.duplicateDocument()
+    })
   }
   async function revealWorkspace() {
     setMenu(null)
@@ -433,11 +483,14 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
   }
   async function revertToSaved(id: string) {
     setMenu(null)
-    if (id !== activeId) {
-      const switched = await activateDocument(id)
-      if (!switched) return
-    }
-    await open(() => session.revert())
+    if (busyRef.current) return
+    await open(async () => {
+      if (id !== activeId) {
+        const switched = await switchToTab(id)
+        if (!switched) return false
+      }
+      return session.revert()
+    })
   }
   return <nav className={sidebar ? 'workspace-tabs sketch-document-list' : 'workspace-tabs'}
     data-workspace-tabs data-document-chooser-strip={newDocumentTab?.selected || undefined}
@@ -501,7 +554,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
             setMenu({ id: tab.id, x: rect.left, y: rect.bottom })
           }}
           onAuxClick={event => {
-            if (event.button !== 1 || busy) return
+            if (event.button !== 1 || busyRef.current) return
             event.preventDefault()
             event.stopPropagation()
             void open(() => closeTabWithHistory(tab))

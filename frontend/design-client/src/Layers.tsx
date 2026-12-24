@@ -2,7 +2,7 @@ import { dispatchEditorCommand } from './editor-commands'
 import { startLayerDragOut } from './export-drag'
 import { hasHiddenAncestor, hasLockedAncestor, isEffectivelyLocked } from './layer-lock'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
-import { formatAriaKeyShortcuts, formatShortcutCombo, resolveShortcut, shortcutPlatform } from './shortcut-profiles'
+import { formatAriaKeyShortcuts, formatShortcutCombo, resolveShortcut, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { platformModifierText } from './interface-messages'
 import { allowSketchLayerRename, dormantVariantSet, sketchLayerRenameBlocked } from './sketch-variants'
 import { sketchLayerFindOwnsChord } from './interface-layout'
@@ -1492,12 +1492,14 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   collapseLayers.current = collapseAllLayers
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      // Figma 126 collapses the layer tree with Option+L.
-      // Sketch's published 2026 shortcut list does not assign Collapse All Groups.
-      // Control+Command+C is the long-standing chord for that menu title and
-      // does not collide with the published list (⌃C is the eyedropper).
+      // Figma 126 collapses the layer tree with Option+L. Sketch resolves its
+      // platform chord (Control+Command+C / Ctrl+Alt+Shift+C) from the
+      // shortcut profile so Windows/Linux never require a Meta key.
       const figmaCollapse = uiMode === 'figma' && event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.code === 'KeyL'
-      const sketchCollapse = uiMode === 'sketch' && event.metaKey && event.ctrlKey && !event.altKey && !event.shiftKey && event.code === 'KeyC'
+      const sketchCollapse = uiMode === 'sketch' && resolveShortcut(event, {
+        profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(),
+        uiMode: 'sketch', profileExplicit: isShortcutProfileExplicit(),
+      })?.command === 'sketch-collapse-layers'
       if (!figmaCollapse && !sketchCollapse) return
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
           event.getModifierState?.('AltGraph') || shortcutTargetOwnsKeyboard(event.target) ||
@@ -1547,7 +1549,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (!editor.state.busy && !editor.interactionActive) void dispatchEditorCommand(editor, command)
   }
   const collapseShortcut = uiMode === 'sketch'
-    ? (shortcutPlatform() === 'mac' ? formatShortcutCombo('Ctrl+Mod+C', 'mac') : '')
+    ? shortcutLabel('sketch-collapse-layers', {
+        profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(),
+        uiMode: 'sketch', profileExplicit: isShortcutProfileExplicit(),
+      }) ?? ''
     : formatShortcutCombo('Alt+L', shortcutPlatform())
   const collapseTitle = collapseShortcut ? `${text.collapseAllLayers} (${collapseShortcut})` : text.collapseAllLayers
   const relatedLabel = locale === 'en' ? 'Show only selected and related layers' : '仅显示所选内容及相关图层'

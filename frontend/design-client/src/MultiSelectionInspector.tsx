@@ -57,7 +57,7 @@ import { sketchComponentAction, sketchComponentActionLabel } from './sketch-vari
 import { dispatchEditorCommand } from './editor-commands'
 import { sketchSelectionCommands } from './canvas-menu-model'
 import { MultiSelectionCornerControls, MultiSelectionPrimitiveFields } from './MultiSelectionShapeControls'
-import { Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCw, Unlink2, UnlockKeyhole } from 'lucide-react'
+import { ChevronDown, Component as ComponentGlyph, Contrast, Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCw, SquaresUnite, Unlink2, UnlockKeyhole } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
 import { selectionFillRuleState, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
 import { applyMultiEditText, isMultiFrameSelection } from './multi-edit'
@@ -66,7 +66,7 @@ import { applyMultiEditText, isMultiFrameSelection } from './multi-edit'
  * selected text layer still points at the same face. Applying from the picker
  * commits once for the whole selection, so one undo restores all layers. */
 function SharedTextFontControl({ editor, nodes, sketch }: { editor: Editor; nodes: DesignNode[]; sketch: boolean }) {
-  const { tr } = usePropertyText()
+  const { locale, tr } = usePropertyText()
   const doc = useEditorPanelSlice(editor, panel => panel.doc, Object.is)
   const [imports] = useState(() => new ImportOwner())
   useEffect(() => { imports.activate(); return () => imports.dispose() }, [imports])
@@ -113,7 +113,7 @@ function SharedTextFontControl({ editor, nodes, sketch }: { editor: Editor; node
     if (!list.length || !commitPendingEdits(editor)) return
     const request = imports.begin(editor)
     try {
-      const faces = await parseImportedFontFiles(list, request, 'zh-CN')
+      const faces = await parseImportedFontFiles(list, request, locale)
       if (!faces.length) return
       request.assertCurrent()
       const batch = installAndApplyImportedFonts(editor, ids, faces, {
@@ -423,7 +423,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       onClick={event => {
         const trigger = event.currentTarget, rect = trigger.getBoundingClientRect()
         setComponentMenu({ x: rect.left, y: rect.bottom + 4, trigger })
-      }}>⌄</button>
+      }}><ChevronDown size={14} aria-hidden="true" /></button>
     {componentMenu && <ActionContextMenu point={componentMenu} label={componentOptionsLabel}
       returnFocus={componentMenu.trigger} onClose={() => setComponentMenu(null)}>
       <button type="button" role="menuitem" disabled={quickCreateComponentDisabled} onClick={() => {
@@ -460,7 +460,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
           setBooleanMenu({ left: pos.left, top: pos.top, maxHeight: pos.maxHeight })
         }}
       >
-        <span aria-hidden="true">◫</span>
+        <SquaresUnite size={14} aria-hidden="true" />
       </button>
       {booleanMenu && createPortal(
         <div
@@ -540,7 +540,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
             title={tr('创建组件')}
             onClick={() => void dispatchEditorCommand(editor, 'create-component')}
           >
-            <span aria-hidden="true">◇</span>
+            <ComponentGlyph size={14} aria-hidden="true" />
           </button>
           {componentOptionsControl}
           <button
@@ -551,7 +551,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
             title={tr('用作蒙版')}
             onClick={() => void dispatchEditorCommand(editor, 'mask-selection')}
           >
-            <span aria-hidden="true">◐</span>
+            <Contrast size={14} aria-hidden="true" />
           </button>
           {booleanPopoverControl}
           <button
@@ -563,7 +563,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
             title={tr(visible === true ? '隐藏所选图层' : '显示所选图层')}
             onClick={() => update('切换可见性', (node) => { node.visible = visible !== true })}
           >
-            {visible === false ? <EyeOff size={15} /> : <Eye size={15} />}
+            {visible === false ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
           </button>
           <button
             type="button"
@@ -574,7 +574,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
             title={tr(locked === true ? '解锁所选图层' : '锁定所选图层')}
             onClick={() => update('切换锁定', (node) => { node.locked = locked !== true })}
           >
-            {locked === true ? <LockKeyhole size={14} /> : <UnlockKeyhole size={14} />}
+            {locked === true ? <LockKeyhole size={14} aria-hidden="true" /> : <UnlockKeyhole size={14} aria-hidden="true" />}
           </button>
         </div>
       </>}

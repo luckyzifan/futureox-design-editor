@@ -36,6 +36,7 @@ import {
   mountLocalDataFiles,
   mountLocalImageFiles,
   registerGlobalSketchDataset,
+  registerGlobalSketchDatasets,
   removeGlobalSketchDataset,
   removeSketchDataset,
   resetSketchDataDisabled,
@@ -763,12 +764,8 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                     setDataError('')
                     setDataStatus('')
                     try {
-                      let savedAll = true
-                      for (const dataset of await mountLocalDataFiles(files)) {
-                        const res = registerGlobalSketchDataset(dataset)
-                        if (!res.saved) savedAll = false
-                      }
-                      setDataStatus(savedAll ? sketchCopy.addedGlobalData : sketchCopy.addedSessionData)
+                      const res = registerGlobalSketchDatasets(await mountLocalDataFiles(files))
+                      setDataStatus(res.saved ? sketchCopy.addedGlobalData : sketchCopy.addedSessionData)
                     } catch (err) {
                       setDataError(err instanceof Error ? err.message : String(err))
                     }
@@ -786,12 +783,8 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                     setDataError('')
                     setDataStatus('')
                     try {
-                      let savedAll = true
-                      for (const dataset of await mountLocalDataFiles(files)) {
-                        const res = registerGlobalSketchDataset(dataset)
-                        if (!res.saved) savedAll = false
-                      }
-                      setDataStatus(savedAll ? sketchCopy.addedGlobalData : sketchCopy.addedSessionData)
+                      const res = registerGlobalSketchDatasets(await mountLocalDataFiles(files))
+                      setDataStatus(res.saved ? sketchCopy.addedGlobalData : sketchCopy.addedSessionData)
                     } catch (err) {
                       setDataError(err instanceof Error ? err.message : String(err))
                     }

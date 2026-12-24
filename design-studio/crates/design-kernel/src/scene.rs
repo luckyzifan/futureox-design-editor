@@ -2717,9 +2717,9 @@ impl Node {
         }
         if let Some(g) = &self.network {
             let (mut fill, stroke) = g.paths()?;
-            // Sketch and SVG implicitly close open paths when filling while
-            // keeping strokes open along the authored segments (#4655).
+            // Sketch/SVG close open fills; explicit filledFaces own their regions (#4655).
             if fill.commands.is_empty()
+                && g.filled_faces.is_none()
                 && self.kind != "line"
                 && !stroke.commands.is_empty()
                 && self.fills.iter().any(|p| p.visible && p.opacity > 0.)

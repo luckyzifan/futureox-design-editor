@@ -2,7 +2,7 @@ import { useLayoutEffect, useEffect, useState, useRef, type RefObject } from 're
 import { contentPlane } from './kernel/content-plane'
 import type { Editor } from './engine'
 import type { PropertyPreviewLease } from './property-preview'
-import { paint, type DesignNode, type Paint } from './model'
+import { paint, stroke, type DesignNode, type Paint } from './model'
 import { displayColorHex, validColor } from './color'
 import { commitPendingEdits } from './pending-edits'
 import { desktopBridge } from './desktop'
@@ -217,7 +217,10 @@ export function applySampledColorToNode(
       if (!Object.keys(n.styleRefs).length) delete n.styleRefs
     }
   }
-  if (channel === 'stroke') {
+  const strokeOnly = n.kind === 'line'
+  // Lines paint strokes only: a default fill-channel sample must update the
+  // visible stroke instead of appending an invisible fill.
+  if (channel === 'stroke' || strokeOnly) {
     const strokeAt = n.strokes.map((s, index) => s.visible && s.paint.visible ? index : -1)
       .filter(index => index >= 0).at(-1) ?? -1
     if (strokeAt >= 0) {
@@ -225,6 +228,11 @@ export function applySampledColorToNode(
       const matchingStop = !!stopContext && stopContext.channel === 'stroke'
       n.strokes[strokeAt].paint = updatePaint(target, matchingStop)
       detach(`strokes.${strokeAt}.paint`, 'strokes')
+      return
+    }
+    if (strokeOnly) {
+      n.strokes.push(stroke(sampledColor))
+      detach(`strokes.${n.strokes.length - 1}.paint`, 'strokes')
       return
     }
   }

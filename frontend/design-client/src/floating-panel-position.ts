@@ -1,15 +1,34 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { interfacePreference } from './interface-preference'
 
 export type FloatingPanelOffset = { x: number; y: number }
 
 const MAX_OFFSET = 4000
+const VIEWPORT_MARGIN = 8
 
-function boundedOffset(value: unknown): FloatingPanelOffset {
+function viewportLimit(axis: 'x' | 'y') {
+  if (typeof window === 'undefined') return MAX_OFFSET
+  const size = axis === 'x' ? window.innerWidth : window.innerHeight
+  return Number.isFinite(size) && size > 0 ? size : MAX_OFFSET
+}
+
+function finiteOffset(value: unknown): FloatingPanelOffset {
   if (!value || typeof value !== 'object') return { x: 0, y: 0 }
   const record = value as Record<string, unknown>
-  const axis = (raw: unknown) => typeof raw === 'number' && Number.isFinite(raw)
-    ? Math.max(-MAX_OFFSET, Math.min(MAX_OFFSET, Math.round(raw))) : 0
+  const axis = (raw: unknown) => typeof raw === 'number' && Number.isFinite(raw) ? raw : 0
   return { x: axis(record.x), y: axis(record.y) }
+}
+
+function sameOffset(a: FloatingPanelOffset, b: FloatingPanelOffset) {
+  return Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.y - b.y) < 1e-6
+}
+
+function boundedOffset(value: unknown): FloatingPanelOffset {
+  const offset = finiteOffset(value)
+  return {
+    x: Math.max(-viewportLimit('x'), Math.min(viewportLimit('x'), offset.x)),
+    y: Math.max(-viewportLimit('y'), Math.min(viewportLimit('y'), offset.y)),
+  }
 }
 
 export function readFloatingPanelOffset(key: string): FloatingPanelOffset {
@@ -23,26 +42,254 @@ export function readFloatingPanelOffset(key: string): FloatingPanelOffset {
 
 export function saveFloatingPanelOffset(key: string, offset: FloatingPanelOffset) {
   try {
-    globalThis.localStorage?.setItem(key, JSON.stringify(offset))
+    globalThis.localStorage?.setItem(key, JSON.stringify(boundedOffset(offset)))
   } catch {
     return
   }
 }
 
+function persistedOffsetMatches(key: string, offset: FloatingPanelOffset) {
+  try {
+    const raw = globalThis.localStorage?.getItem(key)
+    if (!raw) return true
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null
+    return !!parsed && parsed.x === offset.x && parsed.y === offset.y
+  } catch {
+    return false
+  }
+}
+
+/** Offset units are CSS pixels in the consumer's positioning coordinate space.
+ * Panels inside the zoomed editor shell scale those pixels visually by the
+ * interface scale; body-portaled panels position in viewport pixels even when
+ * their own box is CSS-scaled. */
+function offsetVisualScale(panel: HTMLElement | null) {
+  if (!panel || typeof document === 'undefined') return 1
+  const shell = panel.closest<HTMLElement>('.editor-shell')
+  if (!shell) return 1
+  const root = document.documentElement
+  const declared = root?.getAttribute('data-interface-scale')
+  const raw = root?.style.getPropertyValue('--workspace-ui-scale') || declared
+  const parsed = Number(raw)
+  if (Number.isFinite(parsed) && parsed > 0) return parsed
+  if (typeof getComputedStyle === 'function') {
+    const zoom = Number.parseFloat(getComputedStyle(shell).zoom)
+    if (Number.isFinite(zoom) && zoom > 0) return zoom
+  }
+  if (shell) {
+    const inlineZoom = Number.parseFloat(shell.style.zoom)
+    if (Number.isFinite(inlineZoom) && inlineZoom > 0) return inlineZoom
+  }
+  const preferenceScale = interfacePreference.getSnapshot().interfaceScale
+  if (Number.isFinite(preferenceScale) && preferenceScale > 0) return preferenceScale
+  return 1
+}
+
+function resolvePanel(handle: HTMLElement | null) {
+  if (!handle) return null
+  return handle.closest<HTMLElement>(
+    '[data-floating-panel], .property-color-popover, .sketch-prototype-popup, .sketch-fade-popup, .rotate-copies-floating-hud, [role="dialog"], aside, section',
+  ) ?? handle.parentElement
+}
+
+type FloatingPanelGeometry = {
+  left: number
+  top: number
+  width: number
+  height: number
+  headerHeight: number
+  scale: number
+}
+
+function panelGeometry(panel: HTMLElement, offset: FloatingPanelOffset): FloatingPanelGeometry | null {
+  if (typeof window === 'undefined') return null
+  const rect = panel.getBoundingClientRect()
+  if (!Number.isFinite(rect.left) || !Number.isFinite(rect.top) ||
+      !Number.isFinite(rect.width) || !Number.isFinite(rect.height) ||
+      rect.width <= 0 || rect.height <= 0) return null
+  const scale = offsetVisualScale(panel)
+  const headerRect = panel.querySelector<HTMLElement>('header')?.getBoundingClientRect()
+  const headerHeight = headerRect && Number.isFinite(headerRect.height) && headerRect.height > 0
+    ? headerRect.height
+    : Math.min(rect.height, 44)
+  return {
+    left: rect.left - offset.x * scale,
+    top: rect.top - offset.y * scale,
+    width: rect.width,
+    height: rect.height,
+    headerHeight,
+    scale,
+  }
+}
+
+function clampGeometry(geometry: FloatingPanelGeometry, offset: FloatingPanelOffset): FloatingPanelOffset {
+  if (typeof window === 'undefined') return boundedOffset(offset)
+  const viewportWidth = window.innerWidth
+  const viewportHeight = window.innerHeight
+  if (!Number.isFinite(viewportWidth) || !Number.isFinite(viewportHeight) || viewportWidth <= 0 || viewportHeight <= 0) {
+    return boundedOffset(offset)
+  }
+  const margin = Math.min(VIEWPORT_MARGIN, Math.max(0, Math.min(viewportWidth, viewportHeight) / 4))
+  const { left, top, width, height, headerHeight, scale } = geometry
+  const visualLeft = left + offset.x * scale
+  const visualTop = top + offset.y * scale
+
+  let minLeft: number
+  let maxLeft: number
+  if (width <= viewportWidth - 2 * margin) {
+    minLeft = margin
+    maxLeft = viewportWidth - margin - width
+  } else {
+    const visible = Math.min(width, Math.max(48, margin * 6))
+    minLeft = visible - width
+    maxLeft = viewportWidth - visible
+  }
+
+  let minTop: number
+  let maxTop: number
+  if (height <= viewportHeight - 2 * margin) {
+    minTop = margin
+    maxTop = viewportHeight - margin - height
+  } else {
+    // The panel is taller than the viewport: keep its header reachable.
+    const visibleHeader = Math.min(Math.max(headerHeight, 1), Math.max(1, viewportHeight - 2 * margin))
+    minTop = margin
+    maxTop = Math.max(minTop, viewportHeight - margin - visibleHeader)
+  }
+
+  const clampedLeft = Math.min(maxLeft, Math.max(minLeft, visualLeft))
+  const clampedTop = Math.min(maxTop, Math.max(minTop, visualTop))
+  return finiteOffset({
+    x: (clampedLeft - left) / scale,
+    y: (clampedTop - top) / scale,
+  })
+}
+
+function clampPanelOffset(panel: HTMLElement, offset: FloatingPanelOffset) {
+  const geometry = panelGeometry(panel, offset)
+  return geometry ? clampGeometry(geometry, offset) : boundedOffset(offset)
+}
+
+type ActiveDrag = {
+  pointer: number
+  x: number
+  y: number
+  origin: FloatingPanelOffset
+  geometry: FloatingPanelGeometry | null
+  stop: () => void
+  cancel: () => void
+}
+
 /**
  * Shared pointer-drag position for dockable Sketch panels. Dragging starts on
  * the panel's header background (interactive controls keep their own clicks)
- * and the offset survives reopening across selections.
+ * and the offset survives reopening across selections. The offset is clamped
+ * to the current viewport during drags, reads and resizes so the panel header
+ * never becomes unreachable.
  */
 export function useFloatingPanelOffset(key: string) {
   const [offset, setOffset] = useState<FloatingPanelOffset>(() => readFloatingPanelOffset(key))
   const offsetRef = useRef(offset)
   offsetRef.current = offset
-  const drag = useRef<{ pointer: number; x: number; y: number; origin: FloatingPanelOffset; stop: () => void } | null>(null)
-  useEffect(() => () => { drag.current?.stop(); drag.current = null }, [])
+  const [panelElement, setPanelElement] = useState<HTMLElement | null>(null)
+  const panelRef = useRef<HTMLElement | null>(null)
+  panelRef.current = panelElement
+  const handleRef = useRef<HTMLElement | null>(null)
+  const drag = useRef<ActiveDrag | null>(null)
+  const lastMeasured = useRef<{
+    panel: HTMLElement
+    offset: FloatingPanelOffset
+    left: number
+    top: number
+    width: number
+    height: number
+  } | null>(null)
+
+  const handleRefCallback = useCallback((node: HTMLElement | null) => {
+    if (handleRef.current === node) return
+    handleRef.current = node
+    const panel = resolvePanel(node)
+    setPanelElement(current => current === panel ? current : panel)
+  }, [])
+
+  const commitClamped = useCallback((panel: HTMLElement, geometry: FloatingPanelGeometry | null, persist: boolean) => {
+    const current = offsetRef.current
+    const next = geometry ? clampGeometry(geometry, current) : clampPanelOffset(panel, current)
+    if (sameOffset(next, current)) return
+    offsetRef.current = next
+    setOffset(next)
+    if (persist) saveFloatingPanelOffset(key, next)
+  }, [key])
+
+  // Keep the initial persisted offset inside the viewport once the panel DOM
+  // (and its real size) is available, and re-verify after layout changes such
+  // as a resize or a consumer repositioning its own base anchor.
+  useLayoutEffect(() => {
+    if (!panelElement || drag.current) return
+    const current = offsetRef.current
+    const geometry = panelGeometry(panelElement, current)
+    if (!geometry) {
+      if (!persistedOffsetMatches(key, current)) saveFloatingPanelOffset(key, current)
+      return
+    }
+    const measuredLeft = geometry.left + current.x * geometry.scale
+    const measuredTop = geometry.top + current.y * geometry.scale
+    const previous = lastMeasured.current
+    const near = (a: number, b: number) => Math.abs(a - b) < 0.01
+    lastMeasured.current = {
+      panel: panelElement, offset: current, left: measuredLeft, top: measuredTop,
+      width: geometry.width, height: geometry.height,
+    }
+    // If the offset changed but the DOM rect stayed fixed, layout is not
+    // reflecting the applied offset (e.g. an unpositioned test double or a
+    // paused transition); do not feed that stale rect back into a loop.
+    if (previous && previous.panel === panelElement && !sameOffset(previous.offset, current) &&
+        near(previous.left, measuredLeft) && near(previous.top, measuredTop) &&
+        near(previous.width, geometry.width) && near(previous.height, geometry.height)) return
+    const next = clampGeometry(geometry, current)
+    if (!sameOffset(next, current)) {
+      offsetRef.current = next
+      setOffset(next)
+      saveFloatingPanelOffset(key, next)
+    } else if (!persistedOffsetMatches(key, next)) {
+      saveFloatingPanelOffset(key, next)
+    }
+  }, [panelElement, key, offset.x, offset.y])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onResize = () => {
+      const active = drag.current
+      const panel = panelRef.current ?? resolvePanel(handleRef.current)
+      if (!panel) return
+      commitClamped(panel, active?.geometry ?? null, true)
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [commitClamped])
+
+  useLayoutEffect(() => {
+    if (typeof window === 'undefined') return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
+      const active = drag.current
+      if (!active) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation()
+      active.cancel()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [])
+
+  useEffect(() => () => { drag.current?.stop(); drag.current = null }, [key])
+
   const dragHandleProps = {
+    ref: handleRefCallback,
     'data-panel-drag-handle': '',
     onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
+      drag.current?.stop()
       if (event.button !== 0 || event.isPrimary === false) return
       const target = event.target as Element | null
       if (target && target !== event.currentTarget &&
@@ -51,45 +298,85 @@ export function useFloatingPanelOffset(key: string) {
       event.stopPropagation()
       const pointer = event.pointerId
       const host = event.currentTarget
-      const stop = () => {
+      const panel = panelElement ?? resolvePanel(host)
+      const origin = { ...offsetRef.current }
+      const scale = offsetVisualScale(panel)
+      const geometry = panel ? panelGeometry(panel, origin) : null
+      const startX = event.clientX
+      const startY = event.clientY
+      let record: ActiveDrag | null = null
+
+      const matchesPointer = (raw: Event) => {
+        const id = (raw as PointerEvent).pointerId
+        return id === undefined || id === pointer
+      }
+      const release = () => {
+        try { host.releasePointerCapture?.(pointer) } catch (error) { void error }
+      }
+      const detach = () => {
         if (typeof window === 'undefined') return
         window.removeEventListener('pointermove', move, true)
         window.removeEventListener('pointerup', up, true)
-        window.removeEventListener('pointercancel', cancel, true)
+        window.removeEventListener('pointercancel', cancelPointer, true)
+        window.removeEventListener('blur', onBlur, true)
+        window.removeEventListener('lostpointercapture', onLost, true)
+        host.removeEventListener('lostpointercapture', onLost, true)
+        host.removeAttribute('data-dragging')
       }
       const move = (raw: Event) => {
-        const current = drag.current
-        if (!current || current.pointer !== pointer) return
+        if (!record || drag.current !== record || !matchesPointer(raw)) return
         const pointerEvent = raw as PointerEvent
         pointerEvent.preventDefault()
-        const next = boundedOffset({
-          x: current.origin.x + pointerEvent.clientX - current.x,
-          y: current.origin.y + pointerEvent.clientY - current.y,
-        })
-        offsetRef.current = next
-        setOffset(next)
+        const next = {
+          x: origin.x + (pointerEvent.clientX - startX) / scale,
+          y: origin.y + (pointerEvent.clientY - startY) / scale,
+        }
+        const clamped = geometry ? clampGeometry(geometry, next) : boundedOffset(next)
+        if (sameOffset(clamped, offsetRef.current)) return
+        offsetRef.current = clamped
+        setOffset(clamped)
       }
-      const finish = () => {
-        stop()
-        drag.current = null
-        host.removeAttribute('data-dragging')
+      const stop = () => {
+        detach()
+        if (record && drag.current === record) drag.current = null
+        release()
         saveFloatingPanelOffset(key, offsetRef.current)
       }
+      const cancelDrag = () => {
+        offsetRef.current = origin
+        setOffset(origin)
+        detach()
+        if (record && drag.current === record) drag.current = null
+        release()
+        saveFloatingPanelOffset(key, origin)
+      }
       const up = (raw: Event) => {
-        if ((raw as PointerEvent).pointerId !== pointer) return
-        finish()
+        if (!record || drag.current !== record || !matchesPointer(raw)) return
+        record.stop()
       }
-      const cancel = (raw: Event) => {
-        if ((raw as PointerEvent).pointerId !== pointer) return
-        finish()
+      const cancelPointer = (raw: Event) => {
+        if (!record || drag.current !== record || !matchesPointer(raw)) return
+        record.stop()
       }
-      drag.current = { pointer, x: event.clientX, y: event.clientY, origin: offsetRef.current, stop }
+      const onBlur = () => {
+        if (!record || drag.current !== record) return
+        record.stop()
+      }
+      const onLost = (raw: Event) => {
+        if (!record || drag.current !== record || !matchesPointer(raw)) return
+        record.stop()
+      }
+      record = { pointer, x: startX, y: startY, origin, geometry, stop, cancel: cancelDrag }
+      drag.current = record
       host.setAttribute('data-dragging', 'true')
       host.setPointerCapture?.(pointer)
       if (typeof window !== 'undefined') {
         window.addEventListener('pointermove', move, true)
         window.addEventListener('pointerup', up, true)
-        window.addEventListener('pointercancel', cancel, true)
+        window.addEventListener('pointercancel', cancelPointer, true)
+        window.addEventListener('blur', onBlur, true)
+        window.addEventListener('lostpointercapture', onLost, true)
+        host.addEventListener('lostpointercapture', onLost, true)
       }
     },
   }

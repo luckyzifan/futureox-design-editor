@@ -109,7 +109,7 @@ import {
   RotationOriginButton,
 } from './inspector-live-controls'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, RotateCcw, Palette, Crosshair } from 'lucide-react'
+import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, RotateCcw, Palette, Crosshair, Component as ComponentGlyph, Contrast, Ellipsis } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
 import {
@@ -1172,7 +1172,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               title={tr('创建组件')}
               onClick={() => void dispatchEditorCommand(editor, 'create-component')}
             >
-              <span aria-hidden="true">◇</span>
+              <ComponentGlyph size={14} aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -1183,7 +1183,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               title={tr(n.mask ? '移除蒙版' : '用作蒙版')}
               onClick={() => void dispatchEditorCommand(editor, 'mask-selection')}
             >
-              <span aria-hidden="true">◐</span>
+              <Contrast size={14} aria-hidden="true" />
             </button>
           </>}
           {(() => {
@@ -1192,7 +1192,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 aria-pressed={!n.visible}
                 aria-label={tr(n.visible ? '隐藏所选图层' : '显示所选图层')} title={tr(n.visible ? '隐藏所选图层' : '显示所选图层')}
                 onClick={() => void dispatchEditorCommand(editor, n.visible ? 'hide-selection' : 'show-selection')}>
-                {n.visible ? <Eye size={16} /> : <EyeOff size={16} />}
+                {n.visible ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
               </button>
             )
             return uiMode === 'figma' ? (
@@ -1207,12 +1207,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             aria-pressed={!!n.locked}
             aria-label={tr(n.locked ? '解锁所选图层' : '锁定所选图层')} title={tr(n.locked ? '解锁所选图层' : '锁定所选图层')}
             onClick={() => void dispatchEditorCommand(editor, n.locked ? 'unlock-selection' : 'lock-selection')}>
-            {n.locked ? <LockKeyhole size={14} /> : <UnlockKeyhole size={14} />}
+            {n.locked ? <LockKeyhole size={14} aria-hidden="true" /> : <UnlockKeyhole size={14} aria-hidden="true" />}
           </button>
           <button type="button" aria-label={tr("更多图层操作")} onClick={event => {
             const box = event.currentTarget.getBoundingClientRect()
             setContext(event.detail ? { x: event.clientX, y: event.clientY } : { x: box.right, y: box.bottom })
-          }}>⋯</button>
+          }}><Ellipsis size={14} aria-hidden="true" /></button>
         </div>
       </div>
       <fieldset className="inspector-edit-scope" disabled={sketchPropertyLock} data-testid="inspector-edit-scope">

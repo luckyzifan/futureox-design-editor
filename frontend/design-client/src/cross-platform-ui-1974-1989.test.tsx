@@ -131,6 +131,8 @@ test('WorkspaceTabs switches tabs on ⇧⌘[ / ⇧⌘] and adapts reveal label p
 
   await act(async () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '}', code: 'BracketRight', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }))
+  })
+  await act(async () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '{', code: 'BracketLeft', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }))
   })
   expect(switched).toEqual(['beta-id', 'gamma-id'])

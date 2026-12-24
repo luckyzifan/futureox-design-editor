@@ -1,21 +1,9 @@
-/** Content-free console summaries for client failures. The original Error stays
- * available to local diagnostics; console output is one bounded line without
- * stacks, control/bidi characters, or host-looking absolute paths. */
-const UNSAFE_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
-const HOST_PATH = /(?:[A-Za-z]:[\\/]|\/(?:Users|home|private|var|tmp|opt|etc|usr)\/)[^\s"'`<>()]+/g
-const DEFAULT_FALLBACK = '操作失败'
+import { classifyDiagnostic } from '../../design-desktop/src/diagnostic-store.mjs'
 
-function safeMessage(error: unknown): string {
-  try {
-    if (typeof error === 'string') return error
-    if (error instanceof Error) return typeof error.message === 'string' ? error.message : ''
-    if (error && typeof error === 'object') {
-      const descriptor = Object.getOwnPropertyDescriptor(error, 'message')
-      if (descriptor && typeof descriptor.value === 'string') return descriptor.value
-    }
-  } catch (failure) { void failure }
-  return ''
-}
+/** Content-free client failure code. Raw error messages, stacks, paths, node
+ * identifiers and payloads never enter console output or diagnostic records. */
+const SAFE_CODE = /^[A-Z][A-Z0-9_]{0,63}$/
+const DEFAULT_FALLBACK = 'OPERATION_FAILED'
 
 function boundedText(text: string, maxLength: number): string {
   const limit = Number.isSafeInteger(maxLength) && maxLength > 0 ? maxLength : 240
@@ -27,17 +15,16 @@ function boundedText(text: string, maxLength: number): string {
   return `${cut}…`
 }
 
-export function boundedErrorSummary(error: unknown, fallback = DEFAULT_FALLBACK, maxLength = 240): string {
-  let text = safeMessage(error)
+export function boundedErrorCode(error: unknown, fallback = DEFAULT_FALLBACK): string {
   try {
-    text = text
-      .replace(UNSAFE_CHARACTERS, ' ')
-      .replace(HOST_PATH, '<path>')
-      .replace(/\s+/g, ' ')
-      .trim()
-  } catch (failure) { void failure; text = '' }
-  if (!text) text = fallback
-  return boundedText(text, maxLength)
+    const classified = classifyDiagnostic(error)
+    if (typeof classified === 'string' && SAFE_CODE.test(classified)) return classified
+  } catch (failure) { void failure }
+  return typeof fallback === 'string' && SAFE_CODE.test(fallback) ? fallback : DEFAULT_FALLBACK
+}
+
+export function boundedErrorSummary(error: unknown, fallback = DEFAULT_FALLBACK, maxLength = 240): string {
+  return boundedText(boundedErrorCode(error, fallback), maxLength)
 }
 
 export type BoundedFailureReporterOptions = {
@@ -49,13 +36,14 @@ export type BoundedFailureReporterOptions = {
   maxLength?: number
 }
 
-/** Rate-limit repeated failures per operation: one concise console line and one
- * local diagnostic record per window, with a bounded suppressed count on the
- * next emitted line. A backward clock jump fails open so failures stay visible. */
+/** Rate-limit repeated failures per operation: one content-free code line (only
+ * when an explicit sink opts console output in) and one local diagnostic record
+ * per window, with a bounded suppressed count on the next emitted line. A
+ * backward clock jump fails open so failures stay visible. */
 export function createBoundedFailureReporter({
   label,
   record,
-  sink = line => console.warn(line),
+  sink,
   windowMs = 5000,
   now = Date.now,
   maxLength = 240,
@@ -76,6 +64,7 @@ export function createBoundedFailureReporter({
     lastAt = time
     let requestId: unknown
     try { requestId = record?.(error) } catch (failure) { void failure }
+    if (!sink) return
     const suffix = count ? ` (+${count})` : ''
     const correlation = typeof requestId === 'string' && /^diag-[a-f0-9]{16}-[0-9]{1,12}$/.test(requestId) ? ` [${requestId}]` : ''
     try { sink(`${label}: ${boundedErrorSummary(error, DEFAULT_FALLBACK, maxLength)}${suffix}${correlation}`) } catch (failure) { void failure }

@@ -1,4 +1,4 @@
-import { shortcutPlatform, type ShortcutKey } from './shortcut-profiles'
+import { shortcutPlatform, type ShortcutKey, type ShortcutPlatform } from './shortcut-profiles'
 
 export function matchesTypefaceShortcut(event: ShortcutKey): boolean {
   const primary = shortcutPlatform() === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
@@ -27,4 +27,17 @@ export function openTypefaceSelect(select: HTMLElement | null): boolean {
   if (document.activeElement !== trigger) return false
   trigger.click()
   return true
+}
+
+/** macOS Sketch inserts text styles with Control+T. Windows/Linux use Ctrl+T
+ * for Change Typeface while a text layer is selected, so reserve that chord
+ * for the typeface menu there and insert a text style when no text layer owns
+ * it. This keeps both actions reachable without a Win-only Meta requirement. */
+export function sketchTextStyleInsertionChord(
+  event: Pick<ShortcutKey, 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>,
+  platform: ShortcutPlatform = shortcutPlatform(),
+  hasTextSelection = false,
+): boolean {
+  if (event.code !== 'KeyT' || !event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false
+  return platform === 'mac' || !hasTextSelection
 }

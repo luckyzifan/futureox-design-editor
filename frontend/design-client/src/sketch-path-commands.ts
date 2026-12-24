@@ -571,8 +571,11 @@ function deleteContourVertices(
   const remaining = source.vertices.filter(vertex => !deleted.has(vertex.id))
   const survivors = remaining.map(vertex => vertex.id)
   if (remaining.length < 2) return
-  const walkOrder = [orderedEdges[0].from, ...orderedEdges.map(edge => edge.to)]
+  const walkOrder = closed
+    ? orderedEdges.map(edge => edge.from)
+    : [orderedEdges[0].from, ...orderedEdges.map(edge => edge.to)]
   const position = new Map(walkOrder.map((id, index) => [id, index]))
+  if (walkOrder.length !== source.vertices.length || position.size !== walkOrder.length) return
   const surviving = orderedEdges.filter(edge => !deleted.has(edge.from) && !deleted.has(edge.to))
     .map(edge => ({ ...edge, ...(edge.c1 ? { c1: { ...edge.c1 } } : {}), ...(edge.c2 ? { c2: { ...edge.c2 } } : {}) }))
   if (closed && remaining.length === 2) {
@@ -592,7 +595,8 @@ function deleteContourVertices(
     if (currentAt === undefined || nextAt === undefined) return
     const ahead = (nextAt - currentAt + walkOrder.length) % walkOrder.length
     if (ahead <= 1) continue
-    const entry = orderedEdges[currentAt], exit = orderedEdges[nextAt - 1]
+    const entry = orderedEdges[currentAt]
+    const exit = orderedEdges[(nextAt - 1 + orderedEdges.length) % orderedEdges.length]
     if (!entry || !exit) return
     edges.push({
       id: uid(), from: current.id, to: next.id,

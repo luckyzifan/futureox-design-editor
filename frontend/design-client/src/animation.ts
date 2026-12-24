@@ -893,20 +893,43 @@ export function applySampledPoseToNode(node: DesignNode, sampled: Pose): DesignN
 }
 
 function interpolatePose(a: Pose, b: Pose, t: number, rotationTurns = 0): Pose {
-  const pa = decomposeTransform2d(a.transform)
-  const pb = decomposeTransform2d(b.transform)
+  // Canonicalize reflections like design-kernel/src/animation.rs
+  // (`transform_around_pivot`): keep the vertical scale positive and carry the
+  // mirror sign in sx, then clamp a reflection's collapsed axis away from zero.
+  // Sampling this straight between sx=1 and sy=-1 would hit a singular matrix
+  // (det=0) at the midpoint, which the kernel rejects as an invalid pose.
+  const canonical = (d: DecomposedTransform2d): DecomposedTransform2d =>
+    d.sy < 0
+      ? { ...d, sx: -d.sx, sy: -d.sy, rotationDeg: d.rotationDeg + 180 }
+      : d
+  const pa = canonical(decomposeTransform2d(a.transform))
+  const pb = canonical(decomposeTransform2d(b.transform))
   let deltaRot = pb.rotationDeg - pa.rotationDeg
   while (deltaRot > 180) deltaRot -= 360
   while (deltaRot < -180) deltaRot += 360
   deltaRot += rotationTurns * 360
-  const transform = composeTransform2d({
-    tx: lerpNumber(pa.tx, pb.tx, t),
-    ty: lerpNumber(pa.ty, pb.ty, t),
-    sx: lerpNumber(pa.sx, pb.sx, t),
-    sy: lerpNumber(pa.sy, pb.sy, t),
-    rotationDeg: pa.rotationDeg + deltaRot * t,
-    skewX: lerpNumber(pa.skewX, pb.skewX, t),
-  })
+  const sxRaw = lerpNumber(pa.sx, pb.sx, t)
+  let sx = Number.isFinite(sxRaw) ? sxRaw : pa.sx
+  if (Math.abs(sx) < 0.0001) {
+    sx = pa.sx + pb.sx >= 0 ? 0.0001 : -0.0001
+  }
+  const syRaw = lerpNumber(pa.sy, pb.sy, t)
+  const sy = Math.min(1e6, Math.max(0.0001, Number.isFinite(syRaw) ? syRaw : pa.sy))
+  const skewRaw = lerpNumber(pa.skewX, pb.skewX, t)
+  const skewX = Number.isFinite(skewRaw) ? Math.min(1e4, Math.max(-1e4, skewRaw)) : pa.skewX
+  const transform: Matrix =
+    t === 0
+      ? ([...a.transform] as Matrix)
+      : t === 1
+        ? ([...b.transform] as Matrix)
+        : composeTransform2d({
+            tx: lerpNumber(pa.tx, pb.tx, t),
+            ty: lerpNumber(pa.ty, pb.ty, t),
+            sx,
+            sy,
+            rotationDeg: pa.rotationDeg + deltaRot * t,
+            skewX,
+          })
   const source = t < 0.5 ? a : b
   const base: Pose = {
     ...source,

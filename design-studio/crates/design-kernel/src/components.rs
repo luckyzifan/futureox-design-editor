@@ -522,7 +522,7 @@ pub const FIELDS: &[&str] = &[
     "text",
     "fontSize",
     "textStyle",
-    "textRuns",
+    "textPath", "textRuns",
     "visible",
     "locked",
     "opacity",
@@ -542,7 +542,7 @@ pub const FIELDS: &[&str] = &[
     "constrainProportions",
     "targetAspectRatio",
     "exportSettings",
-    "layoutGrids",
+    "layoutGrid", "layoutGrids",
     "fixedToViewport",
     "stickyScroll",
     "width",
@@ -551,8 +551,8 @@ pub const FIELDS: &[&str] = &[
     "layout",
     "sizing",
     "constraints",
-    "network",
-    "vectorGeometry",
+    "pathOffset", "network",
+    "vectorGeometry", "vectorBrush",
     "points",
     "innerRadius",
     "clip",
@@ -1374,9 +1374,7 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
             "maskType" => {
                 n.mask_type = Option::<String>::deserialize(v).map_err(err)?;
             }
-            "name" => {
-                n.name = String::deserialize(v).map_err(err)?;
-            }
+            "name" => n.name = String::deserialize(v).map_err(err)?,
             "text" => {
                 n.text = String::deserialize(v).map_err(err)?;
             }
@@ -1387,13 +1385,12 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
                 n.text_style =
                     Option::<Box<crate::font::TextStyle>>::deserialize(v).map_err(err)?;
             }
+            "textPath" => n.text_path = Option::<Box<crate::text_path::TextPath>>::deserialize(v).map_err(err)?,
             "textRuns" => {
                 n.text_runs = crate::scene::ColdNodeVec::<crate::font::TextRun>::deserialize(v)
                     .map_err(err)?;
             }
-            "visible" => {
-                n.visible = bool::deserialize(v).map_err(err)?;
-            }
+            "visible" => n.visible = bool::deserialize(v).map_err(err)?,
             "locked" => {
                 n.locked = bool::deserialize(v).map_err(err)?;
             }
@@ -1454,6 +1451,7 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
                     crate::scene::ColdNodeVec::<crate::scene::ExportSetting>::deserialize(v)
                         .map_err(err)?;
             }
+            "layoutGrid" => n.layout_grid = Option::<Box<crate::scene::LayoutGrid>>::deserialize(v).map_err(err)?,
             "layoutGrids" => {
                 n.layout_grids =
                     crate::scene::ColdNodeVec::<crate::scene::LayoutGrid>::deserialize(v)
@@ -1494,6 +1492,7 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
             "constraints" => {
                 n.constraints = Option::<layout::Constraints>::deserialize(v).map_err(err)?;
             }
+            "pathOffset" => n.path_offset = Option::<f64>::deserialize(v).map_err(err)?.unwrap_or(0.),
             "network" => {
                 n.network =
                     Option::<std::sync::Arc<crate::scene::Network>>::deserialize(v).map_err(err)?;
@@ -1505,6 +1504,7 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
                     )
                     .map_err(err)?;
             }
+            "vectorBrush" => n.vector_brush = Option::<Box<crate::vector_brush::VectorBrush>>::deserialize(v).map_err(err)?,
             "points" => {
                 n.points = usize::deserialize(v).map_err(err)?;
             }

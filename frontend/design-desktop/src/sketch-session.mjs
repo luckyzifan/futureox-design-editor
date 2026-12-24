@@ -18,11 +18,12 @@ function isDefinitivelyAbsentSketch(error) {
 /** One process/window-scoped native session. No futureox-desgin handle or write API. */
 export class SketchSessionHost {
   #active; #epoch = 0; #busy = false; #backendEpoch; #localeOrEpoch
-  constructor(request, dialog, currentWindow, localeOrBackendEpoch = undefined, backendEpochOrOnSource = undefined, onSource = undefined, messageBox = undefined) {
+  constructor(request, dialog, currentWindow, localeOrBackendEpoch = undefined, backendEpochOrOnSource = undefined, onSource = undefined, messageBox = undefined, admitPickedFile = undefined) {
     this.request = request
     this.dialog = dialog
     this.currentWindow = currentWindow
     this.messageBox = typeof messageBox === 'function' ? messageBox : createHostMessageBox({ dialog })
+    this.admitPickedFile = admitPickedFile
     if (onSource !== undefined) {
       this.#localeOrEpoch = typeof localeOrBackendEpoch === 'function' ? localeOrBackendEpoch : undefined
       this.#backendEpoch = typeof backendEpochOrOnSource === 'function' ? backendEpochOrOnSource : undefined
@@ -88,7 +89,10 @@ export class SketchSessionHost {
     const text = this.#text()
     const selected = await this.dialog.showOpenDialog(window, { title: text.sketchSessionOpenTitle, properties: ['openFile'], filters: [{ name: 'Sketch', extensions: ['sketch'] }] })
     if (selected.canceled || selected.filePaths.length !== 1 || window !== this.currentWindow() || window.isDestroyed()) return { status: 'cancelled' }
-    const file = selected.filePaths[0]
+    let file = selected.filePaths[0]
+    if (typeof this.admitPickedFile === 'function') file = await this.admitPickedFile(file, new Set(['.sketch']))
+    if (typeof file !== 'string' || !path.isAbsolute(file)) throw new Error('Invalid selected file')
+    if (window !== this.currentWindow() || window.isDestroyed()) return { status: 'cancelled' }
     if (formatForNativePath(file) !== 'sketch') throw new Error('Choose a .sketch file')
     const owner = { kernel_id: 'sketch', document_schema: 'sketch-native-v1', document_id: randomUUID(), session_epoch: epoch }
     const openedBackendEpoch = this.#readBackendEpoch()

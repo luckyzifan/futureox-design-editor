@@ -1,15 +1,22 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { Shield, Square } from 'lucide-react'
 import type { AssistantWindowEvent, AssistantWindowSnapshot } from './assistant-window-contract'
 import { assistantToolRecord, AssistantMessageView } from './design-ai/AssistantMessage'
 import { TaskPlanCard } from './design-ai/DesignChangesPanel'
+import { PermissionCard } from './design-ai/PermissionCard'
 import type { InterfaceLocale } from './interface-preference'
 import './design-ai/design-agent.css'
 import './assistant-window.css'
 
+type AssistantWindowOutgoingEvent = Extract<AssistantWindowEvent, {
+  kind: 'prompt' | 'draft' | 'undo' | 'plan-dismiss' | 'close' | 'stop' | 'permission-decision' | 'write-decision'
+}>
+type AssistantWindowActionEvent = Exclude<AssistantWindowOutgoingEvent, { kind: 'prompt' | 'draft' }>
+
 type AssistantBridge = {
   read(): Promise<AssistantWindowSnapshot>
-  event(value: Extract<AssistantWindowEvent, { kind: 'prompt' | 'draft' | 'undo' | 'plan-dismiss' | 'close' }>): Promise<{ status: string }>
+  event(value: AssistantWindowOutgoingEvent): Promise<{ status: string }>
   subscribe(callback: (snapshot: AssistantWindowSnapshot) => void): () => void
 }
 
@@ -70,6 +77,15 @@ export function AssistantWindow() {
 
   const locale: InterfaceLocale = snapshot.locale === 'en' ? 'en' : 'zh-CN'
   const en = locale === 'en'
+  const permissionPrompt = snapshot.permission ? {
+    id: snapshot.permission.id,
+    toolName: snapshot.permission.toolName,
+    server: snapshot.permission.server,
+    arguments: {},
+    reason: snapshot.permission.reason,
+    expiresAt: snapshot.permission.expiresAt,
+    allowSession: snapshot.permission.allowSession,
+  } : null
 
   const send = async () => {
     const api = bridge()
@@ -84,7 +100,7 @@ export function AssistantWindow() {
     }
   }
 
-  const act = async (event: Extract<AssistantWindowEvent, { kind: 'undo' | 'plan-dismiss' }>) => {
+  const act = async (event: AssistantWindowActionEvent) => {
     const api = bridge()
     if (!api) return
     setError('')
@@ -131,6 +147,16 @@ export function AssistantWindow() {
           />
         </article>
       ))}
+      {snapshot.permission && permissionPrompt && (
+        <div className="assistant-permission">
+          <PermissionCard
+            prompt={permissionPrompt}
+            summary={snapshot.permission.summary}
+            locale={locale}
+            onDecide={decision => { void act({ kind: 'permission-decision', decision }) }}
+          />
+        </div>
+      )}
       {snapshot.busy && <p className="assistant-working" role="status">{en ? 'Assistant is working…' : '助手正在处理…'}</p>}
     </div>
     {(snapshot.plan || snapshot.canUndo) && <div className="assistant-canvas-state">
@@ -142,6 +168,24 @@ export function AssistantWindow() {
         </button>
       </div>}
       {snapshot.plan && <TaskPlanCard plan={{ ...snapshot.plan, updatedAt: 0 }} onDismiss={() => void act({ kind: 'plan-dismiss' })} locale={locale} />}
+    </div>}
+    {snapshot.writeConfirmation && <div className="assistant-write-confirm nomi-write-confirm" role="alertdialog"
+      aria-label={en ? 'Confirm canvas write' : '确认写入画布'}>
+      <div className="nomi-write-confirm-head">
+        <Shield size={14} />
+        <strong>{en
+          ? `Confirm changes to “${snapshot.writeConfirmation.pageName}”`
+          : `确认修改「${snapshot.writeConfirmation.pageName}」`}</strong>
+      </div>
+      <ul>{snapshot.writeConfirmation.summary.map((line, index) => <li key={index}>{line}</li>)}</ul>
+      <div className="nomi-write-confirm-actions">
+        <button type="button" className="nomi-pending-cancel" onClick={() => { void act({ kind: 'write-decision', allow: false }) }}>
+          {en ? 'Cancel' : '取消，不写入'}
+        </button>
+        <button type="button" className="primary" onClick={() => { void act({ kind: 'write-decision', allow: true }) }}>
+          {en ? 'Allow and write' : '允许并写入'}
+        </button>
+      </div>
     </div>}
     <div className="assistant-composer">
       <textarea ref={composer} rows={4} value={draft} maxLength={20000}
@@ -156,9 +200,17 @@ export function AssistantWindow() {
         }}/>
       <div>
         <span>{snapshot.busy ? (en ? 'Queued while the current turn finishes' : '当前回合结束后排队发送') : (en ? 'Enter sends · Shift+Enter adds a line' : 'Enter 发送 · Shift+Enter 换行')}</span>
-        <button type="button" className="primary" disabled={!draft.trim()} onClick={() => void send()}>{en ? 'Send' : '发送'}</button>
+        <div className="assistant-composer-actions">
+          {snapshot.busy && <button type="button" className="assistant-stop"
+            aria-label={en ? 'Stop generating' : '停止生成'}
+            onClick={() => { void act({ kind: 'stop' }) }}>
+            <Square size={11} />
+            {en ? 'Stop' : '停止'}
+          </button>}
+          <button type="button" className="primary" disabled={!draft.trim()} onClick={() => void send()}>{en ? 'Send' : '发送'}</button>
+        </div>
       </div>
-      {error && <p role="alert">{error}</p>}
+      {(error || snapshot.error) && <p role="alert">{error || snapshot.error}</p>}
     </div>
   </main>
 }

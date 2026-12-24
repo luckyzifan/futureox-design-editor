@@ -452,6 +452,70 @@ const FIGMA_DEV_TOOL_COMMANDS: ReadonlySet<string> = new Set([
   'set-tool-default', 'set-tool-hand', 'set-tool-zoom', 'set-tool-comments', 'set-tool-annotate',
 ])
 
+/** Commands that only inspect, copy, navigate, select or change view preferences.
+ * Everything else is treated as a document write while the editor is read-only
+ * (Figma Dev Mode, file locks, observer tabs or large-document overviews). */
+const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set([
+  'copy', 'copy-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
+  'copy-as-text', 'copy-as-png', 'copy-as-svg', 'copy-as-css', 'copy-as-html',
+  'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose',
+  'toggle-mask-outlines', 'accessibility-settings', 'nudge-amount',
+  'toggle-show-slices', 'toggle-frame-outlines', 'toggle-keep-tool-selected', 'toggle-right-click-pan',
+  'edit-selection', 'select-containing-symbol', 'select-none', 'select-variant', 'select-matching',
+  'select-properties', 'select-fill', 'select-stroke', 'select-effect', 'select-text', 'select-font',
+  'select-instance', 'select-inverse', 'select-all', 'select-children', 'select-parent',
+  'select-all-force', 'select-all-top-level',
+  'go-to-main-component', 'check-designs', 'sketch-style-select-layers', 'sketch-style-open-assets',
+  'toggle-rotation-origin',
+  'zoom-in', 'zoom-out', 'zoom-100', 'zoom-fit', 'zoom-selection', 'center-selection',
+  'zoom-next-frame', 'zoom-previous-frame', 'next-page', 'previous-page',
+  'toggle-rulers', 'sketch-hide-grids', 'toggle-lock-guides', 'reset-ruler-origin', 'page-setup', 'print-document',
+  'toggle-layout-grids', 'toggle-grid', 'toggle-outlines', 'toggle-pixel-grid', 'toggle-pixel-snapping',
+  'toggle-left-sidebar', 'toggle-right-inspector', 'toggle-both-sidebars',
+  'sketch-design-tab', 'sketch-prototype-tab',
+  'minimize-ui', 'toggle-ui', 'toggle-pixel-preview',
+  'sketch-grid-settings', 'sketch-layout-settings', 'toggle-overview',
+])
+
+const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  'select', 'hand', 'zoom', 'comments', 'annotate', 'measure',
+])
+
+type ReadOnlyContext = Pick<ShortcutContext, 'uiMode' | 'figmaDev'>
+
+function readOnlyBlock(editor: Editor, context: ReadOnlyContext | undefined, locale: InterfaceLocale): string | undefined {
+  const mode = context?.uiMode ?? interfacePreference.getSnapshot().uiMode
+  if (mode === 'figma' && context?.figmaDev === true) {
+    return phrase(locale, '开发模式只能查看，不能修改文档', 'Dev Mode is view-only; documents cannot be modified')
+  }
+  if (editor.readOnly) return phrase(locale, '只读文档无法修改', 'Read-only document cannot be modified')
+  return undefined
+}
+
+function isWriteAction(action: CommandSearchAction): boolean {
+  if (action.kind === 'command') {
+    if (action.command.startsWith('set-tool-')) {
+      const tool = toolForCommand(action.command)
+      return tool !== null && !READ_ONLY_TOOLS.has(tool)
+    }
+    return !READ_ONLY_COMMANDS.has(action.command)
+  }
+  return ![
+    'open-panel', 'go-to-page', 'run-plugin', 'open-plugins', 'sketch-action',
+    'toggle-sketch-prototyping', 'agent-open', 'first-draft', 'local-visual-search',
+  ].includes(action.kind)
+}
+
+function writeActionReadOnlyReason(
+  editor: Editor,
+  action: CommandSearchAction,
+  context: ReadOnlyContext | undefined,
+  locale: InterfaceLocale,
+): string | undefined {
+  if (!isWriteAction(action)) return undefined
+  return readOnlyBlock(editor, context, locale)
+}
+
 function supportsCatalogCommand(command: EditorCommand, mode: UiMode, profile: ShortcutContext['profile'], figmaDraw = false, figmaDev = false) {
   if (command.startsWith('set-tool-')) {
     if (mode === 'figma' && figmaDev && !FIGMA_DEV_TOOL_COMMANDS.has(command)) return false
@@ -570,9 +634,10 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     }
     if (action.effectKind === 'pose' || action.effectKind === 'perspective') {
       if (action.effectKind === 'perspective') {
-        if (!nodes.some(node => node.kind === 'frame' && !node.graphic))
+        const frames = nodes.filter(node => node.kind === 'frame' && !node.graphic)
+        if (!frames.length)
           return phrase(locale, '透视需要画框', 'Perspective requires a frame')
-        if (nodes.every(node => !!node.spatial?.perspective))
+        if (frames.every(node => !!node.spatial?.perspective))
           return phrase(locale, '当前画框已有透视', 'Perspective is already applied')
       } else if (nodes.every(node => !!node.spatial?.pose)) {
         return phrase(locale, '当前图层已有 3D 变换', '3D transform is already applied')
@@ -1052,6 +1117,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
 function availability(editor: Editor, action: CommandSearchAction, context: ShortcutContext, locale: InterfaceLocale, menuDisabled: boolean | undefined) {
   if (action.kind === 'command' && action.command === 'paste-here')
     return { disabled: true, reason: phrase(locale, '粘贴位置无效', 'Paste here needs a point on the canvas') }
+  const readOnly = writeActionReadOnlyReason(editor, action, context, locale)
+  if (readOnly) return { disabled: true, reason: readOnly }
   if (menuDisabled === false) return { disabled: false }
   const reason = explain(editor, action, context, locale)
   if (menuDisabled === true) return { disabled: true, reason: reason ?? commandSearchText[locale].unavailable }
@@ -1062,7 +1129,7 @@ function availability(editor: Editor, action: CommandSearchAction, context: Shor
 /** Shared styles, variables and Sketch templates are first-class searchable
  * rows in the Figma quick actions and Sketch command bar. They are cached
  * document resources, so no text is embedded in the result ledger. */
-function librarySearchRows(editor: Editor, locale: InterfaceLocale): CommandSearchEntry[] {
+function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: ReadOnlyContext): CommandSearchEntry[] {
   const { doc, selection, busy } = editor.state
   const nodes = selection.map(id => doc.nodes[id]).filter((node): node is DesignNode => !!node)
   const rows: CommandSearchEntry[] = []
@@ -1070,6 +1137,7 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale): CommandSear
   const push = (entry: Omit<CommandSearchEntry, 'order' | 'disabled' | 'reason'> & { disabled?: boolean; reason?: string }) => {
     rows.push({ ...entry, order: order++, disabled: !!entry.disabled || busy, reason: entry.reason })
   }
+  const readOnly = readOnlyBlock(editor, context, locale)
   const selectionLocked = selection.length > 0 && lockedSelectionIds(editor).length > 0
   for (const [id, style] of Object.entries(doc.designSystem?.styles ?? {})) {
     const fields = style.kind === 'text' ? ['textStyle'] as const
@@ -1084,11 +1152,11 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale): CommandSear
         : style.kind === 'effect' ? true
           : style.kind === 'grid' ? supportsLayoutGridStyle(node)
             : fields.some(field => field === 'fills' || field === 'strokes')))
-    const reason = !selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
+    const reason = readOnly ?? (!selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
       : selectionLocked ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
         : !fields.length ? phrase(locale, '样式没有可应用的填充或描边', 'This style has no paints to apply')
           : !targets.length ? phrase(locale, '所选图层不能应用此样式', 'The selection cannot use this style')
-            : editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined
+            : editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined)
     push({
       id: `apply-style-${id}`, label: style.name,
       aliases: [phrase(locale, '应用共享样式', 'Apply shared style'), style.kind, ...fields],
@@ -1103,12 +1171,12 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale): CommandSear
         : variable.kind === 'string' ? node.kind === 'text' ? 'text' : undefined
           : variable.kind === 'boolean' ? 'visible' : undefined
     const targets = nodes.filter(node => node.kind !== 'slice' && !!pathOf(node))
-    const reason = !selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
+    const reason = readOnly ?? (!selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
       : selectionLocked ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
         : !variable.kind || (variable.kind !== 'color' && variable.kind !== 'number' && variable.kind !== 'string' && variable.kind !== 'boolean')
           ? phrase(locale, '此变量类型不能直接应用', 'This variable type cannot be applied directly')
           : !targets.length ? phrase(locale, '所选图层没有兼容的可绑定属性', 'The selection has no compatible binding')
-            : editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined
+            : editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined)
     push({
       id: `bind-variable-${id}`, label: variable.name,
       aliases: [phrase(locale, '应用变量', 'Apply variable'), variable.kind, variable.collection],
@@ -1118,8 +1186,8 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale): CommandSear
   }
   if (interfacePreference.getSnapshot().uiMode === 'sketch') {
     for (const graphic of [false, true]) for (const { node, library } of sketchTemplates(doc, graphic)) {
-      const reason = busy || editor.interactionActive
-        ? phrase(locale, '请先结束当前操作', 'Finish the current operation first') : undefined
+      const reason = readOnly ?? (busy || editor.interactionActive
+        ? phrase(locale, '请先结束当前操作', 'Finish the current operation first') : undefined)
       push({
         id: `place-template-${node.id}`, label: node.name,
         aliases: [phrase(locale, graphic ? '图形模板' : '画框模板', graphic ? 'Graphic template' : 'Frame template'), library ?? ''],
@@ -1449,10 +1517,10 @@ export function commandSearchEntries(
   // Both layouts index the document's local components/symbols. Keep the
   // insertion action shared with Quick Insert so both surfaces edit through
   // the same transaction.
-  for (const row of componentSearchRows(editor, locale, mode, entries.length)) entries.push(row)
+  for (const row of componentSearchRows(editor, locale, mode, entries.length, readOnlyBlock(editor, layoutContext, locale))) entries.push(row)
   // The Sketch menu and the shared catalog can expose the same visible row
   // (for example Underline on ⌘U). Keep the first presentation only.
-  entries.push(...librarySearchRows(editor, locale))
+  entries.push(...librarySearchRows(editor, locale, layoutContext))
   const seenRows = new Set<string>()
   const seenIds = new Set<string>()
   return entries.filter(entry => {
@@ -1465,7 +1533,7 @@ export function commandSearchEntries(
   })
 }
 
-function componentSearchRows(editor: Editor, locale: InterfaceLocale, mode: UiMode, orderStart = 0): CommandSearchEntry[] {
+function componentSearchRows(editor: Editor, locale: InterfaceLocale, mode: UiMode, orderStart = 0, readOnlyReason?: string): CommandSearchEntry[] {
   const { doc, page, busy } = editor.state
   const parents = editor.parentMap()
   const libraries = new Map<string, string>()
@@ -1485,7 +1553,8 @@ function componentSearchRows(editor: Editor, locale: InterfaceLocale, mode: UiMo
     return {
       id: `insert-${node.id}`, label: name, aliases,
       detail: variant ? `${source} · ${variant}` : source, group: 'component', order: orderStart + index,
-      disabled: busy || editor.interactionActive,
+      disabled: busy || editor.interactionActive || !!readOnlyReason,
+      reason: readOnlyReason,
       action: { kind: 'insert-component', id: node.id, session: editor.sessionGeneration, page },
     }
   })
@@ -1493,11 +1562,13 @@ function componentSearchRows(editor: Editor, locale: InterfaceLocale, mode: UiMo
 
 export function quickInsertEntries(editor: Editor, locale: InterfaceLocale): CommandSearchEntry[] {
   const mode = interfacePreference.getSnapshot().uiMode
-  const rows = componentSearchRows(editor, locale, mode)
+  const readOnlyContext = { uiMode: mode }
+  const readOnly = readOnlyBlock(editor, readOnlyContext, locale)
+  const rows = componentSearchRows(editor, locale, mode, 0, readOnly)
   // Styles, variables and templates are insertable/runnable from the same
   // dialog in current Figma and Sketch.
   const offset = rows.length
-  rows.push(...librarySearchRows(editor, locale).map(entry => ({ ...entry, order: offset + entry.order })))
+  rows.push(...librarySearchRows(editor, locale, readOnlyContext).map(entry => ({ ...entry, order: offset + entry.order })))
   return rows
 }
 
@@ -1647,6 +1718,10 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
   if (entry.disabled) return
   const record = () => recordCommandSearchUse(entry.id)
   const action = entry.action
+  const { uiMode, locale } = interfacePreference.getSnapshot()
+  const layout = shortcutContextForLayout({ ...context, uiMode })
+  if (writeActionReadOnlyReason(editor, action, context, locale) ||
+      writeActionReadOnlyReason(editor, action, layout, locale)) return
   if (action.kind==='find-color') {requestFindColor(editor);record();return}
   if (action.kind === 'run-plugin') { requestOpenPlugins(action.grant); record(); return }
   if (action.kind === 'open-plugins') { requestOpenPlugins(action.grant); record(); return }
@@ -1721,8 +1796,18 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
         if (draft.schemaVersion < 38) draft.schemaVersion = 38
       }, '清除效果')
     } else if (kind === 'pose' || kind === 'perspective') {
+      // Perspective is only valid on non-graphic frames; filter per node so a
+      // mixed selection never writes an invalid field that rolls back the whole
+      // transaction (matching the fade branch below).
+      const targets = kind === 'perspective'
+        ? ids.filter(id => {
+            const node = editor.state.doc.nodes[id]
+            return node?.kind === 'frame' && !node.graphic
+          })
+        : ids
+      if (!targets.length) return
       // One change for the whole selection: N layers must undo in one step.
-      editor.updateProperties(ids, (node, draft) => {
+      editor.updateProperties(targets, (node, draft) => {
         if (node.spatial?.[kind]) return
         if (draft.schemaVersion < 24) draft.schemaVersion = 24
         const spatial = node.spatial ??= {}
@@ -1903,8 +1988,6 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
   }
   if (entry.action.kind === 'command') {
     const command = entry.action.command
-    const { uiMode, locale } = interfacePreference.getSnapshot()
-    const layout = shortcutContextForLayout({ ...context, uiMode })
     if (!supportsCatalogCommand(command, uiMode, layout.profile, layout.figmaDraw === true, layout.figmaDev === true)) return
     const menuItem = canvasMenuItems(editor, layout).find(item => item.command === command)
     if (availability(editor, entry.action, layout, locale, menuItem?.disabled).disabled) return
@@ -1915,8 +1998,9 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     return
   }
   if (entry.action.kind === 'align') {
+    const before = editor.state.version
     alignSelection(editor, entry.action.axis, entry.action.mode)
-    record()
+    if (editor.state.version !== before) record()
     return
   }
   if (!commitPendingEdits(editor)) return

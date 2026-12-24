@@ -355,7 +355,8 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
 const INSTANCE_SCALE_FIELDS = new Set([
   'width', 'height', 'transform', 'fontSize', 'textStyle', 'textRuns',
   'fills', 'strokes', 'strokeWeights', 'effects', 'radii', 'cornerRadius',
-  'layout', 'sizing', 'network', 'vectorGeometry', 'arc', 'points',
+  'layout', 'layoutGrid', 'layoutGrids', 'sizing', 'network', 'vectorGeometry',
+  'vectorBrush', 'textPath', 'pathOffset', 'arc', 'points',
   'innerRadius', 'clip', 'opacity', 'visible', 'blend', 'mask', 'repeat', 'constraints', 'spatial',
 ])
 type OverrideFields = Record<string, Record<string, unknown>>
@@ -449,6 +450,9 @@ function scaledInstanceSubtree(
     overrides: { ...source.overrides, ...overrides, $root: root },
   }
 }
+function instanceScaleBlocked(node: DesignNode, nested: boolean): boolean {
+  return !!node.instanceOrigin || (nested && !!node.instance)
+}
 /** Bake a uniform factor into geometry for the selected roots and their
  * subtrees. Selected roots anchor about `anchorWorld`; child translations scale
  * by the factor because they live in the scaled local space. */
@@ -458,7 +462,7 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
   const parents = allParents(doc), patches: Record<string, Partial<DesignNode>> = {}
   const visit = (id: string, translate: number, root: boolean, shift?: Point, frameAncestorScaled = false) => {
     const n = doc.nodes[id]
-    if (!n || patches[id]) return
+    if (!n || patches[id] || n.instanceOrigin) return
     // Locked descendants still follow their scaled parent: the matrix planner
     // scales the whole subtree, so baking must keep them aligned (#5833).
     const parentScaled = !root
@@ -482,12 +486,16 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
         patches[id] = { ...patches[id], spatial: rootSpatial as DesignNode['spatial'] }
       return
     }
-    if (n.instanceOrigin) return
     const childFrameScaled = frameAncestorScaled || n.kind !== 'group'
     for (const child of n.children) visit(child, factor, false, undefined, childFrameScaled)
   }
   for (const id of ids) {
     if (!doc.nodes[id] || patches[id]) continue
+    for (let at: string | undefined = id; at; at = parents.get(at)) {
+      const ancestor = doc.nodes[at]
+      if (!ancestor) break
+      if (instanceScaleBlocked(ancestor, at !== id)) throw Error('Layers nested inside component instances cannot be scaled')
+    }
     const local = apply(inverse(worldMatrix(doc, id, parents)), anchorWorld)
     const t = doc.nodes[id].transform, k = 1 - factor
     visit(id, 1, true, { x: k * (t[0] * local.x + t[2] * local.y), y: k * (t[1] * local.x + t[3] * local.y) })
@@ -510,7 +518,7 @@ export function prepareSelectionScaleBake(doc: DesignDocument, pageId: string, s
       const n = doc.nodes[at]
       if (!n.visible) rejectScale('invalid_selection', 'Hidden scale targets or hidden ancestors are not supported; show the full selection first')
       if (n.locked) rejectScale('locked_node', 'Selection or an ancestor is locked')
-      if (n.instanceOrigin || (at !== id && n.instance)) rejectScale('instance_structure', 'Layers nested inside component instances cannot be scaled')
+      if (instanceScaleBlocked(n, at !== id)) rejectScale('instance_structure', 'Layers nested inside component instances cannot be scaled')
       if (!state.fresh && at !== id && (n.booleanOperation || n.instance || n.component || n.kind === 'text' || n.textPath || n.layout))
         rejectScale('unsupported_derived_batch_geometry', 'Commit preceding edits before scaling derived geometry')
       if (at !== id && chosen.has(at)) nested = true
@@ -556,7 +564,7 @@ export function prepareSelectionScale(doc: DesignDocument, pageId: string, selec
       const n = doc.nodes[at]
       if (!n.visible) rejectScale('invalid_selection', 'Hidden scale targets or hidden ancestors are not supported; show the full selection first')
       if (n.locked) rejectScale('locked_node', 'Selection or an ancestor is locked')
-      if (n.instanceOrigin || (at !== id && n.instance)) rejectScale('instance_structure', 'Layers nested inside component instances cannot be scaled')
+      if (instanceScaleBlocked(n, at !== id)) rejectScale('instance_structure', 'Layers nested inside component instances cannot be scaled')
       if (!state.fresh && derived(at)) rejectScale('unsupported_derived_batch_geometry', 'Commit preceding edits before scaling derived geometry')
       if (at !== id && chosen.has(at)) nested = true
       at = parents.get(at)

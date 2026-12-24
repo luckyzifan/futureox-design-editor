@@ -551,7 +551,8 @@ export interface DesktopBridge {
     setTrust?(body: { name: string; trustLevel?: 'ask' | 'read-auto' | 'auto'; autoConnect?: boolean; enabled?: boolean }): Promise<DesktopResult<{ server?: unknown }>>
     connect(body: { name: string }): Promise<DesktopResult<{ server?: unknown }>>
     disconnect(body: { name: string }): Promise<DesktopResult>
-    call(body: { server: string; tool: string; arguments: Record<string, unknown> }): Promise<DesktopResult<{ result: unknown }>>
+    call(body: { server: string; tool: string; arguments: Record<string, unknown>; callId?: string }): Promise<DesktopResult<{ result: unknown }>>
+    cancel?(body: { callId: string }): Promise<DesktopResult<{ cancelled?: boolean }>>
   }
   readonly designSkills?: {
     list(): Promise<DesktopResult<{ skills: Array<{ name: string; title: string; description: string; builtin: boolean; enabled: boolean }> }>>
@@ -599,9 +600,11 @@ export interface DesktopBridge {
   readonly diagnostics?: {
     onError?(callback: (error: unknown) => void): () => void
     onRecord?(callback: (row: unknown) => void): () => void
-    read(): Promise<{ ok: boolean; data?: string | null }>
+    read(): Promise<{ ok: boolean; data?: string | null; error?: { code?: string } }>
     write(value: string): Promise<{ ok: boolean; error?: { code?: string } }>
     exportJSON?(value: string): Promise<DesktopResult<{ displayName?: string }>>
+    readHost?(): Promise<{ ok: boolean; data?: string | null; error?: { code?: string } }>
+    exportHostJSON?(): Promise<DesktopResult<{ displayName?: string }>>
   }
   onPetStatus?(callback: (status: import('./desktop-pet').PetStatus) => void): () => void
   /* Host-owned AC/battery snapshot from the main-process powerMonitor. The

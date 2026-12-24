@@ -73,7 +73,7 @@ export class NativePreparation {
     postMessage:(message,transfer)=>child.postMessage(message,transfer),
     on:(event,handler)=>{child.on(event,handler)},
     once:(event,handler)=>{child.once(event,handler)},
-    terminate:()=>child.kill(),
+    terminate:async()=>{child.kill()},
    }
   }else{
    this.worker=new Worker(scriptUrl,{workerData:{binary,font},env})
@@ -172,10 +172,11 @@ export class NativePreparation {
   this.diagnostics.flush();this.diagnostics.close()
   // A worker that accepted stop but never exits must not hold a prepared
   // device forever. Terminate after a bounded grace period.
-  const forceTerminate=setTimeout(()=>{void this.worker.terminate().catch(()=>{})},3000)
+  const stopWorker=()=>void Promise.resolve().then(()=>this.worker.terminate()).catch(()=>{})
+  const forceTerminate=setTimeout(stopWorker,3000)
   forceTerminate.unref?.()
   void this.done.finally(()=>clearTimeout(forceTerminate))
-  try{this.worker.postMessage({stop:true})}catch{clearTimeout(forceTerminate);void this.worker.terminate().catch(()=>{})}
+  try{this.worker.postMessage({stop:true})}catch{clearTimeout(forceTerminate);stopWorker()}
   return this.done
  }
 }

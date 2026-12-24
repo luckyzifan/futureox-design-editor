@@ -792,21 +792,51 @@ pub struct SampleState {
     pub changed_nodes: usize,
 }
 
+pub(crate) fn paints_compatible(a: &[Paint], b: &[Paint]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            // A keyframe may toggle a fill's visibility. The sampled value
+            // is a step at the next keyframe, not an incompatible pose.
+            a.kind == b.kind
+                && a.blend == b.blend
+                && a.fit == b.fit
+                && a.image == b.image
+                && a.stops.len() == b.stops.len()
+                && a.mesh.as_ref().map(|m| (m.rows, m.columns, m.points.len()))
+                    == b.mesh.as_ref().map(|m| (m.rows, m.columns, m.points.len()))
+        })
+}
+
+pub(crate) fn strokes_compatible(a: &[Stroke], b: &[Stroke]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.align == b.align
+                && a.start_marker == b.start_marker
+                && a.end_marker == b.end_marker
+                && a.cap == b.cap
+                && a.join == b.join
+                && a.dash == b.dash
+                && a.width_profile == b.width_profile
+                && paints_compatible(
+                    std::slice::from_ref(&a.paint),
+                    std::slice::from_ref(&b.paint),
+                )
+        })
+}
+
+pub(crate) fn effects_compatible(a: &[Effect], b: &[Effect]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.kind == b.kind
+                && a.glass.is_some() == b.glass.is_some()
+                && a.gradient_blur.as_ref().map(|g| g.smooth)
+                    == b.gradient_blur.as_ref().map(|g| g.smooth)
+                && a.texture.as_ref().map(|t| t.clip_to_shape)
+                    == b.texture.as_ref().map(|t| t.clip_to_shape)
+        })
+}
+
 pub(crate) fn compatible(a: &Pose, b: &Pose) -> bool {
-    let paints = |a: &[Paint], b: &[Paint]| {
-        a.len() == b.len()
-            && a.iter().zip(b).all(|(a, b)| {
-                // A keyframe may toggle a fill's visibility. The sampled value
-                // is a step at the next keyframe, not an incompatible pose.
-                a.kind == b.kind
-                    && a.blend == b.blend
-                    && a.fit == b.fit
-                    && a.image == b.image
-                    && a.stops.len() == b.stops.len()
-                    && a.mesh.as_ref().map(|m| (m.rows, m.columns, m.points.len()))
-                        == b.mesh.as_ref().map(|m| (m.rows, m.columns, m.points.len()))
-            })
-    };
     let networks = match (&a.network, &b.network) {
         (None, None) => true,
         (Some(a), Some(b)) => {
@@ -830,30 +860,9 @@ pub(crate) fn compatible(a: &Pose, b: &Pose) -> bool {
     // A reflection keyframe is a continuous flip through a collapsed axis, so
     // the determinant sign may change inside one track. Paint/effect visibility
     // is likewise a sampled step instead of an incompatible topology.
-    paints(&a.fills, &b.fills)
-        && a.strokes.len() == b.strokes.len()
-        && a.strokes.iter().zip(&b.strokes).all(|(a, b)| {
-            a.align == b.align
-                && a.start_marker == b.start_marker
-                && a.end_marker == b.end_marker
-                && a.cap == b.cap
-                && a.join == b.join
-                && a.dash == b.dash
-                && a.width_profile == b.width_profile
-                && paints(
-                    std::slice::from_ref(&a.paint),
-                    std::slice::from_ref(&b.paint),
-                )
-        })
-        && a.effects.len() == b.effects.len()
-        && a.effects.iter().zip(&b.effects).all(|(a, b)| {
-            a.kind == b.kind
-                && a.glass.is_some() == b.glass.is_some()
-                && a.gradient_blur.as_ref().map(|g| g.smooth)
-                    == b.gradient_blur.as_ref().map(|g| g.smooth)
-                && a.texture.as_ref().map(|t| t.clip_to_shape)
-                    == b.texture.as_ref().map(|t| t.clip_to_shape)
-        })
+    paints_compatible(&a.fills, &b.fills)
+        && strokes_compatible(&a.strokes, &b.strokes)
+        && effects_compatible(&a.effects, &b.effects)
         && networks
         && a.vector_geometry == b.vector_geometry
 }

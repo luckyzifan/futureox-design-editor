@@ -4,7 +4,6 @@ use crate::{BackendError, Result};
 use futureox_design_kernel::sketch::{CommandEnvelope, Document, Owner, Session};
 use serde::Deserialize;
 use std::{
-    fs::File,
     io::Read,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
@@ -81,6 +80,12 @@ pub(crate) fn load_session(
             .extension()
             .and_then(|v| v.to_str())
             .is_some_and(|v| v.eq_ignore_ascii_case("sketch"))
+        || path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
         || request.document_id.is_empty()
         || request.document_id.len() > 128
         || request.document_id.chars().any(char::is_control)
@@ -89,9 +94,67 @@ pub(crate) fn load_session(
     {
         return Err(failed("Invalid Sketch inspection identity or path"));
     }
-    let initial = std::fs::symlink_metadata(path).map_err(|_| failed("Sketch file unavailable"))?;
-    if !initial.is_file() {
+    let path = crate::storage::normalize_long_path(path);
+    let parent = path
+        .parent()
+        .ok_or_else(|| failed("Invalid Sketch inspection identity or path"))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| failed("Invalid Sketch inspection identity or path"))?;
+    // Reject symlinked ancestor directories (allowing only macOS root OS symlinks /var and /tmp).
+    for ancestor in parent.ancestors() {
+        #[cfg(target_os = "macos")]
+        if ancestor == std::path::Path::new("/var") || ancestor == std::path::Path::new("/tmp") {
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(ancestor)
+            .map_err(|_| failed("Sketch directory is unavailable or invalid"))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(failed("Sketch file path traverses a symbolic link"));
+        }
+    }
+    let initial = std::fs::symlink_metadata(&path).map_err(|_| failed("Sketch file unavailable"))?;
+    if initial.file_type().is_symlink() || !initial.is_file() {
         return Err(failed("Sketch file must be a regular file"));
+    }
+    let canonical_parent = parent
+        .canonicalize()
+        .map_err(|_| failed("Sketch directory is unavailable or invalid"))?;
+    let canonical = canonical_parent.join(name);
+    let file = crate::storage::open_read_no_follow(&canonical)
+        .map_err(|_| failed("Sketch file could not be opened safely"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| failed("Sketch metadata unavailable"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(failed("Sketch file must be a regular file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if initial.dev() != metadata.dev()
+            || initial.ino() != metadata.ino()
+            || initial.len() != metadata.len()
+        {
+            return Err(failed("Sketch file changed during admission"));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if initial.file_attributes() & 0x400 != 0
+            || metadata.file_attributes() & 0x400 != 0
+            || initial.len() != metadata.len()
+            || initial.modified().ok() != metadata.modified().ok()
+        {
+            return Err(failed("Sketch file changed during admission"));
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        if initial.len() != metadata.len() || initial.modified().ok() != metadata.modified().ok() {
+            return Err(failed("Sketch file changed during admission"));
+        }
     }
     let indexed = || {
         let owner = Owner {
@@ -100,7 +163,7 @@ pub(crate) fn load_session(
             document_id: request.document_id.clone(),
             session_epoch: request.session_epoch,
         };
-        Indexed::open(root, path.clone(), owner, cancel)
+        Indexed::open(root, canonical.clone(), owner, cancel)
             .map(|v| Native::Source(Box::new(v)))
             .map_err(|e| {
                 if e.code == "SOURCE_STORAGE_FULL" {
@@ -114,16 +177,6 @@ pub(crate) fn load_session(
     // space for two undo states before choosing the in-memory tree.
     let window = (futureox_design_kernel::capacity::memory_budget_bytes() / 16)
         .min(futureox_design_kernel::sketch::max_history_bytes() as u64 / 3);
-    if initial.len() > window {
-        return indexed();
-    }
-    let file = File::open(path).map_err(|_| failed("Sketch file unavailable"))?;
-    let metadata = file
-        .metadata()
-        .map_err(|_| failed("Sketch metadata unavailable"))?;
-    if !metadata.is_file() {
-        return Err(failed("Sketch file must be a regular file"));
-    }
     if metadata.len() > window {
         return indexed();
     }
@@ -132,6 +185,22 @@ pub(crate) fn load_session(
     file.take(window + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| failed("Sketch file read failed"))?;
+    let post = crate::storage::checked_metadata(&canonical)
+        .map_err(|_| failed("Sketch file path traverses a symbolic link"))?
+        .ok_or_else(|| failed("Sketch file disappeared during open"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if post.dev() != metadata.dev() || post.ino() != metadata.ino() {
+            return Err(failed("Sketch file changed during admission"));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if post.len() != metadata.len() {
+            return Err(failed("Sketch file changed during admission"));
+        }
+    }
     cancelled()?;
     if bytes.len() as u64 > window {
         return indexed();

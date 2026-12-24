@@ -124,6 +124,15 @@ export class TouchContacts {
   }
 }
 
+/** Best-effort pointer capture for gesture contacts. A contact that already
+ * ended is covered by the window-level release cleanup. */
+export function capturePointerIds(host: Element | null | undefined, pointerIds: readonly number[]) {
+  for (const pointerId of pointerIds) {
+    try { host?.setPointerCapture(pointerId) }
+    catch { continue }
+  }
+}
+
 /** Two finger positions in press order. */
 export type TouchPair = readonly [Point, Point]
 

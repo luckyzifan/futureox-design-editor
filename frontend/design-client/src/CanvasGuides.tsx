@@ -174,7 +174,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const frameOwnerAt=(point:Point):string=>{
     for(let at=(entries?.length??0)-1;at>=0;at--){
       const entry=entries![at],node=doc.nodes[entry.id]
-      if(!node||node.kind!=='frame'||node.instance||node.instanceOrigin||entry.locked)continue
+      if(!node||(node.kind!=='frame'&&node.kind!=='section')||node.instance||node.instanceOrigin||entry.locked)continue
       const b=entry.bounds
       if(point.x>=b.x&&point.y>=b.y&&point.x<=b.x+b.width&&point.y<=b.y+b.height)return entry.id
     }
@@ -251,13 +251,18 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     let position=raw
     if(!e.ctrlKey){
       // Frame guides store local offsets, while snapping compares world edges.
-      // Project the candidate into world space before matching object bounds.
+      // Project the candidate and its local axis into world space so a rotated
+      // frame snaps along the world axis that local coordinate actually moves.
       const matrix=worldMatrix(editor.state.doc,a.owner)
       const anchor=apply(matrix,a.axis==='x'?{x:raw,y:0}:{x:0,y:raw})
-      const snapped=snapGuidePosition(a.axis==='x'?anchor.x:anchor.y,a.axis,a.view.zoom)
+      const axisVector=a.axis==='x'?{x:matrix[0],y:matrix[1]}:{x:matrix[2],y:matrix[3]}
+      const xDominant=Math.abs(axisVector.x)>Math.abs(axisVector.y)
+        ||(Math.abs(axisVector.x)===Math.abs(axisVector.y)&&a.axis==='x')
+      const worldAxis=xDominant?'x':'y'
+      const snapped=snapGuidePosition(worldAxis==='x'?anchor.x:anchor.y,worldAxis,a.view.zoom)
       if(snapped===null)position=Math.round(raw)
       else position=guidePosition(editor.state.doc,a.owner,a.axis,
-        a.axis==='x'?{x:snapped,y:anchor.y}:{x:anchor.x,y:snapped})
+        worldAxis==='x'?{x:snapped,y:anchor.y}:{x:anchor.x,y:snapped})
     }
     a.action.sample({snapChanged:position!==raw,intentResolvedComparison:position===raw?1:2})
     if(!Number.isFinite(position)||Math.abs(position)>1e7)return
@@ -460,6 +465,8 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
           historyLabel="参考线位置"
           unit="number"
           unitSuffix={rulerUnit!=='px'?rulerUnit:undefined}
+          min={-1e7}
+          max={1e7}
           disabled={guidesLocked}
           value={displayedPosition}
           resolveInput={(raw, original) => {
@@ -472,6 +479,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
           onChange={relativePosition=>{
             if(guidesLocked)return
             const nextAbsolute = Number((relativePosition * pxPerUnit + originOffset).toFixed(4))
+            if(!Number.isFinite(nextAbsolute)||Math.abs(nextAbsolute)>1e7)return
             runUtilityAction(editor,CanvasAction.guide,ActionSource.properties,()=>editor.change('设置参考线位置',d=>{const g=guideOwner(d,selected.owner)?.guides?.find(g=>g.id===selected.id);if(g)g.position=nextAbsolute}))
           }}
         />

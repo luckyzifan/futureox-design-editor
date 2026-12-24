@@ -2,7 +2,7 @@
 export const DIAGNOSTIC_LIMIT = 256
 export const DIAGNOSTIC_BYTES = 128 * 1024
 const components = new Set(['runtime', 'react', 'storage', 'workspace', 'import', 'export', 'render', 'automation', 'desktop'])
-const codes = new Set(['UNCAUGHT_ERROR', 'UNHANDLED_REJECTION', 'REACT_ERROR', 'PANEL_MODULE_LOAD_FAILED', 'STORAGE_ERROR', 'QUOTA_EXCEEDED', 'NETWORK_ERROR', 'TIMEOUT', 'ABORTED', 'INVALID_DATA', 'PERMISSION_DENIED', 'NOT_FOUND', 'OUT_OF_MEMORY', 'DEVICE_LOST', 'OPERATION_FAILED', 'PLUGIN_UI_LOAD_FAILED', 'PLUGIN_UI_NAVIGATION_BLOCKED', 'PLUGIN_UI_LOAD_TIMEOUT', 'PLUGIN_UI_TOO_LARGE', 'RENDERER_CRASHED', 'GPU_CRASHED', 'HOST_ERROR'])
+const codes = new Set(['UNCAUGHT_ERROR', 'UNHANDLED_REJECTION', 'REACT_ERROR', 'PANEL_MODULE_LOAD_FAILED', 'STORAGE_ERROR', 'QUOTA_EXCEEDED', 'NETWORK_ERROR', 'TIMEOUT', 'ABORTED', 'INVALID_DATA', 'PERMISSION_DENIED', 'NOT_FOUND', 'OUT_OF_MEMORY', 'DEVICE_LOST', 'OPERATION_FAILED', 'PLUGIN_UI_LOAD_FAILED', 'PLUGIN_UI_NAVIGATION_BLOCKED', 'PLUGIN_UI_LOAD_TIMEOUT', 'PLUGIN_UI_TOO_LARGE', 'RENDERER_CRASHED', 'GPU_CRASHED', 'UTILITY_CRASHED', 'NETWORK_CRASHED', 'HOST_ERROR'])
 const count = value => Number.isSafeInteger(value) && value >= 0 ? Math.min(value, Number.MAX_SAFE_INTEGER - 1) : 0
 /** Intentional render supersession is not a user-visible error. Match the
  * same strict sentinel contract as the render-result classifier. */
@@ -69,6 +69,36 @@ export function parseDiagnosticExport(raw, now = Date.now()) {
   const exportedAt = Number.isFinite(value.exportedAt) && value.exportedAt >= 0 && value.exportedAt <= now + 60000 ? value.exportedAt : now
   return {schema:1, exportedAt, dropped:count(value.dropped), records:value.records.map(row => sanitizeDiagnostic(row, now)).filter(Boolean)}
 }
+const diagnosticRowKey = row => typeof row?.requestId === 'string' && row.requestId
+  ? `request:${row.requestId}`
+  : `record:${JSON.stringify(row)}`
+/** Merge bounded diagnostic snapshots without losing another window or host
+ * record. An explicit empty snapshot (the store's clear command) clears all. */
+export function mergeDiagnosticStates(prior, incoming) {
+  const base = prior ?? {schema:1, dropped:0, records:[]}
+  const next = incoming ?? {schema:1, dropped:0, records:[]}
+  if (next.records.length === 0 && next.dropped === 0) return {schema:1, dropped:0, records:[]}
+  const seen = new Set()
+  let records = []
+  for (const row of [...base.records, ...next.records]) {
+    if (!row || typeof row !== 'object') continue
+    const key = diagnosticRowKey(row)
+    if (seen.has(key)) continue
+    seen.add(key)
+    records.push(row)
+  }
+  let dropped = count(Math.max(count(base.dropped), count(next.dropped)))
+  if (records.length > DIAGNOSTIC_LIMIT) {
+    const drop = records.length - DIAGNOSTIC_LIMIT
+    dropped = count(dropped + drop)
+    records = records.slice(-DIAGNOSTIC_LIMIT)
+  }
+  return {schema:1, dropped, records}
+}
+const TRANSIENT_STORAGE_CODES = new Set(['BUSY'])
+function diagnosticErrorCode(error) {
+  try { return typeof error?.code === 'string' ? error.code : '' } catch { return '' }
+}
 export function createDiagnosticStore({adapter, now = Date.now, random = () => globalThis.crypto.getRandomValues(new Uint32Array(2)), delay = 250} = {}) {
   let records = [], dropped = 0, status = 'loading', timer, inFlight, dirty = false, loaded = false
   let sequence = 0, busyRetries = 0
@@ -80,9 +110,9 @@ export function createDiagnosticStore({adapter, now = Date.now, random = () => g
   const trim = () => { if (records.length > DIAGNOSTIC_LIMIT) { dropped = count(dropped + records.length - DIAGNOSTIC_LIMIT); records = records.slice(-DIAGNOSTIC_LIMIT) } }
   const serialize = () => JSON.stringify({schema:1, dropped, records})
   const schedule = () => {
-    if (loaded && !timer && !inFlight && busyRetries < maxBusyRetries) {
-      timer = setTimeout(() => { timer = undefined; void flush() }, delay)
-    }
+    if (!loaded || timer || inFlight || !dirty || busyRetries >= maxBusyRetries) return
+    timer = setTimeout(() => { timer = undefined; void flush() }, delay)
+    try { timer?.unref?.() } catch {}
   }
   const ready = Promise.resolve().then(() => adapter?.read()).then(raw => {
     if (raw != null) {
@@ -93,7 +123,11 @@ export function createDiagnosticStore({adapter, now = Date.now, random = () => g
       trim()
     }
     status = dirty ? 'pending' : adapter ? 'saved' : 'session-only'
-  }).catch(() => { status = 'session-only' }).finally(() => { loaded = true; notify(); if (dirty) schedule() })
+  }).catch(error => {
+    const code = diagnosticErrorCode(error)
+    status = code === 'PERMISSION_DENIED' ? 'host-disabled' : 'session-only'
+    if (code === 'PERMISSION_DENIED') dirty = false
+  }).finally(() => { loaded = true; notify(); if (dirty) schedule() })
   async function flush() {
     await ready
     if (timer) { clearTimeout(timer); timer = undefined }
@@ -101,23 +135,27 @@ export function createDiagnosticStore({adapter, now = Date.now, random = () => g
     if (!dirty) return
     dirty = false
     const data = serialize()
-    inFlight = Promise.resolve().then(() => { if (!adapter) throw new Error('No storage'); return adapter.write(data) })
-      .then(() => { busyRetries = 0; status = dirty ? 'pending' : 'saved' })
-      .catch(error => {
-        // The host owns this structured transient code; never retain error
-        // messages. Keep dirty data for a bounded delayed retry or explicit
-        // later flush. Re-serialize so new rows aren't lost during the write.
-        let busy = false
-        try { busy = error?.code === 'BUSY' } catch {}
-        if (busy) {
-          busyRetries = Math.min(busyRetries + 1, maxBusyRetries)
-          dirty = true
-          status = 'pending'
-        } else {
-          busyRetries = 0
-          status = 'session-only'
-        }
-      }).finally(() => { inFlight = undefined; notify() })
+    inFlight = Promise.resolve().then(() => {
+      if (!adapter) throw Object.assign(new Error('No storage'), { code: 'NO_STORAGE' })
+      return adapter.write(data)
+    }).then(() => {
+      busyRetries = 0
+      status = dirty ? 'pending' : 'saved'
+    }).catch(error => {
+      // The host owns these structured codes; never retain error messages.
+      // BUSY keeps dirty data for a bounded delayed retry or explicit later
+      // flush. PERMISSION_DENIED means host policy disabled disk persistence.
+      const code = diagnosticErrorCode(error)
+      if (TRANSIENT_STORAGE_CODES.has(code)) {
+        busyRetries = Math.min(busyRetries + 1, maxBusyRetries)
+        dirty = true
+        status = 'pending'
+      } else {
+        busyRetries = 0
+        dirty = false
+        status = code === 'PERMISSION_DENIED' ? 'host-disabled' : 'session-only'
+      }
+    }).finally(() => { inFlight = undefined; notify() })
     await inFlight
     if (dirty) schedule()
   }
