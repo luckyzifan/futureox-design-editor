@@ -186,7 +186,7 @@ test('a coarse full-coverage command zoom is a preview until native tiles actual
   const coarse = { ...frame.items[0], tile: { ...frame.items[0].tile, zoom: 0.5 } }
   f.presenter.draw({ ...frame, items: [coarse] })
   expect(f.reports.at(-1)).toMatchObject({
-    coverageDeferred: 0, nativeCoverageComplete: false, qualityTerminal: false, presented: { preview: true },
+    coverageDeferred: 0, nativeCoverageComplete: false, qualityTerminal: false, presented: { preview: true, previewGaps: [] },
   })
   const native = { ...frame.items[0], layer: 2, tile: { ...frame.items[0].tile, zoom: 7.31, serial: 2 } }
   f.presenter.draw({ ...frame, items: [coarse, native] })

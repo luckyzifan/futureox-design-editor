@@ -1493,9 +1493,9 @@ export class ResidentPresenter {
         ...(this.navigationBacking ? { navigationBackingBytes: this.navigationBacking.bytes } : {}),
         ...(this.atomic && preview && preview.gaps.length <= MAX_NAVIGATION_GAPS ? {previewGaps: preview.gaps} : {}),
         ...(frame.panBacking ? { panBacking: true } : {}),
-        // A retained underlay fills the viewport, even though it is not exact detail.
+        // A complete coarse frame has no holes, even though it is not exact detail.
         // Omitting this field marks coverage unknown and pins a reversing zoom.
-        ...((frame.zoomSample || usedZoomUnderlay) && complete && !preview && !frame.affinePreview
+        ...((frame.zoomSample || usedZoomUnderlay || undersampled) && complete && !preview && !frame.affinePreview
           ? {previewGaps:[]} : {}),
         preview: this.drawnPreview,
         zoomUnderlay: usedZoomUnderlay,
