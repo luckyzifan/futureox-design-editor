@@ -39,14 +39,18 @@ export function classifyDiagnostic(error) {
   return Object.hasOwn(names, name) ? names[name] : 'OPERATION_FAILED'
   } catch { return 'OPERATION_FAILED' }
 }
+export function normalizeDiagnosticSeverity(value) {
+  return value === 'warn' || value === 'warning' ? 'warning' : 'error'
+}
+const requestIdPattern = /^diag-[a-f0-9]{16}-[0-9]{1,12}$/
 export function sanitizeDiagnostic(value, now = Date.now()) {
   if (!value || typeof value !== 'object') return null
   const row = {
     time: Number.isFinite(value.time) && value.time >= 0 && value.time <= now + 60000 ? value.time : now,
-    severity: ['error', 'warning'].includes(value.severity) ? value.severity : 'error',
+    severity: normalizeDiagnosticSeverity(value.severity),
     component: components.has(value.component) ? value.component : 'runtime',
     code: codes.has(value.code) ? value.code : 'OPERATION_FAILED',
-    requestId: /^diag-[a-f0-9]{16}-[0-9]{1,12}$/.test(value.requestId) ? value.requestId : undefined,
+    requestId: requestIdPattern.test(value.requestId) ? value.requestId : undefined,
     ...(typeof value.operation === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(value.operation) ? { operation: value.operation } : {}),
   }
   if (row.requestId === undefined) delete row.requestId
@@ -57,6 +61,13 @@ export function parseDiagnostics(raw) {
   const value = JSON.parse(raw)
   if (value?.schema !== 1 || !Array.isArray(value.records) || value.records.length > DIAGNOSTIC_LIMIT) throw new Error('Invalid diagnostic schema')
   return {schema:1, dropped:count(value.dropped), records:value.records.map(row => sanitizeDiagnostic(row)).filter(Boolean)}
+}
+export function parseDiagnosticExport(raw, now = Date.now()) {
+  if (typeof raw !== 'string' || raw.length > DIAGNOSTIC_BYTES) throw new Error('Invalid diagnostic export')
+  const value = JSON.parse(raw)
+  if (value?.schema !== 1 || !Array.isArray(value.records) || value.records.length > DIAGNOSTIC_LIMIT) throw new Error('Invalid diagnostic schema')
+  const exportedAt = Number.isFinite(value.exportedAt) && value.exportedAt >= 0 && value.exportedAt <= now + 60000 ? value.exportedAt : now
+  return {schema:1, exportedAt, dropped:count(value.dropped), records:value.records.map(row => sanitizeDiagnostic(row, now)).filter(Boolean)}
 }
 export function createDiagnosticStore({adapter, now = Date.now, random = () => globalThis.crypto.getRandomValues(new Uint32Array(2)), delay = 250} = {}) {
   let records = [], dropped = 0, status = 'loading', timer, inFlight, dirty = false, loaded = false
@@ -69,7 +80,13 @@ export function createDiagnosticStore({adapter, now = Date.now, random = () => g
   const serialize = () => JSON.stringify({schema:1, dropped, records})
   const schedule = () => { if (loaded && !timer && !inFlight) timer = setTimeout(() => { timer = undefined; void flush() }, delay) }
   const ready = Promise.resolve().then(() => adapter?.read()).then(raw => {
-    if (raw != null) { const prior = parseDiagnostics(raw); records = [...prior.records, ...records]; dropped = count(dropped + prior.dropped); trim() }
+    if (raw != null) {
+      const prior = parseDiagnostics(raw)
+      const seen = new Set(prior.records.map(row => row.requestId).filter(Boolean))
+      records = [...prior.records, ...records.filter(row => !row.requestId || !seen.has(row.requestId))]
+      dropped = count(dropped + prior.dropped)
+      trim()
+    }
     status = dirty ? 'pending' : adapter ? 'saved' : 'session-only'
   }).catch(() => { status = 'session-only' }).finally(() => { loaded = true; notify(); if (dirty) schedule() })
   async function flush() {
@@ -87,8 +104,12 @@ export function createDiagnosticStore({adapter, now = Date.now, random = () => g
   return {
     ready, flush,
     record(value) {
-      const requestId = `diag-${session}-${++sequence}`
-      const row = sanitizeDiagnostic({...value, time:now(), requestId}, now())
+      const supplied = typeof value?.requestId === 'string' && requestIdPattern.test(value.requestId) ? value.requestId : undefined
+      if (supplied && records.some(item => item.requestId === supplied)) return undefined
+      const time = now()
+      const requestId = supplied ?? `diag-${session}-${++sequence}`
+      const row = sanitizeDiagnostic({...value, time:value?.time ?? time, requestId}, time)
+      if (!row) return undefined
       records = [...records, row]; trim(); dirty = true; status = 'pending'; notify(); schedule(); return requestId
     },
     snapshot: () => snapshot,

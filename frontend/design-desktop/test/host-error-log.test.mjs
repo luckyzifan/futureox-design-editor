@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
@@ -96,6 +96,33 @@ test('a linked diagnostics directory cannot redirect writes', { skip: process.pl
   await symlink(f.root, f.directory)
   createHostErrorReporter({ ...f, enabled: true })('shutdown')
   assert.deepEqual(await readdir(f.root), ['log'])
+})
+
+test('host diagnostic record events stay disabled unless the host switch enables them (#5984)', async t => {
+  const f = await fixture(t)
+  const records = []
+  createHostErrorReporter({ ...f, enabled: false, now: () => 100, onRecord: row => records.push(row) })('window-state-save')
+  createHostErrorReporter({ ...f, now: () => 100, onRecord: row => records.push(row) })('window-state-save')
+  assert.deepEqual(records, [])
+  const enabled = createHostErrorReporter({ ...f, enabled: true, now: () => 200, onRecord: row => records.push(row) })
+  enabled('window-state-save')
+  enabled('window-open')
+  assert.deepEqual(records, [
+    { time: 200, severity: 'warn', operation: 'window-state-save', suppressed: 0 },
+    { time: 200, severity: 'error', operation: 'window-open', suppressed: 0 },
+  ])
+})
+
+test('a linked host error log file is rejected without overwriting its target (#5984)', { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t)
+  await mkdir(f.directory, { mode: 0o700 })
+  const victim = path.join(f.root, 'victim.txt')
+  await writeFile(victim, 'keep')
+  await symlink(victim, f.log)
+  createHostErrorReporter({ ...f, enabled: true, now: () => 500 })('window-state-save')
+  assert.equal(await readFile(victim, 'utf8'), 'keep')
+  assert.equal((await lstat(f.log)).isSymbolicLink(), true)
+  assert.deepEqual(await readdir(f.directory), [HOST_ERROR_LOG_FILENAME])
 })
 
 test('expanded host error vocabulary and preparation error sanitizer reject host paths and OS errors', async t => {

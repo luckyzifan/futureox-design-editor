@@ -35,11 +35,30 @@ test('shared local error panel shows safe rows and exports only on user click', 
   const exported=JSON.parse(await blob.text());expect(exported.records[0].component).toBe('storage');expect(exported.records[0].code).toBe('QUOTA_EXCEEDED');expect(JSON.stringify(exported)).not.toContain('secret')
   // Pure-local desktop copy and explicit clear action.
   for(const forbidden of ['Web','浏览器','网站数据','Web 标签页']) expect(shown).not.toContain(forbidden)
+  const chooseFilter = async (triggerId: string, menuId: string, value: string) => {
+    await act(async () => { document.querySelector<HTMLButtonElement>(`[data-testid="${triggerId}"]`)!.click() })
+    await act(async () => { document.querySelector<HTMLButtonElement>(`[data-testid="${menuId}"] [data-value="${value}"]`)!.click() })
+  }
+  await chooseFilter('diagnostics-module-filter', 'diagnostics-module-menu', 'desktop')
+  await chooseFilter('diagnostics-code-filter', 'diagnostics-code-menu', 'OPERATION_FAILED')
+  expect(document.querySelectorAll('[data-code]')).toHaveLength(1)
+  await chooseFilter('diagnostics-level-filter', 'diagnostics-level-menu', 'warning')
+  const search = document.querySelector<HTMLInputElement>('input[type="search"]')!
+  act(()=>{ Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(search, 'storage'); search.dispatchEvent(new dom.window.Event('input', { bubbles: true })) })
+  expect(document.querySelectorAll('[data-code]')).toHaveLength(0)
   const clear=[...document.querySelectorAll('button')].find(button=>button.textContent==='清空日志')!
   expect(clear).toBeTruthy()
   act(()=>clear.click())
   expect(localDiagnostics.snapshot().records).toHaveLength(0)
   expect(localDiagnostics.snapshot().dropped).toBe(0)
   expect(document.querySelector('[data-code]')).toBeNull()
+  expect(document.querySelector('[data-testid="diagnostics-module-filter"]')?.textContent).toContain('全部模块')
+  expect(document.querySelector('[data-testid="diagnostics-code-filter"]')?.textContent).toContain('全部错误码')
+  expect(document.querySelector('[data-testid="diagnostics-level-filter"]')?.textContent).toContain('全部级别')
+  expect(search.value).toBe('')
+  act(()=>{ localDiagnostics.record({component:'storage', code:'STORAGE_ERROR', severity:'warning'}) })
+  expect(document.querySelector('[data-code="STORAGE_ERROR"]')).not.toBeNull()
+  expect(document.body.textContent).toContain('警告')
+  expect(document.body.textContent).not.toContain('/private')
  }finally{await act(async()=>root.unmount());dom.window.close();vi.restoreAllMocks();vi.unstubAllGlobals()}
 })
