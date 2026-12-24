@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { EXPORT_LIMITS, exportDesignCode } from './automation/export'
 import { DEV_CODEGEN_LIMITS, generateDevCode, type DevCodePlatform, type DevCodeUnit } from './dev-codegen'
 import { devBoxModel, devExportRows, devHandoffCode, devTokenRows, type DevSyntax } from './dev-handoff'
+import { paintReadout, parsePickerColor } from './color-field'
 import { dispatchEditorCommand } from './editor-commands'
 import { selectionParentBounds } from './canvas-view'
 import { desktopBridge } from './desktop'
@@ -154,11 +155,21 @@ export function formatDevTokenPath(path: string, en: boolean): string {
   return en ? 'Bound token' : '绑定变量'
 }
 
+// Use the same byte-exact sRGB readout as the design inspector. Preserve the
+// authored notation for fractional, alpha, wide-gamut and extended colors.
+function devPaintColor(color: string) {
+  if (!/^color\(srgb\s/i.test(color.trim())) return color
+  const parsed = parsePickerColor(color)
+  if (!parsed?.editable || parsed.space !== 'srgb' || (parsed.alpha !== undefined && parsed.alpha !== 1)) return color
+  const readout = paintReadout(color)
+  return /^[0-9A-F]{6}$/.test(readout) ? `#${readout}` : color
+}
+
 function summarizeDevPaint(paint: Paint, en: boolean, formatNumber: (n: number) => string): string | null {
   if (!paint.visible) return null
   const alphaSuffix = paint.opacity < 1 ? ` · ${formatNumber(paint.opacity * 100)}%` : ''
   if (paint.kind === 'solid') {
-    return paint.color ? `${paint.color}${alphaSuffix}` : null
+    return paint.color ? `${devPaintColor(paint.color)}${alphaSuffix}` : null
   }
   if (paint.kind === 'linear' || paint.kind === 'radial' || paint.kind === 'angular' || paint.kind === 'diamond') {
     const kindLabels: Record<'linear' | 'radial' | 'angular' | 'diamond', readonly [string, string]> = {
@@ -168,7 +179,7 @@ function summarizeDevPaint(paint: Paint, en: boolean, formatNumber: (n: number) 
       diamond: ['菱形渐变', 'Diamond gradient'],
     }
     const stops = (paint.stops ?? [])
-      .map(stop => `${stop.color} ${formatNumber(stop.offset * 100)}%`)
+      .map(stop => `${devPaintColor(stop.color)} ${formatNumber(stop.offset * 100)}%`)
       .join(', ')
     const angleText = paint.kind === 'linear' || paint.kind === 'angular'
       ? ` ${formatNumber(paint.angle ?? 0)}°`
