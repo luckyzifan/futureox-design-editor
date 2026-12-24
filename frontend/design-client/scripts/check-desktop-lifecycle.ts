@@ -72,7 +72,8 @@ try {
   })
   await page.goto(base)
   await expect(page.locator('[data-desktop-ready="true"]')).toBeVisible({ timeout: 30000 })
-  await expect(page.locator('.save-status')).toHaveText('●未保存到文件')
+  // An untouched pristine blank shows the idle unsaved label without a dirty dot (#2293).
+  await expect(page.locator('.save-status')).toHaveText('未保存到文件')
   await expect(page.getByRole('button', { name: '云端文件', exact: true })).toHaveCount(0)
   const name = page.getByLabel('文档名称')
   await name.fill('Keep current')

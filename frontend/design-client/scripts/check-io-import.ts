@@ -30,7 +30,7 @@ const baseline = execFileSync('git', ['show', 'HEAD:frontend/design-client/src/i
 const baselineModule = new Bun.Transpiler({ loader: 'ts', target: 'browser' })
   .transformSync(baseline.replaceAll("from './", "from '/src/"))
 const server = await createServer({ configFile: false, root: snapshot,
-  server: { host: '127.0.0.1', port: 0, strictPort: true, fs: { allow: [await realpath(snapshotRoot), await realpath(path.join(core, 'frontend/node_modules'))] } },
+  server: { host: '127.0.0.1', port: 0, strictPort: true, fs: { allow: [await realpath(snapshotRoot), await realpath(path.join(client, 'node_modules'))] } },
   plugins: [{ name: 'isolated-io-page',
     resolveId(id) { if (id === 'virtual:io-baseline') return '\0io-baseline.ts' },
     load(id) { if (id === '\0io-baseline.ts') return baselineModule },

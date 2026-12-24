@@ -27,8 +27,11 @@ try{
     for(const backend of ['webgpu','webgl2'] as const){const gpu=await client.render(d,opts,false,backend,true);if(gpu.backend!==backend)throw Error(`Fallback ${backend} -> ${gpu.backend}: ${gpu.reason}`)
      let bytes=0,bits=0;for(let i=0;i<cpu.bytes.length;i++)bytes+=Number(cpu.bytes[i]!==gpu.bytes[i])
      if(managed){if(!cpu.linear||!gpu.linear)throw Error('Missing HDR buffer');const a=new Uint32Array(cpu.linear.buffer,cpu.linear.byteOffset,cpu.linear.length),b=new Uint32Array(gpu.linear.buffer,gpu.linear.byteOffset,gpu.linear.length);for(let i=0;i<a.length;i++)bits+=Number(a[i]!==b[i])}
-     rows.push({profile,managed,chain,backend,bytes,bits,hybridEffects:gpu.hybridEffects})
-     console.log('KERNEL_LIVE_ROW '+JSON.stringify(rows.at(-1)));if(bytes||bits||!(gpu.hybridEffects!>0))throw Error(JSON.stringify(rows.at(-1)))
+     rows.push({profile,managed,chain,backend,bytes,bits,effectLayers:gpu.effectLayers,hybridEffects:gpu.hybridEffects})
+     console.log('KERNEL_LIVE_ROW '+JSON.stringify(rows.at(-1)))
+     // The gradient-blur chain must execute its effect pass on the GPU without
+     // falling back to a CPU/hybrid readback (hybridEffects stays 0).
+     if(bytes||bits||!(gpu.effectLayers>0)||gpu.hybridEffects!==0)throw Error(JSON.stringify(rows.at(-1)))
     }
    }
   }finally{client.dispose()}
