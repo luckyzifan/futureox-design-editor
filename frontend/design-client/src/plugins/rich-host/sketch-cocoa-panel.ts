@@ -125,6 +125,11 @@ function __installSketchCocoaPanel(options) {
           if (dynamicClasses.size >= MAX_DYNAMIC_CLASSES) throw new Error('plugin_limit: Too many dynamic Objective-C delegate classes')
           dynamicClasses.set(className, createDynamicClass(className, methods))
         },
+        // CocoaScript trailing-underscore selector spellings of the same
+        // accessors, used by legacy dynamic-delegate builders such as
+        // LayerRenamer 1.3 (#5579).
+        addInstanceMethodWithSelector_function_: function (selector, fn) { return this.addInstanceMethodWithSelector_function(selector, fn) },
+        addInstanceVariableWithName_typeEncoding_: function (varName, encoding) { return this.addInstanceVariableWithName_typeEncoding(varName, encoding) },
       }
     },
   })

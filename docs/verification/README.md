@@ -23,6 +23,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 - 画质、性能或发布结论写明该次执行的对应门槛、测量结果和拒绝条件。需要追溯的日志、截图、trace 可保留摘要、关键数值与哈希。调试原件在复核后清理。
 
 - [2026-12-24 Sketch Guides 2.5.2 原包 11 条命令的受限本地支持（#5773）](SKETCH_GUIDES_5773_20261224.zh-CN.md)（定位 6 组缺失调用（currentArtboard/coscript.setShouldKeepAround/标尺数据面/rulerBase/parentObject+convertRect+frame.rect/NSClassFromString），guest 标尺桥 + `sketchGuidesChange` 宿主操作走既有 page.update/node.update；新增 11 用例全过（页/画框、保留旧线、作用域清除、撤销/冷开/隔离/明确拒绝），rich-host 套件失败集合与 main 相同（9 例既有）；tsc/契约/ratchet/脚本测试通过；未做 WASM 重编、实窗与跨平台验收）
+- [2026-12-24 LayerRenamer 1.3 原包三条命令的受限本地支持（#5579）](SKETCH_LAYER_RENAMER_5579_20261224.zh-CN.md)（探针定位 object/forKey_ 等下划线选择器、COSAlertWindow surface、MOClassDescription 下划线别名、select_byExtendingSelection_/indexOfLayer_、NSStringFromClass、NSPasteboard 显式拒绝；Rename/Select 真实生效（撤销/冷开/隔离断言），Outline 于剪贴板处明确 fail-closed；新增 4 用例全过，rich-host 失败集合为 main 既知子集；NSUserDefaults 跨运行持久化与 3 按钮表单中间选项未支持，已在记录中说明）
 ## 记录
 
 - [2026-12-24 Figma 严格 PNG 参考门禁：纹理斜坡映射与无 Pillow 解码](FIGMA_STRICT_PNG_2478_20261224.zh-CN.md)（`test:figma-pixels --by-exporter` 在 CPU/WASM 上把 4 张 `texture-ramps` 参考由不可比转为 0 字节一致：403 一致/96 不可比 → 407/92，53 差异与 7 文字模板缺图保持不变；PNG 解码改为内置纯 JS 并补确定性回归测试，未关闭 #2478，未做真实 Electron/GPU 验收）

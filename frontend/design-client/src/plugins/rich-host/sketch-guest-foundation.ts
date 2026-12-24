@@ -304,6 +304,10 @@ function __installSketchNativeTask(host) {
   }
   globalThis.NSObject = function () {}
   globalThis.NSSelectorFromString = function (value) { return textOf(value) }
+  globalThis.NSStringFromClass = function (value) {
+    if (value && typeof value === 'object' && typeof value.__sketchClass === 'string') return value.__sketchClass
+    return String(value == null ? '' : value)
+  }
   globalThis.NSStringFromSelector = function (value) { return textOf(value) }
   function bridgeObject() { return {} }
   globalThis.MOBridgeSupportArgument = { alloc: function () { return { init: bridgeObject } } }

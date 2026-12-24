@@ -111,6 +111,10 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
       setBool_forKey: function (value, key) { __defaults[keyOf(key)] = Boolean(value); return undefined },
       setInteger_forKey: function (value, key) { __defaults[keyOf(key)] = Math.trunc(Number(value)); return undefined },
       removeObjectForKey: function (key) { delete __defaults[keyOf(key)] },
+      // CocoaScript underscore-selector spellings used by legacy plugins (#5579).
+      objectForKey_: function (key) { const v = __defaults[keyOf(key)]; return v === undefined ? null : v },
+      setObject_forKey_: function (value, key) { __defaults[keyOf(key)] = value; return undefined },
+      removeObjectForKey_: function (key) { delete __defaults[keyOf(key)] },
       synchronize: function () { return true },
     }
   }
@@ -1623,6 +1627,14 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
       },
       select_byExpandingSelection: function (select, expand) { selectLegacyNode(node, Boolean(select), Boolean(expand)) },
+      select_byExtendingSelection_: function (select, extend) { selectLegacyNode(node, Boolean(select), Boolean(extend)) },
+      indexOfLayer_: function (child) {
+        __touchApi()
+        const id = child && child._figmaNode ? child._figmaNode.id : child && child.id
+        const index = typeof id === 'string' && id ? obj.layers().findIndex(function (item) { return (typeof item.id === 'function' ? item.id() : item.id) === id }) : -1
+        if (index < 0) throw new Error('invalid_value: indexOfLayer_ target is not a child of this layer')
+        return index
+      },
       select_byExtendingSelection: function (select, extend) { selectLegacyNode(node, Boolean(select), Boolean(extend)) },
       hasBackgroundColor: function () {
         const fills = Array.isArray(node.fills) ? node.fills : []
@@ -1688,7 +1700,6 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         } }
       }
     }
-    // Bounded legacy ruler surface for page/frame/section owners (#5773).
     __installSketchRulerSurface(obj, node, __touchApi, figma, legacyLayer, __cocoaBridge.makeRectValue)
     __legacyCompat.installLayer(obj, node)
     legacyLayerCache.set(node.id, obj)
@@ -2403,7 +2414,6 @@ ${SKETCH_FIND_SOURCE}
       get: function () { return __sketchShouldKeepAround },
       set: function (value) { __sketchCOScript.setShouldKeepAround(value) },
     })
-    // Legacy CocoaScript plugins call coscript.setShouldKeepAround(bool) as a method (#5773).
     Object.defineProperty(globalThis.coscript, 'setShouldKeepAround', { configurable: true, enumerable: false, value: function (value) { __sketchCOScript.setShouldKeepAround(value === undefined ? true : Boolean(value)) } })
   }
   __installSketchCocoaDialog({
@@ -2887,8 +2897,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   }
   // Call-time Cocoa bridge stub (#4281): preserves empty-selection early exits
   // while resolving bounded dynamic delegates registered by the panel shim.
-  // Local Sketch model class names resolve to inert comparison tokens so
-  // legacy isKindOfClass checks (MSPage, MSArtboardGroup, ... #5773) work
+  // Local Sketch model class names (#5773) resolve to inert comparison tokens
   // without granting any native Objective-C access.
   const __sketchModelClassNames = ['MSPage', 'MSArtboardGroup', 'MSLayerGroup', 'MSSymbolMaster', 'MSSymbolInstance', 'MSTextLayer', 'MSSliceLayer', 'MSBitmapLayer', 'MSShapePathLayer', 'MSShapeGroup', 'MSLayer']
   globalThis.NSClassFromString = function(className) {

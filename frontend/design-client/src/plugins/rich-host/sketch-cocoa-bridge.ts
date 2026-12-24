@@ -463,6 +463,9 @@ function __installSketchCocoaBridge(options) {
       fileURLWithPath: fail,
       URLWithString: fail,
       requestWithURL: fail,
+      // NSPasteboard entry point used by legacy clipboard writers (LayerRenamer
+      // #5579): keep the rejection explicit instead of an opaque missing call.
+      generalPasteboard: fail,
     })
   }
 
@@ -614,7 +617,7 @@ function __installSketchCocoaBridge(options) {
   for (const name of ['NSPopUpButton', 'NSMenuItem', 'NSSlider', 'NSTextView']) {
     globalThis[name] = __makeUnsupportedCocoaClass(name, 'AppKit dialog control')
   }
-  for (const name of ['NSURL', 'NSURLRequest', 'NSURLSession', 'NSURLConnection', 'NSWorkspace', 'NSApplication', 'NSFileHandle']) {
+  for (const name of ['NSURL', 'NSURLRequest', 'NSURLSession', 'NSURLConnection', 'NSWorkspace', 'NSApplication', 'NSFileHandle', 'NSPasteboard']) {
     globalThis[name] = __makeUnsupportedCocoaClass(name, 'native Cocoa/telemetry class')
   }
 
