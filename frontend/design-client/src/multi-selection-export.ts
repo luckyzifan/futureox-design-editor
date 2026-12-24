@@ -20,7 +20,6 @@ import {
 } from './export-transcode'
 import type { DesignDocument, ExportSetting } from './model'
 import { resourceLimits } from './resource-budget'
-import { svgFileBytes } from './export-options'
 
 export type MultiSelectionExportFile = { name: string; blob: Blob }
 
@@ -120,13 +119,11 @@ export async function buildMultiSelectionExportFiles(
       svgIncludeId: row.encoded === 'svg' ? rowOpts.svgIncludeId : undefined,
       svgOutlineText: row.encoded === 'svg' ? rowOpts.svgOutlineText : undefined,
       svgSimplifyStroke: row.encoded === 'svg' ? rowOpts.svgSimplifyStroke : undefined,
+      svgCompression: row.encoded === 'svg' ? rowOpts.svgCompression : undefined,
     }
     const asset = await exportImage(doc, pageId, renderFormat, row.scale, colorOutput, options.signal, fitted, runOptions)
     let blob = asset.blob
     const svgGzip = row.encoded === 'svg' && rowOpts.svgCompression === 'gzip'
-    if (svgGzip) {
-      blob = new Blob([new Uint8Array(svgFileBytes(await blob.text(), 'gzip'))], { type: 'image/svg+xml' })
-    }
     if (customPng || customJpeg || customWebp) {
       blob = (await transcodePngBlob(blob, row.encoded as 'png' | 'jpeg' | 'webp', row.scale, {
         ...rasterOpts,

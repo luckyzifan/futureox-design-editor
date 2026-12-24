@@ -55,9 +55,9 @@ export function roundSvgCoordinates(source: string, precision?: number): string 
     return rounded
   })
 }
-export function svgFileBytes(source: string | Uint8Array, compression: 'none' | 'gzip' = 'none'): Uint8Array {
+export function svgFileBytes(source: string, compression: 'none' | 'gzip' = 'none'): Uint8Array {
   validateSvgOptions({ compression })
-  const bytes = typeof source === 'string' ? new TextEncoder().encode(source) : source
+  const bytes = new TextEncoder().encode(source)
   return compression === 'gzip' ? gzipSync(bytes, { level: 6, mtime: 0 }) : bytes
 }
 

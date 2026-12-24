@@ -38,7 +38,6 @@ import { defaultReviewAuthor } from './review-export'
 import { DevCodeConnectEntry } from './CodeConnectPanel'
 import { DEV_COLOR_FORMAT_OPTIONS, formatDevColor, readDevColorFormat, writeDevColorFormat, type DevColorFormat } from './dev-color-formats'
 import { DevComponentSources, DevSharedStyles } from './dev-sources'
-import { svgFileBytes } from './export-options'
 
 const DEV_INSPECTOR_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ maximumFractionDigits: 3 })
 
@@ -716,12 +715,11 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         svgIncludeId: encoder === 'svg' ? rowOptions.svgIncludeId : undefined,
         svgOutlineText: encoder === 'svg' ? rowOptions.svgOutlineText : undefined,
         svgSimplifyStroke: encoder === 'svg' ? rowOptions.svgSimplifyStroke : undefined,
+        svgCompression: encoder === 'svg' ? rowOptions.svgCompression : undefined,
       }
       const asset = await exportImage(document, page, encoder, scale, colorOutput, undefined, target, runOptions)
       const svgGzip = encoder === 'svg' && rowOptions.svgCompression === 'gzip'
-      const blob = svgGzip
-        ? new Blob([new Uint8Array(svgFileBytes(await asset.blob.text(), 'gzip'))], { type: 'image/svg+xml' })
-        : asset.blob
+      const blob = asset.blob
       const affixMode = readSketchExportAffixMode(document, row.layer, row.settingIndex)
       const naming = layerExportNamingSetting(row.setting, size, true, encoder, affixMode)
       const ext = row.setting.format === 'jpeg' ? 'jpg' : row.setting.format === 'pdf-vector' ? 'pdf' : svgGzip ? 'svgz' : row.setting.format
