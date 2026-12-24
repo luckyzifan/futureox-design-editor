@@ -5,7 +5,7 @@ import { rgba8ImageData } from './rgba8-image-data'
 import { desktopClippedViewportReuse, sameBoardViewport } from './clipped-board-drag'
 import { includesKernelErrorCode, isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
 import { settledPoseDamage, type PoseDamage } from './interaction-pose-damage'
-import { admitAction, admitPreparedTile } from './zoom-refine-schedule'
+import { admitAction, admitPreparedTile, type PreparedTileReversal } from './zoom-refine-schedule'
 import { scaleSpaceBlurDisplay, blurBudgetRetryFailure } from './regional-gaussian-display'
 import {MATERIAL_BAND,sourceBandDefersWholePresent} from './source-display-band'
 import { ResidentPoseReuse, samePoseTransforms, newerPoseDisposition, terminalPoseDisposition } from './resident-pose-reuse'
@@ -168,7 +168,7 @@ let displayFrame: import('./gpu/resident-presenter').ResidentFrame | undefined
 let displayCoverageVersion = {}
 let displayFramePending = false
 let displayBurstActive = false
-let displayOrderSequence = 0
+let displayOrderSequence = 0, displayZoomDirection: 'in' | 'out' | undefined
 const displayOrder = new DisplayCommandOrder()
 const displayTasks = new MessageChannel()
 // A parked raster driver can keep its presenter, visible bitmap and tiles.
@@ -2021,7 +2021,7 @@ self.onmessage = (e) => {
       workerCamera = !request.atomic && workerOffscreenPresentEnabled(import.meta.env ?? {}) &&
         typeof SharedArrayBuffer !== 'undefined' && request.cameraBuffer instanceof SharedArrayBuffer
         ? new CameraSeqlockMailbox(request.cameraBuffer) : undefined
-      displayCanvas=request.canvas;atomicDisplay=request.atomic===true;reportedResidentAttachment='';prepareDisplay()
+      displayCanvas=request.canvas;atomicDisplay=request.atomic===true;reportedResidentAttachment='';displayZoomDirection=undefined;prepareDisplay()
       if(!gpu)reportDisplay({residentAttached:false,residentAttachmentReason:'pending-gpu'})
     }catch(error){reportDisplay({residentAttached:false,residentAttachmentReason:String(error),error:String(error)})}
     return
@@ -2051,7 +2051,7 @@ self.onmessage = (e) => {
     }
     displayOrderSequence=request.sequence
     const previous=displayFrame
-    displayFrame=request.frame
+    displayFrame=request.frame; if (previous && displayFrame && !previous.interaction && !displayFrame.interaction && previous.view.zoom !== displayFrame.view.zoom) displayZoomDirection = displayFrame.view.zoom < previous.view.zoom ? 'out' : 'in'
     if (heldCanvasViewport && (!displayFrame || !displayFrame.interaction)) releaseHeldCanvasViewport(false)
     // The live camera moves before the settled tile plan changes. Yield
     // substantially over-dense or under-dense CPU work at that earlier boundary.
@@ -2629,7 +2629,9 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         | (channel === 'canvas' ? 16 : 0)
         | (allowGap ? 32 : 0)
         | (canFill ? 64 : 0)
-      const liveChoice = (enforceFill: boolean, allowGap = false, canFill = false) => admitPreparedTile(liveFlags(enforceFill, allowGap, canFill))
+      const tileReversal = (tile: RasterTile): PreparedTileReversal | undefined => !request.readback && !request.png && !request.referenceGpu && !exportFormat && !renderOptions.exportRegion && !renderOptions.pixelPreview && !renderOptions.animation && displayFrame && !displayFrame.interaction && displayZoomDirection === 'out'
+        ? { tileDensity: tile.zoom, targetDensity: displayFrame.view.zoom * displayFrame.dpr, zoomingOut: true } : undefined
+      const liveChoice = (enforceFill: boolean, allowGap = false, canFill = false, reversal?: PreparedTileReversal) => admitPreparedTile(liveFlags(enforceFill, allowGap, canFill), reversal)
       const previewCurrent = () => admitAction(liveChoice(!!tileViewport && channel === 'canvas')) !== 'cancel'
       const retainCoverage = channel === 'canvas' && coverageTiles === true && !!tileViewport && renderIntent === 'preview'
       if(renderOptions.captureViewport&&(request.png||request.readback||tileViewport||renderOptions.pixelPreview||exportFormat||renderOptions.exportRegion))
@@ -3756,8 +3758,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             let preparationWaitMs = 0, overlappedPreparations = 0
             const cancelOversampledTile = displayBackpressure && renderIntent === 'canvas' && !!tileOwner &&
               !!displayCanvas && !request.referenceGpu && !cameraDependent && !renderOptions.animation && backend === 'webgpu'
-            const tileFence = (enforceFill: boolean, allowGapFill = false, canFillGap = false) =>
-              admitAction(liveChoice(enforceFill, allowGapFill, canFillGap))
+            const tileFence = (enforceFill: boolean, allowGapFill = false, canFillGap = false, reversal?: PreparedTileReversal) => admitAction(liveChoice(enforceFill, allowGapFill, canFillGap, reversal), reversal)
             const current = () => tileFence(channel === 'canvas') !== 'cancel'
             // A pan bumps the fill generation before the queued edge tiles
             // compile. Abort and a new document still stop the batch. A tile
@@ -3765,9 +3766,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             // dropping it is the blank strip, and the next request only
             // repeats the same world tile.
             const abandonStaleBatch = (tile: RasterTile | undefined) => {
-              if (tileFence(true) !== 'cancel') return false
-              return !(tile && !retainCoverage && !cameraDependent && preparedTileCanFill(tile, displayFrame) &&
-                tileFence(true, true, true) === 'cover-gap')
+              if (tileFence(true, false, false, tile ? tileReversal(tile) : undefined) !== 'cancel') return false
+              return !(tile && !retainCoverage && !cameraDependent && preparedTileCanFill(tile, displayFrame) && tileFence(true, true, true, tile ? tileReversal(tile) : undefined) === 'cover-gap')
             }
             const canStreamGaussian = scaleSpaceBlurDisplay({backend,channel,profile:renderOptions.rasterProfile,colorSpace:color?.documentSpace,
               displayOnly:!request.readback&&!request.png&&!request.referenceGpu&&!exportFormat&&(renderIntent==='preview'||renderIntent==='canvas'),
@@ -4031,7 +4031,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 // Keep both CPU work time and exposed wait time in telemetry.
                 speculativeSavedMs = Math.max(0, prepared.ms - waited)
                 const rawScene = prepared.bytes
-                const preparedChoice = tileFence(true, !retainCoverage && !cameraDependent, preparedTileCanFill(tile, displayFrame))
+                const preparedChoice = tileFence(true, !retainCoverage && !cameraDependent, preparedTileCanFill(tile, displayFrame), tileReversal(tile))
                 if (preparedChoice === 'cancel') {
                   // Hold one unused scene for a short reversal, charged by
                   // materialized bytes including acknowledged dependencies.
@@ -4105,7 +4105,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   settingsJson, tileSide, crop, scene,
                   import.meta.env.DEV && request.debug?.forceFirstTileBudgetFailure === true,
                   prepareForTile(tile), !request.readback, canvasDisplayFilters, canvasMath, reportRasterProgress,
-                  () => tileFence(false) !== 'cancel' && tileCurrent(), hydrateImages, filterBatchLease, canvasImageSource, boundedDisplayLimit, canvasMaterialSource, canvasTentRadius,
+                  () => tileFence(false, false, false, tileReversal(tile)) !== 'cancel' && tileCurrent(), hydrateImages, filterBatchLease, canvasImageSource, boundedDisplayLimit, canvasMaterialSource, canvasTentRadius,
                     draws=>reportWorkProgress(2,draws),displayBackpressure && retainCoverage ? 'coverage' : displayBackpressure,sourceDetailDisplay && tile.zoom>=2,sourceDetailDisplay,
                     packetWait?.controller.signal, { wholeCompileFailure: scene ? undefined : wholeCompileFailure })
                 if (repairPlan && repairDemand && repairDriver && preparedScene && !cameraFallback &&
@@ -4148,7 +4148,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     !canvasImageSource && !canvasMaterialSource && !renderOptions.animation && !renderOptions.grid && !renderOptions.checkerboard && !renderOptions.pixelPreview)
                   gpu?.driver.tagExactTile?.(result.gpuTile,kernel.contentIdentity,pixelContract,tile.gutter??1)
                 undelivered = result
-                if (tileFence(false) === 'cancel') throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
+                if (tileFence(false, false, false, tileReversal(tile)) === 'cancel') throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                 // Only the exact scene actually rendered once certifies these pixels.
                 // Budget-subdivided assemblies have no accepted single-scene witness.
                 if (!disableExactCache && witness && result.previewTiles === 1 && ownsExactTileBytes(result) && cacheOwner.current(cacheTicket)) {
@@ -4180,7 +4180,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 tileDrawCalls += result.drawCalls
                 tileTriangles += result.triangles
               }
-              if (tileFence(false) === 'cancel') throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
+              if (tileFence(false, false, false, tileReversal(tile)) === 'cancel') throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
               // Cached or fresh, the tile posts back: the surface rebuilds its
               // resident map from deliveries, so a cached hit must still arrive
               // (the historical resident-skip here was unreachable dead code —
@@ -4211,7 +4211,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 } catch {
                   bitmap = undefined
                 }
-                if (tileFence(false) === 'cancel') {
+                if (tileFence(false, false, false, tileReversal(tile)) === 'cancel') {
                   bitmap?.close()
                   throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                 }

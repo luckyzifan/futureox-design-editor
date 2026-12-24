@@ -10,6 +10,7 @@ import { NativeNavigationHandoff, reusableNativeNavigationPreview, type NativeNa
 import { NavigationBudgetLatch } from './navigation-budget-latch'
 import { NavigationRefinementScheduler, navigationRefinementBudgetMs } from './navigation-refinement'
 import { navigationPreviewContinues, navigationPreviewScheduleKey } from './navigation-preview-schedule'
+import { reuseNavigationTiles } from './navigation-reuse'
 import { isOptInFlagEnabled } from './render-flag-policy'
 import { NavigationCost } from './navigation-cost'
 import { initializeKernelModule } from './module'
@@ -182,8 +183,8 @@ export function ProgressiveSurfaceImpl(
   const coverageGeneration = useRef(0)
   const coverageFlight = useRef<NavigationCoverageFlight<PaintedTile> | null>(null)
   /** World rect of the one native tile the navigation turn is drawing. */
-  const refinementTile = useRef<{ x: number; y: number; width: number; height: number; density: number; cancelled?: boolean } | undefined>(undefined)
-  const previewAdmission = useRef<{ contract?: object; key?: string; active: boolean }>({ active: false })
+  const refinementTile = useRef<{ x: number; y: number; width: number; height: number; density: number; inward?: boolean; cancelled?: boolean } | undefined>(undefined)
+  const previewAdmission = useRef<{ contract?: object; key?: string; active: boolean }>({ active: false }), reusedNavigation = useRef<{ contract?: object; key?: string; sample?: number; keys: string[] }>({ keys: [] })
   const [navigationIntentOwner] = useState(() => new NavigationIntentOwner())
   const [nativeNavigationHandoff] = useState(() => new NativeNavigationHandoff())
   const [navigationCost] = useState(() => new NavigationCost())
@@ -1509,9 +1510,10 @@ export function ProgressiveSurfaceImpl(
     const previousView = previousFillView.current
     previousFillView.current = view
     if (coverageDirection.current.contract !== contract) coverageDirection.current = { contract, zoomOut: false }
-    const flippedToZoomOut = !!previousView && previousView.zoom !== view.zoom &&
-      view.zoom < previousView.zoom && !coverageDirection.current.zoomOut
-    if (previousView && previousView.zoom !== view.zoom) coverageDirection.current.zoomOut = view.zoom < previousView.zoom
+    // Explicit input direction also catches a reversal before the committed view crosses the previous zoom.
+    const inputZoomingIn = navigationZoom.zoomingIn === true, inputZoomingOut = navigationZoom.zoomingOut === true, zoomedOut = !!previousView && previousView.zoom !== view.zoom && view.zoom < previousView.zoom, zoomedIn = !!previousView && previousView.zoom !== view.zoom && view.zoom > previousView.zoom
+    const nextZoomOut = inputZoomingOut || !inputZoomingIn && (zoomedOut || !zoomedIn && coverageDirection.current.zoomOut), flippedToZoomOut = nextZoomOut && !coverageDirection.current.zoomOut
+    if (inputZoomingOut || inputZoomingIn || zoomedOut || zoomedIn) coverageDirection.current.zoomOut = nextZoomOut
     const zoomOutCoverage = coverageDirection.current.zoomOut
     const releasedPan = coverageDirection.current.panActive && !props.panGestureActive
     coverageDirection.current.panActive = props.panGestureActive
@@ -1777,7 +1779,7 @@ export function ProgressiveSurfaceImpl(
         const refinementDiverged = navigationZoom.active && Number.isFinite(targetDensity) && targetDensity > 0 &&
           (targetDensity > refining.density * MAX_PREVIEW_SCALE_RATIO * (1 + 1e-6) ||
             refining.density > targetDensity * MAX_PREVIEW_SCALE_RATIO * (1 + 1e-6))
-        if (settledMismatchCovered || refinementDiverged || captureMostlyOffscreen(refining, requestedView, width, height)) {
+        if (settledMismatchCovered || refining.inward === true && (flippedToZoomOut || navigationZoom.zoomingOut === true) || refinementDiverged || captureMostlyOffscreen(refining, requestedView, width, height)) {
           // Cancel the older tile's CPU preparation as well as its fill.
           // Later pointer samples must not cancel this same owner again.
           refining.cancelled = true
@@ -2614,7 +2616,7 @@ export function ProgressiveSurfaceImpl(
           latestContext.current.visible !== false && coverageGeneration.current === generation,
         failed,
         run: async () => {
-          await initializeKernelModule()
+          if (!moduleInitialized.current) { await initializeKernelModule(); moduleInitialized.current = true }
           if (!sameContent() || !latestNavigationZoom.current.active || latestNavigationZoom.current.suspended ||
               latestContext.current.visible === false || coverageGeneration.current !== generation ||
               sequentialContext.current.width !== width || sequentialContext.current.height !== height || sequentialContext.current.dpr !== dpr) return
@@ -2702,7 +2704,7 @@ export function ProgressiveSurfaceImpl(
             height: (primary.height - 2 * gutter) / primary.zoom,
           } : undefined
           if (tileBounds && [tileBounds.x, tileBounds.y, tileBounds.width, tileBounds.height].every(Number.isFinite) &&
-              tileBounds.width > 0 && tileBounds.height > 0) refinementTile.current = tileBounds
+              tileBounds.width > 0 && tileBounds.height > 0) refinementTile.current = { ...tileBounds, inward: focalPatch.length > 0 || navigationZoom.zoomingIn === true && !zoomOutCoverage }
           const receiveRefinement = (result: TileResult) => {
             if (sameContent() && coverageGeneration.current === generation &&
                 (!deviceAtStart || previewDevice.current.client === c && previewDevice.current.key === deviceAtStart)) {
@@ -3014,7 +3016,6 @@ export function ProgressiveSurfaceImpl(
             // Keep the real acknowledged payload; resubmit its presentation at
             // the latest input instead of producing the same pixels again.
             navigationIntentOwner.reset(c)
-            previewAdmission.current = { contract, key: cached.key, active: true }
             desired.current = [cached.key]
             protectedKeys.current = new Set(desired.current)
             activePlan.current = { key: frameKey, revision: contract.revision, document: doc, view: { ...captureView },
@@ -3022,7 +3023,7 @@ export function ProgressiveSurfaceImpl(
               epoch: props.presentationEpoch || 0, grid: false, pixelPreview: props.pixelPreview,
               rasterProfile: props.rasterProfile, managed: false, displayCapability, computeBackend: backend,
               ids: new Set([cached.key]), residents: new Map() }
-            touchPreviews([cached])
+            reuseNavigationTiles(reusedNavigation.current, previewAdmission.current, contract, cached.key, navigationZoom.sample?.sequence, [cached], key => tileRef.current.get(key), touchPreviews)
             void navigationRefinement.request()
             return
           }
@@ -3059,8 +3060,7 @@ export function ProgressiveSurfaceImpl(
             // phase repair on the ordinary settled path; this is no exact
             // certificate for another camera or a lower-density texture.
             navigationIntentOwner.reset(c)
-            previewAdmission.current = { contract, key: 'native-covered-navigation', active: true }
-            touchPreviews(nativeResidents)
+            reuseNavigationTiles(reusedNavigation.current, previewAdmission.current, contract, 'native-covered-navigation', navigationZoom.sample?.sequence, nativeResidents, key => tileRef.current.get(key), touchPreviews)
             return
           }
           // A coarse overview supplies continuity, not navigation-tier detail.
