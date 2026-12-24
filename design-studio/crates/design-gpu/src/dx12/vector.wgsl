@@ -47,12 +47,6 @@ fn softwareSampleBytes(p0:vec4<u32>,p1:vec4<u32>,p2:vec4<u32>,p3:vec4<u32>,wx:u3
   softwareLerpByte(softwareLerpByte(p0.w,p1.w,wx),softwareLerpByte(p2.w,p3.w,wx),wy));
 }
 // DX12 function
-fn matPower5(m:u32)->vec4<u32>{
- var value:array<u32,4>=array<u32,4>(m,0u,0u,0u);
- for(var n:u32=0u;n<4u;n=n+1u){var carry:u32=0u;for(var i:u32=0u;i<4u;i=i+1u){let p:vec2<u32>=wideMultiply(value[i],m);let lo:u32=p.x+carry;carry=p.y+select(0u,1u,lo<p.x);value[i]=lo;}}
- return vec4<u32>(value[0],value[1],value[2],value[3]);
-}
-// DX12 function
 fn matNormalize(v:vec4<u32>,top:u32)->vec4<u32>{
  let shift:u32=127u-top;let words:u32=shift/32u;let bits:u32=shift%32u;var result:array<u32,4>=array<u32,4>(0u,0u,0u,0u);
  for(var i:u32=0u;i<4u;i=i+1u){if(i>=words){result[i]=v[i-words]<<bits;if(bits!=0u&&i>words){result[i]=result[i]|(v[i-words-1u]>>(32u-bits));}}}return vec4<u32>(result[0],result[1],result[2],result[3]);

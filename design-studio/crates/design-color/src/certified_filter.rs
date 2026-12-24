@@ -17,11 +17,18 @@ fn two_sum(a: f64, b: f64) -> (f64, f64) {
     let v = s - a;
     (s, (a - (s - v)) + (b - v))
 }
+// TAOCP 4.2.2 / Dekker FastTwoSum: exact when |a| >= |b| (or a == 0).
+fn fast_two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    (s, b - (s - a))
+}
 impl Prefix {
     fn add(mut self, value: f64) -> Self {
         let (s, e) = two_sum(self.hi, value);
         let (t, f) = two_sum(self.lo, e);
-        let (hi, lo) = two_sum(s, t);
+        // Because (self.hi, self.lo) is non-overlapping, Sterbenz's lemma
+        // guarantees either s == 0 or |s| >= |t| here.
+        let (hi, lo) = fast_two_sum(s, t);
         self.hi = hi;
         self.lo = lo;
         self.error = (self.error + f.abs()).next_up();
@@ -60,6 +67,24 @@ impl Interval {
         })
     }
     fn times(self, b: Self) -> Self {
+        if self.lo >= 0. && b.lo >= 0. {
+            return Self {
+                lo: (self.lo * b.lo).next_down(),
+                hi: (self.hi * b.hi).next_up(),
+            };
+        }
+        if b.lo >= 0. {
+            return Self {
+                lo: (self.lo * if self.lo >= 0. { b.lo } else { b.hi }).next_down(),
+                hi: (self.hi * if self.hi >= 0. { b.hi } else { b.lo }).next_up(),
+            };
+        }
+        if self.lo >= 0. {
+            return Self {
+                lo: (b.lo * if b.lo >= 0. { self.lo } else { self.hi }).next_down(),
+                hi: (b.hi * if b.hi >= 0. { self.hi } else { self.lo }).next_up(),
+            };
+        }
         let p = [
             self.lo * b.lo,
             self.lo * b.hi,
@@ -73,10 +98,10 @@ impl Interval {
     }
     fn over(self, b: Self) -> Self {
         debug_assert!(b.lo > 0.);
-        self.times(Self {
-            lo: (1. / b.hi).next_down(),
-            hi: (1. / b.lo).next_up(),
-        })
+        Self {
+            lo: (self.lo / if self.lo >= 0. { b.hi } else { b.lo }).next_down(),
+            hi: (self.hi / if self.hi >= 0. { b.lo } else { b.hi }).next_up(),
+        }
     }
     fn rounded(self) -> Option<f32> {
         let lo = self.lo as f32;
@@ -658,5 +683,77 @@ mod q64_cpu_boundary_tests {
             "two planes leave no room for line and prefix storage"
         );
         assert_eq!(budget.usage().live_bytes, 0);
+    }
+
+    #[test]
+    fn fast_two_sum_prefix_and_signed_interval_enclosures_match_reference() {
+        // Verify FastTwoSum renormalization in Prefix::add against full 3x TwoSum
+        // across catastrophic cancellation, exact zero cancellation, and tiny tails.
+        let sequences: &[&[f64]] = &[
+            &[1.0, 2.0_f64.powi(-53), -1.0 + 2.0_f64.powi(-53), 1e-20],
+            &[2.0, 2.0_f64.powi(-52), -2.0 + 2.0_f64.powi(-52), -2.0_f64.powi(-52)],
+            &[1e12, 1e-4, -1e12, 3.5e-4, -4.5e-4],
+            &[1.0, -1.0, f64::MIN_POSITIVE, -f64::MIN_POSITIVE, 0.25],
+            &[0.3, 0.6, -0.9, 1e-16, -1e-16, 12345.6789, -12345.6789],
+        ];
+        for seq in sequences {
+            let mut fast = Prefix::default();
+            let mut full = Prefix::default();
+            for &v in *seq {
+                fast = fast.add(v);
+                let (s, e) = two_sum(full.hi, v);
+                let (t, f) = two_sum(full.lo, e);
+                let (hi, lo) = two_sum(s, t);
+                full.hi = hi;
+                full.lo = lo;
+                full.error = (full.error + f.abs()).next_up();
+                assert_eq!(fast.hi.to_bits(), full.hi.to_bits(), "seq={seq:?} v={v}");
+                assert_eq!(fast.lo.to_bits(), full.lo.to_bits(), "seq={seq:?} v={v}");
+                assert_eq!(
+                    fast.error.to_bits(),
+                    full.error.to_bits(),
+                    "seq={seq:?} v={v}"
+                );
+            }
+        }
+        // Verify Interval::times and Interval::over strictly enclose all corner
+        // products/quotients and that direct over() is at least as tight as reciprocal multiply.
+        let intervals = [
+            Interval { lo: 0.25, hi: 1.5 },
+            Interval { lo: -2.0, hi: 3.0 },
+            Interval { lo: -4.5, hi: -0.5 },
+            Interval { lo: 0.0, hi: 0.0 },
+            Interval { lo: -1e-12, hi: 1e-12 },
+        ];
+        let divisors = [
+            Interval { lo: 0.3, hi: 0.3 },
+            Interval { lo: 1.0, hi: 7.0 },
+            Interval { lo: 1024.0, hi: 1025.0 },
+        ];
+        for a in intervals {
+            for b in intervals {
+                let prod = a.times(b);
+                for x in [a.lo, a.hi] {
+                    for y in [b.lo, b.hi] {
+                        let exact = x * y;
+                        assert!(prod.lo <= exact && exact <= prod.hi);
+                    }
+                }
+            }
+            for d in divisors {
+                let direct = a.over(d);
+                let via_recip = a.times(Interval {
+                    lo: (1. / d.hi).next_down(),
+                    hi: (1. / d.lo).next_up(),
+                });
+                assert!(direct.hi - direct.lo <= via_recip.hi - via_recip.lo);
+                for x in [a.lo, a.hi] {
+                    for y in [d.lo, d.hi] {
+                        let q = x / y;
+                        assert!(direct.lo <= q && q <= direct.hi);
+                    }
+                }
+            }
+        }
     }
 }

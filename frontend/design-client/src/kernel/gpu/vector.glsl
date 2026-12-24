@@ -33,8 +33,9 @@ float divideRN(float a,float b){
  if(ae==255u||be==255u)return a/b;
  uint numerator=(ab&0x7fffffu)|(ae!=0u?0x800000u:0u),denominator=(bb&0x7fffffu)|(be!=0u?0x800000u:0u);
  if(denominator==0u)return a/b;if(numerator==0u)return uintBitsToFloat(sign);
- uint sa=23u-highestBit(numerator),sb=23u-highestBit(denominator);numerator<<=sa;denominator<<=sb;
- int exponent=int(max(ae,1u))-int(sa)-int(max(be,1u))+int(sb)+127;
+ int exponent=int(ae)-int(be)+127;
+ if(ae==0u){uint sa=23u-highestBit(numerator);numerator<<=sa;exponent+=1-int(sa);}
+ if(be==0u){uint sb=23u-highestBit(denominator);denominator<<=sb;exponent-=1-int(sb);}
  if(numerator<denominator){numerator*=2u;exponent--;}
  uvec2 scaled=wideMultiply(numerator,0x800000u);
  float proposed=clamp(float(numerator)/float(denominator),1.,2.)*8388608.;
@@ -84,7 +85,7 @@ float addRN(float a,float b){
  uint mb=shiftJam(((bb&0x7fffffu)|(be!=0u?0x800000u:0u))<<3u,uint(exponent)-max(be,1u)),sum=ma+mb;
  if(((aa^bb)&0x80000000u)!=0u){sum=ma-mb;if(sum==0u)return 0.;}
  if(sum>=0x8000000u){sum=shiftJam(sum,1u);exponent++;}
- else for(int i=0;i<26&&sum<0x4000000u&&exponent>1;i++){sum<<=1u;exponent--;}
+ else if(sum<0x4000000u){uint shift=min(26u-highestBit(sum),uint(exponent-1));sum<<=shift;exponent-=int(shift);}
  return packRN(sign,sum,exponent);
 }
 float mulRN(float a,float b){
@@ -92,9 +93,10 @@ float mulRN(float a,float b){
  if(ae==255u||be==255u)return a*b;
  uint ma=(aa&0x7fffffu)|(ae!=0u?0x800000u:0u),mb=(bb&0x7fffffu)|(be!=0u?0x800000u:0u);
  if(ma==0u||mb==0u)return uintBitsToFloat(sign);
- int ea=int(max(ae,1u)),eb=int(max(be,1u));uint sa=23u-highestBit(ma),sb=23u-highestBit(mb);
- ma<<=sa;mb<<=sb;ea-=int(sa);eb-=int(sb);
- uvec2 product=wideMultiply(ma,mb);uint top=32u+highestBit(product.y),shift=top-26u;
+ int ea=int(ae),eb=int(be);
+ if(ae==0u){uint sa=23u-highestBit(ma);ma<<=sa;ea=1-int(sa);}
+ if(be==0u){uint sb=23u-highestBit(mb);mb<<=sb;eb=1-int(sb);}
+ uvec2 product=wideMultiply(ma,mb);uint top=46u+(product.y>>15u),shift=top-26u;
  uint sig=(product.x>>shift)|(product.y<<(32u-shift))|uint((product.x&((1u<<shift)-1u))!=0u);
  return packRN(sign,sig,ea+eb-127+int(top)-46);
 }
@@ -104,28 +106,32 @@ float sqrtRN(float a){
  uint raw=floatBitsToUint(a);if(raw==0u||raw==0x80000000u)return a;
  if((raw&0x80000000u)!=0u)return uintBitsToFloat(0x7fc00000u);
  uint ae=(raw>>23u)&255u;if(ae==255u)return a;
- uint m=(raw&0x7fffffu)|(ae!=0u?0x800000u:0u),shift=23u-highestBit(m);m<<=shift;
- int exponent=int(max(ae,1u))-127-int(shift);if((exponent&1)!=0){m<<=1u;exponent--;}
+ uint m=(raw&0x7fffffu)|(ae!=0u?0x800000u:0u);
+ int exponent=int(ae)-127;
+ if(ae==0u){uint shift=23u-highestBit(m);m<<=shift;exponent=-126-int(shift);}
+ if((exponent&1)!=0){m<<=1u;exponent--;}
  uvec2 n=uvec2(m<<23u,m>>9u);
  float estimate=float(n.y)*4294967296.+float(n.x);
  uint candidate=uint(clamp(sqrt(estimate),8388608.,16777215.)),lo=0x800000u;
+ uvec2 sq=wideMultiply(candidate,candidate),remainder=uvec2(0u);
  bool certified=false;
  for(uint correction=0u;correction<=8u;correction++){
-  uvec2 sq=wideMultiply(candidate,candidate);
   if(sq.y>n.y||(sq.y==n.y&&sq.x>n.x)){
    if(correction==8u||candidate<=0x800000u)break;
+   sq=add64(sq,negate64(uvec2(candidate*2u-1u,0u)));
    candidate--;
   }else{
-   uvec2 next=wideMultiply(candidate+1u,candidate+1u);
-   if(next.y>n.y||(next.y==n.y&&next.x>n.x)){lo=candidate;certified=true;break;}
+   uvec2 rest=add64(n,negate64(sq));
+   if(rest.y==0u&&rest.x<=candidate*2u){lo=candidate;remainder=rest;certified=true;break;}
    if(correction==8u||candidate>=0xffffffu)break;
+   sq=add64(sq,uvec2(candidate*2u+1u,0u));
    candidate++;
   }
  }
  if(!certified){lo=0x800000u;uint hi=0x1000000u;
-  for(int i=0;i<24;i++){uint mid=(lo+hi)>>1u;uvec2 sq=wideMultiply(mid,mid);
-   if(sq.y<n.y||(sq.y==n.y&&sq.x<=n.x))lo=mid;else hi=mid;}}
- uvec2 remainder=add64(n,negate64(wideMultiply(lo,lo)));
+  for(int i=0;i<24;i++){uint mid=(lo+hi)>>1u;uvec2 msq=wideMultiply(mid,mid);
+   if(msq.y<n.y||(msq.y==n.y&&msq.x<=n.x))lo=mid;else hi=mid;}
+  remainder=add64(n,negate64(wideMultiply(lo,lo)));}
  if(remainder.y!=0u||remainder.x>lo)lo++;
  exponent=exponent/2+127;if(lo==0x1000000u){lo>>=1u;exponent++;}
  return uintBitsToFloat((uint(exponent)<<23u)|(lo&0x7fffffu));
@@ -509,10 +515,31 @@ uint figmaNormalizedResolveSum(uint sum) {
 vec4 figmaNormalized4(uvec4 sum){
  return vec4(float(figmaNormalizedResolveSum(sum.x)),float(figmaNormalizedResolveSum(sum.y)),float(figmaNormalizedResolveSum(sum.z)),float(figmaNormalizedResolveSum(sum.w)))/255.;
 }
+// Shortest addition chain m^5 = ((m^2)^2)*m with symmetric squaring and
+// active-limb pruning (m < 2^25 => m^5 < 2^125). Uses 7 wideMultiply calls.
 uvec4 matPower5(uint m){
- uvec4 value=uvec4(m,0u,0u,0u);
- for(uint n=0u;n<4u;n=n+1u){uint carry=0u;for(uint i=0u;i<4u;i=i+1u){uvec2 p=wideMultiply(value[i],m);uint lo=p.x+carry;carry=p.y+materialSelect(0u,1u,lo<p.x);value[i]=lo;}}
- return value;
+ uvec2 s=wideMultiply(m,m);
+ uvec2 p00=wideMultiply(s.x,s.x);
+ uvec2 p01=wideMultiply(s.x,s.y);
+ uvec2 p11=wideMultiply(s.y,s.y);
+ uint d01lo=p01.x<<1u;
+ uint d01hi=(p01.y<<1u)|(p01.x>>31u);
+ uint q0=p00.x;
+ uint q1=p00.y+d01lo;
+ uint c1=materialSelect(0u,1u,q1<p00.y);
+ uint t2=p11.x+d01hi;
+ uint c2a=materialSelect(0u,1u,t2<p11.x);
+ uint q2=t2+c1;
+ uint c2b=materialSelect(0u,1u,q2<t2);
+ uint q3=p11.y+c2a+c2b;
+ uvec2 a0=wideMultiply(q0,m);
+ uvec2 a1=wideMultiply(q1,m);
+ uint r1=a1.x+a0.y;
+ uint k1=a1.y+materialSelect(0u,1u,r1<a1.x);
+ uvec2 a2=wideMultiply(q2,m);
+ uint r2=a2.x+k1;
+ uint k2=a2.y+materialSelect(0u,1u,r2<a2.x);
+ return uvec4(a0.x,r1,r2,q3*m+k2);
 }
 uint matTop(uvec4 v){if(v.w!=0u){return 96u+highestBit(v.w);}if(v.z!=0u){return 64u+highestBit(v.z);}if(v.y!=0u){return 32u+highestBit(v.y);}return highestBit(v.x);}
 uvec4 matNormalize(uvec4 v,uint top){
@@ -525,10 +552,40 @@ int matPowerCompare(uint m,int e,uint alpha){
  uvec4 p=matNormalize(value,top);uvec4 a=matNormalize(uvec4(am,0u,0u,0u),atop);
  for(int i=3;i>=0;i=i-1){if(p[uint(i)]<a[uint(i)]){return -1;}if(p[uint(i)]>a[uint(i)]){return 1;}}return 0;
 }
+int matPowerCompareBits(uint bits,uint alpha){
+ uint e=(bits>>23u)&255u;
+ uint m=(bits&0x7fffffu)|materialSelect(0u,0x800000u,e!=0u);
+ return matPowerCompare(m,int(max(e,1u))-150,alpha);
+}
 float materialRoot5(float alpha){
  uint a=floatBitsToUint(alpha);if((a&0x80000000u)!=0u||a==0u){return 0.;}if(a>=0x3f800000u){return 1.;}
- uint lo=0u;uint hi=0x3f800000u;
- for(uint i=0u;i<31u;i=i+1u){if(hi-lo<=1u){break;}uint mid=lo+(hi-lo)/2u;uint e=(mid>>23u)&255u;uint m=(mid&0x7fffffu)|materialSelect(0u,0x800000u,e!=0u);if(matPowerCompare(m,int(max(e,1u))-150,a)<=0){lo=mid;}else{hi=mid;}}
+ uint lo=0u;bool certified=false;
+ // Hardware pow proposes the fifth root; exact 128-bit power comparisons
+ // certify lo^5 <= alpha < (lo+1)^5 in a small window, falling back to the
+ // 31-step binary search if a driver's pow is coarse or flushes subnormals.
+ float rawSeed=pow(alpha,0.2);
+ if(rawSeed>0.&&rawSeed<=1.){
+  uint cand=min(floatBitsToUint(rawSeed),0x3f7fffffu);
+  if(cand>0u){
+   if(matPowerCompareBits(cand,a)<=0){
+    for(uint step=0u;step<=8u;step=step+1u){
+     if(cand==0x3f7fffffu||matPowerCompareBits(cand+1u,a)>0){lo=cand;certified=true;break;}
+     if(step==8u){break;}
+     cand=cand+1u;
+    }
+   }else{
+    for(uint step=0u;step<=8u;step=step+1u){
+     if(cand==0u){break;}
+     cand=cand-1u;
+     if(matPowerCompareBits(cand,a)<=0){lo=cand;certified=true;break;}
+    }
+   }
+  }
+ }
+ if(!certified){
+  lo=0u;uint hi=0x3f800000u;
+  for(uint i=0u;i<31u;i=i+1u){if(hi-lo<=1u){break;}uint mid=lo+(hi-lo)/2u;if(matPowerCompareBits(mid,a)<=0){lo=mid;}else{hi=mid;}}
+ }
  int e=int((lo>>23u)&255u);uint m=(lo&0x7fffffu)|0x800000u;int cmp=matPowerCompare(2u*m+1u,e-151,a);
  return uintBitsToFloat(lo+materialSelect(0u,1u,cmp<0||(cmp==0&&(lo&1u)!=0u)));
 }
@@ -542,6 +599,26 @@ uvec2 positiveRightJam64(uvec2 v,uint n){
  if(n==32u){return uvec2(v.y|materialSelect(0u,1u,v.x!=0u),0u);}
  uint k=n-32u;return uvec2((v.y>>k)|materialSelect(0u,1u,v.x!=0u||(v.y<<(32u-k))!=0u),0u);
 }
+// Shared finite 64-bit aligned product + addend core for single-rounding FMA.
+float fmaFiniteCore(uint ae,uint be,uint ce,uint ma,uint mb,uint mc,uint ps,uint cs){
+ uvec2 product=wideMultiply(ma,mb);
+ uint top=highestBit(product.x);if(product.y!=0u){top=32u+highestBit(product.y);}
+ uint ctop=23u;if(ce==0u){ctop=highestBit(mc);}
+ int pe=int(max(ae,1u))+int(max(be,1u))-300+int(top);
+ int ve=int(max(ce,1u))-150+int(ctop);int exponent=max(pe,ve);
+ uvec2 left=positiveRightJam64(positiveLeft64(product,62u-top),uint(exponent-pe));
+ uvec2 right=positiveRightJam64(positiveLeft64(uvec2(mc,0u),62u-ctop),uint(exponent-ve));
+ uint sign=ps;uvec2 sum=add64(left,right);
+ if(ps!=cs){
+  if(left.y<right.y||(left.y==right.y&&left.x<right.x)){sum=add64(right,negate64(left));sign=cs;}
+  else{sum=add64(left,negate64(right));}
+ }
+ if(sum.x==0u&&sum.y==0u){return 0.;}
+ uint last=highestBit(sum.x);if(sum.y!=0u){last=32u+highestBit(sum.y);}
+ uvec2 significand=uvec2(0u);
+ if(last>=26u){significand=positiveRightJam64(sum,last-26u);}else{significand=positiveLeft64(sum,26u-last);}
+ return packRN(sign,significand.x,exponent+int(last)-62+127);
+}
 // Single rounding of a*b+c for finite operands with b,c and the result >=0.
 // Normalizing both terms to bit 62 leaves room for their sum. Near cancellation
 // their alignment is exact (48-bit product); separated terms retain sticky.
@@ -553,20 +630,7 @@ float nonnegativeResultFmaRN(float a,float b,float c){
  uint mb=(bb&0x7fffffu)|materialSelect(0u,0x800000u,be!=0u);
  uint mc=(cc&0x7fffffu)|materialSelect(0u,0x800000u,ce!=0u);
  if(ma==0u||mb==0u){return c;}if(mc==0u){return mulRN(a,b);}
- uvec2 product=wideMultiply(ma,mb);
- uint top=highestBit(product.x);if(product.y!=0u){top=32u+highestBit(product.y);}
- uint ctop=highestBit(mc);
- int pe=int(max(ae,1u))+int(max(be,1u))-300+int(top);
- int ve=int(max(ce,1u))-150+int(ctop);int exponent=max(pe,ve);
- uvec2 left=positiveRightJam64(positiveLeft64(product,62u-top),uint(exponent-pe));
- uvec2 right=positiveRightJam64(positiveLeft64(uvec2(mc,0u),62u-ctop),uint(exponent-ve));
- uvec2 sum=add64(left,right);
- if((aa&0x80000000u)!=0u){sum=add64(right,negate64(left));}
- if(sum.x==0u&&sum.y==0u){return 0.;}
- uint last=highestBit(sum.x);if(sum.y!=0u){last=32u+highestBit(sum.y);}
- uvec2 significand=uvec2(0u);
- if(last>=26u){significand=positiveRightJam64(sum,last-26u);}else{significand=positiveLeft64(sum,26u-last);}
- return packRN(0u,significand.x,exponent+int(last)-62+127);
+ return fmaFiniteCore(ae,be,ce,ma,mb,mc,aa&0x80000000u,0u);
 }
 // Full signed binary32 fused multiply-add, with exactly one RNE. The two
 // integer limbs align the exact 48-bit product and 24-bit addend at bit62.
@@ -592,23 +656,7 @@ float fmaRN(float a,float b,float c){
  uint ma=(av&0x7fffffu)|materialSelect(0u,0x800000u,ae!=0u);
  uint mb=(bv&0x7fffffu)|materialSelect(0u,0x800000u,be!=0u);
  uint mc=(cv&0x7fffffu)|materialSelect(0u,0x800000u,ce!=0u);
- uvec2 product=wideMultiply(ma,mb);
- uint top=highestBit(product.x);if(product.y!=0u){top=32u+highestBit(product.y);}
- uint ctop=highestBit(mc);
- int pe=int(max(ae,1u))+int(max(be,1u))-300+int(top);
- int ve=int(max(ce,1u))-150+int(ctop);int exponent=max(pe,ve);
- uvec2 left=positiveRightJam64(positiveLeft64(product,62u-top),uint(exponent-pe));
- uvec2 right=positiveRightJam64(positiveLeft64(uvec2(mc,0u),62u-ctop),uint(exponent-ve));
- uint sign=ps;uvec2 sum=add64(left,right);
- if(ps!=cs){
-  if(left.y<right.y||(left.y==right.y&&left.x<right.x)){sum=add64(right,negate64(left));sign=cs;}
-  else{sum=add64(left,negate64(right));}
- }
- if(sum.x==0u&&sum.y==0u){return 0.;}
- uint last=highestBit(sum.x);if(sum.y!=0u){last=32u+highestBit(sum.y);}
- uvec2 significand=uvec2(0u);
- if(last>=26u){significand=positiveRightJam64(sum,last-26u);}else{significand=positiveLeft64(sum,26u-last);}
- return packRN(sign,significand.x,exponent+int(last)-62+127);
+ return fmaFiniteCore(ae,be,ce,ma,mb,mc,ps,cs);
 }
 float positiveFmaRN(float a,float b,float c){return nonnegativeResultFmaRN(a,b,c);}
 // Constant-color blend is a distinct measured hardware contract from the
@@ -1509,12 +1557,43 @@ bool u128_gt(uvec4 a,uvec4 b){
  if(a.w!=b.w)return a.w>b.w;if(a.z!=b.z)return a.z>b.z;
  if(a.y!=b.y)return a.y>b.y;return a.x>b.x;
 }
+uvec4 u128_add(uvec4 a,uvec4 b){
+ uint x=a.x+b.x,c0=uint(x<a.x);
+ uint y1=a.y+b.y,y=y1+c0,c1=uint(y1<a.y)|uint(y<y1);
+ uint z1=a.z+b.z,z=z1+c1,c2=uint(z1<a.z)|uint(z<z1);
+ return uvec4(x,y,z,a.w+b.w+c2);
+}
+uvec4 mul64_u32(uvec2 a,uint b){
+ uvec2 lo=wideMultiply(a.x,b),hi=wideMultiply(a.y,b);
+ uint mid=lo.y+hi.x;
+ return uvec4(lo.x,mid,hi.y+uint(mid<lo.y),0u);
+}
 uint u128_q24(uvec4 n,uvec2 den){
  if(all(equal(den,uvec2(0u))))return 0u;
- uvec4 wide=uvec4(den,0u,0u),rem=n;uint q=0u;
- for(int bit=23;bit>=0;bit--){
-  uvec4 trial=u128_shl(wide,uint(bit));
-  if(!u128_gt(trial,rem)){rem=u128_sub(rem,trial);q|=1u<<uint(bit);}
+ uvec4 wide=uvec4(den,0u,0u);
+ float inv32=uintBitsToFloat(0x2f800000u);
+ float nf=float(n.w)*18446744073709551616.+float(n.z)*4294967296.+float(n.y)+float(n.x)*inv32;
+ float df=float(den.y)+float(den.x)*inv32;
+ uint cand=uint(clamp(floor(nf/df),0.,16777215.));
+ uvec4 prod=mul64_u32(den,cand),rem=uvec4(0u);
+ uint q=0u;bool certified=false;
+ for(uint correction=0u;correction<=8u;correction++){
+  if(u128_gt(prod,n)){
+   if(correction==8u||cand==0u)break;
+   cand--;prod=u128_sub(prod,wide);
+  }else{
+   uvec4 rest=u128_sub(n,prod);
+   if(u128_gt(wide,rest)){rem=rest;q=cand;certified=true;break;}
+   if(correction==8u||cand==0xffffffu)break;
+   cand++;prod=u128_add(prod,wide);
+  }
+ }
+ if(!certified){
+  rem=n;q=0u;
+  for(int bit=23;bit>=0;bit--){
+   uvec4 trial=u128_shl(wide,uint(bit));
+   if(!u128_gt(trial,rem)){rem=u128_sub(rem,trial);q|=1u<<uint(bit);}
+  }
  }
  uvec4 twice=u128_shl(rem,1u);
  if(u128_gt(twice,wide)||(all(equal(twice,wide))&&(q&1u)!=0u))q++;

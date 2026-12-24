@@ -7,9 +7,9 @@ fn divideRN(a:f32,b:f32)->f32 {
  var numerator=(ab&0x7fffffu)|select(0u,0x800000u,ae!=0u);
  var denominator=(bb&0x7fffffu)|select(0u,0x800000u,be!=0u);
  if(denominator==0u){return a/b;}if(numerator==0u){return bitcast<f32>(sign);}
- let sa=23u-highestBit(numerator);let sb=23u-highestBit(denominator);
- numerator=numerator<<sa;denominator=denominator<<sb;
- var exponent=i32(max(ae,1u))-i32(sa)-i32(max(be,1u))+i32(sb)+127;
+ var exponent=i32(ae)-i32(be)+127;
+ if(ae==0u){let sa=23u-highestBit(numerator);numerator=numerator<<sa;exponent=exponent+1-i32(sa);}
+ if(be==0u){let sb=23u-highestBit(denominator);denominator=denominator<<sb;exponent=exponent-1+i32(sb);}
  if(numerator<denominator){numerator=numerator*2u;exponent=exponent-1;}
  // Hardware f32 division proposes the 24-bit quotient only. The exact
  // 48-bit identity target = quotient*denominator + remainder certifies the
@@ -94,9 +94,9 @@ fn mulRN(a:f32,b:f32)->f32{
  var ma=(aa&0x7fffffu)|select(0u,0x800000u,ae!=0u);
  var mb=(bb&0x7fffffu)|select(0u,0x800000u,be!=0u);
  if(ma==0u||mb==0u){return bitcast<f32>(sign);}
- var ea=i32(max(ae,1u));var eb=i32(max(be,1u));
- let sa=23u-highestBit(ma);let sb=23u-highestBit(mb);
- ma=ma<<sa;mb=mb<<sb;ea=ea-i32(sa);eb=eb-i32(sb);
+ var ea=i32(ae);var eb=i32(be);
+ if(ae==0u){let sa=23u-highestBit(ma);ma=ma<<sa;ea=1-i32(sa);}
+ if(be==0u){let sb=23u-highestBit(mb);mb=mb<<sb;eb=1-i32(sb);}
  // Both nonzero mantissas now have bit 23 set. The product starts at 46 or 47.
  let product=wideMultiply(ma,mb);let top=46u+(product.y>>15u);let shift=top-26u;
  let sig=(product.x>>shift)|(product.y<<(32u-shift))|select(0u,1u,(product.x&((1u<<shift)-1u))!=0u);
@@ -109,34 +109,37 @@ fn sqrtRN(a:f32)->f32{
  if((raw&0x80000000u)!=0u){return bitcast<f32>((raw&0x7fffffu)|0x7fc00000u);}
  let ae=(raw>>23u)&255u;if(ae==255u){return a;}
  var m=(raw&0x7fffffu)|select(0u,0x800000u,ae!=0u);
- let shift=23u-highestBit(m);m=m<<shift;
- var exponent=i32(max(ae,1u))-127-i32(shift);
+ var exponent=i32(ae)-127;
+ if(ae==0u){let shift=23u-highestBit(m);m=m<<shift;exponent=-126-i32(shift);}
  if((exponent&1)!=0){m=m<<1u;exponent=exponent-1;}
  let n=vec2<u32>(m<<23u,m>>9u);
- // Hardware f32 sqrt proposes floor(sqrt(n)); exact 48-bit square products
- // certify candidate^2 <= n < (candidate+1)^2 with bounded corrections. If the
- // estimate is not certified, run the original 24-step exact binary search.
+ // Hardware f32 sqrt proposes floor(sqrt(n)); one exact 48-bit square plus
+ // (c+1)^2 - c^2 = 2c + 1 certifies candidate^2 <= n < (candidate+1)^2 and
+ // preserves the exact remainder without re-squaring. Uncertified estimates
+ // fall back to the original 24-step exact binary search.
  let estimate=f32(n.y)*4294967296.0+f32(n.x);
  var candidate=u32(clamp(sqrt(estimate),8388608.0,16777215.0));
- var lo=0x800000u;var certified=false;
+ var sq=wideMultiply(candidate,candidate);
+ var lo=0x800000u;var remainder=vec2<u32>(0u);var certified=false;
  for(var correction=0u;correction<=8u;correction=correction+1u){
-  let sq=wideMultiply(candidate,candidate);
   if(sq.y>n.y||(sq.y==n.y&&sq.x>n.x)){
    if(correction==8u||candidate<=0x800000u){break;}
+   sq=add64(sq,negate64(vec2<u32>(candidate*2u-1u,0u)));
    candidate=candidate-1u;
   }else{
-   let next=wideMultiply(candidate+1u,candidate+1u);
-   if(next.y>n.y||(next.y==n.y&&next.x>n.x)){lo=candidate;certified=true;break;}
+   let rest=add64(n,negate64(sq));
+   if(rest.y==0u&&rest.x<=candidate*2u){lo=candidate;remainder=rest;certified=true;break;}
    if(correction==8u||candidate>=0xffffffu){break;}
+   sq=add64(sq,vec2<u32>(candidate*2u+1u,0u));
    candidate=candidate+1u;
   }
  }
  if(!certified){
   lo=0x800000u;var hi=0x1000000u;
-  for(var i=0;i<24;i=i+1){let mid=(lo+hi)>>1u;let sq=wideMultiply(mid,mid);
-   if(sq.y<n.y||(sq.y==n.y&&sq.x<=n.x)){lo=mid;}else{hi=mid;}}
+  for(var i=0;i<24;i=i+1){let mid=(lo+hi)>>1u;let msq=wideMultiply(mid,mid);
+   if(msq.y<n.y||(msq.y==n.y&&msq.x<=n.x)){lo=mid;}else{hi=mid;}}
+  remainder=add64(n,negate64(wideMultiply(lo,lo)));
  }
- let sq=wideMultiply(lo,lo);let remainder=add64(n,negate64(sq));
  if(remainder.y!=0u||remainder.x>lo){lo=lo+1u;}
  exponent=exponent/2+127;if(lo==0x1000000u){lo=lo>>1u;exponent=exponent+1;}
  return bitcast<f32>((u32(exponent)<<23u)|(lo&0x7fffffu));
@@ -331,12 +334,46 @@ fn u128_gt(a:vec4<u32>,b:vec4<u32>)->bool{
  if(a.w!=b.w){return a.w>b.w;}if(a.z!=b.z){return a.z>b.z;}
  if(a.y!=b.y){return a.y>b.y;}return a.x>b.x;
 }
+fn u128_add(a:vec4<u32>,b:vec4<u32>)->vec4<u32>{
+ let x=a.x+b.x;let c0=select(0u,1u,x<a.x);
+ let y1=a.y+b.y;let y=y1+c0;let c1=select(0u,1u,y1<a.y)|select(0u,1u,y<y1);
+ let z1=a.z+b.z;let z=z1+c1;let c2=select(0u,1u,z1<a.z)|select(0u,1u,z<z1);
+ return vec4<u32>(x,y,z,a.w+b.w+c2);
+}
+fn mul64_u32(a:vec2<u32>,b:u32)->vec4<u32>{
+ let lo=wideMultiply(a.x,b);let hi=wideMultiply(a.y,b);
+ let mid=lo.y+hi.x;let carry=select(0u,1u,mid<lo.y);
+ return vec4<u32>(lo.x,mid,hi.y+carry,0u);
+}
 fn u128_q24(n:vec4<u32>,den:vec2<u32>)->u32{
  if(all(den==vec2<u32>(0))){return 0u;}
- let wide=vec4<u32>(den,0,0);var rem=n;var q=0u;
- for(var bit=23;bit>=0;bit=bit-1){
-  let trial=u128_shl(wide,u32(bit));
-  if(!u128_gt(trial,rem)){rem=u128_sub(rem,trial);q=q|(1u<<u32(bit));}
+ let wide=vec4<u32>(den,0,0);
+ // TAOCP 4.3.1 Algorithm D style proposal: scale both operands by 2^-32 so
+ // f32 never overflows 2^128, propose the 24-bit quotient, and certify the
+ // exact 128-bit identity n = q*den + rem with bounded corrections.
+ let inv32=bitcast<f32>(0x2f800000u);
+ let nf=f32(n.w)*18446744073709551616.0+f32(n.z)*4294967296.0+f32(n.y)+f32(n.x)*inv32;
+ let df=f32(den.y)+f32(den.x)*inv32;
+ var cand=u32(clamp(floor(nf/df),0.0,16777215.0));
+ var prod=mul64_u32(den,cand);
+ var rem=vec4<u32>(0);var q=0u;var certified=false;
+ for(var correction=0u;correction<=8u;correction=correction+1u){
+  if(u128_gt(prod,n)){
+   if(correction==8u||cand==0u){break;}
+   cand=cand-1u;prod=u128_sub(prod,wide);
+  }else{
+   let rest=u128_sub(n,prod);
+   if(u128_gt(wide,rest)){rem=rest;q=cand;certified=true;break;}
+   if(correction==8u||cand==0xffffffu){break;}
+   cand=cand+1u;prod=u128_add(prod,wide);
+  }
+ }
+ if(!certified){
+  rem=n;q=0u;
+  for(var bit=23;bit>=0;bit=bit-1){
+   let trial=u128_shl(wide,u32(bit));
+   if(!u128_gt(trial,rem)){rem=u128_sub(rem,trial);q=q|(1u<<u32(bit));}
+  }
  }
  let twice=u128_shl(rem,1u);
  if(u128_gt(twice,wide)||(all(twice==wide)&&(q&1u)!=0u)){q=q+1u;}
@@ -774,10 +811,31 @@ fn figmaNormalizedResolveSum(sum:u32)->u32 {
 fn figmaNormalized4(sum:vec4<u32>)->vec4<f32>{
  return vec4<f32>(f32(figmaNormalizedResolveSum(sum.x)),f32(figmaNormalizedResolveSum(sum.y)),f32(figmaNormalizedResolveSum(sum.z)),f32(figmaNormalizedResolveSum(sum.w)))/255.;
 }
+// Shortest addition chain m^5 = ((m^2)^2)*m with symmetric squaring and
+// active-limb pruning (m < 2^25 => m^5 < 2^125). Uses 7 wideMultiply calls.
 fn matPower5(m:u32)->vec4<u32>{
- var value:vec4<u32>=vec4<u32>(m,0u,0u,0u);
- for(var n:u32=0u;n<4u;n=n+1u){var carry:u32=0u;for(var i:u32=0u;i<4u;i=i+1u){let p:vec2<u32>=wideMultiply(value[i],m);let lo:u32=p.x+carry;carry=p.y+select(0u,1u,lo<p.x);value[i]=lo;}}
- return value;
+ let s:vec2<u32>=wideMultiply(m,m);
+ let p00:vec2<u32>=wideMultiply(s.x,s.x);
+ let p01:vec2<u32>=wideMultiply(s.x,s.y);
+ let p11:vec2<u32>=wideMultiply(s.y,s.y);
+ let d01lo:u32=p01.x<<1u;
+ let d01hi:u32=(p01.y<<1u)|(p01.x>>31u);
+ let q0:u32=p00.x;
+ let q1:u32=p00.y+d01lo;
+ let c1:u32=select(0u,1u,q1<p00.y);
+ let t2:u32=p11.x+d01hi;
+ let c2a:u32=select(0u,1u,t2<p11.x);
+ let q2:u32=t2+c1;
+ let c2b:u32=select(0u,1u,q2<t2);
+ let q3:u32=p11.y+c2a+c2b;
+ let a0:vec2<u32>=wideMultiply(q0,m);
+ let a1:vec2<u32>=wideMultiply(q1,m);
+ let r1:u32=a1.x+a0.y;
+ let k1:u32=a1.y+select(0u,1u,r1<a1.x);
+ let a2:vec2<u32>=wideMultiply(q2,m);
+ let r2:u32=a2.x+k1;
+ let k2:u32=a2.y+select(0u,1u,r2<a2.x);
+ return vec4<u32>(a0.x,r1,r2,q3*m+k2);
 }
 fn matTop(v:vec4<u32>)->u32{if(v.w!=0u){return 96u+highestBit(v.w);}if(v.z!=0u){return 64u+highestBit(v.z);}if(v.y!=0u){return 32u+highestBit(v.y);}return highestBit(v.x);}
 fn matNormalize(v:vec4<u32>,top:u32)->vec4<u32>{
@@ -790,10 +848,40 @@ fn matPowerCompare(m:u32,e:i32,alpha:u32)->i32{
  let p:vec4<u32>=matNormalize(value,top);let a:vec4<u32>=matNormalize(vec4<u32>(am,0u,0u,0u),atop);
  for(var i:i32=3;i>=0;i=i-1){if(p[u32(i)]<a[u32(i)]){return -1;}if(p[u32(i)]>a[u32(i)]){return 1;}}return 0;
 }
+fn matPowerCompareBits(bits:u32,alpha:u32)->i32{
+ let e:u32=(bits>>23u)&255u;
+ let m:u32=(bits&0x7fffffu)|select(0u,0x800000u,e!=0u);
+ return matPowerCompare(m,i32(max(e,1u))-150,alpha);
+}
 fn materialRoot5(alpha:f32)->f32{
  let a:u32=bitcast<u32>(alpha);if((a&0x80000000u)!=0u||a==0u){return 0.;}if(a>=0x3f800000u){return 1.;}
- var lo:u32=0u;var hi:u32=0x3f800000u;
- for(var i:u32=0u;i<31u;i=i+1u){if(hi-lo<=1u){break;}let mid:u32=lo+(hi-lo)/2u;let e:u32=(mid>>23u)&255u;let m:u32=(mid&0x7fffffu)|select(0u,0x800000u,e!=0u);if(matPowerCompare(m,i32(max(e,1u))-150,a)<=0){lo=mid;}else{hi=mid;}}
+ var lo:u32=0u;var certified:bool=false;
+ // Hardware pow proposes the fifth root; exact 128-bit power comparisons
+ // certify lo^5 <= alpha < (lo+1)^5 in a small window, falling back to the
+ // 31-step binary search if a driver's pow is coarse or flushes subnormals.
+ let rawSeed:f32=pow(alpha,0.2);
+ if(rawSeed>0.&&rawSeed<=1.){
+  var cand:u32=min(bitcast<u32>(rawSeed),0x3f7fffffu);
+  if(cand>0u){
+   if(matPowerCompareBits(cand,a)<=0){
+    for(var step:u32=0u;step<=8u;step=step+1u){
+     if(cand==0x3f7fffffu||matPowerCompareBits(cand+1u,a)>0){lo=cand;certified=true;break;}
+     if(step==8u){break;}
+     cand=cand+1u;
+    }
+   }else{
+    for(var step:u32=0u;step<=8u;step=step+1u){
+     if(cand==0u){break;}
+     cand=cand-1u;
+     if(matPowerCompareBits(cand,a)<=0){lo=cand;certified=true;break;}
+    }
+   }
+  }
+ }
+ if(!certified){
+  lo=0u;var hi:u32=0x3f800000u;
+  for(var i:u32=0u;i<31u;i=i+1u){if(hi-lo<=1u){break;}let mid:u32=lo+(hi-lo)/2u;if(matPowerCompareBits(mid,a)<=0){lo=mid;}else{hi=mid;}}
+ }
  let e:i32=i32((lo>>23u)&255u);let m:u32=(lo&0x7fffffu)|0x800000u;let cmp:i32=matPowerCompare(2u*m+1u,e-151,a);
  return bitcast<f32>(lo+select(0u,1u,cmp<0||(cmp==0&&(lo&1u)!=0u)));
 }
@@ -807,6 +895,26 @@ fn positiveRightJam64(v:vec2<u32>,n:u32)->vec2<u32>{
  if(n==32u){return vec2<u32>(v.y|select(0u,1u,v.x!=0u),0u);}
  let k:u32=n-32u;return vec2<u32>((v.y>>k)|select(0u,1u,v.x!=0u||(v.y<<(32u-k))!=0u),0u);
 }
+// Shared finite 64-bit aligned product + addend core for single-rounding FMA.
+fn fmaFiniteCore(ae:u32,be:u32,ce:u32,ma:u32,mb:u32,mc:u32,ps:u32,cs:u32)->f32{
+ let product:vec2<u32>=wideMultiply(ma,mb);
+ var top:u32=highestBit(product.x);if(product.y!=0u){top=32u+highestBit(product.y);}
+ var ctop:u32=23u;if(ce==0u){ctop=highestBit(mc);}
+ let pe:i32=i32(max(ae,1u))+i32(max(be,1u))-300+i32(top);
+ let ve:i32=i32(max(ce,1u))-150+i32(ctop);let exponent:i32=max(pe,ve);
+ let left:vec2<u32>=positiveRightJam64(positiveLeft64(product,62u-top),u32(exponent-pe));
+ let right:vec2<u32>=positiveRightJam64(positiveLeft64(vec2<u32>(mc,0u),62u-ctop),u32(exponent-ve));
+ var sign:u32=ps;var sum:vec2<u32>=add64(left,right);
+ if(ps!=cs){
+  if(left.y<right.y||(left.y==right.y&&left.x<right.x)){sum=add64(right,negate64(left));sign=cs;}
+  else{sum=add64(left,negate64(right));}
+ }
+ if(sum.x==0u&&sum.y==0u){return 0.;}
+ var last:u32=highestBit(sum.x);if(sum.y!=0u){last=32u+highestBit(sum.y);}
+ var significand:vec2<u32>=vec2<u32>(0u);
+ if(last>=26u){significand=positiveRightJam64(sum,last-26u);}else{significand=positiveLeft64(sum,26u-last);}
+ return packRN(sign,significand.x,exponent+i32(last)-62+127);
+}
 // Single rounding of a*b+c for finite operands with b,c and the result >=0.
 // Normalizing both terms to bit 62 leaves room for their sum. Near cancellation
 // their alignment is exact (48-bit product); separated terms retain sticky.
@@ -818,20 +926,7 @@ fn nonnegativeResultFmaRN(a:f32,b:f32,c:f32)->f32{
  let mb:u32=(bb&0x7fffffu)|select(0u,0x800000u,be!=0u);
  let mc:u32=(cc&0x7fffffu)|select(0u,0x800000u,ce!=0u);
  if(ma==0u||mb==0u){return c;}if(mc==0u){return mulRN(a,b);}
- let product:vec2<u32>=wideMultiply(ma,mb);
- var top:u32=highestBit(product.x);if(product.y!=0u){top=32u+highestBit(product.y);}
- let ctop:u32=highestBit(mc);
- let pe:i32=i32(max(ae,1u))+i32(max(be,1u))-300+i32(top);
- let ve:i32=i32(max(ce,1u))-150+i32(ctop);let exponent:i32=max(pe,ve);
- let left:vec2<u32>=positiveRightJam64(positiveLeft64(product,62u-top),u32(exponent-pe));
- let right:vec2<u32>=positiveRightJam64(positiveLeft64(vec2<u32>(mc,0u),62u-ctop),u32(exponent-ve));
- var sum:vec2<u32>=add64(left,right);
- if((aa&0x80000000u)!=0u){sum=add64(right,negate64(left));}
- if(sum.x==0u&&sum.y==0u){return 0.;}
- var last:u32=highestBit(sum.x);if(sum.y!=0u){last=32u+highestBit(sum.y);}
- var significand:vec2<u32>=vec2<u32>(0u);
- if(last>=26u){significand=positiveRightJam64(sum,last-26u);}else{significand=positiveLeft64(sum,26u-last);}
- return packRN(0u,significand.x,exponent+i32(last)-62+127);
+ return fmaFiniteCore(ae,be,ce,ma,mb,mc,aa&0x80000000u,0u);
 }
 // Full signed binary32 fused multiply-add, with exactly one RNE. The two
 // integer limbs align the exact 48-bit product and 24-bit addend at bit62.
@@ -857,23 +952,7 @@ fn fmaRN(a:f32,b:f32,c:f32)->f32{
  let ma:u32=(av&0x7fffffu)|select(0u,0x800000u,ae!=0u);
  let mb:u32=(bv&0x7fffffu)|select(0u,0x800000u,be!=0u);
  let mc:u32=(cv&0x7fffffu)|select(0u,0x800000u,ce!=0u);
- let product:vec2<u32>=wideMultiply(ma,mb);
- var top:u32=highestBit(product.x);if(product.y!=0u){top=32u+highestBit(product.y);}
- let ctop:u32=highestBit(mc);
- let pe:i32=i32(max(ae,1u))+i32(max(be,1u))-300+i32(top);
- let ve:i32=i32(max(ce,1u))-150+i32(ctop);let exponent:i32=max(pe,ve);
- let left:vec2<u32>=positiveRightJam64(positiveLeft64(product,62u-top),u32(exponent-pe));
- let right:vec2<u32>=positiveRightJam64(positiveLeft64(vec2<u32>(mc,0u),62u-ctop),u32(exponent-ve));
- var sign:u32=ps;var sum:vec2<u32>=add64(left,right);
- if(ps!=cs){
-  if(left.y<right.y||(left.y==right.y&&left.x<right.x)){sum=add64(right,negate64(left));sign=cs;}
-  else{sum=add64(left,negate64(right));}
- }
- if(sum.x==0u&&sum.y==0u){return 0.;}
- var last:u32=highestBit(sum.x);if(sum.y!=0u){last=32u+highestBit(sum.y);}
- var significand:vec2<u32>=vec2<u32>(0u);
- if(last>=26u){significand=positiveRightJam64(sum,last-26u);}else{significand=positiveLeft64(sum,26u-last);}
- return packRN(sign,significand.x,exponent+i32(last)-62+127);
+ return fmaFiniteCore(ae,be,ce,ma,mb,mc,ps,cs);
 }
 fn positiveFmaRN(a:f32,b:f32,c:f32)->f32{return nonnegativeResultFmaRN(a,b,c);}
 // Constant-color blend is a distinct measured hardware contract from the

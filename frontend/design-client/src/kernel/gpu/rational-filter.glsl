@@ -49,9 +49,12 @@ float rfChannel(vec2 point,vec2 axis,uint channel) {
  // large integer reduction. Compare bits, preserving the original +0 canonical
  // rule. Nonfinite inputs always take the original ordered NaN/Inf handling.
  uint firstBits=floatBitsToUint(rfSource(point-axis*float(reach))[channel]);
+ bool prechecked=false;
+ uint lastBits=0u;
  if((firstBits&0x7fffffffu)<0x7f800000u){
   uint canonicalFirst=rfSelect(firstBits,0u,(firstBits&0x7fffffffu)==0u);
-  uint lastBits=floatBitsToUint(rfSource(point+axis*float(reach))[channel]);
+  lastBits=floatBitsToUint(rfSource(point+axis*float(reach))[channel]);
+  prechecked=true;
   uint canonicalLast=rfSelect(lastBits,0u,(lastBits&0x7fffffffu)==0u);
   if(canonicalLast==canonicalFirst){
    bool constantTaps=true;
@@ -66,7 +69,10 @@ float rfChannel(vec2 point,vec2 axis,uint channel) {
  for(uint j=0u;j<aw;j=j+1u){words[j]=0u;divisor[j]=0u;}
  uint first=0u;bool same=true;
  for(int tap=-reach;tap<=reach;tap=tap+1){
-  uint sampleBits=floatBitsToUint(rfSource(point+axis*float(tap))[channel]);
+  uint sampleBits;
+  if(tap==-reach){sampleBits=firstBits;}
+  else if(prechecked&&tap==reach){sampleBits=lastBits;}
+  else{sampleBits=floatBitsToUint(rfSource(point+axis*float(tap))[channel]);}
   uint exponent=(sampleBits>>23u)&255u;
   if(exponent==255u){return uintBitsToFloat((sampleBits&0x7fffffu)|0x7fc00000u);}
   uint canonical=rfSelect(sampleBits,0u,(sampleBits&0x7fffffffu)==0u);

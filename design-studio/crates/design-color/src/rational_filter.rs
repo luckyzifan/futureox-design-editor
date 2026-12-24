@@ -14,101 +14,201 @@ use crate::{
 pub const TENT_WEIGHT_SCALE: u32 = 1 << 24;
 
 const WORDS: usize = 44;
+const LIMBS: usize = WORDS / 2;
 /// CQ48: a separate, versioned enclosure packet, never a replacement coefficient.
 pub const CERTIFIED_KERNEL_MAGIC: u32 = 0x3834_5143;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Nat([u32; WORDS]);
+/// Active-length 64-bit limb natural integer (TAOCP 4.3.1), holding up to
+/// 1408 bits (identical capacity to 44 u32 words) while traversing only active
+/// limbs (typically 1-2 u64 limbs for ordinary radii).
+#[derive(Clone, Debug)]
+struct Nat {
+    limbs: [u64; LIMBS],
+    len: usize,
+}
+impl PartialEq for Nat {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len && self.limbs[..self.len] == other.limbs[..other.len]
+    }
+}
+impl Eq for Nat {}
 impl Nat {
-    fn zero() -> Self {
-        Self([0; WORDS])
+    const fn zero() -> Self {
+        Self {
+            limbs: [0; LIMBS],
+            len: 0,
+        }
     }
     const fn from_u64(n: u64) -> Self {
-        let mut a = Self([0; WORDS]);
-        a.0[0] = n as u32;
-        a.0[1] = (n >> 32) as u32;
-        a
+        let mut limbs = [0; LIMBS];
+        limbs[0] = n;
+        Self {
+            limbs,
+            len: if n == 0 { 0 } else { 1 },
+        }
+    }
+    fn word_u32(&self, index: usize) -> u32 {
+        (self.limbs[index / 2] >> ((index & 1) * 32)) as u32
     }
     fn high(&self) -> Option<usize> {
-        self.0
-            .iter()
-            .rposition(|v| *v != 0)
-            .map(|i| i * 32 + 31 - self.0[i].leading_zeros() as usize)
+        (self.len > 0).then(|| {
+            let top = self.len - 1;
+            top * 64 + 63 - self.limbs[top].leading_zeros() as usize
+        })
     }
     fn trailing(&self) -> usize {
-        self.0
-            .iter()
-            .position(|v| *v != 0)
-            .map_or(WORDS * 32, |i| i * 32 + self.0[i].trailing_zeros() as usize)
+        for (i, &v) in self.limbs[..self.len].iter().enumerate() {
+            if v != 0 {
+                return i * 64 + v.trailing_zeros() as usize;
+            }
+        }
+        WORDS * 32
     }
     fn cmp(&self, b: &Self) -> std::cmp::Ordering {
-        self.0.iter().rev().cmp(b.0.iter().rev())
+        self.len.cmp(&b.len).then_with(|| {
+            self.limbs[..self.len]
+                .iter()
+                .rev()
+                .cmp(b.limbs[..b.len].iter().rev())
+        })
     }
     fn mul(&self, n: u64) -> Self {
+        if self.len == 0 || n == 0 {
+            return Self::zero();
+        }
         let mut out = Self::zero();
         let mut carry = 0_u128;
-        for (a, b) in self.0.iter().zip(&mut out.0) {
-            let v = u128::from(*a) * u128::from(n) + carry;
-            *b = v as u32;
-            carry = v >> 32;
+        for i in 0..self.len {
+            let v = u128::from(self.limbs[i]) * u128::from(n) + carry;
+            out.limbs[i] = v as u64;
+            carry = v >> 64;
         }
-        assert_eq!(carry, 0, "proved rational-filter product capacity");
+        if carry != 0 {
+            assert!(self.len < LIMBS, "proved rational-filter product capacity");
+            out.limbs[self.len] = carry as u64;
+            out.len = self.len + 1;
+        } else {
+            out.len = self.len;
+        }
         out
     }
     fn shl(&self, n: usize) -> Self {
+        if self.len == 0 {
+            return Self::zero();
+        }
         let mut out = Self::zero();
-        let whole = n / 32;
-        let part = n % 32;
-        for (i, &v) in self.0.iter().enumerate() {
-            if v == 0 {
-                continue;
-            }
-            assert!(i + whole < WORDS, "proved rational-filter shift capacity");
-            out.0[i + whole] |= v << part;
-            if part != 0 {
-                let carry = v >> (32 - part);
-                if carry != 0 {
-                    assert!(i + whole + 1 < WORDS);
-                    out.0[i + whole + 1] |= carry;
-                }
-            }
+        let whole = n / 64;
+        let part = n % 64;
+        assert!(
+            self.len + whole <= LIMBS,
+            "proved rational-filter shift capacity"
+        );
+        if part == 0 {
+            out.limbs[whole..whole + self.len].copy_from_slice(&self.limbs[..self.len]);
+            out.len = self.len + whole;
+            return out;
+        }
+        let mut carry = 0_u64;
+        for i in 0..self.len {
+            let v = self.limbs[i];
+            out.limbs[i + whole] = (v << part) | carry;
+            carry = v >> (64 - part);
+        }
+        if carry != 0 {
+            assert!(
+                self.len + whole < LIMBS,
+                "proved rational-filter shift capacity"
+            );
+            out.limbs[self.len + whole] = carry;
+            out.len = self.len + whole + 1;
+        } else {
+            out.len = self.len + whole;
         }
         out
     }
     fn shr(&self, n: usize) -> Self {
+        let whole = n / 64;
+        let part = n % 64;
+        if whole >= self.len {
+            return Self::zero();
+        }
         let mut out = Self::zero();
-        let whole = n / 32;
-        let part = n % 32;
-        for (i, v) in out.0.iter_mut().enumerate().take(WORDS - whole) {
-            *v = self.0[i + whole] >> part;
-            if part != 0 && i + whole + 1 < WORDS {
-                *v |= self.0[i + whole + 1] << (32 - part);
+        let mut new_len = self.len - whole;
+        if part == 0 {
+            out.limbs[..new_len].copy_from_slice(&self.limbs[whole..self.len]);
+        } else {
+            for i in 0..new_len {
+                let mut v = self.limbs[i + whole] >> part;
+                if i + whole + 1 < self.len {
+                    v |= self.limbs[i + whole + 1] << (64 - part);
+                }
+                out.limbs[i] = v;
+            }
+            if new_len > 0 && out.limbs[new_len - 1] == 0 {
+                new_len -= 1;
             }
         }
+        out.len = new_len;
         out
     }
-    fn add_assign(&mut self, b: &Self) {
+    fn shr1_assign(&mut self) {
         let mut carry = 0_u64;
-        for (a, b) in self.0.iter_mut().zip(&b.0) {
-            let s = u64::from(*a) + u64::from(*b) + carry;
-            *a = s as u32;
-            carry = s >> 32;
+        for limb in self.limbs[..self.len].iter_mut().rev() {
+            let next_carry = *limb << 63;
+            *limb = (*limb >> 1) | carry;
+            carry = next_carry;
+        }
+        if self.len > 0 && self.limbs[self.len - 1] == 0 {
+            self.len -= 1;
+        }
+    }
+    fn add_assign(&mut self, b: &Self) {
+        let max_len = self.len.max(b.len);
+        let mut carry = false;
+        for i in 0..max_len {
+            let rhs = if i < b.len { b.limbs[i] } else { 0 };
+            if i >= b.len && !carry {
+                break;
+            }
+            let (s1, c1) = self.limbs[i].overflowing_add(rhs);
+            let (s2, c2) = s1.overflowing_add(u64::from(carry));
+            self.limbs[i] = s2;
+            carry = c1 || c2;
+        }
+        if carry {
+            assert!(max_len < LIMBS, "proved rational-filter sum capacity");
+            self.limbs[max_len] = 1;
+            self.len = max_len + 1;
+        } else {
+            self.len = max_len;
         }
     }
     fn sub_assign(&mut self, b: &Self) {
         let mut borrow = false;
-        for (a, b) in self.0.iter_mut().zip(&b.0) {
-            let (v, b1) = a.overflowing_sub(*b);
-            let (v, b2) = v.overflowing_sub(u32::from(borrow));
-            *a = v;
+        for i in 0..self.len {
+            let rhs = if i < b.len { b.limbs[i] } else { 0 };
+            if i >= b.len && !borrow {
+                break;
+            }
+            let (v, b1) = self.limbs[i].overflowing_sub(rhs);
+            let (v, b2) = v.overflowing_sub(u64::from(borrow));
+            self.limbs[i] = v;
             borrow = b1 || b2;
+        }
+        assert!(!borrow, "proved rational-filter non-negative subtraction");
+        while self.len > 0 && self.limbs[self.len - 1] == 0 {
+            self.len -= 1;
         }
     }
     fn as_f64(&self) -> f64 {
-        self.0
-            .iter()
-            .rev()
-            .fold(0., |a, b| a * 4294967296. + f64::from(*b))
+        let mut value = 0.;
+        for &limb in self.limbs[..self.len].iter().rev() {
+            let hi = (limb >> 32) as u32;
+            let lo = limb as u32;
+            value = value * 4294967296. + f64::from(hi);
+            value = value * 4294967296. + f64::from(lo);
+        }
+        value
     }
 }
 
@@ -340,9 +440,14 @@ impl RationalKernel {
         let cw = (high + 1).div_ceil(32);
         let aw = (high + 1 + 277 + 1).div_ceil(32);
         let mut data = vec![cw as u32, aw as u32, self.reach() as u32, 0];
-        data.extend_from_slice(&self.denominator.0[..cw]);
+        for w in 0..cw {
+            data.push(self.denominator.word_u32(w));
+        }
         for index in 0..=self.reach {
-            data.extend_from_slice(&self.coefficient(index).0[..cw]);
+            let coeff = self.coefficient(index);
+            for w in 0..cw {
+                data.push(coeff.word_u32(w));
+            }
         }
         assert!(
             data.len() <= 16384 && aw <= WORDS,
@@ -357,7 +462,23 @@ impl RationalKernel {
             .collect()
     }
     fn certified_weights_at(&self, precision: u32) -> Vec<u128> {
+        let den_u128 = (self.denominator.len <= 2).then(|| {
+            u128::from(self.denominator.limbs[0]) | (u128::from(self.denominator.limbs[1]) << 64)
+        });
         let mut compute = |weight: &Nat| {
+            let Some(wh) = weight.high() else {
+                return 0_u128;
+            };
+            // Exact hardware u128 division whenever shifted numerator and
+            // denominator fit 128 bits (covers ordinary radii without bit loops).
+            if let Some(d128) = den_u128 {
+                if wh + precision as usize <= 127 {
+                    let w128 = u128::from(weight.limbs[0]) | (u128::from(weight.limbs[1]) << 64);
+                    let quotient = (w128 << precision) / d128;
+                    assert!(quotient <= 1_u128 << precision, "coefficient is in [0,1]");
+                    return quotient;
+                }
+            }
             // Integer long division is essential: a binary64 approximation
             // followed by floor is not an outward coefficient enclosure.
             let mut remainder = weight.shl(precision as usize);
@@ -369,7 +490,7 @@ impl RationalKernel {
                     quotient |= 1_u128 << bit;
                 }
                 if bit > 0 {
-                    divisor = divisor.shr(1);
+                    divisor.shr1_assign();
                 }
             }
             assert!(quotient <= 1_u128 << precision, "coefficient is in [0,1]");
@@ -546,26 +667,35 @@ impl RationalKernel {
         Ok((lo == hi && lo & 0x7f80_0000 != 0x7f80_0000).then(|| f32::from_bits(lo)))
     }
     fn exact(&self, values: &[f32]) -> f32 {
-        let mut sum = Nat::zero();
+        let mut pos = Nat::zero();
+        let mut neg = Nat::zero();
         for (i, &v) in values.iter().enumerate() {
             let bits = v.to_bits();
             let e = (bits >> 23) & 255;
             let m = (bits & 0x7fffff) | if e == 0 { 0 } else { 0x800000 };
+            if m == 0 {
+                continue;
+            }
             let p = self.coefficient(i.abs_diff(self.reach()))
                 .mul(u64::from(m))
                 .shl(e.max(1) as usize - 1);
             if bits >> 31 == 0 {
-                sum.add_assign(&p);
+                pos.add_assign(&p);
             } else {
-                sum.sub_assign(&p);
+                neg.add_assign(&p);
             }
         }
-        let negative = sum.0[WORDS - 1] >> 31 != 0;
-        if negative {
-            let mut magnitude = Nat::zero();
-            magnitude.sub_assign(&sum);
-            sum = magnitude;
-        }
+        let (negative, mut sum) = match pos.cmp(&neg) {
+            std::cmp::Ordering::Equal => return 0.,
+            std::cmp::Ordering::Greater => {
+                pos.sub_assign(&neg);
+                (false, pos)
+            }
+            std::cmp::Ordering::Less => {
+                neg.sub_assign(&pos);
+                (true, neg)
+            }
+        };
         let Some(top) = sum.high() else {
             return 0.;
         };
@@ -583,7 +713,7 @@ impl RationalKernel {
                 quotient |= 1 << i;
             }
             if i > 0 {
-                divisor = divisor.shr(1);
+                divisor.shr1_assign();
             }
         }
         let doubled = sum.shl(1);
@@ -1262,5 +1392,52 @@ mod uniform_box_tests {
             .chain([f32::from_bits(0x037f_0000)])
             .collect::<Vec<_>>();
         assert_same(&kernel, &tiny);
+    }
+
+    #[test]
+    fn active_limb_nat_and_u128_certified_weights_match_long_division_oracle() {
+        use super::Nat;
+        // Cross-limb arithmetic and shifts across 64-bit boundaries.
+        let mut a = Nat::from_u64(u64::MAX).shl(64);
+        a.add_assign(&Nat::from_u64(0xdead_beef_cafe_babe));
+        assert_eq!(a.len, 2);
+        assert_eq!(a.high(), Some(127));
+        assert_eq!(a.word_u32(0), 0xcafe_babe);
+        assert_eq!(a.word_u32(1), 0xdead_beef);
+        assert_eq!(a.word_u32(2), u32::MAX);
+        assert_eq!(a.word_u32(3), u32::MAX);
+        let doubled = a.shl(1);
+        let mut halved = doubled.clone();
+        halved.shr1_assign();
+        assert_eq!(halved, a);
+        let mut diff = doubled.clone();
+        diff.sub_assign(&a);
+        assert_eq!(diff, a);
+
+        // Verify u128 fast path in certified_weights_at matches explicit Nat long division.
+        for radius in [0.5, 1.0, 4.0, 12.25, 32.5, 64.0, 128.125] {
+            let kernel = RationalKernel::tent(radius).unwrap();
+            for precision in [48_u32, 64] {
+                if precision == 64 && !(kernel.reach() >= 3 && kernel.coefficient(0).cmp(&kernel.denominator).is_lt()) {
+                    continue;
+                }
+                let fast = kernel.certified_weights_at(precision);
+                for (i, &got) in fast.iter().enumerate() {
+                    let mut rem = kernel.coefficient(i).shl(precision as usize);
+                    let mut div = kernel.denominator.shl(precision as usize);
+                    let mut expected = 0_u128;
+                    for bit in (0..=precision).rev() {
+                        if !rem.cmp(&div).is_lt() {
+                            rem.sub_assign(&div);
+                            expected |= 1_u128 << bit;
+                        }
+                        if bit > 0 {
+                            div = div.shr(1);
+                        }
+                    }
+                    assert_eq!(got, expected, "radius={radius} precision={precision} tap={i}");
+                }
+            }
+        }
     }
 }
