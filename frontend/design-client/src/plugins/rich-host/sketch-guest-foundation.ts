@@ -334,6 +334,9 @@ function __installSketchNativeTask(host) {
   }
   globalThis.NSBundle = { mainBundle: function () { return {
     resourcePath: function () { return 'Contents/Resources' },
+    // Virtual resource URL metadata; never used to load native frameworks (#5785).
+    resourceURL: function () { return __makeSketchResourceUrl('Contents/Resources') },
+    bundlePath: function () { return 'Contents' },
     pathForResource_ofType: function (name, ext) {
       return host('sketchResourceUrl', { name: ext ? String(name) + '.' + String(ext) : String(name) }) || null
     },
