@@ -19,15 +19,18 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react'
+import type { Editor } from '../engine'
 import type { DesignChangeItem } from './design-changes'
 import type { TaskPlanState } from './mcp-tool-bridge'
 import type { ContextCompactionInfo } from './agent-loop'
 import { formatTokenCount } from './provider-presets'
 import { translateAgent, useAgentText } from './agent-english'
 import { useInterfacePreferences, type InterfaceLocale } from '../interface-preference'
+import { AiCheckpointHistoryList } from './AiCheckpointViews'
 
 export function DesignChangesPanel({
   changes,
+  editor,
   onSelectNode,
   onRevertItem,
   onRevertTurn,
@@ -37,6 +40,7 @@ export function DesignChangesPanel({
   onClose,
 }: {
   changes: DesignChangeItem[]
+  editor?: Editor
   onSelectNode: (nodeId: string) => void
   onRevertItem?: (item: DesignChangeItem) => void
   onRevertTurn?: () => void
@@ -163,6 +167,9 @@ export function DesignChangesPanel({
             </li>
           ))}
         </ul>
+      )}
+      {editor && (
+        <AiCheckpointHistoryList documentId={editor.state.doc.id} editor={editor} />
       )}
     </section>
   )

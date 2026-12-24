@@ -22,7 +22,7 @@ import { createImageSegmentationHost } from './image-segmentation.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
 import { createExternalMcpHost } from './external-mcp-host.mjs'
 import { formatDesktopWindowTitle, sanitizeWindowDocumentTitle } from './window-title.mjs'
-import { createDesignSkillsHost } from './skills-host.mjs'
+import { createDesignSkillsHost } from './skills-host.mjs'; import { createSpeechToTextHost } from './speech-host.mjs'
 import { createDesignMemoryHost } from './memory-host.mjs'
 import { createDesignKnowledgeHost } from './knowledge-host.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
@@ -1093,7 +1093,7 @@ const designSkills = createDesignSkillsHost({
   skillsDir: () => path.join(app.getPath('userData'), 'design-skills'),
   locale: () => interfaceLocale,
 })
-registerMethods('design-skills', designSkills, [['list', 'list', true], 'load', 'save', 'remove', 'toggle'])
+registerMethods('design-skills', designSkills, [['list', 'list', true], 'load', 'save', 'remove', 'toggle']); const speechToText = createSpeechToTextHost({ policyPath: () => path.join(app.getPath('userData'), 'design-speech.json') }); registerMethods('design-speech', speechToText, [['status', 'status', true]])
 const designMemory = createDesignMemoryHost({
   storePath: () => path.join(app.getPath('userData'), 'design-memory.json'),
 })
