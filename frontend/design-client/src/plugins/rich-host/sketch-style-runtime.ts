@@ -76,8 +76,11 @@ export const SKETCH_STYLE_SOURCE = `
       if (styleObj.kerning === null || typeof styleObj.kerning === 'number') {
         node.letterSpacing = { unit: 'PIXELS', value: styleObj.kerning ?? 0 }
       }
+      if (typeof styleObj.fontFamily === 'string' && styleObj.fontFamily.trim()) {
+        host('setSketchStyleFontFamily', { id: node.id, family: styleObj.fontFamily.trim() })
+      }
       if (styleObj.alignment) {
-        const map = { left: 'LEFT', center: 'CENTER', right: 'RIGHT', justify: 'JUSTIFIED' }
+        const map = { left: 'LEFT', center: 'CENTER', right: 'RIGHT', justify: 'JUSTIFIED', justified: 'JUSTIFIED' }
         const mapped = map[String(styleObj.alignment).toLowerCase()]
         if (mapped) node.textAlignHorizontal = mapped
       }
@@ -85,6 +88,7 @@ export const SKETCH_STYLE_SOURCE = `
         const t = String(styleObj.textTransform).toLowerCase()
         if (t === 'uppercase') node.textCase = 'UPPER'
         else if (t === 'lowercase') node.textCase = 'LOWER'
+        else if (t === 'capitalize' || t === 'title') node.textCase = 'TITLE'
         else if (t === 'none') node.textCase = 'ORIGINAL'
       }
     }
@@ -145,9 +149,13 @@ export const SKETCH_STYLE_SOURCE = `
 
   function makeSketchStyleItem(node, group, index, item, values) {
     for (const field of Object.keys(values)) {
+      const getter = typeof values[field] === 'function'
+        ? values[field]
+        : function () { return values[field] }
       Object.defineProperty(item, field, {
         enumerable: true,
-        get: values[field],
+        configurable: true,
+        get: getter,
         set: function (value) { host('setSketchStyleValue', { id: node.id, group: group, index: index, field: field, value: value }) },
       })
     }
@@ -164,9 +172,13 @@ export const SKETCH_STYLE_SOURCE = `
         return current && current.type === type ? current : e
       }
       return [makeSketchStyleItem(node, inner ? 'inner-shadow' : 'shadow', index, {
-        color: rgbaToSketchHex(e.color, e.color && typeof e.color.a === 'number' ? e.color.a : 1),
         isInnerShadow: inner,
       }, {
+        color: function () {
+          const current = read()
+          const c = current.color && typeof current.color === 'object' ? current.color : { r: 0, g: 0, b: 0, a: 1 }
+          return rgbaToSketchHex(c, typeof c.a === 'number' ? c.a : 1)
+        },
         enabled: function () { return read().visible !== false },
         x: function () { return read().offset?.x ?? 0 },
         y: function () { return read().offset?.y ?? 0 },
@@ -278,8 +290,18 @@ export const SKETCH_STYLE_SOURCE = `
         if (prop === 'fills') return makeLiveSketchFills(node)
         if (prop === 'borders') {
           return figmaFillsToSketch(node.strokes).map(function (border, index) {
+            const read = function () {
+              const strokes = Array.isArray(node.strokes) ? node.strokes : []
+              return strokes[index] || border
+            }
             return makeSketchStyleItem(node, 'border', index, border, {
-              thickness: function () { return node.strokes[index]?.strokeWeight ?? node.strokeWeight ?? 1 },
+              thickness: function () { return read().strokeWeight ?? node.strokeWeight ?? 1 },
+              enabled: function () { return read().visible !== false },
+              color: function () {
+                const current = read()
+                const c = current.color && typeof current.color === 'object' ? current.color : { r: 0, g: 0, b: 0, a: 1 }
+                return rgbaToSketchHex(c, typeof current.opacity === 'number' ? current.opacity : (typeof c.a === 'number' ? c.a : 1))
+              },
             })
           })
         }
@@ -291,6 +313,18 @@ export const SKETCH_STYLE_SOURCE = `
         if (prop === 'fontFamily' && node.type === 'TEXT') {
           const name = node.fontName
           return name && typeof name.family === 'string' ? name.family : undefined
+        }
+        if (prop === 'fontWeight' && node.type === 'TEXT') {
+          const name = node.fontName
+          return name && typeof name.style === 'string' ? name.style : undefined
+        }
+        if (prop === 'alignment' && node.type === 'TEXT') {
+          const map = { LEFT: 'left', CENTER: 'center', RIGHT: 'right', JUSTIFIED: 'justify' }
+          return map[node.textAlignHorizontal] || 'left'
+        }
+        if (prop === 'textTransform' && node.type === 'TEXT') {
+          const map = { UPPER: 'uppercase', LOWER: 'lowercase', TITLE: 'capitalize', ORIGINAL: 'none' }
+          return map[node.textCase] || 'none'
         }
         if (prop === 'kerning' && node.type === 'TEXT') {
           const spacing = node.letterSpacing

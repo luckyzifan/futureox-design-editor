@@ -422,7 +422,7 @@ contextBridge.exposeInMainWorld(
       }),
       openUi: value => invoke('plugins-ui-open', value),
       postUi: value => invoke('plugins-ui-post', value),
-      closeUi: () => invoke('plugins-ui-close'),
+      closeUi: value => invoke('plugins-ui-close', value),
       resizeUi: value => invoke('plugins-ui-resize', value),
       setUiVisible: value => invoke('plugins-ui-visible', value),
       onUiMessage: callback => subscribe('design-desktop:plugin-ui-message', callback,
@@ -443,7 +443,9 @@ contextBridge.exposeInMainWorld(
           (value.filename === undefined || (typeof value.filename === 'string' && value.filename.length <= 200))),
       onLaunch: callback => subscribe('design-desktop:plugin-launch', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) && typeof value.grant === 'string' &&
-          /^[0-9a-f-]{36}$/.test(value.grant) && Object.keys(value).length === 1),
+          /^[0-9a-f-]{36}$/.test(value.grant) &&
+          Object.keys(value).every(key => key === 'grant' || key === 'command') &&
+          (value.command === undefined || (typeof value.command === 'string' && value.command.length > 0 && value.command.length <= 80 && !/[\u0000-\u001f\u007f]/.test(value.command)))),
       onChanged: callback => subscribe('design-desktop:plugins-changed', callback,
         value => value?.changed === true),
     }),

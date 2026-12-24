@@ -10,6 +10,7 @@ import { interfacePreference } from './interface-preference'
 import { blank } from './model'
 import { SketchRunScriptDialog } from './SketchRunScriptDialog'
 import { closeSketchRunScript, requestSketchRunScript, sketchRunScriptOpen } from './sketch-run-script-session'
+import { sketchRunScriptSource } from './sketch-run-script-source'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -66,6 +67,35 @@ afterEach(async () => {
   document.body.replaceChildren()
   vi.restoreAllMocks()
 })
+
+test('#6102 keeps console logs when a script throws and wraps only real onRun declarations', async () => {
+  const editor = makeEditor()
+  await openDialog(editor)
+  expect(sketchRunScriptSource(`// function onRun() {}\nconsole.log('comment')`)).toMatch(/async function onRun/)
+  expect(sketchRunScriptSource(`const text = "function onRun() {}"\nconsole.log(text)`)).toMatch(/async function onRun/)
+  expect(sketchRunScriptSource(`// commented\nfunction onRun(context) { console.log('real') }`)).toBe(`// commented\nfunction onRun(context) { console.log('real') }`)
+
+  await writeAndRun(`console.log('DIAG_BEFORE_THROW'); throw new Error('BOOM_TEST')`)
+  await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain('BOOM_TEST'), { timeout: 20_000 })
+  const logs = await vi.waitFor(() => {
+    const element = document.querySelector<HTMLElement>('[data-testid="sketch-run-script-logs"]')
+    if (!element) throw new Error('logs were cleared after the script threw')
+    return element
+  })
+  expect(logs.textContent).toContain('DIAG_BEFORE_THROW')
+  expect(document.querySelector('.dialog-structured > .dialog-header')).not.toBeNull()
+}, 30_000)
+
+test('#6102 Meta/Control+Enter runs the script from the dialog', async () => {
+  const editor = makeEditor()
+  await openDialog(editor)
+  const textarea = document.querySelector<HTMLTextAreaElement>('[data-testid="sketch-run-script-input"]')!
+  await act(async () => { setTextareaValue(textarea, `console.log('shortcut-ran')`) })
+  await act(async () => {
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
+  })
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="sketch-run-script-logs"]')?.textContent).toContain('shortcut-ran'), { timeout: 20_000 })
+}, 30_000)
 
 test('shows bounded escaped session logs and supports copy/clear (#5976)', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined)

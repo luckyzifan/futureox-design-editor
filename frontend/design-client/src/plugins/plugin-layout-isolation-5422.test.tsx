@@ -235,10 +235,18 @@ test('#5422 command search, context menu and run-last only expose the active lay
     name: 'Hello World', identifier: 'com.sketchapp.examples.hello', version: '1.0.0',
     commands: [{ name: 'Hello', identifier: 'hello', script: 'script.js', handler: 'onRun' }],
   })
+  const disabledGrant = '66666666-6666-4666-8666-666666666542'
+  const disabledManifest = JSON.stringify({
+    name: 'Disabled Pie', id: 'figma.disabled.5422', api: '1.0.0', main: 'code.js', editorType: ['figma'],
+  })
   const plugins: DeclaredPlugin[] = [
     {
       grant: figmaGrant, id: 'figma.pie.5422', name: 'Pie Chart Sample', displayName: 'Pie Chart Sample',
       manifestText: figmaManifest, editorType: ['figma'], capabilities: [],
+    },
+    {
+      grant: disabledGrant, id: 'figma.disabled.5422', name: 'Disabled Pie', displayName: 'Disabled Pie',
+      manifestText: disabledManifest, editorType: ['figma'], capabilities: [], disabled: true,
     },
     {
       grant: sketchGrant, id: 'com.sketchapp.examples.hello', name: 'Hello World', displayName: 'Hello World',
@@ -294,4 +302,5 @@ test('#5422 command search, context menu and run-last only expose the active lay
   const submenu = document.querySelector<HTMLElement>('.canvas-context-submenu')
   expect(submenu?.textContent).toContain('Hello World')
   expect(submenu?.textContent).not.toContain('Pie Chart Sample')
+  expect(submenu?.textContent).not.toContain('Disabled Pie')
 })

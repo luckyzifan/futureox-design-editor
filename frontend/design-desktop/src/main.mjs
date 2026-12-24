@@ -1219,7 +1219,7 @@ register('linux-menu-model', value => {
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause,
     sketchPathAction: sketchPathActionForMenu(true), sketchThumbnailChecked, sketchStackState,
     sketchSharedStyleState, shortcutOverrides, enabled: editorMenuState?.mode === interfaceMode ? editorMenuState.enabled : undefined,
-    appearance: appearanceState().themeSource, autoSave: savingPreferences.autoSave,
+    appearance: appearanceState().themeSource, autoSave: savingPreferences.autoSave, localPlugins: pluginHost.getLocalPlugins(),
   })
   return { status: 'ok', mode: interfaceMode, locale: interfaceLocale, groups }
 }, false)

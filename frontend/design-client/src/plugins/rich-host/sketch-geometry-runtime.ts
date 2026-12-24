@@ -60,10 +60,29 @@ export const SKETCH_RECTANGLE_SOURCE = `  function Rectangle(x, y, width, height
     return new Rectangle(x, y, this.width, this.height)
   }
 
+  function sketchFrameOrigin(node) {
+    const w = Number(node.width) || 0, h = Number(node.height) || 0
+    const rt = node.relativeTransform
+    let m = [1, 0, 0, 1, Number(node.x) || 0, Number(node.y) || 0]
+    if (Array.isArray(rt) && Array.isArray(rt[0]) && Array.isArray(rt[1])) {
+      const a = Number(rt[0][0]), c = Number(rt[0][1]), tx = Number(rt[0][2])
+      const b = Number(rt[1][0]), d = Number(rt[1][1]), ty = Number(rt[1][2])
+      if ([a, b, c, d, tx, ty].every(Number.isFinite)) m = [a, b, c, d, tx, ty]
+    }
+    const cx = m[0] * w / 2 + m[2] * h / 2 + m[4]
+    const cy = m[1] * w / 2 + m[3] * h / 2 + m[5]
+    return { x: cx - w / 2, y: cy - h / 2 }
+  }
+
   function applyFrame(node, frame) {
     if (!frame || typeof frame !== 'object') return
-    if (typeof frame.x === 'number') node.x = frame.x
-    if (typeof frame.y === 'number') node.y = frame.y
+    if (typeof frame.x === 'number' || typeof frame.y === 'number') {
+      const origin = sketchFrameOrigin(node)
+      const dx = typeof frame.x === 'number' ? frame.x - origin.x : 0
+      const dy = typeof frame.y === 'number' ? frame.y - origin.y : 0
+      if (dx !== 0) node.x = (Number(node.x) || 0) + dx
+      if (dy !== 0) node.y = (Number(node.y) || 0) + dy
+    }
     const w = typeof frame.width === 'number' ? Math.max(0.01, frame.width) : node.width
     const h = typeof frame.height === 'number' ? Math.max(0.01, frame.height) : node.height
     if (typeof frame.width === 'number' || typeof frame.height === 'number') {
@@ -83,17 +102,8 @@ export const SKETCH_RECTANGLE_SOURCE = `  function Rectangle(x, y, width, height
         // Sketch stores rotation separately from its unrotated frame origin;
         // recover that origin from the live parent-local matrix when rotated.
         if (prop === 'x' || prop === 'y') {
-          const w = Number(node.width) || 0, h = Number(node.height) || 0
-          const rt = node.relativeTransform
-          let m = [1, 0, 0, 1, Number(node.x) || 0, Number(node.y) || 0]
-          if (Array.isArray(rt) && Array.isArray(rt[0]) && Array.isArray(rt[1])) {
-            const a = Number(rt[0][0]), c = Number(rt[0][1]), tx = Number(rt[0][2])
-            const b = Number(rt[1][0]), d = Number(rt[1][1]), ty = Number(rt[1][2])
-            if ([a, b, c, d, tx, ty].every(Number.isFinite)) m = [a, b, c, d, tx, ty]
-          }
-          const cx = m[0] * w / 2 + m[2] * h / 2 + m[4]
-          const cy = m[1] * w / 2 + m[3] * h / 2 + m[5]
-          return prop === 'x' ? cx - w / 2 : cy - h / 2
+          const origin = sketchFrameOrigin(node)
+          return prop === 'x' ? origin.x : origin.y
         }
         if (prop === 'width') return node.width
         if (prop === 'height') return node.height
@@ -101,8 +111,8 @@ export const SKETCH_RECTANGLE_SOURCE = `  function Rectangle(x, y, width, height
           return Rectangle.prototype.changeBasis.call(frame, options)
         }
         if (prop === 'offset') return function (dx, dy) {
-          node.x = node.x + dx
-          node.y = node.y + dy
+          node.x = (Number(node.x) || 0) + dx
+          node.y = (Number(node.y) || 0) + dy
           return frame
         }
         if (prop === 'scale') return function (sx, sy) {
@@ -112,8 +122,18 @@ export const SKETCH_RECTANGLE_SOURCE = `  function Rectangle(x, y, width, height
         return undefined
       },
       set: function (_t, prop, value) {
-        if (prop === 'x') { node.x = Number(value); return true }
-        if (prop === 'y') { node.y = Number(value); return true }
+        if (prop === 'x') {
+          const origin = sketchFrameOrigin(node)
+          const dx = Number(value) - origin.x
+          if (dx !== 0) node.x = (Number(node.x) || 0) + dx
+          return true
+        }
+        if (prop === 'y') {
+          const origin = sketchFrameOrigin(node)
+          const dy = Number(value) - origin.y
+          if (dy !== 0) node.y = (Number(node.y) || 0) + dy
+          return true
+        }
         if (prop === 'width') { node.resize(Math.max(0.01, Number(value)), node.height); return true }
         if (prop === 'height') { node.resize(node.width, Math.max(0.01, Number(value))); return true }
         return true

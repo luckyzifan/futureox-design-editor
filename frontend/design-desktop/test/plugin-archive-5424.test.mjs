@@ -46,7 +46,7 @@ function buildZip(entries) {
   return Buffer.concat([...locals, directory, eocd])
 }
 
-function createHost(profileRoot, selection) {
+function createHost(profileRoot, selection, mode = 'figma') {
   const handlers = new Map()
   const sent = []
   const current = { selection }
@@ -68,6 +68,7 @@ function createHost(profileRoot, selection) {
     getWindow: () => win,
     getProfileRoot: () => profileRoot,
     getInterfaceLocale: () => 'en',
+    getInterfaceMode: () => mode,
     isRendererReady: () => true,
     isClosingOrQuitting: () => false,
     isQuitRequested: () => false,
@@ -167,7 +168,7 @@ test('#5424 Sketch and native plugin archives keep bundle resources and executab
       ['Bundle.sketchplugin/Contents/Sketch/script.js', 'function onRun() {}'],
       ['Bundle.sketchplugin/Contents/Resources/icon.png', Buffer.from([0x89, 0x50, 0x4e, 0x47])],
     ]))
-    const sketchState = createHost(root, sketchArchive)
+    const sketchState = createHost(root, sketchArchive, 'sketch')
     try {
       const picked = await sketchState.handlers.get('plugins-pick-archive')()
       assert.equal(picked.status, 'ok')

@@ -91,7 +91,8 @@ import { sketchSourceOverrideExtension } from './sketch-source-override-plugin'
 import { sketch2026Extension } from './sketch-2026-host'
 import { handleSketchOverrideHostOp, sketchInstanceOverrideExtension } from './sketch-instance-overrides'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
-import { handleSketchStyleValueHostOp } from './sketch-style-value'
+import { handleSketchStyleFontFamilyHostOp, handleSketchStyleValueHostOp, sketchFontFamilyExtension } from './sketch-style-value'
+import { handleSketchSessionOp } from './sketch-session-ops'
 import { pluginStyleName } from './plugin-style-name'
 import { handleSketchFillHostOp } from './sketch-fills'
 import { handleSketchPathHostOp } from './sketch-path-compat'
@@ -130,6 +131,7 @@ export type PluginSessionOptions = {
   parameters?: Readonly<Record<string, PluginParameterValue>> | null
   /** Open-document file key for a use_figma run. The Plugins panel leaves this unset. */
   fileKey?: string | null; locale?: string
+  getTheme?: () => 'light' | 'dark' // Host-owned live theme source for Sketch UI.getTheme().
   fetch?: PluginFetch
   hooks?: Hooks
   systemFonts?: PluginSystemFonts
@@ -194,7 +196,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
     ...figmaPluginCompatExtensions,
-    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension, sketchSymbolCreateExtension, sketchSharedStyleExtension, sketchNativeGeometryExtension, sketch2026Extension] : []),
+    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension, sketchSymbolCreateExtension, sketchSharedStyleExtension, sketchNativeGeometryExtension, sketch2026Extension, sketchFontFamilyExtension] : []),
   ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
@@ -687,7 +689,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     for (const font of pendingFonts.values()) merged[font.id] = { family: font.family }
     return merged
   }
-  function familyOf(fontId: string) { return fontId === 'default' ? 'Noto Sans SC' : families()[fontId]?.family || 'Noto Sans SC' }
+  function familyOf(fontId: string) { return fontId === 'default' ? 'Noto Sans SC' : families()[fontId]?.family || fontId }
   function resolveFamilyDoc(family: string): string | null {
     const wanted = family.trim()
     const lower = wanted.toLowerCase()
@@ -2260,11 +2262,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           const children = parent?.children ?? doc.pages.find(p => p.id === parentId)?.children
           const current = children?.indexOf(id) ?? -1
           if (!children || current < 0) throw new PluginApiError('invalid_selection', 'Layer has no sibling position')
-          let root = parentId
-          for (let up = parents.get(root); up; up = parents.get(root)) root = up
-          if (writeIndex && root !== pageId) throw new PluginApiError('invalid_selection', 'Layer is not on the current page')
-          if (writeIndex && parent?.layout && parent.layout.mode !== 'none')
-            throw new PluginApiError('unsupported_api', 'Layer.index is not implemented for auto-layout containers')
           return { parentId, current, length: children.length }
         }
         let position = resolvePosition()
@@ -2317,6 +2314,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const sketchFill = handleSketchFillHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, write: (id, key, value) => write(id, key, value) })
       if (sketchFill.handled) return sketchFill.value
       if (op === 'setSketchStyleValue') return handleSketchStyleValueHostOp(body, { sketchCompatibility: options.sketchCompatibility === true, write: (id, key, value) => write(id, key, value) })
+      if (op === 'setSketchStyleFontFamily') return handleSketchStyleFontFamilyHostOp(body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, write: (id, key, value) => write(id, key, value) })
+      if (op === 'sketchTheme' || op === 'setSketchPageLayers') return handleSketchSessionOp(op, body, {
+        sketchCompatibility: options.sketchCompatibility === true, getTheme: options.getTheme, requireDesignWrite, currentDoc, stagedDocument: () => stagedView().document, syncQueued, compile, commands, previewDraftOps, currentPageId, markCommandsDirty })
       const sketchOverride = handleSketchOverrideHostOp(op, body, {
         sketchCompatibility: options.sketchCompatibility === true, stagedView, requireDesignWrite,
         queueSourceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchSourceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },

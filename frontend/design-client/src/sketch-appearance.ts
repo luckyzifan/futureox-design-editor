@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { desktopBridge } from './desktop'
 import type { DesignDocument } from './model'
-import { useInterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { registerPaperPageProjection } from './paper-page-projection'
 import { sketchPageColor } from './sketch-page-color'
 
@@ -70,6 +70,15 @@ const subscribe = (notify: () => void) => {
   }
 }
 const systemIsDark = () => (hostSystemDark !== null ? hostSystemDark : media()?.matches === true)
+/** Current host-owned Sketch appearance without React subscription (plugins). */
+export function currentSketchTheme(): 'light' | 'dark' {
+  const prefs = interfacePreference.getSnapshot()
+  if (prefs.sketchAppearance === 'dark') return 'dark'
+  if (prefs.sketchAppearance === 'light') return 'light'
+  if (typeof document !== 'undefined' && document.documentElement?.getAttribute('data-sketch-appearance') === 'dark') return 'dark'
+  return systemIsDark() ? 'dark' : 'light'
+}
+
 export function useSketchAppearance() {
   const { sketchAppearance, sketchCanvas, uiMode } = useInterfacePreferences()
   const systemDark = useSyncExternalStore(subscribe, systemIsDark, () => false)

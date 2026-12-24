@@ -141,6 +141,10 @@ export function createSessionViews(context: SessionViewContext) {
     const layout = node.layout
     const sizing = node.sizing
     const textFont = node.kind === 'text' ? textNodeFontName(node, { familyOf }) : null
+    const sketchFontFamily = node.kind === 'text' ? readSketchNodeBinding(doc, node, 'sketchFontFamily') : undefined
+    if (sketchFontFamily && textFont?.fontName) {
+      textFont.fontName = { ...textFont.fontName, family: sketchFontFamily }
+    }
     const align = (value: string | undefined, fallback: string) => ALIGN_TO_FIGMA[value || ''] || fallback
     const prefs = workingPreview.get(id)?.strokePrefs ?? committedStrokePrefs.get(id)
     // Paint-only style writes can be pending in the plugin draft when read back.

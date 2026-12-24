@@ -757,18 +757,19 @@ ${callLines}
   })
 })
 
-it('keeps strict Sketch index writes, cross-page writes, and auto-layout reorders out of history', async () => {
+it('keeps strict Sketch index bounds while allowing stack and inactive-page reorder writes', async () => {
   const doc = blank(), group = node('frame'), layoutChild = node('rectangle')
+  const layoutSibling = node('rectangle')
   const boxes = [node('rectangle'), node('rectangle')]
   const other = node('rectangle')
+  const otherSibling = node('rectangle')
   group.layout = { ...defaultLayout(), mode: 'horizontal' }
-  group.children = [layoutChild.id]
+  group.children = [layoutChild.id, layoutSibling.id]
   doc.pages[0].children = [...boxes.map(box => box.id), group.id]
-  doc.pages.push({ ...doc.pages[0], id: 'other-page', name: 'Other', children: [other.id] })
-  for (const item of [group, layoutChild, ...boxes, other]) doc.nodes[item.id] = item
+  doc.pages.push({ ...doc.pages[0], id: '11111111-1111-4111-8111-111111111899', name: 'Other', children: [other.id, otherSibling.id] })
+  for (const item of [group, layoutChild, layoutSibling, ...boxes, other, otherSibling]) doc.nodes[item.id] = item
   const ed = new Editor(doc)
   editors.push(ed)
-  const before = ed.authoredDocument
   const run = await openPlugin(ed, sketchBundle(`
     const sketch = require('sketch/dom')
     function onRun() {
@@ -782,17 +783,19 @@ it('keeps strict Sketch index writes, cross-page writes, and auto-layout reorder
       for (const index of [-1, 3, 1.5, '1', NaN]) {
         check(() => { layer.index = index }, 'within the sibling list')
       }
-      check(() => { other.index = 0 }, 'not on the current page')
-      check(() => other.moveToBack(), 'not on the current page')
-      check(() => { child.index = 0 }, 'auto-layout containers')
-      check(() => child.moveToFront(), 'auto-layout containers')
-      console.log(JSON.stringify({ reads, errors }))
+      child.moveToFront()
+      other.moveToFront()
+      console.log(JSON.stringify({ reads, errors, childIndex: child.index, otherIndex: other.index }))
     }
   `))
   try {
-    expect(JSON.parse(run.logs[0])).toEqual({ reads: [0, 0], errors: Array(9).fill(true) })
-    expect(ed.authoredDocument).toEqual(before)
-    expect(ed.canUndo).toBe(false)
+    expect(JSON.parse(run.logs[0])).toEqual({
+      reads: [0, 0], errors: Array(5).fill(true), childIndex: 1, otherIndex: 1,
+    })
+    expect(ed.authoredDocument.nodes[group.id].children).toEqual([layoutSibling.id, layoutChild.id])
+    expect(ed.authoredDocument.pages.find(page => page.id === '11111111-1111-4111-8111-111111111899')?.children)
+      .toEqual([otherSibling.id, other.id])
+    expect(ed.canUndo).toBe(true)
   } finally { run.close() }
 })
 

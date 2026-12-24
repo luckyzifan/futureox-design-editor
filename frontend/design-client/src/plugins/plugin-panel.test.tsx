@@ -986,12 +986,12 @@ test('a collapsed local plugin panel is not shown at a clamped native size (#454
       await vi.waitFor(() => expect(calls).toHaveLength(8))
     })
     expect(calls.slice(2)).toEqual([
-      ['resize', { width: 380, height: 200 }],
-      ['visible', { visible: true }],
-      ['visible', { visible: false }],
-      ['resize', { width: 420, height: 210 }],
+      ['resize', { width: 380, height: 200, pluginId: 'local.declared' }],
+      ['visible', { visible: true, pluginId: 'local.declared' }],
+      ['visible', { visible: false, pluginId: 'local.declared' }],
+      ['resize', { width: 420, height: 210, pluginId: 'local.declared' }],
       ['post', { pluginMessage: 'still hidden', pluginId: 'local.declared' }],
-      ['visible', { visible: true }],
+      ['visible', { visible: true, pluginId: 'local.declared' }],
     ])
   } finally { current.dispose() }
 })

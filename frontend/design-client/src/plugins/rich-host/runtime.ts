@@ -253,6 +253,8 @@ export type PluginHooks = {
   fileKey?: string | null
   /** Host locale used by Sketch NSLocale compatibility. */
   locale?: string
+  /** Host-owned live theme used by Sketch UI.getTheme(). */
+  getTheme?: () => 'light' | 'dark'
   /** Host operations this launch rejects before they touch the document. */
   rejectOps?: ReadonlySet<string>
   /** Host-owned canvas viewport dimensions used for figma.viewport.center / zoom / scrollAndZoomIntoView. */
@@ -388,6 +390,7 @@ export class PluginController {
       const runtime = quick.newRuntime()
       // Each step releases what the earlier ones created if it throws.
       let release = (): void => { runtime.dispose() }
+      let activeSession: PluginSession | null = null
       let suspended: { kind: 'prompt'; request: PluginPromptRequest } | { kind: 'palette-file'; request: PluginPaletteFileRequest } | null = null
       try {
         runtime.setMemoryLimit(PLUGIN_LIMITS.guestMemoryBytes)
@@ -407,6 +410,7 @@ export class PluginController {
           storageScope: effectiveStorageScope,
           command: hooks?.command,
           locale: hooks?.locale,
+          getTheme: hooks?.getTheme,
           mode: launch.mode,
           codegenLanguages: bundle.manifest.codegenLanguages.map(language => language.value),
           codegenPreferences: bundle.manifest.codegenPreferences,
@@ -432,6 +436,7 @@ export class PluginController {
           sketchSelection: selection ? { oldIds: [...selection.oldIds] } : undefined,
           hooks,
         })
+        activeSession = session
         const controller = new PluginController(session, runtime, context, bundle.manifest.codegenPreferences ?? [], bundle.manifest.codegenLanguages.map(language => ({ ...language })), hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput, parameterDiscovery, bundle.sketchAdapter === true)
         release = () => { session.abandonTurn(); controller.release() }
         const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
@@ -542,6 +547,14 @@ export class PluginController {
       } catch (error) {
         // A failed turn drops only the unflushed queue. commitUndo, closePlugin,
         // export, and reads that already flushed stay in the undo history.
+        if (error && typeof error === 'object' && activeSession) {
+          try {
+            const capturedLogs = [...activeSession.logs]
+            const capturedNotifications = [...activeSession.notifications]
+            Object.defineProperty(error, 'pluginLogs', { value: capturedLogs, enumerable: false, configurable: true })
+            Object.defineProperty(error, 'pluginNotifications', { value: capturedNotifications, enumerable: false, configurable: true })
+          } catch (metadataError) { void metadataError }
+        }
         release()
         throw error
       }

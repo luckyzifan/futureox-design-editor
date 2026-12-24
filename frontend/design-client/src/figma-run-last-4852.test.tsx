@@ -8,6 +8,7 @@ import { dispatchEditorShortcut } from './editor-shortcuts'
 import { Editor } from './engine'
 import { blank } from './model'
 import { clearLastPlugin, lastPluginLaunch, rememberLastPlugin } from './plugins/last-plugin'
+import { parsePluginLaunchCommand } from './plugins/open-plugins'
 import { handleSketchPluginCommand } from './sketch-plugin-command-router'
 import { resolveShortcut, shortcutLabel, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 
@@ -80,6 +81,29 @@ test('#4852 Alt+Ctrl+P resolves to Figma Run Last Plugin on Windows/Linux and Op
     expect(called).toEqual(['figma-run-last-plugin'])
     expect(event.preventDefault).toHaveBeenCalled()
   } finally { editor.dispose() }
+})
+
+test('#6101 plugin-launch commands validate grants and encoded command identifiers', () => {
+  const grant = '44444444-4444-4444-8444-444444444610'
+  expect(parsePluginLaunchCommand(`plugin-launch:${grant}`)).toEqual({ grant })
+  expect(parsePluginLaunchCommand(`plugin-launch:${grant}|${encodeURIComponent('运行 / 命令')}`))
+    .toEqual({ grant, command: '运行 / 命令' })
+  expect(parsePluginLaunchCommand(`plugin-launch:${grant}|`)).toBeNull()
+  expect(parsePluginLaunchCommand(`plugin-launch:${grant}|${encodeURIComponent('bad\u0007command')}`)).toBeNull()
+  expect(parsePluginLaunchCommand(`plugin-launch:${grant}|${'x'.repeat(81)}`)).toBeNull()
+  expect(parsePluginLaunchCommand('plugin-launch:not-a-grant')).toBeNull()
+  expect(parsePluginLaunchCommand('figma-run-last-plugin')).toBeNull()
+})
+
+test('#6100 last-plugin accepts spaces, /, @ and CJK identifiers', () => {
+  const grant = '33333333-3333-4333-8333-333333333610'
+  const pluginId = '插件 / 名称 @ 团队'
+  const command = '运行 / 命令 @ 测试'
+  rememberLastPlugin({ grant, pluginId, command }, 'sketch')
+  expect(lastPluginLaunch('sketch')).toEqual({ grant, pluginId, command })
+  expect(lastPluginLaunch('figma')).toBeNull()
+  rememberLastPlugin({ grant: 'not-a-grant', pluginId: 'bad\u0007control' }, 'sketch')
+  expect(lastPluginLaunch('sketch')).toEqual({ grant, pluginId, command })
 })
 
 test('#4852 Figma and Sketch Run Last Plugin keep separate per-layout records', () => {

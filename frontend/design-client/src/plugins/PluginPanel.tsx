@@ -35,6 +35,7 @@ import { createNativeDocumentTransaction } from './native-plugin-rpc'
 import { pluginEditorEvents } from './rich-host/ui-document'
 import { samplePlugin, upgradeLegacyBundledSampleFiles } from './sample-plugin'
 import { clearLastPlugin, rememberLastPlugin } from './last-plugin'
+import { currentSketchTheme } from '../sketch-appearance'
 import './plugin-panel.css'
 
 const copy = {
@@ -153,6 +154,7 @@ const copy = {
       limit: '已达到本机插件数量上限，请先移除插件后再加载。',
       failed: '安装本机插件失败，已有插件保持不变。',
       platformUnsupported: '此原生插件不包含适用于当前平台和架构的可执行文件，未安装插件，已有插件保持不变。',
+      layoutMismatch: '此插件属于另一编辑器布局。请先切换布局再导入；未安装插件。',
       sketchCaseRepair: 'Sketch 插件清单中的脚本路径大小写与包内文件不一致。确认修复后将导入修正副本，原始插件包不会被修改。',
       sketchCaseAmbiguous: 'Sketch 插件包含仅大小写不同的歧义脚本路径，已拒绝导入。',
     },
@@ -294,6 +296,7 @@ const copy = {
       limit: 'The local plugin limit has been reached. Remove a plugin before loading another.',
       failed: 'Could not install the local plugin. Existing plugins were kept.',
       platformUnsupported: 'This native plugin does not include an executable for this platform and architecture. No plugin was installed and existing plugins were kept.',
+      layoutMismatch: 'This plugin is for another editor layout. Switch layouts before importing it; no plugin was installed.',
       sketchCaseRepair: 'The Sketch plugin manifest has case-mismatched script paths. Confirm repair to import a corrected copy; the original package is not modified.',
       sketchCaseAmbiguous: 'The Sketch plugin contains ambiguous script paths that differ only by letter case. Import was refused.',
     },
@@ -358,6 +361,7 @@ const FOLDER_INSTALL_ERROR_COPY: Record<string, keyof typeof copy.en.folderError
   PLUGIN_INSTALL_LIMIT: 'limit',
   PLUGIN_INSTALL_FAILED: 'failed',
   PLUGIN_INSTALL_PLATFORM_UNSUPPORTED: 'platformUnsupported',
+  PLUGIN_INSTALL_LAYOUT_MISMATCH: 'layoutMismatch',
   PLUGIN_INSTALL_SKETCH_CASE_REPAIR: 'sketchCaseRepair',
   PLUGIN_INSTALL_SKETCH_CASE_AMBIGUOUS: 'sketchCaseAmbiguous',
 }
@@ -967,9 +971,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const lastEditor = useRef(editor)
   const lastOpen = useRef(open)
 
-  function closeUiQuietly() {
+  function closeUiQuietly(pluginId = activePluginId.current) {
     try {
-      const pending = desktop?.plugins?.closeUi?.()
+      const pending = pluginId
+        ? desktop?.plugins?.closeUi?.({ pluginId })
+        : desktop?.plugins?.closeUi?.()
       if (pending && typeof pending.catch === 'function') void pending.catch(error => { void error })
     } catch (error) { void error }
   }
@@ -977,6 +983,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   function stop(clearStatus = false): Promise<void> {
     setSketchContinuation(null)
     generation.current += 1
+    const closingPluginId = activePluginId.current
     activePluginId.current = undefined
     // Reset the manager immediately; cleanup below must never leave every row
     // disabled if a host/runtime teardown fails or races a late promise.
@@ -1022,7 +1029,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try { releaseNative?.() } catch (error) { void error }
     // No-UI plugins (for example layout-kit) never created a sandbox window;
     // do not send a spurious closeUi request through the desktop host.
-    if (hadUi) closeUiQuietly()
+    if (hadUi) closeUiQuietly(closingPluginId)
     let cancelPromise: Promise<void> = Promise.resolve()
     if (activeNative) {
       const cancelNative = desktop?.plugins?.cancelNative
@@ -1302,7 +1309,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }
 
   async function startSelectionListener(bundle: PluginBundle, source?: PluginStorageOrigin) {
-    stop()
+    await stop()
     setPending(null)
     const token = generation.current
     const launchUiMode = interfacePreference.getSnapshot().uiMode
@@ -1333,6 +1340,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       const execSketchCommand = desktop?.plugins?.execSync
       const listener = createSketchSelectionListener(editor, bundle, {
         locale: typeof navigator === 'undefined' ? undefined : navigator.language,
+        getTheme: currentSketchTheme,
         storageRequest,
         storageScope: bundle.storageScope,
         runSketchCommand: execSketchCommand && grant ? request => {
@@ -1440,7 +1448,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       return
     }
     if (!isCurrentLaunchRequest(requestToken)) return
-    stop()
+    await stop()
     const token = generation.current
     const initialSelection = { documentId: editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '', generation: editor.sessionGeneration,
       pageId: editor.state?.page ?? '', oldIds: [...(editor.state?.selection ?? [])] }
@@ -1581,6 +1589,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         onError: failed,
         storageRequest,
         storageScope,
+        getTheme: currentSketchTheme,
         fetch: desktopFetch,
         systemFonts: desktop?.fonts ? {
           list: async () => { const fonts = desktop.fonts!; let listed = await fonts.list(); for (let pages = 0; listed.status === 'ok' && listed.complete === false && pages < 64; pages++) listed = await fonts.list(); return listed.status === 'ok' ? listed.fonts : null },
@@ -1597,7 +1606,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           if (ui.closed) {
             uiState.current = null
             uiOpen.current = false
-            closeUiQuietly()
+            closeUiQuietly(manifest.id)
             return
           }
           // Keep collapsed panels running without showing a clamped native window.
@@ -1607,9 +1616,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           if (!desktop?.plugins) { if (!notified) setStatus(text.webUi); return }
           if (uiOpen.current && previous && previous.html === ui.html) {
             if (ui.height > 0 && (previous.width !== ui.width || previous.height !== ui.height))
-              void desktop.plugins.resizeUi?.({ width: ui.width, height: ui.height })
+              void desktop.plugins.resizeUi?.({ width: ui.width, height: ui.height, ...(manifest.id ? { pluginId: manifest.id } : {}) })
             if (previous.visible !== visible) {
-              const toggled = desktop.plugins.setUiVisible?.({ visible })
+              const toggled = desktop.plugins.setUiVisible?.({ visible, ...(manifest.id ? { pluginId: manifest.id } : {}) })
               void toggled?.then(result => { if (result?.status === 'error') setError(result.message) })
             }
             return
@@ -1632,7 +1641,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             if (token !== generation.current) {
               // The run was stopped while Electron was opening the sandbox
               // window. Close a late window so it cannot outlive its run.
-              if (uiRequest.current === requestId) closeUiQuietly()
+              if (uiRequest.current === requestId) closeUiQuietly(manifest.id)
               return
             }
             if (opened.status === 'cancelled') { stop(true); return }
@@ -1712,7 +1721,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       uiUnsubscribe = null
       offRequest?.()
       offRequest = null
-      if (uiOpened) { uiOpened = false; closeUiQuietly() }
+      if (uiOpened) { uiOpened = false; closeUiQuietly(manifest.id) }
     }
     const handleRequest = async (request: NativePluginHostRequest) => {
       const respond = plugins?.respondNativeHostRequest
@@ -1748,7 +1757,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           if (token !== generation.current || interfacePreference.getSnapshot().uiMode !== launchUiMode) {
             // The layout switched while Electron was opening the window. Close
             // the late native UI so it cannot survive into the other layout.
-            closeUiQuietly()
+            closeUiQuietly(manifest.id)
             throw new Error('Plugin stopped')
           }
           if (opened.status === 'cancelled') throw new Error('Plugin UI opening was cancelled')
@@ -1768,7 +1777,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           if (posted && posted.status === 'error') throw new Error(posted.message)
           result = { posted: true }
         } else if (request.method === 'ui.close') {
-          await plugins?.closeUi?.()
+          await plugins?.closeUi?.(manifest.id ? { pluginId: manifest.id } : undefined)
           uiUnsubscribe?.()
           uiUnsubscribe = null
           uiOpened = false
@@ -2073,6 +2082,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     setSketchCaseRepair(null)
     setRescan(value => value + 1)
     setStatus(text.folderInstalled(picked.displayName))
+    if (picked.disabled) { setError(''); return }
     try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources, false, request, picked.sketchCommandIndex, picked.sketchCommandSubset) }
     catch (cause) {
       if (!isCurrentLaunchRequest(request)) return
@@ -2186,6 +2196,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     setSketchCaseRepair(null)
     setRescan(value => value + 1)
     setStatus(text.folderInstalled(picked.displayName))
+    if (picked.disabled) { setError(''); return }
     try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources, false, request, picked.sketchCommandIndex, picked.sketchCommandSubset) }
     catch (cause) {
       if (!isCurrentLaunchRequest(request)) return

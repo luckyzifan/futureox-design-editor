@@ -3,8 +3,9 @@
 // inside main.mjs continue to exercise darwin, win32, and linux branches.
 
 import { crossPlatformAccelerator, nativeAcceleratorFromShortcut, nativeMenuShortcut } from './keyboard-shortcuts.mjs'
-import { pixelPreviewShortcut, sketchPluginAccelerator } from './shortcut-platform.mjs'
+import { pixelPreviewShortcut, sketchManifestAccelerator, sketchPluginAccelerator } from './shortcut-platform.mjs'
 import { declaredPluginEcosystem, pluginEcosystemForInterfaceMode } from './plugin-ecosystem.mjs'
+import { parseSketchManifestValue } from './sketch-manifest-admission.mjs'
 
 function sendIfEnabled(sendCommand, command) {
   return function (menuItem) {
@@ -927,16 +928,89 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
   }]
 }
 
+function sketchPluginMenuDescriptor(plugin) {
+  if (!plugin || typeof plugin.manifestText !== 'string') return null
+  let raw
+  try { raw = JSON.parse(plugin.manifestText) } catch { return null }
+  const parsedResult = parseSketchManifestValue(raw)
+  if (!parsedResult.ok) return null
+  const commands = new Map()
+  for (const command of plugin.sketchCommandIndex?.commands ?? []) commands.set(command.identifier, command)
+  for (const command of parsedResult.parsed.commands) {
+    const existing = commands.get(command.identifier)
+    commands.set(command.identifier, { ...(existing ?? {}), ...command })
+  }
+  const menu = parsedResult.parsed.menu
+  const hasMenuItems = Array.isArray(menu?.items) && menu.items.length > 0
+  return {
+    title: menu?.title || parsedResult.parsed.name || plugin.name,
+    menu: hasMenuItems ? menu : null,
+    commands,
+  }
+}
+
+function buildSketchPluginMenuItems(plugin, descriptor, platform, launchDeclaredPlugin, depth = 0) {
+  if (!descriptor || !Array.isArray(descriptor.menu?.items) || depth > 4) return []
+  const items = []
+  for (const item of descriptor.menu.items) {
+    if (item.type === 'separator') {
+      if (items.length && items.at(-1)?.type !== 'separator') items.push({ type: 'separator' })
+      continue
+    }
+    if (item.type === 'command') {
+      const command = descriptor.commands.get(item.identifier)
+      if (!command) continue
+      const accelerator = sketchManifestAccelerator(platform, command.shortcut)
+      items.push({
+        label: command.name || command.identifier,
+        preserveLabel: true,
+        ...(accelerator ? { accelerator } : {}),
+        click: () => launchDeclaredPlugin(plugin.grant, command.identifier),
+      })
+      continue
+    }
+    if (item.type === 'submenu' && Array.isArray(item.items)) {
+      const submenu = buildSketchPluginMenuItems(plugin, { ...descriptor, menu: { items: item.items } }, platform, launchDeclaredPlugin, depth + 1)
+      if (submenu.some(entry => entry.type !== 'separator')) items.push({ label: item.title, submenu })
+    }
+  }
+  while (items[0]?.type === 'separator') items.shift()
+  while (items.at(-1)?.type === 'separator') items.pop()
+  return items
+}
+
 export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, localPlugins = [], launchDeclaredPlugin, automationMenu, shortcutOverrides = {}, sendCommand }) {
   const ecosystem = pluginEcosystemForInterfaceMode(sketchMenu ? 'sketch' : 'figma')
-  const visiblePlugins = localPlugins.filter(plugin => plugin.native === true || (plugin.pluginLayout ?? declaredPluginEcosystem(plugin)) === ecosystem)
+  const visiblePlugins = localPlugins.filter(plugin => !plugin.disabled && (plugin.native === true || (plugin.pluginLayout ?? declaredPluginEcosystem(plugin)) === ecosystem))
   const localPluginItems = visiblePlugins.length ? [
     { type: 'separator' },
-    ...visiblePlugins.map(plugin => ({
-      label: plugin.name,
-      preserveLabel: true,
-      click: () => launchDeclaredPlugin(plugin.grant),
-    })),
+    ...visiblePlugins.flatMap(plugin => {
+      if (sketchMenu && !plugin.native) {
+        const descriptor = sketchPluginMenuDescriptor(plugin)
+        if (descriptor?.menu) {
+          const submenu = buildSketchPluginMenuItems(plugin, descriptor, platform, launchDeclaredPlugin)
+          if (submenu.some(entry => entry.type !== 'separator')) {
+            return [{ label: descriptor.title, preserveLabel: true, submenu }]
+          }
+        }
+        const commands = [...(descriptor?.commands.values() ?? [])]
+        if (commands.length === 1) {
+          const command = commands[0]
+          const accelerator = sketchManifestAccelerator(platform, command.shortcut)
+          return [{
+            label: plugin.name,
+            preserveLabel: true,
+            ...(accelerator ? { accelerator } : {}),
+            click: () => launchDeclaredPlugin(plugin.grant, command.identifier),
+          }]
+        }
+      }
+      return [{
+        label: plugin.name,
+        preserveLabel: true,
+        click: () => launchDeclaredPlugin(plugin.grant),
+      }]
+    }),
   ] : []
   const pluginsMenu = sketchMenu ? {
     label: 'Plugins',

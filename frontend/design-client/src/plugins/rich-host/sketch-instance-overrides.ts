@@ -152,7 +152,9 @@ export function listSketchInstanceOverrides(document: DesignDocument, instanceId
           path: resolved.path,
           property: field,
           value,
-          editable: resolved.editable,
+          // Only text overrides are writable in the local host; symbol swaps
+          // and image replacements stay visibly read-only instead of throwing.
+          editable: field === 'stringValue' ? resolved.editable : false,
           isDefault,
           affectedLayerId: sourceChild?.id ?? child.id,
           affectedLayerName: sourceChild?.name ?? child.name,

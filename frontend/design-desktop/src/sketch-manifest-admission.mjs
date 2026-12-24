@@ -25,6 +25,78 @@ function cleanText(value, fallback, max) {
   return trimmed
 }
 
+function cleanShortcut(value) {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 80 || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined
+  return trimmed
+}
+
+function parseSketchMenu(raw, depth = 0) {
+  if (raw === undefined || raw === null || depth > 4) return undefined
+  let itemsValue = raw
+  let title
+  if (!Array.isArray(raw)) {
+    if (typeof raw !== 'object') return undefined
+    itemsValue = raw.items ?? raw.menu
+    title = cleanText(raw.title ?? raw.name, '', 80)
+  }
+  if (!Array.isArray(itemsValue)) return undefined
+  const items = []
+  for (const item of itemsValue) {
+    if (items.length >= 200) break
+    if (typeof item === 'string') {
+      const value = cleanText(item, '', 80)
+      if (!value) continue
+      if (value === '-' || value === '_' || value === '---') {
+        items.push({ type: 'separator' })
+      } else {
+        items.push({ type: 'command', identifier: value })
+      }
+      continue
+    }
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    if (item.separator === true) {
+      items.push({ type: 'separator' })
+      continue
+    }
+    if (typeof item.command === 'string' || typeof item.identifier === 'string') {
+      const identifier = cleanText(item.command ?? item.identifier, '', 80)
+      if (identifier) items.push({ type: 'command', identifier })
+      continue
+    }
+    const nested = parseSketchMenu(item.items ?? item.menu, depth + 1)
+    const nestedTitle = cleanText(item.title ?? item.name, '', 80)
+    if (!nested || !nested.items.length) continue
+    if (nestedTitle) items.push({ type: 'submenu', title: nestedTitle, items: nested.items })
+    else items.push(...nested.items)
+  }
+  if (depth === 0 || title) {
+    return { ...(title ? { title } : {}), items }
+  }
+  return { ...(title ? { title } : {}), items }
+}
+
+function filterSketchMenu(menu, selectedIds) {
+  if (!menu || !Array.isArray(menu.items)) return undefined
+  const kept = []
+  for (const item of menu.items) {
+    if (item.type === 'separator') { kept.push(item); continue }
+    if (item.type === 'command') {
+      if (selectedIds.has(item.identifier)) kept.push(item)
+      continue
+    }
+    if (item.type === 'submenu') {
+      const items = filterSketchMenu({ items: item.items }, selectedIds)?.items ?? []
+      if (items.some(entry => entry.type !== 'separator')) kept.push({ ...item, items })
+    }
+  }
+  if (!kept.some(item => item.type !== 'separator')) return undefined
+  while (kept[0]?.type === 'separator') kept.shift()
+  while (kept.at(-1)?.type === 'separator') kept.pop()
+  return { ...(menu.title ? { title: menu.title } : {}), items: kept }
+}
+
 function normalizeScriptPath(raw) {
   if (typeof raw !== 'string') {
     return {
@@ -185,11 +257,13 @@ export function parseSketchManifestValue(raw, options = {}) {
       unsupportedSupplier = true
       continue
     }
+    const shortcut = cleanShortcut(entry.shortcut)
     const spec = {
       identifier,
       name: cmdName,
       script,
       handler,
+      ...(shortcut ? { shortcut } : {}),
       ...(defaultRunHandler && !obj.suppliesData ? { defaultRunHandler: true } : {}),
       ...(!obj.suppliesData && parsedActions && Object.keys(parsedActions).length ? { actions: parsedActions } : {}),
       ...(supplierActions?.Startup ? { supplierActions } : {}),
@@ -202,6 +276,7 @@ export function parseSketchManifestValue(raw, options = {}) {
       return fail('unsupported_api', 'Sketch data supplier needs a single supported Startup lifecycle')
     }
     if (!obj.suppliesData && selectionHandlers.length === 1) {
+      const menu = parseSketchMenu(obj.menu ?? obj.menuItems)
       return {
         ok: true,
         parsed: {
@@ -209,6 +284,7 @@ export function parseSketchManifestValue(raw, options = {}) {
           id,
           version,
           commands: [],
+          ...(menu ? { menu } : {}),
           selectionFinished: selectionHandlers[0],
           selectionActionOnly: true,
         },
@@ -221,6 +297,7 @@ export function parseSketchManifestValue(raw, options = {}) {
     }
     return fail('invalid_manifest', 'Sketch manifest has no runnable script commands')
   }
+  const menu = parseSketchMenu(obj.menu ?? obj.menuItems)
   return {
     ok: true,
     parsed: {
@@ -228,6 +305,7 @@ export function parseSketchManifestValue(raw, options = {}) {
       id,
       version,
       commands,
+      ...(menu ? { menu } : {}),
       ...(!obj.suppliesData && selectionHandlers.length === 1 ? { selectionFinished: selectionHandlers[0] } : {}),
     },
     entries,
@@ -240,6 +318,7 @@ function synthesizeRawCommand(spec) {
     identifier: spec.identifier,
     name: spec.name,
     script: spec.script,
+    ...(spec.shortcut ? { shortcut: spec.shortcut } : {}),
   }
   if (spec.supplierActions) {
     command.handlers = { actions: { ...spec.supplierActions } }
@@ -357,6 +436,10 @@ export function buildSketchManifestAdmission(raw, options = {}) {
   if (raw && typeof raw === 'object' && raw.suppliesData === true && specs.length <= 1 && !selectionSpec) {
     manifest.suppliesData = true
   }
+  const admittedMenu = full.parsed.menu
+    ? filterSketchMenu(full.parsed.menu, new Set(selected.map(spec => spec.identifier)))
+    : undefined
+  if (admittedMenu) manifest.menu = admittedMenu
   manifest.commands = rawCommands
   const manifestText = JSON.stringify(manifest)
   const manifestBytes = utf8ByteLength(manifestText)
@@ -411,6 +494,7 @@ export function validateSketchCommandIndex(value) {
     const identifier = cleanText(item.identifier, '', 80)
     const name = cleanText(item.name, '', 80)
     const handler = cleanText(item.handler, '', 80)
+    const shortcut = cleanShortcut(item.shortcut)
     const normalized = normalizeScriptPath(item.script)
     if (!identifier || !name || !handler || !normalized.ok) return fail('Sketch command index is invalid')
     let actions
@@ -435,6 +519,7 @@ export function validateSketchCommandIndex(value) {
       name,
       script: normalized.value,
       handler,
+      ...(shortcut ? { shortcut } : {}),
       ...(item.defaultRunHandler === true ? { defaultRunHandler: true } : {}),
       ...(actions && Object.keys(actions).length ? { actions } : {}),
     })
