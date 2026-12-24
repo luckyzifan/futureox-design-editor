@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react'
+import { memo, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Folder, LayoutGrid, LibraryBig, List, Search } from 'lucide-react'
 import { ActionContextMenu } from './ActionContextMenu'
 import type { Editor } from './engine'
@@ -8,9 +8,13 @@ import { usePropertyText } from './property-interface-messages'
 import { useInterfacePreferences } from './interface-preference'
 import { armComponentPlacement, cancelComponentPlacement } from './component-placement'
 import { beginComponentDrag, endComponentDrag } from './component-drag'
-import { componentPreviewShapes } from './component-chrome'
+import { componentPreviewShapes, type AssetPreviewShape } from './component-chrome'
 import { activateTool } from './tool-activation'
 import { hasPendingEdits } from './pending-edits'
+import { installLibrary, type LibraryPackage } from './design-system'
+import {
+  sketchLibraryPackage, sketchLibraryRecords, subscribeSketchLibraryRegistry, type SketchLibraryRecord,
+} from './sketch-library-registry'
 import type { DesignDocument, DesignNode } from './model'
 
 type AssetGroup = {
@@ -21,19 +25,147 @@ type AssetGroup = {
   items: DesignNode[]
 }
 
+type LibraryAssetItem = {
+  id: string
+  sourceNode: DesignNode
+  doc: DesignDocument
+  localId?: string
+}
+
+type LibraryAssetGroup = {
+  id: string
+  name: string
+  version?: number
+  items: LibraryAssetItem[]
+  package?: LibraryPackage
+  record?: SketchLibraryRecord
+}
+
+const EMPTY_LIBRARY_RECORDS: readonly SketchLibraryRecord[] = []
+const packageCache = new WeakMap<SketchLibraryRecord, { digest: string; pkg?: LibraryPackage }>()
+
+function cachedLibraryPackage(record: SketchLibraryRecord): LibraryPackage | undefined {
+  const cached = packageCache.get(record)
+  if (cached?.digest === record.digest) return cached.pkg
+  const pkg = sketchLibraryPackage(record.id, record.digest)
+  packageCache.set(record, { digest: record.digest, pkg })
+  return pkg
+}
+
+function gradientLine(angle: number) {
+  const radians = (angle * Math.PI) / 180
+  const x = Math.cos(radians), y = Math.sin(radians)
+  const half = (Math.abs(x) + Math.abs(y)) / 2
+  return { x1: 0.5 - x * half, y1: 0.5 - y * half, x2: 0.5 + x * half, y2: 0.5 + y * half }
+}
+
+function matrixString(matrix: readonly number[]) {
+  return `matrix(${matrix.join(' ')})`
+}
+
+function safePreviewImageHref(href: string | undefined): string | undefined {
+  if (!href) return undefined
+  return /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|svg\+xml)(?:;|,)/i.test(href) ? href : undefined
+}
+
+function PreviewGeometry({
+  shape, fill, fillOpacity, stroke, strokeWidth, clipPath,
+}: {
+  shape: AssetPreviewShape
+  fill?: string
+  fillOpacity?: number
+  stroke?: string
+  strokeWidth?: number
+  clipPath?: string
+}) {
+  if (shape.kind === 'ellipse') {
+    return <ellipse cx={shape.width / 2} cy={shape.height / 2}
+      rx={Math.max(shape.width, 0.01) / 2} ry={Math.max(shape.height, 0.01) / 2}
+      fill={fill} fillOpacity={fillOpacity} stroke={stroke} strokeWidth={strokeWidth} clipPath={clipPath} />
+  }
+  if (shape.kind === 'path') {
+    return <path d={shape.path ?? ''} fillRule={shape.fillRule}
+      fill={fill} fillOpacity={fillOpacity} stroke={stroke} strokeWidth={strokeWidth} clipPath={clipPath} />
+  }
+  return <rect width={shape.width} height={shape.height} rx={shape.radius}
+    fill={fill} fillOpacity={fillOpacity} stroke={stroke} strokeWidth={strokeWidth} clipPath={clipPath} />
+}
+
 const ComponentMiniPreview = memo(function ComponentMiniPreview({ doc, item }: { doc: DesignDocument; item: DesignNode }) {
   const shapes = useMemo(() => componentPreviewShapes(doc, item.id), [doc, item.id])
   const fills = useMemo(() => shapes.map(shape => shape.fill).filter(color => color !== 'none').join(' '), [shapes])
+  const previewId = useId().replace(/[^a-zA-Z0-9_-]/g, '')
+  const hasImagePlaceholder = shapes.some(shape => shape.image && !safePreviewImageHref(shape.image.href))
+  const placeholderId = `${previewId}-image-placeholder`
+  const gradientId = (index: number) => `${previewId}-gradient-${index}`
+  const clipId = (index: number) => `${previewId}-clip-${index}`
+  const defs: ReactNode[] = []
+  for (const [index, shape] of shapes.entries()) {
+    if (shape.gradient) {
+      const gradient = shape.gradient
+      const id = gradientId(index)
+      const stops = gradient.stops.map((stop, stopIndex) => (
+        <stop key={stopIndex} offset={stop.offset} stopColor={stop.color} />
+      ))
+      if (gradient.kind === 'radial') {
+        defs.push(<radialGradient key={id} id={id}
+          gradientTransform={gradient.transform ? matrixString(gradient.transform) : undefined}>
+          {stops}
+        </radialGradient>)
+      } else {
+        const line = gradientLine(gradient.angle)
+        defs.push(<linearGradient key={id} id={id}
+          x1={gradient.transform ? 0 : line.x1} y1={gradient.transform ? 0 : line.y1}
+          x2={gradient.transform ? 1 : line.x2} y2={gradient.transform ? 0 : line.y2}
+          gradientTransform={gradient.transform ? matrixString(gradient.transform) : undefined}
+          spreadMethod={gradient.spreadMethod && gradient.spreadMethod !== 'pad' ? gradient.spreadMethod : undefined}>
+          {stops}
+        </linearGradient>)
+      }
+    }
+    if (shape.image) {
+      defs.push(<clipPath key={clipId(index)} id={clipId(index)}>
+        <PreviewGeometry shape={shape} fill="#ffffff" />
+      </clipPath>)
+    }
+  }
+  if (hasImagePlaceholder) {
+    defs.push(<pattern key={placeholderId} id={placeholderId} patternUnits="userSpaceOnUse" width="8" height="8">
+      <rect width="8" height="8" fill="#e5e7eb" />
+      <path d="M-2 2 L2 -2 M0 8 L8 0 M6 10 L10 6" stroke="#9ca3af" strokeWidth="1" />
+    </pattern>)
+  }
   return (
-    <span className="component-asset-preview" data-testid="component-asset-preview" data-preview-fills={fills} aria-hidden="true">
+    <span className="component-asset-preview" data-testid="component-asset-preview" data-preview-fills={fills}
+      data-preview-kinds={shapes.map(shape => shape.kind).join(' ')} aria-hidden="true">
       <svg viewBox={`0 0 ${Math.max(item.width, 1)} ${Math.max(item.height, 1)}`} preserveAspectRatio="xMidYMid meet" focusable="false">
-        {shapes.map((shape, index) => <g key={index} transform={`matrix(${shape.matrix.join(' ')})`}>
-          {shape.kind === 'ellipse'
-            ? <ellipse cx={shape.width / 2} cy={shape.height / 2} rx={Math.max(shape.width, 0.01) / 2} ry={Math.max(shape.height, 0.01) / 2}
-              fill={shape.fill} fillOpacity={shape.opacity} stroke={shape.stroke} strokeWidth={shape.strokeWidth} />
-            : <rect width={shape.width} height={shape.height} rx={shape.radius}
-              fill={shape.fill} fillOpacity={shape.opacity} stroke={shape.stroke} strokeWidth={shape.strokeWidth} />}
-        </g>)}
+        {defs.length > 0 && <defs>{defs}</defs>}
+        {shapes.map((shape, index) => {
+          const fill = shape.gradient ? `url(#${gradientId(index)})` : shape.fill
+          if (shape.kind === 'text') {
+            const anchor = shape.textAnchor ?? 'start'
+            const x = anchor === 'middle' ? shape.width / 2 : anchor === 'end' ? shape.width : 0
+            return <g key={index} transform={`matrix(${shape.matrix.join(' ')})`}>
+              <text x={x} y={Math.min(shape.height, shape.fontSize ?? 12) * 0.82}
+                fontSize={shape.fontSize} fontWeight={shape.fontWeight} textAnchor={anchor}
+                fill={fill} fillOpacity={shape.opacity} stroke={shape.stroke} strokeWidth={shape.strokeWidth}
+                style={{ fontFamily: 'system-ui, -apple-system, "Segoe UI", sans-serif' }}>{shape.text}</text>
+            </g>
+          }
+          const imageHref = shape.image ? safePreviewImageHref(shape.image.href) : undefined
+          return <g key={index} transform={`matrix(${shape.matrix.join(' ')})`}>
+            {shape.image ? (imageHref ? <>
+              <image href={imageHref} x={0} y={0} width={shape.width} height={shape.height}
+                preserveAspectRatio={shape.image.fit === 'stretch' ? 'none' : shape.image.fit === 'contain' ? 'xMidYMid meet' : 'xMidYMid slice'}
+                clipPath={`url(#${clipId(index)})`} opacity={shape.opacity} />
+              {shape.stroke && <PreviewGeometry shape={shape} fill="none" stroke={shape.stroke} strokeWidth={shape.strokeWidth} />}
+            </> : <PreviewGeometry shape={shape} fill={`url(#${placeholderId})`}
+              fillOpacity={shape.opacity} stroke={shape.stroke} strokeWidth={shape.strokeWidth} />) : (
+              <PreviewGeometry shape={shape} fill={fill} fillOpacity={shape.opacity}
+                stroke={shape.stroke} strokeWidth={shape.strokeWidth} />
+            )}
+          </g>
+        })}
       </svg>
     </span>
   )
@@ -51,10 +183,23 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     id: string; targetId: string; point: { x: number; y: number }; trigger: HTMLButtonElement
     document: string; page: string; session: number
   } | null>(null)
+  const libraryRecords = useSyncExternalStore(
+    subscribeSketchLibraryRegistry,
+    sketchLibraryRecords,
+    () => EMPTY_LIBRARY_RECORDS,
+  )
   const doc = editor.state.doc
   const parents = useMemo(() => editor.parentMap(doc), [editor, doc])
+  const libraryOwnedIds = useMemo(() => {
+    const owned = new Set<string>()
+    for (const library of Object.values(doc.designSystem?.libraries ?? {})) {
+      for (const id of library.componentIds) owned.add(id)
+      for (const id of Object.values(library.nodeMap)) owned.add(id)
+    }
+    return owned
+  }, [doc.designSystem?.libraries])
   const indexedSources = useMemo(() => {
-    const sources = componentSources(doc)
+    const sources = componentSources(doc).filter(node => !libraryOwnedIds.has(node.id))
     return sources.map(node => {
       const setNode = family(doc, node.id, parents)
       return {
@@ -63,11 +208,78 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         searchText: `${node.name} ${setNode?.name || ''}`.toLowerCase(),
       }
     })
-  }, [doc, parents])
+  }, [doc, parents, libraryOwnedIds])
   const familyById = useMemo(
     () => new Map(indexedSources.map(entry => [entry.node.id, entry.setNode])),
     [indexedSources],
   )
+  const libraryGroups = useMemo<LibraryAssetGroup[]>(() => {
+    const installedById = new Map(
+      Object.entries(doc.designSystem?.libraries ?? {}).map(([id, library]) => [id.toLowerCase(), { id, library }]),
+    )
+    const used = new Set<string>()
+    const groups: LibraryAssetGroup[] = []
+    for (const record of libraryRecords) {
+      if (!record.enabled) continue
+      const installed = installedById.get(record.id.toLowerCase())
+      if (installed) used.add(installed.id.toLowerCase())
+      const pkg = cachedLibraryPackage(record)
+      if (!pkg && !installed) continue
+      let items: LibraryAssetItem[]
+      if (pkg) {
+        items = componentSources(pkg.document).flatMap(sourceNode => {
+          const localId = installed?.library.nodeMap[sourceNode.id]
+          const localExists = !!localId && !!doc.nodes[localId]?.component
+          return [{ id: sourceNode.id, sourceNode, doc: pkg.document, ...(localExists ? { localId } : {}) }]
+        })
+      } else if (installed) {
+        const seen = new Set<string>()
+        items = []
+        for (const localId of Object.values(installed.library.nodeMap)) {
+          const sourceNode = doc.nodes[localId]
+          if (!sourceNode?.component || seen.has(localId)) continue
+          seen.add(localId)
+          items.push({ id: localId, sourceNode, doc, localId })
+        }
+      } else {
+        items = []
+      }
+      if (!items.length) continue
+      groups.push({
+        id: record.id,
+        name: record.name || pkg?.name || installed?.library.name || record.id,
+        version: record.version,
+        items,
+        ...(pkg ? { package: pkg } : {}),
+        record,
+      })
+    }
+    for (const [id, library] of Object.entries(doc.designSystem?.libraries ?? {})) {
+      if (used.has(id.toLowerCase())) continue
+      const record = libraryRecords.find(item => item.id.toLowerCase() === id.toLowerCase())
+      if (record && !record.enabled) continue
+      const seen = new Set<string>()
+      const items: LibraryAssetItem[] = []
+      for (const localId of Object.values(library.nodeMap)) {
+        const sourceNode = doc.nodes[localId]
+        if (!sourceNode?.component || seen.has(localId)) continue
+        seen.add(localId)
+        items.push({ id: localId, sourceNode, doc, localId })
+      }
+      if (!items.length) continue
+      groups.push({ id, name: library.name || id, version: library.version, items })
+    }
+    return groups.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+  }, [doc, libraryRecords])
+  const matchedLibraryGroups = useMemo(() => {
+    const needle = search.toLowerCase()
+    if (!needle) return libraryGroups
+    return libraryGroups.flatMap(group => {
+      if (group.name.toLowerCase().includes(needle)) return [group]
+      const items = group.items.filter(item => item.sourceNode.name.toLowerCase().includes(needle))
+      return items.length ? [{ ...group, items }] : []
+    })
+  }, [libraryGroups, search])
   const { setCards, folders, singles } = useMemo(() => {
     const needle = search.toLowerCase()
     const bySet = new Map<string, AssetGroup>()
@@ -108,6 +320,34 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
   const openMenu = (id: string, trigger: HTMLButtonElement, x: number, y: number, targetId = id) => {
     cancelComponentPlacement(editor)
     setMenu({ id, targetId, trigger, point: { x, y }, document: doc.id, page: editor.state.page, session: editor.sessionGeneration })
+  }
+  const resolveLibraryComponentId = (group: LibraryAssetGroup, item: LibraryAssetItem): string | undefined => {
+    if (editor.state.busy || editor.interactionActive) return undefined
+    const currentDoc = editor.state.doc
+    if (item.localId && currentDoc.nodes[item.localId]?.component) return item.localId
+    const installed = Object.entries(currentDoc.designSystem?.libraries ?? {})
+      .find(([id]) => id.toLowerCase() === group.id.toLowerCase())?.[1]
+    const mapped = installed?.nodeMap[item.id]
+    if (mapped && currentDoc.nodes[mapped]?.component) return mapped
+    if (!group.package) return undefined
+    const pkg = group.package
+    const current = currentDoc.designSystem?.libraries[pkg.id] ?? installed
+    if (current?.digest === pkg.digest) return undefined
+    const release = current && current.version >= pkg.version ? { ...pkg, version: current.version + 1 } : pkg
+    try {
+      const result = editor.change('同步组件库', draft => {
+        installLibrary(draft, release, /\.(fig|fd)$/i.test(group.record?.sourceName ?? ''))
+      })
+      if (result.status !== 'committed') return undefined
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      editor.notify(message, { key: 'sketchLibraryImportFailed', error: message })
+      return undefined
+    }
+    const after = Object.entries(editor.state.doc.designSystem?.libraries ?? {})
+      .find(([id]) => id.toLowerCase() === group.id.toLowerCase())?.[1]
+    const localId = after?.nodeMap[item.id]
+    return localId && editor.state.doc.nodes[localId]?.component ? localId : undefined
   }
   const place = async () => {
     setMenu(null)
@@ -246,6 +486,40 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     </button>
     )
   }
+  const renderLibraryCard = (group: LibraryAssetGroup, item: LibraryAssetItem) => (
+    <button
+      className="component-asset has-preview"
+      draggable
+      key={`${group.id}:${item.id}`}
+      aria-label={`${group.name} ${item.sourceNode.name}`}
+      data-library-id={group.id}
+      data-library-component-id={item.id}
+      onContextMenu={event => { event.preventDefault(); event.stopPropagation() }}
+      onDragStart={event => {
+        const componentId = resolveLibraryComponentId(group, item)
+        if (!componentId || !event.dataTransfer) {
+          event.preventDefault()
+          return
+        }
+        endComponentDrag()
+        beginComponentDrag(editor, componentId)
+        event.dataTransfer.setData('application/x-forma-component', componentId)
+        event.dataTransfer.effectAllowed = 'copy'
+      }}
+      onDragEnd={() => endComponentDrag()}
+      onClick={() => {
+        const componentId = resolveLibraryComponentId(group, item)
+        if (componentId) editor.insertComponent(componentId)
+      }}
+    >
+      <ComponentMiniPreview doc={item.doc} item={item.sourceNode} />
+      <span className="component-asset-meta">
+        <strong title={item.sourceNode.name} data-component-icon="main"><span aria-hidden="true">❖</span> {item.sourceNode.name}</strong>
+        <small title={group.name}>{group.name}{group.version ? ` · v${group.version}` : ''}</small>
+      </span>
+    </button>
+  )
+  const localAssetCount = setCards.length + folders.length + singles.length
   return (
     <div className="assets-panel">
       <div className="assets-search">
@@ -271,6 +545,19 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
       </button>
       {!onOpenLibraries && <p className="muted">{tr('点击插入，或拖入画布')}</p>}
       <div className={`assets-collection assets-view-${viewMode}`} data-assets-view={viewMode}>
+      {matchedLibraryGroups.map(group => (
+        <section key={`library:${group.id}`} className="component-library-group" data-testid="component-library-group" data-library-id={group.id}>
+          <header className="component-library-header">
+            <span className="component-library-title" title={group.name}>{group.name}</span>
+            <span className="component-library-count">
+              {locale === 'en' ? `${group.items.length}` : `${group.items.length} 个组件`}
+            </span>
+          </header>
+          <div className="component-library-items">
+            {group.items.map(item => renderLibraryCard(group, item))}
+          </div>
+        </section>
+      ))}
       {setCards.map(group => {
         const representative = group.items[0]
         if (!representative) return null
@@ -355,7 +642,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
           </button>
         </ActionContextMenu>
       })()}
-      {!setCards.length && !folders.length && !singles.length && <div className="assets-empty">
+      {!localAssetCount && !matchedLibraryGroups.length && <div className="assets-empty">
         <p className="muted">{tr('暂无匹配的组件')}</p>
         <div className="assets-empty-actions">
           {onOpenLibraries && <button type="button" onClick={onOpenLibraries}>{locale === 'en' ? 'Browse libraries' : '浏览资源库'}</button>}

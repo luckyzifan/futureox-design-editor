@@ -393,7 +393,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const roundedLayers = nodes.every(node => ROUNDED_RADIUS_KINDS.has(node.kind))
   const primitiveShapeLayers = nodes.every(node => node.kind === 'polygon' || node.kind === 'star')
   const primitiveShapeControls = primitiveShapeLayers && (
-    <MultiSelectionPrimitiveFields nodes={nodes} readUnits={readUnits} tr={tr} update={update} />
+    <MultiSelectionPrimitiveFields nodes={nodes} readUnits={readUnits} tr={tr} update={update} sketch={sketch} />
   )
   const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
   const sketchComponent = sketch ? sketchComponentAction(baseDoc, editor.topSelection(), parents) : undefined
@@ -537,6 +537,28 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
             <span aria-hidden="true">◐</span>
           </button>
           {booleanPopoverControl}
+          <button
+            type="button"
+            data-testid="multi-visibility-toggle"
+            disabled={editor.state.busy || editor.interactionActive}
+            aria-pressed={visibleMixed ? 'mixed' : visible === false}
+            aria-label={tr(visible === true ? '隐藏所选图层' : '显示所选图层')}
+            title={tr(visible === true ? '隐藏所选图层' : '显示所选图层')}
+            onClick={() => update('切换可见性', (node) => { node.visible = visible !== true })}
+          >
+            {visible === false ? <EyeOff size={15} /> : <Eye size={15} />}
+          </button>
+          <button
+            type="button"
+            data-testid="multi-lock-toggle"
+            disabled={editor.state.busy || editor.interactionActive}
+            aria-pressed={lockedMixed ? 'mixed' : locked === true}
+            aria-label={tr(locked === true ? '解锁所选图层' : '锁定所选图层')}
+            title={tr(locked === true ? '解锁所选图层' : '锁定所选图层')}
+            onClick={() => update('切换锁定', (node) => { node.locked = locked !== true })}
+          >
+            {locked === true ? <LockKeyhole size={14} /> : <UnlockKeyhole size={14} />}
+          </button>
         </div>
       </>}
     </div>
@@ -616,7 +638,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
           </label>
         )}
         </fieldset>
-        {sketch ? <div className="selection-actions">
+        {sketch && <div className="selection-actions">
           <label className="check-row sketch-stack-switch">
             <input type="checkbox" role="switch" className="sketch-style-check"
               ref={el => { if (el) el.indeterminate = visibleMixed }}
@@ -637,23 +659,6 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
               onChange={() => update('切换锁定', (node) => { node.locked = locked !== true })} />
             <span>{lockedMixed ? (en ? 'Locked (Mixed)' : '锁定（混合）') : locked === true ? (en ? 'Locked' : '已锁定') : (en ? 'Unlocked' : '未锁定')}</span>
           </label>
-        </div> : <div className="selection-actions">
-          <button type="button" disabled={editor.state.busy || editor.interactionActive}
-            aria-pressed={visibleMixed ? 'mixed' : visible === false}
-            aria-label={tr(visible === true ? '隐藏所选图层' : '显示所选图层')}
-            title={tr(visible === true ? '隐藏所选图层' : '显示所选图层')}
-            onClick={() => update('切换可见性', (node) => { node.visible = visible !== true })}>
-            {visible === false ? <EyeOff size={14} /> : <Eye size={14} />}
-            <span>{visibleMixed ? (en ? 'Mixed' : '混合') : tr(visible === true ? '隐藏所选图层' : '显示所选图层')}</span>
-          </button>
-          <button type="button" disabled={editor.state.busy || editor.interactionActive}
-            aria-pressed={lockedMixed ? 'mixed' : locked === true}
-            aria-label={tr(locked === true ? '解锁所选图层' : '锁定所选图层')}
-            title={tr(locked === true ? '解锁所选图层' : '锁定所选图层')}
-            onClick={() => update('切换锁定', (node) => { node.locked = locked !== true })}>
-            {locked === true ? <LockKeyhole size={14} /> : <UnlockKeyhole size={14} />}
-            <span>{lockedMixed ? (en ? 'Mixed' : '混合') : tr(locked === true ? '解锁所选图层' : '锁定所选图层')}</span>
-          </button>
         </div>}
       </section>
       <fieldset className="sketch-locked-fieldset" disabled={sketch && (anyLocked || sketchLocked)}>

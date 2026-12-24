@@ -229,16 +229,15 @@ test('ComponentPanel, SketchComponentsView, context menus, and Command Bar expos
   expect(writeText.mock.calls[0][0]).toContain('display:flex')
   expect(writeText.mock.calls[0][0]).toContain('Submit')
 
-  // ComponentPanel Copy as HTML button works
+  // Component properties stay focused on component editing; HTML delivery lives
+  // in the Export/Dev panels instead of the property section.
   const root = createRoot(document.getElementById('root')!)
   try {
     await act(async () => {
       root.render(<ComponentPanel editor={editor} node={editor.state.doc.nodes[comp.id]} ids={[comp.id]} />)
     })
-    const compCopyBtn = [...document.querySelectorAll('button')].find(b => b.textContent === '复制为 HTML')!
-    expect(compCopyBtn).toBeTruthy()
-    await act(async () => { compCopyBtn.click() })
-    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(2))
+    expect([...document.querySelectorAll('button')].some(b => b.textContent === '复制为 HTML')).toBe(false)
+    expect([...document.querySelectorAll('button')].some(b => b.textContent === '导出 HTML 包')).toBe(false)
 
     // SketchComponentsView symbols tab exposes HTML copy action
     const searchRef = { current: null }
@@ -257,7 +256,7 @@ test('ComponentPanel, SketchComponentsView, context menus, and Command Bar expos
     const symHtmlBtn = document.querySelector<HTMLButtonElement>('button[aria-label="复制 HTML Primary Button"]')!
     expect(symHtmlBtn).toBeTruthy()
     await act(async () => { symHtmlBtn.click() })
-    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(3))
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(2))
   } finally {
     await act(async () => root.unmount())
     editor.dispose()

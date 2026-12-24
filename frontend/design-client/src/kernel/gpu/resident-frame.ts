@@ -37,6 +37,7 @@ export function residentFrameMessage(frame: ResidentFrame): ResidentFrame {
     overlay: frame.overlay ? { pixelGrid: frame.overlay.pixelGrid, selection: frame.overlay.selection ? {
       ...(frame.overlay.selection.uiMode === 'sketch' ? { uiMode: 'sketch' } : {}),
       ...(frame.overlay.selection.chrome ? { chrome: frame.overlay.selection.chrome } : {}),
+      ...(frame.overlay.selection.accent ? { accent: frame.overlay.selection.accent } : {}),
       ...(frame.overlay.selection.members?.length ? {
         members: frame.overlay.selection.members.map(member => ({
           corners: member.corners.map(p => ({ x: p.x, y: p.y })),

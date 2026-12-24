@@ -308,6 +308,39 @@
   background: var(--workspace-hover);
   border-color: var(--workspace-accent);
 }
+.editor-shell[data-ui-mode="figma"] .component-asset strong {
+  color: var(--figma-component-purple, #9747ff);
+}
+.component-library-group {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0;
+}
+.component-library-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 4px;
+  color: var(--workspace-muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+.component-library-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--workspace-text);
+}
+.component-library-count {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.component-library-items {
+  display: grid;
+  gap: 2px;
+}
 
 .editor-shell[data-ui-mode="figma"] .workspace-tool-panel {
   height: 100%;
