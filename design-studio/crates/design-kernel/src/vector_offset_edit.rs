@@ -16,14 +16,38 @@ pub(crate) struct PreparedOffset {
     geometry: VectorGeometry,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OffsetJoin {
+    Round,
+    Square,
+    Miter,
+    Bevel,
+}
+
+impl OffsetJoin {
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "round" => Ok(Self::Round),
+            "square" => Ok(Self::Square),
+            "miter" => Ok(Self::Miter),
+            "bevel" => Ok(Self::Bevel),
+            _ => Err("Invalid path offset join".into()),
+        }
+    }
+
+    fn mitered(self) -> bool {
+        matches!(self, Self::Square | Self::Miter)
+    }
+}
+
 /// Offset open contours along their unit normal while keeping them open paths
 /// (never collapsing a 2-vertex line into a closed capsule). Exterior corners
-/// join with a round arc (`square == false`) or miter/bevel (`square == true`);
-/// interior corners trim to their offset-line intersection when valid.
+/// join with a round arc, miter, square (miter-compatible legacy alias), or
+/// bevel; interior corners trim to their offset-line intersection when valid.
 pub(crate) fn offset_open_contours(
     lines: &[Contour],
     amount: f64,
-    square: bool,
+    join: OffsetJoin,
     tolerance: f64,
 ) -> Result<Path, String> {
     if amount < 0. {
@@ -76,11 +100,11 @@ pub(crate) fn offset_open_contours(
             }
             if cross.abs() < 1e-9 && dot < 0. {
                 // 180-degree reversal: cap around pivot.
-                if square {
+                if join.mitered() {
                     let ext = prev.u * amount.abs();
                     out.push(prev.b + ext);
                     out.push(next.a + ext);
-                } else {
+                } else if join == OffsetJoin::Round {
                     let r = amount.abs();
                     let start_angle = (prev.b.y - pivot.y).atan2(prev.b.x - pivot.x);
                     let sweep = if amount >= 0. {
@@ -96,6 +120,9 @@ pub(crate) fn offset_open_contours(
                         out.push(pivot + Point::new(a.cos(), a.sin()) * r);
                     }
                     out.push(next.a);
+                } else {
+                    out.push(prev.b);
+                    out.push(next.a);
                 }
                 continue;
             }
@@ -104,7 +131,7 @@ pub(crate) fn offset_open_contours(
             let s = diff.cross(prev.u) / cross;
             if cross * amount < 0. {
                 // Exterior (convex) corner on the offset side.
-                if square {
+                if join.mitered() {
                     let inter = prev.b + prev.u * t;
                     if t >= 0.
                         && s <= 0.
@@ -116,7 +143,7 @@ pub(crate) fn offset_open_contours(
                         out.push(prev.b);
                         out.push(next.a);
                     }
-                } else {
+                } else if join == OffsetJoin::Round {
                     let r = amount.abs();
                     let start_angle = (prev.b.y - pivot.y).atan2(prev.b.x - pivot.x);
                     let sweep = cross.atan2(dot);
@@ -133,6 +160,9 @@ pub(crate) fn offset_open_contours(
                         let a = start_angle + sweep * (step as f64 / steps as f64);
                         out.push(pivot + Point::new(a.cos(), a.sin()) * r);
                     }
+                    out.push(next.a);
+                } else {
+                    out.push(prev.b);
                     out.push(next.a);
                 }
             } else {
@@ -164,16 +194,17 @@ pub(crate) fn offset_open_contours(
 }
 
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
-fn square_paths(source: &Node, amount: f64) -> Result<(Path, Path), String> {
+fn joined_paths(source: &Node, amount: f64, join: OffsetJoin) -> Result<(Path, Path), String> {
     const TOLERANCE: f64 = 0.005;
     let (fill, stroke) = source.paths()?;
     let contours = fill.flatten(Transform::default(), TOLERANCE)?;
     let lines = stroke.flatten(Transform::default(), TOLERANCE)?;
     if contours.is_empty() {
-        let open = offset_open_contours(&lines, amount, true, TOLERANCE)?;
+        let open = offset_open_contours(&lines, amount, join, TOLERANCE)?;
         return Ok((Path::default(), open));
     }
-    let outline = outline(&lines, amount.abs() * 2., "square", "miter", TOLERANCE)?;
+    let stroke_join = if join == OffsetJoin::Bevel { "bevel" } else { "miter" };
+    let outline = outline(&lines, amount.abs() * 2., "square", stroke_join, TOLERANCE)?;
     let operation = if amount > 0. {
         Operation::Union
     } else {
@@ -193,7 +224,11 @@ fn square_paths(source: &Node, amount: f64) -> Result<(Path, Path), String> {
 }
 
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
-pub(crate) fn prepare(source: &Node, amount: f64, square: bool) -> Result<PreparedOffset, String> {
+pub(crate) fn prepare_join(
+    source: &Node,
+    amount: f64,
+    join: OffsetJoin,
+) -> Result<PreparedOffset, String> {
     if !amount.is_finite() || amount == 0. || amount.abs() > 10000. {
         return Err("Invalid path offset".into());
     }
@@ -205,12 +240,15 @@ pub(crate) fn prepare(source: &Node, amount: f64, square: bool) -> Result<Prepar
     }
     let mut probe = source.clone();
     probe.path_offset = 0.;
-    let (mut fill, mut stroke) = if square {
-        square_paths(&probe, amount)?
-    } else {
-        // Use the existing round offset geometry and its export tolerances.
-        probe.path_offset = amount;
-        probe.paths()?
+    let (mut fill, mut stroke) = match join {
+        OffsetJoin::Round => {
+            // Use the existing round offset geometry and its export tolerances.
+            probe.path_offset = amount;
+            probe.paths()?
+        }
+        OffsetJoin::Square | OffsetJoin::Miter | OffsetJoin::Bevel => {
+            joined_paths(&probe, amount, join)?
+        }
     };
     let is_open = fill.commands.is_empty();
     let bounds = paths_bounds(&fill, &stroke, Transform::default())
@@ -243,6 +281,19 @@ pub(crate) fn prepare(source: &Node, amount: f64, square: bool) -> Result<Prepar
         bounds,
         geometry: VectorGeometry::from_paths(&fill, &stroke, rule)?,
     })
+}
+
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+pub(crate) fn prepare(source: &Node, amount: f64, square: bool) -> Result<PreparedOffset, String> {
+    prepare_join(
+        source,
+        amount,
+        if square {
+            OffsetJoin::Square
+        } else {
+            OffsetJoin::Round
+        },
+    )
 }
 
 #[cfg(test)]

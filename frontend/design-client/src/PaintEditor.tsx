@@ -58,6 +58,7 @@ import { requestImageAssistant } from './design-ai/image-assistant-session'
 import { ImageAiQuickActions } from './design-ai/image-ai-actions'
 import {
   cancelPatternSourcePick,
+  patternSourceCandidates,
   patternSourcePickSession,
   requestPatternSourcePick,
   subscribePatternSourcePick,
@@ -1048,11 +1049,7 @@ function PatternFillControls({
   const patchTile = (patch: Partial<PatternTile>) => {
     onChange({ ...p, tile: { ...tile, ...patch, mode: (patch.mode ?? tile.mode) === 'none' ? 'grid' : (patch.mode ?? tile.mode) } })
   }
-  const candidates = editor
-    ? Object.values(editor.state.doc.nodes).filter(
-        n => n.id !== nodeId && !n.instanceOrigin && n.width > 0 && n.height > 0,
-      )
-    : []
+  const candidates = editor ? patternSourceCandidates(editor, nodeId).map(candidate => candidate.node) : []
   const sourceNode = p.sourceNodeId && editor ? editor.state.doc.nodes[p.sourceNodeId] : undefined
   return (
     <section className="pattern-paint-controls" data-testid="pattern-paint-editor">

@@ -2707,7 +2707,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 paint: solid_paint(self.state.stroke, stroke_paint_alpha),
                 width,
                 align: "center".into(),
-                cap: cap.into(),
+                cap: cap.into(), start_cap: None, end_cap: None,
                 join: join.into(),
                 miter_limit: self.state.miter_limit.clamp(1., 100.),
                 dash,

@@ -333,6 +333,8 @@ fn outlined_stroke_translation_bounds(
         || crate::individual_stroke::weights_for(node, stroke).is_some()
         || stroke.paint.kind != "solid"
         || stroke.align != "center"
+        || stroke.start_cap.is_some()
+        || stroke.end_cap.is_some()
         || !matches!(stroke.cap.as_str(), "butt" | "square")
         || !matches!(stroke.join.as_str(), "miter" | "bevel")
         || !stroke.dash.is_empty()

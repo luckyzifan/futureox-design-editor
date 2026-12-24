@@ -988,7 +988,7 @@ impl<'a> Importer<'a> {
                         _ => "center",
                     }
                     .into(),
-                    cap: cap.into(),
+                    cap: cap.into(), start_cap: None, end_cap: None,
                     join: join.into(),
                     miter_limit,
                     dash: dash.clone(),

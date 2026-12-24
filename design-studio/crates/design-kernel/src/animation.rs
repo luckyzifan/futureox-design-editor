@@ -837,6 +837,8 @@ pub(crate) fn compatible(a: &Pose, b: &Pose) -> bool {
                 && a.start_marker == b.start_marker
                 && a.end_marker == b.end_marker
                 && a.cap == b.cap
+                && a.start_cap == b.start_cap
+                && a.end_cap == b.end_cap
                 && a.join == b.join
                 && a.dash == b.dash
                 && a.width_profile == b.width_profile

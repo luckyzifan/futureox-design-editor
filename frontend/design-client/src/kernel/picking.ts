@@ -17,6 +17,7 @@ import {
   DocumentHistory,
   vector_geometry_network_json,
   vector_offset_edit_json,
+  vector_offset_edit_join_json,
   vector_geometry_scale_json,
   spatial_projections_json,
   spatial_export_document_json,
@@ -2397,9 +2398,11 @@ function geometryInput(n: DesignNode): string {
   return json
 }
 
-export function kernelPrepareVectorOffset(node: DesignNode, amount: number, square: boolean) {
+export type VectorOffsetJoin = 'round' | 'square' | 'miter' | 'bevel'
+export function kernelPrepareVectorOffset(node: DesignNode, amount: number, join: boolean | VectorOffsetJoin = 'round') {
   if (!ready) throw new Error('矢量内核尚未就绪')
-  return JSON.parse(vector_offset_edit_json(geometryInput(node), amount, square)) as { bounds: Bounds; geometry: VectorGeometry }
+  const resolved: VectorOffsetJoin = join === true ? 'square' : join === false ? 'round' : join
+  return JSON.parse(vector_offset_edit_join_json(geometryInput(node), amount, resolved)) as { bounds: Bounds; geometry: VectorGeometry }
 }
 export function kernelSnapPoint(p: Point): Point {
   if (!ready) throw new Error('矢量内核尚未就绪')

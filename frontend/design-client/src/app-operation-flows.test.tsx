@@ -2419,6 +2419,18 @@ test.each([
   expect(button('导出设计副本 (.fd)…')).toBeDefined()
   expect(button('导出所选图层…')).toBeDefined()
   expect(button('导出 SVG（保留视觉效果')).toBeDefined()
+  if (layout === 'figma') {
+    const groups = [...document.querySelectorAll<HTMLDetailsElement>('.file-menu details.figma-menu-group')]
+    expect(groups.length).toBeGreaterThan(1)
+    expect(groups.every(group => !group.open)).toBe(true)
+    const fileGroup = document.querySelector<HTMLDetailsElement>('details[data-figma-menu-section="file"]')!
+    expect(fileGroup.open).toBe(false)
+    const labels = [...fileGroup.querySelectorAll('button')].map(item => item.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+    expect(labels.filter(label => label === '导出 SVG')).toEqual([])
+    expect(labels.some(label => label.includes('显示版本历史'))).toBe(true)
+    const saveVersion = labels.find(label => label.includes('保存到版本历史'))
+    expect(saveVersion).toContain('Ctrl+Alt+S')
+  }
   const inspect = button('预览原生 Sketch（只读）'), edit = button('编辑原生 Sketch（有限支持）')
   if (layout === 'figma') {
     expect(inspect).toBeUndefined(); expect(edit).toBeUndefined()

@@ -3,11 +3,13 @@ import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
 import { canvasMenuItems, lockedSelectionIds } from './canvas-menu-model'
 import { selectionCommandAdmission } from './commands/selection-command'
 import { useInterfacePreferences } from './interface-preference'
-import { canReverseSelectionOrder } from './sketch-path-commands'
+import { canReverseSelectionPath } from './sketch-path-commands'
 import type { Editor } from './engine'
 import type { InterfaceLocale } from './interface-preference'
 import { requestLayerFind } from './layer-find-session'
-import { shortcutLabels, type ShortcutContext } from './shortcut-profiles'
+import { fileMenuText } from './file-menu-messages'
+import { commitPendingEdits } from './pending-edits'
+import { formatShortcutCombo, shortcutLabels, type ShortcutContext } from './shortcut-profiles'
 
 type MenuActionCommand = EditorCommand | 'find-and-replace'
 
@@ -27,7 +29,7 @@ const FIGMA_MENU_SECTIONS: SectionDef[] = [
       { command: 'duplicate', label: { en: 'Duplicate', 'zh-CN': '再制' }, shortcut: 'duplicate' },
       { command: 'delete', label: { en: 'Delete', 'zh-CN': '删除' }, shortcut: 'delete' },
       { command: 'select-all', label: { en: 'Select all', 'zh-CN': '全选' }, shortcut: 'select-all' },
-      { command: 'find-and-replace', label: { en: 'Find and replace…', 'zh-CN': '查找与替换…' }, shortcut: 'find-layers' },
+      { command: 'find-and-replace', label: { en: 'Find and replace…', 'zh-CN': '查找与替换…' }, shortcut: 'open-layer-find-replace' },
     ],
   },
   {
@@ -35,7 +37,7 @@ const FIGMA_MENU_SECTIONS: SectionDef[] = [
     label: { en: 'View', 'zh-CN': '视图' },
     items: [
       { command: 'toggle-pixel-grid', label: { en: 'Pixel grid', 'zh-CN': '像素网格' }, shortcut: 'toggle-pixel-grid', toggle: true },
-      { command: 'toggle-layout-grids', label: { en: 'Layout guides', 'zh-CN': '布局网格' }, shortcut: 'toggle-layout-grids', toggle: true },
+      { command: 'toggle-layout-grids', label: { en: 'Layout guides', 'zh-CN': '布局网格' }, shortcut: 'toggle-layout-guides', toggle: true },
       { command: 'toggle-rulers', label: { en: 'Rulers', 'zh-CN': '标尺' }, shortcut: 'toggle-rulers', toggle: true },
       { command: 'toggle-outlines', label: { en: 'Show outlines', 'zh-CN': '显示轮廓' }, shortcut: 'toggle-outlines', toggle: true },
       { command: 'toggle-frame-outlines', label: { en: 'Frame outlines', 'zh-CN': '画框轮廓' }, toggle: true },
@@ -72,12 +74,12 @@ const FIGMA_MENU_SECTIONS: SectionDef[] = [
     id: 'text',
     label: { en: 'Text', 'zh-CN': '文本' },
     items: [
-      { command: 'text-bold', label: { en: 'Bold', 'zh-CN': '加粗' }, shortcut: 'text-bold' },
-      { command: 'text-italic', label: { en: 'Italic', 'zh-CN': '斜体' }, shortcut: 'text-italic' },
-      { command: 'text-underline', label: { en: 'Underline', 'zh-CN': '下划线' }, shortcut: 'text-underline' },
-      { command: 'text-strikethrough', label: { en: 'Strikethrough', 'zh-CN': '删除线' }, shortcut: 'text-strikethrough' },
-      { command: 'text-bullet-list', label: { en: 'Bulleted list', 'zh-CN': '无序列表' } },
-      { command: 'text-numbered-list', label: { en: 'Numbered list', 'zh-CN': '有序列表' } },
+      { command: 'text-bold', label: { en: 'Bold', 'zh-CN': '加粗' }, shortcut: 'toggle-text-bold' },
+      { command: 'text-italic', label: { en: 'Italic', 'zh-CN': '斜体' }, shortcut: 'toggle-text-italic' },
+      { command: 'text-underline', label: { en: 'Underline', 'zh-CN': '下划线' }, shortcut: 'toggle-text-underline' },
+      { command: 'text-strikethrough', label: { en: 'Strikethrough', 'zh-CN': '删除线' }, shortcut: 'toggle-text-strikethrough' },
+      { command: 'text-bullet-list', label: { en: 'Bulleted list', 'zh-CN': '无序列表' }, shortcut: 'text-bullet-list' },
+      { command: 'text-numbered-list', label: { en: 'Numbered list', 'zh-CN': '有序列表' }, shortcut: 'text-numbered-list' },
     ],
   },
   {
@@ -126,6 +128,7 @@ export function FigmaMainMenuSections({
   const blocked = state.busy || editor.interactionActive
   const mutable = !blocked && nodes.length > 0 && lockedSelectionIds(editor).length === 0
   const menu = new Map(canvasMenuItems(editor, shortcutContext).map(item => [item.command, item]))
+  const autoLayoutActive = menu.has('remove-auto-layout')
   const disableFor = (command: MenuActionCommand): boolean => {
     if (command === 'find-and-replace') return blocked
     if (command === 'select-all') return blocked || !page?.children.length
@@ -134,7 +137,7 @@ export function FigmaMainMenuSections({
     if (command === 'zoom-100' || command === 'zoom-fit') return blocked || (command === 'zoom-fit' && !page?.children.length)
     if (command === 'zoom-selection') return blocked || selection.length === 0
     if (command.startsWith('toggle-')) return blocked
-    if (command === 'reverse-order') return blocked || !canReverseSelectionOrder(editor)
+    if (command === 'reverse-order') return blocked || !canReverseSelectionPath(editor)
     if (['text-bold', 'text-italic', 'text-underline', 'text-strikethrough', 'text-bullet-list', 'text-numbered-list'].includes(command))
       return blocked || !mutable || !nodes.some(node => node.kind === 'text')
     if (command === 'toggle-lock') {
@@ -151,7 +154,11 @@ export function FigmaMainMenuSections({
     if (command === 'auto-layout') {
       const item = menu.get('auto-layout')
       if (item) return !!item.disabled
-      return menu.has('remove-auto-layout') ? true : !mutable
+      return autoLayoutActive ? true : !mutable
+    }
+    if (command === 'remove-auto-layout') {
+      const item = menu.get('remove-auto-layout')
+      return item ? !!item.disabled : !mutable
     }
     if (command === 'group' || command === 'frame-selection') {
       const item = menu.get(command)
@@ -174,7 +181,12 @@ export function FigmaMainMenuSections({
       <details key={section.id} className="figma-menu-group" data-figma-menu-section={section.id}>
         <summary>{section.label[locale]}</summary>
         <div className="figma-menu-group-items">
-          {section.items.map(item => {
+          {(section.id === 'object' && autoLayoutActive ? section.items.map(item => item.command === 'auto-layout' ? {
+            ...item,
+            command: 'remove-auto-layout' as const,
+            label: { en: 'Remove auto layout', 'zh-CN': '移除自动布局' },
+            shortcut: 'remove-auto-layout',
+          } : item) : section.items).map(item => {
             const keyText = item.shortcut ? shortcutLabels(item.shortcut as never, shortcutContext) : ''
             const disabled = disableFor(item.command)
             const checked = item.toggle ? checkedFor(item.command) : undefined
@@ -204,5 +216,23 @@ export function FigmaMainMenuSections({
         {openShortcuts && <button type="button" onClick={() => { close(); openShortcuts() }}>{copy.keyboardShortcuts}</button>}
       </div>
     </details>
+  </>
+}
+
+export function FigmaFileHistoryItems({ editor, locale, disabled, shortcutContext, openHistory }: {
+  editor: Editor
+  locale: InterfaceLocale
+  disabled: boolean
+  shortcutContext: ShortcutContext
+  openHistory: (milestone: boolean) => void
+}) {
+  const text = fileMenuText[locale]
+  const open = (milestone: boolean) => {
+    if (disabled || !commitPendingEdits(editor)) return
+    openHistory(milestone)
+  }
+  return <>
+    <button type="button" disabled={disabled} onClick={() => open(false)}>{text.showHistory}</button>
+    <button type="button" disabled={disabled} onClick={() => open(true)}>{text.saveHistory} <kbd>{formatShortcutCombo('Mod+Alt+S', shortcutContext.platform)}</kbd></button>
   </>
 }

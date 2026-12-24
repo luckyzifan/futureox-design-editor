@@ -529,6 +529,8 @@ impl Projection<'_> {
                     _ => "butt",
                 }
                 .into(),
+                start_cap: None,
+                end_cap: None,
                 join: match num(opts, "lineJoinStyle", 0.) as i32 {
                     1 => "round",
                     2 => "bevel",

@@ -350,7 +350,7 @@ export function buildApplicationMenuTemplate({
         { label: 'Rasterize Selection', click: () => sendCommand('flatten-to-bitmap') },
         { type: 'separator' },
         { label: 'Flatten', accelerator: 'CmdOrCtrl+E', registerAccelerator: false, click: () => sendCommand('flatten') },
-        { label: 'Outline Stroke', accelerator: crossPlatformAccelerator('Alt+Command+O', 'CmdOrCtrl+Shift+O', platform), registerAccelerator: false, click: () => sendCommand('outline-stroke') },
+        { label: 'Outline Stroke', accelerator: crossPlatformAccelerator('Shift+Command+O', 'CmdOrCtrl+Shift+O', platform), registerAccelerator: false, click: () => sendCommand('outline-stroke') },
         {
           label: 'Boolean Groups',
           submenu: [

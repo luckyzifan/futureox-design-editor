@@ -56,6 +56,8 @@ struct StrokeStyle {
     dash_offset: u64,
     align: Box<str>,
     cap: Box<str>,
+    start_cap: Box<str>,
+    end_cap: Box<str>,
     join: Box<str>,
     dash: Box<str>,
     start_marker: crate::stroke::Marker,
@@ -68,6 +70,8 @@ impl StrokeStyle {
         std::mem::size_of::<Self>()
             + self.align.len()
             + self.cap.len()
+            + self.start_cap.len()
+            + self.end_cap.len()
             + self.join.len()
             + self.dash.len()
             + self.width_profile.len() * std::mem::size_of::<[u64; 3]>()
@@ -85,6 +89,8 @@ struct StrokeHashFields<'a> {
     dash_offset: u64,
     align: &'a str,
     cap: &'a str,
+    start_cap: &'a str,
+    end_cap: &'a str,
     join: &'a str,
     dash: &'a str,
     start_marker: crate::stroke::Marker,
@@ -108,6 +114,8 @@ fn hash_stroke_key<H: Hasher>(
         dash_offset,
         align,
         cap,
+        start_cap,
+        end_cap,
         join,
         dash,
         start_marker,
@@ -123,6 +131,8 @@ fn hash_stroke_key<H: Hasher>(
     dash_offset.hash(state);
     align.hash(state);
     cap.hash(state);
+    start_cap.hash(state);
+    end_cap.hash(state);
     join.hash(state);
     dash.hash(state);
     start_marker.hash(state);
@@ -157,6 +167,8 @@ impl Hash for Key {
                 dash_offset: s.dash_offset,
                 align: &s.align,
                 cap: &s.cap,
+                start_cap: &s.start_cap,
+                end_cap: &s.end_cap,
                 join: &s.join,
                 dash: &s.dash,
                 start_marker: s.start_marker,
@@ -179,6 +191,8 @@ struct LookupKey<'a> {
     dash_offset: u64,
     align: &'a str,
     cap: &'a str,
+    start_cap: &'a str,
+    end_cap: &'a str,
     join: &'a str,
     dash: &'a str,
     start_marker: crate::stroke::Marker,
@@ -200,6 +214,8 @@ impl LookupKey<'_> {
                 dash_offset: self.dash_offset,
                 align: self.align.into(),
                 cap: self.cap.into(),
+                start_cap: self.start_cap.into(),
+                end_cap: self.end_cap.into(),
                 join: self.join.into(),
                 dash: self.dash.into(),
                 start_marker: self.start_marker,
@@ -229,6 +245,8 @@ impl Hash for LookupKey<'_> {
                 dash_offset: self.dash_offset,
                 align: self.align,
                 cap: self.cap,
+                start_cap: self.start_cap,
+                end_cap: self.end_cap,
                 join: self.join,
                 dash: self.dash,
                 start_marker: self.start_marker,
@@ -255,6 +273,8 @@ impl Equivalent<Key> for LookupKey<'_> {
             && self.dash_offset == s.dash_offset
             && self.align == s.align.as_ref()
             && self.cap == s.cap.as_ref()
+            && self.start_cap == s.start_cap.as_ref()
+            && self.end_cap == s.end_cap.as_ref()
             && self.join == s.join.as_ref()
             && self.dash == s.dash.as_ref()
             && self.start_marker == s.start_marker
@@ -335,6 +355,8 @@ impl ResidentStrokes {
             width_profile,
             start_marker,
             end_marker,
+            start_cap: _,
+            end_cap: _,
         } = stroke;
         let lookup = {
             let _span = crate::drag_profile::Span::stroke_style_key();
@@ -349,6 +371,8 @@ impl ResidentStrokes {
                 dash_offset: dash_offset.to_bits(),
                 align: align.as_str(),
                 cap: cap.as_str(),
+                start_cap: crate::stroke::resolved_start_cap(stroke),
+                end_cap: crate::stroke::resolved_end_cap(stroke),
                 join: join.as_str(),
                 dash: dash.as_str(),
                 start_marker: *start_marker,

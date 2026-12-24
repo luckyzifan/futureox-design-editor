@@ -143,7 +143,7 @@ import {
   sketchFrameAlignmentIds, sketchFrameAlignments, tidySelection, type AlignmentCommand, type SketchFrameAlignmentCommand,
 } from './alignment-availability'
 import { isSketchBooleanCommand, sketchBooleanCommands, sketchBooleanCommandIds, type SketchBooleanCommand } from './sketch-boolean-commands'
-import { closeSelectionPath, joinSelectionPaths, openSelectionPath, reverseSelectionPath } from './sketch-path-commands'
+import { closeSelectionPath, joinSelectionPaths, openSelectionPath, reversePathDirection, reverseSelectionPath } from './sketch-path-commands'
 import { flattenSelectionToBitmap, sketchConvertToOutlines } from './sketch-flatten-bitmap'
 import { requestBitmapEdit, resizeSelectionToOriginalSize } from './bitmap-pixel-edit'
 import { guidesLockedPreference, resetRulerOrigin } from './guides-preferences'
@@ -2039,7 +2039,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       }
       case 'reverse-order':
-        reverseSelectionPath(editor)
+        if (interfacePreference.getSnapshot().uiMode === 'figma') reversePathDirection(editor)
+        else reverseSelectionPath(editor)
         break
       case 'auto-layout': editor.autoLayout(); break
       case 'remove-auto-layout': editor.autoLayout('none'); break

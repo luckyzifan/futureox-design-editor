@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { AppSelect } from './AppSelect'
 import type { CanvasCamera } from './canvas-camera'
 import type { Editor } from './engine'
 import {
@@ -115,11 +116,19 @@ function Operation({ editor, target, view, locale, onClose }: {
         <input type="range" aria-label={simplify ? label('简化阈值', 'Simplification threshold') : label('偏移距离', 'Offset distance')}
           min={simplify ? 0 : -extent} max={extent} step={simplify ? 1 : 0.5}
           value={valid ? amount : target.defaultValue} onChange={event => adjust(event.currentTarget.value)} />
-        {!simplify && <select aria-label={label('连接方式', 'Join')} value={join}
-          onChange={event => { setJoin(event.currentTarget.value === 'square' ? 'square' : 'round'); setFailed(false) }}>
-          <option value="round">{label('圆角', 'Round')}</option>
-          <option value="square" disabled={!target.offsetJoins}>{label('直角', 'Square')}</option>
-        </select>}
+        {!simplify && <AppSelect<FigmaOffsetJoin>
+          ariaLabel={label('连接方式', 'Join')}
+          triggerTestId="figma-vector-operation-join"
+          value={join}
+          minMenuWidth={140}
+          options={[
+            { value: 'round', label: label('圆角', 'Round') },
+            { value: 'square', label: label('直角', 'Square'), disabled: !target.offsetJoins },
+            { value: 'miter', label: label('尖角', 'Miter'), disabled: !target.offsetJoins },
+            { value: 'bevel', label: label('斜角', 'Bevel'), disabled: !target.offsetJoins },
+          ]}
+          onChange={next => { setJoin(next); setFailed(false) }}
+        />}
       </div>
       <div className="figma-vector-operation-actions">
         <button type="button" onClick={onClose}>{label('取消', 'Cancel')}</button>

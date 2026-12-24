@@ -2,8 +2,10 @@ import type { Editor } from './engine'
 import { SelectionCommandError, selectionCommandAdmission } from './commands/selection-command'
 import { commitPendingEdits } from './pending-edits'
 import { arrangePatches } from './align-engine'
+import { editablePointNetwork } from './editable-network'
 import { interactivePath } from './selection-hierarchy'
 import { sketchDistributionPrompt } from './sketch-distribution'
+import type { Network } from './model'
 
 export const alignmentCommands = {
   'align-left': { axis: 'x', mode: 'start', label: ['左对齐', 'Align Left'] },
@@ -35,10 +37,70 @@ export function isAlignmentCommand(command: string): command is AlignmentCommand
   return Object.hasOwn(alignmentCommands, command)
 }
 
+type VectorAnchorSelection = { nodeId: string; ids: string[]; network: Network }
+
+function vectorAnchorSelection(editor: Editor): VectorAnchorSelection | undefined {
+  const { doc, selection, tool, busy, editingVertex, editingVertices } = editor.state
+  if (busy || editor.interactionActive || tool !== 'vector' || selection.length !== 1 || editor.selectionSplitsLocked()) return
+  const node = doc.nodes[selection[0]]
+  if (!node) return
+  const requested = editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : []
+  const ids = [...new Set(requested)]
+  if (ids.length < 2) return
+  let network: Network
+  try { network = editablePointNetwork(node, false) } catch { return }
+  const valid = new Set(network.vertices.map(vertex => vertex.id))
+  const present = ids.filter(id => valid.has(id))
+  if (present.length < 2) return
+  return { nodeId: node.id, ids: present, network }
+}
+
+function alignVectorAnchors(editor: Editor, selection: VectorAnchorSelection, axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute'): boolean {
+  const network = structuredClone(selection.network)
+  const selected = new Set(selection.ids)
+  const vertices = network.vertices.filter(vertex => selected.has(vertex.id))
+  if (mode === 'distribute' ? vertices.length < 3 : vertices.length < 2) return false
+  const targets = new Map<string, number>()
+  if (mode === 'distribute') {
+    const ordered = [...vertices].sort((a, b) => a[axis] - b[axis] || a.id.localeCompare(b.id))
+    const first = ordered[0][axis], last = ordered[ordered.length - 1][axis]
+    const step = (last - first) / (ordered.length - 1)
+    for (let index = 1; index < ordered.length - 1; index++) {
+      targets.set(ordered[index].id, first + step * index)
+    }
+  } else {
+    const values = vertices.map(vertex => vertex[axis])
+    const min = Math.min(...values), max = Math.max(...values)
+    const target = mode === 'start' ? min : mode === 'end' ? max : (min + max) / 2
+    for (const vertex of vertices) targets.set(vertex.id, target)
+  }
+  let changed = false
+  for (const vertex of network.vertices) {
+    const target = targets.get(vertex.id)
+    if (target === undefined) continue
+    const delta = target - vertex[axis]
+    if (Math.abs(delta) <= 1e-9) continue
+    vertex[axis] = target
+    changed = true
+    for (const edge of network.edges) {
+      if (edge.from === vertex.id && edge.c1) edge.c1[axis] += delta
+      if (edge.to === vertex.id && edge.c2) edge.c2[axis] += delta
+    }
+  }
+  if (!changed) return false
+  return editor.updatePointNetwork(selection.nodeId, network, selection.ids,
+    mode === 'distribute' ? '分布矢量锚点' : '对齐矢量锚点')
+}
+
 /** The toolbar and Inspector expose the same existing parent/selection alignment contract. */
 export function alignmentAvailability(editor: Editor) {
   const { doc, busy, selection } = editor.state, parents = editor.parentMap()
   const available = !busy && !editor.interactionActive
+  const anchors = available ? vectorAnchorSelection(editor) : undefined
+  if (anchors) return {
+    align: available && anchors.ids.length >= 2,
+    distribute: available && anchors.ids.length >= 3,
+  }
   return {
     align: available && selectionCommandAdmission(doc, selection, 'align', parents).ok,
     distribute: available && selectionCommandAdmission(doc, selection, 'distribute', parents).ok,
@@ -47,6 +109,11 @@ export function alignmentAvailability(editor: Editor) {
 export function alignSelection(editor: Editor, axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false) {
   editor.setLiveArrangement(null)
   if (!commitPendingEdits(editor)) return
+  const anchors = vectorAnchorSelection(editor)
+  if (anchors) {
+    if (!toTopLevelFrame) alignVectorAnchors(editor, anchors, axis, mode)
+    return
+  }
   if (!toTopLevelFrame && !alignmentAvailability(editor)[mode === 'distribute' ? 'distribute' : 'align']) return
   editor.align(axis, mode, toTopLevelFrame, mode === 'distribute' ? sketchDistributionPrompt(editor) : undefined)
 }
@@ -76,6 +143,10 @@ function showArrangementPreview(editor: Editor, patches: NonNullable<Editor['liv
 }
 
 export function previewAlignment(editor: Editor, axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false) {
+  if (vectorAnchorSelection(editor)) {
+    editor.setLiveArrangement(null)
+    return
+  }
   if (!toTopLevelFrame && !alignmentAvailability(editor)[mode === 'distribute' ? 'distribute' : 'align']) {
     editor.setLiveArrangement(null)
     return

@@ -67,6 +67,8 @@ export function validStroke(s: Stroke): boolean {
     (s.miterLimit !== undefined && !(Number.isFinite(s.miterLimit) && s.miterLimit >= 1 && s.miterLimit <= 1000)) ||
     !['center', 'inside', 'outside'].includes(s.align) ||
     !['butt', 'round', 'square'].includes(s.cap) ||
+    (s.startCap !== undefined && !['butt', 'round', 'square'].includes(s.startCap)) ||
+    (s.endCap !== undefined && !['butt', 'round', 'square'].includes(s.endCap)) ||
     !['round', 'miter', 'bevel'].includes(s.join) ||
     typeof s.dash !== 'string' ||
     s.dash.length > 1000 ||

@@ -446,6 +446,8 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         width: 2.0,
         align: "inside".into(),
         cap: "round".into(),
+        start_cap: None,
+        end_cap: None,
         join: "round".into(),
         miter_limit: 4.0,
         dash: String::new(),

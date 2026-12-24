@@ -243,7 +243,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
           click: item => { if (item) item.checked = review.comments; sendCommand('figma-show-comments') } },
         { id: 'figma-review-annotations', label: 'Show Annotations', type: 'checkbox', checked: review.annotations,
           click: item => { if (item) item.checked = review.annotations; sendCommand('figma-show-annotations') } },
-        { id: 'figma-view-outlines', label: 'Outlines', type: 'checkbox', checked: !!figmaState.outlines, accelerator: platform === 'darwin' ? 'Shift+Command+O' : 'Shift+O', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.outlines; sendCommand('toggle-outlines') } },
+        { id: 'figma-view-outlines', label: 'Outlines', type: 'checkbox', checked: !!figmaState.outlines, accelerator: platform === 'darwin' ? 'Command+Y' : 'Shift+O', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.outlines; sendCommand('toggle-outlines') } },
         { id: 'figma-review-mask-outlines', label: 'Mask Outlines', type: 'checkbox', checked: !!review.maskOutlines, click: item => { if (item) item.checked = !!review.maskOutlines; sendCommand('toggle-mask-outlines') } },
         { id: 'figma-review-frame-outlines', label: 'Frame Outlines', type: 'checkbox', checked: !!review.frameOutlines, click: item => { if (item) item.checked = !!review.frameOutlines; sendCommand('toggle-frame-outlines') } },
         { id: 'figma-review-show-slices', label: 'Show Slices', type: 'checkbox', checked: review.showSlices !== false, click: item => { if (item) item.checked = review.showSlices !== false; sendCommand('toggle-show-slices') } },
