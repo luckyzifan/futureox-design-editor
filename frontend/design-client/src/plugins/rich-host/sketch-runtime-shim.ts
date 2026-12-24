@@ -1481,6 +1481,11 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         return node.type === 'PAGE' || node.type === 'GROUP' || node.type === 'FRAME' ||
           node.type === 'COMPONENT' || node.type === 'INSTANCE' || node.type === 'SECTION'
       },
+      // Read-only legacy export preset collection used by Sketch commands.
+      // Reuse the same safe snapshot projection as the modern JS API.
+      exportOptions: function () {
+        return { exportFormats: function () { return legacyList(wrapLayer(node).exportFormats || []) } }
+      },
       sharedStyleID: function () { return host('readSketchSharedStyle', { id: node.id })?.id || null },
       stringValue: function () { return node.type === 'TEXT' ? node.characters : '' },
       insertLayer_atIndex: function (child, index) {
