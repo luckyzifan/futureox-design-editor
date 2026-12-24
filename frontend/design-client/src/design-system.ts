@@ -141,7 +141,7 @@ export function importDesignDependencies(
       collections: new Map(), variables: new Map(), styles: new Map(),
     }
   const boundDatasets = new Set(nodes.flatMap(n => n.sketchData ? [n.sketchData.datasetId] : []))
-  if (boundDatasets.size) target.schemaVersion = 38
+  if (boundDatasets.size && target.schemaVersion < 38) target.schemaVersion = 38
   for (const id of boundDatasets) {
     if (id.startsWith('builtin-')) continue
     const dataset = source.designSystem?.sketchDatasets?.[id]
