@@ -6,7 +6,7 @@ import { validatePrototype } from './automation/interactions'
 import { hasLogic } from './prototype-logic'
 import { hasExtendedPrototypeTriggers, type DesignDocument } from './model'
 import { normalizePrototypeKey } from './prototype-triggers'
-import { prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
+import { parseBezierEasing, prototypeNeedsSchema12, prototypeNeedsSchema39, SPRING_PRESETS } from './prototype'
 import { prototypeNeedsSchema38 } from './schema-features'
 import { worldToScreen, type CanvasCamera } from './canvas-camera'
 import type { PrototypeLink } from './canvas-navigation'
@@ -84,6 +84,13 @@ const ACTION_LABELS_EN: Record<PrototypeAction['kind'], string> = {
   if: 'Condition',
 }
 
+const SET_VARIABLE_MODE_OPTION = 'set-variable-mode' as const
+type ActionKindOption = PrototypeAction['kind'] | typeof SET_VARIABLE_MODE_OPTION
+function isVariableModeAction(action: PrototypeAction) {
+  return action.kind === 'set-variable' && !action.target && !action.targetVariable &&
+    !action.targetVariableData?.id && !!action.targetVariableSetId
+}
+
 const ACTION_LABELS_ZH: Record<PrototypeAction['kind'], string> = {
   navigate: '跳转',
   'swap-with': '原地替换',
@@ -103,7 +110,7 @@ const ACTION_LABELS_ZH: Record<PrototypeAction['kind'], string> = {
   if: '条件',
 }
 
-const WIRE_ACTION_OPTIONS: readonly PrototypeAction['kind'][] = [
+const WIRE_ACTION_OPTIONS: readonly ActionKindOption[] = [
   'navigate',
   'swap-with',
   'overlay',
@@ -116,6 +123,7 @@ const WIRE_ACTION_OPTIONS: readonly PrototypeAction['kind'][] = [
   'set-visibility',
   'media',
   'set-variable',
+  SET_VARIABLE_MODE_OPTION,
   'if',
 ]
 
@@ -137,6 +145,8 @@ const EASING_OPTIONS: readonly { value: PrototypeEasing; en: string; zh: string 
   { value: 'quick-spring', en: 'Quick spring', zh: '快速弹簧' },
   { value: 'bouncy-spring', en: 'Bouncy spring', zh: '弹性弹簧' },
   { value: 'slow-spring', en: 'Slow spring', zh: '缓慢弹簧' },
+  { value: 'spring', en: 'Spring', zh: '弹簧' },
+  { value: 'custom-spring', en: 'Custom spring', zh: '自定义弹簧' },
 ]
 
 const OVERLAY_ORIGINS: readonly { value: OverlayPosition['origin']; en: string; zh: string }[] = [
@@ -360,9 +370,13 @@ export function CanvasPrototypeInteractionPopover({
   const top = Math.max(minTop, Math.min(midScreen.y + 12, maxTop))
   const triggerLabels = en ? TRIGGER_LABELS_EN : TRIGGER_LABELS_ZH
   const actionLabels = en ? ACTION_LABELS_EN : ACTION_LABELS_ZH
-  const actionOptions = WIRE_ACTION_OPTIONS.includes(action.kind)
+  const actionLabel = (kind: ActionKindOption) => kind === SET_VARIABLE_MODE_OPTION
+    ? (en ? 'Set variable mode' : '设置变量模式')
+    : actionLabels[kind]
+  const actionSelectValue: ActionKindOption = isVariableModeAction(action) ? SET_VARIABLE_MODE_OPTION : action.kind
+  const actionOptions = WIRE_ACTION_OPTIONS.includes(actionSelectValue)
     ? WIRE_ACTION_OPTIONS
-    : [...WIRE_ACTION_OPTIONS, action.kind]
+    : [...WIRE_ACTION_OPTIONS, actionSelectValue]
   const system = document.designSystem
   const variables = Object.entries(system?.variables ?? {})
   const page = document.pages.find(p => p.id === editor.state.page) ?? document.pages[0]
@@ -436,6 +450,7 @@ export function CanvasPrototypeInteractionPopover({
   const transitionValue = action.transitionStyle ?? (action.kind === 'overlay' && action.durationMs === 0 ? 'none' : '')
   const showMotionDetails = showTransition && transitionValue !== 'none'
   const currentEasing = action.easingCurve ?? 'ease-out'
+  const easingSelectValue = parseBezierEasing(currentEasing) ? 'custom-bezier' : currentEasing
   const easingOptions = EASING_OPTIONS.some(item => item.value === currentEasing)
     ? EASING_OPTIONS
     : [...EASING_OPTIONS, { value: currentEasing, en: currentEasing, zh: currentEasing }]
@@ -509,6 +524,21 @@ export function CanvasPrototypeInteractionPopover({
       targetAction.durationMs = next
     })
   }
+  const updateScrollOffset = (axis: 'x' | 'y', value: number) => {
+    updateInteraction(en ? 'Change scroll offset' : '修改滚动偏移', (_, targetAction) => {
+      const next = { x: targetAction.scrollOffset?.x ?? 0, y: targetAction.scrollOffset?.y ?? 0, [axis]: value }
+      if (next.x === 0 && next.y === 0) delete targetAction.scrollOffset
+      else targetAction.scrollOffset = next
+    })
+  }
+  const updateSpringParam = (field: 'mass' | 'stiffness' | 'damping', value: number) => {
+    const sp = action.springParams ?? (action.springPreset && action.springPreset !== 'custom'
+      ? SPRING_PRESETS[action.springPreset] : { mass: 1, stiffness: 170, damping: 18 })
+    updateInteraction(en ? 'Change spring physics' : '修改弹簧物理参数', (_, targetAction) => {
+      targetAction.springPreset = 'custom'
+      targetAction.springParams = { ...sp, [field]: value }
+    })
+  }
   useLayoutEffect(() => {
     const element = popoverRef.current
     if (!element) return
@@ -554,7 +584,11 @@ export function CanvasPrototypeInteractionPopover({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [onClose])
   const triggerOptions = TRIGGER_OPTIONS.map(trigger => ({ value: trigger, label: triggerLabels[trigger] }))
-  const actionSelectOptions = actionOptions.map(kind => ({ value: kind, label: actionLabels[kind] }))
+  const actionSelectOptions = actionOptions.map(kind => ({
+    value: kind,
+    label: actionLabel(kind),
+    ...(kind === SET_VARIABLE_MODE_OPTION && !Object.keys(system?.collections ?? {}).length ? { disabled: true } : {}),
+  }))
   const destinationOptions = [
     ...(!action.target ? [{ value: '', label: en ? 'None' : '无' }] : []),
     ...destinationIds.map(id => ({ value: id, label: document.nodes[id]?.name || id })),
@@ -567,7 +601,10 @@ export function CanvasPrototypeInteractionPopover({
     { value: '', label: en ? 'Smart Animate' : '智能动画' },
     ...styles.map(style => ({ value: style, label: labels[style] })),
   ]
-  const easingSelectOptions = easingOptions.map(item => ({ value: item.value, label: en ? item.en : item.zh }))
+  const easingSelectOptions = [
+    ...easingOptions.map(item => ({ value: item.value as string, label: en ? item.en : item.zh })),
+    { value: 'custom-bezier', label: en ? 'Custom cubic-bezier' : '自定义贝塞尔' },
+  ]
   return <div
     ref={popoverRef}
     className="prototype-interaction-popover"
@@ -644,14 +681,14 @@ export function CanvasPrototypeInteractionPopover({
         <span>{en ? 'Action' : '动作'}</span>
         <AppSelect
           ariaLabel={en ? 'Action' : '动作'}
-          value={action.kind}
+          value={actionSelectValue}
           minMenuWidth={160}
           options={actionSelectOptions}
-          onChange={nextKind => {
+          onChange={selected => {
             updateInteraction(en ? 'Change prototype action' : '修改原型动作', (_, targetAction) => {
               const previousKind = targetAction.kind
-              targetAction.kind = nextKind
-              if (previousKind !== nextKind) {
+              const wasMode = isVariableModeAction(targetAction)
+              const clearActionFields = () => {
                 delete targetAction.target
                 delete targetAction.value
                 delete targetAction.expression
@@ -666,8 +703,21 @@ export function CanvasPrototypeInteractionPopover({
                 delete targetAction.mediaSkipByAmount
                 delete targetAction.mediaSkipToTime
                 delete targetAction.clipId
+                delete targetAction.scrollOffset
                 if (previousKind === 'set-variable' || previousKind === 'if') delete targetAction.transitionStyle
               }
+              if (selected === SET_VARIABLE_MODE_OPTION) {
+                const firstEntry = Object.entries(system?.collections ?? {})[0]
+                if (!firstEntry) return
+                clearActionFields()
+                targetAction.kind = 'set-variable'
+                targetAction.targetVariableSetId = firstEntry[0]
+                targetAction.targetVariableModeId = firstEntry[1]?.modes[0]
+                return
+              }
+              const nextKind = selected as PrototypeAction['kind']
+              targetAction.kind = nextKind
+              if (previousKind !== nextKind || wasMode) clearActionFields()
               if (nextKind === 'overlay') {
                 targetAction.overlayPosition ??= { origin: 'center', padding: 0, background: true }
               } else if (nextKind !== 'swap-overlay') {
@@ -685,7 +735,9 @@ export function CanvasPrototypeInteractionPopover({
                 delete targetAction.springPreset
                 delete targetAction.springParams
                 delete targetAction.transitionShouldSmartAnimate
+                delete targetAction.transitionResetVideoPosition
               }
+              if (nextKind !== 'scroll-to') delete targetAction.scrollOffset
               if (nextKind === 'open-link') {
                 targetAction.url = targetAction.url || 'https://example.com'
               } else {
@@ -760,7 +812,52 @@ export function CanvasPrototypeInteractionPopover({
           }}
         />
       </label>}
-      {action.kind === 'set-variable' && <>
+      {action.kind === 'scroll-to' && <>
+        <label>
+          <span>{en ? 'Offset X' : '偏移 X'}</span>
+          <DraftNumberInput label={en ? 'Scroll offset X' : '滚动偏移 X'} value={action.scrollOffset?.x ?? 0} min={-1e7} max={1e7}
+            onCommit={value => updateScrollOffset('x', value)} />
+        </label>
+        <label>
+          <span>{en ? 'Offset Y' : '偏移 Y'}</span>
+          <DraftNumberInput label={en ? 'Scroll offset Y' : '滚动偏移 Y'} value={action.scrollOffset?.y ?? 0} min={-1e7} max={1e7}
+            onCommit={value => updateScrollOffset('y', value)} />
+        </label>
+      </>}
+      {isVariableModeAction(action) && <>
+        <label>
+          <span>{en ? 'Collection' : '变量集合'}</span>
+          <AppSelect
+            ariaLabel={en ? 'Variable collection' : '变量集合'}
+            value={action.targetVariableSetId ?? ''}
+            minMenuWidth={160}
+            options={Object.entries(system?.collections ?? {}).map(([id, collection]) => ({ value: id, label: collection.name }))}
+            onChange={nextCollection => {
+              updateInteraction(en ? 'Change variable collection' : '修改变量集合', (_, targetAction) => {
+                const col = system?.collections[nextCollection]
+                if (!col) return
+                targetAction.targetVariableSetId = nextCollection
+                targetAction.targetVariableModeId = col.defaultMode ?? col.modes[0]
+              })
+            }}
+          />
+        </label>
+        <label>
+          <span>{en ? 'Mode' : '变量模式'}</span>
+          <AppSelect
+            ariaLabel={en ? 'Variable mode' : '变量模式'}
+            value={action.targetVariableModeId ?? ''}
+            minMenuWidth={160}
+            options={(system?.collections[action.targetVariableSetId ?? '']?.modes ?? []).map(mode => ({ value: mode, label: mode }))}
+            onChange={nextMode => {
+              updateInteraction(en ? 'Change variable mode' : '修改变量模式', (_, targetAction) => {
+                targetAction.targetVariableModeId = nextMode
+              })
+            }}
+          />
+        </label>
+      </>}
+      {action.kind === 'set-variable' && !isVariableModeAction(action) && <>
         <label>
           <span>{en ? 'Variable' : '变量'}</span>
           <AppSelect
@@ -960,12 +1057,31 @@ export function CanvasPrototypeInteractionPopover({
           <span>{en ? 'Easing' : '缓动'}</span>
           <AppSelect
             ariaLabel={en ? 'Easing' : '缓动'}
-            value={currentEasing}
+            value={easingSelectValue}
             minMenuWidth={160}
             options={easingSelectOptions}
             onChange={nextEasing => {
               updateInteraction(en ? 'Change prototype easing' : '修改原型缓动', (_, targetAction) => {
-                targetAction.easingCurve = nextEasing
+                if (nextEasing === 'custom-bezier') {
+                  targetAction.easingCurve = parseBezierEasing(targetAction.easingCurve || '')
+                    ? targetAction.easingCurve!
+                    : 'cubic-bezier(0.25, 0.1, 0.25, 1)'
+                  delete targetAction.springPreset
+                  delete targetAction.springParams
+                  return
+                }
+                targetAction.easingCurve = nextEasing as PrototypeEasing
+                if (nextEasing === 'gentle-spring' || nextEasing === 'quick-spring' || nextEasing === 'bouncy-spring' || nextEasing === 'slow-spring') {
+                  const preset = nextEasing.replace('-spring', '') as keyof typeof SPRING_PRESETS
+                  targetAction.springPreset = preset
+                  targetAction.springParams = { ...SPRING_PRESETS[preset] }
+                } else if (nextEasing === 'spring' || nextEasing === 'custom-spring') {
+                  targetAction.springPreset = 'custom'
+                  targetAction.springParams ??= { mass: 1, stiffness: 170, damping: 18 }
+                } else {
+                  delete targetAction.springPreset
+                  delete targetAction.springParams
+                }
               })
             }}
           />
@@ -990,6 +1106,55 @@ export function CanvasPrototypeInteractionPopover({
             }}
           />
         </label>
+        {currentEasing && (currentEasing === 'spring' || currentEasing.endsWith('-spring')) && (() => {
+          const sp = action.springParams ?? (action.springPreset && action.springPreset !== 'custom'
+            ? SPRING_PRESETS[action.springPreset] : { mass: 1, stiffness: 170, damping: 18 })
+          return <div className="prototype-spring-editor" data-testid="prototype-spring-editor">
+            {(['mass', 'stiffness', 'damping'] as const).map(field => {
+              const bounds = field === 'mass' ? { min: 0.01, max: 100 } : field === 'stiffness' ? { min: 1, max: 10000 } : { min: 0.1, max: 1000 }
+              return <label key={field}>
+                <span>{field}</span>
+                <DraftNumberInput label={field} value={sp[field]} min={bounds.min} max={bounds.max}
+                  onCommit={value => updateSpringParam(field, value)} />
+              </label>
+            })}
+          </div>
+        })()}
+        {parseBezierEasing(currentEasing) && (() => {
+          const pts = parseBezierEasing(currentEasing) ?? [0.25, 0.1, 0.25, 1]
+          return <div className="prototype-bezier-editor" data-testid="prototype-bezier-editor">
+            {(['x1', 'y1', 'x2', 'y2'] as const).map((coord, ci) => <label key={coord}>
+              <span>{coord}</span>
+              <DraftNumberInput label={coord} value={pts[ci]} min={ci % 2 === 0 ? 0 : -10} max={ci % 2 === 0 ? 1 : 10}
+                onCommit={value => updateInteraction(en ? 'Change cubic-bezier' : '修改贝塞尔曲线', (_, targetAction) => {
+                  const nextPts = [...pts] as [number, number, number, number]
+                  nextPts[ci] = value
+                  targetAction.easingCurve = `cubic-bezier(${nextPts.join(', ')})`
+                })} />
+            </label>)}
+          </div>
+        })()}
+        <div className="prototype-interaction-checks" data-testid="prototype-transition-behaviors">
+          {([
+            ['transitionShouldSmartAnimate', 'Smart Animate matching layers', '智能动画匹配图层'],
+            ['transitionPreserveScroll', 'Preserve scroll position', '保留滚动位置'],
+            ['transitionResetScrollPosition', 'Reset scroll position', '重置滚动位置'],
+            ['transitionResetInteractiveComponents', 'Reset component state', '重置组件状态'],
+            ['transitionResetVideoPosition', 'Reset video state', '重置视频状态'],
+          ] as const).map(([key, labelEn, labelZh]) => <label key={key}>
+            <input
+              type="checkbox"
+              aria-label={en ? labelEn : labelZh}
+              checked={key === 'transitionShouldSmartAnimate' ? action[key] ?? true : action[key] === true}
+              onChange={event => updateInteraction(en ? `Change ${labelEn}` : `修改${labelZh}`, (_, targetAction) => {
+                if (key === 'transitionShouldSmartAnimate') targetAction[key] = event.currentTarget.checked
+                else if (event.currentTarget.checked) targetAction[key] = true
+                else delete targetAction[key]
+              })}
+            />
+            <span>{en ? labelEn : labelZh}</span>
+          </label>)}
+        </div>
       </>}
     </div>
     <div className="prototype-interaction-actions">

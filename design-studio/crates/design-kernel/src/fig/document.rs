@@ -202,6 +202,7 @@ fn build_style(
     };
     let style = match style_type {
         "FILL" => SharedStyle {
+            hidden_from_publishing: record.get("isPublishable").and_then(Value::as_bool) == Some(false),
             sketch_corners: None,
             name,
             kind: "paint".into(),
@@ -212,6 +213,7 @@ fn build_style(
             bindings: BTreeMap::new(),
         },
         "STROKE" => SharedStyle {
+            hidden_from_publishing: record.get("isPublishable").and_then(Value::as_bool) == Some(false),
             sketch_corners: None,
             name,
             kind: "paint".into(),
@@ -234,6 +236,7 @@ fn build_style(
                 object.insert("fontSize".into(), serde_json::json!(node.font_size.max(1.)));
             }
             SharedStyle {
+                hidden_from_publishing: record.get("isPublishable").and_then(Value::as_bool) == Some(false),
                 sketch_corners: None,
                 name,
                 kind: "text".into(),
@@ -244,6 +247,7 @@ fn build_style(
             }
         }
         "EFFECT" => SharedStyle {
+            hidden_from_publishing: record.get("isPublishable").and_then(Value::as_bool) == Some(false),
             sketch_corners: None,
             name,
             kind: "effect".into(),
@@ -260,6 +264,7 @@ fn build_style(
             }
             grids.extend(node.layout_grids.iter().cloned());
             SharedStyle {
+                hidden_from_publishing: record.get("isPublishable").and_then(Value::as_bool) == Some(false),
                 sketch_corners: None,
                 name,
                 kind: "grid".into(),
@@ -772,7 +777,7 @@ pub(super) fn import_variables(
             duplicate_names |= parsed.duplicate_names;
             for mode in &parsed.names {
                 if !merged_modes.contains(mode) {
-                    if merged_modes.len() < 32 {
+                    if merged_modes.len() < crate::design_system::MAX_COLLECTION_MODES {
                         merged_modes.push(mode.clone());
                     } else {
                         truncated = true;
@@ -782,7 +787,7 @@ pub(super) fn import_variables(
         }
         if truncated {
             push_unique_note(format!(
-                "variable collection {base_name} has more than 32 modes; modes after the first 32 were not imported"
+                "variable collection {base_name} has more than 40 modes; modes after the first 40 were not imported"
             ));
         }
         if duplicate_names {
@@ -808,6 +813,7 @@ pub(super) fn import_variables(
             collection_id,
             Collection {
                 name: display_name,
+                hidden_from_publishing: best_record.get("isPublishable").and_then(Value::as_bool) == Some(false),
                 default_mode: best_parsed.default_mode.clone(),
                 modes: merged_modes,
                 extends_collection_id: None,
@@ -843,6 +849,7 @@ pub(super) fn import_variables(
                 collection.clone(),
                 Collection {
                     name: collection.clone(),
+                    hidden_from_publishing: false,
                     modes: vec!["Default".into()],
                     default_mode: "Default".into(),
                     extends_collection_id: None,
@@ -935,6 +942,7 @@ pub(super) fn import_variables(
                 name: draft.name.clone(),
                 collection: draft.collection.clone(),
                 kind: draft.kind.clone(),
+                hidden_from_publishing: draft.record.get("isPublishable").and_then(Value::as_bool) == Some(false),
                 values,
                 scopes: draft.scopes.clone(),
                 description,
@@ -1141,6 +1149,7 @@ fn scaled_fig_opacity_variable(
             name: source.name,
             collection: source.collection,
             kind: source.kind,
+            hidden_from_publishing: source.hidden_from_publishing,
             values,
             scopes: source.scopes,
             description: String::new(),

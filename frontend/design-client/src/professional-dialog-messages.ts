@@ -4,7 +4,7 @@ import { getDateTimeFormat } from './intl-text'
 import { translateRuntimeError } from './runtime-error-i18n'
 import { surfaceEnglish } from './surface-dialog-catalog'
 import { translateAgentRuntimeText } from './design-ai/agent-runtime-i18n'
-import { resourceLimits } from './resource-budget'
+import { variableModeLimit } from './variable-limits'
 /** Display-only allowlist. Never translate authored names, history labels or core identifiers. */
 const english: Readonly<Record<string, string>> = Object.freeze({
   "溢出滚动": "Overflow",
@@ -469,7 +469,7 @@ export function variableCountStatus(filtered: number, total: number, locale: Int
 export function modePageStatus(start: number, end: number, total: number, locale: InterfaceLocale) {
   return locale === 'en' ? `Modes ${start}–${end} / ${total}` : `模式 ${start}–${end} / ${total}`
 }
-export function modeCapacity(count: number, locale: InterfaceLocale, limit = resourceLimits().maxVariableModes) {
+export function modeCapacity(count: number, locale: InterfaceLocale, limit = variableModeLimit()) {
   return locale === 'en' ? `${count}/${limit} modes` : `${count}/${limit} 模式`
 }
 export function variablePageStatus(shown: string, total: number, locale: InterfaceLocale) {

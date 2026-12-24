@@ -252,7 +252,7 @@ export function selectResourceLimits(input: ResourceBudgetInput): ResourceLimits
     maxFillsPerLayer,
     maxStrokesPerLayer: maxFillsPerLayer,
     maxEffectsPerLayer,
-    maxVariableModes: mem(32, 40 * MIB, 512),
+    maxVariableModes: mem(40, 40 * MIB, 512),
     maxNodeExportSettings: mem(16, 64 * MIB, 256),
     maxExportScales: mem(16, 64 * MIB, 256),
     maxExportPresets,

@@ -38,6 +38,7 @@ function navigationOf(action: PrototypeAction) {
   return {
     type: 'NODE', destinationId: action.target, navigation: 'NAVIGATE', transition,
     preserveScrollPosition: action.transitionPreserveScroll === true && action.transitionResetScrollPosition !== true,
+    ...(action.transitionResetVideoPosition !== undefined ? { resetVideoPosition: action.transitionResetVideoPosition } : {}),
   }
 }
 
@@ -124,6 +125,7 @@ export function writeNavigationReactions(value: unknown): Interaction[] {
         next.transitionPreserveScroll = true
         next.transitionResetScrollPosition = false
       }
+      if (typeof action.resetVideoPosition === 'boolean') next.transitionResetVideoPosition = action.resetVideoPosition
       return next
     })
     const event: Interaction = { trigger: parsed.trigger, actions }

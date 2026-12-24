@@ -659,7 +659,7 @@ fn variable_fidelity_report() -> Value {
     let mut wide_modes = Vec::new();
     let mut wide_entries = Vec::new();
     let mut second_entries = Vec::new();
-    for index in 0..33 {
+    for index in 0..41 {
         wide_modes.push(json!({"name": format!("M{index:02}"), "id": guid(3, index)}));
         wide_entries.push(json!({"modeID": guid(3, index), "variableData": {"value": {"floatValue": index as f64 + 0.5}}}));
         if index == 0 {
@@ -867,12 +867,12 @@ fn variable_modes_bindings_and_edits_match_the_fig_source() {
     );
     assert_eq!(report["wide_imports"], json!(true), "{report}");
     assert_eq!(report["wide_variable_count"], json!(2), "{report}");
-    assert_eq!(report["wide_mode_count"], json!(32), "{report}");
+    assert_eq!(report["wide_mode_count"], json!(40), "{report}");
     assert_eq!(report["wide_first_mode"], json!("M00"), "{report}");
     assert_eq!(report["wide_m00"], json!(0.5), "{report}");
     assert_eq!(report["wide_has_second_variable"], json!(true), "{report}");
     assert!(
-        report["wide_notes"].as_str().unwrap_or("").contains("32"),
+        report["wide_notes"].as_str().unwrap_or("").contains("40"),
         "{report}"
     );
     assert!(

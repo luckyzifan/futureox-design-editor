@@ -241,15 +241,16 @@ test('copying an imported empty-string mode uses that exact source rather than t
   expect(e.state.doc.designSystem!.variables.size.values.Day).toBe(17.125)
 })
 
-test('mode limit rejects a 33rd column and copied alias objects remain independent', () => {
+test('mode limit allows the official 40 modes and rejects a 41st column while copied alias objects remain independent', () => {
   const { doc } = fixture(), s = doc.designSystem!
   addVariableMode(doc, 'theme', 'Copied alias', 'Light')
   expect(s.variables.alias.values['Copied alias']).toEqual(s.variables.alias.values.Light)
   expect(s.variables.alias.values['Copied alias']).not.toBe(s.variables.alias.values.Light)
-  for (let i = 3; i < 32; i++) addVariableMode(doc, 'theme', `Mode ${i}`)
+  for (let i = 3; i < 40; i++) addVariableMode(doc, 'theme', `Mode ${i}`)
+  expect(s.collections.theme.modes).toHaveLength(40)
   const e = makeEditor(doc), before = e.state.doc
   e.change('One too many', d => addVariableMode(d, 'theme', 'Overflow'))
-  expect(e.state.doc).toBe(before); expect(e.canUndo).toBe(false); expect(e.state.message).toContain('32')
+  expect(e.state.doc).toBe(before); expect(e.canUndo).toBe(false); expect(e.state.message).toContain('40')
 })
 
 test.each(['theme', 'other'])('mixed prototype metadata keeps effective playback when renaming %s modes', collectionId => {

@@ -1,0 +1,277 @@
+import { installDom, installTestGlobals } from './test-dom'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { Editor } from './engine'
+import { blank, node, type DesignDocument } from './model'
+import { emptySystem } from './design-system'
+import { validatePrototype } from './automation/interactions'
+import { hasSchemaExtras, initialPrototype, prototypeEvent } from './prototype'
+import { CanvasPrototypeInteractionPopover } from './CanvasPrototypeInteractionPopover'
+import { DesignTools } from './DesignTools'
+import { PendingEditContext } from './pending-edit-context'
+import { interfacePreference } from './interface-preference'
+import { export_fig_json } from './generated/design-kernel/design_kernel'
+import { decodeFig, importFig } from './import-fig'
+
+let dom: ReturnType<typeof installDom>
+let root: Root | undefined
+const editors: Editor[] = []
+
+function mount(render: () => React.ReactNode) {
+  const host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  const cycle = () => act(async () => { root!.render(render()) })
+  return { host, cycle }
+}
+
+function editorFor(doc: DesignDocument) {
+  const editor = new Editor(doc)
+  editors.push(editor)
+  return editor
+}
+
+function inputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+  Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(input, value)
+  input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  input.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+}
+
+async function commitNumber(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    input.focus()
+    inputValue(input, value)
+    input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+}
+
+async function chooseAppSelect(label: string, value: string) {
+  const trigger = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+  expect(trigger, `trigger ${label}`).not.toBeNull()
+  await act(async () => { trigger.click() })
+  const option = document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="${label}"] [role="option"][data-value="${value}"]`)!
+  expect(option, `option ${label}=${value}`).not.toBeNull()
+  await act(async () => { option.click() })
+}
+
+beforeEach(() => {
+  dom = installDom([
+    'window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement',
+    'HTMLSelectElement', 'HTMLTextAreaElement', 'Element', 'Node', 'Event', 'MouseEvent',
+    'KeyboardEvent', 'CompositionEvent', 'PointerEvent', 'FocusEvent', 'localStorage',
+  ], '<!doctype html><html><body></body></html>', 'https://design.invalid/')
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {} })
+  interfacePreference.reset()
+  interfacePreference.set({ locale: 'en', uiMode: 'figma' })
+  document.body.innerHTML = ''
+})
+
+afterEach(async () => {
+  if (root) await act(async () => root!.unmount())
+  root = undefined
+  for (const editor of editors.splice(0)) editor.dispose()
+  interfacePreference.reset()
+  dom.window.close()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+function prototypeDoc() {
+  const doc = blank('Prototype 6049')
+  doc.schemaVersion = 38
+  const a = node('frame', 0, 0, 200, 200); a.name = 'Screen A'
+  const b = node('frame', 240, 0, 200, 200); b.name = 'Screen B'
+  const button = node('rectangle', 20, 20, 80, 40); button.name = 'Go'
+  const video = node('rectangle', 10, 10, 60, 40); video.name = 'Clip'
+  video.fills = [{ id: 'video-fill', kind: 'solid', color: '#000000', opacity: 1, visible: true, angle: 0, stops: [], fit: 'cover', blend: 'normal', video: 'blob:clip', videoSettings: { autoplay: true, loop: true, muted: true } }]
+  a.children = [button.id]
+  b.children = [video.id]
+  doc.nodes = { [a.id]: a, [b.id]: b, [button.id]: button, [video.id]: video }
+  doc.pages[0].children = [a.id, b.id]
+  doc.designSystem = emptySystem()
+  doc.designSystem.collections.theme = { name: 'Theme', modes: ['Light', 'Dark'], defaultMode: 'Light' }
+  doc.designSystem.activeModes.theme = 'Light'
+  doc.designSystem.variables.brand = { name: 'Brand', kind: 'color', collection: 'theme', values: { Light: '#000000', Dark: '#ffffff' } }
+  doc.prototype = { interactions: { [button.id]: [{ trigger: 'click', actions: [
+    { kind: 'navigate', target: b.id, transitionStyle: 'dissolve', durationMs: 300, easingCurve: 'ease-out', transitionResetVideoPosition: true },
+    { kind: 'scroll-to', target: b.id, scrollOffset: { x: 12, y: -8 } },
+  ] }] } }
+  return { doc, a, b, button, video }
+}
+
+function mountPopover(doc: DesignDocument, editor: Editor, sourceId: string, targetId: string, actionIdx = 0) {
+  const interaction = doc.prototype!.interactions[sourceId][0]
+  const action = interaction.actions[actionIdx]
+  const link = {
+    id: `${sourceId}:0:${actionIdx}`, sourceId, targetId,
+    from: { x: 20, y: 20 }, to: { x: 120, y: 20 }, c1: { x: 40, y: 20 }, c2: { x: 100, y: 20 }, offPage: false,
+  }
+  const { host, cycle } = mount(() => <CanvasPrototypeInteractionPopover editor={editor} link={link}
+    interaction={interaction} action={action} sourceId={sourceId} eventIdx={0} actionIdx={actionIdx}
+    document={doc} displayView={{ x: 0, y: 0, zoom: 1 }} size={{ width: 900, height: 700 }}
+    uiMode="figma" rulers={false} locale="en" onClose={() => {}} />)
+  return { host, cycle }
+}
+
+test('scroll offset, reset video and navigate None are model-valid and execute in the prototype state', () => {
+  const { doc, b, button, video } = prototypeDoc()
+  validatePrototype(doc, doc.prototype)
+  expect(hasSchemaExtras(doc.prototype!.interactions[button.id][0].actions[0])).toBe(true)
+  expect(hasSchemaExtras(doc.prototype!.interactions[button.id][0].actions[1])).toBe(true)
+
+  const clicked = prototypeEvent(doc, initialPrototype(doc), button.id, 'click', {
+    trigger: 'click',
+    actions: [{
+      kind: 'navigate', target: b.id, transitionStyle: 'none', transitionResetVideoPosition: true,
+    }],
+  })
+  const reset = clicked.mediaRuntime?.[video.id]
+  expect(reset).toMatchObject({ currentTime: 0, seekSerial: 1 })
+  expect(reset?.playing).toBe(true)
+
+  const scrolled = prototypeEvent(doc, initialPrototype(doc), button.id, 'click', {
+    trigger: 'click', actions: [{ kind: 'scroll-to', target: b.id, scrollOffset: { x: 12, y: -8 } }],
+  })
+  expect(scrolled.scrollTarget).toBe(b.id)
+  expect(scrolled.scrollOffset).toEqual({ x: 12, y: -8 })
+  const navigated = prototypeEvent(doc, scrolled, button.id, 'click', {
+    trigger: 'click', actions: [{ kind: 'navigate', target: b.id, transitionStyle: 'none' }],
+  })
+  expect(navigated.scrollOffset).toBeUndefined()
+
+  // Figma's "None" destination: navigate with no target is valid and a no-op at runtime.
+  const noneDoc = blank('None destination')
+  noneDoc.schemaVersion = 38
+  const screen = node('frame', 0, 0, 100, 100)
+  noneDoc.nodes[screen.id] = screen
+  noneDoc.pages[0].children = [screen.id]
+  noneDoc.prototype = { interactions: { [screen.id]: [{ trigger: 'click', actions: [{ kind: 'navigate' }] }] } }
+  validatePrototype(noneDoc, noneDoc.prototype)
+  expect(prototypeEvent(noneDoc, initialPrototype(noneDoc), screen.id, 'click').current).toBe(screen.id)
+  expect(() => validatePrototype(noneDoc, { interactions: { [screen.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: 'missing' }] }] } })).toThrow('Action target not found')
+
+  const bad = prototypeDoc()
+  bad.doc.prototype!.interactions[bad.button.id][0].actions[1].scrollOffset = { x: Number.NaN, y: 0 }
+  expect(() => validatePrototype(bad.doc, bad.doc.prototype)).toThrow('Invalid scrollOffset.x')
+})
+
+test('DesignTools initializes a default action on Add interaction and edits scroll offset and reset video state', async () => {
+  const { doc, button, b } = prototypeDoc()
+  doc.prototype!.interactions[button.id][0].actions = [{ kind: 'scroll-to', target: b.id }]
+  const editor = editorFor(doc)
+  editor.select([button.id])
+  const { cycle } = mount(() => <PendingEditContext.Provider value={editor}>
+    <DesignTools editor={editor} initialTab="prototype" embedded onClose={() => {}} />
+  </PendingEditContext.Provider>)
+  await cycle()
+  const offsetX = document.querySelector<HTMLInputElement>('[data-testid="prototype-scroll-offset-x"]')!
+  const offsetY = document.querySelector<HTMLInputElement>('[data-testid="prototype-scroll-offset-y"]')!
+  await act(async () => { inputValue(offsetX, '14'); offsetX.dispatchEvent(new dom.window.Event('change', { bubbles: true })) })
+  await act(async () => { inputValue(offsetY, '-6'); offsetY.dispatchEvent(new dom.window.Event('change', { bubbles: true })) })
+  expect(editor.state.doc.prototype!.interactions[button.id][0].actions[0].scrollOffset).toEqual({ x: 14, y: -6 })
+  const resetVideo = document.querySelector<HTMLInputElement>('input[aria-label="重置视频状态"]')!
+  await act(async () => { resetVideo.click() })
+  expect(editor.state.doc.prototype!.interactions[button.id][0].actions[0].transitionResetVideoPosition).toBe(true)
+  await act(async () => { resetVideo.click() })
+  expect(editor.state.doc.prototype!.interactions[button.id][0].actions[0].transitionResetVideoPosition).toBeUndefined()
+
+  const single = blank('Single frame')
+  single.schemaVersion = 38
+  const frame = node('frame', 0, 0, 200, 200)
+  single.nodes[frame.id] = frame
+  single.pages[0].children = [frame.id]
+  const singleEditor = editorFor(single)
+  singleEditor.select([frame.id])
+  const { host, cycle: cycleSingle } = mount(() => <PendingEditContext.Provider value={singleEditor}>
+    <DesignTools editor={singleEditor} initialTab="prototype" embedded onClose={() => {}} />
+  </PendingEditContext.Provider>)
+  await cycleSingle()
+  const addButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('添加交互'))!
+  await act(async () => addButton.click())
+  expect(singleEditor.state.doc.prototype!.interactions[frame.id][0]).toEqual({
+    trigger: 'click',
+    actions: [{ kind: 'navigate', durationMs: 300, easingCurve: 'ease-out' }],
+  })
+})
+
+test('canvas interaction popover supports set-variable-mode, custom easing, behavior switches and scroll offset', async () => {
+  const { doc, button, b } = prototypeDoc()
+  const editor = editorFor(doc)
+  const { host, cycle } = mountPopover(doc, editor, button.id, b.id)
+  await cycle()
+  const action0 = () => editor.state.doc.prototype!.interactions[button.id][0].actions[0]
+
+  for (const label of ['Smart Animate matching layers', 'Preserve scroll position', 'Reset scroll position', 'Reset component state', 'Reset video state']) {
+    expect(host.querySelector(`input[aria-label="${label}"]`), label).not.toBeNull()
+  }
+  const preserve = host.querySelector<HTMLInputElement>('input[aria-label="Preserve scroll position"]')!
+  await act(async () => { preserve.click() })
+  expect(action0().transitionPreserveScroll).toBe(true)
+  const resetScroll = host.querySelector<HTMLInputElement>('input[aria-label="Reset scroll position"]')!
+  await act(async () => { resetScroll.click() })
+  expect(action0().transitionResetScrollPosition).toBe(true)
+  const resetComponent = host.querySelector<HTMLInputElement>('input[aria-label="Reset component state"]')!
+  await act(async () => { resetComponent.click() })
+  expect(action0().transitionResetInteractiveComponents).toBe(true)
+  const resetVideo = host.querySelector<HTMLInputElement>('input[aria-label="Reset video state"]')!
+  await act(async () => { resetVideo.click() })
+  expect(action0().transitionResetVideoPosition).toBeUndefined()
+  const smart = host.querySelector<HTMLInputElement>('input[aria-label="Smart Animate matching layers"]')!
+  await act(async () => { smart.click() })
+  expect(action0().transitionShouldSmartAnimate).toBe(false)
+
+  await chooseAppSelect('Easing', 'custom-bezier')
+  expect(action0().easingCurve).toBe('cubic-bezier(0.25, 0.1, 0.25, 1)')
+  expect(host.querySelector('[data-testid="prototype-bezier-editor"]')).not.toBeNull()
+  await commitNumber(host.querySelector<HTMLInputElement>('input[aria-label="x1"]')!, '0.6')
+  expect(action0().easingCurve).toBe('cubic-bezier(0.6, 0.1, 0.25, 1)')
+
+  await chooseAppSelect('Easing', 'custom-spring')
+  expect(action0().easingCurve).toBe('custom-spring')
+  expect(action0().springPreset).toBe('custom')
+  expect(action0().springParams).toEqual({ mass: 1, stiffness: 170, damping: 18 })
+  expect(host.querySelector('[data-testid="prototype-spring-editor"]')).not.toBeNull()
+  await commitNumber(host.querySelector<HTMLInputElement>('input[aria-label="mass"]')!, '2')
+  expect(action0().springParams?.mass).toBe(2)
+
+  await chooseAppSelect('Action', 'set-variable-mode')
+  expect(action0().kind).toBe('set-variable')
+  expect(action0().targetVariableSetId).toBe('theme')
+  expect(action0().targetVariableModeId).toBe('Light')
+  expect(host.querySelector('button[aria-label="Variable mode"]')).not.toBeNull()
+  await chooseAppSelect('Variable mode', 'Dark')
+  expect(action0().targetVariableModeId).toBe('Dark')
+
+  const scrollCase = prototypeDoc()
+  scrollCase.doc.prototype!.interactions[scrollCase.button.id][0].actions = [{ kind: 'scroll-to', target: scrollCase.b.id }]
+  const scrollEditor = editorFor(scrollCase.doc)
+  const scroll = mountPopover(scrollCase.doc, scrollEditor, scrollCase.button.id, scrollCase.b.id)
+  await scroll.cycle()
+  const inputX = scroll.host.querySelector<HTMLInputElement>('input[aria-label="Scroll offset X"]')!
+  const inputY = scroll.host.querySelector<HTMLInputElement>('input[aria-label="Scroll offset Y"]')!
+  await commitNumber(inputX, '12')
+  await commitNumber(inputY, '-3')
+  expect(scrollEditor.state.doc.prototype!.interactions[scrollCase.button.id][0].actions[0].scrollOffset).toEqual({ x: 12, y: -3 })
+})
+
+test('#6049 prototype scroll offset and reset video round-trip through .fig export and import', () => {
+  const { doc } = prototypeDoc()
+  const bytes = export_fig_json(JSON.stringify(doc))
+  const raw = decodeFig(bytes).data.nodeChanges as Array<Record<string, any>>
+  const rawActions = raw
+    .filter(change => Array.isArray(change.prototypeInteractions))
+    .flatMap(change => change.prototypeInteractions)
+    .flatMap((interaction: Record<string, any>) => interaction.actions ?? [])
+  const rawNavigate = rawActions.find((action: Record<string, any>) => action.navigationType === 'NAVIGATE')!
+  expect(rawNavigate.transitionResetVideoPosition).toBe(true)
+  const rawScroll = rawActions.find((action: Record<string, any>) => action.navigationType === 'SCROLL_TO')!
+  expect(rawScroll.extraScrollOffset).toEqual({ x: 12, y: -8 })
+
+  const reopened = importFig(bytes).document
+  const source = Object.values(reopened.nodes).find(node => node.name === 'Go')!
+  const actions = reopened.prototype!.interactions[source.id][0].actions
+  expect(actions[0]).toMatchObject({ kind: 'navigate', transitionResetVideoPosition: true })
+  expect(actions[1]).toMatchObject({ kind: 'scroll-to', scrollOffset: { x: 12, y: -8 } })
+})

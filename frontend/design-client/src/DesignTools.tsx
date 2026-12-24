@@ -372,6 +372,23 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         <strong style={{ flex: 1, minWidth: 0 }}>{s.name}</strong>
                       )}
                       <span className="dialog-badge" data-style-kind={s.kind}>{styleKindBadgeLabel(s.kind, locale)}</span>
+                      <label className="check-row" title={locale === 'en' ? 'Hide this style from published libraries' : '在发布的组件库中隐藏此样式'}>
+                        <input
+                          type="checkbox"
+                          aria-label={locale === 'en' ? `Hide style ${s.name} from publishing` : `隐藏样式 ${s.name} 的发布`}
+                          checked={s.hiddenFromPublishing === true}
+                          onChange={event => {
+                            const hidden = event.target.checked
+                            change('设置样式隐藏发布', sys => {
+                              const target = sys.styles[id]
+                              if (!target) return
+                              if (hidden) target.hiddenFromPublishing = true
+                              else delete target.hiddenFromPublishing
+                            })
+                          }}
+                        />
+                        {locale === 'en' ? 'Hide from publishing' : '发布时隐藏'}
+                      </label>
                       <button
                         type="button"
                         className="dialog-btn"
@@ -588,15 +605,13 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           if (start && !d.nodes[start].locked && prototypeFlowsOnPage(d, page).length === 0)
                             addPrototypeFlow(d, page, start)
                         const defaultTarget = defaultPrototypeNavigateTarget(d, page, n.id)
-                        const actions: PrototypeAction[] = defaultTarget
-                          ? [{
-                              kind: 'navigate',
-                              target: defaultTarget,
-                              /* Empty transition style is smart animate. 300ms ease-out matches a restrained Figma default. */
-                              durationMs: 300,
-                              easingCurve: 'ease-out',
-                            }]
-                          : []
+                        const actions: PrototypeAction[] = [{
+                          kind: 'navigate',
+                          ...(defaultTarget ? { target: defaultTarget } : {}),
+                          /* An omitted target is Figma's explicit "None" destination; empty transition style is smart animate. 300ms ease-out matches a restrained Figma default. */
+                          durationMs: 300,
+                          easingCurve: 'ease-out',
+                        }]
                         ;(d.prototype.interactions[n.id] ??= []).push({
                           trigger: 'click',
                           actions,
@@ -1025,6 +1040,33 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               jumpToNode(editor, a.target!, { width: host?.clientWidth || 800, height: host?.clientHeight || 600 })
                             }}>{tr('跳转到目标')}</button>
                           )}
+                          {a.kind === 'scroll-to' && (
+                            <div className="prototype-scroll-offset-editor" data-testid="prototype-scroll-offset-editor">
+                              {(['x', 'y'] as const).map(axis => (
+                                <label className="prototype-inline-field" key={axis}>
+                                  <span>{locale === 'en' ? `Offset ${axis.toUpperCase()}` : `偏移 ${axis.toUpperCase()}`}</span>
+                                  <input
+                                    type="number"
+                                    min={-10000000}
+                                    max={10000000}
+                                    step={1}
+                                    data-testid={`prototype-scroll-offset-${axis}`}
+                                    aria-label={locale === 'en' ? `Scroll offset ${axis.toUpperCase()}` : `滚动偏移 ${axis.toUpperCase()}`}
+                                    value={a.scrollOffset?.[axis] ?? 0}
+                                    onChange={ev => {
+                                      const value = Number(ev.target.value)
+                                      if (!Number.isFinite(value) || Math.abs(value) > 10000000) return
+                                      action(i, j, x => {
+                                        const next = { x: x.scrollOffset?.x ?? 0, y: x.scrollOffset?.y ?? 0, [axis]: value }
+                                        if (next.x === 0 && next.y === 0) delete x.scrollOffset
+                                        else x.scrollOffset = next
+                                      })
+                                    }}
+                                  />
+                                </label>
+                              ))}
+                            </div>
+                          )}
                           {a.kind === 'set-visibility' && (
                             <select
                               aria-label={locale === 'en' ? 'Visibility mode' : '显隐动作'}
@@ -1448,6 +1490,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   ['transitionPreserveScroll', '保留滚动位置'],
                                   ['transitionResetScrollPosition', '重置滚动位置'],
                                   ['transitionResetInteractiveComponents', '重置交互组件'],
+                                  ['transitionResetVideoPosition', '重置视频状态'],
                                 ] as const
                               ).map(([key, label]) => (
                                 <label className="check-row" key={key}>

@@ -5,6 +5,7 @@ import { figLayoutGrids } from './import-fig-properties'
 import { isFigCodeLayerRecord, isFigShaderPaint } from './import-fig-nodes'
 import type { UnsupportedFeatureDiagnostic } from './import-svg'
 import { validVariableCode, validVariableDescription, type Variable } from './variable-editing'
+import { MAX_VARIABLE_MODES } from './variable-limits'
 
 type FigRecord = Record<string, any>
 type Warnings = { add(message: string): unknown }
@@ -233,7 +234,7 @@ export function applyFigDocumentSemantics(
     if (name.length > 512) throw new Error(`FIG 共享样式 ${name.slice(0, 32)} 的名称过长；原文件未修改`)
     if (record.styleType === 'GRID') {
       const { grids } = figLayoutGrids(record.layoutGrids)
-      styles[id] = { name, kind: 'grid', value: grids }
+      styles[id] = { name, kind: 'grid', value: grids, ...(record.isPublishable === false ? { hiddenFromPublishing: true } : {}) }
       if (doc.schemaVersion < 4) doc.schemaVersion = 4
       continue
     }
@@ -245,6 +246,7 @@ export function applyFigDocumentSemantics(
       for (const message of notes) warnings.add(`FIG 共享样式 ${name}: ${message}`)
     }
     else styles[id] = { name, kind: 'text', value: textStyleOf(record, warnings) }
+    if (record.isPublishable === false) styles[id].hiddenFromPublishing = true
     if (record.fontName?.family) {
       const styleFonts = (system(doc).sketchContainers!.figStyleFontFamilies ??= {}) as Record<string, string>
       styleFonts[id] = String(record.fontName.family)
@@ -392,7 +394,7 @@ export function figReferenceGuid(value: unknown): string {
 
 const guidText = (value: unknown): string => figReferenceGuid(value)
 
-/** Mode order follows the file. At most 32 unique names become executable. */
+/** Mode order follows the file. At most 40 unique names become executable. */
 export function figCollectionModes(record: FigRecord) {
   const modes: string[] = []
   const modeNames = new Map<string, string>()
@@ -411,9 +413,9 @@ export function figCollectionModes(record: FigRecord) {
     record.defaultModeID ?? record.defaultModeId ?? record.defaultMode ?? record.variableSetDefaultMode,
   )
   const defaultMode = modeNames.get(defaultId) || explicitDefault || modes[0]
-  const truncated = modes.length > 32
+  const truncated = modes.length > MAX_VARIABLE_MODES
   return {
-    modes: truncated ? modes.slice(0, 32) : modes,
+    modes: truncated ? modes.slice(0, MAX_VARIABLE_MODES) : modes,
     modeNames,
     defaultMode: modes.includes(defaultMode) ? defaultMode : modes[0],
     truncated,
@@ -767,12 +769,12 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
       duplicateNames = duplicateNames || entry.parsed.duplicateNames
       for (const mode of entry.parsed.modes) {
         if (!mergedModes.includes(mode)) {
-          if (mergedModes.length < 32) mergedModes.push(mode)
+          if (mergedModes.length < MAX_VARIABLE_MODES) mergedModes.push(mode)
           else truncated = true
         }
       }
     }
-    if (truncated) pushFigNote(doc, `variable collection ${baseName} has more than 32 modes; modes after the first 32 were not imported`)
+    if (truncated) pushFigNote(doc, `variable collection ${baseName} has more than ${MAX_VARIABLE_MODES} modes; modes after the first ${MAX_VARIABLE_MODES} were not imported`)
     if (duplicateNames) pushFigNote(doc, `variable collection ${baseName} repeats a mode name; values for that name share one mode`)
     if (parsedEntries.length > 1 && !allExternal) {
       pushFigNote(doc, `variable collection ${collectionId} was defined more than once; the later mode list was kept`)
@@ -780,7 +782,7 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
     const nameCount = (usedNames.get(baseName) ?? 0) + 1
     usedNames.set(baseName, nameCount)
     const displayName = nameCount > 1 && allExternal ? `${baseName} (${nameCount})` : baseName
-    systemDoc.collections[collectionId] = { name: displayName, modes: mergedModes, defaultMode: best.parsed.defaultMode }
+    systemDoc.collections[collectionId] = { name: displayName, modes: mergedModes, defaultMode: best.parsed.defaultMode, ...(best.record.isPublishable === false ? { hiddenFromPublishing: true } : {}) }
     systemDoc.activeModes[collectionId] = best.parsed.defaultMode
   }
   const keyToId = new Map<string, string>()
@@ -843,6 +845,7 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
       name: String(record.name || 'Variable').slice(0, 512), collection, kind, values,
       ...(scopes !== undefined ? { scopes } : {}),
       ...(description ? { description } : {}), ...(codeSyntax ? { codeSyntax } : {}),
+      ...(record.isPublishable === false ? { hiddenFromPublishing: true } : {}),
     }
     if (unreadableEasing) pushFigNote(doc, `${unreadableEasing} easing variable values had no readable curve and kept linear`)
     if (kind === 'timing' || kind === 'easing') doc.schemaVersion = Math.max(doc.schemaVersion, 36) as DesignDocument['schemaVersion']

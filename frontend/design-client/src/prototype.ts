@@ -164,6 +164,8 @@ export type PrototypeAction = {
   target?: string
   value?: string | number | boolean
   durationMs?: number
+  /** `scrollOffset`: X/Y offset in design units for `scroll-to` actions. */
+  scrollOffset?: { x: number; y: number }
   /** Transition easing, shared with the animation module's curve set. */
   easingCurve?: PrototypeEasing
   /** Named spring preset (`gentle`, `quick`, `bouncy`, `slow`, `custom`). */
@@ -205,6 +207,8 @@ export type PrototypeAction = {
   transitionResetScrollPosition?: boolean
   /** `transitionResetInteractiveComponents`: reset interactive component state. */
   transitionResetInteractiveComponents?: boolean
+  /** `transitionResetVideoPosition`: reset destination video playback to 00:00. */
+  transitionResetVideoPosition?: boolean
   /** `transitionDurationVar`: number variable supplying the duration. */
   transitionDurationVar?: string
   /** `transitionEasingVar`: variable supplying the easing curve. */
@@ -285,6 +289,8 @@ export function hasSchemaExtras(a: PrototypeAction): boolean {
     a.transitionPreserveScroll !== undefined ||
     a.transitionResetScrollPosition !== undefined ||
     a.transitionResetInteractiveComponents !== undefined ||
+    a.transitionResetVideoPosition !== undefined ||
+    a.scrollOffset !== undefined ||
     a.transitionDurationVar ||
     a.transitionEasingVar
   )
@@ -467,6 +473,8 @@ export type PrototypeState = {
     sketchHold?: 'while-hovering' | 'while-pressing'; figmaHold?: 'while-hovering' | 'while-pressing'; overlayToken?: number; toggle?: boolean; triggerId?: string; triggerAnchor?: Bounds }) | undefined)[]
   navigation?: { serial: number; preserveScroll: boolean }
   scrollTarget?: string
+  /** X/Y offset in design units for the active scroll-to request. */
+  scrollOffset?: { x: number; y: number }
   scrollRequest?: number
   /** Set when a smart-animate plan could not be built. The player crossfades opacity instead of sampling. */
   transitionFallback?: 'opacity'
@@ -1076,6 +1084,34 @@ function applyPrototypeMediaCommand(
     seekSerial: (prev.seekSerial ?? 0) + Number(seeking) }
 }
 
+
+function resetPrototypeVideoState(doc: DesignDocument, state: PrototypeState, roots: string[]) {
+  const descendants = new Set<string>()
+  const visit = (id: string) => {
+    if (!id || descendants.has(id) || !doc.nodes[id]) return
+    descendants.add(id)
+    for (const childId of doc.nodes[id].children) visit(childId)
+  }
+  for (const root of roots) visit(root)
+  if (!descendants.size) return
+  const runtime = state.mediaRuntime ??= {}
+  for (const id of descendants) {
+    const node = doc.nodes[id]
+    const fill = node?.fills?.find(item => item.visible !== false && typeof item.video === 'string' && item.video.length > 0)
+    if (!fill) continue
+    const settings = fill.videoSettings
+    const prev = runtime[id]
+    runtime[id] = {
+      playing: prev?.playing ?? settings?.autoplay === true,
+      currentTime: 0,
+      muted: prev?.muted ?? (settings?.muted ?? settings?.autoplay === true),
+      serial: (prev?.serial ?? 0) + 1,
+      seekSerial: (prev?.seekSerial ?? 0) + 1,
+    }
+  }
+  if (!Object.keys(runtime).length) delete state.mediaRuntime
+}
+
 function resetFrameInteractiveStates(doc: DesignDocument, state: PrototypeState, roots: string[]) {
   const hasInstances = !!state.instanceStates && Object.keys(state.instanceStates).length > 0
   const hasVisibility = !!state.layerVisibility && Object.keys(state.layerVisibility).length > 0
@@ -1628,6 +1664,7 @@ export function prototypeEvent(
         if (a.transitionResetInteractiveComponents === true) {
           resetFrameInteractiveStates(doc, next, [departing, target])
         }
+        if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [target])
         next.transitionFrom = departing
         next.changeToTransition = undefined
         next.transitionStyle = style
@@ -1646,9 +1683,11 @@ export function prototypeEvent(
         next.current = target
         next.overlays = []; next.overlayPositions = []
         next.scrollTarget = undefined
+        next.scrollOffset = undefined
         next.navigation = { serial: (next.navigation?.serial ?? 0) + 1,
           preserveScroll: preserveScroll || (a.transitionPreserveScroll === true && a.transitionResetScrollPosition !== true) }
       }
+      if (a.kind === 'navigate' && !a.target) continue
       if (['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility'].includes(a.kind) && !doc.nodes[a.target || ''])
         throw new Error('原型目标已删除')
       if (a.kind === 'media' && a.target && !doc.nodes[a.target])
@@ -1672,6 +1711,7 @@ export function prototypeEvent(
           next.overlays = []; next.overlayPositions = []
         }
         if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
+        if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [a.target!])
         next.overlays.push(a.target!)
         ;(next.overlayPositions ??= []).push({ origin: 'center', padding: 0, background: false,
           ...(next.sketch && { sketchSource: id, sketchHold: hold, toggle, motion: {
@@ -1807,6 +1847,7 @@ export function prototypeEvent(
           }
           if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
           if (a.transitionResetInteractiveComponents === true) resetFrameInteractiveStates(doc, next, [a.target!])
+          if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [a.target!])
           const overlayStyle = a.transitionStyle ?? (next.transitionMs > 0 ? 'dissolve' : 'none')
           const overlayDuration = overlayStyle === 'none' ? 0 : next.transitionMs
           const serial = (next.transitionSerial ?? 0) + 1
@@ -1847,6 +1888,7 @@ export function prototypeEvent(
           if (a.transitionResetInteractiveComponents === true) {
             resetFrameInteractiveStates(doc, next, previousTop ? [previousTop, a.target!] : [a.target!])
           }
+          if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [a.target!])
           const wantsSmartAnimate = !!previousTop && previousTop !== a.target! && !a.transitionStyle &&
             a.transitionShouldSmartAnimate !== false && next.transitionMs > 0
           const planned = wantsSmartAnimate
@@ -1910,6 +1952,7 @@ export function prototypeEvent(
           break
         }
         case 'change-to': {
+          if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [a.target!])
           const beforeStates = next.instanceStates ? structuredClone(next.instanceStates) : undefined
           const beforeDoc = prototypeDocument(doc, next)
           const resolved = resolveChangeToTargetInstance(beforeDoc, id, a.target!)
@@ -1994,6 +2037,7 @@ export function prototypeEvent(
         }
         case 'scroll-to':
           next.scrollTarget = a.target
+          next.scrollOffset = a.scrollOffset ? { x: a.scrollOffset.x, y: a.scrollOffset.y } : undefined
           next.scrollRequest = (next.scrollRequest ?? 0) + 1
           break
         case 'set-variable': {

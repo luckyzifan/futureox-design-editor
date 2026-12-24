@@ -7,6 +7,7 @@ import { emptySystem, isMotionVariable, MOTION_VARIABLE_SCHEMA, variableValue, t
 import { uid, type DesignDocument, type DesignNode } from './model'
 import { isPrototypeEasing, type PrototypeAction } from './prototype'
 import { utf8ByteLength } from './shared/encoding'
+import { variableModeLimit } from './variable-limits'
 import { VARIANT_BINDING_PREFIX, variantBindingAxis } from './variant-binding-paths'
 
 export type Variable = DesignSystem['variables'][string]
@@ -305,7 +306,7 @@ export function duplicateVariables(doc: DesignDocument, collectionId: string, id
 }
 export function addVariableMode(doc: DesignDocument, id: string, value: string, copyFrom?: string) {
   const c = collection(doc, id), mode = name(value), from = copyFrom ?? c.defaultMode
-  if (c.modes.length >= 32) throw new Error('每个集合最多 32 个模式')
+  if (c.modes.length >= variableModeLimit()) throw new Error('每个集合最多 40 个模式')
   if (c.modes.includes(mode)) throw new Error('此模式名称已存在')
   if (!c.modes.includes(from)) throw new Error('复制来源模式不存在')
   c.modes.push(mode)
@@ -553,4 +554,17 @@ export function setVariableCodeSyntax(doc: DesignDocument, id: string, platform:
   else delete syntax[platform]
   if (syntax.WEB || syntax.ANDROID || syntax.iOS) v.codeSyntax = syntax
   else delete v.codeSyntax
+}
+
+export function setVariableHiddenFromPublishing(doc: DesignDocument, id: string, hidden: boolean) {
+  const current = variable(doc, id)
+  if (hidden) current.hiddenFromPublishing = true
+  else delete current.hiddenFromPublishing
+  syncSketchSwatchTables(doc)
+}
+export function setVariableCollectionHiddenFromPublishing(doc: DesignDocument, id: string, hidden: boolean) {
+  const current = collection(doc, id)
+  if (hidden) current.hiddenFromPublishing = true
+  else delete current.hiddenFromPublishing
+  syncSketchSwatchTables(doc)
 }

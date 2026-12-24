@@ -587,8 +587,8 @@ impl VariableCatalog {
             if modes.is_empty() {
                 modes.push("Default".into());
             }
-            if modes.len() > 32 {
-                modes.truncate(32);
+            if modes.len() > crate::design_system::MAX_COLLECTION_MODES {
+                modes.truncate(crate::design_system::MAX_COLLECTION_MODES);
             }
             out.set_to_collection
                 .insert(id.clone(), collection_id.clone());
@@ -1072,6 +1072,20 @@ fn playable_action(
         },
         action,
     )?;
+    if let Some(raw_offset) = action.get("extraScrollOffset").filter(|value| !value.is_null()) {
+        if kind != "scroll-to" {
+            return Err("extraScrollOffset requires SCROLL_TO");
+        }
+        let x = raw_offset.get("x").and_then(Value::as_f64);
+        let y = raw_offset.get("y").and_then(Value::as_f64);
+        let (Some(x), Some(y)) = (x, y) else {
+            return Err("invalid extraScrollOffset");
+        };
+        if !x.is_finite() || !y.is_finite() || x.abs() > 1e7 || y.abs() > 1e7 {
+            return Err("invalid extraScrollOffset");
+        }
+        mapped.scroll_offset = Some(crate::prototype::ScrollOffset { x, y });
+    }
     if matches!(kind, "overlay" | "swap-overlay")
         && let Some(position) = action.get("overlayRelativePosition")
     {
@@ -1696,6 +1710,12 @@ fn styled(mut action: Action, source: &Value) -> Result<Action, &'static str> {
         .and_then(Value::as_bool)
     {
         action.transition_reset_interactive_components = Some(flag);
+    }
+    if let Some(flag) = source
+        .get("transitionResetVideoPosition")
+        .and_then(Value::as_bool)
+    {
+        action.transition_reset_video_position = Some(flag);
     }
     Ok(action)
 }

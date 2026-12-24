@@ -104,6 +104,7 @@ export function planNestedScrollTo(
   pageId: string,
   ranges: ReadonlyMap<string, { offset: Point; max: Point }>,
   scrollTarget: string,
+  scrollOffset?: { x: number; y: number },
 ): { moves: Map<string, NestedScrollMove>; shiftX: number; shiftY: number } {
   const moves = new Map<string, NestedScrollMove>()
   let shiftX = 0
@@ -123,8 +124,8 @@ export function planNestedScrollTo(
     const localX = Math.min(...corners.map(pt => pt.x))
     const localY = Math.min(...corners.map(pt => pt.y))
     const mode = ancNode.prototypeOverflow
-    const toX = mode !== 'vertical' ? Math.max(0, Math.min(range.max.x, localX)) : range.offset.x
-    const toY = mode !== 'horizontal' ? Math.max(0, Math.min(range.max.y, localY)) : range.offset.y
+    const toX = mode !== 'vertical' ? Math.max(0, Math.min(range.max.x, localX + (scrollOffset?.x ?? 0))) : range.offset.x
+    const toY = mode !== 'horizontal' ? Math.max(0, Math.min(range.max.y, localY + (scrollOffset?.y ?? 0))) : range.offset.y
     const dx = toX - range.offset.x
     const dy = toY - range.offset.y
     if (dx || dy) {

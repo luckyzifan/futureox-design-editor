@@ -22,7 +22,7 @@ pub(crate) struct FigCollectionModes {
     pub duplicate_names: bool,
 }
 
-/// Mode order is the file order. The design system stores at most 32 unique
+/// Mode order is the file order. The design system stores at most 40 unique
 /// names; later names stay in `mode_names` so a reference can be reported
 /// instead of applied.
 pub(crate) fn fig_collection_modes(record: &Value) -> FigCollectionModes {
@@ -71,9 +71,9 @@ pub(crate) fn fig_collection_modes(record: &Value) -> FigCollectionModes {
     } else {
         names[0].clone()
     };
-    let truncated = names.len() > 32;
+    let truncated = names.len() > crate::design_system::MAX_COLLECTION_MODES;
     if truncated {
-        names.truncate(32);
+        names.truncate(crate::design_system::MAX_COLLECTION_MODES);
     }
     FigCollectionModes {
         names,

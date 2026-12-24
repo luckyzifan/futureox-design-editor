@@ -403,6 +403,7 @@ function includedStyleIds(
   const included: Array<[string, DesignSystem['styles'][string]]> = []
   for (const [styleId, style] of entries) {
     if (ownership.foreign.has(styleId)) continue
+    if (style?.hiddenFromPublishing === true) continue
     const owner = styleOwnedBy(styleId, ownership, target.libraryIds)
     if (target.source === 'library') {
       const libraryId = target.library?.id ?? ''
@@ -431,6 +432,7 @@ function listExportVariables(system: DesignSystem, collectionId: string, target:
       .filter(([, variable]) => variable && variable.collection === collectionId)
       .map(([id, variable]) => ({ id, variable }))
   }
+  entries = entries.filter(entry => entry.variable?.hiddenFromPublishing !== true)
   if (entries.length > MAX_LIBRARY_TOKEN_VARIABLES) fail('variable-limit')
   entries.sort((a, b) => stableCompare(a.variable.name, b.variable.name) || stableCompare(a.id, b.id))
   return entries
@@ -1218,7 +1220,7 @@ function encodeStyleBindings(
   return out
 }
 
-const styleKeys = new Set(['name', 'kind', 'value', 'strokes', 'effects', 'sketchCorners', 'bindings'])
+const styleKeys = new Set(['name', 'kind', 'value', 'strokes', 'effects', 'sketchCorners', 'bindings', 'hiddenFromPublishing'])
 const styleKinds = new Set(['paint', 'text', 'effect', 'grid'])
 
 function encodeStyles(

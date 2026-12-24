@@ -4,6 +4,7 @@ import { uid, type DesignDocument } from './model'
 import { validVariableCode, validVariableDescription } from './variable-editing'
 import { isPrototypeEasing } from './prototype'
 import { utf8ByteLength } from './shared/encoding'
+import { variableModeLimit } from './variable-limits'
 
 type TokenKind = 'color' | 'number' | 'boolean' | 'string' | 'timing' | 'easing'
 type ModeToken = {
@@ -112,7 +113,7 @@ export function importVariableModeTokens(doc: DesignDocument, collectionId: stri
     seen.add(token.name)
   }
   const addedMode = !collection.modes.includes(mode)
-  if (addedMode && collection.modes.length >= 32) throw new Error('每个集合最多 32 个模式')
+  if (addedMode && collection.modes.length >= variableModeLimit()) throw new Error('每个集合最多 40 个模式')
   if (addedMode) {
     // Importing a new mode must carry every existing variable into the new
     // column, otherwise the collection has a mode gap that fails validation.
