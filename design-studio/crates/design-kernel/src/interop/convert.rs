@@ -4380,7 +4380,7 @@ pub use sketch_export::{
     export_fig, export_sketch, export_sketch_baked, export_sketch_baked_report,
     export_sketch_report, export_sketch_report_with_options, export_sketch_with_options,
 };
-pub use sketch_export_compat::SketchExportOptions;
+pub use sketch_export_compat::{export_sketch_report_attributed, SketchExportAffectedLayer, SketchExportOptions};
 pub(crate) use sketch_export_compat::SketchExportRefusal;
 #[path = "sketch_image_appearance.rs"]
 mod sketch_image_appearance;

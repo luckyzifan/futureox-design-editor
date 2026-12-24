@@ -312,7 +312,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [customScale, setCustomScale] = useState('')
   const [assets, setAssets] = useState<Asset[]>([])
   const [busy, setBusy] = useState(false)
-  const figReview = useFigExportReview(locale)
+  const figReview = useFigExportReview(locale, editor)
   const sketchReview = useSketchExportReview(locale)
   const [status, setStatus] = useState('')
   const [showPresetManager, setShowPresetManager] = useState(false)
@@ -665,10 +665,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           ...(kind === 'page' ? { pageId: committed.page } : {}),
           label,
         }
-        const { bytes, omittedPresetFormats, fidelityNotes } = await exportFigInWorker(exportDoc, controller.signal, kind === 'page' ? committed.page : undefined)
+        const { bytes, omittedPresetFormats, fidelityNotes, affectedLayers } = await exportFigInWorker(exportDoc, controller.signal, kind === 'page' ? committed.page : undefined)
         if(controller.signal.aborted||request.current!==controller)return
         if (fidelityNotes?.length) {
-          const approved = await figReview.approve(fidelityNotes, controller.signal)
+          const approved = await figReview.approve(fidelityNotes, controller.signal, affectedLayers)
           if (controller.signal.aborted || request.current !== controller) return
           if (!approved) {
             setStatus(tx('已取消导出', 'Export cancelled'))
@@ -1042,10 +1042,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       const { filename, exportImage } = await import('./export')
       const workers = await import('./import-file-worker')
       if (prompt.kind === 'fig') {
-        const { bytes, discardedFeatures, fidelityNotes, omittedPresetFormats } = await workers.exportFigRelaxedInWorker(prompt.document, controller.signal, prompt.pageId)
+        const { bytes, discardedFeatures, fidelityNotes, omittedPresetFormats, affectedLayers } = await workers.exportFigRelaxedInWorker(prompt.document, controller.signal, prompt.pageId)
         if (!current()) return
         setRefusalChoice(null)
-        const approved = await figReview.approve([...discardedFeatures, ...(fidelityNotes ?? [])], controller.signal)
+        const approved = await figReview.approve([...discardedFeatures, ...(fidelityNotes ?? [])], controller.signal, affectedLayers)
         if (!current()) return
         if (!approved) { setStatus(tx('已取消导出', 'Export cancelled')); return }
         const saved = await saveSingleExport(filename(prompt.label) + '.fig',

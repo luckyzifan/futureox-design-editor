@@ -27,6 +27,8 @@ use bindings::{
     has_unrepresentable_paint_binding, override_bindings_attached,
 };
 use grid::*;
+mod attribution;
+pub(crate) use attribution::{export_fig_relaxed_report_owned, export_fig_report_owned};
 mod compat;
 mod easing;
 mod overlay;
@@ -1204,6 +1206,8 @@ struct FigExporter<'a> {
     /// Content-free names of authored settings this archive cannot carry.
     /// A FIG reader that ignores them would silently change the layout.
     fidelity_notes: BTreeSet<String>,
+    fidelity_affected: BTreeSet<attribution::AffectedNote>,
+    page_index: attribution::PageIndex,
     /// Source line boxes retained per node guid key (`sessionID:localID`).
     retained_line_box_baselines: BTreeMap<String, String>,
     /// Font source digests retained per node guid key (`sessionID:localID`).
@@ -1237,12 +1241,6 @@ fn unresolved_single_face_sketch_style(style: &crate::font::TextStyle, node: &No
 }
 
 impl<'a> FigExporter<'a> {
-    /// Record one authored setting the archive cannot carry. The note names
-    /// the setting only: no node, layer, path or document content.
-    fn note_fidelity(&mut self, note: &str) {
-        insert_fidelity_note(&mut self.fidelity_notes, note);
-    }
-
     fn new(doc: &'a Document) -> Self {
         let mut exp = Self {
             doc,
@@ -1272,6 +1270,8 @@ impl<'a> FigExporter<'a> {
             blobs: Vec::new(),
             omitted_preset_formats: BTreeSet::new(),
             fidelity_notes: BTreeSet::new(),
+            fidelity_affected: BTreeSet::new(),
+            page_index: attribution::PageIndex::new(doc),
             retained_line_box_baselines: BTreeMap::new(),
             retained_font_sources: BTreeMap::new(),
             retention: Default::default(),
@@ -1289,15 +1289,13 @@ impl<'a> FigExporter<'a> {
         exp.overlay_frame_settings = overlay_frames;
         exp.overlay_frame_conflicts = overlay_conflicts;
         exp.note_unrepresentable_export_features();
-        if doc
-            .nodes
-            .values()
-            .any(|node| crate::interop::sketch_reserves_space(doc, node))
-        {
-            exp.note_fidelity("sketch-stack-preserve-space-when-hidden-not-expressible-in-fig");
+        for node in doc.nodes.values() {
+            if crate::interop::sketch_reserves_space(doc, node) {
+                exp.note_fidelity("sketch-stack-preserve-space-when-hidden-not-expressible-in-fig", "layout", Some(&node.id));
+            }
         }
         if doc.reviews.iter().any(|review| review.kind == "comment") {
-            exp.note_fidelity("document-comments-not-expressible-in-fig");
+            exp.note_fidelity("document-comments-not-expressible-in-fig", "reviews", None);
         }
         let has_source_brushes = doc
             .nodes
@@ -1581,7 +1579,7 @@ impl<'a> FigExporter<'a> {
         Ok(gid)
     }
 
-    fn encode_paint(&mut self, p: &Paint, bound_var: Option<&str>) -> Result<Value, Error> {
+    fn encode_paint(&mut self, p: &Paint, bound_var: Option<&str>, note_node: Option<&str>, note_property: &str) -> Result<Value, Error> {
         if p.video.is_some() {
             return Err(Error::Unsupported(
                 "FIG export cannot preserve a video paint".into(),
@@ -1737,6 +1735,8 @@ impl<'a> FigExporter<'a> {
                     {
                         self.note_fidelity(
                             "image-adjust-highlight-shadow-threshold-not-expressible-in-fig",
+                            note_property,
+                            note_node,
                         );
                     }
                     let mut filter = json!({
@@ -2139,7 +2139,7 @@ impl<'a> FigExporter<'a> {
                         .bindings
                         .get(&format!("fills.{i}.color"))
                         .map(String::as_str);
-                    let mut encoded = self.encode_paint(fill, bound)?;
+                    let mut encoded = self.encode_paint(fill, bound, None, &format!("designSystem.styles.{id}.value"))?;
                     attach_paint_bindings(
                         self.doc,
                         &style.bindings,
@@ -2370,7 +2370,7 @@ impl<'a> FigExporter<'a> {
         for stroke in strokes {
             let mut paint = stroke.paint.clone();
             paint.visible = stroke.visible && paint.visible;
-            paints.push(self.encode_paint(&paint, None)?);
+            paints.push(self.encode_paint(&paint, None, None, "designSystem.styles")?);
         }
         if needs_stroke_data {
             node.insert(
@@ -2573,7 +2573,7 @@ impl<'a> FigExporter<'a> {
                 .get(&bound_key)
                 .or_else(|| (fi == 0).then(|| n.bindings.get("fill")).flatten())
                 .map(String::as_str);
-            let mut encoded = self.encode_paint(fill, bound)?;
+            let mut encoded = self.encode_paint(fill, bound, Some(&n.id), "fills")?;
             attach_paint_bindings(
                 self.doc,
                 &n.bindings,
@@ -2594,6 +2594,7 @@ impl<'a> FigExporter<'a> {
         label: &str,
         has_endpoint_styles: bool,
         m: &mut Map<String, Value>,
+        note_target: Option<(&str, &str)>,
     ) -> Result<(), Error> {
         if !n.strokes.is_empty() {
             let mut stroke_paints = Vec::new();
@@ -2610,7 +2611,8 @@ impl<'a> FigExporter<'a> {
                     .map(String::as_str);
                 let mut sp = st.paint.clone();
                 sp.visible = st.visible && sp.visible;
-                let mut encoded = self.encode_paint(&sp, bound)?;
+                let (stroke_node, stroke_property) = note_target.unwrap_or((&n.id, "strokes"));
+                let mut encoded = self.encode_paint(&sp, bound, Some(stroke_node), stroke_property)?;
                 attach_paint_bindings(
                     self.doc,
                     &n.bindings,
@@ -2929,7 +2931,7 @@ impl<'a> FigExporter<'a> {
         {
             // The emitted GROUP has no frame clipping carrier. Keep its
             // geometry and expose the loss only in the bounded export report.
-            self.note_fidelity("group-clip-not-expressible-in-fig");
+            self.note_fidelity("group-clip-not-expressible-in-fig", "clip", Some(&n.id));
         }
         if n.component_set {
             m.insert("isStateGroup".into(), json!(true));
@@ -3040,7 +3042,7 @@ impl<'a> FigExporter<'a> {
                     // FIG retains the operands but cannot carry nonzero
                     // compound winding as an editable Boolean operation.
                     m.insert("futureoxCompoundNonzero".into(), json!(true));
-                    self.note_fidelity("compound-nonzero-exported-as-union-in-fig");
+                    self.note_fidelity("compound-nonzero-exported-as-union-in-fig", if n.network.is_some() { "network.fillRule" } else { "booleanOperation" }, Some(&n.id));
                     "UNION"
                 }
                 BooleanOp::Subtract => "SUBTRACT",
@@ -3050,7 +3052,7 @@ impl<'a> FigExporter<'a> {
                     // The native XOR fallback cannot represent contour parity
                     // within one operand. Preserve the local operation separately.
                     m.insert("futureoxCompoundEvenodd".into(), json!(true));
-                    self.note_fidelity("compound-evenodd-exported-as-xor-in-fig");
+                    self.note_fidelity("compound-evenodd-exported-as-xor-in-fig", if n.network.is_some() { "network.fillRule" } else { "booleanOperation" }, Some(&n.id));
                     "XOR"
                 }
             };
@@ -3150,7 +3152,7 @@ impl<'a> FigExporter<'a> {
                 m.insert("futureoxCutCorners".into(), Value::Object(cut));
             } else if let Some(net) = n.network.as_deref().or(synthetic_line.as_ref()) {
                 if n.network.is_some() {
-                    self.retain_network_handles(gid, net);
+                    self.retain_network_handles(gid, &n.id, net);
                 }
                 if let Some(first) = n.strokes.first()
                     && (!first.start_marker.is_none()
@@ -3238,7 +3240,7 @@ impl<'a> FigExporter<'a> {
             if !effects.is_empty() {
                 m.insert("effects".into(), Value::Array(effects));
             }
-            self.retain_effect_flags(gid, &n.effects);
+            self.retain_effect_flags(gid, &n.id, &n.effects);
         }
 
         // Layout Grids
@@ -3350,10 +3352,10 @@ impl<'a> FigExporter<'a> {
                 m.insert("exportSettings".into(), Value::Array(exps));
             }
             if preset_options_omitted {
-                self.note_fidelity("export-preset-options-not-expressible-in-fig");
+                self.note_fidelity("export-preset-options-not-expressible-in-fig", "exportSettings", Some(&n.id));
             }
         } else if preset_note {
-            self.note_fidelity("export-preset-options-not-expressible-in-fig");
+            self.note_fidelity("export-preset-options-not-expressible-in-fig", "exportSettings", Some(&n.id));
         }
 
         // Spatial 3D effects (scene3d / transform3d / transformOrigin)
@@ -3414,7 +3416,7 @@ impl<'a> FigExporter<'a> {
                 .first()
                 .or_else(|| n.strokes.first().map(|s| &s.paint));
             if let Some(paint) = stroke_paint {
-                let mut sp = self.encode_paint(paint, None)?;
+                let mut sp = self.encode_paint(paint, None, Some(&n.id), "fills")?;
                 if let Some(obj) = sp.as_object_mut() {
                     obj.insert("visible".into(), json!(true));
                 }
@@ -3452,7 +3454,7 @@ impl<'a> FigExporter<'a> {
         } else {
             self.encode_fill_fields(n, &mut m)?;
             if !n.strokes.is_empty() || n.dynamic_stroke.is_some() {
-                self.encode_stroke_fields(n, &n.id, endpoint_styles.is_some(), &mut m)?;
+                self.encode_stroke_fields(n, &n.id, endpoint_styles.is_some(), &mut m, None)?;
             }
         }
         if matches!(fig_type, "TEXT" | "TEXT_PATH") {
@@ -3666,7 +3668,7 @@ impl<'a> FigExporter<'a> {
                 .iter()
                 .any(|fill| fill.id == crate::interop::SKETCH_INSTANCE_TINT)
             {
-                self.note_fidelity("sketch-instance-tint-omitted-in-fig");
+                self.note_fidelity("sketch-instance-tint-omitted-in-fig", "fills", Some(&n.id));
             }
             // Match kernel precedence: placement binding wins over $root.
             let mut component_aliases = BTreeMap::<String, String>::new();
@@ -3732,7 +3734,7 @@ impl<'a> FigExporter<'a> {
                             .iter()
                             .any(|fill| fill.id == crate::interop::SKETCH_INSTANCE_TINT)
                         {
-                            self.note_fidelity("sketch-instance-tint-omitted-in-fig");
+                            self.note_fidelity("sketch-instance-tint-omitted-in-fig", "fills", Some(&n.id));
                         }
                         fields.insert("fills".into(), json!(paints));
                     }
@@ -3766,7 +3768,7 @@ impl<'a> FigExporter<'a> {
                 }
             }
             let overrides =
-                self.encode_instance_overrides(&inst.component_id, &export_overrides, parent_node)?;
+                self.encode_instance_overrides(&inst.component_id, &export_overrides, parent_node, &n.id)?;
             m.insert(
                 "symbolData".into(),
                 json!({
@@ -3854,7 +3856,7 @@ impl<'a> FigExporter<'a> {
         self.encode_variable_bindings(n, &mut m);
         self.encode_variable_modes(n, &mut m);
         if has_unrepresentable_paint_binding(n) {
-            self.note_fidelity("paint-variable-binding-not-expressible-in-fig");
+            self.note_fidelity("paint-variable-binding-not-expressible-in-fig", "bindings", Some(&n.id));
         }
         if let Some(derived) = self.overlay_frame_settings.get(node_id) {
             m.extend(derived.clone());
@@ -4132,18 +4134,18 @@ impl<'a> FigExporter<'a> {
             && let Some(&(session, local)) = self.node_guids.get(&n.id)
         {
             if self.retained_line_box_baselines.len() >= 512 {
-                self.note_fidelity("text-line-box-retention-truncated");
+                self.note_fidelity("text-line-box-retention-truncated", "textStyle", Some(&n.id));
             } else {
                 self.retained_line_box_baselines
                     .insert(format!("{session}:{local}"), baseline.to_owned());
                 if local_baseline {
-                    self.note_fidelity("text-default-baseline-retained-for-futureox");
+                    self.note_fidelity("text-default-baseline-retained-for-futureox", "textStyle", Some(&n.id));
                 }
             }
         }
         // FIG fixed-size text re-imports wrapping; report the layout loss.
         if !style.wrap && auto_resize != "WIDTH_AND_HEIGHT" {
-            self.note_fidelity("text-fixed-width-without-wrap-not-expressible-in-fig");
+            self.note_fidelity("text-fixed-width-without-wrap-not-expressible-in-fig", "textStyle", Some(&n.id));
         }
         m.insert("lineHeight".into(), fig_line_height(&style));
         m.insert(
@@ -4350,6 +4352,8 @@ impl<'a> FigExporter<'a> {
                             if run.line_height.is_some() {
                                 self.note_fidelity(
                                     "text-segment-and-paragraph-line-height-not-both-expressible-in-fig",
+                                    "textRuns",
+                                    Some(&n.id),
                                 );
                             }
                             entry.insert(
@@ -4358,6 +4362,8 @@ impl<'a> FigExporter<'a> {
                             );
                             self.note_fidelity(
                                 "text-paragraph-line-height-reexpressed-as-segment-line-height",
+                                "textRuns",
+                                Some(&n.id),
                             );
                         }
                         None if paragraph.minimum_line_height > 0.
@@ -4365,11 +4371,13 @@ impl<'a> FigExporter<'a> {
                         {
                             self.note_fidelity(
                                 "text-paragraph-line-height-range-not-expressible-in-fig",
+                                "textRuns",
+                                Some(&n.id),
                             );
                         }
                         None => {}
                     }
-                    self.retain_paragraph(node_key.as_deref(), ri, paragraph, run.line_height);
+                    self.retain_paragraph(node_key.as_deref(), n, ri, paragraph, run.line_height);
                     if paragraph.spacing != 0. {
                         entry.insert("paragraphSpacing".into(), json!(paragraph.spacing));
                     }
@@ -4510,7 +4518,7 @@ impl<'a> FigExporter<'a> {
                     if let Some(alignment) = l.align_content.or(l.sketch_wrap_alignment)
                         && !super::properties::wrap_line_alignment_representable(l, alignment)
                     {
-                        self.note_fidelity("stack-line-group-alignment-not-expressible-in-fig");
+                        self.note_fidelity("stack-line-group-alignment-not-expressible-in-fig", "layout", Some(node_id));
                     }
                     let (primary, counter) = if l.mode == Flow::Horizontal {
                         (s.width, s.height)
@@ -4984,6 +4992,7 @@ impl<'a> FigExporter<'a> {
         comp_id: &str,
         overrides: &crate::components::Overrides,
         instance_parent: Option<&Node>,
+        instance_id: &str,
     ) -> Result<Vec<Value>, Error> {
         let swaps = instance_override_swaps(overrides);
         let mut out = Vec::new();
@@ -5114,7 +5123,7 @@ impl<'a> FigExporter<'a> {
                                     (index == 0).then(|| scratch.bindings.get("fill")).flatten()
                                 })
                                 .map(String::as_str);
-                            let mut encoded = self.encode_paint(fill, bound)?;
+                            let mut encoded = self.encode_paint(fill, bound, Some(instance_id), &format!("instance.overrides.{path}.fills"))?;
                             attach_paint_bindings(
                                 self.doc,
                                 &scratch.bindings,
@@ -5128,7 +5137,8 @@ impl<'a> FigExporter<'a> {
                         ov.insert("fillPaints".into(), Value::Array(paints));
                     }
                     "strokes" | "strokeWeights" => {
-                        self.encode_stroke_fields(&scratch, path, false, &mut ov)?;
+                        let stroke_property = format!("instance.overrides.{path}.strokes");
+                        self.encode_stroke_fields(&scratch, path, false, &mut ov, Some((instance_id, &stroke_property)))?;
                     }
                     "effects" => {
                         let mut effects = Vec::with_capacity(scratch.effects.len());
@@ -6470,7 +6480,6 @@ fn scope_dependencies(
 }
 
 mod page_scope;
-use page_scope::scope_page;
 
 /// Encode an authored Futureox [`Document`] into a native `.fig` ZIP archive.
 pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
@@ -6482,31 +6491,24 @@ pub(crate) fn export_fig_owned(
     page_id: Option<&str>,
     preview_font: Option<&[u8]>,
 ) -> Result<(Vec<u8>, BTreeSet<String>, BTreeSet<String>), Error> {
-    let scoped = if let Some(id) = page_id {
-        scope_page(doc, id, false)?.0
-    } else {
-        doc
-    };
-    finish_fig_owned(scoped, preview_font, page_id.is_none())
+    attribution::export_fig_report_owned(doc, page_id, preview_font)
+        .map(|(bytes, omitted, notes, _)| (bytes, omitted, notes))
 }
 
 fn finish_fig_owned(
     scoped: Document,
     preview_font: Option<&[u8]>,
     needs_validation: bool,
-) -> Result<(Vec<u8>, BTreeSet<String>, BTreeSet<String>), Error> {
+) -> Result<(Vec<u8>, BTreeSet<String>, BTreeSet<String>, BTreeSet<attribution::AffectedNote>), Error> {
     // Finish all authoritative fields and image bytes before handing the
     // disposable, scoped document to the navigation renderer.
     let mut data = encode_canvas_checked(&scoped, needs_validation)?;
     export_checkpoint()?;
     let omitted_preset_formats = std::mem::take(&mut data.omitted_preset_formats);
     let fidelity_notes = std::mem::take(&mut data.fidelity_notes);
+    let fidelity_affected = std::mem::take(&mut data.fidelity_affected);
     let thumbnail = preview_font.and_then(|font| page_thumbnail(scoped, font));
-    Ok((
-        archive_fig(data, thumbnail.as_ref())?,
-        omitted_preset_formats,
-        fidelity_notes,
-    ))
+    Ok((archive_fig(data, thumbnail.as_ref())?, omitted_preset_formats, fidelity_notes, fidelity_affected))
 }
 
 mod override_path;
@@ -6534,29 +6536,9 @@ pub(crate) fn export_fig_relaxed_owned(
     doc: Document,
     page_id: Option<&str>,
     preview_font: Option<&[u8]>,
-) -> Result<
-    (
-        Vec<u8>,
-        BTreeSet<String>,
-        BTreeSet<String>,
-        BTreeSet<String>,
-    ),
-    Error,
-> {
-    let (mut scoped, mut discarded) = if let Some(id) = page_id {
-        scope_page(doc, id, true)?
-    } else {
-        (doc, BTreeSet::new())
-    };
-    discarded.extend(compat::discard_fig_compat_features(&mut scoped));
-    let (bytes, omitted, mut notes) = finish_fig_owned(scoped, preview_font, true)?;
-    if discarded.contains("discarded-display-p3-compositing-space") {
-        insert_fidelity_note(
-            &mut notes,
-            "display-p3-compositing-space-not-expressible-in-fig",
-        );
-    }
-    Ok((bytes, omitted, notes, discarded))
+) -> Result<(Vec<u8>, BTreeSet<String>, BTreeSet<String>, BTreeSet<String>), Error> {
+    attribution::export_fig_relaxed_report_owned(doc, page_id, preview_font)
+        .map(|(bytes, omitted, notes, discarded, _)| (bytes, omitted, notes, discarded))
 }
 
 struct FigFiles {
@@ -6565,6 +6547,7 @@ struct FigFiles {
     name: String,
     omitted_preset_formats: BTreeSet<String>,
     fidelity_notes: BTreeSet<String>,
+    fidelity_affected: BTreeSet<attribution::AffectedNote>,
     retained_line_box_baselines: BTreeMap<String, String>,
     retained_font_sources: BTreeMap<String, Value>,
     retention: retention::ExportRetention,

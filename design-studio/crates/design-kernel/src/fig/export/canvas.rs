@@ -300,6 +300,7 @@ pub(super) fn encode_canvas_checked(
         name: file_name.to_string(),
         omitted_preset_formats: exporter.omitted_preset_formats,
         fidelity_notes: exporter.fidelity_notes,
+        fidelity_affected: exporter.fidelity_affected,
         retained_line_box_baselines: exporter.retained_line_box_baselines,
         retained_font_sources: exporter.retained_font_sources,
         retention: exporter.retention,
