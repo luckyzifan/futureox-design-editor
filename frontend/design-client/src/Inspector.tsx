@@ -801,7 +801,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     value={n.smoothing * 100} min={0} max={100}
     sliderResetValue={0}
     onChange={value => update(node => { node.smoothing = value / 100 }, '圆角平滑 %')} /></div>
-  const showFigmaSizingMode = uiMode === 'figma' && (n.kind === 'frame' || n.kind === 'text' || (constraintFlow && n.kind !== 'group' && n.kind !== 'section'))
+  const sizingParent = s.doc.nodes[parents.get(n.id) ?? '']
+  const figmaSizingFlow = !!sizingParent?.layout && sizingParent.layout.mode !== 'none'
+  const showFigmaSizingMode = uiMode === 'figma' && !sizingParent?.graphic && (n.kind !== 'text' || figmaSizingFlow)
   const figmaDimension = (axis: 'width' | 'height') => <div className="figma-size-composite" data-size-axis={axis}>
     <PropertyVariableSlot editor={editor} nodeId={n.id} path={axis === 'width' ? 'width' : 'height'} kinds={['number']}
       applyLabel={axis === 'width' ? '应用宽度变量' : '应用高度变量'}

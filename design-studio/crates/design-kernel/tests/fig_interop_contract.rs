@@ -1,4 +1,6 @@
 //! Format semantics checked independently of the importer's private Kiwi writer.
+use futureox_design_kernel::font::{Fonts, TextParagraph, TextRun};
+use futureox_design_kernel::scene::Node;
 use futureox_design_kernel::{
     Engine, RenderOptions, View, fidelity::RasterProfile, fig, scene::Document,
 };
@@ -3035,4 +3037,93 @@ fn issue_3710_fig_round_trip_preserves_explicit_instance_max_lines_clear() {
         1,
         "control instance still inherits the component cap"
     );
+}
+
+fn list_metadata_fonts() -> Fonts {
+    let mut fonts = Fonts::new();
+    fonts
+        .load(
+            &std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    fonts
+}
+
+fn list_metadata_node(text: &str, style: Value) -> Node {
+    serde_json::from_value(json!({
+        "id": "t", "kind": "text", "text": text, "fontSize": 20,
+        "width": 400, "height": 800, "textStyle": style,
+        "fills": [{"kind": "solid", "color": "#112233"}]
+    }))
+    .unwrap()
+}
+
+fn list_paragraph(value: TextParagraph) -> TextRun {
+    TextRun {
+        paragraph: Some(value),
+        ..TextRun::default()
+    }
+}
+
+#[test]
+fn ordered_start_offset_and_explicit_restart_numbers_follow_paragraph_metadata() {
+    let fonts = list_metadata_fonts();
+    let mut n = list_metadata_node("One\nTwo\nThree\nFour", json!({"list": "ordered"}));
+    n.text_runs = vec![
+        TextRun {
+            start: 0,
+            end: 3,
+            ..list_paragraph(TextParagraph {
+                list: "ordered".into(),
+                list_start_offset: Some(5),
+                is_first_line_of_list: Some(true),
+                ..TextParagraph::default()
+            })
+        },
+        TextRun {
+            start: 8,
+            end: 13,
+            ..list_paragraph(TextParagraph {
+                list: "ordered".into(),
+                list_start_offset: Some(1),
+                is_first_line_of_list: Some(true),
+                ..TextParagraph::default()
+            })
+        },
+    ]
+    .into();
+    let layout = fonts.node_layout(&n, None).unwrap();
+    let markers: Vec<_> = layout
+        .list_markers
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(markers, ["5.", "6.", "1.", "2."]);
+}
+
+#[test]
+fn checklist_draws_checked_and_unchecked_markers() {
+    let fonts = list_metadata_fonts();
+    let mut n = list_metadata_node("Todo\nDone", json!({"list": "checklist"}));
+    n.text_runs = vec![TextRun {
+        start: 5,
+        end: 9,
+        ..list_paragraph(TextParagraph {
+            list: "checklist".into(),
+            checklist_checked: Some(true),
+            ..TextParagraph::default()
+        })
+    }]
+    .into();
+    let layout = fonts.node_layout(&n, None).unwrap();
+    let markers: Vec<_> = layout
+        .list_markers
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(markers, ["\u{2610}", "\u{2611}"]);
 }
