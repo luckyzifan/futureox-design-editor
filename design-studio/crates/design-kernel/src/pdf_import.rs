@@ -337,7 +337,7 @@ use font_encoding::{
     bytes_to_u32, glyph_name_to_char, macroman_table, parse_tounicode_cmap, winansi_table,
 };
 mod paths;
-use paths::{clip_rect, format_dash, parse_dash_operands, rect_covers};
+use paths::{clip_rect, format_dash, parse_dash_operands, rect_covers, rectangle_subpath};
 
 #[derive(Default)]
 struct Builder {
@@ -3615,16 +3615,14 @@ impl<'a, 'f> Runner<'a, 'f> {
                     b[1].max(b[3]),
                 );
                 if x1 - x0 > 1e-6 && y1 - y0 > 1e-6 {
-                    let rect = Subpath {
-                        start: Point::new(x0, y0),
-                        segments: vec![
-                            Segment::Line(Point::new(x1, y0)),
-                            Segment::Line(Point::new(x1, y1)),
-                            Segment::Line(Point::new(x0, y1)),
-                        ],
-                        closed: true,
-                    };
+                    let rect = rectangle_subpath(x0, y0, x1, y1);
                     self.push_clip(vec![rect], self.state.ctm, false);
+                } else {
+                    // ISO 32000-1 8.10.1: /BBox is the required clipping
+                    // region for a Form XObject. A zero-width or zero-height
+                    // box clips every mark in the form, so executing its
+                    // stream would leak graphics that must stay hidden.
+                    return Ok(());
                 }
             }
             if let Some(res_obj) = dict.get("Resources").cloned() {

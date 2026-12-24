@@ -493,12 +493,16 @@ fn text_node(text: &str, extra: serde_json::Value) -> serde_json::Value {
 }
 
 fn export_text(node: serde_json::Value) -> Vec<u8> {
+    export_text_with_schema(node, 4)
+}
+
+fn export_text_with_schema(node: serde_json::Value, schema_version: u32) -> Vec<u8> {
     let mut engine = Engine::new();
     engine.load_font(&kernel_font_bytes()).unwrap();
     // Text runs require schema 4, so this builder does not share the
     // schema-1 `document` helper.
     let doc = json!({
-        "schemaVersion": 4,
+        "schemaVersion": schema_version,
         "id": "d",
         "name": "pdf text",
         "pages": [{"id": "p", "name": "page", "children": ["t"], "background": "#ffffff"}],
@@ -2402,4 +2406,140 @@ fn pdf_image_decode_accepts_pages_above_8192_side_limit_5977() {
     let png = crate::export::encode_rgba(width, 1, &rgba).unwrap();
     let decoded = decode_image_srgb(&png).unwrap();
     assert_eq!(decoded.dimensions(), (width, 1));
+}
+
+#[test]
+fn node_style_synthetic_italic_exports_sheared_outline_fallback_6180() {
+    let plain = export_text_with_schema(text_node("Italic Test", json!({})), 27);
+    assert!(content_stream(&plain).contains("BT\n"));
+    let styled = export_text_with_schema(
+        text_node("Italic Test", json!({"textStyle":{"italic":true}})),
+        27,
+    );
+    let styled_content = content_stream(&styled);
+    assert!(
+        !styled_content.contains("BT\n"),
+        "node-level italic must not silently emit upright text operators:\n{styled_content}"
+    );
+    assert_ne!(styled_content, content_stream(&plain));
+    let runs = export_text_with_schema(
+        text_node(
+            "Italic Test",
+            json!({"textRuns":[{"start":0,"end":11,"italic":true}]}),
+        ),
+        27,
+    );
+    let runs_content = content_stream(&runs);
+    assert!(!runs_content.contains("BT\n"));
+    assert_eq!(
+        styled_content, runs_content,
+        "node-level synthetic italic must match the run-level sheared outline geometry"
+    );
+}
+
+fn patch_sfnt_tables(font: &[u8], extra_tables: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let num_tables = usize::from(u16::from_be_bytes(font[4..6].try_into().unwrap()));
+    let mut tables = std::collections::BTreeMap::<[u8; 4], Vec<u8>>::new();
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        let tag: [u8; 4] = font[rec..rec + 4].try_into().unwrap();
+        let off = u32::from_be_bytes(font[rec + 8..rec + 12].try_into().unwrap()) as usize;
+        let len = u32::from_be_bytes(font[rec + 12..rec + 16].try_into().unwrap()) as usize;
+        tables.insert(tag, font[off..off + len].to_vec());
+    }
+    for (tag, data) in extra_tables {
+        tables.insert(*tag, data.clone());
+    }
+    let count = tables.len() as u16;
+    let selector = count.ilog2() as u16;
+    let search_range = (1u16 << selector) * 16;
+    let range_shift = count * 16 - search_range;
+    let mut out = Vec::new();
+    out.extend_from_slice(&font[0..4]);
+    out.extend_from_slice(&count.to_be_bytes());
+    out.extend_from_slice(&search_range.to_be_bytes());
+    out.extend_from_slice(&selector.to_be_bytes());
+    out.extend_from_slice(&range_shift.to_be_bytes());
+    let dir_end = 12 + usize::from(count) * 16;
+    out.resize(dir_end, 0);
+    for (idx, (tag, data)) in tables.iter().enumerate() {
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+        let offset = out.len() as u32;
+        let length = data.len() as u32;
+        out.extend_from_slice(data);
+        let rec = 12 + idx * 16;
+        out[rec..rec + 4].copy_from_slice(tag);
+        out[rec + 8..rec + 12].copy_from_slice(&offset.to_be_bytes());
+        out[rec + 12..rec + 16].copy_from_slice(&length.to_be_bytes());
+    }
+    out
+}
+
+#[test]
+fn outline_memo_keeps_glyph_id_for_colr_fallback_after_monochrome_6180() {
+    let dejavu = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/dejavu/DejaVuSans.ttf"
+    ))
+    .unwrap();
+    let face = ttf_parser::Face::parse(&dejavu, 0).unwrap();
+    let gid_a = face.glyph_index('A').unwrap().0;
+    let gid_b = face.glyph_index('B').unwrap().0;
+    assert_ne!(gid_a, gid_b);
+
+    // COLRv0: B is a one-layer color glyph painting A's outline with CPAL
+    // palette 0. A stays a plain monochrome glyph in the same face.
+    let mut colr = Vec::new();
+    colr.extend_from_slice(&0u16.to_be_bytes()); // version
+    colr.extend_from_slice(&1u16.to_be_bytes()); // base glyph records
+    colr.extend_from_slice(&14u32.to_be_bytes()); // base records offset
+    colr.extend_from_slice(&20u32.to_be_bytes()); // layer records offset
+    colr.extend_from_slice(&1u16.to_be_bytes()); // layer records
+    colr.extend_from_slice(&gid_b.to_be_bytes());
+    colr.extend_from_slice(&0u16.to_be_bytes()); // first layer
+    colr.extend_from_slice(&1u16.to_be_bytes()); // layer count
+    colr.extend_from_slice(&gid_a.to_be_bytes());
+    colr.extend_from_slice(&0u16.to_be_bytes()); // palette index
+    let mut cpal = Vec::new();
+    cpal.extend_from_slice(&0u16.to_be_bytes()); // version
+    cpal.extend_from_slice(&1u16.to_be_bytes()); // palette entries
+    cpal.extend_from_slice(&1u16.to_be_bytes()); // palettes
+    cpal.extend_from_slice(&1u16.to_be_bytes()); // color records
+    cpal.extend_from_slice(&14u32.to_be_bytes()); // first color record offset
+    cpal.extend_from_slice(&0u16.to_be_bytes()); // palette 0 start
+    cpal.extend_from_slice(&[0x00, 0x00, 0xff, 0xff]); // BGRA red
+    let patched = patch_sfnt_tables(&dejavu, &[(*b"COLR", colr), (*b"CPAL", cpal)]);
+    let patched_face = ttf_parser::Face::parse(&patched, 0).unwrap();
+    assert!(!patched_face.is_color_glyph(ttf_parser::GlyphId(gid_a)));
+    assert!(patched_face.is_color_glyph(ttf_parser::GlyphId(gid_b)));
+
+    let mut engine = Engine::new();
+    engine.load_font(&patched).unwrap();
+    let doc = json!({
+        "schemaVersion": 4,
+        "id": "d",
+        "name": "pdf colr memo",
+        "pages": [{"id": "p", "name": "page", "children": ["t"], "background": "#ffffff"}],
+        "nodes": {"t": text_node("AB", json!({"textStyle":{"fontId":"default"}}))}
+    });
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let options: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 500, "height": 120, "transparent": true,
+        "view": {"x": 0., "y": 0., "zoom": 1.}
+    }))
+    .unwrap();
+    let pdf = engine.export_pdf_vector(&options).unwrap();
+    let content = content_stream(&pdf);
+    assert!(
+        !content.contains("BT\n"),
+        "leading monochrome glyph must not cache away the later COLR glyph outline fallback:\n{content}"
+    );
+    assert!(
+        content.contains("f\n"),
+        "COLR glyph must export as vector outlines"
+    );
 }
