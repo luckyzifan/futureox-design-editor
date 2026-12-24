@@ -312,7 +312,7 @@ export class Editor {
     }
     return next
   }
-  private transaction: (History & { placement?: CanvasMoveIntent & { document: DesignDocument }; movePreview?: {source:DesignDocument;document:DesignDocument;published:DesignDocument;key:string;parents:ParentMap;epoch:object;translation:TranslationPreviewPlan}; dropIndex?: CanvasDropIndex; placementSizing?: Map<string, DesignNode['sizing']>; flow?: { base: DesignDocument; sizing: Map<string, DesignNode['sizing']> }; previewBase?: DesignDocument; copy?: { document: DesignDocument; roots: string[]; originals: string[]; flowSizing: Map<string, DesignNode['sizing']> }; subscriberFailure?: { error: unknown } }) | null = null
+  private transaction: (History & { placement?: CanvasMoveIntent & { document: DesignDocument }; movePreview?: {source:DesignDocument;document:DesignDocument;published:DesignDocument;key:string;parents:ParentMap;epoch:object;translation:TranslationPreviewPlan}; dropIndex?: CanvasDropIndex; placementSizing?: Map<string, DesignNode['sizing']>; flow?: { base: DesignDocument; sizing: Map<string, DesignNode['sizing']> }; previewBase?: DesignDocument; layoutPreview?: boolean; copy?: { document: DesignDocument; roots: string[]; originals: string[]; flowSizing: Map<string, DesignNode['sizing']> }; subscriberFailure?: { error: unknown } }) | null = null
   private propertyPreview: {
     lease: PropertyPreviewLease; history: History; session: number; revision: number
     targets: readonly PaintColorTarget[]; document: DesignDocument; draft: SolidFillDraft
@@ -767,7 +767,7 @@ export class Editor {
       state.selection === this.panelState.selection && state.tool === this.panelState.tool &&
       state.renamingLayer === this.panelState.renamingLayer &&
       state.doc.id === this.panelState.doc.id) return this.panelState
-    if (this.transaction && this.panelState &&
+    if (this.transaction && !this.transaction.layoutPreview && this.panelState &&
       state.page === this.panelState.page &&
       state.selection === this.panelState.selection && state.tool === this.panelState.tool &&
       state.renamingLayer === this.panelState.renamingLayer &&
@@ -3065,7 +3065,7 @@ export class Editor {
     if (p.layout.mode === 'grid') {
       const preview = gridDragPreview(base, p.id, id, cursor)
       if (!preview) return false
-      if (preview.doc) this.set({ doc: preview.doc })
+      if (preview.doc) { if (this.transaction) this.transaction.layoutPreview = true; this.set({ doc: preview.doc }) }
       else if (this.state.doc !== base) this.set({ doc: base })
       return true
     }
@@ -3082,7 +3082,7 @@ export class Editor {
     try {
       const island = layoutFlowIsland(base, parents, p.id, children)
       if (island) {
-        this.set({ doc: applyIslandLayout(base, island, kernelLayout(island)) })
+        if (this.transaction) this.transaction.layoutPreview = true; this.set({ doc: applyIslandLayout(base, island, kernelLayout(island)) })
         return true
       }
     } catch {
@@ -3098,7 +3098,7 @@ export class Editor {
       if (candidate.schemaVersion < 22 && hasSchema22Features(candidate)) candidate.schemaVersion = 22
       if (candidate.schemaVersion < 8 && (hasStrokeMarkers(candidate) || hasLayerExports(candidate))) candidate.schemaVersion = Math.max(8,candidate.schemaVersion) as 8 | 9 | 10
       if (candidate.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(candidate)) candidate.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA
-      this.set({ doc: kernelLayout(candidate) })
+      if (this.transaction) this.transaction.layoutPreview = true; this.set({ doc: kernelLayout(candidate) })
     } catch (error) {
       this.notify(String(error))
     }
@@ -4818,7 +4818,7 @@ export class Editor {
         if(d.nodes[id].constraints)d.nodes[id].constraints={...d.nodes[id].constraints!,referenceWidth:null,referenceHeight:null}
         if(!d.nodes[target] && d.nodes[id].mask){ d.nodes[id].mask=false; delete d.nodes[id].maskType; if(d.nodes[id].maskChain==='start')delete d.nodes[id].maskChain }
         if(d.nodes[target]?.layout && d.nodes[target].layout!.mode!=='none') {
-          tx.placementSizing??=new Map()
+          tx.placementSizing??=new Map();tx.layoutPreview=true
           if(!tx.placementSizing.has(id))tx.placementSizing.set(id,cloneValue(d.nodes[id].sizing))
           d.nodes[id].sizing = absoluteSizing(d.nodes[id].sizing)
         } else {

@@ -7,6 +7,7 @@ import { booleanOperationLabel } from './property-interface-messages'
 import type { Editor } from './engine'
 import type { EditorCommand } from './editor-commands'
 import { container, type DesignNode, type Point } from './model'
+import { maskGroupMaskChild } from './mask-mode'
 import { strokeHasInk } from './stroke-ink'
 import { realPages } from './fig-document'
 import { formatShortcutCombo, shortcutLabel, shortcutLabels, shortcutPlatform, type ShortcutAction, type ShortcutContext } from './shortcut-profiles'
@@ -198,8 +199,9 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
   const maskable = nodes.length > 0 && nodes.every(n => n.kind !== 'slice' && n.kind !== 'section' && !n.componentSet)
   const singleMask = nodes.length === 1 && maskable &&
     !nodes[0].instanceOrigin && (nodes[0].visible || nodes[0].mask)
+  const maskGroup = nodes.length === 1 ? maskGroupMaskChild(doc, nodes[0]) : undefined
   if (nodes.length) items.push({
-    command: 'mask-selection', label: singleMask && nodes[0].mask ? '移除蒙版' : '用作蒙版', group: 'geometry',
+    command: 'mask-selection', label: singleMask && (nodes[0].mask || maskGroup) ? '移除蒙版' : '用作蒙版', group: 'geometry',
     disabled: !mutable || !maskable || (roots.length < 2 && !singleMask),
   })
   if (context.uiMode === 'sketch' && nodes.length) {

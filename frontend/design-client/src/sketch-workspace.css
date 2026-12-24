@@ -220,14 +220,13 @@
     display: grid; place-items: center; width: 25px; height: 25px; padding: 0; color: #747478;
   }
   .sketch-layers-heading span { margin-right: auto; }
-  .sketch-section-jump { position: relative; }
-  .sketch-section-jump select,
-  .sketch-section-jump .app-select { position: absolute; inset: 0; width: 100%; min-width: 0; opacity: 0; cursor: pointer; }
-  .sketch-section-jump .app-select > .app-select-trigger {
-    position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; border: 0;
-    opacity: 0; cursor: pointer; pointer-events: auto;
+  .sketch-section-jump { position: relative; overflow: hidden; box-sizing: border-box; }
+  .sketch-section-jump > .app-select { position: absolute; inset: 0; min-width: 0; width: 100%; height: 100%; }
+  .sketch-section-jump > .app-select > .app-select-trigger {
+    position: absolute; inset: 0; width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 0;
+    border: 0; border-radius: inherit; background: transparent; opacity: 0; cursor: pointer; pointer-events: auto;
   }
-  .sketch-section-jump .app-select-label,
+.sketch-section-jump .app-select-label,
   .sketch-section-jump .app-select-chevron { display: none; }
   .sketch-section-jump:focus-within { outline: 2px solid var(--workspace-accent); }
   .sketch-document-list [role="tablist"] { padding: 0; gap: 0; }
@@ -664,13 +663,13 @@
   .color-input input.color-readout { flex: 0 0 65px; width: 65px; min-width: 0; height: 25px; padding: 0 4px; border: 0; background: var(--workspace-field); border-radius: 8px; font-size: 11px; }
 }
 
-.sketch-section-jump { position: relative; display: grid; place-items: center; width: 25px; height: 25px; padding: 0; color: var(--workspace-muted, #747478); border-radius: 5px; }
-.sketch-section-jump select,
-.sketch-section-jump .app-select { position: absolute; inset: 0; opacity: 0; width: 100%; min-width: 0; cursor: pointer; }
-.sketch-section-jump .app-select > .app-select-trigger {
-  position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; border: 0;
-  opacity: 0; cursor: pointer; pointer-events: auto;
+.sketch-section-jump { position: relative; display: grid; place-items: center; width: 25px; height: 25px; padding: 0; overflow: hidden; box-sizing: border-box; color: var(--workspace-muted, #747478); border-radius: 5px; }
+.sketch-section-jump > .app-select { position: absolute; inset: 0; min-width: 0; width: 100%; height: 100%; }
+.sketch-section-jump > .app-select > .app-select-trigger {
+  position: absolute; inset: 0; width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 0;
+  border: 0; border-radius: inherit; background: transparent; opacity: 0; cursor: pointer; pointer-events: auto;
 }
+.sketch-section-jump:hover { background: var(--workspace-hover, #f0f0f0); }
 .sketch-section-jump .app-select-label,
 .sketch-section-jump .app-select-chevron { display: none; }
 .sketch-section-jump:focus-within { outline: 2px solid var(--workspace-accent); }

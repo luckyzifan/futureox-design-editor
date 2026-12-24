@@ -1555,6 +1555,13 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const relatedShortcutAria = formatAriaKeyShortcuts(relatedShortcutHint, shortcutPlatform())
   const filterLabel = locale === 'en' ? 'Filter layers' : '筛选图层'
   const clearLabel = locale === 'en' ? 'Clear layer filters' : '清除图层筛选'
+  const jumpToSection = (nodeId: string) => {
+    if (!nodeId || !commitPendingEdits(editor)) return
+    const active = typeof document === 'undefined' ? null : document.activeElement
+    if (typeof HTMLElement !== 'undefined' && active instanceof HTMLElement && active.classList.contains('app-select-trigger')) active.blur()
+    setSearch(''); setTypeFilters(new Set())
+    void dispatchEditorCommand(editor, 'jump-to-node', { nodeId })
+  }
   const zeroMatch = rows.length === 0 && (activeTypeFilters || !!layerQuery.trim())
   return (
     <aside ref={panel} className="layers-panel" data-window-inactive={uiMode === 'sketch' && !windowFocused || undefined}
@@ -1586,11 +1593,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               { value: '', label: locale === 'en' ? 'Go to Section…' : '转到分区…', disabled: true },
               ...sections.map(item => ({ value: item.id, label: item.name })),
             ]}
-            onChange={nodeId => {
-              if (!nodeId || !commitPendingEdits(editor)) return
-              setSearch(''); setTypeFilters(new Set())
-              void dispatchEditorCommand(editor, 'jump-to-node', { nodeId })
-            }}
+            onChange={jumpToSection}
           />
         </label>}
       </div>}
@@ -1621,10 +1624,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               { value: '', label: locale === 'en' ? 'Go to Section…' : '转到分区…', disabled: true },
               ...sections.map(item => ({ value: item.id, label: item.name })),
             ]}
-            onChange={nodeId => {
-              if (!nodeId || !commitPendingEdits(editor)) return
-              void dispatchEditorCommand(editor, 'jump-to-node', { nodeId })
-            }}
+            onChange={jumpToSection}
           />
         </label>}
         {tab === 'layers' && <button type="button" ref={searchToggle} aria-label={text.searchLayers}

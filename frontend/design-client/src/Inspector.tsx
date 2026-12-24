@@ -30,7 +30,7 @@ import { NodeExportPanel } from './NodeExportPanel'
 import { ErrorBoundary } from './ErrorBoundary'
 import { resourceLimits } from './resource-budget'
 import { nodeRelaunchActions, pageRelaunchActions } from './plugins/rich-host/plugin-data'
-import { setMaskMode } from './mask-mode'
+import { maskGroupMaskChild, setMaskMode } from './mask-mode'
 import { DesignStatusToggle } from './DesignStatusToggle'
 import { requestCheckDesigns } from './check-designs-request'
 import { sketchSelectivePasteSpecs, type SketchSelectivePasteCommand } from './sketch-selective-paste'
@@ -615,6 +615,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     ? (hasAutoLayout ? '移除层叠布局' : '添加层叠布局')
     : (hasAutoLayout ? '移除自动布局' : '添加自动布局'))
   const parents = editor.parentMap(s.doc)
+  const maskGroupTarget = uiMode === 'figma' ? maskGroupMaskChild(s.doc, n) : undefined
+  const maskFieldNode = n.mask ? n : maskGroupTarget
   const layerLocked = isEffectivelyLocked(s.doc, n.id, parents)
   const sketchPropertyLock = uiMode === 'sketch' && layerLocked
   const sketchLocked = sketchPropertyLock
@@ -1179,10 +1181,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <button
               type="button"
               data-testid="figma-quick-mask"
-              aria-pressed={!!n.mask}
-              disabled={s.busy || editor.interactionActive || !!n.instanceOrigin || layerLocked || (!n.visible && !n.mask)}
-              aria-label={tr(n.mask ? '移除蒙版' : '用作蒙版')}
-              title={tr(n.mask ? '移除蒙版' : '用作蒙版')}
+              aria-pressed={!!n.mask || !!maskGroupTarget}
+              disabled={s.busy || editor.interactionActive || !!n.instanceOrigin || layerLocked || (!n.visible && !n.mask && !maskGroupTarget)}
+              aria-label={tr(n.mask || maskGroupTarget ? '移除蒙版' : '用作蒙版')}
+              title={tr(n.mask || maskGroupTarget ? '移除蒙版' : '用作蒙版')}
               onClick={() => void dispatchEditorCommand(editor, 'mask-selection')}
             >
               <span aria-hidden="true">◐</span>
@@ -1706,18 +1708,21 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               })()}
             </section>
         )}
-        {n.mask && (
+        {maskFieldNode && (
           <label className="mask-type-field">{tr("蒙版类型")}<AppSelect<NonNullable<DesignNode['maskType']>>
               ariaLabel={tr("蒙版类型")}
-              value={n.maskType || 'alpha'}
+              value={maskFieldNode.maskType || 'alpha'}
               minMenuWidth={120}
               options={[
                 { value: 'alpha', label: tr("透明度") },
-                { value: uiMode === 'sketch' ? (n.maskType === 'outline' ? 'outline' : 'shape') : (n.maskType === 'shape' ? 'shape' : 'outline'), label: tr("轮廓") },
-                ...((uiMode !== 'sketch' || n.maskType === 'luminance') ? [{ value: 'luminance' as const, label: tr("亮度") }] : []),
+                { value: uiMode === 'sketch' ? (maskFieldNode.maskType === 'outline' ? 'outline' : 'shape') : (maskFieldNode.maskType === 'shape' ? 'shape' : 'outline'), label: tr("轮廓") },
+                ...((uiMode !== 'sketch' || maskFieldNode.maskType === 'luminance') ? [{ value: 'luminance' as const, label: tr("亮度") }] : []),
               ]}
               onChange={mode => {
-                update((target, doc) => setMaskMode(doc, target, mode, uiMode === 'sketch'))
+                update((target, doc) => {
+                  const mask = target.mask ? target : uiMode === 'figma' ? maskGroupMaskChild(doc, target) : undefined
+                  if (mask) setMaskMode(doc, mask, mode, uiMode === 'sketch')
+                }, '修改蒙版模式')
               }}
             />
           </label>

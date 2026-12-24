@@ -116,7 +116,7 @@ test('Figma wraps a multi-selection in a Mask group without clipping unselected 
     expect(after.nodes[selected.id].mask).toBe(false)
     expect(after.nodes[unselected.id]).toEqual(before.nodes[unselected.id])
     expect(canvasPixels(after, [[2, 2], [12, 8]])).toEqual([[0, 255, 0, 255], [0, 255, 0, 255]])
-    expect(editor.state.selection).toEqual([mask.id, selected.id])
+    expect(editor.state.selection).toEqual([groupId])
     // ⇧⌘G releases the mask child without leaving orphan mask metadata.
     editor.select([groupId])
     editor.ungroup()
@@ -306,7 +306,7 @@ test('Context auto layout, remove layout, component and mask dispatch to native 
       expect(editor.state.doc.nodes[a.id]).toMatchObject({ mask: true, maskType: 'alpha', maskChain: 'start' })
       expect(editor.state.doc.nodes[parent.id].children).toEqual([groupId])
       expect(editor.state.doc.nodes[groupId].children).toEqual([a.id, b.id])
-      expect(editor.state.selection).toEqual([a.id, b.id])
+      expect(editor.state.selection).toEqual([groupId])
     }
     editor.undo(); expect(editor.state.doc).toEqual(before); editor.dispose()
   }

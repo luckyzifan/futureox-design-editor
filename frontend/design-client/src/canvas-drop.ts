@@ -201,6 +201,22 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     }
   }
 }
+/** Whether a live drag preview changed a selected layer's parent or sibling
+ * order. Such structural previews must drive selection chrome even when the
+ * presented pixels still describe the gesture start. */
+export function moveStructureChanged(shown: DesignDocument, live: DesignDocument, page: string, ids: readonly string[]): boolean {
+  if (shown === live || !ids.length) return false
+  const shownParents = allParents(shown), liveParents = allParents(live)
+  for (const id of ids) {
+    const shownParent = shownParents.get(id), liveParent = liveParents.get(id)
+    if (shownParent !== liveParent) return true
+    const shownList = shownParent ? shown.nodes[shownParent]?.children : shown.pages.find(p => p.id === page)?.children
+    const liveList = liveParent ? live.nodes[liveParent]?.children : live.pages.find(p => p.id === page)?.children
+    if (!shownList || !liveList || shownList.length !== liveList.length ||
+        shownList.some((child, index) => child !== liveList[index])) return true
+  }
+  return false
+}
 export function containingFrame(doc: DesignDocument,id:string,parents:ParentMap=allParents(doc)):string|undefined {
   for(let at=parents.get(id);at&&doc.nodes[at];at=parents.get(at))if(['frame','section'].includes(doc.nodes[at].kind))return at
 }

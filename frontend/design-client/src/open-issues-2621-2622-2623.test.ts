@@ -65,17 +65,22 @@ test('#2621 Figma multi-selection creates a Mask group from selected layers only
   }
 })
 
-test('#2621 repeating the multiselection mask command clears the mask without nesting wrappers', async () => {
+test('#2621 repeating the multiselection mask command removes the mask group without an empty shell', async () => {
   interfacePreference.set({ uiMode: 'figma' })
   const { doc, mask, selected } = maskFixture()
+  const originalChildren = [...doc.pages[0].children]
   const editor = new Editor(doc)
   try {
     editor.select([mask.id, selected.id])
     await dispatchEditorCommand(editor, 'mask-selection')
     const holder = allParents(editor.authoredDocument).get(mask.id)!
+    expect(editor.state.selection).toEqual([holder])
     await dispatchEditorCommand(editor, 'mask-selection')
     const after = editor.authoredDocument
-    expect(after.nodes[holder].children).toEqual([mask.id, selected.id])
+    expect(allParents(after).get(mask.id)).toBe(doc.pages[0].id)
+    expect(after.nodes[holder]).toBeUndefined()
+    expect(after.pages[0].children).toEqual(originalChildren)
+    expect(editor.state.selection).toEqual([mask.id, selected.id])
     expect(after.nodes[mask.id]).toMatchObject({ mask: false })
     expect(after.nodes[mask.id].maskType).toBeUndefined()
     expect(after.nodes[mask.id].maskChain).toBeUndefined()
