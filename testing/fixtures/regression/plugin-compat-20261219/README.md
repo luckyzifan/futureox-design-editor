@@ -28,6 +28,7 @@ network fetch. The upstream MIT licences are kept beside the fixtures.
 | `sketch/library-replacer` | https://github.com/sketch-hq/library-replacer-sketchplugin/releases/tag/v1.0.3 | `v1.0.3` (archive SHA-256 `27b8986926a6319deef5bfc6caaab688acb634df7c2f511ebccc9cce34365b28`) | verbatim `plugin.sketchplugin` (manifest, built script, icon) |
 | `sketch/artboard-title-creator` | https://github.com/sonburn/artboard-title-creator/tree/2b77c1fee9d1dc997544fd97431f29523768fb67 | `2b77c1fee9d1dc997544fd97431f29523768fb67` (archive SHA-256 `0ab678d8722940275c247cb2891f72374d2c4b4ef27556f32acbb1ccf9cfd77a`) | verbatim `Artboard Title Creator.sketchplugin` (manifest, script, icon) and MIT `LICENSE` |
 | `sketch/isometry` | https://github.com/maxkonovalov/Isometry/tree/20dbf2fbf83f43451cf1182596bb62c0c642dbc6 | `20dbf2fbf83f43451cf1182596bb62c0c642dbc6` (archive SHA-256 `06564d0661b187b0fa256374e3ebee3311eec733809a830e9609a8ee41270210`) | verbatim built `Isometry.sketchplugin` (manifest + `__plugin.js`) and MIT `LICENSE` |
+| `sketch/automate-sketch` | https://github.com/Ashung/Automate-Sketch/tree/4cc9ccf72052dc39f976ffdbc7aca3df2ada5738 | `4cc9ccf72052dc39f976ffdbc7aca3df2ada5738` (archive SHA-256 `66286945abc4cd556326eaccc99367367eac64476676a9b044d5a0b202afe271`) | verbatim `automate-sketch.sketchplugin` v96.3.20230530 (manifest, modules, commands, resources) and MIT `LICENSE` |
 
 The Sketch examples were built locally with their upstream `skpm-build`
 configuration (no source edits). The date-time example was built with

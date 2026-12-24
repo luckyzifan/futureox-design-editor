@@ -1478,8 +1478,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       isLocked: function () { return !!node.locked },
       isSelected: function () { return (figma.currentPage.selection || []).some(function (item) { return item && item.id === node.id }) },
       containsLayers: function () {
-        return node.type === 'PAGE' || node.type === 'GROUP' || node.type === 'FRAME' ||
-          node.type === 'COMPONENT' || node.type === 'INSTANCE' || node.type === 'SECTION'
+        return obj.layers().length > 0
       },
       sharedStyleID: function () { return host('readSketchSharedStyle', { id: node.id })?.id || null },
       stringValue: function () { return node.type === 'TEXT' ? node.characters : '' },
@@ -1560,6 +1559,11 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       remove: function () {
         detachedLegacyNodes.delete(node.id)
         node.remove()
+      },
+      adjustFrameToFit: function () {
+        if (node.type === 'TEXT') host('sketchLegacyAdjustFrameToFit', { id: node.id })
+        else if (node.type !== 'PAGE' && node.type !== 'SECTION' && sketchTypeOf(node) === 'Group') host('fitSketchGroup', { id: node.id })
+        return obj
       },
       layerDidEndResize: function () {
         if (node.type !== 'PAGE' && node.type !== 'SECTION' && sketchTypeOf(node) === 'Group') {

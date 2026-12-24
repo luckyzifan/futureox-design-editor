@@ -1,4 +1,5 @@
 import { allParents } from '../../geometry'
+import { activateDocumentFonts, kernelTextLayout } from '../../kernel/picking'
 import { graphemeBoundaries } from '../../intl-text'
 import type { DesignDocument, DesignNode, TextRun } from '../../model'
 import { TEXT_BASELINE_OFFSET_LIMIT } from '../../model'
@@ -157,6 +158,41 @@ function assertEditableText(document: DesignDocument, id: string): DesignNode {
   return node
 }
 
+function fitSketchLegacyTextFrame(document: DesignDocument, node: DesignNode): { width?: number; height?: number } {
+  if (node.kind !== 'text') throw new PluginApiError('invalid_kind', 'adjustFrameToFit requires a Sketch text layer')
+  if (node.textPath || node.textStyle?.writingMode === 'vertical')
+    throw new PluginApiError('unsupported_api', 'adjustFrameToFit does not support text on path or vertical text')
+  const wrap = node.textStyle?.wrap === true
+  const hugWidth = node.sizing ? node.sizing.width === 'hug' : !wrap
+  const hugHeight = node.sizing ? node.sizing.height === 'hug' : true
+  if (!hugWidth && !hugHeight) return {}
+  activateDocumentFonts(document)
+  const layoutOf = (probe: DesignNode): ReturnType<typeof kernelTextLayout> => {
+    try {
+      return kernelTextLayout(probe)
+    } catch {
+      throw new PluginApiError('plugin_failed', 'Sketch text layout is unavailable for adjustFrameToFit')
+    }
+  }
+  const fit = (value: number): number => {
+    if (!Number.isFinite(value)) throw new PluginApiError('invalid_value', 'Sketch text layout produced a non-finite frame extent')
+    return Math.min(1e7, Math.max(0.01, value))
+  }
+  const naturalNode = hugWidth && wrap && node.textStyle
+    ? { ...node, textStyle: { ...node.textStyle, wrap: false } }
+    : node
+  const naturalLayout = layoutOf(naturalNode)
+  const result: { width?: number; height?: number } = {}
+  if (hugWidth) result.width = fit(naturalLayout.width)
+  if (hugHeight) {
+    const heightLayout = hugWidth && wrap && result.width !== undefined
+      ? layoutOf({ ...node, width: result.width })
+      : naturalLayout
+    result.height = fit(heightLayout.height)
+  }
+  return result
+}
+
 export function handleSketchTextBaselineHostOp(
   op: string,
   body: Record<string, unknown>,
@@ -166,9 +202,13 @@ export function handleSketchTextBaselineHostOp(
     requireDesignWrite: () => void
     ensureRoom: () => void
     queueTextResult: (id: string, node: DesignNode, styleChanged: boolean) => void
+    write: (id: string, key: string, value: unknown) => void
   },
 ): { handled: boolean; value?: unknown } {
-  if (op !== 'sketchTextStyleAttributes' && op !== 'sketchTextBaselineWrite' && op !== 'sketchLegacySetStringValue') return { handled: false }
+  if (
+    op !== 'sketchTextStyleAttributes' && op !== 'sketchTextBaselineWrite' &&
+    op !== 'sketchLegacySetStringValue' && op !== 'sketchLegacyAdjustFrameToFit'
+  ) return { handled: false }
   if (!ctx.sketchCompatibility) {
     throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
   }
@@ -178,7 +218,8 @@ export function handleSketchTextBaselineHostOp(
   }
   ctx.requireDesignWrite()
   ctx.ensureRoom()
-  const node = assertEditableText(ctx.stagedDocument(), id)
+  const document = ctx.stagedDocument()
+  const node = assertEditableText(document, id)
   if (op === 'sketchLegacySetStringValue') {
     const value = shortText(body.value, 'stringValue', 100_000)
     if (/[\uD800-\uDFFF]/u.test(value)) throw new PluginApiError('invalid_value', 'stringValue requires valid UTF-16')
@@ -196,6 +237,12 @@ export function handleSketchTextBaselineHostOp(
     } else if (!value.length) draft.textRuns = []
     draft.text = value
     ctx.queueTextResult(id, draft, false)
+    return { handled: true, value: null }
+  }
+  if (op === 'sketchLegacyAdjustFrameToFit') {
+    const fit = fitSketchLegacyTextFrame(document, node)
+    if (fit.width !== undefined && Math.abs(fit.width - node.width) > 1e-6) ctx.write(id, 'width', fit.width)
+    if (fit.height !== undefined && Math.abs(fit.height - node.height) > 1e-6) ctx.write(id, 'height', fit.height)
     return { handled: true, value: null }
   }
   const write = parseSketchTextBaselineWrite(body, node.text.length)
