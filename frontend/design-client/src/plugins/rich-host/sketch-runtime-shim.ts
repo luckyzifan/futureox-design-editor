@@ -583,6 +583,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       styleAttributes: function () { return __sketchTextStyleAttributes(node) },
       addAttribute_value_forRange: function (name, value, range) { __sketchAddAttributeForRange(node, name, value, range) },
       immutableModelObject: function () { return __makeLocalSketchModelObject(node, 'layer') },
+      children: function () { return legacyLayer(node).children() },
       parentPage: function () {
         let cur = node
         let guard = 0
@@ -617,6 +618,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
         host('setSketchPageLayers', { id: pageNode.id, ids: ids })
       },
+      get sketchObject() { return legacyLayer(pageNode) },
       get selectedLayers() { return makeSelection(pageNode) },
       get canvasLevelFrames() {
         // Reuse the Artboard classification without including nested Artboards in this Page query.
@@ -1475,6 +1477,11 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
       },
       isVisible: function () { return node.visible !== false },
+      setIsVisible: function (value) {
+        if (node.type === 'PAGE' || node.type === 'DOCUMENT') throw new Error('unsupported_api: setIsVisible requires a scene layer')
+        node.visible = Boolean(value)
+        return obj
+      },
       isLocked: function () { return !!node.locked },
       isSelected: function () { return (figma.currentPage.selection || []).some(function (item) { return item && item.id === node.id }) },
       containsLayers: function () {
