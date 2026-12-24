@@ -3090,7 +3090,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           // overlay. Enter and Escape do not write the document; the first
           // anchor edit is the one undo back to the original shape.
           if (enterKeyEditsText(selected, !top.includes(selected.id))) setTextEdit(selected.id)
-          else if (enterKeyEditsOutline(editor.state.selection, top, selected) ||
+          else if (enterKeyEditsOutline(editor.state.selection, top, selected, editor.state.doc) ||
               mode==='sketch' && top.includes(selected.id) && editableInstancePath(editor.state.doc,selected))
             editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
         }
@@ -6441,7 +6441,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           editor.selectDeeper(world(e), displayedIndex, displayViewRef.current.zoom, displayedSnapshot)
         const id = result?.id
         const n = id ? editor.state.doc.nodes[id] : null
-        const followUp = doubleClickFollowUp(result, n, !!id && editor.topSelection().includes(id))
+        const followUp = doubleClickFollowUp(result, n, !!id && editor.topSelection().includes(id), editor.state.doc)
         if (followUp === 'instance')
           editor.notify('实例内容由主组件派生：右键“分离实例”后即可编辑子元素', { key: 'instanceDetachHint' })
         else if (!result?.changed && n?.instance && n.children.length > 0) editor.selectChildren()

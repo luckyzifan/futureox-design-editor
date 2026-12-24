@@ -260,7 +260,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const replaceLabel = label('替换画框模板…', 'Replace Frame Template…')
   const cropFrame = editableFrameCrop(editor)
   const canEdit = !!node && !s.busy && !editor.interactionActive && !lockedIds.length &&
-    (!!cropFrame || (node.kind === 'text' ? node.visible : canEnterOutlineEdit(node) || editableInstancePath(s.doc,node)))
+    (!!cropFrame || (node.kind === 'text' ? node.visible : canEnterOutlineEdit(node, s.doc) || editableInstancePath(s.doc,node)))
   const edit = () => {
     setOpen(null)
     if (!node || !canEdit || !commitPendingEdits(editor) || editor.state.selection[0] !== node.id) return

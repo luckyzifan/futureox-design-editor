@@ -1045,7 +1045,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
         const result=editor.selectDeeper(localPoint,hitIndex,view.zoom)
         const id=result?.id
         const n=id?editor.state.doc.nodes[id]:null
-        const followUp=doubleClickFollowUp(result,n,!!id&&editor.topSelection().includes(id))
+        const followUp=doubleClickFollowUp(result,n,!!id&&editor.topSelection().includes(id),editor.state.doc)
         if(followUp==='instance')
           editor.notify('实例内容由主组件派生：右键“分离实例”后即可编辑子元素',{key:'instanceDetachHint'})
         else if(!result?.changed&&n?.instance&&n.children.length>0)editor.selectChildren()
