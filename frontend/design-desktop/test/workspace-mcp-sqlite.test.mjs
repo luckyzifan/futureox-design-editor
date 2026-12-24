@@ -67,7 +67,7 @@ test('MCP tools/list/call reaches root-bound workspace CAS and history in real t
   const seed = await sidecar.request('workspace.commit', { document, expectedRevision: null, mutationId: randomUUID() })
   const state = { documentId: document.id, session: 0, revision: 0, storageRevision: seed.revision, dirty: false, busy: false, pendingEdits: false, interactionActive: false }
   const settings = { snap: true, shortcutProfile: 'figma-like' }; let settingsRevision = 0, confirmations = 0
-  const root = {}, owner = randomUUID()
+  const root = {}; let connection
   const host = new WorkspaceAutomationHost({ getRoot: () => root, status: () => ({ displayName: 'Temporary test workspace', isDefault: false, canSwitch: true }),
     select: async () => assert.fail('No directory picker in this non-GUI test'), activate: async () => assert.fail('No restart in this test'),
     storage: (method, params) => sidecar.request(method, params), confirm: async () => { confirmations++; return true },
@@ -96,28 +96,35 @@ test('MCP tools/list/call reaches root-bound workspace CAS and history in real t
       }
       assert.fail(`Unexpected host operation ${method}`)
     } })
-  await host.grant(owner, { workspace: 'write', settings: 'write' })
-  const backend = new OperationBackend({ capabilities: { version: 1, methods: host.methods(owner) }, scope: 'read', grants: { workspace: 'write', settings: 'write' }, target: { documentId: document.id, session: 0 },
-    execute: (request, context) => host.execute({ kind: 'execute', request, sessionId: owner, scope: 'read', documentId: state.documentId, session: state.session, deadline: Date.now() + 15000 }, context.signal ?? new AbortController().signal) })
-  const input = new PassThrough(), output = new PassThrough(), diagnostics = new PassThrough(), replies = new Map(); let buffer = '', nextId = 0
-  diagnostics.resume()
-  output.on('data', bytes => { buffer += bytes.toString(); let newline; while ((newline = buffer.indexOf('\n')) >= 0) { const response = JSON.parse(buffer.slice(0, newline)); buffer = buffer.slice(newline + 1); replies.get(response.id)?.(response); replies.delete(response.id) } })
-  const server = new DesignMcpServer({ backend, input, output, diagnostics }).start()
-  t.after(async () => { await server.close(); input.destroy(); output.destroy(); diagnostics.destroy() })
-  const rpc = (method, params = {}) => new Promise((resolve, reject) => { const id = ++nextId, timer = setTimeout(() => reject(new Error('MCP response timed out')), 20000); replies.set(id, value => { clearTimeout(timer); resolve(value) }); input.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n') })
-  assert.equal((await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'workspace-sqlite-test', version: '1' } })).result.protocolVersion, '2025-11-25')
-  input.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
-  const catalog = (await rpc('tools/list')).result.tools
-  assert.equal(catalog.length, 11)
-  assert(catalog.every(tool => !JSON.stringify(tool).includes('filePath')))
+  const connect = async () => {
+    const owner = randomUUID()
+    await host.grant(owner, { workspace: 'write', settings: 'write' })
+    const backend = new OperationBackend({ capabilities: { version: 1, methods: host.methods(owner) }, scope: 'read', grants: { workspace: 'write', settings: 'write' }, target: { documentId: state.documentId, session: state.session },
+      execute: (request, context) => host.execute({ kind: 'execute', request, sessionId: owner, scope: 'read', documentId: state.documentId, session: state.session, deadline: Date.now() + 15000 }, context.signal ?? new AbortController().signal) })
+    const input = new PassThrough(), output = new PassThrough(), diagnostics = new PassThrough(), replies = new Map(); let buffer = '', nextId = 0
+    diagnostics.resume()
+    output.on('data', bytes => { buffer += bytes.toString(); let newline; while ((newline = buffer.indexOf('\n')) >= 0) { const response = JSON.parse(buffer.slice(0, newline)); buffer = buffer.slice(newline + 1); replies.get(response.id)?.(response); replies.delete(response.id) } })
+    const server = new DesignMcpServer({ backend, input, output, diagnostics }).start()
+    const close = async () => { host.revoke(owner); await server.close(); input.destroy(); output.destroy(); diagnostics.destroy() }
+    t.after(close)
+    const rpc = (method, params = {}) => new Promise((resolve, reject) => { const id = ++nextId, timer = setTimeout(() => reject(new Error('MCP response timed out')), 20000); replies.set(id, value => { clearTimeout(timer); resolve(value) }); input.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n') })
+    assert.equal((await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'workspace-sqlite-test', version: '1' } })).result.protocolVersion, '2025-11-25')
+    input.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
+    const catalog = (await rpc('tools/list')).result.tools
+    assert.equal(catalog.length, 11)
+    assert(catalog.every(tool => !JSON.stringify(tool).includes('filePath')))
+    return { owner, close, rpc, catalog }
+  }
+  connection = await connect()
+  const catalog = connection.catalog
   const call = async (method, params = {}, fences = {}) => {
-    const response = await rpc('tools/call', { name: `design_${method.replaceAll('.', '_')}`, arguments: { params, ...(method.match(/\.(save|open|restore|update|select|activate)$/) ? { documentId: state.documentId, session: state.session, expectedRevision: state.revision } : {}), ...fences } })
+    const response = await connection.rpc('tools/call', { name: `design_${method.replaceAll('.', '_')}`, arguments: { params, ...(method.match(/\.(save|open|restore|update|select|activate)$/) ? { documentId: state.documentId, session: state.session, expectedRevision: state.revision } : {}), ...fences } })
     assert.equal(response.error, undefined); return response.result
   }
   const read = async (method, params) => { const response = await call(method, params); assert.equal(response.isError, false, JSON.stringify(response)); return response.structuredContent.result }
-  const rootInfo = await read('workspace.root.status'), base = { rootHandle: rootInfo.rootHandle }
+  const rootInfo = await read('workspace.root.status'); let base = { rootHandle: rootInfo.rootHandle }
   const listing = await read('workspace.list', { ...base, limit: 10 }); assert.equal(listing.documents.length, 1)
-  const documentHandle = listing.documents[0].documentHandle
+  let documentHandle = listing.documents[0].documentHandle
   assert.equal(JSON.stringify(listing).includes(document.id), false)
   document = { ...document, name: 'MCP SQLite second' }; state.revision++; state.dirty = true
   const mutationId = randomUUID(), saveParams = { ...base, expectedStorageRevision: 1, mutationId }
@@ -129,9 +136,31 @@ test('MCP tools/list/call reaches root-bound workspace CAS and history in real t
   const history = await read('workspace.revisions', { ...base, documentHandle }); assert.equal(history.revisions.length, 2)
   const first = history.revisions.find(row => row.storageRevision === 1)
   assert(first.revisionHandle)
-  const restored = await read('workspace.restore', { ...base, revisionHandle: first.revisionHandle, expectedStorageRevision: 2, mutationId: randomUUID() }); assert.equal(restored.storageRevision, 3)
+  // Navigation returns the new context and closes the old document grant (#5978).
+  // This non-socket fixture models that revocation explicitly, then performs a
+  // fresh approval/handshake with independently issued root/document handles.
+  const reconnect = async oldBase => {
+    const stale = await call('settings.get')
+    assert.equal(stale.structuredContent.error.code, 'STALE_SESSION')
+    host.revoke(connection.owner)
+    const revoked = await call('settings.get', {}, { documentId: state.documentId, session: state.session })
+    assert.equal(revoked.structuredContent.error.code, 'SESSION_CLOSED')
+    await connection.close()
+    connection = await connect()
+    const rejected = await call('workspace.list', oldBase)
+    assert.equal(rejected.structuredContent.error.code, 'WRONG_ROOT')
+    base = { rootHandle: (await read('workspace.root.status')).rootHandle }
+    documentHandle = (await read('workspace.list', { ...base, limit: 10 })).documents[0].documentHandle
+  }
+  const restoreResponse = await call('workspace.restore', { ...base, revisionHandle: first.revisionHandle, expectedStorageRevision: 2, mutationId: randomUUID() })
+  assert.equal(restoreResponse.isError, false); assert.equal(restoreResponse.structuredContent.result.storageRevision, 3)
+  assert.equal(restoreResponse.structuredContent.documentId, state.documentId); assert.equal(restoreResponse.structuredContent.session, 1)
   assert.equal(document.name, 'MCP SQLite first'); assert.equal(confirmations, 1)
-  await read('workspace.open', { ...base, documentHandle, mutationId: randomUUID() }); assert.equal(confirmations, 2)
+  await reconnect(base)
+  const openResponse = await call('workspace.open', { ...base, documentHandle, mutationId: randomUUID() })
+  assert.equal(openResponse.isError, false); assert.equal(openResponse.structuredContent.result.requiresFreshApproval, true)
+  assert.equal(openResponse.structuredContent.documentId, state.documentId); assert.equal(openResponse.structuredContent.session, 2); assert.equal(confirmations, 2)
+  await reconnect(base)
   const preferences = await read('settings.get')
   const changed = await read('settings.update', { rootHandle: preferences.rootHandle, expectedSettingsRevision: preferences.settingsRevision, patch: { snap: false }, mutationId: randomUUID() })
   assert.equal(changed.values.snap, false)
@@ -140,7 +169,7 @@ test('MCP tools/list/call reaches root-bound workspace CAS and history in real t
   await sidecar.stop(); sidecar = new Sidecar(process.env.FUTUREOX_BACKEND_TEST_BINARY, path.join(directory, 'recovery'), options)
   const persisted = await sidecar.request('workspace.open', { id: document.id }); assert.equal(persisted.revision, 3); assert.equal(persisted.document.name, 'MCP SQLite first')
   assert.equal((await sidecar.request('workspace.revisions', { id: document.id })).revisions.length, 3)
-  host.revoke(owner)
+  host.revoke(connection.owner)
   assert.equal((await call('workspace.list', base)).isError, true)
   t.diagnostic(JSON.stringify({ transport: 'MCP NDJSON in-memory → production native host → production Sidecar stdio → real SQLite', tools: catalog.length, finalStorageRevision: persisted.revision, nativeConfirmations: confirmations, restartVerified: true, gui: false, sockets: false }))
 })
