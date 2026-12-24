@@ -223,11 +223,13 @@ export function parseSketchManifestValue(raw, options = {}) {
     const cmdName = cleanText(entry.name, identifier, 80)
     let handler = 'onRun'
     let defaultRunHandler = true
-    if (hasExplicitHandler) {
-      handler = cleanText(entry.handler, 'onRun', 80)
-      defaultRunHandler = handler === 'onRun'
-    } else if (hasRunHandler) {
+    // The explicit handlers.run form wins over a conflicting legacy handler.
+    // Keep the legacy fallback for older action declarations without run.
+    if (hasRunHandler) {
       handler = cleanText(handlers?.run, 'onRun', 80)
+      defaultRunHandler = handler === 'onRun'
+    } else if (hasExplicitHandler) {
+      handler = cleanText(entry.handler, 'onRun', 80)
       defaultRunHandler = handler === 'onRun'
     } else if (actionEntries.length) {
       defaultRunHandler = false
