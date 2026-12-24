@@ -2,7 +2,7 @@ import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import type { ColorSpace } from './color'
 import { isIdentityImageAdjust } from './model'
 import { apply, bounds, boxPoints } from './commands/affine'
-import { intersects, unionBounds } from './geometry'
+import { intersects, unionBounds, type SceneEntry } from './geometry'
 import { color_fully_opaque, rotation_source_preview_allowed } from './generated/design-kernel/design_kernel'
 import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { selectionChromeChipWidth } from './canvas-measurements'
@@ -235,6 +235,53 @@ export function rotationSourceCandidateBox(
   if (fills.length !== 1 || fills[0].blend !== 'normal') return null
   if (fills[0].kind !== 'solid' && !(fills[0].kind === 'image' && fills[0].image)) return null
   return axisAlignedBox(node, world)
+}
+
+export type RotationGestureObstacles = {
+  ancestors: RotationAncestor[]
+  others: Float64Array
+}
+
+/** Capture ancestor transforms and nearby non-moving obstacle bounds once per
+ * rotation gesture. Returns null when the candidate or an ancestor is missing
+ * from the source scene snapshot. */
+export function collectRotationGestureObstacles(
+  nodes: Readonly<Record<string, DesignNode>>,
+  listed: readonly SceneEntry[],
+  ids: readonly string[],
+  candidateBox: Bounds,
+  center: Point,
+  entryById?: ReadonlyMap<string, SceneEntry>,
+): RotationGestureObstacles | null {
+  const id = ids[0]
+  const self = entryById?.get(id) ?? listed.find(entry => entry.id === id)
+  if (!self) return null
+  const ancestors: RotationAncestor[] = []
+  for (const ancestorId of self.ancestors) {
+    const item = entryById?.get(ancestorId) ?? listed.find(entry => entry.id === ancestorId)
+    const ancestor = nodes[ancestorId]
+    if (!item || !ancestor) return null
+    ancestors.push({ node: ancestor, matrix: item.matrix })
+  }
+  const moving = new Set(ids)
+  const ancestorIds = new Set(ancestors.map(ancestor => ancestor.node.id))
+  const maxCornerRadius = Math.max(
+    Math.hypot(candidateBox.x - center.x, candidateBox.y - center.y),
+    Math.hypot(candidateBox.x + candidateBox.width - center.x, candidateBox.y - center.y),
+    Math.hypot(candidateBox.x - center.x, candidateBox.y + candidateBox.height - center.y),
+    Math.hypot(candidateBox.x + candidateBox.width - center.x, candidateBox.y + candidateBox.height - center.y),
+  ) + 2
+  const minX = center.x - maxCornerRadius, maxX = center.x + maxCornerRadius
+  const minY = center.y - maxCornerRadius, maxY = center.y + maxCornerRadius
+  const nearby: Bounds[] = []
+  for (let i = 0; i < listed.length; i++) {
+    const entry = listed[i]
+    if (entry.id === id || ancestorIds.has(entry.id) || entry.ancestors.some(ancestor => moving.has(ancestor))) continue
+    const b = entry.bounds
+    if (b.x + b.width < minX || b.x > maxX || b.y + b.height < minY || b.y > maxY) continue
+    nearby.push(b)
+  }
+  return { ancestors, others: flatRects(nearby) }
 }
 
 /** Static proof result shared across pointer samples for one rotation source.
@@ -648,6 +695,36 @@ export function rotationSourcePlan(input: RotationSourceInput, prepared?: Prepar
   return data.clip
     ? { box: data.box, holes: data.holes, clip: data.clip, paint: data.paint }
     : { box: data.box, holes: data.holes, paint: data.paint }
+}
+
+export type RotationGesturePlan = {
+  /** Evaluate one angle against the captured private gesture snapshot. */
+  plan(degrees: number): RotationSourcePlan | null
+}
+
+/** Capture a gesture-private rotation source once. Callers own immutable
+ * source nodes, matrices and packed obstacles for the drag lifetime, so angle
+ * samples only re-run the exact collision admission. Use rotationSourcePlan
+ * for mutable or externally supplied inputs. */
+export function prepareRotationGesturePlan(input: RotationSourceInput): RotationGesturePlan | null {
+  const prepared = prepareRotationSource(input)
+  if (!prepared) return null
+  const others = ArrayBuffer.isView(input.others) ? input.others as Float64Array : flatRects(input.others)
+  const center = input.center
+  const plan = prepared.clip
+    ? { box: prepared.box, holes: prepared.holes, clip: prepared.clip, paint: prepared.paint }
+    : { box: prepared.box, holes: prepared.holes, paint: prepared.paint }
+  return {
+    plan(degrees) {
+      if (!Number.isFinite(degrees) || !Number.isFinite(center.x) || !Number.isFinite(center.y)) return null
+      if (!rotation_source_preview_allowed(
+        prepared.fillColor, prepared.fillOpacity, prepared.image, prepared.backdrop, prepared.effects, prepared.strokes,
+        prepared.box.x, prepared.box.y, prepared.box.width, prepared.box.height,
+        center.x, center.y, degrees, others,
+      )) return null
+      return plan
+    },
+  }
 }
 
 function pointInConvex(point: Point, corners: readonly Point[]): boolean {

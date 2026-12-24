@@ -188,7 +188,7 @@ import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback } from './canvas-move-feedback'
 import { clampRotationHintPosition, formatRotationHint, mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
 import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview } from './group-drag-preview'
-import { isRotationCompositeLayer, mountRotationComposite, mountRotationSource, rotationCompositePlan, rotationSourceCandidateBox, rotationSourcePlan } from './rotation-source-preview'
+import { collectRotationGestureObstacles, isRotationCompositeLayer, mountRotationComposite, mountRotationSource, prepareRotationGesturePlan, rotationCompositePlan, rotationSourceCandidateBox } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
 import { interactivePath, navigateSelection, selectionFamilyIds, sketchCanvasEscapeClearsSelection } from './selection-hierarchy'
 import { canvasLayerCandidates } from './canvas-layer-candidates'
@@ -4376,10 +4376,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     let layer = gestureFollow.current
     if (!layer) {
-      const entryById = new Map(listed.map(entry => [entry.id, entry]))
+      const sourceById = d.ids.length > 1 && listed !== entries ? new Map(listed.map(entry => [entry.id, entry])) : undefined
       const memberCorners = d.ids.length > 1
         ? d.ids.flatMap(id => {
-          const entry = entryById.get(id)
+          const entry = (sourceById ?? entryById).get(id)
           const corners = entry ? selectionMemberCorners(source, id, entry.matrix) : null
           return corners ? [corners] : []
         })
@@ -4444,49 +4444,25 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         let others = d.rotationSourceOthers
         if (!ancestors || !others) {
           const listed = d.sourceEntries || entries
-          const self = listed.find(entry => entry.id === id)
-          if (!self) {
-            d.rotationSourceRejected = true
-          } else {
-            ancestors = []
-            for (const ancestorId of self.ancestors) {
-              const item = listed.find(entry => entry.id === ancestorId)
-              const ancestor = source.nodes[ancestorId]
-              if (!item || !ancestor) { d.rotationSourceRejected = true; ancestors = undefined; break }
-              ancestors.push({ node: ancestor, matrix: item.matrix })
-            }
-            if (ancestors) {
-              const moving = new Set(d.ids)
-              const ancestorIds = new Set(ancestors.map(ancestor => ancestor.node.id))
-              const maxCornerRadius = Math.max(
-                Math.hypot(candidateBox.x - center.x, candidateBox.y - center.y),
-                Math.hypot(candidateBox.x + candidateBox.width - center.x, candidateBox.y - center.y),
-                Math.hypot(candidateBox.x - center.x, candidateBox.y + candidateBox.height - center.y),
-                Math.hypot(candidateBox.x + candidateBox.width - center.x, candidateBox.y + candidateBox.height - center.y),
-              ) + 2
-              const minX = center.x - maxCornerRadius, maxX = center.x + maxCornerRadius
-              const minY = center.y - maxCornerRadius, maxY = center.y + maxCornerRadius
-              others = []
-              for (let i = 0; i < listed.length; i++) {
-                const entry = listed[i]
-                if (entry.id === id || ancestorIds.has(entry.id) || entry.ancestors.some(ancestor => moving.has(ancestor))) continue
-                const b = entry.bounds
-                if (b.x + b.width < minX || b.x > maxX || b.y + b.height < minY || b.y > maxY) continue
-                others.push(b)
-              }
-              d.rotationSourceAncestors = ancestors
-              d.rotationSourceOthers = others
-            }
+          const collected = collectRotationGestureObstacles(
+            source.nodes, listed, d.ids, candidateBox, center, listed === entries ? entryById : undefined,
+          )
+          if (!collected) d.rotationSourceRejected = true
+          else {
+            ancestors = d.rotationSourceAncestors = collected.ancestors
+            others = d.rotationSourceOthers = collected.others
           }
         }
         if (!d.rotationSourceRejected && ancestors && others) {
           const parent = ancestors.at(-1)?.node ?? null
-          const plan = rotationSourcePlan({
-            node, world, others, center, degrees: degrees ?? 0, pageBackground: page.background, parent, ancestors,
-            nodes: source.nodes,
-            documentSpace,
-            grid: state.grid, checkerboard: state.checkerboard, pixelPreview: state.pixelPreview !== 0,
-          })
+          if (d.rotationGesturePlan === undefined) {
+            d.rotationGesturePlan = prepareRotationGesturePlan({
+              node, world, others, center, degrees: 0, pageBackground: page.background, parent, ancestors,
+              nodes: source.nodes, documentSpace, grid: state.grid, checkerboard: state.checkerboard,
+              pixelPreview: state.pixelPreview !== 0,
+            })
+          }
+          const plan = d.rotationGesturePlan?.plan(degrees ?? 0) ?? null
           if (plan) {
             // Live interactive rotation mounts own-paint preview across both
             // analytic/Sketch and Figma profiles; exact kernel/WebGPU rendering

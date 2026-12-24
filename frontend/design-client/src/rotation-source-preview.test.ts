@@ -1,13 +1,15 @@
 /** @vitest-environment jsdom */
 import { expect, test, vi } from 'vitest'
-import { around, inverse, apply, boxPoints, intersects, rotate, scene, unionBounds } from './geometry'
+import { around, inverse, apply, boxPoints, intersects, rotate, scene, unionBounds, type SceneEntry } from './geometry'
 import { blank, effect, node, paint, type Bounds, type DesignNode, type Matrix } from './model'
 import { color_fully_opaque, rotation_screenshot_admitted } from './generated/design-kernel/design_kernel'
 import { gestureHoleColor } from './gesture-follow'
 import {
+  collectRotationGestureObstacles,
   isRotationCompositeLayer,
   mountRotationComposite,
   mountRotationSource,
+  prepareRotationGesturePlan,
   prepareRotationSource,
   rotationBackdropColor,
   rotationCompositePlan,
@@ -1229,6 +1231,65 @@ test('prepareRotationSource reuses static proofs while revalidating mutable inpu
   parent.children.push(mask.id)
   nodes[mask.id] = mask
   expect(rotationSourcePlan(nested, preparedNested)).toBeNull()
+})
+
+test('gesture-private rotation plans reuse one static plan and keep per-angle collision admission', () => {
+  const bar = node('rectangle', 0, 0, 100, 10)
+  bar.fills[0].color = '#ff0000'
+  const obstacle = { x: 49.5, y: 39.125, width: 1.25, height: 1.5 }
+  const packed = new Float64Array([obstacle.x, obstacle.y, obstacle.width, obstacle.height])
+  const input: RotationSourceInput = {
+    ...base, node: bar, world: bar.transform, center: { x: 50, y: 5 }, degrees: 0, others: packed,
+  }
+  const prepared = prepareRotationSource(input)
+  const gesture = prepareRotationGesturePlan(input)
+  expect(prepared).not.toBeNull()
+  expect(gesture).not.toBeNull()
+  for (const degrees of [0, 15, 45, 75]) {
+    expect(gesture!.plan(degrees)).toEqual(rotationSourcePlan({ ...input, degrees }, prepared))
+  }
+  expect(gesture!.plan(0)).toBe(gesture!.plan(0))
+  expect(gesture!.plan(90)).toBeNull()
+  expect(gesture!.plan(Number.NaN)).toBeNull()
+  packed[0] = 1000
+  packed[1] = 1000
+  expect(gesture!.plan(90)).not.toBeNull()
+})
+
+test('rotation gesture obstacle collection packs once, excludes moving subtrees and keeps near bounds', () => {
+  const parent = node('frame', 0, 0, 400, 400)
+  const shape = node('rectangle', 0, 0, 100, 10)
+  const child = node('rectangle', 10, 10, 20, 20)
+  const near = node('rectangle', 49.5, 39.125, 1.25, 1.5)
+  const far = node('rectangle', 2000, 2000, 10, 10)
+  const nodes: Record<string, DesignNode> = {
+    [parent.id]: parent, [shape.id]: shape, [child.id]: child, [near.id]: near, [far.id]: far,
+  }
+  const entry = (item: DesignNode, ancestors: string[], bounds = {
+    x: item.transform[4], y: item.transform[5], width: item.width, height: item.height,
+  }): SceneEntry => ({
+    id: item.id, parent: ancestors.at(-1) ?? '', matrix: item.transform, bounds,
+    depth: ancestors.length, ancestors, locked: false,
+  })
+  const entries: SceneEntry[] = [
+    entry(parent, []),
+    entry(shape, [parent.id], { x: 0, y: 0, width: 100, height: 10 }),
+    entry(child, [parent.id, shape.id], { x: 10, y: 10, width: 20, height: 20 }),
+    entry(near, [parent.id], { x: 49.5, y: 39.125, width: 1.25, height: 1.5 }),
+    entry(far, [parent.id], { x: 2000, y: 2000, width: 10, height: 10 }),
+  ]
+  const index = new Map(entries.map(item => [item.id, item]))
+  const center = { x: 50, y: 5 }
+  const candidate = { x: 0, y: 0, width: 100, height: 10 }
+  const collected = collectRotationGestureObstacles(nodes, entries, [shape.id, child.id], candidate, center, index)
+  expect(collected?.ancestors).toEqual([{ node: parent, matrix: parent.transform }])
+  expect(Array.from(collected?.others ?? [])).toEqual([49.5, 39.125, 1.25, 1.5])
+  expect(collectRotationGestureObstacles(nodes, entries, [shape.id, child.id], candidate, center))
+    .toEqual(collected)
+  expect(collectRotationGestureObstacles(nodes, entries, ['missing'], candidate, center, index)).toBeNull()
+  const gone = { ...nodes }
+  delete gone[parent.id]
+  expect(collectRotationGestureObstacles(gone, entries, [shape.id], candidate, center, index)).toBeNull()
 })
 
 type CaptureContext = {
