@@ -281,14 +281,23 @@ export function gestureHoleColor(document: DesignDocument, pageId: string, paren
 
 export type GestureFollowLayer = {
   readonly leaf?: boolean
+  readonly ids?: readonly string[]
+  readonly rotatable?: boolean
+  readonly rotationSource?: boolean
   holding: boolean
   waiting?: DesignDocument
   place(worldDelta: Matrix, screen: Point, degrees?: number): void
   reconceal(host: HTMLElement): void
   holdForCommit(): void
+  reclaim?(): void
   waitFor(document: DesignDocument): void
   releaseIfPresented(frame: { document: object; preview?: boolean } | null): void
   destroy(): void
+}
+
+/** Whether a held preview still carries exactly this selection's pixels. */
+export function gestureFollowCoversIds(layer: GestureFollowLayer | null | undefined, ids: readonly string[]): boolean {
+  return !!layer?.ids && layer.ids.length === ids.length && layer.ids.every((id, index) => id === ids[index])
 }
 
 // A later authored edit supersedes the exact frame awaited by a held
@@ -408,26 +417,30 @@ export function mountGestureFollow(host: HTMLElement, options: {
   let holding = false
   let waiting: DesignDocument | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  let baseDelta: Matrix | undefined
+  let lastDelta: Matrix | undefined
   // An overlay that draws no selection polygon (Sketch layer move) must not
   // hide the live selection box and handles while it holds committed pixels:
   // the authored document already owns the correct new geometry.
   const revealSelectionOnHold = !options.drawSelection
   const layer: GestureFollowLayer = {
-    leaf: options.leaf === true,
+    leaf: options.leaf === true, ids: options.ids, rotatable: true,
     get holding() { return holding },
     get waiting() { return waiting },
     reconceal(host) { if (!destroyed && !(holding && revealSelectionOnHold)) concealCanvasFeedback(host, options.ids, hidden) },
     place(worldDelta, screen, degrees) {
       if (destroyed) return
       const started = import.meta.env.DEV ? performance.now() : 0
-      const warp = screenWarp(options.view, worldDelta)
+      const effective = baseDelta ? multiply(worldDelta, baseDelta) : worldDelta
+      const warp = screenWarp(options.view, effective)
       if (!warp) return
+      lastDelta = effective
       const matrix = elementMatrix(warp, crop)
       foreground.style.transform = `matrix(${matrix.join(',')})`
       if (polygon) {
         const camera = followCamera(options.view)
         polygon.setAttribute('points', options.corners.map(corner => {
-          const at = apply(camera, apply(worldDelta, corner))
+          const at = apply(camera, apply(effective, corner))
           return `${at.x},${at.y}`
         }).join(' '))
       }
@@ -448,7 +461,13 @@ export function mountGestureFollow(host: HTMLElement, options: {
     holdForCommit() {
       holding = true
       hint.style.display = 'none'
+      baseDelta = lastDelta
       if (revealSelectionOnHold) restoreCanvasFeedbackVisibility(hidden)
+    },
+    reclaim() {
+      clearTimeout(timer)
+      timer = undefined
+      waiting = undefined
     },
     waitFor(document) {
       holding = true
