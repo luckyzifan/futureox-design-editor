@@ -5221,7 +5221,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         : basePatches
     const placement = d.kind==='move'&&!d.cropFrame?{ids:d.ids,point:d.movePlacementPoint ?? p,
       force:!d.moveFromAnywhere&&deepSelectChord(e,shortcutPlatform()),preserveParent:space.current,
-      allowOversize:uiMode==='figma'}:undefined
+      allowOversize:uiMode==='figma',startPoint:d.moveFromAnywhere?undefined:d.start}:undefined
     const movePreview=placement?editor.canvasMovePreview(patches,placement,uiMode==='figma'):undefined
     if (d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale' || d.kind === 'rotate') {
       // K scale previews through the matrix on the canvas, but panels read the
@@ -5725,7 +5725,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const deepSelect = !d.moveFromAnywhere && deepSelectChord(e, shortcutPlatform())
       const notice = d.kind === 'move' ? editor.finishCanvasMove(d.movePlacementPoint ?? releaseWorld,
         deepSelect, deepSelect, space.current,
-        uiMode === 'figma') : undefined
+        uiMode === 'figma', d.moveFromAnywhere ? undefined : d.start) : undefined
       const commitResult = editor.commit()
       committedPointerEdit = commitResult?.status === 'committed'
       gestureFollow.current?.waitFor(editor.state.doc)

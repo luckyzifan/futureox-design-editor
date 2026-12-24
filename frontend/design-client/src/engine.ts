@@ -172,7 +172,7 @@ type CanvasMoveIntent = {
   point: Point
   force: boolean
   preserveParent: boolean
-  allowOversize?: boolean
+  allowOversize?: boolean; startPoint?: Point
 }
 export type EditorEditEvent = { documentId: string; session: number; revision: number; source: 'user' | 'automation'; kind: 'edit' | 'undo' | 'redo'; summary: string }
 export class Editor {
@@ -1847,7 +1847,7 @@ export class Editor {
   }
   private publishTranslationPreview(base: DesignDocument, patches: Record<string, Partial<DesignNode>>, move: CanvasMoveIntent, previewOwner: Editor['transaction'], previewStarted: number, reuseOwnedPose = false) {
     const multiple = move.ids.length > 1
-    if (!multiple && !this.canvasMovePreservesParents(move.ids, move.point, move.force, move.preserveParent, undefined, move.allowOversize)) return false
+    if (!multiple && !this.canvasMovePreservesParents(move.ids, move.point, move.force, move.preserveParent, undefined, move.allowOversize, move.startPoint)) return false
     if (Object.entries(patches).some(([id, patch]) => !projectedNode(base,id) || Object.keys(patch).some(key => key !== 'transform'))) return false
     const rigid = multiple && this.rigidGroupMove(base, patches, move)
     const pose = this.certifiedGesturePose(base, patches, reuseOwnedPose || rigid)
@@ -1862,7 +1862,7 @@ export class Editor {
       if (!translationOnlyChanges(base,candidate)) return false
     }
     // The cross-frame exception requires containment of the current pose.
-    if (multiple && !rigid && !this.canvasMovePreservesParents(move.ids, move.point, move.force, move.preserveParent, candidate, move.allowOversize)) return false
+    if (multiple && !rigid && !this.canvasMovePreservesParents(move.ids, move.point, move.force, move.preserveParent, candidate, move.allowOversize, move.startPoint)) return false
     const resolved=pose ?? kernelLayout(candidate,base,true,false,this.state.page)
     const published = performance.now()
     this.set({ doc: resolved })
@@ -4660,13 +4660,13 @@ export class Editor {
   /** Retained pixels cannot represent a changed clipping/parent boundary.
    * Keep the transaction's hierarchy and evaluate containment in its proposed
    * pose when a multi-selection can span independent frames. */
-  canvasMovePreservesParents(ids: string[], point: Point, force = false, preserveParent = false, pose?: DesignDocument, allowOversize = false): boolean {
+  canvasMovePreservesParents(ids: string[], point: Point, force = false, preserveParent = false, pose?: DesignDocument, allowOversize = false, startPoint?: Point): boolean {
     const tx = this.transaction
     if (!tx) return true
     const base = tx.previewBase || tx.doc
     const index = tx.dropIndex ??= createCanvasDropIndex(base, this.state.page)
     const source = pose ?? base
-    const plan = this.movePlacement(source, { ids, point, force, preserveParent, allowOversize }, index)
+    const plan = this.movePlacement(source, { ids, point, force, preserveParent, allowOversize, startPoint }, index)
     return plan.moving.length === 0 && (!plan.retained || plan.retained === source)
   }
   /** Read-only projection for a move query, never published, serialized or
@@ -4728,7 +4728,7 @@ export class Editor {
     index??=tx?(tx.dropIndex??=createCanvasDropIndex(tx.previewBase||tx.doc,this.state.page)):createCanvasDropIndex(source,this.state.page)
     const parents=index.parents
     const retained=tx&&!preserveParent?this.retainContainedMoveParents(source, ids, point, force, allowOversize, projectionBase, index):null
-    const frame=tx&&!preserveParent&&!retained?canvasDropFrame(source, this.state.page, ids, point, force, index, { pruneClippedRoots, allowOversize, retainMembership: true }):undefined,target=frame||this.state.page
+    const frame=tx&&!preserveParent&&!retained?canvasDropFrame(source, this.state.page, ids, point, force, index, { pruneClippedRoots, allowOversize, retainMembership: true, moveStart: move.startPoint }):undefined,target=frame||this.state.page
     let moving=tx&&!preserveParent&&!retained?ids.filter(id=>!canvasMoveKeepsContainer(source,id,force,parents)&&(frame?containingFrame(source,id,parents)!==frame:!!containingFrame(source,id,parents))&&parents.get(id)!==target):[]
     if(frame&&!force&&ids.length>1&&moving.length&&interfacePreference.getSnapshot().uiMode==='sketch')moving=this.membersReachingFrame(source,frame,moving,parents)
     const animated=new Set(source.animations?.flatMap(c=>c.tracks.map(t=>t.nodeId))||[])
@@ -4885,7 +4885,7 @@ export class Editor {
     if (validate) validateMovedStructure(source, next, moving, target, parents)
     return next
   }
-  finishCanvasMove(point: Point, force = false, absolute = false, preserveParent = false, allowOversize = false) {
+  finishCanvasMove(point: Point, force = false, absolute = false, preserveParent = false, allowOversize = false, startPoint?: Point) {
     const transaction = this.transaction
     if (!transaction) return
     const roots = this.topSelection(), session = this.sessionGeneration, page = this.state.page
@@ -4918,7 +4918,7 @@ export class Editor {
       receipt.point.x===point.x&&receipt.point.y===point.y&&receipt.ids.length===roots.length&&
       receipt.ids.every((id,i)=>id===roots[i])
     const frame = previewed ? undefined : canvasDropFrame(doc, this.state.page, roots, point, force,
-      releaseDropIndex(transaction.dropIndex, doc, this.state.page), { allowOversize, retainMembership: true })
+      releaseDropIndex(transaction.dropIndex, doc, this.state.page), { allowOversize, retainMembership: true, moveStart: startPoint })
     const target = frame || this.state.page
     let relocating = previewed || preserveParent || retained ? [] : roots.filter(id => {
       const currentFrame = containingFrame(doc,id,parents)
