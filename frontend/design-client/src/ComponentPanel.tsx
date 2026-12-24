@@ -1378,6 +1378,9 @@ export function ComponentPanel({
                   disabled={instanceLocked}
                   options={choices.filter(v => live.includes(v)).map(v => ({ value: v, label: v }))}
                   onChange={next => editor.switchVariant(target.id, axis, next)}
+                  onDocumentHistory={sketch ? redo => {
+                    if (!editor.state.busy && !editor.interactionActive) void dispatchEditorCommand(editor, redo ? 'redo' : 'undo')
+                  } : undefined}
                 />
               </label>}
               {!sketch && <VariantVariableBinding editor={editor} instanceId={target.id} axis={axis} disabled={instanceLocked} />}

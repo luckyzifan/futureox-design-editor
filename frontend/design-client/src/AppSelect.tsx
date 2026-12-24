@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { menuPlacementScale } from './menu-placement-scale'
+import { modalOwnsKeyboard } from './modal-keyboard'
 import './app-select.css'
 
 export type AppSelectOption<T extends string = string> = {
@@ -71,12 +72,15 @@ export function AppSelect<T extends string>({
   minMenuWidth = 160,
   placeholder,
   onOptionHover,
+  onDocumentHistory,
 }: {
   id?: string
   value: T
   options: readonly AppSelectOption<T>[]
   onChange: (value: T) => void
   onOptionHover?: (value: T | null) => void
+  /** Closed document-editing selects may forward history keys, never text/menu keys. */
+  onDocumentHistory?: (redo: boolean) => void
   ariaLabel?: string
   ariaLabelledBy?: string
   ariaDescribedBy?: string
@@ -241,6 +245,14 @@ export function AppSelect<T extends string>({
 
   const onTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return
+    if (!open && onDocumentHistory && !event.defaultPrevented && !event.nativeEvent.isComposing &&
+        !event.altKey && !event.getModifierState('AltGraph') && event.ctrlKey !== event.metaKey &&
+        event.key.toLowerCase() === 'z' && !modalOwnsKeyboard(event.currentTarget)) {
+      event.preventDefault()
+      event.stopPropagation()
+      onDocumentHistory(event.shiftKey)
+      return
+    }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       if (!open) show()
@@ -293,6 +305,7 @@ export function AppSelect<T extends string>({
           aria-activedescendant={open ? `${menuId}-option-${active}` : undefined}
           disabled={disabled}
           data-testid={triggerTestId}
+          data-document-history={onDocumentHistory ? '' : undefined}
           onClick={() => { if (open) close(true); else show() }}
           onKeyDown={onTriggerKeyDown}
         >
