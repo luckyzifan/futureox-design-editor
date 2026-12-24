@@ -357,7 +357,6 @@ export function createDesktopPluginHost({
       try {
         purgeNativePluginState(target.id, {
           storagePath: path.join(profile, 'native-plugin-storage.json'),
-          policyPath: path.join(profile, 'native-plugin-policy.json'),
         })
       } catch { reportHostError('plugin-storage-purge') }
       await pluginStorage.purgeScope(target.storageScope).catch(() => { reportHostError('plugin-storage-purge') })

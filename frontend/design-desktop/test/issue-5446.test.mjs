@@ -243,7 +243,7 @@ test('manifest parser preserves relaunch buttons, parameter flags and parameterO
   assert.equal(parsed.id, '12345')
 })
 
-test('native plugin uninstall purge removes only the target plugin entries', async () => {
+test('native plugin uninstall purge removes only runtime storage and leaves host policy untouched', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'futureox-issue-5446-native-'))
   const storagePath = path.join(root, 'native-plugin-storage.json')
   const policyPath = path.join(root, 'native-plugin-policy.json')
@@ -252,17 +252,16 @@ test('native plugin uninstall purge removes only the target plugin entries', asy
       'com.example.target': { entries: [{ key: 'k', value: 'v' }] },
       'com.example.other': { entries: [{ key: 'o', value: 'keep' }] },
     } }))
-    await writeFile(policyPath, JSON.stringify({ version: 1, plugins: {
+    const policyText = JSON.stringify({ version: 1, plugins: {
       'com.example.target': { enabled: true, platforms: {} },
       'com.example.other': { enabled: true, platforms: {} },
-    } }))
+    } })
+    await writeFile(policyPath, policyText)
     assert.equal(purgeNativePluginState('com.example.target', { storagePath, policyPath }), true)
     const storage = JSON.parse(await readFile(storagePath, 'utf8'))
-    const policy = JSON.parse(await readFile(policyPath, 'utf8'))
     assert.equal(storage.plugins['com.example.target'], undefined)
     assert.deepEqual(storage.plugins['com.example.other'].entries, [{ key: 'o', value: 'keep' }])
-    assert.equal(policy.plugins['com.example.target'], undefined)
-    assert.equal(policy.plugins['com.example.other'].enabled, true)
+    assert.equal(await readFile(policyPath, 'utf8'), policyText)
   } finally {
     await import('node:fs/promises').then(({ rm }) => rm(root, { recursive: true, force: true }))
   }

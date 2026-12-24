@@ -5,6 +5,7 @@ import path from 'node:path'
 import { createHash, createPublicKey, randomUUID, timingSafeEqual, verify } from 'node:crypto'
 import { renameWithRetrySync } from './atomic-replace.mjs'
 import { nativeChildSpawnOptions, terminateNativeProcessTree } from './native-plugin-process.mjs'
+import { validateNativePluginPolicy } from './native-plugin-policy.mjs'
 
 export const NATIVE_PLUGIN_SCHEMA = 'futureox.native-plugin@1'
 export const NATIVE_PLUGIN_PROTOCOL = 1
@@ -124,7 +125,7 @@ function assertNoSymlinkPath(root, target) {
   }
 }
 
-function readBoundedBytes(filePath, limit, { missingCode = 'NATIVE_EXECUTABLE_MISSING', sizeCode = 'NATIVE_EXECUTABLE_DENIED' } = {}) {
+function readBoundedBytes(filePath, limit, { missingCode = 'NATIVE_EXECUTABLE_MISSING', sizeCode = 'NATIVE_EXECUTABLE_DENIED', validateAdmitted = null } = {}) {
   let stat
   try { stat = lstatSync(filePath) } catch (error) {
     if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') throw nativePluginError(missingCode, 'Native plugin executable is missing')
@@ -138,6 +139,7 @@ function readBoundedBytes(filePath, limit, { missingCode = 'NATIVE_EXECUTABLE_MI
     if (!admitted.isFile() || admitted.dev !== stat.dev || admitted.ino !== stat.ino || admitted.size !== stat.size || admitted.size > limit) {
       throw nativePluginError('NATIVE_EXECUTABLE_DENIED', 'Native plugin executable changed while being read')
     }
+    validateAdmitted?.(admitted)
     const data = Buffer.allocUnsafe(admitted.size + 1)
     let size = 0
     while (size < data.length) {
@@ -176,6 +178,12 @@ export function resolveNativeFolderExecutable(root, manifest, platformKey = nati
   return { relative, ...(bytes ? { bytes } : {}), basename: path.basename(relative), absolute: candidate }
 }
 
+function assertSafePolicyMode(stat) {
+  if (process.platform !== 'win32' && (stat.mode & 0o022) !== 0) {
+    throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin host policy is invalid')
+  }
+}
+
 function readHostPolicy(policyPath) {
   if (typeof policyPath !== 'string' || !policyPath) {
     throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin host policy is not configured')
@@ -187,15 +195,27 @@ function readHostPolicy(policyPath) {
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > NATIVE_PLUGIN_POLICY_BYTES) {
     throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin host policy is invalid')
   }
+  assertSafePolicyMode(stat)
   let bytes
-  try { bytes = readBoundedBytes(policyPath, NATIVE_PLUGIN_POLICY_BYTES, { missingCode: 'NATIVE_POLICY_DENIED', sizeCode: 'NATIVE_POLICY_DENIED' }) }
-  catch { throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin host policy is invalid') }
+  try {
+    bytes = readBoundedBytes(policyPath, NATIVE_PLUGIN_POLICY_BYTES, {
+      missingCode: 'NATIVE_POLICY_DENIED',
+      sizeCode: 'NATIVE_POLICY_DENIED',
+      validateAdmitted: assertSafePolicyMode,
+    })
+  } catch { throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin host policy is invalid') }
   let policy
   try { policy = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, '')) } catch {
     throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin host policy is invalid')
   }
-  if (!policy || typeof policy !== 'object' || Array.isArray(policy) || policy.version !== 1 ||
-      !policy.plugins || typeof policy.plugins !== 'object' || Array.isArray(policy.plugins)) {
+  try {
+    validateNativePluginPolicy(policy, {
+      permissions: NATIVE_PLUGIN_PERMISSIONS,
+      platforms: NATIVE_PLUGIN_PLATFORMS,
+      maxTimeoutMs: NATIVE_PLUGIN_TIMEOUT_MS,
+      maxOutputBytes: NATIVE_PLUGIN_OUTPUT_BYTES,
+    })
+  } catch {
     throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin host policy is invalid')
   }
   return policy
@@ -276,13 +296,20 @@ function resolvePolicyGrant(policy, manifest, platformKey, bytes) {
       throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin sandbox policy is invalid')
     }
     let stat
-    try { stat = statSync(realpathSync(entry.sandbox.command[0])) } catch {
+    let resolved
+    try {
+      resolved = realpathSync(entry.sandbox.command[0])
+      stat = statSync(resolved)
+    } catch {
       throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin sandbox command is unavailable')
     }
     if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o111) === 0)) {
       throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin sandbox command is invalid')
     }
-    sandbox = { command: [...entry.sandbox.command] }
+    sandbox = {
+      command: [resolved, ...entry.sandbox.command.slice(1)],
+      identity: { resolved, dev: stat.dev, ino: stat.ino, size: stat.size, mode: stat.mode },
+    }
   }
   return {
     permissions,
@@ -400,13 +427,12 @@ function purgePluginEntryFromState(filePath, pluginId, limit) {
   return true
 }
 
-/** Remove one plugin's state/policy entries during uninstall without touching other plugins. */
-export function purgeNativePluginState(pluginId, { storagePath = null, policyPath = null } = {}) {
+/** Remove one plugin's runtime storage entry during uninstall. Host-owned
+ * native-plugin-policy.json is never read or modified by renderer removals. */
+export function purgeNativePluginState(pluginId, { storagePath = null } = {}) {
   if (typeof pluginId !== 'string' || !idPattern.test(pluginId)) return false
-  let changed = false
-  if (storagePath) changed = purgePluginEntryFromState(storagePath, pluginId, NATIVE_PLUGIN_STORAGE_FILE_BYTES) || changed
-  if (policyPath) changed = purgePluginEntryFromState(policyPath, pluginId, NATIVE_PLUGIN_POLICY_BYTES) || changed
-  return changed
+  if (!storagePath) return false
+  return purgePluginEntryFromState(storagePath, pluginId, NATIVE_PLUGIN_STORAGE_FILE_BYTES)
 }
 
 function storageEntryBytes(entry) {
@@ -522,6 +548,25 @@ function validateResponse(response, protocol, grant) {
   return { messages, result: response.result === undefined ? null : response.result }
 }
 
+function assertSandboxIdentity(sandbox) {
+  const identity = sandbox?.identity
+  if (!identity) return
+  let currentReal
+  let current
+  try {
+    currentReal = realpathSync(identity.resolved)
+    current = statSync(currentReal)
+  } catch {
+    throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin sandbox command is unavailable')
+  }
+  if (currentReal !== identity.resolved || !current.isFile() ||
+      current.dev !== identity.dev || current.ino !== identity.ino ||
+      current.size !== identity.size || current.mode !== identity.mode ||
+      (process.platform !== 'win32' && (current.mode & 0o111) === 0)) {
+    throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin sandbox command is invalid')
+  }
+}
+
 function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spawnImpl, sandbox = null, signal = null) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -530,11 +575,14 @@ function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spaw
     }
     let child
     try {
+      if (sandbox) assertSandboxIdentity(sandbox)
       child = spawnImpl(sandbox ? sandbox.command[0] : executable, sandbox ? [...sandbox.command.slice(1), executable] : [], {
         cwd, env, ...nativeChildSpawnOptions(),
       })
-    } catch {
-      reject(nativePluginError('NATIVE_PLUGIN_FAILED', 'Native plugin could not be started'))
+    } catch (error) {
+      reject(typeof error?.code === 'string' && error.code.startsWith('NATIVE_')
+        ? error
+        : nativePluginError('NATIVE_PLUGIN_FAILED', 'Native plugin could not be started'))
       return
     }
     let settled = false
@@ -587,11 +635,14 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
     }
     let child
     try {
+      if (sandbox) assertSandboxIdentity(sandbox)
       child = spawnImpl(sandbox ? sandbox.command[0] : executable, sandbox ? [...sandbox.command.slice(1), executable] : [], {
         cwd, env, ...nativeChildSpawnOptions(),
       })
-    } catch {
-      reject(nativePluginError('NATIVE_PLUGIN_FAILED', 'Native plugin could not be started'))
+    } catch (error) {
+      reject(typeof error?.code === 'string' && error.code.startsWith('NATIVE_')
+        ? error
+        : nativePluginError('NATIVE_PLUGIN_FAILED', 'Native plugin could not be started'))
       return
     }
     let settled = false
@@ -773,7 +824,12 @@ export async function runNativePlugin({
     const workDir = path.join(directory, 'work')
     mkdirSync(workDir, { mode: 0o700 })
     const executable = path.join(directory, executableName)
-    writeFileSync(executable, bytes, { mode: 0o700 })
+    writeFileSync(executable, bytes, { mode: 0o700, flag: 'wx' })
+    const written = lstatSync(executable)
+    if (!written.isFile() || written.isSymbolicLink() || written.size !== bytes.length ||
+        (process.platform !== 'win32' && (written.mode & 0o111) === 0)) {
+      throw nativePluginError('NATIVE_EXECUTABLE_DENIED', 'Native plugin executable is invalid')
+    }
     const environment = cleanNativeEnv(manifest, platformKey, env)
     if (protocol === NATIVE_PLUGIN_PROTOCOL_V2) {
       const result = await runChildV2(executable, workDir, environment, request, grant.timeoutMs, grant.maxOutputBytes, spawnImpl, { manifest, grant, services, sandbox: grant.sandbox, signal })
