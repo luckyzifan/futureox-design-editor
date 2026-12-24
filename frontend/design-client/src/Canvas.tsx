@@ -162,7 +162,6 @@ import { PencilInput, freehandNode, freehandToolActionLabel, isFreehandColor, ty
 import { FreehandPreview, type FreehandPreviewHandle } from './FreehandPreview'
 import { brushPreviewSettings } from './draw-brush-style'
 import { figmaDrawDocksFreehandOptions } from './app-tool-catalog'
-
 import { createShapeSeed, resolveShapeCreation, creationPointCount, creationToolStaysArmed, creationGhostNode, creationGhostWorldTransform, creationPreviewPoints, creationVisiblePaint, retainHeldCreation, translateCreationAnchor, breakOpenPageMaskChain, type ShapeCreationKind } from './shape-creation'
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { hoveredAdjacentFrame } from './figma-adjacent-frame'
@@ -182,7 +181,6 @@ import { editablePointNetwork } from './editable-network'
 import { selectAllVectorAnchors, vectorEditChrome } from './figma-vector-edit'
 import { pointNetworkPatch } from './vector-point-corners'
 import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
-
 import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedGroupHoverHit, selectedChildDragIntent, selectedOwnedDragIntent, selectedHitBehind, selectionPointerDown, frameTitleHit, frameTitleTargetId } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback } from './canvas-move-feedback'
@@ -193,13 +191,13 @@ import { retainedBoardPlan } from './retained-board-preview'
 import { interactivePath, navigateSelection, selectionFamilyIds, sketchCanvasEscapeClearsSelection } from './selection-hierarchy'
 import { canvasLayerCandidates } from './canvas-layer-candidates'
 import { presentedPenVertex, remapPointerAnchor } from './canvas-published-input'
-
 import { hitPrototypeHead, hitPrototypeLink, jumpToNode, parsePrototypeLinkId, prototypeLinks, resolveSelectedPrototypeInteraction } from './canvas-navigation'
 import { CanvasPrototypeInteractionPopover } from './CanvasPrototypeInteractionPopover'
 import { PrototypeFlowBadges } from './PrototypeWire'
 import { CanvasAdjacentFrameButtons, CanvasMaterialAndShapeHandlesSvgLive, CanvasSceneAnnotationsSvgLive, PrototypeWireLive } from './CanvasHoverLeaves'
 import { usePrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
+import { createSliceFromLayer } from './slice-from-layer'
 import { canvasLayerFeedback } from './canvas-layer-feedback'
 import { applyWholeTextStyle, inlineTextPreviewSchema } from './text'
 import { withPreviewNode } from './canvas-preview-document'
@@ -5524,11 +5522,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // A preset tool may name its layer before the drag (Triangle, Rounded
       // Rectangle); only replace the generated kind name with the locale form.
       else if (isDefaultNodeName(n.kind, n.name)) n.name = defaultNodeName(n.kind, locale)
-      if (d.creationTool === 'text') {
-        // The text tool opens an empty editing surface. A placeholder would
-        // commit as a visible ghost when Escape cancels the edit.
-        n.text = ''
-      }
+      // The text tool opens an empty editing surface. A placeholder would commit as a visible ghost when Escape cancels the edit.
+      if (d.creationTool === 'text') n.text = ''
       editor.cancel()
       if (d.session !== editor.sessionGeneration || d.page !== editor.state.page) {
         setShapePreview(null)
@@ -5538,11 +5533,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (uiMode === 'sketch' && d.creationTool === 'hotspot' && d.creationClick) {
         const hit = displayedHit(d.start, true)
         if (hit && !['section', 'slice'].includes(editor.state.doc.nodes[hit]?.kind)) {
-          setShapePreview(null)
-          setRubber(null)
-          editor.set({ tool: 'select', selection: [hit], sketchWire: true })
-          finishDragTrace(d, ActionOutcome.observed, ActionReason.none)
-          return
+          setShapePreview(null); setRubber(null); editor.set({ tool: 'select', selection: [hit], sketchWire: true })
+          finishDragTrace(d, ActionOutcome.observed, ActionReason.none); return
+        }
+      }
+      if (d.creationTool === 'slice' && d.creationClick) {
+        const hit = displayedHit(d.start, true)
+        if (hit && !['section', 'slice'].includes(editor.state.doc.nodes[hit]?.kind) && createSliceFromLayer(editor, hit)) {
+          setShapePreview(null); setRubber(null); editor.set({ tool: 'select' })
+          finishDragTrace(d, ActionOutcome.observed, ActionReason.none); return
         }
       }
       const source = editor.state.doc

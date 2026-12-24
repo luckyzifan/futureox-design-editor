@@ -195,6 +195,7 @@ export type LayerExportFormatOptions = {
   svgIncludeId: boolean
   svgOutlineText: boolean
   svgSimplifyStroke: boolean
+  svgCompression: 'none' | 'gzip'
   jpegQuality: number
   /** Sketch per-preset Save for the web (strip EXIF/ICC/metadata). Default false. */
   saveForWeb: boolean
@@ -236,6 +237,7 @@ export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, in
     svgIncludeId: fields?.svgIncludeId === true,
     svgOutlineText: fields?.svgOutlineText !== false,
     svgSimplifyStroke: fields?.svgSimplifyStroke !== false,
+    svgCompression: fields?.svgCompression === 'gzip' ? 'gzip' : 'none',
     jpegQuality,
     saveForWeb: fields?.saveForWeb === true,
     interlacePng: fields?.interlaced === true,
@@ -282,6 +284,10 @@ export function setLayerExportOptions(
   if (patch.svgSimplifyStroke !== undefined) {
     if (patch.svgSimplifyStroke) delete entry.fields.svgSimplifyStroke
     else entry.fields.svgSimplifyStroke = false
+  }
+  if (patch.svgCompression !== undefined) {
+    if (patch.svgCompression === 'gzip') entry.fields.svgCompression = 'gzip'
+    else delete entry.fields.svgCompression
   }
   if (patch.jpegQuality !== undefined && Number.isFinite(patch.jpegQuality)) {
     const clamped = Math.max(1, Math.min(100, Math.round(patch.jpegQuality)))
@@ -339,11 +345,14 @@ export function applySketchExportPreset(doc: DesignDocument, node: DesignNode, p
 
 export function isSketchFrameFillIncludedInExport(doc: DesignDocument, node: DesignNode): boolean {
   const raw = node.bindings?.sketchOmitFrameFillInExport ?? readNodeMetadataBindings(doc, node.id)?.sketchOmitFrameFillInExport
-  return raw !== 'true'
+  if (raw === 'true') return false
+  if (raw === 'false') return true
+  return !node.graphic
 }
 
 export function setSketchFrameFillIncludedInExport(doc: DesignDocument, node: DesignNode, included: boolean) {
-  writeNodeMetadataBinding(doc, node, 'sketchOmitFrameFillInExport', included ? undefined : 'true')
+  writeNodeMetadataBinding(doc, node, 'sketchOmitFrameFillInExport',
+    included ? (node.graphic ? 'false' : undefined) : 'true')
 }
 
 export function normalizePrefixSuffix(suffix: string): string {
@@ -370,9 +379,10 @@ export function formatLayerExportPath(
   nodeName: string,
   setting: Pick<ExportSetting, 'format' | 'scale' | 'suffix'>,
   mode: ExportAffixMode = 'suffix',
+  extensionOverride?: string,
 ): string {
-  const extension = setting.format === 'jpeg' || setting.format === 'jpg'
-    ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
+  const extension = extensionOverride ?? (setting.format === 'jpeg' || setting.format === 'jpg'
+    ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format)
   const segments = assetPathSegments(nodeName)
   const leaf = segments.pop() ?? 'design'
   let directories = segments

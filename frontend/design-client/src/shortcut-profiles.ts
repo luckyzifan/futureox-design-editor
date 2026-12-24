@@ -791,6 +791,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
   // Command+E is the chord menus and the shortcut panel advertise.
   // Option+Shift+F remains a Mac alias and must not outrank that label.
   if (layout.profileExplicit ? profile === 'figma-like' : uiMode !== 'sketch') bindings.push({ command: 'flatten', combo: 'Mod+E' })
+  else bindings.push({ command: 'export-selected', combo: 'Mod+E' })
   if (profile === 'figma-like' && platform === 'mac')
     bindings.push({ command: 'flatten', combo: 'Alt+Shift+F', physicalCode: 'KeyF' })
   for (const [command, combo] of tools) if (combo) bindings.push({ command: command as EditorCommand, combo })

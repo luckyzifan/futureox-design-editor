@@ -462,6 +462,38 @@ describe('#2641: Layout Grids, Sketch Grid Settings, Rotate Copies, Slice, Comma
     expect(yInput.value).toBe('-12.5')
   })
 
+  test('#6040 Slice tool click on a layer wraps that layer with a copied preset', async () => {
+    const doc = blank('Slice click wrap')
+    doc.schemaVersion = 10
+    const frame = node('frame', 100, 100, 300, 200)
+    const child = node('rectangle', 50, 40, 80, 60)
+    child.name = 'Target'
+    child.exportSettings = [{ id: 'preset', format: 'png', scale: 2, suffix: '@2x' }]
+    frame.children = [child.id]
+    doc.nodes[frame.id] = frame
+    doc.nodes[child.id] = child
+    doc.pages[0].children = [frame.id]
+    const editor = makeEditor(doc)
+    await act(async () => root.render(<Canvas editor={editor} />))
+    const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')!
+    await act(async () => editor.set({ tool: 'slice', view: { x: 0, y: 0, zoom: 1 } }))
+    await act(async () => {
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 170, clientY: 160 }))
+      canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: 170, clientY: 160 }))
+    })
+    const slice = Object.values(editor.state.doc.nodes).find(n => n.kind === 'slice')!
+    expect(slice).toBeDefined()
+    expect(slice.name).toBe('Target')
+    expect(slice.width).toBeCloseTo(80, 3)
+    expect(slice.height).toBeCloseTo(60, 3)
+    expect(slice.transform[4]).toBeCloseTo(50, 3)
+    expect(slice.transform[5]).toBeCloseTo(40, 3)
+    expect(editor.state.doc.nodes[frame.id].children).toContain(slice.id)
+    expect(slice.exportSettings?.[0]).toMatchObject({ format: 'png', scale: 2, suffix: '@2x' })
+    expect(editor.state.selection).toEqual([slice.id])
+    expect(editor.state.tool).toBe('select')
+  })
+
   test('Slice tool: newly drawn slice inside a frame is parented to that frame', async () => {
     const doc = blank('Slice 2641')
     const frame = node('frame', 100, 100, 300, 200)

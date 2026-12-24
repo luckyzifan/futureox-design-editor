@@ -835,6 +835,12 @@ html[data-reduced-motion="true"] .editor-shell[data-layout-transition] .editor-w
 .dev-inspector dl div { display: flex; gap: 12px; justify-content: space-between; padding-block: 4px; }
 .dev-inspector dt { color: var(--workspace-muted); }
 .dev-inspector dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.dev-inspector .dev-property-row { cursor: copy; border-radius: 4px; }
+.dev-inspector .dev-property-row:hover, .dev-inspector .dev-property-row:focus-visible { background: var(--workspace-hover); outline: none; }
+.dev-inspector .dev-property-group-heading { align-items: center; margin-top: 6px; font-size: 11px; font-weight: 600; color: var(--workspace-muted); }
+.dev-inspector .dev-property-group-heading button { padding: 1px 6px; font-size: 10px; border-radius: 4px; }
+.dev-inspector [data-testid="dev-shared-style"] button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: copy; text-align: inherit; }
+.dev-inspector [data-testid="dev-shared-styles"] small { display: block; font-size: 10px; color: var(--workspace-muted); }
 .dev-inspector pre {
   background: var(--inspector-field);
   white-space: pre-wrap;

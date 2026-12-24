@@ -119,7 +119,9 @@ function walkPage(doc: DesignDocument, pageId: string, pageName: string, revisio
       const pathSetting = absoluteSize
         ? { ...setting, scale: 1, suffix: figmaMode ? setting.suffix || `@${size.value}${size.unit}` : setting.suffix }
         : setting
-      const path = allAssetPath(node.name, pathSetting, readSketchExportAffixMode(doc, node, index))
+      const rowOptions = readLayerExportOptions(doc, node, index)
+      const path = formatLayerExportPath(node.name, pathSetting, readSketchExportAffixMode(doc, node, index),
+        setting.format === 'svg' && rowOptions.svgCompression === 'gzip' ? 'svgz' : undefined)
       const classified = nextHidden || safeAssetRelativePath(path)
         ? classify(doc, pageId, node, setting, index, size, nextHidden, figmaMode, sessionScenes)
         : { executable: false, blockReason: ALL_ASSETS_PATH_REASON, pixelCount: 0 }

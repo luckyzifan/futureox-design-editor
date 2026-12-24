@@ -918,3 +918,13 @@ test('#3052 FigJam context remaps S to Sticky note while Figma Design and Sketch
   await dispatchEditorShortcut(editor, key('s'), figma)
   expect(editor.state.tool).toBe('sticky')
 })
+
+test('#6040 Sketch Command+E requests quick export while Figma keeps Mod+E for flatten', () => {
+  const sketch: ShortcutContext = { profile: 'sketch-like', platform: 'mac', desktop: true, uiMode: 'sketch' }
+  const figma: ShortcutContext = { profile: 'figma-like', platform: 'mac', desktop: true, uiMode: 'figma' }
+  expect(resolveShortcut(key('e', { metaKey: true }), sketch)?.command).toBe('export-selected')
+  expect(resolveShortcut(key('e', { metaKey: true }), figma)?.command).toBe('flatten')
+  expect(shortcutLabel('export-selected', sketch)).toBe('⌘E')
+  const win: ShortcutContext = { profile: 'sketch-like', platform: 'windows', desktop: true, uiMode: 'sketch' }
+  expect(resolveShortcut(key('e', { ctrlKey: true }), win)?.command).toBe('export-selected')
+})
