@@ -515,7 +515,15 @@ pub(super) fn normalize_sketch_text_runs(
     let mut indexed: Vec<_> = pending_runs
         .into_iter()
         .enumerate()
-        .map(|(index, run)| (run, run_extras.get(index).copied().unwrap_or((None, None, false))))
+        .map(|(index, run)| {
+            (
+                run,
+                run_extras
+                    .get(index)
+                    .copied()
+                    .unwrap_or((None, None, false)),
+            )
+        })
         .collect();
     indexed.sort_by_key(|(run, _)| run.start);
     for (mut run, extra) in indexed {

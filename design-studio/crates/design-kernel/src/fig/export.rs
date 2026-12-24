@@ -2750,9 +2750,9 @@ impl<'a> FigExporter<'a> {
         let gid = self.node_guids[node_id];
         let source_transform_modifiers = fig_transform_modifiers(self.doc, n);
         let is_transform_host = source_transform_modifiers.is_some();
-        let inherits_transform_repeat = parent_node.is_some_and(|parent| {
-            is_fig_source_transform(self.doc, parent)
-        }) && has_fig_node_binding(self.doc, n, "figSourceTransformRepeat");
+        let inherits_transform_repeat = parent_node
+            .is_some_and(|parent| is_fig_source_transform(self.doc, parent))
+            && has_fig_node_binding(self.doc, n, "figSourceTransformRepeat");
         let repeat_wrapper_gid = if !is_transform_host
             && !inherits_transform_repeat
             && is_fig_source_repeat(self.doc, n)
@@ -5892,7 +5892,9 @@ impl<'a> FigExporter<'a> {
                 }
             }
             "set-variable" => {
-                let var_id = a.target_variable.as_deref()
+                let var_id = a
+                    .target_variable
+                    .as_deref()
                     .or_else(|| a.target_variable_data.as_ref()?.get("id")?.as_str())
                     .or(a.target.as_deref());
                 let mode = a
@@ -5922,7 +5924,10 @@ impl<'a> FigExporter<'a> {
                 {
                     m.insert("connectionType".into(), json!("SET_VARIABLE"));
                     m.insert("targetVariableID".into(), guid_json(vgid));
-                    m.insert("targetVariable".into(), json!({ "id": { "guid": guid_json(vgid) } }));
+                    m.insert(
+                        "targetVariable".into(),
+                        json!({ "id": { "guid": guid_json(vgid) } }),
+                    );
                     if let Some(mode) = mode {
                         let variable = self.doc.design_system.as_ref()?.variables.get(vid)?;
                         let mode_guid = self
@@ -6507,63 +6512,8 @@ fn finish_fig_owned(
 mod override_path;
 use override_path::{instance_override_swaps, resolve_override_template_cached};
 
-fn is_fig_source_doc(doc: &Document) -> bool {
-    doc.design_system
-        .as_ref()
-        .and_then(|s| s.sketch_containers.get("figDocument"))
-        .and_then(|r| r.get("source"))
-        .and_then(Value::as_str)
-        == Some("figma")
-}
-
-fn has_fig_node_binding(doc: &Document, node: &Node, key: &str) -> bool {
-    node.bindings.contains_key(key)
-        || doc
-            .design_system
-            .as_ref()
-            .and_then(|s| s.sketch_containers.get("nodeMetadata"))
-            .and_then(|m| m.get(&node.id))
-            .and_then(|entry| entry.get("bindings"))
-            .and_then(|b| b.get(key))
-            .is_some()
-}
-
-fn has_fig_node_untranslated(doc: &Document, node: &Node, needle: &str) -> bool {
-    let contains = |list: &[String]| list.iter().any(|item| item.contains(needle));
-    if node
-        .bindings
-        .get("figUntranslated")
-        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
-        .is_some_and(|list| contains(&list))
-    {
-        return true;
-    }
-    let Some(entry) = doc
-        .design_system
-        .as_ref()
-        .and_then(|s| s.sketch_containers.get("nodeMetadata"))
-        .and_then(|m| m.get(&node.id))
-    else {
-        return false;
-    };
-    if entry
-        .get("bindings")
-        .and_then(|bindings| bindings.get("figUntranslated"))
-        .and_then(Value::as_str)
-        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
-        .is_some_and(|list| contains(&list))
-    {
-        return true;
-    }
-    entry
-        .get("untranslated")
-        .and_then(Value::as_array)
-        .is_some_and(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .any(|item| item.contains(needle))
-        })
-}
+mod source_metadata;
+use source_metadata::{has_fig_node_binding, has_fig_node_untranslated, is_fig_source_doc};
 
 pub(super) fn is_fig_source_vector_brush(doc: &Document, node: &Node) -> bool {
     node.vector_brush.is_some()
@@ -6575,8 +6525,8 @@ pub(super) fn is_fig_source_vector_brush(doc: &Document, node: &Node) -> bool {
 
 mod repeat_modifier;
 mod transform_repeat;
-use transform_repeat::*;
 use repeat_modifier::encode_repeat_modifier;
+use transform_repeat::*;
 
 /// Encode an explicit compatibility `.fig` copy. Returns the archive, preset
 /// formats, fidelity notes and discarded-feature notes, in that order.

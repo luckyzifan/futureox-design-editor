@@ -2418,7 +2418,8 @@ impl<'a> Importer<'a> {
                     }
                     if self.ghent_symbols
                         && legacy.is_none()
-                        && (sketch_layout_value(layer, "horizontalSizing").is_none() || sketch_layout_value(layer, "verticalSizing").is_none())
+                        && (sketch_layout_value(layer, "horizontalSizing").is_none()
+                            || sketch_layout_value(layer, "verticalSizing").is_none())
                     {
                         node.bindings.insert(
                             "sketchSourceTextSizingRaw".into(),
@@ -2624,7 +2625,11 @@ impl<'a> Importer<'a> {
                             line_height: None,
                             baseline_offset: None,
                         });
-                        run_extras.push((underline_extra, run_line_spacing, raw_kerning.is_some_and(f64::is_finite)));
+                        run_extras.push((
+                            underline_extra,
+                            run_line_spacing,
+                            raw_kerning.is_some_and(f64::is_finite),
+                        ));
                         // first run fills the defaults
                         if node.text_runs.len() == 1 {
                             if let Some(font) = node.text_runs[0].font_id.as_ref() {
@@ -2774,9 +2779,16 @@ impl<'a> Importer<'a> {
                             }
                         }
                     }
-                    let kerning_default = layer.pointer("/style/textStyle/encodedAttributes/kerning").and_then(Value::as_f64).is_some_and(f64::is_finite)
+                    let kerning_default = layer
+                        .pointer("/style/textStyle/encodedAttributes/kerning")
+                        .and_then(Value::as_f64)
+                        .is_some_and(f64::is_finite)
                         || run_extras.first().is_some_and(|extra| extra.2);
-                    text_features::normalize_sketch_text_runs(&mut node, run_extras, kerning_default);
+                    text_features::normalize_sketch_text_runs(
+                        &mut node,
+                        run_extras,
+                        kerning_default,
+                    );
                 }
                 // Equivalent unconstrained paragraphs need no new schema facet.
                 if node.text_runs.iter().all(|r| {
@@ -2896,9 +2908,16 @@ impl<'a> Importer<'a> {
                             style.list_level = level;
                         }
                     }
-                    if let Some(kerning) = encoded.get("kerning").and_then(Value::as_f64).filter(|v| v.is_finite()) {
+                    if let Some(kerning) = encoded
+                        .get("kerning")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                    {
                         style.letter_spacing = kerning.clamp(-1000., 1000.);
-                        node.bindings.insert(crate::sketch_keys::TEXT_KERNING.into(), json!({"default": true}).to_string());
+                        node.bindings.insert(
+                            crate::sketch_keys::TEXT_KERNING.into(),
+                            json!({"default": true}).to_string(),
+                        );
                     }
                     if let Some(vertical) = sketch_vertical_alignment(layer, encoded) {
                         match vertical {
@@ -3596,7 +3615,9 @@ impl<'a> Importer<'a> {
         // hotspots keep their raw-layer limited mapping).
         if let Some(flow) = layer.get("flow").filter(|f| !f.is_null()) {
             self.native_flows.push((id.clone(), flow.clone()));
-            if !self.has_user_prototype.contains(&id) { self.flows.push((id.clone(), flow.clone())); }
+            if !self.has_user_prototype.contains(&id) {
+                self.flows.push((id.clone(), flow.clone()));
+            }
         }
         if !self.has_user_prototype.contains(&id) && bool_at(layer, "hasCustomPrototypeVisibility")
         {
@@ -4391,35 +4412,17 @@ pub fn import_fig(bytes: &[u8]) -> Result<Document> {
     Ok(import_fig_report(bytes)?.document)
 }
 
-pub fn import_fig_report(bytes: &[u8]) -> Result<FigImportReport> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = bytes;
-        Err(Error::UnsupportedFigPlatform)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let native = if bytes.starts_with(b"fig-kiwi") {
-            crate::fig::import_fig_native(bytes)
-        } else {
-            match read_fig_zip(bytes) {
-                Ok(files) if fig_archive_markers(&files) => {
-                    crate::fig::import_fig_native_files(files)
-                }
-                _ => return Err(Error::NotAZip("canvas.fig marker missing".into())),
-            }
-        };
-        finish_fig_report(bytes, native)
-    }
+#[cfg(target_arch = "wasm32")]
+pub fn import_fig_report(_bytes: &[u8]) -> Result<FigImportReport> {
+    Err(Error::UnsupportedFigPlatform)
 }
-
+#[cfg(not(target_arch = "wasm32"))]
+pub use fig_import_report::import_fig_report;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use fig_import_report::import_fig_report_files;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "fig_import_report.rs"]
 mod fig_import_report;
-#[cfg(not(target_arch = "wasm32"))]
-use fig_import_report::finish_fig_report;
 
 #[cfg(test)]
 #[path = "../../tests/unit/convert.rs"]

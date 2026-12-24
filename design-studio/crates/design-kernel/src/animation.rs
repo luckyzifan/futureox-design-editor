@@ -1072,7 +1072,12 @@ fn clamp_finite(value: f64, lo: f64, hi: f64) -> f64 {
         hi
     }
 }
-pub(crate) fn color(a: &str, b: &str, t: f64, settings: Option<crate::color::ColorSettings>) -> String {
+pub(crate) fn color(
+    a: &str,
+    b: &str,
+    t: f64,
+    settings: Option<crate::color::ColorSettings>,
+) -> String {
     if let Some(settings) = settings {
         let a = settings.parse(a, 1.).expect("validated animated color");
         let b = settings.parse(b, 1.).expect("validated animated color");

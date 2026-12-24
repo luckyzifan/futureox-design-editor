@@ -62,9 +62,8 @@ pub(super) fn archive_fig(
     thumbnail: Option<&PageThumbnail>,
 ) -> Result<Vec<u8>, Error> {
     let thumbnail_bytes = thumbnail.map_or(APP_ICON, |preview| preview.png.as_slice());
-    let (thumbnail_width, thumbnail_height) = thumbnail.map_or((32, 32), |preview| {
-        (preview.width, preview.height)
-    });
+    let (thumbnail_width, thumbnail_height) =
+        thumbnail.map_or((32, 32), |preview| (preview.width, preview.height));
     let render_coordinates = thumbnail.map_or(
         json!({ "x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0 }),
         |preview| {
@@ -160,8 +159,7 @@ pub(super) fn archive_fig(
     std::io::Write::write_all(&mut zip, &files.canvas).map_err(|e| Error::Io(e.to_string()))?;
     zip.start_file("thumbnail.png", stored)
         .map_err(|e| Error::Io(e.to_string()))?;
-    std::io::Write::write_all(&mut zip, thumbnail_bytes)
-        .map_err(|e| Error::Io(e.to_string()))?;
+    std::io::Write::write_all(&mut zip, thumbnail_bytes).map_err(|e| Error::Io(e.to_string()))?;
     for (hash, img_bytes) in &files.images {
         // Embedded raster images (PNG/JPEG/WebP/GIF) are already compressed; storing
         // them avoids spending tens of seconds re-deflating 50+ MiB in WASM.

@@ -1,7 +1,7 @@
 //! Variant-axis variable binding validation, selection and override remapping.
 use super::{
-    ComponentSets, Instance, Overrides, PropertyKind, Templates,
-    effective_properties_indexed, effective_properties_with_template, variant_members,
+    ComponentSets, Instance, Overrides, PropertyKind, Templates, effective_properties_indexed,
+    effective_properties_with_template, variant_members,
 };
 use crate::design_system::Modes;
 use crate::scene::{Document, Node};
@@ -107,9 +107,9 @@ pub(super) fn validate_component_cycles<'d>(
                     if props
                         .get(property)
                         .is_some_and(|p| p.kind == PropertyKind::InstanceSwap)
-                        && let Some(target) = value.as_str().filter(|id| {
-                            d.nodes.get(*id).is_some_and(|n| n.component.is_some())
-                        })
+                        && let Some(target) = value
+                            .as_str()
+                            .filter(|id| d.nodes.get(*id).is_some_and(|n| n.component.is_some()))
                     {
                         visit(d, sets, templates, target, visiting, done)?;
                     }
@@ -228,8 +228,7 @@ pub(super) fn resolve_variant_target_component(
         if !crate::design_system::binding_accepts(path, &variable.kind) {
             return Err("Variable/property type mismatch".into());
         }
-        let value =
-            crate::design_system::resolved_value_in_modes(system, variable_id, modes)?;
+        let value = crate::design_system::resolved_value_in_modes(system, variable_id, modes)?;
         let Some(set) = sets.get(current.as_str()) else {
             continue;
         };
@@ -295,10 +294,7 @@ fn collect_template_paths<'a>(
         }
         let mut occurrences: BTreeMap<String, usize> = BTreeMap::new();
         for child_id in &node.children {
-            let child = doc
-                .nodes
-                .get(child_id)
-                .ok_or("Missing component node")?;
+            let child = doc.nodes.get(child_id).ok_or("Missing component node")?;
             let label = format!("{}:{}", child.kind, child.name);
             let index = *occurrences.get(&label).unwrap_or(&0);
             occurrences.insert(label.clone(), index + 1);
@@ -354,14 +350,13 @@ pub(super) fn build_variant_key_map(
         };
         let old_full = format!("{old_prefix}{old_key}");
         let new_full = format!("{new_prefix}{new_key}");
-        out.entry(old_full.clone()).or_insert_with(|| new_full.clone());
+        out.entry(old_full.clone())
+            .or_insert_with(|| new_full.clone());
         if old_node.id != old_key {
             out.entry(format!("{old_prefix}{}", old_node.id))
                 .or_insert_with(|| new_full.clone());
         }
-        if let (Some(old_instance), Some(new_instance)) =
-            (&old_node.instance, &new_node.instance)
-        {
+        if let (Some(old_instance), Some(new_instance)) = (&old_node.instance, &new_node.instance) {
             let old_inner = old_instance.component_id.as_str();
             let new_inner = new_instance.component_id.as_str();
             if doc.nodes.contains_key(old_inner) && doc.nodes.contains_key(new_inner) {

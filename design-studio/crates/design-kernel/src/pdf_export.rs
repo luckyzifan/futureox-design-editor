@@ -48,12 +48,12 @@ mod fade;
 #[path = "pdf_export/omit_fills.rs"]
 mod omit_fills;
 use omit_fills::strip_omitted_frame_fills;
+#[path = "pdf_export/color_output.rs"]
+mod color_output;
 #[path = "pdf_links.rs"]
 mod links;
 mod num;
 mod text_source;
-#[path = "pdf_export/color_output.rs"]
-mod color_output;
 use color_output::color;
 use fade::coverage_alpha;
 use num::{join_nums, num};

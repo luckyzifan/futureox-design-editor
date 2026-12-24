@@ -1,11 +1,10 @@
 use super::sketch_canvas_grids;
+#[path = "sketch_export/prototype.rs"]
+mod prototype;
 #[path = "sketch_export/stack_behavior.rs"]
 mod stack_behavior;
 #[path = "sketch_export/thumbnail.rs"]
 mod thumbnail;
-#[path = "sketch_export/prototype.rs"]
-mod prototype;
-use prototype::normalize_export_action_duration;
 use super::sketch_export_bake::baked_subtree;
 use super::sketch_export_compat::{
     MESH_RASTER_NOTE_PREFIX, NOISE_NOTE, SketchExportOptions, SketchExportRefusal, TEXTURE_NOTE,
@@ -13,6 +12,7 @@ use super::sketch_export_compat::{
     note_document_lossy,
 };
 use super::*;
+use prototype::normalize_export_action_duration;
 use std::collections::HashMap;
 /// Handles bound by the native source session to existing archive members.
 /// The source layer codec can preserve a link without opening its pixels.
@@ -46,99 +46,10 @@ fn pattern_scale_splice(
     }
     (tile.size == cell).then(|| scale.clone())
 }
-pub(super) fn export_sketch_layout_grids(
-    doc: &Document,
-    id: &str,
-    n: &Node,
-    layer: &mut Map<String, Value>,
-    lossy: &mut Vec<String>,
-) {
-    if let Some(entry) = sketch_canvas_grids::entry(doc, id) {
-        sketch_canvas_grids::write_native(entry, layer);
-    }
-    let mut all_grids: Vec<&crate::scene::LayoutGrid> = Vec::new();
-    if let Some(grid) = &n.layout_grid {
-        all_grids.push(grid);
-    }
-    all_grids.extend(n.layout_grids.iter());
-    if all_grids.is_empty() {
-        return;
-    }
-    if !layer.contains_key("grid")
-        && let Some(uniform) = all_grids
-            .iter()
-            .copied()
-            .find(|g| g.axis == "uniform" && g.visible)
-            .or_else(|| all_grids.iter().copied().find(|g| g.axis == "uniform"))
-    {
-        let cell = if uniform.count == 0 {
-            uniform.section_size.unwrap_or(8.)
-        } else {
-            uniform
-                .section_size
-                .unwrap_or_else(|| uniform.tracks(n.width).first().copied().unwrap_or(8.))
-        };
-        layer.insert(
-            "grid".into(),
-            json!({"_class": "simpleGrid", "isEnabled": uniform.visible,
-                   "gridSize": cell, "thickGridTimes": 1}),
-        );
-    }
-    let col_grid = all_grids
-        .iter()
-        .copied()
-        .find(|g| g.axis == "column" && g.visible)
-        .or_else(|| all_grids.iter().copied().find(|g| g.axis == "column"));
-    let row_grid = all_grids
-        .iter()
-        .copied()
-        .find(|g| g.axis == "row" && g.visible)
-        .or_else(|| all_grids.iter().copied().find(|g| g.axis == "row"));
-    if !layer.contains_key("layout") && (col_grid.is_some() || row_grid.is_some()) {
-        let primary = col_grid.or(row_grid).unwrap();
-        let extent = if col_grid.is_some() {
-            n.width
-        } else {
-            n.height
-        };
-        let count = if primary.count == 0 {
-            primary.spans(extent).len().clamp(1, 64) as u32
-        } else {
-            primary.count
-        };
-        let track = primary
-            .section_size
-            .filter(|_| primary.alignment.as_deref() != Some("stretch"))
-            .unwrap_or_else(|| primary.tracks(extent).first().copied().unwrap_or(1.));
-        let (draw_vertical, draw_horizontal, is_enabled, gutter_width, gutter_height) =
-            match (col_grid, row_grid) {
-                (Some(col), Some(row)) => (
-                    col.visible,
-                    row.visible,
-                    col.visible || row.visible,
-                    col.gutter,
-                    row.gutter,
-                ),
-                (Some(col), None) => (true, false, col.visible, col.gutter, 20.),
-                (None, Some(row)) => (false, true, row.visible, 0., row.gutter),
-                (None, None) => unreachable!(),
-            };
-        layer.insert(
-            "layout".into(),
-            json!({"_class": "layoutGrid", "isEnabled": is_enabled,
-                   "drawVertical": draw_vertical,
-                   "drawHorizontal": draw_horizontal,
-                   "drawHorizontalLines": false,
-                   "numberOfColumns": count,
-                   "columnWidth": track,
-                   "gutterWidth": gutter_width,
-                   "gutterHeight": gutter_height,
-                   "guttersOutside": false,
-                   "horizontalOffset": primary.margin}),
-        );
-    }
-    note_lossy(lossy, "layout-grid-color-not-in-sketch-document");
-}
+#[path = "sketch_export/layout_grids.rs"]
+mod layout_grids;
+pub(super) use layout_grids::export_sketch_layout_grids;
+
 pub(super) struct ExportedImages {
     source_links: Option<SketchImageLinks>,
     pub(super) archive_version: u32,
@@ -4428,8 +4339,12 @@ pub(super) fn export_prepared_layer(
                             hex_to_rgba(c, alpha, images.color_settings.unwrap_or_default())?,
                         );
                     }
-                    let kerning_key = run_index.map_or_else(|| "default".into(), |index| index.to_string());
-                    if letter_spacing != 0. || kerning != 0. || explicit_kerning.contains_key(&kerning_key) {
+                    let kerning_key =
+                        run_index.map_or_else(|| "default".into(), |index| index.to_string());
+                    if letter_spacing != 0.
+                        || kerning != 0.
+                        || explicit_kerning.contains_key(&kerning_key)
+                    {
                         attrs.insert("kerning".into(), json!(letter_spacing));
                     }
                     if underline {
@@ -4701,8 +4616,14 @@ pub(super) fn export_prepared_layer(
                 // node without Sizing has fixed authored extents in the kernel.
                 let behaviour = sketch_text_behaviour(n);
                 if n.sizing.is_none() && matches!(behaviour, 0..=2) {
-                    layer.insert("horizontalSizing".into(), json!(if behaviour == 0 { 1 } else { 0 }));
-                    layer.insert("verticalSizing".into(), json!(if behaviour == 2 { 0 } else { 1 }));
+                    layer.insert(
+                        "horizontalSizing".into(),
+                        json!(if behaviour == 0 { 1 } else { 0 }),
+                    );
+                    layer.insert(
+                        "verticalSizing".into(),
+                        json!(if behaviour == 2 { 0 } else { 1 }),
+                    );
                 }
                 if n.sizing.as_ref().is_some_and(|s| {
                     use crate::layout::SizeMode;
@@ -4980,7 +4901,9 @@ pub(super) fn export_prepared_layer(
                                 || (action.transition_should_smart_animate != Some(false)
                                     && (action.duration_ms > 0
                                         || action.easing_curve.is_some())))) =>
-                        5,
+                    {
+                        5
+                    }
                     _ => -1,
                 };
                 // Animated transitions omitted by the kernel use Sketch's
@@ -5127,7 +5050,8 @@ pub(super) fn export_prepared_layer(
                         }
                     }
                 }
-                pending_user_prototype = Some(serde_json::to_value(&stored_events).unwrap_or(Value::Null));
+                pending_user_prototype =
+                    Some(serde_json::to_value(&stored_events).unwrap_or(Value::Null));
             }
         }
         // A native symbol record cannot recreate separately authored slot

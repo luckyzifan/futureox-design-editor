@@ -93,8 +93,14 @@ fn native_archive(page: Value) -> Vec<u8> {
         "colorSpace": 1
     });
     write_zip(BTreeMap::from([
-        ("meta.json".into(), br#"{"appVersion":"2026.4.2","version":197}"#.to_vec()),
-        ("document.json".into(), serde_json::to_vec(&document).unwrap()),
+        (
+            "meta.json".into(),
+            br#"{"appVersion":"2026.4.2","version":197}"#.to_vec(),
+        ),
+        (
+            "document.json".into(),
+            serde_json::to_vec(&document).unwrap(),
+        ),
         ("pages/p.json".into(), serde_json::to_vec(&page).unwrap()),
     ]))
 }
@@ -150,12 +156,23 @@ fn hold_triggers_keep_semantics_and_report_lossy_native_flow() {
         let archive = export_sketch(&doc).unwrap();
         let page = page_of(&archive);
         let hot = layer_named(&page, "Hotspot");
-        assert_eq!(hot["flow"]["destinationArtboardID"], layer_named(&page, "Frame B")["do_objectID"]);
+        assert_eq!(
+            hot["flow"]["destinationArtboardID"],
+            layer_named(&page, "Frame B")["do_objectID"]
+        );
         let info = &hot["userInfo"]["com.futureox.design-kernel"];
         assert_eq!(info["prototypeInteractions"][0]["trigger"], trigger);
         let lossy = info["lossy"].as_array().unwrap();
-        assert!(lossy.iter().any(|note| note == "flow-hold-trigger-approximated"));
-        assert!(lossy.iter().any(|note| note == "prototype-interactions-in-userInfo"));
+        assert!(
+            lossy
+                .iter()
+                .any(|note| note == "flow-hold-trigger-approximated")
+        );
+        assert!(
+            lossy
+                .iter()
+                .any(|note| note == "prototype-interactions-in-userInfo")
+        );
         let reimported = import_sketch(&archive).unwrap();
         let hot_id = node_by_name(&reimported, "Hotspot").id.clone();
         let events = &reimported.prototype.as_ref().unwrap().interactions[&hot_id];
@@ -222,12 +239,16 @@ fn dangling_userinfo_targets_are_sanitized_and_fall_back_to_native_flow() {
         }]
     })));
     let mut files = read_zip_public(&export_sketch(&doc).unwrap()).unwrap();
-    let page_name = files.keys().find(|name| name.starts_with("pages/")).unwrap().clone();
+    let page_name = files
+        .keys()
+        .find(|name| name.starts_with("pages/"))
+        .unwrap()
+        .clone();
     let mut page: Value = serde_json::from_slice(&files[&page_name]).unwrap();
     fn corrupt_page(layer: &mut Value) {
         if layer["name"] == "Hotspot" {
-            layer["userInfo"]["com.futureox.design-kernel"]["prototypeInteractions"][0]["actions"][0]["target"] =
-                json!("deleted-frame");
+            layer["userInfo"]["com.futureox.design-kernel"]["prototypeInteractions"][0]["actions"]
+                [0]["target"] = json!("deleted-frame");
         }
         if let Some(children) = layer["layers"].as_array_mut() {
             for child in children {
@@ -267,7 +288,10 @@ fn flow_destination_uses_installed_wire_id_and_graphic_start_keeps_flow_home() {
     let page = page_of(&archive);
     let target_id = layer_named(&page, "Frame B")["do_objectID"].clone();
     assert_eq!(target_id, "11111111-2222-3333-4444-555555555555");
-    assert_eq!(layer_named(&page, "Hotspot")["flow"]["destinationArtboardID"], target_id);
+    assert_eq!(
+        layer_named(&page, "Hotspot")["flow"]["destinationArtboardID"],
+        target_id
+    );
     let graphic = layer_named(&page, "Frame A");
     assert_eq!(graphic["_class"], "group");
     assert_eq!(graphic["isFlowHome"], true);

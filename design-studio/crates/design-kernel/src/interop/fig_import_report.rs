@@ -74,3 +74,17 @@ pub(crate) fn import_fig_report_files(
 ) -> Result<FigImportReport> {
     finish_fig_report(bytes, crate::fig::import_fig_native_files(files))
 }
+
+use super::{fig_archive_markers, read_fig_zip};
+
+pub fn import_fig_report(bytes: &[u8]) -> Result<FigImportReport> {
+    let native = if bytes.starts_with(b"fig-kiwi") {
+        crate::fig::import_fig_native(bytes)
+    } else {
+        match read_fig_zip(bytes) {
+            Ok(files) if fig_archive_markers(&files) => crate::fig::import_fig_native_files(files),
+            _ => return Err(Error::NotAZip("canvas.fig marker missing".into())),
+        }
+    };
+    finish_fig_report(bytes, native)
+}

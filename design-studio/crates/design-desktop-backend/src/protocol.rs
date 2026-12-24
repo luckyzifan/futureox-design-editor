@@ -693,7 +693,10 @@ async fn dispatch_sqlite(
                 name: Option<String>,
             }
             let r = parse_params::<Register>(params)?;
-            backend.catalog()?.register(&r.path, r.name.as_deref()).await
+            backend
+                .catalog()?
+                .register(&r.path, r.name.as_deref())
+                .await
         }
         "catalog.scan" => {
             #[derive(Deserialize)]
@@ -703,7 +706,10 @@ async fn dispatch_sqlite(
                 path: PathBuf,
             }
             let r = parse_params::<Scan>(params)?;
-            backend.catalog()?.scan(&r.directory_id, &r.path, cancel).await
+            backend
+                .catalog()?
+                .scan(&r.directory_id, &r.path, cancel)
+                .await
         }
         _ => Err(BackendError::new(
             "UNKNOWN_METHOD",
@@ -961,7 +967,9 @@ fn dispatch(
                     None => warning,
                 });
             }
-            if let Err(error) = backend.note_file_saved_with_lock(&saved.path, &saved.hash, held_lock) {
+            if let Err(error) =
+                backend.note_file_saved_with_lock(&saved.path, &saved.hash, held_lock)
+            {
                 let warning = format!("File saved; the edit lock could not be refreshed: {error}");
                 saved.warning = Some(match saved.warning {
                     Some(old) => format!("{old}; {warning}"),

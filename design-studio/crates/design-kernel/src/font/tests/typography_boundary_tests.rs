@@ -172,6 +172,9 @@ fn issue_6155_case_expansion_wrap_keeps_disjoint_line_ranges() {
                 assert!(display_len > utf16_len);
             }
         }
-        assert!(saw_wrap, "{text}: fixture should force a wrap in a narrow box");
+        assert!(
+            saw_wrap,
+            "{text}: fixture should force a wrap in a narrow box"
+        );
     }
 }

@@ -1,5 +1,6 @@
 use super::{
-    Result, Value, WorkspaceStore, db, entry, fs, json, now, validate_id, write_lock::authorize_trash_write,
+    Result, Value, WorkspaceStore, db, entry, fs, json, now, validate_id,
+    write_lock::authorize_trash_write,
 };
 
 const EMPTY_TRASH_BATCH: i64 = 128;
@@ -64,14 +65,10 @@ impl WorkspaceStore {
         let vacuum_result = if FORCE_VACUUM_FAILURE.with(|value| value.get()) {
             Err(sqlx::Error::Protocol("forced VACUUM failure".into()))
         } else {
-            sqlx::query("VACUUM")
-                .execute(&self.sqlite().await)
-                .await
+            sqlx::query("VACUUM").execute(&self.sqlite().await).await
         };
         #[cfg(not(test))]
-        let vacuum_result = sqlx::query("VACUUM")
-            .execute(&self.sqlite().await)
-            .await;
+        let vacuum_result = sqlx::query("VACUUM").execute(&self.sqlite().await).await;
         let warning = vacuum_result.err().map(|error| {
             let error = db(error);
             format!(
@@ -130,10 +127,8 @@ mod tests {
 
     #[tokio::test]
     async fn vacuum_failure_after_commit_returns_warning_and_keeps_deletions() {
-        let directory = std::env::temp_dir().join(format!(
-            "futureox-empty-trash-{}",
-            crate::unique_id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("futureox-empty-trash-{}", crate::unique_id()));
         fs::create_dir(&directory).unwrap();
         let database = directory.join("workspace.sqlite3");
         let store = WorkspaceStore::open(&database).await.unwrap();

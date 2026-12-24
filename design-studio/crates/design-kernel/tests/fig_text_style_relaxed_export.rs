@@ -74,15 +74,27 @@ fn relaxed_fig_export_discards_unrepresentable_shared_text_style_properties() {
         .values()
         .find(|style| style.name == "IBM Type scale/16 px | 1 rem")
         .expect("list style survives");
-    assert!(list_style.value.get("list").is_none(), "{:?}", list_style.value);
-    assert!(list_style.value.get("listLevel").is_none(), "{:?}", list_style.value);
+    assert!(
+        list_style.value.get("list").is_none(),
+        "{:?}",
+        list_style.value
+    );
+    assert!(
+        list_style.value.get("listLevel").is_none(),
+        "{:?}",
+        list_style.value
+    );
     let other = styles
         .values()
         .find(|style| style.name == "Sketch leading with fallback")
         .expect("other style survives");
     assert!(
         matches!(
-            other.value.get("fallbacks").and_then(Value::as_array).map(Vec::len),
+            other
+                .value
+                .get("fallbacks")
+                .and_then(Value::as_array)
+                .map(Vec::len),
             None | Some(0)
         ),
         "{:?}",
@@ -123,10 +135,7 @@ fn fixture(name: &str) -> Vec<u8> {
 
 #[test]
 fn wfp_shared_text_styles_no_longer_fail_on_text_lists_in_relaxed_export() {
-    for name in [
-        "[Legacy] WFP UI Kit.sketch",
-        "[Legacy] WFP Template.sketch",
-    ] {
+    for name in ["[Legacy] WFP UI Kit.sketch", "[Legacy] WFP Template.sketch"] {
         let bytes = fixture(name);
         let doc = interop::import_sketch_report(&bytes)
             .unwrap_or_else(|error| panic!("{name}: {error}"))
@@ -135,13 +144,14 @@ fn wfp_shared_text_styles_no_longer_fail_on_text_lists_in_relaxed_export() {
         assert!(
             doc.design_system
                 .as_ref()
-                .is_some_and(|system| system
-                    .styles
-                    .values()
-                    .any(|style| style.kind == "text"
-                        && style.value.get("list")
+                .is_some_and(
+                    |system| system.styles.values().any(|style| style.kind == "text"
+                        && style
+                            .value
+                            .get("list")
                             .and_then(Value::as_str)
-                            .is_some_and(|list| !list.is_empty() && list != "none"))),
+                            .is_some_and(|list| !list.is_empty() && list != "none"))
+                ),
             "{name}: fixture must contain shared text style lists"
         );
         assert!(
@@ -163,9 +173,7 @@ fn wfp_shared_text_styles_no_longer_fail_on_text_lists_in_relaxed_export() {
                 let styles: &Value = &reopened
                     .design_system
                     .as_ref()
-                    .map(|system| {
-                        serde_json::to_value(&system.styles).expect("styles serialize")
-                    })
+                    .map(|system| serde_json::to_value(&system.styles).expect("styles serialize"))
                     .unwrap_or(Value::Null);
                 if let Some(styles) = styles.as_object() {
                     for style in styles.values().filter(|style| style["kind"] == "text") {

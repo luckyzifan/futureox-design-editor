@@ -1,10 +1,10 @@
+#[cfg(test)]
+use std::sync::Mutex;
 use std::{
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
-#[cfg(test)]
-use std::sync::Mutex;
 
 const RESERVE_BYTES: usize = 256 * 1024;
 const WAL_HEADER_BYTES: u64 = 32;
@@ -35,7 +35,8 @@ pub(super) fn clean_staging(database: &Path) {
 }
 
 fn sibling(database: &Path, suffix: &str) -> PathBuf {
-    let mut name = std::ffi::OsString::from(database.file_name().expect("validated workspace filename"));
+    let mut name =
+        std::ffi::OsString::from(database.file_name().expect("validated workspace filename"));
     name.push(suffix);
     database.with_file_name(name)
 }
@@ -171,7 +172,9 @@ pub(super) fn replenish(database: &Path) -> bool {
 }
 
 fn regular_reserve(metadata: &fs::Metadata) -> bool {
-    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() != RESERVE_BYTES as u64
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() != RESERVE_BYTES as u64
     {
         return false;
     }
@@ -226,14 +229,16 @@ fn verified_reserve_handle(database: &Path, path: &Path, reuse: Option<&mut fs::
     }
     let marker = marker(database);
     let mut footer = vec![0; marker.len()];
-    if file.seek(SeekFrom::End(-(footer.len() as i64))).is_err() || file.read_exact(&mut footer).is_err() {
+    if file.seek(SeekFrom::End(-(footer.len() as i64))).is_err()
+        || file.read_exact(&mut footer).is_err()
+    {
         return false;
     }
     let Ok(current) = fs::symlink_metadata(path) else {
         return false;
     };
-    let marker_matches = footer == marker.as_bytes()
-        || footer == legacy_marker(database).as_bytes();
+    let marker_matches =
+        footer == marker.as_bytes() || footer == legacy_marker(database).as_bytes();
     if !marker_matches || !regular_reserve(&current) {
         return false;
     }
@@ -432,7 +437,10 @@ fn parse_wal_header(header: &[u8; WAL_HEADER_LEN]) -> Option<WalHeader> {
 
 fn read_shm_header(path: &Path) -> Option<ShmHeader> {
     let metadata = fs::symlink_metadata(path).ok()?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() < SHM_PAGE_BYTES as u64 {
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() < SHM_PAGE_BYTES as u64
+    {
         return None;
     }
     let mut file = crate::storage::open_read_no_follow(path).ok()?;
@@ -509,7 +517,10 @@ pub(super) fn wal_index_usable(database: &Path) -> bool {
     let Ok(metadata) = fs::symlink_metadata(&wal) else {
         return false;
     };
-    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() < WAL_HEADER_LEN as u64 {
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() < WAL_HEADER_LEN as u64
+    {
         return false;
     }
     let Ok(mut file) = crate::storage::open_read_no_follow(&wal) else {
@@ -542,10 +553,7 @@ fn wal_tail_matches_shm(wal: &Path, shm: &ShmHeader) -> bool {
     {
         return false;
     }
-    let Some(frame_size) = shm
-        .page_size
-        .checked_add(WAL_FRAME_HEADER_BYTES as u32)
-    else {
+    let Some(frame_size) = shm.page_size.checked_add(WAL_FRAME_HEADER_BYTES as u32) else {
         return false;
     };
     let Some(expected_len) = u64::from(shm.mx_frame)
@@ -575,20 +583,16 @@ fn wal_tail_matches_shm(wal: &Path, shm: &ShmHeader) -> bool {
             u32::from_be_bytes(frame[16..20].try_into().ok().unwrap()),
             u32::from_be_bytes(frame[20..24].try_into().ok().unwrap()),
         );
-        let Some(next) = wal_checksum(
-            &frame[..8],
-            header.big_end_cksum,
-            checksum.0,
-            checksum.1,
-        )
-        .and_then(|next| {
-            wal_checksum(
-                &frame[WAL_FRAME_HEADER_BYTES..],
-                header.big_end_cksum,
-                next.0,
-                next.1,
-            )
-        }) else {
+        let Some(next) = wal_checksum(&frame[..8], header.big_end_cksum, checksum.0, checksum.1)
+            .and_then(|next| {
+                wal_checksum(
+                    &frame[WAL_FRAME_HEADER_BYTES..],
+                    header.big_end_cksum,
+                    next.0,
+                    next.1,
+                )
+            })
+        else {
             return false;
         };
         if next != stored {
@@ -646,7 +650,8 @@ mod tests {
 
     #[test]
     fn a_workspace_reopen_releases_only_its_own_complete_reserve() {
-        let directory = std::env::temp_dir().join(format!("futureox-reserve-{}", crate::unique_id()));
+        let directory =
+            std::env::temp_dir().join(format!("futureox-reserve-{}", crate::unique_id()));
         fs::create_dir(&directory).unwrap();
         let database = directory.join("workspace.sqlite3");
         let reserve = reserve_path(&database);
@@ -666,7 +671,12 @@ mod tests {
             replenish(&database);
             assert_eq!(try_release(&database), ReserveRelease::Absent);
             assert_eq!(fs::read(&original).unwrap(), vec![8; RESERVE_BYTES]);
-            assert!(fs::symlink_metadata(&reserve).unwrap().file_type().is_symlink());
+            assert!(
+                fs::symlink_metadata(&reserve)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
             fs::remove_file(&reserve).unwrap();
         }
 
@@ -714,7 +724,8 @@ mod tests {
 
     #[test]
     fn reserve_publishes_without_hard_links_and_never_replaces_a_target() {
-        let directory = std::env::temp_dir().join(format!("futureox-reserve-link-{}", crate::unique_id()));
+        let directory =
+            std::env::temp_dir().join(format!("futureox-reserve-link-{}", crate::unique_id()));
         fs::create_dir(&directory).unwrap();
         let database = directory.join("workspace.sqlite3");
         let reserve = reserve_path(&database);
@@ -772,8 +783,7 @@ mod tests {
             for (offset, byte) in frame[WAL_FRAME_HEADER_BYTES..].iter_mut().enumerate() {
                 *byte = ((offset + index * 31) % 251) as u8;
             }
-            checksum =
-                wal_checksum(&frame[..8], false, checksum.0, checksum.1).unwrap();
+            checksum = wal_checksum(&frame[..8], false, checksum.0, checksum.1).unwrap();
             checksum = wal_checksum(
                 &frame[WAL_FRAME_HEADER_BYTES..],
                 false,
@@ -816,7 +826,8 @@ mod tests {
 
     #[test]
     fn wal_frames_are_checkpointed_only_when_the_index_matches_wal_tail() {
-        let directory = std::env::temp_dir().join(format!("futureox-wal-index-{}", crate::unique_id()));
+        let directory =
+            std::env::temp_dir().join(format!("futureox-wal-index-{}", crate::unique_id()));
         fs::create_dir(&directory).unwrap();
         let database = directory.join("workspace.sqlite3");
         fs::write(&database, b"sqlite").unwrap();
@@ -828,20 +839,15 @@ mod tests {
         let frames = [(1, 0), (2, 2), (2, 2)];
         let (wal_bytes, frame_cksum) = synthetic_wal(page_size, salt, &frames);
         fs::write(&wal, &wal_bytes).unwrap();
-        assert!(!wal_checkpointed(&database), "missing -shm must fail closed");
-        fs::write(
-            &shm,
-            index_header(page_size, salt, 3, 2, frame_cksum, 3),
-        )
-        .unwrap();
+        assert!(
+            !wal_checkpointed(&database),
+            "missing -shm must fail closed"
+        );
+        fs::write(&shm, index_header(page_size, salt, 3, 2, frame_cksum, 3)).unwrap();
         assert!(wal_checkpointed(&database));
         assert!(wal_index_usable(&database));
         // Backfill must cover mxFrame.
-        fs::write(
-            &shm,
-            index_header(page_size, salt, 3, 2, frame_cksum, 2),
-        )
-        .unwrap();
+        fs::write(&shm, index_header(page_size, salt, 3, 2, frame_cksum, 2)).unwrap();
         assert!(!wal_checkpointed(&database));
         // WAL generation salt must match the index.
         let wrong_salt = (salt.0 ^ 1, salt.1);
@@ -867,20 +873,12 @@ mod tests {
         extended.extend_from_slice(&extra_frame);
         let (short_wal, short_cksum) = synthetic_wal(page_size, salt, &frames[..2]);
         fs::write(&wal, &extended).unwrap();
-        fs::write(
-            &shm,
-            index_header(page_size, salt, 2, 2, short_cksum, 2),
-        )
-        .unwrap();
+        fs::write(&shm, index_header(page_size, salt, 2, 2, short_cksum, 2)).unwrap();
         assert!(!wal_checkpointed(&database));
         // Truncating the tail frame must also fail closed.
         fs::write(&wal, &short_wal[..short_wal.len() - 1]).unwrap();
         assert!(!wal_checkpointed(&database));
-        fs::write(
-            &shm,
-            index_header(page_size, salt, 3, 2, frame_cksum, 3),
-        )
-        .unwrap();
+        fs::write(&shm, index_header(page_size, salt, 3, 2, frame_cksum, 3)).unwrap();
         let mut torn = index_header(page_size, salt, 3, 2, frame_cksum, 3);
         torn[50] ^= 1;
         fs::write(&shm, torn).unwrap();

@@ -263,10 +263,7 @@ fn discard_unrepresentable_text_style(
         object.remove("listSpacing");
         discarded.insert("discarded-text-style-list".to_owned());
     }
-    if !matches!(
-        text.wrap_style.as_str(),
-        "" | "auto" | "balance" | "pretty"
-    ) {
+    if !matches!(text.wrap_style.as_str(), "" | "auto" | "balance" | "pretty") {
         object.remove("wrapStyle");
         discarded.insert("discarded-text-style-wrap-style".to_owned());
     }

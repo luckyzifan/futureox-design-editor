@@ -890,10 +890,7 @@ async fn crashed_hot_rollback_journal_and_unindexed_wal_recover_on_reopen_withou
 
         // Case C: a crash leaves an existing but zero-byte or truncated -shm.
         // SQLite must still be given a writable recovery open to rebuild it.
-        for (label, shm_bytes) in [
-            ("zero-shm", Vec::new()),
-            ("truncated-shm", vec![0u8; 100]),
-        ] {
+        for (label, shm_bytes) in [("zero-shm", Vec::new()), ("truncated-shm", vec![0u8; 100])] {
             let dir = ws.root.join(label);
             fs::create_dir_all(&dir).unwrap();
             fs::copy(

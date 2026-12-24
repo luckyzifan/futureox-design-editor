@@ -15,16 +15,11 @@ pub(super) struct PdfLinkAnnot {
 
 fn is_safe_link_uri(uri: &str) -> bool {
     let trimmed = uri.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 4096
-        || trimmed.chars().any(char::is_control)
-    {
+    if trimmed.is_empty() || trimmed.len() > 4096 || trimmed.chars().any(char::is_control) {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    lower.starts_with("https://")
-        || lower.starts_with("http://")
-        || lower.starts_with("mailto:")
+    lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
 }
 
 pub(super) fn collect_text_links(
@@ -53,7 +48,12 @@ pub(super) fn collect_text_links(
         return;
     };
     for run in &node.text_runs {
-        let Some(uri) = run.link.as_deref().map(str::trim).filter(|u| is_safe_link_uri(u)) else {
+        let Some(uri) = run
+            .link
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| is_safe_link_uri(u))
+        else {
             continue;
         };
         // Group glyphs belonging to this run by baseline row so multi-line links
@@ -90,9 +90,15 @@ pub(super) fn collect_text_links(
                 continue;
             }
             let min_x = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
-            let max_x = corners.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            let max_x = corners
+                .iter()
+                .map(|p| p.x)
+                .fold(f64::NEG_INFINITY, f64::max);
             let min_y = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
-            let max_y = corners.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+            let max_y = corners
+                .iter()
+                .map(|p| p.y)
+                .fold(f64::NEG_INFINITY, f64::max);
             if max_x <= min_x || max_y <= min_y {
                 continue;
             }

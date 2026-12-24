@@ -737,15 +737,19 @@ fn instance_placement_overrides_apply_path_text_brush_and_layout_grid_fields() {
                   {"id": "cd", "from": "c", "to": "d"}, {"id": "da", "from": "d", "to": "a"}],
         "fillRule": "nonzero"
     });
-    let brush = |source: &serde_json::Value, width: f64, spacing: f64, scatter: f64| json!({
-        "source": source, "mode": "scatter", "width": width, "spacing": spacing, "seed": 1,
-        "rotation": 0.0, "rotationVariance": 0.0, "scaleVariance": 0.0, "scatter": scatter,
-        "followTangent": true
-    });
-    let grid = |gutter: f64, margin: f64| json!({
-        "axis": "column", "count": 4, "gutter": gutter, "margin": margin,
-        "color": "#ff0000", "visible": true, "opacity": 0.1
-    });
+    let brush = |source: &serde_json::Value, width: f64, spacing: f64, scatter: f64| {
+        json!({
+            "source": source, "mode": "scatter", "width": width, "spacing": spacing, "seed": 1,
+            "rotation": 0.0, "rotationVariance": 0.0, "scaleVariance": 0.0, "scatter": scatter,
+            "followTangent": true
+        })
+    };
+    let grid = |gutter: f64, margin: f64| {
+        json!({
+            "axis": "column", "count": 4, "gutter": gutter, "margin": margin,
+            "color": "#ff0000", "visible": true, "opacity": 0.1
+        })
+    };
     let mut doc: Document = serde_json::from_value(json!({
         "schemaVersion": 43, "id": "d", "name": "placement overrides",
         "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["main", "instance"]}],
@@ -779,7 +783,11 @@ fn instance_placement_overrides_apply_path_text_brush_and_layout_grid_fields() {
     let child = |key: &str| {
         doc.nodes
             .values()
-            .find(|n| n.instance_origin.as_ref().is_some_and(|o| o.owner == "instance" && o.key == key))
+            .find(|n| {
+                n.instance_origin
+                    .as_ref()
+                    .is_some_and(|o| o.owner == "instance" && o.key == key)
+            })
             .unwrap()
     };
     assert_eq!(child("offset").path_offset, 8.);
@@ -787,13 +795,28 @@ fn instance_placement_overrides_apply_path_text_brush_and_layout_grid_fields() {
     assert_eq!(text_path.offset, 10.);
     assert_eq!(text_path.normal, 6.);
     assert_eq!(text_path.network.vertices[1].x, 20.);
-    let applied_brush = child("brush").vector_brush.as_ref().expect("vectorBrush override");
+    let applied_brush = child("brush")
+        .vector_brush
+        .as_ref()
+        .expect("vectorBrush override");
     assert_eq!(applied_brush.width, 32.);
     assert_eq!(applied_brush.spacing, 48.);
     assert_eq!(applied_brush.scatter, 4.);
     assert_eq!(applied_brush.source.vertices[1].x, 20.);
-    let child_grid = child("grid").layout_grid.as_ref().expect("child layoutGrid override");
-    assert_eq!((child_grid.gutter, child_grid.margin, child_grid.count), (16., 8., 4));
-    let root_grid = doc.nodes["instance"].layout_grid.as_ref().expect("root layoutGrid override");
-    assert_eq!((root_grid.gutter, root_grid.margin, root_grid.count), (16., 8., 4));
+    let child_grid = child("grid")
+        .layout_grid
+        .as_ref()
+        .expect("child layoutGrid override");
+    assert_eq!(
+        (child_grid.gutter, child_grid.margin, child_grid.count),
+        (16., 8., 4)
+    );
+    let root_grid = doc.nodes["instance"]
+        .layout_grid
+        .as_ref()
+        .expect("root layoutGrid override");
+    assert_eq!(
+        (root_grid.gutter, root_grid.margin, root_grid.count),
+        (16., 8., 4)
+    );
 }

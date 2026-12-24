@@ -1138,13 +1138,16 @@ fn fig_set_variable_exports_modern_target_variable_reference() {
         "collections": {"c": {"name": "Modes", "modes": ["Default"], "defaultMode": "Default"}},
         "variables": {"gift": {"name": "Gift wrap selected", "collection": "c", "kind": "boolean", "values": {"Default": false}}}
     })).unwrap());
-    doc.prototype = Some(serde_json::from_value(json!({
-        "interactions": {"Start": [{"trigger": "click", "actions": [
-            {"kind": "set-variable", "target": "gift", "value": true},
-            {"kind": "if", "expression": {"kind": "variable", "id": "gift"},
-             "thenActions": [{"kind": "back"}], "elseActions": []}
-        ]}]}
-    })).unwrap());
+    doc.prototype = Some(
+        serde_json::from_value(json!({
+            "interactions": {"Start": [{"trigger": "click", "actions": [
+                {"kind": "set-variable", "target": "gift", "value": true},
+                {"kind": "if", "expression": {"kind": "variable", "id": "gift"},
+                 "thenActions": [{"kind": "back"}], "elseActions": []}
+            ]}]}
+        }))
+        .unwrap(),
+    );
     let bytes = fig::export_fig(&doc).unwrap();
     let (message, _, _) = fig::read_fig(&bytes).unwrap();
     let rows = message["nodeChanges"].as_array().unwrap();
@@ -1161,7 +1164,10 @@ fn fig_set_variable_exports_modern_target_variable_reference() {
     assert_eq!(action["connectionType"], "SET_VARIABLE");
     assert_eq!(action["targetVariable"]["id"]["guid"], variable_guid);
     assert_eq!(action["targetVariableID"], variable_guid);
-    assert_eq!(action["targetVariableData"]["value"]["boolValue"], json!(true));
+    assert_eq!(
+        action["targetVariableData"]["value"]["boolValue"],
+        json!(true)
+    );
 }
 
 #[test]

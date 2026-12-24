@@ -1,5 +1,8 @@
 use super::{Error, export_checkpoint, scope_dependencies};
-use crate::{prototype::Action, scene::{Document, Node}};
+use crate::{
+    prototype::Action,
+    scene::{Document, Node},
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -124,10 +127,7 @@ fn collect_node_resources(
     }
 }
 
-fn collect_expr_resources(
-    expr: &crate::prototype_logic::Expr,
-    variables: &mut BTreeSet<String>,
-) {
+fn collect_expr_resources(expr: &crate::prototype_logic::Expr, variables: &mut BTreeSet<String>) {
     match expr {
         crate::prototype_logic::Expr::Variable { id } => {
             variables.insert(id.clone());
@@ -237,9 +237,9 @@ fn collect_page_resources(
             &mut fonts,
         );
         if let Some(binding) = &node.sketch_data
-            && !binding.dataset_id.starts_with("builtin-")
+            && !binding.is_builtin()
         {
-            resource.datasets.insert(binding.dataset_id.clone());
+            resource.datasets.insert(binding.dataset_id().to_owned());
         }
     }
     let Some(system) = &doc.design_system else {
@@ -494,7 +494,9 @@ fn retain_page_resources(
     system
         .annotation_categories
         .retain(|category| resource.categories.contains(&category.id));
-    system.libraries.retain(|id, _| resource.libraries.contains(id));
+    system
+        .libraries
+        .retain(|id, _| resource.libraries.contains(id));
     retain_page_sketch_containers(system, resource, retained_pages);
 }
 
@@ -791,7 +793,13 @@ mod tests {
         assert!(system.collections.contains_key("used-collection"));
         assert!(!system.collections.contains_key("outside-collection"));
         assert_eq!(system.active_modes.len(), 1);
-        assert_eq!(system.active_modes.get("used-collection").map(String::as_str), Some("Light"));
+        assert_eq!(
+            system
+                .active_modes
+                .get("used-collection")
+                .map(String::as_str),
+            Some("Light")
+        );
         assert!(system.styles.contains_key("used-style"));
         assert!(!system.styles.contains_key("outside-style"));
         assert!(system.libraries.contains_key("used-library"));

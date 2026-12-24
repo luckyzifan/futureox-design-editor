@@ -30,7 +30,10 @@ pub(crate) mod list;
 mod node_ranges;
 pub(crate) mod snapshot_refs;
 mod trash;
-pub(crate) use capacity::{delta_head_cache_limit_bytes, document_limit_for_available, heads_cache_limit_bytes, retention_policy_for_available, retention_valid_for_available, volume_available};
+pub(crate) use capacity::{
+    delta_head_cache_limit_bytes, document_limit_for_available, heads_cache_limit_bytes,
+    retention_policy_for_available, retention_valid_for_available, volume_available,
+};
 pub const SCHEMA_VERSION: i64 = 10;
 pub const COMPATIBLE_SCHEMA_VERSION: i64 = 8;
 /// Whole-file startup scans (`PRAGMA quick_check`/`foreign_key_check`) stay
@@ -77,16 +80,23 @@ pub struct RetentionPolicy {
 
 impl Default for RetentionPolicy {
     fn default() -> Self {
-        Self { max_auto_revisions: MAX_AUTO_REVISIONS, max_milestone_revisions: MAX_MILESTONE_REVISIONS }
+        Self {
+            max_auto_revisions: MAX_AUTO_REVISIONS,
+            max_milestone_revisions: MAX_MILESTONE_REVISIONS,
+        }
     }
 }
 
 impl RetentionPolicy {
     pub fn validate(self) -> Result<Self> {
-        retention_valid_for_available(self, u64::MAX).then_some(self).ok_or_else(|| invalid("Invalid workspace revision retention policy"))
+        retention_valid_for_available(self, u64::MAX)
+            .then_some(self)
+            .ok_or_else(|| invalid("Invalid workspace revision retention policy"))
     }
     fn validate_for_available(self, available: u64) -> Result<Self> {
-        retention_valid_for_available(self, available).then_some(self).ok_or_else(|| invalid("Invalid workspace revision retention policy"))
+        retention_valid_for_available(self, available)
+            .then_some(self)
+            .ok_or_else(|| invalid("Invalid workspace revision retention policy"))
     }
 }
 /// Live local window presence expires after this long without an observe poll.
@@ -306,9 +316,11 @@ async fn performance_pragmas(
     // Best-effort page cache enlargement: `PRAGMA cache_size` touches the pager
     // and can return SQLITE_READONLY on a 0o555 WAL directory, which must be
     // surfaced by schema/write queries rather than timing out in `after_connect`.
-    let _ = sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA cache_size=-{cache_kib}")))
-        .execute(&mut *connection)
-        .await;
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA cache_size=-{cache_kib}"
+    )))
+    .execute(&mut *connection)
+    .await;
     Ok(())
 }
 fn migration_failure(error: BackendError) -> BackendError {
@@ -1537,7 +1549,12 @@ impl WorkspaceStore {
         let retained_bytes = HeadsSnapshot::retained_bytes(&entries, &hash);
         let heads_limit = heads_cache_limit_bytes();
         #[cfg(test)]
-        let heads_limit = self.heads_cache.lock().ok().and_then(|cache| cache.test_retained_limit).unwrap_or(heads_limit);
+        let heads_limit = self
+            .heads_cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.test_retained_limit)
+            .unwrap_or(heads_limit);
         let snapshot = retained_bytes
             .filter(|bytes| *bytes <= heads_limit)
             .map(|_| {
@@ -1629,9 +1646,9 @@ impl WorkspaceStore {
             return Err(not_found());
         }
         let query = match (before_revision, milestones_only) {
-            (Some(revision), true) => {
-                sqlx::query(EARLIER_MILESTONE_REVISIONS).bind(id).bind(revision)
-            }
+            (Some(revision), true) => sqlx::query(EARLIER_MILESTONE_REVISIONS)
+                .bind(id)
+                .bind(revision),
             (Some(revision), false) => sqlx::query(EARLIER_REVISIONS).bind(id).bind(revision),
             (None, true) => sqlx::query(FIRST_MILESTONE_REVISIONS).bind(id),
             (None, false) => sqlx::query(FIRST_REVISIONS).bind(id),
@@ -2172,12 +2189,10 @@ impl WorkspaceStore {
         };
         let delta_limit = delta_head_cache_limit_bytes();
         if let Some((bytes, head)) = head.fit(delta_limit).await {
-            self.delta_head.lock().await.insert(
-                committed.id.clone(),
-                bytes,
-                head,
-                delta_limit,
-            );
+            self.delta_head
+                .lock()
+                .await
+                .insert(committed.id.clone(), bytes, head, delta_limit);
         }
         Ok(committed)
     }

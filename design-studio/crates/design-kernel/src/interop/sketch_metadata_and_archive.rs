@@ -986,7 +986,6 @@ pub fn import_sketch(bytes: &[u8]) -> Result<Document> {
     import_sketch_files(&files)
 }
 
-
 fn sanitize_prototype_actions(
     actions: &mut Vec<crate::prototype::Action>,
     nodes: &crate::scene::DocumentNodes,

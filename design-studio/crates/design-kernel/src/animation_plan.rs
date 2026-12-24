@@ -1078,15 +1078,19 @@ mod tests {
             inner_radius: 0.2,
         });
         old_ellipse.corner_radius = 5.;
-        old_ellipse.fills = vec![serde_json::from_value(
-            serde_json::json!({"kind":"solid","color":"#ff0000","blend":"normal"}),
-        )
-        .unwrap()];
+        old_ellipse.fills = vec![
+            serde_json::from_value(
+                serde_json::json!({"kind":"solid","color":"#ff0000","blend":"normal"}),
+            )
+            .unwrap(),
+        ];
         let mut frame = sample_node("b", "frame");
-        frame.fills = vec![serde_json::from_value(
-            serde_json::json!({"kind":"solid","color":"#0000ff","blend":"multiply"}),
-        )
-        .unwrap()];
+        frame.fills = vec![
+            serde_json::from_value(
+                serde_json::json!({"kind":"solid","color":"#0000ff","blend":"multiply"}),
+            )
+            .unwrap(),
+        ];
         let doc = root_pair_doc(old_ellipse, frame);
         let mid = PlanTree::sample_document(&doc, "a", "b", 0.5)
             .expect("incompatible cross-kind fallback must stay valid");
@@ -1105,15 +1109,19 @@ mod tests {
     #[test]
     fn smart_animate_root_fallback_uses_full_paint_and_effect_compatibility() {
         let mut old = sample_node("a", "frame");
-        old.fills = vec![serde_json::from_value(
-            serde_json::json!({"kind":"solid","color":"#ff0000","blend":"normal"}),
-        )
-        .unwrap()];
+        old.fills = vec![
+            serde_json::from_value(
+                serde_json::json!({"kind":"solid","color":"#ff0000","blend":"normal"}),
+            )
+            .unwrap(),
+        ];
         let mut new = sample_node("b", "frame");
-        new.fills = vec![serde_json::from_value(
-            serde_json::json!({"kind":"solid","color":"#0000ff","blend":"multiply"}),
-        )
-        .unwrap()];
+        new.fills = vec![
+            serde_json::from_value(
+                serde_json::json!({"kind":"solid","color":"#0000ff","blend":"multiply"}),
+            )
+            .unwrap(),
+        ];
         let doc = root_pair_doc(old, new);
         let mid = PlanTree::sample_document(&doc, "a", "b", 0.5).unwrap();
         assert_eq!(mid.nodes["b"].fills[0].blend, "multiply");

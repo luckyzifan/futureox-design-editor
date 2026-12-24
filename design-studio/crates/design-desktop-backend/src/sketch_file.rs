@@ -113,7 +113,8 @@ pub(crate) fn load_session(
             return Err(failed("Sketch file path traverses a symbolic link"));
         }
     }
-    let initial = std::fs::symlink_metadata(&path).map_err(|_| failed("Sketch file unavailable"))?;
+    let initial =
+        std::fs::symlink_metadata(&path).map_err(|_| failed("Sketch file unavailable"))?;
     if initial.file_type().is_symlink() || !initial.is_file() {
         return Err(failed("Sketch file must be a regular file"));
     }

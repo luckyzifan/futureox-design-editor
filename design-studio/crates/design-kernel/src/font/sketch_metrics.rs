@@ -10,7 +10,10 @@ fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
 /// (that top minus half the thickness, y-up) as the filled rectangle's top.
 /// Poppins Bold 2.000 at 13px in `01有料素材.fig` ("U"): position -125,
 /// thickness 50, snapped baseline 14, rect y 15.95, h 0.65.
-pub(super) fn figma_post_underline(face: &futureox_design_text::ShapingFace, size: f64) -> Option<(f64, f64)> {
+pub(super) fn figma_post_underline(
+    face: &futureox_design_text::ShapingFace,
+    size: f64,
+) -> Option<(f64, f64)> {
     let metrics = face.underline_metrics()?;
     let units = f64::from(face.units_per_em());
     if units <= 0. || metrics.thickness <= 0 || !size.is_finite() || size <= 0. {
@@ -269,7 +272,10 @@ pub(super) fn is_pingfang_sc(face: &ttf_parser::Face<'_>) -> bool {
 /// Evaluate Apple's AAT `trak` horizontal tracking table at `track == 0.0`
 /// (in font design units `1 / units_per_em`) so `.SFNS-Regular` matches
 /// CoreText `NSFont.systemFont(ofSize:)` glyph advances at every point size.
-pub(super) fn aat_zero_track_units(face: &futureox_design_text::ShapingFace, size_pt: f64) -> Option<f64> {
+pub(super) fn aat_zero_track_units(
+    face: &futureox_design_text::ShapingFace,
+    size_pt: f64,
+) -> Option<f64> {
     if !size_pt.is_finite() || size_pt <= 0. {
         return None;
     }

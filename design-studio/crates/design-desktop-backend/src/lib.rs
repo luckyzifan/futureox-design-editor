@@ -1003,7 +1003,9 @@ mod lock_safety_tests {
             .open(root.join(".target.fd.futureox-lock"))
             .unwrap();
         lock.try_lock_exclusive().unwrap();
-        let error = backend.save(&path, &sample_doc("overwrite"), None).unwrap_err();
+        let error = backend
+            .save(&path, &sample_doc("overwrite"), None)
+            .unwrap_err();
         assert_eq!(error.code, "FILE_LOCKED");
         assert_eq!(std::fs::read(&path).unwrap(), b"original-bytes");
         lock.unlock().unwrap();

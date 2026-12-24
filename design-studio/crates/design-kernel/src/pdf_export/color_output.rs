@@ -36,7 +36,9 @@ pub(super) fn color(
             if !matches!(space, ColorSpace::DisplayP3 | ColorSpace::Srgb)
                 || rgb.iter().any(|v| !(0. ..=1.).contains(v))
             {
-                return Err("HDR or extended-range colors require an explicit raster encoding".into());
+                return Err(
+                    "HDR or extended-range colors require an explicit raster encoding".into(),
+                );
             }
             // Convert only tagged sRGB inputs. Untagged hex channels in a
             // Sketch P3 document already belong to the P3 working space.

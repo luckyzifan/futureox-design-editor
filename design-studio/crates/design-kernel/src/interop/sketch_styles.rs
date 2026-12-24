@@ -77,7 +77,11 @@ pub(super) fn sketch_artboard_style_background(fill: Option<&Value>) -> Option<V
     let fill = fill?;
     if fill.get("image").is_some()
         || fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) != 0
-        || fill.get("layeringType").and_then(Value::as_u64).unwrap_or(0) != 0
+        || fill
+            .get("layeringType")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            != 0
         || !bool_at(fill, "isEnabled")
     {
         return None;

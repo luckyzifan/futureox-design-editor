@@ -1,5 +1,5 @@
-use super::{has_fig_node_binding, is_fig_source_doc};
 use super::repeat_modifier::encode_repeat_modifier;
+use super::{has_fig_node_binding, is_fig_source_doc};
 use crate::math::{Point, Transform};
 use crate::scene::{Document, Node};
 use serde_json::Value;
@@ -43,9 +43,8 @@ fn localize_repeat(
     if !det.is_finite() || det.abs() < 1e-12 {
         return None;
     }
-    let apply_inverse = |x: f64, y: f64| -> (f64, f64) {
-        ((d * x - c * y) / det, (-b * x + a * y) / det)
-    };
+    let apply_inverse =
+        |x: f64, y: f64| -> (f64, f64) { ((d * x - c * y) / det, (-b * x + a * y) / det) };
     let (dx, dy) = apply_inverse(repeat.translation.x, repeat.translation.y);
     let (px, py) = apply_inverse(repeat.pivot.x - tx, repeat.pivot.y - ty);
     if ![dx, dy, px, py]
@@ -124,4 +123,3 @@ pub(super) fn fig_variant_order(
     }
     order
 }
-

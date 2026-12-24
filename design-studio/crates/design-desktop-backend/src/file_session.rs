@@ -238,9 +238,7 @@ impl FileSessions {
                 "READ_ONLY",
                 "The selected file is read-only",
             )),
-            Err(LockFail::Io(error)) => {
-                Err(BackendError::io("Cannot lock the design file", error))
-            }
+            Err(LockFail::Io(error)) => Err(BackendError::io("Cannot lock the design file", error)),
         }
     }
 

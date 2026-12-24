@@ -2315,7 +2315,10 @@ fn translucent_frame_links_inherit_container_transform_5982() {
     assert_xref_offsets(&pdf);
     let text = String::from_utf8_lossy(&pdf);
     assert!(text.contains("/Subtype /Link"), "{text}");
-    assert!(text.contains("/URI (https://translucent.example.com)"), "{text}");
+    assert!(
+        text.contains("/URI (https://translucent.example.com)"),
+        "{text}"
+    );
     let rect = text
         .split("/Rect [")
         .nth(1)
@@ -2372,20 +2375,17 @@ fn linear_display_p3_document_embeds_display_p3_profile_5977() {
     .unwrap();
     let pdf = encode_pdf_vector(&doc, "p", 100., 50., None).unwrap();
     assert_xref_offsets(&pdf);
-    let p3 = crate::export::pdf_icc_based_object(
-        &crate::export::display_p3_icc_profile().unwrap(),
-    )
-    .unwrap();
+    let p3 = crate::export::pdf_icc_based_object(&crate::export::display_p3_icc_profile().unwrap())
+        .unwrap();
     assert!(
         pdf.windows(p3.len()).any(|window| window == p3.as_slice()),
         "linear Display P3 document must embed the Display P3 ICC profile"
     );
-    let srgb = crate::export::pdf_icc_based_object(
-        &crate::export::srgb_icc_profile().unwrap(),
-    )
-    .unwrap();
+    let srgb =
+        crate::export::pdf_icc_based_object(&crate::export::srgb_icc_profile().unwrap()).unwrap();
     assert!(
-        !pdf.windows(srgb.len()).any(|window| window == srgb.as_slice()),
+        !pdf.windows(srgb.len())
+            .any(|window| window == srgb.as_slice()),
         "must not silently tag Display P3 content as sRGB"
     );
     assert!(content_stream(&pdf).contains("1 0 0 rg"));

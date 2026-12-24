@@ -6,7 +6,10 @@ fn archive(meta: Value, layer: Value) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, value) in [
         ("meta.json", meta),
-        ("document.json", json!({"_class": "document", "pages": [{"_ref": "pages/p"}]})),
+        (
+            "document.json",
+            json!({"_class": "document", "pages": [{"_ref": "pages/p"}]}),
+        ),
         (
             "pages/p.json",
             json!({"_class": "page", "do_objectID": "p", "name": "Page", "layers": [layer]}),
@@ -71,8 +74,16 @@ fn legacy_text_export_writes_sizing_and_ghent_keeps_absent_fields() {
         .unwrap()
         .document;
         let exported = exported_layer(&interop::export_sketch(&doc).unwrap());
-        assert_eq!(exported["horizontalSizing"], json!(horizontal), "legacy {legacy:?}");
-        assert_eq!(exported["verticalSizing"], json!(vertical), "legacy {legacy:?}");
+        assert_eq!(
+            exported["horizontalSizing"],
+            json!(horizontal),
+            "legacy {legacy:?}"
+        );
+        assert_eq!(
+            exported["verticalSizing"],
+            json!(vertical),
+            "legacy {legacy:?}"
+        );
     }
     let doc = interop::import_sketch_report(&archive(
         json!({"version": 197, "app": "com.bohemiancoding.sketch3", "appVersion": "2026.4.2"}),
@@ -109,7 +120,11 @@ fn new_text_without_sizing_writes_explicit_native_sizing() {
         .unwrap();
         let exported = exported_layer(&interop::export_sketch(&doc).unwrap());
         assert_eq!(exported["textBehaviour"], json!(behaviour), "{binding:?}");
-        assert_eq!(exported["horizontalSizing"], json!(horizontal), "{binding:?}");
+        assert_eq!(
+            exported["horizontalSizing"],
+            json!(horizontal),
+            "{binding:?}"
+        );
         assert_eq!(exported["verticalSizing"], json!(vertical), "{binding:?}");
     }
 }
@@ -118,8 +133,8 @@ fn text_with_fills(fills: Value, run_alpha: f64) -> Value {
     let mut layer = text_layer();
     layer["textBehaviour"] = json!(0);
     layer["style"] = json!({"_class": "style", "fills": fills});
-    layer["attributedString"]["attributes"][0]["attributes"]
-        ["MSAttributedStringColorAttribute"]["alpha"] = json!(run_alpha);
+    layer["attributedString"]["attributes"][0]["attributes"]["MSAttributedStringColorAttribute"]
+        ["alpha"] = json!(run_alpha);
     layer
 }
 
@@ -137,8 +152,7 @@ fn solid_text_fills_are_omitted_while_gradient_and_blend_fills_survive() {
     .document;
     let exported = exported_layer(&interop::export_sketch(&doc).unwrap());
     assert_eq!(exported["style"]["fills"].as_array().unwrap().len(), 0);
-    let color = &exported["attributedString"]["attributes"][0]["attributes"]
-        ["MSAttributedStringColorAttribute"];
+    let color = &exported["attributedString"]["attributes"][0]["attributes"]["MSAttributedStringColorAttribute"];
     assert!((color["alpha"].as_f64().unwrap() - 0.502).abs() < 1e-9);
     assert!((color["red"].as_f64().unwrap() - 0.5).abs() < 1e-9);
     assert!((color["green"].as_f64().unwrap() - 0.6).abs() < 1e-9);
@@ -191,8 +205,7 @@ fn kerning_layer(runs: Value, encoded_kerning: Option<f64>) -> Value {
     layer["attributedString"]["string"] = json!("ABCD");
     layer["attributedString"]["attributes"] = runs;
     if let Some(value) = encoded_kerning {
-        layer["style"]["textStyle"] =
-            json!({"encodedAttributes": {"kerning": value}});
+        layer["style"]["textStyle"] = json!({"encodedAttributes": {"kerning": value}});
     }
     layer
 }
@@ -212,14 +225,14 @@ fn explicit_zero_kerning_round_trips_while_absent_kerning_stays_absent() {
                 "attributes": {"name": "Helvetica", "size": 14}}
          }}
     ]);
-    let doc = interop::import_sketch_report(&archive(
-        json!({"version": 160}),
-        kerning_layer(runs, None),
-    ))
-    .unwrap()
-    .document;
+    let doc =
+        interop::import_sketch_report(&archive(json!({"version": 160}), kerning_layer(runs, None)))
+            .unwrap()
+            .document;
     let exported = exported_layer(&interop::export_sketch(&doc).unwrap());
-    let attrs = exported["attributedString"]["attributes"].as_array().unwrap();
+    let attrs = exported["attributedString"]["attributes"]
+        .as_array()
+        .unwrap();
     assert_eq!(attrs.len(), 2);
     assert_eq!(attrs[0]["attributes"]["kerning"].as_f64(), Some(0.));
     assert!(attrs[1]["attributes"].get("kerning").is_none());
@@ -231,7 +244,9 @@ fn explicit_zero_kerning_round_trips_while_absent_kerning_stays_absent() {
     .unwrap()
     .document;
     let exported = exported_layer(&interop::export_sketch(&doc).unwrap());
-    let attrs = exported["attributedString"]["attributes"].as_array().unwrap();
+    let attrs = exported["attributedString"]["attributes"]
+        .as_array()
+        .unwrap();
     assert_eq!(attrs.len(), 1);
     assert_eq!(attrs[0]["attributes"]["kerning"].as_f64(), Some(0.));
 
@@ -242,13 +257,13 @@ fn explicit_zero_kerning_round_trips_while_absent_kerning_stays_absent() {
                 "attributes": {"name": "Helvetica", "size": 14}}
         }
     }]);
-    let doc = interop::import_sketch_report(&archive(
-        json!({"version": 160}),
-        kerning_layer(runs, None),
-    ))
-    .unwrap()
-    .document;
+    let doc =
+        interop::import_sketch_report(&archive(json!({"version": 160}), kerning_layer(runs, None)))
+            .unwrap()
+            .document;
     let exported = exported_layer(&interop::export_sketch(&doc).unwrap());
-    let attrs = exported["attributedString"]["attributes"].as_array().unwrap();
+    let attrs = exported["attributedString"]["attributes"]
+        .as_array()
+        .unwrap();
     assert!(attrs[0]["attributes"].get("kerning").is_none());
 }

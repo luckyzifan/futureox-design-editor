@@ -66,15 +66,24 @@ fn valid_key(s: &str) -> bool {
 }
 
 impl Binding {
-    pub fn validate(&self, schema: u32, catalog: Option<&Catalog>) -> Result<(), String> {
-        let builtin = matches!(
+    /// Identifier for resolving the dataset in a page-scoped export.
+    pub fn dataset_id(&self) -> &str {
+        &self.dataset_id
+    }
+
+    pub fn is_builtin(&self) -> bool {
+        matches!(
             self.dataset_id.as_str(),
             "builtin-names"
                 | "builtin-roles"
                 | "builtin-cities"
                 | "builtin-avatars"
                 | "builtin-team-json"
-        );
+        )
+    }
+
+    pub fn validate(&self, schema: u32, catalog: Option<&Catalog>) -> Result<(), String> {
+        let builtin = self.is_builtin();
         if schema < 38
             || !valid_key(&self.dataset_id)
             || self.cursor > 5000
