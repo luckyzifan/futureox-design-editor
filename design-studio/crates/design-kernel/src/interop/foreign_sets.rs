@@ -55,9 +55,35 @@ pub(super) fn export_pages(doc: &Document) -> (Vec<&Page>, usize) {
 pub(super) fn remember_library_sources(
     doc: &mut Document,
     pages: &BTreeMap<String, Value>,
+    document: &Value,
     identities: &super::SketchIdentities<'_>,
 ) -> Result<()> {
     let mut pending: Vec<&Value> = pages.values().collect();
+    if let Some(entries) = document.get("foreignSymbols").and_then(Value::as_array) {
+        for entry in entries {
+            if let Some(layer) = entry
+                .get("originalMaster")
+                .filter(|value| value.is_object())
+                .or_else(|| entry.get("symbolMaster").filter(|value| value.is_object()))
+            {
+                pending.push(layer);
+            }
+        }
+    }
+    if let Some(entries) = document
+        .get("foreignVariantSets")
+        .and_then(Value::as_array)
+    {
+        for entry in entries {
+            if let Some(layer) = entry
+                .get("originalVariantSet")
+                .filter(|value| value.is_object())
+                .or_else(|| entry.get("variantSet").filter(|value| value.is_object()))
+            {
+                pending.push(layer);
+            }
+        }
+    }
     while let Some(layer) = pending.pop() {
         let set = layer["_class"] == "group" && layer["groupBehavior"] == 3;
         if !set && layer["_class"] != "symbolMaster" {
@@ -115,9 +141,18 @@ pub(super) fn export(
         entry["variantSet"] = live;
         entry["_class"] = json!("MSImmutableForeignVariantSet");
         if let Some(map) = entry["remoteToLocalIDMap"].as_object_mut() {
-            for local in map.values_mut() {
-                if let Some(n) = local.as_str().and_then(|id| doc.nodes.get(id)) {
-                    *local = json!(exported_layer_id(doc, &n.id));
+            let keys: Vec<String> = map.keys().cloned().collect();
+            for key in keys {
+                let Some(local) = map.get(&key).and_then(Value::as_str).map(str::to_owned) else {
+                    continue;
+                };
+                match doc.nodes.get(&local) {
+                    Some(n) => {
+                        map.insert(key, json!(exported_layer_id(doc, &n.id)));
+                    }
+                    None => {
+                        map.remove(&key);
+                    }
                 }
             }
         }
