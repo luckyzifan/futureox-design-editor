@@ -254,6 +254,13 @@
   .layer-row .disclosure svg { flex: none; }
   .layer-row:is(:hover,:focus-within) .disclosure:not(:disabled) { opacity: 1; }
   .layer-row[data-sketch-container][aria-level="1"] .layer-name { font-weight: 600; }
+  .layer-start-badge {
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+    width: 13px; height: 13px; margin-left: -9px; margin-right: 1px; border-radius: 50%;
+    color: var(--workspace-accent); background: var(--workspace-field);
+    box-shadow: 0 0 0 1px var(--workspace-panel, #fff); z-index: 1; pointer-events: none;
+  }
+  .layer-start-badge svg { display: block; }
   .layers-panel .layer-row.selected { color: white; }
   .layers-panel .layer-row.selected .layer-name { color: inherit; }
   .layers-panel .layer-list { overflow-x: auto; overflow-y: auto; }

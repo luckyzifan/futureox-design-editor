@@ -135,13 +135,13 @@ export function editSketchPrototype(editor: Editor, command: SketchPrototypeEdit
           if (preserve) delete action!.transitionResetScrollPosition
           break
         case 'sketch-scroll-none': node.prototypeOverflow = 'none'; break
-        case 'sketch-scroll-vertical': node.prototypeOverflow = 'vertical'; break
-        case 'sketch-scroll-horizontal': node.prototypeOverflow = 'horizontal'; break
-        case 'sketch-scroll-both': node.prototypeOverflow = 'both'; break
+        case 'sketch-scroll-vertical': node.prototypeOverflow = 'vertical'; node.clip = true; break
+        case 'sketch-scroll-horizontal': node.prototypeOverflow = 'horizontal'; node.clip = true; break
+        case 'sketch-scroll-both': node.prototypeOverflow = 'both'; node.clip = true; break
         case 'sketch-scroll-fixed': assignFixedToViewport(node, pinned, doc); break
         case 'sketch-viewport-frame': writeSketchViewport(doc, id); break
         case 'sketch-viewport-custom':
-          if (!node.prototypeOverflow || node.prototypeOverflow === 'none') node.prototypeOverflow = 'vertical'
+          if (!node.prototypeOverflow || node.prototypeOverflow === 'none') { node.prototypeOverflow = 'vertical'; node.clip = true }
           if (!sketchViewport(doc, node))
             writeSketchViewport(doc, id, { name: locale === 'en' ? 'Custom' : '自定义', width: node.width, height: node.height })
           break

@@ -22,15 +22,12 @@ import { recoverInteractionPreview } from './kernel/interaction-preview-recovery
 import { avoidSelectionSizePillText, selectionSizeLabel, selectionSizePillLayout, pillTextQuery } from './selection-size-label'
 import { sketchStackArrowPlan } from './sketch-stack-commands'
 import { dragFade } from './sketch-fade-geometry'
-
 import { MakeGridCanvasPreview, OffsetPathOriginalPreview, RotateCopiesCanvasPreview, VectorEditBar, VectorPathHover, type VectorHoverProbe } from './VectorEditOverlay'
 import { FigmaVectorOperationToolbar } from './FigmaVectorOperationToolbar'
 import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVertexDegrees } from './vector-editing-depth'
 import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance } from './typography-advanced'
-
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
 import { nextUniqueSketchFrameName } from './sketch-container-commands'
-
 import { sketchLayoutShown } from './sketch-canvas-grids'
 import { COMPONENT_PURPLE, HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, SELECTION_BLUE, selectionStroke, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
@@ -52,7 +49,6 @@ import { clippedEntryBounds, localMeasurementSpace } from './canvas-measurement-
 import { canvasText } from './canvas-interface-messages'
 import { sketchSectionCoversViewport } from './sketch-sections'
 import { sketchRevealTopMargin, sketchStatusOffset } from './sketch-layout-metrics'
-
 import { sketchComponentAction } from './sketch-variants'
 import { frameTitleShown, visibleTitleEntries } from './page-frame-chrome'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
@@ -200,6 +196,7 @@ import { PrototypeFlowBadges } from './PrototypeWire'
 import { CanvasAdjacentFrameButtons, CanvasMaterialAndShapeHandlesSvgLive, CanvasSceneAnnotationsSvgLive, PrototypeWireLive } from './CanvasHoverLeaves'
 import { usePrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
+import { sketchNavigationIndex, sketchPrimaryInteraction } from './sketch-prototype-actions'
 import { canvasLayerFeedback } from './canvas-layer-feedback'
 import { applyWholeTextStyle, inlineTextPreviewSchema } from './text'
 import { withPreviewNode } from './canvas-preview-document'
@@ -1406,6 +1403,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const [pen, setPen] = useState<Pen | null>(null)
   const sketchInteraction = uiMode === 'sketch' && (sketchPrototype || state.sketchWire || state.tool === 'hotspot' ||
     state.selection.length === 1 && isSketchHotspot(state.doc, state.doc.nodes[state.selection[0]]))
+  const sketchSelected = state.selection.length === 1 ? state.selection[0] : undefined
+  const sketchDesignWire = uiMode === 'sketch' && !sketchInteraction && state.tool === 'select' && !!sketchSelected &&
+    sketchNavigationIndex(sketchPrimaryInteraction(state.doc.prototype?.interactions[sketchSelected], sketchSelected)) >= 0
   const penRef = useRef(pen)
   penRef.current = pen
   const finishPenRef = useRef<(mode?: 'select' | 'deselect') => void>(() => {})
@@ -1497,9 +1497,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     ? entries.filter(entry => isSketchHotspot(state.doc, state.doc.nodes[entry.id])) : [],
   [sketchInteraction, entries, state.doc])
   const links = useMemo(() => {
-    if (!figmaPrototype && !sketchInteraction) return []
+    if (!figmaPrototype && !sketchInteraction && !sketchDesignWire) return []
     return prototypeLinks(state.doc, state.page, entries, figmaPrototype)
-  }, [figmaPrototype, sketchInteraction, state.doc, state.page, entries, uiMode, sketchFrameOrder])
+  }, [figmaPrototype, sketchInteraction, sketchDesignWire, state.doc, state.page, entries, uiMode, sketchFrameOrder])
   const selectedPrototypeInteraction = useMemo(() => (
     selectedLinkId && (figmaPrototype || sketchInteraction)
       ? resolveSelectedPrototypeInteraction(state.doc, entries, links, selectedLinkId, figmaPrototype)
@@ -7170,7 +7170,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           onClose={() => setSelectedLinkId(null)}
         />
       )}
-      {(figmaPrototype || sketchInteraction) && state.tool === 'select' && !drag.current && !textEdit && !devInspect &&
+      {(figmaPrototype || sketchInteraction || sketchDesignWire) && state.tool === 'select' && !drag.current && !textEdit && !devInspect &&
         displayedSnapshot?.document === state.doc && <>
           {((figmaPrototype) || (uiMode === 'sketch' && sketchPrototype && !state.selection.length)) && onPreviewFlow &&
             <PrototypeFlowBadges document={state.doc} page={state.page} entries={entries} entryById={entryById}

@@ -447,7 +447,7 @@ const sketchMenus: AppMenu[] = [
       sep,
       cmd('set-prototype-start', '将画框设为起点', 'Use Frame as Start Point', 'set-prototype-start'),
       cmd('convert-to-hotspot', '转换为热区', 'Convert to Hotspot Layer', 'convert-to-hotspot'),
-      cmd('remove-prototype-links', '移除链接', 'Remove Links', 'remove-prototype-links'),
+      cmd('remove-prototype-links', '移除所有交互', 'Remove All Interactions', 'remove-prototype-links'),
     ],
   },
   {

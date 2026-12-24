@@ -1,5 +1,7 @@
 import type { Bounds, DesignDocument, DesignNode, Point } from './model'
 import type { PrototypeAction } from './prototype'
+import { variableValue } from './design-system'
+import { opaqueHexColor } from './color-field'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 
 // Preserve the native timing codes via the equivalent named Back families.
@@ -12,7 +14,7 @@ export const SKETCH_BACK_CURVES = {
 
 export type BackgroundInteraction = 0 | 1 | 2
 type OverlayBackdrop = {
-  fill?: { isEnabled?: boolean; color?: { alpha?: number; red?: number; green?: number; blue?: number } }
+  fill?: { isEnabled?: boolean; color?: { alpha?: number; red?: number; green?: number; blue?: number; swatchID?: string } }
   blur?: { isEnabled?: boolean; radius?: number; saturation?: number }
 }
 
@@ -129,24 +131,71 @@ export function writeSketchAlignment(doc: DesignDocument, frame: DesignNode, lin
   else setSketchNodeBinding(doc, frame, key, JSON.stringify({ ...value, settings }))
 }
 
-export type SketchBackdrop = { color: string; enabled: boolean; opacity: number; blur: boolean; saturation: number; radius: number }
-export function sketchBackdrop(raw?: OverlayBackdrop): SketchBackdrop {
+export type SketchBackdrop = { color: string; enabled: boolean; opacity: number; blur: boolean; saturation: number; radius: number; swatchID?: string }
+export type SketchBackdropPatch = Partial<Omit<SketchBackdrop, 'swatchID'>> & { swatchID?: string | null }
+
+export function sketchBackdropSwatchId(doc: DesignDocument, swatchID: string | undefined) {
+  const system = doc.designSystem
+  if (!system || typeof swatchID !== 'string' || !swatchID) return
+  if (system.variables[swatchID]?.kind === 'color') return swatchID
+  const key = swatchID.toUpperCase()
+  const wires = system.sketchContainers?.sketchSwatchVariables
+  if (wires && typeof wires === 'object' && !Array.isArray(wires)) {
+    for (const [id, wire] of Object.entries(wires as Record<string, unknown>)) {
+      if (typeof wire === 'string' && wire.toUpperCase() === key && system.variables[id]?.kind === 'color') return id
+    }
+  }
+  for (const [id, variable] of Object.entries(system.variables)) {
+    if (variable.kind === 'color' && id.toUpperCase() === key) return id
+  }
+}
+
+export function sketchBackdropSwatchWire(doc: DesignDocument, variableId: string) {
+  const wires = doc.designSystem?.sketchContainers?.sketchSwatchVariables
+  const wire = wires && typeof wires === 'object' && !Array.isArray(wires)
+    ? (wires as Record<string, unknown>)[variableId] : undefined
+  return (typeof wire === 'string' && wire ? wire : variableId).toUpperCase()
+}
+
+export function sketchBackdropSwatchColor(doc: DesignDocument, swatchID: string | undefined) {
+  const system = doc.designSystem
+  const id = sketchBackdropSwatchId(doc, swatchID)
+  if (!system || !id) return
+  try {
+    const value = variableValue(system, id, system.activeModes)
+    return typeof value === 'string' ? opaqueHexColor(value) ?? undefined : undefined
+  } catch (error) {
+    void error
+    return undefined
+  }
+}
+
+export function sketchBackdrop(raw?: OverlayBackdrop, doc?: DesignDocument): SketchBackdrop {
   const number = (value: unknown, fallback: number, max = 1) =>
     typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(max, value)) : fallback
   const { fill, blur } = raw ?? {}
-  const color = [fill?.color?.red, fill?.color?.green, fill?.color?.blue]
+  const swatchID = typeof fill?.color?.swatchID === 'string' && fill.color.swatchID ? fill.color.swatchID : undefined
+  const resolved = doc && swatchID ? sketchBackdropSwatchColor(doc, swatchID) : undefined
+  const color = resolved ? resolved.slice(1) : [fill?.color?.red, fill?.color?.green, fill?.color?.blue]
     .map(value => Math.round(255 * number(value, 0)).toString(16).padStart(2, '0')).join('')
   return { color: '#' + color, enabled: fill?.isEnabled === true, opacity: number(fill?.color?.alpha, .6),
-    blur: blur?.isEnabled === true, saturation: number(blur?.saturation, 1, 2), radius: number(blur?.radius, 10, 1000) }
+    blur: blur?.isEnabled === true, saturation: number(blur?.saturation, 1, 2), radius: number(blur?.radius, 10, 1000),
+    ...(swatchID ? { swatchID } : {}) }
 }
 
-export function writeSketchBackdrop(doc: DesignDocument, frame: DesignNode, patch: Partial<SketchBackdrop>) {
+export function writeSketchBackdrop(doc: DesignDocument, frame: DesignNode, patch: SketchBackdropPatch) {
   const value = sketchOverlay(doc, frame)
   if (!value) return
   const backdrop = value.backdrop ?? {}
-  const next = { ...sketchBackdrop(backdrop), ...patch }
-  const [red, green, blue] = [1, 3, 5].map(start => parseInt(next.color.slice(start, start + 2), 16) / 255)
-  const color = !patch.color && backdrop.fill?.color ? backdrop.fill.color : { red, green, blue }
+  const next = { ...sketchBackdrop(backdrop, doc), ...patch }
+  const swatchID = patch.swatchID !== undefined ? patch.swatchID || undefined : patch.color !== undefined ? undefined : next.swatchID
+  const resolvedSwatch = swatchID ? sketchBackdropSwatchColor(doc, swatchID) ?? next.color : next.color
+  const shown = patch.color ? next.color : resolvedSwatch
+  const [red, green, blue] = [1, 3, 5].map(start => parseInt(shown.slice(start, start + 2), 16) / 255)
+  const existingColor = !patch.color && patch.swatchID === undefined && backdrop.fill?.color
+    ? { ...backdrop.fill.color } : {}
+  if (!swatchID) delete existingColor.swatchID
+  const color = { ...existingColor, red, green, blue, ...(swatchID ? { swatchID } : {}) }
   setSketchNodeBinding(doc, frame, key, JSON.stringify({ ...value, backdrop: {
     fill: { ...backdrop.fill, _class: 'fill', layeringType: 2, fillType: 0, isEnabled: next.enabled,
       color: { ...color, _class: 'color', alpha: next.opacity } },

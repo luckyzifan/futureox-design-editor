@@ -619,13 +619,13 @@ export function assignFixedToViewport(node: DesignNode, pinned: boolean, doc?: D
  * lose their own paint so they do not cover the scrolling content. */
 export function prototypeFixedViews(doc: DesignDocument, root: string, allowOverflow = false, nested = false, useSketchViewport = true):
   { main: DesignDocument; fixed: DesignDocument; pageId: string; ids: string[]; topIds: string[] } | null {
+  void nested
   if (!doc.nodes[root]) throw new Error('原型目标已删除')
   const fixed: string[] = []
   const visit = (id: string) => {
     const node = doc.nodes[id]
     if (!node) return
     if (node.fixedToViewport === true) fixed.push(id)
-    if (nested && node.kind === 'frame' && node.prototypeOverflow && node.prototypeOverflow !== 'none') return
     node.children.forEach(visit)
   }
   doc.nodes[root].children.forEach(visit)
@@ -719,8 +719,8 @@ function pinFixedToViewport(
     return matrix
   }
   const point = (m: Matrix, x: number, y: number) => ({ x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] })
-  const box = (id: string) => {
-    const { width, height } = id === root && viewport ? viewport : document.nodes[id]
+  const box = (id: string, size?: Pick<Bounds, 'width' | 'height'>) => {
+    const { width, height } = size ?? document.nodes[id]
     const m = world(id)
     const points = [[0, 0], [width, 0], [width, height], [0, height]]
       .map(([x, y]) => point(m, x, y))
@@ -730,28 +730,33 @@ function pinFixedToViewport(
     }
   }
   const rootNode = document.nodes[root]
-  const view = box(root)
-  if (!rootNode || !(view.right > view.left) || !(view.bottom > view.top)) return
+  const authored = rootNode ? box(root) : undefined
+  const view = rootNode && viewport && authored ? box(root, viewport) : authored
+  if (!rootNode || !authored || !view || !(view.right > view.left) || !(view.bottom > view.top)) return
   for (const id of top) {
     const node = document.nodes[id]
     if (!node?.visible) continue
     const area = box(id)
     const vertical = node.constraints?.vertical
     const horizontal = node.constraints?.horizontal
+    const bottomMargin = Math.max(0, authored.bottom - area.bottom)
+    const topMargin = Math.max(0, area.top - authored.top)
+    const rightMargin = Math.max(0, authored.right - area.right)
+    const leftMargin = Math.max(0, area.left - authored.left)
     let dy = 0
-    if (vertical === 'end' && area.bottom > view.bottom) dy = view.bottom - area.bottom
-    else if (vertical === 'start' && area.top < view.top) dy = view.top - area.top
+    if (vertical === 'end' && area.bottom > view.bottom) dy = view.bottom - bottomMargin - area.bottom
+    else if (vertical === 'start' && area.top < view.top) dy = view.top + topMargin - area.top
     else if (vertical === 'center' && (area.top < view.top || area.bottom > view.bottom))
       dy = view.top + (view.bottom - view.top) / 2 - (area.top + area.bottom) / 2
     else if (area.bottom <= view.top) dy = view.top - area.top
-    else if (area.top >= view.bottom) dy = view.bottom - area.bottom
+    else if (area.top >= view.bottom) dy = view.bottom - bottomMargin - area.bottom
     let dx = 0
-    if (horizontal === 'end' && area.right > view.right) dx = view.right - area.right
-    else if (horizontal === 'start' && area.left < view.left) dx = view.left - area.left
+    if (horizontal === 'end' && area.right > view.right) dx = view.right - rightMargin - area.right
+    else if (horizontal === 'start' && area.left < view.left) dx = view.left + leftMargin - area.left
     else if (horizontal === 'center' && (area.left < view.left || area.right > view.right))
       dx = view.left + (view.right - view.left) / 2 - (area.left + area.right) / 2
     else if (area.right <= view.left) dx = view.left - area.left
-    else if (area.left >= view.right) dx = view.right - area.right
+    else if (area.left >= view.right) dx = view.right - rightMargin - area.right
     if (!dx && !dy) continue
     const parentId = parents.get(id)
     const local = invert(parentId ? world(parentId) : identity) ?? identity

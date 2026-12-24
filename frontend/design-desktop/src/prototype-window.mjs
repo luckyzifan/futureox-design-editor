@@ -123,9 +123,9 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
       ownerEvent(state, { kind: 'settings', follow: state.follow, floating: state.floating })
       invalidate(state)
     } else if (value.kind === 'flag') {
-      if (value.revision !== state.revision || !identifier(value.id) || value.page !== state.page ||
+      if (value.revision !== state.revision || !identifier(value.id) || !identifier(value.page) ||
           typeof value.enabled !== 'boolean') return
-      ownerEvent(state, { kind: 'flag', id: value.id, revision: state.revision, page: state.page, enabled: value.enabled })
+      ownerEvent(state, { kind: 'flag', id: value.id, revision: state.revision, page: value.page, enabled: value.enabled })
     } else if (value.kind === 'reveal') {
       if (value.revision !== state.revision || !identifier(value.id)) return
       ownerEvent(state, { kind: 'reveal', id: value.id, revision: state.revision })

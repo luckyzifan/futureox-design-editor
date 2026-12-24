@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { ErrorBoundary } from './ErrorBoundary'
 import { interfacePreference } from './interface-preference'
 import { ensureKernelLayoutEngine, prepareDocumentJsonForEditing } from './kernel/picking'
+import { pageOfNode } from './canvas-navigation'
 import type { DesignDocument } from './model'
 import { PrototypePlayer } from './PrototypePlayer'
 import type { PrototypeWindowState, PrototypeWindowBridge } from './prototype-window-contract'
@@ -145,7 +146,11 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
       onFollow: enabled => void host.follow(enabled).catch(error => setError(String(error))),
       onFloating: enabled => void host.floating(enabled).catch(error => setError(String(error))),
       page: playback.page,
-      onFlag: (id, enabled) => void host.flag(id, playback.page, playback.revision, enabled).catch(error => setError(String(error))),
+      onFlag: (id, enabled) => {
+        const page = pageOfNode(playback.doc, id)
+        if (!page) return
+        void host.flag(id, page, playback.revision, enabled).catch(error => setError(String(error)))
+      },
       onReveal: id => void host.reveal(id, playback.revision).catch(error => setError(String(error))),
     }}
     onOpenExternalLink={({ url }) => {

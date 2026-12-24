@@ -7,8 +7,8 @@ import { isSketchFrameFillIncludedInExport, setSketchFrameFillIncludedInExport }
 import type { DesignDocument, DesignNode, Point } from './model'
 import { interactivePath } from './selection-hierarchy'
 import {
-  overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay, setSketchOverlay, writeSketchAlignment,
-  writeSketchBackdrop, type BackgroundInteraction, type SketchOverlayAlignment, type SketchBackdrop,
+  overlayAlignment, sketchBackdrop, sketchBackdropSwatchId, sketchBackdropSwatchWire, sketchFlowOverlay, sketchOverlay, setSketchOverlay, writeSketchAlignment,
+  writeSketchBackdrop, type BackgroundInteraction, type SketchOverlayAlignment, type SketchBackdropPatch,
 } from './sketch-overlay'
 import { sketchWireSources } from './sketch-prototype-actions'
 
@@ -44,23 +44,32 @@ function Origin({ align, english, set, disabled }: {
   </div>
 }
 
-export function SketchOverlayOptions({ editor, frame, source, english }: {
-  editor: Editor; frame: DesignNode; source?: DesignNode; english: boolean
+export function SketchOverlayOptions({ editor, frame: frameProp, frames, source, english }: {
+  editor: Editor; frame?: DesignNode; frames?: readonly DesignNode[]; source?: DesignNode; english: boolean
 }) {
-  const { doc } = editor.state, owner = source ?? frame
-  const options = sketchOverlay(doc, frame)!
-  const alignment = (doc: DesignDocument) => overlayAlignment(
-    (source && sketchFlowOverlay(doc, doc.nodes[source.id])?.settings) ?? sketchOverlay(doc, doc.nodes[frame.id])?.settings)
-  const align = alignment(doc), backdrop = sketchBackdrop(options.backdrop)
-  const disabled = !sketchWireSources(editor).includes(owner.id)
+  const targets = frames ?? (frameProp ? [frameProp] : [])
+  const frame = targets[0]
+  if (!frame) return null
+  const { doc } = editor.state
+  const options = sketchOverlay(doc, frame)
+  if (!options) return null
+  const alignment = (document: DesignDocument) => overlayAlignment(
+    (source && sketchFlowOverlay(document, document.nodes[source.id])?.settings) ?? sketchOverlay(document, document.nodes[frame.id])?.settings)
+  const align = alignment(doc), backdrop = sketchBackdrop(options.backdrop, doc)
+  const editable = sketchWireSources(editor)
+  const disabled = source ? !editable.includes(source.id) : !targets.every(target => editable.includes(target.id))
   const update = (write: (doc: DesignDocument, target: DesignNode) => void) =>
     editor.change('修改覆盖层选项', draft => {
-      if (sketchWireSources(editor).includes(owner.id) && sketchOverlay(draft, draft.nodes[frame.id]))
-        write(draft, draft.nodes[frame.id])
+      if (source && !sketchWireSources(editor).includes(source.id)) return
+      const writable = source ? [draft.nodes[frame.id]] : targets.map(target => draft.nodes[target.id])
+      for (const target of writable) {
+        if (!target || !sketchOverlay(draft, target)) continue
+        write(draft, target)
+      }
     })
   const place = (change: Partial<SketchOverlayAlignment>) =>
-    update((doc, target) => writeSketchAlignment(doc, target, source && doc.nodes[source.id], { ...alignment(doc), ...change }))
-  const tint = (change: Partial<SketchBackdrop>) =>
+    update((doc, target) => writeSketchAlignment(doc, target, source ? doc.nodes[source.id] : undefined, { ...alignment(doc), ...change }))
+  const tint = (change: SketchBackdropPatch) =>
     update((doc, target) => writeSketchBackdrop(doc, target, change))
   const field = (label: string, value: number, min: number, max: number,
     set: (value: number) => void, percent = false, autofocus = false) => {
@@ -73,9 +82,11 @@ export function SketchOverlayOptions({ editor, frame, source, english }: {
   }
   let page = frame.id
   const parents = editor.parentMap()
-  while (parents.has(page)) page = parents.get(page)!
+  while (parents.has(page)) page = parents.get(page) ?? page
   const frameDisabled = disabled || !interactivePath(doc, page, frame.id, false, parents).length
   const fillHelp = english ? 'Include frame fills in instances, exports and prototypes' : '实例、导出和原型中将包含画框填充'
+  const colors = Object.entries(doc.designSystem?.variables ?? {}).filter(([, variable]) => variable.kind === 'color')
+  const colorVariable = backdrop.swatchID ? sketchBackdropSwatchId(doc, backdrop.swatchID) ?? '' : ''
   return <section className="sketch-interaction-panel sketch-overlay-options">
     <div className="sketch-overlay-inclusion">
       <label>{english ? 'Include fills as content' : '包含于导出项'}
@@ -90,7 +101,7 @@ export function SketchOverlayOptions({ editor, frame, source, english }: {
     <div className="sketch-overlay-row"><span>{english ? 'Align to' : '对齐于'}</span>
       <div className="sketch-scroll-directions" role="radiogroup" aria-label={english ? 'Align to' : '对齐于'}>
         {[false, true].map(layer => <button type="button" disabled={disabled} key={String(layer)}
-          role="radio" aria-checked={align.layer === layer} onClick={() => place({ layer })}>
+          role="radio" aria-checked={align.layer === layer} onClick={() => { if (align.layer !== layer) place({ layer, offset: { x: 0, y: 0 } }) }}>
           {layer ? english ? 'Layer' : '图层' : english ? 'View' : '视图'}</button>)}
       </div>
     </div>
@@ -116,14 +127,26 @@ export function SketchOverlayOptions({ editor, frame, source, english }: {
               onChange={e => tint({ enabled: e.currentTarget.checked })} />
           </label>
           <ColorSwatchPicker value={backdrop.color} disabled={disabled} label={english ? 'Color' : '颜色'}
-            onChange={color => tint({ color: opaqueHexColor(color) ?? backdrop.color, enabled: true })} />
+            onChange={color => tint({ color: opaqueHexColor(color) ?? backdrop.color, swatchID: null, enabled: true })} />
         </div>
         <div className="overlay-pair"><div><Blend size={12} />{field(english ? 'Opacity' : '不透明度',
           backdrop.opacity * 100, 0, 100, value => tint({ opacity: value / 100, enabled: true }), true)}</div></div>
       </div>
       <div className="sketch-overlay-row">
+        <span>{english ? 'Color variable' : '颜色变量'}</span>
+        <select data-testid="sketch-overlay-color-variable" aria-label={english ? 'Backdrop color variable' : '遮罩层颜色变量'}
+          disabled={disabled} value={colorVariable}
+          onChange={event => {
+            const id = event.currentTarget.value
+            tint(id ? { swatchID: sketchBackdropSwatchWire(doc, id), enabled: true } : { swatchID: null })
+          }}>
+          <option value="">{english ? 'None' : '无'}</option>
+          {colors.map(([id, variable]) => <option key={id} value={id}>{variable.name}</option>)}
+        </select>
+      </div>
+      <div className="sketch-overlay-row">
         <div className="overlay-switch"><label className="overlay-switch-hit"><input type="checkbox" role="switch" disabled={disabled} checked={backdrop.blur}
-          aria-label={english ? 'Backdrop blur' : '遮罩层模糊'} onChange={e => tint({ blur: e.currentTarget.checked })} /></label><Droplet size={17}/></div>
+          aria-label={english ? 'Backdrop blur' : '遮罩层模糊'} onChange={e => tint({ blur: e.target.checked })} /></label><Droplet size={17}/></div>
         <div className="overlay-pair">
           <div><Blend size={12} />{field(english ? 'Blur saturation' : '模糊饱和度', (backdrop.saturation - 1) * 100,
             -100, 100, value => tint({ saturation: 1 + value / 100, blur: true }), true)}</div>

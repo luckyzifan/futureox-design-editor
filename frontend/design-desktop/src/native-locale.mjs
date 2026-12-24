@@ -117,7 +117,7 @@ const menuLabels = {
   'Object': '对象', 'Group': '编组', 'Ungroup': '取消编组', 'Group as Frame': '编组画框', 'Plugins': '插件', 'Open plugin host…': '打开插件宿主…', 'Manage Plugins…': '管理插件…', 'Run Script…': '运行脚本…', 'Run Last Plugin': '运行上一个插件', 'Show Plugins Folder': '显示插件文件夹', 'Start MCP Server': '启动 MCP 服务器', 'Copy Layer ID': '拷贝图层 ID', 'Developer': '开发者',
   'Duplicate Behind': '在后面复制', 'Transform': '变换', 'Rotate': '旋转', 'Scale…': '缩放…', 'Combine': '结合', 'Convert to Outlines': '轮廓化',
   'Prototype': '原型', 'Preview Prototype…': '预览原型…', 'Use Frame as Start Point': '将画框设为起点',
-  'Convert to Hotspot Layer': '转换为热区', 'Remove Links': '移除链接',
+  'Convert to Hotspot Layer': '转换为热区', 'Remove All Interactions': '移除所有交互',
   'Hide Layer': '隐藏图层', 'Lock Layer': '锁定图层',
   'Ignore Underlying Mask': '忽略底层蒙版', 'Mask Mode': '蒙版模式', 'Outline Mask': '轮廓蒙版', 'Alpha Mask': '透明度蒙版',
   'Refresh Data': '刷新数据', 'Data Source…': '数据源…',
