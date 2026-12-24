@@ -65,7 +65,7 @@ test('the 3D pivot accepts independent percentages and retains its value through
   await type(y, '30%'); await key(y, 'Enter')
   const origin = () => editor.authoredDocument.nodes[id].spatial?.pose?.origin
   expect(origin()).toEqual([.2, .3])
-  expect(mount.querySelector<HTMLSelectElement>('select[aria-label="原点"]')?.value).toBe('custom')
+  expect(mount.querySelector('button[aria-label="原点"] .app-select-label')?.textContent).toBe('自定义')
   const roundTrip = parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(editor.authoredDocument))))
   expect(roundTrip.nodes[id].spatial.pose.origin).toEqual([.2, .3])
 

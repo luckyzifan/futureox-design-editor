@@ -1,3 +1,5 @@
+import { isNativeOpenablePath } from './native-open-formats.mjs'
+import { normalizeSavingPreferences } from './saving-preferences.mjs'
 import { layoutProfile } from './menu-shortcut-profiles.mjs'
 import { createNativeImportReader } from './native-import-reader.mjs'
 import { registerExports } from './register-exports.mjs'
@@ -422,12 +424,6 @@ const appearancePreferencePath = () => path.join(app.getPath('userData'), 'inter
 let appearanceStateWrites = Promise.resolve()
 const savingPreferencesPath = () => path.join(sharedProfileRoot, 'saving-preferences-v1.json')
 let savingPreferences = { autosaveIntervalMs: 3000, recoveryLimit: 16 }
-function normalizeSavingPreferences(value) {
-  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-  const interval = Number.isSafeInteger(raw.autosaveIntervalMs) && raw.autosaveIntervalMs >= 1000 && raw.autosaveIntervalMs <= 60000 ? raw.autosaveIntervalMs : 3000
-  const limit = Number.isSafeInteger(raw.recoveryLimit) && raw.recoveryLimit >= 1 && raw.recoveryLimit <= 64 ? raw.recoveryLimit : 16
-  return { autosaveIntervalMs: interval, recoveryLimit: limit }
-}
 const recentDocuments = new RecentDocumentsStore({
   // macOS uses the native role-based Open Recent menu and app.addRecentDocument;
   // the JSON mirror only feeds the Windows/Linux menus, so skip its startup read
@@ -880,12 +876,6 @@ function requireFd(filePath) {
     throw new Error('Choose a .fd file')
   }
   return filePath
-}
-const NATIVE_PENDING_IMPORT_EXTENSIONS = new Set(['.sketch', '.fig'])
-function isNativeOpenablePath(filePath) {
-  if (typeof filePath !== 'string' || filePath.length > 32 * 1024 || filePath.includes('\0') || !path.isAbsolute(filePath)) return false
-  const ext = path.extname(filePath).toLowerCase()
-  return ext === '.fd' || NATIVE_PENDING_IMPORT_EXTENSIONS.has(ext)
 }
 const windowlessOpenFilters = () => [
   { name: desktopText[interfaceLocale].designFileFilter, extensions: ['fd', 'sketch', 'fig'] },
