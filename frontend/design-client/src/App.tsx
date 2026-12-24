@@ -235,7 +235,7 @@ const ExportFramesPdfDialog = lazy(() => import('./ExportFramesPdfDialog').then(
 const SketchDataDialog = lazy(() => import('./SketchDataDialog').then(m => ({ default: m.SketchDataDialog })))
 import type { PrintDialogMode } from './PrintDialog'
 const PrintDialog = lazy(() => import('./PrintDialog').then(m => ({ default: m.PrintDialog })))
-import { bindPrintDialogRequest } from './print-request'
+import { bindPrintDialogRequest, isPrintSurfaceCommand, printDialogOpen, printSurfaceUnavailable } from './print-request'
 import { reportDesktopProgress } from './desktop-progress'
 import { guidesLockedPreference } from './guides-preferences'
 import { refreshSketchData } from './sketch-data'
@@ -657,7 +657,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setPluginPanelView('plugins')
   }, [])
   useEffect(() => bindExportSelectedRequest(editor, scope => openExportPanel(scope)), [editor, openExportPanel])
-  useEffect(() => bindPrintDialogRequest(editor, mode => { if (source && !source.editingCanvas) return; setMenu(false); setPrintDialogMode(mode) }), [editor, source])
+  useEffect(() => bindPrintDialogRequest(editor, mode => { if (printSurfaceUnavailable(source)) return; setMenu(false); setPrintDialogMode(mode) }), [editor, source])
   const { generateExport, generateSketchExport, generateFigExport, generateSketchImageAppearanceExport, generateRefusalChoiceExport } = createExportActions({
     editor, uiMode, locale, exports, setSketchImageAppearance, setExportRefusalChoice, exportRefusalChoiceBusy, setExportRefusalChoiceBusy,
     figReview, sketchReview, sketchImageAppearanceBusy, setSketchImageAppearanceBusy,
@@ -2332,7 +2332,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (name === 'close-window') { setMenu(false); void desktop?.requestWindowClose?.('window'); return }
       if (name === 'quit-app') { setMenu(false); void desktop?.quitApplication?.(); return }
       if (name === 'export-sketch' && source) { if (source.busy || source.locked) editor.notify('无法导出：请先结束当前操作或等待当前任务完成后再试', { key: 'exportBlocked' }); else { setMenu(false); void source.exportFile() } return }
-      if (largeDocument || source || menu) {
+      if (largeDocument || (source && !(source.editingCanvas && isPrintSurfaceCommand(name))) || menu) {
         if (name === 'export-png' || name === 'export-fig' || name === 'export-sketch')
           editor.notify('无法导出：请先结束当前操作或等待当前任务完成后再试', { key: 'exportBlocked' })
         return
@@ -2389,7 +2389,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return
       }
       if (name === 'export-frames-pdf') {
-        if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
+        if (!printSurfaceUnavailable(source) && ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
             !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
           setMenu(false)
           setShowFramesPdf(true)
@@ -2397,8 +2397,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return
       }
       if (name === 'page-setup' || name === 'print-document') {
-        if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
-            !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
+        if (!printSurfaceUnavailable(source) && ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
+            !editor.interactionActive && (!modalOwnsKeyboard(document.activeElement) || printDialogOpen())) {
           setMenu(false)
           setPrintDialogMode(name === 'page-setup' ? 'page-setup' : 'print')
         }
@@ -2600,7 +2600,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (!editor.state.busy && !hasPendingEdits(editor)) applyInterfaceLayoutShortcut(e, editor)
     }
     const shortcut = (e: KeyboardEvent) => {
-      if (largeDocument || source) return
+      if (largeDocument || (source && (!source.editingCanvas || e.key.toLowerCase() !== 'p'))) return
       const settingsMod = shortcutPlatform() === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
       if (!germanFigmaKeyboard && settingsMod && e.key === ',' && !e.shiftKey && !e.altKey && !e.repeat && !e.isComposing && e.keyCode !== 229 && !e.defaultPrevented) {
         e.preventDefault(); openSettings(); return
@@ -2610,7 +2610,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const key = figmaSaveVersion ? 's' : e.key.toLowerCase()
       const propertySave = key === 's' && ownedPropertyPreviewTarget(editor, e.target)
       if (!ready || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat ||
-          (e.altKey && !figmaSaveVersion) || (shortcutTargetOwnsKeyboard(e.target) && !propertySave)) return
+          (e.altKey && !figmaSaveVersion) || (shortcutTargetOwnsKeyboard(e.target) && !propertySave && !(printDialogOpen() && key === 'p' && !e.shiftKey && (shortcutPlatform() === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)))) return
       if (shortcutPlatform() === 'mac' ? (!e.metaKey || e.ctrlKey) : (!e.ctrlKey || e.metaKey)) return
       if (key === 's') {
         e.preventDefault()
@@ -2627,9 +2627,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         e.preventDefault(); command('new')
       } else if (uiMode === 'figma' && desktopSession?.supportsWorkspace && key === 't' && !e.shiftKey) {
         e.preventDefault(); openFigmaNewTab()
-      } else if (key === 'p' && !e.shiftKey && !showHome) {
+      } else if (key === 'p' && !e.shiftKey && !showHome && !printSurfaceUnavailable(source)) {
         e.preventDefault(); setMenu(false)
-        if (uiMode === 'sketch') {
+        if (uiMode === 'sketch' && !printDialogOpen()) {
           if (canUseSketchSelectionCommand() && sketchPreviewStart(editor.state.doc, editor.state.page, editor.state.selection[0]) &&
               commitPendingEdits(editor)) requestSketchPreview()
         } else setPrintDialogMode('print')
@@ -3962,7 +3962,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onClose={() => setPendingTiffImports(previous => previous.slice(1))}
         />
       )}
-      {printDialogMode && <Suspense fallback={null}><PrintDialog key={`print:${editor.sessionGeneration}`} editor={editor} initialMode={printDialogMode} onClose={() => setPrintDialogMode(null)} /></Suspense>}
+      {printDialogMode && <Suspense fallback={null}><PrintDialog key={`print:${editor.sessionGeneration}`} editor={editor} initialMode={printDialogMode} onClose={() => setPrintDialogMode(null)} onModeChange={setPrintDialogMode} /></Suspense>}
       {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
       {showTools&&<Suspense fallback={null}><DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}
