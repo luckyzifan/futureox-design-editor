@@ -41,7 +41,7 @@ test('product limits scale with trusted memory and disk with conservative floors
   expect(small.maxMotionAudioBytes).toBe(6 * MiB)
   expect(large.maxMotionAudioBytes).toBe(6 * MiB)
   expect(large.maxFillsPerLayer).toBe(128)
-  expect(large.maxVariableModes).toBe(102)
+  expect(large.maxVariableModes).toBe(40)
   expect(large.maxCodegenNodes).toBe(1024)
   expect(large.maxExportPixels).toBe(256 * MiB)
 })

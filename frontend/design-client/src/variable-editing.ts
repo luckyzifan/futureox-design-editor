@@ -1,3 +1,4 @@
+import { resourceLimits } from './resource-budget'
 import { allActions, expressionVariables } from './prototype-logic'
 /** Authored variable edits. Call inside Editor.change for validation, undo and persistence. */
 import { validColor } from './color'
@@ -305,7 +306,7 @@ export function duplicateVariables(doc: DesignDocument, collectionId: string, id
 }
 export function addVariableMode(doc: DesignDocument, id: string, value: string, copyFrom?: string) {
   const c = collection(doc, id), mode = name(value), from = copyFrom ?? c.defaultMode
-  if (c.modes.length >= 32) throw new Error('每个集合最多 32 个模式')
+  if (c.modes.length >= resourceLimits().maxVariableModes) throw new Error('变量集合已达到当前设备的模式上限')
   if (c.modes.includes(mode)) throw new Error('此模式名称已存在')
   if (!c.modes.includes(from)) throw new Error('复制来源模式不存在')
   c.modes.push(mode)

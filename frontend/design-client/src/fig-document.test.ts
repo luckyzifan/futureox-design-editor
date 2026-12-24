@@ -242,7 +242,7 @@ test('node modes and counter-axis bindings follow the variable collection', () =
   board.layout = { ...defaultLayout(), mode: 'horizontal', gap: 4 }
   doc.nodes = { [board.id]: board }
   doc.pages[0].children = [board.id]
-  const modes = Array.from({ length: 33 }, (_, index) => ({ name: `M${String(index).padStart(2, '0')}`, id: { sessionID: 3, localID: index } }))
+  const modes = Array.from({ length: 41 }, (_, index) => ({ name: `M${String(index).padStart(2, '0')}`, id: { sessionID: 3, localID: index } }))
   const entries = modes.map((mode, index) => ({ modeID: mode.id, variableData: { value: { floatValue: index + 0.5 } } }))
   const records = new Map<string, Record<string, unknown>>([
     ['1:3', { type: 'VARIABLE_SET', name: 'Primitives', key: 'set-key', variableSetModes: [
@@ -277,11 +277,11 @@ test('node modes and counter-axis bindings follow the variable collection', () =
   expect(board.bindings?.width).toBe('1:4')
   expect(board.bindings?.['layout.lineGap']).toBe('1:4')
   expect(board.bindings?.['layout.lineGap']).not.toBe('1:8')
-  expect(doc.designSystem?.collections.wide.modes).toHaveLength(32)
+  expect(doc.designSystem?.collections.wide.modes).toHaveLength(40)
   expect(doc.designSystem?.collections.wide.modes[0]).toBe('M00')
   expect(doc.designSystem?.variables['wide-a'].values.M00).toBe(0.5)
   expect(doc.designSystem?.variables['wide-b'].collection).toBe('wide')
-  expect(JSON.stringify(doc.designSystem?.sketchContainers?.figDocument)).toContain('32')
+  expect(JSON.stringify(doc.designSystem?.sketchContainers?.figDocument)).toContain('40')
   validateDocument(doc)
 })
 

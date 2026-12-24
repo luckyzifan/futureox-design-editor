@@ -1,4 +1,5 @@
 use super::*;
+use crate::design_system::MAX_DOCUMENT_VARIABLE_MODES;
 
 pub(super) fn guid_string(guid: &Value) -> String {
     let session = f64_of(Some(guid), "sessionID");
@@ -22,7 +23,7 @@ pub(crate) struct FigCollectionModes {
     pub duplicate_names: bool,
 }
 
-/// Mode order is the file order. The design system stores at most 32 unique
+/// Mode order is the file order. The design system stores at most the document limit of unique
 /// names; later names stay in `mode_names` so a reference can be reported
 /// instead of applied.
 pub(crate) fn fig_collection_modes(record: &Value) -> FigCollectionModes {
@@ -71,9 +72,9 @@ pub(crate) fn fig_collection_modes(record: &Value) -> FigCollectionModes {
     } else {
         names[0].clone()
     };
-    let truncated = names.len() > 32;
+    let truncated = names.len() > MAX_DOCUMENT_VARIABLE_MODES;
     if truncated {
-        names.truncate(32);
+        names.truncate(MAX_DOCUMENT_VARIABLE_MODES);
     }
     FigCollectionModes {
         names,

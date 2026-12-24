@@ -382,7 +382,7 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "名称不能为空、包含控制字符或超过 512 字节": "The name cannot be empty, contain control characters, or exceed 512 bytes",
   "变量集合不存在": "The variable collection does not exist",
   "变量不存在": "The variable does not exist",
-  "每个集合最多 32 个模式": "Each collection supports at most 32 modes",
+  "变量集合已达到当前设备的模式上限": "The collection has reached this device’s mode limit",
   "此模式名称已存在": "A mode with this name already exists",
   "复制来源模式不存在": "The mode to copy from does not exist",
   "变量模式不存在": "The variable mode does not exist",

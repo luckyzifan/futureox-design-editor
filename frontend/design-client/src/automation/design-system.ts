@@ -779,6 +779,7 @@ export const designSystemExtensions: AutomationExtension[] = [
   extension('collection.addMode', 'Add a mode, copying each variable value from an existing mode.', { collectionId: str, mode: str, copyFrom: str }, ['collectionId', 'mode'], true, (d, p) => {
     const id = key(p.collectionId), c = resource(d.designSystem?.collections, id, 'collection'), mode = key(p.mode, 'mode'), from = key(p.copyFrom ?? c.defaultMode, 'copyFrom')
     if (c.modes.includes(mode) || !c.modes.includes(from)) throw new Error('Duplicate mode or unknown source mode')
+    if (c.modes.length >= resourceLimits().maxVariableModes) throw new Error('Collection mode limit reached')
     c.modes.push(mode)
     for (const v of Object.values(d.designSystem!.variables)) if (v.collection === id) v.values[mode] = copy(v.values[from])
     return { collectionId: id, mode }

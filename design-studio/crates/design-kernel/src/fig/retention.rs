@@ -1,6 +1,6 @@
 //! Bounded Futureox `meta.json` retention for properties the FIG wire cannot
 //! represent without changing the embedded schema or canvas payload.
-use crate::design_system::DesignSystem;
+use crate::design_system::{DesignSystem, MAX_DOCUMENT_VARIABLE_MODES};
 use crate::font::TextParagraph;
 use crate::math::Point;
 use crate::scene::Document;
@@ -104,7 +104,7 @@ fn retained_override_value(value: &Value) -> Option<RetainedOverrideValue> {
 
 fn retained_modes(value: &Value) -> Option<Vec<String>> {
     let items = value.as_array()?;
-    if items.is_empty() || items.len() > 32 {
+    if items.is_empty() || items.len() > MAX_DOCUMENT_VARIABLE_MODES {
         return None;
     }
     let mut modes = Vec::with_capacity(items.len());
@@ -173,7 +173,7 @@ fn parse_variable_collections(meta: &Value) -> RetainedVariableCollections {
                         continue;
                     };
                     let mut parsed_modes = BTreeMap::new();
-                    for (mode, value) in mode_map.iter().take(32) {
+                    for (mode, value) in mode_map.iter().take(MAX_DOCUMENT_VARIABLE_MODES) {
                         if override_values >= MAX_RETAINED_OVERRIDE_VALUES {
                             break;
                         }
@@ -281,7 +281,7 @@ pub(crate) fn build_variable_collection_retention(
     let mut collections = Vec::with_capacity(system.collections.len());
     for (collection_id, collection) in &system.collections {
         if !retained_identifier(collection_id)
-            || collection.modes.len() > 32
+            || collection.modes.len() > MAX_DOCUMENT_VARIABLE_MODES
             || collection.modes.iter().any(|mode| !retained_mode(mode))
         {
             return Err(());
@@ -305,7 +305,7 @@ pub(crate) fn build_variable_collection_retention(
                 if !retained_identifier(variable_id)
                     || !system.variables.contains_key(variable_id)
                     || mode_map.is_empty()
-                    || mode_map.len() > 32
+                    || mode_map.len() > MAX_DOCUMENT_VARIABLE_MODES
                 {
                     return Err(());
                 }

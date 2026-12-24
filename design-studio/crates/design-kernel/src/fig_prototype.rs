@@ -3,6 +3,7 @@
 //! `prototypeStartingPoint` on a frame, optional page `flowStartingPoints`,
 //! and `prototypeInteractions` (`interactionType`, `navigationType`,
 //! `transitionNodeID`, `transitionType`, `transitionDuration`).
+use crate::design_system::MAX_DOCUMENT_VARIABLE_MODES;
 use crate::prototype::{Action, Flow, Interaction, OverlayPosition, Prototype};
 use crate::scene::Document;
 use serde_json::{Value, json};
@@ -587,8 +588,8 @@ impl VariableCatalog {
             if modes.is_empty() {
                 modes.push("Default".into());
             }
-            if modes.len() > 32 {
-                modes.truncate(32);
+            if modes.len() > MAX_DOCUMENT_VARIABLE_MODES {
+                modes.truncate(MAX_DOCUMENT_VARIABLE_MODES);
             }
             out.set_to_collection
                 .insert(id.clone(), collection_id.clone());

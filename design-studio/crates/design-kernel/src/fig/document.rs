@@ -5,7 +5,7 @@
 //! beside them. An internal canvas is a real page so masters parented there
 //! remain reachable; other `internalOnly` records stay out of the scene.
 use super::{Error, FigImporter, bool_of, guid_string, str_of};
-use crate::design_system::{CodeSyntax, SharedStyle, Variable};
+use crate::design_system::{CodeSyntax, MAX_DOCUMENT_VARIABLE_MODES, SharedStyle, Variable};
 use crate::scene::{Document, Node, RulerGuide};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -772,7 +772,7 @@ pub(super) fn import_variables(
             duplicate_names |= parsed.duplicate_names;
             for mode in &parsed.names {
                 if !merged_modes.contains(mode) {
-                    if merged_modes.len() < 32 {
+                    if merged_modes.len() < MAX_DOCUMENT_VARIABLE_MODES {
                         merged_modes.push(mode.clone());
                     } else {
                         truncated = true;
@@ -782,7 +782,8 @@ pub(super) fn import_variables(
         }
         if truncated {
             push_unique_note(format!(
-                "variable collection {base_name} has more than 32 modes; modes after the first 32 were not imported"
+                "variable collection {base_name} has more than {limit} modes; modes after the first {limit} were not imported",
+                limit = MAX_DOCUMENT_VARIABLE_MODES
             ));
         }
         if duplicate_names {

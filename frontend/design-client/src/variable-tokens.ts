@@ -1,3 +1,4 @@
+import { resourceLimits } from './resource-budget'
 import { validColor } from './color'
 import { collectionInheritanceChain, listEffectiveVariablesForCollection, type DesignSystem, type VariableCodeSyntax, type VariableValue } from './design-system'
 import { uid, type DesignDocument } from './model'
@@ -112,7 +113,7 @@ export function importVariableModeTokens(doc: DesignDocument, collectionId: stri
     seen.add(token.name)
   }
   const addedMode = !collection.modes.includes(mode)
-  if (addedMode && collection.modes.length >= 32) throw new Error('每个集合最多 32 个模式')
+  if (addedMode && collection.modes.length >= resourceLimits().maxVariableModes) throw new Error('变量集合已达到当前设备的模式上限')
   if (addedMode) {
     // Importing a new mode must carry every existing variable into the new
     // column, otherwise the collection has a mode gap that fails validation.
