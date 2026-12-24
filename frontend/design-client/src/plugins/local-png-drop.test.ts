@@ -7,7 +7,7 @@ import { openPlugin, parsePluginManifest } from './rich-host'
 import { PLUGIN_LIMITS } from './rich-host/limits'
 import { bindLocalPngDrop, offerLocalPngDrop } from './local-png-drop'
 
-const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 42])
+const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 48, 138, 154, 246, 31, 0, 4, 6, 2, 34, 190, 188, 9, 73, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130])
 function testFile(overrides: Partial<File> = {}) {
   let reads = 0
   const file = { name: 'picture.png', type: 'image/png', size: png.length,
@@ -142,4 +142,24 @@ it('#4932 delivers official files-only SVG drops with exact DropFile bytes and c
     vi.unstubAllGlobals()
     dom.window.close()
   }
+})
+
+
+it('#5805 reports invalid PNG dimensions before a plugin sees a local gesture', async () => {
+  const editor = new Editor(blank('Invalid PNG drop'))
+  const plugin = await openPlugin(editor, { manifest, ui: null, main: `
+    figma.on('drop',()=>{ figma.createEllipse(); figma.notify('guest called'); return false })` })
+  const before = editor.authoredDocument, errors: unknown[] = []
+  const stop = bindLocalPngDrop(editor, plugin, error => errors.push(error))
+  const zero = png.slice(); new DataView(zero.buffer).setUint32(16, 0)
+  try {
+    for (const bytes of [new Uint8Array([137,80,78,71,13,10,26,10,1,2,3]), zero]) {
+      const { file } = testFile({size:bytes.length,arrayBuffer:async()=>bytes.slice().buffer})
+      expect(await offerLocalPngDrop(editor,[file],{x:0,y:0},()=>true)).toBe(true)
+      expect(editor.authoredDocument).toEqual(before)
+      expect(plugin.notifications).not.toContain('guest called')
+    }
+    expect(errors).toHaveLength(2)
+    for (const error of errors) expect(error).toMatchObject({code:'invalid_value',message:expect.stringContaining('Invalid PNG image')})
+  } finally { stop(); plugin.close(); editor.dispose() }
 })
