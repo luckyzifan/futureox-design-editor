@@ -32,7 +32,7 @@ export const DRAG_EXPORT_DIR_NAME = 'futureox-drag-exports'
 export const DRAG_EXPORT_BATCH_PREFIX = 'drag-export-batch-'
 export const DEFAULT_MAX_DRAG_EXPORT_BATCHES = 8
 export const ALLOWED_EXPORT_EXTENSIONS = Object.freeze([
-  'png', 'jpg', 'jpeg', 'webp', 'avif', 'svg', 'svgz', 'pdf', 'tiff', 'tif', 'heic', 'fig', 'sketch', 'html', 'css', 'zip', 'sketchpalette',
+  'png', 'jpg', 'jpeg', 'webp', 'avif', 'svg', 'svgz', 'pdf', 'tiff', 'tif', 'heic', 'mp4', 'webm', 'fig', 'sketch', 'html', 'css', 'zip', 'sketchpalette',
 ])
 
 const ALLOWED_SET = new Set(ALLOWED_EXPORT_EXTENSIONS)
@@ -48,6 +48,45 @@ export function validateExportBytes(value, limit = MAX_EXPORT_FILE_BYTES) {
   const size = view.byteLength
   if (!Number.isSafeInteger(size) || size < 1 || size > limit) reject('size')
   return Buffer.from(view.buffer, view.byteOffset, view.byteLength)
+}
+
+// MP4 video brands: HEIC/HEIF, M4A audio and QuickTime (`qt  `) share the
+// ftyp box but are not MP4 video exports. Mirrors the renderer local-video
+// admission list so the host fails closed on renamed non-video content.
+const MP4_VIDEO_BRANDS = new Set(['isom', 'iso2', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'dash', 'MSNV', 'M4V ', 'mmp4'])
+const WEBM_DOCTYPE = Buffer.from('webm')
+export const VIDEO_EXPORT_MIME_TYPES = Object.freeze({
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+})
+
+function exportContentMatches(ext, bytes) {
+  if (ext === 'mp4') {
+    if (bytes.length < 16) return false
+    if (bytes.toString('ascii', 4, 8) !== 'ftyp') return false
+    const boxSize = bytes.readUInt32BE(0)
+    if (boxSize < 16 || boxSize > bytes.length || (boxSize & 3) !== 0) return false
+    return MP4_VIDEO_BRANDS.has(bytes.toString('ascii', 8, 12))
+  }
+  if (ext === 'webm') {
+    if (bytes.length < 5 ||
+        bytes[0] !== 0x1a || bytes[1] !== 0x45 || bytes[2] !== 0xdf || bytes[3] !== 0xa3) return false
+    // EBML alone also identifies Matroska. Require the WebM DocType within the
+    // EBML header window so MKV files cannot masquerade as video/webm.
+    return bytes.subarray(4, Math.min(bytes.length, 64)).includes(WEBM_DOCTYPE)
+  }
+  return true
+}
+
+export function validateExportContent(extension, value) {
+  const ext = typeof extension === 'string' ? extension.trim().replace(/^\./, '').toLowerCase() : ''
+  if (!ALLOWED_SET.has(ext)) reject('extension', { actual: ext ? `.${ext}` : '' })
+  const bytes = Buffer.isBuffer(value) || value instanceof Uint8Array ? Buffer.from(value.buffer, value.byteOffset, value.byteLength) : null
+  if (!bytes) reject('bytes')
+  if (Object.hasOwn(VIDEO_EXPORT_MIME_TYPES, ext) && !exportContentMatches(ext, bytes)) {
+    reject('content', { actual: `.${ext}` })
+  }
+  return bytes
 }
 
 export function validateExportFilename(raw) {
@@ -237,7 +276,7 @@ export function validateFolderExportFiles(files) {
       prefix = prefix ? `${prefix}/${key}` : key
       seenDirectories.add(prefix)
     }
-    const bytes = validateExportBytes(entry.bytes, MAX_EXPORT_FILE_BYTES)
+    const bytes = validateExportContent(ext, validateExportBytes(entry.bytes, MAX_EXPORT_FILE_BYTES))
     totalBytes += bytes.byteLength
     if (totalBytes > MAX_EXPORT_FOLDER_TOTAL_BYTES) reject('size')
     validated.push({ name, ext, bytes })
@@ -269,10 +308,10 @@ async function verifyStagedExport(temporary, payload) {
   }
 }
 
-async function writeAtomicExportFile(target, bytes) {
+async function writeAtomicExportFile(target, bytes, extension) {
   // Keep an independent snapshot through open, write, sync and readback.
   // A caller may reuse its view while the staging file is being opened.
-  const payload = Buffer.from(bytes)
+  const payload = validateExportContent(extension, Buffer.from(bytes))
   const temporary = path.join(path.dirname(target), `.futureox-export-${randomUUID()}.tmp`)
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0)
   const handle = await open(temporary, flags, 0o644)
@@ -290,6 +329,7 @@ async function writeAtomicExportFile(target, bytes) {
 }
 
 export async function publishSingleExportFile(choice, bytes, { confirmReplace } = {}) {
+  validateExportContent(choice.ext, bytes)
   const directory = await realpath(choice.directory)
   const directoryInfo = await lstat(directory)
   if (!directoryInfo.isDirectory()) reject('path')
@@ -307,7 +347,7 @@ export async function publishSingleExportFile(choice, bytes, { confirmReplace } 
     catch (error) { if (error?.code !== 'ENOENT') throw error }
     if (existing && (existing.isSymbolicLink() || !existing.isFile())) reject('path')
   }
-  await writeAtomicExportFile(target, bytes)
+  await writeAtomicExportFile(target, bytes, choice.ext)
   await syncExportDirectory(directory)
   return target
 }
@@ -352,7 +392,7 @@ export async function inspectFolderExportTargets(dirPath, validatedFiles) {
       if (existing.isSymbolicLink() || !existing.isFile()) reject('symlink')
       existingNames.push(item.name)
     }
-    plan.push({ name: item.name, target, bytes: item.bytes })
+    plan.push({ name: item.name, target, bytes: item.bytes, ext: item.ext })
   }
   return { directory, directoryName: path.basename(directory), plan, existingNames }
 }
@@ -397,7 +437,7 @@ export async function commitFolderExport(inspection) {
       try { existing = await lstat(target) }
       catch (error) { if (error?.code !== 'ENOENT') throw error }
       if (existing && (existing.isSymbolicLink() || !existing.isFile())) reject('symlink')
-      await writeAtomicExportFile(target, item.bytes)
+      await writeAtomicExportFile(target, item.bytes, item.ext)
     } catch (error) {
       for (const directory of [...createdDirectories].reverse()) await rmdir(directory).catch(() => {})
       if (writtenNames.length === 0) throw error
@@ -441,7 +481,7 @@ export function validateDragExportFiles(files) {
     const folded = name.normalize('NFC').toLowerCase()
     if (seen.has(folded)) reject('duplicate', { name })
     seen.add(folded)
-    const bytes = validateExportBytes(entry.bytes, MAX_EXPORT_FILE_BYTES)
+    const bytes = validateExportContent(ext, validateExportBytes(entry.bytes, MAX_EXPORT_FILE_BYTES))
     totalBytes += bytes.byteLength
     if (totalBytes > MAX_DRAG_EXPORT_TOTAL_BYTES) reject('size')
     validated.push({ name, ext, bytes })
@@ -578,7 +618,7 @@ export async function stageDragExportFiles(
       for (const item of validated) {
         const target = path.resolve(batchDir, item.name)
         if (path.relative(batchDir, target) !== item.name) reject('path')
-        await writeAtomicExportFile(target, item.bytes)
+        await writeAtomicExportFile(target, item.bytes, item.ext)
         stagedPaths.push(target)
         names.push(item.name)
       }

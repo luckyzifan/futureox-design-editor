@@ -24,6 +24,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-24 导出面板动效预览 MP4/WebM 单文件保存校验](EXPORT_SAVE_VIDEO_5941_20261224.zh-CN.md)（`export-save.mjs` 白名单补齐 `mp4`/`webm` 与 `video/mp4`/`video/webm` 显式 MIME/头部魔数校验，拒绝错位/截断/改名内容并沿用原子写；定向桌面与客户端回归 `26 + 2` 通过、typecheck/契约/ratchet 通过；未做真实 Electron 保存对话框与真实 FFmpeg 编码端到端验收）
 - [2026-12-24 Figma 严格 PNG 参考门禁：纹理斜坡映射与无 Pillow 解码](FIGMA_STRICT_PNG_2478_20261224.zh-CN.md)（`test:figma-pixels --by-exporter` 在 CPU/WASM 上把 4 张 `texture-ramps` 参考由不可比转为 0 字节一致：403 一致/96 不可比 → 407/92，53 差异与 7 文字模板缺图保持不变；PNG 解码改为内置纯 JS 并补确定性回归测试，未关闭 #2478，未做真实 Electron/GPU 验收）
 - [2026-12-23 汇总跟踪单 #1696 / #91 / #131 核对与 #3238 依赖](TRACKER_AUDIT_1696_91_131_20261223.zh-CN.md)（基于 `main` @ `50df0c585` 的 GitHub 状态、提交祖先与现有测试核对；#1696/#91/#131 建议继续开启并更新旧复选框，未运行 Sketch/Figma/Electron 原生验收或签名包）
 - [2026-12-23 布尔轮廓提取改用稠密索引：整函数逐位对拍 20,166 例与共享负载下的交替基准](GEOMETRY_BOOLEAN_CONTOUR_INDEX_20261223.zh-CN.md)（`boolean_with_rules` 的轮廓游走由每步 `BTreeMap`/`BTreeSet` 查找改为按键序的稠密索引（前缀和 + `Vec<bool>`），浮点表达式逐字不变；与 `origin/main` 整函数逐位对拍 20,166 例 0 差异（基准五种工作负载、随机凸/自交多边形、共边、微偏移、退化与非有限输入，277,443 次转向比较），9 处反向注入 7 处被抓、另 2 处只在精确平局下改变结果而语料 0 平局；共享负载 M2 Pro 上同窗交替进程：`rings` 中位 10.74 → 8.33 ms（1.29×）、`stack` 9.80 → 7.66 ms（1.27×）、`pair` 1.41×、`stripes` 1.03×、`columns` 持平；几何 crate 121 项、内核 `suite_core_1` 126 项与 `--lib` 1487 项单元测试（另 9 项在本机对基线同样失败）、内核 WASM 目标类型检查、clippy／契约／ratchet 通过；未构建或运行 WASM 产物，未做真实 Electron 窗口与其它平台验收）

@@ -29,6 +29,8 @@ const FILTER_LABELS: Record<string, readonly [string, string]> = {
   tiff: ['TIFF 图像', 'TIFF Image'],
   tif: ['TIFF 图像', 'TIFF Image'],
   heic: ['HEIC 图像', 'HEIC Image'],
+  mp4: ['MP4 视频', 'MP4 Video'],
+  webm: ['WebM 视频', 'WebM Video'],
   fig: ['Figma 文件', 'Figma File'],
   sketch: ['Sketch 文件', 'Sketch File'],
   html: ['HTML 文件', 'HTML File'],

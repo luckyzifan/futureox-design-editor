@@ -20,10 +20,12 @@ import {
   startValidatedExportDrag,
   validateDragExportFiles,
   validateExportBytes,
+  validateExportContent,
   validateExportFilename,
   validateExportFilters,
   validateExportRelativePath,
   validateFolderExportFiles,
+  VIDEO_EXPORT_MIME_TYPES,
 } from '../src/export-save.mjs'
 
 test('validateExportFilename rejects traversal, separators, NUL, reserved Windows names, and unsafe extensions', () => {
@@ -464,6 +466,183 @@ test('folder export snapshots a mutable view before opening the staging file', a
       assert.deepEqual([...view], [9, 9])
       assert.deepEqual(await readFile(path.join(dir, 'mutable.png')), Buffer.from([2, 3]))
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+// Minimal complete ISO BMFF ftyp box: size 24, major brand isom, minor 0x00000200,
+// compatible brands isom/iso2. FFmpeg's MP4 muxer emits the same ftyp shape.
+const MP4_VIDEO_HEADER = Buffer.from([
+  0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70,
+  0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00,
+  0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32,
+])
+// Minimal EBML header carrying the WebM DocType (`webm`) inside the 64-byte window.
+const WEBM_VIDEO_HEADER = Buffer.from([
+  0x1a, 0x45, 0xdf, 0xa3, 0x9f,
+  0x42, 0x86, 0x81, 0x01,
+  0x42, 0xf7, 0x81, 0x01,
+  0x42, 0xf2, 0x81, 0x04,
+  0x42, 0xf3, 0x81, 0x08,
+  0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d,
+  0x42, 0x87, 0x81, 0x02,
+  0x42, 0x85, 0x81, 0x02,
+])
+const MP4_VIDEO_BYTES = Buffer.concat([MP4_VIDEO_HEADER, Buffer.from([0x00, 0x00, 0x00, 0x08, 0x6d, 0x6f, 0x6f, 0x76])])
+const WEBM_VIDEO_BYTES = Buffer.concat([WEBM_VIDEO_HEADER, Buffer.from('webm-segment-payload')])
+
+function mp4HeaderWithBrand(brand) {
+  const bytes = Buffer.from(MP4_VIDEO_HEADER)
+  bytes.write(brand, 8, 4, 'ascii')
+  return bytes
+}
+
+test('#5941 ExportPanel single export admits MP4/WebM extensions and video container headers', async () => {
+  assert.deepEqual(VIDEO_EXPORT_MIME_TYPES, { mp4: 'video/mp4', webm: 'video/webm' })
+  assert.deepEqual(validateExportContent('.MP4', MP4_VIDEO_BYTES), MP4_VIDEO_BYTES)
+  assert.deepEqual(validateExportContent('webm', WEBM_VIDEO_BYTES), WEBM_VIDEO_BYTES)
+  assert.deepEqual(validateExportContent('png', Uint8Array.from([1, 2, 3])), Buffer.from([1, 2, 3]))
+  assert.throws(
+    () => validateExportContent('mp4', WEBM_VIDEO_BYTES),
+    error => error?.code === 'EXPORT_SAVE_REJECTED' && error.reason === 'content' && error.actual === '.mp4',
+  )
+  assert.throws(
+    () => validateExportContent('webm', MP4_VIDEO_BYTES),
+    error => error?.code === 'EXPORT_SAVE_REJECTED' && error.reason === 'content' && error.actual === '.webm',
+  )
+  assert.throws(
+    () => validateExportContent('mov', MP4_VIDEO_BYTES),
+    error => error?.code === 'EXPORT_SAVE_REJECTED' && error.reason === 'extension',
+  )
+  assert.deepEqual(validateExportFilename('clip-once.mp4'), { name: 'clip-once.mp4', ext: 'mp4' })
+  assert.deepEqual(validateExportFilename('clip-once.WEBM'), { name: 'clip-once.WEBM', ext: 'webm' })
+  assert.deepEqual(sanitizeDefaultExportName('clip-once.mp4'), { name: 'clip-once.mp4', ext: 'mp4' })
+  assert.deepEqual(sanitizeDefaultExportName('clip-once.webm'), { name: 'clip-once.webm', ext: 'webm' })
+  for (const ext of ['mp4', 'webm']) {
+    const filter = validateExportFilters([{ name: ext.toUpperCase(), extensions: [`.${ext}`] }], ext)
+    assert.equal(filter.allowedExtensions.has(ext), true)
+  }
+  // No wildcard or adjacent-container widening.
+  for (const bad of ['clip.mov', 'clip.mkv', 'clip.m4v', 'clip.avi']) {
+    assert.throws(
+      () => validateExportFilename(bad),
+      error => error?.code === 'EXPORT_SAVE_REJECTED' && error.reason === 'extension',
+      bad,
+    )
+  }
+
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'futureox-export-video-')))
+  try {
+    const mp4Choice = normalizeSingleExportChoice(path.join(dir, 'motion'), new Set(['mp4', 'webm']), 'mp4')
+    assert.equal(mp4Choice.basename, 'motion.mp4')
+    assert.equal(mp4Choice.ext, 'mp4')
+    assert.equal(await publishSingleExportFile(mp4Choice, MP4_VIDEO_BYTES), path.join(dir, 'motion.mp4'))
+    assert.deepEqual(await readFile(path.join(dir, 'motion.mp4')), MP4_VIDEO_BYTES)
+
+    const webmChoice = normalizeSingleExportChoice(path.join(dir, 'motion.webm'), new Set(['mp4', 'webm']), 'mp4')
+    assert.equal(webmChoice.basename, 'motion.webm')
+    assert.equal(webmChoice.ext, 'webm')
+    assert.equal(await publishSingleExportFile(webmChoice, WEBM_VIDEO_BYTES), path.join(dir, 'motion.webm'))
+    assert.deepEqual(await readFile(path.join(dir, 'motion.webm')), WEBM_VIDEO_BYTES)
+    assert.deepEqual((await readdir(dir)).sort(), ['motion.mp4', 'motion.webm'])
+
+    // Mismatched, renamed, or truncated containers must fail before creating a
+    // target or staging file, and must leave an existing target untouched.
+    const beforeBytes = await readFile(path.join(dir, 'motion.mp4'))
+    const ebmlMatroska = Buffer.concat([
+      Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f]),
+      Buffer.from([0x42, 0x82, 0x88]),
+      Buffer.from('matroska'),
+    ])
+    const invalidCases = [
+      ['renamed-mp4.mp4', 'mp4', WEBM_VIDEO_BYTES],
+      ['renamed-webm.webm', 'webm', MP4_VIDEO_BYTES],
+      ['png-as-mp4.mp4', 'mp4', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2])],
+      ['truncated-mp4.mp4', 'mp4', MP4_VIDEO_HEADER.subarray(0, 12)],
+      ['ftyp-only.mp4', 'mp4', MP4_VIDEO_HEADER.subarray(0, 8)],
+      ['heic-brand.mp4', 'mp4', mp4HeaderWithBrand('heic')],
+      ['quicktime-brand.mp4', 'mp4', mp4HeaderWithBrand('qt  ')],
+      ['m4a-brand.mp4', 'mp4', mp4HeaderWithBrand('M4A ')],
+      ['offset-ftyp.mp4', 'mp4', Buffer.concat([Buffer.from('XXXX'), MP4_VIDEO_HEADER.subarray(4)])],
+      ['truncated-webm.webm', 'webm', WEBM_VIDEO_HEADER.subarray(0, 4)],
+      ['mkv-as-webm.webm', 'webm', ebmlMatroska],
+    ]
+    for (const [basename, ext, bytes] of invalidCases) {
+      const choice = normalizeSingleExportChoice(path.join(dir, basename), new Set([ext]), ext)
+      await assert.rejects(
+        () => publishSingleExportFile(choice, bytes),
+        error => error?.code === 'EXPORT_SAVE_REJECTED' && error.reason === 'content',
+        basename,
+      )
+      await assert.rejects(() => lstat(path.join(dir, basename)), error => error?.code === 'ENOENT', basename)
+    }
+    assert.deepEqual(await readFile(path.join(dir, 'motion.mp4')), beforeBytes)
+    assert.deepEqual((await readdir(dir)).sort(), ['motion.mp4', 'motion.webm'])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('#5941 folder and drag video exports validate container content and keep existing formats unchanged', async () => {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'futureox-export-video-batch-')))
+  try {
+    const folderValid = validateFolderExportFiles([
+      { relativeName: 'motion/clip.mp4', bytes: MP4_VIDEO_BYTES },
+      { relativeName: 'motion/clip.webm', bytes: WEBM_VIDEO_BYTES },
+    ])
+    assert.deepEqual(folderValid.map(item => item.ext), ['mp4', 'webm'])
+    const plan = await inspectFolderExportTargets(dir, folderValid)
+    await commitFolderExport(plan)
+    assert.deepEqual(await readFile(path.join(dir, 'motion', 'clip.mp4')), MP4_VIDEO_BYTES)
+    assert.deepEqual(await readFile(path.join(dir, 'motion', 'clip.webm')), WEBM_VIDEO_BYTES)
+
+    for (const [relativeName, bytes] of [
+      ['motion/mismatch.mp4', WEBM_VIDEO_BYTES],
+      ['motion/mismatch.webm', MP4_VIDEO_BYTES],
+      ['motion/truncated.mp4', MP4_VIDEO_HEADER.subarray(0, 8)],
+      ['motion/truncated.webm', WEBM_VIDEO_HEADER.subarray(0, 4)],
+    ]) {
+      assert.throws(
+        () => validateFolderExportFiles([{ relativeName, bytes }]),
+        error => error?.code === 'EXPORT_SAVE_REJECTED' && error.reason === 'content',
+        relativeName,
+      )
+    }
+
+    const dragValid = validateDragExportFiles([
+      { filename: 'drag.mp4', bytes: MP4_VIDEO_BYTES },
+      { filename: 'drag.webm', bytes: WEBM_VIDEO_BYTES },
+    ])
+    assert.deepEqual(dragValid.map(item => item.ext), ['mp4', 'webm'])
+    const staged = await stageDragExportFiles(dir, [
+      { filename: 'drag.mp4', bytes: MP4_VIDEO_BYTES },
+      { filename: 'drag.webm', bytes: WEBM_VIDEO_BYTES },
+    ])
+    assert.deepEqual(staged.names, ['drag.mp4', 'drag.webm'])
+    assert.deepEqual(await readFile(staged.paths[0]), MP4_VIDEO_BYTES)
+    assert.deepEqual(await readFile(staged.paths[1]), WEBM_VIDEO_BYTES)
+
+    for (const [filename, bytes] of [
+      ['bad.mp4', WEBM_VIDEO_BYTES],
+      ['bad.webm', MP4_VIDEO_BYTES],
+      ['bad.mp4', Buffer.from([1, 2, 3, 4])],
+    ]) {
+      assert.throws(
+        () => validateDragExportFiles([{ filename, bytes }]),
+        error => error?.code === 'EXPORT_SAVE_REJECTED' && error.reason === 'content',
+        filename,
+      )
+    }
+
+    // Existing image/vector/archive formats keep their previous byte-only
+    // validation behavior (no new magic checks or regressions).
+    const legacy = validateFolderExportFiles([
+      { relativeName: 'legacy.png', bytes: Uint8Array.from([1, 2, 3, 4]) },
+      { relativeName: 'legacy.webp', bytes: Uint8Array.from([5, 6]) },
+      { relativeName: 'legacy.svg', bytes: new TextEncoder().encode('<svg/>') },
+    ])
+    assert.deepEqual(legacy.map(item => item.ext), ['png', 'webp', 'svg'])
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
