@@ -117,7 +117,6 @@ import { canvasDropFrame, insideParentFrame, moveStructureChanged } from './canv
 import { cancelCanvasCameraAnimation, clearSketchRoundedRectangleMode, clearSketchTriangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode, isSketchTriangleMode } from './editor-commands'
 import { opensDirectLayerPicker } from './layer-lock'
 import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pendingEditsChanged } from './pending-edits'
-
 import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
 import { clearLiveTextGeometry, setLiveTextGeometry } from './live-text-geometry'
@@ -140,7 +139,6 @@ import type { GpuMoveControl, InteractionProps } from './kernel/interaction-laye
 import { needsDocumentRotation } from './kernel/interaction-limit'
 import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, node, identity, defaultSizing, defaultTextStyle, defaultNodeName, isDefaultNodeName } from './model'
 import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance, regularShapeCornerRadiusLimit } from './geometry'
-
 import { importDroppedImages } from './canvas-drop-images'
 
 import { currentPreparedDocumentJson } from './prepared-document'
@@ -166,6 +164,7 @@ import { hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
 import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCenterPoint, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientHandleTransform, gradientOffsetAtLocal, gradientSupportsCrossAxis, lockVectorAngle, dragBlurEffectParameter, maxCornerRadius as maxRectCornerRadius, rectangleCornerTarget, setGradientAngle, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, handleGradientCanvasKey, selectGradientCanvasStop, subscribeGradientCanvasEdit, tryDeleteActiveGradientStop } from './gradient-canvas-edit'
+import { applyRememberedColorVariableToNewText } from './last-color-variable'
 import { tryDeleteActiveMaterialStop } from './canvas-material-stop-delete'
 import { reconcilePaintRowBindings, reconcileStopPreviewPatch } from './paint-row-clipboard'
 import { clampMeshCoordinate, localToMeshPoint } from './mesh-gradient'
@@ -5518,6 +5517,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const wrapEnclosed = (d.creationTool === 'section' || (uiMode === 'sketch' && d.creationTool === 'frame')) &&
         !d.creationClick && !space.current
       const created = editor.change(`创建${n.name}`, document => {
+        if (n.kind === 'text') applyRememberedColorVariableToNewText(document, n)
         if (d.creationTool === 'text' && d.creationClick) {
           n.sizing = { ...defaultSizing(), ...n.sizing, width: 'hug', height: 'hug' }
           applyWholeTextStyle(n, { wrap: false })

@@ -1040,6 +1040,11 @@ export const stroke = (color = '#303344', width = 2): Stroke => ({
   dash: '',
   visible: true,
 })
+/** Sketch's borderOptions.centerDashes is on for newly created borders. */
+export const sketchDefaultStroke = (color = '#303344', width = 2): Stroke => ({
+  ...stroke(color, width),
+  centerDashes: true,
+})
 export const figmaDefaultStroke = (): Stroke => ({
   id: uid(),
   paint: paint('#000000'),

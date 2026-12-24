@@ -3,7 +3,7 @@ import { StylePropertyRow, useSketchStyleOptions, useSketchStyleReorder } from '
 import { PaintRowShell } from './PaintRowShell'
 import { MenuSelect } from './MenuSelect'
 import { AppSelect } from './AppSelect'
-import { appendCopiedPaintRow, copyPaintRow, duplicateEffectRow, duplicatePaintRow, moveEffectRow, movePaintRow, pruneInvalidIndexedBindings, reconcilePaintRowBindings, removeEffectRow, removeEffectRowById, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
+import { appendCopiedPaintRow, copyPaintRow, duplicateEffectRow, duplicatePaintRow, hasCopiedPaintRow, moveEffectRow, movePaintRow, pruneInvalidIndexedBindings, reconcilePaintRowBindings, removeEffectRow, removeEffectRowById, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
@@ -23,7 +23,7 @@ import { GraphicTemplatePanel } from './GraphicTemplatePanel'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { ActionContextMenu } from './ActionContextMenu'
 import { removeSketchExportFormatIndex } from './export-metadata'
-import { propertyUnits, dashInUnits, styleUnitDescription } from './property-units'
+import { propertyUnits, styleUnitDescription } from './property-units'
 import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
 import { NodeExportPanel } from './NodeExportPanel'
@@ -48,11 +48,13 @@ import { FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { editableFillRows, isPlainSketchGroupTintHost, isSketchInstanceTintPaint } from './sketch-tint-fills'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
+import { SketchDashGapControls } from './SketchDashGapControls'
 import { StrokeProfilePanel, syncIndividualStrokeWidth } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
 import { clearWholeTextRunColor, setWholeTextFontSize, wholeTextRunValues } from './text'
+import { colorCopyValueFormats, formatColorCopyValue, readLastColorCopyFormat, rememberColorCopyFormat, writeClipboardText, type ColorCopyValueFormat } from './color-copy-value'
 import { applyActiveTextRangeStyle } from './active-text-edit'
 import { supportsStrokeAlignment } from './stroke-profile'
 import { selectionParentBounds } from './canvas-view'
@@ -127,6 +129,7 @@ import {
   type NodeBlend,
   paint,
   stroke,
+  sketchDefaultStroke,
   effect,
   container,
   uid,
@@ -865,6 +868,22 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       {removeStacks ? <Minus size={16} /> : <Plus size={16} />}
     </button>
   }
+  const cleanupDisabledButton = (field: StyleField) => {
+    if (!sketchStyles || !n[field].some(row => row.visible === false)) return null
+    const label = locale.startsWith('en') ? 'Remove Disabled Items' : '清除未启用项'
+    return <button type="button" className="sketch-cleanup-disabled" aria-label={label} title={label}
+      disabled={layerLocked || s.busy || editor.interactionActive}
+      onClick={() => {
+        if (!commitPendingEdits(editor)) return
+        update(node => {
+          if (field === 'effects') {
+            for (let index = node.effects.length - 1; index >= 0; index--) if (node.effects[index].visible === false) removeEffectRow(node, index)
+          } else {
+            for (let index = node[field].length - 1; index >= 0; index--) if (node[field][index].visible === false) removePaintRow(node, field, index)
+          }
+        }, label)
+      }}><Trash2 size={14} /></button>
+  }
   const rowEdit = (fn: Parameters<Editor['updateProperties']>[1], label: string) => editTargets([n.id], fn, label)
   const paintRowProps = (field: StyleField, index: number, id: string) => ({
     field,
@@ -1007,7 +1026,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     }
     const kind = choice as Effect['kind'] | ''
     if (!kind || n.effects.length >= resourceLimits().maxEffectsPerLayer) return
-    if (uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects)) return
+    if (uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects, n)) return
     const added = kind === 'glass' ? createGlassEffect(uiMode) : effect(kind)
     if (uiMode === 'figma' && kind === 'shadow') added.showShadowBehindNode = false
     if (uiMode === 'sketch' && kind === 'background-blur') added.sketchBackdrop = true
@@ -1017,7 +1036,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     }
     if (nativeBlurSettings(kind) && kind !== 'zoom-blur') added.radius = uiMode === 'figma' ? 4 : 10
     update(target => {
-      if (target.effects.length >= resourceLimits().maxEffectsPerLayer || uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects)) return
+      if (target.effects.length >= resourceLimits().maxEffectsPerLayer || uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects, target)) return
       if (added.glass) prepareGlassFill(target, uiMode)
       target.effects.push(added)
     }, '添加效果')
@@ -1029,7 +1048,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       value: kind,
       label: tr(uiMode === 'sketch' && kind === 'motion-blur' ? '运动和缩放模糊' :
         uiMode === 'sketch' && kind === 'gaussian-blur' ? effects.blur : effects[kind]),
-      disabled: uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects),
+      disabled: uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects, n),
     })),
     ...(uiMode === 'sketch' && canUseSketchFade(n) ? [{
       value: 'fade', label: locale === 'en' ? 'Fade' : '渐隐', disabled: !!n.sketchFade,
@@ -1824,7 +1843,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 (node.kind === 'frame' || node.kind === 'section') ? '#ffffff' : undefined))
               clearWholeTextRunColor(node)
             }
-          }, '添加填充'))}</span></h3>
+          }, '添加填充'))}{cleanupDisabledButton('fills')}</span></h3>
           {fillRows.map(({ paint: p, index: i }) => (
             <PaintRowShell key={p.id} {...paintRowProps('fills', i, p.id)}>
             <StylePropertyRow sketch={sketchStyles} figmaFlat={uiMode === 'figma'} label={`${tr('填充')}${i + 1}`}
@@ -1900,8 +1919,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </section>}
         <section data-property-section="stroke">
           <h3>{tr(uiMode === 'sketch' ? '边框' : '描边')}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
-            if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(uiMode === 'figma' ? figmaDefaultStroke() : stroke())
-          }, '添加描边'))}</span></h3>
+            if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(uiMode === 'figma' ? figmaDefaultStroke() : sketchDefaultStroke())
+          }, '添加描边'))}{cleanupDisabledButton('strokes')}</span></h3>
 
           {n.strokes.map((st, i) => {
             const rawWeightField = (
@@ -2021,9 +2040,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   }, '交换起点终点箭头')}>⇄</button>
               </div>}
               {styleDescription && <small title={tr(styleDescription)}>{tr('虚线：最大缩放系数换算')}</small>}
-              <DraftInput aria-description={styleDescription} title={styleDescription} aria-label={tr("虚线")} placeholder={tr("虚线，如 8 4")} value={dashInUnits(st.dash, units.style)}
-                validate={value => { try { dashInUnits(value, 1 / units.style); return true } catch { return false } }}
-                onCommit={(value) => update((n) => { if (n.strokes[i]) n.strokes[i].dash = dashInUnits(value, 1 / units.style) })} />
+              <SketchDashGapControls dash={st.dash} unitScale={units.style} description={styleDescription}
+                onChange={value => update(n => { if (n.strokes[i]) n.strokes[i].dash = value }, '修改虚线')} />
               <label className="check-row">
                 <input type="checkbox" aria-label={tr("在拐角居中")} checked={!!st.centerDashes}
                   onChange={event => update(n => { if (n.strokes[i]) n.strokes[i].centerDashes = event.target.checked }, '在拐角居中')} />
@@ -2578,6 +2596,17 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               }}>
                 {en ? 'Copy' : uiMode === 'sketch' ? '拷贝' : '复制'}
               </button>
+              {field !== 'effects' && <button type="button" role="menuitem" data-menu-command="paste-row"
+                disabled={!hasCopiedPaintRow(field as PaintRowField)} onClick={() => {
+                  setRowContext(null)
+                  rowEdit((node, doc) => { appendCopiedPaintRow(node, field as PaintRowField, !!doc.colorManagement) }, `粘贴${fieldName(field)}`)
+                }}>
+                {en ? 'Paste' : uiMode === 'sketch' ? '粘贴' : '粘贴'}
+              </button>}
+              {field === 'fills' && <button type="button" role="menuitem" data-menu-command="paste-image-as-fill"
+                onClick={() => { setRowContext(null); void dispatchEditorCommand(editor, 'paste-image-as-fill') }}>
+                {en ? 'Paste Image as Fill' : '将图像粘贴为填充'}
+              </button>}
               <button type="button" role="menuitem" data-menu-command="duplicate-row" disabled={n[field].length >= (field === 'effects' ? resourceLimits().maxEffectsPerLayer : field === 'strokes' ? resourceLimits().maxStrokesPerLayer : resourceLimits().maxFillsPerLayer)} onClick={() => {
                 setRowContext(null)
                 rowEdit(node => {
@@ -2587,6 +2616,30 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               }}>
                 {en ? 'Duplicate' : uiMode === 'sketch' ? '复制' : '创建副本'}
               </button>
+              {(() => {
+                const color = field === 'effects' ? (item as Effect).color
+                  : field === 'strokes' ? (item as Stroke).paint.color : (item as Paint).color
+                const opacity = field === 'effects' ? (item as Effect).opacity
+                  : field === 'strokes' ? (item as Stroke).paint.opacity : (item as Paint).opacity
+                if (typeof color !== 'string') return null
+                const documentSpace = s.doc.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb'
+                const copyValue = (format: ColorCopyValueFormat) => {
+                  rememberColorCopyFormat(format)
+                  const text = formatColorCopyValue(color, Number.isFinite(opacity) ? opacity : 1, format, documentSpace)
+                  void writeClipboardText(text).catch(reason => { if ((reason as Error)?.name !== 'AbortError') { /* clipboard failures stay silent */ } })
+                }
+                return <>
+                  <button type="button" role="menuitem" data-menu-command="copy-value"
+                    aria-label={en ? 'Copy Value' : '拷贝颜色值'} onClick={() => copyValue(readLastColorCopyFormat())}>
+                    {en ? `Copy Value (${readLastColorCopyFormat().toUpperCase()})` : `拷贝颜色值（${readLastColorCopyFormat().toUpperCase()}）`}
+                  </button>
+                  {colorCopyValueFormats.map(option => <button type="button" role="menuitem" key={option.value}
+                    data-menu-command={`copy-value-${option.value}`} aria-label={`${en ? 'Copy Value' : '拷贝颜色值'} ${option.label}`}
+                    onClick={() => copyValue(option.value)}>
+                    {option.label}
+                  </button>)}
+                </>
+              })()}
               <button type="button" role="menuitem" data-menu-command="toggle-row-visibility" onClick={() => {
                 setRowContext(null)
                 if (field === 'effects' && item.visible) onEditBlur?.(null)

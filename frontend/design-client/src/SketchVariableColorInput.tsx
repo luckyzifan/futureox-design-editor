@@ -9,6 +9,7 @@ import { recentColorsStore } from './recent-colors'
 import { executeDesignSystemOperation } from './automation/design-system'
 import { effectiveVariableModesForNode } from './design-system'
 import { createSketchSwatch, syncSketchSwatchTables } from './sketch-swatch'
+import { rememberColorVariableForNode, rememberLastColorVariable } from './last-color-variable'
 import type { Editor } from './engine'
 
 type SketchVariableColorInputProps = {
@@ -72,6 +73,7 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   }
   const bindVariable = (variableId: string) => {
     if (!editor || !nodeId || !bindingPath) return
+    rememberColorVariableForNode(editor.state.doc, nodeId, variableId)
     try {
       editor.change('绑定颜色变量', document => {
         if (!document.nodes[nodeId]) return
@@ -131,6 +133,7 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
     const nextColor = withPickerOpacity(draft.color, '100', documentSpace)
     editor.change('新建颜色变量', document => {
       const id = createSketchSwatch(document, name, nextColor)
+      rememberLastColorVariable(id, nextColor)
       if (!document.nodes[nodeId]) return
       try {
         executeDesignSystemOperation(document, 'variable.bind', { nodeId, path: bindingPath, variableId: id }, {

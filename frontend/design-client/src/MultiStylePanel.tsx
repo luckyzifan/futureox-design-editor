@@ -1,10 +1,11 @@
 import { SketchSelect } from './SketchSelect'
+import { canAddSketchEffect } from './blur-settings'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { Eye, EyeOff, Minus, Trash2 } from 'lucide-react'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { usePropertyText, stylePropertyLabel, blendModeLabel } from './property-interface-messages'
 import type { Editor } from './engine'
-import { blendModes, defaultColorControls, paint, stroke, supportsIndividualStrokes, effect, type DesignDocument, type DesignNode, type Effect, type Paint, type Stroke } from './model'
+import { blendModes, defaultColorControls, paint, sketchDefaultStroke, stroke, supportsIndividualStrokes, effect, type DesignDocument, type DesignNode, type Effect, type Paint, type Stroke } from './model'
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
 import { commonValue } from './selection-properties'
 import { MixedNumberField } from './MixedNumberField'
@@ -77,12 +78,13 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
   const add = (kind: Effect['kind'] = 'shadow') => {
     const eligible = nodes.filter(n => supportsStyleField(n, field))
     if (!eligible.length) return
-    const open = eligible.filter(n => n[field].length < 16)
+    const open = eligible.filter(n => n[field].length < 16 &&
+      (field !== 'effects' || !sketch || canAddSketchEffect(kind, n.effects, n)))
     if (!open.length) { editor.notify(tr('每层最多支持 16 项样式')); return }
     editTargets(open.map(n => n.id), (n, document) => {
       if (n[field].length >= 16) return
       if (field === 'fills') { n.fills.push(paint()); clearWholeTextRunColor(n) }
-      else if (field === 'strokes') n.strokes.push(stroke())
+      else if (field === 'strokes') n.strokes.push(sketch ? sketchDefaultStroke() : stroke())
       else {
         const mode = sketch ? 'sketch' : 'figma'
         const added = kind === 'glass' ? createGlassEffect(mode) : effect(kind)
@@ -129,6 +131,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       options={(sketch ? sketchMultiEffectKinds : figmaMultiEffectKinds).map(kind => ({
         value: kind,
         label: tr(sketch && kind === 'motion-blur' ? '运动和缩放模糊' : sketch && kind === 'gaussian-blur' ? effectNames.blur : effectNames[kind]),
+        disabled: sketch && !nodes.some(n => canAddSketchEffect(kind, n.effects, n)),
       }))}
       onChange={next => { if (next) add(next as Effect['kind']) }}
     /> : <button type="button" aria-label={locale === 'en' ? `Add ${tr(fieldNames[field]).toLowerCase()} to selection` : `批量添加${fieldNames[field]}`} onClick={() => add()}>{tr("＋ 添加")}</button>}

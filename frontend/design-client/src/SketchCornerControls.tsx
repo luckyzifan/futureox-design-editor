@@ -160,8 +160,23 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
           onExpression={expr => update(target => {
             target.radii = target.radii.map(r => Math.max(0, Math.min(MAX_SKETCH_RADIUS, propertyExpression(expr, r * unitScale, 'length') / unitScale))) as DesignNode['radii']
           }, '圆角')}
+          onList={values => update(target => {
+            delete target.autoCorners
+            target.radii = values.map(v => Math.max(0, Math.min(MAX_SKETCH_RADIUS, v / unitScale))) as DesignNode['radii']
+          }, '圆角')}
           onChange={v => update(target => { target.radii = uniformRadii(v / unitScale) }, '圆角')} />}
       </div>
+      <input type="range" className="sketch-corner-slider"
+        aria-label={en ? 'Corner radius slider' : '圆角滑块'}
+        min={0} max={Math.max(100, Math.max(...node.radii) * unitScale * 2)} step={1}
+        value={Math.max(...node.radii) * unitScale}
+        onChange={event => {
+          const next = Math.max(0, Math.min(MAX_SKETCH_RADIUS, Number(event.currentTarget.value) / unitScale))
+          update(target => {
+            const skipZeros = target.radii.some(r => r !== 0)
+            target.radii = target.radii.map(r => skipZeros && r === 0 ? 0 : next) as DesignNode['radii']
+          }, '圆角滑块')
+        }} />
       {separate && <div className="sketch-corner-values">
         {[0, 1, 3, 2].map(i => (
           <div key={i} onFocusCapture={() => focus(i)} onBlurCapture={() => focus()}
@@ -210,6 +225,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
       {settings && style === 'smooth' && <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
         unit="percent" label={tr('圆角平滑 %')} caption="%" min={0} max={100}
         sliderLabel={en ? 'Smoothing' : '平滑度'} sliderResetValue={0} value={node.smoothing * 100}
+        sliderMarks={[0, 20, 40, 60, 80, 100]}
         onChange={v => update(target => { target.smoothing = v / 100 }, '圆角平滑 %')} />}
     </div>
   )

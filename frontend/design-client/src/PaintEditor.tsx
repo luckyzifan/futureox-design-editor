@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent } from 'react'
 import { HostFileInput } from './HostFileInput'
 import { ImagePlus, Trash2 } from 'lucide-react'
 import { usePropertyText, blendModeLabel } from './property-interface-messages'
@@ -64,6 +64,7 @@ import {
   subscribePatternSourcePick,
 } from './pattern-source-picker'
 import { requestBitmapEdit, resizeSelectionToOriginalSize } from './bitmap-pixel-edit'
+import { recentImagesStore, useRecentImages } from './recent-images'
 import { textRunColorAtRange, useActiveTextEditRange } from './active-text-edit'
 
 export const PAINT_BLENDS: Blend[] = [
@@ -224,6 +225,7 @@ export function PaintEditor({
   const activeTextFill = channel === 'fill' && p.kind === 'solid' && !!activeTextRange &&
     ownerNode?.kind === 'text' && !!editor?.state.doc.nodes[nodeId ?? '']
   const activeTextColor = activeTextFill ? textRunColorAtRange(ownerNode, activeTextRange, p.color) : p.color
+  const recentImages = useRecentImages()
   const ownerPaintIndex = ownerNode
     ? channel === 'fill'
       ? ownerNode.fills.findIndex(entry => p.id ? entry.id === p.id : entry === p)
@@ -394,6 +396,26 @@ export function PaintEditor({
   // Short numeric/hex readouts fit beside the swatch, alpha and row actions in
   // the default inspector width; long sRGB triples keep the wrapping layout.
   const compactInlineReadout = inline && !/\s/.test(hex) && hex.length <= 8
+  const dropImage = async (event: ReactDragEvent<HTMLDivElement>) => {
+    const list = event.dataTransfer?.files
+    const dropped = list ? [...list].find(file =>
+      /^image\//i.test(file.type) || /\.(png|jpe?g|gif|webp|avif|bmp|tiff?)$/i.test(file.name)) : undefined
+    if (!dropped) return
+    event.preventDefault()
+    event.stopPropagation()
+    setImageError('')
+    try {
+      const image = await imageData(dropped, maxImagePixels, editor?.state.doc.colorManagement)
+      if (!mounted.current) return
+      const base = preparePaintForKind(latestPaint.current, 'image')
+      recentImagesStore.record(image.data, dropped.name)
+      onChange(replaceImageFill(base, image.data))
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      setImageError(detail)
+      editor?.notify(detail)
+    }
+  }
   return (
     <div className="paint-editor" data-non-solid={p.kind !== 'solid' ? 'true' : undefined} onPointerDownCapture={() => {
       if (!nodeId || !editor) return
@@ -408,7 +430,10 @@ export function PaintEditor({
       {videoError && <p role="alert">{tr(videoError)}</p>}
       {imageError && <p role="alert">{tr(imageError)}</p>}
       {videoLoading && <p role="status">{tr('正在解码视频首帧')}</p>}
-      <div className="paint-color-row" data-inline-solid={!gradientKind && inlineOpacity || undefined} data-compact-readout={compactInlineReadout ? '' : undefined} data-gradient={!!gradientKind || undefined} onPointerDownCapture={() => { rememberPaintChannel(editor, channel); rememberGradientStop(editor, null) }}>
+      <div className="paint-color-row" data-inline-solid={!gradientKind && inlineOpacity || undefined} data-compact-readout={compactInlineReadout ? '' : undefined} data-gradient={!!gradientKind || undefined}
+        onPointerDownCapture={() => { rememberPaintChannel(editor, channel); rememberGradientStop(editor, null) }}
+        onDragOver={event => { if ([...(event.dataTransfer?.types ?? [])].includes('Files')) event.preventDefault() }}
+        onDrop={event => { void dropImage(event) }}>
         {gradientKind ? <>
           <button ref={gradientTrigger} type="button" className="color-swatch-trigger" aria-label={tr('颜色')} aria-haspopup="dialog"
             aria-expanded={!!gradientPicker && !gradientPicker.focusOpacity} style={{ background: swatch }}
@@ -514,6 +539,11 @@ export function PaintEditor({
               <button type="button" className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
                 <ImagePlus size={14} />{p.image ? tr('替换图片') : tr('选择图片')}
               </button>
+              {recentImages.length > 0 && <div className="recent-image-fills" data-testid="recent-image-fills" role="group" aria-label={tr('常用图片')}>
+                {recentImages.map(item => <button type="button" key={item.uri.slice(-32)} title={item.name || tr('常用图片')}
+                  aria-label={`${tr('常用图片')} ${item.name}`} onClick={() => onChange(replaceImageFill(p, item.uri))}
+                  style={{ width: 28, height: 28, padding: 0, backgroundImage: `url("${item.uri}")`, backgroundSize: 'cover', borderRadius: 4 }} />)}
+              </div>}
               {p.image && !p.video && editor && (
                 <div className="image-bitmap-actions" style={{ display: 'flex', gap: 6 }}>
                   <button
@@ -881,6 +911,7 @@ export function PaintEditor({
                   const image = await imageData(f, maxImagePixels, editor?.state?.doc?.colorManagement)
                   if (!current()) return
                   setImageError('')
+                  recentImagesStore.record(image.data, f.name)
                   // Replacing the image payload keeps placement mode (Fit/Tile/
                   // Crop transform) and all seven authored adjustments.
                   onChange(replaceImageFill(latestPaint.current, image.data))

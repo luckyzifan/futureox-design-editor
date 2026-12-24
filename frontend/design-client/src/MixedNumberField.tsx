@@ -6,7 +6,7 @@ import { DraftInput } from './DraftInput'
 import { fieldStepDelta, NumberField } from './fields'
 
 /** Mixed values are intentionally blank. A new value is an explicit batch edit. */
-export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6, step = 1, clampMinimum = false, clampRelative = false, bases, onExpression, resolveExpression, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, displayText }: {
+export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6, step = 1, clampMinimum = false, clampRelative = false, bases, onExpression, onList, resolveExpression, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, displayText }: {
   unitDescription?: string
   unit?: NumericUnit
   unitSuffix?: string
@@ -26,12 +26,29 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
   clampRelative?: boolean
   bases?: number[]
   onExpression?: (expression: string) => void
+  /** Four semicolon-separated corner values (for example `10;20;30;40`). */
+  onList?: (values: number[]) => void
   resolveExpression?: (text: string, base: number, index: number) => number | undefined
 }) {
   const { tr, locale } = usePropertyText()
   const resetDraft = useRef<(() => void) | null>(null)
   const scrub = useRef<{ pointer: number; x: number; accumulated: number } | null>(null)
-  if (value !== undefined) return <NumberField resolveInput={resolveExpression && onExpression ? (text, original) => {
+  const listValues = (text: string, fallback = 0): number[] | undefined => {
+    if (!onList || !/[;；]/.test(text)) return undefined
+    const parts = text.split(/[;；]/).map(part => part.trim())
+    if (parts.length !== 4) return undefined
+    const values = parts.map((part, index) => {
+      try {
+        return propertyExpression(part, (bases?.[index] ?? fallback), unit)
+      } catch (error) { void error; return NaN }
+    })
+    if (!values.every(v => Number.isFinite(v) && v >= min && v <= max)) return undefined
+    return values
+  }
+  if (value !== undefined) return <NumberField resolveInput={(resolveExpression && onExpression) || onList ? (text, original) => {
+    const list = listValues(text, original)
+    if (list) return { value: list[0], unitChanged: true, commit: () => onList?.(list) }
+    if (!(resolveExpression && onExpression)) return undefined
     const result = resolveExpression(text, original, 0)
     if (result === undefined) return
     // A shared displayed value can represent different parent dimensions.
@@ -44,6 +61,7 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
   } : undefined} unitDescription={unitDescription} historyLabel={historyLabel} unit={unit} unitSuffix={unitSuffix} diagnosticFamily={diagnosticFamily} label={label} caption={caption} formatValue={formatValue} displayText={displayText} value={value} min={min} max={max} step={step} clampMinimum={clampMinimum} clampRelative={clampRelative} onChange={onChange} />
   const parsed = (text: string, base = 0, index = 0) => { try { return resolveExpression?.(text, base, index) ?? propertyExpression(text, base, unit) } catch { return NaN } }
   const valid = (text: string) => {
+    if (onList && /[;；]/.test(text)) return listValues(text, bases?.[0] ?? 0) !== undefined
     if (!onExpression && (isRelativeNumericExpression(text) || unit !== 'percent' && text.includes('%'))) return false
     const clamp = clampRelative && isRelativeNumericExpression(text)
     return (bases || [0]).every((base, i) => {
@@ -140,7 +158,9 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
     }}
     onCommit={(text) => {
       if (text.trim()) {
-        if (onExpression) onExpression(text)
+        const list = listValues(text, bases?.[0] ?? 0)
+        if (list) onList?.(list)
+        else if (onExpression) onExpression(text)
         else {
           const v = parsed(text)
           onChange(clampMinimum ? Math.max(min, v) : v)

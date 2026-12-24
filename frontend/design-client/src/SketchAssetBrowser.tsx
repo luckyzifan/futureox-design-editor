@@ -11,6 +11,7 @@ import { assetLink, editLibrary } from './sketch-library-links'
 import { ConfirmAssetRemoval } from './ConfirmAssetRemoval'
 import { canManageAssets, copyAssets, removeAssets } from './sketch-asset-actions'
 import { AssetField, SketchAssetInspector } from './SketchAssetInspector'
+import { colorCopyValueFormats, formatColorCopyValue, rememberColorCopyFormat, writeClipboardText } from './color-copy-value'
 import { assetPage, SketchAssetPreview } from './SketchAssetPreview'
 import type { SketchComponentCategory } from './SketchComponentsView'
 import type { SketchComponentsViewMode } from './sketch-component-categories'
@@ -821,6 +822,20 @@ export function SketchAssetBrowser({
               {assetLink(doc, category, targets[0].id) ? t('在组件库中打开', 'Open in Library') : t('编辑来源', 'Edit Source')}
             </button>
           )}
+          {targets.length === 1 && targets[0].color && colorCopyValueFormats.map(option => (
+            <button key={option.value} type="button" role="menuitem" data-menu-command={`copy-value-${option.value}`}
+              onClick={() => {
+                setMenu(undefined)
+                rememberColorCopyFormat(option.value)
+                const text = formatColorCopyValue(targets[0].color ?? '', 1, option.value, doc.colorManagement?.documentSpace)
+                void writeClipboardText(text).then(
+                  () => editor?.notify(t(`已复制 ${text}`, `Copied ${text}`)),
+                  (reason) => { if ((reason as Error)?.name !== 'AbortError') editor?.notify(t('无法拷贝颜色', 'Could not copy color')) },
+                )
+              }}>
+              {t('拷贝值', 'Copy Value')} · {option.label}
+            </button>
+          ))}
           {[
             ['rename', t('重命名', 'Rename'), formatShortcutCombo('Mod+R', shortcutPlatform())],
             ['group', t('编组', 'Group'), formatShortcutCombo('Mod+G', shortcutPlatform())],

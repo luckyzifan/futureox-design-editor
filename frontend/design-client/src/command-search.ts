@@ -660,7 +660,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       return phrase(locale, `效果数量已达上限（${limit}）`, `Effect limit reached (${limit})`)
     }
     if ((context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch' &&
-      nodes.every(node => !canAddSketchEffect(action.effectKind as Effect['kind'], node.effects))) {
+      nodes.every(node => !canAddSketchEffect(action.effectKind as Effect['kind'], node.effects, node))) {
       return phrase(locale, '当前图层已存在同类效果', 'This effect kind is already applied')
     }
     return undefined
@@ -1057,7 +1057,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (owned) return owned
     const kind = command === 'style-add-shadow' ? 'shadow' : 'inner-shadow'
     if ((context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch' &&
-        nodes.every(node => !canAddSketchEffect(kind, node.effects))) {
+        nodes.every(node => !canAddSketchEffect(kind, node.effects, node))) {
       return phrase(locale, '当前图层已存在同类效果', 'This effect kind is already applied')
     }
     return undefined
@@ -1835,7 +1835,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
       editor.updateProperties(ids, (node, draft) => {
         if (node.effects.length >= resourceLimits().maxEffectsPerLayer) return
         const resolvedKind = uiMode === 'sketch' && kind === 'blur' ? 'gaussian-blur' : kind
-        if (uiMode === 'sketch' && !canAddSketchEffect(resolvedKind, node.effects)) return
+        if (uiMode === 'sketch' && !canAddSketchEffect(resolvedKind, node.effects, node)) return
         const added = resolvedKind === 'glass' ? createGlassEffect(uiMode) : effect(resolvedKind)
         if (uiMode === 'sketch' && resolvedKind === 'background-blur') added.sketchBackdrop = true
         if (uiMode === 'sketch' && resolvedKind === 'shadow') {

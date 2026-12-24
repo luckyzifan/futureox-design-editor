@@ -1,5 +1,6 @@
 import type { DesignDocument, DesignNode } from './model'
 import { parseColorInput, parseHex, parsePickerColor } from './color-field'
+import { effectiveVariableModesForNode, variableValue } from './design-system'
 
 const CANONICAL_UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`
 const CANONICAL_COLOR_FN = new RegExp(
@@ -180,7 +181,9 @@ export function selectionColors(
       }
     })
     n.textRuns?.forEach((run, i) => add(run.color, `textRuns.${i}.color`, 'textRuns', 1))
-    n.children.forEach(visit)
+    // Boolean compound operands are geometry, not separately painted layers:
+    // never leak their internal colors into Selection Colors.
+    if (!n.booleanOperation) n.children.forEach(visit)
   }
   selection.forEach(visit)
   return [...colors.values()]
@@ -305,5 +308,126 @@ export function shiftSelectionColorOpacity(
     updated.add(target)
     const base = baseline?.get(`${use.id}\0${use.path}`) ?? target.opacity
     target.opacity = Math.max(0, Math.min(1, Number((base + delta).toFixed(4))))
+  }
+}
+
+
+/** Gradient paint rows for Selection Colors: Sketch shows one row with the
+ * gradient kind and a stop preview instead of splitting each stop into a solid
+ * color swatch. */
+export type SelectionGradient = {
+  key: string
+  kind: 'linear' | 'radial' | 'angular' | 'diamond'
+  angle: number
+  stops: { offset: number; color: string }[]
+  uses: ColorUse[]
+  color: string
+}
+
+export function selectionGradients(
+  document: DesignDocument,
+  selection: readonly string[],
+  options: { visibleOnly?: boolean } = {},
+): SelectionGradient[] {
+  const visibleOnly = !!options.visibleOnly
+  const seen = new Set<string>()
+  const rows = new Map<string, SelectionGradient>()
+  const visit = (id: string) => {
+    const n = document.nodes[id]
+    if (!n || seen.has(id) || (visibleOnly && !n.visible)) return
+    seen.add(id)
+    const addPaint = (paint: DesignNode['fills'][number], path: string, field: string) => {
+      if (paint.visible === false) return
+      if (!['linear', 'radial', 'angular', 'diamond'].includes(paint.kind) || !paint.stops?.length) return
+      const kind = paint.kind as SelectionGradient['kind']
+      const angle = Number.isFinite(paint.angle) ? paint.angle : 0
+      const stops = paint.stops.map(stop => ({ offset: stop.offset, color: stop.color }))
+      const signature = `${kind}|${angle}|${stops.map(stop => `${stop.offset}:${stop.color}`).join(',')}|${paint.opacity ?? 1}`
+      let row = rows.get(signature)
+      if (!row) {
+        row = {
+          key: `gradient:${kind}:${rows.size}:${signature.slice(0, 64)}`,
+          kind, angle, stops, color: stops[0]?.color ?? paint.color,
+          uses: [],
+        }
+        rows.set(signature, row)
+      }
+      row.uses.push({ id, path, field, linked: !!n.bindings?.[`${path}.color`] || !!n.styleRefs?.[field === 'textRuns' ? 'textStyle' : field] })
+    }
+    let runsCoverTextWithColors = false
+    if (n.kind === 'text' && n.text.length > 0 && n.textRuns?.length) {
+      let cursor = 0
+      runsCoverTextWithColors = true
+      for (const run of [...n.textRuns].sort((a, b) => a.start - b.start)) {
+        if (run.end <= cursor) continue
+        if (run.start > cursor || !run.color) { runsCoverTextWithColors = false; break }
+        cursor = Math.min(n.text.length, run.end)
+        if (cursor >= n.text.length) break
+      }
+      runsCoverTextWithColors &&= cursor >= n.text.length
+    }
+    if (!runsCoverTextWithColors) n.fills.forEach((paint, i) => addPaint(paint, `fills.${i}`, 'fills'))
+    n.strokes.forEach((stroke, i) => { if (stroke.visible !== false) addPaint(stroke.paint, `strokes.${i}.paint`, 'strokes') })
+    if (!n.booleanOperation) n.children.forEach(visit)
+  }
+  selection.forEach(visit)
+  return [...rows.values()]
+}
+
+/** Resolve the authored color supplied by a Color Variable or shared style for
+ * one linked use, then restore it as the local value while keeping the link. */
+export function resetSelectionColorOverrides(document: DesignDocument, node: DesignNode, uses: ColorUse[]) {
+  for (const use of uses) {
+    if (use.id !== node.id || !use.linked) continue
+    const path = use.path
+    const at = (() => {
+      const parts = path.split('.')
+      const last = parts.pop()
+      if (!last) return undefined
+      let cursor: any = node
+      for (const part of parts) cursor = cursor?.[part]
+      return cursor ? { cursor, last } : undefined
+    })()
+    if (!at) continue
+    let color: string | undefined
+    const binding = node.bindings?.[path] ?? node.bindings?.[path.replace(/\.color$/, '')]
+    const variable = binding ? document.designSystem?.variables[binding] : undefined
+    const system = document.designSystem
+    if (binding && system && variable?.kind === 'color') {
+      try {
+        const resolved = variableValue(system, binding,
+          effectiveVariableModesForNode(document, node.id), new Set(), variable.collection)
+        if (typeof resolved === 'string' && resolved) color = resolved
+      } catch (error) { void error; color = undefined }
+    }
+    if (!color) {
+      const styleField = use.field === 'textRuns' ? 'textStyle' : use.field
+      const styleId = node.styleRefs?.[styleField]
+      const style = styleId ? document.designSystem?.styles[styleId] : undefined
+      if (style) {
+        const parts = path.split('.')
+        if (use.field === 'fills') {
+          const index = Number(parts[1])
+          const stops = parts[2] === 'stops'
+          const value = Array.isArray(style.value) ? (style.value as any[])[index] : style.value as any
+          color = stops ? value?.stops?.[Number(parts[3])]?.color : value?.color
+        } else if (use.field === 'strokes') {
+          const index = Number(parts[1])
+          const paint = style.strokes?.[index]?.paint as any
+          color = parts[3] === 'stops' ? paint?.stops?.[Number(parts[4])]?.color : paint?.color
+        } else if (use.field === 'effects') {
+          const index = Number(parts[1])
+          const effect = style.effects?.[index] as any
+          color = parts[2] === 'glass' ? effect?.glass?.tintColor : effect?.color
+        }
+      }
+    }
+    if (typeof color === 'string' && color) {
+      at.cursor[at.last] = color
+      if (path.endsWith('.glass.tintColor')) {
+        const effect = node.effects[Number(path.split('.')[1])]
+        if (effect) effect.color = color
+      }
+    }
   }
 }

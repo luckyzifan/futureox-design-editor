@@ -5,7 +5,7 @@ import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode, Effect } from './model'
 import { commitPendingEdits } from './pending-edits'
 import type { StyleField, StyleItem } from './style-stack'
-import { movePaintRow } from './paint-row-clipboard'
+import { moveEffectRowInSlots, movePaintRow } from './paint-row-clipboard'
 
 export function useSketchStyleOptions(sketch: boolean) {
   const [option, setOption] = useState(false)
@@ -26,7 +26,7 @@ export function useSketchStyleOptions(sketch: boolean) {
   return sketch && option
 }
 
-type StyleDrag = {
+export type StyleDrag = {
   start: (event: DragEvent) => void
   over: (event: DragEvent) => void
   drop: (event: DragEvent) => void
@@ -37,12 +37,15 @@ const styleDragType = 'application/x-futureox-style-row'
 
 export function useSketchStyleReorder(editor: Editor) {
   const active = useRef<{ document: DesignDocument; session: number; nodeId: string; itemId: string;
-    field: StyleField; group?: Effect['kind'] } | null>(null)
-  return (node: DesignNode, field: StyleField, itemId: string, group?: Effect['kind'], beforeEdit?: () => void): StyleDrag => {
+    field: StyleField; group?: string } | null>(null)
+  const groupKey = (group?: Effect['kind'] | readonly Effect['kind'][]) =>
+    group === undefined ? undefined : typeof group === 'string' ? group : [...group].sort().join('|')
+  return (node: DesignNode, field: StyleField, itemId: string, group?: Effect['kind'] | readonly Effect['kind'][], beforeEdit?: () => void): StyleDrag => {
+    const currentGroup = groupKey(group)
     const matches = () => {
       const picked = active.current, state = editor.state
       return picked && picked.session === editor.sessionGeneration && picked.document === state.doc &&
-        picked.nodeId === node.id && picked.field === field && picked.group === group &&
+        picked.nodeId === node.id && picked.field === field && picked.group === currentGroup &&
         state.selection.length === 1 && state.selection[0] === node.id && !state.busy && !editor.interactionActive
         ? picked : null
     }
@@ -54,7 +57,7 @@ export function useSketchStyleReorder(editor: Editor) {
           event.preventDefault()
           return
         }
-        active.current = { document: editor.state.doc, session: editor.sessionGeneration, nodeId: node.id, itemId, field, group }
+        active.current = { document: editor.state.doc, session: editor.sessionGeneration, nodeId: node.id, itemId, field, group: currentGroup }
         event.dataTransfer.effectAllowed = 'move'
         event.dataTransfer.setData(styleDragType, 'move')
       },
@@ -74,8 +77,10 @@ export function useSketchStyleReorder(editor: Editor) {
         if (editor.state.doc !== picked.document) return
         editor.updateProperties([node.id], draft => {
           const list: StyleItem[] = draft[field]
-          const indexes = list.flatMap((entry, index) => group === undefined ||
-            ('kind' in entry && entry.kind === group) ? [index] : [])
+          const kinds = group === undefined ? undefined
+            : typeof group === 'string' ? [group] : group
+          const indexes = list.flatMap((entry, index) => kinds === undefined ||
+            ('kind' in entry && kinds.includes(entry.kind as Effect['kind'])) ? [index] : [])
           const ordered = indexes.map(index => list[index])
           const from = ordered.findIndex(entry => entry.id === picked.itemId)
           const to = ordered.findIndex(entry => entry.id === itemId)
@@ -86,9 +91,9 @@ export function useSketchStyleReorder(editor: Editor) {
             movePaintRow(draft, field, indexes[from], indexes[to])
             return
           }
-          const [moved] = ordered.splice(from, 1)
-          ordered.splice(to, 0, moved)
-          indexes.forEach((index, i) => { list[index] = ordered[i] })
+          // Effects are index-addressed too; remap bindings while reordering only
+          // the matching section slots so unrelated effects keep their place.
+          moveEffectRowInSlots(draft, indexes, from, to)
         }, '排列样式')
       },
       end() { active.current = null },
