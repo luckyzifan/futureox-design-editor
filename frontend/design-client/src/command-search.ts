@@ -80,6 +80,7 @@ import { openLocalComponentSearch } from './design-ai/local-component-search'
 import { componentVisualSearchAliases } from './design-ai/local-visual-search'
 import { pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
 import { pinyinSearchVariants } from './pinyin-search'
+import { hasActiveCodePreview } from './code-preview-session'
 
 export { OPEN_PANEL_EVENT, requestOpenPanel, commandSearchText, commandSearchCopy, type CommandPanelTarget } from './command-search-copy'
 import { commandSearchText, requestOpenPanel, type CommandPanelTarget } from './command-search-copy'
@@ -300,6 +301,7 @@ const catalog: readonly Spec[] = [
   { command: 'copy-as-tailwind', zh: '复制 Tailwind CSS', en: 'Copy Tailwind CSS', group: 'clipboard', aliases: ['tailwind', 'tailwind css', 'tailwindcss', '复制 Tailwind', 'Copy Tailwind', '导出 Tailwind', 'Copy Tailwind HTML'] },
   { command: 'copy-as-swiftui', zh: '复制 SwiftUI 代码', en: 'Copy SwiftUI Code', group: 'clipboard', aliases: ['swiftui', 'swift', 'ios', '复制 SwiftUI', 'Copy SwiftUI'] },
   { command: 'copy-as-compose', zh: '复制 Jetpack Compose 代码', en: 'Copy Jetpack Compose Code', group: 'clipboard', aliases: ['compose', 'jetpack compose', 'android', '复制 Compose', 'Copy Compose'] },
+  { command: 'copy-as-design-layers', zh: '复制为设计图层', en: 'Copy as Design Layers', group: 'clipboard', aliases: ['design layers', 'copy as design layers', 'code preview', 'point and edit', '复制为设计图层', '设计图层', '代码预览', '点选即改'] },
   { command: 'bring-to-front', zh: '置于顶层', en: 'Bring to front', group: 'order' },
   { command: 'bring-forward', zh: '向上一层', en: 'Bring forward', group: 'order' },
   { command: 'send-backward', zh: '向下一层', en: 'Send backward', group: 'order' },
@@ -709,6 +711,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   const command = action.command
   if (command === 'check-designs') return page?.children.length ? undefined
     : phrase(locale, '当前页面没有图层', 'This page has no layers')
+  if (command === 'copy-as-design-layers') return hasActiveCodePreview(editor) ? undefined
+    : phrase(locale, '请先打开交互式代码预览（Point and edit）', 'Open the interactive code preview (Point and edit) first')
   if (context.uiMode === 'sketch' && isTypographyCommand(command))
     return nodes.some(node => node.kind === 'text') ? mutable() : phrase(locale, '请选择文本图层', 'Select text layers')
   if (command === 'sketch-grid-settings' || command === 'sketch-layout-settings' || command === 'sketch-hide-grids')

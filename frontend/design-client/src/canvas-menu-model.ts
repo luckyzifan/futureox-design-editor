@@ -35,6 +35,7 @@ import { splitVectorPaths } from './vector-split-paths'
 import { sketchActionCommandLabel } from './tool-registry'
 import { definitionOwner, instanceHasChanges } from './components'
 import { sketchSelectivePasteCommandIds, sketchSelectivePasteSpecs } from './sketch-selective-paste'
+import { hasActiveCodePreview } from './code-preview-session'
 import { canSizeToFill } from './sketch-sizing-commands'
 import { canSetSketchThumbnail, isSelectionSketchThumbnail } from './sketch-thumbnail'
 import { canConvertToHotspot, canRemovePrototypeLinks, canSetPrototypeStart } from './sketch-prototype-actions'
@@ -275,6 +276,9 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'undo', label: '撤销', group: 'history', disabled: !editor.canUndo || busy },
     { command: 'redo', label: '重做', group: 'history', disabled: !editor.canRedo || busy },
   )
+  if (hasActiveCodePreview(editor)) items.push({
+    command: 'copy-as-design-layers', label: '复制为设计图层', group: 'copy-as', disabled: busy || editor.interactionActive,
+  })
   const locale = interfacePreference.getSnapshot().locale
   const extraEnglish: Partial<Record<EditorCommand, string>> = {
     'rotate-180': 'Rotate 180°',
@@ -333,7 +337,7 @@ export function sketchSelectionCommands(editor: Editor) {
  * Plugins are appended after this list. */
 const contextOrder: EditorCommand[] = [
   'copy', 'paste', 'paste-here', 'paste-to-replace', 'paste-over-selection',
-  'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-as-text', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'copy-link', 'copy-properties', 'paste-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
+  'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-as-text', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'copy-as-design-layers', 'copy-link', 'copy-properties', 'paste-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
   'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
   'group', 'frame-selection', 'section-selection', 'ungroup', 'rename', 'convert-section', 'sketch-set-thumbnail',
   'auto-layout', 'remove-auto-layout', 'suggest-auto-layout',
@@ -347,7 +351,7 @@ const contextOrder: EditorCommand[] = [
 ]
 const sketchContextOrder: EditorCommand[] = [
   'cut', 'copy', 'paste', 'paste-in-place', 'duplicate', 'delete',
-  'copy-as-svg', 'copy-as-png', 'copy-as-html', 'copy-as-css', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'paste-over-selection', 'paste-as-rich-text', 'duplicate-behind', 'duplicate-without-interactions', 'graphic-selection',
+  'copy-as-svg', 'copy-as-png', 'copy-as-html', 'copy-as-css', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'copy-as-design-layers', 'paste-over-selection', 'paste-as-rich-text', 'duplicate-behind', 'duplicate-without-interactions', 'graphic-selection',
   'bring-to-front', 'send-to-back', 'sketch-move-up', 'sketch-move-to-top', 'sketch-ignore-stack',
   'sketch-replace-layer-style','sketch-replace-with-component','sketch-copy-css',
   'select-all', 'select-children', 'select-parent', 'select-matching',
@@ -383,6 +387,7 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'copy-as-tailwind': ['拷贝 Tailwind CSS', 'Copy Tailwind CSS'],
   'copy-as-swiftui': ['拷贝 SwiftUI 代码', 'Copy SwiftUI Code'],
   'copy-as-compose': ['拷贝 Compose 代码', 'Copy Compose Code'],
+  'copy-as-design-layers': ['拷贝为设计图层', 'Copy as Design Layers'],
   'sketch-copy-css': ['拷贝 CSS 代码', 'Copy CSS Code'],
   'paste-properties': ['粘贴样式', 'Paste Style'],
   'paste-properties-no-corners': ['粘贴样式而不保留角', 'Paste Style without Corners'],
@@ -532,6 +537,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     add('copy-as-tailwind', '拷贝 Tailwind CSS', 'Copy Tailwind CSS', !!selection.length, 'copy-as')
     add('copy-as-swiftui', '拷贝 SwiftUI 代码', 'Copy SwiftUI Code', !!selection.length, 'copy-as')
     add('copy-as-compose', '拷贝 Compose 代码', 'Copy Compose Code', !!selection.length, 'copy-as')
+    if (hasActiveCodePreview(editor)) add('copy-as-design-layers', '拷贝为设计图层', 'Copy as Design Layers', true, 'copy-as')
     add('select-all', '选择全部', 'Select All', !!node, 'selection')
     add('select-children', '选择子级', 'Select Children', selection.some(id => !!editor.state.doc.nodes[id]?.children.length), 'selection')
     add('select-parent', '选择父级', 'Select Parent', nested, 'selection')
@@ -666,6 +672,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   addFigma('copy-as-tailwind', '复制 Tailwind CSS', 'Copy Tailwind CSS', roots.length > 0 && !editor.interactionActive, 'copy-as', true)
   addFigma('copy-as-swiftui', '复制 SwiftUI 代码', 'Copy SwiftUI Code', roots.length > 0 && !editor.interactionActive, 'copy-as', true)
   addFigma('copy-as-compose', '复制 Compose 代码', 'Copy Compose Code', roots.length > 0 && !editor.interactionActive, 'copy-as', true)
+  if (hasActiveCodePreview(editor)) addFigma('copy-as-design-layers', '复制为设计图层', 'Copy as Design Layers', !editor.interactionActive, 'copy-as')
   const parents = editor.parentMap()
   if (roots.length > 0 && selectionCommandAdmission(editor.state.doc, selection, 'section-wrap', parents).ok) {
     addFigma('section-selection', '用分区包裹', 'Wrap in section', true, 'structure')

@@ -64,6 +64,8 @@ import {
 } from './html-handoff-utils'
 import { copyDesignTailwindHtml, exportDesignTailwindZip } from './tailwind-handoff'
 import { exportDesignCode, type CodeExportOptions } from './automation/export'
+import { InteractiveCodePreview } from './InteractiveCodePreview'
+import { codePreviewSourceFromDesignCode } from './code-preview-source'
 import { KernelClient } from './kernel/client'
 import {
   defaultMotionFps,
@@ -273,6 +275,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [sliceBgColor, setSliceBgColor] = useState('#ffffff')
   const [revealToken, setRevealToken] = useState<string | null>(null)
   const [htmlPreviewOpen, setHtmlPreviewOpen] = useState(false)
+  const [interactivePreviewOpen, setInteractivePreviewOpen] = useState(false)
   const [figmaTarget, setFigmaTarget] = useState<'document' | import('./export').FigmaPngTarget>('document')
   const desktop = desktopBridge()
   const hasNativeSave = Boolean(desktop?.saveExportFile)
@@ -1312,6 +1315,16 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       return { srcDoc: null, width: 0, height: 0, error: error instanceof Error ? error.message : String(error) }
     }
   }, [htmlPreviewOpen, htmlPreviewKey])
+  const interactivePreview = useMemo(() => {
+    if (!interactivePreviewOpen) return null
+    try {
+      const options = htmlScopeOptions()
+      const code = exportDesignCode(s.doc, { maxNodes: resourceLimits().maxHtmlExportNodes, ...options })
+      return { source: codePreviewSourceFromDesignCode(code), name: htmlZipBaseName(options), error: null as string | null }
+    } catch (error) {
+      return { source: null, name: '', error: error instanceof Error ? error.message : String(error) }
+    }
+  }, [interactivePreviewOpen, htmlPreviewKey])
   return (
     <>
     {pickCanvas && <ExportRegionPicker editor={editor} canvas={pickCanvas} english={locale==='en'} onCancel={stopPicking} onPick={box=>{
@@ -2047,6 +2060,15 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
               >
                 {htmlPreviewOpen ? tx('收起 HTML 预览', 'Hide HTML preview') : tx('预览 HTML', 'Preview HTML')}
               </button>
+              <button
+                type="button"
+                className="dialog-btn"
+                aria-expanded={interactivePreviewOpen}
+                data-testid="export-interactive-preview-toggle"
+                onClick={() => setInteractivePreviewOpen(open => !open)}
+              >
+                {interactivePreviewOpen ? tx('收起点选即改', 'Hide Point and edit') : tx('点选即改', 'Point and edit')}
+              </button>
             </div>
             <p className="dialog-status-note html-preview-note" style={{ marginTop: 6 }}>
               {locale === 'en' ? APPROXIMATE_HTML_NOTICE_EN : APPROXIMATE_HTML_NOTICE_ZH}
@@ -2060,6 +2082,20 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 srcDoc={htmlPreview.srcDoc}
                 width={htmlPreview.width}
                 height={htmlPreview.height}
+              />
+            )}
+            {interactivePreview?.error && (
+              <p className="dialog-status-note" role="alert" style={{ marginTop: 6 }}>{interactivePreview.error}</p>
+            )}
+            {interactivePreview?.source && (
+              <InteractiveCodePreview
+                key={htmlPreviewKey}
+                editor={editor}
+                initialSource={interactivePreview.source}
+                initialName={interactivePreview.name}
+                locale={locale}
+                embedded
+                onClose={() => setInteractivePreviewOpen(false)}
               />
             )}
           </fieldset>}

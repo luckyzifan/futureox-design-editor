@@ -82,7 +82,7 @@ export function isPointInSafeTriangle(
 
 const sketchBranches = {
   layers: ['select-all', 'select-matching', 'select-children', 'select-parent', 'select-containing-symbol'],
-  copy: ['copy-properties', 'sketch-copy-css', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'copy-as-svg', 'copy-as-png'],
+  copy: ['copy-properties', 'sketch-copy-css', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'copy-as-design-layers', 'copy-as-svg', 'copy-as-png'],
   paste: [
     'paste-over-selection', 'paste-as-rich-text', 'paste-in-place',
     'paste-properties', 'paste-properties-no-corners',

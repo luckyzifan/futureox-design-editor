@@ -14,6 +14,8 @@ import type { AutomationBridgeStatus, AutomationConfig, AutomationAuditRecord } 
 import { base64ToBytes, bytesToBase64 } from './shared/encoding'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { codeExportZip, codeExportZipAsync, sandboxedCodePreview } from './html-handoff-utils'
+import { InteractiveCodePreview } from './InteractiveCodePreview'
+import { codePreviewSourceFromDesignCode, type CodePreviewSource } from './code-preview-source'
 
 export { codeExportZip, sandboxedCodePreview }
 
@@ -38,7 +40,7 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
   const [auditRows,setAuditRows]=useState<AutomationAuditRecord[]>([]),[nextAudit,setNextAudit]=useState<number|null>(null)
   const [config,setConfig]=useState<AutomationConfig|null>(null)
   const [filter,setFilter]=useState(''),[result,setResult]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('')
-  const [preview,setPreview]=useState<string|null>(null),[html,setHtml]=useState<string|null>(null),[htmlSize,setHtmlSize]=useState<{width:number;height:number}|null>(null)
+  const [preview,setPreview]=useState<string|null>(null),[html,setHtml]=useState<string|null>(null),[htmlSize,setHtmlSize]=useState<{width:number;height:number}|null>(null),[interactive,setInteractive]=useState<CodePreviewSource|null>(null)
   const [htmlScope,setHtmlScope]=useState<'selection'|'page'>(editor.state.selection.length?'selection':'page')
   const active=useRef<AbortController|null>(null), mounted=useRef(true), dialogRef=useRef<HTMLElement>(null), closeRef=useRef<HTMLButtonElement>(null)
   useModalOwnership(dialogRef, closeRef, returnFocus)
@@ -224,6 +226,7 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
             <button type="button" onClick={()=>void task(signal=>{if(signal.aborted)return;const out=exportDesignSvg(editor.state.doc,{pageId:editor.state.page,maxNodes:500});if(signal.aborted)return;download(out.filename,out.content ?? base64ToBytes(out.base64!),out.mimeType);setResult(JSON.stringify(out.warnings,null,2))})}>{text.exportSvg}</button>
             <button type="button" onClick={()=>void task(signal=>exportHtml(false,signal))}>{text.exportHtml}</button>
             <button type="button" onClick={()=>void task(signal=>exportHtml(true,signal))}>{text.previewHtml}</button>
+            <button type="button" data-testid="automation-interactive-preview" title="Point and edit" onClick={()=>void task(()=>{const scopeSelection=htmlScope==='selection';setInteractive(codePreviewSourceFromDesignCode(exportDesignCode(editor.state.doc,{pageId:editor.state.page,nodeIds:scopeSelection?editor.state.selection:undefined,maxNodes:500,localOrigin:scopeSelection})))})}>{text.interactivePreview}</button>
             <button type="button" onClick={()=>void task(signal=>{if(!signal.aborted)saveNative()})}>{text.exportJson}</button>
           </div>
           <label className="dialog-field">
@@ -243,6 +246,7 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
           style={htmlSize
             ? {width:'100%',aspectRatio:`${htmlSize.width} / ${htmlSize.height}`,maxHeight:420,border:'1px solid var(--workspace-border)',borderRadius:6}
             : {width:'100%',height:320,border:'1px solid var(--workspace-border)',borderRadius:6}}/></div>}
+        {interactive && <div className="dialog-card"><InteractiveCodePreview editor={editor} initialSource={interactive} initialName={editor.state.doc.name} locale={locale} onClose={()=>setInteractive(null)} /></div>}
         {!!result && <details className="dialog-details" open><summary>{text.result}</summary><div className="dialog-details-body"><pre style={{margin:0,whiteSpace:'pre-wrap',maxHeight:220,overflow:'auto',fontSize:11}}>{result}</pre></div></details>}
 
         {bridge && <details className="dialog-details">
