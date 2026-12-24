@@ -769,6 +769,17 @@ export const SKETCH_NATIVE_GEOMETRY_SHIM = String.raw`
       put('frame', function () { return __makeSketchNativeFrame(node) })
     }
     put('class', function () { return legacyClassToken(node) })
+    // Native layer anchor methods in newer Sketch versions use the same
+    // parent-space frame semantics as their earlier frame() counterparts.
+    for (const name of ['midX', 'maxX', 'midY', 'maxY']) {
+      put(name, function () { return target.frame()[name]() })
+      const setter = 'set' + name.charAt(0).toUpperCase() + name.slice(1)
+      put(setter, function (value) {
+        const offset = Number(value)
+        if (!Number.isFinite(offset) || Math.abs(offset) > 1e7) throw new Error('invalid_value: Native frame anchor must be finite and bounded')
+        target.frame()[setter](offset); return target
+      })
+    }
     put('rotation', function () { return __sketchNativeGeometryCall('rotation', { id: node.id }) })
     put('setRotation', function (degrees) {
       const value = Number(degrees)
