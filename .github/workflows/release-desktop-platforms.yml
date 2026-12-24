@@ -9,26 +9,9 @@ on:
   workflow_dispatch:
   push:
     tags: ['v*']
-  pull_request:
-    paths:
-      - '.cargo/config.toml'
-      - '.github/scripts/hosted-cargo-source.py'
-      - '.github/workflows/release-desktop-platforms.yml'
-      - 'rust-toolchain.toml'
-      - 'design-studio/Cargo.toml'
-      - 'design-studio/Cargo.lock'
-      - 'frontend/design-desktop/package.json'
-      - 'frontend/design-desktop/bun.lock'
-      - 'frontend/design-desktop/scripts/build-inputs.mjs'
-      - 'frontend/design-desktop/scripts/build-universal.mjs'
-      - 'frontend/design-desktop/scripts/build.mjs'
-      - 'frontend/design-desktop/scripts/ffmpeg-bundle.mjs'
-      - 'frontend/design-desktop/scripts/ffmpeg-fetch.mjs'
-      - 'frontend/design-desktop/scripts/install-sidecar.mjs'
-      - 'frontend/design-desktop/scripts/package.mjs'
-      - 'frontend/design-desktop/scripts/verify-package.mjs'
-      - 'frontend/design-desktop/vendor/ffmpeg/**'
 
+# PRs run the cross-platform compile matrix and packaging unit tests in
+# core-quality. Reserve seven full native packages for releases or dispatch.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -40,6 +23,7 @@ jobs:
   package:
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - triple: linux-x64

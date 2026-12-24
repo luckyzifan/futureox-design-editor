@@ -9,6 +9,10 @@ function sum(rows) { return rows.reduce((a, b) => a + b, 0) }
 function percentile(rows, quantile) {
   assert.ok(rows.length && rows.every(Number.isFinite), 'missing timing samples')
   const sorted = rows.slice().sort((a,b) => a - b)
+  if (quantile === .5 && sorted.length % 2 === 0) {
+    const middle = sorted.length / 2
+    return (sorted[middle - 1] + sorted[middle]) / 2
+  }
   return sorted[Math.ceil(sorted.length * quantile) - 1]
 }
 function summarize(runs, kind) {

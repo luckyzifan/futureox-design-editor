@@ -231,31 +231,38 @@ fn issue_4624_fd_raster_in_instance_overrides_and_paint_styles_exports_cleanly()
 
 #[test]
 fn issue_4624_sketch_entry_bytes_limit_message_preserves_prefix_and_reports_hint() {
-    // 325 MiB of ASCII spaces compresses to ~330 KiB with Deflate, exercising
-    // the real 321 MiB Sketch per-entry cap quickly in memory.
+    // A fixed 325 MiB entry can be inside the host budget and trigger the
+    // independent ratio check instead. Cross the actual entry limit by the
+    // smallest whole MiB, streaming one reusable chunk into the real codec.
+    let limit = futureox_design_formats::sketch::archive::max_entry_bytes();
+    let mib = 1024 * 1024;
+    assert!(limit <= 1024 * mib);
+    let entry_mib = limit / mib + 1;
     let mut buf = Vec::new();
     {
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
         let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
+            .compression_method(zip::CompressionMethod::Deflated)
+            .compression_level(Some(1));
         zip.start_file("document.json", opts).unwrap();
         zip.write_all(b"{}").unwrap();
         zip.start_file("pages/HUGE.json", opts).unwrap();
-        let chunk = vec![b' '; 1024 * 1024];
-        for _ in 0..325 {
+        let chunk = vec![b' '; mib as usize];
+        for _ in 0..entry_mib {
             zip.write_all(&chunk).unwrap();
         }
         zip.finish().unwrap();
     }
     let err = interop::import_sketch(&buf)
-        .expect_err("325 MiB entry must fail entry-bytes limit")
+        .expect_err("oversize page must fail entry-bytes limit")
         .to_string();
     assert!(
         err.contains(r#"Sketch archive: Limit("entry bytes")"#),
         "must preserve App.tsx routing prefix, got: {err}"
     );
     assert!(
-        err.contains("325.0 MiB") && err.contains("Open large JSON / Sketch"),
+        err.contains(&format!("expands to {entry_mib}.0 MiB"))
+            && err.contains("Open large JSON / Sketch"),
         "must explain expanded MiB and large-document open hint, got: {err}"
     );
 }
