@@ -18,7 +18,8 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
   const fileInput = useRef<HTMLInputElement>(null)
   const dragging = useRef<string | undefined>(undefined)
   const activeImport = useRef(false)
-  const volumeScrub = useRef<{ pointerId: number; session: number } | null>(null)
+  const volumeScrub = useRef<{ pointerId: number; session: number; editor: Editor; base: number } | null>(null)
+  const volumeInput = useRef<HTMLInputElement>(null)
   const lastVolumeCommit = useRef<{ trackId: string; revision: number } | null>(null)
   const tracks = clip.motion?.audio ?? []
   const active = tracks.find(track => track.id === selected)
@@ -40,14 +41,46 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
     Object.assign(target, values)
   }, amendLast)
   const finishVolumeScrub = (cancel: boolean) => {
-    if (!volumeScrub.current) return
-    const own = volumeScrub.current.session === editor.sessionGeneration
+    const active = volumeScrub.current
+    if (!active) return
     volumeScrub.current = null
-    if (own) {
-      if (cancel) editor.cancel()
-      else editor.commit()
+    if (volumeInput.current?.hasPointerCapture?.(active.pointerId)) volumeInput.current.releasePointerCapture(active.pointerId)
+    if (active.editor.sessionGeneration !== active.session || !active.editor.interactionActive) {
+      if (cancel && volumeInput.current) volumeInput.current.value = String(active.base)
+      return
     }
+    if (cancel) {
+      active.editor.cancel()
+      if (volumeInput.current) volumeInput.current.value = String(active.base)
+    } else active.editor.commit()
   }
+  const finishVolumeScrubRef = useRef(finishVolumeScrub)
+  finishVolumeScrubRef.current = finishVolumeScrub
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || !volumeScrub.current) return
+      event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation?.()
+      finishVolumeScrubRef.current(true)
+    }
+    const onBlur = () => { if (volumeScrub.current) finishVolumeScrubRef.current(true) }
+    const onPointerUp = (event: PointerEvent) => {
+      if (volumeScrub.current?.pointerId === event.pointerId) finishVolumeScrubRef.current(false)
+    }
+    const onPointerCancel = (event: PointerEvent) => {
+      if (volumeScrub.current?.pointerId === event.pointerId) finishVolumeScrubRef.current(true)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerCancel)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerCancel)
+    }
+  }, [])
+  useEffect(() => () => { if (volumeScrub.current) finishVolumeScrubRef.current(true) }, [editor, active?.id])
   const mute = (track: MotionAudioTrack) => update(track, { muted: !track.muted }, en ? 'Toggle audio mute' : '切换音频静音')
   const split = (track: MotionAudioTrack) => {
     if (!canSplit(track)) return
@@ -154,18 +187,19 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
       </div>)}
     </div>
     {active && <>
-      <label>{en ? 'Volume' : '音量'} <input type="range" name="motion-audio-volume" min={0} max={100}
+      <label>{en ? 'Volume' : '音量'} <input ref={volumeInput} type="range" name="motion-audio-volume" min={0} max={100}
         value={Math.round(active.volume * 100)}
         onPointerDown={event => {
           if (event.button !== 0 || !event.isPrimary || editor.interactionActive || editor.state.busy) return
-          volumeScrub.current = { pointerId: event.pointerId, session: editor.sessionGeneration }
           lastVolumeCommit.current = null
           editor.begin(en ? 'Change audio volume' : '修改音量')
+          if (!editor.interactionActive) return
+          volumeScrub.current = { pointerId: event.pointerId, session: editor.sessionGeneration, editor, base: Math.round(active.volume * 100) }
           event.currentTarget.setPointerCapture?.(event.pointerId)
         }}
         onPointerUp={event => { if (volumeScrub.current?.pointerId === event.pointerId) finishVolumeScrub(false) }}
         onPointerCancel={event => { if (volumeScrub.current?.pointerId === event.pointerId) finishVolumeScrub(true) }}
-        onLostPointerCapture={() => { finishVolumeScrub(false) }}
+        onLostPointerCapture={event => { if (volumeScrub.current?.pointerId === event.pointerId) finishVolumeScrub(true) }}
         onChange={event => {
           if (editor.interactionActive && volumeScrub.current?.session !== editor.sessionGeneration) return
           const label = en ? 'Change audio volume' : '修改音量'

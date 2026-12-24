@@ -3389,7 +3389,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         e.preventDefault()
         return
       }
-      if ((e.target as HTMLElement).closest('.canvas-controls')) return
+      if ((e.target as Element | null)?.closest?.('.canvas-controls,.comment-popover,.prototype-interaction-popover,.figma-vector-operation-tools,.bitmap-edit-overlay,.rich-text-toolbar,.rich-text-editor')) return
       e.preventDefault()
       hoverPoint.current = { x: e.clientX, y: e.clientY }
       suspendNavigationHover()
