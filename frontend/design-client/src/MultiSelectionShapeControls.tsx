@@ -44,6 +44,24 @@ export function MultiSelectionCornerControls({
   const styleLabels = locale === 'en'
     ? { auto: 'Auto', rounded: 'Rounded', smooth: 'Smooth', angled: 'Angled', 'inside-square': 'Inside Square', 'inside-arc': 'Inside Arc' }
     : { auto: '自动', rounded: '圆角', smooth: '平滑', angled: '成角度的', 'inside-square': '内直角', 'inside-arc': '内弧' }
+  const smoothingField = <MixedNumberField
+    historyLabel="圆角平滑 %"
+    diagnosticFamily={2}
+    unit="percent"
+    label={tr('圆角平滑 %')}
+    caption={tr('平滑')}
+    value={sharedSmoothing}
+    bases={smoothings}
+    min={0}
+    max={100}
+    onExpression={expr => update('修改所选图层圆角平滑', node => {
+      const next = Math.max(0, Math.min(100, propertyExpression(expr, (node.smoothing ?? 0) * 100, 'percent')))
+      node.smoothing = next / 100
+    })}
+    onChange={value => update('修改所选图层圆角平滑', node => {
+      node.smoothing = Math.max(0, Math.min(1, value / 100))
+    })}
+  />
 
   return (
     <>
@@ -136,26 +154,13 @@ export function MultiSelectionCornerControls({
           })}
         </div>
       )}
-      <div className="geometry-primitive-smoothing" data-testid="multi-corner-smoothing">
-        <MixedNumberField
-          historyLabel="圆角平滑 %"
-          diagnosticFamily={2}
-          unit="percent"
-          label={tr('圆角平滑 %')}
-          caption={tr('平滑')}
-          value={sharedSmoothing}
-          bases={smoothings}
-          min={0}
-          max={100}
-          onExpression={expr => update('修改所选图层圆角平滑', node => {
-            const next = Math.max(0, Math.min(100, propertyExpression(expr, (node.smoothing ?? 0) * 100, 'percent')))
-            node.smoothing = next / 100
-          })}
-          onChange={value => update('修改所选图层圆角平滑', node => {
-            node.smoothing = Math.max(0, Math.min(1, value / 100))
-          })}
-        />
-      </div>
+      {sketch ? <div className="geometry-primitive-smoothing" data-testid="multi-corner-smoothing">
+        {smoothingField}
+      </div> : <details className="layout-options figma-appearance-more" data-testid="multi-corner-smoothing"
+        open={smoothings.some(value => value > 0) || undefined}>
+        <summary>{{ en: 'Corner smoothing', 'zh-CN': '圆角平滑' }[locale]}</summary>
+        <div className="geometry-primitive-smoothing">{smoothingField}</div>
+      </details>}
     </>
   )
 }
@@ -165,12 +170,15 @@ export function MultiSelectionPrimitiveFields({
   readUnits,
   tr,
   update,
+  sketch = false,
 }: {
   nodes: DesignNode[]
   readUnits: PropertyUnitReader
   tr: (source: string) => string
   update: MultiUpdate
+  sketch?: boolean
 }) {
+  const { locale } = usePropertyText()
   const pointCounts = nodes.map(node => node.points)
   const allStars = nodes.every(node => node.kind === 'star')
   const noNetwork = nodes.every(node => !node.network)
@@ -236,28 +244,32 @@ export function MultiSelectionPrimitiveFields({
           />
         </div>
       )}
-      {noNetwork && (
-        <div className="geometry-primitive-smoothing">
-          <MixedNumberField
-            historyLabel="圆角平滑 %"
-            diagnosticFamily={2}
-            unit="percent"
-            label={tr('圆角平滑 %')}
-            caption={tr('平滑')}
-            value={commonValue(smoothings)}
-            bases={smoothings}
-            min={0}
-            max={100}
-            onExpression={expr => update('修改所选图层圆角平滑', node => {
-              const next = Math.max(0, Math.min(100, propertyExpression(expr, (node.smoothing ?? 0) * 100, 'percent')))
-              node.smoothing = next / 100
-            })}
-            onChange={value => update('修改所选图层圆角平滑', node => {
-              node.smoothing = Math.max(0, Math.min(1, value / 100))
-            })}
-          />
-        </div>
-      )}
+      {noNetwork && (() => {
+        const field = <MixedNumberField
+          historyLabel="圆角平滑 %"
+          diagnosticFamily={2}
+          unit="percent"
+          label={tr('圆角平滑 %')}
+          caption={tr('平滑')}
+          value={commonValue(smoothings)}
+          bases={smoothings}
+          min={0}
+          max={100}
+          onExpression={expr => update('修改所选图层圆角平滑', node => {
+            const next = Math.max(0, Math.min(100, propertyExpression(expr, (node.smoothing ?? 0) * 100, 'percent')))
+            node.smoothing = next / 100
+          })}
+          onChange={value => update('修改所选图层圆角平滑', node => {
+            node.smoothing = Math.max(0, Math.min(1, value / 100))
+          })}
+        />
+        return sketch ? <div className="geometry-primitive-smoothing">{field}</div>
+          : <details className="layout-options figma-appearance-more" data-testid="multi-primitive-smoothing"
+              open={smoothings.some(value => value > 0) || undefined}>
+              <summary>{{ en: 'Corner smoothing', 'zh-CN': '圆角平滑' }[locale]}</summary>
+              <div className="geometry-primitive-smoothing">{field}</div>
+            </details>
+      })()}
     </div>
   )
 }

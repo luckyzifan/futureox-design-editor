@@ -131,6 +131,21 @@ test('the display wire preserves an opaque Figma measurement band', () => {
   expect(overlayVertices(wire.overlay!, view, frame.width, frame.height)[7]).toBe(-1)
 })
 
+test('component selection accent survives the display-worker wire without widening the message', () => {
+  const corners = [{ x: 10, y: 10 }, { x: 90, y: 10 }, { x: 90, y: 60 }, { x: 10, y: 60 }]
+  const base: ResidentFrame = {
+    view: { x: 0, y: 0, zoom: 1 }, width: 200, height: 200, dpr: 1, items: [],
+    overlay: { pixelGrid: false, selection: { corners, handles: true, owners: ['component'], accent: 'component' } },
+  }
+  const wire = residentFrameMessage(base)
+  expect(wire.overlay?.selection?.accent).toBe('component')
+  expect(wire.overlay?.selection?.corners).toEqual(corners)
+  expect(residentFrameMessage({ ...base, overlay: { pixelGrid: false, selection: { corners, handles: true } } }).overlay?.selection?.accent).toBeUndefined()
+  const withoutAccent = { ...base, overlay: { ...base.overlay!, selection: { ...base.overlay!.selection!, accent: undefined } } }
+  expect(residentFrameSignature(wire)).not.toBe(residentFrameSignature(residentFrameMessage(withoutAccent)))
+  expect(sameResidentFrame(wire, residentFrameMessage(withoutAccent))).toBe(false)
+})
+
 test('Sketch outlines and neutral handles survive the display-worker handoff and pose changes', () => {
   const corners = [{ x: 10, y: 10 }, { x: 60, y: 10 }, { x: 60, y: 50 }, { x: 10, y: 50 }]
   const view = { x: 0, y: 0, zoom: 1 }
