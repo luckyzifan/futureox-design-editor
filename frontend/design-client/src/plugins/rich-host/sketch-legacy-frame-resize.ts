@@ -92,22 +92,31 @@ function makeLegacyLiveFrame(node) {
       node.resize(Math.max(0.01, Number.isFinite(w) ? w : node.width), Math.max(0.01, Number.isFinite(h) ? h : node.height))
     }
   }
+  // FlipSize's legacy command saves the frame midpoint before swapping local
+  // dimensions. Preserve the visual center in parent coordinates even when
+  // the layer is rotated/reflected; other legacy plugins keep frame semantics.
+  const flipCenter = __pluginMeta.pluginId === 'de.apertureless.sketch-flip-size' && __pluginMeta.command === 'flip'
+  const midOffset = function (axis) {
+    if (!flipCenter) return (axis === 0 ? node.width : node.height) / 2
+    const m = node.relativeTransform[axis]
+    return (m[0] * node.width + m[1] * node.height) / 2
+  }
   const methods = {
     setX: function (v) { node.x = Number(v); return proxy },
     setY: function (v) { node.y = Number(v); return proxy },
     setWidth: function (v) { node.resize(Math.max(0.01, Number(v)), node.height); return proxy },
     setHeight: function (v) { node.resize(node.width, Math.max(0.01, Number(v))); return proxy },
     minX: function () { return node.x },
-    midX: function () { return node.x + node.width / 2 },
+    midX: function () { return node.x + midOffset(0) },
     maxX: function () { return node.x + node.width },
     minY: function () { return node.y },
-    midY: function () { return node.y + node.height / 2 },
+    midY: function () { return node.y + midOffset(1) },
     maxY: function () { return node.y + node.height },
     setMinX: function (v) { node.x = Number(v); return proxy },
-    setMidX: function (v) { node.x = Number(v) - node.width / 2; return proxy },
+    setMidX: function (v) { node.x = Number(v) - midOffset(0); return proxy },
     setMaxX: function (v) { node.x = Number(v) - node.width; return proxy },
     setMinY: function (v) { node.y = Number(v); return proxy },
-    setMidY: function (v) { node.y = Number(v) - node.height / 2; return proxy },
+    setMidY: function (v) { node.y = Number(v) - midOffset(1); return proxy },
     setMaxY: function (v) { node.y = Number(v) - node.height; return proxy },
     origin: function () { return { x: node.x, y: node.y } },
     size: function () { return { width: node.width, height: node.height } },
@@ -151,8 +160,8 @@ function makeLegacyLiveFrame(node) {
       if (prop === 'minY') { node.y = Number(value); return true }
       if (prop === 'maxX') { node.x = Number(value) - node.width; return true }
       if (prop === 'maxY') { node.y = Number(value) - node.height; return true }
-      if (prop === 'midX') { node.x = Number(value) - node.width / 2; return true }
-      if (prop === 'midY') { node.y = Number(value) - node.height / 2; return true }
+      if (prop === 'midX') { node.x = Number(value) - midOffset(0); return true }
+      if (prop === 'midY') { node.y = Number(value) - midOffset(1); return true }
       return true
     },
   })
