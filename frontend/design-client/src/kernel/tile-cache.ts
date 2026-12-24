@@ -68,7 +68,7 @@ export function calculateDynamicDensity(
   requestedDensity: number,
   viewport: { width: number; height: number },
   maxTiles = 256,
-  tileSize = 512,
+  tileSize = TILE_SIDE,
 ): number {
   if (!Number.isFinite(requestedDensity) || requestedDensity <= 0) return requestedDensity
 
@@ -77,16 +77,18 @@ export function calculateDynamicDensity(
   const rows = Math.ceil(viewport.height * requestedDensity / tileSize)
   const required = columns * rows
 
+  if (!Number.isSafeInteger(maxTiles) || maxTiles < 1 || !Number.isFinite(tileSize) || tileSize <= 0 ||
+      !Number.isFinite(required)) throw new Error('Invalid display tile budget')
   if (required <= maxTiles) return requestedDensity  // Budget sufficient
 
   const ratio = required / maxTiles
   const log4Factor = Math.ceil(Math.log2(ratio) / 2)
   let density = requestedDensity / (2 ** log4Factor)
 
-  // Still exceeds budget? Apply additional 2x downsample
-  const recheck = Math.ceil(viewport.width * density / tileSize) *
-                  Math.ceil(viewport.height * density / tileSize)
-  if (recheck > maxTiles) density /= 2
+  // A strip one tile tall only halves its cost at each level. The area
+  // estimate above can still overshoot by many levels on ultrawide views.
+  while (Math.ceil(viewport.width * density / tileSize) *
+         Math.ceil(viewport.height * density / tileSize) > maxTiles) density /= 2
 
   return density
 }

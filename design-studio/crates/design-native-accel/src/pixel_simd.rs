@@ -2188,6 +2188,30 @@ mod tests {
     }
 
     #[test]
+    fn overlay_tail_preserves_binary32_intermediate_overflow() {
+        // 2 * -MAX overflows before multiplication by transparent black.
+        // A wider intermediate would incorrectly turn the NaN into -MAX.
+        let src = [Pixel([-0., f32::MIN, f32::MIN, 1e-11])];
+        for len in 1..=8 {
+            let source = src.repeat(len);
+            let mut actual = vec![Pixel([f32::MIN, -0., -1., 1.]); len];
+            let mut expected = actual.clone();
+            blend_test_scalar(&mut expected, &source, BlendMode::Overlay, 1.);
+            assert!(composite_pixels_over_mode(
+                &mut actual,
+                &source,
+                BLEND_MODE_OVERLAY,
+                1.
+            ));
+            assert_f32x4_bits_eq(
+                pixels_as_f32x4(&actual),
+                pixels_as_f32x4(&expected),
+                "overlay overflow across vector and scalar tails",
+            );
+        }
+    }
+
+    #[test]
     fn cpp_simd_blend_modes_fall_back_to_scalar_for_nonfinite_values() {
         let specials = [
             0.0_f32,
@@ -2309,7 +2333,10 @@ mod tests {
     fn cpp_simd_blend_modes_accept_four_byte_aligned_buffers() {
         let src = blend_test_finite_pixels(9, 0x77aa_55cc);
         for &(code, mode) in &SIMPLE_NATIVE_MODES {
-            let mut backing = vec![0.0_f32; 1 + 9 * 4 + 1];
+            // The Win32 allocator only guarantees 8-byte alignment.
+            #[repr(align(16))]
+            struct Aligned([f32; 1 + 9 * 4 + 1]);
+            let backing = &mut Aligned([0.0; 1 + 9 * 4 + 1]).0;
             backing[0] = 123.25;
             for (i, slot) in backing[1..1 + 9 * 4].iter_mut().enumerate() {
                 *slot = (i as f32 - 17.0) / 13.0;

@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
+import { checkByteBox } from './lib/check-byte-box.mjs'
 import { electronAppDirectory, electronLaunchArgs } from './lib/electron-app-path.mjs'
 import { assertNativeZoomFrame, describeAcceptedZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 
@@ -70,6 +71,7 @@ async function check(backend) {
         return { vendor, architecture, isFallbackAdapter }
       })
       assert.equal(adapter?.isFallbackAdapter, false, 'Hardware WebGPU is required')
+      if (process.argv.includes('--check-byte-box')) console.log('Byte box readback', await checkByteBox(page))
     }
     assert.equal(errors, 0)
     console.log(JSON.stringify({ backend, dpr: current.dpr, policy, adapter, frame }))

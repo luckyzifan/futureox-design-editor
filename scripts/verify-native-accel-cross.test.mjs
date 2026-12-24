@@ -22,7 +22,12 @@ import {
 
 test('the checker covers every translation unit the native-accel build script compiles', () => {
   const buildRs = readFileSync(new URL('../design-studio/crates/design-native-accel/build.rs', import.meta.url), 'utf8')
-  assert.deepEqual(buildRsUnits(buildRs), [...CHECKED_UNITS, ...CUDA_UNITS].sort())
+  // MASM uses the Visual Studio toolchain, outside the Zig/cc matrix.
+  const masm = 'win64_image_row.asm'
+  assert.deepEqual(buildRsUnits(buildRs), [...CHECKED_UNITS, ...CUDA_UNITS, masm].sort())
+  const windows = new URL('../design-studio/crates/design-native-accel/windows/', import.meta.url)
+  assert.ok(readFileSync(new URL('CMakeLists.txt', windows), 'utf8').includes('/' + masm))
+  assert.match(readFileSync(new URL('../csrc/' + masm, windows), 'utf8'), /futureox_win64_ga8_blocks PROC[^]*vzeroupper[^]*futureox_win64_ga8_blocks ENDP/)
   assert.ok(CUDA_UNITS.every(unit => unit.endsWith('.cu') && !CHECKED_UNITS.includes(unit)))
   const consumers = [...PORTABLE_C11_UNITS, ...PORTABLE_CPP17_UNITS].filter(unit =>
     readFileSync(new URL(`../design-studio/crates/design-native-accel/csrc/${unit}`, import.meta.url), 'utf8')
@@ -126,7 +131,7 @@ test('SIMD headers route MSVC ARM64 through arm64_neon.h and preserve MSVC SHA/A
     ['sha1_hw.c', 'FUTUREOX_SHA1_ARM64_HARDWARE', 'sha1_blocks_arm64'],
     ['sha256_hw.c', 'FUTUREOX_SHA256_ARM64_HARDWARE', 'sha256_blocks_arm64'],
   ]) {
-    const source = readFileSync(new URL(unit, root), 'utf8')
+    const source = readFileSync(new URL(unit, root), 'utf8').replaceAll('\r\n', '\n')
     assert.match(source, new RegExp(`#if defined\\(__GNUC__\\) \\|\\| defined\\(__clang__\\) \\|\\| defined\\(_MSC_VER\\)\\n#define ${macro} 1`))
     const occurrences = source.split(`#if defined(${macro})`).length - 1
     assert.ok(occurrences >= 2, `${unit} must gate both definition and dispatch through ${macro}`)

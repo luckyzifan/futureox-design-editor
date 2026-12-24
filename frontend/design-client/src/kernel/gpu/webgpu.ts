@@ -1165,9 +1165,11 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     // backend translator would otherwise inline before folding, per program.
     this.compositorEntries = this.specializeCompositor(compositorSource, paintEntryPoint)
     let module = compile(this.compositorEntries?.code ?? compositorSource)
-    let errors = await validate(module)
+    const mask = this.device.createShaderModule({ code: maskShader, label: 'Stencil and cover' })
+    const [initialErrors, maskErrors] = await Promise.all([validate(module), validate(mask)])
+    if (maskErrors.length) throw new Error(maskErrors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
+    let errors = initialErrors
     if (errors.length && this.compositorEntries) {
-      // The clones did not validate on this backend: keep the generic programs.
       this.noteSpecialization({ ready: 0 })
       this.compositorEntries = undefined
       module = compile(compositorSource)
@@ -1182,9 +1184,6 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
         .replace('fn bsCorner4(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>)->vec4<f32>{return a;}', '')
       this.exactMotionSource = translatorCompact ? translatorSamplingSource(motionBase) : motionBase
     } else if (this.displayMath) this.exactMotionSource = addressedCode
-    const mask = this.device.createShaderModule({ code: maskShader, label: 'Stencil and cover' })
-    const maskErrors = await validate(mask)
-    if (maskErrors.length) throw new Error(maskErrors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
     this.layout = this.device.createBindGroupLayout({
       entries: [
         {
