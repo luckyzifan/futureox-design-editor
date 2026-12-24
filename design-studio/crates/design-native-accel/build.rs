@@ -54,25 +54,17 @@ fn main() {
         "csrc/spatial_simd.cpp",
         "csrc/image_mipmap_simd.hpp",
         "csrc/image_mipmap_simd.cpp",
-        "csrc/aarch64_kernels.S",
-        "csrc/aarch64_diff_kernels.S",
         "csrc/scanline_simd.hpp",
         "csrc/scanline_simd.cpp",
-        "csrc/aarch64_scanline_kernels.S",
         "csrc/box_blur_simd.hpp",
         "csrc/box_blur_simd.cpp",
-        "csrc/aarch64_blur_pixel_kernels.S",
         "csrc/vector_color_simd.hpp",
         "csrc/vector_color_simd.cpp",
         "csrc/blur_transpose_simd.cpp",
-        "csrc/aarch64_vector_color_kernels.S",
         "csrc/surface_ops_simd.h",
         "csrc/surface_ops_simd.c",
         "csrc/bilinear_tint_simd.hpp",
         "csrc/bilinear_tint_simd.cpp",
-        "csrc/aarch64_resample_tint_kernels.S",
-        "csrc/aarch64_dct_kernels.S",
-        "csrc/aarch64_image_row_kernels.S",
     ] {
         println!("cargo::rerun-if-changed={file}");
     }
@@ -166,6 +158,18 @@ fn main() {
         cpp_build.file("csrc/dwrite_outline.cpp");
         cpp_build.file("csrc/win_dxgi_shared.cpp");
         println!("cargo::rustc-link-lib=dylib=dwrite");
+        if target_arch == "x86_64" && target_env == "msvc" {
+            println!("cargo::rerun-if-changed=csrc/win64_image_row.asm");
+            // Keep the baseline C++ objects free of a global /arch:AVX2.
+            // Minimal toolchains without ml64 still have the SSSE3 path.
+            let mut asm = cc::Build::new();
+            asm.file("csrc/win64_image_row.asm");
+            if asm.try_compile("futureox_win64_image_row").is_ok() {
+                cpp_build.define("FUTUREOX_HAVE_WIN64_ASM", None);
+            } else {
+                println!("cargo::warning=Win64 image assembly unavailable, using C++ dispatch");
+            }
+        }
     }
     if target_env == "msvc" {
         cpp_build
@@ -198,6 +202,9 @@ fn main() {
             .file("csrc/aarch64_dct_kernels.S")
             .file("csrc/aarch64_image_row_kernels.S")
             .opt_level(3);
+        for file in asm_build.get_files() {
+            println!("cargo::rerun-if-changed={}", file.display());
+        }
         asm_build.compile("futureox_native_accel_asm");
     }
 }

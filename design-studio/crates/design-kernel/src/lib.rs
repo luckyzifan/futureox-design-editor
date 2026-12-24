@@ -1,11 +1,8 @@
 #![forbid(unsafe_code)]
-// The kernel ships for 64-bit Windows only (x86_64 and aarch64). A 32-bit
-// Windows target has never been built or measured, so it fails at compile time
-// instead of producing a binary this project cannot support.
-#[cfg(all(windows, target_pointer_width = "32"))]
-compile_error!(
-    "Futureox Design supports 64-bit Windows only; build x86_64-pc-windows-msvc or aarch64-pc-windows-msvc"
-);
+// Win32 has a narrower address space. Only the i686 MSVC build has a
+// matching x86 desktop ABI and C runtime configuration.
+#[cfg(all(windows, target_pointer_width = "32", not(all(target_arch = "x86", target_env = "msvc"))))]
+compile_error!("Use i686-pc-windows-msvc for 32-bit Windows builds");
 pub mod repeat;
 #[cfg(any(target_arch = "wasm32", test))]
 mod viewport_rectangles;

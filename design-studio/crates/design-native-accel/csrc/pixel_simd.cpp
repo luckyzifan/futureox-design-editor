@@ -32,6 +32,10 @@ static_assert(alignof(float[4]) == 4, "Pixel alignment must be 4 bytes, matching
 #include <intrin.h>
 #endif
 #define FUTUREOX_PIXEL_X86_64 1
+#define FUTUREOX_BLEND_SSE2 1
+#elif defined(_M_IX86) && _M_IX86_FP >= 2
+#include <emmintrin.h>
+#define FUTUREOX_BLEND_SSE2 1
 #endif
 
 namespace {
@@ -2142,6 +2146,18 @@ inline void blend_scalar_pixel(
     float alpha,
     bool& retry
 ) noexcept {
+    // Win32 scalar expressions can carry extra precision through a binary32
+    // overflow. Return extreme/invalid tails to Rust before modifying dst.
+    if (!(fabsf(alpha) <= 65536.0f)) {
+        retry = true;
+        return;
+    }
+    for (int c = 0; c < 4; ++c) {
+        if (!(fabsf(d[c]) <= 65536.0f && fabsf(src_raw[c]) <= 65536.0f)) {
+            retry = true;
+            return;
+        }
+    }
     float s[4];
     s[0] = src_raw[0] * alpha;
     s[1] = src_raw[1] * alpha;
@@ -2267,7 +2283,7 @@ static inline void bv_store_pixels4(
     t.val[3] = a;
     vst4q_f32(p, t);
 }
-#elif defined(FUTUREOX_PIXEL_X86_64)
+#elif defined(FUTUREOX_BLEND_SSE2)
 using blend_v4f = __m128;
 using blend_v4m = __m128;
 
@@ -2327,7 +2343,7 @@ static inline void bv_store_pixels4(
 }
 #endif
 
-#if defined(FUTUREOX_PIXEL_NEON) || defined(FUTUREOX_PIXEL_X86_64)
+#if defined(FUTUREOX_PIXEL_NEON) || defined(FUTUREOX_BLEND_SSE2)
 
 static inline blend_v4f bv_min_checked(blend_v4f a, blend_v4f b, blend_v4m& retry) noexcept {
     // Signed-zero ties and NaN operands have target-dependent Rust lowering;
@@ -2650,7 +2666,7 @@ static unsigned composite_over_mode_impl(
     }
 }
 
-#endif // FUTUREOX_PIXEL_NEON || FUTUREOX_PIXEL_X86_64
+#endif // FUTUREOX_PIXEL_NEON || FUTUREOX_BLEND_SSE2
 
 template <bool MASKED>
 static unsigned composite_over_mode_scalar_impl(
@@ -2701,7 +2717,7 @@ extern "C" unsigned futureox_cpp_simd_composite_over_mode_f32x4(
         !futureox_blend_mode_known(mode)) {
         return 1u;
     }
-#if defined(FUTUREOX_PIXEL_NEON) || defined(FUTUREOX_PIXEL_X86_64)
+#if defined(FUTUREOX_PIXEL_NEON) || defined(FUTUREOX_BLEND_SSE2)
     return composite_over_mode_impl<false>(
         dst_f32x4, src_f32x4, nullptr, pixel_count, mode, opacity, retry_flags
     );
@@ -2728,7 +2744,7 @@ extern "C" unsigned futureox_cpp_simd_composite_over_mode_masked_f32x4(
         retry_flags == nullptr || !futureox_blend_mode_known(mode)) {
         return 1u;
     }
-#if defined(FUTUREOX_PIXEL_NEON) || defined(FUTUREOX_PIXEL_X86_64)
+#if defined(FUTUREOX_PIXEL_NEON) || defined(FUTUREOX_BLEND_SSE2)
     return composite_over_mode_impl<true>(
         dst_f32x4, src_f32x4, masks_f32, pixel_count, mode, opacity, retry_flags
     );

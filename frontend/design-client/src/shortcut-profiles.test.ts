@@ -25,6 +25,47 @@ function key(key: string, overrides: Partial<ShortcutKey> & { target?: EventTarg
 function mod(context: ShortcutContext) { return context.platform === 'mac' ? { metaKey: true } : { ctrlKey: true } }
 const contexts: ShortcutContext[] = ['figma-like', 'sketch-like'].flatMap(profile => ['mac', 'windows', 'linux'].flatMap(platform => [false, true].map(desktop => ({ profile, platform, desktop } as ShortcutContext))))
 
+test('Windows editing shortcuts work with non-Latin layouts without shadowing logical keys or IME', () => {
+  for (const profile of ['figma-like', 'sketch-like'] as const) {
+    const context = { profile, desktop: true, platform: 'windows' } as const
+    for (const [letter, code, command] of [
+      ['с', 'KeyC', 'copy'], ['ч', 'KeyX', 'cut'], ['м', 'KeyV', 'paste'],
+      ['я', 'KeyZ', 'undo'], ['ф', 'KeyA', 'select-all'], ['в', 'KeyD', 'duplicate'], ['п', 'KeyG', 'group'],
+    ]) {
+      const event = key(letter, { code, ctrlKey: true })
+      expect(resolveShortcut(event, context)?.command).toBe(command)
+      expect(resolveShortcut({ ...event, isComposing: true }, context)).toBeNull()
+      expect(resolveShortcut({ ...event, getModifierState: () => true }, context)).toBeNull()
+      expect(resolveShortcut(event, { ...context, desktop: false })?.command).not.toBe(command)
+    }
+    expect(resolveShortcut(key('Я', { code: 'KeyZ', ctrlKey: true, shiftKey: true }), context)?.command).toBe('redo')
+    expect(resolveShortcut(key('v', { code: 'KeyC', ctrlKey: true }), context)?.command).toBe('paste')
+    expect(resolveShortcut(key('Dead', { code: 'KeyC', ctrlKey: true }), context)).toBeNull()
+  }
+})
+
+test('desktop Windows Insert clipboard aliases respect layout, focus, IME and primary labels', async () => {
+  for (const context of contexts) {
+    const active = context.desktop && context.platform === 'windows'
+    const copy = key('Insert', { ctrlKey: true })
+    const paste = key('Insert', { shiftKey: true })
+    expect(resolveShortcut(copy, context)?.command).toBe(active ? 'copy' : undefined)
+    expect(resolveShortcut(paste, context)?.command).toBe(active ? 'paste' : undefined)
+    if (!active) continue
+    expect(shortcutLabel('copy', context)).toBe('Ctrl+C')
+    expect(shortcutLabel('paste', context)).toBe('Ctrl+V')
+    for (const ignore of [{ isComposing: true }, { keyCode: 229 }, { getModifierState: () => true }, { defaultPrevented: true }]) {
+      expect(resolveShortcut({ ...copy, ...ignore }, context)).toBeNull()
+      expect(resolveShortcut({ ...paste, ...ignore }, context)).toBeNull()
+    }
+    const { editor } = fixture()
+    const target = { closest: (query: string) => query.includes('input') ? {} : null } as unknown as EventTarget
+    const input = key('Insert', { shiftKey: true, target })
+    expect(await dispatchEditorShortcut(editor, input, context)).toBe(false)
+    expect(input.preventDefault).not.toHaveBeenCalled()
+  }
+})
+
 test('Figma Shift+Command+O toggles the view without editing a selected stroked layer', async () => {
   const previous = interfacePreference.getSnapshot()
   interfacePreference.set({ uiMode: 'figma' })

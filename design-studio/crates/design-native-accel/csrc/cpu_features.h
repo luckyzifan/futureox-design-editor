@@ -1,7 +1,7 @@
 // Runtime CPU feature detection shared by all native-accel kernels.
 //
 // Detection follows the OS/ISA contracts rather than compiler macros:
-// - x86_64: CPUID leaves 1/7 (including subleaf 1) plus XGETBV OS-state checks
+// - x86_64 and Windows x86: CPUID leaves 1/7 (including subleaf 1) plus XGETBV OS-state checks
 //   (Intel SDM Vol. 2A CPUID / XGETBV). AVX, AVX2, FMA and F16C require
 //   OSXSAVE and XCR0 bits 1,2; the AVX-512 family additionally requires XCR0
 //   bits 5,6,7 (mask 0xE6) so a kernel never executes an OS-disabled register
@@ -85,7 +85,7 @@ extern "C" {
 // Returns the cached immutable 64-bit feature bitset including FUTUREOX_CPU_READY.
 uint64_t futureox_cpu_features(void);
 
-// Coarse architecture name for diagnostics/tests: "x86_64", "arm64", or "generic".
+// Coarse architecture name for diagnostics/tests: "x86_64", "x86", "arm64", or "generic".
 const char* futureox_cpu_architecture(void);
 
 #ifdef __cplusplus

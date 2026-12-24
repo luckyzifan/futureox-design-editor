@@ -188,11 +188,25 @@ fn boxScan(@builtin(global_invocation_id) id: vec3<u32>) {
   let span = u32(2 * radius + 1);
   let inv = 1.0 / f32(span);
   var sum = vec4<u32>(0);
-  for (var i = start - radius; i <= start + radius; i++) {
-    sum += tap(i, line, length, horizontal, extend);
+  // Count repeated border taps once. A large blur on a narrow tile used
+  // to load a clamped texel hundreds of times for each 32-pixel segment.
+  // All products and partial sums fit in u32 (at most 1025 * 255).
+  let left = start - radius;
+  let right = start + radius + 1;
+  let end = min(length, right);
+  for (var i = max(0, left); i < end; i++) {
+    sum += vec4<u32>(round(textureLoad(source, pixel(i, line, horizontal), 0) * 255.0));
+  }
+  if (extend && left < 0) {
+    sum += tap(0, line, length, horizontal, true) * u32(-left);
+  }
+  if (extend && right > length) {
+    sum += tap(length - 1, line, length, horizontal, true) * u32(right - length);
   }
   for (var pos = start; pos < last; pos++) {
-    if (pos != start) {
+    // With transparent edges a window containing the entire line has
+    // no entering or leaving samples until one of its ends is in bounds.
+    if (pos != start && (extend || pos > radius || pos + radius < length)) {
       sum -= tap(pos - radius - 1, line, length, horizontal, extend);
       sum += tap(pos + radius, line, length, horizontal, extend);
     }

@@ -1,6 +1,18 @@
 import { expect, test } from 'vitest'
-import { budgetTileLimit, displayTileBudget, MAX_DISPLAY_TILE_BYTES, devicePixelPhase, planTiles, sortTilesByDistance, tileLevel, TileCache, tilesCoverBounds } from './tile-cache'
+import { budgetTileLimit, calculateDynamicDensity, displayTileBudget, MAX_DISPLAY_TILE_BYTES, devicePixelPhase, planTiles, sortTilesByDistance, tileLevel, TileCache, tilesCoverBounds } from './tile-cache'
 import { planTilesAligned } from './tile-plan-aligned'
+
+test('asymmetric strips respect the host tile count even after rounding to full tiles', () => {
+  for (const [width, height] of [[1, 16385], [16385, 1], [8193, 257], [513, 8193]]) {
+    for (const side of [128, 256, 512]) {
+      const density = calculateDynamicDensity(1.5, { width, height }, 4, side)
+      expect(density).toBeGreaterThan(0)
+      expect(Math.ceil(width * density / side) * Math.ceil(height * density / side)).toBeLessThanOrEqual(4)
+    }
+  }
+  expect(calculateDynamicDensity(1.5, { width: 512, height: 512 }, 4)).toBe(1.5)
+  expect(() => calculateDynamicDensity(1, { width: 512, height: 512 }, 0)).toThrow(/budget/)
+})
 
 test('panning shares world tiles, including negative coordinates and gutters', () => {
   const a = planTiles({ x: -120, y: -80, width: 600, height: 400 }, 2)

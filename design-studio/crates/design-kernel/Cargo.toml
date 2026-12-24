@@ -93,13 +93,17 @@ smallvec.workspace = true
 # Splash text masks. System FreeType is Poppler's text rasterizer. WASM keeps
 # analytic outlines; this crate is not linked there.
 splash-glyph = { path = "../splash-glyph" }
-sonic-rs = { version = "=0.5.10", optional = true, default-features = false }
 rkyv = { version = "=0.8.18", optional = true, default-features = false, features = ["std", "bytecheck", "little_endian", "unaligned", "pointer_width_64"] }
 memmap2 = { version = "=0.9.11", optional = true }
 ouroboros = { version = "=0.18.5", optional = true }
 # Native bins (design-prepare/render/sketch_import) use mimalloc; the WASM lib
 # never links it (target-gated), so wasm32 builds are unaffected.
 mimalloc = "0.1.52"
+
+# sonic-simd 0.1.4 imports x86_64 intrinsics on i686. Keep the default
+# serde decoder there and reject explicit requests for an absent decoder.
+[target.'cfg(not(any(target_arch = "wasm32", target_arch = "x86")))'.dependencies]
+sonic-rs = { version = "=0.5.10", optional = true, default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true
