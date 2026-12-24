@@ -725,8 +725,9 @@ export function ComponentPanel({
     return typeof library === 'string' && library ? sketchLibraryName(d, library) : undefined
   }
   const libraryOwnedDisabled = (id: string) => {
-    for (const libId of Object.keys(d.designSystem?.libraries ?? {})) {
-      const library = d.designSystem!.libraries[libId]
+    const libraries = d.designSystem?.libraries ?? {}
+    for (const libId of Object.keys(libraries)) {
+      const library = libraries[libId]
       if ((library.componentIds.includes(id) || Object.values(library.nodeMap).includes(id)) && sketchLibraryDisabled(libId)) return true
     }
     return false

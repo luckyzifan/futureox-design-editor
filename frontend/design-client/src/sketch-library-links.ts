@@ -163,7 +163,8 @@ function unlinkSymbol(draft: DesignDocument, link: LinkedAsset, en: boolean) {
 
 /** Unlink a library template family into an ordinary local template page. */
 function unlinkTemplate(draft: DesignDocument, link: LinkedAsset, en: boolean) {
-  const system = draft.designSystem!
+  const system = draft.designSystem
+  if (!system) throw Error('组件库不存在')
   const root = draft.nodes[link.id]
   if (!root?.sketchTemplate) throw Error('请选择模板')
   const members = assetTree(draft, root.id)

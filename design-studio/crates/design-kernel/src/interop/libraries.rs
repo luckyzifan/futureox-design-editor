@@ -820,7 +820,7 @@ fn merge_library_swatches(
                     .is_some_and(|current| current.eq_ignore_ascii_case(id))
             }) {
                 if existing != swatch {
-                    return Err(Error::Unsupported(format!(
+                    return Err(Error::AmbiguousLibraryResource(format!(
                         "ambiguous Sketch library swatch {id}。多个本地库以不同内容定义了同一个色板 ID。"
                     )));
                 }
@@ -861,7 +861,7 @@ fn merge_library_swatches(
                         .is_some_and(|id| id.eq_ignore_ascii_case(remote))
             }) {
                 if existing != swatch {
-                    return Err(Error::Unsupported(format!(
+                    return Err(Error::AmbiguousLibraryResource(format!(
                         "ambiguous Sketch library swatch {library}/{remote}。多个本地库以不同内容定义了同一个外部色板。"
                     )));
                 }
@@ -873,7 +873,6 @@ fn merge_library_swatches(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn remember_library_master(
     master: &Value,
     source_library: usize,
@@ -917,7 +916,6 @@ fn remember_library_master(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn index_library_masters(
     layers: Option<&Value>,
     source_library: usize,

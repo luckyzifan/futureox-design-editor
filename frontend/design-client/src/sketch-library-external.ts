@@ -56,7 +56,7 @@ export function embeddedSketchLibraries(doc: DesignDocument): ExternalLibraryRef
       try {
         const parsed = JSON.parse(raw) as { libraryID?: unknown; sourceLibraryName?: unknown }
         if (!owner || lower(parsed.libraryID) === lower(owner)) name = parsed.sourceLibraryName
-      } catch { /* An invalid raw record cannot name the library. */ }
+      } catch (error) { void error }
     }
     add(owner, name)
   }

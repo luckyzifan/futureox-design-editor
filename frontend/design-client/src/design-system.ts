@@ -1660,7 +1660,7 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
     const sourceSymbol = symbolKey(sourceBindings?.symbolID)
     if (sourceOwner && sourceOwner.toLowerCase() !== p.id.toLowerCase() && sourceSymbol) {
       const ownerKey = Object.keys(doc.designSystem?.libraries ?? {}).find(key => key.toLowerCase() === sourceOwner.toLowerCase())
-      const owner = ownerKey ? doc.designSystem!.libraries[ownerKey] : undefined
+      const owner = ownerKey ? doc.designSystem?.libraries[ownerKey] : undefined
       if (owner) {
         const metadata = sketchMetadata(doc)
         const existing = [...new Set([...owner.componentIds, ...Object.values(owner.nodeMap)])].find(local => {
@@ -1740,8 +1740,9 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
         const alias = styleIds?.[wire]
         const oldKey = typeof alias === 'string' && Object.hasOwn(s.styles, alias) ? alias : wire
         const candidates = [row.remoteStyleID, wire, alias?.slice(p.id.length + 1)]
+        const sourceStyles = p.document.designSystem.styles
         let sourceId = candidates.find((candidate): candidate is string =>
-          typeof candidate === 'string' && Object.hasOwn(p.document.designSystem!.styles, candidate))
+          typeof candidate === 'string' && Object.hasOwn(sourceStyles, candidate))
         if (!sourceId) {
           const upper = new Set(candidates.filter((c): c is string => typeof c === 'string').map(value => value.toUpperCase()))
           sourceId = Object.keys(p.document.designSystem.styles).find(id => upper.has(id.toUpperCase()))
@@ -1943,7 +1944,8 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
           const remote = packageStyleRemoteId(ref)
           if (!remote) continue
           const style = incoming.styles[remote]
-          if (style?.kind === 'text') syncInstanceOverrideTextStyle(doc, node, key, previousStyles.get(remote)?.value ?? s.styles[ref!]?.value, style.value)
+          const priorStyle = previousStyles.get(remote) ?? (ref ? s.styles[ref] : undefined)
+          if (style?.kind === 'text') syncInstanceOverrideTextStyle(doc, node, key, priorStyle?.value, style.value)
         }
         continue
       }
@@ -1951,7 +1953,8 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
       const remote=packageStyleRemoteId(ref)
       if (!remote) continue
       const style=incoming.styles[remote]
-      if (style?.kind==='text') inheritSketchTypography(node,previousStyles.get(remote)?.value ?? s.styles[ref!]?.value,style.value)
+      const priorStyle = previousStyles.get(remote) ?? (ref ? s.styles[ref] : undefined)
+      if (style?.kind==='text') inheritSketchTypography(node,priorStyle?.value,style.value)
     }
     for (const node of Object.values(doc.nodes)) {
       if (node.instanceOrigin) continue
@@ -1959,14 +1962,14 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
         for (const [key, ov] of Object.entries(node.instance.overrides)) {
           const styleRefs = ov.styleRefs as Record<string, string> | undefined
           const ref = styleRefs?.fills
-          if (packageStyleRemoteId(ref)) syncInstanceOverrideSharedCorners(doc, node, key, s.styles[ref!]?.sketchCorners)
+          if (ref && packageStyleRemoteId(ref)) syncInstanceOverrideSharedCorners(doc, node, key, s.styles[ref]?.sketchCorners)
         }
         continue
       }
       const ref = node.styleRefs?.fills
       const remote = packageStyleRemoteId(ref)
-      if (remote && !node.sketchLayerStyleOverridden)
-        applySharedCorners(node, s.styles[ref!]?.sketchCorners)
+      if (remote && ref && !node.sketchLayerStyleOverridden)
+        applySharedCorners(node, s.styles[ref]?.sketchCorners)
     }
   }
   installSketchResources(s, p)

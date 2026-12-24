@@ -21,7 +21,7 @@ export function installSketchResources(system:DesignSystem, pkg:LibraryPackage) 
   const ids=source?.sketchSwatchVariables as Record<string,string>|undefined
   const raw=(source?.sharedSwatches as {objects?:Swatch[]}|undefined)?.objects
   const foreignRaw = Array.isArray(source?.foreignSwatches)
-    ? source!.foreignSwatches as Array<Record<string, any>>
+    ? source.foreignSwatches as Array<Record<string, any>>
     : []
   const target=ensureTarget()
   const owned={...target.sketchSwatchVariables as Record<string,string>}

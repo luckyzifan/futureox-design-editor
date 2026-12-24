@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test } from 'vitest'
 import { SketchAssetBrowser } from './SketchAssetBrowser'
 import { SketchAssetPicker } from './SketchAssetPicker'
 import { SketchComponentsView } from './SketchComponentsView'
@@ -27,7 +27,7 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class { observe() {} unobserve() {} disconnect() {} } })
 })
 
 afterEach(async () => {
@@ -35,7 +35,6 @@ afterEach(async () => {
   host.remove()
   for (const editor of editors.splice(0)) editor.dispose()
   interfacePreference.reset()
-  vi.unstubAllGlobals()
   localStorage.clear()
   resetSketchLibraryRegistryForTests()
 })
