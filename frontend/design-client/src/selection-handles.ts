@@ -73,6 +73,15 @@ export function selectionHandles(corners: Point[], zoom: number) {
     // adaptive resize square so there is never a corner dead band.
     const half = Math.max(halfPx, 1)
     const outward = Math.atan2(-u.y - v.y, -u.x - v.x) * 180 / Math.PI
+    // Frame, section and component-set titles start at the top-left corner
+    // and extend right above the top edge. Keep the two top-corner rotate
+    // hotspots from covering that canvas chrome so its hover, drag and
+    // double-click rename targets win (#6238).
+    const rotateLocal = index === 0
+      ? [[-32,-32],[0,-32],[0,-half],[-half,-half],[-half,14],[-32,14]]
+      : index === 1
+        ? [[-32,-32],[14,-32],[14,-half],[-half,-half],[-half,0],[-32,0]]
+        : [[-32,-32],[14,-32],[14,-half],[-half,-half],[-half,14],[-32,14]]
     return {
       index, point: p, next, sizePx, halfPx, innerHalfPx,
       // Outside the corner and clear of the resize square. The grab is about
@@ -80,7 +89,7 @@ export function selectionHandles(corners: Point[], zoom: number) {
       // The inner notch abuts the ±half resize square with no dead band: Figma
       // switches to the rotation cursor as soon as the pointer leaves the
       // corner handle on the outside.
-      rotatePoints: [[-32,-32],[14,-32],[14,-half],[-half,-half],[-half,14],[-32,14]].map(([x,y]) => at(x,y)),
+      rotatePoints: rotateLocal.map(([x,y]) => at(x,y)),
       rotateAnchor: at(-20,-20),
       resizePoints: square(halfPx),
       resizeInsetPoints: square(innerHalfPx),

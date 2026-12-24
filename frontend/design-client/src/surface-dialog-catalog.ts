@@ -552,7 +552,7 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "当前页面": "Current page",
   "适合画板": "Fit artboard",
   "正在准备原生图层…": "Preparing native layers…",
-  "原生图层已完成绘制；拖动平移，滚轮导航，⌘/Ctrl＋滚轮缩放": "Native layers are drawn. Drag to pan, scroll to navigate, and ⌘/Ctrl + scroll to zoom.",
+  "原生图层已完成绘制；拖动平移，滚轮导航，Ctrl / ⌘＋滚轮缩放": "Native layers are drawn. Drag to pan, scroll to navigate, and Ctrl / ⌘ + scroll to zoom.",
   "正在按文档精度绘制…": "Drawing at document precision…",
   "Sketch 原生只读画布": "Sketch native read-only canvas",
   "正在查询所选原生层的位置/尺寸编辑能力…": "Checking whether the selected native layer can edit position and size…",

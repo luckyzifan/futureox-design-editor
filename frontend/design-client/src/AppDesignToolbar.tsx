@@ -181,6 +181,7 @@ export function AppDesignToolbar({
     )
   }
 
+  const quickInsertKey = shortcutLabel('open-quick-insert', shortcutContext)
   const MoveIcon = moveTool.icon
   const RegionIcon = regionTool.icon
   const ShapeIcon = shapeTool.icon
@@ -287,7 +288,7 @@ export function AppDesignToolbar({
         </div>
         <i />
         <div className="tool-group">
-          <button type="button" aria-label={resourcesLabel} data-tooltip={`${resourcesLabel} (Shift+I)`}
+          <button type="button" aria-label={resourcesLabel} data-tooltip={quickInsertKey ? `${resourcesLabel} (${quickInsertKey})` : resourcesLabel}
             aria-haspopup="dialog" onClick={insertResource}><Component size={16} aria-hidden="true" /></button>
           <ToolPopover label={toolbarText.arrangeAndEdit} icon={<SlidersHorizontal size={16} />} open={showCommands} onOpenChange={open => openToolbarMenu('commands', open)}>
             {action('撤销', toolGlyph.undo, () => { void dispatchEditorCommand(editor, 'undo'); setShowCommands(false) }, !editor.canUndo || s.busy, true)}
@@ -323,7 +324,7 @@ export function AppDesignToolbar({
             <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
               setShowCommands(false)
               requestCommandSearch(document.querySelector('[data-testid="canvas"]'), 'components')
-            }}>{locale === 'en' ? 'Quick insert' : '快速插入组件'} <kbd>Shift+I</kbd></button>
+            }}>{locale === 'en' ? 'Quick insert' : '快速插入组件'}{quickInsertKey && <> <kbd>{quickInsertKey}</kbd></>}</button>
           </ToolPopover>
           <button type="button" className="command-search-trigger" aria-label={commandSearchLabel} aria-haspopup="dialog" aria-expanded={commandSearchOpen}
             data-tooltip={`${commandSearchLabel} (${shortcutLabels('open-command-search', shortcutContext)})`}

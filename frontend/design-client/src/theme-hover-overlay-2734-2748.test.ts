@@ -160,7 +160,7 @@ test('#2743/#2744 canvas handles stay reachable, locked nodes stay closed, hover
   expect(source.canvasHandles).toContain('data-shape-handle-hit')
   expect(source.canvas).toContain('smartHandleHoverBuffer')
   expect(source.canvas).toContain('buffer.force || !hit || hit === buffer.id')
-  expect(source.canvasHandles).toContain("rotatedCursor('y', chromeSelected[0].matrix)")
+  expect(source.canvasHandles).toContain('rotatedResizeCursor(0, 1, chromeSelected[0].matrix)')
   expect(source.layoutHandles).toContain('if (n.locked) return null')
   expect(source.layoutHandles).toContain('if (panel.doc.nodes[parent]?.locked) return null')
   expect(source.layoutHandles).toContain('const cursorFor=(axis')

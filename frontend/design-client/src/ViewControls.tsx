@@ -1,7 +1,7 @@
 import { dispatchEditorCommand } from './editor-commands'
 import { sketchLayoutShown } from './sketch-canvas-grids'
 import { desktopBridge } from './desktop'
-import { shortcutLabel, shortcutPlatform } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { platformModifierText } from './interface-messages'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { requestShortcutReference } from './shortcut-reference-session'
@@ -531,7 +531,7 @@ export function ViewControls({
           {!sketch && <>
             <label><input type="checkbox" checked={preferences.figmaComments}
               onChange={event => interfacePreference.set({ figmaComments: event.currentTarget.checked })} />
-              {label('评论', 'Comments')}<kbd>{shortcutLabel('figma-show-comments', shortcut) || '⇧C'}</kbd>
+              {label('评论', 'Comments')}<kbd>{shortcutLabel('figma-show-comments', shortcut) || formatShortcutCombo('Shift+C', shortcut.platform)}</kbd>
             </label>
             <label><input type="checkbox" checked={preferences.figmaAnnotations}
               onChange={event => interfacePreference.set({ figmaAnnotations: event.currentTarget.checked })} />

@@ -36,20 +36,9 @@ import {
   showPolygonStarHandles,
 } from './shape-control-handles'
 import { LINE_ENDPOINT_CURSOR, lineEndpointVertices } from './line-endpoint-handles'
+import { rotatedResizeCursor } from './rotated-cursor'
 import { SketchFadeHandles } from './SketchFadeHandles'
 import { canUseSketchFade } from './SketchFadeSection'
-
-/** Pick a resize cursor from the node's transformed axis instead of assuming
- * the local axis stays screen-aligned after rotation. */
-function rotatedCursor(axis: 'x' | 'y', matrix: Matrix): string {
-  const x = axis === 'x' ? matrix[0] : matrix[2]
-  const y = axis === 'x' ? matrix[1] : matrix[3]
-  const angle = Math.abs(Math.atan2(y, x) * 180 / Math.PI) % 180
-  if (angle < 22.5 || angle >= 157.5) return 'ew-resize'
-  if (angle < 67.5) return 'nwse-resize'
-  if (angle < 112.5) return 'ns-resize'
-  return 'nesw-resize'
-}
 
 export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndShapeHandlesSvg({
   showTransformHandles,
@@ -213,7 +202,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
           if (!handles.length) return null
           return handles.map(({ field, point, history, title }) => {
             const p = apply(chromeSelected[0].matrix, point)
-            const cursor = field === 'points' ? rotatedCursor('y', chromeSelected[0].matrix) : 'crosshair'
+            const cursor = field === 'points' ? rotatedResizeCursor(0, 1, chromeSelected[0].matrix) : 'crosshair'
             const beginShapeDrag = (e: React.PointerEvent) => {
               e.stopPropagation()
               onStartParameter(e, undefined, n.id)

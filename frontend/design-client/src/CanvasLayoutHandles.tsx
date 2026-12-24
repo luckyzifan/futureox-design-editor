@@ -11,6 +11,7 @@ import {screenToWorld} from './canvas-camera'
 import {adjustLayoutHandle,formatGridTrackReadout,gridLayoutOverlay,layoutHandleForPair,layoutHandles,mutateGridTrackCount,resizeGridTrack,updateGridChildSpan,type GridTrackDivider,type LayoutHandle} from './canvas-layout-handles'
 import {NumberField} from './fields'
 import {useProfessionalDialogText} from './professional-dialog-messages'
+import { rotatedResizeCursor } from './rotated-cursor'
 import { SKETCH_SELECTION } from './selection-blue'
 
 function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTargetCell=null,stackDrop=null}:{editor:Editor;view:CanvasCamera;size:CanvasSize;visible:boolean;uiMode?:UiMode;dropTargetCell?:{columnStart:number;rowStart:number}|null;stackDrop?:import('./stack-drag-preview').StackDropIndicator|null}){
@@ -362,14 +363,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   const capsuleHandle=handles.find(handle=>handle.key===(activeKey??hoverKey))
   const capsuleText=activeKey&&feedback?feedback:capsuleHandle?readout(capsuleHandle.value):null
   const capsulePoint=capsuleHandle?handleScreenPoint(capsuleHandle):null
-  const cursorFor=(axis:'x'|'y',m:Matrix)=>{
-    const x=axis==='x'?m[0]:m[2],y=axis==='x'?m[1]:m[3]
-    const angle=Math.abs(Math.atan2(y,x)*180/Math.PI)%180
-    if(angle<22.5||angle>=157.5)return 'ew-resize'
-    if(angle<67.5)return 'nwse-resize'
-    if(angle<112.5)return 'ns-resize'
-    return 'nesw-resize'
-  }
+  const cursorFor=(axis:'x'|'y',m:Matrix)=>rotatedResizeCursor(axis==='x'?1:0,axis==='x'?0:1,m)
   const bandOf=(band:LayoutHandle['band'])=>{
     if(band.width<=0.01||band.height<=0.01)return null
     return [band,{x:band.x+band.width,y:band.y},{x:band.x+band.width,y:band.y+band.height},{x:band.x,y:band.y+band.height}]
@@ -433,7 +427,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
             key={`grid-col-div-${d.index}`}
             data-testid={`grid-col-divider-${d.index}`}
             pointerEvents="all"
-            style={{ cursor: 'col-resize' }}
+            style={{ cursor: cursorFor('x', matrix) }}
             onPointerEnter={() => setHoverDividerKey(key)}
             onPointerLeave={() => setHoverDividerKey(cur => cur === key ? null : cur)}
             onPointerDown={(e) => startGridDivider(e, d)}
@@ -454,7 +448,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
             key={`grid-row-div-${d.index}`}
             data-testid={`grid-row-divider-${d.index}`}
             pointerEvents="all"
-            style={{ cursor: 'row-resize' }}
+            style={{ cursor: cursorFor('y', matrix) }}
             onPointerEnter={() => setHoverDividerKey(key)}
             onPointerLeave={() => setHoverDividerKey(cur => cur === key ? null : cur)}
             onPointerDown={(e) => startGridDivider(e, d)}
