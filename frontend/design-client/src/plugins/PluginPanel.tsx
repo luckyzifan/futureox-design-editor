@@ -1,4 +1,4 @@
-import { type PluginParameterValue } from './rich-host/parameter-values'
+import { submittedPluginParameters, type PluginParameterValue } from './rich-host/parameter-values'
 import { HostFileInput } from '../HostFileInput'
 import { bindLocalPngDrop } from './local-png-drop'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -106,6 +106,7 @@ const copy = {
       `该 Sketch 插件清单声明 ${total} 条可运行命令，超过本地 64 KiB / 40 条命令的准入上限。宿主用有界命令索引按每页 40 条显示（当前页 ${admitted} 条）；清单仍保持 64 KiB 预算，未放宽任何权限或执行限制。`,
     parameters: '填写插件参数',
     runWithParams: '使用参数运行',
+    requiredParameter: (name: string) => `请填写必填插件参数：${name}`,
     inputPrompt: '插件输入',
     confirm: '确定',
     cancel: '取消',
@@ -246,6 +247,7 @@ const copy = {
       `This Sketch manifest declares ${total} runnable commands, above the local 64 KiB / 40-command admission budget. The host exposes a bounded command index in pages of 40 (${admitted} on this page); the admitted manifest stays within the 64 KiB budget and no permission or execution limit is widened.`,
     parameters: 'Plugin parameters',
     runWithParams: 'Run with parameters',
+    requiredParameter: (name: string) => `Fill in required plugin parameter: ${name}`,
     inputPrompt: 'Plugin input',
     confirm: 'Confirm',
     cancel: 'Cancel',
@@ -2545,7 +2547,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             data-testid="plugin-parameters-form"
             onSubmit={event => {
               event.preventDefault()
-              void runBundle(pending.bundle, pending.notes, pending.source, pending.command, pending.launch, paramValues)
+              const submission = submittedPluginParameters(pluginParametersForCommand(pending.bundle.manifest, pending.command), paramValues, paramLabels)
+              if (!submission.ok) { setError(text.requiredParameter(submission.missing)); return }
+              void runBundle(pending.bundle, pending.notes, pending.source, pending.command, pending.launch, submission.values)
             }}
           >
             <h3>{text.parameters}</h3>
