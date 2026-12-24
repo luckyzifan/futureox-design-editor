@@ -385,7 +385,8 @@ function writeOverlayVertices(sink: VertexSink, overlay: CanvasOverlay, view: Ca
     const sketch = overlay.selection.uiMode === 'sketch'
     const chrome = overlay.selection.chrome
     const component = overlay.selection.accent === 'component'
-    const memberColor = sketch ? sketchAccent : component ? componentPurple : blue
+    const memberColor = component ? componentPurple : sketch ? sketchAccent : blue
+    const handleAccent = component ? componentPurple : sketchAccent
     const stroke = component || chrome === 'component-set' ? componentPurple : chrome === 'mask' ? maskGreen : memberColor
     const handleStroke = sketch ? handleBorder : stroke
     if (overlay.selection.members?.length) {
@@ -405,7 +406,7 @@ function writeOverlayVertices(sink: VertexSink, overlay: CanvasOverlay, view: Ca
       const paint = (point: Point) => {
         if (!inView(point)) return
         disc(point, handleHalf, white)
-        if (innerHalf > 0) disc(point, innerHalf, sketchAccent)
+        if (innerHalf > 0) disc(point, innerHalf, handleAccent)
       }
       for (let i = 0; i < points.length; i++) paint(points[i])
       if (points.length === 4) for (let i = 0; i < points.length; i++) {

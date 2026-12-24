@@ -113,6 +113,8 @@ export async function buildLayerDragExportFiles(
       const colorOutput = layerExportColorOutput(doc, layer.id, rowEnc)
       const rasterOpts = rowOpts ? {
         jpegQuality: rowOpts.jpegQuality,
+        webpLossless: rowOpts.webpLossless,
+        webpQuality: rowOpts.webpQuality,
         saveForWeb: rowOpts.saveForWeb,
         interlacePng: rowOpts.interlacePng,
         progressiveJpeg: rowOpts.progressiveJpeg,
