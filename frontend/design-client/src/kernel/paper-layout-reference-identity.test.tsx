@@ -7,6 +7,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { blank, node, type DesignDocument } from '../model'
 import { installTestGlobals } from '../test-dom'
+import { interfacePreference } from '../interface-preference'
+import { paperDocument } from '../sketch-appearance'
 
 type Job = {
   document: DesignDocument
@@ -101,6 +103,7 @@ afterEach(async () => {
   if (root) await act(async () => root!.unmount())
   root = undefined
   host.remove()
+  interfacePreference.reset()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -136,6 +139,56 @@ test('a late paper-projection frame for the old layout is rejected after switchi
   await act(async () => { await flush() })
   expect(presented.at(-1)?.document).toBe(authored)
   expect(host.querySelector('.kernel-reference')?.getAttribute('data-detail-ready')).toBe('true')
+})
+
+test('Sketch paper history fence keeps the restored undo request live (#5957)', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const before = blank('Sketch undo'), shape = node('vector', 0, 0, 10, 10)
+  before.nodes[shape.id] = shape
+  before.pages[0].children = [shape.id]
+  const reverted = { ...before, nodes: { ...before.nodes, [shape.id]: { ...shape, transform: [1, 0, 0, 1, 7, 9] as typeof shape.transform } } }
+  const projectedBefore = paperDocument(before, before.pages[0].id, '#121212')
+  const projectedReverted = paperDocument(reverted, reverted.pages[0].id, '#121212')
+  expect(projectedReverted).not.toBe(reverted)
+  expect(projectedReverted).not.toBe(projectedBefore)
+  let historyListener: ((document?: DesignDocument) => void) | undefined
+  const props = (document: DesignDocument) => ({
+    document, pageId: document.pages[0].id, width: 300, height: 200,
+    view: { x: 0, y: 0, zoom: 1 }, grid: false, backend: 'cpu' as const,
+    subscribeHistoryChanges: (listener: (document?: DesignDocument) => void) => {
+      historyListener = listener
+      return () => { historyListener = undefined }
+    },
+    onPresentation: (frame: PresentedFrame | null) => { presented.push(frame) },
+  })
+
+  await act(async () => { root!.render(<ReferenceSurface {...props(projectedBefore)} />); await flush() })
+  resolveJob(state.jobs[0])
+  await act(async () => { await flush() })
+  expect(presented.at(-1)?.document).toBe(projectedBefore)
+
+  // Undo renders the restored Sketch projection from the external-store
+  // subscriber before the history listener receives the authored document.
+  await act(async () => { root!.render(<ReferenceSurface {...props(projectedReverted)} />); await flush() })
+  expect(state.jobs).toHaveLength(2)
+  expect(state.jobs[1].document).toBe(projectedReverted)
+  await act(async () => { historyListener!(reverted) })
+  resolveJob(state.jobs[1])
+  await act(async () => { await flush() })
+  expect(presented.at(-1)?.document).toBe(projectedReverted)
+  expect(host.querySelector('.kernel-reference')?.getAttribute('data-detail-ready')).toBe('true')
+
+  // Negative control: a history event for a different authored document still
+  // invalidates the in-flight request for the current projection.
+  await act(async () => { root!.render(<ReferenceSurface {...props(projectedBefore)} />); await flush() })
+  expect(state.jobs).toHaveLength(3)
+  const presentedBeforeInvalidation = presented.length
+  await act(async () => { historyListener!(reverted) })
+  resolveJob(state.jobs[2])
+  await act(async () => { await flush() })
+  expect(presented.length).toBe(presentedBeforeInvalidation)
+  expect(presented.at(-1)?.document).toBe(projectedReverted)
+  expect(host.querySelector('.kernel-reference')?.getAttribute('data-detail-ready')).toBe('false')
 })
 
 test('retained wider frames from the prior paper projection are not reused across layout identities', async () => {
