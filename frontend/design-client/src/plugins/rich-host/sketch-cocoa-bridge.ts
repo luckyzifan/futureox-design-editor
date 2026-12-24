@@ -501,6 +501,25 @@ function __installSketchCocoaBridge(options) {
     new: function () { return makeList([]) },
     alloc: function () { return { init: function () { return makeList([]) } } },
   })
+  // A bounded, guest-only identity set for legacy Sketch selector commands.
+  // No native Foundation instance or new host capability is exposed.
+  function makeMutableSet() {
+    const values = new Set()
+    return {
+      addObject: function (value) {
+        if (value == null) throw new Error('invalid_value: NSMutableSet does not accept nil')
+        if (!values.has(value) && values.size >= 5000) throw new Error('plugin_limit: NSMutableSet entry limit')
+        values.add(value)
+      },
+      allObjects: function () { return makeList(Array.from(values)) },
+      count: function () { return values.size },
+    }
+  }
+  globalThis.NSMutableSet = makeClassToken('NSMutableSet', {
+    alloc: function () { return { init: makeMutableSet } },
+    new: makeMutableSet,
+    set: makeMutableSet,
+  })
   globalThis.NSPredicate = makeClassToken('NSPredicate', {
     predicateWithFormat: function (format) {
       const rest = Array.prototype.slice.call(arguments, 1)
