@@ -892,9 +892,12 @@ export function useUtilityTools(
             role="button" aria-label={tr('测量线')} style={{ cursor: 'pointer' }}
             onPointerDown={event => {
               if (event.button !== 0) return
-              event.stopPropagation()
-              if (!commitPendingEdits(editor)) return
+              if (!commitPendingEdits(editor)) { event.stopPropagation(); return }
               setSelectedMeasure(measure.id)
+              // While measuring, let the press bubble so a drag can begin a new
+              // redline even on top of an existing line; a plain click still
+              // selects the line for Delete/Backspace.
+              if (editor.state.tool !== 'measure') event.stopPropagation()
             }}>
             <polyline points={`${a.x},${a.y} ${b.x},${b.y}`} fill="none" stroke="transparent"
               strokeWidth={(selected ? 12 : 8) / Math.max(1e-6, displayZoom)} pointerEvents="stroke" />

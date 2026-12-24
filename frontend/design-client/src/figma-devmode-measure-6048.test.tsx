@@ -117,9 +117,11 @@ test('#6048 Dev Mode measure button activates, snaps/retains/deletes redlines an
   const line = document.querySelector<SVGElement>('[data-testid="dev-measure-line"]')!
   await act(async () => {
     line.dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 100, clientY: 60 }))
+    pointer('pointerup', 100, 60)
     await Promise.resolve()
   })
   expect(line.getAttribute('data-selected')).toBe('true')
+  expect(readDevMeasures(current.state.doc).filter(item => item.pageId === current.state.page)).toHaveLength(2)
   await act(async () => {
     dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }))
     for (let i = 0; i < 6; i++) await Promise.resolve()
