@@ -65,7 +65,7 @@ test('the 3D pivot accepts independent percentages and retains its value through
   await type(y, '30%'); await key(y, 'Enter')
   const origin = () => editor.authoredDocument.nodes[id].spatial?.pose?.origin
   expect(origin()).toEqual([.2, .3])
-  expect(mount.querySelector<HTMLSelectElement>('select[aria-label="原点"]')?.value).toBe('custom')
+  expect(mount.querySelector('button[aria-label="原点"] .app-select-label')?.textContent).toBe('自定义')
   const roundTrip = parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(editor.authoredDocument))))
   expect(roundTrip.nodes[id].spatial.pose.origin).toEqual([.2, .3])
 
@@ -132,7 +132,9 @@ test('arrow steps commit immediately, Escape releases focus, and hand-written dr
   await type(width, 'invalid')
   await key(width, 'Enter')
   expect(editor.state.doc).toBe(beforeCancel)
-  expect(width.validity.customError).toBe(true)
+  expect(width.value).toBe('208')
+  expect(width.validity.customError).toBe(false)
+  expect(hasPendingEdits(editor)).toBe(false)
   await key(width, 'Escape')
   expect(width.validity.customError).toBe(false)
   expect(editor.state.doc).toBe(beforeCancel)
@@ -168,10 +170,15 @@ test('#4490.1 non-spatial fields keep their own steps and blank mixed fields nev
   }
 })
 
-test('min/max invalid draft and Escape do not author; ratio lock preserves ratio', async () => {
+test('width lower-bound clamps, over-max and invalid drafts roll back without authoring; ratio lock preserves ratio', async () => {
   editor.updateProperties([id], n => { n.constrainProportions = true })
   await act(async () => root.render(<Dimensions />)); const before = editor.state.doc
-  for (const invalid of ['0', '501', 'not-a-number']) { await type(input('W'), invalid); await key(input('W'), 'Enter'); expect(editor.state.doc).toBe(before); await key(input('W'), 'Escape') }
+  await type(input('W'), '0'); await key(input('W'), 'Enter')
+  expect(editor.state.doc.nodes[id].width).toBe(.01)
+  expect(editor.state.doc.nodes[id].height).toBeCloseTo(.005, 8)
+  expect(hasPendingEdits(editor)).toBe(false)
+  await act(async () => editor.undo()); expect(editor.state.doc).toBe(before)
+  for (const invalid of ['501', 'not-a-number']) { await type(input('W'), invalid); await key(input('W'), 'Enter'); expect(editor.state.doc).toBe(before); await key(input('W'), 'Escape') }
   await type(input('W'), '140'); await key(input('W'), 'Escape'); expect(editor.state.doc).toBe(before)
   await type(input('W'), '200'); await key(input('W'), 'Enter')
   expect(editor.state.doc.nodes[id].height).toBe(100)

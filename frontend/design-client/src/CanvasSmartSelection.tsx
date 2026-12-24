@@ -142,7 +142,10 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   }
   const accent = uiMode === 'sketch' ? SKETCH_SELECTION : '#f24eaa'
   const showHandles = !!model && (!model.unevenAxis || !!model.gapsX?.length || !!model.gapsY?.length) && (hover || !!active.current)
-  const showTidy = tidyOffer && hover && !active.current
+  // Figma offers Tidy as soon as a tidy-eligible 3+ selection exists; do not
+  // require the pointer to re-enter the selection box, including after
+  // shortcuts, layer-tree selection, or marquee release outside the box.
+  const showTidy = tidyOffer && !active.current
   const point=(e:{clientX:number;clientY:number},camera=view)=>{const b=host.current!.getBoundingClientRect();return screenToWorld(camera,{x:e.clientX-b.left,y:e.clientY-b.top})}
   const begin=(e:React.PointerEvent,axis?:'x'|'y',id?:string,gapIndex?:number)=>{
     if(!model)return

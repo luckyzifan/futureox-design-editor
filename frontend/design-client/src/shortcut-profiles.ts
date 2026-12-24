@@ -788,6 +788,12 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     }
   }
   if (platform !== 'mac' && profile === 'sketch-like') bindings.push({ command: 'redo', combo: 'Mod+Y' })
+  // Keep the primary labels and profile-specific Shift+Delete behavior.
+  // These aliases use the normal editor command, focus and override gates.
+  if (desktop && platform === 'windows') bindings.push(
+    { command: 'copy', combo: 'Mod+Insert' },
+    { command: 'paste', combo: 'Shift+Insert' },
+  )
   bindings.push({ command: 'mask-selection', combo: platform === 'mac' ? 'Mod+Ctrl+M' : 'Mod+Alt+M' })
   // Command+E is the chord menus and the shortcut panel advertise.
   // Option+Shift+F remains a Mac alias and must not outrank that label.
@@ -1104,6 +1110,13 @@ export function resolveShortcut(event: ShortcutKey, context: ShortcutContext): S
   for (const resolved of bucket) {
     if (dead && !resolved.binding.physicalCode) continue
     if (matchesResolved(event, resolved, context.platform, context.desktop)) return resolved.binding
+  }
+  // Windows reports Cyrillic, Greek and other local letters even when
+  // Control is down. Prefer the logical layout above, then look up common
+  // editing keys in the active profile, including user overrides.
+  if (context.desktop && context.platform === 'windows' && event.ctrlKey && !event.altKey && !event.metaKey &&
+      /^Key[ACDGVXYZ]$/.test(event.code) && /^\p{L}$/u.test(event.key) && !/\p{Script=Latin}/u.test(event.key)) {
+    return bucket.find(entry => entry.shift === event.shiftKey && entry.key.toUpperCase() === event.code[3])?.binding ?? null
   }
   return null
 }

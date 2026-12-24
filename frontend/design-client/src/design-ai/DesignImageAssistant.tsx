@@ -31,7 +31,9 @@ import { useProfessionalDialogText } from '../professional-dialog-messages'
 
 export { designAiAnchor }
 
-type AssistantMode = 'generate' | 'decompose' | 'edit' | 'object-edit' | 'expand' | 'vectorize' | 'remove-background'
+type AssistantMode = 'generate' | 'decompose' | 'isolate-object' | 'edit' | 'object-edit' | 'erase-object' | 'expand' | 'vectorize' | 'remove-background'
+
+const ISOLATE_OBJECT_PROMPT = '分离主体：识别并分离画面中的主要对象，输出独立的透明前景主体图层，保持原构图、颜色、边缘与细节不变。'
 
 export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridge?: DesignAiBridge }) {
   const { locale, tr } = useProfessionalDialogText()
@@ -74,7 +76,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
   const expandPreview = selectedImage ? expandedSize(selectedImage.node.width, selectedImage.node.height, expandAspect) : null
 
   const variants = useMemo<DesignAiVariant[]>(() => (result ? normalizeDesignAiVariants(result) : []), [result])
-  const activeUnsupported = mode === 'object-edit'
+  const activeUnsupported = mode === 'object-edit' || mode === 'erase-object'
     ? createUnsupportedFeatureDiagnostic('ai_object_select_inpaint')
     : unsupported
 
@@ -185,7 +187,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
 
   const start = async (splitTargetUri?: string) => {
     if (!bridge || busy) return
-    if (mode === 'object-edit' && !splitTargetUri) {
+    if ((mode === 'object-edit' || mode === 'erase-object') && !splitTargetUri) {
       setUnsupported(createUnsupportedFeatureDiagnostic('ai_object_select_inpaint'))
       return
     }
@@ -222,11 +224,11 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       owner()
       const anchor = designAiAnchor(editor)
       let output: DesignAiResult
-      if (splitTargetUri || mode === 'decompose') {
+      if (splitTargetUri || mode === 'decompose' || mode === 'isolate-object') {
         const image = splitTargetUri || remoteImage
         if (!image) throw new Error('请先选中一个 PNG / JPEG 图片图层。')
-        setStage('正在拆分图片…')
-        output = await invoke('decompose', splitTargetUri ? '' : prompt, image)
+        setStage(mode === 'isolate-object' ? '正在分离主体…' : '正在拆分图片…')
+        output = await invoke('decompose', splitTargetUri ? '' : mode === 'isolate-object' ? ISOLATE_OBJECT_PROMPT : prompt, image)
         current(); setResult(output); setPickedIndices([0]); setStage('正在添加到画布…')
         const imported = await importDesignAiLayers(editor, output, anchor, () => { current(); owner() }, pngImageDimensions)
         current(); setInserted(true); setStage(`已添加 ${imported.count} 个独立图层。关闭面板即可继续编辑。`)
@@ -363,8 +365,9 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       !busy &&
       !savingKey &&
       mode !== 'object-edit' &&
+      mode !== 'erase-object' &&
       !localMode &&
-      (mode === 'decompose' || prompt.trim()) &&
+      (mode === 'decompose' || mode === 'isolate-object' || prompt.trim()) &&
       (mode === 'generate' || remoteImage),
   )
 
@@ -389,16 +392,18 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
       }} disabled={busy} options={[
         { value: 'generate', label: tr('生成设计') },
         { value: 'decompose', label: tr('拆分选中原图') },
+        { value: 'isolate-object', label: tr('分离主体（Isolate object）') },
         { value: 'edit', label: tr('修改选中原图') },
         { value: 'expand', label: tr('按比例扩图（本机）') },
         { value: 'vectorize', label: tr('位图转可编辑矢量（本机）') },
         { value: 'remove-background', label: locale === 'en' ? 'Remove background (Offline macOS Vision)' : '一键抠图去背景（本机离线）' },
+        { value: 'erase-object', label: tr('擦除对象（Erase object）') },
         { value: 'object-edit', label: tr('对象点选局部重绘（暂不支持）') },
       ]} /></label>
       {!localMode && <label>{tr('模型')}<AppSelect ariaLabel={tr('模型')} value={model} onChange={next => setModel(next as DesignAiModel)} disabled={busy} options={[
         { value: 'pro', label: 'Seedream 5.0 Pro' }, { value: 'flash', label: 'Seedream 5.0 Flash' },
       ]} /></label>}
-      {!localMode && mode !== 'decompose' && mode !== 'object-edit' && <label>{tr('分辨率')}<AppSelect ariaLabel={tr('分辨率')} value={size} onChange={next => setSize(next as typeof size)} disabled={busy} options={[
+      {!localMode && mode !== 'decompose' && mode !== 'isolate-object' && mode !== 'object-edit' && mode !== 'erase-object' && <label>{tr('分辨率')}<AppSelect ariaLabel={tr('分辨率')} value={size} onChange={next => setSize(next as typeof size)} disabled={busy} options={[
         { value: '1K', label: '1K' }, { value: '1.5K', label: '1.5K' }, { value: '2K', label: '2K' },
       ]} /></label>}
       {(mode === 'generate' || mode === 'edit') && <label>{tr('生成张数')}<AppSelect ariaLabel={tr('生成张数')} value={String(count)} onChange={next => {
@@ -421,7 +426,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
         {locale === 'en' ? activeUnsupported.messageEn : activeUnsupported.message}
       </div>
     )}
-    {(mode === 'decompose' || mode === 'edit') && <small>{tr(remoteImage
+    {(mode === 'decompose' || mode === 'edit' || mode === 'isolate-object') && <small>{tr(remoteImage
       ? '将使用选中图层的原始图片；新结果另建画板，保留原图。'
       : '先关闭面板，选中一个未锁定的 PNG / JPEG 图片图层，再回来操作（WebP / GIF 仅支持本机扩图与矢量描摹）。')}</small>}
     {(mode === 'expand' || mode === 'vectorize') && <small>{tr(selectedImage
@@ -508,7 +513,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
         )}
       </div>
     )}
-    {mode !== 'object-edit' && !localMode && (
+    {mode !== 'object-edit' && mode !== 'erase-object' && mode !== 'isolate-object' && !localMode && (
       <label>{tr('设计描述')}<textarea aria-label={tr('设计描述')} rows={4} maxLength={6000} value={prompt} disabled={busy}
         onChange={event => setPrompt(event.target.value)} placeholder={tr(mode === 'decompose' ? '可留空自动分层，也可指定要拆出的主体、文字或装饰…' : '例如：为咖啡品牌设计一张秋日海报，暖棕配色，留出标题空间…')}/></label>
     )}
@@ -517,13 +522,13 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
     )}
     {!localMode && <div className="design-ai-actions">
       <button type="button" className="primary" onClick={() => void start()} disabled={!canGenerate}>
-        {locale === 'en' ? (mode === 'decompose' ? 'Start split' : 'Start generation') : `开始${mode === 'decompose' ? '分层' : '生成'}`}
+        {tr(mode === 'isolate-object' ? '开始分离' : mode === 'decompose' ? '开始分层' : '开始生成')}
       </button>
       {busy && <button type="button" onClick={cancel}>{tr('取消')}</button>}
       {!isMultiVariantResult && result && !inserted && (
         <button type="button" disabled={busy} onClick={() => void insertVariants([0])}>{tr('添加到当前画布')}</button>
       )}
-      {!isMultiVariantResult && result?.layers.length === 1 && (
+      {!isMultiVariantResult && result?.layers.length === 1 && mode !== 'isolate-object' && mode !== 'erase-object' && (
         <button type="button" disabled={busy || !configured} onClick={() => void start(result.layers[0].uri)}>{tr('拆分生成结果')}</button>
       )}
       {isMultiVariantResult && (

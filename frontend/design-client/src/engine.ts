@@ -87,6 +87,7 @@ import { duplicateGraph, liftGeneratedCopyRoots, numberFigmaSiblingCopies, type 
 import { copySketchNodeMetadata, readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { appendDocument } from './append-document'
 import { commitPendingEdits } from './pending-edits'
+import { pruneEmptyGroups } from './empty-group-cleanup'
 import { cloneValue, produceDraft } from './draft'
 import { rebasePausedSmartLayouts } from './sketch-smart-layout-baseline'
 import { keepSketchLayerStyleEdit } from './sketch-layer-style'
@@ -132,7 +133,7 @@ import { proveLocalEdit } from './local-edit-proof'
 import { stackOrder } from './layer-order'
 import { sketchStackHistoryLabel } from './sketch-compat-messages'
 import { appendedStrokeScope, documentForSchema, hasAutoCorners, independentStrokeAppend, pageEditScope, singlePageScope } from './page-edit-scope'
-import { shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, produceNodeTransformsDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
+import { equalValue, shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, produceNodeTransformsDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { documentCodeBlockIds, documentFreeConnectorIds, documentHasSpatial } from './document-derived'
 import { createEditingHistory } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
@@ -2335,12 +2336,10 @@ export class Editor {
       this.historyCore.free()
       this.historyCore = null
     }
-    const cachedHistory = restoreHistory ? this.tabHistories.get(doc.id) : undefined
+    let cachedHistory = restoreHistory ? this.tabHistories.get(doc.id) : undefined
+    if (cachedHistory && !equalValue(cachedHistory.core.document, doc)) { this.tabHistories.delete(doc.id); cachedHistory.core.free(); cachedHistory = undefined }
     if (cachedHistory) {
-      this.tabHistories.delete(doc.id)
-      this.undoStack = cachedHistory.undo
-      this.redoStack = cachedHistory.redo
-      this.historyCore = cachedHistory.core
+      this.tabHistories.delete(doc.id); this.undoStack = cachedHistory.undo; this.redoStack = cachedHistory.redo; this.historyCore = cachedHistory.core
     } else {
       if (!restoreHistory) { const stale = this.tabHistories.get(doc.id); if (stale) { this.tabHistories.delete(doc.id); if (stale.core !== this.historyCore) stale.core.free() } }
       if (this.historyCore && this.historyCore !== cachedCore) this.historyCore.free()
@@ -2872,10 +2871,8 @@ export class Editor {
           }
           del(id)
         }
-        for (const { list, drop } of byParent.values()) {
-          const kept = list.filter((id) => !drop.has(id))
-          list.splice(0, list.length, ...kept)
-        }
+        for (const { list, drop } of byParent.values()) list.splice(0, list.length, ...list.filter((id) => !drop.has(id)))
+        pruneEmptyGroups(d, parents, byParent.keys())
       },
       selection,
     )
@@ -3748,6 +3745,7 @@ export class Editor {
       const list = next.nodes[parent]?.children || next.pages.find(p => p.id === parent)!.children
       const at = before ? list.indexOf(before) : -1
       list.splice(at < 0 ? list.length : at, 0, ...roots)
+      pruneEmptyGroups(next, parents, roots.map(id => parents.get(id)))
       const targetNode = next.nodes[parent]
       const targetAutoLayout = !!targetNode?.layout && targetNode.layout.mode !== 'none'
       for (const id of roots) {

@@ -107,7 +107,7 @@ pub struct NativeGpu {
     plane_fusion: std::cell::Cell<bool>,
     slide_layout: wgpu::BindGroupLayout,
     slide_box: wgpu::ComputePipeline,
-    slide_box_tiled: [wgpu::ComputePipeline; 3],
+    slide_box_tiled: Option<[wgpu::ComputePipeline; 2]>,
     compile_journal: Option<PipelineCompileJournal>,
     errors: Arc<Mutex<Vec<String>>>,
     device_lost: Arc<AtomicBool>,
@@ -1239,11 +1239,15 @@ impl NativeGpu {
             })
         };
         let slide_box = slide_pipeline("Sliding box", "slideBox");
-        let slide_box_tiled = [
-            slide_pipeline("Sliding box 16x16 shared", "slideBoxTiled"),
-            slide_pipeline("Sliding box 16-tap sums", "slideBoxTiledBlocks"),
-            slide_pipeline("Sliding box 16x16 prefix", "slideBoxTiledPrefix"),
-        ];
+        // On Windows FXC can spend the entire device startup deadline on
+        // one shared-memory variant. The scanline kernel supports every
+        // radius with the same integer taps, edge policy and exact mean.
+        let slide_box_tiled = (!cfg!(windows)).then(|| {
+            [
+                slide_pipeline("Sliding box 16x16 shared", "slideBoxTiled"),
+                slide_pipeline("Sliding box 16x16 prefix", "slideBoxTiledPrefix"),
+            ]
+        });
         let make_blank = |floating: bool| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Blank sentinel"),
@@ -3741,11 +3745,7 @@ impl<'a> Frame<'a> {
                     },
                 ],
             });
-        let lines = if axis < 0.5 {
-            output_rect.h
-        } else {
-            output_rect.w
-        };
+        let (w, h) = (output_rect.w, output_rect.h);
         let mut pass =
             self.encoder
                 .as_mut()
@@ -3754,15 +3754,15 @@ impl<'a> Frame<'a> {
                     label: Some("Sliding box"),
                     timestamp_writes: None,
                 });
-        let radius_i = radius as i32;
-        if (1..=56).contains(&radius_i) && output_rect.w > 0 && output_rect.h > 0 {
-            let variant = if radius_i >= 8 { 2 } else { 0 };
-            pass.set_pipeline(&self.gpu.slide_box_tiled[variant]);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.dispatch_workgroups(output_rect.w.div_ceil(16), output_rect.h.div_ceil(16), 1);
+        pass.set_bind_group(0, &bind, &[]);
+        if let Some(tiled) = &self.gpu.slide_box_tiled
+            && (1..=56).contains(&(radius as i32)) && w > 0 && h > 0
+        {
+            pass.set_pipeline(&tiled[usize::from(radius >= 8.)]);
+            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
         } else {
+            let lines = if axis < 0.5 { h } else { w };
             pass.set_pipeline(&self.gpu.slide_box);
-            pass.set_bind_group(0, &bind, &[]);
             pass.dispatch_workgroups(lines.div_ceil(64), 1, 1);
         }
         drop(pass);

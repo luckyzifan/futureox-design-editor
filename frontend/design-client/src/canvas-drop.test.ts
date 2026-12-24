@@ -156,7 +156,7 @@ test('rotating a full-bleed child does not expel it on the next drag inside its 
   for (const index of [undefined, createCanvasDropIndex(doc, page)]) {
     expect(canvasDropFrame(doc, page, [n.id], { x: 105, y: 100 }, false, index, { retainMembership: true })).toBe(a.id)
     expect(canvasDropFrame(doc, page, [n.id], { x: 240, y: 100 }, false, index, { retainMembership: true })).toBeUndefined()
-    expect(canvasDropFrame(doc, page, [n.id], { x: 430, y: 100 }, false, index, { retainMembership: true })).toBeUndefined()
+    expect(canvasDropFrame(doc, page, [n.id], { x: 430, y: 100 }, false, index, { retainMembership: true })).toBe(b.id)
     expect(canvasDropFrame(doc, page, [n.id], { x: 430, y: 100 }, true, index, { retainMembership: true })).toBe(b.id)
   }
   e.begin('Move rotated child')

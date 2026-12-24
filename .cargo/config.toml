@@ -19,6 +19,7 @@ git-fetch-with-cli = true
 [env]
 # libdeflate's C translation units include stdatomic.h on recent MSVC.
 CFLAGS_x86_64_pc_windows_msvc = "/std:c11"
+CFLAGS_i686_pc_windows_msvc = "/std:c11"
 CFLAGS_aarch64_pc_windows_msvc = "/std:c11"
 
 # Link the FreeType shipped by freetype-sys so packaged applications do not
@@ -35,6 +36,9 @@ FREETYPE2_NO_PKG_CONFIG = { value = "1", force = true }
 # sidecar, design-render, design-prepare, and futureox-design-agent start on
 # clean Windows machines without VC++ 2015-2022 Redistributable preinstalled.
 [target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.i686-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.aarch64-pc-windows-msvc]

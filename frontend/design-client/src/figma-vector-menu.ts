@@ -132,12 +132,10 @@ function joinEndpoints(network: Network, first: string, second: string): boolean
   }
   const c1 = handle(a, neighborA, edgeA[controlA])
   const c2 = handle(b, neighborB, edgeB[controlB])
-  // Mirror the existing handles across their anchors so the join is smooth on
-  // both sides instead of creating a cusp at the newly connected endpoints.
-  edgeA[controlA] = { x: 2 * a.x - c1.x, y: 2 * a.y - c1.y }
-  edgeB[controlB] = { x: 2 * b.x - c2.x, y: 2 * b.y - c2.y }
+  // Keep the authored segments exactly as they were. The bridge follows
+  // their tangent directions with independent lengths (angle-only smoothing).
   network.edges.push({ id: uid(), from: a.id, to: b.id, c1, c2 })
-  network.curveModes = { ...(network.curveModes ?? {}), [a.id]: 'mirrored', [b.id]: 'mirrored' }
+  network.curveModes = { ...(network.curveModes ?? {}), [a.id]: 'asymmetric', [b.id]: 'asymmetric' }
   return true
 }
 

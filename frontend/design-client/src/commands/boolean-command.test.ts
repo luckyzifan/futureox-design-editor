@@ -193,7 +193,7 @@ test('default boolean names follow the interface language while preserving Chine
   try {
     const expected = {
       en: { union: 'Union', subtract: 'Subtract', intersect: 'Intersect', exclude: 'Exclude' },
-      'zh-CN': { union: '联集', subtract: '减去', intersect: '交集', exclude: '排除' },
+      'zh-CN': { union: '联集', subtract: '减去', intersect: '相交', exclude: '排除' },
     } as const
     for (const locale of ['en', 'zh-CN'] as const) {
       interfacePreference.set({ locale, uiMode: 'figma' })

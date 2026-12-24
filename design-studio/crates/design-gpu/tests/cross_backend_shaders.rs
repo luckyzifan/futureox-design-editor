@@ -1027,8 +1027,9 @@ fn optimized_frontend_ts_wgsl_programs_compile_to_msl_hlsl_and_spirv() {
         "`",
     );
     let image_adjust_ts =
-        include_str!("../../../../frontend/design-client/src/kernel/gpu/image-adjust-shader.ts");
-    let image_adjust_template = extract_between(image_adjust_ts, "return /* wgsl */ `", "\n`\n}");
+        include_str!("../../../../frontend/design-client/src/kernel/gpu/image-adjust-shader.ts")
+            .replace("\r\n", "\n");
+    let image_adjust_template = extract_between(&image_adjust_ts, "return /* wgsl */ `", "\n`\n}");
     let image_adjust_srgb = image_adjust_template
         .replace("${format}", "rgba8unorm")
         .replace(

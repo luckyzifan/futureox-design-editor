@@ -7,6 +7,8 @@ export type DesktopResult<T = Record<never, never>> =
   | { status: 'cancelled' }
   | { status: 'error' | 'conflict'; code: string; message: string; feature?: string }
 export type DesktopFile = { pendingCount?: number; handle: string; displayName: string; documentJson?: string; warning?: string; readonly?: boolean; immutable?: boolean; externalLock?: boolean; sourceKey?: string }
+export type WindowSourceReference = { handle: string; dirty?: boolean; externalChanged?: boolean }
+export type WindowSourceBinding = { handle: string; displayName: string; sourceKey?: string; readonly?: boolean; externalLock?: boolean; dirty?: boolean; externalChanged?: boolean }
 /** Bytes-only result of a host-owned import picker. Paths never reach the renderer. */
 export type DesktopPickedFile = { displayName: string; bytes: Uint8Array; relativePath?: string }
 export type DesktopPickFilter = { name: string; extensions: readonly string[] }
@@ -623,13 +625,15 @@ export interface DesktopBridge {
   readonly sketchSession?: SketchSessionBridge
   readonly largeDocument?: LargeDocumentBridge
   readonly live?: {
-    initial():Promise<DesktopResult<{documentId:string|null;sessionId:string}>>
+    initial():Promise<DesktopResult<{documentId:string|null;sessionId:string;canOpenWindow?:boolean;source?:WindowSourceBinding}>>
     observe(value:{documentId:string;pageId:string;view:[number,number,number];cursor:[number,number]|null;selection:string[];viewHash:string}):Promise<DesktopResult<{viewHash:string;changed:boolean;writable?:boolean;peers:LocalPeer[];documents:WorkspaceDocument[]|null}>>
-    openWindow(value:{id:string}):Promise<DesktopResult<{windowId:string}>>
+    openWindow(value:{id:string;source?:WindowSourceReference}):Promise<DesktopResult<{windowId:string}>>
     claimWrite?(value:{documentId:string}):Promise<DesktopResult<{writable:boolean}>>
-    mergeAllWindows?():Promise<DesktopResult<{documents:Array<{id:string;name:string}>}>>
-    respondMerge?(value:{requestId:string;ok:boolean;documents?:Array<{id:string;name:string}>}):Promise<DesktopResult<{accepted:boolean}>>
+    mergeAllWindows?():Promise<DesktopResult<{documents:Array<{id:string;name:string;source?:WindowSourceBinding}>}>>
+    respondMerge?(value:{requestId:string;ok:boolean;documents?:Array<{id:string;name:string;source?:WindowSourceReference}>}):Promise<DesktopResult<{accepted:boolean}>>
     onMergeRequest?(callback:(request:{requestId:string})=>void):()=>void
+    onMergeAbort?(callback:(request:{requestId:string})=>void):()=>void
+    onMergeCommit?(callback:(request:{requestId:string})=>void):()=>void
   }
   readonly initialInterfaceLocale?: 'zh-CN' | 'en'
   setInterfaceLocale?(locale: 'zh-CN' | 'en'): Promise<DesktopResult>

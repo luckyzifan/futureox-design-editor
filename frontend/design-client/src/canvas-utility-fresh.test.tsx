@@ -229,7 +229,7 @@ test('ruler menu stays inert without guides of that axis and Escape closes it',a
  expect(editor.state.version).toBe(version);expect(editor.state.doc.pages[0].guides?.length).toBe(1)
 })
 
-test('uneven multi-select shows Tidy Up on hover and equal spacing reveals gap bands while dragging', async () => {
+test('uneven multi-select shows Tidy Up immediately without hover and equal spacing reveals gap bands while dragging', async () => {
   const { CanvasSmartSelection } = await import('./CanvasSmartSelection')
   const nodes = [node('rectangle', 0, 20, 40, 40), node('rectangle', 100, 20, 40, 40), node('rectangle', 180, 20, 40, 40)]
   editor.change('fixture', doc => {
@@ -240,16 +240,16 @@ test('uneven multi-select shows Tidy Up on hover and equal spacing reveals gap b
   })
   editor.select(nodes.map(shape => shape.id))
   await act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
-  expect(host.querySelector('[data-testid="canvas-tidy-up"]')).toBeNull()
-  expect(host.querySelector('[data-testid="smart-gap-x"]')).toBeNull()
-  await hoverSmart(40, 40)
+  // #6127: selection alone reveals Tidy Up; no pointer hover is required.
   const tidy = host.querySelector<HTMLButtonElement>('[data-testid="canvas-tidy-up"]')
   expect(tidy).not.toBeNull()
+  expect(host.querySelector('[data-testid="smart-gap-x"]')).toBeNull()
   expect(tidy!.style.left).toBe('0px')
   expect(tidy!.style.transform).toContain('translate3d(')
   await act(async () => tidy!.click())
   expect(nodes.map(shape => editor.state.doc.nodes[shape.id].transform[4])).toEqual([0, 90, 180])
   expect(host.querySelector('[data-testid="canvas-tidy-up"]')).toBeNull()
+  await hoverSmart(40, 40)
   expect(host.querySelectorAll('[data-testid="smart-gap-x"]')).toHaveLength(2)
   const layer = host.querySelector('.canvas-smart-selection')!
   const handle = host.querySelector('[data-testid="smart-gap-x"]')!
@@ -261,6 +261,25 @@ test('uneven multi-select shows Tidy Up on hover and equal spacing reveals gap b
   expect(host.querySelector('text')?.textContent).toBe('70')
   await act(async () => fire(layer, 'pointerup', 90, 40))
   expect(host.querySelector('[data-testid="smart-gap-band-x"]')).toBeNull()
+})
+
+test('Tidy Up appears when a 3+ layer selection is made after mount without pointer movement', async () => {
+  const { CanvasSmartSelection } = await import('./CanvasSmartSelection')
+  const nodes = [
+    node('rectangle', 0, 20, 40, 40), node('rectangle', 100, 20, 40, 40),
+    node('rectangle', 180, 20, 40, 40), node('rectangle', 260, 20, 40, 40),
+  ]
+  editor.change('fixture', doc => {
+    for (const shape of nodes) {
+      doc.nodes[shape.id] = shape
+      doc.pages[0].children.push(shape.id)
+    }
+  })
+  editor.select([nodes[0].id])
+  await act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
+  expect(host.querySelector('[data-testid="canvas-tidy-up"]')).toBeNull()
+  await act(async () => { editor.select(nodes.map(shape => shape.id)) })
+  expect(host.querySelector('[data-testid="canvas-tidy-up"]')).not.toBeNull()
 })
 
 test('layout padding hover draws the padding band and a value capsule', async () => {

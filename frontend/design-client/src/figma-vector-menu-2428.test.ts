@@ -116,8 +116,9 @@ test('Smooth Join Selection continues authored curves when joining two open endp
     const bridge = network.edges.find(edge => edge.from === 'a' && edge.to === 'd')!
     expect(bridge.c1).toBeDefined()
     expect(bridge.c2).toBeDefined()
-    expect(network.curveModes?.a).toBe('mirrored')
-    expect(network.curveModes?.d).toBe('mirrored')
+    expect(network.edges.slice(0, 3)).toEqual(before.nodes[vector.id].network!.edges)
+    expect(network.curveModes?.a).toBe('asymmetric')
+    expect(network.curveModes?.d).toBe('asymmetric')
     editor.undo()
     expect(editor.authoredDocument).toEqual(before)
   } finally { editor.dispose() }

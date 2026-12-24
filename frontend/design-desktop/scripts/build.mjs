@@ -110,15 +110,14 @@ const kernelBuildFlags = wasmProfile === 'release' ? [] : ['--profile', wasmProf
 const kernelBuildArgs = kernelBuildFlags.length
   ? ['run', 'build:kernel', '--', ...kernelBuildFlags]
   : ['run', 'build:kernel']
-// The kernel can replace an older, valid WASM in this checkout. Capture
-// the public asset only after its producer succeeds, before Vite copies it.
-const kernelBuild = runBuildCommandAsync(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'))
-// Cargo takes an exclusive lock on the shared target directory. Finish the
-// WASM build before starting native Cargo so the lock cannot make the two
-// builds serialize in the wrong order or leave the renderer waiting behind a
-// native rebuild; renderer staging, host bundling and native Cargo then run
-// concurrently.
-await kernelBuild
+// Host bundling reads neither the generated bindings nor the Cargo target
+// directory. Overlap it with WASM, leaving more cores free for Vite and MSVC.
+// Vite still waits for the current kernel and the two Cargo builds never
+// compete for the shared target lock.
+await Promise.all([
+  runBuildCommandAsync(bun, kernelBuildArgs, path.join(core, 'frontend/design-client')),
+  runBuildCommandAsync(bun, ['scripts/bundle-host.mjs', `--out-dir=${output}`], desktop),
+])
 const identity = renderDiagnosticBuildIdentity(core, 'build', {
   sources: async () => inputs,
 })
@@ -131,7 +130,7 @@ const cargoProfileFlags =
     : profile === 'desktop-dev'
       ? ['--profile', 'desktop-dev']
       : []
-// Run frontend typecheck + Vite bundle, the host entry bundling, and native
+// Run frontend typecheck + Vite bundle and native
 // Cargo builds in parallel, once the WASM kernel build has produced the current
 // generated bindings/public WASM. Typecheck and Vite run concurrently inside
 // stageRendererBuild so a typecheck failure still aborts before the staged
@@ -159,10 +158,6 @@ await Promise.all([
         VITE_SOURCEMAP: rendererSourceMaps ? '1' : '0' } },
     ),
   )),
-  // Single-file host startup artifacts (dist/main.mjs, dist/preload.cjs).
-  // Packaging stages these over the raw entry copies; worker entries and
-  // runtime-read data files keep their standalone src layout.
-  runBuildCommandAsync(bun, ['scripts/bundle-host.mjs', `--out-dir=${output}`], desktop),
   reuseNative ? undefined : runBuildCommandAsync(
     'cargo',
     [

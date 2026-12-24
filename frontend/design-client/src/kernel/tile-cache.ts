@@ -68,7 +68,7 @@ export function calculateDynamicDensity(
   requestedDensity: number,
   viewport: { width: number; height: number },
   maxTiles = 256,
-  tileSize = 512,
+  tileSize = TILE_SIDE,
 ): number {
   if (!Number.isFinite(requestedDensity) || requestedDensity <= 0) return requestedDensity
 
@@ -77,16 +77,18 @@ export function calculateDynamicDensity(
   const rows = Math.ceil(viewport.height * requestedDensity / tileSize)
   const required = columns * rows
 
+  if (!Number.isSafeInteger(maxTiles) || maxTiles < 1 || !Number.isFinite(tileSize) || tileSize <= 0 ||
+      !Number.isFinite(required)) throw new Error('Invalid display tile budget')
   if (required <= maxTiles) return requestedDensity  // Budget sufficient
 
   const ratio = required / maxTiles
   const log4Factor = Math.ceil(Math.log2(ratio) / 2)
   let density = requestedDensity / (2 ** log4Factor)
 
-  // Still exceeds budget? Apply additional 2x downsample
-  const recheck = Math.ceil(viewport.width * density / tileSize) *
-                  Math.ceil(viewport.height * density / tileSize)
-  if (recheck > maxTiles) density /= 2
+  // A strip one tile tall only halves its cost at each level. The area
+  // estimate above can still overshoot by many levels on ultrawide views.
+  while (Math.ceil(viewport.width * density / tileSize) *
+         Math.ceil(viewport.height * density / tileSize) > maxTiles) density /= 2
 
   return density
 }
@@ -127,6 +129,19 @@ export function sortTilesByDistance<T>(tiles: readonly T[], distance: (tile: T) 
   const sorted = new Array<T>(count)
   for (let index = 0; index < count; index++) sorted[index] = tiles[order[index]]
   return sorted
+}
+
+/** Split a device-space coordinate into its integer tile origin and fractional
+ * phase in [0, 1). Floating subtraction can round a tiny negative coordinate's
+ * fraction to exactly 1 while its floor is still the previous integer; carry
+ * that into the integer origin so strict tile consumers never receive an
+ * out-of-range phase. Every other coordinate keeps its exact original bits. */
+export function normalizeRasterPhase(value: number) {
+  const origin = Math.floor(value)
+  const phase = value - origin
+  return phase >= 1
+    ? { value: origin + 1, origin: origin + 1, phase: 0 }
+    : { value, origin, phase }
 }
 
 /** Mirror of the kernel's `raster_addresses`. Whole-pixel pans retain the

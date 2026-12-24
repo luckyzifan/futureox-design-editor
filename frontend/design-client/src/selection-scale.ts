@@ -1,8 +1,9 @@
-import type { Bounds, CurveCommand, DesignDocument, DesignNode, Matrix, Paint, Point } from './model'
+import type { Bounds, CurveCommand, DesignDocument, DesignNode, GradientBlur, Matrix, Paint, Point } from './model'
 import { allParents, apply, around, inverse, multiply, scene, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { numericExpression } from './numeric-expression'
 import { clamp } from './shared/format-helpers'
+import { TEXT_BASELINE_OFFSET_LIMIT } from './schema-features'
 
 export function scaleInputFactor(value: string, dimension?: number): number {
   const factor = dimension === undefined ? numericExpression(value.trim().replace(/x$/i, ''), 1, 'number', true)
@@ -141,6 +142,13 @@ function scaleRadius(value: number, factor: number): number {
   if (value >= MAX_SKETCH_RADIUS) return MAX_SKETCH_RADIUS
   return clamp(value * factor, 0, MAX_SKETCH_RADIUS)
 }
+// Gradient handles are local design pixels, while counts and stop strengths
+// are dimensionless multipliers of the separately scaled base radius.
+function scaledGradientBlur(gradient: GradientBlur, factor: number): GradientBlur {
+  const point = ([x, y]: [number, number]): [number, number] =>
+    [clamp(x * factor, -1e7, 1e7), clamp(y * factor, -1e7, 1e7)]
+  return { ...gradient, start: point(gradient.start), end: point(gradient.end) }
+}
 function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAncestorScaled = false): Partial<DesignNode> {
   const patch: Partial<DesignNode> = { width: n.width * factor, height: n.height * factor }
   if (n.pathOffset !== undefined) patch.pathOffset = clamp(n.pathOffset * factor, -10000, 10000)
@@ -259,6 +267,11 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
     ...((effect.kind === 'glass' || effect.kind === 'texture') && !effect.glass && !effect.texture
       ? { amount: clamp(effect.amount * factor, -1e7, 1e7) } : {}),
     ...(effect.zoomBlur ? { zoomBlur: { ...effect.zoomBlur, amount: clamp(effect.zoomBlur.amount * factor, 0, 1000) } } : {}),
+    ...(effect.gradientBlur ? { gradientBlur: scaledGradientBlur(effect.gradientBlur, factor) } : {}),
+    ...(effect.inactiveGradientBlur ? { inactiveGradientBlur: {
+      baseRadius: clamp(effect.inactiveGradientBlur.baseRadius * factor, 0, 1000),
+      parameters: scaledGradientBlur(effect.inactiveGradientBlur.parameters, factor),
+    } } : {}),
     ...(effect.glass ? {
       glass: {
         ...effect.glass,
@@ -329,6 +342,7 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
         ...run,
         ...(run.fontSize !== undefined ? { fontSize: clamp(run.fontSize * factor, 1, 4096) } : {}),
         ...(run.letterSpacing !== undefined ? { letterSpacing: clamp(run.letterSpacing * factor, -1000, 1000) } : {}),
+        ...(run.baselineOffset !== undefined ? { baselineOffset: clamp(run.baselineOffset * factor, -TEXT_BASELINE_OFFSET_LIMIT, TEXT_BASELINE_OFFSET_LIMIT) } : {}),
         ...(scaledParagraph ? { paragraph: scaledParagraph } : {}),
       }
     })

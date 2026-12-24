@@ -168,7 +168,15 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     draft.current = String(original.current)
   }
   const changed = () => { if (editor) pendingEditsChanged(editor) }
-  const finish = () => {
+  const revertDraft = () => {
+    original.current = value
+    draft.current = String(value)
+    dirty.current = false
+    if (input.current) input.current.value = displayText ?? shown(value)
+    setValidity('')
+    changed()
+  }
+  const finish = (revertInvalid = false) => {
     if (!dirty.current && !composing.current) return true
     if (composing.current) return false
     diagnostic.start()
@@ -181,14 +189,20 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       v = NaN
       if (resolveInput && error instanceof Error) reason = error.message
     }
-    const clamped = clampMinimum && v < min
-    if (clamped) v = min
-    if (clampRelative && isRelativeNumericExpression(draft.current) && Number.isFinite(v)) {
-      v = Math.max(min, Math.min(max, v))
+    const finite = Number.isFinite(v)
+    if (finite) {
+      if (clampMinimum && v < min) v = min
+      if (clampRelative && isRelativeNumericExpression(draft.current)) v = Math.max(min, Math.min(max, v))
+      else if (v < min) v = min
     }
     const stale = editor && (!ownsDraft() || value !== original.current)
-    if (!draft.current.trim() || !Number.isFinite(v) || v < min || v > max || stale) {
+    if (!draft.current.trim() || !finite || !Number.isFinite(v) || v < min || v > max || stale) {
       diagnostic.valid(false)
+      if (revertInvalid) {
+        diagnostic.cancel()
+        revertDraft()
+        return true
+      }
       setValidity(!stale && reason ? reason : '请输入有效数值；若属性已变化，请按 Esc 取消后重试')
       input.current?.reportValidity()
       return false
@@ -473,6 +487,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   useEffect(() => editor ? registerPendingEdit(editor, {
     dirty: () => dirty.current || composing.current,
     ownsTarget: target => target === input.current,
+    revertOnBlur: true,
     commit: () => commit.current(),
   }) : undefined, [editor])
   const shown = (next: number) => formatRef.current
@@ -532,7 +547,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       onChange={(e) => { startDraft(); draftRevision.current++; diagnostic.start(); draft.current = e.currentTarget.value; dirty.current = true; setValidity(''); changed() }}
       onCompositionStart={() => { startDraft(); draftRevision.current++; diagnostic.start(); diagnostic.event(InputPhase.compositionStart); composing.current = true; changed() }}
       onCompositionEnd={(e) => { if (!composing.current) return; draftRevision.current++; diagnostic.event(InputPhase.compositionEnd); composing.current = false; draft.current = e.currentTarget.value; dirty.current = true; changed() }}
-      onBlur={() => { diagnostic.event(InputPhase.blur); finish() }}
+      onBlur={() => { diagnostic.event(InputPhase.blur); finish(true) }}
       onKeyDown={(e) => {
         if (composing.current || e.nativeEvent.isComposing) return
         if (editor && !dirty.current && !e.altKey && e.ctrlKey !== e.metaKey && e.key.toLowerCase() === 'z' &&
@@ -569,7 +584,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
             document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
           }
         }
-        if (e.key === 'Enter' && finish()) {
+        if (e.key === 'Enter' && finish(true)) {
           const inDialog = !!e.currentTarget.closest('[role="dialog"],[popover],.layout-handle-input,.guide-properties')
           onSubmit?.()
           e.currentTarget.blur()

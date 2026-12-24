@@ -1141,6 +1141,53 @@
 .nomi-badge-danger { background: color-mix(in srgb, #b8382f 15%, transparent); color: #b8382f; }
 .nomi-badge-info { background: color-mix(in srgb, var(--workspace-accent, #c45425) 14%, transparent); color: var(--workspace-accent, #c45425); }
 
+/* Lightweight image assistant dialog (separate from full settings) */
+.image-assistant-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1220;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(3px);
+}
+.image-assistant-dialog {
+  width: min(640px, 94vw);
+  max-height: min(760px, 90vh);
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  border: 1px solid var(--workspace-border, #e6e6e6);
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #141414);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+  container-type: inline-size;
+  container-name: image-assistant;
+}
+.image-assistant-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--workspace-border, #e6e6e6);
+}
+.image-assistant-dialog-title { display: flex; align-items: center; gap: 8px; }
+.image-assistant-dialog-title h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.image-assistant-dialog-hint {
+  margin: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--workspace-border, #e6e6e6);
+  color: var(--workspace-muted, #5d6673);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.image-assistant-dialog-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px; }
+.image-assistant-dialog .design-ai-image-panel { max-width: 560px; }
+
 /* Chat-side Settings Portal Modal */
 .nomi-settings-backdrop {
   position: fixed;
@@ -1570,6 +1617,41 @@
 @media (max-height: 700px) {
   .design-agent-composer { max-height: 44%; padding: 5px 8px 6px; }
   .design-agent-panel .nomi-composer-box textarea { min-height: 34px; max-height: 96px; }
+}
+
+/* Wide-but-still-compact assistant column (320-420px): keep the composer
+ * toolbar and Send/model row unclipped, let context copy wrap normally, and
+ * give the empty-state task cards room without centered fragments. */
+@container design-agent (max-width: 420px) {
+  .nomi-composer-bar { flex-wrap: wrap; align-items: flex-end; gap: 5px; }
+  .nomi-composer-left {
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .nomi-composer-right {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+  .nomi-composer-right .nomi-model-picker { flex: 1 1 auto; min-width: 0; display: flex; }
+  .nomi-composer-right .nomi-model-trigger { width: 100%; max-width: 100%; min-width: 0; }
+  .nomi-composer-right .nomi-send-btn { flex: none; }
+  .nomi-pill-btn { max-width: 148px; }
+  .design-agent-target, .design-agent-context, .design-agent-actor {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+  .design-agent-empty { padding: 12px 10px; text-align: left; }
+  .design-agent-empty > p { margin: 0 0 8px; }
+  .nomi-task-item { padding: 7px 9px; }
+  .nomi-task-item small { line-height: 1.4; }
+  .nomi-empty-hints { justify-content: flex-start; }
+  .nomi-log-wrap { flex: 1 1 55%; min-height: 55%; }
+  .design-agent-composer { max-height: 44%; }
 }
 
 /* Docked narrow assistant panels (240px Figma sidebar / 262px Sketch inspector):

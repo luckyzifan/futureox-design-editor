@@ -3,6 +3,22 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { crossPlatformAccelerator, forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout, nativeSettingsAccelerator, nativeShortcutRoute, sketchPixelPreviewShortcut } from '../src/keyboard-shortcuts.mjs'
 const input = (key, extra = {}) => ({ type: 'keyDown', key, code: `Key${key.toUpperCase()}`, control: false, meta: false, alt: false, shift: false, isAutoRepeat: false, isComposing: false, ...extra })
+test('Windows non-Latin editing chords stay with the focused renderer', () => {
+  const chord = input('с', { code: 'KeyC', control: true })
+  assert.deepEqual(nativeShortcutRoute(chord, 'win32'), { suppressMenu: true, consume: false })
+  assert.equal(nativeShortcutRoute({ ...chord, type: 'keyUp' }, 'win32').suppressMenu, false)
+  assert.equal(nativeShortcutRoute({ ...chord, key: 'v' }, 'win32').command, 'paste')
+})
+
+test('Windows Insert clipboard aliases reach the focused renderer once', () => {
+  for (const chord of [{ control: true }, { shift: true }]) {
+    const event = input('Insert', { code: 'Insert', ...chord })
+    assert.deepEqual(nativeShortcutRoute(event, 'win32'), { suppressMenu: true, consume: false })
+    assert.deepEqual(nativeShortcutRoute({ ...event, type: 'keyUp' }, 'win32'), { suppressMenu: false, consume: false })
+    assert.equal(nativeShortcutRoute(event, 'linux').suppressMenu, false)
+  }
+})
+
 test('only the mapped Figma keyboard layouts cross the desktop IPC boundary', () => {
   for (const id of ['zh-pinyin', 'da-danish', 'fi-finnish', 'fr-azerty', 'de-qwertz', 'it-italian', 'ja-kana', 'ko-korean', 'nb-norwegian', 'pt-portuguese', 'es-spanish', 'es-latam', 'sv-swedish', 'uk-qwerty', 'us-qwerty']) assert.equal(isMappedFigmaKeyboardLayout(id), true)
   for (const id of ['uk', '', undefined, null]) assert.equal(isMappedFigmaKeyboardLayout(id), false)

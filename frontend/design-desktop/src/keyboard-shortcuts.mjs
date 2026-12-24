@@ -217,6 +217,18 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   const composing = input.isComposing || input.keyCode === 229 || key === 'dead' || key === 'process'
   if (composing) return { suppressMenu: true, consume: false }
   const mod = platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta
+  // Let the active renderer resolve Windows editing chords in non-Latin
+  // layouts before Electron can fire a second, physical-key accelerator.
+  if (platform === 'win32' && mod && !input.alt && /^Key[ACDGVXYZ]$/.test(input.code) &&
+      /^\p{L}$/u.test(key) && !/\p{Script=Latin}/u.test(key)) {
+    return { suppressMenu: input.type !== 'keyUp', consume: false }
+  }
+  // Leave the Windows Insert aliases to the focused editor or native text
+  // field. A menu accelerator must not duplicate a paste into the canvas.
+  if (platform === 'win32' && key === 'insert' && !input.meta && !input.alt &&
+      (!!input.control !== !!input.shift)) {
+    return { suppressMenu: input.type !== 'keyUp', consume: false }
+  }
   // Backspace/Delete are renderer-owned single-key commands. On Linux the
   // hidden native Edit > Delete item can still race the canvas when the
   // application menu is hidden, and a second dispatch lands after Sketch has

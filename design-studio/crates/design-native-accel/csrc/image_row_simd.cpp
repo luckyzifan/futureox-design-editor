@@ -44,20 +44,31 @@ size_t futureox_asm_aarch64_expand_rgba8_to_rgba16be(
 #include <arm_neon.h>
 #endif
 #define FUTUREOX_IMAGE_ROW_NEON 1
-#elif defined(__x86_64__) || defined(_M_X64)
+#elif defined(__x86_64__) || defined(_M_X64) || defined(_M_IX86)
 #include <emmintrin.h>
 #include <immintrin.h>
-#define FUTUREOX_IMAGE_ROW_X86_64 1
+#define FUTUREOX_IMAGE_ROW_X86 1
+#if !defined(_M_IX86) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#define FUTUREOX_IMAGE_ROW_SSE2 1
+#endif
+#endif
+
+#if defined(FUTUREOX_HAVE_WIN64_ASM)
+extern "C" void futureox_win64_ga8_blocks(const uint8_t* src, uint8_t* dst, size_t blocks);
 #endif
 
 namespace {
 
-#if defined(FUTUREOX_IMAGE_ROW_X86_64) && (defined(__clang__) || defined(__GNUC__))
-#define FUTUREOX_IMAGE_ROW_TARGET_SSSE3 __attribute__((target("ssse3")))
+#if defined(FUTUREOX_IMAGE_ROW_X86)
+#if defined(__clang__) || defined(__GNUC__)
+#define FUTUREOX_IMAGE_ROW_TARGET_SSSE3 __attribute__((target("ssse3"), noinline))
+#else
+// Keep extended instructions behind the CPUID gate even with /GL.
+#define FUTUREOX_IMAGE_ROW_TARGET_SSSE3 __declspec(noinline)
+#endif
 
-// 4 RGB pixels (12 bytes) -> 4 RGBA pixels (16 bytes). Reads 16 bytes only
-// when the caller guarantees at least 6 remaining pixels; the scalar loop
-// handles the last pixels without over-reading the source row.
+// 16 RGB pixels occupy exactly three vectors. Align the four 12-byte
+// groups in registers so even a row ending on a page boundary is safe.
 FUTUREOX_IMAGE_ROW_TARGET_SSSE3
 size_t rgb8_to_rgba8_ssse3(const uint8_t* src, uint8_t* dst, size_t pixels) {
     const __m128i shuffle = _mm_setr_epi8(
@@ -68,6 +79,18 @@ size_t rgb8_to_rgba8_ssse3(const uint8_t* src, uint8_t* dst, size_t pixels) {
     );
     const __m128i alpha = _mm_set1_epi32((int)0xFF000000u);
     size_t i = 0;
+    for (; i + 16 <= pixels; i += 16) {
+        const auto* p = reinterpret_cast<const __m128i*>(src + i * 3);
+        auto* out = reinterpret_cast<__m128i*>(dst + i * 4);
+        const __m128i a = _mm_loadu_si128(p);
+        const __m128i b = _mm_loadu_si128(p + 1);
+        const __m128i c = _mm_loadu_si128(p + 2);
+        _mm_storeu_si128(out, _mm_or_si128(_mm_shuffle_epi8(a, shuffle), alpha));
+        _mm_storeu_si128(out + 1, _mm_or_si128(_mm_shuffle_epi8(_mm_alignr_epi8(b, a, 12), shuffle), alpha));
+        _mm_storeu_si128(out + 2, _mm_or_si128(_mm_shuffle_epi8(_mm_alignr_epi8(c, b, 8), shuffle), alpha));
+        _mm_storeu_si128(out + 3, _mm_or_si128(_mm_shuffle_epi8(_mm_srli_si128(c, 4), shuffle), alpha));
+    }
+    // A 16-byte load for four pixels needs at least six remaining.
     while (i + 6 <= pixels) {
         const __m128i input = _mm_loadu_si128((const __m128i*)(src + i * 3));
         const __m128i expanded = _mm_shuffle_epi8(input, shuffle);
@@ -166,12 +189,10 @@ extern "C" void futureox_cpp_simd_rgb8_to_rgba8(
         vst4q_u8(dst + done * 4u, out);
         done += 16u;
     }
-#elif defined(FUTUREOX_IMAGE_ROW_X86_64)
-#if defined(__clang__) || defined(__GNUC__)
-    if ((futureox_cpu_features() & FUTUREOX_CPU_X86_SSSE3) != 0u) {
+#elif defined(FUTUREOX_IMAGE_ROW_X86)
+    if (pixel_count >= 6 && (futureox_cpu_features() & FUTUREOX_CPU_X86_SSSE3) != 0u) {
         done = rgb8_to_rgba8_ssse3(src, dst, pixel_count);
     }
-#endif
 #endif
     rgb8_to_rgba8_scalar(src, dst, done, pixel_count);
 }
@@ -194,12 +215,19 @@ extern "C" void futureox_cpp_simd_ga8_to_rgba8(
         vst4q_u8(dst + done * 4u, out);
         done += 16u;
     }
-#elif defined(FUTUREOX_IMAGE_ROW_X86_64)
-#if defined(__clang__) || defined(__GNUC__)
-    if ((futureox_cpu_features() & FUTUREOX_CPU_X86_SSSE3) != 0u) {
-        done = ga8_to_rgba8_ssse3(src, dst, pixel_count);
-    }
+#elif defined(FUTUREOX_IMAGE_ROW_X86)
+    if (pixel_count >= 4) {
+        const uint64_t features = futureox_cpu_features();
+#if defined(FUTUREOX_HAVE_WIN64_ASM)
+        if (pixel_count >= 16 && (features & FUTUREOX_CPU_X86_AVX2)) {
+            futureox_win64_ga8_blocks(src, dst, pixel_count / 16);
+            done = pixel_count / 16 * 16;
+        }
 #endif
+        if (pixel_count - done >= 4 && (features & FUTUREOX_CPU_X86_SSSE3)) {
+            done += ga8_to_rgba8_ssse3(src + done * 2, dst + done * 4, pixel_count - done);
+        }
+    }
 #endif
     ga8_to_rgba8_scalar(src, dst, done, pixel_count);
 }
@@ -223,7 +251,7 @@ extern "C" void futureox_cpp_simd_gray8_to_rgba8(
         vst4q_u8(dst + done * 4u, out);
         done += 16u;
     }
-#elif defined(FUTUREOX_IMAGE_ROW_X86_64)
+#elif defined(FUTUREOX_IMAGE_ROW_SSE2)
     const __m128i alpha = _mm_set1_epi32((int)0xFF000000u);
     while (done + 8u <= pixel_count) {
         const __m128i input = _mm_loadl_epi64((const __m128i*)(src + done));
@@ -257,7 +285,7 @@ extern "C" void futureox_cpp_simd_u16be_to_native(
         vst1q_u8(reinterpret_cast<uint8_t*>(dst + done), vrev16q_u8(input));
         done += 8u;
     }
-#elif defined(FUTUREOX_IMAGE_ROW_X86_64)
+#elif defined(FUTUREOX_IMAGE_ROW_SSE2)
     while (done + 8u <= sample_count) {
         const __m128i input = _mm_loadu_si128(
             reinterpret_cast<const __m128i*>(src + done * 2u)
@@ -298,7 +326,7 @@ extern "C" void futureox_cpp_simd_rgba8_to_rgba16be(
         vst1q_u8(dst + done * 2u + 16u, hi);
         done += 16u;
     }
-#elif defined(FUTUREOX_IMAGE_ROW_X86_64)
+#elif defined(FUTUREOX_IMAGE_ROW_SSE2)
     while (done + 16u <= byte_count) {
         const __m128i input = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + done));
         _mm_storeu_si128(

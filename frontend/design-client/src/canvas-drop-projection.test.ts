@@ -1,7 +1,7 @@
 import { selectionLocalBounds } from './canvas-view'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank, defaultLayout, defaultSizing, node } from './model'
-import { allParents, apply, bounds, boxPoints, inverse, multiply, rotate, translate, worldMatrix, type ParentMap } from './geometry'
+import { allParents, apply, boxPoints, inverse, multiply, rotate, translate, worldMatrix, type ParentMap } from './geometry'
 import { kernelFillWorld } from './kernel/picking'
 import { canNestSketchRoots } from './sketch-sections'
 import { interactivePath } from './selection-hierarchy'
@@ -82,12 +82,10 @@ function canvasDropFrameLegacy(doc: DesignDocument, page: string, roots: readonl
     const matrix=multiply(inv,worldMatrix(doc,id,parents))
     const local = child.kind === 'group' ? selectionLocalBounds(doc, id) :
       { x: 0, y: 0, width: child.width, height: child.height }
-    if (!parent || !doc.nodes[parent]) {
-      return Math.hypot(matrix[0], matrix[1]) * Math.abs(local.width) > n.width + 1e-9 ||
-        Math.hypot(matrix[2], matrix[3]) * Math.abs(local.height) > n.height + 1e-9
-    }
-    const size=bounds(boxPoints(local).map(p=>apply(matrix,p)))
-    return size.width>n.width+1e-9||size.height>n.height+1e-9
+    // Keep this independently walked oracle aligned with the authored-axis
+    // admission contract for page-level and cross-frame drops (#6138).
+    return Math.hypot(matrix[0], matrix[1]) * Math.abs(local.width) > n.width + 1e-9 ||
+      Math.hypot(matrix[2], matrix[3]) * Math.abs(local.height) > n.height + 1e-9
   }
   let lastRoot: string | undefined, outsideRoot = false
   for(const entry of indexed.frames) {

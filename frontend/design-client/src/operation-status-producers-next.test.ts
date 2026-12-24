@@ -51,6 +51,7 @@ const sources: Record<OperationStatus['key'], string> = {
  devModeReadOnly: app, devModeCannotImportImages: app,
  eyedropperLockedTarget: colorPicker, eyedropperUnsupportedTarget: colorPicker, eyedropperAppliedVariable: colorPicker,
  saveBlockedObserver: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
+ saveBlockedReadonlyFile: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
  instanceDetachHint: readFileSync(new URL('./Canvas.tsx', import.meta.url), 'utf8'),
  sketchLibrarySourceUnavailable: libraryWorkspace, sketchLibraryWorkspaceUnavailable: libraryWorkspace,
  sketchLibraryImported: libraryOperations, sketchLibraryUpdated: libraryOperations,

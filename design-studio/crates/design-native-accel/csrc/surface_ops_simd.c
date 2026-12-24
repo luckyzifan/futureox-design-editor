@@ -1,7 +1,10 @@
 // Multi-architecture C11 SIMD kernels for surface alpha finiteness scanning,
 // linear shadow alpha tinting, JPEG 8x8 RGB24 flat-block detection/fill, and
 // exact binary64 8x8 separable DCT-II + quantization + zigzag encoding.
-#if !defined(_MSC_VER)
+#if defined(__GNUC__) && !defined(__clang__)
+// MinGW GCC ignores the standard pragma, even under -std=c11.
+#pragma GCC optimize ("fp-contract=off")
+#elif !defined(_MSC_VER)
 #pragma STDC FP_CONTRACT OFF
 #endif
 

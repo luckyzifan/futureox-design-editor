@@ -2,10 +2,14 @@
 
 #include <stddef.h>
 
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__x86_64__) || defined(_M_X64) || defined(_M_IX86)
 #if defined(_MSC_VER) && !defined(__clang__)
 #include <intrin.h>
 #include <immintrin.h>
+#if defined(_M_X64)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #else
 #include <cpuid.h>
 #endif
@@ -96,11 +100,17 @@
 __declspec(align(64)) static volatile __int64 g_futureox_cpu_features = 0;
 
 static uint64_t load_cached_features(void) {
+#if defined(_M_X64)
+    // The aligned, immutable feature word needs no locked read-modify-write
+    // on every row. Keep a 64-bit interlocked read on 32-bit hosts.
+    return (uint64_t)ReadAcquire64(&g_futureox_cpu_features);
+#else
     return (uint64_t)_InterlockedCompareExchange64(&g_futureox_cpu_features, 0, 0);
+#endif
 }
 
 static void store_cached_features(uint64_t value) {
-    _InterlockedExchange64(&g_futureox_cpu_features, (__int64)value);
+    _InterlockedCompareExchange64(&g_futureox_cpu_features, (__int64)value, 0);
 }
 #else
 // One cache line of isolation: capability discovery is read-only after first
@@ -116,7 +126,7 @@ static void store_cached_features(uint64_t value) {
 }
 #endif
 
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__x86_64__) || defined(_M_X64) || defined(_M_IX86)
 static void cpuid_x86(unsigned int leaf, unsigned int subleaf,
                       unsigned int* a, unsigned int* b,
                       unsigned int* c, unsigned int* d) {
@@ -342,6 +352,8 @@ uint64_t futureox_cpu_features(void) {
 const char* futureox_cpu_architecture(void) {
 #if defined(__x86_64__) || defined(_M_X64)
     return "x86_64";
+#elif defined(_M_IX86)
+    return "x86";
 #elif defined(__aarch64__) || defined(_M_ARM64)
     return "arm64";
 #else
