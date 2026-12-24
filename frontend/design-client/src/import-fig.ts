@@ -1,5 +1,6 @@
 import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rounded_network_json, decode_fig_fill_commands_json, fig_boolean_outline_key_json, network_geometry_json, fig_mask_suffixes, fig_progressive_background_json, fig_singular_container_json, fig_spatial_json } from './generated/design-kernel/design_kernel'
 import { assertImportInputBytes } from './import-input-policy'
+import { applyRetainedLocalAuto } from './import-fig-local-auto'
 import { fig_weight_slots_json } from './generated/design-kernel/design_kernel'
 import { figArchive, figArchiveBudget, inflateFigDeflate, isFigCanvasHeader } from './import-fig-archive'
 import { assertFigSourceLayerCount } from './import-fig-limits'
@@ -935,9 +936,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     } catch { return undefined }
   })()
   const futureoxArchive = futureoxMeta?.generator === 'futureox-design'
-  // Source line boxes a Futureox archive retained per node guid key. FIG has
-  // no Sketch line box, so without this the same numbers re-import as a Figma
-  // pixel line box and move the first baseline.
+  // Retain source line boxes: the FIG wire cannot preserve Sketch first baselines.
   const retainedLineBoxes = (() => {
     const out = new Map<string, 'nearest-point' | 'sketch-font-leading' | 'sketch-fixed-advance' | 'futureox-default'>()
     if (!futureoxArchive) return out
@@ -3002,6 +3001,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   }
   if (prototypeImport.schemaFloor > doc.schemaVersion)
     doc.schemaVersion = prototypeImport.schemaFloor as typeof doc.schemaVersion
+  applyRetainedLocalAuto(doc, ids, futureoxMeta, futureoxArchive)
   retainFigTextBoxes(doc)
   if (futureoxArchive) {
     for (const [key, record] of records) {

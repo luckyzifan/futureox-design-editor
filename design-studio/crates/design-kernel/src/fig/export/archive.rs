@@ -66,6 +66,9 @@ pub(super) fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<V
     if !files.retained_font_sources.is_empty() {
         meta["futureox_font_sources"] = json!(files.retained_font_sources);
     }
+    if !files.retention.local_auto_line_heights.is_empty() {
+        meta["futureox_local_auto_line_heights"] = json!(files.retention.local_auto_line_heights);
+    }
     if !files.retention.text_weights.is_empty() {
         meta["futureox_text_weights"] = json!(files.retention.text_weights);
     }

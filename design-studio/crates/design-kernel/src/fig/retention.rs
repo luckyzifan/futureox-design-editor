@@ -53,6 +53,7 @@ pub(crate) struct FigRetention {
     pub network_handles: BTreeMap<String, BTreeMap<usize, u8>>,
     pub font_sources: BTreeMap<String, crate::design_system::FontSource>,
     pub variable_collections: RetainedVariableCollections,
+    pub local_auto_line_heights: BTreeMap<String, f64>,
 }
 
 fn retained_identifier(value: &str) -> bool {
@@ -1196,6 +1197,21 @@ fn apply_variable_collections(doc: &mut Document, retained: &RetainedVariableCol
     }
 }
 
+fn parse_local_auto_line_heights(meta: &Value) -> BTreeMap<String, f64> {
+    if meta.get("generator").and_then(Value::as_str) != Some("futureox-design") {
+        return BTreeMap::new();
+    }
+    let Some(map) = meta.get("futureox_local_auto_line_heights").and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    map.iter().take(512).filter_map(|(key, raw)| {
+        let (session, local) = key.split_once(':')?;
+        if key.len() > 40 || session.parse::<u32>().is_err() || local.parse::<u32>().is_err() { return None; }
+        let ratio = raw.as_f64().filter(|v| (0.1..=10.0).contains(v))?;
+        Some((key.clone(), ratio))
+    }).collect()
+}
+
 pub(crate) fn parse_fig_retention(meta: &Value) -> FigRetention {
     FigRetention {
         line_box_baselines: retained_line_box_baselines(meta),
@@ -1205,6 +1221,7 @@ pub(crate) fn parse_fig_retention(meta: &Value) -> FigRetention {
         network_handles: parse_network_handles(meta),
         font_sources: parse_font_sources(meta),
         variable_collections: parse_variable_collections(meta),
+        local_auto_line_heights: parse_local_auto_line_heights(meta),
     }
 }
 
@@ -1356,6 +1373,17 @@ pub(crate) fn apply_fig_retention(doc: &mut Document, retention: FigRetention) {
             if entry.runs.contains_key(index) {
                 entry.run_digests.insert(index.clone(), digest.clone());
             }
+        }
+    }
+    for (key, ratio) in &retention.local_auto_line_heights {
+        if let Some(node) = node_id(key).and_then(|id| doc.nodes.get_mut(&id))
+            && node.kind == "text"
+            && let Some(style) = node.text_style.as_deref_mut()
+            && style.line_height_auto
+            && matches!(style.line_box_baseline.as_str(), "" | "figma-font-metrics")
+        {
+            style.line_height = *ratio;
+            style.line_box_baseline.clear();
         }
     }
     // Keep the retained text-box signatures aligned with the restored authored
