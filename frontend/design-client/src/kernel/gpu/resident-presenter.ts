@@ -1200,6 +1200,8 @@ export class ResidentPresenter {
       .map(planned => (planned.item as ResidentItem).tile.gpuTile))] :
       frame.items.filter(item => item.active && !this.textures.has(item.tile.gpuTile)).map(item => item.tile.gpuTile)
     if (missing.length) this.report({ missingGpuTiles: missing })
+    let undersampled = false
+    const targetDensity = view.zoom * dpr
     for (const planned of compositeDrawPlan(available as CompositeItem[], view, width, height)) {
       const item = planned.item as ResidentItem
       const { tile, active } = item,
@@ -1207,6 +1209,13 @@ export class ResidentPresenter {
       if (!active || !entry) continue
       const raster = compositeRasterQuad(planned.placement, planned.clip, width, height, dpr)
       if (!raster) continue
+      // A full scissor proves coverage only. Check surviving sources before
+      // synthetic page-background rows are added. A custom placement may
+      // stretch the source beyond its recorded camera density.
+      const p = item.placement
+      if (!(tile.zoom >= targetDensity * (1 - 1e-10)) ||
+          (p && (p.width * dpr > entry.texture.width * (1 + 1e-10) ||
+                 p.height * dpr > entry.texture.height * (1 + 1e-10)))) undersampled = true
       rows.push({
         item,
         entry,
@@ -1426,7 +1435,7 @@ export class ResidentPresenter {
     const changedCamera = !this.drawn || this.drawn.view.zoom!==view.zoom ||
       this.drawn.view.x!==view.x || this.drawn.view.y!==view.y
     this.drawn = frame
-    this.drawnPreview = !!preview || usedZoomUnderlay || !!frame.affinePreview || !!frame.zoomSample || previewBackground
+    this.drawnPreview = undersampled || !!preview || usedZoomUnderlay || !!frame.affinePreview || !!frame.zoomSample || previewBackground
     this.drawnIds = available.filter(item => item.active).map(item => item.tile.gpuTile)
     this.translatedProof=undefined
     const translation=frame.backgroundTranslation,sourceProof=rows.find(row=>row.entry.background?.pixel)?.entry.background
@@ -1452,7 +1461,7 @@ export class ResidentPresenter {
     }
     this.frames++
     const coverageAt=performance.now()
-    const terminalQuality = this.terminalQualityGate.claim(complete && !usedZoomUnderlay && !frame.affinePreview ? frame.terminalQuality : undefined, detailedDiagnostics)
+    const terminalQuality = this.terminalQualityGate.claim(complete && !this.drawnPreview ? frame.terminalQuality : undefined, detailedDiagnostics)
     const measureCoverage=!frame.affinePreview && (strictSharpDiagnostics || traceQuality || !!terminalQuality || import.meta.env.DEV || (detailedDiagnostics && coverageAt-this.diagnosticCoverageAt>=250))
     if(measureCoverage)this.diagnosticCoverageAt=coverageAt
     const report = {
@@ -1514,6 +1523,7 @@ export class ResidentPresenter {
       // never exact content coverage, even when diagnostic probes miss a gap.
       cameraPreview: !!preview, previewPendingPixels: preview?.pendingPixels || 0,
       previewCachedPixels: preview ? w * h - preview.pendingPixels : w * h,
+      ...(undersampled ? { nativeCoverageComplete: false, qualityTerminal: false } : {}),
       ...(preview || usedZoomUnderlay || frame.zoomSample || previewBackground ? { pixelCoverageComplete: false, nativeCoverageComplete: false, qualityTerminal: false } : {}),
       // Diagnostic geometry of pixels actually submitted, excluding missing
       // textures. Tests can distinguish absent document content from the known

@@ -179,3 +179,28 @@ test('an ordinary backing does not substitute for an affine draw outside the vie
     f.presenter.dispose()
   }
 })
+
+test('a coarse full-coverage command zoom is a preview until native tiles actually draw (#6132)', () => {
+  const f = fixture()
+  const frame = f.frame({ interaction: false, view: { x: 0, y: 0, zoom: 7.31 } })
+  const coarse = { ...frame.items[0], tile: { ...frame.items[0].tile, zoom: 0.5 } }
+  f.presenter.draw({ ...frame, items: [coarse] })
+  expect(f.reports.at(-1)).toMatchObject({
+    coverageDeferred: 0, nativeCoverageComplete: false, qualityTerminal: false, presented: { preview: true },
+  })
+  const native = { ...frame.items[0], layer: 2, tile: { ...frame.items[0].tile, zoom: 7.31, serial: 2 } }
+  f.presenter.draw({ ...frame, items: [coarse, native] })
+  expect(f.reports.at(-1)).toMatchObject({ presented: { preview: false } })
+  // One surviving strip of the coarse backing is still a preview.
+  f.presenter.draw({ ...frame, items: [coarse, { ...native, clip: { left: 0, top: 0, width: 15, height: 16 } }] })
+  expect(f.reports.at(-1)).toMatchObject({ presented: { preview: true } })
+})
+
+test('physical DPR and explicitly stretched placements cannot certify a sharp frame (#6132)', () => {
+  const f = fixture()
+  const frame = f.frame({ interaction: false })
+  f.presenter.draw({ ...frame, dpr: 2 })
+  expect(f.reports.at(-1)).toMatchObject({ presented: { preview: true } })
+  f.presenter.draw({ ...frame, items: [{ ...frame.items[0], placement: { left: 0, top: 0, width: 32, height: 16 } }] })
+  expect(f.reports.at(-1)).toMatchObject({ presented: { preview: true } })
+})

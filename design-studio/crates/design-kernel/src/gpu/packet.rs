@@ -1595,6 +1595,13 @@ impl FrameSceneContext {
         }
         self.insert_source_identity(name, key).map(|(id, _)| id)
     }
+    fn allocate_semantic_id(&mut self) -> Result<u32, String> {
+        self.next_semantic = self
+            .next_semantic
+            .checked_add(1)
+            .ok_or("Frame semantic ID exhausted")?;
+        Ok(self.next_semantic)
+    }
     /// Returns the new identity and, when the entry stays retained, the
     /// transfer ID it starts from.
     fn insert_source_identity(
@@ -1605,11 +1612,7 @@ impl FrameSceneContext {
         if let Some(old) = self.semantics.remove(name) {
             self.semantic_bytes -= old.charge;
         }
-        self.next_semantic = self
-            .next_semantic
-            .checked_add(1)
-            .ok_or("Frame semantic ID exhausted")?;
-        let id = self.next_semantic;
+        let id = self.allocate_semantic_id()?;
         let charge = key
             .capacity()
             .saturating_add(name.len())
@@ -1812,15 +1815,18 @@ impl FrameSceneContext {
         // certify a retained subtree after a descendant edit.
         let order = plan.source_order()?;
         let mut node_resources: Vec<(&str, u32)> = Vec::with_capacity(order.len());
+        // Only a bound frame can retain a node identity for a later request.
+        // Unbound IDs still advance in the same order and must never wrap.
+        let retain_identity = !self.scope.is_empty();
         let mut source_ids =
             HashMap::<&str, u32, foldhash::quality::RandomState>::with_capacity_and_hasher(
-                order.len(),
+                if retain_identity { order.len() } else { 0 },
                 foldhash::quality::RandomState::default(),
             );
         let mut wire = frame_wire::Batch::new();
         let share_children = !self.scope.is_empty() && child_lists;
         let compiled_count = nodes.len();
-        let mut source_key = Vec::with_capacity(1024);
+        let mut source_key = Vec::with_capacity(if retain_identity { 1024 } else { 0 });
         let mut transport_images = Vec::<u32>::new();
         for name in order {
             let node = nodes
@@ -1894,7 +1900,9 @@ impl FrameSceneContext {
             }
             source_key.clear();
             if mismatched_image {
-                wire.append_node_source(node, &mut source_key)?;
+                if retain_identity {
+                    wire.append_node_source(node, &mut source_key)?;
+                }
                 let mut idx = 0usize;
                 let mut transport = |paint: &mut Paint| {
                     if paint.image.is_some() {
@@ -1915,6 +1923,8 @@ impl FrameSceneContext {
                 if let Some(replay) = &mut node.texture_replay {
                     transport(&mut replay.paint)
                 }
+                wire.begin_node_resource(node, false)?;
+            } else if !retain_identity {
                 wire.begin_node_resource(node, false)?;
             } else if let Some((encoded_node, first_offsets)) =
                 wire.begin_node_resource(node, true)?
@@ -1946,11 +1956,12 @@ impl FrameSceneContext {
                 let values = data
                     .get(first..first.checked_add(count).ok_or("Invalid program span")?)
                     .ok_or("Invalid program span")?;
-                source_key.extend(
-                    u32::try_from(count)
-                        .map_err(|_| "Invalid program span")?
-                        .to_le_bytes(),
-                );
+                // Validate every span before skipping the canonical byte copy.
+                let word_count = u32::try_from(count).map_err(|_| "Invalid program span")?;
+                if !retain_identity {
+                    continue;
+                }
+                source_key.extend_from_slice(&word_count.to_le_bytes());
                 let retained_id = curve_span(path).and_then(|span| curve_ids.get(&span).copied());
                 if let Some(id) = retained_id {
                     // IDs are scope-local and intern against every original
@@ -1962,16 +1973,21 @@ impl FrameSceneContext {
                     append_geometry(&mut source_key, values);
                 }
             }
-            if node.children.is_empty() {
-                source_key.extend_from_slice(&[7, 0]);
+            let (source_id, retained_transfer) = if retain_identity {
+                if node.children.is_empty() {
+                    source_key.extend_from_slice(&[7, 0]);
+                } else {
+                    wire.append_aux(
+                        &ChildrenSource(&node.children, &source_ids),
+                        &mut source_key,
+                    )?;
+                }
+                let identity = self.source_identity_slice(name, &source_key)?;
+                source_ids.insert(name.as_str(), identity.0);
+                identity
             } else {
-                wire.append_aux(
-                    &ChildrenSource(&node.children, &source_ids),
-                    &mut source_key,
-                )?;
-            }
-            let (source_id, retained_transfer) = self.source_identity_slice(name, &source_key)?;
-            source_ids.insert(name.as_str(), source_id);
+                (self.allocate_semantic_id()?, None)
+            };
             // A sparse tile still needs the authored sequence and every gap
             // for masks, solid runs, focus prefixes and offscreen parent lookups.
             // Intern it separately from the viewport-dependent node rectangle.
