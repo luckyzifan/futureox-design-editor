@@ -2,6 +2,7 @@ import { readSvgEmbeddedFonts, EMBEDDED_FONT_WARNING } from './svg-font-embeddin
 import { readEditableSvgText, EDITABLE_TEXT_WARNING } from './svg-editable-text'
 import { graphemeBoundarySet } from './intl-text'
 import { localizedRuntimeError } from './runtime-error-i18n'
+import { documentCapacity } from './document-capacity'
 import { resourceLimits } from './resource-budget'
 import {
   blank,
@@ -438,6 +439,18 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     throw localizedRuntimeError('文件内容不是有效的 SVG 文档')
   if (Array.from(root.attributes).some((attribute) => /^on/i.test(attribute.name)))
     throw localizedRuntimeError('SVG 事件脚本不能导入')
+  // Host-owned admission: XML elements (including inline text <tspan> and
+  // helper containers/defs) are a parse/traversal guard separate from the
+  // produced design-layer budget. Both derive from the trusted session
+  // document node capacity; inline markup may legitimately use two XML
+  // elements per allowed design layer. Neither budget is caller/document set.
+  const svgCapacity = documentCapacity()
+  const maxDesignNodes = svgCapacity.nodeCount
+  const maxXmlElements = maxDesignNodes * 2
+  const descendants = root.getElementsByTagName('*')
+  const xmlElementCount = descendants.length + 1
+  if (xmlElementCount > maxXmlElements)
+    throw new Error(`SVG 节点或层级超限：XML 元素数 ${xmlElementCount} 超过上限 ${maxXmlElements}`)
   if (budget.strictTree) {
     const pending: Array<{element:Element;depth:number}> = [{element:root,depth:0}]; let count=0
     const supportedStyle = new Set([
@@ -450,7 +463,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     ])
     while (pending.length) {
       const {element,depth}=pending.pop()!
-      if (++count>20000 || depth>64) throw new Error('SVG artifact node/depth budget exceeded')
+      if (depth > 64) throw new Error(`SVG artifact node/depth budget exceeded: depth ${depth} limit 64`)
+      if (++count > maxXmlElements) throw new Error(`SVG artifact node/depth budget exceeded: element count ${count} limit ${maxXmlElements}`)
       if (element.namespaceURI !== 'http://www.w3.org/2000/svg') throw new Error('SVG artifact namespace is unsupported')
       for (const declaration of (element.getAttribute('style')||'').split(';').filter(Boolean)) {
         const colon=declaration.indexOf(':'), property=declaration.slice(0,colon).trim().toLowerCase(), value=declaration.slice(colon+1).trim()
@@ -481,7 +495,6 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
   const forbiddenTags = budget.strictTree
     ? ['script','foreignObject','animate','animateTransform','set']
     : ['script','animate','animateTransform','set']
-  const descendants = root.getElementsByTagName('*')
   for (let index = 0, count = descendants.length; index < count; index++) {
     // Indexed access avoids resolving the named property "item" against
     // every element for each iteration of a live HTMLCollection.
@@ -491,6 +504,12 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
   }
   const doc = blank(name),
     warnings = new Set<string>()
+  let designNodeCount = 0
+  const storeNode = (designNode: DesignNode) => {
+    if (++designNodeCount > maxDesignNodes)
+      throw new Error(`SVG 节点或层级超限：设计图层数 ${designNodeCount} 超过本次会话容量上限 ${maxDesignNodes}`)
+    doc.nodes[designNode.id] = designNode
+  }
   fonts = readSvgEmbeddedFonts(root, fonts, budget.fontBytes, true)
   doc.fonts = fonts
   const classStyles = createSvgStylesheet()
@@ -504,7 +523,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
   const editableFontWarning = Array.from(root.getElementsByTagNameNS('*', 'style')).some(style => style.getAttribute('data-svg-font') === '1')
     ? EMBEDDED_FONT_WARNING : EDITABLE_TEXT_WARNING
   let editableText = false
-  let count = 0
+  let visitedXmlElements = 0
   let imageVerifier: VectorEngine | undefined
   const verifyEmbeddedRaster = (uri: string): [number, number] => {
     imageVerifier ??= new VectorEngine()
@@ -515,7 +534,9 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     return [info[0], info[1]]
   }
   const admitElement = (depth: number) => {
-    if (depth > 64 || ++count > 20000) throw new Error('SVG 节点或层级超限')
+    if (depth > 64) throw new Error(`SVG 节点或层级超限：层级深度 ${depth} 超过上限 64`)
+    if (++visitedXmlElements > maxXmlElements)
+      throw new Error(`SVG 节点或层级超限：XML 元素访问数 ${visitedXmlElements} 超过上限 ${maxXmlElements}`)
   }
   const vb = parseSvgViewBox(root.getAttribute('viewBox'))
   const rootLength = (key: 'width' | 'height', fallback: number) => {
@@ -1081,8 +1102,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             : [targetNode.width, 0, 0, targetNode.height, 0, 0]
           : translate(-box.x, -box.y)
       mask.transform = multiply(maskSpace, svgTransform(definition.getAttribute('transform') || ''))
-      doc.nodes[mask.id] = mask
-      doc.nodes[wrapper.id] = wrapper
+      storeNode(mask)
+      storeNode(wrapper)
       wrapper.children.unshift(mask.id)
       const defClipRule = defPres.style['clip-rule']
       const prevViewport = viewport
@@ -1387,7 +1408,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     maskShape.maskType = 'alpha'
     maskShape.fills = [paint('#ffffff')]
     maskShape.strokes = []
-    doc.nodes[maskShape.id] = maskShape
+    storeNode(maskShape)
 
     const fillGroup = node('group', 0, 0, targetNode.width, targetNode.height)
     fillGroup.name = `${targetNode.name} / pattern`
@@ -1395,7 +1416,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     fillGroup.strokes = []
     fillGroup.opacity = fillOpacity
     fillGroup.children = [maskShape.id]
-    doc.nodes[fillGroup.id] = fillGroup
+    storeNode(fillGroup)
 
     const baseLocal = multiply(translate(-box.x, -box.y), patTransform)
     activePatternIds.add(patId)
@@ -1407,7 +1428,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         tileFrame.strokes = []
         tileFrame.clip = patOverflow !== 'visible'
         tileFrame.transform = multiply(baseLocal, translate(px + ix * pw, py + iy * ph))
-        doc.nodes[tileFrame.id] = tileFrame
+        storeNode(tileFrame)
         fillGroup.children.push(tileFrame.id)
         const tileWorldCtm = multiply(
           multiply(elCtm, translate(box.x, box.y)),
@@ -1555,7 +1576,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           multiply([unitScale, 0, 0, unitScale, 0, 0], translate(-refPoint.x, -refPoint.y)),
         ),
       )
-      doc.nodes[mFrame.id] = mFrame
+      storeNode(mFrame)
 
       const markerWorldCtm = multiply(
         multiply(elCtm, translate(box.x, box.y)),
@@ -1649,7 +1670,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       if (filterEffects.length) nestedFrame.effects = filterEffects
       nestedFrame.visible = display !== 'none'
       nestedFrame.transform = multiply(svgTransform(transformValue), translate(nx, ny))
-      doc.nodes[nestedFrame.id] = nestedFrame
+      storeNode(nestedFrame)
       parent.push(nestedFrame.id)
       const nestedViewport = { width: nestedVb?.[2] ?? nw, height: nestedVb?.[3] ?? nh }
       const childCtm = multiply(multiply(currentCtm, nestedFrame.transform), nestedVbMatrix)
@@ -1695,7 +1716,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         (!!useClipAttr && !isSvgNone(useClipAttr)) || (!!useMaskAttr && !isSvgNone(useMaskAttr))
       )
       g.transform = separateUseOffset ? useOwnTransform : useEffectiveTransform
-      doc.nodes[g.id] = g
+      storeNode(g)
       parent.push(g.id)
       activeUseIds.add(targetId)
       useDepth += 1
@@ -1769,7 +1790,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             viewportFrame.strokes = []
             viewportFrame.clip = true
             viewportFrame.transform = symTransform
-            doc.nodes[viewportFrame.id] = viewportFrame
+            storeNode(viewportFrame)
             g.children.push(viewportFrame.id)
             contentParent = viewportFrame.children
           }
@@ -1783,7 +1804,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             if (symFilterEffects.length) sg.effects = symFilterEffects
             sg.visible = symPres.display !== 'none'
             sg.transform = childMatrix
-            doc.nodes[sg.id] = sg
+            storeNode(sg)
             contentParent.push(sg.id)
             childParent = sg.children
           }
@@ -1845,7 +1866,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       (tag === 'g' || tag === 'svg' || tag === 'a' || !['hidden', 'collapse'].includes((style.visibility || '').trim().toLowerCase()))
     const box = { x: 0, y: 0 }
     if (tag === 'g' || tag === 'svg' || tag === 'a') {
-      doc.nodes[n.id] = n
+      storeNode(n)
       parent.push(n.id)
       withCtm(elCtm, () => {
         for (const child of el.children) visit(child, n.children, style, depth + 1, elFontSize, opacity, anchorLink)
@@ -2386,8 +2407,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             const fillChild = cloneGeometryNode(textNode)
             fillChild.name = `${textNode.name} / fill`
             fillChild.strokes = []
-            doc.nodes[strokeChild.id] = strokeChild
-            doc.nodes[fillChild.id] = fillChild
+            storeNode(strokeChild)
+            storeNode(fillChild)
             grp.children = [strokeChild.id, fillChild.id]
             return grp
           }
@@ -2406,14 +2427,14 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           const singleBox = populateTextNode(n, singleChunk, true)
           n.transform = multiply(n.transform, translate(singleBox.x, singleBox.y))
           const outNode = wrapTextForPaintOrder(n, singleChunk.baseStyle)
-          doc.nodes[outNode.id] = outNode
+          storeNode(outNode)
           parent.push(outNode.id)
           return attachMask(el, outNode, parent, singleBox, style, depth, elFontSize)
         } else {
           n.kind = 'group'
           n.fills = []
           n.strokes = []
-          doc.nodes[n.id] = n
+          storeNode(n)
           parent.push(n.id)
           for (let i = 0; i < effectiveChunks.length; i++) {
             const lineNode = node('text')
@@ -2424,7 +2445,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             const lineBox = populateTextNode(lineNode, effectiveChunks[i], true)
             lineNode.transform = translate(lineBox.x, lineBox.y)
             const outLine = wrapTextForPaintOrder(lineNode, effectiveChunks[i].baseStyle)
-            doc.nodes[outLine.id] = outLine
+            storeNode(outLine)
             n.children.push(outLine.id)
           }
           return attachMask(el, n, parent, { x: 0, y: 0 }, style, depth, elFontSize)
@@ -2716,7 +2737,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       reversedStrokeFill
 
     if (!needsWrapper) {
-      doc.nodes[n.id] = n
+      storeNode(n)
       parent.push(n.id)
       return attachMask(el, n, parent, box, style, depth, elFontSize)
     }
@@ -2738,19 +2759,19 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       const fillNode = cloneGeometryNode(n)
       fillNode.name = `${n.name} / fill`
       fillNode.strokes = []
-      doc.nodes[fillNode.id] = fillNode
+      storeNode(fillNode)
       fillIds.push(fillNode.id)
     }
 
     const strokeIds: string[] = []
     if (bakedStrokeNode) {
-      doc.nodes[bakedStrokeNode.id] = bakedStrokeNode
+      storeNode(bakedStrokeNode)
       strokeIds.push(bakedStrokeNode.id)
     } else if (n.strokes.length > 0) {
       const strokeNode = cloneGeometryNode(n)
       strokeNode.name = `${n.name} / stroke`
       strokeNode.fills = []
-      doc.nodes[strokeNode.id] = strokeNode
+      storeNode(strokeNode)
       strokeIds.push(strokeNode.id)
     }
 
@@ -2760,7 +2781,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       else if (layer === 'markers') wrapper.children.push(...markerLayerIds)
     }
 
-    doc.nodes[wrapper.id] = wrapper
+    storeNode(wrapper)
     parent.push(wrapper.id)
     return attachMask(el, wrapper, parent, box, style, depth, elFontSize)
   }
@@ -2770,7 +2791,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
   // Apply opacity once to the viewport group, never once per overlapping child.
   frame.opacity = rootPresentation.opacity
   frame.visible = rootPresentation.display !== 'none'
-  doc.nodes[frame.id] = frame
+  storeNode(frame)
   doc.pages[0].children = [frame.id]
   try {
     for (const e of root.children)

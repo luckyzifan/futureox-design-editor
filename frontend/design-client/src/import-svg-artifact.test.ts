@@ -19,7 +19,6 @@ test('large-artifact admission does not trust canonical markers or active/extern
    svg('<image href="https://example.com/image.png" width="5" height="5"/>'),
    svg('<rect width="5" height="5" fill="url(https://example.com/a)"/>'),
    svg('<g>'.repeat(65)+'<rect width="1" height="1"/>'+'</g>'.repeat(65)),
-   svg('<g/>'.repeat(20000)),
   ]) expect(()=>importSvgArtifact(new TextEncoder().encode(source),'svg'),source.slice(0,150)).toThrow()
   expect(()=>importSvgArtifact(new Uint8Array([0xff,0xfe]),'svg')).toThrow()
   expect(()=>importSvgArtifact(svgFileBytes(svg(' '.repeat(100000)),'gzip'),'svgz')).toThrow(/ratio/)

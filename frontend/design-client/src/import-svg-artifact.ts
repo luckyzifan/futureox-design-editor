@@ -3,12 +3,15 @@ import { importSvg } from './import-svg'
 import { validateDocument } from './model'
 import { utf8ByteLength } from './shared/encoding'
 import { resourceLimits } from './resource-budget'
-const svgImportLimits = resourceLimits()
-export const SVG_ARTIFACT_IMPORT_LIMITS = Object.freeze({ bytes:svgImportLimits.maxExportFileBytes,fontBytes:svgImportLimits.maxDocumentFontTotalBytes,expansionRatio:200 })
+function svgArtifactLimits() {
+ const limits = resourceLimits()
+ return Object.freeze({ bytes:limits.maxExportFileBytes,fontBytes:limits.maxDocumentFontTotalBytes,expansionRatio:200 })
+}
+export const SVG_ARTIFACT_IMPORT_LIMITS = svgArtifactLimits()
 /** Separate bounded admission. A marker never substitutes for parsing/validation. */
 export function importSvgArtifact(bytes: Uint8Array, format: 'svg'|'svgz', signal?: AbortSignal, name='Imported SVG artifact') {
  signal?.throwIfAborted()
- const limit=SVG_ARTIFACT_IMPORT_LIMITS
+ const limit=svgArtifactLimits()
  if (!['svg','svgz'].includes(format) || !bytes.length || bytes.length>limit.bytes) throw new Error('Invalid SVG artifact format or size')
  const gzip=bytes[0]===0x1f && bytes[1]===0x8b
  if ((format==='svgz')!==gzip) throw new Error('SVG artifact format does not match bytes')

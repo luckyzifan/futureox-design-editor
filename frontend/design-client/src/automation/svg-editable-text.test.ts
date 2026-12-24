@@ -93,7 +93,7 @@ test('editable SVG retains clipping and rejects linked text including malicious 
 })
 
 
-test('owned editable text charges descendants to the shared SVG depth and node budgets', () => {
+test('owned editable text charges descendants to the shared SVG depth budget and accepts 20k+ tspans', () => {
   const dom = new JSDOM(''); vi.stubGlobal('DOMParser', dom.window.DOMParser)
   const model = JSON.stringify({ text: 'X', fontSize: 16, width: 80, height: 30 }).replace(/"/g, '&quot;')
   const text = (children: string) => `<text data-editable-text="1" data-text-model="${model}">${children}</text>`
@@ -105,9 +105,9 @@ test('owned editable text charges descendants to the shared SVG depth and node b
     // A surrounding group consumes one depth level too.
     expect(() => importSvg(svg('<g>' + text(nested(64)) + '</g>'))).toThrow('SVG 节点或层级超限')
     expect(() => importSvg(svg(text('<tspan/>'.repeat(19999) + 'X')))).not.toThrow()
-    expect(() => importSvg(svg(text('<tspan/>'.repeat(20000) + 'X')))).toThrow('SVG 节点或层级超限')
-    // Individual text subtrees fit; their aggregate must not reset the budget.
+    expect(() => importSvg(svg(text('<tspan/>'.repeat(20000) + 'X')))).not.toThrow()
+    // Individual text subtrees and their aggregate stay within the host capacity budget.
     const half = text('<tspan/>'.repeat(10000) + 'X')
-    expect(() => importSvg(svg(half + half))).toThrow('SVG 节点或层级超限')
+    expect(() => importSvg(svg(half + half))).not.toThrow()
   } finally { vi.unstubAllGlobals(); dom.window.close() }
 })
