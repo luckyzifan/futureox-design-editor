@@ -1,7 +1,17 @@
-import { blankForLocale, defaultSizing, defaultTextStyle, node, paint, type DesignDocument, type DesignNode, type Point } from './model'
+import { ensureExportExtension, filename } from './export-names'
+import { blankForLocale, defaultSizing, defaultTextStyle, MAX_TEXT_CODE_UNITS, node, paint, type DesignDocument, type DesignNode, type Point } from './model'
 import type { InterfaceLocale } from './interface-preference'
 
 export const MAX_SPECIFICATION_NAME_LENGTH = 200
+
+const specificationTooLongPattern = {
+  en: (limit: string) => `Markdown must fit in a ${limit}-character text layer.`,
+  'zh-CN': (limit: string) => `Markdown 需要放入最多 ${limit} 字符的文本图层。`,
+} as const
+
+function tooLongText(locale: InterfaceLocale): string {
+  return specificationTooLongPattern[locale](MAX_TEXT_CODE_UNITS.toLocaleString('en-US'))
+}
 
 export const specificationText = {
   en: {
@@ -9,7 +19,7 @@ export const specificationText = {
     edit: 'Edit specification', name: 'Name', source: 'Markdown', preview: 'Preview',
     save: 'Save', cancel: 'Cancel', export: 'Export Markdown',
     stale: 'The specification changed while you were editing. Your draft is still available to export.',
-    tooLong: 'Markdown must fit in a 100,000-character text layer.',
+    get tooLong() { return tooLongText('en') },
     nameTooLong: 'Name must be at most 200 characters.',
     missingLayer: 'Layer not found or removed.',
     discardTitle: 'Discard unsaved specification changes',
@@ -22,7 +32,7 @@ export const specificationText = {
     edit: '编辑规格文档', name: '名称', source: 'Markdown', preview: '预览',
     save: '保存', cancel: '取消', export: '导出 Markdown',
     stale: '规格文档在编辑期间发生变化，仍可导出当前草稿。',
-    tooLong: 'Markdown 需要放入最多 100,000 字符的文本图层。',
+    get tooLong() { return tooLongText('zh-CN') },
     nameTooLong: '名称最多 200 个字符。',
     missingLayer: '图层不存在或已移除。',
     discardTitle: '放弃未保存的规格文档更改',
@@ -31,6 +41,11 @@ export const specificationText = {
     discard: '放弃更改',
   },
 } as const
+
+/** Export a specification's Markdown with exactly one canonical `.md` suffix. */
+export function specificationMarkdownFileName(name: string, untitled: string): string {
+  return ensureExportExtension(filename(name.trim() || untitled), 'md')
+}
 
 export function isSpecification(node: DesignNode | undefined): node is DesignNode & { kind: 'text'; board: { kind: 'spec' } } {
   return node?.kind === 'text' && node.board?.kind === 'spec'

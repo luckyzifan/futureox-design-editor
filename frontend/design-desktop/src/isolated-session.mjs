@@ -1,9 +1,10 @@
 // Isolated Electron session security, download bounds, and design-app:// protocol handler.
 import { randomUUID } from 'node:crypto'
 import { createReadStream, mkdirSync } from 'node:fs'
-import { copyFile, lstat, readFile, rename, rm, stat } from 'node:fs/promises'
+import { lstat, readFile, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import { copyFileAtomic } from './atomic-replace.mjs'
 import { resolveAuthenticatedOfflineFont } from './offline-font-pack.mjs'
 import { createHostMessageBox } from './dialog-box.mjs'
 
@@ -20,6 +21,28 @@ const SHA256_RE = /^[0-9a-f]{64}$/
 // Assets at or above this size are streamed from disk rather than buffered whole
 // in the main-process heap (the WASM kernel and CJK fonts are tens of MiB).
 const STREAM_THRESHOLD_BYTES = 1024 * 1024
+
+/** Publish a completed staged download at the host-selected destination.
+ * Same-volume renames replace atomically; cross-volume EXDEV falls back to a
+ * target-directory temp copy with fsync then rename, never an in-place copy. */
+export async function publishStagedDownload(tempFile, dest, {
+  renameFile = rename,
+  copyAtomic = copyFileAtomic,
+} = {}) {
+  const existing = await lstat(dest).catch(() => null)
+  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+    throw new Error('Refusing symlink or non-regular destination')
+  }
+  try {
+    await renameFile(tempFile, dest)
+  } catch (err) {
+    if (err?.code === 'EXDEV') {
+      await copyAtomic(tempFile, dest)
+    } else {
+      throw err
+    }
+  }
+}
 
 function sanitizeDownloadFilename(raw) {
   return Array.from(path.basename(raw))
@@ -131,19 +154,7 @@ export async function configureIsolatedSession({
             if (!selection.canceled && selection.filePath) {
               let dest = selection.filePath
               if (!path.extname(dest)) dest += extension
-              const existing = await lstat(dest).catch(() => null)
-              if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
-                throw new Error('Refusing symlink or non-regular destination')
-              }
-              try {
-                await rename(tempFile, dest)
-              } catch (err) {
-                if (err?.code === 'EXDEV') {
-                  await copyFile(tempFile, dest)
-                } else {
-                  throw err
-                }
-              }
+              await publishStagedDownload(tempFile, dest)
               completed = true
             }
           } else if (state === 'interrupted') {
