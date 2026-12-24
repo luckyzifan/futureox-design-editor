@@ -29,6 +29,7 @@ import { navigationPreviewContinues, navigationPreviewScheduleKey } from './navi
 import { isOptInFlagEnabled } from './render-flag-policy'
 import { presentKernelStatus } from '../canvas-status-label'
 import { useInterfacePreferences } from '../interface-preference'
+import { authoredPageDocument } from '../sketch-appearance'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
 import { floatDisplayFailureReason } from './float-canvas-configuration'
 import { pixelPreviewNeedsCpuTiles } from './pixel-preview-plan'
@@ -273,10 +274,10 @@ export function ReferenceSurface(
   }, [displayed, props.onPresentation, props.requestedView, view])
   // Undo/redo invalidates queued work synchronously with the editor event,
   // before React publishes the replacement document prop. If an external-store
-  // subscriber already rendered the replacement snapshot, exact document
-  // identity fences old requests and the new request must stay live.
+  // subscriber already rendered the replacement snapshot, authored identity
+  // (not the Sketch paper projection wrapper) keeps the new request live.
   useEffect(() => props.subscribeHistoryChanges?.(nextDocument => {
-    if (nextDocument && latest.current.document === nextDocument) return
+    if (nextDocument && authoredPageDocument(latest.current.document) === authoredPageDocument(nextDocument)) return
     historyEpoch.current++
     pending.current = null
     client.current?.cancelPreview()

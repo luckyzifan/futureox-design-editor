@@ -1,5 +1,6 @@
 # 验证结论
 
+- [2026-12-24 Sketch 布局布尔交集后撤销画布不重绘（#5957）](SKETCH_BOOLEAN_BLANK_5957_20261224.zh-CN.md)（`ReferenceSurface` 历史失效栅栏按 `authoredPageDocument` 身份比较，避免 Sketch 纸面投影把已渲染的恢复快照误判为旧请求而取消，导致撤销后精确 CPU 帧永不呈现；新增回归在未改动 main 失败、改后 8 文件 37/37 通过，tsc、仓库契约、ratchet 通过；未做 Linux CPU Electron 实窗/GPU/像素验收）
 - [2026-12-24 发布组件清单与 Staged 验收检查记录（#88 / #85）](RELEASE_ACCEPTANCE_INVENTORY_20261224.zh-CN.md)（当前 `main` `50df0c585` 无包组件清单 `306/306` Rust、`13/13` JS、`124` 字体、`16` 图标、`2/2` 参考许可，`14/14` 通知一致；历史 `0.0.0.1` 三平台包哈希仅作历史记录；staged 缺侧车 fail-closed；补齐 `--bundle-dir`/`--electron-dist` 解析与测试；未做签名包及跨平台 GUI 验收，`releaseAcceptance: not_closed`）
 - [2026-12-23 精确认证、SIMD/SWAR 扫描与原生并行热路径](ROUND7_EXACT_CERTIFIED_SIMD_20261223.zh-CN.md)（sRGB 显示精确 float-bit 桶+直接写入、WGSL/GLSL 精确 divideRN/sqrtRN 估计+整数认证+回退、渐进式 JPEG 原生 DCT 块并行、不透明帧跳过反预乘、栅格/文本/Base64/几何微路径、Go fastscan MCP JSON SIMD/SWAR 扫描、前端/桌面/MCP 分配削减；Metal 109,629 语料 0 差异与配对 GPU/JPEG/Go/JS 测量，Rust/Go/TS 定向测试与类型检查通过；未做 Electron/跨平台实机验收）
 - [2026-12-24 连续缩放精修滤波列支持的场景计划短路](FILTER_COLUMN_SUPPORT_PLAN_SKIP_20261224.zh-CN.md)（`compiledFilterColumnSupport` 对已绑定原生场景计划用 `hasFilters`/`hasPrefixFilter` 能力位短路整场景扫描，回退扫描去掉逐节点过滤数组；合成 9,403 节点 Bun CPU 微基准无滤镜绑定路径 0.12346 → 0.00001 ms/调用、合格 blur 路径 0.14247 → 0.04353 ms/调用，新旧结果一致；定向 Vitest/typecheck/渲染契约/仓库契约/ratchet 通过；未做 Electron/GPU 实窗验收）
