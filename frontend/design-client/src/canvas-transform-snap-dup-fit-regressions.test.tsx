@@ -458,6 +458,22 @@ test('#2785 Sketch drag skips sibling group child snap and renders pink 125 / 13
   expect(editor.state.doc.nodes[cyan.id].transform.slice(4)).toEqual([393, 141])
 })
 
+test('Sketch default page layout contributes snap targets only when revealed (#6061, #6372, #6374)', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const { peach, blue, cyan, orangeGroup, orangeBg, purpleChild } = buildQaScene()
+  await mountWorkspace([peach, blue, cyan, orangeGroup, orangeBg, purpleChild], [peach.id, blue.id, cyan.id, orangeGroup.id], { uiMode: 'sketch', snap: true, snapPixels: true })
+  const origin = { x: 452, y: 176 }, target = { x: origin.x + 55, y: origin.y + 32 }
+  await act(async () => editor.select([cyan.id]))
+  await at('pointerdown', origin); await at('pointermove', target); await at('pointerup', target)
+  expect(editor.state.doc.nodes[cyan.id].transform.slice(4)).toEqual([448, 170])
+  await act(async () => editor.undo())
+  await act(async () => editor.set({ showAuthoredLayout: true }))
+  await at('pointerdown', origin); await at('pointermove', target); await at('pointerup', target)
+  expect(editor.state.doc.nodes[cyan.id].transform.slice(4)).toEqual([452, 170])
+  await act(async () => editor.undo())
+  expect(editor.state.doc.nodes[cyan.id].transform.slice(4)).toEqual([393, 141])
+})
+
 test('#2785 warmed Figma drag snaps the visible SVG and commits the same position on release', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const { peach, blue, cyan, orangeGroup, orangeBg, purpleChild } = buildQaScene()

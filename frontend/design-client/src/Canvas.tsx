@@ -206,7 +206,7 @@ import { withPreviewNode } from './canvas-preview-document'
 import { presentChrome } from './english-chrome'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
 import { hitOutlineTarget } from './canvas-outline-hits'
-import { createCanvasGuideIndex } from './canvas-guide-index'
+import { createCanvasGuideIndex, canvasLayoutGuidesVisible } from './canvas-guide-index'
 import { resizeGestureArgs, resizeTransformCursor, scaleGestureFactor } from './canvas-gesture-resize'
 import { ShapeBuilderCanvasOverlay } from './ShapeBuilderCanvasOverlay'
 
@@ -4214,8 +4214,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (host.current?.style) host.current.style.cursor = cursor
   }
   function ensureGuideIndex(d: Drag) {
-    const spacing = d.kind === 'move', peerOnly = uiMode === 'sketch'
-    const layoutGuides = editor.state.showAuthoredLayout !== false
+    const spacing = d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale', peerOnly = uiMode === 'sketch'
+    const layoutGuides = canvasLayoutGuidesVisible(editor, uiMode)
     if (!guideIndex.current || guideIndex.current.drag !== d ||
         guideIndex.current.rulers !== editor.state.rulers || guideIndex.current.ids !== d.ids ||
         guideIndex.current.spacing !== spacing || guideIndex.current.peerOnly !== peerOnly ||
