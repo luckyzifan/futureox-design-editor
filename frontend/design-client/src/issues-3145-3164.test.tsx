@@ -28,7 +28,7 @@ import { ExportLivePreview } from './ExportLivePreview'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
 import { FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { PaintEditor } from './PaintEditor'
-import { TiffPagePickerDialog } from './TiffPagePickerDialog'
+import { commitExtractedTiffPages, TiffPagePickerDialog } from './TiffPagePickerDialog'
 import { selectionColors } from './selection-colors'
 import { readLayerExportOptions } from './export-metadata'
 import { transcodePngBlob } from './export-transcode'
@@ -485,6 +485,101 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
     expect([importedFrame.width, importedFrame.height]).toEqual([19, 27])
     expect(importedFrame.name).toBe('multi - Page 2')
     editor.dispose()
+  })
+
+  for (const uiMode of ['figma', 'sketch'] as const) for (const importAs of ['layers', 'frames'] as const) for (const preselected of [false, true]) {
+    test(`#5983 TIFF ${uiMode} ${importAs} preselected=${preselected} preserves selection through undo/redo`, async () => {
+      interfacePreference.set({ uiMode, locale: 'en' })
+      const data = `data:image/tiff;base64,${bytesToBase64(buildMultiPageRgbTiff([
+        { width: 8, height: 7, rgb: [255, 0, 0] },
+        { width: 9, height: 10, rgb: [0, 0, 255] },
+      ]))}`
+      const pages = await inspectTiffPages(data)
+      const doc = blank('Tiff history')
+      const existing = node('rectangle', 0, 0, 10, 10)
+      doc.nodes[existing.id] = existing
+      doc.pages[0].children.push(existing.id)
+      const editor = new Editor(doc)
+      if (preselected) editor.select([existing.id])
+      const onClose = vi.fn()
+      try {
+        await act(async () => root.render(<TiffPagePickerDialog editor={editor}
+          request={{fileName: 'history.tiff', data, pages, anchor: { x: 100, y: 100 }}}
+          locale="en" onClose={onClose} />))
+        const mode = mount.querySelector<HTMLSelectElement>('select')!
+        await act(async () => { mode.value = importAs; mode.dispatchEvent(new Event('change', {bubbles:true})) })
+        const confirm = mount.querySelector<HTMLButtonElement>('[data-testid="tiff-page-picker-confirm"]')!
+        await act(async () => { confirm.click(); await new Promise(r => setTimeout(r, 30)) })
+        const ids = [...editor.state.selection]
+        expect(onClose).toHaveBeenCalledTimes(1)
+        expect(ids).toHaveLength(2)
+        expect(ids.map(id => editor.state.doc.nodes[id].kind)).toEqual(Array(2).fill(importAs === 'frames' ? 'frame' : 'rectangle'))
+        const after = editor.state.doc
+        editor.undo()
+        expect(editor.state.selection).toEqual(preselected ? [existing.id] : [])
+        expect(ids.every(id => !editor.state.doc.nodes[id])).toBe(true)
+        editor.redo()
+        expect(editor.state.doc).toEqual(after)
+        expect(editor.state.selection).toEqual(ids)
+      } finally { editor.dispose() }
+    })
+  }
+
+  for (const locale of ['en', 'zh-CN'] as const) {
+    test(`#5983 TIFF ${locale} rejected commit leaves dialog open and can retry`, async () => {
+      const data = `data:image/tiff;base64,${bytesToBase64(buildMultiPageRgbTiff([
+        { width: 8, height: 7, rgb: [255, 0, 0] },
+        { width: 9, height: 10, rgb: [0, 0, 255] },
+      ]))}`
+      const pages = await inspectTiffPages(data)
+      const editor = new Editor(blank('Tiff rejection'))
+      const onClose = vi.fn()
+      const original = editor.state.doc
+      try {
+        await act(async () => root.render(<TiffPagePickerDialog editor={editor}
+          request={{fileName: 'reject.tiff', data, pages, anchor: {x:100,y:100}}}
+          locale={locale} onClose={onClose} />))
+        editor.setMutationRestriction('TIFF document is read-only')
+        const confirm = mount.querySelector<HTMLButtonElement>('[data-testid="tiff-page-picker-confirm"]')!
+        await act(async () => { confirm.click(); await new Promise(r => setTimeout(r, 30)) })
+        expect(editor.state.doc).toBe(original)
+        expect(editor.state.selection).toEqual([])
+        expect(editor.canUndo).toBe(false)
+        expect(onClose).not.toHaveBeenCalled()
+        expect(mount.querySelector('[role="alert"]')?.textContent).toContain('TIFF document is read-only')
+        editor.setMutationRestriction(undefined)
+        await act(async () => { confirm.click(); await new Promise(r => setTimeout(r, 30)) })
+        expect(onClose).toHaveBeenCalledTimes(1)
+        expect(editor.state.selection).toHaveLength(2)
+      } finally { editor.dispose() }
+    })
+  }
+
+  test('#5983 TIFF active gesture and stale page do not acquire history or selection', async () => {
+    const data = `data:image/tiff;base64,${bytesToBase64(buildMultiPageRgbTiff([
+      { width: 8, height: 7, rgb: [255, 0, 0] },
+      { width: 9, height: 10, rgb: [0, 0, 255] },
+    ]))}`
+    const extracted = await extractTiffPages(data, [0, 1])
+    const editor = new Editor(blank('Tiff admission'))
+    const original = editor.state.doc
+    const options = { anchor: { x: 100, y: 100 }, importAs: 'layers' as const }
+    try {
+      editor.begin('existing gesture')
+      expect(() => commitExtractedTiffPages(editor, 'active.tiff', extracted, options)).toThrow()
+      expect(editor.interactionActive).toBe(true)
+      expect(editor.state.doc).toBe(original)
+      expect(editor.state.selection).toEqual([])
+      editor.cancel()
+      expect(() => commitExtractedTiffPages(editor, 'stale.tiff', extracted, {...options, pageId:'missing'})).toThrow()
+      expect(editor.state.doc).toBe(original)
+      expect(editor.canUndo).toBe(false)
+      expect(editor.state.selection).toEqual([])
+      expect(commitExtractedTiffPages(editor, 'empty.tiff', [], options)).toEqual([])
+      expect(editor.canUndo).toBe(false)
+      expect(commitExtractedTiffPages(editor, 'retry.tiff', extracted, options)).toHaveLength(2)
+      expect(editor.state.selection).toHaveLength(2)
+    } finally { editor.dispose() }
   })
 
   test('#3159 Figma shared color/text/effect styles store variable bindings, update on mode switch, and roundtrip .fig', async () => {
