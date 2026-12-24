@@ -598,7 +598,7 @@ export interface DesktopBridge {
     onError?(callback: (error: unknown) => void): () => void
     onRecord?(callback: (row: unknown) => void): () => void
     read(): Promise<{ ok: boolean; data?: string | null }>
-    write(value: string): Promise<{ ok: boolean }>
+    write(value: string): Promise<{ ok: boolean; error?: { code?: string } }>
     exportJSON?(value: string): Promise<DesktopResult<{ displayName?: string }>>
   }
   onPetStatus?(callback: (status: import('./desktop-pet').PetStatus) => void): () => void

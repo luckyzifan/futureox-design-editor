@@ -8,7 +8,13 @@ const desktop: DesktopBridge['diagnostics'] | undefined = (typeof window === 'un
   ?? (globalThis as typeof globalThis & { coreDesktop?: { diagnostics?: DesktopBridge['diagnostics'] } }).coreDesktop?.diagnostics
 const adapter: DiagnosticAdapter = desktop ? {
   async read() { const reply = await desktop.read(); if (!reply.ok) throw new Error('Diagnostic storage unavailable'); return reply.data ?? null },
-  async write(value) { if (!(await desktop.write(value)).ok) throw new Error('Diagnostic storage unavailable') },
+  async write(value) {
+    const reply = await desktop.write(value)
+    if (!reply.ok) {
+      const code = reply.error?.code === 'BUSY' ? 'BUSY' : 'STORAGE_ERROR'
+      throw Object.assign(new Error('Diagnostic storage unavailable'), { code })
+    }
+  },
 } : browserDiagnosticAdapter(() => localStorage)
 export const localDiagnostics = createDiagnosticStore({adapter})
 // React error boundaries and host callbacks can report the same Error instance
