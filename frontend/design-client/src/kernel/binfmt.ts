@@ -10,6 +10,7 @@ import { forma_decode_json, forma_encode_json, export_fig_report_json } from '..
 import { kernelModuleReady } from './module'
 import { parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 import type { DesignDocument } from '../model'
+import { injectFigDevMeasures } from '../fig-dev-measures'
 
 export const BINARY_DOCUMENT_FORMAT = 2
 
@@ -37,9 +38,18 @@ export function decodeDocumentBinary(bytes: Uint8Array): unknown {
  * operations need no file or network access to the default font. */
 export function encodeDocumentJsonFig(json: string) {
   if (!kernelModuleReady()) throw new Error('二进制文档内核尚未就绪')
-  const [bytes, omittedPresetFormats, fidelityNotes] = export_fig_report_json(json, undefined, undefined)
-  if (!(bytes instanceof Uint8Array) || !Array.isArray(omittedPresetFormats) || !Array.isArray(fidelityNotes) ||
+  const [rawBytes, omittedPresetFormats, fidelityNotes] = export_fig_report_json(json, undefined, undefined)
+  if (!(rawBytes instanceof Uint8Array) || !Array.isArray(omittedPresetFormats) || !Array.isArray(fidelityNotes) ||
       omittedPresetFormats.some(item => typeof item !== 'string') || fidelityNotes.some(item => typeof item !== 'string'))
     throw new Error('Invalid FIG export report')
+  let bytes = rawBytes
+  if (json.includes('design.futureox/dev-measures')) {
+    try {
+      bytes = injectFigDevMeasures(rawBytes, JSON.parse(json) as DesignDocument)
+    } catch {
+      // The strict encoder above validated the document; malformed metadata keeps the raw archive.
+      bytes = rawBytes
+    }
+  }
   return { bytes, omittedPresetFormats: omittedPresetFormats as string[], fidelityNotes: fidelityNotes as string[] }
 }

@@ -32,7 +32,7 @@ export function FigmaToolbeltMode({ mode, disabled, onChange }: {
         data-testid={value === 'dev' ? 'dev-mode-toggle' : undefined}
         aria-keyshortcuts={value === 'dev' ? 'Shift+D' : value === 'draw' ? 'Alt+Shift+D' : undefined}
         data-tooltip={value === 'dev' ? label + ' (Shift+D)' : value === 'draw' ? label + ' (Alt+Shift+D)' : label}
-        disabled={disabled} tabIndex={mode === value ? 0 : -1} onClick={() => onChange(value === 'motion' && mode === 'motion' ? 'design' : value)}>
+        disabled={disabled} tabIndex={mode === value ? 0 : -1} onClick={() => onChange((value === 'motion' || value === 'dev') && mode === value ? 'design' : value)}>
         <Icon size={16} aria-hidden="true" />
       </button>
     ))}

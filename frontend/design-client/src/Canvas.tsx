@@ -270,6 +270,70 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (state.tool !== 'polygon') clearSketchTriangleMode(editor)
   }, [editor, state.tool])
   const chromeCopy = canvasText[locale]
+  const [textEntry, setTextEntry] = useState<TextEditEntry | null>(null)
+  const textEntryOwner = useRef<TextEditEntry | null>(null), textEntrySequence = useRef(0)
+  const textCreatedFor = useRef<string | null>(null)
+  // A placed whiteboard object (Figma sticky) edits its text child in place.
+  // The child already has authored placeholder content, so it must not share
+  // the text tool's "remove an empty new layer" contract.
+  const boardTextCreatedFor = useRef<string | null>(null)
+  const editSpecification = useRef(onEditSpecification)
+  editSpecification.current = onEditSpecification
+  const ownsTextEntry = useCallback((entry: TextEditEntry | null) => {
+    if (!entry || textEntryOwner.current !== entry ||
+        entry.session !== editor.sessionGeneration || entry.page !== editor.state.page ||
+        !editor.state.doc.nodes[entry.id]) return false
+    const { selection, doc } = editor.state
+    if (selection.includes(entry.id)) return true
+    if (!selection.length) return false
+    // Whiteboard objects keep their root selected while editing body text.
+    const boardRoots = selection.filter(id => !!doc.nodes[id]?.board)
+    if (!boardRoots.length) return false
+    const parents = editor.parentMap(doc)
+    for (let at = parents.get(entry.id); at; at = parents.get(at))
+      if (boardRoots.includes(at)) return true
+    return false
+  }, [editor])
+  const setTextEdit = useCallback((id: string | null) => {
+    if (id && isSpecification(editor.state.doc.nodes[id])) {
+      editSpecification.current?.(id)
+      return
+    }
+    // A bubbled double-click on the active rich-text surface re-enters the same
+    // node. Keep its draft/DOM; a closed or different entry still gets a token.
+    if (id && textEntryOwner.current?.id === id && ownsTextEntry(textEntryOwner.current)) return
+    const entry = id ? { id, session: editor.sessionGeneration, page: editor.state.page, token: ++textEntrySequence.current } : null
+    textEntryOwner.current = entry
+    setTextEntry(entry)
+  }, [editor, ownsTextEntry])
+  const editSelectedText = useCallback((id: string) => {
+    if (!commitPendingEdits(editor) || editor.interactionActive || editor.state.busy) return
+    const { doc, page, selection } = editor.state
+    const editableText = doc.nodes[id]?.kind === 'text' || !!doc.nodes[id]?.connector
+    if (selection.length !== 1 || selection[0] !== id || !editableText ||
+        !interactivePath(doc, page, id, false, editor.parentMap()).length) return
+    setTextEdit(id)
+  }, [editor, setTextEdit])
+  useImperativeHandle(editTextRef, () => editSelectedText, [editSelectedText])
+  // Reject a stale entry during render, before its textarea can mount/autofocus
+  // in a replacement document. Passive cleanup alone is too late.
+  const textEdit = ownsTextEntry(textEntry) ? textEntry!.id : null
+  const [textPreview, setTextPreview] = useState<{ node: DesignNode; fonts?: DesignDocument['fonts'] } | null>(null)
+  const previewText = useCallback((node: DesignNode | null, fonts?: DesignDocument['fonts']) =>
+    setTextPreview(node ? { node, fonts } : null), [])
+  const textAction = useRef<{ token: number; revision: number } | null>(null)
+  useEffect(() => {
+    const entry = textEntryOwner.current
+    if (entry && !ownsTextEntry(entry)) {
+      textCreatedFor.current = null; boardTextCreatedFor.current = null; setTextEdit(null)
+    }
+  }, [editor.sessionGeneration, state.page, state.doc, ownsTextEntry, setTextEdit])
+  // Any path that drops the active editor (page switch, session replacement,
+  // undo removing the node) must also drop the "newly placed note" history
+  // amendment, or a later edit of the same note could amend an unrelated undo.
+  useEffect(() => {
+    if (!textEdit) boardTextCreatedFor.current = null
+  }, [textEdit])
   const blurEditActive = useRef(false)
   const exitBlurEditor = useRef(onExitBlurEdit)
   blurEditActive.current = blurEffectIndex !== undefined
@@ -425,57 +489,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const domEditPreviewSupported = !outlines && !canvasFilterEdit && !residentWebgpuEditSync && !gpuPreviewAvailable &&
     (vectorPreviewSupported || !screenPaper && !exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, view))
   const editPreviewSupported = !canvasFilterEdit && (gpuPreviewAvailable || domEditPreviewSupported)
-  const [textEntry, setTextEntry] = useState<TextEditEntry | null>(null)
-  const textEntryOwner = useRef<TextEditEntry | null>(null), textEntrySequence = useRef(0)
-  const textCreatedFor = useRef<string | null>(null)
-  // A placed whiteboard object (Figma sticky) edits its text child in place.
-  // The child already has authored placeholder content, so it must not share
-  // the text tool's "remove an empty new layer" contract.
-  const boardTextCreatedFor = useRef<string | null>(null)
-  const editSpecification = useRef(onEditSpecification)
-  editSpecification.current = onEditSpecification
-  const ownsTextEntry = useCallback((entry: TextEditEntry | null) => {
-    if (!entry || textEntryOwner.current !== entry ||
-        entry.session !== editor.sessionGeneration || entry.page !== editor.state.page ||
-        !editor.state.doc.nodes[entry.id]) return false
-    const { selection, doc } = editor.state
-    if (selection.includes(entry.id)) return true
-    if (!selection.length) return false
-    // Whiteboard objects keep their root selected while editing body text.
-    const boardRoots = selection.filter(id => !!doc.nodes[id]?.board)
-    if (!boardRoots.length) return false
-    const parents = editor.parentMap(doc)
-    for (let at = parents.get(entry.id); at; at = parents.get(at))
-      if (boardRoots.includes(at)) return true
-    return false
-  }, [editor])
-  const setTextEdit = useCallback((id: string | null) => {
-    if (id && isSpecification(editor.state.doc.nodes[id])) {
-      editSpecification.current?.(id)
-      return
-    }
-    // A bubbled double-click on the active rich-text surface re-enters the same
-    // node. Keep its draft/DOM; a closed or different entry still gets a token.
-    if (id && textEntryOwner.current?.id === id && ownsTextEntry(textEntryOwner.current)) return
-    const entry = id ? { id, session: editor.sessionGeneration, page: editor.state.page, token: ++textEntrySequence.current } : null
-    textEntryOwner.current = entry
-    setTextEntry(entry)
-  }, [editor, ownsTextEntry])
-  const editSelectedText = useCallback((id: string) => {
-    if (!commitPendingEdits(editor) || editor.interactionActive || editor.state.busy) return
-    const { doc, page, selection } = editor.state
-    const editableText = doc.nodes[id]?.kind === 'text' || !!doc.nodes[id]?.connector
-    if (selection.length !== 1 || selection[0] !== id || !editableText ||
-        !interactivePath(doc, page, id, false, editor.parentMap()).length) return
-    setTextEdit(id)
-  }, [editor, setTextEdit])
-  useImperativeHandle(editTextRef, () => editSelectedText, [editSelectedText])
-  // Reject a stale entry during render, before its textarea can mount/autofocus
-  // in a replacement document. Passive cleanup alone is too late.
-  const textEdit = ownsTextEntry(textEntry) ? textEntry!.id : null
-  const [textPreview, setTextPreview] = useState<{ node: DesignNode; fonts?: DesignDocument['fonts'] } | null>(null)
-  const previewText = useCallback((node: DesignNode | null, fonts?: DesignDocument['fonts']) =>
-    setTextPreview(node ? { node, fonts } : null), [])
   const textPresentationDocument = useMemo(() => createTextPresentationDocument(state.doc, textEdit, textPreview), [state.doc, textEdit, textPreview])
   const editPreviewVisible = presentationScopeMatches &&
     (gpuPreviewAvailable && !!gpuMove.current?.isActive() || domEditPreviewSupported && presented.document !== (textPresentationDocument ?? state.doc))
@@ -807,19 +820,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }, 600)
     return () => { cancelled = true; clearTimeout(timer) }
   }, [screenPaper, loading, onCapturePreview, exactCurrent, state.doc, state.version, state.page, view, state.grid, state.checkerboard, state.pixelPreview, size.width, size.height, editor])
-  const textAction = useRef<{ token: number; revision: number } | null>(null)
-  useEffect(() => {
-    const entry = textEntryOwner.current
-    if (entry && !ownsTextEntry(entry)) {
-      textCreatedFor.current = null; boardTextCreatedFor.current = null; setTextEdit(null)
-    }
-  }, [editor.sessionGeneration, state.page, state.doc, ownsTextEntry, setTextEdit])
-  // Any path that drops the active editor (page switch, session replacement,
-  // undo removing the node) must also drop the "newly placed note" history
-  // amendment, or a later edit of the same note could amend an unrelated undo.
-  useEffect(() => {
-    if (!textEdit) boardTextCreatedFor.current = null
-  }, [textEdit])
   const [geometryReady, setGeometryReady] = useState(false)
   const geometryReadyRef = useRef(false)
   geometryReadyRef.current = geometryReady

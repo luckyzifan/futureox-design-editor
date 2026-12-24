@@ -5,8 +5,10 @@ import { canRemoveSketchScissorsSegment, removeSketchScissorsSegment } from './s
 import { reviewPoint } from './ReviewsPanel'
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor, Tool } from './engine'
-import { changeComment } from './editor-mutation-policy'
+import { useFigmaDevMode } from './figma-dev-mode'
+import { changeComment, changeMeasure } from './editor-mutation-policy'
 import { type Point, type Matrix, type DesignNode, type DesignDocument, type ConnectorEndpoint, paint, node, stroke, uid } from './model'
+import { addDevMeasure, readDevMeasures, removeDevMeasure, snapDevMeasurePoint, type DevMeasure } from './dev-measures'
 import { apply, authoredContours, inverse, multiply, worldMatrix, allParents, scene } from './geometry'
 import { booleanContours, type BooleanOp } from './vector'
 import { applyEditableNetwork, editableNetwork, editablePointNetwork, materializeEditableNetwork } from './editable-network'
@@ -147,8 +149,12 @@ export function useUtilityTools(
 ) {
   const { tr } = useProfessionalDialogText()
   const { uiMode, locale, sketchComments, sketchResolved, figmaComments, figmaAnnotations, figmaResolved } = useInterfacePreferences()
+  const devMode = useFigmaDevMode()
   const drag = useRef<Gesture | null>(null),
     [drawing, setDrawing] = useState<{ tool: Tool; points: Point[] } | null>(null)
+  const [selectedMeasure, setSelectedMeasure] = useState<string | null>(null)
+  const devMeasures = readDevMeasures(editor.state.doc).filter(measure => measure.pageId === editor.state.page)
+  const showMeasures = (uiMode === 'figma' && devMode) || tool === 'measure' || editor.state.tool === 'measure'
   const [preview, setPreview] = useState<ReturnType<typeof boardObjects> | null>(null)
   const [connectorSnap, setConnectorSnap] = useState<{ nodeId: string; anchor?: Point } | null>(null)
   const updateConnectorSnap = (end: ConnectorEndpoint | null) => {
@@ -180,9 +186,13 @@ export function useUtilityTools(
   useLayoutEffect(() => {
     const active=drag.current
     if (!tool.startsWith('connector-')) setConnectorSnap(null)
+    if (tool !== 'measure') setSelectedMeasure(null)
     if(active && active.tool===tool && active.session===editor.sessionGeneration && active.page===editor.state.page)return
     cancel()
   }, [tool, editor.sessionGeneration, editor.state.page])
+  useEffect(() => {
+    if (selectedMeasure && !devMeasures.some(measure => measure.id === selectedMeasure)) setSelectedMeasure(null)
+  }, [devMeasures, selectedMeasure])
   useLayoutEffect(() => {
     if (tool !== 'eyedropper' || editor.state.tool !== tool || hasCanvasColorPicker(editor)) return
     const controller = new AbortController()
@@ -195,6 +205,21 @@ export function useUtilityTools(
   useEffect(() => {
     const blur = () => cancel()
     const key = (e: KeyboardEvent) => {
+      const editable = (e.target as Element | null)?.closest?.('input,textarea,select,[contenteditable="true"]')
+      if (!editable && selectedMeasure && !drag.current && (e.key === 'Delete' || e.key === 'Backspace')) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        const id = selectedMeasure
+        setSelectedMeasure(null)
+        changeMeasure(editor, '删除测量线', doc => { removeDevMeasure(doc, id) })
+        return
+      }
+      if (e.key === 'Escape' && selectedMeasure && !drag.current) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        setSelectedMeasure(null)
+        return
+      }
       if (e.key === 'Escape' && drag.current) {
         e.preventDefault()
         e.stopImmediatePropagation()
@@ -208,7 +233,7 @@ export function useUtilityTools(
       window.removeEventListener('blur', blur)
       if (drag.current) { editor.cancel(); drag.current.action.cancel(ActionReason.sessionEnd) }
     }
-  }, [editor])
+  }, [editor, selectedMeasure])
   function connectorTarget(p: Point): DesignNode | null {
     const doc = editor.state.doc
     const eligible = (n: DesignNode) => !n.connector && n.kind !== 'slice'
@@ -286,6 +311,10 @@ export function useUtilityTools(
     if (tool === 'eyedropper') return true // Async picker owns its lifecycle; no synthetic commit.
     const action = utilityAction(editor, tool === 'eraser' ? CanvasAction.eraser : tool in boardToolNames ? CanvasAction.boardCreate : tool === 'measure' ? CanvasAction.measure : tool === 'vector-lasso' ? CanvasAction.lasso : tool === 'bend' ? CanvasAction.bend : tool === 'offset-path' ? CanvasAction.offsetPath : tool === 'paint-bucket' ? CanvasAction.paintBucket : tool === 'text-path' ? CanvasAction.textPath : tool === 'comments' || tool === 'annotate' ? CanvasAction.review : CanvasAction.utility)
     if (e.button !== 0 || !e.isPrimary || drag.current || !commitPendingEdits(editor)) { action.block(ActionReason.busy); return true }
+    const pointerWorld = p
+    if (tool === 'measure') {
+      p = snapDevMeasurePoint(p, scene(editor.state.doc, editor.state.page), 8 / Math.max(1e-6, zoom))
+    }
     if (tool === 'comments' || tool === 'annotate') {
       editor.set({
         commentSelection: undefined,
@@ -310,7 +339,7 @@ export function useUtilityTools(
       erased: new Set(),
       eraserSource: tool === 'eraser' ? editor.state.doc : undefined,
       scale: zoom,
-      origin: { x: e.clientX - p.x * zoom, y: e.clientY - p.y * zoom },
+      origin: { x: e.clientX - pointerWorld.x * zoom, y: e.clientY - pointerWorld.y * zoom },
     }
     try {
       if (tool.startsWith('connector-')) {
@@ -586,7 +615,7 @@ export function useUtilityTools(
         Object.assign(g, { node: structuredClone(n), local, edge: pick.edge, parameter: pick.parameter })
         editor.select([n.id])
       }
-      editor.begin(utilityToolNames[tool] || '画布操作')
+      if (tool !== 'measure') editor.begin(utilityToolNames[tool] || '画布操作')
       drag.current = g
       setDrawing({ tool, points: [p] })
       if (tool !== 'bend' && tool !== 'offset-path') move(e, p)
@@ -610,6 +639,9 @@ export function useUtilityTools(
       return true
     g.action.sample()
     p = { x: (e.clientX - g.origin.x) / g.scale, y: (e.clientY - g.origin.y) / g.scale }
+    if (g.tool === 'measure') {
+      p = snapDevMeasurePoint(p, scene(editor.state.doc, editor.state.page), 8 / Math.max(1e-6, g.scale))
+    }
     try {
       if (g.points.length >= 10000) throw new Error('手势超过10000个采样点，请分段操作')
       if (g.board?.nodes[0].connector) {
@@ -696,6 +728,21 @@ export function useUtilityTools(
     if (drag.current !== g) return true
     drag.current = null
     let offsetFailed = false
+    let measureFailed = false
+    let measureCommitted = false
+    if (g.tool === 'measure') {
+      const to = g.points.at(-1)
+      const from = g.start
+      if (to && Math.hypot(to.x - from.x, to.y - from.y) > 1e-6) {
+        const measure: DevMeasure = { id: uid(), pageId: g.page, from: { ...from }, to: { ...to } }
+        const result = changeMeasure(editor, '添加测量线', doc => { addDevMeasure(doc, measure) })
+        if (result.status === 'committed') { measureCommitted = true; setSelectedMeasure(measure.id) }
+        else if (result.status === 'rejected') {
+          measureFailed = true
+          g.action.block(ActionReason.validation)
+        }
+      }
+    }
     if (g.tool === 'offset-path' && g.moved && g.node) {
       const id = g.node.id
       const offset = editor.state.doc.nodes[id]?.pathOffset ?? 0
@@ -759,14 +806,14 @@ export function useUtilityTools(
         editor.change('橡皮擦除', (doc) => applyEraserEdits(doc, g.eraserEdits!), keep)
       }
     }
-    if (offsetFailed) {
+    if (offsetFailed || measureFailed) {
       // Action already blocked with the validation reason.
     } else if (g.tool === 'eraser' && !g.erased.size && g.rejectedTargets) g.action.block(ActionReason.validation, { targetCount: 0 })
     else {
       const selectionChanged = g.selectionBefore.join('\n') !== editor.state.selection.join('\n') || g.verticesBefore.join('\n') !== (editor.state.editingVertices || []).join('\n')
-      g.action.finish(g.tool === 'measure' ? g.points.length > 1 : selectionChanged, { targetCount: g.erased.size, motionObserved: g.points.length > 1, selectionChanged, selectionBefore: g.selectionBefore.length, selectionAfter: editor.state.selection.length })
+      g.action.finish(g.tool === 'measure' ? measureCommitted : selectionChanged, { targetCount: g.erased.size, motionObserved: g.points.length > 1, selectionChanged, selectionBefore: g.selectionBefore.length, selectionAfter: editor.state.selection.length })
     }
-    if (g.tool !== 'measure') setDrawing(null)
+    setDrawing(null)
     return true
   }
   const gestureOverlay =
@@ -832,7 +879,39 @@ export function useUtilityTools(
       </g>
     )
   })()
-  const overlay = gestureOverlay || connectorPortOverlay ? <>{gestureOverlay}{connectorPortOverlay}</> : null
+  const measureOverlay = showMeasures && devMeasures.length ? (
+    <g data-testid="dev-measures">
+      {devMeasures.map(measure => {
+        const a = measure.from, b = measure.to
+        const dx = b.x - a.x, dy = b.y - a.y
+        const selected = selectedMeasure === measure.id
+        const distance = Math.hypot(dx, dy)
+        const label = `${distance.toFixed(2)} · ΔX ${dx.toFixed(2)} · ΔY ${dy.toFixed(2)}`
+        return <g key={measure.id} data-testid="utility-gesture" data-measure-id={measure.id}>
+          <g data-testid="dev-measure-line" data-measure-id={measure.id} data-selected={selected || undefined}
+            role="button" aria-label={tr('测量线')} style={{ cursor: 'pointer' }}
+            onPointerDown={event => {
+              if (event.button !== 0) return
+              event.stopPropagation()
+              if (!commitPendingEdits(editor)) return
+              setSelectedMeasure(measure.id)
+            }}>
+            <polyline points={`${a.x},${a.y} ${b.x},${b.y}`} fill="none" stroke="transparent"
+              strokeWidth={(selected ? 12 : 8) / Math.max(1e-6, displayZoom)} pointerEvents="stroke" />
+            <polyline points={`${a.x},${a.y} ${b.x},${b.y}`} fill="none"
+              stroke={selected ? '#d53613' : '#f24822'} strokeWidth={(selected ? 2 : 1) / Math.max(1e-6, displayZoom)}
+              pointerEvents="none" />
+            <circle cx={a.x} cy={a.y} r={(selected ? 3 : 2) / Math.max(1e-6, displayZoom)} fill="#f24822" pointerEvents="none" />
+            <circle cx={b.x} cy={b.y} r={(selected ? 3 : 2) / Math.max(1e-6, displayZoom)} fill="#f24822" pointerEvents="none" />
+            <text x={b.x + 8 / displayZoom} y={b.y - 8 / displayZoom} fontSize={12 / displayZoom}
+              fill="#d53613" pointerEvents="none">{label}</text>
+          </g>
+        </g>
+      })}
+    </g>
+  ) : null
+  const overlay = gestureOverlay || measureOverlay || connectorPortOverlay
+    ? <>{measureOverlay}{gestureOverlay}{connectorPortOverlay}</> : null
   const [pinDrag, setPinDrag] = useState<{ id: string; dx: number; dy: number } | null>(null)
   const pinDragCleanupRef = useRef<(() => void) | null>(null)
   useEffect(() => () => {

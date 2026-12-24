@@ -1,4 +1,5 @@
 import { assertImportInputBytes } from './import-input-policy'
+import { injectFigDevMeasures } from './fig-dev-measures'
 import { assertDocumentBytes, pinDocumentCapacity } from './document-capacity'
 import { applyBundledFigFonts, matchBundledImportFonts } from './bundled-import-fonts'
 import { initializeKernelModule, offerKernelModuleShare, validateKernelDocument } from './kernel/module'
@@ -181,7 +182,9 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const [archive, omittedPresetFormats, fidelityNotes] = probe && typeof cancellable.export_fig_report_json_cancellable === 'function'
         ? cancellable.export_fig_report_json_cancellable(source, event.data.pageId, font, probe)
         : kernel.export_fig_report_json(source, event.data.pageId, font)
-      const bytes = archive.buffer
+      const injected = injectFigDevMeasures(new Uint8Array(archive.buffer, archive.byteOffset, archive.byteLength), doc)
+      const bytes = injected.byteOffset === 0 && injected.byteLength === injected.buffer.byteLength
+        ? injected.buffer : injected.slice().buffer
       self.postMessage({ bytes, omittedPresetFormats, fidelityNotes }, { transfer: [bytes] })
       return
     }
@@ -199,7 +202,9 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
         probe && typeof cancellable.export_fig_relaxed_report_json_cancellable === 'function'
           ? cancellable.export_fig_relaxed_report_json_cancellable(source, event.data.pageId, font, probe)
           : kernel.export_fig_relaxed_report_json(source, event.data.pageId, font)
-      const bytes = archive.buffer
+      const injected = injectFigDevMeasures(new Uint8Array(archive.buffer, archive.byteOffset, archive.byteLength), doc)
+      const bytes = injected.byteOffset === 0 && injected.byteLength === injected.buffer.byteLength
+        ? injected.buffer : injected.slice().buffer
       self.postMessage({ bytes, omittedPresetFormats, fidelityNotes, discardedFeatures }, { transfer: [bytes] })
       return
     }

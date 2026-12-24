@@ -1,4 +1,5 @@
 import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rounded_network_json, decode_fig_fill_commands_json, fig_boolean_outline_key_json, network_geometry_json, fig_mask_suffixes, fig_progressive_background_json, fig_singular_container_json, fig_spatial_json } from './generated/design-kernel/design_kernel'
+import { applyFigDevMeasures } from './fig-dev-measures'
 import { assertImportInputBytes } from './import-input-policy'
 import { applyRetainedLocalAuto } from './import-fig-local-auto'
 import { fig_weight_slots_json } from './generated/design-kernel/design_kernel'
@@ -64,7 +65,6 @@ import { inverse } from './commands/affine'
 import type { RepeatTransform } from './repeat-transforms'
 import { validateVectorBrush, type VectorBrush } from './vector-brush'
 import { cachedFigGridTracks, guidKeyOf, isFixedGridTrack, type FigLayoutRecord } from './fig-grid-import'
-
 const BYTE_ARRAY_LIMIT = 64 * 1024 * 1024
 function collector(limit = BYTE_ARRAY_LIMIT) {
   const chunks: Uint8Array[] = []
@@ -3002,7 +3002,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (prototypeImport.schemaFloor > doc.schemaVersion)
     doc.schemaVersion = prototypeImport.schemaFloor as typeof doc.schemaVersion
   applyRetainedLocalAuto(doc, ids, futureoxMeta, futureoxArchive)
-  retainFigTextBoxes(doc)
+  retainFigTextBoxes(doc); applyFigDevMeasures(doc, futureoxMeta, futureoxArchive)
   if (futureoxArchive) {
     for (const [key, record] of records) {
       const node = doc.nodes[ids.get(key)!]

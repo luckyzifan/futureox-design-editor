@@ -4,7 +4,7 @@ import type { DesignDocument } from './model'
 /** Host-owned operation kinds that stay usable while the only active
  * restriction is Figma Dev Mode read-only. External automation cannot supply
  * this value; caller labels and document content never grant authority. */
-export type FigmaDevMutationExemption = 'dev-status' | 'annotation' | 'comment'
+export type FigmaDevMutationExemption = 'dev-status' | 'annotation' | 'comment' | 'measurement'
 
 const EXEMPT_LABELS: Record<FigmaDevMutationExemption, ReadonlySet<string>> = {
   'dev-status': new Set(['标记待开发', '清除交付状态']),
@@ -14,6 +14,7 @@ const EXEMPT_LABELS: Record<FigmaDevMutationExemption, ReadonlySet<string>> = {
   comment: new Set([
     '添加本地评论', '编辑本地评论', '回复本地评论', '删除评论回复', '解决评论', '重新打开评论', '删除本地评论', '移动评论图钉',
   ]),
+  measurement: new Set(['添加测量线', '删除测量线', '清除测量线']),
 }
 
 /** The exemption is an internal code capability, not a request field. The label
@@ -37,4 +38,8 @@ export function changeComment(editor: Editor, label: string, change: (document: 
 
 export function changeDevStatus(editor: Editor, label: string, change: (document: DesignDocument) => void) {
   return changeExempt(editor, 'dev-status', label, change)
+}
+
+export function changeMeasure(editor: Editor, label: string, change: (document: DesignDocument) => void) {
+  return changeExempt(editor, 'measurement', label, change)
 }

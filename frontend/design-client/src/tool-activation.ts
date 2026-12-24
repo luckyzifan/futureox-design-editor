@@ -37,7 +37,7 @@ export async function activateTool(editor:Editor,tool:Tool){
  const action=beginEditorAction(editor,CanvasAction.tool,ActionSource.unknown)
  try {
  if(owners.has(editor))cancelToolActivation(editor)
- if((editor.readOnly || (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode())) && !['select','hand','zoom','comments','annotate'].includes(tool)){action.result(ActionOutcome.blocked,ActionReason.wrongOwner);return}
+ if((editor.readOnly || (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode())) && !['select','hand','zoom','comments','annotate','measure'].includes(tool)){action.result(ActionOutcome.blocked,ActionReason.wrongOwner);return}
  if(!editor.settleOwnedPropertyPreview('tool')||editor.interactionActive||editor.state.busy||!commitPendingEdits(editor)){action.result(ActionOutcome.blocked,editor.state.busy?ActionReason.busy:ActionReason.wrongOwner);return}
  // Any tool activation retires an armed shape-menu preset; arming sets it
  // again after this activation succeeds.

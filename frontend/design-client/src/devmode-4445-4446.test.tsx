@@ -98,6 +98,7 @@ test('#4446 selection and status changes keep DevInspector local state while pro
   const view = await mount(current)
   expect(view.querySelector('[data-testid="dev-generated-code"]')?.textContent).toContain('width:120px')
 
+  await act(async () => view.querySelector<HTMLButtonElement>('[data-testid="dev-add-annotation"]')!.click())
   const draft = view.querySelector<HTMLTextAreaElement>('textarea[aria-label="Annotation text"]')
   expect(draft).not.toBeNull()
   await act(async () => { typeTextarea(draft!, 'Keep this draft') })
@@ -141,6 +142,7 @@ test('#4446 annotation property labels keep checkbox and text together', async (
   const current = new Editor(doc)
   current.select([rect.id])
   const view = await mount(current)
+  await act(async () => view.querySelector<HTMLButtonElement>('[data-testid="dev-add-annotation"]')!.click())
   const labels = [...view.querySelectorAll<HTMLLabelElement>('.annotation-pin-selector label')]
   expect(labels.length).toBeGreaterThan(0)
   for (const label of labels) expect(label.style.whiteSpace).toBe('nowrap')
@@ -273,6 +275,7 @@ test('#5825 annotation and reply textareas save the final IME composition charac
   const current = new Editor(doc)
   current.select([rect.id])
   const view = await mount(current)
+  await act(async () => view.querySelector<HTMLButtonElement>('[data-testid="dev-add-annotation"]')!.click())
   const area = view.querySelector<HTMLTextAreaElement>('textarea[aria-label="Annotation text"]')!
   await act(async () => {
     typeTextarea(area, '测试标')

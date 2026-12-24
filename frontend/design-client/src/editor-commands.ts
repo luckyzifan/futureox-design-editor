@@ -954,7 +954,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   if (typeof command === 'string' && command.startsWith('set-tool-')) {
     const tool = toolForCommand(command)
     if (tool && (editor.readOnly || interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode()) &&
-        !['select', 'hand', 'zoom', 'comments', 'annotate'].includes(tool)) {
+        !['select', 'hand', 'zoom', 'comments', 'annotate', 'measure'].includes(tool)) {
       action.result(ActionOutcome.blocked, ActionReason.wrongOwner)
       return
     }
