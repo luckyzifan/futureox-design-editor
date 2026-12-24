@@ -35,14 +35,22 @@ type StyleDrag = {
 
 const styleDragType = 'application/x-futureox-style-row'
 
+type ReorderGroup = Effect['kind'] | readonly Effect['kind'][]
+const reorderGroupKey = (group?: ReorderGroup): string => {
+  if (group === undefined) return ''
+  if (typeof group === 'string') return group
+  return [...group].sort().join('\u0000')
+}
+
 export function useSketchStyleReorder(editor: Editor) {
   const active = useRef<{ document: DesignDocument; session: number; nodeId: string; itemId: string;
-    field: StyleField; group?: Effect['kind'] } | null>(null)
-  return (node: DesignNode, field: StyleField, itemId: string, group?: Effect['kind'], beforeEdit?: () => void): StyleDrag => {
+    field: StyleField; group: string } | null>(null)
+  return (node: DesignNode, field: StyleField, itemId: string, group?: ReorderGroup, beforeEdit?: () => void): StyleDrag => {
+    const groupKey = reorderGroupKey(group)
     const matches = () => {
       const picked = active.current, state = editor.state
       return picked && picked.session === editor.sessionGeneration && picked.document === state.doc &&
-        picked.nodeId === node.id && picked.field === field && picked.group === group &&
+        picked.nodeId === node.id && picked.field === field && picked.group === groupKey &&
         state.selection.length === 1 && state.selection[0] === node.id && !state.busy && !editor.interactionActive
         ? picked : null
     }
@@ -54,7 +62,7 @@ export function useSketchStyleReorder(editor: Editor) {
           event.preventDefault()
           return
         }
-        active.current = { document: editor.state.doc, session: editor.sessionGeneration, nodeId: node.id, itemId, field, group }
+        active.current = { document: editor.state.doc, session: editor.sessionGeneration, nodeId: node.id, itemId, field, group: groupKey }
         event.dataTransfer.effectAllowed = 'move'
         event.dataTransfer.setData(styleDragType, 'move')
       },
@@ -74,8 +82,9 @@ export function useSketchStyleReorder(editor: Editor) {
         if (editor.state.doc !== picked.document) return
         editor.updateProperties([node.id], draft => {
           const list: StyleItem[] = draft[field]
-          const indexes = list.flatMap((entry, index) => group === undefined ||
-            ('kind' in entry && entry.kind === group) ? [index] : [])
+          const kinds = picked.group ? picked.group.split('\u0000') : undefined
+          const indexes = list.flatMap((entry, index) => kinds === undefined ||
+            ('kind' in entry && kinds.includes(entry.kind)) ? [index] : [])
           const ordered = indexes.map(index => list[index])
           const from = ordered.findIndex(entry => entry.id === picked.itemId)
           const to = ordered.findIndex(entry => entry.id === itemId)

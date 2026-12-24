@@ -207,6 +207,7 @@ pub(crate) fn spread_shape_contours(
         return Ok(None);
     }
     let full_silhouette = has_opaque_fill(node)
+        || crate::glass_shadow::shadow_casts_silhouette(node, fx)
         || (fx.kind == "shadow"
             && fx.show_shadow_behind_node == Some(true)
             && node.has_visible_fill())
