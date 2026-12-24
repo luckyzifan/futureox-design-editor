@@ -35,6 +35,7 @@ export function DocumentHistoryDialog({
   selection = [],
   unsaved,
   initialCreateMilestone = false,
+  readOnly: readOnlyProp,
   onLocalAdopt,
   onOpenCopy,
   beforeLocalRestore,
@@ -47,6 +48,7 @@ export function DocumentHistoryDialog({
   selection?: readonly string[]
   unsaved: boolean
   initialCreateMilestone?: boolean
+  readOnly?: boolean
   beforeLocalRestore?: () => (() => boolean)
   onLocalAdopt: (record: { document: DesignDocument; revision: number }) => Promise<boolean> | boolean
   onOpenCopy?: (record: { document: DesignDocument; revision: number; updatedAt: number }) => Promise<boolean> | boolean
@@ -141,6 +143,7 @@ export function DocumentHistoryDialog({
     return () => window.removeEventListener('keydown', onWindowKeyDown)
   }, [preview])
   const desktop = history.route === 'desktop'
+  const readOnly = desktop && (readOnlyProp === true || session?.status?.fileReadonly === true)
   const visibleEntries = useMemo(
     () => (page?.entries ?? []).filter(entry => !milestonesOnly || Boolean(entry.isMilestone || entry.milestoneTitle)),
     [page, milestonesOnly],
@@ -274,6 +277,7 @@ export function DocumentHistoryDialog({
   }
 
   async function saveAsCopy(revision: number) {
+    if (readOnly) throw new Error(tx('当前文件为只读或已锁定，不能创建副本', 'This file is read-only or locked; a copy cannot be created'))
     if (!history.duplicateRevision) throw new Error(tx('当前存储通道暂不支持从此版本创建副本', 'Branching a copy is unavailable on this storage route'))
     const copyName = `${documentName} (r${revision} ${tx('副本', 'Copy')})`.slice(0, 200)
     const created = await history.duplicateRevision(documentId, revision, copyName)
@@ -284,7 +288,7 @@ export function DocumentHistoryDialog({
   }
 
   function requestRestore(revision: number) {
-    if (busyRef.current || pending !== null || headRevision === undefined) return
+    if (busyRef.current || pending !== null || headRevision === undefined || readOnly) return
     if (revision === headRevision) return
     // The desktop session runs its own leave dialog before restoring; only the
     // browser path needs an in-panel confirmation for unsaved edits.
@@ -295,6 +299,7 @@ export function DocumentHistoryDialog({
     void guarded(() => performRestore(revision))
   }
   async function performRestore(revision: number) {
+    if (readOnly) throw new Error(tx('当前文件为只读或已锁定，不能恢复历史版本', 'This file is read-only or locked; a version cannot be restored'))
     const isCurrent = !desktop ? beforeLocalRestore?.() : undefined
     const result = await history.restore(documentId, revision, headRevision)
     if (!result) {
@@ -326,8 +331,10 @@ export function DocumentHistoryDialog({
             <button
               type="button"
               className="dialog-btn primary"
-              disabled={busy}
+              disabled={busy || readOnly}
+              title={readOnly ? tx('只读模式下不可创建版本', 'Creating versions is unavailable in read-only mode') : undefined}
               onClick={() => {
+                if (readOnly) return
                 setCreatingMilestone(v => !v)
                 setError('')
                 setNotice('')
@@ -365,16 +372,17 @@ export function DocumentHistoryDialog({
               ? ` ${tx('本地 SQLite 自动保留最近 50 个自动保存版本，并独立保留命名里程碑。', 'Local SQLite retains the latest 50 automatic snapshots while preserving named milestones.')}`
               : ` ${tr('浏览器本地保留最近 50 个已保存版本。')}`}
           </p>
+          {readOnly && <p className="dialog-status-note" role="status" data-history-readonly="true">{tx('当前文件为只读或已锁定，版本历史仅支持查看与预览。', 'This file is read-only or locked; version history is limited to viewing and preview.')}</p>}
           {error && <p role="alert">{tr(error)}</p>}
           {notice && <p className="dialog-status-note" role="status">{notice}</p>}
-          {creatingMilestone && canCreateMilestone && (
+          {creatingMilestone && canCreateMilestone && !readOnly && (
             <form
               className="dialog-card"
               aria-label={tx('创建命名版本', 'Create named version')}
               onSubmit={e => {
                 e.preventDefault()
                 const cleanTitle = milestoneTitle.trim()
-                if (!cleanTitle || !currentDocument || !history.createMilestone) return
+                if (readOnly || !cleanTitle || !currentDocument || !history.createMilestone) return
                 void guarded(async () => {
                   const created = await history.createMilestone!(currentDocument, headRevision, cleanTitle, milestoneNote.trim() || undefined)
                   if (created && typeof created.revision === 'number') updateHeadRevision(created.revision)
@@ -556,9 +564,11 @@ export function DocumentHistoryDialog({
                     <button
                       type="button"
                       className="dialog-btn"
-                      disabled={busy}
+                      disabled={busy || readOnly}
+                      title={readOnly ? tx('只读模式下不可修改版本备注', 'Editing version notes is unavailable in read-only mode') : undefined}
                       aria-label={tx(`编辑版本 ${entry.revision} 备注`, `Edit note for revision ${entry.revision}`)}
                       onClick={() => {
+                        if (readOnly) return
                         if (editingThis) {
                           setEditingRevision(null)
                         } else {
@@ -575,9 +585,13 @@ export function DocumentHistoryDialog({
                     <button
                       type="button"
                       className="dialog-btn"
-                      disabled={busy}
+                      disabled={busy || readOnly}
+                      title={readOnly ? tx('只读模式下不可另存副本', 'Saving a copy is unavailable in read-only mode') : undefined}
                       aria-label={tx(`从版本 ${entry.revision} 另存为新设计`, `Save revision ${entry.revision} as copy`)}
-                      onClick={() => void guarded(() => saveAsCopy(entry.revision))}
+                      onClick={() => {
+                        if (readOnly) return
+                        void guarded(() => saveAsCopy(entry.revision))
+                      }}
                     >
                       {tx('另存为新设计', 'Save as copy')}
                     </button>
@@ -585,8 +599,8 @@ export function DocumentHistoryDialog({
                   <button
                     type="button"
                     className="dialog-btn primary"
-                    disabled={busy || pending !== null || entry.revision === headRevision}
-                    title={entry.revision === headRevision ? tr('已是当前版本') : undefined}
+                    disabled={busy || pending !== null || entry.revision === headRevision || readOnly}
+                    title={entry.revision === headRevision ? tr('已是当前版本') : readOnly ? tx('只读模式下不可恢复历史版本', 'Restoring a version is unavailable in read-only mode') : undefined}
                     aria-label={revisionActionLabel('恢复版本', entry.revision, locale)}
                     onClick={() => requestRestore(entry.revision)}
                   >
@@ -598,7 +612,7 @@ export function DocumentHistoryDialog({
                       style={{ flexBasis: '100%', display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}
                       onSubmit={e => {
                         e.preventDefault()
-                        if (!history.labelRevision) return
+                        if (readOnly || !history.labelRevision) return
                         void guarded(async () => {
                           await history.labelRevision!(documentId, entry.revision, editTitle.trim(), editNote.trim() || undefined)
                           setEditingRevision(null)
@@ -626,7 +640,7 @@ export function DocumentHistoryDialog({
                         <button type="button" className="dialog-btn" disabled={busy} onClick={() => setEditingRevision(null)}>
                           {tx('取消', 'Cancel')}
                         </button>
-                        <button type="submit" className="dialog-btn primary" disabled={busy}>
+                        <button type="submit" className="dialog-btn primary" disabled={busy || readOnly}>
                           {tx('保存备注', 'Save note')}
                         </button>
                       </div>
@@ -757,16 +771,17 @@ export function DocumentHistoryDialog({
           revision={preview.revision}
           busy={busy}
           isCurrentHead={preview.revision === headRevision}
+          readOnly={readOnly}
           onExit={() => setPreview(null)}
           locale={locale}
-          onSaveAsCopy={canDuplicateRevision ? () => {
+          onSaveAsCopy={canDuplicateRevision && !readOnly ? () => {
             const rev = preview.revision
             setPreview(null)
             void guarded(() => saveAsCopy(rev))
           } : undefined}
           onRestore={() => {
             const revision = preview.revision
-            if (revision === headRevision) return
+            if (revision === headRevision || readOnly) return
             setPreview(null)
             requestRestore(revision)
           }}
@@ -1007,6 +1022,7 @@ function RevisionPreview({
   revision,
   busy,
   isCurrentHead,
+  readOnly,
   locale,
   onExit,
   onSaveAsCopy,
@@ -1016,6 +1032,7 @@ function RevisionPreview({
   revision: number
   busy: boolean
   isCurrentHead?: boolean
+  readOnly?: boolean
   locale: 'zh-CN' | 'en'
   onExit: () => void
   onSaveAsCopy?: () => void
@@ -1023,6 +1040,7 @@ function RevisionPreview({
 }) {
   const { tr } = useProfessionalDialogText()
   const headRestoreDisabled = Boolean(isCurrentHead)
+  const restoreDisabled = headRestoreDisabled || Boolean(readOnly)
   const visiblePages = useMemo(() => userPages(document), [document])
   const [pageId, setPageId] = useState(visiblePages[0]?.id ?? document.pages[0]?.id ?? '')
   const backdrop = useRef<HTMLDivElement>(null)
@@ -1062,10 +1080,13 @@ function RevisionPreview({
           {headRestoreDisabled && (
             <span className="dialog-status-note" data-current-version-note="true">{tr('已是当前版本')}</span>
           )}
+          {readOnly && !headRestoreDisabled && (
+            <span className="dialog-status-note" data-history-preview-readonly="true">{tr('只读模式下不可恢复历史版本')}</span>
+          )}
           <button
             type="button"
-            disabled={busy || headRestoreDisabled}
-            title={headRestoreDisabled ? tr('已是当前版本') : undefined}
+            disabled={busy || restoreDisabled}
+            title={headRestoreDisabled ? tr('已是当前版本') : readOnly ? tr('只读模式下不可恢复历史版本') : undefined}
             onClick={onRestore}
           >
             {tr('恢复此版本')}
