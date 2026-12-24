@@ -21,7 +21,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { createTestScratch, detachedTestProcess, stopTestTree } from './lib/test-scratch.mjs'
-import { parseConcurrency, SUPPORTED_BACKENDS, SUPPORTED_PLATFORMS } from './run-platform-matrix.mjs'
+import { limitTestWorkers, runSuiteLanes } from './lib/test-lanes.mjs'
+import { buildPlatformMatrix, kernelBindingProblems, parseConcurrency, SUPPORTED_BACKENDS, SUPPORTED_PLATFORMS } from './run-platform-matrix.mjs'
 
 const execFileAsync = promisify(execFile)
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -47,7 +48,8 @@ export function buildAcceptancePlan({
   if (!SUPPORTED_PLATFORMS.includes(platform)) {
     throw new Error(`Unsupported platform: ${platform}`)
   }
-  const stageList = stages.length ? stages : [...ACCEPTANCE_STAGES]
+  if (!stages.length || !backends.length) throw new Error('Select at least one stage and backend')
+  const stageList = stages
   for (const s of stageList) {
     if (!ACCEPTANCE_STAGES.includes(s)) {
       throw new Error(`Unknown acceptance stage: ${s}. Expected subset of: ${ACCEPTANCE_STAGES.join(', ')}`)
@@ -97,24 +99,18 @@ export function buildAcceptancePlan({
   }
 
   if (selected.has('platform-matrix')) {
+    const { suites, coverage, requiredCoverage } = buildPlatformMatrix({ platform, backends, includeCargo })
+    const contracts = planStages.find(stage => stage.id === 'contracts')?.steps ?? []
     planStages.push({
       id: 'platform-matrix',
-      parallelizable: false,
-      steps: [
-        {
-          id: `matrix-${platform}`,
-          command: nodeCmd,
-          args: [
-            'scripts/run-platform-matrix.mjs',
-            `--platform=${platform}`,
-            `--backends=${backends.join(',')}`,
-            `--concurrency=${concurrency}`,
-            ...(includeCargo ? ['--cargo'] : []),
-          ],
-          cwd: REPO_ROOT,
-          timeoutMs: 600_000,
-        },
-      ],
+      parallelizable: true,
+      timeoutMs: 600_000,
+      coverage,
+      requiredCoverage,
+      steps: suites.map(suite => {
+        const contract = contracts.find(step => sameCommand(step, suite))
+        return contract ? { ...suite, reuseFrom: contract.id } : suite
+      }),
     })
   }
 
@@ -237,6 +233,9 @@ export function buildAcceptancePlan({
     })
   }
 
+  for (const stage of planStages) {
+    for (const step of stage.steps) step.args = limitTestWorkers(step.command, step.args, concurrency)
+  }
   return {
     platform,
     concurrency,
@@ -276,9 +275,9 @@ async function runStep(step, activeChildren, activeScratches) {
         void stopTestTree(child).catch(() => {})
       }, step.timeoutMs)
       child.on('error', err => { clearTimeout(timer); reject(err) })
-      child.on('close', (code, signal) => {
+      child.on('close', code => {
         clearTimeout(timer)
-        resolve(code ?? (signal ? 1 : 0))
+        resolve(code ?? 1)
       })
     })
     return {
@@ -299,18 +298,60 @@ async function runStep(step, activeChildren, activeScratches) {
   }
 }
 
-async function runParallel(items, limit, fn) {
-  const results = new Array(items.length)
-  let next = 0
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (true) {
-      const idx = next++
-      if (idx >= items.length) return
-      results[idx] = await fn(items[idx])
+function sameCommand(a, b) {
+  return a.command === b.command && a.cwd === b.cwd && a.timeoutMs === b.timeoutMs &&
+    a.args.length === b.args.length && a.args.every((arg, index) => arg === b.args[index])
+}
+
+// Reuse is scoped to this invocation. No CLI flag or saved result can skip a
+// check, and a failed check remains runnable under --continue-on-error.
+export async function runAcceptanceStages(plan, execute, {
+  continueOnError = false, bindingProblems = kernelBindingProblems, log = console.log,
+} = {}) {
+  const stageReports = []
+  const passedContracts = new Map()
+  let aborted = false
+  for (const stage of plan.stages) {
+    if (stage.id === 'cleanup-audit') continue
+    if (!stage.steps.length) throw new Error(`No steps for ${stage.id}`)
+    if (aborted) {
+      stageReports.push({ id: stage.id, status: 'NOT_RUN', ok: false, durationMs: 0, steps: [] })
+      continue
     }
-  })
-  await Promise.all(workers)
-  return results
+    const start = performance.now()
+    const lanes = stage.parallelizable ? plan.concurrency : 1
+    log(`\n========== [Acceptance Stage: ${stage.id}] (parallel=${lanes}) ==========`)
+    if (stage.id === 'platform-matrix' && stage.steps.some(step => step.args.includes('vitest'))) {
+      const missing = bindingProblems()
+      if (missing.length) {
+        log(`Missing kernel bindings: ${missing.join(', ')}. Run: bun run --cwd frontend/design-client build:kernel`)
+        stageReports.push({ id: stage.id, status: 'FAILED', ok: false, durationMs: 0, steps: [], reason: 'missing_kernel_bindings' })
+        aborted = !continueOnError
+        continue
+      }
+    }
+    const steps = await runSuiteLanes(stage.steps, lanes, async step => {
+      const prior = stage.id === 'platform-matrix' && passedContracts.get(step.reuseFrom)
+      if (prior && sameCommand(prior, step)) {
+        return { id: step.id, ok: true, exitCode: 0, timedOut: false, durationMs: 0, reusedFrom: `contracts/${prior.id}` }
+      }
+      const remaining = stage.timeoutMs ? Math.floor(stage.timeoutMs - (performance.now() - start)) : step.timeoutMs
+      if (remaining <= 0) return { id: step.id, ok: false, exitCode: 124, timedOut: true, durationMs: 0 }
+      const result = await execute({ ...step, timeoutMs: Math.min(remaining, step.timeoutMs) })
+      if (stage.id === 'contracts' && result.ok && result.exitCode === 0 && !result.timedOut) {
+        passedContracts.set(step.id, step)
+      }
+      return result
+    })
+    const ok = steps.every(step => step.ok)
+    stageReports.push({
+      id: stage.id, status: ok ? 'PASSED' : 'FAILED', ok,
+      durationMs: Math.round(performance.now() - start), steps,
+      ...(stage.coverage ? { coverage: stage.coverage, requiredCoverage: stage.requiredCoverage } : {}),
+    })
+    if (!ok && !continueOnError) aborted = true
+  }
+  return stageReports
 }
 
 async function main() {
@@ -325,9 +366,9 @@ async function main() {
   const continueOnError = args.includes('--continue-on-error')
   const platform = flag('platform') || process.platform
   const stagesRaw = flag('stages')
-  const stages = !stagesRaw || stagesRaw === 'all' ? [...ACCEPTANCE_STAGES] : stagesRaw.split(',').filter(Boolean)
+  const stages = stagesRaw === undefined || stagesRaw === 'all' ? [...ACCEPTANCE_STAGES] : stagesRaw.split(',')
   const backendsRaw = flag('backends')
-  const backends = backendsRaw ? backendsRaw.split(',').filter(Boolean) : [...SUPPORTED_BACKENDS]
+  const backends = backendsRaw === undefined ? [...SUPPORTED_BACKENDS] : backendsRaw.split(',')
   const concurrency = parseConcurrency(flag('concurrency'), 2)
   const perfBaseline = flag('perf-baseline')
   const jsonOut = flag('json-out')
@@ -355,36 +396,13 @@ async function main() {
   process.once('SIGTERM', onSignal)
 
   const startedAt = performance.now()
-  const stageReports = []
-  let aborted = false
+  let stageReports
   try {
-    for (const stage of plan.stages) {
-      if (stage.id === 'cleanup-audit') continue
-      if (aborted) {
-        stageReports.push({ id: stage.id, status: 'NOT_RUN', ok: false, durationMs: 0, steps: [] })
-        continue
-      }
-      const stageStart = performance.now()
-      console.log(`\n========== [Acceptance Stage: ${stage.id}] (parallel=${stage.parallelizable ? concurrency : 1}) ==========`)
-      const stepResults = await runParallel(
-        stage.steps,
-        stage.parallelizable ? concurrency : 1,
-        async (step) => {
-          const res = await runStep(step, activeChildren, activeScratches)
-          createdScratchRoots.push(res.scratchRoot)
-          return res
-        },
-      )
-      const ok = stepResults.every(s => s.ok)
-      stageReports.push({
-        id: stage.id,
-        status: ok ? 'PASSED' : 'FAILED',
-        ok,
-        durationMs: Math.round(performance.now() - stageStart),
-        steps: stepResults.map(({ scratchRoot: _s, ...rest }) => rest),
-      })
-      if (!ok && !continueOnError) aborted = true
-    }
+    stageReports = await runAcceptanceStages(plan, async step => {
+      const { scratchRoot, ...result } = await runStep(step, activeChildren, activeScratches)
+      createdScratchRoots.push(scratchRoot)
+      return result
+    }, { continueOnError })
   } finally {
     process.removeListener('SIGINT', onSignal)
     process.removeListener('SIGTERM', onSignal)
@@ -417,7 +435,7 @@ async function main() {
     backends: plan.backends,
     verificationScope: plan.verificationScope,
     totalDurationMs: Math.round(performance.now() - startedAt),
-    passed: stageReports.every(s => s.ok),
+    passed: cleanupOk && stageReports.every(s => s.ok),
     cleanupVerified: cleanupOk,
     stages: stageReports,
   }

@@ -9,6 +9,8 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runBoundedCommand } from './lib/bounded-command.mjs'
+import { limitTestWorkers, runTestLanes } from './lib/test-lanes.mjs'
+import { parseConcurrency } from './run-platform-matrix.mjs'
 import { resolveCommand } from './lib/resolve-tool.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -235,9 +237,10 @@ const GUARDED_FIXTURES = [
 ]
 
 const usage = [
-  'Usage: node scripts/run-regression-suite.mjs [--tier=fast|standard|full] [--stage=<id>]... [--json-out=/abs/path.json] [--list] [--help]',
+  'Usage: node scripts/run-regression-suite.mjs [--tier=fast|standard|full] [--stage=<id>]... [--concurrency=1..8|auto] [--json-out=/abs/path.json] [--list] [--help]',
   '',
   'Orchestrates Futureox Design layered regression stages with explicit evidence boundaries.',
+  'Parallel stages default to two command lanes. All commands share the original stage deadline.',
   'Default: fast. All tiers reuse built artifacts. The Rust compile-and-test stage requires an explicit --stage.',
   'Does not install dependencies, build missing desktop/WASM artifacts, or mark unexecuted stages as passed.',
 ].join('\n')
@@ -254,6 +257,7 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
   const stdout = options.stdout ?? process.stdout
   const stderr = options.stderr ?? process.stderr
 
+  let concurrency = 2
   let tier = 'fast'
   let tierSpecified = false
   let listOnly = false
@@ -266,6 +270,13 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
       helpOnly = true
     } else if (arg === '--list') {
       listOnly = true
+    } else if (arg.startsWith('--concurrency=')) {
+      try {
+        concurrency = parseConcurrency(arg.slice('--concurrency='.length))
+      } catch (error) {
+        stderr.write(`ERROR: ${error.message}\n`)
+        return 2
+      }
     } else if (arg.startsWith('--tier=')) {
       const val = arg.slice('--tier='.length)
       if (!['fast', 'standard', 'full'].includes(val)) {
@@ -317,8 +328,16 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
       : stages.filter(stage => stage.tiers.includes(tier)).map(stage => stage.id),
   )
 
+  if (!selectedIds.size) {
+    stderr.write('ERROR: no regression stages selected\n')
+    return 2
+  }
   for (const stage of stages) {
     if (!selectedIds.has(stage.id)) continue
+    if (!stage.commands?.length) {
+      stderr.write(`ERROR: no commands for stage "${stage.id}"\n`)
+      return 2
+    }
     for (const relReq of stage.prerequisites ?? []) {
       const absReq = path.join(root, relReq)
       if (!existsSync(absReq)) {
@@ -388,18 +407,23 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
     let reason
 
     const runStep = async step => {
-      const stepCwd = path.resolve(root, step.cwd)
       const timeoutMs = Math.floor((stage.timeoutMs ?? 60_000) - (performance.now() - t0))
-      return timeoutMs <= 0 ? { status: 124, timedOut: true } : runCommand(step.cmd, step.args, {
-        cwd: stepCwd,
-        env: process.env,
-        ...(stage.parallel ? { captureOutput: true } : { stdio: 'inherit' }),
-        timeoutMs,
-      })
+      if (timeoutMs <= 0) return { status: 124, timedOut: true }
+      try {
+        return await runCommand(step.cmd, limitTestWorkers(step.cmd, step.args, concurrency), {
+          cwd: path.resolve(root, step.cwd),
+          env: process.env,
+          ...(stage.parallel ? { captureOutput: true } : { stdio: 'inherit' }),
+          timeoutMs,
+        }) ?? { status: 1, error: true }
+      } catch {
+        return { status: 1, error: true }
+      }
     }
+    const failed = res => res.timedOut || res.error || res.status !== 0
     const recordFailure = (step, res) => {
       stageStatus = 'FAILED'
-      commandExit = res.status || 1
+      commandExit = res.timedOut ? 124 : res.status || 1
       failedCommand = `${step.cmd} ${step.args.join(' ')}`
       reason = res.timedOut ? 'stage_deadline_exceeded' : res.error ? 'runner_error' : 'command_failed'
       stderr.write(`FAIL ${stage.id} (${reason}, exit ${commandExit})\n`)
@@ -407,22 +431,19 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
       aborted = true
     }
 
-    if (stage.parallel && stage.commands.length > 1) {
-      const settled = await Promise.allSettled(stage.commands.map(async step => ({ step, res: await runStep(step) })))
-      const rejected = settled.find(entry => entry.status === 'rejected')
-      if (rejected) throw rejected.reason
-      const results = settled.map(entry => entry.value)
-      // Keep logs deterministic even though commands overlapped.
-      for (const { res } of results) {
-        if (res?.stdout) stdout.write(res.stdout)
-        if (res?.stderr) stderr.write(res.stderr)
+    if (stage.parallel) {
+      const results = await runTestLanes(stage.commands, concurrency, runStep)
+      // Keep logs and the first failure deterministic even though commands overlapped.
+      for (const res of results) {
+        if (res.stdout) stdout.write(res.stdout)
+        if (res.stderr) stderr.write(res.stderr)
       }
-      const failed = results.find(({ res }) => res?.error || res?.status !== 0)
-      if (failed) recordFailure(failed.step, failed.res)
+      const index = results.findIndex(failed)
+      if (index >= 0) recordFailure(stage.commands[index], results[index])
     } else {
       for (const step of stage.commands) {
         const res = await runStep(step)
-        if (res.error || res.status !== 0) {
+        if (failed(res)) {
           recordFailure(step, res)
           break
         }
@@ -463,6 +484,7 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
     completedAt: new Date().toISOString(),
     platform: process.platform,
     arch: process.arch,
+    concurrency,
     gitCommit,
     gitDirty,
     wasmSha256,

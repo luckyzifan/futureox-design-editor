@@ -3,6 +3,7 @@
 import { lstat, mkdir, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { nativeArtifactHashes, onlyRendererChanged } from './build-native-reuse.mjs'
 import { hashFiles } from '../../../scripts/fastscan.mjs'
 import { RENDERER_DOCUMENTS } from './package-source.mjs'
 import { expectedNativeInstallPaths } from './release-package-resources.mjs'
@@ -363,7 +364,7 @@ export function desktopRuntimeFiles(platform = process.platform) {
 
 export const PROFILING_SIDECAR_MARKER = '.profiling-sidecars'
 
-export async function assertCurrentDesktopBuild(
+async function inspectDesktopBuild(
   desktop,
   {
     core = path.resolve(desktop, '../..'),
@@ -378,6 +379,7 @@ export async function assertCurrentDesktopBuild(
     expectedInputs,
     allowProfilingSidecars = false,
   } = {},
+  nativeContext,
 ) {
   const reject = reason => { throw new Error(`${reason} in ${output}. Rebuild the desktop app first.`) }
   const directories = new Set()
@@ -429,14 +431,28 @@ export async function assertCurrentDesktopBuild(
   for (const file of desktopRuntimeFiles(manifest.platform)) await check(file)
   if (!isDeepStrictEqual(manifest.hostBundles, await hostBundleHashes(output))) reject('Desktop host bundle hash mismatch')
   const inputs = expectedInputs ?? await buildInputs(core)
-  if (!isDeepStrictEqual(manifest.sources, inputs)) reject('Desktop build is stale relative to source')
+  const sameSources = isDeepStrictEqual(manifest.sources, inputs)
+  // An ordinary launch, package preflight or explicit target cannot opt into
+  // a partial rebuild. The build runner supplies a context only for --fast.
+  if (nativeContext && expectedProfile === 'desktop-dev' && expectedTarget === null &&
+      !allowProfilingSidecars && (sameSources || onlyRendererChanged(manifest.sources, inputs))) {
+    if (manifest.nativeReuse?.context !== nativeContext) reject('Desktop native build context changed')
+    if (!isDeepStrictEqual(manifest.nativeReuse.files, nativeArtifactHashes(output, manifest.platform)))
+      reject('Desktop native artifact hash mismatch')
+    if (!sameSources) return { current: false, reason: 'Renderer sources changed', nativeReuse: manifest.nativeReuse }
+  }
+  if (!sameSources) reject('Desktop build is stale relative to source')
+  return { current: true, manifest }
+}
+
+export async function assertCurrentDesktopBuild(desktop, options = {}) {
+  const { manifest } = await inspectDesktopBuild(desktop, options)
   return manifest
 }
 
-export async function isCurrentDesktopBuild(desktop, options = {}) {
+export async function isCurrentDesktopBuild(desktop, options = {}, nativeContext) {
   try {
-    const manifest = await assertCurrentDesktopBuild(desktop, options)
-    return { current: true, manifest }
+    return await inspectDesktopBuild(desktop, options, nativeContext)
   } catch (error) {
     return { current: false, reason: error instanceof Error ? error.message : String(error) }
   }

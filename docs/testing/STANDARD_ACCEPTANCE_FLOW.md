@@ -8,6 +8,9 @@ The platform/backend/format/layer-conversion partition is documented in
 ## Single Command Entrypoint
 
 ```bash
+# Inspect the local plan and see which contract results the matrix can reuse
+node scripts/run-acceptance.mjs --dry-run --stages=contracts,platform-matrix
+
 # Run the full 7-stage standardized acceptance pipeline for the current OS
 node scripts/run-acceptance.mjs --concurrency=auto
 
@@ -23,6 +26,26 @@ node scripts/run-acceptance.mjs --stages=perf-gate --perf-baseline=./perf-baseli
 # high-zoom, tile-cache, and canvas human-operation Vitest probes)
 node scripts/capture-perf-metrics.mjs --skip-startup --output=./perf-metrics.json
 ```
+
+## Work limits and verification records
+
+The acceptance and platform matrix runners share the same suite planner. The
+acceptance JSON lists matrix suites individually. A planned `reuseFrom` is
+eligible only when the contract already passed in this process with an
+identical executable, argument list, working directory and timeout. The
+report marks actual reuse with `reusedFrom` and zero execution time. The
+matrix still reports each required suite. A standalone matrix and every new
+invocation execute all their checks. With `--continue-on-error`, a failing
+contract runs again in the matrix and the earlier failure remains in the
+overall result.
+
+Use `--concurrency=1` on memory-constrained hosts. The default acceptance
+limit is two simultaneous commands. Direct Node test commands and Vitest
+suites use at most two workers per command, reduced to one in serial mode.
+Package scripts can launch their own processes. Vitest invocations in the
+same matrix stay serialized to protect the shared transform cache. The
+matrix within acceptance retains its ten-minute deadline, including queue
+time, and requires the generated kernel bindings before dispatch.
 
 ## The 7 Standardized Stages
 
