@@ -593,6 +593,14 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         return null
       },
     }
+    // Automate Sketch's selected-mask command invokes the native Cocoa getter
+    // as a method. Keep the existing property getter/setter for other guests.
+    if (figma.pluginId === 'com.ashung.hung.automate_sketch' && figma.command === 'toggle_mask_for_selected_layers') {
+      Object.defineProperty(obj, 'hasClippingMask', {
+        value: function () { return host('readSketchMask', { id: node.id }).masksSiblings },
+        configurable: true,
+      })
+    }
     return __augmentSketchNativeLayer(obj, node, true)
   }
 
