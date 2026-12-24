@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
 import { createPortal } from 'react-dom'
 import type { DesktopBridge } from './desktop'
-import { modalKeyDown } from './modal-keyboard'
+import { modalKeyDown, modalPopoverOwnsNode } from './modal-keyboard'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
 export type NativeSketchContentProps = { bridge: DesktopBridge; mode: 'inspect' | 'edit'; onClose: () => void; onImportCompatibility?: () => void }
@@ -44,7 +44,7 @@ export function NativeSketchDialog({ bridge, mode, onClose, onImportCompatibilit
     }
     const retainFocus = (event: FocusEvent) => {
       cancelPendingBlur()
-      if (event.target instanceof Node && !container.current?.contains(event.target)) focus()
+      if (event.target instanceof Node && !container.current?.contains(event.target) && !modalPopoverOwnsNode(event.target)) focus()
     }
     const retainAfterBlur = (event: FocusEvent) => {
       const root = container.current
@@ -53,12 +53,16 @@ export function NativeSketchDialog({ bridge, mode, onClose, onImportCompatibilit
         cancelPendingBlur()
         return
       }
+      if (modalPopoverOwnsNode(event.relatedTarget)) {
+        cancelPendingBlur()
+        return
+      }
       cancelPendingBlur()
       blurTimer = setTimeout(() => {
         blurTimer = null
         if (!root.isConnected) return
         const active = document.activeElement
-        if (active && active !== document.body && root.contains(active)) return
+        if (active && active !== document.body && (root.contains(active) || modalPopoverOwnsNode(active))) return
         focus()
       }, 0)
     }

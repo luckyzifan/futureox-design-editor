@@ -552,6 +552,8 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
           data-dirty={tab.dirty ? 'true' : undefined}
           draggable={!renaming || undefined}
           onContextMenu={event => {
+            // Let the shared editable text menu own right-clicks inside inline rename.
+            if ((event.target as Element | null)?.closest?.('.sketch-document-rename input')) return
             event.preventDefault()
             event.stopPropagation()
             const rect = event.currentTarget.getBoundingClientRect()
@@ -593,7 +595,10 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
           }}>
           {editor && selected && renaming === tab.id
             ? <span className="sketch-document-rename"
-                onBlur={() => { if (commitPendingEdits(editor)) rename(undefined) }}
+                onBlur={(event) => {
+                  if ((event.relatedTarget as Element | null)?.closest?.('.editable-context-menu')) return
+                  if (commitPendingEdits(editor)) rename(undefined)
+                }}
                 onKeyDown={event => {
                   if (event.key === 'Escape' && event.defaultPrevented && !event.nativeEvent.isComposing) {
                     event.stopPropagation(); rename(undefined)

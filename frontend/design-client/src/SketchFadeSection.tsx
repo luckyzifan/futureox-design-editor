@@ -9,6 +9,7 @@ import type { DesignDocument, DesignNode, SketchFade } from './model'
 import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
 import { usePropertyText } from './property-interface-messages'
 import { useInterfacePreferences } from './interface-preference'
+import { menuOverlayOwnsEscape } from './modal-keyboard'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
 import { bodyPortalScale } from './menu-placement-scale'
 import { useFloatingPanelOffset } from './floating-panel-position'
@@ -63,7 +64,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing) return
-      if (document.querySelector('[aria-modal="true"]')) return
+      if (document.querySelector('[aria-modal="true"]') || menuOverlayOwnsEscape()) return
       event.preventDefault()
       event.stopPropagation()
       if (commitPendingEdits(editor)) {
