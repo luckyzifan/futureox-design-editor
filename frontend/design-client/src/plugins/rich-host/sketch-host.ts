@@ -1,4 +1,5 @@
 import type { Editor } from '../../engine'
+import { uid, type DesignDocument, type RulerGuide } from '../../model'
 import { rasterizePdfFirstPagePng } from '../../pdf-first-page-png'
 import { validatePluginImageDataUrl } from '../../import-design-bytes'
 import { prepareSketchDataSupplier } from '../../sketch-data'
@@ -28,6 +29,13 @@ type HostSupportOptions = {
   hasImage: (hash: string) => boolean
   putImage: (hash: string, mime: string, bytes: Uint8Array, base64: string) => void
   runSketchCommand?: SketchProcessRunner
+  // Bounded kernel-op bridge for the legacy Sketch ruler host op (#5773).
+  sessionBridge: {
+    document: () => DesignDocument
+    requireDesignWrite: () => void
+    flushQueued: () => void
+    execute: (method: string, params: Record<string, unknown>, mutate: boolean) => unknown
+  }
 }
 
 function finiteText(value: unknown, label: string, max: number): string {
@@ -136,8 +144,68 @@ export function createSketchHostSupport(options: HostSupportOptions) {
     return null
   }
 
+  // Bounded legacy Sketch ruler bridge (#5773): read or mutate the guide list
+  // of one page, frame or section owner. Guides ride the same
+  // page.update/node.update kernel operations as the figma page.guides setter,
+  // so they stay undoable, atomic, schema-validated and persist in the FD
+  // cold-open bytes. Sketch's verticalRulerData stores horizontal guide lines
+  // (FD axis 'y'); horizontalRulerData stores vertical guide lines (FD axis 'x').
+  function guidesChange(body: Record<string, unknown>): unknown {
+    const { document, requireDesignWrite, flushQueued, execute } = options.sessionBridge
+    if (typeof body.ownerId !== 'string' || !body.ownerId || body.ownerId.length > 80 || /[\u0000-\u001f]/.test(body.ownerId))
+      throw new PluginApiError('invalid_value', 'sketchGuidesChange ownerId is invalid')
+    const ownerId = body.ownerId
+    const axis = body.axis === 'x' || body.axis === 'y' ? body.axis : null
+    if (!axis) throw new PluginApiError('invalid_value', 'sketchGuidesChange axis must be x or y')
+    const action = body.action
+    const readOwnerGuides = (): RulerGuide[] => {
+      const doc = document()
+      const page = doc.pages.find(p => p.id === ownerId)
+      if (page) return page.guides ?? []
+      const node = doc.nodes[ownerId]
+      if (!node) throw new PluginApiError('not_found', 'Sketch ruler owner does not exist')
+      return node.guides ?? []
+    }
+    if (action === 'count' || action === 'list') {
+      const positions = readOwnerGuides().filter(g => g.axis === axis).map(g => g.position)
+      return action === 'count' ? { count: positions.length } : { positions }
+    }
+    requireDesignWrite()
+    if (action !== 'add' && action !== 'removeAt')
+      throw new PluginApiError('invalid_value', 'sketchGuidesChange action must be add, removeAt, count or list')
+    const node = document().nodes[ownerId]
+    if (node && node.kind !== 'frame' && node.kind !== 'section')
+      throw new PluginApiError('unsupported_api', 'Sketch ruler guides require a page, frame or section owner')
+    const existing = readOwnerGuides()
+    let guides: RulerGuide[]
+    if (action === 'add') {
+      if (existing.length >= 1000) throw new PluginApiError('plugin_limit', 'Sketch ruler owner already holds 1000 guides')
+      const position = typeof body.position === 'number' && Number.isFinite(body.position) && Math.abs(body.position) <= 1e7
+        ? body.position : NaN
+      if (Number.isNaN(position)) throw new PluginApiError('invalid_value', 'sketchGuidesChange position must be a finite number within ±1e7')
+      guides = [...existing, { id: uid(), axis, position }]
+    } else {
+      const index = typeof body.index === 'number' && Number.isInteger(body.index) && body.index >= 0 ? body.index : -1
+      const scoped = existing.filter(g => g.axis === axis)
+      if (index < 0 || index >= scoped.length)
+        throw new PluginApiError('invalid_value', 'sketchGuidesChange index is out of range for this ruler')
+      const dropId = scoped[index].id
+      guides = existing.filter(g => g.id !== dropId)
+    }
+    flushQueued()
+    const ownerIsPage = document().pages.some(p => p.id === ownerId)
+    if (ownerIsPage) execute('page.update', { id: ownerId, patch: { guides } }, true)
+    else execute('node.update', { ids: [ownerId], patch: { guides } }, true)
+    return { count: guides.filter(g => g.axis === axis).length }
+  }
+
   return {
     handle(op: string, body: Record<string, unknown>): { handled: boolean; value?: unknown } {
+      if (op === 'sketchGuidesChange') {
+        if (!options.sketchCompatibility)
+          throw new PluginApiError('unsupported_api', 'Sketch ruler guides are available to local Sketch plugins only')
+        return { handled: true, value: guidesChange(body) }
+      }
       if (op === 'sketchTextSupplyPrepare' || op === 'sketchTextSupplyApply')
         return { handled: true, value: supplier(op, body) }
       if (op === 'sketchResourceUrl' || op === 'sketchResourceImage' || op === 'sketchResourceRead') {

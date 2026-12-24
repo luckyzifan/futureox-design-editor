@@ -1,4 +1,5 @@
 import { SKETCH_GUEST_FOUNDATION } from './sketch-guest-foundation'
+import { SKETCH_RULER_BRIDGE_SOURCE } from './sketch-ruler-bridge'
 import { SKETCH_RECTANGLE_SOURCE, SKETCH_SCALE_SOURCE } from './sketch-geometry-runtime'
 import { PluginApiError } from './errors'
 import { PLUGIN_LIMITS } from './limits'
@@ -58,6 +59,7 @@ export function parseSketchManifest(raw: unknown): {
 }
 
 const SKETCH_RUNTIME_SHIM = String.raw`${SKETCH_GUEST_FOUNDATION}
+${SKETCH_RULER_BRIDGE_SOURCE}
 function __createSketchRuntime(figma, onApiActivity, meta) {
   const __touchApi = typeof onApiActivity === 'function' ? onApiActivity : function () {}
   __installSketchNativeTask(host)
@@ -1686,6 +1688,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         } }
       }
     }
+    // Bounded legacy ruler surface for page/frame/section owners (#5773).
+    __installSketchRulerSurface(obj, node, __touchApi, figma, legacyLayer, __cocoaBridge.makeRectValue)
     __legacyCompat.installLayer(obj, node)
     legacyLayerCache.set(node.id, obj)
     return __augmentSketchNativeLayer(obj, node, false)
@@ -2399,6 +2403,8 @@ ${SKETCH_FIND_SOURCE}
       get: function () { return __sketchShouldKeepAround },
       set: function (value) { __sketchCOScript.setShouldKeepAround(value) },
     })
+    // Legacy CocoaScript plugins call coscript.setShouldKeepAround(bool) as a method (#5773).
+    Object.defineProperty(globalThis.coscript, 'setShouldKeepAround', { configurable: true, enumerable: false, value: function (value) { __sketchCOScript.setShouldKeepAround(value === undefined ? true : Boolean(value)) } })
   }
   __installSketchCocoaDialog({
     host: host,
@@ -2881,10 +2887,15 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   }
   // Call-time Cocoa bridge stub (#4281): preserves empty-selection early exits
   // while resolving bounded dynamic delegates registered by the panel shim.
+  // Local Sketch model class names resolve to inert comparison tokens so
+  // legacy isKindOfClass checks (MSPage, MSArtboardGroup, ... #5773) work
+  // without granting any native Objective-C access.
+  const __sketchModelClassNames = ['MSPage', 'MSArtboardGroup', 'MSLayerGroup', 'MSSymbolMaster', 'MSSymbolInstance', 'MSTextLayer', 'MSSliceLayer', 'MSBitmapLayer', 'MSShapePathLayer', 'MSShapeGroup', 'MSLayer']
   globalThis.NSClassFromString = function(className) {
     const name = String(className || '')
     const dynamic = __rt.resolveDynamicClass(name)
     if (dynamic) return dynamic
+    if (__sketchModelClassNames.indexOf(name) >= 0 && globalThis[name]) return globalThis[name]
     throw new Error('unsupported_api: Native macOS Cocoa class "' + name + '" via NSClassFromString is not supported in Futureox Design')
   }
 

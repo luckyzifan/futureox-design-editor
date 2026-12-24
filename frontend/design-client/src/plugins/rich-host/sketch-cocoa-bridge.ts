@@ -527,10 +527,10 @@ function __installSketchCocoaBridge(options) {
   })
   globalThis.NSScreen = makeClassToken('NSScreen', {
     screens: function () {
-      return makeList([{ frame: function () { return globalThis.CGRectMake(0, 0, 1440, 900) } }])
+      return makeList([{ frame: function () { return globalThis.CGRectMake(0, 0, 1440, 900) }, backingScaleFactor: function () { return 1 } }])
     },
     mainScreen: function () {
-      return { frame: function () { return globalThis.CGRectMake(0, 0, 1440, 900) } }
+      return { frame: function () { return globalThis.CGRectMake(0, 0, 1440, 900) }, backingScaleFactor: function () { return 1 } }
     },
   })
   Object.assign(globalThis, {
@@ -587,6 +587,7 @@ function __installSketchCocoaBridge(options) {
         const base = origAlloc()
         return Object.assign({}, base, {
           initWithContentsOfFile: function (path) { return { path: textOf(path) } },
+          initWithContentsOfURL: function (url) { return { path: textOf(url) } },
         })
       },
     })

@@ -404,6 +404,18 @@ function __installSketchCocoaDialog(options) {
       setState: function (s) { state.state = normalizeBoolState(s); return this },
       state: function () { return state.state },
       setNextKeyView: function () { return this },
+      // Visual-only button configuration used by legacy icon panels such as
+      // Sketch Guides (#5773): image and border state stay stored data.
+      setImage: function (image) { state.image = image || null; return this },
+      image: function () { return state.image || null },
+      setBordered: function (value) { state.bordered = Boolean(value); return this },
+      sizeToFit: function () { return this },
+      // The native target/action bridge is exactly where local panel support
+      // ends: native button clicks cannot reach the isolated guest.
+      setAction: function (selector) { state.actionSelector = String(selector == null ? '' : selector).slice(0, 120); return this },
+      setCOSJSTargetFunction: function () {
+        throw new Error('unsupported_api: Native NSButton target/action callbacks (setCOSJSTargetFunction) are not supported in this isolated Sketch plugin host; use the figma plugin UI or host prompts instead')
+      },
     }
     defineFrameProperty(button, state)
     return button
@@ -606,6 +618,7 @@ function __installSketchCocoaDialog(options) {
   globalThis.NSRadioButton = 4
   globalThis.NSRadioModeMatrix = 0
   globalThis.NSSwitchButton = 3
+  globalThis.NSMomentaryChangeButton = 5
   globalThis.NSMomentaryPushInButton = 7
 
   function makeSuppressionButton() {

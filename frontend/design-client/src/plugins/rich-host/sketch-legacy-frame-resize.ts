@@ -111,6 +111,19 @@ function makeLegacyLiveFrame(node) {
     setMaxY: function (v) { node.y = Number(v) - node.height; return proxy },
     origin: function () { return { x: node.x, y: node.y } },
     size: function () { return { width: node.width, height: node.height } },
+    // Legacy guides plugins read layer.frame().rect() to measure edge and
+    // center distances (#5773); keep the same origin/size shape as the layer
+    // wrapper's rect().
+    rect: function () {
+      return {
+        origin: { x: node.x, y: node.y },
+        size: { width: node.width, height: node.height },
+        x: function () { return node.x },
+        y: function () { return node.y },
+        width: function () { return node.width },
+        height: function () { return node.height },
+      }
+    },
     setRectByIgnoringProportions: function (rect) { setRect(rect); return proxy },
     shouldConstrainProportions: function () { return constrainedProportions.has(node) },
   }

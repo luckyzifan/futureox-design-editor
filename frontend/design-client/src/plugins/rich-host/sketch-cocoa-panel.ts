@@ -229,6 +229,7 @@ function __installSketchCocoaPanel(options) {
     colorWithSRGBRed_green_blue_alpha: function (r, g, b, a) { return makeNSColor('srgb', r, g, b, a) },
     colorWithCalibratedRed_green_blue_alpha: function (r, g, b, a) { return makeNSColor('calibrated', r, g, b, a) },
     colorWithDeviceRed_green_blue_alpha: function (r, g, b, a) { return makeNSColor('device', r, g, b, a) },
+    colorWithRed_green_blue_alpha: function (r, g, b, a) { return makeNSColor('calibrated', r, g, b, a) },
     colorWithWhite_alpha: function (w, a) { return makeNSColor('white', w, w, w, a) },
   })
   const queryAllowedCharacterSet = makeClassToken('NSCharacterSet', { __sketchCharacterSet: 'url-query' })
@@ -347,6 +348,9 @@ function __installSketchCocoaPanel(options) {
     return {
       frame: function () { return rect },
       visibleFrame: function () { return rect },
+      // Legacy icon code branches on retina scale (Sketch Guides #5773);
+      // bounded local panels render at the logical 1x scale.
+      backingScaleFactor: function () { return 1 },
     }
   }
   globalThis.NSScreen = makeClassToken('NSScreen', {
@@ -708,8 +712,15 @@ function __installSketchCocoaPanel(options) {
         const delegate = state.delegate
         if (delegate && typeof delegate['windowDidMove:'] === 'function') delegate['windowDidMove:'](panel)
       },
+      // Two-argument setFrame:display: variant used by legacy floating panels
+      // such as Sketch Guides (#5773); animation flags are not applicable to
+      // the bounded local panel, so only the frame is applied.
+      setFrame_display: function (next) {
+        return panel.setFrame_display_animate(next)
+      },
       styleMask: function () { return state.styleMask },
       setStyleMask: function (mask) { state.styleMask = Number(mask) || 0; return panel },
+      setBackgroundColor: function (color) { state.backgroundColor = color || null; return panel },
       collectionBehavior: function () { return state.collectionBehavior },
       setCollectionBehavior: function (behavior) { state.collectionBehavior = Number(behavior) || 0; return panel },
       level: function () { return state.level },
@@ -814,6 +825,11 @@ function __installSketchCocoaPanel(options) {
       titleVisibility: 0,
       isMovableByWindowBackground: false,
       backgroundColor: null,
+      // Selector-form setters used by legacy floating panel setup code
+      // (Sketch Guides #5773); they mirror the plain properties above.
+      setTitlebarAppearsTransparent: function (value) { panel.titlebarAppearsTransparent = Boolean(value); return panel },
+      setTitleVisibility: function (value) { panel.titleVisibility = Number(value) || 0; return panel },
+      setMovableByWindowBackground: function (value) { panel.isMovableByWindowBackground = Boolean(value); return panel },
     }
     state.contentView.__sketchPanelViewState.panel = panel
     return panel
