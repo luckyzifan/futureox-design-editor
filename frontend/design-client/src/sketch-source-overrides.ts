@@ -69,6 +69,64 @@ function addresses(document: DesignDocument) {
   }
 }
 
+/** The override slots the master's current children expose right now:
+ * promoted component properties first, or — on a freshly created symbol with
+ * no promoted properties — every text/text-style/layer-style/color-variable/
+ * visibility/image/symbol slot Sketch lists as a Can Override checkbox. */
+function freshOverrideEntries(
+  document: DesignDocument,
+  source: DesignNode,
+  resolve: ReturnType<typeof addresses>,
+): InventoryEntry[] {
+  if (!source.component) return []
+  const seen = new Set<string>()
+  const entries: InventoryEntry[] = []
+  const push = (overrideName: string) => {
+    if (seen.has(overrideName)) return
+    seen.add(overrideName)
+    entries.push({ _class: 'overrideProperty', overrideName, canOverride: true })
+  }
+  for (const property of Object.values(source.component.properties)) {
+    for (const key of [property.targetKey, ...(property.alsoTargets ?? [])]) {
+      const target = resolve(source, key)
+      if (!target) continue
+      push(`${target.node.id}_${nativeField[property.kind]}`)
+    }
+  }
+  // A freshly created symbol has no promoted Figma properties yet. Sketch
+  // still exposes every style/color/visibility slot alongside the content
+  // slots as a Can Override checkbox (#5841).
+  if (!entries.length) {
+    const visit = (id: string, path: string[], stack: Set<string>) => {
+      const child = document.nodes[id]
+      if (!child || child.instanceOrigin) return
+      const key = child.componentKey || child.id
+      const address = [...path, key].join('/')
+      const native = (field: string) => push(`${address}_${field}`)
+      if (child.kind === 'text') { native('stringValue'); native('textStyle') }
+      if (child.instance) native('symbolID')
+      else {
+        if (child.fills.some(fill => fill.kind === 'image')) native('image')
+        if (child.kind !== 'text') native('layerStyle')
+      }
+      if (child.fills.length) { native('fillColor'); native('tintColor') }
+      native('isVisible')
+      if (child.instance) {
+        const nested = document.nodes[child.instance.componentId]
+        if (nested?.component && !stack.has(nested.id) && stack.size < 32) {
+          const next = new Set(stack)
+          next.add(nested.id)
+          for (const nestedChild of nested.children) visit(nestedChild, [...path, key], next)
+        }
+      } else for (const nested of child.children) visit(nested, [...path, key], stack)
+    }
+    for (const child of source.children) visit(child, [], new Set([source.id]))
+  }
+  return entries
+}
+
+const MAX_OVERRIDE_ENTRIES = 10000
+
 function sketchSourceOverrideInventoryResolved(
   document: DesignDocument,
   source: DesignNode,
@@ -76,54 +134,43 @@ function sketchSourceOverrideInventoryResolved(
 ) {
   if (!source.component) return
   const archived = readSketchNodeBinding(document, source, binding)
+  const fresh = freshOverrideEntries(document, source, resolve)
   const entries: InventoryEntry[] = []
   if (archived !== undefined) {
     try {
       const decoded: unknown = JSON.parse(archived)
-      if (!Array.isArray(decoded) || decoded.length > 10000 || decoded.some(item =>
+      if (!Array.isArray(decoded) || decoded.length > MAX_OVERRIDE_ENTRIES || decoded.some(item =>
         !item || typeof item !== 'object' || typeof item.overrideName !== 'string' || typeof item.canOverride !== 'boolean')) return
-      entries.push(...decoded)
+      // Sketch keeps Manage Overrides live: the archived canOverride choices
+      // stay sticky, slots whose layer is gone drop out, and slots for
+      // children added after the first toggle still appear (#5841). Fresh
+      // slots only extend layers the archived list never covered, so authored
+      // bindings are never silently widened with extra fields.
+      const live: InventoryEntry[] = []
+      const liveNames = new Set<string>()
+      const archivedPaths = new Set<string>()
+      const pathOf = (overrideName: string) => {
+        const split = overrideName.lastIndexOf('_')
+        return split > 0 ? overrideName.slice(0, split) : ''
+      }
+      for (const item of decoded) {
+        const entry = item as InventoryEntry
+        const path = pathOf(entry.overrideName)
+        if (!resolve(source, path)) continue
+        live.push(entry)
+        liveNames.add(entry.overrideName)
+        archivedPaths.add(path)
+      }
+      for (const entry of fresh) {
+        if (liveNames.has(entry.overrideName) || archivedPaths.has(pathOf(entry.overrideName))) continue
+        live.push(entry)
+        liveNames.add(entry.overrideName)
+        if (live.length > MAX_OVERRIDE_ENTRIES) break
+      }
+      entries.push(...live)
     } catch { return }
   } else {
-    const seen = new Set<string>()
-    for (const property of Object.values(source.component.properties)) {
-      for (const key of [property.targetKey, ...(property.alsoTargets ?? [])]) {
-        const target = resolve(source, key)
-        if (!target) continue
-        const overrideName = `${target.node.id}_${nativeField[property.kind]}`
-        if (seen.has(overrideName)) continue
-        seen.add(overrideName)
-        entries.push({ _class: 'overrideProperty', overrideName, canOverride: true })
-      }
-    }
-    // A freshly created symbol has no promoted Figma properties yet. Sketch
-    // still exposes every text/image/symbol slot as a Can Override checkbox.
-    if (!entries.length) {
-      const visit = (id: string, path: string[], stack: Set<string>) => {
-        const child = document.nodes[id]
-        if (!child || child.instanceOrigin) return
-        const key = child.componentKey || child.id
-        const address = [...path, key].join('/')
-        const native = (field: string) => {
-          const overrideName = `${address}_${field}`
-          if (seen.has(overrideName)) return
-          seen.add(overrideName)
-          entries.push({ _class: 'overrideProperty', overrideName, canOverride: true })
-        }
-        if (child.kind === 'text') native('stringValue')
-        if (child.instance) native('symbolID')
-        else if (child.fills.some(fill => fill.kind === 'image')) native('image')
-        if (child.instance) {
-          const nested = document.nodes[child.instance.componentId]
-          if (nested?.component && !stack.has(nested.id) && stack.size < 32) {
-            const next = new Set(stack)
-            next.add(nested.id)
-            for (const nestedChild of nested.children) visit(nestedChild, [...path, key], next)
-          }
-        } else for (const nested of child.children) visit(nested, [...path, key], stack)
-      }
-      for (const child of source.children) visit(child, [], new Set([source.id]))
-    }
+    entries.push(...fresh)
   }
   if (sourceDisablesAllOverrides(document, source))
     for (const entry of entries) entry.canOverride = false

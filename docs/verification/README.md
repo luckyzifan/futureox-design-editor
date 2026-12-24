@@ -1,5 +1,6 @@
 # 验证结论
 
+- [2026-12-24 组件主源「允许覆盖」清单补全与实时对账（#5841）](SKETCH_SOURCE_OVERRIDE_ALLOW_5841_20261224.zh-CN.md)（新建 Symbol Master 覆盖清单补 textStyle/layerStyle/fillColor/tintColor/isVisible，首次勾选后与主源当前子节点合并对账：新增子层出现、取消勾选保留、死路径剔除、重复条目与 10000 上限保持；3 个新用例 main 失败→改后通过，组件/覆盖/桌面宿主 1619 项回归与 main 基线失败集合一致，tsc/契约/ratchet 通过；未做 Electron 实窗与原生 Sketch 对照）
 - [2026-12-24 制作网格拖拽预览确认丢弃与堆栈文本换行（#5840）](SKETCH_MAKE_GRID_DRAG_PREVIEW_WRAP_5840_20261224.zh-CN.md)（Make Grid 对话框订阅预览通道同步画布拖拽并按通道值提交，堆栈 Size to Fill 宽度轴与面板 setRelativeSize 补 text wrap（#5431 同语义）；4 个新用例 main 失败→改后通过，make-grid/sizing/布局相关回归、tsc、渲染/Node 合约 461 项、契约与 ratchet 通过；未做 Electron 实窗与原生 Sketch 对照）
 - [2026-12-24 发布组件清单与 Staged 验收检查记录（#88 / #85）](RELEASE_ACCEPTANCE_INVENTORY_20261224.zh-CN.md)（当前 `main` `50df0c585` 无包组件清单 `306/306` Rust、`13/13` JS、`124` 字体、`16` 图标、`2/2` 参考许可，`14/14` 通知一致；历史 `0.0.0.1` 三平台包哈希仅作历史记录；staged 缺侧车 fail-closed；补齐 `--bundle-dir`/`--electron-dist` 解析与测试；未做签名包及跨平台 GUI 验收，`releaseAcceptance: not_closed`）
 - [2026-12-23 精确认证、SIMD/SWAR 扫描与原生并行热路径](ROUND7_EXACT_CERTIFIED_SIMD_20261223.zh-CN.md)（sRGB 显示精确 float-bit 桶+直接写入、WGSL/GLSL 精确 divideRN/sqrtRN 估计+整数认证+回退、渐进式 JPEG 原生 DCT 块并行、不透明帧跳过反预乘、栅格/文本/Base64/几何微路径、Go fastscan MCP JSON SIMD/SWAR 扫描、前端/桌面/MCP 分配削减；Metal 109,629 语料 0 差异与配对 GPU/JPEG/Go/JS 测量，Rust/Go/TS 定向测试与类型检查通过；未做 Electron/跨平台实机验收）
