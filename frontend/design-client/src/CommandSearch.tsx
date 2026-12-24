@@ -4,7 +4,7 @@ import { commandSearchEntries, commandSearchCopy, commandSearchGroupLabel, comma
 import { SelectionAiOptionsHost } from './design-ai/SelectionAiOptionsDialog'
 import { LocalComponentSearchHost } from './design-ai/LocalComponentSearchDialog'
 import { FirstDraftHost } from './design-ai/FirstDraftDialog'
-import { closeCommandSearch, commandSearchReturnTarget, commandSearchScope, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch, type CommandSearchScope } from './command-search-session'
+import { closeCommandSearch, commandSearchInitialQuery, commandSearchReturnTarget, commandSearchScope, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch, type CommandSearchScope } from './command-search-session'
 import { desktopBridge } from './desktop'
 import { acceptedDeclaredPlugins, PLUGIN_HOST_EDITOR_TYPES, pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
 import type { Editor } from './engine'
@@ -51,7 +51,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const running = useRef(false)
   const lastPointer = useRef<{ x: number; y: number } | null>(null)
   const keyboardNavigation = useRef(false)
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(() => commandSearchInitialQuery())
   const [active, setActive] = useState(0)
   const [tab, setTab] = useState<CommandSearchTab>('all')
   const [group, setGroup] = useState<string | null>(null)

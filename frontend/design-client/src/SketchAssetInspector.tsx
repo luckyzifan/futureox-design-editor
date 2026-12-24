@@ -1,4 +1,5 @@
 import { SketchSelect } from './SketchSelect'
+import { AppSelect } from './AppSelect'
 import { useState, type RefObject } from 'react'
 import { Copy } from 'lucide-react'
 import { notationChannels } from './color-field'
@@ -6,11 +7,13 @@ import { validColor } from './color'
 import { desktopBridge } from './desktop'
 import { ActionContextMenu } from './ActionContextMenu'
 import { SketchSharedStyleEditor } from './SketchSharedStyleEditor'
+import { SketchAssetPreview } from './SketchAssetPreview'
 import { SketchAssetSpectrum } from './SketchAssetSpectrum'
 import { ColorSwatchPicker } from './ColorInput'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { colorFields, editSwatches, leaf, swatchMode, type Asset } from './sketch-assets'
+import { sketchAssetVariants, sketchVariantChoices, variantAxisOrder } from './sketch-variants'
 import {
   makeSketchColorsAdaptive,
   setSketchColorModeValue,
@@ -101,6 +104,8 @@ export function SketchAssetInspector({
   editable,
   finish,
   reveal,
+  variantPreviewId,
+  onVariantPreview,
   children,
 }: {
   children?: React.ReactNode
@@ -115,12 +120,65 @@ export function SketchAssetInspector({
   editable: boolean
   finish: () => void
   reveal?: () => void
+  variantPreviewId?: string
+  onVariantPreview?: (variantId: string | undefined) => void
 }) {
   const t = (zh: string, english: string) => (en ? english : zh)
   const mixed = t('混合', 'Mixed')
   const none = t('无选择', 'No selection')
   const [mode, setMode] = useState<'RGB' | 'HSL' | 'HSB'>('RGB')
   const [copy, setCopy] = useState<{ x: number; y: number }>()
+  const [variantChoice, setVariantChoice] = useState<{ assetId: string; variantId: string }>()
+  const singleItem = items.length === 1 ? items[0] : undefined
+  const variantInfo = singleItem ? sketchAssetVariants(doc, singleItem.id) : undefined
+  const variantMembers = variantInfo?.members ?? []
+  const defaultVariantId = variantInfo?.defaultId
+  const previewOverride = variantPreviewId && variantMembers.includes(variantPreviewId) ? variantPreviewId : undefined
+  const storedVariant = variantChoice && variantChoice.assetId === singleItem?.id && variantMembers.includes(variantChoice.variantId)
+    ? variantChoice.variantId
+    : undefined
+  const itemVariantId = singleItem && variantMembers.includes(singleItem.id) ? singleItem.id : undefined
+  const activeVariantId = previewOverride ?? storedVariant ?? itemVariantId ?? defaultVariantId
+  const chooseVariant = (next: string | undefined) => {
+    if (!singleItem) return
+    setVariantChoice(next ? { assetId: singleItem.id, variantId: next } : undefined)
+    onVariantPreview?.(next)
+  }
+  const activeNode = activeVariantId ? doc.nodes[activeVariantId] : undefined
+  const activeVariants = activeNode?.component?.variants ?? {}
+  const defaultVariants = defaultVariantId ? doc.nodes[defaultVariantId]?.component?.variants ?? {} : {}
+  const variantAxes = variantInfo ? variantAxisOrder(doc, variantInfo.set, defaultVariants) : []
+  if (variantInfo) {
+    for (const memberId of variantInfo.members) {
+      for (const axis of Object.keys(doc.nodes[memberId]?.component?.variants ?? {})) {
+        if (!variantAxes.includes(axis)) variantAxes.push(axis)
+      }
+    }
+  }
+  const variantChoices = (axis: string) => {
+    if (!variantInfo) return []
+    const live = [...new Set(variantInfo.members.flatMap(memberId => {
+      const value = doc.nodes[memberId]?.component?.variants?.[axis]
+      return typeof value === 'string' && value ? [value] : []
+    }))]
+    return sketchVariantChoices(doc, variantInfo.set, axis, live).filter(value => live.includes(value))
+  }
+  const chooseVariantAxis = (axis: string, value: string) => {
+    if (!variantInfo || !activeVariantId) return
+    const current = activeVariants
+    let best: { id: string; score: number } | undefined
+    for (const memberId of variantInfo.members) {
+      const candidate = doc.nodes[memberId]?.component?.variants ?? {}
+      if (candidate[axis] !== value) continue
+      const keys = new Set([...Object.keys(current), ...Object.keys(candidate)])
+      let score = 0
+      for (const key of keys) {
+        if (key !== axis && current[key] === candidate[key]) score += 1
+      }
+      if (!best || score > best.score) best = { id: memberId, score }
+    }
+    if (best) chooseVariant(best.id)
+  }
   const fields = items.map(v => v.color && colorFields(v.color, doc.colorManagement?.documentSpace))
   const colors = fields.flatMap(c => (c ? [[...notationChannels('#' + c.hex, mode), c.hex, c.percent + '%']] : []))
   const color = fields[0]
@@ -183,6 +241,41 @@ export function SketchAssetInspector({
         </label>
       </> : <p className="asset-inspector-empty" role="status">{t('未选择资源', 'No asset selected')}</p>}
       {!!items.length && !editable && <p>{t('只读资源', 'Read-only asset')}</p>}
+      {variantInfo && activeVariantId && singleItem && (
+        <section className="asset-variants" data-testid="asset-variant-inspector" data-variant-id={activeVariantId} aria-label={t('变体', 'Variants')}>
+          <h3>{t('变体', 'Variants')}</h3>
+          <div className="asset-variant-inspector-preview">
+            <SketchAssetPreview
+              doc={doc}
+              item={{ id: activeVariantId, name: singleItem.name }}
+              category="symbols"
+              icon={<span aria-hidden="true">◇</span>}
+              variantId={activeVariantId}
+            />
+          </div>
+          {variantAxes.map(axis => (
+            <label key={axis} className="asset-variant-axis">
+              <span>{axis}</span>
+              <AppSelect
+                ariaLabel={en ? `Variant ${axis}` : `变体 ${axis}`}
+                triggerTestId={`asset-variant-axis-${axis}`}
+                minMenuWidth={140}
+                value={typeof activeVariants[axis] === 'string' ? activeVariants[axis] : ''}
+                options={variantChoices(axis).map(value => ({ value, label: value }))}
+                onChange={value => chooseVariantAxis(axis, value)}
+              />
+            </label>
+          ))}
+          <button
+            type="button"
+            data-testid="asset-variant-reset"
+            disabled={activeVariantId === defaultVariantId}
+            onClick={() => chooseVariant(defaultVariantId)}
+          >
+            {t('重置为默认变体', 'Reset to default variant')}
+          </button>
+        </section>
+      )}
       {children}
       {items.length === 1 && reveal && (
         <button type="button" onClick={reveal}>

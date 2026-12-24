@@ -27,6 +27,22 @@ export function variantOwner(doc: DesignDocument, id: string, parents: ParentMap
   }
 }
 
+export type SketchAssetVariantInfo = { set: DesignNode; members: string[]; defaultId: string }
+
+/** Variant metadata for a component source or variant-set asset. The first
+ * component member in set order is the default variant, matching insertion. */
+export function sketchAssetVariants(doc: DesignDocument, id: string, parents: ParentMap = allParents(doc)): SketchAssetVariantInfo | undefined {
+  const node = doc.nodes[id]
+  const set = node?.componentSet ? node : variantOwner(doc, id, parents)
+  if (!set?.componentSet) return
+  const members = variantMembers(doc, set).filter(memberId => {
+    const member = doc.nodes[memberId]
+    return !!member?.component && !member.instanceOrigin
+  })
+  if (!members.length) return
+  return { set, members, defaultId: members[0] }
+}
+
 export function variantMembers(doc: DesignDocument, set: DesignNode): string[] {
   const members: string[] = []
   const queue = [...set.children].reverse()

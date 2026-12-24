@@ -12,6 +12,7 @@ import { ConfirmAssetRemoval } from './ConfirmAssetRemoval'
 import { canManageAssets, copyAssets, removeAssets } from './sketch-asset-actions'
 import { AssetField, SketchAssetInspector } from './SketchAssetInspector'
 import { assetPage, SketchAssetPreview } from './SketchAssetPreview'
+import { sketchAssetVariants } from './sketch-variants'
 import type { SketchComponentCategory } from './SketchComponentsView'
 import type { SketchComponentsViewMode } from './sketch-component-categories'
 import {
@@ -33,13 +34,14 @@ export type AssetCommandRef = RefObject<((command: string) => boolean) | null>
 const ASSET_VIRTUAL_THRESHOLD = 30
 const ASSET_SECTION_HEADER_HEIGHT = 44
 const ASSET_ITEM_ROW_HEIGHT = 340
-const ASSET_COMPACT_ITEM_ROW_HEIGHT = 190
+const ASSET_LIST_ITEM_ROW_HEIGHT = 64
 const ASSET_VIRTUAL_OVERSCAN_PX = 320
 const ASSET_DEFAULT_COLUMNS = 3
 
-function assetColumnCount(width: number, compact = false): number {
+function assetColumnCount(width: number, list = false): number {
+  if (list) return 1
   if (!(Number.isFinite(width) && width > 0)) return ASSET_DEFAULT_COLUMNS
-  const tile = compact ? 126 : 265
+  const tile = 265
   const gap = 40
   return Math.max(1, Math.floor((width + gap) / (tile + gap)))
 }
@@ -106,6 +108,8 @@ export function SketchAssetBrowser({
   const dragged = useRef<{ snapshot: DesignDocument; items: Asset[] } | null>(null)
   const [folder, setFolder] = useState('')
   const [previewBackdrop, setPreviewBackdrop] = useState<'checker' | 'light' | 'dark'>('checker')
+  const [variantPreview, setVariantPreview] = useState<{ assetId: string; variantId?: string }>()
+  const [hoverPreview, setHoverPreview] = useState<{ assetId: string; variantId: string }>()
   const [folderMenu, setFolderMenu] = useState<{ x: number; y: number; path: string }>()
   const [dragOver, setDragOver] = useState<string>()
   const folderDrag = useRef<string | null>(null)
@@ -307,7 +311,7 @@ export function SketchAssetBrowser({
       | { kind: 'header'; key: string; path: string; height: number }
       | { kind: 'items'; key: string; height: number; entries: { item: Asset; index: number }[] }
     const rows: VirtualRow[] = []
-    const itemRowHeight = compact ? ASSET_COMPACT_ITEM_ROW_HEIGHT : ASSET_ITEM_ROW_HEIGHT
+    const itemRowHeight = compact ? ASSET_LIST_ITEM_ROW_HEIGHT : ASSET_ITEM_ROW_HEIGHT
     let index = 0
     for (const [path, sectionRows] of sections) {
       rows.push({ kind: 'header', key: `header:${path}`, path, height: ASSET_SECTION_HEADER_HEIGHT })
@@ -386,9 +390,14 @@ export function SketchAssetBrowser({
     setRenaming(undefined)
     focusList()
   }
+  const selectedVariantPreview = targets.length === 1 && variantPreview?.assetId === targets[0].id
+    ? variantPreview.variantId
+    : undefined
+  const canInsertSelection = targets.length > 0 && (!!editor || category === 'symbols')
   return (
     <div
       className="sketch-asset-body"
+      data-view-mode={compact ? 'list' : 'grid'}
       onKeyDown={event => {
         if (
           shortcutTargetOwnsKeyboard(event.target) ||
@@ -437,16 +446,20 @@ export function SketchAssetBrowser({
         event.stopPropagation()
       }}
     >
-      {targets.length === 1 && editor && (
+      {canInsertSelection && (
         <button
           type="button"
           className="asset-new asset-place"
           aria-label={t('置入', 'Insert')}
-          title={t('置入', 'Insert')}
+          title={targets.length > 1
+            ? t(`置入 ${targets.length} 个资源`, `Insert ${targets.length} assets`)
+            : t('置入', 'Insert')}
           data-color={category === 'color' || undefined}
-          onClick={() => insert(targets[0])}
+          data-count={targets.length}
+          onClick={() => targets.forEach(item => insert(item))}
         >
           <LogIn size={18} />
+          {targets.length > 1 && <span className="asset-place-count" aria-hidden="true">{targets.length}</span>}
         </button>
       )}
       <aside className="sketch-asset-folders">
@@ -482,7 +495,7 @@ export function SketchAssetBrowser({
               onDragOver={e => {
                 if (dragged.current || folderDrag.current) {
                   e.preventDefault()
-                  e.dataTransfer.dropEffect = 'move'
+                  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
                   if (dragOver !== path) setDragOver(path)
                 }
               }}
@@ -519,9 +532,16 @@ export function SketchAssetBrowser({
                   type="button"
                   aria-label={path}
                   aria-expanded={expanded.has(path)}
-                  onClick={() => {
+                  onClick={event => {
                     const next = new Set(expanded)
-                    if (!next.delete(path)) next.add(path)
+                    const open = !next.has(path)
+                    const scope = event.altKey
+                      ? folders.filter(item => item === path || within(item, path))
+                      : [path]
+                    for (const item of scope) {
+                      if (open) next.add(item)
+                      else next.delete(item)
+                    }
                     setExpanded(next)
                   }}
                 >
@@ -575,8 +595,10 @@ export function SketchAssetBrowser({
                   onDragStart={event => {
                     if (!path) return
                     folderDrag.current = path
-                    event.dataTransfer.effectAllowed = 'move'
-                    event.dataTransfer.setData('application/x-futureox-folder', path)
+                    if (event.dataTransfer) {
+                      event.dataTransfer.effectAllowed = 'move'
+                      event.dataTransfer.setData('application/x-futureox-folder', path)
+                    }
                   }}
                   onDragEnd={() => {
                     folderDrag.current = null
@@ -594,6 +616,27 @@ export function SketchAssetBrowser({
       {(() => {
         const renderAssetItem = (item: Asset, index: number) => {
           const c = item.color && colorFields(item.color, doc.colorManagement?.documentSpace)
+          const variantInfo = category === 'symbols' ? sketchAssetVariants(doc, item.id, parents) : undefined
+          const variantCount = variantInfo && variantInfo.members.length > 1 ? variantInfo.members.length : undefined
+          const override = selectedVariantPreview && targets.length === 1 && item.id === targets[0].id &&
+            variantInfo?.members.includes(selectedVariantPreview)
+            ? selectedVariantPreview
+            : undefined
+          const hovered = variantInfo && hoverPreview?.assetId === item.id && variantInfo.members.includes(hoverPreview.variantId)
+            ? hoverPreview.variantId
+            : undefined
+          const activePreviewVariant = override ?? hovered
+          const hoverVariant = (clientX: number, currentTarget: HTMLElement) => {
+            if (!variantInfo || variantInfo.members.length < 2) return
+            const rect = currentTarget.getBoundingClientRect()
+            if (!(rect.width > 0)) return
+            const ratio = Math.max(0, Math.min(0.999999, (clientX - rect.left) / rect.width))
+            const next = variantInfo.members[Math.min(variantInfo.members.length - 1, Math.floor(ratio * variantInfo.members.length))]
+            setHoverPreview(previous => (
+              previous?.assetId === item.id && previous.variantId === next ? previous : { assetId: item.id, variantId: next }
+            ))
+          }
+          const clearHover = () => setHoverPreview(previous => (previous?.assetId === item.id ? undefined : previous))
           return (
             <li key={item.id}>
               <button
@@ -613,11 +656,14 @@ export function SketchAssetBrowser({
                     return
                   }
                   dragged.current = { snapshot: doc, items: rows }
-                  e.dataTransfer.effectAllowed = 'move'
-                  e.dataTransfer.setData('application/x-futureox-asset', item.id)
+                  if (e.dataTransfer) {
+                    e.dataTransfer.effectAllowed = 'move'
+                    e.dataTransfer.setData('application/x-futureox-asset', item.id)
+                  }
                 }}
                 onDragEnd={() => {
                   dragged.current = null
+                  setDragOver(undefined)
                 }}
                 onContextMenu={e => {
                   e.preventDefault()
@@ -625,8 +671,37 @@ export function SketchAssetBrowser({
                   setMenu({ x: e.clientX, y: e.clientY })
                 }}
               >
-                <span className="asset-preview" data-preview-backdrop={previewBackdrop}>
-                  <SketchAssetPreview doc={doc} item={item} category={category} icon={icon} parents={parents} backdrop={previewBackdrop} />
+                <span
+                  className="asset-preview"
+                  data-preview-backdrop={previewBackdrop}
+                  data-variant-count={variantCount}
+                  data-variant-id={activePreviewVariant ?? (variantCount ? item.id : undefined)}
+                  data-variant-index={variantInfo && variantCount
+                    ? Math.max(0, variantInfo.members.indexOf(activePreviewVariant ?? item.id))
+                    : undefined}
+                  onPointerMove={event => hoverVariant(event.clientX, event.currentTarget)}
+                  onMouseMove={event => hoverVariant(event.clientX, event.currentTarget)}
+                  onPointerEnter={event => hoverVariant(event.clientX, event.currentTarget)}
+                  onMouseEnter={event => hoverVariant(event.clientX, event.currentTarget)}
+                  onPointerLeave={clearHover}
+                  onMouseLeave={clearHover}
+                  onPointerOut={event => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) clearHover()
+                  }}
+                  onMouseOut={event => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) clearHover()
+                  }}
+                >
+                  <SketchAssetPreview doc={doc} item={item} category={category} icon={icon} parents={parents} backdrop={previewBackdrop} variantId={activePreviewVariant}
+                    onVariantHover={variantId => {
+                      if (!variantId) {
+                        clearHover()
+                        return
+                      }
+                      setHoverPreview(previous => (
+                        previous?.assetId === item.id && previous.variantId === variantId ? previous : { assetId: item.id, variantId }
+                      ))
+                    }} />
                 </span>
                 <span className="asset-name">{leaf(item.name)}</span>
                 <small>{c ? '#' + c.hex + ' — ' + c.percent + '%' : item.detail}</small>
@@ -642,6 +717,7 @@ export function SketchAssetBrowser({
             aria-labelledby={id + '-' + category}
             ref={list}
             className="sketch-asset-list"
+            data-view-mode={compact ? 'list' : 'grid'}
             tabIndex={0}
             onScroll={e => { if (virtualized) setScrollTop(e.currentTarget.scrollTop) }}
             onClick={e => {
@@ -703,7 +779,14 @@ export function SketchAssetBrowser({
                   }
                   return (
                     <section key={row.key} style={{ position: 'absolute', top: rowOffsets[rowIndex], left: 0, right: 0, height: row.height }}>
-                      <ul style={{
+                      <ul style={compact ? {
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '4px',
+                        listStyle: 'none',
+                        margin: 0,
+                        padding: 0,
+                      } : {
                         display: 'grid',
                         gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
                         gap: '26px 40px',
@@ -720,7 +803,14 @@ export function SketchAssetBrowser({
             ) : sections.map(([path, rows]) => (
               <section key={path}>
                 {path && <h3>{path}</h3>}
-                <ul>
+                <ul style={compact ? {
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px',
+                  listStyle: 'none',
+                  margin: 0,
+                  padding: 0,
+                } : undefined}>
                   {rows.map(item => renderAssetItem(item, visibleIndex.get(item.id) ?? 0))}
                 </ul>
               </section>
@@ -739,6 +829,11 @@ export function SketchAssetBrowser({
         nameRef={name}
         finish={focusList}
         reveal={targets.length === 1 && (source || assetLink(doc, category, targets[0].id)) ? () => reveal(targets[0]) : undefined}
+        variantPreviewId={selectedVariantPreview}
+        onVariantPreview={variantId => {
+          if (targets.length !== 1) return
+          setVariantPreview({ assetId: targets[0].id, ...(variantId ? { variantId } : {}) })
+        }}
         describe={value => !!editor && describeAssets(editor, doc, category, targets, value)}
         rename={value =>
           !!editor && renameAssets(editor, doc, category, targets, a => joined(directory(a.name), value))
