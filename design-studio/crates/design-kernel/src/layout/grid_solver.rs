@@ -880,15 +880,22 @@ fn uniform_grid_tracks(
             heights[*row] = heights[*row].max(grid_intrinsic_extent(&nodes[child], 1, border));
         }
     }
+    // A spanning item raises every spanned hug row to an equal share of its
+    // intrinsic extent minus the interior gaps, so a `rowSpan` child never
+    // shifts later rows by distributing the deficit onto already-sized rows
+    // (#5813: second-row children moved +5px when a single-row sibling set a
+    // smaller floor first). Shares are floors, never additive, so repeated
+    // solves stay idempotent and Fill children (intrinsic = min) cannot
+    // re-inflate rows (#4940).
     for (child, row, _, span, _) in &slots {
         if *span > 1 {
             let border = outset(child);
-            let current =
-                heights[*row..row + span].iter().sum::<f64>() + l.line_gap * (*span - 1) as f64;
-            let need =
-                (grid_intrinsic_extent(&nodes[child], 1, border) - current).max(0.) / *span as f64;
+            let share = ((grid_intrinsic_extent(&nodes[child], 1, border)
+                - l.line_gap * (*span - 1) as f64)
+                / *span as f64)
+                .max(0.);
             for h in &mut heights[*row..row + span] {
-                *h += need;
+                *h = h.max(share);
             }
         }
     }

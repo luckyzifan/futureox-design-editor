@@ -112,7 +112,13 @@ test('compact JSON preserves explicit justifySelf and omits a cleared null value
   expect(parsed.nodes[grid.id].sizing?.justifySelf).toBe('end')
   expect(serializeDocumentJson(parsed)).toBe(compact)
   grid.sizing = { ...defaultSizing(), justifySelf: null }
-  expect(serializeDocumentJson(doc)).not.toContain('justifySelf')
+  const cleared = serializeDocumentJson(doc)
+  expect(cleared).not.toContain('justifySelf')
+  // Hydration restores the explicit null default and re-serialization strips
+  // it byte-for-byte, so documents that never carry justifySelf stay stable.
+  const reparsed = parseDocumentJson(cleared) as typeof doc
+  expect(reparsed.nodes[grid.id].sizing?.justifySelf).toBeNull()
+  expect(serializeDocumentJson(reparsed)).toBe(cleared)
 })
 
 test('grid drag preview targets empty cells, restores the original cell and commits one undo', async () => {

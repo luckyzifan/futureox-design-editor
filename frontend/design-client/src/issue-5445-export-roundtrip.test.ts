@@ -84,7 +84,9 @@ test('#5445 compact JSON preserves explicit format:fig in mixed documents and op
   expect(compact).toContain('"format":"fig"')
   expect(compact).toContain('"reverseFlow":false')
   expect(compact).toContain('"bordersAffectLayout":false')
-  expect(compact).toContain('"justifySelf":null')
+  // justifySelf: null is a canonical sizing default again (#5813): the compact
+  // wire strips it while hydration restores the explicit null below.
+  expect(compact).not.toContain('justifySelf')
   expect(compact).toContain('"paragraphSpacing":0')
   expect(compact).toContain('"paragraphIndent":0')
   const reopened = parseDocumentJson<DesignDocument>(compact)
