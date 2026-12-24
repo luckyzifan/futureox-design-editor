@@ -6,6 +6,7 @@ import { KeyboardProfileSettings } from './KeyboardProfileSettings'
 import { createInterfacePreference, interfacePreference, INTERFACE_PREFERENCE_KEY } from './interface-preference'
 import { shortcutPreference } from './shortcut-preference'
 import { effectiveShortcutOverrides, resolveShortcut, shortcutBindings, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
+// @ts-expect-error desktop host module has no TypeScript declarations
 import { resolveNativeAccelerator } from '../../design-desktop/src/keyboard-shortcuts.mjs'
 
 const sketch: ShortcutContext = { profile: 'sketch-like', platform: 'linux', uiMode: 'sketch', desktop: true }

@@ -112,7 +112,6 @@ mod pan_pixels;
 mod world_support_cache;
 use pan_pixels::{copy_packed_rect, fill_rgba8};
 pub use pan_pixels::{pan_repaint_rects, shift_viewport_bytes, shift_viewport_bytes_in_place};
-
 mod integer_pan_delta;
 use integer_pan_delta::integer_pan_delta;
 

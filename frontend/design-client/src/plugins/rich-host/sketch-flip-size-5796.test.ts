@@ -50,7 +50,7 @@ for(const route of routes) for(const nested of [false,true]) for(const linear of
     if(route.visual){expect(p.x).toBeCloseTo(old.x,9);expect(p.y).toBeCloseTo(old.y,9)}
     else {expect(l.transform[4]).toBe(141);expect(l.transform[5]).toBe(64)}
     if(nested)expect(out.nodes[parent.id]).toEqual(before.nodes[parent.id])
-    const after=encodeDocumentBinary(out),afterPixels=render(out);expect(encodeDocumentBinary(decodeDocumentBinary(after))).toEqual(after)
+    const after=encodeDocumentBinary(out),afterPixels=render(out);expect(encodeDocumentBinary(decodeDocumentBinary(after) as typeof out)).toEqual(after)
     expect(afterPixels.some((v,i)=>i%4===3&&v>0)).toBe(true)
     e.undo();expect(encodeDocumentBinary(e.authoredDocument)).toEqual(bytes);expect(render(e.authoredDocument)).toEqual(pixels)
     e.redo();expect(encodeDocumentBinary(e.authoredDocument)).toEqual(after);expect(render(e.authoredDocument)).toEqual(afterPixels)

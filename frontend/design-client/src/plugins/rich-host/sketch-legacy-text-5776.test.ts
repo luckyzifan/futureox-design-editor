@@ -1,7 +1,7 @@
 import {strToU8,zipSync} from 'fflate'
 import {expect,test} from 'vitest'
 import {Editor} from '../../engine'
-import {blank,node,defaultTextStyle} from '../../model'
+import {blank,node,paint,defaultTextStyle} from '../../model'
 import {encodeDocumentBinary,decodeDocumentBinary} from '../../kernel/binfmt'
 import {pluginBundleFromZip,openPlugin} from './index'
 async function bundle(code:string){return pluginBundleFromZip(zipSync({
@@ -10,7 +10,7 @@ async function bundle(code:string){return pluginBundleFromZip(zipSync({
 }))}
 for(const scenario of ['plain','rich','empty','unchanged','nontext','locked','richLength','lockedParent','emoji','invalidUtf','nullToEmpty','undefinedToEmpty'] as const)test('legacy setStringValue '+scenario,async()=>{
  const d=blank('Case');d.schemaVersion=38
- const t=node('text',30,40,140,42);t.text='hello world';t.textStyle={...defaultTextStyle(),fontSize:20,color:'#234567'}
+ const t=node('text',30,40,140,42);t.text='hello world';t.fontSize=20;t.fills=[paint('#234567')];t.textStyle=defaultTextStyle()
  if(scenario==='rich'||scenario==='richLength')t.textRuns=[{start:0,end:5,color:'#ff0000'},{start:6,end:11,italic:true,color:'#0000ff'}]
  if(scenario==='emoji'){t.text='a😀b';t.textRuns=[{start:1,end:3,color:'#ff0000'}]}
  if(scenario==='locked')t.locked=true
@@ -27,7 +27,7 @@ for(const scenario of ['plain','rich','empty','unchanged','nontext','locked','ri
   const run=await openPlugin(e,p,{command:'change'});run.close();const out=e.authoredDocument.nodes[t.id]
   expect(out.text).toBe(v);expect(out.textStyle).toEqual(original.nodes[t.id].textStyle);expect(e.authoredDocument.nodes[r.id]).toEqual(original.nodes[r.id])
   if(scenario==='rich'||scenario==='emoji')expect(out.textRuns).toEqual(original.nodes[t.id].textRuns)
-  const after=encodeDocumentBinary(e.authoredDocument);expect(encodeDocumentBinary(decodeDocumentBinary(after))).toEqual(after)
+  const after=encodeDocumentBinary(e.authoredDocument);expect(encodeDocumentBinary(decodeDocumentBinary(after) as typeof original)).toEqual(after)
   if(scenario==='unchanged')expect(after).toEqual(before)
   else {e.undo();expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before);e.redo();expect(encodeDocumentBinary(e.authoredDocument)).toEqual(after)}
  }finally{e.dispose()}

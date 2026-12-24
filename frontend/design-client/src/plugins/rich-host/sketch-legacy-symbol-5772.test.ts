@@ -24,7 +24,7 @@ it('only exposes editable explicit text; preserves default/protected values, sou
   const after=e.authoredDocument,n=after.nodes[i.id];expect(n.instance?.overrides[a.id].text).toBe('Changed');expect(n.instance?.overrides[c.id].text).toBe('protected');expect(n.instance?.overrides[b.id]).toBeUndefined()
   for(const x of [m,a,b,c])expect(after.nodes[x.id]).toEqual(doc.nodes[x.id])
   expect(listSketchInstanceOverrides(after,i.id).map(r=>r.value).sort()).toEqual(['Changed','default only','protected'])
-  const encoded=encodeDocumentBinary(after);expect(encodeDocumentBinary(decodeDocumentBinary(encoded))).toEqual(encoded);e.undo();expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before);e.redo();expect(encodeDocumentBinary(e.authoredDocument)).toEqual(encoded)
+  const encoded=encodeDocumentBinary(after);expect(encodeDocumentBinary(decodeDocumentBinary(encoded) as typeof after)).toEqual(encoded);e.undo();expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before);e.redo();expect(encodeDocumentBinary(e.authoredDocument)).toEqual(encoded)
  }finally{e.dispose()}
 })
 it.each([

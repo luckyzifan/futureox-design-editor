@@ -21,7 +21,7 @@ for(const height of [100,90,89])test(`Figma vertical wrap mounted, height ${heig
   expect(wrap?.checked).toBe(true);expect(wrap?.disabled).toBe(false)
   const before=encodeDocumentBinary(e.authoredDocument);act(()=>wrap?.click());expect(frame().layout?.wrap).toBe(false);act(()=>e.undo());expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before)
   const h=document.querySelector<HTMLButtonElement>('button[role="radio"][aria-label="Horizontal layout"]');expect(h).toBeTruthy();act(()=>h?.click());expect(frame().layout?.mode).toBe('horizontal');expect(frame().layout?.wrap).toBe(true);expect(frame().sizing?.width).toBe('fixed');act(()=>e.undo());expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before)
-  const [bytes]=export_fig_report_json(JSON.stringify(e.authoredDocument));const reopened=validateDocument(importFig(bytes).document),n=Object.values(reopened.nodes).find(n=>n.kind==='frame');expect(n?.layout?.mode).toBe('vertical');expect(n?.layout?.wrap).toBe(true);expect(encodeDocumentBinary(decodeDocumentBinary(before))).toEqual(before)
+  const [bytes]=export_fig_report_json(JSON.stringify(e.authoredDocument));const reopened=validateDocument(importFig(bytes).document),n=Object.values(reopened.nodes).find(n=>n.kind==='frame');expect(n?.layout?.mode).toBe('vertical');expect(n?.layout?.wrap).toBe(true);expect(encodeDocumentBinary(decodeDocumentBinary(before) as typeof d)).toEqual(before)
  }finally{act(()=>r.unmount());e.dispose();document.body.replaceChildren();interfacePreference.reset();vi.unstubAllGlobals()}
 })
 
