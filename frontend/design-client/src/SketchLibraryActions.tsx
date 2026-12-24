@@ -1,8 +1,9 @@
-import { BookOpen, FolderOpen, Ellipsis, CircleArrowOutUpRight, Scaling, Unlink } from 'lucide-react'
+import { BookOpen, FolderOpen, Ellipsis, CircleArrowOutUpRight, RotateCcw, Scaling, Unlink } from 'lucide-react'
 import { HostFileInput } from './HostFileInput'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { canDetachSketchSymbols, detachSketchSymbols } from './sketch-detach'
+import { instanceHasChanges } from './components'
 import { ActionContextMenu } from './ActionContextMenu'
 import { desktopBridge } from './desktop'
 import type { Editor } from './engine'
@@ -92,6 +93,8 @@ export function SketchLibraryActions({
   }
   const title = link ? (en ? 'Edit in Library' : '在组件库中编辑') : en ? 'Edit Component' : '编辑组件'
   const sizeLabel = en ? 'Preserve dimensions when replacing' : '替换时保留当前尺寸'
+  const resetLabel = en ? 'Reset all overrides' : '重置全部覆盖'
+  const hasOverrides = !!instance && instanceHasChanges(doc, instance)
   const unlinkLabel = en ? 'Unlink from Library' : '与组件库取消关联'
   const unlink = () => {
     setMenu(undefined)
@@ -111,6 +114,22 @@ export function SketchLibraryActions({
           onClick={() => interfacePreference.set({ sketchPreserveInstanceSize: !sketchPreserveInstanceSize })}
         >
           <Scaling size={16} />
+        </button>
+      )}
+      {instance && (
+        <button
+          type="button"
+          data-testid="sketch-instance-reset-overrides"
+          aria-label={resetLabel}
+          title={resetLabel}
+          disabled={!hasOverrides || editor.state.busy || editor.interactionActive}
+          onClick={() => {
+            if (!hasOverrides || editor.state.busy || editor.interactionActive) return
+            setMenu(undefined)
+            editor.resetInstance(instance)
+          }}
+        >
+          <RotateCcw size={16} />
         </button>
       )}
       <button
@@ -196,11 +215,9 @@ export function SketchLibraryActions({
           <button
             type="button"
             role="menuitem"
-            disabled={
-              !Object.keys(doc.nodes[instance]?.instance?.overrides ?? {}).length &&
-              !Object.keys(doc.nodes[instance]?.instance?.propertyValues ?? {}).length
-            }
+            disabled={!hasOverrides}
             onClick={() => {
+              if (!hasOverrides) return
               setMenu(undefined)
               editor.resetInstance(instance)
             }}

@@ -6,6 +6,7 @@ import type { Editor } from './engine'
 import { framePlacementRight } from './frame-presets'
 import { allParents, apply, bounds, boxPoints, multiply, translate, worldMatrix } from './geometry'
 import { uid, type DesignDocument } from './model'
+import { findComponentPage } from './component-pages'
 
 export function sketchSymbolSelection(editor: Editor) {
   const ids = editor.topSelection()
@@ -22,7 +23,8 @@ export function sketchSourceInPlace(doc: DesignDocument, ids: readonly string[])
 }
 
 export function componentsPage(doc: DesignDocument) {
-  return userPages(doc).find(page => ['Components', '组件', 'Symbols'].includes(page.name))
+  const pages = userPages(doc)
+  return findComponentPage(doc) ?? pages.find(page => ['Components', '组件', 'Symbols'].includes(page.name))
 }
 
 export function createSketchSymbol(doc: DesignDocument, ids: string[], pageId: string, name: string, destination: string, defaultPageName: string) {

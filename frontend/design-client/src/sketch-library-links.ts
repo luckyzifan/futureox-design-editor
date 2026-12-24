@@ -12,6 +12,7 @@ import { createSketchSwatch } from './sketch-swatch'
 import { variableValue, type LibraryPackage } from './design-system'
 import { validColor } from './color'
 import { registerSketchLibrary, sketchLibrarySourceFile } from './sketch-library-registry'
+import { findComponentPage } from './component-pages'
 
 export type LinkedAsset = { library: string; category: Category; id: string; remote?: string }
 type ForeignStyle = { libraryID: string; remoteStyleID?: string; localSharedStyle?: { do_objectID: string } }
@@ -132,10 +133,10 @@ function unlinkSymbol(draft: DesignDocument, link: LinkedAsset, en: boolean) {
   if (!current) throw Error('组件库来源不完整')
   const members = assetTree(draft, root.id)
   const lib = system.libraries[link.library]
-  const reserved = new Set(Object.values(system.libraries).map(l => l.pageId))
-  let destination = draft.pages.find(
-    p => ['Components', '组件'].includes(p.name) && !reserved.has(p.id) && p.id !== current.id,
-  )
+  const reserved = new Set<string>()
+  for (const library of Object.values(system.libraries)) if (library.pageId) reserved.add(library.pageId)
+  reserved.add(current.id)
+  let destination = findComponentPage(draft, reserved)
   if (!destination) {
     destination = { id: uid(), name: en ? 'Components' : '组件', background: '#ffffff', children: [] }
     draft.pages.push(destination)
@@ -186,10 +187,10 @@ function unlinkTemplate(draft: DesignDocument, link: LinkedAsset, en: boolean) {
     ])
       deleteSketchNodeBinding(draft, n, field)
   }
-  const reserved = new Set(Object.values(system.libraries).map(l => l.pageId))
-  let destination = draft.pages.find(
-    p => ['Components', '组件'].includes(p.name) && !reserved.has(p.id) && p.id !== current.id,
-  )
+  const reserved = new Set<string>()
+  for (const library of Object.values(system.libraries)) if (library.pageId) reserved.add(library.pageId)
+  reserved.add(current.id)
+  let destination = findComponentPage(draft, reserved)
   if (!destination) {
     destination = { id: uid(), name: en ? 'Components' : '组件', background: '#ffffff', children: [] }
     draft.pages.push(destination)

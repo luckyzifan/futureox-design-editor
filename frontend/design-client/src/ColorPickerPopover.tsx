@@ -42,6 +42,7 @@ import { createSketchSwatch, syncSketchSwatchTables } from './sketch-swatch'
 import { bitmapEditSnapshot, subscribeBitmapEdit } from './bitmap-pixel-edit'
 import { useFloatingPanelOffset } from './floating-panel-position'
 import { releaseFocusToCanvas } from './modal-keyboard'
+import { requestOpenAssetInView } from './sketch-text-style'
 
 function libraryVariableReadOnly(variableId: string | undefined) {
   return !!variableId && variableId.includes('/')
@@ -926,6 +927,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
 }) {
   const { tr, locale } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
+  const en = locale === 'en'
   const { paper } = useSketchAppearance()
   useBodyOverlayPresence('colorPopoverOpen')
   const liveSolidFill = preview && kind === 'solid'
@@ -1780,7 +1782,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
         onChange={next => setDisplayMode(next)}
       /></label>}
       {!isMedia && ((!editable && displayMode === 'hex') || (editable && notation === 'HEX' && !eightBitSrgb)) && <p className="muted">{tr('宽色域 / HDR 保留原始值，不转换为 8 位 HEX。')}</p>}
-      {!isMedia && boundVariable && (onUpdateVariable || onDetachVariable || onRenameVariable) && (
+      {!isMedia && boundVariable && boundVariableId && (onUpdateVariable || onDetachVariable || onRenameVariable) && (
         <div className="property-color-variable-bar" data-testid="color-variable-quick-bar">
           {renamingVariable !== null ? (
             <form onKeyDown={e => { if (e.key === 'Enter' || e.key === 'Escape') e.stopPropagation() }}
@@ -1800,6 +1802,14 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
               {onRenameVariable && <button type="button" disabled={variableReadOnly}
                 title={variableReadOnly ? readOnlyVariableLabel : undefined}
                 onClick={() => setRenamingVariable(boundVariable.name)}>{tr('重命名')}</button>}
+              {uiMode === 'sketch' && !variableReadOnly && (
+                <button type="button" data-testid="color-variable-open-assets"
+                  aria-label={en ? 'Show in Assets View' : '在资源视图中显示'}
+                  title={en ? 'Show in Assets View' : '在资源视图中显示'}
+                  onClick={() => { if (requestOpenAssetInView('color', boundVariableId)) onCancel() }}>
+                  {en ? 'Show in Assets View' : '在资源视图中显示'}
+                </button>
+              )}
               {onDetachVariable && <button type="button" onClick={onDetachVariable}>{tr('解绑')}</button>}
             </>
           )}

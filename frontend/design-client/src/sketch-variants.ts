@@ -129,11 +129,29 @@ export function sketchComponentEntries(doc: DesignDocument, current?: string, pa
   })
 }
 
-/** Local symbols for the components view. The representative stays one card
- * per set. Every other variant is listed too, so a set is not empty when its
- * first child is not itself a component. Library pages and foreign masters
- * stay out of the local list; a user-page master is local even if a library
- * map happens to mention its id. */
+/** The assets card id for a component source, variant member or variant set.
+ * Sketch shows one card per variant set; callers that selected a specific
+ * variant still reveal the family's representative card. */
+export function sketchAssetComponentId(doc: DesignDocument, id: string, parents: ParentMap = allParents(doc)) {
+  const node = doc.nodes[id]
+  if (!node) return undefined
+  const target = node.componentSet
+    ? variantMembers(doc, node).find(member => componentMember(doc, member))
+    : id
+  if (!target) return undefined
+  const family = variantOwner(doc, target, parents)
+  for (const entry of sketchComponentEntries(doc, undefined, parents)) {
+    if (entry.id === target) return entry.id
+    if (family?.componentSet && variantOwner(doc, entry.id, parents)?.id === family.id) return entry.id
+  }
+  return componentMember(doc, target) ? target : undefined
+}
+
+/** Local symbols for the assets view. Sketch shows one card per variant set:
+ * the representative carries the set name and variant values, while the
+ * remaining variants stay reachable through the component inspector. Library
+ * pages and foreign masters stay out of the local list; a user-page master is
+ * local even if a library map happens to mention its id. */
 export function sketchSymbolItems(doc: DesignDocument, parents: ParentMap = allParents(doc)) {
   const system = doc.designSystem
   const libraryPages = new Set(Object.values(system?.libraries ?? {}).flatMap(library => library.pageId ? [library.pageId] : []))
@@ -157,20 +175,11 @@ export function sketchSymbolItems(doc: DesignDocument, parents: ParentMap = allP
     const page = pageOf(id)
     return !!page && libraryPages.has(page)
   }
-  const primary = sketchComponentEntries(doc, undefined, parents).flatMap(item => {
+  return sketchComponentEntries(doc, undefined, parents).flatMap(item => {
     const node = doc.nodes[item.id]
     if (!node?.component || node.instanceOrigin || foreign(item.id)) return []
     return [{ id: item.id, name: item.name, detail: Object.values(node.component.variants).join(' / ') }]
   })
-  const shown = new Set(primary.map(item => item.id))
-  const extras = Object.values(doc.nodes).flatMap(node => {
-    if (!node.component || node.instanceOrigin || shown.has(node.id) || foreign(node.id)) return []
-    const family = variantOwner(doc, node.id, parents)
-    const values = Object.values(node.component.variants).filter(Boolean).join(' / ')
-    const name = family?.componentSet ? `${family.name}/${values || node.name}` : node.name
-    return [{ id: node.id, name, detail: values }]
-  })
-  return [...primary, ...extras]
 }
 
 export function setSketchVariantValue(editor: Editor, id: string, axis: string, value: string) {

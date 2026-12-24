@@ -20,6 +20,7 @@ import { copyReferencedRasterAssets } from './raster-assets'
 import { effectiveComponentProperties, remapReferences } from './components'
 import { prototypeInteractionsReference } from './prototype-logic'
 import { interfacePreference } from './interface-preference'
+import { findComponentPage } from './component-pages'
 import { removeVariantAxisBindingPaths, renameVariantAxisBindingPaths, variantBindingAxis } from './variant-binding-paths'
 export type VariableValue = string | number | boolean | { alias: string }
 export type VariableCodeSyntax = { WEB?: string; ANDROID?: string; iOS?: string }
@@ -2367,7 +2368,7 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
     const figDoc = s.sketchContainers?.figDocument as { internalPages?: string[] } | undefined
     if (Array.isArray(figDoc?.internalPages)) for (const id of figDoc.internalPages) reserved.add(id)
     const english = interfacePreference.getSnapshot().locale === 'en'
-    let localPage = doc.pages.find(candidate => ['Components', '组件'].includes(candidate.name) && !reserved.has(candidate.id))
+    let localPage = findComponentPage(doc, reserved)
     if (!localPage) {
       localPage = { id: uid(), name: english ? 'Components' : '组件', background: '#ffffff', children: [] }
       doc.pages.push(localPage)

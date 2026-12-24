@@ -44,6 +44,7 @@ import { downloadLibraryTokens, exportLibraryTokens, libraryTokenExportErrorMess
 import { clearBindingOverride } from './components'
 import { AppSelect, type AppSelectOption } from './AppSelect'
 import { syncSketchSwatchTables } from './sketch-swatch'
+import { requestOpenAssetInView } from './sketch-text-style'
 import './VariablesPanel.css'
 
 type Change = (label: string, edit: (doc: DesignDocument) => void) => boolean
@@ -291,6 +292,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   }
 }) {
   const { locale, tr } = useProfessionalDialogText()
+  const en = locale === 'en'
   const { doc, selection } = useEditorPanelSlice(
     editor,
     panel => ({ doc: panel.doc, selection: panel.selection, page: panel.page, canUndo: editor.canUndo, canRedo: editor.canRedo }),
@@ -1108,6 +1110,19 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
           >
             {variablePanelLabels[locale].copyVariableName}
           </button>
+          {targetVar.kind === 'color' && (
+            <button
+              type="button"
+              role="menuitem"
+              style={itemStyle}
+              onClick={() => {
+                setContextMenu(null)
+                requestOpenAssetInView('color', contextMenu.id)
+              }}
+            >
+              {en ? 'Show in Assets View' : '在资源视图中显示'}
+            </button>
+          )}
           {isInherited && isOverridden && (
             <button
               type="button"

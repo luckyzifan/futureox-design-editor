@@ -16,7 +16,7 @@ import { sketchComponentEntries, sketchSymbolItems } from './sketch-variants'
 
 afterEach(() => interfacePreference.reset())
 
-test('a variant set whose first child is not a component still lists every variant', () => {
+test('a variant set whose first child is not a component still lists the set once', () => {
   const doc = blank('Variants')
   const label = node('text', 0, 0, 80, 20)
   label.name = 'Title'
@@ -33,7 +33,7 @@ test('a variant set whose first child is not a component still lists every varia
   doc.nodes = { [label.id]: label, [on.id]: on, [off.id]: off, [set.id]: set }
   doc.pages[0].children = [set.id]
   expect(sketchComponentEntries(doc).map(item => item.name)).toEqual(['Button'])
-  expect(sketchSymbolItems(doc).map(item => item.name).sort()).toEqual(['Button', 'Button/Off'])
+  expect(sketchSymbolItems(doc).map(item => item.name).sort()).toEqual(['Button'])
 })
 
 test('document colors and color variables are selectable together', () => {
@@ -89,7 +89,7 @@ test('components view lists a created component and variant, and the search fiel
     })
     const labels = [...dom.window.document.querySelectorAll('.asset-select')].map(node => node.getAttribute('aria-label'))
     expect(labels.some(label => label?.includes('Badge'))).toBe(true)
-    expect(labels.length).toBeGreaterThan(1)
+    expect(labels).toHaveLength(1)
     expect(dom.window.document.querySelector('input.sketch-component-search')).toBeTruthy()
     expect(dom.window.document.body.textContent).not.toContain('此类别暂无本地资源')
   } finally {
