@@ -4895,7 +4895,7 @@ export class Editor {
     transaction.flow = undefined
     transaction.placementSizing = undefined
     for (const id of [...roots].reverse()) {
-      this.previewLayoutOrder(id,point)
+      if (!absolute) this.previewLayoutOrder(id,point)
       transaction.previewBase = this.state.doc
     }
     if (!blocked && placed.length && interfacePreference.getSnapshot().uiMode === 'sketch') {

@@ -48,6 +48,40 @@ fn assert_box(doc: &Document, id: &str, expected: [f64; 4]) {
 }
 
 #[test]
+fn tagged_stack_uses_remaining_space_after_fixed_sizes_gaps_and_fill_minima() {
+    let mut doc = stack();
+    // Use the same explicit Sketch stack marker as the authoring command.
+    doc.nodes
+        .get_mut("stack")
+        .unwrap()
+        .bindings
+        .insert("sketchStack".into(), "true".into());
+    doc.validate().unwrap();
+    let fonts = Fonts::new();
+    for (width, height, fill, quarter, half) in [
+        (400., 260., 67.5075, 67.4975, 134.995),
+        (300., 200., 42.5075, 42.4975, 84.995),
+    ] {
+        let parent = doc.nodes.get_mut("stack").unwrap();
+        parent.width = width;
+        parent.height = height;
+        layout::resolve(&mut doc, &fonts).unwrap();
+        assert_box(&doc, "fill", [20., 10., fill, height - 30.]);
+        assert_box(
+            &doc,
+            "quarter",
+            [30. + fill, 10., quarter, (height - 30.) * 0.5],
+        );
+        assert_box(
+            &doc,
+            "half",
+            [40. + fill + quarter, 10., half, (height - 30.) * 0.4],
+        );
+        assert_box(&doc, "fixed", [width - 80., 10., 50., 80.]);
+    }
+}
+
+#[test]
 fn relative_items_use_inner_size_and_fill_consumes_slack() {
     let mut doc = stack();
     doc.validate().unwrap();
