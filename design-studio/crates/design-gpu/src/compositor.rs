@@ -503,7 +503,7 @@ pub(crate) fn render(
                         p.offset_y as f32,
                         p.scale as f32,
                     ]);
-                    u[39] = f32::from(p.software_color_coverage);
+                    u[39] = f32::from(p.software_color_coverage); u[251] = f32::from(scene.presentation.is_none());
                 },
             )?,
             p.width,
@@ -2142,7 +2142,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         }
         let color = rgb(self.scene, &p.color)?;
         u[187] = f32::from(sample < 4 && !self.scene.float_compositing);
-        u[241] = self.scene.colors.get(&p.color).map_or(1., |c| c[3]);
+        u[241] = self.scene.colors.get(&p.color).map_or(1., |c| c[3]); u[251] = f32::from(self.scene.color_management.is_some());
         u[28..32].copy_from_slice(&[kind as f32, color[0], color[1], color[2]]);
         if kind == 0 && sample < 4 && !self.scene.float_compositing {
             u[186] = 1.;
@@ -2248,9 +2248,8 @@ impl<'c> Compositor<'_, '_, 'c> {
             u[60..146].copy_from_slice(futureox_design_kernel::sketch_gradient::phase_uniforms());
             u[199] = -1.;
         }
-        if let Some(projection) = p.paint_projection {
-            pack_paint_projection(u, projection);
-        }
+        if let Some(projection) = p.paint_projection { pack_paint_projection(u, projection); }
+        if kind == 3 { self.configure_image_footprint(u, n, p); }
         Ok(())
     }
     fn base_variant(&self, uri: &str) -> Result<Variant, String> {
@@ -4295,7 +4294,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         spread_path: Option<&GpuPath>,
         scale: f64,
     ) -> Result<Surface, String> {
-        let cast = n.shadow_paint_alpha.filter(|_| fx.shadow_knockout);
+        let cast = n.shadow_paint_alpha.filter(|_| fx.shadow_knockout || (fx.kind == "shadow" && fx.show_shadow_behind_node == Some(true)));
         let silhouette = if let Some(alpha) = cast {
             self.frame.run(63., input.rect, &[input], |u| {
                 u[41] = 1. / alpha;
@@ -4556,7 +4555,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                     None
                 };
                 let pointwise = !geometric
-                    && !(fx.shadow_knockout && n.shadow_paint_alpha.is_some())
+                    && !(n.shadow_paint_alpha.is_some() && (fx.shadow_knockout || (fx.kind == "shadow" && fx.show_shadow_behind_node == Some(true))))
                     && fx.radius == 0.
                     && fx.spread == 0.
                     && dx.fract() == 0.

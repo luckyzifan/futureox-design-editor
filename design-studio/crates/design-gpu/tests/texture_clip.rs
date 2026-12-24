@@ -9,10 +9,13 @@ fn shader() -> String {
     let initial = &source[..source.find("fn paintUV").unwrap()];
     let fixed = initial.find("fn fixedLinear").unwrap();
     let scaled = initial.find("fn scaledPositive64").unwrap();
+    let at_start = source.find("fn at(").unwrap();
+    let at_end = at_start + source[at_start..].find('\n').unwrap();
     format!(
-        "const BYTE_SURFACE:bool=false;\nfn u(i:u32)->vec4<f32>{{return vec4<f32>(0);}}\n{}{}\n{}\n{}\n{}",
+        "const BYTE_SURFACE:bool=false;\nfn u(i:u32)->vec4<f32>{{return vec4<f32>(0);}}\n{}{}\n{}\n{}\n{}\n{}",
         &initial[..fixed],
         &initial[scaled..],
+        &source[at_start..at_end],
         &source[source.find("fn figmaMsb32").unwrap()..source.find("fn materialSample").unwrap()],
         &source[source.find("fn textureClipReadWord").unwrap()
             ..source.find("fn figmaByteValue").unwrap()],
