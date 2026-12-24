@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, test, vi } from 'vitest'
-import { CameraCadence, ZoomInputCadence, ZoomRefinement } from './camera-cadence'
+import { CameraCadence, ZoomInputCadence } from './camera-cadence'
 
 const camera = { x:4, y:3, zoom:1 }
 test.each([120,144,240])('paces active revisions at %d Hz and never wakes a stale owner', hz => {
@@ -46,32 +46,4 @@ test('GPU zoom cadence counts changing cameras, ignores ACKs and expires on owne
   expect(gate.update(owner,true,3,267,120)).toBe(true)
   expect(gate.update({},true,4,275,120)).toBe(false)
   for(const hz of [60,undefined,NaN,Infinity]) expect(gate.update(owner,true,4,283,hz)).toBe(false)
-})
-
-test('same-pose refinements get one wake and never block a new camera, size or owner', () => {
-  vi.useFakeTimers()
-  try {
-    const gate = new ZoomRefinement(), owner = {}
-    const frame = { view: camera, width: 8, height: 10, dpr: 2 }
-    const draw = vi.fn(() => expect(gate.defer(owner, frame, frame, draw)).toBe(false))
-    for (let i = 0; i < 100; ++i) expect(gate.defer(owner, frame, frame, draw)).toBe(true)
-    expect(vi.getTimerCount()).toBe(1)
-    vi.advanceTimersByTime(50)
-    expect(draw).toHaveBeenCalledOnce()
-    for (const patch of [{ width: 9 }, { height: 11 }, { dpr: 1 }, { view: { ...camera, x: 5 } },
-      { view: { ...camera, y: 5 } }, { view: { ...camera, zoom: 2 } }]) {
-      expect(gate.defer(owner, frame, frame, draw)).toBe(true)
-      expect(gate.defer(owner, frame, { ...frame, ...patch }, draw)).toBe(false)
-      expect(vi.getTimerCount()).toBe(0)
-    }
-    const obsolete = vi.fn()
-    gate.defer({}, frame, frame, obsolete)
-    gate.defer(owner, frame, frame, draw)
-    vi.advanceTimersByTime(30)
-    expect(draw).toHaveBeenCalledTimes(2)
-    gate.defer(owner, frame, frame, obsolete)
-    gate.cancel()
-    vi.advanceTimersByTime(30)
-    expect(obsolete).not.toHaveBeenCalled()
-  } finally { vi.useRealTimers() }
 })

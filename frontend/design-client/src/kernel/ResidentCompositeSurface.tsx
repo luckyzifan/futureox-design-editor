@@ -1,5 +1,5 @@
 import { useLazyRef } from '../use-lazy-ref'
-import { CameraCadence, ZoomInputCadence, ZoomRefinement } from './camera-cadence'
+import { CameraCadence, ZoomInputCadence } from './camera-cadence'
 import { currentTileSchedulePolicy } from './tile-schedule-source'
 import { desktopClippedViewportReuse } from './clipped-board-drag'
 import { createHandoffTrace, gestureCode, type HandoffTrace } from './handoff-trace'
@@ -122,7 +122,6 @@ export function ResidentCompositeSurface(props: {
   const inputScope=useLazyRef(() => crypto.randomUUID()),inputOwner=useRef('')
   const cadence = useMemo(() => import.meta.env.VITE_DESIGN_CAMERA_CADENCE !== '0' ? new CameraCadence() : undefined, [])
   const zoomCadence = useMemo(() => import.meta.env.VITE_DESIGN_GPU_ZOOM !== '0' ? new ZoomInputCadence() : undefined, [])
-  const refinement = useLazyRef(() => new ZoomRefinement())
   const lastFrameSignature = useRef('')
   const lastSentFrame = useRef<{ frame: ResidentFrame; reuseSequence?: number } | null>(null)
   const deferredZoomSubmission = useRef(false)
@@ -581,21 +580,6 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         duplicate = signature === lastFrameSignature.current
         if (duplicate) lastSentFrame.current = { frame: candidateFrame, reuseSequence: p.reuseSequence }
       }
-      // Coalesce only refinements of an already visible wheel camera. A
-      // changed input, capture, page, selection or released gesture goes first.
-      const prior = lastSentFrame.current
-      const refine = !duplicate && activeSample && !p.terminalQuality && cadence && denseZoom && cameraMatchesTarget &&
-        camera?.client === p.client && camera.source.document === p.sourceDocument &&
-        camera.source.pageId === p.pageId && camera.source.epoch === p.presentation?.epoch &&
-        !p.commandCamera && !p.progressiveBlurDragActive && !moved && !p.interaction?.active &&
-        p.presentation?.document === p.sourceDocument && !p.presentation?.animation &&
-        prior?.reuseSequence === p.reuseSequence && prior?.frame.zoomSample && !frame.gestureGuides &&
-        !prior.frame.overlay?.selection && !frame.overlay?.selection &&
-        !prior.frame.overlay?.measurements?.length && !frame.overlay?.measurements?.length &&
-        prior.frame.overlay?.pixelGrid === frame.overlay?.pixelGrid
-      if (refine && refinement.current.defer(currentHistoryScope.current, prior.frame, frame,
-          () => repaint.current())) return
-      if (!refine) refinement.current.cancel()
       if (!duplicate) {
         lastSentFrame.current = { frame: candidateFrame, reuseSequence: p.reuseSequence }
         lastFrameSignature.current = ''
@@ -884,7 +868,6 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     }
     return () => {
       cadence?.cancel()
-      refinement.current.cancel()
       unregisterContent()
       if (p.overviewPresentation) p.overviewPresentation.current = undefined
       stopReclaim()

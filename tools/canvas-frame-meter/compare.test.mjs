@@ -55,3 +55,17 @@ test('a long zoom stall, slower window cadence and tail latency fail the compari
   assert.deepEqual(compare([[capture(),candidate]]).regressions,
     ['zoom changing FPS','zoom p95','zoom stalls','zoom latency'])
 })
+
+test('recurrent long frames are detected even when the p95 and count of changed frames hold', () => {
+  const base = capture(), candidate = capture()
+  for (const t of candidate.trials.filter(row => row.kind === 'zoom')) {
+    // Keep the same frame count by drawing the following three frames sooner.
+    t.changedMs[12] += 34
+    t.changedMs[13] += 23
+    t.changedMs[14] += 12
+  }
+  const comparison = compare([[base, candidate]])
+  assert.equal(comparison.zoom.fpsChangePercent, 0)
+  assert.equal(comparison.zoom.candidate.trialsOver50ms, 2)
+  assert.deepEqual(comparison.regressions, ['zoom stalls'])
+})

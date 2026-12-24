@@ -43,6 +43,7 @@ function summarize(runs, kind) {
     uiRafHz: ui.length * 1000 / sum(ui),
     firstChangeMedianMs: percentile(trials.map(t => t.changedMs[0]), .5),
     gapP95Ms: percentile(gaps, .95), gapMaxMs: percentile(gaps, 1),
+    trialsOver50ms: trials.filter(t => t.changedMs.some((time, i, samples) => i && time - samples[i-1] > 50)).length,
     over50ms: gaps.filter(t => t > 50).length, over250ms: gaps.filter(t => t > 250).length,
     settleMedianMs: percentile(trials.map(t => t.settleMs), .5),
   }
@@ -84,7 +85,11 @@ export function compare(pairs) {
     report[kind] = { base, candidate, fpsChangePercent: (candidate.changingFps / base.changingFps - 1) * 100 }
     if (candidate.changingFps < base.changingFps * .97) report.regressions.push(kind + ' changing FPS')
     if (candidate.gapP95Ms > base.gapP95Ms + 2) report.regressions.push(kind + ' p95')
-    if (candidate.over250ms > base.over250ms) report.regressions.push(kind + ' stalls')
+    // Two independent gestures stalling can hide behind a stable p95. A
+    // single long interruption is counted once for this recurrence check.
+    if (candidate.over250ms > base.over250ms ||
+        (candidate.trialsOver50ms >= 2 && candidate.trialsOver50ms > base.trialsOver50ms &&
+          candidate.over50ms > base.over50ms)) report.regressions.push(kind + ' stalls')
     if (candidate.firstChangeMedianMs > base.firstChangeMedianMs + 16.67 ||
         candidate.settleMedianMs > base.settleMedianMs + 16.67) report.regressions.push(kind + ' latency')
   }

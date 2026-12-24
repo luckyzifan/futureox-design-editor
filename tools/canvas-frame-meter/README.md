@@ -80,7 +80,9 @@ in each argument pair. Compare files separately. The check fails on a different
 opening or returned canvas, an incompatible capture, a drop in changing-window
 rate over 3%, a p95 gap increase over 2 ms, additional gaps over 250 ms, or a
 median first-change or settle delay increase over 16.67 ms. These are local
-triage thresholds. Inspect the reported maximum gap and number over 50 ms too.
+triage thresholds. Gaps over 50 ms also fail when they recur in at least
+two gestures and both the count and the number of affected gestures increase.
+Inspect any isolated long interval separately.
 First change includes the capture handshake. It cannot establish input-to-photon
 latency. Use the sustained modes to investigate borderline results.
 
