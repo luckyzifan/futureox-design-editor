@@ -2201,8 +2201,8 @@ ${SKETCH_FIND_SOURCE}
     if (typeof selectedFormat !== 'string') throw new Error('invalid_value: sketch.export format must be a string')
     let format = selectedFormat.trim().toUpperCase()
     if (format === 'JPEG') format = 'JPG'
-    if (format !== 'PNG' && format !== 'JPG' && format !== 'PDF' && format !== 'SVG') {
-      throw new Error('unsupported_api: sketch.export supports PNG, JPG, PDF and SVG in memory')
+    if (format !== 'PNG' && format !== 'JPG' && format !== 'PDF' && format !== 'SVG' && format !== 'TIFF') {
+      throw new Error('unsupported_api: sketch.export supports PNG, JPG, PDF, SVG and bounded TIFF in memory')
     }
     const match = typeof size === 'string' ? /^(\d+(?:\.\d*)?|\.\d+)([xwh]?)$/i.exec(size.trim()) : null
     const value = match ? Number(match[1]) : typeof size === 'number' ? size : NaN
@@ -2214,6 +2214,13 @@ ${SKETCH_FIND_SOURCE}
       if (!raw || typeof raw.exportAsync !== 'function') throw new Error('invalid_value: sketch.export requires layer objects')
       return raw
     })
+    if (format === 'TIFF') {
+      const bytes = objects.map(function (raw) {
+        const scale = settings.constraint.type === 'WIDTH' ? value / raw.width : settings.constraint.type === 'HEIGHT' ? value / raw.height : value
+        return Buffer.from(host('sketchSmallTiff', { id: raw.id, scale: scale }), 'base64')
+      })
+      return Array.isArray(layers) ? bytes : bytes[0]
+    }
     const results = objects.map(function (raw) { return deferredExport(raw.exportAsync(settings)) })
     return Array.isArray(layers) ? Promise.all(results) : results[0]
   }
