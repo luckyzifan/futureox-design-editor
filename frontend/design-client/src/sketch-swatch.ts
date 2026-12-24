@@ -9,6 +9,16 @@ export const SKETCH_DARK_MODE = 'Dark'
 const DEFAULT_MODE = 'Default'
 const UUID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i
 
+/** Local color variables include the native SketchColors collection and
+ * color variables imported from local .fig/.fd files. Foreign library
+ * variables stay keyed by `library/...` and are never rewritten here. */
+export function isLocalSketchColorVariable(
+  id: string,
+  variable: Pick<DesignSystem['variables'][string], 'kind' | 'collection'> | undefined,
+) {
+  return !!variable && variable.kind === 'color' && !id.includes('/') && !variable.collection.includes('/')
+}
+
 type SwatchEntry = {
   _class?: string
   do_objectID: string
@@ -94,8 +104,8 @@ function nextWireId(id: string) {
 }
 
 /** Keep the native Sketch swatch tables in lockstep with the document's local
- * Sketch color variables. Foreign mappings live under `library/id` keys and are
- * never rewritten here. */
+ * color variables, including variables imported from local .fig files. Foreign
+ * mappings live under `library/id` keys and are never rewritten here. */
 export function syncSketchSwatchTables(doc: DesignDocument) {
   const system = doc.designSystem
   if (!system) return
@@ -103,8 +113,8 @@ export function syncSketchSwatchTables(doc: DesignDocument) {
   const previousMap = (existingFields?.sketchSwatchVariables && typeof existingFields.sketchSwatchVariables === 'object'
     ? { ...(existingFields.sketchSwatchVariables as Record<string, string>) }
     : {}) as Record<string, string>
-  const local = Object.entries(system.variables).filter(
-    ([, variable]) => variable.kind === 'color' && variable.collection === SKETCH_COLORS_COLLECTION,
+  const local = Object.entries(system.variables).filter(([id, variable]) =>
+    isLocalSketchColorVariable(id, variable),
   )
   if (
     !local.length &&
@@ -175,14 +185,20 @@ export function syncSketchSwatchTables(doc: DesignDocument) {
   if (doc.schemaVersion < 4 && local.length) doc.schemaVersion = 4
 }
 
-/** Change the local Sketch color collection's modes while initializing every
- * sketch swatch for the new columns. Existing values survive matching modes. */
-export function setSketchColorModes(doc: DesignDocument, modes: string[], defaultMode?: string) {
+/** Change a local color collection's modes while initializing every sketch
+ * swatch for the new columns. Existing values survive matching modes. */
+export function setSketchColorModes(
+  doc: DesignDocument,
+  modes: string[],
+  defaultMode?: string,
+  collectionId: string = SKETCH_COLORS_COLLECTION,
+) {
   const cleaned = modes.map(mode => mode.trim()).filter(Boolean)
   if (!cleaned.length || new Set(cleaned).size !== cleaned.length) throw new Error('颜色模式无效')
   if (cleaned.some(mode => !/^[\w -]{1,64}$/.test(mode))) throw new Error('颜色模式无效')
+  if (!collectionId || collectionId.includes('/')) throw new Error('颜色模式无效')
   const system = (doc.designSystem ??= emptySystem())
-  const existing = system.collections[SKETCH_COLORS_COLLECTION]
+  const existing = system.collections[collectionId]
   const chosenDefault = defaultMode && cleaned.includes(defaultMode)
     ? defaultMode
     : existing && cleaned.includes(existing.defaultMode)
@@ -190,20 +206,20 @@ export function setSketchColorModes(doc: DesignDocument, modes: string[], defaul
       : cleaned[0]
   const oldModes = existing?.modes ?? [DEFAULT_MODE]
   const oldDefault = existing?.defaultMode ?? DEFAULT_MODE
-  system.collections[SKETCH_COLORS_COLLECTION] = {
+  system.collections[collectionId] = {
     ...(existing ?? {}),
     name: existing?.name ?? 'Colors',
     modes: cleaned,
     defaultMode: chosenDefault,
   }
-  if (!system.activeModes[SKETCH_COLORS_COLLECTION] || !cleaned.includes(system.activeModes[SKETCH_COLORS_COLLECTION])) {
-    system.activeModes[SKETCH_COLORS_COLLECTION] = chosenDefault
+  if (!system.activeModes[collectionId] || !cleaned.includes(system.activeModes[collectionId])) {
+    system.activeModes[collectionId] = chosenDefault
   }
   for (const variable of Object.values(system.variables)) {
-    if (variable.kind !== 'color' || variable.collection !== SKETCH_COLORS_COLLECTION) continue
+    if (variable.collection !== collectionId) continue
     const previous = { ...variable.values }
     const sourceMode = oldModes.includes(oldDefault) ? oldDefault : oldModes[0]
-    const fallback = (() => {
+    const colorFallback = (() => {
       const raw = previous[sourceMode]
       if (typeof raw === 'string' && validColor(raw)) return raw
       for (const mode of oldModes) {
@@ -212,22 +228,21 @@ export function setSketchColorModes(doc: DesignDocument, modes: string[], defaul
       }
       return '#000000'
     })()
+    const fallback = variable.kind === 'color' ? colorFallback : previous[sourceMode] ?? Object.values(previous)[0]
     const nextValues: typeof variable.values = {}
     for (const mode of cleaned) {
       if (Object.hasOwn(previous, mode)) {
         nextValues[mode] = previous[mode]
-      } else if (mode === SKETCH_LIGHT_MODE && Object.hasOwn(previous, DEFAULT_MODE)) {
+      } else if ((mode === SKETCH_LIGHT_MODE || mode === SKETCH_DARK_MODE) && Object.hasOwn(previous, DEFAULT_MODE)) {
         nextValues[mode] = previous[DEFAULT_MODE]
-      } else if (mode === SKETCH_DARK_MODE && Object.hasOwn(previous, DEFAULT_MODE)) {
-        nextValues[mode] = previous[DEFAULT_MODE]
-      } else {
+      } else if (fallback !== undefined) {
         nextValues[mode] = fallback
       }
     }
     variable.values = nextValues
   }
   syncSketchSwatchTables(doc)
-  return system.collections[SKETCH_COLORS_COLLECTION]
+  return system.collections[collectionId]
 }
 
 export type CreateSketchSwatchOptions = {
@@ -287,18 +302,18 @@ export function createSketchSwatch(
   return id
 }
 
-/** Duplicate a local Sketch color variable with all mode values intact. */
+/** Duplicate a local color variable with all mode values intact. */
 export function duplicateSketchSwatch(doc: DesignDocument, sourceId: string, name: string) {
   const system = doc.designSystem
   const source = system?.variables[sourceId]
-  if (!system || !source || source.kind !== 'color' || source.collection !== SKETCH_COLORS_COLLECTION) {
+  if (!system || !source || !isLocalSketchColorVariable(sourceId, source)) {
     throw new Error('颜色变量无效')
   }
   const trimmed = name.trim()
   if (!trimmed || trimmed.length > 120) throw new Error('颜色变量无效')
   const id = uid().toUpperCase()
   const values: DesignSystem['variables'][string]['values'] = {}
-  for (const mode of system.collections[SKETCH_COLORS_COLLECTION]?.modes ?? Object.keys(source.values)) {
+  for (const mode of system.collections[source.collection]?.modes ?? Object.keys(source.values)) {
     const raw = source.values[mode]
     values[mode] = typeof raw === 'object' && raw !== null ? { ...raw } : raw
   }

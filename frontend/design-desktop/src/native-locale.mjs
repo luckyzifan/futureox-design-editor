@@ -64,7 +64,7 @@ export async function writeInterfaceLocale(filename, locale) {
 
 const menuLabels = {
   'Edits are saved automatically': '编辑会自动保存', 'Export design copy (.fd)…': '导出设计副本 (.fd)…', 'Export…': '导出图像 / 资产…', 'Export Frames to PDF…': '将画框导出为 PDF…', 'Export PNG @2x': '导出 PNG @2x', 'Page Setup…': '打印设置…', 'Print…': '打印…', 'Save': '保存', 'Duplicate document': '复制文档', 'Revert to Saved': '恢复到上次保存', 'Place Image…': '置入图片…', 'Export Figma (.fig)': '导出 Figma（原生 .fig）', 'Export Sketch (.sketch)': '导出 Sketch（兼容格式）', 'Image…': '图片…',
-  'File': '文件', 'New': '新建', 'New Page': '新建页面', 'Open…': '打开…',
+  'File': '文件', 'New': '新建', 'New from Template…': '从模板新建…', 'New Page': '新建页面', 'Open…': '打开…',
   'Reopen Closed Tab': '重新打开已关闭的标签页',
   'Appearance': '外观', 'System Default': '系统默认', 'Light': '浅色', 'Dark': '深色',
   'Interface Scale': '界面缩放', 'Make Bigger': '放大界面', 'Make Smaller': '缩小界面', 'interface-scale-reset': '重置界面缩放',
@@ -154,7 +154,7 @@ const menuLabels = {
   'Close Path': '闭合路径', 'Open Path': '打开路径', 'Join': '连接路径', 'Scissors': '剪刀', 'Reverse Order': '倒序', 'Rotate Copies…': '旋转副本…', 'Outline Stroke': '轮廓化描边', 'Convert to Vector': '转换为矢量',
   'Smooth Join Selection': '平滑连接', 'Delete and Heal Selection': '删除并修复', 'Split Vector': '拆分矢量', 'Simplify Vector': '简化矢量', 'Offset Vector': '偏移矢量',
   'Combine Shapes': '结合形状', 'Add': '添加', 'Union': '联集', 'Subtract': '减去顶层', 'Intersect': '交集', 'Exclude': '差集',
-  'Marquee': '选框工具', 'Replace Component…': '替换组件…',
+  'Marquee': '选框工具', 'Replace Component…': '替换组件…', 'Replace Graphic Template…': '替换图形模板…',
   'Baseline': '基线', 'Superscript': '上标', 'Subscript': '下标', 'Raise': '提高', 'Lower': '降低',
   'Insert Text': '插入文本', 'Run Command…': '运行命令…', 'Keyboard Shortcuts': '键盘快捷键',
   'About Futureox Design': '关于 Futureox Design', 'Services': '服务',

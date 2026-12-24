@@ -127,7 +127,7 @@ const groupLabels: Readonly<Record<string, readonly [string, string]>> = {
   effects: ['效果', 'Effects'], style: ['样式', 'Style'], plugins: ['插件', 'Plugins'],
   edit: ['编辑', 'Edit'], typography: ['文字排版', 'Typography'],
   variables: ['变量', 'Variables'], templates: ['模板', 'Templates'],
-  panels: ['面板', 'Panels'], pages: ['页面', 'Pages'], libraries: ['组件库', 'Libraries'],
+  panels: ['面板', 'Panels'], pages: ['页面', 'Pages'], libraries: ['组件库', 'Libraries'], file: ['文件', 'File'],
   ai: ['AI 助手', 'AI assistant'],
 }
 
@@ -1317,6 +1317,20 @@ export function commandSearchEntries(
       aliases: ['show prototyping', 'prototyping', '显示原型', '原型连线', '显示原型连线'],
       ...presentedShortcut('sketch-show-prototyping', layoutContext),
       action: { kind: 'toggle-sketch-prototyping' },
+    })
+    push({
+      id: 'sketch-new-from-template',
+      group: 'file',
+      label: phrase(locale, '从模板新建…', 'New from Template…'),
+      aliases: ['new from template', 'template', 'new template', '从模板新建', '模板新建', '新建模板'],
+      action: { kind: 'sketch-action', action: 'new-from-template' },
+    })
+    push({
+      id: 'sketch-replace-graphic-template',
+      group: 'component',
+      label: phrase(locale, '替换图形模板…', 'Replace Graphic Template…'),
+      aliases: ['replace graphic template', 'replace template', 'graphic template', '替换图形模板', '替换模板', '图形模板'],
+      action: { kind: 'sketch-action', action: 'replace-template' },
     })
     push({
       id: 'sketch-insert-frame-template',

@@ -2,6 +2,23 @@ import { installLibrary, type LibraryPackage } from './design-system'
 import type { Editor } from './engine'
 import { validateDocument, type DesignDocument } from './model'
 import { isSketchDocumentLibraryDisabled } from './sketch-document-settings'
+import {
+  builtinSketchLibrary,
+  builtinSketchLibraryPackage,
+  builtinSketchLibraryRecord,
+  builtinSketchLibraryRecords,
+} from './sketch-builtin-libraries'
+
+export {
+  applyBuiltinSketchLibraries,
+  BUILTIN_SKETCH_LIBRARIES,
+  builtinSketchLibraries,
+  builtinSketchLibrary,
+  builtinSketchLibraryName,
+  builtinSketchLibraryPackage,
+  builtinSketchLibraryRecords,
+  installBuiltinSketchLibrariesIntoDocument,
+} from './sketch-builtin-libraries'
 
 export const SKETCH_LIBRARY_REGISTRY_KEY = 'forma.sketch-libraries.v1'
 const MAX_RETAINED_FILES = 32
@@ -246,7 +263,7 @@ export function sketchLibraryRegistryRevision() {
 export function sketchLibraryRecord(id: string): SketchLibraryRecord | undefined {
   load()
   refreshFromStorage()
-  return records.find(record => record.id.toLowerCase() === id.toLowerCase())
+  return records.find(record => record.id.toLowerCase() === id.toLowerCase()) ?? builtinSketchLibraryRecord(id)
 }
 
 /** Disabled application-level libraries stay installed but disappear from
@@ -444,8 +461,8 @@ export function sketchLibraryPackage(id: string, digest?: string): LibraryPackag
     item => item.id.toLowerCase() === id.toLowerCase() && (digest === undefined || item.digest === digest),
   )
   if (record) return recordPackage(record)
-  if (digest) return parseRetainedPackage(id, digest, retainedPackages.get(sketchLibraryKey(id, digest)))
-  return undefined
+  if (digest) return parseRetainedPackage(id, digest, retainedPackages.get(sketchLibraryKey(id, digest))) ?? builtinSketchLibraryPackage(id, digest)
+  return builtinSketchLibraryPackage(id)
 }
 
 /** Make enabled application-level libraries available in a local document.

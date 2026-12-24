@@ -15,7 +15,7 @@ import {
   makeSketchColorsAdaptive,
   setSketchColorModeValue,
 } from './SketchSwatchActions'
-import { SKETCH_DARK_MODE, SKETCH_LIGHT_MODE } from './sketch-swatch'
+import { isLocalSketchColorVariable, SKETCH_DARK_MODE, SKETCH_LIGHT_MODE } from './sketch-swatch'
 
 export function AssetField({
   field,
@@ -127,12 +127,12 @@ export function SketchAssetInspector({
   const canEdit = editable && items.every(v => swatchMode(doc, v.id) !== undefined)
   const patch = (field: number, value: string) => !!editor && editSwatches(editor, doc, items, field, value, mode)
   const hints = items.map(a => a.keywords ?? '')
-  const localColorVariable = items.length === 1 && !items[0].id.includes('/')
+  const localColorVariable = items.length === 1 &&
+    isLocalSketchColorVariable(items[0].id, doc.designSystem?.variables[items[0].id])
     ? doc.designSystem?.variables[items[0].id]
     : undefined
-  const localColorCollection = localColorVariable?.kind === 'color' &&
-    localColorVariable.collection === 'SketchColors'
-    ? doc.designSystem?.collections.SketchColors
+  const localColorCollection = localColorVariable
+    ? doc.designSystem?.collections[localColorVariable.collection]
     : undefined
   const adaptive = !!localColorCollection?.modes.includes(SKETCH_LIGHT_MODE) &&
     localColorCollection.modes.includes(SKETCH_DARK_MODE)
@@ -231,7 +231,7 @@ export function SketchAssetInspector({
                   data-testid="sketch-make-adaptive-color"
                   disabled={!editable}
                   onClick={() => {
-                    if (editor) makeSketchColorsAdaptive(editor, doc)
+                    if (editor) makeSketchColorsAdaptive(editor, doc, items[0].id)
                   }}
                 >
                   {t('设为自适应颜色（浅色 / 深色）', 'Make Adaptive (Light / Dark)')}

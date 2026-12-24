@@ -14,6 +14,7 @@ import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { HomeEntry,HomeListCursor,HomeSource } from './local-home-source'
 import { specificationText } from './specifications'
 import { homeTemplates } from './home-templates'
+import { designTemplateSummaries } from './design-templates'
 import { figmaTemplateSectionLabels, figmaTemplateSummaries } from './figma-templates'
 import {
   createHomeFolder, defaultHomeSortDirection, deleteHomeFolder, homeFileFormat, homeUsesFinderReveal,
@@ -21,7 +22,7 @@ import {
   visibleHomeEntries, type HomeFolder, type HomeOrganization, type HomeSection, type HomeSortDirection, type HomeSortKey,
 } from './home-organization'
 import { isSafeHomeThumbnail, isSupportedHomeDropFile, useLocalHomeMeta } from './local-home-meta'
-import { sketchLibraryRecords, sketchLibrarySourceFile, subscribeSketchLibraryRegistry, type SketchLibraryRecord } from './sketch-library-registry'
+import { builtinSketchLibraries, builtinSketchLibraryName, sketchLibraryRecords, sketchLibrarySourceFile, subscribeSketchLibraryRegistry, type SketchLibraryRecord } from './sketch-library-registry'
 import './local-home.css'
 
 /** Initial Home never mounts the renderer. Once entered, retain its component
@@ -81,7 +82,13 @@ export type HomeLibraryEntry = {
   enabled?: boolean
   installed?: boolean
   canOpen?: boolean
+  builtin?: boolean
 }
+
+const homeTemplateCopy = {
+  'zh-CN': { designTemplates: '成品设计模板', builtinLibrary: '内置 · 离线可用' },
+  en: { designTemplates: 'Ready-made design templates', builtinLibrary: 'Built-in · Available offline' },
+} as const
 
 /** Clamp a floating menu box inside all four viewport edges, flipping above
  * an anchor when requested and capping height when the menu is taller than the viewport. */
@@ -597,8 +604,21 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const templateSectionLabels=figmaTemplateSectionLabels(locale)
  // eslint-disable-next-line react-hooks/exhaustive-deps
  const templateSummaries=useMemo(()=>figmaTemplateSummaries(locale).filter(item=>!searchNeedle||item.name.toLocaleLowerCase().includes(searchNeedle)||item.description.toLocaleLowerCase().includes(searchNeedle)),[locale,searchNeedle,templateVersion])
+ const filteredDesignTemplates=useMemo(()=>designTemplateSummaries(locale).filter(item=>!searchNeedle||item.name.toLocaleLowerCase().includes(searchNeedle)||item.description.toLocaleLowerCase().includes(searchNeedle)),[locale,searchNeedle])
  const mergedLibraries = useMemo<HomeLibraryEntry[]>(() => {
   const byKey = new Map<string, HomeLibraryEntry>()
+  for (const entry of builtinSketchLibraries) {
+   byKey.set(entry.id.toLowerCase(), {
+    id: entry.id,
+    name: builtinSketchLibraryName(entry.id, locale),
+    version: entry.version,
+    sourceName: homeTemplateCopy[locale].builtinLibrary,
+    enabled: undefined,
+    installed: false,
+    canOpen: true,
+    builtin: true,
+   })
+  }
   for (const record of persistedLibraries) {
    const source = sketchLibrarySourceFile(record.id, record.digest)
    byKey.set(record.id.toLowerCase(), {
@@ -616,16 +636,17 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    byKey.set(key, {
     ...existing,
     ...library,
-    name: library.name || existing?.name || library.id,
+    name: existing?.builtin ? existing.name : library.name || existing?.name || library.id,
     version: library.version ?? existing?.version,
-    sourceName: library.sourceName ?? existing?.sourceName,
+    sourceName: existing?.builtin ? existing.sourceName : library.sourceName ?? existing?.sourceName,
     enabled: library.enabled ?? existing?.enabled,
     installed: library.installed ?? true,
     canOpen: library.canOpen ?? existing?.canOpen ?? false,
+    builtin: existing?.builtin ?? false,
    })
   }
   return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
- }, [libraries, persistedLibraries])
+ }, [libraries, locale, persistedLibraries])
  const filteredLibraries=mergedLibraries.filter(library=>library.name.toLocaleLowerCase().includes(searchNeedle)||(library.sourceName?.toLocaleLowerCase().includes(searchNeedle)??false))
  async function trashIds(ids:string[],restore:boolean):Promise<boolean|'handled'>{
   const op=restore?latest.current.ops?.restore:latest.current.ops?.trash
@@ -838,7 +859,11 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    {!ready&&<p className="activity-line" role={startupError?"alert":"status"}>{shown(startupError||"正在读取本机设计…")} {shown("文档操作暂不可用，仍可调整本机设置。")}{!startupError&&<span className="activity-track" aria-hidden="true"><i/></span>}</p>}
    {showSearch&&<div className="local-home-filter"><label><Search size={16}/><input ref={search} aria-label={text.searchRecentDesigns} placeholder={text.searchDesignNames} value={query} onChange={e=>setQuery(e.target.value)}/></label>{showFiles&&<><button type="button" disabled={loading||disabled} onClick={()=>void (section==='trash'&&(source.listDeletedPage??source.listDeleted??source.listTrash)?reloadDeleted():refresh())}>{text.refresh}</button><AppSelect<'all'|'fd'|'fig'|'sketch'> ariaLabel={text.homeFormatFilter} value={format} onChange={setFormat} minMenuWidth={120} options={[{value:'all',label:text.homeFormatAll},{value:'fd',label:'.fd'},{value:'fig',label:'.fig'},{value:'sketch',label:'.sketch'}]}/><div role="group" aria-label={text.fileDisplay}><button type="button" aria-label={text.gridDisplay} aria-pressed={layout==='grid'} onClick={()=>setLayout('grid')}><Grid2X2 size={17}/></button><button type="button" aria-label={text.listDisplay} aria-pressed={layout==='list'} onClick={()=>setLayout('list')}><List size={17}/></button></div><div role="group" className="local-home-sort" aria-label={text.sortDesigns}><button type="button" aria-pressed={sort==='updated'} onClick={()=>chooseSort('updated')}>{text.sortByUpdated}</button><button type="button" aria-pressed={sort==='name'} onClick={()=>chooseSort('name')}>{text.sortByName}</button><button type="button" data-home-sort-direction={direction} aria-pressed={direction==='asc'} onClick={()=>setDirection(value=>value==='asc'?'desc':'asc')}>{direction==='asc'?text.homeSortAscending:text.homeSortDescending}</button></div></>}</div>}
    {section==='templates'&&<>
-    <div className="local-home-templates" aria-label={text.homeTemplates}>{filteredTemplates.length?filteredTemplates.map(template=><button key={template.id} type="button" data-home-template={template.id} disabled={disabled||!onCreateTemplate} onClick={()=>void run(()=>onCreateTemplate!(template.id))}><span className="local-home-placeholder" aria-hidden="true"><TemplatePreview id={template.id} locale={locale}/></span><span className="local-home-file-meta"><strong>{text[templateLabel(template.id)]}</strong><small>{'sizes' in template?template.sizes.join(' · '):`${template.width} × ${template.height}`}</small></span></button>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}</div>
+    <div className="local-home-templates" aria-label={text.homeTemplates}>{filteredTemplates.length?filteredTemplates.map(template=><button key={template.id} type="button" data-home-template={template.id} disabled={disabled||!onCreateTemplate} onClick={()=>void run(()=>onCreateTemplate!(template.id))}><span className="local-home-placeholder" aria-hidden="true"><TemplatePreview id={template.id} locale={locale}/></span><span className="local-home-file-meta"><strong>{text[templateLabel(template.id)]}</strong><small>{'sizes' in template?template.sizes.join(' · '):`${template.width} × ${template.height}`}</small></span></button>):!filteredDesignTemplates.length&&!templateSummaries.length&&<p className="local-home-empty">{text.noMatchingDesigns}</p>}</div>
+    {filteredDesignTemplates.length>0&&<section className="figma-template-library design-template-library" data-testid="design-template-library" aria-label={homeTemplateCopy[locale].designTemplates}>
+      <h3>{homeTemplateCopy[locale].designTemplates}</h3>
+      <div className="local-home-templates">{filteredDesignTemplates.map(item=><button key={item.id} type="button" data-home-template={item.id} data-template-category="design" disabled={disabled||!onCreateTemplate} onClick={()=>{if(onCreateTemplate)void run(()=>onCreateTemplate(item.id))}}><span className="local-home-placeholder" aria-hidden="true"><TemplatePreview id={item.id} locale={locale}/></span><span className="local-home-file-meta"><strong>{item.name}</strong><small>{item.description}</small></span></button>)}</div>
+    </section>}
     {onSaveTemplate&&<form className="local-home-template-save" onSubmit={event=>{event.preventDefault();if(disabled||working||!templateName.trim())return;void onSaveTemplate(templateName).then(ok=>{if(ok){setTemplateName('');setNotice(templateSectionLabels.saved);setTemplateVersion(value=>value+1)}})}}><input aria-label={templateSectionLabels.saveName} placeholder={templateSectionLabels.saveName} value={templateName} disabled={disabled||working} onChange={event=>setTemplateName(event.target.value)}/><button type="submit" disabled={disabled||working||!templateName.trim()}>{templateSectionLabels.save}</button></form>}
     {templateSummaries.length>0&&<section className="figma-template-library" data-testid="figma-template-library" aria-label={templateSectionLabels.library}>
       <h3>{templateSectionLabels.library}</h3>
@@ -847,7 +872,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    </>}
    {section==='libraries'&&<div className="local-home-libraries" aria-label={text.homeLibraries}>
     {onManageLibraries&&<div className="local-home-library-toolbar"><button type="button" data-home-library-action="manage-all" disabled={disabled} onClick={onManageLibraries}>{text.homeManageLibraries}</button></div>}
-    {!mergedLibraries.length?<p className="local-home-empty">{text.homeLibrariesEmpty}</p>:filteredLibraries.length?filteredLibraries.map(library=><div className="local-home-folder" key={library.id} data-home-library-id={library.id}>
+    {!mergedLibraries.length?<p className="local-home-empty">{text.homeLibrariesEmpty}</p>:filteredLibraries.length?filteredLibraries.map(library=><div className="local-home-folder" key={library.id} data-home-library-id={library.id} data-builtin-library={library.builtin ? 'true' : undefined}>
      <Library size={16}/>
      <div className="local-home-library-meta">
       <strong>{library.name}</strong>

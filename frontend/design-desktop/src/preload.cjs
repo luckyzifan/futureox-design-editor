@@ -813,7 +813,7 @@ contextBridge.exposeInMainWorld(
           'sketch-corners-auto', 'sketch-corners-max', 'sketch-corners-rounded', 'sketch-corners-smooth', 'sketch-corners-angled', 'sketch-corners-inside-square', 'sketch-corners-inside-arc', 'sketch-corners-reset',
           'set-tool-section', 'section-selection', 'sketch-container-section', 'set-tool-frame', 'set-tool-graphic', 'set-tool-rectangle', 'insert-rounded-rectangle', 'set-tool-ellipse', 'insert-triangle', 'set-tool-regular-polygon', 'set-tool-star', 'set-tool-line', 'set-tool-arrow', 'set-tool-marquee',
           'set-tool-pen', 'set-tool-pencil', 'set-tool-text', 'set-tool-text-path', 'set-tool-hotspot', 'set-tool-slice',
-          'sketch-replace-with-component',
+          'sketch-replace-with-component', 'sketch-new-from-template', 'sketch-replace-graphic-template',
           'flip-horizontal', 'flip-vertical', 'toggle-rotation-origin', 'set-tool-scale',
           'create-component', 'combine-variants', 'detach-instance', 'go-to-main-component', 'sketch-detach-all-contents',
           'mask-selection', 'ignore-underlying-mask', 'sketch-mask-outline', 'sketch-mask-alpha', 'flatten', 'flatten-to-bitmap', 'resize-to-original-size', 'edit-bitmap', 'select-containing-symbol', 'edit-parent-component', 'edit-selection', 'rename',

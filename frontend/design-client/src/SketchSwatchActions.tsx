@@ -5,6 +5,7 @@ import { swatchMode, type Asset } from './sketch-assets'
 import {
   createSketchSwatch,
   duplicateSketchSwatch,
+  isLocalSketchColorVariable,
   setSketchColorModes,
   SKETCH_DARK_MODE,
   SKETCH_LIGHT_MODE,
@@ -108,41 +109,44 @@ export function SketchAppearancePreviewToggle({ editor, doc }: { editor: Editor;
 export function localSwatches(doc: DesignDocument, rows: Asset[]) {
   const system = doc.designSystem
   const ids = system?.sketchContainers?.sketchSwatchVariables as Record<string, string> | undefined
-  const collection = system?.collections.SketchColors
   return (
     rows.length > 0 &&
-    !!collection &&
-    collection.modes.length > 0 &&
     rows.every(({ id }) => {
       const variable = system?.variables[id]
-      if (!ids?.[id] || !variable || variable.kind !== 'color' || variable.collection !== 'SketchColors') return false
+      if (!system || !ids?.[id] || !isLocalSketchColorVariable(id, variable) || !variable) return false
+      const collection = system.collections[variable.collection]
+      if (!collection?.modes.length) return false
       if (swatchMode(doc, id)) return true
-      const mode = system?.activeModes[variable.collection] ?? collection.defaultMode
+      const mode = system.activeModes[variable.collection] ?? collection.defaultMode
       const value = mode ? variable.values[mode] : undefined
       return !!value && typeof value === 'object' && typeof (value as { alias?: unknown }).alias === 'string'
     })
   )
 }
 
-/** Convert the local Sketch color collection to adaptive Light/Dark modes.
- * Every existing local swatch receives both values so nothing is dropped. */
-export function makeSketchColorsAdaptive(editor: Editor, doc: DesignDocument) {
+/** Convert a local color collection (the native SketchColors collection by
+ * default, or the selected imported color variable's collection) to adaptive
+ * Light/Dark modes. Every existing local swatch receives both values. */
+export function makeSketchColorsAdaptive(editor: Editor, doc: DesignDocument, variableId?: string) {
   if (editor.interactionActive || editor.state.busy || editor.authoredDocument !== doc) return false
+  const variable = variableId ? doc.designSystem?.variables[variableId] : undefined
+  const collectionId = variable && variableId && isLocalSketchColorVariable(variableId, variable)
+    ? variable.collection
+    : 'SketchColors'
   return editor.change('启用自适应颜色', draft => {
-    setSketchColorModes(draft, [SKETCH_LIGHT_MODE, SKETCH_DARK_MODE], SKETCH_LIGHT_MODE)
+    setSketchColorModes(draft, [SKETCH_LIGHT_MODE, SKETCH_DARK_MODE], SKETCH_LIGHT_MODE, collectionId)
   }).status === 'committed'
 }
 
-/** Edit one mode column of a local adaptive Sketch color variable. */
+/** Edit one mode column of a local adaptive color variable. */
 export function setSketchColorModeValue(editor: Editor, doc: DesignDocument, id: string, mode: string, color: string) {
   if (editor.interactionActive || editor.state.busy || editor.authoredDocument !== doc) return false
   const system = doc.designSystem
   const variable = system?.variables[id]
-  const collection = system?.collections.SketchColors
+  const collection = variable ? system?.collections[variable.collection] : undefined
   if (
     !variable ||
-    variable.kind !== 'color' ||
-    variable.collection !== 'SketchColors' ||
+    !isLocalSketchColorVariable(id, variable) ||
     !collection?.modes.includes(mode) ||
     !validColor(color, !!doc.colorManagement)
   )
@@ -173,7 +177,7 @@ export function duplicateSwatches(editor: Editor, doc: DesignDocument, rows: Ass
         const name = row.name + ' ' + i
         names.add(name)
         const source = system.variables[row.id]
-        if (source?.collection === 'SketchColors') {
+        if (source && isLocalSketchColorVariable(row.id, source)) {
           const id = duplicateSketchSwatch(draft, row.id, name)
           if (row.keywords) system.variables[id].description = row.keywords
         } else {
@@ -211,8 +215,9 @@ export function removeSwatches(editor: Editor, doc: DesignDocument, rows: Asset[
     editor.change('删除颜色变量', draft => {
       const system = draft.designSystem!
       const raw = system.sketchContainers!.sharedSwatches as { objects: { do_objectID: string }[] } | undefined
-      if (raw) raw.objects = raw.objects.filter(row => !deleting.has(row?.do_objectID))
       const ids = system.sketchContainers!.sketchSwatchVariables as Record<string, string>
+      const deletingWires = new Set([...deleting, ...rows.map(({ id }) => ids[id]).filter((wire): wire is string => !!wire)])
+      if (raw) raw.objects = raw.objects.filter(row => !deleting.has(row?.do_objectID) && !deletingWires.has(row?.do_objectID))
       for (const node of Object.values(draft.nodes)) {
         if (node.instanceOrigin) continue
         for (const [path, id] of Object.entries(node.bindings ?? {})) {

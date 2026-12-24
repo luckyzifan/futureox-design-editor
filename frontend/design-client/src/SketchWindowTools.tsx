@@ -33,7 +33,7 @@ import { canEnterOutlineEdit } from './figma-basic-ops'
 import { editableInstancePath } from './sketch-instance-path'
 import { commitPendingEdits } from './pending-edits'
 import { editableFrameCrop } from './selection-properties'
-import { frameSizePresetGate } from './frame-presets'
+import { sketchTemplateTargetGate } from './sketch-templates'
 import { sketchInsertTools, sketchToolMenu } from './interface-layout'
 import { rememberDocumentEditor } from './sketch-document-editor'
 import { SketchLibraryUpdateNotice } from './SketchLibraryUpdateNotice'
@@ -270,7 +270,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [disabled, armSketchShape])
   const editLabel = label('编辑', 'Edit')
-  const replaceLabel = label('替换画框模板…', 'Replace Frame Template…')
+  const replaceLabel = node?.graphic ? label('替换图形模板…', 'Replace Graphic Template…') : label('替换画框模板…', 'Replace Frame Template…')
   const cropFrame = editableFrameCrop(editor)
   const canEdit = !!node && !s.busy && !editor.interactionActive && !lockedIds.length &&
     (!!cropFrame || (node.kind === 'text' ? node.visible : canEnterOutlineEdit(node, s.doc) || editableInstancePath(s.doc,node)))
@@ -409,9 +409,9 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {menuAction('zoom-selection', label('缩放至选区', 'Zoom to Selection'))}
         {menuAction('zoom-100', label('实际大小', 'Actual Size'))}
       </>, true, 'sketch-tier-3')}
-      {onReplaceTemplate && node?.kind === 'frame' && !node.graphic && <button type="button"
+      {onReplaceTemplate && node?.kind === 'frame' && <button type="button"
         aria-label={replaceLabel} aria-haspopup="dialog" data-tooltip={`${replaceLabel}${replaceTemplateKey ? ` (${replaceTemplateKey})` : ''}`}
-        disabled={s.busy || frameSizePresetGate(s.doc, s.page, s.selection, editor.parentMap()) !== 'ready'}
+        disabled={s.busy || sketchTemplateTargetGate(s.doc, s.page, s.selection, editor.parentMap()) !== 'ready'}
         onClick={onReplaceTemplate}><Frame size={17} /></button>}
       {node && node.kind !== 'frame' && (() => {
         const isText = node.kind === 'text'

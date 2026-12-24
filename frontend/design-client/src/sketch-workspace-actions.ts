@@ -5,6 +5,8 @@ export type SketchWorkspaceAction =
   | 'start-agent-session'
   | 'insert-frame-template'
   | 'insert-graphic-template'
+  | 'new-from-template'
+  | 'replace-template'
   | 'show-in-assets'
   | 'start-mcp-server'
   | 'stop-mcp-server'
