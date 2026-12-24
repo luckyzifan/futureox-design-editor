@@ -106,8 +106,8 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
           onPointerEnter={() => setHoverEmptyCell({ col: cell.col, row: cell.row })}
           onPointerLeave={() => setHoverEmptyCell(cur => cur?.col === cell.col && cur?.row === cell.row ? null : cur)}
           onPointerDown={e => {
-            e.stopPropagation()
             if (e.button !== 0) return
+            e.stopPropagation()
             const snapped: Sizing = {
               ...defaultSizing(),
               ...n.sizing,
@@ -351,8 +351,9 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   const inputMin = inputProperty ? layoutGapMinimum(nodeLayout.mode, inputProperty, uiMode) : 0
   const point=(e:{clientX:number;clientY:number},camera=view)=>{const b=host.current!.getBoundingClientRect();return screenToWorld(camera,{x:e.clientX-b.left,y:e.clientY-b.top})}
   const start=(e:React.PointerEvent,h:LayoutHandle)=>{
-    e.stopPropagation();const action=utilityAction(editor,CanvasAction.layoutHandle);if(!visible||n.locked||e.button!==0||editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
-    e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);setInput(null);editor.begin(h.padding===undefined?'调整自动布局间距':'调整内边距')
+    if(e.button!==0)return
+    const action=utilityAction(editor,CanvasAction.layoutHandle);if(!visible||n.locked||editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
+    e.stopPropagation();e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);setInput(null);editor.begin(h.padding===undefined?'调整自动布局间距':'调整内边距')
     const inv=inverse(matrix);active.current={action,pointer:e.pointerId,session:editor.sessionGeneration,page:editor.state.page,id:nodeId,handle:h,layout:structuredClone(nodeLayout),inverse:inv,view:{...view},start:apply(inv,point(e)),moved:false}
   }
   const startGridDivider = (e: React.PointerEvent, divider: GridTrackDivider) => {

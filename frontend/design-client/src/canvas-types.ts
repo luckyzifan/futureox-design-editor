@@ -59,8 +59,13 @@ export type Drag = {
   actionSelection?: number
 
   pointerId: number
-  /** Mouse button that owns a pan: 0 left, 1 middle, 2 right. Release waits for this button. */
+  /** Mouse button that owns the gesture: 0 left, 1 middle, 2 right. */
   pointerButton?: 0 | 1 | 2
+  /** Initiating button was released while another button stayed down. The
+   * gesture freezes and finishes on the chord's final pointerup. */
+  ownerButtonReleased?: boolean
+  /** A secondary right button participated in the gesture; suppress its menu. */
+  secondaryRight?: boolean
   rightClickPan?: boolean
   session: number
   page: string
@@ -196,6 +201,26 @@ export type Pen = PenDraft & {
   /** Existing Sketch path was temporarily reversed for drawing from its first endpoint. */
   resumeReversed?: boolean
   resumeExisting?: boolean
+}
+
+export function pointerButtonFromEvent(button: number): 0 | 1 | 2 {
+  return button === 1 ? 1 : button === 2 ? 2 : 0
+}
+export function dragButtonOwner(drag: Pick<Drag, 'pointerButton'>): 0 | 1 | 2 {
+  return drag.pointerButton ?? 0
+}
+export function dragPointerButtonMask(drag: Pick<Drag, 'pointerButton'>): number {
+  const owner = dragButtonOwner(drag)
+  return owner === 1 ? 4 : owner === 2 ? 2 : 1
+}
+export function dragOwnerButtonReleased(drag: Pick<Drag, 'pointerButton'>, buttons: number): boolean {
+  return buttons !== 0 && (buttons & dragPointerButtonMask(drag)) === 0
+}
+export function noteDragPointerButtons(drag: Drag, buttons: number): boolean {
+  if ((buttons & 2) !== 0 && dragButtonOwner(drag) !== 2) drag.secondaryRight = true
+  if (!dragOwnerButtonReleased(drag, buttons)) return false
+  drag.ownerButtonReleased = true
+  return true
 }
 
 export const emptyBox = { x: 0, y: 0, width: 0, height: 0 }

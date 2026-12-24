@@ -187,6 +187,7 @@ export function startCanvasWidthToolDrag(params: {
   editor.preview({ [candidate.id]: { strokes: pick.strokes } })
   return {
     pointerId,
+    pointerButton: 0 as const,
     session: editor.sessionGeneration,
     page: s.page,
     kind: 'width' as const,
