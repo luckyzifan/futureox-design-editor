@@ -1,5 +1,5 @@
 use futureox_design_kernel::{
-    gpu::{BYTE_VECTOR_SHADER, GpuScene, SOLID_BATCH_SHADER, VECTOR_SHADER, exact_filter_shader},
+    gpu::{GpuScene, SOLID_BATCH_SHADER},
     math::Rect,
     memory::{GpuMemoryCategory, GpuMemoryLedger},
 };
@@ -70,7 +70,9 @@ pub struct RenderedFrame {
     pub encode_ms: f64,
     pub readback_ms: f64,
 }
+mod windows_program;
 pub struct NativeGpu {
+    windows_sources: Option<windows_program::Sources>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
@@ -81,11 +83,11 @@ pub struct NativeGpu {
     float_filter: OnceCell<wgpu::RenderPipeline>,
     byte_motion: OnceCell<wgpu::RenderPipeline>,
     byte_zoom: OnceCell<wgpu::RenderPipeline>,
-    /// Float-module byte-format modes staged for lazy compilation (DX12 only).
+    /// Float-module byte-format modes staged for lazy compilation.
     byte_exact_module: Option<(wgpu::ShaderModule, wgpu::PipelineLayout)>,
     area: OnceCell<wgpu::RenderPipeline>,
     byte_area: OnceCell<wgpu::RenderPipeline>,
-    /// Analytic interval module staged for lazy compilation (DX12 only).
+    /// Analytic interval module staged for lazy compilation on Windows.
     area_module: Option<(wgpu::ShaderModule, wgpu::PipelineLayout)>,
     compose: ComposePipelines,
     solid: wgpu::RenderPipeline,
@@ -177,17 +179,12 @@ enum FloatPaintPipelines {
     PerMode {
         module: wgpu::ShaderModule,
         layout: wgpu::PipelineLayout,
-        by_mode: Box<[OnceCell<wgpu::RenderPipeline>; MAX_FLOAT_PAINT_MODE + 1]>,
+        by_mode: Box<[OnceCell<wgpu::RenderPipeline>; windows_program::SLOTS]>,
     },
 }
 
-/// Byte compositor programs. DX12 compiles one `COMPOSITOR_MODE`-specialized
-/// fragment per mode on first use because the all-mode shader exceeds host init
-/// budgets there. Metal and Vulkan keep `Generic` by default because compiling
-/// many lazy Metal pipelines mid-open/mid-gesture causes multi-second stalls on
-/// complex documents; per-mode specialization remains opt-in via
-/// `FUTUREOX_NATIVE_PER_MODE_COMPOSE=1` (with `FUTUREOX_NATIVE_GENERIC_COMPOSE=1`
-/// forcing the negative control).
+/// DX12 and Windows Vulkan compile only the modes used by the frame.
+/// Metal and other Vulkan hosts keep the generic byte shader by default.
 enum ComposePipelines {
     Generic {
         paint: wgpu::RenderPipeline,
@@ -197,9 +194,9 @@ enum ComposePipelines {
     PerMode {
         module: wgpu::ShaderModule,
         layout: wgpu::PipelineLayout,
-        paint: Box<[OnceCell<wgpu::RenderPipeline>; MAX_FLOAT_PAINT_MODE + 1]>,
-        over: Box<[OnceCell<wgpu::RenderPipeline>; MAX_FLOAT_PAINT_MODE + 1]>,
-        planes: Box<[OnceCell<wgpu::RenderPipeline>; MAX_FLOAT_PAINT_MODE + 1]>,
+        paint: Box<[OnceCell<wgpu::RenderPipeline>; windows_program::SLOTS]>,
+        over: Box<[OnceCell<wgpu::RenderPipeline>; windows_program::SLOTS]>,
+        planes: Box<[OnceCell<wgpu::RenderPipeline>; windows_program::SLOTS]>,
     },
 }
 
@@ -236,17 +233,20 @@ fn plane_fusion_from_env() -> bool {
     env_switch("DESIGN_GPU_PLANE_FUSION")
 }
 
-/// Opt-in experimental override enabling lazy per-mode compositor pipelines on
-/// non-DX12 backends. Defaults off because synchronous Metal pipeline creation
-/// per mode causes multi-second open and mid-gesture stalls on Apple Silicon.
-fn per_mode_compose_from_env() -> bool {
-    env_switch("FUTUREOX_NATIVE_PER_MODE_COMPOSE") && !env_switch("FUTUREOX_NATIVE_GENERIC_COMPOSE")
-}
-
-fn use_per_mode_compose(backend: wgpu::Backend, lazy_dx12: bool, opt_in: bool) -> bool {
-    lazy_dx12
-        || matches!(backend, wgpu::Backend::Dx12)
-        || (opt_in && matches!(backend, wgpu::Backend::Metal | wgpu::Backend::Vulkan))
+fn use_per_mode_compose(
+    backend: wgpu::Backend,
+    windows: bool,
+    opt_in: bool,
+    generic: bool,
+) -> bool {
+    use wgpu::Backend::{Dx12, Metal, Vulkan};
+    backend == Dx12
+        || !generic
+            && match backend {
+                Vulkan => windows || opt_in,
+                Metal => opt_in,
+                _ => false,
+            }
 }
 
 /// Opt-in GPU timestamp diagnostics (`FUTUREOX_GPU_TIMESTAMPS`). Marks are
@@ -755,10 +755,7 @@ impl NativeGpu {
         let adapter = {
             #[cfg(windows)]
             {
-                // Both DX12 and Vulkan expose the same hardware on Windows, and
-                // Vulkan enumerates first. Its vendor compiler needs minutes for
-                // these large vector programs, so an auto instance prefers the
-                // DX12 adapter; explicit single-backend requests are unaffected.
+                // Keep DX12 preferred when both APIs expose the same GPU.
                 let preferred = if backends.contains(wgpu::Backends::DX12) {
                     best_adapter_for(
                         instance.enumerate_adapters(wgpu::Backends::DX12).await,
@@ -870,37 +867,12 @@ impl NativeGpu {
         } else {
             COMMANDS_PER_SUBMISSION
         };
-        let shader_sources: (Cow<'static, str>, Cow<'static, str>, Cow<'static, str>) = (
-            Cow::Borrowed(VECTOR_SHADER),
-            Cow::Borrowed(BYTE_VECTOR_SHADER),
-            Cow::Owned(futureox_design_kernel::gpu::area_shader()),
-        );
-        #[cfg(windows)]
-        let shader_sources: (Cow<'static, str>, Cow<'static, str>, Cow<'static, str>) = if lazy_dx12
-        {
-            let dx12 = crate::dx12_shader::sources()?;
-            (
-                Cow::Owned(dx12.vector),
-                Cow::Owned(dx12.byte_vector),
-                Cow::Owned(dx12.area),
-            )
-        } else {
-            shader_sources
-        };
-        let (vector_source, byte_source, area_source) = shader_sources;
-        // Specialize before fingerprinting the program for the device cache.
-        let byte_source =
-            if std::env::var("FUTUREOX_GPU_ZERO_PHASE_SAMPLING").is_ok_and(|value| value == "1") {
-                Cow::Owned(byte_source.replacen(
-                    "const SMP_POINT_FAST:bool=false;",
-                    "const SMP_POINT_FAST:bool=true;",
-                    1,
-                ))
-            } else {
-                byte_source
-            };
         let slide_source = include_str!("../../design-gpu-packet/shaders/slide-blur.wgsl");
-        let filter_source = exact_filter_shader();
+        let (programs, area_source, filter_source) = windows_program::sources(
+            lazy_dx12,
+            shader_compiler,
+            std::env::var("FUTUREOX_GPU_ZERO_PHASE_SAMPLING").is_ok_and(|v| v == "1"),
+        )?;
         let compile_journal = std::env::var_os("FUTUREOX_PIPELINE_CACHE_DIR")
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute())
@@ -913,8 +885,8 @@ impl NativeGpu {
                     &info.driver_info,
                     shader_compiler,
                     &[
-                        vector_source.as_ref(),
-                        byte_source.as_ref(),
+                        programs.float.as_ref(),
+                        programs.byte.as_ref(),
                         area_source.as_ref(),
                         filter_source.as_str(),
                         SOLID_BATCH_SHADER,
@@ -922,14 +894,15 @@ impl NativeGpu {
                     ],
                 )))
             });
+        let windows_sources = cfg!(windows).then(|| programs.clone());
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Shared self-developed vector WGSL"),
-            source: wgpu::ShaderSource::Wgsl(vector_source),
+            source: wgpu::ShaderSource::Wgsl(programs.float),
         });
         let byte_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Byte-surface vector program"),
-            source: wgpu::ShaderSource::Wgsl(byte_source),
+            source: wgpu::ShaderSource::Wgsl(programs.byte),
         });
         let solid_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Instanced solid-batch vector program"),
@@ -941,7 +914,7 @@ impl NativeGpu {
         });
         let area_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Analytic interval coverage"),
-            source: wgpu::ShaderSource::Wgsl(area_source),
+            source: wgpu::ShaderSource::Wgsl(area_source.into()),
         });
         let buffer_entry = |binding, ty, size, visibility| wgpu::BindGroupLayoutEntry {
             binding,
@@ -1081,10 +1054,13 @@ impl NativeGpu {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let opt_in_per_mode = !lazy_dx12 && per_mode_compose_from_env();
-        let per_mode_compose = use_per_mode_compose(info.backend, lazy_dx12, opt_in_per_mode);
-        // DX12 requires lazy per-mode specialization; Metal/Vulkan default to
-        // Generic to avoid synchronous mid-open/mid-gesture pipeline stalls.
+        let windows_vulkan = cfg!(windows) && info.backend == wgpu::Backend::Vulkan;
+        let per_mode_compose = use_per_mode_compose(
+            info.backend,
+            cfg!(windows),
+            env_switch("FUTUREOX_NATIVE_PER_MODE_COMPOSE"),
+            env_switch("FUTUREOX_NATIVE_GENERIC_COMPOSE"),
+        );
         let compose = if per_mode_compose {
             let compose_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Vector compose programs"),
@@ -1137,7 +1113,7 @@ impl NativeGpu {
         };
         let area = OnceCell::new();
         let byte_area = OnceCell::new();
-        let area_stage = if lazy_dx12 {
+        let area_stage = if lazy_dx12 || windows_vulkan {
             let area_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Analytic interval programs"),
                 bind_group_layouts: &[Some(&layout)],
@@ -1284,6 +1260,7 @@ impl NativeGpu {
             return Err(format!("Native vector pipeline: {error}"));
         }
         Ok(Self {
+            windows_sources,
             device,
             queue,
             layout,
@@ -1386,7 +1363,7 @@ impl NativeGpu {
         self.check_errors()?;
         Ok(self.float_filter.get_or_init(|| pipeline))
     }
-    fn float_paint_pipeline(&self, raw_mode: f32) -> Result<&wgpu::RenderPipeline, String> {
+    fn float_paint_pipeline(&self, u: &[f32; 256]) -> Result<&wgpu::RenderPipeline, String> {
         match &self.float_paint {
             FloatPaintPipelines::Generic(pipeline) => Ok(pipeline),
             FloatPaintPipelines::PerMode {
@@ -1394,12 +1371,14 @@ impl NativeGpu {
                 layout,
                 by_mode,
             } => {
-                let mode = float_paint_mode(raw_mode)?;
-                let slot = &by_mode[mode];
+                let mode = float_paint_mode(u[16])?;
+                let key = self.paint_slot(mode, u);
+                let slot = &by_mode[key];
                 if let Some(pipeline) = slot.get() {
                     return Ok(pipeline);
                 }
                 let started = self.begin_lazy_compile()?;
+                let module = &self.paint_module(module, false, mode, key)?;
                 let pipeline = create_vector_pipeline(
                     &self.device,
                     module,
@@ -1420,7 +1399,7 @@ impl NativeGpu {
 
     fn byte_paint_pipeline(
         &self,
-        raw_mode: f32,
+        u: &[f32; 256],
         over: bool,
     ) -> Result<&wgpu::RenderPipeline, String> {
         match &self.compose {
@@ -1436,13 +1415,15 @@ impl NativeGpu {
                 over: over_table,
                 ..
             } => {
-                let mode = float_paint_mode(raw_mode)?;
+                let mode = float_paint_mode(u[16])?;
+                let key = self.paint_slot(mode, u);
                 let slots = if over { over_table } else { paint };
-                let slot = &slots[mode];
+                let slot = &slots[key];
                 if let Some(pipeline) = slot.get() {
                     return Ok(pipeline);
                 }
                 let started = self.begin_lazy_compile()?;
+                let module = &self.paint_module(module, true, mode, key)?;
                 let pipeline = create_vector_pipeline(
                     &self.device,
                     module,
@@ -1464,7 +1445,7 @@ impl NativeGpu {
             }
         }
     }
-    fn byte_planes_pipeline(&self, raw_mode: f32) -> Result<&wgpu::RenderPipeline, String> {
+    fn byte_planes_pipeline(&self, u: &[f32; 256]) -> Result<&wgpu::RenderPipeline, String> {
         match &self.compose {
             ComposePipelines::Generic { planes, .. } => Ok(planes),
             ComposePipelines::PerMode {
@@ -1473,12 +1454,14 @@ impl NativeGpu {
                 planes,
                 ..
             } => {
-                let mode = float_paint_mode(raw_mode)?;
-                let slot = &planes[mode];
+                let mode = float_paint_mode(u[16])?;
+                let key = self.paint_slot(mode, u);
+                let slot = &planes[key];
                 if let Some(pipeline) = slot.get() {
                     return Ok(pipeline);
                 }
                 let started = self.begin_lazy_compile()?;
+                let module = &self.paint_module(module, true, mode, key)?;
                 let pipeline =
                     create_planes_pipeline(&self.device, module, layout, false, Some(mode as f64));
                 self.finish_lazy_compile(&format!("byte_planes_{mode}"), started);
@@ -1501,6 +1484,7 @@ impl NativeGpu {
             .as_ref()
             .ok_or("Byte exact program is not staged for lazy compilation")?;
         let started = self.begin_lazy_compile()?;
+        let module = &self.paint_module(module, false, mode as usize, mode as usize)?;
         let pipeline = create_vector_pipeline(
             &self.device,
             module,
@@ -3169,7 +3153,7 @@ impl<'a> Frame<'a> {
         } else if self.floating && u[16] == 22. {
             self.gpu.float_filter_pipeline()?
         } else if self.floating {
-            self.gpu.float_paint_pipeline(u[16])?
+            self.gpu.float_paint_pipeline(&u)?
         } else if u[16] == 61. {
             self.gpu.byte_exact_pipeline(61)?
         } else if u[16] == 62. {
@@ -3179,7 +3163,7 @@ impl<'a> Frame<'a> {
         } else if instances.is_some() {
             &self.gpu.solid
         } else {
-            self.gpu.byte_paint_pipeline(u[16], over)?
+            self.gpu.byte_paint_pipeline(&u, over)?
         };
         if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize
             || self.uniforms.len() / 1024 >= self.gpu.commands_per_submission
@@ -3254,7 +3238,7 @@ impl<'a> Frame<'a> {
         u[16] = mode;
         configure(&mut u);
         let gpu = self.gpu;
-        let pipeline = gpu.byte_planes_pipeline(mode)?;
+        let pipeline = gpu.byte_planes_pipeline(&u)?;
         self.draw_planes(targets, u, &[], None, pipeline)?;
         Ok(targets.to_vec())
     }
@@ -3756,7 +3740,9 @@ impl<'a> Frame<'a> {
                 });
         pass.set_bind_group(0, &bind, &[]);
         if let Some(tiled) = &self.gpu.slide_box_tiled
-            && (1..=56).contains(&(radius as i32)) && w > 0 && h > 0
+            && (1..=56).contains(&(radius as i32))
+            && w > 0
+            && h > 0
         {
             pass.set_pipeline(&tiled[usize::from(radius >= 8.)]);
             pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);

@@ -1,0 +1,417 @@
+//! Restrict the native shader call graph *before* submitting WGSL to the
+//! Windows driver. DXC can inline all the branches before folding an override.
+//! Only the built-in shader is parsed. Uniforms select fixed variants and
+//! never contribute source text or unbounded cache keys.
+use super::{MAX_FLOAT_PAINT_MODE, NativeGpu};
+use std::borrow::Cow;
+
+const FIRST_EXTRA: usize = MAX_FLOAT_PAINT_MODE + 1;
+const SOLID: usize = FIRST_EXTRA;
+const SOLID_MASKED: usize = SOLID + 1;
+const NORMAL: usize = SOLID_MASKED + 1;
+const POINT_COPY: usize = NORMAL + 1;
+const POINT_COPY_14: usize = POINT_COPY + 1;
+const POINT_MASK: usize = POINT_COPY_14 + 1;
+const POINT_OVER: usize = POINT_MASK + 1;
+const POINT_NORMAL: usize = POINT_OVER + 1;
+const TEXTURE: usize = POINT_NORMAL + 1;
+const TEXTURE_NORMAL: usize = TEXTURE + 1;
+const GLASS: usize = TEXTURE_NORMAL + 1;
+const POINT_REPLACE: usize = GLASS + 1;
+const GRADIENT: usize = POINT_REPLACE + 1;
+const GRADIENT_MASKED: usize = GRADIENT + 1;
+pub(super) const SLOTS: usize = GRADIENT_MASKED + 1;
+#[derive(Clone)]
+pub(super) struct Sources {
+    pub float: Cow<'static, str>,
+    pub byte: Cow<'static, str>,
+}
+
+pub(super) fn sources(
+    dx12: bool,
+    compiler: Option<&str>,
+    zero_phase: bool,
+) -> Result<(Sources, String, String), String> {
+    use futureox_design_kernel::gpu;
+    let shared = || {
+        (
+            Sources {
+                float: Cow::Borrowed(gpu::VECTOR_SHADER),
+                byte: Cow::Borrowed(gpu::BYTE_VECTOR_SHADER),
+            },
+            gpu::area_shader(),
+        )
+    };
+    #[cfg(any(windows, test))]
+    let (mut sources, area) = if dx12 {
+        let d = crate::dx12_shader::sources()?;
+        (
+            Sources {
+                float: d.vector.into(),
+                byte: d.byte_vector.into(),
+            },
+            d.area,
+        )
+    } else {
+        shared()
+    };
+    #[cfg(not(any(windows, test)))]
+    let (mut sources, area) = shared();
+    if zero_phase {
+        sources.byte = sources
+            .byte
+            .replacen(
+                "const SMP_POINT_FAST:bool=false;",
+                "const SMP_POINT_FAST:bool=true;",
+                1,
+            )
+            .into();
+    }
+    let mut filter = gpu::exact_filter_shader();
+    if cfg!(windows) || dx12 {
+        compact_samples(sources.float.to_mut())?;
+        let fxc = dx12 && compiler == Some("fxc");
+        if fxc {
+            fxc_samples(sources.float.to_mut())?;
+        }
+        compact_filter(&mut filter, fxc)?;
+    }
+    Ok((sources, area, filter))
+}
+
+fn slot(mode: usize, u: &[f32; 256]) -> usize {
+    // These operations sample only at p = fragment.xy + output.origin.
+    // Integer origins and small extents leave the pixel centre exactly
+    // representable after both adds/subtracts (|p - origin| <= 3 * 2^20).
+    let point = matches!(mode, 0 | 3 | 14 | 15 | 25)
+        && u[240] == 1.
+        && u[..12]
+            .iter()
+            .all(|v| v.abs() <= 1_048_576. && v.fract() == 0.);
+    let gradient =
+        matches!(u[28], 1. | 2. | 4. | 5.) && u[199] != -1. && u[240] == 1. && u[34] >= 0.;
+    match mode {
+        2 if gradient => GRADIENT,
+        16 if gradient => GRADIENT_MASKED,
+        2 if u[28] == 0. => SOLID,
+        16 if u[28] == 0. => SOLID_MASKED,
+        8 if u[42] > 0.5 && u[46] == 0. => TEXTURE_NORMAL,
+        8 if u[42] > 0.5 => TEXTURE,
+        11 if u[43] > 0.5 => GLASS,
+        0 if point => POINT_COPY,
+        14 if point => POINT_COPY_14,
+        15 if point => POINT_MASK,
+        25 if point && u[17] == 0. => POINT_REPLACE,
+        3 if point && u[17] == 0. => POINT_NORMAL,
+        3 if point => POINT_OVER,
+        3 if u[17] == 0. => NORMAL,
+        _ => mode,
+    }
+}
+
+const INVALID: &str = "Unexpected native compositor WGSL layout";
+
+// Only eliminate positive equality tests in shade's dispatch chain.
+// For mixed conditions the original predicate still runs in the shader.
+fn matches_mode(condition: &str, mode: usize) -> bool {
+    // The only OR inside a compound predicate is the mode-3 opacity test.
+    // Do not split its parenthesized alternatives into independent modes.
+    if condition == "mode==3&&u(60).x<0.5&&u(4).z<1.&&(u(4).y==1.||u(4).y==2.)" {
+        return mode == 3;
+    }
+    condition.split("||").any(|alternative| {
+        let guard = alternative
+            .strip_prefix("BYTE_SURFACE&&")
+            .unwrap_or(alternative);
+        let first = guard.split("&&").next().unwrap_or_default();
+        first
+            .strip_prefix("mode==")
+            .and_then(|id| id.parse::<usize>().ok())
+            .is_none_or(|value| value == mode)
+    })
+}
+
+fn take_block(source: &str) -> Result<(&str, &str), &'static str> {
+    let mut depth = 1;
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        let code = line.split_once("//").map_or(line, |(code, _)| code);
+        for (index, c) in code.match_indices(['{', '}']) {
+            if c == "{" {
+                depth += 1;
+            } else {
+                depth -= 1;
+                if depth == 0 {
+                    let pos = offset + index;
+                    return Ok((&source[..pos], &source[pos + 1..]));
+                }
+            }
+        }
+        offset += line.len();
+    }
+    Err(INVALID)
+}
+
+fn dispatch(
+    mut body: &str,
+    mode: usize,
+    slot: usize,
+    out: &mut String,
+) -> Result<(), &'static str> {
+    loop {
+        body = body.trim();
+        if body.is_empty() || body == "return vec4<f32>(0);" {
+            out.push_str(body);
+            return Ok(());
+        }
+        if let Some(comment) = body.strip_prefix("//") {
+            body = comment.split_once('\n').ok_or(INVALID)?.1;
+            continue;
+        }
+        let (condition, rest) = body
+            .strip_prefix("if(")
+            .and_then(|s| s.split_once("){"))
+            .ok_or(INVALID)?;
+        let (block, tail) = take_block(rest)?;
+        body = tail;
+        if !matches_mode(condition, mode)
+            || matches!(condition, "mode==8&&u(10).z>0.5" | "mode==11&&u(10).w>0.5")
+        {
+            continue;
+        }
+        out.push_str("if(");
+        out.push_str(condition);
+        out.push_str("){");
+        if condition == "u(60).x>0.5" {
+            dispatch(block, mode, slot, out)?;
+        } else if matches!(slot, GRADIENT | GRADIENT_MASKED) && condition == "mode==2||mode==16" {
+            // The managed address field has already evaluated the gradient.
+            // No byte rasterizer or projective image path is reachable here.
+            let (_, gradient) = block
+                .split_once("if(!sketch&&(kind==1||kind==2||kind==4||kind==5)){")
+                .ok_or(INVALID)?;
+            let (operation, _) = take_block(gradient)?;
+            let (_, end) = block
+                .rsplit_once("if(u(46).w>0.5){paint=round(paint")
+                .ok_or(INVALID)?;
+            out.push_str("let opacity=u(8).x;var paint=vec4<f32>(0);");
+            out.push_str(operation);
+            out.push_str("if(u(46).w>0.5){paint=round(paint");
+            out.push_str(end);
+        } else if matches!(slot, SOLID | SOLID_MASKED) && condition == "mode==2||mode==16" {
+            // Keep the shared program's paint calculation, mask, opacity,
+            // software rounding and exact managed multiply in original order.
+            let (head, kinds) = block.split_once("let sketch=").ok_or(INVALID)?;
+            let (managed, _) = kinds
+                .split_once("if(!sketch&&(kind==1||kind==2||kind==4||kind==5)){")
+                .ok_or(INVALID)?;
+            let (_, solid_body) = managed.rsplit_once("if(u(60).x>0.5){").ok_or(INVALID)?;
+            let (_, end) = block
+                .rsplit_once("if(u(46).w>0.5){paint=round(paint")
+                .ok_or(INVALID)?;
+            out.push_str(head);
+            out.push_str("if(u(60).x>0.5){");
+            out.push_str(solid_body);
+            out.push_str("}if(u(46).w>0.5){paint=round(paint");
+            out.push_str(end);
+        } else {
+            out.push_str(block);
+        }
+        out.push_str("}\n");
+    }
+}
+
+fn specialize(source: &str, mode: usize, slot: usize) -> Result<String, &'static str> {
+    let start = source.find("fn shade(").ok_or(INVALID)?;
+    let first = start
+        + source[start..]
+            .find("COMPOSITOR_MODE>=0);")
+            .ok_or(INVALID)?
+        + "COMPOSITOR_MODE>=0);".len();
+    let (body, after) = take_block(&source[first..])?;
+    let mut out = String::from(&source[..first]);
+    match slot {
+        TEXTURE_NORMAL | TEXTURE
+            if body.contains("if(mode==8&&u(10).z>0.5){return materialTexture(p);}") =>
+        {
+            out.push_str("return materialTexture(p);")
+        }
+        GLASS if body.contains("if(mode==11&&u(10).w>0.5){return materialGlass(p);}") => {
+            out.push_str("return materialGlass(p);")
+        }
+        TEXTURE_NORMAL | TEXTURE | GLASS => return Err(INVALID),
+        _ => dispatch(body, mode, slot, &mut out)?,
+    }
+    if !out[first..].contains("return ") {
+        return Err(INVALID);
+    }
+    out.push('}');
+    out.push_str(after);
+    if mode == 12 || matches!(slot, NORMAL | POINT_NORMAL | POINT_REPLACE) {
+        // Background grid and normal source-over never call a blend mode.
+        // Retain the exact alpha exits, addRN and mulRN operation order.
+        let start = out.find("fn over(").ok_or(INVALID)?;
+        let begin = start + out[start..].find('{').ok_or(INVALID)? + 1;
+        let (over, _) = take_block(&out[begin..])?;
+        let from = over.find("if(s.a<=0.)").ok_or(INVALID)?;
+        let (exits, rest) = over[from..].split_once("if(mode==0){").ok_or(INVALID)?;
+        let (normal, _) = take_block(rest)?;
+        out.replace_range(begin..begin + over.len(), &format!("{exits}{normal}"));
+    }
+    if matches!(slot, GRADIENT | GRADIENT_MASKED) {
+        let start = out
+            .find("if(u(8).z<0.){return sketchPerceptual(")
+            .ok_or(INVALID)?;
+        let end = start + out[start..].find('}').ok_or(INVALID)? + 1;
+        out.replace_range(start..end, "");
+    }
+    if slot == TEXTURE_NORMAL {
+        let at = out.find("fn textureBlendPixel(").ok_or(INVALID)?;
+        let start = at + out[at..].find('{').ok_or(INVALID)? + 1;
+        let (block, _) = take_block(&out[start..])?;
+        out.replace_range(start..start + block.len(), "return sampled;");
+    }
+    if matches!(
+        slot,
+        POINT_COPY | POINT_COPY_14 | POINT_MASK | POINT_OVER | POINT_NORMAL | POINT_REPLACE
+    ) {
+        // Use the exact k=(0,0) branch, including signed zero and non-finite
+        // neighbours, rather than assuming a single texture load is exact.
+        let begin = out.find("fn smp(").ok_or(INVALID)?;
+        let call = begin + out[begin..].find("bsBilinear4(").ok_or(INVALID)?;
+        let end = call
+            + out[call..]
+                .find(",k,u32(u(63).w),u32(u(63).z))")
+                .ok_or(INVALID)?;
+        out.replace_range(end..end + ",k,u32(u(63).w),u32(u(63).z)".len(), "");
+        out.replace_range(call..call + "bsBilinear4".len(), "bsCorner4");
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests;
+
+// The host always uploads termCount=9 (u(63).z). Keep the channel bound
+// dynamic to prevent compilers from cloning the exact scalar accumulators
+// four times. All channels still use the original taps, weights and order.
+fn compact_samples(source: &mut String) -> Result<(), &'static str> {
+    let function = source.find("fn bsBilinear4(").ok_or(INVALID)?;
+    let first = function + source[function..].find('{').ok_or(INVALID)? + 1;
+    let (block, _) = take_block(&source[first..])?;
+    let (head, tail) = block.rsplit_once("return vec4<f32>(").ok_or(INVALID)?;
+    if tail.matches("bsBilinearWithWeights(").count() != 4 {
+        return Err(INVALID);
+    }
+    source.replace_range(first+head.len()..first+block.len(), "
+ var rgba=vec4<f32>(0);
+ for(var i=0u;i<min(termCount,4u);i++){
+  rgba[i]=bsBilinearWithWeights(vec4<f32>(a[i],b[i],c[i],d[i]),k.x,k.y,x,y,w0,w1,w2,w3,hasWeights,wordLimit,termCount);
+ }
+ return rgba;
+");
+    Ok(())
+}
+
+fn fxc_samples(source: &mut String) -> Result<(), &'static str> {
+    // The optional short accumulators are only fast paths. FXC expands
+    // their complete arithmetic at every call site, even on untaken paths.
+    let first = source.find("fn bsBilinearWithWeights(").ok_or(INVALID)?;
+    let start = first
+        + source[first..]
+            .find("if(wordLimit==19u&&termCount==9u){")
+            .ok_or(INVALID)?;
+    let end = start
+        + source[start..]
+            .find("return bsBilinearWide(")
+            .ok_or(INVALID)?;
+    source.replace_range(start..end, "");
+    let start = source.find("part<6u;").ok_or(INVALID)?;
+    source.replace_range(start..start + "part<6u;".len(), "part<min(termCount,6u);");
+    // FXC unrolls both estimate correction ladders before it falls back to
+    // exact division / root search. Use the canonical integer algorithms,
+    // keeping the trip counts dynamic (19 limbs and 9 terms on the host).
+    let first = source.find("fn divideRN(").ok_or(INVALID)?;
+    let begin = first
+        + source[first..]
+            .find("let scaled=wideMultiply(numerator,")
+            .ok_or(INVALID)?;
+    let end = begin
+        + source[begin..]
+            .find("remainder=numerator-denominator;")
+            .ok_or(INVALID)?;
+    source.replace_range(begin..end, "var remainder:u32;var mantissa:u32; {");
+    let start = source.find("for(var bit=22;bit>=0;").ok_or(INVALID)?;
+    source.replace_range(
+        start..start + "for(var bit=22;".len(),
+        "for(var bit=i32(u(63).w)+3;",
+    );
+    let first = source.find("fn materialRoot5(").ok_or(INVALID)?;
+    let begin = first
+        + source[first..]
+            .find("var certified:bool=false;")
+            .ok_or(INVALID)?;
+    let end = begin
+        + source[begin..]
+            .find("lo=0u;var hi:u32=0x3f800000u;")
+            .ok_or(INVALID)?;
+    source.replace_range(begin..end, "{");
+    let at = begin + source[begin..].find("i<31u;").ok_or(INVALID)?;
+    source.replace_range(at..at + "i<31u;".len(), "i<u32(u(63).w)+12u;");
+    Ok(())
+}
+
+fn compact_filter(source: &mut String, fxc: bool) -> Result<(), &'static str> {
+    let first = source
+        .find("return vec4<f32>(exactFilterChannel(")
+        .ok_or(INVALID)?;
+    let end = first + source[first..].find(';').ok_or(INVALID)? + 1;
+    // FXC inlines the complete certificate and its exact fallback into a
+    // single enormous program. Directly use the same exact reduction there.
+    let channel = if fxc {
+        "rfChannel"
+    } else {
+        "exactFilterChannel"
+    };
+    source.replace_range(
+        first..end,
+        &format!(
+            "var rgba=vec4<f32>(0);
+ for(var i=0u;i<min(u32(u(63).z),4u);i++){{
+  rgba[i]={channel}(point,axis,i);
+ }}
+ return rgba;"
+        ),
+    );
+    Ok(())
+}
+
+impl NativeGpu {
+    pub(super) fn paint_slot(&self, mode: usize, u: &[f32; 256]) -> usize {
+        if self.windows_sources.is_some() {
+            slot(mode, u)
+        } else {
+            mode
+        }
+    }
+
+    pub(super) fn paint_module(
+        &self,
+        fallback: &wgpu::ShaderModule,
+        byte: bool,
+        mode: usize,
+        slot: usize,
+    ) -> Result<wgpu::ShaderModule, String> {
+        let Some(sources) = &self.windows_sources else {
+            return Ok(fallback.clone());
+        };
+        let source = if byte { &sources.byte } else { &sources.float };
+        let shader = specialize(source, mode, slot)?;
+        Ok(self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Native compositor pass"),
+                source: wgpu::ShaderSource::Wgsl(shader.into()),
+            }))
+    }
+}

@@ -1,0 +1,68 @@
+// Hardware acceptance only. Each render starts a fresh process with the
+// production defaults and a private scratch directory. Driver caches may persist.
+import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
+import { electronAppDirectory } from './lib/electron-app-path.mjs'
+import { backends, nativeEnvironment, verifyFrame, verifyProcess } from './lib/windows-native-gpu.mjs'
+
+const desktop = electronAppDirectory(import.meta.url)
+const renderer = path.join(desktop, 'dist/bin/design-render.exe')
+const runner = path.join(desktop, 'scripts/lib/windows-render-process.ps1')
+const sdk = path.join(process.env['ProgramFiles(x86)'] || 'C:/Program Files (x86)', 'Windows Kits/10/bin')
+const mib = 1536
+
+async function findDxc() {
+  const versions = (await readdir(sdk).catch(() => []))
+    .filter(name => /^10\.0\.\d+\.\d+$/.test(name))
+    .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
+  const dll = versions.map(v => path.join(sdk, v, 'x64/dxcompiler.dll')).find(file => existsSync(file))
+  if (!dll) throw new Error('Windows SDK x64 DXC is required for native GPU acceptance')
+  return dll
+}
+
+async function check(scratch, dxc, name, document, width, height, seconds) {
+  const options = { width, height, pageId: document.pages[0].id, rasterProfile: 'analytic',
+    view: { x: 13.5, y: 12.25, zoom: 2.75 } }
+  let reference
+  for (const target of backends) {
+    const cwd = path.join(scratch.root, name + '-' + target.label)
+    await mkdir(cwd)
+    await writeFile(path.join(cwd, 'request.json'), JSON.stringify({ document, options }))
+    const env = scratch.environment(nativeEnvironment(process.env))
+    if (target.label === 'dxc') env.FUTUREOX_DX12_COMPILER = 'dxc:' + dxc
+    const result = spawnSync(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-File', runner, '-Renderer', renderer, '-Backend', target.api,
+        '-LimitSeconds', String(seconds), '-LimitMiB', String(mib)],
+      { cwd, env, windowsHide: true, encoding: 'utf8' })
+    if (result.status !== 0) throw new Error(`${name}/${target.label} Windows process monitor failed`)
+    const stats = JSON.parse(result.stdout)
+    console.log(JSON.stringify({ name, backend: target.label, ...stats }))
+    verifyProcess(stats, seconds, mib)
+    const report = JSON.parse(await readFile(path.join(cwd, 'report.json'), 'utf8'))
+    const frame = { rgba: await readFile(path.join(cwd, 'frame.rgba')), png: await readFile(path.join(cwd, 'frame.png')) }
+    verifyFrame(target, stats, report, frame, reference, options)
+    if (target.api === 'cpu') reference = frame
+  }
+}
+
+if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Run on Windows x64 with a physical GPU')
+await assertCurrentDesktopBuild(desktop)
+const dxc = await findDxc()
+const fixture = path.resolve(desktop, '../../testing/fixtures/design/material-api-document.json')
+const material = JSON.parse(await readFile(fixture, 'utf8'))
+const plain = structuredClone(material)
+Object.values(plain.nodes)[0].effects = []
+const gradient = structuredClone(plain)
+Object.values(gradient.nodes)[0].fills[0].kind = 'linear'
+const scratch = await createTestScratch('windows-native-gpu-')
+try {
+  await check(scratch, dxc, 'plain', plain, 129, 99, 60)
+  await check(scratch, dxc, 'gradient', gradient, 129, 99, 60)
+  await check(scratch, dxc, 'glass-texture', material, 263, 129, 180)
+} finally {
+  await scratch.remove()
+}
