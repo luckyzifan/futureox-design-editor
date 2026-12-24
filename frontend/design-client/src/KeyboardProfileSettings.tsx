@@ -239,7 +239,7 @@ export function KeyboardProfileSettings() {
     </div>}
     {temporary && <small role="status">{text.shortcutTemporary}</small>}
     <button type="button" className="secondary keyboard-shortcut-reset-all" data-testid="shortcut-reset-all"
-      onClick={() => { resetAllShortcutOverrides(); setError(null); if (editing) endEdit(false) }}>
+      onClick={() => { setTemporary(!resetAllShortcutOverrides()); setError(null); if (editing) endEdit(false) }}>
       {local.resetAll}
     </button>
     <div className="keyboard-shortcut-reference" aria-label={local.quickReference}>

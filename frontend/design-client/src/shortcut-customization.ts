@@ -1,4 +1,4 @@
-import { interfacePreference, isShortcutCombo, isSketchCommandBarCombo, type InterfaceLocale } from './interface-preference'
+import { DEFAULT_SKETCH_COMMAND_BAR, interfacePreference, isShortcutCombo, isSketchCommandBarCombo, type InterfaceLocale } from './interface-preference'
 import {
   EMPTY_SHORTCUT_OVERRIDES, EMPTY_SHORTCUT_OVERRIDES_BY_SCHEME,
   shortcutOverridesForScheme, shortcutSchemeForProfile, shortcutSchemeForUiMode, withShortcutOverrides,
@@ -198,7 +198,16 @@ export function applyShortcutOverride(command: string, combo: string, context: S
   }
   // Recording the command's own scheme default is not customization; drop any
   // redundant override instead of persisting it (#5943).
-  if (isDefaultShortcutCombo(commandId, combo, context)) return removeCurrent()
+  if (isDefaultShortcutCombo(commandId, combo, context)) {
+    // Returning to a preset restores every default alias, not just the
+    // chord being recorded. Keep another command's explicit rebinding intact.
+    const defaults = shortcutBindings(context, EMPTY_SHORTCUT_OVERRIDES).filter(binding => binding.command === commandId)
+    const signatures = new Set(defaults.map(binding => comboSignature(binding.combo, context.platform)))
+    const other = shortcutBindings(context).find(binding => binding.command !== commandId &&
+      Object.hasOwn(current, binding.command) && signatures.has(comboSignature(binding.combo, context.platform)))
+    if (other) return { ok: false, reason: 'conflict', command: other.command }
+    return removeCurrent()
+  }
   const persisted = interfacePreference.set({
     shortcutOverrides: withShortcutOverrides(snapshot.shortcutOverrides, scheme, { ...current, [commandId]: combo }),
   })
@@ -218,5 +227,5 @@ export function resetShortcutOverride(command: string, context?: ShortcutContext
 }
 
 export function resetAllShortcutOverrides(): boolean {
-  return interfacePreference.set({ shortcutOverrides: EMPTY_SHORTCUT_OVERRIDES_BY_SCHEME })
+  return interfacePreference.set({ shortcutOverrides: EMPTY_SHORTCUT_OVERRIDES_BY_SCHEME, sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR })
 }
