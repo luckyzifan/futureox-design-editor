@@ -12,6 +12,9 @@ const KIB = 1024
 const MIB = 1024 * KIB
 const GIB = 1024 * MIB
 
+/** Persisted document/FIG mode count, mirrored by the Rust kernel. */
+export const MAX_DOCUMENT_VARIABLE_MODES = 40
+
 export type ResourceBudgetInput = Readonly<{
   memoryBytes: number
   diskAvailableBytes?: number
@@ -252,7 +255,7 @@ export function selectResourceLimits(input: ResourceBudgetInput): ResourceLimits
     maxFillsPerLayer,
     maxStrokesPerLayer: maxFillsPerLayer,
     maxEffectsPerLayer,
-    maxVariableModes: mem(32, 40 * MIB, 512),
+    maxVariableModes: mem(32, 40 * MIB, MAX_DOCUMENT_VARIABLE_MODES),
     maxNodeExportSettings: mem(16, 64 * MIB, 256),
     maxExportScales: mem(16, 64 * MIB, 256),
     maxExportPresets,

@@ -1,3 +1,4 @@
+import { MAX_DOCUMENT_VARIABLE_MODES } from './resource-budget'
 import type { DesignDocument, DesignNode, Effect, Paint, RulerGuide, Stroke, TextStyle } from './model'
 import { defaultTextStyle } from './model'
 import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, parseFigFontStyle } from './import-fig-text'
@@ -392,7 +393,7 @@ export function figReferenceGuid(value: unknown): string {
 
 const guidText = (value: unknown): string => figReferenceGuid(value)
 
-/** Mode order follows the file. At most 32 unique names become executable. */
+/** Mode order follows the file. At most the document limit of unique names become executable. */
 export function figCollectionModes(record: FigRecord) {
   const modes: string[] = []
   const modeNames = new Map<string, string>()
@@ -411,9 +412,9 @@ export function figCollectionModes(record: FigRecord) {
     record.defaultModeID ?? record.defaultModeId ?? record.defaultMode ?? record.variableSetDefaultMode,
   )
   const defaultMode = modeNames.get(defaultId) || explicitDefault || modes[0]
-  const truncated = modes.length > 32
+  const truncated = modes.length > MAX_DOCUMENT_VARIABLE_MODES
   return {
-    modes: truncated ? modes.slice(0, 32) : modes,
+    modes: truncated ? modes.slice(0, MAX_DOCUMENT_VARIABLE_MODES) : modes,
     modeNames,
     defaultMode: modes.includes(defaultMode) ? defaultMode : modes[0],
     truncated,
@@ -767,12 +768,12 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
       duplicateNames = duplicateNames || entry.parsed.duplicateNames
       for (const mode of entry.parsed.modes) {
         if (!mergedModes.includes(mode)) {
-          if (mergedModes.length < 32) mergedModes.push(mode)
+          if (mergedModes.length < MAX_DOCUMENT_VARIABLE_MODES) mergedModes.push(mode)
           else truncated = true
         }
       }
     }
-    if (truncated) pushFigNote(doc, `variable collection ${baseName} has more than 32 modes; modes after the first 32 were not imported`)
+    if (truncated) pushFigNote(doc, `variable collection ${baseName} has more than ${MAX_DOCUMENT_VARIABLE_MODES} modes; modes after the first ${MAX_DOCUMENT_VARIABLE_MODES} were not imported`)
     if (duplicateNames) pushFigNote(doc, `variable collection ${baseName} repeats a mode name; values for that name share one mode`)
     if (parsedEntries.length > 1 && !allExternal) {
       pushFigNote(doc, `variable collection ${collectionId} was defined more than once; the later mode list was kept`)

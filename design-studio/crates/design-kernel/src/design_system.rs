@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+/// Structural mode limit shared by validation and FIG import.
+pub const MAX_DOCUMENT_VARIABLE_MODES: usize = 40;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct DesignSystem {
@@ -657,7 +660,7 @@ pub fn create_extended_collection(
         .ok_or("Extended parent collection does not exist")?;
     let next_modes = modes.unwrap_or_else(|| parent.modes.clone());
     if next_modes.is_empty()
-        || next_modes.len() > 32
+        || next_modes.len() > MAX_DOCUMENT_VARIABLE_MODES
         || next_modes.iter().collect::<BTreeSet<_>>().len() != next_modes.len()
     {
         return Err("Invalid collection modes".into());
@@ -1462,7 +1465,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         if id.is_empty()
             || c.name.len() > 512
             || c.modes.is_empty()
-            || c.modes.len() > 32
+            || c.modes.len() > MAX_DOCUMENT_VARIABLE_MODES
             || !c.modes.contains(&c.default_mode)
             || c.modes.iter().collect::<BTreeSet<_>>().len() != c.modes.len()
         {

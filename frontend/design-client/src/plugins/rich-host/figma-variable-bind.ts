@@ -2,6 +2,13 @@ import { effectiveVariableModesForNode } from '../../design-system'
 import type { DesignDocument } from '../../model'
 import { hexToFigmaColor, type FigmaColorSpace } from './colors'
 import { PluginApiError } from './errors'
+import { resourceLimits } from '../../resource-budget'
+
+/** Reject invalid guest mode insertion before any queued mutation. */
+export function validateNewCollectionMode(modes: readonly string[], name: string): void {
+  if (modes.includes(name)) throw new PluginApiError('invalid_value', 'Mode name already exists')
+  if (modes.length >= resourceLimits().maxVariableModes) throw new PluginApiError('invalid_value', 'Collection mode limit reached')
+}
 
 /** Guest figma field names map onto these kernel binding paths. */
 const BIND_FIELD_PATHS: Record<string, string> = {

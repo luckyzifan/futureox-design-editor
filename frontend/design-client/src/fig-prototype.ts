@@ -1,3 +1,4 @@
+import { MAX_DOCUMENT_VARIABLE_MODES } from './resource-budget'
 import { emptySystem } from './design-system'
 import { readFigOverlayFields } from './fig-overlay-settings'
 import type { DesignDocument } from './model'
@@ -55,7 +56,7 @@ class VariableCatalog {
         }
       }
       if (!modes.length) modes.push('Default')
-      if (modes.length > 32) modes.length = 32
+      if (modes.length > MAX_DOCUMENT_VARIABLE_MODES) modes.length = MAX_DOCUMENT_VARIABLE_MODES
       this.setToCollection.set(rawId, collectionId)
       const guid = sourceKey(record.guid)
       if (guid) this.setToCollection.set(guid, collectionId)

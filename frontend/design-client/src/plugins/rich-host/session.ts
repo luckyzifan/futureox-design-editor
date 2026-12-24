@@ -101,7 +101,7 @@ import { handleSketchTextBaselineHostOp } from './sketch-text-baseline'
 import { handleSketchModelArchiveHostOp } from './sketch-model-archive'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
-import { effectBindingWrites, fillBindingWrites, layoutGridBindingWrites, strokeBindingWrites, variableBindPath, attachFillBindings } from './figma-variable-bind'
+import { effectBindingWrites, fillBindingWrites, layoutGridBindingWrites, strokeBindingWrites, variableBindPath, attachFillBindings, validateNewCollectionMode } from './figma-variable-bind'
 type PluginDraft = {
   base: DesignDocument
   document: DesignDocument
@@ -2941,7 +2941,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const id = shortText(body.id, 'id', 128)
         const modeName = shortText(body.name, 'mode', 80)
         const modes = collectionModes(id)
-        if (modes.includes(modeName)) throw new PluginApiError('invalid_value', 'Mode name already exists')
+        validateNewCollectionMode(modes, modeName)
         ensureRoom()
         commands.push({ type: 'collectionAddMode', id, mode: modeName })
         markCommandsDirty()

@@ -1,3 +1,4 @@
+import { resourceLimits } from './resource-budget'
 import { afterEach, expect, test } from 'vitest'
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -241,15 +242,15 @@ test('copying an imported empty-string mode uses that exact source rather than t
   expect(e.state.doc.designSystem!.variables.size.values.Day).toBe(17.125)
 })
 
-test('mode limit rejects a 33rd column and copied alias objects remain independent', () => {
+test('mode limit rejects the first column beyond the device capacity and copied alias objects remain independent', () => {
   const { doc } = fixture(), s = doc.designSystem!
   addVariableMode(doc, 'theme', 'Copied alias', 'Light')
   expect(s.variables.alias.values['Copied alias']).toEqual(s.variables.alias.values.Light)
   expect(s.variables.alias.values['Copied alias']).not.toBe(s.variables.alias.values.Light)
-  for (let i = 3; i < 32; i++) addVariableMode(doc, 'theme', `Mode ${i}`)
+  for (let i = 3; i < resourceLimits().maxVariableModes; i++) addVariableMode(doc, 'theme', `Mode ${i}`)
   const e = makeEditor(doc), before = e.state.doc
   e.change('One too many', d => addVariableMode(d, 'theme', 'Overflow'))
-  expect(e.state.doc).toBe(before); expect(e.canUndo).toBe(false); expect(e.state.message).toContain('32')
+  expect(e.state.doc).toBe(before); expect(e.canUndo).toBe(false); expect(e.state.message).toContain('模式上限')
 })
 
 test.each(['theme', 'other'])('mixed prototype metadata keeps effective playback when renaming %s modes', collectionId => {
