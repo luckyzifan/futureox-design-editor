@@ -187,6 +187,86 @@ test('multi-container child and parent navigation stays on the active page and o
   editor.clearSelection(); expect(editor.state.selection).toEqual([]); expect(editor.canUndo).toBe(false)
 })
 
+test('Figma Enter then Tab/Shift+Tab collapses frame children and cycles with wrapping in both directions', () => {
+  const document = blank(), frame = node('frame', 0, 0, 260, 100),
+    first = node('rectangle', 10, 10, 40, 40), second = node('ellipse', 60, 10, 40, 40),
+    third = node('rectangle', 110, 10, 40, 40)
+  frame.children = [first.id, second.id, third.id]
+  for (const item of [frame, first, second, third]) document.nodes[item.id] = item
+  document.pages[0].children = [frame.id]
+  const editor = new Editor(document); editors.push(editor)
+  // Layers lists children front to back; storage is back to front.
+  const order = [third.id, second.id, first.id]
+  const original = editor.state.doc, version = editor.state.version
+
+  editor.select([frame.id])
+  expect(editor.selectChildren()).toBe(true)
+  expect(editor.state.selection).toEqual(order)
+  expect(editor.selectSibling(1)).toBe(true)
+  expect(editor.state.selection).toEqual([order[0]])
+  for (const id of [order[1], order[2], order[0]]) {
+    expect(editor.selectSibling(1)).toBe(true)
+    expect(editor.state.selection).toEqual([id])
+  }
+
+  editor.select(order)
+  expect(editor.selectSibling(-1)).toBe(true)
+  expect(editor.state.selection).toEqual([order[2]])
+  for (const id of [order[1], order[0], order[2]]) {
+    expect(editor.selectSibling(-1)).toBe(true)
+    expect(editor.state.selection).toEqual([id])
+  }
+  expect(editor.state.doc).toBe(original)
+  expect(editor.state.version).toBe(version)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('Figma multi-sibling Tab collapses from the directional edge and skips hidden or locked layers', () => {
+  const { editor, inner, a, b, hidden, locked } = fixture()
+  editor.select([inner.id])
+  expect(editor.selectChildren()).toBe(true)
+  expect(editor.state.selection).toEqual([locked.id, hidden.id, b.id, a.id])
+  expect(editor.selectSibling(1)).toBe(true)
+  expect(editor.state.selection).toEqual([b.id])
+  expect(editor.selectSibling(1)).toBe(true)
+  expect(editor.state.selection).toEqual([a.id])
+  expect(editor.selectSibling(1)).toBe(true)
+  expect(editor.state.selection).toEqual([b.id])
+  expect(editor.selectSibling(-1)).toBe(true)
+  expect(editor.state.selection).toEqual([a.id])
+  expect(editor.selectSibling(-1)).toBe(true)
+  expect(editor.state.selection).toEqual([b.id])
+})
+
+test('Figma sibling collapse handles partial, cross-container, and parent/child selections', () => {
+  const document = blank(), left = node('frame'), right = node('frame'),
+    l1 = node('rectangle'), l2 = node('rectangle'), l3 = node('rectangle'),
+    r1 = node('rectangle'), r2 = node('ellipse')
+  left.children = [l1.id, l2.id, l3.id]
+  right.children = [r1.id, r2.id]
+  for (const item of [left, right, l1, l2, l3, r1, r2]) document.nodes[item.id] = item
+  document.pages[0].children = [left.id, right.id]
+  const editor = new Editor(document); editors.push(editor)
+
+  // Partial sibling selection collapses to its displayed edge in the travel direction.
+  editor.select([l3.id, l1.id])
+  expect(editor.selectSibling(1)).toBe(true)
+  expect(editor.state.selection).toEqual([l3.id])
+  editor.select([l3.id, l1.id])
+  expect(editor.selectSibling(-1)).toBe(true)
+  expect(editor.state.selection).toEqual([l1.id])
+
+  // Roots in separate containers still advance one sibling each.
+  editor.select([l2.id, r2.id])
+  expect(editor.selectSibling(1)).toBe(true)
+  expect(editor.state.selection).toEqual([l1.id, r1.id])
+
+  // A selected ancestor owns the descendant; sibling navigation operates on the root.
+  editor.select([left.id, l2.id])
+  expect(editor.selectSibling(1)).toBe(true)
+  expect(editor.state.selection).toEqual([right.id])
+})
+
 test('inherited lock blocks navigation and canvas hover; layer hover can identify a locked layer', () => {
   const { editor, inner, a, locked, hidden } = fixture()
   editor.hoverLayer(locked.id, 'canvas'); expect(editor.state.hover).toBeNull()

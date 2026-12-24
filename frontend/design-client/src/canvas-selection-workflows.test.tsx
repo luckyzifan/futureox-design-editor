@@ -142,6 +142,52 @@ test('Figma canvas Tab starts on the top page row and follows the layer list', a
   unchanged(doc)
 })
 
+test('Figma frame Enter then Tab and Shift+Tab collapse multi-selection and cycle single children', async () => {
+  await act(async () => applyInterfaceLayout('figma'))
+  const frame = node('frame', 100, 100, 260, 120)
+  const back = node('rectangle', 20, 20, 40, 40)
+  const middle = node('ellipse', 80, 20, 40, 40)
+  const front = node('rectangle', 140, 20, 40, 40)
+  frame.children = [back.id, middle.id, front.id]
+  const doc = await render([frame, back, middle, front], [frame.id])
+  const order = [front.id, middle.id, back.id]
+  const press = async (value: string, options: KeyboardEventInit = {}) => {
+    await act(async () => { expect(key(value, options).defaultPrevented).toBe(true) })
+  }
+  const outline = () => mount.querySelector('[data-testid="canvas-selection-outline"]')
+
+  await press('Tab')
+  expect(editor.state.selection).toEqual([frame.id])
+  await press('Enter')
+  expect(editor.state.selection).toEqual(order)
+  expect(outline()?.getAttribute('data-selection-role')).toBe('union')
+  expect(mount.querySelectorAll('[data-testid="canvas-selection-member"]')).toHaveLength(3)
+
+  await press('Tab')
+  expect(editor.state.selection).toEqual([order[0]])
+  expect(outline()?.getAttribute('data-selection-role')).toBe('object')
+  expect(mount.querySelectorAll('[data-testid="canvas-selection-member"]')).toHaveLength(0)
+  for (const id of [order[1], order[2], order[0]]) {
+    await press('Tab')
+    expect(editor.state.selection).toEqual([id])
+  }
+  for (const id of [order[2], order[1], order[0]]) {
+    await press('Tab', { shiftKey: true })
+    expect(editor.state.selection).toEqual([id])
+  }
+
+  await act(async () => editor.select([frame.id]))
+  await press('Enter')
+  expect(editor.state.selection).toEqual(order)
+  for (const id of [order[2], order[1], order[0], order[2]]) {
+    await press('Tab', { shiftKey: true })
+    expect(editor.state.selection).toEqual([id])
+  }
+  await press('Enter', { shiftKey: true })
+  expect(editor.state.selection).toEqual([frame.id])
+  unchanged(doc)
+})
+
 test('Sketch can start Tab on a locked edge and then skips locked and hidden siblings', async () => {
   const back = node('rectangle'), visible = node('ellipse'), hidden = node('group'), locked = node('rectangle')
   hidden.visible = false
