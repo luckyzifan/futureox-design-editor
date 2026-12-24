@@ -51,7 +51,7 @@ export type LottieShapeLayer = {
     a: { a: 0; k: [number, number, number] }
     s: LottieAnimatedProperty
   }
-  ao: 0
+  ao: 0 | 1
   shapes: Record<string, unknown>[]
   ip: number
   op: number
@@ -72,7 +72,7 @@ export type LottieTextLayer = {
     a: { a: 0; k: [number, number, number] }
     s: LottieAnimatedProperty
   }
-  ao: 0
+  ao: 0 | 1
   t: {
     d: {
       k: Array<{
@@ -240,9 +240,10 @@ function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
     const first = visibleFills[0]
     if (first.kind === 'solid') {
       const color = cssRgbaColor(first.color, first.opacity)
-      decls.push(`background-color: ${color ?? first.color}`)
+      if (pose.kind === 'text') decls.push(`color: ${color ?? first.color}`)
+      else decls.push(`background-color: ${color ?? first.color}`)
     } else {
-      warnings.add(`Non-solid fill (${first.kind}) is omitted from CSS @keyframes background-color; export video or PNG for full fill fidelity.`)
+      warnings.add(`Non-solid fill (${first.kind}) is omitted from CSS @keyframes; export video or PNG for full fill fidelity.`)
     }
     if (visibleFills.length > 1) {
       warnings.add('Multiple stacked fills are simplified to the first solid fill in CSS @keyframes.')
@@ -299,6 +300,9 @@ export function exportAnimationCss(doc: DesignDocument, clip: AnimationClip): An
     if (track.rotationTurns !== 0) {
       warnings.add('Multi-turn rotationTurns is approximated by decomposed rotation angles in CSS @keyframes.')
     }
+    if (track.motionPath && validateMotionPath(track.motionPath)) {
+      warnings.add(`Motion path (motionPath) on "${nodeName}" is omitted from CSS @keyframes; use SVG SMIL or video export for path-following motion.`)
+    }
     let keys = track.keyframes
     if (track.properties && ANIMATION_PROPERTY_CHANNELS.some((ch) => (track.properties?.[ch]?.length ?? 0) > 0)) {
       const merged = structuredClone(track)
@@ -306,13 +310,21 @@ export function exportAnimationCss(doc: DesignDocument, clip: AnimationClip): An
       if (merged.keyframes.length) keys = merged.keyframes
     }
     if (!keys.length) return
+    const stops: Array<{ timeMs: number; value: Pose; easing: Easing }> = keys.map((key) => ({
+      timeMs: key.timeMs,
+      value: key.value,
+      easing: key.easing,
+    }))
+    if (clip.durationMs > 0 && stops[0].timeMs > 0) {
+      stops.unshift({ timeMs: 0, value: sampleTrackPose(track, 0), easing: stops[0].easing })
+    }
     const frames: string[] = []
-    for (let i = 0; i < keys.length; i++) {
-      const kf = keys[i]
+    for (let i = 0; i < stops.length; i++) {
+      const kf = stops[i]
       const pct = clip.durationMs > 0 ? (kf.timeMs / clip.durationMs) * 100 : 0
       const decls = poseCssDeclarations(kf.value, warnings)
-      if (i < keys.length - 1) {
-        const segDuration = Math.max(1, keys[i + 1].timeMs - kf.timeMs)
+      if (i < stops.length - 1) {
+        const segDuration = Math.max(1, stops[i + 1].timeMs - kf.timeMs)
         decls.push(`animation-timing-function: ${cssEasingString(kf.easing, segDuration, warnings)}`)
       }
       frames.push(`  ${fmt(pct, 2)}% {\n${decls.map((d) => `    ${d};`).join('\n')}\n  }`)
@@ -366,6 +378,7 @@ function buildLottieProperty(
   stops: Array<{ timeMs: number; value: number[]; easing: Easing }>,
   fps: number,
   warnings: Set<string>,
+  offsetMs = 0,
 ): LottieAnimatedProperty {
   if (!stops.length) return { a: 0, k: [0] }
   const constant = stops.every((s) =>
@@ -374,10 +387,11 @@ function buildLottieProperty(
   if (constant || stops.length === 1) {
     return { a: 0, k: stops[0].value.length === 1 ? stops[0].value[0] : stops[0].value }
   }
+  const frameOf = (timeMs: number) => Math.round(((timeMs + offsetMs) / 1000) * fps * 1000) / 1000
   const keyframes: LottieKeyframe[] = []
   for (let idx = 0; idx < stops.length; idx++) {
     const cur = stops[idx]
-    const frame = Math.round((cur.timeMs / 1000) * fps * 1000) / 1000
+    const frame = frameOf(cur.timeMs)
     if (idx === stops.length - 1) {
       keyframes.push({ t: frame, s: cur.value })
       break
@@ -390,16 +404,17 @@ function buildLottieProperty(
       )
       const span = Math.max(1, next.timeMs - cur.timeMs)
       const steps = Math.min(20, Math.max(6, Math.round((span / 1000) * fps / 2)))
+      const dims = cur.value.length
       for (let s = 0; s < steps; s++) {
         const p = s / steps
         const tMs = cur.timeMs + span * p
         const eased = sampleEasing(cur.easing, p, span)
         const val = cur.value.map((v, vi) => v + (next.value[vi] - v) * eased)
         keyframes.push({
-          t: Math.round((tMs / 1000) * fps * 1000) / 1000,
+          t: frameOf(tMs),
           s: val.map((v) => Number(v.toFixed(4))),
-          o: { x: [0.167], y: [0.167] },
-          i: { x: [0.833], y: [0.833] },
+          o: { x: Array.from({ length: dims }, () => 0.167), y: Array.from({ length: dims }, () => 0.167) },
+          i: { x: Array.from({ length: dims }, () => 0.833), y: Array.from({ length: dims }, () => 0.833) },
         })
       }
       continue
@@ -710,10 +725,7 @@ export function exportAnimationLottieJson(
 ): AnimationLottieExport {
   const fps = Math.min(120, Math.max(1, Math.round(options.fps ?? 60)))
   const warnings = new Set<string>()
-  const totalFrames = Math.max(1, Math.round((clip.durationMs / 1000) * fps))
-  if (clip.delayMs > 0) {
-    warnings.add('Clip delayMs is not directly encoded in Lottie root timing; apply delay in the host player.')
-  }
+  const totalFrames = Math.max(1, Math.round(((clip.delayMs + clip.durationMs) / 1000) * fps))
   if (clip.repeat === 'alternate') {
     warnings.add('Alternate (ping-pong) repeat mode must be configured on the Lottie player runtime.')
   }
@@ -872,12 +884,13 @@ export function exportAnimationLottieJson(
       (v) => [v * 100],
     ).map((stop) => ({ ...stop, value: [sampledWorld(stop.timeMs).pose.opacity * 100] }))
 
+    const autoOrient = track.motionPath && validateMotionPath(track.motionPath) && track.motionPath.orientToPath ? 1 : 0
     const ks = {
-      o: buildLottieProperty(opacityStops, fps, warnings),
-      r: buildLottieProperty(rotStops, fps, warnings),
-      p: buildLottieProperty(posStops, fps, warnings),
+      o: buildLottieProperty(opacityStops, fps, warnings, clip.delayMs),
+      r: buildLottieProperty(rotStops, fps, warnings, clip.delayMs),
+      p: buildLottieProperty(posStops, fps, warnings, clip.delayMs),
       a: { a: 0 as const, k: [0, 0, 0] as [number, number, number] },
-      s: buildLottieProperty(scaleStops, fps, warnings),
+      s: buildLottieProperty(scaleStops, fps, warnings, clip.delayMs),
     }
 
     // Native Lottie Text Layer (`ty: 5`) for text nodes.
@@ -894,14 +907,21 @@ export function exportAnimationLottieJson(
       const solidFill = initial.fills.find((f) => f.visible && f.kind === 'solid')
       const rgba = solidFill ? (parseHexColor(solidFill.color) ?? [0, 0, 0, 1]) : [0, 0, 0, 1]
       const lh = style?.lineHeightPixels ?? fontSize * (style?.lineHeight || 1.2)
+      const align = style?.align
+      const anchorX = align === 'center' ? 0 : align === 'end' ? -initial.width * 0.5 : initial.width * 0.5
+      const textAnchor: [number, number, number] = [
+        round3(anchorX),
+        round3(initial.height * 0.5),
+        0,
+      ]
       layers.push({
         ddd: 0,
         ind: index + 1,
         ty: 5,
         nm: name,
         sr: 1,
-        ks,
-        ao: 0,
+        ks: { ...ks, a: { a: 0 as const, k: textAnchor } },
+        ao: autoOrient,
         t: {
           d: {
             k: [
@@ -1011,8 +1031,8 @@ export function exportAnimationLottieJson(
       }))
       shapeItems.push({
         ty: 'tm',
-        s: startStops.length ? buildLottieProperty(startStops, fps, warnings) : { a: 0, k: 0 },
-        e: endStops.length ? buildLottieProperty(endStops, fps, warnings) : { a: 0, k: 100 },
+        s: startStops.length ? buildLottieProperty(startStops, fps, warnings, clip.delayMs) : { a: 0, k: 0 },
+        e: endStops.length ? buildLottieProperty(endStops, fps, warnings, clip.delayMs) : { a: 0, k: 100 },
         o: { a: 0, k: 0 },
         m: 1,
         nm: 'Trim Paths',
@@ -1084,7 +1104,7 @@ export function exportAnimationLottieJson(
       nm: name,
       sr: 1,
       ks,
-      ao: 0,
+      ao: autoOrient,
       shapes: [
         {
           ty: 'gr',
@@ -1165,6 +1185,44 @@ function svgPathFromCurveCommands(commands: readonly CurveCommand[]): string {
     else if ('cubic' in cmd) out.push(`C ${fmt(cmd.cubic[0])} ${fmt(cmd.cubic[1])}, ${fmt(cmd.cubic[2])} ${fmt(cmd.cubic[3])}, ${fmt(cmd.cubic[4])} ${fmt(cmd.cubic[5])}`)
   }
   return out.join(' ')
+}
+
+function svgPathFromNetwork(network: Network): string {
+  return lottieShapesFromNetwork(network, 0, 0)
+    .map((shape) => {
+      const parts: string[] = [`M ${fmt(shape.v[0][0])} ${fmt(shape.v[0][1])}`]
+      const segmentCount = shape.c ? shape.v.length : shape.v.length - 1
+      for (let i = 0; i < segmentCount; i++) {
+        const next = (i + 1) % shape.v.length
+        const a = shape.v[i]
+        const b = shape.v[next]
+        const out = shape.o[i]
+        const incoming = shape.i[next]
+        const straight = out[0] === 0 && out[1] === 0 && incoming[0] === 0 && incoming[1] === 0
+        if (straight && shape.c && i === segmentCount - 1) continue
+        if (!straight) {
+          parts.push(
+            `C ${fmt(a[0] + out[0])} ${fmt(a[1] + out[1])}, ${fmt(b[0] + incoming[0])} ${fmt(b[1] + incoming[1])}, ${fmt(b[0])} ${fmt(b[1])}`,
+          )
+        } else {
+          parts.push(`L ${fmt(b[0])} ${fmt(b[1])}`)
+        }
+      }
+      if (shape.c) parts.push('Z')
+      return parts.join(' ')
+    })
+    .join(' ')
+}
+
+function easingHasOvershoot(easing: Easing): boolean {
+  if (easing.kind === 'cubic') {
+    return easing.y1 < 0 || easing.y1 > 1 || easing.y2 < 0 || easing.y2 > 1
+  }
+  if (easing.kind === 'named') {
+    const [, y1, , y2] = NAMED_CUBIC[easing.name]
+    return y1 < 0 || y1 > 1 || y2 < 0 || y2 > 1
+  }
+  return false
 }
 
 function clampUnit(value: number): number {
@@ -1269,12 +1327,17 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     const initial = sampleTrackPose(track, 0)
     const stops = smilTrackStops(track, clip.durationMs)
     const hasSpring = stops.some((k) => k.easing.kind === 'spring')
+    const hasOvershoot = stops.some((k) => easingHasOvershoot(k.easing))
     const hasHold = stops.some((k) => k.easing.kind === 'hold')
     if (hasSpring) {
       warnings.add(`Spring easing on "${name}" is sampled into dense linear SMIL keyframes.`)
     }
+    if (hasOvershoot) {
+      warnings.add(`Overshoot easing on "${name}" is sampled into dense linear SMIL keyframes because SMIL keySplines restrict control points to [0, 1].`)
+    }
+    const denseSampling = hasSpring || hasOvershoot
     const stopFracs = stops.map((k) => (clip.durationMs > 0 ? Math.min(1, Math.max(0, k.timeMs / clip.durationMs)) : 0))
-    const baseFracs = hasSpring
+    const baseFracs = denseSampling
       ? [...new Set([...Array.from({ length: 25 }, (_, i) => i / 24), ...stopFracs])].sort((a, b) => a - b)
       : stopFracs
     const hasMirror = alternate && baseFracs.length >= 2
@@ -1285,9 +1348,13 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       ? [...baseFracs.map((f) => f / 2), ...baseFracs.slice(0, -1).reverse().map((f) => 1 - f / 2)]
       : baseFracs
     const keyTimesAttr = sampleFracs.map((f) => fmt(f, 4)).join(';')
-    const calcMode = hasSpring ? 'linear' : hasHold ? 'discrete' : stops.some((k) => k.easing.kind === 'cubic' || k.easing.kind === 'named') ? 'spline' : 'linear'
-    const forwardSplines = stops.slice(0, -1).map((k) => smilSplineForEasing(k.easing, false, warnings))
-    const reverseSplines = stops.slice(0, -1).reverse().map((k) => smilSplineForEasing(k.easing, true, warnings))
+    const calcMode = denseSampling ? 'linear' : hasHold ? 'discrete' : stops.some((k) => k.easing.kind === 'cubic' || k.easing.kind === 'named') ? 'spline' : 'linear'
+    const forwardSplines = calcMode === 'spline'
+      ? stops.slice(0, -1).map((k) => smilSplineForEasing(k.easing, false, warnings))
+      : []
+    const reverseSplines = calcMode === 'spline'
+      ? stops.slice(0, -1).reverse().map((k) => smilSplineForEasing(k.easing, true, warnings))
+      : []
     const keySplinesAttr = calcMode === 'spline'
       ? ` keySplines="${(hasMirror ? [...forwardSplines, ...reverseSplines] : forwardSplines).join(';')}"`
       : ''
@@ -1305,7 +1372,9 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       : ''
 
     const anims: string[] = []
-    if (track.motionPath && validateMotionPath(track.motionPath)) {
+    const motionPathValid = Boolean(track.motionPath && validateMotionPath(track.motionPath))
+    const autoRotateAlongPath = motionPathValid && Boolean(track.motionPath?.orientToPath)
+    if (motionPathValid && track.motionPath) {
       const forward = svgPathFromMotionPath(track.motionPath)
       const d = alternate ? `${forward} ${svgPathFromMotionPathReversed(track.motionPath)}` : forward
       const rot = track.motionPath.orientToPath ? ' rotate="auto"' : ''
@@ -1318,8 +1387,8 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     }
 
     if (sampledPoses.length >= 2) {
-      const rotValues = decomp.map((d, i) => `${fmt(d.rotationDeg)} ${fmt(sampledPoses[i].width * 0.5)} ${fmt(sampledPoses[i].height * 0.5)}`).join(';')
-      if (decomp.some((d) => Math.abs(d.rotationDeg - decomp[0].rotationDeg) > 1e-3 || Math.abs(d.rotationDeg) > 1e-3)) {
+      const rotValues = decomp.map((d) => `${fmt(d.rotationDeg)} 0 0`).join(';')
+      if (!autoRotateAlongPath && decomp.some((d) => Math.abs(d.rotationDeg - decomp[0].rotationDeg) > 1e-3 || Math.abs(d.rotationDeg) > 1e-3)) {
         anims.push(
           `    <animateTransform attributeName="transform" type="rotate" additive="sum" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${rotValues}" />`,
         )
@@ -1366,21 +1435,32 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
         `    <text x="0" y="${fmt(fontSize)}" font-size="${fmt(fontSize)}">${xmlEscape(node?.text ?? '')}</text>\n` +
         `${shapeAnims}\n  </g>`,
       )
-    } else if (initial.vectorGeometry?.fill.length || node?.vectorGeometry?.fill.length) {
-      const geom = initial.vectorGeometry ?? node!.vectorGeometry!
-      const d = svgPathFromCurveCommands(geom.fill)
-      elements.push(
-        `  <g ${idAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
-        `    <path d="${xmlEscape(d)}" />\n` +
-        `${shapeAnims}\n  </g>`,
-      )
     } else {
-      const rx = initial.radii[0] > 0 ? ` rx="${fmt(initial.radii[0])}"` : ''
-      elements.push(
-        `  <g ${idAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
-        `    <rect x="0" y="0" width="${fmt(initial.width)}" height="${fmt(initial.height)}"${rx} />\n` +
-        `${shapeAnims}\n  </g>`,
-      )
+      const geom = initial.vectorGeometry ?? node?.vectorGeometry
+      const net = initial.network ?? node?.network
+      const geomCommands = geom ? (geom.fill.length > 0 ? geom.fill : (geom.stroke ?? [])) : []
+      if (geomCommands.length > 0) {
+        const d = svgPathFromCurveCommands(geomCommands)
+        elements.push(
+          `  <g ${idAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+          `    <path d="${xmlEscape(d)}" />\n` +
+          `${shapeAnims}\n  </g>`,
+        )
+      } else if (net && net.edges.length > 0) {
+        const d = svgPathFromNetwork(net)
+        elements.push(
+          `  <g ${idAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+          `    <path d="${xmlEscape(d)}" />\n` +
+          `${shapeAnims}\n  </g>`,
+        )
+      } else {
+        const rx = initial.radii[0] > 0 ? ` rx="${fmt(initial.radii[0])}"` : ''
+        elements.push(
+          `  <g ${idAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+          `    <rect x="0" y="0" width="${fmt(initial.width)}" height="${fmt(initial.height)}"${rx} />\n` +
+          `${shapeAnims}\n  </g>`,
+        )
+      }
     }
   })
 
@@ -1978,8 +2058,15 @@ export function encodeAnimatedGif(input: {
     ]))
   }
 
+  let cumulativeMs = 0
+  let emittedCs = 0
   for (const frame of frames) {
-    const delayCs = Math.max(2, Math.min(65535, Math.round((Number.isFinite(frame.delayMs) ? frame.delayMs : 42) / 10)))
+    // GIF delays are integer centiseconds; round against the cumulative clock so
+    // 24 fps (4.1667 cs) alternates 4/5 cs instead of drifting at a fixed 25 fps.
+    cumulativeMs += Number.isFinite(frame.delayMs) ? Math.max(0, frame.delayMs) : 42
+    const targetCs = Math.round(cumulativeMs / 10)
+    const delayCs = Math.max(2, Math.min(65535, targetCs - emittedCs))
+    emittedCs += delayCs
     const packedGce = (2 << 2) | (hasTransparency ? 1 : 0) // disposal=2 (restore background)
     parts.push(new Uint8Array([
       0x21, 0xf9, 0x04,

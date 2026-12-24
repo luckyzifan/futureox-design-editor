@@ -48,6 +48,19 @@ export function motionClipExportDurationMs(clip: {
   return clip.delayMs + cycle
 }
 
+/**
+ * GIF loops rely on the NETSCAPE2.0 repeat extension to replay the encoded
+ * sequence, so render a single clip cycle instead of baking two cycles into the
+ * file. Other formats keep their existing full export span.
+ */
+export function motionExportRenderClip<T extends { repeat?: 'once' | 'loop' | 'alternate' }>(
+  clip: T,
+  format: string,
+): T {
+  if (format !== 'gif' || clip.repeat !== 'loop') return clip
+  return { ...clip, repeat: 'once' as const }
+}
+
 /** Highest preset FPS that fits `durationMs` inside the encoder's frame limit. */
 export function defaultMotionFps(durationMs: number, maxFrames = MOTION_PREVIEW_MAX_FRAMES): number {
   const span = Math.max(1, Math.round(Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : 1))

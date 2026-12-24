@@ -82,7 +82,7 @@ function encodeMotionExportRequest(
       ext: '.zip',
     }
   }
-  const delayMs = Math.max(10, Math.round(1000 / Math.max(1, request.fps)))
+  const delayMs = Math.max(10, 1000 / Math.max(1, request.fps))
   let width = 0
   let height = 0
   let frames: readonly MotionExportFrame[]

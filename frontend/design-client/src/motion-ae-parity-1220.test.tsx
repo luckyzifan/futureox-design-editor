@@ -567,9 +567,10 @@ describe('Deliverable 3: Offline Motion Exporters (GIF89a, APNG, SVG SMIL, PNG Z
     const smil = exportAnimationSvgSmil(doc, clip)
     expect(smil.svg).toContain('<svg ')
     expect(smil.svg).toContain('xmlns="http://www.w3.org/2000/svg"')
-    expect(smil.svg).toContain('<animateTransform')
     expect(smil.svg).toContain('<animateMotion')
     expect(smil.svg).toContain('rotate="auto"')
+    // orientToPath uses animateMotion rotate="auto" only; no additive rotate transform doubles it.
+    expect(smil.svg).not.toContain('type="rotate"')
     expect(smil.svg).toContain('attributeName="opacity"')
     expect(smil.svg).toContain('attributeName="fill"')
   })
