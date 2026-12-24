@@ -13,6 +13,7 @@ import { interfacePreference } from './interface-preference'
 import { setPrototypeTab } from './prototype-chrome'
 import { worldMatrix, apply } from './geometry'
 import { dispatchEditorCommand } from './editor-commands'
+import { sketchDefaultStyle } from './sketch-default-style'
 
 // React must detect DOM input event support before its module is evaluated.
 // Match the existing real-text integration harness without suppressing errors.
@@ -116,6 +117,26 @@ test('set-tool-pen: open path commits exact endpoints through Enter, one undo an
   expect(n.network!.vertices.map(v => apply(worldMatrix(editor.state.doc, n.id), v))).toEqual([{ x: 100, y: 100 }, { x: 200, y: 160 }])
   expect(n.width).toBe(100); expect(n.height).toBe(60); expect(editor.state.tool).toBe('select')
   await history(before)
+})
+test('#6084 new Sketch open pen path uses the thin neutral border', async () => {
+  interfacePreference.set({ uiMode: 'sketch' }); sketchDefaultStyle.clear()
+  try {
+    await render([]); await act(async () => key('v')); await clickPoint(100, 100); await clickPoint(200, 160); await act(async () => key('Enter'))
+    const n = editor.state.doc.nodes[editor.state.selection[0]]
+    expect(n.strokes[0]).toMatchObject({ width: 1, paint: { color: '#979797' } }); expect(n.fills).toEqual([])
+    expect(n.network!.vertices.map(v => apply(worldMatrix(editor.state.doc, n.id), v))).toEqual([{x:100,y:100},{x:200,y:160}])
+  } finally { await act(async()=>{ sketchDefaultStyle.clear(); interfacePreference.reset() }) }
+})
+test('#6084 explicit Sketch default style is respected and Figma fallback remains unchanged', async () => {
+  interfacePreference.set({ uiMode: 'sketch' }); sketchDefaultStyle.clear()
+  try {
+    const style = node('line', 0, 0, 10, 1); style.strokes = [stroke('#aabbcc', 3)]; expect(sketchDefaultStyle.capture(style)).toBe(true)
+    await render([]); await activate('set-tool-pen'); await clickPoint(100,100); await clickPoint(200,160); await act(async () => key('Enter'))
+    const custom = editor.state.doc.nodes[editor.state.selection[0]]; expect(custom.strokes[0]).toMatchObject({ width: 3, paint: { color: '#aabbcc' } }); expect(custom.fills).toEqual([])
+    await act(async()=>interfacePreference.set({uiMode:'figma'})); expect(editor.state.doc.nodes[custom.id].strokes[0]).toMatchObject({width:3,paint:{color:'#aabbcc'}})
+    await act(async()=>{ editor.load(blank('Figma pen test')); editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false }) }); await activate('set-tool-pen'); expect(editor.state.tool).toBe('pen'); await clickPoint(300,100); await clickPoint(400,160); await act(async()=>key('Enter'))
+    const figma=editor.state.doc.nodes[editor.state.doc.pages[0].children[0]]; expect(figma.strokes[0]).toMatchObject({width:2,paint:{color:'#303344'}})
+  } finally { await act(async()=>{ sketchDefaultStyle.clear(); interfacePreference.reset() }) }
 })
 test('set-tool-pen: Escape keeps the open path, deselects it, and stays on the pen', async () => {
   await render([]); const before = editor.state.doc
