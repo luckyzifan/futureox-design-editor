@@ -1457,15 +1457,19 @@ export function endPrototypeMaintainedTrigger(
       const handedOffVisibility = new Set<string>()
       for (const revert of entry.visibilityReverts) {
         let handedOff = false
-        for (const list of Object.values(current.maintainedInteractions)) {
+        for (const [otherKey, list] of Object.entries(current.maintainedInteractions)) {
           for (const other of list) {
             if (other.trigger !== 'while-pressing') continue
+            if (otherKey !== key && !(entry.ownerKey && other.ownerKey === entry.ownerKey)) continue
             const reverts = (other.visibilityReverts ??= [])
-            if (!reverts.some(item => item.targetId === revert.targetId)) reverts.push(structuredClone(revert))
+            const existingRevert = reverts.find(item => item.targetId === revert.targetId)
+            // The outer hover baseline wins when the press later releases.
+            if (existingRevert) existingRevert.visible = revert.visible
+            else reverts.push(structuredClone(revert))
             const actions = (other.endActions ??= [])
-            if (!actions.some(act => act.kind === 'set-visibility' && act.target === revert.targetId)) {
-              actions.push({ kind: 'set-visibility', target: revert.targetId, value: revert.visible })
-            }
+            const existingAction = actions.find(act => act.kind === 'set-visibility' && act.target === revert.targetId)
+            if (existingAction) existingAction.value = revert.visible
+            else actions.push({ kind: 'set-visibility', target: revert.targetId, value: revert.visible })
             handedOff = true
           }
         }
@@ -1833,7 +1837,10 @@ export function prototypeEvent(
                 ? false
                 : !currentVisible
           ;(next.layerVisibility ??= {})[targetId] = nextVisible
-          if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length && nextVisible !== currentVisible) {
+          if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length) {
+            // Keep a maintained entry even when the value is unchanged (for
+            // example Hover-and-press showing an already visible layer): a
+            // drag-out while pressed hands the hover baseline to this entry.
             synthesizedEndActions.push({ kind: 'set-visibility', target: targetId, value: currentVisible })
             synthesizedVisibilityReverts.push({ targetId, visible: currentVisible })
           }
