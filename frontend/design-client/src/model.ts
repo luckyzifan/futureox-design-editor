@@ -268,7 +268,7 @@ export function hasSchema22Features(d: DesignDocument, nodes = documentNodeValue
 type WrapStyle37 = { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown }
 const marked37 = (style: WrapStyle37 | null | undefined) =>
   !!style && (style.wrapStyle === 'balance' || style.wrapStyle === 'pretty' || style.truncation === 'ending' || style.maxLines !== undefined)
-/** The nodes of hasSchema37Features. */
+/** Text schema-37 feature gate, retaining the text-specific validation error. */
 export function schema37Node(node: DesignNode | undefined): boolean {
   return !!(marked37(node?.textStyle) ||
     node?.instance?.overrides && Object.values(node.instance.overrides).some(override => marked37(override.textStyle as WrapStyle37 | undefined)))
@@ -277,7 +277,7 @@ export function schema37Node(node: DesignNode | undefined): boolean {
 export const schema37AfterNodes = (d: DesignDocument): boolean =>
   Object.values(d.designSystem?.styles || {}).some(style => style.kind === 'text' && marked37(style.value as WrapStyle37))
 export function hasSchema37Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
-  return nodes.some(schema37Node) || schema37AfterNodes(d)
+  return nodes.some(n => n?.devStatus !== undefined || schema37Node(n)) || schema37AfterNodes(d)
 }
 const listed33 = (style: { list?: unknown; listLevel?: unknown } | null | undefined) =>
   !!style && (style.list !== undefined || style.listLevel !== undefined)

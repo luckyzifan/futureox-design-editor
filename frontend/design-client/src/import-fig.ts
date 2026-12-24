@@ -1901,7 +1901,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       warnings.add(`FIG 混合模式 ${String(r.blendMode)} 暂不支持，已按正常模式导入`)
     }
     if ((kind === 'frame' || kind === 'section') &&
-        (r.devStatus === 'READY' || r.devStatus === 'COMPLETED')) {
+        (r.devStatus === 'READY' || r.devStatus === 'READY_FOR_DEV' || r.devStatus === 'COMPLETED')) {
       n.devStatus = r.devStatus === 'COMPLETED' ? 'completed' : 'ready'
       if (doc.schemaVersion < 37) doc.schemaVersion = 37 as typeof doc.schemaVersion
     }
