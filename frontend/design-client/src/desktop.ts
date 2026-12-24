@@ -586,6 +586,23 @@ export interface DesktopBridge {
     search(body: { query: string; limit?: number }): Promise<DesktopResult<{ hits: DesignKnowledgeHit[] }>>
   }
   readonly designAi?: import('./design-ai/types').DesignAiBridge
+  /** Local Make Kits assembled from the canvas library, Markdown specs, and codebase manifest. */
+  readonly makeKits?: {
+    list(): Promise<DesktopResult<{ kits: Array<import('./design-ai/make-kits-types').MakeKit> }>>
+    save(body: { kit: import('./design-ai/make-kits-types').MakeKit }): Promise<DesktopResult<{ kit: import('./design-ai/make-kits-types').MakeKit }>>
+    remove(body: { id: string }): Promise<DesktopResult>
+  }
+  /** Host-authorized local source directory for the visual code editor. No paths cross the bridge. */
+  readonly localCodebase?: {
+    open(): Promise<DesktopResult<{ handle: string; rootName: string; files: Array<{ fileId: string; path: string; content: string }>; truncated: boolean }>>
+    write(request: { handle: string; fileId: string; content: string }): Promise<DesktopResult<{ fileId: string; bytes: number }>>
+    close(request: { handle: string }): Promise<DesktopResult>
+  }
+  /** Local prompt attachment extraction helpers (bounded offline audio transcription). */
+  readonly designAttachments?: {
+    status(): Promise<DesktopResult<{ transcriptionAvailable: boolean; engine?: string }>>
+    transcribeAudio(request: { name: string; mimeType: string; bytes: Uint8Array }): Promise<DesktopResult<{ text: string; truncated?: boolean }>>
+  }
   readonly codeConnect?: {
     list(request: { documentId: string }): Promise<DesktopResult<{ mappings: import('./code-connect').CodeConnectMapping[]; catalogRevision?: number }>>
     save(request: {
