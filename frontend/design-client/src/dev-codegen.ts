@@ -13,6 +13,7 @@ import {
   twLineHeightClass,
   twRadiusClass,
   twSpacingClass,
+  twTextDecoration,
 } from './tailwind-code-utils'
 import {
   applyTextCaseLiteral,
@@ -75,6 +76,18 @@ export function formatUnitValue(pxValue: number, unit: DevCodeUnit, scale = 1, r
   return `${round(scaled, 2)}px`
 }
 
+/** Sanitize a WEB token before it enters a Tailwind class or JSX attribute.
+ * Reject markup, quoting and declaration separators; template-literal
+ * punctuation is escaped by the Tailwind/React emitters at render time. */
+function sanitizeDevWebCodeSyntax(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.replace(/[\r\n\t]+/g, ' ').trim()
+  if (!trimmed || trimmed.length > 256) return undefined
+  if (/[\u0000-\u001f\u007f<>"'\\;]/.test(trimmed)) return undefined
+  if (!/^[A-Za-z0-9_#%.,()+*/\[\]\-\s`${}]+$/.test(trimmed)) return undefined
+  return trimmed.replace(/\s+/g, ' ')
+}
+
 export function resolveTokenCodeSyntax(
   document: DesignDocument,
   node: DesignNode,
@@ -89,7 +102,7 @@ export function resolveTokenCodeSyntax(
   // valid SwiftUI or Compose and leaked into comments and generated styles.
   if (platform === 'swiftui') return variable.codeSyntax?.iOS
   if (platform === 'compose') return variable.codeSyntax?.ANDROID
-  return variable.codeSyntax?.WEB
+  return sanitizeDevWebCodeSyntax(variable.codeSyntax?.WEB)
 }
 
 function safeComment(text: string): string {
@@ -234,15 +247,6 @@ function visibleStrokes(node: DesignNode): Stroke[] {
 
 function visibleEffects(node: DesignNode): Effect[] {
   return (node.effects ?? []).filter(e => e.visible)
-}
-
-/** Layer-level decoration only; text run flags belong to their own spans. */
-function nodeBaseTextDecoration(node: DesignNode): { underline: boolean; lineThrough: boolean } {
-  const style = node.textStyle as (DesignNode['textStyle'] & { underline?: boolean; strikethrough?: boolean; textDecoration?: string }) | undefined
-  return {
-    underline: style?.underline === true || /underline/i.test(style?.textDecoration ?? ''),
-    lineThrough: style?.strikethrough === true || /line-through/i.test(style?.textDecoration ?? ''),
-  }
 }
 
 function effectiveRadii(node: DesignNode): [number, number, number, number] {
@@ -394,14 +398,14 @@ function tailwindGradientClass(paint: Paint): string | undefined {
  * the token is a CSS custom property (`var(--x)`), otherwise Tailwind cannot
  * tell a color from a length/font-size. */
 function tailwindTokenValue(token: string, kind: 'color' | 'length'): string {
-  const trimmed = token.trim()
+  const trimmed = token.trim().replace(/\s+/g, '_')
   if (/^(?:color|length|family-name|image):/i.test(trimmed)) return trimmed
   if (/var\(/i.test(trimmed)) return `${kind}:${trimmed}`
   return trimmed
 }
 
-function tailwindColorTokenClass(prefix: string, token: string): string {
-  return `${prefix}-[${tailwindTokenValue(token, 'color')}]`
+function tailwindColorTokenClass(prefix: string, token: string, opacity = 1): string {
+  return twColorUtility(prefix, token, opacity)
 }
 
 function tailwindLengthClasses(prefix: string, px: number, unit: DevCodeUnit, scale: number, remBase: number, token?: string): string[] {
@@ -466,9 +470,12 @@ function tailwindAlignContent(layout: AutoLayout): string | undefined {
 
 function tailwindTextFillClasses(node: DesignNode, document: DesignDocument): string[] {
   const classes: string[] = []
-  const fillToken = resolveTokenCodeSyntax(document, node, 'fills.0.color', 'tailwind')
-  if (fillToken) {
-    classes.push(tailwindColorTokenClass(node.kind === 'text' ? 'text' : 'bg', fillToken))
+  const firstFill = node.fills?.[0]
+  const fillToken = firstFill && firstFill.visible && firstFill.opacity > 0
+    ? resolveTokenCodeSyntax(document, node, 'fills.0.color', 'tailwind')
+    : undefined
+  if (fillToken && firstFill) {
+    classes.push(tailwindColorTokenClass(node.kind === 'text' ? 'text' : 'bg', fillToken, firstFill.opacity))
     return classes
   }
   const fills = visibleFills(node)
@@ -719,13 +726,16 @@ function renderTailwindNode(
   const strokes = visibleStrokes(node)
   if (strokes.length > 0) {
     const border = strokes[0]
-    const strokeToken = resolveTokenCodeSyntax(document, node, 'strokes.0.paint.color', 'tailwind')
-    const strokeColor = strokeToken
-      ? tailwindTokenValue(strokeToken, 'color')
-      : formatCssColor(border.paint.color, border.paint.opacity)
+    const strokeToken = node.strokes?.[0] === border
+      ? resolveTokenCodeSyntax(document, node, 'strokes.0.paint.color', 'tailwind')
+      : undefined
+    const strokeColor = formatCssColor(border.paint.color, border.paint.opacity)
+    const strokeClass = (prefix: 'border' | 'outline') => strokeToken
+      ? tailwindColorTokenClass(prefix, strokeToken, border.paint.opacity)
+      : `${prefix}-[${strokeColor}]`
     const weights = node.strokeWeights ?? border.sideWeights
     if (border.align === 'outside' && !(weights && weights.some(w => w > 0))) {
-      classes.push(border.dash?.trim() ? 'outline-dashed' : 'outline', `outline-[${fmt(border.width)}]`, `outline-[${strokeColor}]`, 'outline-offset-0')
+      classes.push(border.dash?.trim() ? 'outline-dashed' : 'outline', `outline-[${fmt(border.width)}]`, strokeClass('outline'), 'outline-offset-0')
     } else {
       if (weights && weights.some(w => w > 0)) {
         const [bt, br, bb, bl] = weights
@@ -736,7 +746,7 @@ function renderTailwindNode(
       } else {
         classes.push(`border-[${fmt(border.width)}]`)
       }
-      classes.push(`border-[${strokeColor}]`)
+      classes.push(strokeClass('border'))
       if (border.align === 'center') comments.push('{/* Stroke align: center (CSS border is inside-aligned) */}')
       if (border.dash?.trim()) classes.push('border-dashed')
     }
@@ -827,7 +837,7 @@ function renderTailwindNode(
     if (ts?.truncation === 'ending') {
       classes.push(ts.maxLines && ts.maxLines > 1 ? `line-clamp-${ts.maxLines}` : 'truncate')
     }
-    const decoration = nodeBaseTextDecoration(node)
+    const decoration = twTextDecoration(node)
     if (decoration.underline && decoration.lineThrough) classes.push('[text-decoration-line:underline_line-through]')
     else if (decoration.underline) classes.push('underline')
     else if (decoration.lineThrough) classes.push('line-through')
@@ -1066,7 +1076,7 @@ function swiftTextRunLines(
   const baseFamily = document.fonts?.[node.textStyle?.fontId ?? 'default']?.family ?? 'System'
   const baseWeight = node.textStyle?.weight ?? 400
   const baseSize = round(node.fontSize * scale, 2)
-  const baseDecoration = nodeBaseTextDecoration(node)
+  const baseDecoration = twTextDecoration(node)
   const lines: string[] = []
   segments.forEach((segment, index) => {
     const run = segment.run
@@ -1141,7 +1151,7 @@ function renderSwiftUINode(
           : `  .font(.custom(${escapeStringLiteral(family, false)}, size: ${fontSize})${weightMod})`,
       )
       if (node.textStyle?.italic) lines.push('  .italic()')
-      const decoration = nodeBaseTextDecoration(node)
+      const decoration = twTextDecoration(node)
       if (decoration.underline) lines.push('  .underline()')
       if (decoration.lineThrough) lines.push('  .strikethrough()')
       if (node.textStyle?.letterSpacing) lines.push(`  .tracking(${round(node.textStyle.letterSpacing * scale, 2)})`)
@@ -1470,7 +1480,7 @@ function composeAnnotatedTextExpr(
   scale: number,
   comments: string[],
 ): string {
-  const baseDecoration = nodeBaseTextDecoration(node)
+  const baseDecoration = twTextDecoration(node)
   const lines: string[] = ['buildAnnotatedString {']
   for (const segment of segments) {
     const run = segment.run
@@ -1682,7 +1692,7 @@ function renderComposeNode(
     }
     if (ts?.weight && ts.weight !== 400) args.push(`fontWeight = FontWeight(${Math.round(ts.weight)})`)
     if (ts?.italic) args.push('fontStyle = FontStyle.Italic')
-    const decoration = nodeBaseTextDecoration(node)
+    const decoration = twTextDecoration(node)
     if (decoration.underline || decoration.lineThrough) {
       const values = [decoration.underline ? 'TextDecoration.Underline' : '', decoration.lineThrough ? 'TextDecoration.LineThrough' : ''].filter(Boolean)
       args.push(`textDecoration = ${values.length > 1 ? `TextDecoration.combine(listOf(${values.join(', ')}))` : values[0]}`)
