@@ -53,8 +53,8 @@ test('overlay backdrop color variable resolves and survives Sketch round-trip', 
   const { export_sketch_json, import_sketch_json } = await import('./generated/design-kernel/design_kernel')
   const { parseDocumentJson } = await import('./document-compact-json')
   const reopened = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document as DesignDocument
-  const node = Object.values(reopened.nodes).find(item => item.kind === 'frame')
-  const overlay = sketchOverlay(reopened, node)
+  const reopenedFrame = Object.values(reopened.nodes).find(item => item.kind === 'frame')
+  const overlay = sketchOverlay(reopened, reopenedFrame)
   expect(overlay?.backdrop?.fill?.color?.swatchID).toBeTruthy()
   expect(sketchBackdrop(overlay?.backdrop, reopened).color).toBe('#ff0000')
 })

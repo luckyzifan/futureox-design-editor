@@ -81,6 +81,8 @@ test('#4409 switching to design clears selected prototype link so Backspace dele
 
 
 test('Design tab keeps the selected frame connector visible without opening the prototype popover', async () => {
+  applyInterfaceLayout('sketch')
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
   const doc = blank('Design connector')
   doc.schemaVersion = 35
   const f1 = node('frame', 50, 50, 160, 200); f1.name = 'Frame 1'
