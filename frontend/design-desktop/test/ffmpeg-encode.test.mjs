@@ -11,6 +11,7 @@ import {
   MAX_MIXED_AUDIO_BYTES,
   pngFrameBuffers,
   resolveBundledFfmpegPath,
+  resolveBundledFfmpegPathAsync,
   VIDEO_LIMITS,
 } from '../src/ffmpeg-encode.mjs'
 
@@ -80,6 +81,21 @@ test('bundled ffmpeg wins over host env, standard paths, and PATH; packaged apps
     env: {},
     exists: () => false,
   })).includes('PATH'), false)
+})
+
+test('both Windows resolvers prefer a packaged executable and restrict semicolon PATH lookup to development', async () => {
+  const bundled = 'C:\\Editor App\\resources\\bin\\ffmpeg.exe'
+  const dev = 'D:\\Tools\\ffmpeg.exe'
+  for (const resolve of [resolveBundledFfmpegPath, resolveBundledFfmpegPathAsync]) {
+    const options = {
+      platform: 'win32', env: { Path: 'C:\\Other;D:\\Tools' },
+      resourcesPath: 'C:\\Editor App\\resources', exists: file => file === dev,
+    }
+    assert.deepEqual(await resolve({ ...options, packaged: true, exists: file => file === bundled || file === dev }),
+      { path: bundled, source: 'bundled' })
+    assert.deepEqual(await resolve({ ...options, packaged: true }), { path: null, source: 'missing' })
+    assert.deepEqual(await resolve({ ...options, packaged: false }), { path: dev, source: 'path' })
+  }
 })
 
 test('frame limits support up to the memory-derived cap and streaming encode pipes PNGs with bounded memory', async () => {
@@ -302,8 +318,9 @@ test('#2680: decodeAudio accepts ID3v2-tagged ADTS .aac header and rejects non-A
   assert.equal(rejected.code, 'INVALID_REQUEST')
 })
 
-test('#4681 default executable probe rejects a non-runnable ffmpeg binary instead of falsely reporting available', async () => {
-  if (process.platform === 'win32') return
+test('#4681 default executable probe rejects a non-runnable ffmpeg binary instead of falsely reporting available', {
+  skip: process.platform === 'win32' && 'Requires POSIX shell executables and chmod',
+}, async () => {
   const { chmod, mkdtemp, rm } = await import('node:fs/promises')
   const { tmpdir } = await import('node:os')
   const dir = await mkdtemp(path.join(tmpdir(), 'futureox-ffmpeg-probe-'))

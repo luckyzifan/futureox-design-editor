@@ -104,6 +104,28 @@ test('a downloaded archive is verified and its executable lands in the vendor di
   assert.equal(await readFile(path.join(vendorDir, 'COPYING.GPLv3'), 'utf8'), 'gpl')
 })
 
+test('the single LICENSE.txt in Windows essentials supplies both names only with its pinned GPLv3 digest', async t => {
+  const license = 'pinned license bytes'
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+  const { vendorDir } = await vendor(t, { gplv3Sha256: digest(license), exeSha256: digest(peBinary()) })
+  const fetch = text => fetchWindowsFfmpeg({
+    vendorDir, platform: 'win32',
+    fetchArchive(_url, file) { writeFileSync(file, archiveBytes) },
+    extract(target) {
+      const root = path.join(target, 'essentials')
+      mkdirSync(path.join(root, 'bin'), { recursive: true })
+      writeFileSync(path.join(root, 'bin', 'ffmpeg.exe'), peBinary())
+      writeFileSync(path.join(root, 'LICENSE.txt'), text)
+    },
+  })
+  await writeFile(path.join(vendorDir, 'COPYING.GPLv3'), 'stale')
+  await assert.rejects(fetch('different text'), /gplv3Sha256/)
+  await assert.rejects(readFile(path.join(vendorDir, 'ffmpeg.exe')), { code: 'ENOENT' })
+  await fetch(license)
+  for (const name of ['LICENSE.txt', 'COPYING.GPLv3'])
+    assert.equal(await readFile(path.join(vendorDir, name), 'utf8'), license)
+})
+
 test('wrong-architecture binaries and missing notices fail closed instead of being vendored', async t => {
   const { vendorDir } = await vendor(t)
   const extract = binary => target => {

@@ -98,6 +98,9 @@ export default defineConfig(async ({ command }) => {
           sourcemapExcludeSources: true,
           codeSplitting: {
             groups: [
+              // Keep the Editor class separate from the Home entry. Leave its
+              // shared dependencies available to smaller windows without the editor.
+              { name: 'editor-engine', test: /src[\\/]engine\.ts$/, includeDependenciesRecursively: false },
               { name: 'vite-preload', test: /vite\/preload-helper/ },
               { name: 'vendor-react', test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/ },
               { name: 'vendor-icons', test: /node_modules[\\/]lucide-react[\\/]/ },

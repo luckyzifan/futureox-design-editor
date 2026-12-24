@@ -83,7 +83,7 @@ describe('#4795 renderer cold-start bundle boundaries', () => {
     expect(source('App.tsx')).not.toMatch(/design-agent\.css/)
     expect(source('main.tsx')).not.toMatch(/design-agent\.css/)
     expect(source('chrome-polish.css')).toMatch(/\.page-ai-pop\s*\{/)
-    const utilImports = source('html-handoff-utils.ts').split('\n').filter(line => line.includes("from './automation/export'"))
+    const utilImports = source('html-handoff-utils.ts').split(/\r?\n/).filter(line => line.includes("from './automation/export'"))
     expect(utilImports).toEqual(["import type { exportDesignCode } from './automation/export'"])
     expect(source('import-design-bytes.ts')).not.toMatch(/from\s*['"]\.\/export['"]/)
     expect(source('home-artboard-preview.ts')).not.toMatch(/import\s*\{[^}]*targetBounds[^}]*\}\s*from\s*['"]\.\/export['"]/)

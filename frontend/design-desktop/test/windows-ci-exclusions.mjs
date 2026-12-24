@@ -13,9 +13,6 @@ export const WINDOWS_CI_EXCLUSIONS = {
   'external-mcp-skills-host.test.mjs': {
     reason: 'Asserts POSIX process-group cleanup of a spawned skills host; the Windows process-tree path is covered by owner-process tests',
   },
-  'ffmpeg-encode.test.mjs': {
-    reason: 'Requires the vendored FFmpeg binary plus a Rust/Electron product build artifact; the runner image has neither',
-  },
   'large-document.test.mjs': {
     reason: 'Allocates multi-hundred-megabyte documents and expects POSIX memory accounting; excluded to keep the shared runner bounded',
   },

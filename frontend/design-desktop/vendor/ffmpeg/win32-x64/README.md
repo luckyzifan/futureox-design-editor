@@ -5,9 +5,11 @@ byte length, SHA256, and GPL license. Fetch and verify it with:
 
     node frontend/design-desktop/scripts/ffmpeg-fetch.mjs --download
 
-The script downloads through `HTTPS_PROXY` when set, refuses an archive whose
-length or SHA256 differs from the record, validates the extracted `ffmpeg.exe`
-as PE x64, extracts `LICENSE.txt` and `COPYING.GPLv3`, and writes `fetched.json`
+The script downloads through `HTTPS_PROXY` when set, verifies archive length
+and SHA256, and checks the extracted `ffmpeg.exe` architecture and digest.
+The essentials archive supplies the entire GPLv3 text in `LICENSE.txt`.
+Only when its digest matches `gplv3Sha256` can it also supply the required
+`COPYING.GPLv3` notice. The script writes `fetched.json`
 with the observed digests. `ffmpeg.exe` and `fetched.json` are git-ignored. The
 strict release check requires `LICENSE.txt`, `COPYING.GPLv3`, and the committed
 `source.json` to accompany the binary. Set `FUTUREOX_RELEASE_PACKAGING=1` or
