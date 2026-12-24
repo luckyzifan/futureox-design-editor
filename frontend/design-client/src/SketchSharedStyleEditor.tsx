@@ -1,5 +1,9 @@
 import { ChevronDown, ChevronUp, Minus, Plus, AlignCenter, AlignLeft, AlignRight, AlignJustify } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { ImportOwner, importStep } from './import-ownership'
+import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
+import { withFontResource } from './font-management'
+import { commitPendingEdits } from './pending-edits'
 import { SketchCornerControls } from './SketchCornerControls'
 import { cloneValue } from './draft'
 import { applySharedCorners, captureSharedCorners, defaultSharedCorners } from './sketch-shared-corners'
@@ -47,6 +51,9 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
 }) {
   const t = (zh: string, english: string) => en ? english : zh
   const style = doc.designSystem!.styles[id]
+  const [fontImports] = useState(() => new ImportOwner())
+  useEffect(() => { fontImports.activate(); return () => fontImports.dispose() }, [fontImports, editor, id])
+  useEffect(() => { if (disabled) fontImports.invalidate() }, [disabled, fontImports])
   const update = (patch: (s: LayerStyle, draft: DesignDocument) => void) => {
     if (editor && !disabled) editAssetStyles(editor, doc, [id], (s, draft) => patch(s, draft))
   }
@@ -69,6 +76,28 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
     const height = attr.lineHeightPixels ?? size * (attr.lineHeight ?? 1.35)
     const automatic = attr.lineHeightAuto ?? (attr.lineHeightPixels == null && (attr.lineHeight ?? 1.35) === 1.35)
     const patch = (edit: Partial<Typography>) => update(s => Object.assign(s.value as Typography, edit))
+    const selectFont = async (fontId: string) => {
+      fontImports.invalidate()
+      if (!editor || disabled) return
+      if ((!isBundledTypeface(fontId) && !isBundledCjkTypeface(fontId)) || Object.hasOwn(doc.fonts ?? {}, fontId)) {
+        patch({ fontId })
+        return
+      }
+      if (editor.authoredDocument !== doc || !commitPendingEdits(editor)) return
+      const snapshot = editor.authoredDocument
+      const request = fontImports.begin(editor)
+      try {
+        const resource = await importStep(request, () => isBundledCjkTypeface(fontId)
+          ? loadBundledCjkTypeface(fontId, request.signal) : loadBundledTypeface(fontId, request.signal))
+        if (editor.authoredDocument !== snapshot) return
+        editAssetStyles(editor, snapshot, [id], (s, draft) => {
+          draft.fonts = withFontResource(draft.fonts, fontId, resource)
+          Object.assign(s.value as Typography, { fontId })
+        })
+      } catch (error) {
+        if (request.isCurrent()) editor.notify(String(error), { key: 'operationFailedCanvasRetained', error: String(error) })
+      } finally { request.finish() }
+    }
     const setHeight = (px: number) => update(s => {
       const value = s.value as Typography
       value.lineHeightAuto = !px
@@ -85,9 +114,9 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
         <select
           aria-label={t('字体', 'Font')}
           value={attr.fontId ?? 'default'}
-          onChange={event => patch({ fontId: event.currentTarget.value })}
+          onChange={event => void selectFont(event.currentTarget.value)}
         >
-          {attr.fontId && !doc.fonts?.[attr.fontId] && (
+          {attr.fontId && attr.fontId !== 'default' && !isBundledTypeface(attr.fontId) && !doc.fonts?.[attr.fontId] && (
             <option value={attr.fontId}>{sourceFace(doc, id) ?? attr.fontId}</option>
           )}
           <FontFaceOptions fonts={doc.fonts} />
