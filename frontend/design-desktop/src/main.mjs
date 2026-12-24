@@ -10,7 +10,7 @@ import { RecentDocumentsStore, recentMenuItemLabel } from './recent-documents.mj
 import { applyEditHistoryMenuLabels, applyFigmaMenuState, applySketchMenuState, buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
 import { parseEditHistory, parseFigmaReviewVisibility, parseFigmaViewOptions, parseInterfaceModeUpdate, parseShortcutProfile, parseSketchViewOptions, parseSmartLayoutPause, sameEditHistory } from './interface-menu-state.mjs'
 import { buildApplicationMenuTemplate, linuxCommandMenu } from './app-menu-template.mjs'
-import { createDesktopPluginHost } from './ipc-plugin-handlers.mjs'
+import { createDesktopPluginHost } from './ipc-plugin-handlers.mjs'; import { safeModeRequested } from './safe-mode.mjs'
 import { runDesktopSmoke } from './smoke-runner.mjs'
 import { configureIsolatedSession } from './isolated-session.mjs'
 import { appUserModelId, desktopProductName } from './app-identity.mjs'
@@ -425,7 +425,8 @@ const localePreferencePath = () => path.join(app.getPath('userData'), 'interface
 const appearancePreferencePath = () => path.join(app.getPath('userData'), 'interface-appearance-v1.json')
 let appearanceStateWrites = Promise.resolve()
 const savingPreferencesPath = () => path.join(sharedProfileRoot, 'saving-preferences-v1.json')
-let savingPreferences = { autosaveIntervalMs: 3000, recoveryLimit: 16 }
+const safeMode = safeModeRequested({ argv: process.argv, env: process.env, platform: process.platform })
+let savingPreferences = { autoSave: true, autosaveIntervalMs: 3000, recoveryLimit: 16 }
 const recentDocuments = new RecentDocumentsStore({
   // macOS uses the native role-based Open Recent menu and app.addRecentDocument;
   // the JSON mirror only feeds the Windows/Linux menus, so skip its startup read
@@ -1226,7 +1227,7 @@ register('linux-menu-model', value => {
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause,
     sketchPathAction: sketchPathActionForMenu(true), sketchThumbnailChecked, sketchStackState,
     sketchSharedStyleState, shortcutOverrides, enabled: editorMenuState?.mode === interfaceMode ? editorMenuState.enabled : undefined,
-    appearance: appearanceState().themeSource,
+    appearance: appearanceState().themeSource, autoSave: savingPreferences.autoSave,
   })
   return { status: 'ok', mode: interfaceMode, locale: interfaceLocale, groups }
 }, false)
@@ -1368,13 +1369,14 @@ register('set-shortcut-overrides', value => {
 }, false)
 register('saving-preferences-set', async value => {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(key => !['autosaveIntervalMs', 'recoveryLimit'].includes(key)) ||
+      Object.keys(value).some(key => !['autoSave', 'autosaveIntervalMs', 'recoveryLimit'].includes(key)) || (value.autoSave !== undefined && typeof value.autoSave !== 'boolean') ||
       !Number.isSafeInteger(value.autosaveIntervalMs) || value.autosaveIntervalMs < 1000 || value.autosaveIntervalMs > 60000 ||
       !Number.isSafeInteger(value.recoveryLimit) || value.recoveryLimit < 1 || value.recoveryLimit > 64)
     throw new TypeError('Invalid saving preferences')
   savingPreferences = normalizeSavingPreferences(value)
   await writeFileAtomic(savingPreferencesPath(), JSON.stringify({ version: 1, ...savingPreferences }), { mode: 0o600 }).catch(() => { hostErrors('saving-preferences-save') })
   if (backend) await backend.request('recovery.configure', { limit: savingPreferences.recoveryLimit }).catch(() => { hostErrors('saving-preferences-apply') })
+  if (hostReady) rebuildApplicationMenu()
   return { status: 'ok' }
 }, false)
 register('set-progress-bar', value => {
@@ -1494,7 +1496,7 @@ const pluginHost = createDesktopPluginHost({
   getTheme: () => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light'),
   isRendererReady: () => rendererReady,
   isClosingOrQuitting: () => closePending || quitRequested || shutdownComplete,
-  isQuitRequested: () => quitRequested,
+  isQuitRequested: () => quitRequested, safeMode,
   rebuildApplicationMenu: () => rebuildApplicationMenu(),
   sendCommand,
 })
@@ -3055,7 +3057,7 @@ async function buildWindow() {
       sketchPrototypeMenu,
       sketchLibraryEdit,
       sketchFrameOrder,
-      sketchSmartLayoutPause,
+      sketchSmartLayoutPause, autoSave: savingPreferences.autoSave,
       sketchPathAction,
       sketchThumbnailChecked,
       sketchStackState,

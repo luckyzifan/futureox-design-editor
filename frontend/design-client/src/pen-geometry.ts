@@ -1,5 +1,7 @@
 import { cloneNetwork, cubicAt, distance } from './geometry'
+import { interfacePreference } from './interface-preference'
 import { uid, type CurveMode, type Edge, type Network, type Point } from './model'
+import { sketchLayerPreference } from './sketch-layer-preference'
 import { splitEdge } from './vector'
 
 /** On-canvas vector chrome uses the same selection blue as the rest of the
@@ -418,6 +420,22 @@ export function penPointerDown(draft: PenDraft, point: Point, alt: boolean, hit:
         draft: { network, last: near.id, first: draft.first || near.id, closed: draft.closed, outgoing: undefined },
       }
     }
+    const sketchMode = interfacePreference.getSnapshot().uiMode === 'sketch'
+    const closeOnEndpoints = sketchLayerPreference.getSnapshot().closePathOnEndpoints
+    if (sketchMode && closeOnEndpoints && near.id === draft.last && !draft.closed && draft.first &&
+        draft.first !== draft.last && network.vertices.length >= 2) {
+      const closed = connect(draft, network, draft.first)
+      if (closed) {
+        return {
+          healed: false,
+          dragVertex: null,
+          draft: { network, last: draft.first, first: draft.first, closed: true, outgoing: undefined },
+        }
+      }
+    }
+    if (sketchMode && !closeOnEndpoints && (near.id === draft.first || near.id === draft.last)) {
+      return { healed: false, dragVertex: near.id === draft.last ? draft.last : null, draft: { ...draft, network } }
+    }
     const closed = connect(draft, network, near.id)
     return {
       healed: false,
@@ -514,7 +532,10 @@ export function penAffordance(draft: PenDraft, point: Point, hit: number, alt: b
   const near = nearestVertex(draft.network, point, hit)
   if (near) {
     if (alt) return 'delete'
-    if (draft.last && near.id !== draft.last) return 'close'
+    const sketchMode = interfacePreference.getSnapshot().uiMode === 'sketch'
+    const closeOnEndpoints = sketchLayerPreference.getSnapshot().closePathOnEndpoints
+    if (draft.last && (near.id !== draft.last ||
+        (sketchMode && closeOnEndpoints && draft.first && draft.first !== draft.last && draft.network.vertices.length >= 2))) return 'close'
     return null
   }
   if (penSegmentHit(draft.network, point, hit * 0.75)) return 'insert'

@@ -407,6 +407,20 @@ export function sketchLibraryHasUpdate(record: SketchLibraryRecord, source: { si
   return false
 }
 
+export function sketchLibraryUpdates(
+  installed?: Readonly<Record<string, { digest?: string; version?: number } | undefined>>,
+): SketchLibraryRecord[] {
+  const records = sketchLibraryRecords()
+  const current = installed ?? {}
+  return records.filter(record => {
+    const key = Object.keys(current).find(id => id.toLowerCase() === record.id.toLowerCase())
+    const library = key ? current[key] : undefined
+    if (library && (library.digest !== record.digest || (library.version ?? 0) < record.version)) return true
+    const file = sketchLibrarySourceFile(record.id, record.digest)?.file
+    return !!file && sketchLibraryHasUpdate(record, { size: file.size, lastModified: file.lastModified })
+  })
+}
+
 function parseRetainedPackage(id: string, digest: string, packageJson: string | undefined): LibraryPackage | undefined {
   if (!packageJson) return undefined
   try {

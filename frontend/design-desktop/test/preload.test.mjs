@@ -944,6 +944,8 @@ test('local plugin preload lists startup plugins and accepts only a grant launch
   const seen = []
   const stop = api.plugins.onLaunch(value => seen.push(value))
   const grant = '00000000-0000-4000-8000-000000000001'
+  assert.deepEqual(await api.plugins.reveal({ grant }), { status: 'ok' })
+  assert.deepEqual(calls.at(-1), ['design-desktop:plugins-reveal', { grant }])
   events.emit('design-desktop:plugin-launch', { sender: { secret: true } }, { grant })
   events.emit('design-desktop:plugin-launch', {}, { grant, root: '/tmp/plugins' })
   events.emit('design-desktop:plugin-launch', {}, { grant: '../plugins' })

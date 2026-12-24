@@ -47,6 +47,7 @@ export function buildApplicationMenuTemplate({
   sketchLibraryEdit,
   sketchFrameOrder,
   sketchSmartLayoutPause,
+  autoSave = true,
   sketchPathAction,
   sketchThumbnailChecked = false,
   sketchStackState = null,
@@ -125,18 +126,20 @@ export function buildApplicationMenuTemplate({
           ],
         }]),
         { type: 'separator' },
-        { label: 'Edits are saved automatically', enabled: false },
+        { label: autoSave ? 'Edits are saved automatically' : 'Auto Save is off', enabled: false },
         { label: 'Save', ...nativeMenuShortcut('save', 'CmdOrCtrl+S', { platform, shortcutOverrides }), click: () => sendCommand('save') },
         ...(figmaMenu || sketchMenu ? [
           { label: 'Show Version History', click: () => sendCommand('show-version-history') },
           ...(figmaMenu ? [
             { label: 'Save to Version History', accelerator: 'CmdOrCtrl+Alt+S', registerAccelerator: false, click: () => sendCommand('save-version-history') },
+          ] : sketchMenu ? [
+            { label: 'Create Version', accelerator: crossPlatformAccelerator('Control+Command+S', 'CmdOrCtrl+Alt+Shift+S', platform), registerAccelerator: false, click: () => sendCommand('save-version-history') },
           ] : []),
         ] : []),
-        { label: 'Duplicate document', accelerator: interfaceMode === 'sketch' ? 'CmdOrCtrl+Shift+S' : undefined,
-          click: () => sendCommand('duplicate-document') },
+        { label: autoSave ? 'Duplicate document' : 'Save As…', accelerator: interfaceMode === 'sketch' ? 'CmdOrCtrl+Shift+S' : undefined,
+          click: () => sendCommand(autoSave ? 'duplicate-document' : 'saveAs') },
         { label: 'Revert to Saved', click: () => sendCommand('revert') },
-        { label: 'Export design copy (.fd)…', ...(interfaceMode === 'sketch' ? {} : { accelerator: 'CmdOrCtrl+Shift+S' }), click: () => sendCommand('saveAs') },
+        { label: 'Export design copy (.fd)…', ...(interfaceMode === 'sketch' ? { accelerator: 'Alt+Shift+CmdOrCtrl+S', registerAccelerator: false } : { accelerator: 'CmdOrCtrl+Shift+S' }), click: () => sendCommand('saveAs') },
         { label: 'Export…', accelerator: 'CmdOrCtrl+Shift+E', registerAccelerator: false, click: () => sendCommand('export-all-assets') },
         { label: 'Export Frames to PDF…', click: () => sendCommand('export-frames-pdf') },
         { label: 'Export PNG @2x', click: () => sendCommand('export-png') },
@@ -399,7 +402,7 @@ export function linuxCommandMenu({
   interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchView, figmaView, figmaPropertyLabels,
   figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
   sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
-  sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides = {}, enabled, appearance,
+  sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides = {}, enabled, appearance, autoSave = true,
 }) {
   const sketchMenu = interfaceMode === 'sketch', figmaMenu = interfaceMode === 'figma'
   const platform = 'linux'
@@ -414,7 +417,7 @@ export function linuxCommandMenu({
     platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchMenu, figmaMenu,
     sketchView, pendingFiles: [], editHistory, sketchLibrarySwap, sketchPrototypeMenu,
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
-    sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides, viewMenu,
+    sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides, viewMenu, autoSave,
     localPlugins: [], automationMenu: { label: 'Automation', submenu: [{ label: 'MCP connection and permissions…', click: () => sendCommand('automation-settings') }] }, sendCommand,
     openFromFileMenu: async () => sendCommand('open'),
     onCloseTab: () => sendCommand('close-tab'),

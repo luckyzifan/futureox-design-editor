@@ -31,12 +31,12 @@ const BLOCK_LABELS: Record<FramePdfBlock, readonly [string, string]> = {
 
 export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onClose: () => void }) {
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot)
-  const { locale } = useInterfacePreferences()
+  const { locale, sketchFrameOrder } = useInterfacePreferences()
   const tx = (zh: string, en: string) => locale === 'en' ? en : zh
   const desktop = desktopBridge()
 
   const [scope, setScope] = useState<'current-page' | 'all-pages'>('current-page')
-  const [automaticOrder, setAutomaticOrder] = useState<FramePdfOrder>('reading-row')
+  const [automaticOrder, setAutomaticOrder] = useState<FramePdfOrder>(() => sketchFrameOrder === 'rtl' ? 'reading-row-rtl' : 'reading-row')
   const [manualOrder, setManualOrder] = useState<string[] | null>(null)
   const [query, setQuery] = useState('')
   const [output, setOutput] = useState<'book' | 'separate'>('book')
@@ -341,6 +341,8 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
                   menuTestId="export-frames-pdf-order-menu"
                   options={[
                     { value: 'reading-row', label: tx('从左到右、从上到下', 'Left to right, top to bottom') },
+                    ...(sketchFrameOrder === 'rtl' || automaticOrder === 'reading-row-rtl'
+                      ? [{ value: 'reading-row-rtl', label: tx('从右到左、从上到下', 'Right to left, top to bottom') }] : []),
                     { value: 'reading-column', label: tx('从上到下、从左到右', 'Top to bottom, left to right') },
                     { value: 'layer-order', label: tx('图层列表顺序', 'Layer list order') },
                     { value: 'reverse-layer-order', label: tx('图层列表逆序', 'Reverse layer order') },

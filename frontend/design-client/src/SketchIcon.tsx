@@ -40,12 +40,13 @@ export function sketchLayerGlyph(node: DesignNode) {
   if (node.kind === 'rectangle' || node.kind === 'frame' || node.kind === 'ellipse' ||
       node.kind === 'line' || node.kind === 'polygon' || node.kind === 'star') return node.kind
 }
-export function SketchIcon({ name, size = 20, layer = false, aspect = 1 }: {
-  name: keyof typeof glyphs; size?: number; layer?: boolean; aspect?: number
+export function SketchIcon({ name, size = 20, layer = false, aspect = 1, color }: {
+  name: keyof typeof glyphs; size?: number; layer?: boolean; aspect?: number; color?: string
 }) {
   const width = Math.max(2, Math.min(20, 20 * aspect))
   const height = Math.max(2, Math.min(20, 20 / aspect))
-  return <svg width={size} height={size} viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth={1.8}
+  return <svg width={size} height={size} viewBox="0 0 24 24" stroke={color ?? 'currentColor'} fill="none" strokeWidth={1.8}
+    style={color ? { color } : undefined}
     data-sketch-glyph={name} data-layer-type-icon={layer || undefined} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
     {layer && name === 'rectangle' ? <rect x={12 - width/2} y={12 - height/2} width={width} height={height}/> :
       layer && name === 'ellipse' ? <ellipse cx={12} cy={12} rx={width/2} ry={height/2}/> : glyphs[name]}

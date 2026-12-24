@@ -25,7 +25,7 @@ export type SketchLayoutGrid = {
 export type SketchGridValues = { square: SquareGrid; layout: SketchLayoutGrid }
 export type SketchGridKind = keyof SketchGridValues
 export type SketchGridMap = Record<string, Partial<SketchGridValues>>
-export type SketchGridTarget = { id: string; pageId: string; frame?: DesignNode }
+export type SketchGridTarget = { id: string; pageId: string; frame?: DesignNode; frameIds?: readonly string[] }
 export type SketchGridDialog = { kind: SketchGridKind; target: SketchGridTarget; opener: HTMLElement | null }
 
 const storageKey = 'futureox-sketch-canvas-grid-defaults'
@@ -116,31 +116,39 @@ export function sketchGridFor(map: SketchGridMap | undefined, id: string): Parti
   }
 }
 
-/** All layers in the selection must belong to the same top-level frame or
- * the current page. Locked, hidden and stale targets cannot redirect a save. */
+/** Resolve the page, one frame, or every selected frame as one target.
+ * Mixed page layers and frames, locked/hidden/stale selections resolve to none. */
 export function sketchGridTarget(editor: Editor): SketchGridTarget | undefined {
   const { doc, page, selection } = editor.state
   if (!doc.pages.some(item => item.id === page)) return
   if (!selection.length) return { id: page, pageId: page }
   const parents = editor.parentMap(doc)
-  let common: DesignNode | null | undefined
+  const frames: DesignNode[] = []
+  let pageLayer = false
   for (const id of selection) {
     const path = interactivePath(doc, page, id, false, parents)
     if (!path.length) return
     const frame = path.map(nodeId => doc.nodes[nodeId]).find(node => node.kind === 'frame') ?? null
-    if (common !== undefined && common !== frame) return
-    common = frame
+    if (!frame) pageLayer = true
+    else if (!frames.some(item => item.id === frame.id)) frames.push(frame)
   }
-  return common ? { id: common.id, pageId: page, frame: common } : { id: page, pageId: page }
+  if (!frames.length) return { id: page, pageId: page }
+  if (pageLayer) return
+  if (frames.length === 1) return { id: frames[0].id, pageId: page, frame: frames[0] }
+  return { id: frames[0].id, pageId: page, frame: frames[0], frameIds: frames.map(frame => frame.id) }
 }
 
 export function sketchLayoutShown(editor: Editor) {
   const { doc, showAuthoredLayout, page, selection } = editor.state
   if (showAuthoredLayout !== undefined) return showAuthoredLayout
-  const target = selection.length === 1 ? sketchGridTarget(editor) : undefined
-  const authored = sketchGridFor(sketchGridMap(doc), target?.id ?? page)
-  return !!authored.layout || !!target?.frame?.layoutGrid?.visible ||
-    !!target?.frame?.layoutGrids?.some(grid => grid.visible)
+  const target = selection.length ? sketchGridTarget(editor) : undefined
+  const ids = target?.frameIds ?? [target?.id ?? page]
+  const map = sketchGridMap(doc)
+  return ids.some(id => {
+    const frame = doc.nodes[id]
+    return !!sketchGridFor(map, id).layout || !!frame?.layoutGrid?.visible ||
+      !!frame?.layoutGrids?.some(grid => grid.visible)
+  })
 }
 
 export function writeSketchGrid<K extends SketchGridKind>(doc: DesignDocument, id: string, kind: K, value: SketchGridValues[K]) {

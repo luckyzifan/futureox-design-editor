@@ -19,6 +19,7 @@ import { expandRepeats } from './repeat-transforms'
 
 export type FramePdfOrder =
   | 'reading-row'
+  | 'reading-row-rtl'
   | 'reading-column'
   | 'layer-order'
   | 'reverse-layer-order'
@@ -68,9 +69,10 @@ function frameExportError(frame: ExportablePdfFrame) {
 function sortPageReadingOrder(
   pageFrames: ExportablePdfFrame[],
   axis: 'row' | 'column',
+  direction: 'ltr' | 'rtl' = 'ltr',
 ): ExportablePdfFrame[] {
   const primary = (frame: ExportablePdfFrame) => axis === 'row' ? frame.y : frame.x
-  const secondary = (frame: ExportablePdfFrame) => axis === 'row' ? frame.x : frame.y
+  const secondary = (frame: ExportablePdfFrame) => (axis === 'row' ? frame.x : frame.y) * (direction === 'rtl' ? -1 : 1)
   const extent = (frame: ExportablePdfFrame) => axis === 'row' ? frame.height : frame.width
   const byPrimary = [...pageFrames].sort((a, b) =>
     primary(a) - primary(b)
@@ -137,7 +139,8 @@ export function sortExportablePdfFrames(
     )
   }
   const axis = order === 'reading-column' ? 'column' : 'row'
-  return pageGroups.flatMap(group => sortPageReadingOrder(group.frames, axis))
+  const direction = order === 'reading-row-rtl' ? 'rtl' : 'ltr'
+  return pageGroups.flatMap(group => sortPageReadingOrder(group.frames, axis, direction))
 }
 
 export function collectExportablePdfFrames(

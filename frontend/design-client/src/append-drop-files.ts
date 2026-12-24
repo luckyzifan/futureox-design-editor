@@ -13,6 +13,8 @@ import { assertImportInputBytes } from './import-input-policy'
 import { GIF_FIRST_FRAME_RULE, WEBP_FIRST_FRAME_RULE, isGifImportFile } from './image-import'
 import { prepareDocumentForEditing } from './kernel/picking'
 import { node, paint, type DesignDocument, type Point } from './model'
+import { fitImportedImageToFrame } from './sketch-import-fit'
+import { sketchLayerPreference } from './sketch-layer-preference'
 
 type DropItem =
   | { kind: 'image'; name: string; uri: string; width: number; height: number }
@@ -163,20 +165,24 @@ export async function appendDroppedFiles(
   activeIndex = -1
   for (const diagnostic of diagnostics) diagnostic?.stage(ImportStage.commit)
   const createdIds: string[] = []
+  const scaleToFit = sketchLayerPreference.getSnapshot().importImageScaleToFit
   const result = editor.change('导入图层', doc => {
     const currentPage = doc.pages.find(p => p.id === page)
     if (!currentPage) return
     const targetContainerId = canvasDropFrame(doc, page, [], start, true) ?? null
+    const targetContainer = targetContainerId ? doc.nodes[targetContainerId] : undefined
     let cursorX = start.x, cursorY = start.y
     for (const item of items) {
       if (item.kind === 'image') {
-        const imageNode = node('rectangle', cursorX, cursorY, item.width, item.height)
+        const fitted = scaleToFit && targetContainer?.kind === 'frame'
+          ? fitImportedImageToFrame(item.width, item.height, targetContainer) : { width: item.width, height: item.height }
+        const imageNode = node('rectangle', cursorX, cursorY, fitted.width, fitted.height)
         imageNode.name = item.name
         imageNode.fills = [{ ...paint('#ffffff'), kind: 'image', image: item.uri, fit: 'cover' }]
         doc.nodes[imageNode.id] = imageNode
         nestDroppedLayer(doc, page, imageNode.id, start, targetContainerId)
         createdIds.push(imageNode.id)
-        cursorY += item.height + spacing
+        cursorY += fitted.height + spacing
       } else {
         const aligned = alignSvgColorSpace(item.document, doc)
         const groups = appendDocument(doc, aligned, page, { x: cursorX, y: cursorY })

@@ -33,7 +33,7 @@ import { consumeDocumentPreparationSourceFailure } from './document-preparation-
 import { documentPreparationRuntime } from './document-preparation-identity'
 import { ensureKernelLayoutEngine, kernelLayoutReady } from './kernel/picking'
 import { BufferedAutosave } from './buffered-autosave'
-import { currentAutosaveIdleMs } from './saving-preferences'
+import { currentAutoSaveEnabled, currentAutosaveIdleMs } from './saving-preferences'
 import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from './workspace-pager'
 import type { DesktopBridge, DesktopDelegatedOpenResult, DesktopFile, DesktopOpenDialogFileResult, DesktopOpenDialogResult, DesktopResult, WindowSourceBinding, WindowSourceReference, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 import { MAX_WINDOW_MERGE_DOCUMENTS, normalizeWindowSourceBinding, type WorkspaceMergeDocument } from './window-transfer'
@@ -2920,7 +2920,7 @@ export class DesktopSession {
   }
 
   private scheduleRecovery(delay = currentAutosaveIdleMs()) {
-    if (this.pristineBlankGeneration === this.generation) { this.recoverySave.cancel(); return }
+    if (!currentAutoSaveEnabled() || this.pristineBlankGeneration === this.generation) { this.recoverySave.cancel(); return }
     this.recoverySave.schedule(delay)
   }
 

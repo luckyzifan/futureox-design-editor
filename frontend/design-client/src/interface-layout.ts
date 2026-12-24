@@ -25,12 +25,11 @@ export function layoutGapMinimum(mode: AutoLayout['mode'], field: 'gap' | 'lineG
 
 /** On desktop, Mod+F frames the Sketch selection or opens Figma Find.
  * The Sketch layout and shortcut profile together assign Mod+Alt+F to
- * the layer search field. Figma keeps Mod+Alt+S for Save to Version History,
- * so switching layouts uses the Shift chords. The Sketch layout owns
- * Mod+Alt+Shift+S; Sketch's export-design-copy menu row intentionally has no
- * accelerator so the two never collide. */
+ * the layer search field. Figma keeps Mod+Alt+S for Save to Version History
+ * and Sketch reserves Option+Shift+Cmd+S for Save As, so switching layouts
+ * uses the Shift chords without taking either file command. */
 export const FIGMA_LAYOUT_COMBO = 'Mod+Alt+Shift+F'
-export const SKETCH_LAYOUT_COMBO = 'Mod+Alt+Shift+S'
+export const SKETCH_LAYOUT_COMBO = 'Mod+Alt+Shift+L'
 
 export function applyInterfaceLayout(mode: UiMode) {
   if (interfacePreference.getSnapshot().uiMode !== mode) {
@@ -58,14 +57,14 @@ export function interfaceLayoutFromShortcut(event: {
 }): UiMode | null {
   if (event.repeat || !event.altKey) return null
   if (!(event.metaKey || event.ctrlKey) || (event.metaKey && event.ctrlKey)) return null
-  // Accept the physical F/S keys, and the plain letters tests and other platforms produce.
-  // Do not map other Option symbols; an unknown character without KeyF/KeyS is not this chord.
+  // Accept the physical F/L keys, and the plain letters tests and other platforms produce.
+  // Do not map other Option symbols; an unknown character without KeyF/KeyL is not this chord.
   const key = event.key.toLowerCase()
-  const letter = event.code === 'KeyF' || event.code === 'KeyS'
-    ? (event.code === 'KeyF' ? 'f' : 's')
-    : key === 'f' || key === 's' ? key : ''
+  const letter = event.code === 'KeyF' || event.code === 'KeyL'
+    ? (event.code === 'KeyF' ? 'f' : 'l')
+    : key === 'f' || key === 'l' ? key : ''
   if (letter === 'f') return 'figma'
-  if (letter === 's' && event.shiftKey) return 'sketch'
+  if (letter === 'l' && event.shiftKey) return 'sketch'
   return null
 }
 

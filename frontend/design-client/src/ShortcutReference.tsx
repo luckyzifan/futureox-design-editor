@@ -73,6 +73,8 @@ const extraCommandTitles: Readonly<Record<string, readonly [string, string]>> = 
 const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'open-shortcut-reference': ['键盘快捷键', 'Keyboard shortcuts'],
   'open-command-search': ['快速操作', 'Quick actions'],
+  'save-version-history': ['创建版本', 'Create version'],
+  'copy-link': ['复制链接', 'Copy link'],
   'open-quick-insert': ['快速插入组件', 'Quick insert'],
   'open-sketch-components': ['组件视图', 'Components view'],
   'open-layer-find': ['搜索图层', 'Find layers'],

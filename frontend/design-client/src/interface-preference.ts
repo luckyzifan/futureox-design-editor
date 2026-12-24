@@ -86,7 +86,7 @@ export const RESERVED_SKETCH_COMMAND_BAR_COMBOS: ReadonlySet<string> = new Set([
   'Mod+A', 'Mod+B', 'Mod+C', 'Mod+D', 'Mod+E', 'Mod+F', 'Mod+G', 'Mod+I', 'Mod+J', 'Mod+L', 'Mod+P', 'Mod+R', 'Mod+U', 'Mod+V', 'Mod+X', 'Mod+Y', 'Mod+Z',
   'Mod+Shift+A', 'Mod+Shift+C', 'Mod+Shift+D', 'Mod+Shift+F', 'Mod+Shift+G', 'Mod+Shift+H', 'Mod+Shift+I', 'Mod+Shift+J', 'Mod+Shift+K', 'Mod+Shift+L', 'Mod+Shift+M', 'Mod+Shift+O', 'Mod+Shift+P', 'Mod+Shift+R', 'Mod+Shift+V', 'Mod+Shift+X', 'Mod+Shift+Y', 'Mod+Shift+Z',
   'Mod+Alt+A', 'Mod+Alt+B', 'Mod+Alt+C', 'Mod+Alt+F', 'Mod+Alt+J', 'Mod+Alt+L', 'Mod+Alt+O', 'Mod+Alt+P', 'Mod+Alt+R', 'Mod+Alt+T', 'Mod+Alt+V', 'Mod+Alt+Y',
-  'Mod+Alt+Shift+F', 'Mod+Alt+Shift+S', 'Mod+Alt+Shift+Y',
+  'Mod+Alt+Shift+F', 'Mod+Alt+Shift+S', 'Mod+Alt+Shift+L', 'Mod+Alt+Shift+Y',
   'Mod+Ctrl+A', 'Mod+Ctrl+C', 'Mod+Ctrl+F', 'Mod+Ctrl+G', 'Mod+Ctrl+H', 'Mod+Ctrl+L', 'Mod+Ctrl+R', 'Mod+Ctrl+V', 'Mod+Ctrl+X',
   'Mod+Ctrl+Alt+V',
 ])

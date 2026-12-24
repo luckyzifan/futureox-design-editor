@@ -28,6 +28,7 @@ import { AgentSettings } from './design-ai/AgentSettings'
 import { ExportPresetsManager } from './ExportPresetsManager'
 import { exportPresetsPreference } from './export-presets'
 import { SketchLibrariesManager } from './SketchLibrariesManager'
+import { PluginsSettingsPanel } from './PluginsSettingsPanel'
 import { ColorInput } from './ColorInput'
 import { AppSelect } from './AppSelect'
 import { requestSettingsSection, subscribeSettingsSection, type SettingsSection } from './settings-section'
@@ -202,6 +203,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     figmaKeepToolSelected, figmaRightClickDragToPan,
     sketchAnimateZoom, sketchZoomSelection, sketchZoomBack, sketchInvertScroll, sketchGuideColor,
     sketchMeasureColor, sketchPrototypeColor, sketchNewDocumentColorProfile } = useInterfacePreferences()
+  const en = locale === 'en'
   const sketchCopy = sketchSettingsCopy(locale)
   const sections: typeof commonSections = uiMode === 'sketch'
     ? [
@@ -209,6 +211,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
         { id: 'layers', label: 'layersTab' },
         { id: 'libraries', label: 'librariesTab' },
         { id: 'data', label: 'dataTab' },
+        { id: 'plugins', label: 'pluginsTab' },
         { id: 'labs', label: 'labsTab' },
         ...commonSections.slice(2),
       ]
@@ -480,6 +483,17 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
             </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-input`} aria-labelledby={`${id}-tab-input`} hidden={section !== 'input'}>
+            <div className="settings-card">
+              <h3>{en ? 'Auto Save' : '自动保存'}</h3>
+              <label className="settings-toggle">
+                <input type="checkbox" data-testid="auto-save-toggle" checked={savingPreferences.autoSave}
+                  onChange={event => { setMessage(''); savingPreference.set({ autoSave: event.target.checked }) }} />
+                <span>{en ? 'Auto Save' : '自动保存'}</span>
+              </label>
+              <p className="settings-help">{en
+                ? 'Off: edits stay unsaved until you choose Save. Duplicate becomes Save As, and background autosave stops.'
+                : '关闭后，修改需手动保存；复制文档将切换为另存为，后台自动保存也会暂停。'}</p>
+            </div>
             <div className="settings-card" data-testid="settings-appearance-card">
               <h3>{text.appearance}</h3>
               <div className="settings-select-row">
@@ -625,6 +639,58 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <p className="settings-help">{locale==='en'
                 ? `Applies to ${platform === 'mac' ? 'Command+D' : 'Ctrl+D'} and other duplicate commands. Offset uses the native 10pt step.`
                 : `作用于 ${platform === 'mac' ? '⌘D' : 'Ctrl+D'} 等复制命令；偏移采用原生的 10pt 步长。`}</p>
+            </div>
+            <div className="settings-card" data-testid="sketch-style-defaults-card">
+              <h3>{en ? 'New Text Styles' : '新建文字样式'}</h3>
+              <label className="settings-toggle"><input type="checkbox" data-testid="sketch-new-text-style-include-color"
+                checked={layerPreferences.newTextStyleIncludeColor}
+                onChange={event => { setMessage(''); sketchLayerPreference.set({ newTextStyleIncludeColor: event.target.checked }) }} />
+                <span>{en ? 'Include color' : '包含颜色'}</span></label>
+              <label className="settings-toggle"><input type="checkbox" data-testid="sketch-new-text-style-include-alignment"
+                checked={layerPreferences.newTextStyleIncludeAlignment}
+                onChange={event => { setMessage(''); sketchLayerPreference.set({ newTextStyleIncludeAlignment: event.target.checked }) }} />
+                <span>{en ? 'Include alignment' : '包含对齐'}</span></label>
+              <p className="settings-help">{en
+                ? 'New text styles include color and alignment unless you turn them off.'
+                : '新建文字样式默认包含颜色与对齐，可按需关闭。'}</p>
+            </div>
+            <div className="settings-card" data-testid="sketch-layer-style-defaults-card">
+              <h3>{en ? 'New Layer Styles' : '新建图层样式'}</h3>
+              <label className="settings-toggle"><input type="checkbox" data-testid="sketch-new-layer-style-include-corners"
+                checked={layerPreferences.newLayerStyleIncludeCorners}
+                onChange={event => { setMessage(''); sketchLayerPreference.set({ newLayerStyleIncludeCorners: event.target.checked }) }} />
+                <span>{en ? 'Include corners' : '包含圆角'}</span></label>
+              <p className="settings-help">{en
+                ? 'Include corner radius values when creating a layer style.'
+                : '创建图层样式时包含圆角半径值。'}</p>
+            </div>
+            <div className="settings-card" data-testid="sketch-import-defaults-card">
+              <h3>{en ? 'Importing' : '导入'}</h3>
+              <label className="settings-toggle"><input type="checkbox" data-testid="sketch-import-image-scale-to-fit"
+                checked={layerPreferences.importImageScaleToFit}
+                onChange={event => { setMessage(''); sketchLayerPreference.set({ importImageScaleToFit: event.target.checked }) }} />
+                <span>{en ? 'Scale images down to fit inside frames' : '缩小图像以适应画框'}</span></label>
+              <label className="settings-toggle"><input type="checkbox" data-testid="sketch-import-pdf-as-vector"
+                checked={layerPreferences.importPdfAsVector}
+                onChange={event => { setMessage(''); sketchLayerPreference.set({ importPdfAsVector: event.target.checked }) }} />
+                <span>{en ? 'Import PDFs as vector paths' : '将 PDF 导入为矢量路径'}</span></label>
+            </div>
+            <div className="settings-card" data-testid="sketch-drawing-defaults-card">
+              <h3>{en ? 'Drawing Layers' : '绘制图层'}</h3>
+              <label className="settings-toggle"><input type="checkbox" data-testid="sketch-lock-proportions-shift"
+                checked={layerPreferences.lockProportionsWithShift}
+                onChange={event => { setMessage(''); sketchLayerPreference.set({ lockProportionsWithShift: event.target.checked }) }} />
+                <span>{en ? 'Hold ⇧ to lock proportions of new layers' : '按住 ⇧ 锁定新图层的比例'}</span></label>
+              <p className="settings-help">{en
+                ? 'When off, drawing shapes while holding Shift follows the pointer freely.'
+                : '关闭后，按住 Shift 绘制形状将不再锁定宽高比例。'}</p>
+            </div>
+            <div className="settings-card" data-testid="sketch-editing-shapes-card">
+              <h3>{en ? 'Editing Shapes' : '编辑形状'}</h3>
+              <label className="settings-toggle"><input type="checkbox" data-testid="sketch-close-path-on-endpoints"
+                checked={layerPreferences.closePathOnEndpoints}
+                onChange={event => { setMessage(''); sketchLayerPreference.set({ closePathOnEndpoints: event.target.checked }) }} />
+                <span>{en ? 'Clicking the first or last endpoint closes an open path' : '点击首尾端点闭合开放路径'}</span></label>
             </div>
             {(!interfacePersistence || sketchPersistence === 'session-only') && <p role="status">{text.temporary}</p>}
           </section>}
@@ -901,6 +967,9 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                 })}
               </ul>
             </div>
+          </section>}
+          {uiMode === 'sketch' && <section role="tabpanel" id={`${id}-panel-plugins`} aria-labelledby={`${id}-tab-plugins`} hidden={section !== 'plugins'} data-testid="plugins-settings-panel">
+            {section === 'plugins' && <PluginsSettingsPanel editor={editor} />}
           </section>}
           {uiMode === 'sketch' && <section role="tabpanel" id={`${id}-panel-labs`} aria-labelledby={`${id}-tab-labs`} hidden={section !== 'labs'} data-testid="sketch-labs-settings-panel">
             {(() => {

@@ -1,4 +1,4 @@
-import { currentAutosaveIdleMs } from './saving-preferences'
+import { currentAutoSaveEnabled, currentAutosaveIdleMs } from './saving-preferences'
 
 export const AUTOSAVE_IDLE_MS = 3000
 export const AUTOSAVE_RETRY_BASE_MS = 500
@@ -22,8 +22,10 @@ export class BufferedAutosave {
 
   schedule(delay = currentAutosaveIdleMs()) {
     this.cancel()
+    if (!currentAutoSaveEnabled()) return
     this.timer = setTimeout(() => {
       this.timer = undefined
+      if (!currentAutoSaveEnabled()) return
       this.ready = true
       this.scheduleIdleDrain()
     }, delay)
@@ -53,6 +55,7 @@ export class BufferedAutosave {
   }
 
   private scheduleIdleDrain() {
+    if (!currentAutoSaveEnabled()) { this.cancel(); return }
     if (!this.ready || this.writing) return
     if (this.canSave && !this.canSave()) {
       this.timer = setTimeout(() => {
@@ -77,6 +80,7 @@ export class BufferedAutosave {
 
   private async drain() {
     if (!this.ready || this.writing) return
+    if (!currentAutoSaveEnabled()) { this.cancel(); return }
     if (this.canSave && !this.canSave()) {
       this.scheduleIdleDrain()
       return

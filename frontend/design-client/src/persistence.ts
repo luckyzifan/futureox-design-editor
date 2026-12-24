@@ -6,6 +6,7 @@ import { exportFdInWorker, importFileInWorker } from './import-file-worker'
 import type { StructuredImportFormat } from './import-design-bytes'
 import { serializeDocumentJson } from './document-compact-json'
 import type { DesignDocument } from './model'
+import { sketchLayerPreference } from './sketch-layer-preference'
 export { localSave } from './local-store'
 export const download = (name: string, blob: Blob) => {
   const url = URL.createObjectURL(blob),
@@ -40,6 +41,13 @@ export async function readDesignFile(file:File, signal?:AbortSignal, diagnostic?
   assertImportInputBytes(file.size)
   const nativeFile = /\.(fd|json)$/i.test(file.name)
   if (nativeFile) assertDocumentBytes(file.size)
+  if (/\.pdf$/i.test(file.name) && !sketchLayerPreference.getSnapshot().importPdfAsVector) {
+    const bytes = new Uint8Array(await (diagnostic ? diagnostic.wait(ImportStage.read, () => file.arrayBuffer()) : file.arrayBuffer()))
+    signal?.throwIfAborted()
+    const { rasterizedPdfDocument } = await import('./pdf-import-preference')
+    diagnostic?.stage(ImportStage.validate)
+    return rasterizedPdfDocument(bytes, file.name.replace(/\.pdf$/i, ''))
+  }
   if (/\.(fig|jam|deck|sketch|pdf)$/i.test(file.name)) {
     const format = /\.sketch$/i.test(file.name) ? 'sketch' : /\.pdf$/i.test(file.name) ? 'pdf' : 'fig'
     return importFileInWorker(file, file.name.replace(/\.(fig|jam|deck|sketch|pdf)$/i, ''), format, signal, diagnostic)

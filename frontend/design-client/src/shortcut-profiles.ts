@@ -7,7 +7,7 @@ import { pixelPreviewShortcut } from '../../design-desktop/src/shortcut-platform
 
 export type ShortcutProfile = 'figma-like' | 'sketch-like'
 export type ShortcutPlatform = 'mac' | 'windows' | 'linux'
-export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'open-layer-find-replace' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list' | 'sketch-toggle-agents' | 'sketch-start-agent-session' | 'sketch-show-prototyping' | 'open-agent-entry' | 'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' | 'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'preview-actual-size' | 'figma-run-last-plugin' | 'sketch-show-comments' | 'sketch-include-resolved' | 'sketch-focus-layers' | 'sketch-collapse-layers' | 'toggle-dev-mode' | 'toggle-figma-draw'
+export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'open-layer-find-replace' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list' | 'sketch-toggle-agents' | 'sketch-start-agent-session' | 'sketch-show-prototyping' | 'open-agent-entry' | 'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' | 'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'preview-actual-size' | 'figma-run-last-plugin' | 'sketch-show-comments' | 'sketch-include-resolved' | 'sketch-focus-layers' | 'sketch-collapse-layers' | 'toggle-dev-mode' | 'toggle-figma-draw' | 'save-version-history'
 export type ShortcutContext = { profile: ShortcutProfile; platform: ShortcutPlatform; desktop?: boolean; uiMode?: UiMode; keyboardLayout?: FigmaKeyboardLayout; figmaDraw?: boolean; /** Figma Dev Mode read-only inspector: creative tool shortcuts are disabled. */ figmaDev?: boolean; /** Figma vector edit: B paints vector regions instead of inserting code. */ vectorEdit?: boolean; /** FigJam/whiteboard context: S arms Sticky note instead of Slice. */ figjam?: boolean; profileExplicit?: boolean }
 export type ShortcutBinding = { command: ShortcutAction; combo: string; repeat?: boolean; preserveFrameContents?: true; physicalCode?: string }
 export type ShortcutKey = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing' | 'defaultPrevented'> & { keyCode?: number; getModifierState?: (key: string) => boolean }
@@ -623,6 +623,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     )
     if (uiMode === 'sketch') {
       bindings.push({ command: 'edit-parent-component', combo: 'Mod+Shift+Enter' })
+      bindings.push({ command: 'copy-link', combo: 'Mod+Shift+C', physicalCode: 'KeyC' })
       // On macOS Control+Alt+S is distinct from Subtract (Option+Command+S).
       // Windows/Linux already use Ctrl+Alt+S for Subtract, so Reset Overrides
       // takes a distinct chord there instead of masking the boolean command.
@@ -657,6 +658,9 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     )
     if (platform === 'mac') bindings.push(
       { command: 'toggle-rotation-origin', combo: 'Ctrl+Mod+R', physicalCode: 'KeyR' },
+    )
+    if (platform === 'mac' && uiMode === 'sketch') bindings.push(
+      { command: 'save-version-history', combo: 'Ctrl+Mod+S', physicalCode: 'KeyS' },
     )
     if (sketchMacSelection) bindings.push({ command: 'select-all-force', combo: 'Ctrl+Mod+A' })
     if (sketchSelection) bindings.push({ command: 'select-all-top-level', combo: 'Mod+Shift+A' })
@@ -1047,7 +1051,7 @@ function matchesResolved(event: ShortcutKey, { binding, key, meta, ctrl, alt, sh
   return false
 }
 const NATIVE_SKETCH_MENU_COMBOS: ReadonlySet<string> = new Set([
-  'Mod+,', 'Mod+Shift+,', 'Mod+Shift+O', 'Mod+Shift+S', 'Mod+Alt+Shift+S', 'Mod+Shift+W',
+  'Mod+,', 'Mod+Shift+,', 'Mod+Shift+O', 'Mod+Shift+S', 'Mod+Alt+Shift+S', 'Mod+Alt+Shift+L', 'Mod+Shift+W',
 ])
 const CODE_KEYS: Readonly<Record<string, string>> = Object.freeze({
   Slash: '/', Period: '.', Comma: ',', BracketLeft: '[', BracketRight: ']', Backslash: '\\',

@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 
 export type SavingPreferences = Readonly<{
+  autoSave: boolean
   autosaveIdleMs: number
   recoveryLimit: number
 }>
@@ -11,6 +12,7 @@ export const AUTOSAVE_INTERVAL_MAX_MS = 60_000
 export const RECOVERY_LIMIT_MIN = 1
 export const RECOVERY_LIMIT_MAX = 64
 export const DEFAULT_SAVING_PREFERENCES: SavingPreferences = Object.freeze({
+  autoSave: true,
   autosaveIdleMs: 3000,
   recoveryLimit: 16,
 })
@@ -23,6 +25,7 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
 export function normalizeSavingPreferences(value: unknown): SavingPreferences {
   const raw = value && typeof value === 'object' ? value as Record<string, unknown> : {}
   return Object.freeze({
+    autoSave: raw.autoSave !== false,
     autosaveIdleMs: clampInt(raw.autosaveIdleMs, AUTOSAVE_INTERVAL_MIN_MS, AUTOSAVE_INTERVAL_MAX_MS, DEFAULT_SAVING_PREFERENCES.autosaveIdleMs),
     recoveryLimit: clampInt(raw.recoveryLimit, RECOVERY_LIMIT_MIN, RECOVERY_LIMIT_MAX, DEFAULT_SAVING_PREFERENCES.recoveryLimit),
   })
@@ -103,3 +106,4 @@ export function useSavingPersistence() {
   return useSyncExternalStore(savingPreference.subscribe, savingPreference.getPersistenceSnapshot, () => 'available' as const)
 }
 export function currentAutosaveIdleMs() { return savingPreference.getSnapshot().autosaveIdleMs }
+export function currentAutoSaveEnabled() { return savingPreference.getSnapshot().autoSave }

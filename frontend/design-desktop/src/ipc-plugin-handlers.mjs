@@ -71,6 +71,7 @@ export function createDesktopPluginHost({
   rebuildApplicationMenu,
   sendCommand,
   catalogNetwork = null,
+  safeMode = false,
 }) {
   let pluginDirectories = null
   let pluginUi = null
@@ -163,6 +164,7 @@ export function createDesktopPluginHost({
   })
 
   function loadDeclaredPlugins() {
+    if (safeMode) { localPlugins = []; return Promise.resolve() }
     if (pluginWatcherClosed) return Promise.resolve()
     if (pluginScan) return pluginScan
     pluginScan = (async () => {
@@ -310,6 +312,7 @@ export function createDesktopPluginHost({
   }, false)
   register('plugins-list', async value => {
     if (value !== undefined) throw new Error('Unexpected arguments')
+    if (safeMode) return { status: 'ok', plugins: [], safeMode: true }
     await loadDeclaredPlugins()
     return { status: 'ok', plugins: localPlugins.map(publicDeclaredPlugin) }
   }, false)
@@ -366,6 +369,24 @@ export function createDesktopPluginHost({
     folderInstallQueue = removal.then(() => undefined, () => undefined)
     const removed = await removal
     return { status: 'ok', id: removed.id, name: removed.name }
+  }, false)
+  register('plugins-reveal', async value => {
+    const { grant } = record(value, ['grant'])
+    if (safeMode) throw Object.assign(new Error('Plugins are disabled in Safe Mode.'), { code: 'PLUGIN_SAFE_MODE' })
+    if (typeof grant !== 'string' || !/^[0-9a-f-]{36}$/.test(grant)) {
+      throw Object.assign(new Error('The selected plugin cannot be revealed.'), { code: 'PLUGIN_REVEAL_INVALID' })
+    }
+    const target = pluginDirectoryHost().declaredRemovalTarget(grant)
+    if (typeof shell?.showItemInFolder === 'function') {
+      shell.showItemInFolder(target.root)
+      return { status: 'ok' }
+    }
+    if (typeof shell?.openPath === 'function') {
+      const failure = await shell.openPath(target.root)
+      if (failure) throw new Error('Could not reveal the local plugin folder')
+      return { status: 'ok' }
+    }
+    throw new Error('Revealing the local plugin folder is unavailable')
   }, false)
   register('plugins-show-folder', async value => {
     if (value !== undefined) throw new Error('Unexpected arguments')
@@ -742,6 +763,7 @@ export function createDesktopPluginHost({
   }
 
   function launchDeclaredPlugin(grant) {
+    if (safeMode) return
     const plugin = localPlugins.find(entry => entry.grant === grant)
     if (!plugin || isDisabled(plugin.id)) return
     if (plugin.native !== true && (plugin.pluginLayout ?? declaredPluginEcosystem(plugin)) !== pluginEcosystemForInterfaceMode(getInterfaceMode?.())) return
@@ -768,7 +790,8 @@ export function createDesktopPluginHost({
   }
 
   return {
-    getLocalPlugins: () => localPlugins.filter(plugin => !isDisabled(plugin.id)),
+    safeMode,
+    getLocalPlugins: () => safeMode ? [] : localPlugins.filter(plugin => !isDisabled(plugin.id)),
     loadDeclaredPlugins,
     flushPluginLaunch,
     launchDeclaredPlugin,

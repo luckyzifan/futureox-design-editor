@@ -25,7 +25,7 @@ export function SketchGridSettingsDialog({ editor, available }: { editor: Editor
       setActive({ ...request, document: editor.state.doc, session: editor.sessionGeneration })
     })
   }, [editor, available])
-  return available && active && <GridSettings key={`${active.session}:${active.target.id}:${active.kind}`}
+  return available && active && <GridSettings key={`${active.session}:${active.target.frameIds?.join(',') ?? active.target.id}:${active.kind}`}
     editor={editor} active={active} close={() => setActive(undefined)} />
 }
 
@@ -262,14 +262,20 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
     if (!(isSquare ? validSquareGrid(nextSquare) : validSketchLayout(nextLayout))) return
     if (allowedError !== 'all' && Object.entries(draftErrors).some(([key, flagged]) => flagged && key !== allowedError)) return
     const latest = sketchGridTarget(editor)
+    const targetIds = target.frameIds ?? [target.id]
+    const latestIds = latest?.frameIds ?? (latest ? [latest.id] : [])
+    const sameTarget = !!latest && latest.pageId === target.pageId && latestIds.length === targetIds.length &&
+      targetIds.every(id => latestIds.includes(id))
     if (editor.sessionGeneration !== active.session || editor.state.doc !== active.document ||
-        latest?.pageId !== target.pageId || latest.id !== target.id || editor.state.busy || editor.interactionActive) {
+        !sameTarget || editor.state.busy || editor.interactionActive) {
       setMessage(t('目标已更改。请关闭后重新打开设置。', 'The target changed. Close and reopen settings.'))
       return
     }
     const result = editor.change(title, draft => {
-      if (isSquare) writeSketchGrid(draft, target.id, 'square', nextSquare)
-      else writeSketchGrid(draft, target.id, 'layout', nextLayout)
+      for (const id of targetIds) {
+        if (isSquare) writeSketchGrid(draft, id, 'square', nextSquare)
+        else writeSketchGrid(draft, id, 'layout', nextLayout)
+      }
     })
     if (result.status !== 'committed' && result.status !== 'unchanged') {
       setMessage(t('无法保存网格设置。', 'The grid settings could not be saved.'))
@@ -344,7 +350,9 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
       className="sketch-grid-dialog" data-testid={isSquare ? 'sketch-grid-settings' : 'sketch-layout-settings'}
       onKeyDown={event => modalKeyDown(event, close)}>
       <header><h2 id={id}>{title}</h2><button type="button" ref={closeButton} aria-label={t('关闭', 'Close')} onClick={close}>×</button></header>
-      <p className="sketch-grid-target">{target.frame?.name ?? active.document.pages.find(page => page.id === target.pageId)?.name}</p>
+      <p className="sketch-grid-target">{target.frameIds && target.frameIds.length > 1
+        ? t(`${target.frameIds.length} 个画框`, `${target.frameIds.length} frames`)
+        : target.frame?.name ?? active.document.pages.find(page => page.id === target.pageId)?.name}</p>
       {isSquare ? <div className="sketch-grid-fields">
         {number('blockSize', 'blockSize', t(`网格块尺寸 (${rulerUnit})`, `Grid block size (${rulerUnit})`),
           pxToRulerUnit(1, rulerUnit), pxToRulerUnit(1024, rulerUnit), false, true)}

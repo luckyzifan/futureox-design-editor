@@ -7,7 +7,7 @@ export type ChromeCommand = 'toggle-ui' | 'minimize-ui' |
   'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' |
   'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' |
   'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' |
-  'figma-run-last-plugin'
+  'figma-run-last-plugin' | 'save-version-history'
 type ChromeHandlers = Readonly<Record<ChromeCommand, () => boolean>>
 
 let handlers: ChromeHandlers | undefined
@@ -27,7 +27,7 @@ const chromeCommands = new Set<string>([
   'show-layers-panel', 'show-assets-panel', 'show-libraries-panel',
   'show-design-panel', 'show-prototype-panel', 'show-inspect-panel',
   'interface-scale-in', 'interface-scale-out', 'interface-scale-reset',
-  'figma-run-last-plugin',
+  'figma-run-last-plugin', 'save-version-history',
 ])
 
 export function isChromeCommand(command: string): command is ChromeCommand {

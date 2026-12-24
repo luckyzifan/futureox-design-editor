@@ -2467,7 +2467,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       const duplicateDocument = sketchFile.find(item => item.label === 'Duplicate document')
       const exportCopy = sketchFile.find(item => item.label === 'Export design copy (.fd)…')
       assert.equal(duplicateDocument.accelerator, 'CmdOrCtrl+Shift+S')
-      assert.equal(exportCopy.accelerator, undefined, 'the Sketch layout chord belongs to the layout switcher')
+      assert.equal(exportCopy.accelerator, 'Alt+Shift+CmdOrCtrl+S', 'Sketch Save As keeps Option+Shift+Cmd+S while layout switching uses Mod+Alt+Shift+L')
       state.sent = []; manualSave.click(); duplicateDocument.click(); exportCopy.click()
       assert.deepEqual(state.sent, ['save', 'duplicate-document', 'saveAs'].map(command => ['design-desktop:command', command]))
       const sketchArrange = state.menu.find(item => item.label === 'Arrange')?.submenu ?? []
@@ -4198,5 +4198,68 @@ test('the real host forwards the Windows cold-start build hold only next to a la
     else process.env.CORE_GPU_COLD_START_HOLD_MS = savedHold
     if (savedBudget === undefined) delete process.env.CORE_GPU_COLD_START_FALLBACK_MS
     else process.env.CORE_GPU_COLD_START_FALLBACK_MS = savedBudget
+  }
+})
+
+test('#6042 Auto Save off switches Duplicate to Save As and Sketch exposes Create Version', async () => {
+  const state = await host({ platform: 'darwin' })
+  try {
+    await state.invoke('set-interface-locale', 'en')
+    await state.invoke('set-interface-mode', 'sketch')
+    assert.deepEqual(await state.invoke('saving-preferences-set', {
+      autoSave: false, autosaveIntervalMs: 3000, recoveryLimit: 16,
+    }), { status: 'ok' })
+    const file = state.menu.find(item => item.label === 'File').submenu
+    assert.equal(file.find(item => item.label === 'Auto Save is off').enabled, false)
+    const saveAs = file.find(item => item.label === 'Save As…')
+    assert.ok(saveAs)
+    assert.equal(saveAs.accelerator, 'CmdOrCtrl+Shift+S')
+    state.sent = []
+    saveAs.click()
+    assert.deepEqual(state.sent, [['design-desktop:command', 'saveAs']])
+    const createVersion = file.find(item => item.label === 'Create Version')
+    assert.ok(createVersion)
+    assert.equal(createVersion.accelerator, 'Control+Command+S')
+    state.sent = []
+    createVersion.click()
+    assert.deepEqual(state.sent, [['design-desktop:command', 'save-version-history']])
+    const exportCopy = file.find(item => item.label === 'Export design copy (.fd)…')
+    assert.equal(exportCopy.accelerator, 'Alt+Shift+CmdOrCtrl+S')
+    assert.equal((await state.invoke('saving-preferences-set', {
+      autoSave: 'false', autosaveIntervalMs: 3000, recoveryLimit: 16,
+    })).status, 'error')
+    assert.deepEqual(await state.invoke('saving-preferences-set', {
+      autoSave: true, autosaveIntervalMs: 3000, recoveryLimit: 16,
+    }), { status: 'ok' })
+    const restored = state.menu.find(item => item.label === 'File').submenu
+    assert.equal(restored.find(item => item.label === 'Edits are saved automatically').enabled, false)
+    assert.equal(restored.find(item => item.label === 'Duplicate document').accelerator, 'CmdOrCtrl+Shift+S')
+    state.sent = []
+    restored.find(item => item.label === 'Duplicate document').click()
+    assert.deepEqual(state.sent, [['design-desktop:command', 'duplicate-document']])
+  } finally { await state.dispose() }
+})
+
+test('#6042 Safe Mode launch disables installed local plugins without exposing them in the menu', async () => {
+  const previous = process.env.FUTUREOX_SAFE_MODE
+  process.env.FUTUREOX_SAFE_MODE = '1'
+  let state
+  try {
+    state = await host({ prepare: async root => {
+      const folder = path.join(root, 'plugins', 'Safe blocked')
+      await mkdir(folder, { recursive: true })
+      await writeFile(path.join(folder, 'manifest.json'), JSON.stringify({ name: 'Safe blocked', id: 'local.safe.blocked', api: '1.0.0', main: 'code.js', editorType: ['figma'] }))
+      await writeFile(path.join(folder, 'code.js'), 'figma.closePlugin()')
+    } })
+    const listed = await state.invoke('plugins-list')
+    assert.deepEqual(listed, { status: 'ok', plugins: [], safeMode: true })
+    assert.equal(state.menu.some(item => item.submenu?.some(entry => entry.label === 'Safe blocked')), false)
+    const reveal = await state.invoke('plugins-reveal', { grant: '00000000-0000-4000-8000-000000000001' })
+    assert.equal(reveal.status, 'error')
+    assert.equal(reveal.code, 'PLUGIN_SAFE_MODE')
+  } finally {
+    if (state) await state.dispose()
+    if (previous === undefined) delete process.env.FUTUREOX_SAFE_MODE
+    else process.env.FUTUREOX_SAFE_MODE = previous
   }
 })
