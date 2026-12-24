@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 
 pub(crate) mod axis;
 mod graphic_resize;
+mod patch;
+pub use patch::Patch;
 mod grid_solver;
 mod relative;
 mod text_constraints;
@@ -2651,23 +2653,7 @@ fn constrain(
         }
     }
 }
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Patch {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text_runs: Option<Vec<crate::font::TextRun>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub font_size: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text_style: Option<Box<crate::font::TextStyle>>,
-    pub transform: Transform,
-    pub width: f64,
-    pub height: f64,
-    pub network: Option<std::sync::Arc<crate::scene::Network>>,
-    pub vector_geometry: Option<std::sync::Arc<crate::vector_geometry::VectorGeometry>>,
-    pub sizing: Option<Sizing>,
-    pub constraints: Option<Constraints>,
-}
+
 fn state(doc: &Document) -> Vec<(Transform, f64, f64)> {
     doc.nodes
         .values()
@@ -3154,28 +3140,7 @@ pub fn changes<F: TextMetrics>(json: &str, fonts: &F) -> Result<String, String> 
         .nodes
         .iter()
         .filter(|(id, n)| before.nodes[*id] != **n)
-        .map(|(id, n)| {
-            (
-                id,
-                Patch {
-                    text_runs: (before.nodes[id].text_runs != n.text_runs)
-                        .then(|| n.text_runs.to_vec()),
-                    font_size: (before.nodes[id].font_size != n.font_size).then_some(n.font_size),
-                    text_style: if before.nodes[id].text_style != n.text_style {
-                        n.text_style.clone()
-                    } else {
-                        None
-                    },
-                    transform: n.transform,
-                    width: n.width,
-                    height: n.height,
-                    network: n.network.clone(),
-                    vector_geometry: n.vector_geometry.clone(),
-                    sizing: n.sizing.clone(),
-                    constraints: n.constraints.clone(),
-                },
-            )
-        })
+        .map(|(id, n)| (id, patch::build(&before.nodes[id], n)))
         .collect();
     serde_json::to_string(&patches).map_err(|e| e.to_string())
 }

@@ -1,5 +1,18 @@
 use super::{Document, Flow, SizeMode, resize};
 
+fn scaled(value: f64, factor: f64, lo: f64, hi: f64) -> f64 {
+    let next = value * factor;
+    if next.is_finite() {
+        next.clamp(lo, hi)
+    } else if next.is_nan() {
+        lo
+    } else if next.is_sign_positive() {
+        hi
+    } else {
+        lo
+    }
+}
+
 /// Resize the editable boxes within a Graphic. Keep a rotated child's basis
 /// and appearance so Sketch can represent it as its original layer type.
 pub(super) fn resize_graphic_member(
@@ -60,53 +73,58 @@ pub(super) fn resize_graphic_member(
         if node.kind != "text"
             || (uniform && (sizing.width == SizeMode::Hug || sizing.height == SizeMode::Hug))
         {
-            node.font_size *= style;
+            node.font_size = scaled(node.font_size, style, f64::MIN_POSITIVE, 1e7);
             if let Some(text) = node.text_style.as_mut() {
-                text.letter_spacing *= style;
-                text.paragraph_spacing *= style;
-                text.paragraph_indent *= style;
+                text.letter_spacing = scaled(text.letter_spacing, style, -1000., 1000.);
+                text.paragraph_spacing = scaled(text.paragraph_spacing, style, 0., 10000.);
+                text.paragraph_indent = scaled(text.paragraph_indent, style, -10000., 10000.);
                 if let Some(line) = text.line_height_pixels.as_mut() {
-                    *line *= style;
+                    *line = scaled(*line, style, 0.1, 40960.);
                 }
             }
         }
         for stroke in &mut node.strokes {
-            stroke.width *= style;
+            stroke.width = scaled(stroke.width, style, 0., 10000.);
             if let Some(weights) = stroke.side_weights.as_mut() {
                 for weight in weights.iter_mut() {
-                    *weight *= style;
+                    *weight = scaled(*weight, style, 0., 10000.);
                 }
             }
         }
         if let Some(weights) = node.stroke_weights.as_mut() {
             for weight in weights.iter_mut() {
-                *weight *= style;
+                *weight = scaled(*weight, style, 0., 10000.);
             }
         }
         for effect in &mut node.effects {
-            effect.radius *= style;
-            effect.spread *= style;
-            effect.x *= sx;
-            effect.y *= sy;
+            effect.radius = scaled(effect.radius, style, 0., 1000.);
+            effect.spread = scaled(effect.spread, style, -1e7, 1e7);
+            effect.x = scaled(effect.x, sx, -1e7, 1e7);
+            effect.y = scaled(effect.y, sy, -1e7, 1e7);
         }
         if let Some(layout) = node.layout.as_mut() {
             layout.padding = [
-                layout.padding[0] * sy,
-                layout.padding[1] * sx,
-                layout.padding[2] * sy,
-                layout.padding[3] * sx,
+                scaled(layout.padding[0], sy, 0., 1e5),
+                scaled(layout.padding[1], sx, 0., 1e5),
+                scaled(layout.padding[2], sy, 0., 1e5),
+                scaled(layout.padding[3], sx, 0., 1e5),
             ];
             let primary = if layout.mode == Flow::Vertical {
                 sy
             } else {
                 sx
             };
-            layout.gap *= primary;
-            layout.line_gap *= if layout.mode == Flow::Vertical {
-                sx
-            } else {
-                sy
-            };
+            layout.gap = scaled(layout.gap, primary, -1e5, 1e5);
+            layout.line_gap = scaled(
+                layout.line_gap,
+                if layout.mode == Flow::Vertical {
+                    sx
+                } else {
+                    sy
+                },
+                -1e5,
+                1e5,
+            );
         }
     }
     if let Some(c) = &mut node.constraints {
@@ -126,5 +144,49 @@ pub(super) fn resize_graphic_member(
     let children = node.children.clone();
     for child in children {
         resize_graphic_member(doc, &child, next_x, next_y, width, height);
+    }
+}
+
+#[cfg(test)]
+mod issue_6175_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn graphic_resize_clamps_scaled_text_and_style_metrics() {
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 42,
+            "id": "doc",
+            "name": "Graphic text scale",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["g"]}],
+            "nodes": {
+                "g": {
+                    "id": "g", "kind": "frame", "graphic": true,
+                    "width": 2000, "height": 2000, "children": ["t"]
+                },
+                "t": {
+                    "id": "t", "kind": "text", "text": "Title",
+                    "width": 10, "height": 10, "fontSize": 20000,
+                    "sizing": {"width": "hug", "height": "hug"},
+                    "textStyle": {
+                        "letterSpacing": 10,
+                        "paragraphSpacing": 200,
+                        "paragraphIndent": -20,
+                        "lineHeightPixels": 100
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        resize_graphic_member(&mut doc, "t", 1000., 1000., 2000., 2000.);
+        doc.validate().unwrap();
+        let node = &doc.nodes["t"];
+        assert_eq!(node.font_size, 1e7);
+        let style = node.text_style.as_ref().unwrap();
+        assert_eq!(style.letter_spacing, 1000.);
+        assert_eq!(style.paragraph_spacing, 10000.);
+        assert_eq!(style.paragraph_indent, -10000.);
+        assert_eq!(style.line_height_pixels, Some(40960.));
     }
 }
