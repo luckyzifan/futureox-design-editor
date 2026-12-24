@@ -712,17 +712,22 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     const suffix = sketchNumericAnchor(text, axis)
     if (!suffix) return
     const doc = editor.state.doc, layer = doc.nodes[n.id], parents = editor.parentMap(doc)
+    if (!layer) return
     const parent = doc.nodes[parents.get(n.id) || '']
-    if (parent?.layout && parent.layout.mode !== 'none' && !layer?.sizing?.absolute)
+    if (parent?.layout && parent.layout.mode !== 'none' && !layer.sizing?.absolute)
       throw new Error('层叠布局控制该图层的位置')
-    const distance = layer && sketchFrameDistance(doc, n.id, parents)
+    const distance = sketchFrameDistance(doc, n.id, parents)
     const frame = distance && doc.nodes[distance.frameId]
     if (!distance || !frame) throw new Error('该图层没有可换算的画框坐标')
     const units = propertyUnits(doc, n.id, parents), box = selectionParentBounds(doc, n.id)
+    const variables = {
+      w: selectionMetric(layer, 'width', doc, units), h: selectionMetric(layer, 'height', doc, units),
+      x: (box.x + positionOffset.x) * units.parentX, y: (box.y + positionOffset.y) * units.parentY,
+    }
     const scale = axis === 'x' ? units.parentX : units.parentY
     const shift = (axis === 'x' ? distance.offsetX : distance.offsetY) * scale
     const local = sketchAnchorPosition(suffix.expression, suffix.anchor, original,
-      (axis === 'x' ? frame.width : frame.height) * scale, (axis === 'x' ? box.width : box.height) * scale) - shift
+      (axis === 'x' ? frame.width : frame.height) * scale, (axis === 'x' ? box.width : box.height) * scale, variables) - shift
     return { value: local + shift, commit: () => updateBounds(node => setNodePosition(node, axis, local, doc, units)) }
   }
   const positionFields = <LivePositionFields
@@ -754,7 +759,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     documentId={s.doc.id} parents={parents} uiMode={uiMode} label={tr("旋转 °")} update={update} />
   const dimensionField = (field: 'width' | 'height') => <LiveDimensionField
     editor={editor} node={n} doc={s.doc} page={s.page} activeNodeId={activeNodeId} parents={parents}
-    field={field} uiMode={uiMode} constraintParent={constraintParent} constraintFlow={constraintFlow} updateBounds={updateBounds} />
+    field={field} uiMode={uiMode} constraintParent={constraintParent} constraintFlow={constraintFlow} updateBounds={updateBounds}
+    positionOffset={positionOffset} />
   const changeOrientation = locale === 'en' ? 'Change Orientation' : '更改方向'
   const orientationWidth = selectionMetric(n, 'width', s.doc, units)
   const orientationHeight = selectionMetric(n, 'height', s.doc, units)

@@ -10,12 +10,14 @@ export function isRelativeNumericExpression(source: string) {
   return relativeOperation(source.trim(), true) !== null
 }
 
-export function propertyExpression(source: string, base: number, unit: NumericUnit = 'number') {
-  return numericExpression(source, base, unit, true)
+export type NumericVariables = Readonly<Record<string, number>>
+
+export function propertyExpression(source: string, base: number, unit: NumericUnit = 'number', variables?: NumericVariables) {
+  return numericExpression(source, base, unit, true, variables)
 }
 
 /** Bounded arithmetic parser for property fields. Never executes JavaScript. */
-export function numericExpression(source: string, base: number, unit: NumericUnit = 'number', relativeShorthand = false): number {
+export function numericExpression(source: string, base: number, unit: NumericUnit = 'number', relativeShorthand = false, variables?: NumericVariables): number {
   if (!source.trim() || source.length > 256 || !Number.isFinite(base)) throw new Error('数值表达式无效')
   const text = source.trim(), relative = relativeOperation(text, relativeShorthand)
   // Shorthand leading operators are part of the formula: `*2+10` means
@@ -34,15 +36,26 @@ export function numericExpression(source: string, base: number, unit: NumericUni
     let value: number
     if (input[at] === '(') { at++; value = sum(); skip(); if (input[at++] !== ')') throw new Error('括号不匹配') }
     else {
-      const match = input.slice(at).match(/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+\-]?\d+)?/i)
-      if (!match) throw new Error('需要数值')
-      at += match[0].length; value = finite(Number(match[0]))
+      const identifier = input.slice(at).match(/^[a-z]+/i)
+      if (identifier) {
+        const key = identifier[0].toLowerCase()
+        const variable = variables && Object.prototype.hasOwnProperty.call(variables, key) ? variables[key] : undefined
+        if (typeof variable !== 'number') throw new Error('需要数值')
+        at += identifier[0].length; value = finite(variable)
+      } else {
+        const match = input.slice(at).match(/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+\-]?\d+)?/i)
+        if (!match) throw new Error('需要数值')
+        at += match[0].length; value = finite(Number(match[0]))
+      }
     }
     skip()
     if (input[at] === '%') {
       at++
       skip()
       value *= (explicitRatio || productOperand || input[at] === '*' ? 1 : unit === 'percent' ? 100 : base) / 100
+    } else if (!/^[a-z]/i.test(input.slice(at))) {
+      // Unit suffixes only apply to numeric literals; a following identifier is
+      // left for the outer parser so malformed expressions still fail closed.
     } else {
       const suffix = input.slice(at).match(/^[a-z°º˚]+/i)?.[0]
       if (suffix) {

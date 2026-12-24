@@ -7,7 +7,7 @@ import { remapMovePreviewPatchesForTarget, startCanvasWidthToolDrag } from './wi
 import { CanvasSelectionFloatingActions } from './CanvasSelectionFloatingActions'
 import { useLazyRef } from './use-lazy-ref'
 import { isLiveAnimationActive } from './live-animation-preview'
-import { blocksLockedSelectionPointer, isEffectivelyLocked } from './layer-lock'
+import { blocksLockedSelectionPointer, isEffectivelyLocked, lockedFlowMove } from './layer-lock'
 import { blurStopOffset } from './blur-settings'
 import { documentNodeCount as countDocumentNodes } from './document-node-count'
 import { SourceMaterialHover } from './SourceMaterialHover'
@@ -1915,7 +1915,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const selectionChromeBox = useMemo(() => bounds(selectionChromeCorners), [selectionChromeCorners])
   const selectionPivotFrame = () => sharedOutline
     ? { basis: sharedOutline.basis, box: sharedOutline.box }
-    : selectionScaleFrame(editor.state.doc, editor.state.page, editor.topSelection(), editor.parentMap())
+    : selectionScaleFrame(editor.state.doc, editor.state.page, editor.topSelection(true), editor.parentMap())
   /** World orbit point: the visible custom origin, else the selection centre. A hidden origin is inactive. */
   const originWorld = () => {
     const frame = selectionPivotFrame()
@@ -2846,7 +2846,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.set({ rulers: !editor.state.rulers })
         return
       }
-      if(e.altKey&&!mod&&e.code==='KeyR'&&!drag.current&&editor.topSelection().length){e.preventDefault();setOrigin(origin.point,!origin.visible);return}
+      if(e.altKey&&!mod&&e.code==='KeyR'&&!drag.current&&editor.topSelection(true).length){e.preventDefault();setOrigin(origin.point,!origin.visible);return}
       const creation = drag.current
       if (creation?.kind === 'create' && creation.creationSeed) {
         if (['Shift', 'Alt'].includes(e.key)) {
@@ -3132,7 +3132,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           (shortcutContext.platform === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
           (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
         e.preventDefault()
-        if (editor.state.busy || (editor.interactionActive && !nudge.active) || !editor.topSelection().length ||
+        if (editor.state.busy || (editor.interactionActive && !nudge.active) || !editor.topSelection(true).length ||
             !['select', 'scale'].includes(editor.state.tool)) return
         const feedback = canvasLayerFeedback(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap())
         if (feedback.readOnly || editor.selectionSplitsLocked() ||
@@ -3245,7 +3245,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           }, '微移矢量节点'))
         } else if (editor.selectionSplitsLocked()) {
           // A mixed locked selection stays put so unlocked layers do not leave the locked ones behind.
-        } else if (editor.topSelection().length) {
+        } else if (editor.topSelection(true).length) {
           const stackMove = sketchStackArrowPlan(editor, e.key, e.shiftKey)
           if (stackMove) {
             if (stackMove.size) {
@@ -3721,9 +3721,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     actionTrace.event(CanvasAction.grab, ActionSource.pointer, ActionOutcome.observed, ActionReason.none, { modifiers: modifierBits(e), lockedCount: actionTrace.enabled ? editor.state.selection.filter(id => editor.state.doc.nodes[id]?.locked).length : 0 })
     cancelCanvasCameraAnimation(editor); const capturedView = { ...displayViewRef.current }
     const screen = screenPoint(e), p = screenToWorld(capturedView, screen), s = editor.state
-    if (!kind && !navigation && e.button === 0 && selectionFeedback.locked && (s.tool === 'select' || s.tool === 'multiselect' || s.tool === 'scale') && blocksLockedSelectionPointer(s.doc, s.selection, p, selectionChromeCorners, displayedHoverHit(p, true, true), editor.parentMap(s.doc))) { releaseCapture(); return }
+    if (!kind && !navigation && e.button === 0 && selectionFeedback.locked && (s.tool === 'select' || s.tool === 'multiselect' || s.tool === 'scale') && blocksLockedSelectionPointer(s.doc, s.selection, p, selectionChromeCorners, displayedHoverHit(p, true, true), editor.parentMap(s.doc))) { if (selectionFeedback.readOnly) { releaseCapture(); return } else kind = 'move' }
     if (rotationShortcut.current) {
-      if (!kind && e.button === 0 && !space.current && s.tool === 'select' && editor.topSelection().length > 0 &&
+      if (!kind && e.button === 0 && !space.current && s.tool === 'select' && editor.topSelection(true).length > 0 &&
           !pointInContours(p, [selectionChromeCorners])) kind = 'rotate'
       setRotationShortcut(false)
     }
@@ -3930,7 +3930,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return
     }
     let dragKind = kind === 'resize' && s.tool === 'scale' ? 'scale' as const : kind || 'move',
-      ids = editor.topSelection()
+      ids = editor.topSelection(true)
     const moveFromAnywhere = !kind && uiMode === 'sketch' && shortcutPlatform() === 'mac' &&
       s.tool === 'select' && e.altKey && e.metaKey && ids.length > 0 && selected.length > 0 && !selectionFeedback.readOnly
     let clickSelection: string[] | null = null
@@ -4031,7 +4031,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           !selectionFeedback.readOnly && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey)
         alignmentReferenceClick = clickSelection[0]
       if (hit || groupIntent || (gap&&!e.shiftKey)) {
-        ids = editor.topSelection()
+        ids = editor.topSelection(true)
         if (containerMarquee || frameBackgroundMarquee) {
           dragKind = 'marquee'
           ids = []
@@ -4043,7 +4043,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
     }
     const sourceDocument = editor.state.doc, sourceParents = editor.parentMap(sourceDocument)
-    if (['move', 'resize', 'scale', 'rotate'].includes(dragKind) && (!ids.length || editor.selectionSplitsLocked() || ids.some(id => isEffectivelyLocked(sourceDocument, id, sourceParents)))) {
+    if (['move', 'resize', 'scale', 'rotate'].includes(dragKind) && (!ids.length || editor.selectionSplitsLocked() || (ids.some(id => isEffectivelyLocked(sourceDocument, id, sourceParents)) && !ids.every(id => isEffectivelyLocked(sourceDocument, id, sourceParents))) || dragKind === 'move' && lockedFlowMove(sourceDocument, ids, sourceParents))) {
       if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
       return
     }

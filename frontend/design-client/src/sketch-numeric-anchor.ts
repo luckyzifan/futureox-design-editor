@@ -1,4 +1,4 @@
-import { propertyExpression } from './numeric-expression'
+import { propertyExpression, type NumericVariables } from './numeric-expression'
 
 type SketchGeometryField = 'x' | 'y' | 'width' | 'height'
 export type SketchAnchor = 0 | 0.5 | 1
@@ -21,15 +21,15 @@ export function sketchNumericAnchor(raw: string, field: SketchGeometryField): { 
  * The argument of a relative expression is the selected edge's distance.
  */
 export function sketchAnchorPosition(expression: string, anchor: SketchAnchor, original: number,
-    frameSize: number, layerSize: number) {
+    frameSize: number, layerSize: number, variables?: NumericVariables) {
   const span = frameSize - layerSize
   const origin = span * anchor
   const direction = anchor === 1 ? -1 : 1
   const distance = (original - origin) * direction
-  return origin + direction * propertyExpression(expression, distance, 'length')
+  return origin + direction * propertyExpression(expression, distance, 'length', variables)
 }
 
-export function sketchAnchorSize(expression: string, original: number, parentSize: number | undefined) {
+export function sketchAnchorSize(expression: string, original: number, parentSize: number | undefined, variables?: NumericVariables) {
   const percent = /^\s*(?:\d+(?:\.\d*)?|\.\d+)\s*%\s*$/.test(expression)
-  return propertyExpression(expression, percent && parentSize !== undefined ? parentSize : original, 'length')
+  return propertyExpression(expression, percent && parentSize !== undefined ? parentSize : original, 'length', variables)
 }

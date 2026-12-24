@@ -821,7 +821,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return undefined
   }
   if (command === 'rename-all') {
-    if (!nodes.length) return none
+    if (!nodes.length) return page?.children.length ? undefined : phrase(locale, '当前页面没有图层', 'This page has no layers')
     if (lockedSelectionIds(editor).length || nodes.some(node => node.instanceOrigin))
       return phrase(locale, '当前选择不能批量重命名', 'This selection cannot be batch renamed')
     return undefined

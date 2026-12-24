@@ -467,7 +467,7 @@ describe('mounted <Canvas> human-operation workflows', () => {
     expect(hover()?.getAttribute('data-node-id')).toBe(other.id)
   })
 
-  test('locked layer renders locked selection chrome at zoom=64 and unlocks cleanly', async () => {
+  test('locked layer renders locked selection chrome and transform handles at zoom=64', async () => {
     const lockedBox = node('rectangle', 10, 10, 80, 60)
     lockedBox.locked = true
     await mountCanvas([lockedBox], [lockedBox.id], { x: -400, y: -400, zoom: 64 })
@@ -476,7 +476,7 @@ describe('mounted <Canvas> human-operation workflows', () => {
 
     const screenChrome = mount.querySelector('.selection-screen-chrome')
     expect(screenChrome?.getAttribute('data-selection-locked')).toBe('true')
-    // Locked layer has no active resize handles
-    expect(mount.querySelector('[data-testid="resize-0"]')).toBeNull()
+    // Layer-tree selection keeps locked layers transformable.
+    expect(mount.querySelector('[data-testid="resize-0"]')).not.toBeNull()
   })
 })

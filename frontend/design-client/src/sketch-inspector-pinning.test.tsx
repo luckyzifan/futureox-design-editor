@@ -67,7 +67,7 @@ async function menuItem(label: string) {
   await click(target!)
 }
 
-async function setDimension(label: 'W' | 'H', input: string) {
+async function setInput(label: string, input: string) {
   const field = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
   await act(async () => {
     field.focus()
@@ -76,6 +76,7 @@ async function setDimension(label: 'W' | 'H', input: string) {
   })
   await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
 }
+const setDimension = (label: 'W' | 'H', input: string) => setInput(label, input)
 
 test('Sketch edges reflect authored pins and Option switches or clears the axis', async () => {
   const model = await mount()
@@ -318,4 +319,43 @@ test('Sketch arrow steps publish immediately and Escape only discards unfinished
   await press('Escape')
   expect(width()).toBe(43)
   expect(document.activeElement).not.toBe(field)
+})
+
+test('Sketch geometry fields resolve w/h/x/y variables and arithmetic', async () => {
+  const { editor, childId } = await mount()
+  const child = () => editor.state.doc.nodes[childId]
+  await setInput('H', 'w')
+  expect(child()).toMatchObject({ width: 40, height: 40 })
+  await setInput('W', 'h/2')
+  expect(child().width).toBe(20)
+  await setInput('W', 'h * 2')
+  expect(child().width).toBe(80)
+  await setInput('X', 'w + x / 2')
+  expect(selectionParentBounds(editor.state.doc, childId).x).toBeCloseTo(90, 6)
+  await setInput('Y', 'y + h / 2')
+  expect(selectionParentBounds(editor.state.doc, childId).y).toBeCloseTo(50, 6)
+  await act(async () => { editor.undo() })
+  expect(selectionParentBounds(editor.state.doc, childId).y).toBeCloseTo(30, 6)
+  await act(async () => { editor.undo() })
+  expect(selectionParentBounds(editor.state.doc, childId).x).toBeCloseTo(20, 6)
+})
+
+test('Sketch percentage dimensions use the immediate group parent bounds', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const doc = blank('Group percent')
+  const group = node('group', 0, 0, 300, 100)
+  const child = node('rectangle', 0, 0, 100, 100)
+  group.children = [child.id]
+  doc.nodes = { [group.id]: group, [child.id]: child }
+  doc.pages[0].children = [group.id]
+  const instance = editor = new Editor(doc)
+  instance.select([child.id])
+  const host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => root!.render(<PendingEditContext.Provider value={instance}><Inspector editor={instance} /></PendingEditContext.Provider>))
+  await setDimension('W', '100%')
+  expect(instance.state.doc.nodes[child.id].width).toBe(300)
+  await setDimension('H', '50%')
+  expect(instance.state.doc.nodes[child.id].height).toBe(50)
 })
