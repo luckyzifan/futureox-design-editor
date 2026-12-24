@@ -1230,7 +1230,11 @@ fn sketch_layout_receipts_coexist_with_resolvable_variable_bindings() {
 }
 
 #[test]
-fn opacity_variable_bindings_scale_figma_percentages_while_preserving_unit_values() {
+fn opacity_variable_bindings_resolve_raw_values_and_percent_scaling_stays_at_fig_import() {
+    // Percent opacity is a FIG import convention, decided by the importer
+    // from the trusted variableConsumptionMap. Generic resolution never
+    // guesses from the value's magnitude: the authored variable value lands
+    // unchanged, and an out-of-range opacity fails validation explicitly.
     let mut doc: Document = serde_json::from_value(json!({
         "schemaVersion": 42, "id": "d", "name": "OpacityScale",
         "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["pct", "subtle", "unit"]}],
@@ -1264,10 +1268,11 @@ fn opacity_variable_bindings_scale_figma_percentages_while_preserving_unit_value
     .unwrap();
     validate(&doc).unwrap();
     resolve(&mut doc).unwrap();
-    assert!((doc.nodes["pct"].opacity - 0.5).abs() < 1e-9);
-    assert!((doc.nodes["pct"].fills[0].opacity - 0.5).abs() < 1e-9);
-    assert!((doc.nodes["subtle"].opacity - 0.01).abs() < 1e-9);
+    assert!((doc.nodes["pct"].opacity - 50.).abs() < 1e-9);
+    assert!((doc.nodes["pct"].fills[0].opacity - 50.).abs() < 1e-9);
+    assert_eq!(doc.nodes["subtle"].opacity, 1.);
     assert!((doc.nodes["unit"].opacity - 0.5).abs() < 1e-9);
+    assert!(doc.validate().is_err(), "opacity 50 is out of range");
 }
 
 fn component_set_modes_fixture() -> Document {

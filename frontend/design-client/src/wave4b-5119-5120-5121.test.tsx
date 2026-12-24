@@ -120,19 +120,26 @@ describe('#5119 VariablesWorkspace, page mode override, opacity scale & extended
     expect(effectiveVariableModesForNode(editor.state.doc, rect.id).theme).toBe('Dark')
   })
 
-  test('opacity variable Half=50 resolves to 0.5 (50%) instead of clamping to 100%', () => {
+  test('ordinary opacity binding keeps the raw variable value: an out-of-range result is rejected, not rescaled', () => {
     const editor = makeEditor('OpacityScale')
     const rect = node('rectangle', 0, 0, 100, 100)
-    editor.change('bind opacity', d => {
+    editor.change('create rect', d => {
       d.nodes[rect.id] = rect
       d.pages[0].children.push(rect.id)
       const sys = (d.designSystem = emptySystem())
       sys.collections.c1 = { name: 'Primitives', modes: ['Default'], defaultMode: 'Default' }
       sys.variables.half = { name: 'Half', collection: 'c1', kind: 'number', values: { Default: 50 } }
+    })
+    // Percent opacity is a FIG import convention decided from the trusted
+    // variableConsumptionMap, never from the value's magnitude: generic
+    // resolution would carry 50 through unchanged, and the editor rejects
+    // the out-of-range binding instead of silently dividing by 100.
+    const outcome = editor.change('bind opacity', d => {
       d.nodes[rect.id].bindings = { opacity: 'half' }
     })
-
-    expect(editor.state.doc.nodes[rect.id].opacity).toBeCloseTo(0.5, 6)
+    expect(outcome.status).toBe('rejected')
+    expect(editor.state.doc.nodes[rect.id].opacity).toBe(1)
+    expect(editor.state.doc.nodes[rect.id].bindings).toBeUndefined()
   })
 
   test('repeated mode aliases retain the scale of the referenced opacity variable', () => {
@@ -151,7 +158,7 @@ describe('#5119 VariablesWorkspace, page mode override, opacity scale & extended
         d.pages[0].children.push(shape.id)
       }
     })
-    expect(editor.state.doc.nodes[percent.id].opacity).toBeCloseTo(0.01, 6)
+    expect(editor.state.doc.nodes[percent.id].opacity).toBeCloseTo(1, 6)
     expect(editor.state.doc.nodes[unit.id].opacity).toBeCloseTo(0.5, 6)
   })
 

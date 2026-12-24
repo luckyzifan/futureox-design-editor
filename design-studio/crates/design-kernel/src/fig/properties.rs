@@ -27,6 +27,8 @@ pub(super) fn fig_target_aspect_ratio_json([x, y]: [f64; 2]) -> Value {
 pub(super) fn exported_target_aspect_ratio(n: &Node) -> Option<[f64; 2]> {
     if let Some(ratio) = n
         .target_aspect_ratio
+        .as_deref()
+        .copied()
         .filter(|[x, y]| x.is_finite() && y.is_finite() && *x > 0. && *y > 0.)
     {
         return Some(ratio);

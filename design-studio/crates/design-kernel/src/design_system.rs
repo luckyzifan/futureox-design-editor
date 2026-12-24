@@ -1829,15 +1829,6 @@ pub(crate) fn variable_uses_percent_opacity<'a>(s: &'a DesignSystem, id: &'a str
     false
 }
 
-fn resolve_opacity_binding_value(s: &DesignSystem, id: &str, value: f64) -> f64 {
-    let scaled = if value > 1. || variable_uses_percent_opacity(s, id) {
-        value / 100.
-    } else {
-        value
-    };
-    scaled.clamp(0., 1.)
-}
-
 fn apply_typed_binding(
     s: &DesignSystem,
     n: &mut Node,
@@ -1879,7 +1870,11 @@ fn apply_typed_binding(
             if !value.is_finite() {
                 return Err("invalid number: expected finite opacity".into());
             }
-            n.opacity = resolve_opacity_binding_value(s, id, value);
+            // FIG percent opacity is normalized at FIG import only; generic
+            // resolution carries the authored variable value unchanged, so an
+            // out-of-range opacity fails document validation explicitly
+            // instead of being silently rescaled from its magnitude.
+            n.opacity = value;
             return Ok(());
         }
         "visible" => {
@@ -2050,7 +2045,7 @@ fn apply_typed_binding(
                 if !value.is_finite() {
                     return Err("invalid number: expected finite opacity".into());
                 }
-                paint.opacity = resolve_opacity_binding_value(s, id, value);
+                paint.opacity = value;
                 return Ok(());
             }
             (Some("stops"), Some(stop_idx), Some("color"), None) => {
@@ -2097,7 +2092,7 @@ fn apply_typed_binding(
                 if !value.is_finite() {
                     return Err("invalid number: expected finite opacity".into());
                 }
-                stroke.paint.opacity = resolve_opacity_binding_value(s, id, value);
+                stroke.paint.opacity = value;
                 return Ok(());
             }
             (Some("paint"), Some("stops"), Some(stop_idx), Some("color"), None) => {

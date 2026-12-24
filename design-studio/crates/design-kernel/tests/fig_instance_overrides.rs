@@ -1881,7 +1881,7 @@ fn fig_export_preserves_explicit_null_target_aspect_ratio_override_4595() {
 
     let resolved_inherited_inst = &resolved.nodes[&inherited_id];
     let inherited_child = &resolved.nodes[&resolved_inherited_inst.children[0]];
-    assert_eq!(inherited_child.target_aspect_ratio, Some([2.0, 1.0]));
+    assert_eq!(inherited_child.target_aspect_ratio, Some([2.0, 1.0].into()));
     assert!(inherited_child.constrain_proportions);
 
     // Fail-closed negative control: malformed non-null targetAspectRatio still fails export.

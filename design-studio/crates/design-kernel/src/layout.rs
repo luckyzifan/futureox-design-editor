@@ -529,7 +529,7 @@ impl Node {
         self.sizing_ref().clone()
     }
     pub fn validate_layout(&self) -> Result<(), String> {
-        if !axis::target_aspect_ratio_valid(self.target_aspect_ratio) {
+        if !axis::target_aspect_ratio_valid(self.target_aspect_ratio.as_deref().copied()) {
             return Err("Invalid target aspect ratio".into());
         }
         let valid = |v: f64, lo: f64, hi: f64| v.is_finite() && (lo..=hi).contains(&v);
