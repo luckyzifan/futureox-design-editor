@@ -115,8 +115,8 @@ test('opening Variables from the rail floats over the canvas and Escape returns'
   expect(document.querySelector('.canvas-workspace')?.hasAttribute('inert')).toBe(false)
   expect(document.querySelector('[data-testid="canvas"]')).not.toBeNull()
   expect(host.style.width).toBe('720px')
-  // #4721: the default height shows the header plus the table, not just the mode controls.
-  expect(host.style.height).toBe('640px')
+  // #6050: an empty new document uses the compact height; collections use 640px.
+  expect(host.style.height).toBe('340px')
   await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
   expect(document.querySelector('#variables-workspace')).toBeNull()
   expect(document.querySelector('[data-testid="canvas"]')).not.toBeNull()

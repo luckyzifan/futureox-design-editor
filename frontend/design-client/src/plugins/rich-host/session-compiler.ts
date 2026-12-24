@@ -47,8 +47,8 @@ export type Command =
   | { type: 'createPage'; id: string; name?: string; makeCurrent: boolean }
   | { type: 'renamePage'; id: string; name: string }
   | { type: 'reorderPage'; id: string; index: number }
-  | { type: 'styleCreate'; id: string; kind: 'paint' | 'text' | 'effect' | 'grid'; name: string; value: unknown; strokes?: Stroke[]; bindings?: Record<string, string> }
-  | { type: 'styleUpdate'; id: string; name?: string; value?: unknown; strokes?: Stroke[]; bindings?: Record<string, string> }
+  | { type: 'styleCreate'; id: string; kind: 'paint' | 'text' | 'effect' | 'grid'; name: string; value: unknown; strokes?: Stroke[]; bindings?: Record<string, string>; hiddenFromPublishing?: boolean }
+  | { type: 'styleUpdate'; id: string; name?: string; value?: unknown; strokes?: Stroke[]; bindings?: Record<string, string>; hiddenFromPublishing?: boolean }
   | { type: 'styleApply'; nodeId: string; field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'; styleId: string | null; materializeStrokes?: Stroke[] }
   | { type: 'styleDelete'; id: string }
   | { type: 'collectionCreate'; id: string; name: string; modes: string[] }
@@ -56,7 +56,7 @@ export type Command =
   | { type: 'collectionRenameMode'; id: string; mode: string; name: string }
   | { type: 'collectionRemoveMode'; id: string; mode: string }
   | { type: 'variableCreate'; id: string; name: string; collectionId: string; kind: 'color' | 'number' | 'boolean' | 'string'; values: Record<string, unknown> }
-  | { type: 'variableUpdateMeta'; id: string; name?: string; description?: string; scopes?: string[]; codeSyntax?: Record<string, string | null> }
+  | { type: 'variableUpdateMeta'; id: string; name?: string; description?: string; scopes?: string[]; codeSyntax?: Record<string, string | null>; hiddenFromPublishing?: boolean }
   | { type: 'variableSet'; id: string; mode: string; value: unknown }
   | { type: 'variableBind'; nodeId: string; path: string; variableId: string | null }
 export type Working = {
@@ -917,13 +917,14 @@ export function createCommandCompiler({
         childOrder.createEmpty(command.id); if (command.makeCurrent) page = command.id
       } else if (command.type === 'renamePage') ops.push({ method: 'page.update', params: { id: command.id, patch: { name: command.name } } })
       else if (command.type === 'reorderPage') ops.push({ method: 'page.reorder', params: { id: command.id, index: command.index } })
-      else if (command.type === 'styleCreate') ops.push({ method: 'style.create', params: { id: command.id, name: command.name, kind: command.kind, value: command.value, ...(command.strokes ? { strokes: command.strokes } : {}), ...(command.bindings !== undefined ? { bindings: command.bindings } : {}) } })
+      else if (command.type === 'styleCreate') ops.push({ method: 'style.create', params: { id: command.id, name: command.name, kind: command.kind, value: command.value, ...(command.strokes ? { strokes: command.strokes } : {}), ...(command.bindings !== undefined ? { bindings: command.bindings } : {}), ...(command.hiddenFromPublishing !== undefined ? { hiddenFromPublishing: command.hiddenFromPublishing } : {}) } })
       else if (command.type === 'styleUpdate') {
         const params: Record<string, unknown> = { styleId: command.id }
         if (command.name !== undefined) params.name = command.name
         if (command.value !== undefined) params.value = command.value
         if (command.strokes !== undefined) params.strokes = command.strokes
         if (command.bindings !== undefined) params.bindings = command.bindings
+        if (command.hiddenFromPublishing !== undefined) params.hiddenFromPublishing = command.hiddenFromPublishing
         ops.push({ method: 'style.update', params })
       } else if (command.type === 'styleApply') {
         if (!command.styleId && command.materializeStrokes) {
@@ -944,6 +945,7 @@ export function createCommandCompiler({
         if (command.description !== undefined) params.description = command.description
         if (command.scopes !== undefined) params.scopes = command.scopes
         if (command.codeSyntax !== undefined) params.codeSyntax = command.codeSyntax
+        if (command.hiddenFromPublishing !== undefined) params.hiddenFromPublishing = command.hiddenFromPublishing
         ops.push({ method: 'variable.update', params })
       }
       else if (command.type === 'variableSet') ops.push({ method: 'variable.setValue', params: { variableId: command.id, mode: command.mode, value: command.value } })

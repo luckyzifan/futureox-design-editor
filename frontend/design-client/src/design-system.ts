@@ -10,6 +10,7 @@ import {
 import { utf8ByteLength } from './shared/encoding'
 import { cloneValue } from './draft'
 import { resourceLimits } from './resource-budget'
+import { variableModeLimit } from './variable-limits'
 import { defaultColorSettings } from './color'
 import { equalValue } from './document-patch'
 import { installSketchResources, inheritSketchTypography, syncInstanceOverrideTextStyle, syncInstanceOverrideSharedCorners } from './sketch-library-resources'
@@ -29,6 +30,8 @@ export type VariableCollection = {
   name: string
   modes: string[]
   defaultMode: string
+  /** Figma `hiddenFromPublishing`: private local resource, excluded from published libraries. */
+  hiddenFromPublishing?: boolean
   /** Optional parent collection ID for Figma Extended Variable Collections. */
   extendsCollectionId?: string
   /** Sparse per-inherited-variable mode overrides (`variableId -> modeName -> value`). */
@@ -55,6 +58,8 @@ export type DesignSystem = {
       /** Empty or omitted means the variable has no description. */
       description?: string
       codeSyntax?: VariableCodeSyntax
+      /** Figma `hiddenFromPublishing`: private local resource, excluded from published libraries. */
+      hiddenFromPublishing?: boolean
     }
   >
   activeModes: Record<string, string>
@@ -63,6 +68,8 @@ export type DesignSystem = {
   styles: Record<string, {
     name: string
     kind: 'paint' | 'text' | 'effect' | 'grid'
+    /** Figma `hiddenFromPublishing`: private local resource, excluded from published libraries. */
+    hiddenFromPublishing?: boolean
     value: unknown
     strokes?: import('./model').Stroke[]
     effects?: import('./model').Effect[]
@@ -784,7 +791,7 @@ export function createExtendedCollection(
   const nextModes = modes ? modes.map(m => m.trim()) : [...parent.modes]
   if (
     !nextModes.length ||
-    nextModes.length > resourceLimits().maxVariableModes ||
+    nextModes.length > variableModeLimit() ||
     nextModes.some(m => !validCollectionName(m)) ||
     new Set(nextModes).size !== nextModes.length
   ) {
@@ -1180,6 +1187,87 @@ async function digest(value: unknown) {
     (v) => v.toString(16).padStart(2, '0'),
   ).join('')
 }
+
+/** Exclude local resources marked hiddenFromPublishing from a published library.
+ * Runtime fallbacks stay on layers/styles; bindings to private resources are removed. */
+function stripHiddenFromPublishedLibrary(doc: DesignDocument) {
+  const system = doc.designSystem
+  if (!system) return
+  const hiddenCollections = new Set<string>(
+    Object.entries(system.collections).filter(([, c]) => c.hiddenFromPublishing === true).map(([id]) => id),
+  )
+  for (let changed = true; changed;) {
+    changed = false
+    for (const [id, c] of Object.entries(system.collections)) {
+      if (!hiddenCollections.has(id) && c.extendsCollectionId && hiddenCollections.has(c.extendsCollectionId)) {
+        hiddenCollections.add(id)
+        changed = true
+      }
+    }
+  }
+  const hiddenVariables = new Set<string>(
+    Object.entries(system.variables)
+      .filter(([, v]) => v.hiddenFromPublishing === true || hiddenCollections.has(v.collection))
+      .map(([id]) => id),
+  )
+  const hiddenStyles = new Set<string>(
+    Object.entries(system.styles).filter(([, s]) => s.hiddenFromPublishing === true).map(([id]) => id),
+  )
+  if (!hiddenCollections.size && !hiddenVariables.size && !hiddenStyles.size) return
+  if (hiddenVariables.size) {
+    for (const [id, variable] of Object.entries(system.variables)) {
+      if (hiddenVariables.has(id)) continue
+      for (const [mode, raw] of Object.entries(variable.values)) {
+        if (!raw || typeof raw !== 'object' || !('alias' in raw) || !hiddenVariables.has(raw.alias)) continue
+        try {
+          variable.values[mode] = variableValue(system, raw.alias, { ...system.activeModes, [variable.collection]: mode }, new Set(), variable.collection)
+        } catch { /* keep the authored fallback for admission to decide */ }
+      }
+    }
+  }
+  for (const id of hiddenCollections) {
+    delete system.collections[id]
+    delete system.activeModes[id]
+  }
+  for (const id of hiddenVariables) delete system.variables[id]
+  for (const id of hiddenStyles) delete system.styles[id]
+  for (const collection of Object.values(system.collections)) {
+    if (!collection.overrides) continue
+    for (const variableId of [...Object.keys(collection.overrides)]) {
+      if (hiddenVariables.has(variableId)) delete collection.overrides[variableId]
+    }
+    if (!Object.keys(collection.overrides).length) delete collection.overrides
+  }
+  const stripRecord = (record: { bindings?: Record<string, string>; styleRefs?: Record<string, string>; variableModes?: Record<string, string> } | undefined) => {
+    if (!record) return
+    if (record.bindings) {
+      for (const [path, id] of Object.entries(record.bindings)) if (hiddenVariables.has(id)) delete record.bindings[path]
+      if (!Object.keys(record.bindings).length) delete record.bindings
+    }
+    if (record.styleRefs) {
+      for (const [field, id] of Object.entries(record.styleRefs)) if (hiddenStyles.has(id)) delete record.styleRefs[field]
+      if (!Object.keys(record.styleRefs).length) delete record.styleRefs
+    }
+    if (record.variableModes) {
+      for (const id of Object.keys(record.variableModes)) if (hiddenCollections.has(id)) delete record.variableModes[id]
+      if (!Object.keys(record.variableModes).length) delete record.variableModes
+    }
+  }
+  for (const page of doc.pages) stripRecord(page as { variableModes?: Record<string, string> })
+  for (const node of Object.values(doc.nodes)) {
+    stripRecord(node)
+    if (!node.instance) continue
+    for (const fields of Object.values(node.instance.overrides)) {
+      stripRecord(fields as { bindings?: Record<string, string>; styleRefs?: Record<string, string>; variableModes?: Record<string, string> })
+    }
+  }
+  for (const style of Object.values(system.styles)) {
+    if (!style.bindings) continue
+    for (const [path, id] of Object.entries(style.bindings)) if (hiddenVariables.has(id)) delete style.bindings[path]
+    if (!Object.keys(style.bindings).length) delete style.bindings
+  }
+}
+
 export async function publishLibrary(
   document: DesignDocument,
   version: number,
@@ -1225,6 +1313,7 @@ export async function publishLibrary(
   delete doc.animations
   delete doc.prototype
   if (doc.designSystem) doc.designSystem.libraries = {}
+  stripHiddenFromPublishedLibrary(doc)
   validateDocument(doc)
   return {
     format: 'forma-library',

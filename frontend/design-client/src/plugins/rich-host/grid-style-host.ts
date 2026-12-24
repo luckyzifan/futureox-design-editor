@@ -14,24 +14,26 @@ export type GridStyleView = {
   type: 'GRID'
   name: string
   description: string
+  hiddenFromPublishing: boolean
   layoutGrids: StoredFigmaLayoutGrid[]
 }
 
-export function gridStyleView(id: string, style: { name: string; value: unknown }, description = '', colorSpace: FigmaColorSpace = 'srgb'): GridStyleView {
+export function gridStyleView(id: string, style: { name: string; value: unknown; hiddenFromPublishing?: boolean }, description = '', colorSpace: FigmaColorSpace = 'srgb'): GridStyleView {
   return {
     id, type: 'GRID', name: style.name, description,
+    hiddenFromPublishing: style.hiddenFromPublishing === true,
     layoutGrids: Array.isArray(style.value) ? documentLayoutGridsToFigma(style.value as LayoutGrid[], colorSpace) : [],
   }
 }
 
 export function legacyGridView(
-  grid: { id: string; name: string; description?: string; layoutGrids: StoredFigmaLayoutGrid[] },
+  grid: { id: string; name: string; description?: string; hiddenFromPublishing?: boolean; layoutGrids: StoredFigmaLayoutGrid[] },
   description = grid.description ?? '',
 ): GridStyleView {
-  return { id: grid.id, type: 'GRID', name: grid.name, description, layoutGrids: grid.layoutGrids }
+  return { id: grid.id, type: 'GRID', name: grid.name, description, hiddenFromPublishing: grid.hiddenFromPublishing === true, layoutGrids: grid.layoutGrids }
 }
 
-type StyleRecord = { id: string; name: string; kind: string; value: unknown }
+type StyleRecord = { id: string; name: string; kind: string; value: unknown; hiddenFromPublishing?: boolean }
 
 type GridStyleCommand =
   | { type: 'styleCreate'; id: string; kind: 'grid'; name: string; value: unknown[] }
@@ -42,7 +44,7 @@ export type GridStyleHost = {
   body: Record<string, unknown>
   stagedDocument(): DesignDocument
   styleRecord(id: string): StyleRecord | null
-  writeStyle(id: string, patch: { name?: string; value?: unknown }): void
+  writeStyle(id: string, patch: { name?: string; value?: unknown; hiddenFromPublishing?: boolean }): void
   pushCommand(command: GridStyleCommand): void
   newId(): string
   requireDesignWrite(): void
@@ -110,14 +112,22 @@ export function handleGridStyleHostOp(op: string, host: GridStyleHost): { handle
       if (body.layoutGrids !== undefined) {
         host.writeStyle(id, { value: figmaLayoutGridsToDocument(host.validateLayoutGrids(body.layoutGrids), host.colorSpace?.()) })
       }
+      if (body.hiddenFromPublishing !== undefined) {
+        if (typeof body.hiddenFromPublishing !== 'boolean') throw new PluginApiError('invalid_value', 'hiddenFromPublishing must be a boolean')
+        host.writeStyle(id, { hiddenFromPublishing: body.hiddenFromPublishing })
+      }
       return { handled: true, value: null }
     }
     const stored = host.currentStore()
     if (!gridStyleGet(stored, id)) throw new PluginApiError('not_found', 'Grid style does not exist')
     const store = host.loadStore()
-    const patch: { name?: string; description?: string; layoutGrids?: StoredFigmaLayoutGrid[] } = {}
+    const patch: { name?: string; description?: string; hiddenFromPublishing?: boolean; layoutGrids?: StoredFigmaLayoutGrid[] } = {}
     if (body.name !== undefined) patch.name = shortText(body.name, 'name', 200)
     if (body.description !== undefined) patch.description = shortText(body.description, 'description', 1000)
+    if (body.hiddenFromPublishing !== undefined) {
+      if (typeof body.hiddenFromPublishing !== 'boolean') throw new PluginApiError('invalid_value', 'hiddenFromPublishing must be a boolean')
+      patch.hiddenFromPublishing = body.hiddenFromPublishing
+    }
     if (body.layoutGrids !== undefined) patch.layoutGrids = host.validateLayoutGrids(body.layoutGrids)
     gridStyleUpdate(store, id, patch)
     host.setStoreDirty()

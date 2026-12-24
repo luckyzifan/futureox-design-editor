@@ -1609,6 +1609,7 @@ pub(super) fn import_sketch_parts(
         );
         style_fidelity.insert(style_id.to_string(), Value::Object(entry));
         let admitted = crate::design_system::SharedStyle {
+            hidden_from_publishing: false,
             sketch_corners,
             name,
             kind: kind.into(),

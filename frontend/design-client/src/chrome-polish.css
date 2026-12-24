@@ -680,9 +680,11 @@ html[data-reduced-motion="true"] .editor-shell[data-layout-transition] .editor-w
 .prototype-flows { display: grid; gap: 8px; margin-bottom: 12px; }
 .prototype-flows > header { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 6px; }
 .embedded-design-tools .prototype-flows > header { padding: 0 0 8px; }
-.prototype-flows > header h3 { flex: 1 1 auto; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.prototype-flows > header > button { flex: 0 0 auto; white-space: nowrap; margin-bottom: 0; }
+.prototype-flows > header h3 { flex: 1 1 auto; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
+.embedded-design-tools .design-tools .prototype-flows > header h3 { margin: 0; line-height: 28px; min-height: 28px; font-size: 11px; }
+.prototype-flows > header > button { flex: 0 0 auto; white-space: nowrap; margin-bottom: 0; min-height: 28px; }
 .prototype-flows h3 { margin: 0; }
+.embedded-design-tools .design-tools .prototype-interactions-heading { margin: 8px 0 6px; font-size: 11px; line-height: 1.4; }
 .prototype-flow {
   display: grid;
   gap: 6px;

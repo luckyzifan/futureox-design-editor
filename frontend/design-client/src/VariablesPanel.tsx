@@ -13,7 +13,7 @@ import { gamutMark, paintReadout } from './color-field'
 import type { InterfaceLocale } from './interface-preference'
 import { bindingHeading, collectionModeLabel, copyModeOption, deleteModeLabel, deleteVariableLabel, exportModeLabel, layerModeLabel, modeCapacity, modePageStatus, removalMore, removalReferences, removalTitle, renameModeLabel, translateProfessional, useProfessionalDialogText, variableCountStatus, variableDetailsLabel, variablePageStatus, variableQualifiedLabel } from './professional-dialog-messages'
 import { commitPendingEdits, registerPendingEdit } from './pending-edits'
-import { resourceLimits } from './resource-budget'
+import { variableModeLimit } from './variable-limits'
 import {
   clearCollectionOverride,
   createExtendedCollection,
@@ -34,7 +34,7 @@ import {
   createVariableCollection, deleteVariable, deleteVariableCollection, deleteVariableMode, duplicateVariables,
   forceDeleteVariable, forceDeleteVariableCollection, forceDeleteVariableMode,
   bindingKindsForProperty, materializeVariableCell, modeReferences, parseVariableLiteral, renameVariable, renameVariableCollection,
-  renameVariableMode, scopesForKind, setVariableCell, setVariableCodeSyntax, setVariableDefaultMode, setVariableDescription, setVariableScopes,
+  renameVariableMode, scopesForKind, setVariableCell, setVariableCodeSyntax, setVariableCollectionHiddenFromPublishing, setVariableDefaultMode, setVariableDescription, setVariableHiddenFromPublishing, setVariableScopes,
   validVariableCode, validVariableDescription, validVariableName, variableGroup,
   variableIndex, variableKinds, variableReferences, variableVisibleForBinding, type Variable, type VariableKind,
 } from './variable-editing'
@@ -258,13 +258,18 @@ function VariableDescription({ editor, id, value, change, readOnly }: { editor: 
 function VariableDetails({ editor, id, variable, change, onClose, readOnly }: {
   editor: Editor; id: string; variable: Variable; change: Change; onClose: () => void; readOnly?: boolean
 }) {
-  const { tr } = useProfessionalDialogText()
+  const { tr, locale } = useProfessionalDialogText()
   const code = (platform: 'WEB' | 'ANDROID' | 'iOS', label: string) => <label key={platform}>{tr(label)}
     <DraftInput editor={editor} disabled={readOnly} aria-label={tr(label)} value={variable.codeSyntax?.[platform] || ''} normalize={value => value.trim()}
       validate={validVariableCode} onCommit={value => change('设置变量代码名', draft => setVariableCodeSyntax(draft, id, platform, value))} />
   </label>
   return <section className="variables-details" aria-label={tr('变量详情')} tabIndex={-1}>
     <strong>{variable.name}</strong>
+    <label className="variables-publish-toggle">
+      <input type="checkbox" disabled={readOnly} checked={variable.hiddenFromPublishing === true}
+        onChange={event => change('设置变量隐藏发布', draft => setVariableHiddenFromPublishing(draft, id, event.target.checked))} />
+      {locale === 'en' ? 'Hide from publishing' : '发布时隐藏'}
+    </label>
     <label>{tr('描述')}<VariableDescription editor={editor} id={id} value={variable.description || ''} change={change} readOnly={readOnly} /></label>
     {code('WEB', 'Web 代码名')}
     {code('ANDROID', 'Android 代码名')}
@@ -477,7 +482,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     }
   }
   const duplicateMode = (mode: string) => {
-    if (!collection || collection.modes.length >= resourceLimits().maxVariableModes) return
+    if (!collection || collection.modes.length >= variableModeLimit()) return
     const copyName = nextCopyModeName(mode, collection.modes)
     if (run('复制变量模式', d => {
       addVariableMode(d, collectionId, copyName, mode)
@@ -513,7 +518,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     }
   }
   const addMode = () => {
-    if (!collection || !validVariableName(newMode.trim()) || collection.modes.includes(newMode.trim()) || collection.modes.length >= resourceLimits().maxVariableModes) return
+    if (!collection || !validVariableName(newMode.trim()) || collection.modes.includes(newMode.trim()) || collection.modes.length >= variableModeLimit()) return
     if (run('新增变量模式', d => addVariableMode(d, collectionId, newMode, copyFrom !== null && collection.modes.includes(copyFrom) ? copyFrom : collection.defaultMode))) {
       setNewMode('')
       setModePage(Math.floor(collection.modes.length / MODE_PAGE_SIZE))
@@ -720,6 +725,11 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       <div className="variables-main">
         {!collection ? <div className="variables-empty"><strong>{tr('用变量统一颜色、尺寸与文案')}</strong><p>{tr('新建集合后，可为不同模式设置值，并绑定到图层。')}</p></div> : <>
           <div className="variables-collection-title"><DraftInput key={collectionId} editor={editor} disabled={readOnly} aria-label={tr('重命名集合')} value={collection.name} normalize={value => value.trim()} validate={validVariableName} onCommit={value => change('重命名变量集合', d => renameVariableCollection(d, collectionId, value))} />
+            <label className="variables-publish-toggle" title={locale === 'en' ? 'Hide collection from published libraries' : '在发布的组件库中隐藏此集合'}>
+              <input type="checkbox" disabled={readOnly} aria-label={locale === 'en' ? `Hide collection ${collection.name} from publishing` : `隐藏集合 ${collection.name} 的发布`} checked={collection.hiddenFromPublishing === true}
+                onChange={event => change('设置变量集合隐藏发布', d => setVariableCollectionHiddenFromPublishing(d, collectionId, event.target.checked))} />
+              {locale === 'en' ? 'Hide from publishing' : '发布时隐藏'}
+            </label>
             <button
               type="button"
               data-testid="extend-collection-btn"
@@ -766,7 +776,8 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               </button>
             </div>
           )}
-          <div className="variables-mode-settings">
+          <div className="variables-mode-bar">
+          <div className="variables-mode-settings" title={tr('未指定当前模式时使用默认模式；页面与图层局部模式优先。')}>
             <label>{tr('当前模式')}<AppSelect disabled={readOnly} ariaLabel={collectionModeLabel(collection.name, '当前模式', locale)} value={system.activeModes[collectionId] ?? collection.defaultMode} options={collection.modes.map(mode => ({ value: mode, label: mode }))} onChange={next => run('切换主题', d => setVariableMode(d, collectionId, next))} /></label>
             <label>{locale === 'en' ? 'Page mode' : '当前页模式'}<AppSelect
               disabled={readOnly}
@@ -782,12 +793,13 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               }}
             /></label>
             <label>{tr('默认模式')}<AppSelect disabled={readOnly} ariaLabel={collectionModeLabel(collection.name, '默认模式', locale)} value={collection.defaultMode} options={collection.modes.map(mode => ({ value: mode, label: mode }))} onChange={next => run('设置默认变量模式', d => setVariableDefaultMode(d, collectionId, next))} /></label>
-            <small>{tr('未指定当前模式时使用默认模式；页面与图层局部模式优先。')}</small>
           </div>
           <div className="variables-add-mode"><input aria-label={tr('新增模式名称')} disabled={readOnly} placeholder={tr('新增模式')} value={newMode} onChange={e => setNewMode(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); addMode() } }} />
-            <AppSelect ariaLabel={tr('复制模式值来源')} disabled={readOnly} value={copyFrom !== null && collection.modes.includes(copyFrom) ? copyFrom : collection.defaultMode} options={collection.modes.map(mode => ({ value: mode, label: copyModeOption(mode, locale) }))} onChange={next => setCopyFrom(next)} />
+            <AppSelect disabled={readOnly} ariaLabel={tr('复制模式值来源')} value={copyFrom !== null && collection.modes.includes(copyFrom) ? copyFrom : collection.defaultMode} options={collection.modes.map(mode => ({ value: mode, label: copyModeOption(mode, locale) }))} onChange={next => setCopyFrom(next)} />
             <button type="button" disabled={readOnly || !validVariableName(newMode.trim()) || collection.modes.includes(newMode.trim()) || collection.modes.length >= resourceLimits().maxVariableModes} onClick={addMode}>{tr('添加模式')}</button><small>{modeCapacity(collection.modes.length, locale)}</small></div>
+          </div>
+          <div className="variables-table-toolbar">
           <div className="variables-search"><input ref={searchInputRef} type="search" aria-label={tr('搜索变量')} placeholder={tr('搜索变量名称或分组')} value={query} onChange={e => navigate(() => { setQuery(e.target.value); setRowPage(0) })} />
             <AppSelect ariaLabel={tr('变量类型筛选')} value={kind} options={[{ value: 'all', label: tr('全部类型') }, ...variableKinds.map(kind => ({ value: kind, label: kindName(kind, locale) }))]} onChange={next => navigate(() => { setKind(next); setRowPage(0) })} />
             <span role="status">{variableCountStatus(filtered.length, variables.length, locale)}</span></div>
@@ -801,6 +813,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               onChange={next => { if (next) create(next as VariableKind) }} /> : variableKinds.map(kind => <button type="button" disabled={readOnly} key={kind} onClick={() => create(kind)}>+ {kindName(kind, locale)}</button>)}
             <button type="button" disabled={readOnly || !selectedRows.size} aria-keyshortcuts="Shift+Enter"
               onClick={duplicate}>{locale === 'en' ? 'Duplicate selected' : '复制所选变量'}</button>
+          </div>
           </div>
           <div className="variables-pager"><span>{modePageStatus(columnPage * MODE_PAGE_SIZE + 1, Math.min((columnPage + 1) * MODE_PAGE_SIZE, collection.modes.length), collection.modes.length, locale)}</span>
             <button type="button" aria-label={tr('上一组模式')} disabled={columnPage === 0} onClick={() => navigate(() => setModePage(columnPage - 1))}>←</button>
@@ -868,6 +881,11 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                       : (locale === 'en' ? 'Inherited' : '继承')}
                   </span>
                 )}
+                {!inherited && <label className="variables-publish-toggle variables-row-publish-toggle" title={locale === 'en' ? 'Hide this variable from published libraries' : '在发布的组件库中隐藏此变量'}>
+                  <input type="checkbox" aria-label={locale === 'en' ? `Hide variable ${v.name} from publishing` : `隐藏变量 ${v.name} 的发布`} checked={v.hiddenFromPublishing === true}
+                    onChange={event => run('设置变量隐藏发布', d => setVariableHiddenFromPublishing(d, id, event.target.checked))} />
+                  {locale === 'en' ? 'Hide from publishing' : '发布时隐藏'}
+                </label>}
                 {!inherited && scopesForKind(v.kind).length > 0 && <details className="variables-scopes">
                   <summary>{locale === 'en' ? 'Scopes' : '范围'}</summary>
                   <label><input type="checkbox" disabled={readOnly} aria-label={locale === 'en' ? `${v.name} All scopes` : `${v.name} 全部范围`} checked={v.scopes === undefined}

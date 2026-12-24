@@ -649,6 +649,18 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
           } else delete action.transitionPreserveScroll
         })
       }} /></label>
+    <label>{english ? 'Reset video state' : '重置视频状态'}<input type="checkbox" role="switch" aria-label={english ? 'Reset video state' : '重置视频状态'}
+      disabled={layerLocked || action?.kind !== 'navigate' || floating && !!destination}
+      checked={action?.transitionResetVideoPosition === true}
+      onChange={change => {
+        const enabled = change.currentTarget.checked
+        update('修改视频重置', (_draft, event) => {
+          const action = navigationAction(event)
+          if (!action || action.kind !== 'navigate') return
+          if (enabled) action.transitionResetVideoPosition = true
+          else delete action.transitionResetVideoPosition
+        })
+      }} /></label>
     </>}
     {fixedNodes.length > 0 && <label>{fixedLabel}<input type="checkbox" role="switch" aria-label={fixedLabel} disabled={layerLocked}
       checked={fixedChecked} onChange={change => {

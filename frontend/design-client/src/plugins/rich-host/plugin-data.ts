@@ -31,6 +31,7 @@ export type StoredFigmaLayoutGrid = {
 export type StoredGridStyle = {
   name: string
   description?: string
+  hiddenFromPublishing?: boolean
   layoutGrids: StoredFigmaLayoutGrid[]
 }
 export type StoredTextStyleMeta = {
@@ -247,6 +248,7 @@ export function gridStyleUpdate(store: PluginDataStore, id: string, patch: Parti
     [id]: {
       name: patch.name !== undefined ? patch.name : existing.name,
       ...(patch.description !== undefined ? (patch.description ? { description: patch.description } : {}) : existing.description ? { description: existing.description } : {}),
+      ...(patch.hiddenFromPublishing !== undefined ? (patch.hiddenFromPublishing ? { hiddenFromPublishing: true } : {}) : existing.hiddenFromPublishing ? { hiddenFromPublishing: true } : {}),
       layoutGrids: patch.layoutGrids !== undefined ? structuredClone(patch.layoutGrids) : structuredClone(existing.layoutGrids),
     },
   }

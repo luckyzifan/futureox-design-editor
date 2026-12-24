@@ -6,6 +6,7 @@ import { figLayoutGrids } from './import-fig-properties'
 import { isFigCodeLayerRecord, isFigShaderPaint } from './import-fig-nodes'
 import type { UnsupportedFeatureDiagnostic } from './import-svg'
 import { validVariableCode, validVariableDescription, type Variable } from './variable-editing'
+import { MAX_VARIABLE_MODES } from './variable-limits'
 
 type FigRecord = Record<string, any>
 type Warnings = { add(message: string): unknown }
@@ -234,7 +235,7 @@ export function applyFigDocumentSemantics(
     if (name.length > 512) throw new Error(`FIG 共享样式 ${name.slice(0, 32)} 的名称过长；原文件未修改`)
     if (record.styleType === 'GRID') {
       const { grids } = figLayoutGrids(record.layoutGrids)
-      styles[id] = { name, kind: 'grid', value: grids }
+      styles[id] = { name, kind: 'grid', value: grids, ...(record.isPublishable === false ? { hiddenFromPublishing: true } : {}) }
       if (doc.schemaVersion < 4) doc.schemaVersion = 4
       continue
     }
@@ -246,6 +247,7 @@ export function applyFigDocumentSemantics(
       for (const message of notes) warnings.add(`FIG 共享样式 ${name}: ${message}`)
     }
     else styles[id] = { name, kind: 'text', value: textStyleOf(record, warnings) }
+    if (record.isPublishable === false) styles[id].hiddenFromPublishing = true
     if (record.fontName?.family) {
       const styleFonts = (system(doc).sketchContainers!.figStyleFontFamilies ??= {}) as Record<string, string>
       styleFonts[id] = String(record.fontName.family)
@@ -781,7 +783,7 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
     const nameCount = (usedNames.get(baseName) ?? 0) + 1
     usedNames.set(baseName, nameCount)
     const displayName = nameCount > 1 && allExternal ? `${baseName} (${nameCount})` : baseName
-    systemDoc.collections[collectionId] = { name: displayName, modes: mergedModes, defaultMode: best.parsed.defaultMode }
+    systemDoc.collections[collectionId] = { name: displayName, modes: mergedModes, defaultMode: best.parsed.defaultMode, ...(best.record.isPublishable === false ? { hiddenFromPublishing: true } : {}) }
     systemDoc.activeModes[collectionId] = best.parsed.defaultMode
   }
   const keyToId = new Map<string, string>()
@@ -844,6 +846,7 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
       name: String(record.name || 'Variable').slice(0, 512), collection, kind, values,
       ...(scopes !== undefined ? { scopes } : {}),
       ...(description ? { description } : {}), ...(codeSyntax ? { codeSyntax } : {}),
+      ...(record.isPublishable === false ? { hiddenFromPublishing: true } : {}),
     }
     if (unreadableEasing) pushFigNote(doc, `${unreadableEasing} easing variable values had no readable curve and kept linear`)
     if (kind === 'timing' || kind === 'easing') doc.schemaVersion = Math.max(doc.schemaVersion, 36) as DesignDocument['schemaVersion']

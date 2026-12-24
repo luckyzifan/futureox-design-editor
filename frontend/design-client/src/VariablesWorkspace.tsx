@@ -31,10 +31,13 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const host = useRef<HTMLElement>(null)
-  // 640px keeps the mode configuration above a visible table (at least a few
-  // variable rows) at the 1440×900 default; clampPlace still bounds it to the
-  // viewport and the window stays resizable.
-  const [place, setPlace] = useState<Place>(() => clampPlace({ x: 280, y: 72, width: 720, height: 640 }))
+  // Collections need 640px to keep mode configuration above a visible table;
+  // an empty new document starts compact so the empty-state card fills the window.
+  // clampPlace still bounds the window to the viewport and it stays resizable.
+  const [place, setPlace] = useState<Place>(() => {
+    const hasCollections = Object.keys(editor.state.doc.designSystem?.collections ?? {}).length > 0
+    return clampPlace({ x: 280, y: 72, width: 720, height: hasCollections ? 640 : 340 })
+  })
   const placeRef = useRef(place)
   placeRef.current = place
   useEffect(() => {

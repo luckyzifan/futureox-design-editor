@@ -1,5 +1,6 @@
 import { MAX_DOCUMENT_VARIABLE_MODES } from './resource-budget'
 import { emptySystem } from './design-system'
+import { MAX_VARIABLE_MODES } from './variable-limits'
 import { readFigOverlayFields } from './fig-overlay-settings'
 import type { DesignDocument } from './model'
 import { hasSchemaExtras, isPrototypeEasing, normalizeSafePrototypeUrl, type Interaction, type PrototypeAction } from './prototype'
@@ -641,6 +642,15 @@ function playableAction(
   }
   const mapped = styled({ kind, target }, action)
   if (!mapped) return { reason: '不支持的过渡动画配置' }
+  if (action.extraScrollOffset != null) {
+    if (kind !== 'scroll-to') return { reason: 'extraScrollOffset 仅支持滚动至动作' }
+    const offset = objectOf(action.extraScrollOffset)
+    const x = numberOf(offset?.x), y = numberOf(offset?.y)
+    if (x === undefined || y === undefined || Math.abs(x) > 1e7 || Math.abs(y) > 1e7) {
+      return { reason: '滚动偏移超出范围' }
+    }
+    mapped.scrollOffset = { x, y }
+  }
   if (kind === 'overlay' || kind === 'swap-overlay') {
     const position = objectOf(action.overlayRelativePosition)
     if (position) {
@@ -1076,6 +1086,9 @@ function styled(action: PrototypeAction, source: Record<string, unknown>): Proto
   }
   if (typeof source.transitionResetInteractiveComponents === 'boolean') {
     action.transitionResetInteractiveComponents = source.transitionResetInteractiveComponents
+  }
+  if (typeof source.transitionResetVideoPosition === 'boolean') {
+    action.transitionResetVideoPosition = source.transitionResetVideoPosition
   }
   return action
 }

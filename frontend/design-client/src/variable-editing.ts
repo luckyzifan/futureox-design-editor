@@ -8,6 +8,7 @@ import { emptySystem, isMotionVariable, MOTION_VARIABLE_SCHEMA, variableValue, t
 import { uid, type DesignDocument, type DesignNode } from './model'
 import { isPrototypeEasing, type PrototypeAction } from './prototype'
 import { utf8ByteLength } from './shared/encoding'
+import { variableModeLimit } from './variable-limits'
 import { VARIANT_BINDING_PREFIX, variantBindingAxis } from './variant-binding-paths'
 
 export type Variable = DesignSystem['variables'][string]
@@ -555,4 +556,17 @@ export function setVariableCodeSyntax(doc: DesignDocument, id: string, platform:
   else delete syntax[platform]
   if (syntax.WEB || syntax.ANDROID || syntax.iOS) v.codeSyntax = syntax
   else delete v.codeSyntax
+}
+
+export function setVariableHiddenFromPublishing(doc: DesignDocument, id: string, hidden: boolean) {
+  const current = variable(doc, id)
+  if (hidden) current.hiddenFromPublishing = true
+  else delete current.hiddenFromPublishing
+  syncSketchSwatchTables(doc)
+}
+export function setVariableCollectionHiddenFromPublishing(doc: DesignDocument, id: string, hidden: boolean) {
+  const current = collection(doc, id)
+  if (hidden) current.hiddenFromPublishing = true
+  else delete current.hiddenFromPublishing
+  syncSketchSwatchTables(doc)
 }

@@ -157,6 +157,12 @@ pub fn valid_prototype_key(key: &str) -> bool {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScrollOffset {
+    pub x: f64,
+    pub y: f64,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SpringParams {
     pub mass: f64,
     pub stiffness: f64,
@@ -268,6 +274,12 @@ pub struct Action {
     /// state on transition. Schema passthrough only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_reset_interactive_components: Option<bool>,
+    /// `transitionResetVideoPosition`: reset destination videos to 00:00.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_reset_video_position: Option<bool>,
+    /// `extraScrollOffset`: X/Y offset used by `scroll-to` actions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_offset: Option<ScrollOffset>,
     /// `transitionDurationVar`: number variable supplying the duration
     /// (Figma binds durations to number variables only). Schema
     /// passthrough only.
@@ -297,6 +309,8 @@ impl Action {
             || self.transition_preserve_scroll.is_some()
             || self.transition_reset_scroll_position.is_some()
             || self.transition_reset_interactive_components.is_some()
+            || self.transition_reset_video_position.is_some()
+            || self.scroll_offset.is_some()
             || self.transition_duration_var.is_some()
             || self.transition_easing_var.is_some()
     }
@@ -877,6 +891,15 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                         });
                     }
                 }
+                if let Some(offset) = &a.scroll_offset
+                    && (a.kind != "scroll-to"
+                        || !offset.x.is_finite()
+                        || !offset.y.is_finite()
+                        || offset.x.abs() > 1e7
+                        || offset.y.abs() > 1e7)
+                {
+                    return Err("Invalid prototype scroll offset".into());
+                }
                 if a.kind != "open-link" && (a.url.is_some() || a.open_in_new_tab.is_some()) {
                     return Err("Prototype link fields require open-link action".into());
                 }
@@ -890,7 +913,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 validate_schema_extras(doc, a)?;
                 match a.kind.as_str() {
                     "navigate" | "overlay" | "swap-overlay" | "scroll-to" => {
-                        if !a.target.as_ref().is_some_and(|t| doc.nodes.contains_key(t)) {
+                        if a.kind == "navigate" && a.target.is_none() {
+                            // Figma's "None" destination is an explicit no-op navigate.
+                        } else if !a.target.as_ref().is_some_and(|t| doc.nodes.contains_key(t)) {
                             return Err("Missing prototype destination".into());
                         }
                     }

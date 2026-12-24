@@ -1623,6 +1623,18 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     (d.schemaVersion < 18 && usesSpatialBlur(e)) || (d.schemaVersion < 17 && usesColorControls(e)))
   if (d.schemaVersion < 10 && features.has(FEATURE_LOCAL_TOOLS)) throw new Error('本地扩展工具需要设计文件版本10')
   validateNodeVariableModes(featureDoc, nodes, d.schemaVersion < 6 ? features.has(FEATURE_VARIABLE_MODES) : undefined)
+  if (d.designSystem) {
+    const hiddenFlag = (value: unknown) => value === undefined || typeof value === 'boolean'
+    for (const collection of Object.values(d.designSystem.collections ?? {})) {
+      if (!hiddenFlag(collection?.hiddenFromPublishing)) throw new Error('变量集合隐藏发布标记无效')
+    }
+    for (const variable of Object.values(d.designSystem.variables ?? {})) {
+      if (!hiddenFlag(variable?.hiddenFromPublishing)) throw new Error('变量隐藏发布标记无效')
+    }
+    for (const style of Object.values(d.designSystem.styles ?? {})) {
+      if (!hiddenFlag(style?.hiddenFromPublishing)) throw new Error('共享样式隐藏发布标记无效')
+    }
+  }
   if (d.schemaVersion < 9 && features.has(FEATURE_GRADIENT_BLUR)) throw new Error('渐变模糊需要设计文件版本 9')
   if (d.schemaVersion < 13 && features.has(FEATURE_IMAGE_ADJUSTS)) throw new Error('图片调整需要设计文件版本 13')
   if (d.schemaVersion < 14 && features.has(FEATURE_PATTERN_TILES)) throw new Error('图案平铺需要设计文件版本 14')

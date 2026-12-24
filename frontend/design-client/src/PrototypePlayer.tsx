@@ -1337,7 +1337,7 @@ export function PrototypePlayer({
     const element = scroll.current
     if (!target) return
     const cancels: Array<() => void> = []
-    const { moves: nestedTargets, shiftX, shiftY } = planNestedScrollTo(sampled.document, page.id, nested.ranges, state.scrollTarget)
+    const { moves: nestedTargets, shiftX, shiftY } = planNestedScrollTo(sampled.document, page.id, nested.ranges, state.scrollTarget, state.scrollOffset)
     if (nestedTargets.size > 0) {
       if (!state.transitionMs || reducedMotionRequested()) {
         setNestedOffsets(prev => {
@@ -1363,8 +1363,8 @@ export function PrototypePlayer({
       }
     }
     if (element && (scrollX || scrollY || overflow === undefined)) {
-      const targetLeft = Math.max(0, (target.bounds.x - shiftX - frame.x) * zoom)
-      const targetTop = Math.max(0, (target.bounds.y - shiftY - frame.y) * zoom)
+      const targetLeft = Math.max(0, (target.bounds.x - shiftX - frame.x + (state.scrollOffset?.x ?? 0)) * zoom)
+      const targetTop = Math.max(0, (target.bounds.y - shiftY - frame.y + (state.scrollOffset?.y ?? 0)) * zoom)
       const cancelTop = animatePrototypeScroll(element, {
         left: scrollX ? targetLeft : 0,
         top: scrollY || overflow === undefined ? targetTop : 0,
@@ -1382,7 +1382,7 @@ export function PrototypePlayer({
         for (const event of ['wheel', 'touchstart', 'pointerdown']) element.removeEventListener(event, interrupt)
       }
     }
-  }, [state.scrollTarget, state.current, state.scrollRequest])
+  }, [state.scrollTarget, state.scrollOffset?.x, state.scrollOffset?.y, state.current, state.scrollRequest])
   // Hide unrelated roots/siblings while retaining definitions for component resolution.
   const scrolls = scrollX || scrollY || overflow === undefined
   const visibleDoc = useMemo(() => prototypeFrameView(doc, current, scrollX || scrollY).document, [doc, current, scrollX, scrollY])

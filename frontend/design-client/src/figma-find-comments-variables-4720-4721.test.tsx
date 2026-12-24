@@ -43,21 +43,31 @@ async function mount(element: ReactElement) {
 
 const groupButtons = (group: Element) => [...group.querySelectorAll<HTMLButtonElement>('button')]
 
-test('#4721 the floating variables window defaults to 640px tall, still bounded by the viewport', async () => {
+test('#4721 the floating variables window defaults to 640px with collections and stays compact when empty', async () => {
   const owned = new Editor(blank('Variables'))
   editor = owned
   const host = await mount(<VariablesWorkspace editor={owned} floating onToggleFloating={() => {}} onClose={() => {}} />)
   const workspace = host.querySelector<HTMLElement>('#variables-workspace')!
   expect(workspace.getAttribute('data-floating')).toBe('true')
-  // jsdom defaults to a 768px viewport; 640 stays unclamped and leaves room for
-  // the table below the collection header instead of squeezing it out.
-  expect(workspace.style.height).toBe('640px')
+  expect(workspace.style.height).toBe('340px')
   expect(workspace.style.width).toBe('720px')
   await act(async () => root?.unmount())
+  root = undefined
+  const withCollection = new Editor(blank('Variables with collection'))
+  withCollection.change('collection', draft => {
+    draft.designSystem = { collections: { theme: { name: 'Theme', modes: ['Light'], defaultMode: 'Light' } }, variables: {}, activeModes: {}, styles: {}, libraries: {} }
+  })
+  editor = withCollection
+  const withData = await mount(<VariablesWorkspace editor={withCollection} floating onToggleFloating={() => {}} onClose={() => {}} />)
+  const sized = withData.querySelector<HTMLElement>('#variables-workspace')!
+  expect(sized.style.height).toBe('640px')
+  expect(sized.style.width).toBe('720px')
+  await act(async () => root?.unmount())
+  root = undefined
   const originalHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
   Object.defineProperty(window, 'innerHeight', { configurable: true, value: 600 })
   try {
-    const small = await mount(<VariablesWorkspace editor={owned} floating onToggleFloating={() => {}} onClose={() => {}} />)
+    const small = await mount(<VariablesWorkspace editor={withCollection} floating onToggleFloating={() => {}} onClose={() => {}} />)
     const clamped = small.querySelector<HTMLElement>('#variables-workspace')!
     expect(Number.parseFloat(clamped.style.height)).toBeLessThanOrEqual(600 - 16)
     expect(Number.parseFloat(clamped.style.height)).toBeGreaterThan(480)

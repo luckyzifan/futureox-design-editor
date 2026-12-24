@@ -5,6 +5,7 @@ import { uid, type DesignDocument } from './model'
 import { validVariableCode, validVariableDescription } from './variable-editing'
 import { isPrototypeEasing } from './prototype'
 import { utf8ByteLength } from './shared/encoding'
+import { variableModeLimit } from './variable-limits'
 
 type TokenKind = 'color' | 'number' | 'boolean' | 'string' | 'timing' | 'easing'
 type ModeToken = {

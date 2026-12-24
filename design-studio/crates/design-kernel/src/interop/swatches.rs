@@ -328,6 +328,7 @@ pub(super) fn admit(doc: &mut Document) {
                 if adaptive {
                     Collection {
                         name: library,
+                        hidden_from_publishing: false,
                         modes: vec![LIGHT_MODE.into(), DARK_MODE.into()],
                         default_mode: LIGHT_MODE.into(),
                         extends_collection_id: None,
@@ -336,6 +337,7 @@ pub(super) fn admit(doc: &mut Document) {
                 } else {
                     Collection {
                         name: library,
+                        hidden_from_publishing: false,
                         modes: vec![DEFAULT_MODE.into()],
                         default_mode: DEFAULT_MODE.into(),
                         extends_collection_id: None,
@@ -353,6 +355,7 @@ pub(super) fn admit(doc: &mut Document) {
             name,
             collection,
             kind: "color".into(),
+            hidden_from_publishing: false,
             values,
             scopes: None,
             description,

@@ -380,7 +380,7 @@ export function createSessionViews(context: SessionViewContext) {
     const styles = stagedView().document.designSystem?.styles
     if (!styles || !Object.hasOwn(styles, id)) return null
     const found = styles[id]
-    return { id, name: found.name, kind: found.kind as 'paint' | 'text' | 'effect' | 'grid', value: found.value, strokes: found.strokes, bindings: found.bindings }
+    return { id, name: found.name, kind: found.kind as 'paint' | 'text' | 'effect' | 'grid', value: found.value, strokes: found.strokes, bindings: found.bindings, hiddenFromPublishing: found.hiddenFromPublishing === true }
   }
   function resolveTextStyleFontSize(styleId: string): number {
     const stored = context.pluginStoreDirty ? context.pluginStore : readPluginData(currentDoc())
@@ -435,6 +435,7 @@ export function createSessionViews(context: SessionViewContext) {
       id: style.id,
       type: style.kind === 'paint' ? 'PAINT' : style.kind === 'text' ? 'TEXT' : 'EFFECT',
       name: pluginStyleName(style.name),
+      hiddenFromPublishing: style.hiddenFromPublishing === true,
       description,
       paints: stylePaints,
       ...(plain ? { boundVariables: colorIds.length ? { color: colorIds } : {} } : {}),
@@ -452,13 +453,14 @@ export function createSessionViews(context: SessionViewContext) {
       paragraphIndent: text?.paragraphIndent ?? 0,
     }
   }
-  function writeStyle(id: string, patch: { name?: string; value?: unknown; strokes?: Stroke[]; bindings?: Record<string, string> }) {
+  function writeStyle(id: string, patch: { name?: string; value?: unknown; strokes?: Stroke[]; bindings?: Record<string, string>; hiddenFromPublishing?: boolean }) {
     const pending = pendingStyle(id)
     if (pending) {
       if (patch.name !== undefined) pending.name = patch.name
       if (patch.value !== undefined) pending.value = patch.value
       if (patch.strokes !== undefined) pending.strokes = patch.strokes
       if (patch.bindings !== undefined) pending.bindings = patch.bindings
+      if (patch.hiddenFromPublishing !== undefined) pending.hiddenFromPublishing = patch.hiddenFromPublishing
       markCommandsDirty()
       return
     }
@@ -470,6 +472,10 @@ export function createSessionViews(context: SessionViewContext) {
     const current = styleRecord(id)
     if (!current) throw new PluginApiError('not_found', 'Style does not exist')
     if (typeof body.name === 'string') writeStyle(id, { name: shortText(body.name, 'name', 200) })
+    if (body.hiddenFromPublishing !== undefined) {
+      if (typeof body.hiddenFromPublishing !== 'boolean') throw new PluginApiError('invalid_value', 'hiddenFromPublishing must be a boolean')
+      writeStyle(id, { hiddenFromPublishing: body.hiddenFromPublishing })
+    }
     if (body.description !== undefined) {
       loadPluginStore()
       styleDescriptionSet(context.pluginStore, id, shortText(body.description, 'description', 1000))
@@ -634,6 +640,7 @@ export function createSessionViews(context: SessionViewContext) {
     return {
       id,
       name: found.name,
+      hiddenFromPublishing: found.hiddenFromPublishing === true,
       defaultModeId: found.defaultMode,
       modes: found.modes.map(name => ({ modeId: name, name })),
       variableIds,
@@ -648,6 +655,7 @@ export function createSessionViews(context: SessionViewContext) {
     const info = {
       id,
       name: found.name,
+      hiddenFromPublishing: found.hiddenFromPublishing === true,
       description: found.description ?? '',
       scopes: found.scopes ? [...found.scopes] : ['ALL_SCOPES'],
       codeSyntax: found.codeSyntax ? { ...found.codeSyntax } : {},

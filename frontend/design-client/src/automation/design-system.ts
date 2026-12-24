@@ -31,6 +31,7 @@ import { font_faces_json } from '../generated/design-kernel/design_kernel'
 import { AutomationError, type AutomationContext, type AutomationExtension } from './types'
 import { utf8ByteLength } from '../shared/encoding'
 import { resourceLimits } from '../resource-budget'
+import { variableModeLimit } from '../variable-limits'
 import { VARIANT_BINDING_PREFIX, variantBindingAxis } from '../variant-binding-paths'
 import { bindVariantAxisVariable, unbindVariantAxisVariable } from '../variant-bindings'
 import { SKETCH_COLORS_COLLECTION, syncSketchSwatchTables } from '../sketch-swatch'
@@ -234,6 +235,7 @@ function validateVariableValue(d: DesignDocument, v: Variable, value: unknown): 
 function validateStyle(d: DesignDocument, s: Style) {
   key(s.name, 'style name', 512)
   if (!(styleKinds as readonly string[]).includes(s.kind)) throw new Error('Unknown style kind')
+  if (s.hiddenFromPublishing !== undefined && typeof s.hiddenFromPublishing !== 'boolean') throw new Error('Invalid style hiddenFromPublishing')
   if (s.kind !== 'paint' && (s.strokes !== undefined || s.effects !== undefined)) throw new Error('Only paint styles carry strokes/effects')
   if (s.kind === 'grid' && d.schemaVersion < 12) throw new Error('Shared grid style requires schema 12')
   if (s.kind === 'grid' && !Array.isArray(s.value)) throw new Error('Invalid shared style layout grids')
@@ -333,7 +335,8 @@ export function validateDesignSystemDocument(d: DesignDocument): void {
     for (const [id, c] of Object.entries(s.collections)) {
       key(id); key(c.name, 'collection name', 512)
       const modes = strings(c.modes, 'modes')
-      if (modes.length > resourceLimits().maxVariableModes || !modes.includes(c.defaultMode)) throw new Error('Invalid collection default mode')
+      if (modes.length > variableModeLimit() || !modes.includes(c.defaultMode)) throw new Error('Invalid collection default mode')
+      if (c.hiddenFromPublishing !== undefined && typeof c.hiddenFromPublishing !== 'boolean') throw new Error('Invalid collection hiddenFromPublishing')
     }
     for (const [id, mode] of Object.entries(s.activeModes)) if (!resource(s.collections, id, 'collection').modes.includes(mode)) throw new Error('Unknown active variable mode')
     for (const [id, v] of Object.entries(s.variables)) {
@@ -344,6 +347,7 @@ export function validateDesignSystemDocument(d: DesignDocument): void {
         (v.codeSyntax && [v.codeSyntax.WEB, v.codeSyntax.ANDROID, v.codeSyntax.iOS].some(code => code !== undefined && !validVariableCode(code))))
         throw new Error('Invalid variable description or code syntax')
       if (isMotionVariable(v.kind) && d.schemaVersion < MOTION_VARIABLE_SCHEMA) throw new Error('Motion variable requires document schema 36')
+      if (v.hiddenFromPublishing !== undefined && typeof v.hiddenFromPublishing !== 'boolean') throw new Error('Invalid variable hiddenFromPublishing')
       if (Object.keys(object(v.values, 'values')).length !== c.modes.length || c.modes.some(m => !Object.hasOwn(v.values, m))) throw new Error('Variable requires exactly one value for every collection mode')
       Object.values(v.values).forEach(value => validateVariableValue(d, v, value))
     }
@@ -764,10 +768,15 @@ export const designSystemExtensions: AutomationExtension[] = [
     s.collections[id] = { name: key(p.name, 'name', 512), modes, defaultMode }; s.activeModes[id] = defaultMode
     return { id }
   }),
-  extension('collection.update', 'Rename a variable collection or change its default mode.', { collectionId: str, name: str, defaultMode: str }, ['collectionId'], true, (d, p) => {
+  extension('collection.update', 'Rename a variable collection, change its default mode, or toggle hiddenFromPublishing.', { collectionId: str, name: str, defaultMode: str, hiddenFromPublishing: { type: 'boolean' } }, ['collectionId'], true, (d, p) => {
     const c = resource(d.designSystem?.collections, p.collectionId, 'collection')
     if (p.name !== undefined) c.name = key(p.name, 'name', 512)
     if (p.defaultMode !== undefined) c.defaultMode = key(p.defaultMode, 'defaultMode')
+    if (p.hiddenFromPublishing !== undefined) {
+      if (typeof p.hiddenFromPublishing !== 'boolean') throw new Error('hiddenFromPublishing must be a boolean')
+      if (p.hiddenFromPublishing) c.hiddenFromPublishing = true
+      else delete c.hiddenFromPublishing
+    }
     return { id: p.collectionId }
   }),
   extension('collection.delete', 'Delete an empty, unreferenced variable collection.', { collectionId: str }, ['collectionId'], true, (d, p) => {
@@ -825,18 +834,24 @@ export const designSystemExtensions: AutomationExtension[] = [
     if (sketchColor) syncSketchSwatchTables(d)
     return { id }
   }),
-  extension('variable.update', 'Update a local variable name, description, scopes, or codeSyntax without changing its identity or kind.', {
+  extension('variable.update', 'Update a local variable name, description, scopes, codeSyntax, or hiddenFromPublishing without changing its identity or kind.', {
     variableId: str,
     name: str,
     description: str,
     scopes: { type: 'array', items: str },
     codeSyntax: { type: 'object', additionalProperties: { oneOf: [str, { type: 'null' }] } },
+    hiddenFromPublishing: { type: 'boolean' },
   }, ['variableId'], true, (d, p) => {
     const id = key(p.variableId, 'variableId')
     const v = resource(d.designSystem?.variables, id, 'variable')
-    const hasField = p.name !== undefined || p.description !== undefined || p.scopes !== undefined || p.codeSyntax !== undefined
+    const hasField = p.name !== undefined || p.description !== undefined || p.scopes !== undefined || p.codeSyntax !== undefined || p.hiddenFromPublishing !== undefined
     if (!hasField) throw new Error('variable.update requires at least one field to update')
     if (p.name !== undefined) v.name = key(p.name, 'name', 512)
+    if (p.hiddenFromPublishing !== undefined) {
+      if (typeof p.hiddenFromPublishing !== 'boolean') throw new Error('hiddenFromPublishing must be a boolean')
+      if (p.hiddenFromPublishing) v.hiddenFromPublishing = true
+      else delete v.hiddenFromPublishing
+    }
     if (p.description !== undefined) {
       if (typeof p.description !== 'string') throw new Error('Invalid description')
       setVariableDescription(d, id, p.description)
@@ -960,10 +975,14 @@ export const designSystemExtensions: AutomationExtension[] = [
     return list(d.designSystem?.styles).filter(s => p.kind === undefined || s.kind === p.kind)
   }),
   extension('style.get', 'Read a local shared style.', { styleId: str }, ['styleId'], false, (d, p) => ({ id: p.styleId, ...resource(d.designSystem?.styles, p.styleId, 'style') })),
-  extension('style.create', 'Create a local paint, text, effect, or layout-grid style with optional style-level variable bindings; this does not publish a cloud library.', { id: str, name: str, kind: styleKindSchema, value: {}, strokes: { type: 'array' }, effects: { type: 'array' }, bindings: obj }, ['name', 'kind', 'value'], true, (d, p) => {
+  extension('style.create', 'Create a local paint, text, effect, or layout-grid style with optional style-level variable bindings and hiddenFromPublishing; this does not publish a cloud library.', { id: str, name: str, kind: styleKindSchema, value: {}, strokes: { type: 'array' }, effects: { type: 'array' }, bindings: obj, hiddenFromPublishing: { type: 'boolean' } }, ['name', 'kind', 'value'], true, (d, p) => {
     const s = system(d), id = newId(s.styles, p.id), kind = styleKind(p.kind), style = { name: key(p.name, 'name', 512), kind, value: copy(p.value) } as Style
     if (p.strokes !== undefined) style.strokes = copy(p.strokes) as Style['strokes']
     if (p.effects !== undefined) style.effects = copy(p.effects) as Style['effects']
+    if (p.hiddenFromPublishing !== undefined) {
+      if (typeof p.hiddenFromPublishing !== 'boolean') throw new Error('hiddenFromPublishing must be a boolean')
+      if (p.hiddenFromPublishing) style.hiddenFromPublishing = true
+    }
     if (p.bindings !== undefined) {
       const bindings = styleBindings(p.bindings)
       if (Object.keys(bindings).length) style.bindings = bindings
@@ -973,9 +992,14 @@ export const designSystemExtensions: AutomationExtension[] = [
     if (style.strokes?.length || style.effects?.length) d.schemaVersion = Math.max(d.schemaVersion, 12) as DesignDocument['schemaVersion']
     s.styles[id] = style; return { id }
   }),
-  extension('style.update', 'Update a local shared style while preserving its kind and references; empty bindings clear style-level variable bindings.', { styleId: str, name: str, value: {}, strokes: { type: 'array' }, effects: { type: 'array' }, bindings: obj }, ['styleId'], true, (d, p) => {
+  extension('style.update', 'Update a local shared style while preserving its kind and references; empty bindings clear style-level variable bindings.', { styleId: str, name: str, value: {}, strokes: { type: 'array' }, effects: { type: 'array' }, bindings: obj, hiddenFromPublishing: { type: 'boolean' } }, ['styleId'], true, (d, p) => {
     const s = resource(d.designSystem?.styles, p.styleId, 'style')
     if (p.name !== undefined) s.name = key(p.name, 'name', 512)
+    if (p.hiddenFromPublishing !== undefined) {
+      if (typeof p.hiddenFromPublishing !== 'boolean') throw new Error('hiddenFromPublishing must be a boolean')
+      if (p.hiddenFromPublishing) s.hiddenFromPublishing = true
+      else delete s.hiddenFromPublishing
+    }
     if (Object.hasOwn(p, 'value')) s.value = copy(p.value)
     if (p.strokes !== undefined) s.strokes = copy(p.strokes) as Style['strokes']
     if (p.effects !== undefined) s.effects = copy(p.effects) as Style['effects']

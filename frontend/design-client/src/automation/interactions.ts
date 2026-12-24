@@ -103,8 +103,8 @@ const PROTOTYPE_ACTION_FIELDS = [
   'kind','target','value','durationMs','easingCurve','overlayPosition','targetVariable','targetVariableModeId',
   'targetVariableSetId','targetVariableSetKey','targetVariableData','mediaAction','mediaSkipByAmount',
   'mediaSkipToTime','transitionShouldSmartAnimate','transitionOverridesEnabled','transitionPreserveScroll',
-  'transitionResetScrollPosition','transitionResetInteractiveComponents','transitionDurationVar',
-  'transitionEasingVar','clipId',
+  'transitionResetScrollPosition','transitionResetInteractiveComponents','transitionResetVideoPosition',
+  'scrollOffset','transitionDurationVar','transitionEasingVar','clipId',
 ]
 const PROTOTYPE_INTERACTION_FIELDS = ['trigger','actions','delayMs','mediaHitTimeMs','condition','key','endActions']
 const NODE_TARGET_ACTIONS = ['navigate','swap-with','overlay','swap-overlay','change-to','scroll-to','set-visibility']
@@ -145,7 +145,17 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
         if(Object.keys(a).some(k=>!PROTOTYPE_ACTION_FIELDS.includes(k)))throw new Error('Unknown prototype action field')
         const kind=String(a.kind)
         if(!SUPPORTED_PROTOTYPE_ACTIONS.has(kind))throw new Error('Unsupported prototype action')
-        if(NODE_TARGET_ACTIONS.includes(kind)&&!d.nodes[String(a.target)])throw new Error('Action target not found')
+        if(NODE_TARGET_ACTIONS.includes(kind)){
+          if(kind==='navigate'&&a.target===undefined){}
+          else if(!d.nodes[String(a.target)])throw new Error('Action target not found')
+        }
+        if(a.scrollOffset!==undefined){
+          if(kind!=='scroll-to')throw new Error('scrollOffset requires a scroll-to action')
+          const offset=obj(a.scrollOffset)
+          if(Object.keys(offset).some(key=>key!=='x'&&key!=='y'))throw new Error('Unknown scroll offset field')
+          num(offset.x,'scrollOffset.x',-1e7,1e7);num(offset.y,'scrollOffset.y',-1e7,1e7)
+        }
+        if(a.transitionResetVideoPosition!==undefined&&typeof a.transitionResetVideoPosition!=='boolean')throw new Error('Invalid video reset flag')
         if(kind==='change-to'&&!d.nodes[String(a.target)]?.component)throw new Error('Prototype change-to destination must be a component')
         if(kind==='open-link'&&a.target!==undefined)throw new Error('Prototype open-link action cannot target a node')
         if(kind==='open-link' && (!isSafePrototypeUrl(a.url) || a.openInNewTab!==undefined && typeof a.openInNewTab!=='boolean'))throw new Error('Invalid external prototype URL or target')

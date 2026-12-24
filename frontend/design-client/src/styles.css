@@ -3664,6 +3664,14 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .prototype-interaction-fields select, .prototype-interaction-fields input { width: 100%; min-width: 0; height: 24px; padding: 0 6px; font-size: 11px; box-sizing: border-box; }
 .prototype-interaction-fields .app-select { width: 100%; min-width: 0; }
 .prototype-interaction-fields .app-select-trigger { width: 100%; min-height: 24px; height: 24px; padding: 0 6px; font-size: 11px; }
+.prototype-interaction-fields .prototype-spring-editor, .prototype-interaction-fields .prototype-bezier-editor { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.prototype-interaction-fields .prototype-bezier-editor { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.prototype-interaction-fields .prototype-spring-editor label, .prototype-interaction-fields .prototype-bezier-editor label { display: grid; grid-template-columns: 1fr; gap: 2px; }
+.prototype-interaction-fields .prototype-spring-editor label > span, .prototype-interaction-fields .prototype-bezier-editor label > span { font-size: 9px; }
+.prototype-interaction-fields .prototype-interaction-checks { display: grid; gap: 4px; padding: 4px 0; }
+.prototype-interaction-fields .prototype-interaction-checks label { display: flex; align-items: center; gap: 6px; grid-template-columns: none; }
+.prototype-interaction-fields .prototype-interaction-checks input { width: auto; height: auto; }
+.prototype-scroll-offset-editor { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .prototype-interaction-actions { display: flex; justify-content: flex-end; }
 .ellipse-arc-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 8px 0; }
 /* #4718: three equal arc columns left ~27px for the value, clipping a full

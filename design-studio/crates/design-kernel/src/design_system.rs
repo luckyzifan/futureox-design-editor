@@ -61,6 +61,11 @@ pub struct FontSource {
     pub run_digests: BTreeMap<String, String>,
 }
 pub const MAX_COLLECTION_INHERITANCE_DEPTH: usize = 16;
+/// Official Figma maximum modes per variable collection.
+pub const MAX_COLLECTION_MODES: usize = 40;
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -68,6 +73,9 @@ pub struct Collection {
     pub name: String,
     pub modes: Vec<String>,
     pub default_mode: String,
+    /// Figma `hiddenFromPublishing`: private local collection excluded from published libraries.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden_from_publishing: bool,
     /// Optional parent collection ID for Figma Extended Variable Collections.
     #[serde(
         rename = "extendsCollectionId",
@@ -101,6 +109,9 @@ pub struct Variable {
     pub collection: String,
     pub kind: String,
     pub values: BTreeMap<String, Value>,
+    /// Figma `hiddenFromPublishing`: private local variable excluded from published libraries.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden_from_publishing: bool,
     /// Figma variable scopes. Absent means every field of this kind.
     /// An empty list is hidden from pickers; existing bindings still resolve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -118,6 +129,9 @@ pub struct Variable {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharedStyle {
+    /// Figma `hiddenFromPublishing`: private local style excluded from published libraries.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden_from_publishing: bool,
     /// Native Sketch paint styles may include the receiving layer's corners.
     /// Disabled styles retain their values but leave the layer geometry alone.
     #[serde(
@@ -674,6 +688,7 @@ pub fn create_extended_collection(
         id.clone(),
         Collection {
             name: name.trim().to_string(),
+            hidden_from_publishing: false,
             modes: next_modes,
             default_mode: default_mode.clone(),
             extends_collection_id: Some(parent_id.to_string()),

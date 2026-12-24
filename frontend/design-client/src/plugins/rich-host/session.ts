@@ -2937,6 +2937,19 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         execute('collection.update', { collectionId: shortText(body.id, 'id', 128), name: shortText(body.name, 'name', 200) }, true)
         return null
       }
+      if (op === 'collectionPatch') {
+        const id = shortText(body.id, 'id', 128)
+        const patch: Record<string, unknown> = { collectionId: id }
+        if (body.name !== undefined) patch.name = shortText(body.name, 'name', 200)
+        if (body.hiddenFromPublishing !== undefined) {
+          if (typeof body.hiddenFromPublishing !== 'boolean') throw new PluginApiError('invalid_value', 'hiddenFromPublishing must be a boolean')
+          patch.hiddenFromPublishing = body.hiddenFromPublishing
+        }
+        if (Object.keys(patch).length === 1) return null
+        flushQueued()
+        execute('collection.update', patch, true)
+        return null
+      }
       if (op === 'collectionAddMode') {
         const id = shortText(body.id, 'id', 128)
         const modeName = shortText(body.name, 'mode', 80)
@@ -3020,6 +3033,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             throw new PluginApiError('invalid_value', 'Variable description must be a string up to 4096 characters')
           }
           cmd.description = body.description
+        }
+        if (body.hiddenFromPublishing !== undefined) {
+          if (typeof body.hiddenFromPublishing !== 'boolean') throw new PluginApiError('invalid_value', 'hiddenFromPublishing must be a boolean')
+          cmd.hiddenFromPublishing = body.hiddenFromPublishing
         }
         if (body.scopes !== undefined) {
           if (!Array.isArray(body.scopes) || body.scopes.some(item => typeof item !== 'string')) {
