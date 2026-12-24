@@ -23,15 +23,34 @@ test('Choose Smart Layout can cancel, apply and abandon a stale selection', asyn
     editor.select([group.id])
     await act(async () => root.render(<SketchSmartLayoutDialog editor={editor}/>))
     const open = () => act(async () => dispatchEditorCommand(editor, 'sketch-choose-smart-layout'))
-    const select = () => document.querySelector<HTMLSelectElement>('[role="dialog"] select')!
-    const selectDirection = (value: string) => act(async () => {
-      select().value = value; select().dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    const trigger = () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-haspopup="listbox"]')!
+    const openList = async () => {
+      await act(async () => trigger().click())
+      expect(trigger().getAttribute('aria-expanded')).toBe('true')
+      const list = document.getElementById(trigger().getAttribute('aria-controls')!)!
+      expect(list.getAttribute('role')).toBe('listbox')
+      return list
+    }
+    const selectDirection = async (value: string) => {
+      const list = await openList()
+      expect([...list.querySelectorAll('[role="option"]')].map(option => option.getAttribute('data-value')))
+        .toEqual(['none', 'ltr', 'h-center', 'rtl', 'ttb', 'v-center', 'btt'])
+      const target = list.querySelector<HTMLButtonElement>(`[role="option"][data-value="${value}"]`)!
+      await act(async () => target.click())
+      expect(trigger().dataset.value).toBe(value)
+      expect(trigger().getAttribute('aria-expanded')).toBe('false')
+      expect(document.getElementById(list.id)).toBeNull()
+    }
+    const escape = () => act(async () => trigger().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
     const before = editor.authoredDocument
     await open()
-    expect(select().options).toHaveLength(7)
+    const firstList = await openList()
+    expect(firstList.querySelectorAll('[role="option"]')).toHaveLength(7)
+    await escape()
+    expect(document.getElementById(firstList.id)).toBeNull()
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
     await selectDirection('rtl')
-    await act(async () => { select().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    await escape()
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(editor.authoredDocument).toBe(before)
     await open()
@@ -41,7 +60,9 @@ test('Choose Smart Layout can cancel, apply and abandon a stale selection', asyn
     editor.undo()
     expect(editor.authoredDocument).toEqual(before)
     await open()
+    const staleList = await openList()
     await act(async () => editor.select([child.id]))
+    expect(document.getElementById(staleList.id)).toBeNull()
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(editor.authoredDocument).toEqual(before)
   } finally { await act(async () => root.unmount()); editor.dispose(); document.body.replaceChildren() }
