@@ -487,3 +487,52 @@ fn ending_truncation_cuts_a_single_overlong_unbreakable_line() {
         .unwrap();
     assert_eq!(layout.glyphs.last().unwrap().id, ellipsis.0);
 }
+
+#[test]
+fn list_options_apply_start_number_prefix_suffix_number_style_and_custom_bullet() {
+    let fonts = fonts();
+    let ordered = fonts
+        .node_layout(
+            &node(
+                "A\nB",
+                serde_json::json!({
+                    "list": "ordered",
+                    "listStart": 3,
+                    "listPrefix": "[",
+                    "listSuffix": "]",
+                    "listNumberStyle": "alpha-upper",
+                }),
+                400.,
+            ),
+            None,
+        )
+        .unwrap();
+    let ordered_markers: Vec<_> = ordered
+        .list_markers
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(ordered_markers, ["[C.]", "[D.]"]);
+
+    let bullet = fonts
+        .node_layout(
+            &node(
+                "A\nB",
+                serde_json::json!({
+                    "list": "bullet",
+                    "listBullet": "*",
+                    "listPrefix": "<",
+                    "listSuffix": ">",
+                }),
+                400.,
+            ),
+            None,
+        )
+        .unwrap();
+    let bullet_markers: Vec<_> = bullet
+        .list_markers
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(bullet_markers, ["<*>", "<*>"]);
+}

@@ -30,7 +30,7 @@ export function validateSketchDataCatalog(input: unknown, schema: number): void 
       !['text', 'json', 'images'].includes(String(ds.kind)) || !Array.isArray(ds.items) ||
       !ds.items.length || ds.items.length > 5000 || !ds.items.every(count)) return invalid()
     if (ds.kind === 'images' && (ds.items.length > 128 || ds.items.some(s =>
-      s.length > 32 + Math.ceil(8 * 1024 * 1024 / 3) * 4 || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(s)))) return invalid()
+      s.length > 32 + Math.ceil(8 * 1024 * 1024 / 3) * 4 || !/^data:image\/(png|jpeg|webp|gif|tiff);base64,[A-Za-z0-9+/]+={0,2}$/.test(s)))) return invalid()
     const fields = ds.fields === undefined ? [] : ds.fields
     const rows = ds.records === undefined ? [] : ds.records
     if (!Array.isArray(fields) || fields.length > 5000 || !fields.every(k => key(k) && count(k)) || !Array.isArray(rows) ||

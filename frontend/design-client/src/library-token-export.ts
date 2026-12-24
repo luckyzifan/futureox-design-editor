@@ -7,6 +7,7 @@ import {
 } from './design-system'
 import type { InterfaceLocale } from './interface-preference'
 import { validMeshGradient } from './mesh-gradient'
+import { TEXT_LIST_NUMBER_STYLES, validListAffix, validListBullet, validListStart } from './list-options'
 import {
   TEXT_CASES,
   blendModes,
@@ -970,7 +971,8 @@ function encodeGrid(value: unknown, managed: boolean, code: LibraryTokenExportEr
 
 const textStyleKeys = new Set([
   'verticalAlign', 'textCase', 'paragraphSpacing', 'paragraphIndent', 'list', 'listLevel',
-  'listSpacing', 'fontId', 'fallbacks', 'weight', 'italic', 'lineHeight', 'lineHeightPixels',
+  'listSpacing', 'listStart', 'listPrefix', 'listSuffix', 'listBullet', 'listNumberStyle',
+  'fontId', 'fallbacks', 'weight', 'italic', 'lineHeight', 'lineHeightPixels',
   'lineBoxBaseline', 'lineHeightAuto', 'letterSpacing', 'wrap', 'wrapStyle', 'truncation',
   'maxLines', 'align', 'direction', 'features', 'variations', 'writingMode', 'leadingTrim',
   'hangingPunctuation', 'hangingList', 'fontSize', 'color', 'underline', 'strikethrough',
@@ -1047,6 +1049,27 @@ function encodeTextStyle(
     extras.listLevel = value.listLevel
   }
   if (value.listSpacing !== undefined) extras.listSpacing = finite(value.listSpacing, code, 'textStyle.listSpacing')
+  if (value.listStart !== undefined) {
+    if (value.list !== 'ordered' || !validListStart(value.listStart)) fail(code, 'textStyle.listStart')
+    extras.listStart = value.listStart
+  }
+  if (value.listNumberStyle !== undefined) {
+    if (value.list !== 'ordered' || typeof value.listNumberStyle !== 'string' ||
+      !(TEXT_LIST_NUMBER_STYLES as readonly string[]).includes(value.listNumberStyle)) fail(code, 'textStyle.listNumberStyle')
+    extras.listNumberStyle = value.listNumberStyle
+  }
+  if (value.listBullet !== undefined) {
+    if (value.list !== 'bullet' || !validListBullet(value.listBullet)) fail(code, 'textStyle.listBullet')
+    extras.listBullet = value.listBullet
+  }
+  if (value.listPrefix !== undefined) {
+    if ((value.list !== 'bullet' && value.list !== 'ordered') || !validListAffix(value.listPrefix)) fail(code, 'textStyle.listPrefix')
+    extras.listPrefix = value.listPrefix
+  }
+  if (value.listSuffix !== undefined) {
+    if ((value.list !== 'bullet' && value.list !== 'ordered') || !validListAffix(value.listSuffix)) fail(code, 'textStyle.listSuffix')
+    extras.listSuffix = value.listSuffix
+  }
   if (value.italic !== undefined) extras.italic = optionalBoolean(value.italic, code, 'textStyle.italic')
   if (value.lineBoxBaseline !== undefined) {
     if (typeof value.lineBoxBaseline !== 'string' || !lineBoxBaselines.has(value.lineBoxBaseline)) fail(code, 'textStyle.lineBoxBaseline')

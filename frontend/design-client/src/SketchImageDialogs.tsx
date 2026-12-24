@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { SketchListOptionsDialog } from './SketchListOptionsDialog'
 import type { Editor } from './engine'
 import { HostFileInput } from './HostFileInput'
 import { RASTER_MIME_ACCEPT } from './embedded-raster'
@@ -134,6 +135,7 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
 
   return (
     <>
+      <SketchListOptionsDialog editor={editor} />
       <HostFileInput
         ref={replaceInput}
         accept={RASTER_MIME_ACCEPT}

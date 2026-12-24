@@ -677,22 +677,43 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
         else if (lineType === 'UNORDERED_LIST') kind = 'bullet'
         else if (lineType === 'CHECKLIST') noteOnce(warnings, seen, 'lineType=CHECKLIST is not drawn; checked state was not imported')
         else if (lineType !== 'PLAIN') noteOnce(warnings, seen, `lineType=${lineType} is not applied`)
-        if (kind === 'ordered' && typeof line?.listStartOffset === 'number' && line.listStartOffset !== 0) {
-          noteOnce(warnings, seen, `listStartOffset=${line.listStartOffset} is not applied; ordered items start at 1`)
-        }
+        const rawOffset = typeof line?.listStartOffset === 'number' && line.listStartOffset !== 0
+          ? line.listStartOffset
+          : undefined
+        const offset = kind === 'ordered' ? rawOffset : undefined
         if (kind === 'ordered' && line?.isFirstLineOfList === true && index > 0 && lines[index - 1]?.lineType === 'ORDERED_LIST') {
           noteOnce(warnings, seen, 'isFirstLineOfList is not applied; ordered numbering continues')
         }
-        return { kind, level: indentationLevel(line, warnings, seen) }
+        return { kind, level: indentationLevel(line, warnings, seen), offset }
       })
       const listed = items.filter(item => item.kind !== 'plain')
       const uniform = items.length === paragraphs.length && listed.length === items.length && listed.every(item => item.kind === listed[0].kind && item.level === listed[0].level)
       if (uniform && listed.length) {
         style.list = listed[0].kind === 'ordered' ? 'ordered' : 'bullet'
         style.listLevel = listed[0].level > 0 ? listed[0].level : undefined
+        delete style.listStart
+        if (style.list === 'ordered') {
+          const offsets = [...new Set(items.map(item => item.offset).filter((value): value is number => value !== undefined))]
+          if (offsets.length > 1) {
+            noteOnce(warnings, seen, `conflicting listStartOffset values (${offsets.join(', ')}); ordered items start at ${offsets[0]}`)
+          }
+          const offset = offsets[0]
+          if (offset !== undefined) {
+            if (Number.isInteger(offset) && offset >= 1 && offset <= 999999) style.listStart = offset
+            else noteOnce(warnings, seen, `listStartOffset=${offset} is not applied; ordered items start at 1`)
+          }
+        } else if (items.some(item => item.offset !== undefined)) {
+          noteOnce(warnings, seen, 'listStartOffset applies only to ordered lists and was not applied')
+        }
       } else {
         delete style.list
         delete style.listLevel
+        delete style.listStart
+        for (const item of items) {
+          if (item.kind === 'ordered' && item.offset !== undefined) {
+            noteOnce(warnings, seen, `listStartOffset=${item.offset} is not applied; ordered items start at 1`)
+          }
+        }
         if (listed.length) {
           node.textRuns ??= []
           for (let index = 0; index < items.length; index++) {
@@ -712,13 +733,17 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
     if (data.bulletType === 'ORDERED' || data.bulletType === 'UNORDERED') {
       style.list = data.bulletType === 'ORDERED' ? 'ordered' : 'bullet'
       style.listLevel = level > 0 ? level : undefined
+      delete style.listStart
+      if (style.list === 'ordered' && typeof data.lineNumber === 'number' && data.lineNumber !== 0 && data.lineNumber !== 1) {
+        if (Number.isInteger(data.lineNumber) && data.lineNumber >= 1 && data.lineNumber <= 999999) style.listStart = data.lineNumber
+        else noteOnce(warnings, seen, `textListData.lineNumber=${data.lineNumber} is not applied; ordered items start at 1`)
+      } else if (style.list === 'bullet' && typeof data.lineNumber === 'number' && data.lineNumber !== 0 && data.lineNumber !== 1) {
+        noteOnce(warnings, seen, `textListData.lineNumber=${data.lineNumber} is not applied; ordered items start at 1`)
+      }
     } else if (data.bulletType === 'INDENT') {
       noteOnce(warnings, seen, 'textListData.bulletType=INDENT is not drawn as a list marker')
     } else if (data.bulletType && data.bulletType !== 'NO_LIST') {
       noteOnce(warnings, seen, `textListData.bulletType=${data.bulletType} is not applied`)
-    }
-    if (typeof data.lineNumber === 'number' && data.lineNumber !== 0 && data.lineNumber !== 1) {
-      noteOnce(warnings, seen, `textListData.lineNumber=${data.lineNumber} is not applied; ordered items start at 1`)
     }
   }
   const link = record?.hyperlink

@@ -17,6 +17,7 @@ import { assetLink, unlinkAsset } from './sketch-library-links'
 import { bindSketchSelectionReplacement, replacementSelection, type ReplaceSelection } from './sketch-replace-selection'
 import { bindSketchSymbolDialog, sketchSymbolSelection } from './sketch-symbol'
 import { bindTypographyInspector } from './sketch-typography'
+import { requestSketchListOptionsDialog } from './sketch-list-options'
 import { bindSketchWorkspaceActions } from './sketch-workspace-actions'
 import { openTypefaceSelect } from './typeface-shortcut'
 import { openSketchLibraryFilePicker } from './sketch-library-operations'
@@ -94,6 +95,7 @@ export function useSketchWorkspaceActions({
     if (command === 'text-change-typeface') {
       return openTypefaceSelect(document.querySelector<HTMLSelectElement>('.properties-content select[data-layer-typeface]'))
     }
+    if (requestSketchListOptionsDialog(editor)) return true
     const list = document.querySelector<HTMLElement>('.properties-content [data-testid="data-layer-list-type"]')
     if (!list) return false
     for (let ancestor = list.parentElement; ancestor; ancestor = ancestor.parentElement) {

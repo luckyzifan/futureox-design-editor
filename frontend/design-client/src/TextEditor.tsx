@@ -28,6 +28,7 @@ import { resolveShortcut, shortcutPlatform } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
 import { commitFigmaTextCommand, commitListIndent, exitListOnEmptyParagraph, figmaTextCommandRepeats, isFigmaTextCommand, levelAt, listKindAt, paragraphBase, paragraphSpans, setTextAlignment, textSelectionIsList } from './figma-text-shortcuts'
 import { bindInlineTypography, editSketchTypography, isSketchTypographyCommand, isTextAlignment, type TypographyCommand } from './sketch-typography'
+import { requestSketchListOptionsDialog } from './sketch-list-options'
 import { findTableCellContext, stepTableCellTextId } from './board-tools'
 import { growStickyNoteToText } from './sticky-note-sizing'
 import { ActionContextMenu } from './ActionContextMenu'
@@ -921,7 +922,7 @@ export function CanvasTextEditor({
       setSelection(range)
       return true
     }
-    if (command === 'text-list-options') return false
+    if (command === 'text-list-options') return requestSketchListOptionsDialog(editor)
     if (command === 'text-bold' || command === 'text-italic' || command === 'text-underline' || command === 'text-strikethrough') {
       formatShortcut(command === 'text-bold' ? 'b' : command === 'text-italic' ? 'i' : command === 'text-underline' ? 'u' : 'x', field)
       return true

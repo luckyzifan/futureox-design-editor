@@ -3442,42 +3442,25 @@ impl Fonts {
             // Numbering continues through consecutive ordered items of one
             // level. A bullet or a paragraph outside a list restarts every level.
             let mut ordinals = [0usize; 5];
+            let mut list_started = false;
             let mut prepared = Vec::<Option<(usize, String)>>::with_capacity(paragraph_count);
             for paragraph in &paragraphs {
                 let attributes = paragraph_at(paragraph.start);
                 // An empty paragraph list inherits the layer's list style.
                 let own = attributes.map(|p| p.list.as_str()).unwrap_or("");
-                let kind = if own.is_empty() {
-                    style.list.as_str()
-                } else {
-                    own
-                };
-                if !is_list(kind) {
-                    ordinals = [0; 5];
-                    prepared.push(None);
-                    continue;
-                }
+                let kind = if own.is_empty() { style.list.as_str() } else { own };
                 let level = attributes
                     .and_then(|p| p.list_level)
                     .or(style.list_level)
                     .unwrap_or(0)
                     .min(4) as usize;
-                for deeper in ordinals.iter_mut().skip(level + 1) {
-                    *deeper = 0;
-                }
-                let soft_list_continuation = paragraph.start >= '\u{2028}'.len_utf8()
+                let soft = paragraph.start >= '\u{2028}'.len_utf8()
                     && text[..paragraph.start].ends_with('\u{2028}')
                     && prepared.last().is_some_and(Option::is_some);
-                let marker = if soft_list_continuation {
-                    String::new()
-                } else if kind == "bullet" {
-                    ordinals = [0; 5];
-                    LIST_BULLETS[level % LIST_BULLETS.len()].to_string()
-                } else {
-                    ordinals[level] += 1;
-                    list_decorations::format_ordered_marker(level, ordinals[level])
-                };
-                prepared.push(Some((level, marker)));
+                let marker = list_decorations::list_marker(
+                    kind, level, style, soft, &mut ordinals, &mut list_started,
+                );
+                prepared.push(marker.map(|marker| (level, marker)));
             }
             // The marker takes the style of the item's first character.
             let mut columns = [0f64; 5];

@@ -72,6 +72,20 @@ pub struct TextStyle {
     /// FIG-authored list spacing. Plain paragraph layout uses paragraph_spacing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_spacing: Option<f64>,
+    /// Ordered list starting number (1..=999999). Absent starts at 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_start: Option<u32>,
+    /// Marker prefix and suffix around each bullet or ordered number.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub list_prefix: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub list_suffix: String,
+    /// Custom bullet glyph; empty keeps the level-specific Apple bullet.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub list_bullet: String,
+    /// Optional ordered marker style: decimal/alphanumeric/roman (lower/upper).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub list_number_style: String,
     /// Vertical trim ("standard" / "" or "cap-height").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub leading_trim: String,
@@ -141,6 +155,15 @@ fn is_horizontal(value: &String) -> bool {
     value == "horizontal"
 }
 
+fn valid_list_affix(value: &str) -> bool {
+    value.chars().count() <= 32 && !value.chars().any(|c| c.is_control())
+}
+
+fn valid_list_bullet(value: &str) -> bool {
+    let count = value.chars().count();
+    (1..=8).contains(&count) && !value.chars().any(|c| c.is_control())
+}
+
 fn valid_list(list: &str, level: Option<u8>, allow_none: bool) -> bool {
     let known = matches!(list, "" | "bullet" | "ordered") || (allow_none && list == "none");
     known
@@ -179,6 +202,11 @@ impl Default for TextStyle {
             list: String::new(),
             list_level: None,
             list_spacing: None,
+            list_start: None,
+            list_prefix: String::new(),
+            list_suffix: String::new(),
+            list_bullet: String::new(),
+            list_number_style: String::new(),
             leading_trim: String::new(),
             hanging_punctuation: false,
             hanging_list: false,
@@ -384,6 +412,26 @@ impl TextStyle {
                     || futureox_design_text::Feature::from_str(f).is_err()
             })
             || !valid_list(&self.list, self.list_level, false)
+            || self
+                .list_start
+                .is_some_and(|start| self.list != "ordered" || !(1..=999_999).contains(&start))
+            || ![
+                "",
+                "decimal",
+                "alpha-lower",
+                "alpha-upper",
+                "roman-lower",
+                "roman-upper",
+            ]
+            .contains(&self.list_number_style.as_str())
+            || (self.list_number_style != "" && self.list != "ordered")
+            || (self.list_bullet != ""
+                && (self.list != "bullet" || !valid_list_bullet(&self.list_bullet)))
+            || !valid_list_affix(&self.list_prefix)
+            || !valid_list_affix(&self.list_suffix)
+            || ((self.list_prefix != "" || self.list_suffix != "")
+                && self.list != "bullet"
+                && self.list != "ordered")
             || !["", "standard", "cap-height"].contains(&self.leading_trim.as_str())
         {
             return Err("Invalid text style".into());

@@ -550,13 +550,55 @@ function assertSafeJsonObject(value: unknown, depth = 0): void {
   }
 }
 
-function flattenDatasetRecord(value: Record<string, unknown>): Record<string, string> {
+export type JsonDatasetOptions = {
+  /** Resolve an image path relative to the JSON file into an embedded data URI. */
+  resolveImagePath?: (relativePath: string) => string | undefined
+}
+
+const RELATIVE_IMAGE_EXTENSION = /\.(png|jpe?g|webp|gif|tiff?)$/i
+const IMAGE_FILE_EXTENSION = /\.(png|jpe?g|webp|gif|tiff?)$/i
+const IMAGE_FILE_TYPE = /^image\/(png|jpeg|webp|gif|tiff)$/i
+
+function normalizeRelativeImagePath(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 1024 || /[\u0000-\u001f\u007f]/.test(trimmed)) return null
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('\\')) return null
+  const normalized = trimmed.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '')
+  const parts = normalized.split('/')
+  if (!parts.length || parts.some(part => !part || part === '.' || part === '..')) return null
+  return normalized
+}
+
+function resolveJsonScalar(value: string, resolveImagePath?: (relativePath: string) => string | undefined): string {
+  const candidate: string | undefined = value
+  if (isImageDataUri(candidate)) return value
+  const trimmed = value.trim()
+  const looksImagePath = RELATIVE_IMAGE_EXTENSION.test(trimmed) || /^\.{1,2}\//.test(trimmed)
+  if (!looksImagePath) return value
+  if (!resolveImagePath) {
+    throw new Error(`JSON 数据集引用的本地图片未随数据集挂载：${value}`)
+  }
+  const normalized = normalizeRelativeImagePath(trimmed)
+  if (!normalized) throw new Error(`JSON 数据集包含不安全的本地图片路径：${value}`)
+  const resolved = resolveImagePath(normalized)
+  if (!isImageDataUri(resolved)) throw new Error(`JSON 数据集引用的本地图片不存在或不可用：${value}`)
+  return resolved
+}
+
+function flattenDatasetRecord(
+  value: Record<string, unknown>,
+  resolveImagePath?: (relativePath: string) => string | undefined,
+): Record<string, string> {
   const flat: Record<string, string> = {}
   const walk = (entry: unknown, prefix: string, depth: number) => {
     if (depth > 8 || JSON.stringify(entry)?.length > 100_000) return
     if (Array.isArray(entry)) {
       const scalars = entry.filter(item => typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean')
-      if (scalars.length) flat[prefix] = scalars.map(String).join(', ')
+      if (scalars.length && prefix) {
+        flat[prefix] = scalars.map(item =>
+          typeof item === 'string' ? resolveJsonScalar(item, resolveImagePath) : String(item),
+        ).join(', ')
+      }
       return
     }
     if (entry && typeof entry === 'object') {
@@ -567,14 +609,14 @@ function flattenDatasetRecord(value: Record<string, unknown>): Record<string, st
       return
     }
     if (typeof entry === 'string' || typeof entry === 'number' || typeof entry === 'boolean') {
-      if (prefix) flat[prefix] = String(entry)
+      if (prefix) flat[prefix] = typeof entry === 'string' ? resolveJsonScalar(entry, resolveImagePath) : String(entry)
     }
   }
   walk(value, '', 0)
   return flat
 }
 
-export function parseJsonDataset(name: string, content: string): SketchDataset {
+export function parseJsonDataset(name: string, content: string, options: JsonDatasetOptions = {}): SketchDataset {
   const byteLen = utf8ByteLength(content)
   if (byteLen > MAX_TEXT_FILE_BYTES) throw new Error('JSON 数据集不能超过 4 MB')
   let parsed: unknown
@@ -600,8 +642,11 @@ export function parseJsonDataset(name: string, content: string): SketchDataset {
   if (!rawList?.length) throw new Error('JSON 数据集需要非空数组或对象')
   if (rawList.length > MAX_DATASET_RECORDS) throw new Error('JSON 数据集最多支持 5000 条记录')
   const bounded = rawList
+  const { resolveImagePath } = options
   if (bounded.every(item => typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean')) {
-    const items = bounded.map(item => String(item)).filter(Boolean)
+    const items = bounded
+      .map(item => typeof item === 'string' ? resolveJsonScalar(item, resolveImagePath) : String(item))
+      .filter(Boolean)
     if (!items.length) throw new Error('JSON 数据集没有可用文本项')
     return {
       id: `json-${uid()}`,
@@ -614,7 +659,7 @@ export function parseJsonDataset(name: string, content: string): SketchDataset {
   const records: Record<string, string>[] = []
   for (const row of bounded) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) continue
-    const flat = flattenDatasetRecord(row as Record<string, unknown>)
+    const flat = flattenDatasetRecord(row as Record<string, unknown>, resolveImagePath)
     for (const key of Object.keys(flat)) fieldSet.add(key)
     if (Object.keys(flat).length) records.push(flat)
   }
@@ -633,7 +678,7 @@ export function parseJsonDataset(name: string, content: string): SketchDataset {
   }
 }
 
-function detectImageMime(bytes: Uint8Array): 'image/png' | 'image/jpeg' | 'image/webp' | null {
+function detectImageMime(bytes: Uint8Array): 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' | 'image/tiff' | null {
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
     return 'image/png'
   }
@@ -647,30 +692,46 @@ function detectImageMime(bytes: Uint8Array): 'image/png' | 'image/jpeg' | 'image
   ) {
     return 'image/webp'
   }
+  if (bytes.length >= 10 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) {
+    return 'image/gif'
+  }
+  if (bytes.length >= 8 &&
+    ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) ||
+      (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))) {
+    return 'image/tiff'
+  }
   return null
 }
 
-export async function mountLocalImageFiles(name: string, files: Iterable<File>): Promise<SketchDataset> {
-  const list = [...files]
-    .filter(f => /\.(png|jpe?g|webp)$/i.test(f.name) || /^image\/(png|jpeg|webp)$/i.test(f.type))
+function isLocalImageFile(file: File): boolean {
+  return IMAGE_FILE_EXTENSION.test(file.name) || IMAGE_FILE_TYPE.test(file.type)
+}
+
+function fileRelativePath(file: File): string {
+  const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath
+  return relative && relative.length ? relative : file.name
+}
+
+async function encodeLocalImageFiles(files: Iterable<File>): Promise<Array<{ relativePath: string; dataUri: string }>> {
+  const list = [...files].filter(isLocalImageFile)
   if (list.length > MAX_IMAGE_COUNT) throw new Error('图片数据集最多支持 128 张图片')
-  if (!list.length) throw new Error('未找到支持的本地图片文件（支持 PNG / JPEG / WebP）')
+  if (!list.length) throw new Error('未找到支持的本地图片文件（支持 PNG / JPEG / WebP / GIF / TIFF）')
   let encodedBytes = 0
   for (const file of list) {
-    if (file.size > MAX_IMAGE_FILE_BYTES) {
-      throw new Error(`图片文件 ${file.name} 超过 8 MB 上限`)
-    }
+    if (file.size > MAX_IMAGE_FILE_BYTES) throw new Error(`图片文件 ${file.name} 超过 8 MB 上限`)
     encodedBytes += 4 * Math.ceil(file.size / 3) + 64
   }
   if (encodedBytes > SKETCH_DATA_CATALOG_BYTES) throw new Error('图片数据集超过 64 MiB 文档资源上限')
-  const items: string[] = []
+  const entries: Array<{ relativePath: string; dataUri: string }> = []
   for (const file of list) {
     const bytes = new Uint8Array(await file.arrayBuffer())
     const mime = detectImageMime(bytes)
-    if (!mime) throw new Error(`图片文件 ${file.name} 头签名不是有效的 PNG/JPEG/WebP`)
+    if (!mime) throw new Error(`图片文件 ${file.name} 头签名不是有效的 PNG/JPEG/WebP/GIF/TIFF`)
     // Magic bytes alone admit truncated JPEGs that crash the kernel rasterizer.
-    // Decode once in the browser when the API is available.
-    if (typeof createImageBitmap === 'function') {
+    // Decode once in the browser when the API is available. TIFF is checked by
+    // its header here because Chromium's ImageBitmap decoder has no TIFF codec.
+    if (mime !== 'image/tiff' && typeof createImageBitmap === 'function') {
       let bitmap: ImageBitmap | undefined
       try {
         bitmap = await createImageBitmap(new Blob([bytes], { type: mime }))
@@ -679,24 +740,54 @@ export async function mountLocalImageFiles(name: string, files: Iterable<File>):
         throw new Error(`图片文件 ${file.name} 无法解码`)
       } finally { bitmap?.close?.() }
     }
-    items.push(`data:${mime};base64,${bytesToBase64(bytes)}`)
+    entries.push({ relativePath: fileRelativePath(file), dataUri: `data:${mime};base64,${bytesToBase64(bytes)}` })
   }
-  const dataset: SketchDataset = {
+  return entries
+}
+
+export async function mountLocalImageFiles(name: string, files: Iterable<File>): Promise<SketchDataset> {
+  const entries = await encodeLocalImageFiles(files)
+  return {
     id: `img-${uid()}`,
     name: name.trim() || '本地图片目录',
     kind: 'images',
-    items,
+    items: entries.map(entry => entry.dataUri),
   }
-  return dataset
 }
 
-export async function mountLocalDataFile(file: File): Promise<SketchDataset> {
+export async function mountLocalDataFile(file: File, companionFiles: Iterable<File> = []): Promise<SketchDataset> {
   if (file.size > MAX_TEXT_FILE_BYTES) throw new Error('数据文件不能超过 4 MB')
   const text = await file.text()
-  const dataset = /\.json$/i.test(file.name)
-    ? parseJsonDataset(file.name, text)
-    : parseTxtDataset(file.name, text)
-  return dataset
+  if (!/\.json$/i.test(file.name)) return parseTxtDataset(file.name, text)
+  const companions = [...companionFiles].filter(isLocalImageFile)
+  const imageMap = new Map<string, string>()
+  if (companions.length) {
+    const jsonPath = fileRelativePath(file).replaceAll('\\', '/').replace(/^(?:\.\/)+/, '')
+    const jsonDir = jsonPath.includes('/') ? jsonPath.slice(0, jsonPath.lastIndexOf('/')) : ''
+    for (const entry of await encodeLocalImageFiles(companions)) {
+      const relative = entry.relativePath.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '')
+      imageMap.set(relative, entry.dataUri)
+      if (jsonDir && relative.startsWith(`${jsonDir}/`)) {
+        imageMap.set(relative.slice(jsonDir.length + 1), entry.dataUri)
+      }
+    }
+  }
+  return parseJsonDataset(file.name, text, imageMap.size
+    ? { resolveImagePath: relativePath => imageMap.get(relativePath) }
+    : {})
+}
+
+/** Mount every TXT/JSON data file in a picked local folder, resolving JSON
+ * relative image paths against sibling images in the same picked folder. */
+export async function mountLocalDataFiles(files: Iterable<File>): Promise<SketchDataset[]> {
+  const all = [...files]
+  const dataFiles = all.filter(file => /\.(json|txt)$/i.test(file.name))
+  if (!dataFiles.length) throw new Error('未找到支持的本地数据文件（支持 TXT / JSON）')
+  const datasets: SketchDataset[] = []
+  for (const file of dataFiles) {
+    datasets.push(await mountLocalDataFile(file, all))
+  }
+  return datasets
 }
 
 function mulberry32(seed: number): () => number {
@@ -732,7 +823,7 @@ function selectIndices(poolSize: number, count: number, order: SketchDataOrder, 
 }
 
 function isImageDataUri(value: string | undefined): value is string {
-  return typeof value === 'string' && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)
+  return typeof value === 'string' && /^data:image\/(png|jpeg|webp|gif|tiff);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)
 }
 
 function clampTextRuns(node: DesignNode) {
@@ -774,16 +865,30 @@ type TemplateImageTarget = {
   sourceNode: DesignNode
 }
 
+function fieldNameCandidates(field: string): string[] {
+  const key = field.trim().toLowerCase()
+  if (!key) return []
+  const leaf = key.slice(key.lastIndexOf('.') + 1)
+  return leaf && leaf !== key ? [key, leaf] : [key]
+}
+
 function fieldMatchesLayer(field: string, layerName: string): boolean {
   const name = layerName.trim().toLowerCase()
-  const key = field.trim().toLowerCase()
-  return !!key && name === key
+  if (!name) return false
+  return fieldNameCandidates(field).some(candidate => candidate === name)
 }
 
 function fieldContainsLayer(field: string, layerName: string): boolean {
   const name = layerName.trim().toLowerCase()
-  const key = field.trim().toLowerCase()
-  return !!key && name.includes(key)
+  if (!name) return false
+  return fieldNameCandidates(field).some(candidate => name.includes(candidate))
+}
+
+function fieldExcludedBy(field: string, excludeField?: string): boolean {
+  if (!excludeField) return false
+  const excluded = excludeField.trim().toLowerCase()
+  if (!excluded) return false
+  return fieldNameCandidates(field).includes(excluded)
 }
 
 function collectTemplateTargets(doc: DesignDocument, componentId: string): {
@@ -845,16 +950,14 @@ function collectTemplateTargets(doc: DesignDocument, componentId: string): {
 
 function matchRecordFieldForLayer(record: Record<string, string>, layerName: string, excludeField?: string): string | undefined {
   const lower = layerName.trim().toLowerCase()
-  const excluded = excludeField?.trim().toLowerCase()
   if (!lower) return undefined
   for (const [k, v] of Object.entries(record)) {
-    if (excluded && k.trim().toLowerCase() === excluded) continue
-    if (k.trim().toLowerCase() === lower) return v
+    if (fieldExcludedBy(k, excludeField)) continue
+    if (fieldMatchesLayer(k, lower)) return v
   }
   for (const [k, v] of Object.entries(record)) {
-    const key = k.trim().toLowerCase()
-    if (excluded && key === excluded) continue
-    if (key && lower.includes(key)) return v
+    if (fieldExcludedBy(k, excludeField)) continue
+    if (fieldContainsLayer(k, lower)) return v
   }
   return undefined
 }
@@ -1079,7 +1182,7 @@ export function populateSketchData(
   const dataset = getSketchDataset(editor.state.doc, options.datasetId, options.locale)
   if (!dataset) throw new Error('未找到指定的本地数据集')
   const pageId = editor.state.page
-  const requestedIds = options.targetIds?.length ? options.targetIds : editor.state.selection
+  const requestedIds = options.targetIds !== undefined ? options.targetIds : editor.state.selection
   const targets = orderedTargetIds(editor.state.doc, pageId, requestedIds)
   if (!targets.length) throw new Error('请先选择需要填充的文本、形状或组件实例图层')
 
