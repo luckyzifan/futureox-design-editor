@@ -1,15 +1,11 @@
 /** Real editor: long pan, cache revisit, zoom anchoring, Retina refinement and HDR. */
 import { chromium, expect } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 const output = process.env.DESIGN_TEST_OUTPUT || (await mkdtemp(join(tmpdir(), 'forma-camera-')))
-const server = spawn(
-  'bun',
-  ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'],
-  { cwd: new URL('..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'] },
-)
+const server = spawnViteServer({ cwd: new URL('..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'] })
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
 try {
   const base = await new Promise<string>((resolve, reject) => {

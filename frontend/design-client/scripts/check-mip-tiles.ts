@@ -4,7 +4,7 @@
  * policy bits — atlas slots are zero-padded so packing cannot move a byte,
  * (3) the surface ledger stays within budget. Mirrors check-hdr-memory.ts. */
 import { chromium } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { cp, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -47,18 +47,14 @@ for (const file of [
     .digest('hex')
 await writeFile(join(output, 'source-hashes.json'), JSON.stringify(hashes, null, 2))
 console.log(JSON.stringify({ output }))
-const server = spawn(
-  'bun',
-  ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'],
-  {
-    cwd: root,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    // Mips ship off by default; the gate forces the opt-in bits for this
-    // server so the worker CPU reference and the GPU path run level-selected
-    // with atlas-packed slots (both must stay byte-exact against the CPU).
-    env: { ...process.env, VITE_DESIGN_MIPS: '1', VITE_DESIGN_IMAGE_ATLAS: '1' },
-  },
-)
+const server = spawnViteServer({
+  cwd: root,
+  stdio: ['ignore', 'pipe', 'pipe'],
+  // Mips ship off by default; the gate forces the opt-in bits for this
+  // server so the worker CPU reference and the GPU path run level-selected
+  // with atlas-packed slots (both must stay byte-exact against the CPU).
+  env: { ...process.env, VITE_DESIGN_MIPS: '1', VITE_DESIGN_IMAGE_ATLAS: '1' },
+})
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
 try {
   const base = await new Promise<string>((resolve, reject) => {

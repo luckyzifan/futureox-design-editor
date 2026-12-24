@@ -1,6 +1,6 @@
 /** Real editor + real owned Rust/SQLite process. Native dialogs/clipboard are separate host/GUI checks. */
 import { chromium, expect } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { mkdtemp, mkdir, writeFile, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -9,7 +9,7 @@ const output=await realpath(await mkdtemp(join(tmpdir(),'forma-local-workspace-'
 await mkdir(join(output,'recovery'))
 const binary=process.env.CORE_DESKTOP_SIDECAR||resolve('../../design-studio/target/debug/futureox-design-desktop-backend')
 let backend=new Sidecar(binary,join(output,'recovery'),{workspaceDb:join(output,'workspace.sqlite3')})
-const server=spawn('bun',['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','0','--strictPort'],{cwd:new URL('..',import.meta.url),stdio:['ignore','pipe','pipe']})
+const server=spawnViteServer({cwd:new URL('..',import.meta.url),stdio:['ignore','pipe','pipe']})
 let browser:Awaited<ReturnType<typeof chromium.launch>>|undefined
 const steps:string[]=[],errors:string[]=[]
 try{

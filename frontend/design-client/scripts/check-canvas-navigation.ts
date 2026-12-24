@@ -1,6 +1,6 @@
 /** Own browser, frozen source, real input; React profiling is not FPS. */
 import { chromium, expect } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { cp, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -24,7 +24,7 @@ if(!source.includes('__navigationAppRenders')) source=source.replace('export def
 await writeFile(join(output,'src/App.tsx'),source)
 await writeFile(join(output,'src/main.tsx'),`import {createRoot} from 'react-dom/client'; import {Profiler} from 'react'; import App from './App'; import './styles.css';
 createRoot(document.getElementById('root')!).render(<Profiler id="editor" onRender={(_,phase,actual)=>{const p=(window as any).__navigationProfile;if(p)p.push({phase,actual})}}><App/></Profiler>);`)
-const server=spawn('bun',['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','0','--strictPort'],{cwd:output,stdio:['ignore','pipe','pipe']})
+const server=spawnViteServer({cwd:output,stdio:['ignore','pipe','pipe']})
 let log='',browser:any,page:any;const checks:any[]=[]
 server.stdout.on('data',d=>log+=d);server.stderr.on('data',d=>log+=d)
 try {

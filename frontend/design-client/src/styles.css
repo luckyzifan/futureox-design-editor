@@ -742,7 +742,7 @@ main {
 .layer-row {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   color: var(--workspace-text);
   cursor: default;
   padding-right: 9px;
@@ -773,7 +773,7 @@ main {
 /* Row controls sit in a fixed right gutter instead of consuming flex width,
    so deep names are never squeezed to zero by hidden lock/eye buttons. */
 .layer-list .layer-row {
-  padding-right: 48px;
+  padding-right: 56px;
 }
 .layer-actions {
   position: absolute;
@@ -809,8 +809,8 @@ main {
   pointer-events: none;
 }
 .layer-row .layer-actions button {
-  width: 20px;
-  min-width: 20px;
+  width: 24px;
+  min-width: 24px;
   height: 24px;
   padding: 2px;
 }

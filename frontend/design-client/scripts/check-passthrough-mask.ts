@@ -1,12 +1,12 @@
 /** Real GPU regression for coverage-free groups and the boundaries that need coverage. */
 import { chromium } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 const output = process.env.DESIGN_TEST_OUTPUT || await mkdtemp(join(tmpdir(), 'forma-passthrough-mask-'))
 await mkdir(output, { recursive: true })
-const server = spawn('bun', ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'], {
+const server = spawnViteServer({
   cwd: new URL('..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
 })
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined

@@ -111,6 +111,24 @@ const cases: unknown[] = [], errors: string[] = []
 
 async function installProbe(page: Page) {
   await page.addInitScript(() => {
+    const ok = async () => ({ status: 'ok' })
+    Object.defineProperty(window, 'coreDesktop', {
+      configurable: true,
+      value: Object.freeze({
+        version: 1,
+        renderPolicy: Object.freeze({ cpuOnly: false }),
+        readRecovery: async () => ({ status: 'cancelled' }),
+        writeRecovery: ok,
+        clearRecovery: ok,
+        setDirty: async () => {},
+        openDocument: async () => ({ status: 'cancelled' }),
+        saveDocument: async () => ({ status: 'cancelled' }),
+        acceptDocument: ok,
+        onCommand: () => () => {},
+        onCloseRequested: () => () => {},
+        respondToClose: async () => ({ accepted: true }),
+      }),
+    })
     const probe = { requests: [] as any[], gates: [] as (() => void)[], released: false, failManagedDisplay: false, managedFailures: 0,
       running: false, samples: [] as any[], release() { this.released = true; for (const done of this.gates.splice(0)) done() } }
     ;(window as any).__fallbackProbe = probe
@@ -211,7 +229,7 @@ try {
     })
     await page.goto(base)
     await expect(page.locator('.app-shell')).toHaveAttribute('data-editor-ready', 'true', { timeout: 60_000 })
-    await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 30_000 })
+    await expect(page.locator('.save-status')).toHaveText('未保存到文件', { timeout: 30_000 })
     await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixturePath)
     await expect(page.getByLabel('文档名称')).toHaveValue(fixture.name)
     await expect(page.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready', 'true', { timeout: 60_000 })
@@ -242,7 +260,7 @@ try {
     await installProbe(page)
     await page.goto(base)
     await expect(page.locator('.app-shell')).toHaveAttribute('data-editor-ready', 'true', { timeout: 60_000 })
-    await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 30_000 })
+    await expect(page.locator('.save-status')).toHaveText('未保存到文件', { timeout: 30_000 })
     await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixturePath)
     await expect(page.getByLabel('文档名称')).toHaveValue(fixture.name)
     await expect(page.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready', 'true', { timeout: 90_000 })
@@ -280,7 +298,7 @@ try {
     page.on('pageerror', error => errors.push(String(error)))
     await installProbe(page)
     await page.goto(base)
-    await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 30_000 })
+    await expect(page.locator('.save-status')).toHaveText('未保存到文件', { timeout: 30_000 })
     await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixturePath)
     await expect(page.getByLabel('文档名称')).toHaveValue(fixture.name)
     await expect(page.locator('.kernel-tiles')).toHaveAttribute('data-detail-ready', 'true', { timeout: 60_000 })
@@ -354,7 +372,7 @@ try {
     page.on('pageerror', error => errors.push(String(error)))
     await page.addInitScript(() => localStorage.setItem('forma.render.hdr', '1'))
     await installProbe(page); await page.goto(base)
-    await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 30_000 })
+    await expect(page.locator('.save-status')).toHaveText('未保存到文件', { timeout: 30_000 })
     await page.locator('input[type=file][accept*=".fd"]').setInputFiles(hdrFixturePath)
     await expect(page.getByLabel('文档名称')).toHaveValue(hdrFixture.name)
     await expect(page.locator('.kernel-tiles')).toHaveAttribute('data-detail-ready', 'true', { timeout: 60_000 })

@@ -1,5 +1,5 @@
 import { chromium, expect } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -29,7 +29,7 @@ doc.nodes = Object.fromEntries([icon, phone, red, text].map((value) => [value.id
 doc.pages[0].children = [icon.id, phone.id]
 const fixture = join(output, 'export-input.fd')
 await writeFile(fixture, JSON.stringify(doc))
-const server = spawn('bun', ['x', 'vite', '--host', '127.0.0.1', '--port', '0', '--strictPort'], {
+const server = spawnViteServer({
   cwd: new URL('..', import.meta.url),
   stdio: ['ignore', 'pipe', 'pipe'],
 })
