@@ -6382,111 +6382,8 @@ fn scope_dependencies(
     })
 }
 
-fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
-    export_checkpoint()?;
-    doc.validate().map_err(Error::Unsupported)?;
-    let page = doc
-        .pages
-        .iter()
-        .find(|page| page.id == page_id)
-        .ok_or_else(|| Error::Unsupported("FIG export page missing".into()))?;
-    let nodes = crate::fig_prototype::page_frame_set(&doc, page);
-    let dependencies = scope_dependencies(&doc, &nodes)?;
-    let mut retained = nodes.clone();
-    retained.extend(dependencies.nodes);
-    doc.name = page.name.clone();
-    doc.pages.retain(|page| page.id == page_id);
-    let mut dependency_pages: Vec<String> = Vec::new();
-    for (suffix, name, roots) in [
-        (
-            "pattern-sources",
-            "Pattern sources",
-            dependencies.pattern_roots,
-        ),
-        (
-            "component-sources",
-            "Component sources",
-            dependencies.component_roots,
-        ),
-    ] {
-        if roots.is_empty() {
-            continue;
-        }
-        let mut dependency_page_id = format!("{page_id}:{suffix}");
-        let mut attempt = 1u32;
-        while doc.nodes.contains_key(&dependency_page_id)
-            || doc.pages.iter().any(|page| page.id == dependency_page_id)
-        {
-            attempt = attempt.saturating_add(1);
-            dependency_page_id = format!("{page_id}:{suffix}-{attempt}");
-        }
-        doc.pages.push(crate::scene::Page {
-            guides: Vec::new(),
-            variable_modes: BTreeMap::new(),
-            id: dependency_page_id.clone(),
-            name: name.into(),
-            children: roots,
-            background: "#ffffff".into(),
-        });
-        dependency_pages.push(dependency_page_id);
-    }
-    if !dependency_pages.is_empty() {
-        let mut internal_pages: Vec<String> = doc
-            .design_system
-            .as_ref()
-            .and_then(|system| system.sketch_containers.get("figDocument"))
-            .and_then(|receipt| receipt.get("internalPages"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter(|id| *id == page_id)
-            .map(str::to_owned)
-            .collect();
-        internal_pages.extend(dependency_pages);
-        let system = doc.design_system.get_or_insert_with(Default::default);
-        let receipt = system
-            .sketch_containers
-            .entry("figDocument".into())
-            .or_insert_with(|| json!({"source": "figma"}));
-        if !receipt.is_object() {
-            *receipt = json!({"source": "figma"});
-        }
-        if let Some(receipt) = receipt.as_object_mut() {
-            receipt.insert("source".into(), json!("figma"));
-            receipt.insert("internalPages".into(), json!(internal_pages));
-        }
-    }
-    doc.nodes.retain(|id, _| retained.contains(id));
-    doc.reviews.retain(|review| review.page_id == page_id);
-    doc.animations.retain(|clip| clip.page_id == page_id);
-    if let Some(system) = &mut doc.design_system {
-        system.font_sources.retain(|id, _| retained.contains(id));
-        if doc.nodes.values().all(|node| node.sketch_data.is_none()) {
-            system.sketch_datasets.clear();
-        }
-    }
-    if let Some(proto) = &mut doc.prototype {
-        proto.interactions.retain(|id, _| nodes.contains(id));
-        if proto
-            .start_node
-            .as_ref()
-            .is_some_and(|id| !nodes.contains(id))
-        {
-            proto.start_node = None;
-        }
-        if let Some(flows) = &mut proto.flows {
-            flows.retain(|flow| nodes.contains(&flow.start_node));
-        }
-    }
-    export_checkpoint()?;
-    doc.validate().map_err(|e| {
-        Error::Unsupported(format!(
-            "FIG page references content outside its scope: {e}"
-        ))
-    })?;
-    Ok(doc)
-}
+mod page_scope;
+use page_scope::scope_page;
 
 /// Encode an authored Futureox [`Document`] into a native `.fig` ZIP archive.
 pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
@@ -6499,7 +6396,7 @@ pub(crate) fn export_fig_owned(
     preview_font: Option<&[u8]>,
 ) -> Result<(Vec<u8>, BTreeSet<String>, BTreeSet<String>), Error> {
     let scoped = if let Some(id) = page_id {
-        scope_page(doc, id)?
+        scope_page(doc, id, false)?.0
     } else {
         doc
     };
@@ -6652,12 +6549,12 @@ pub(crate) fn export_fig_relaxed_owned(
     ),
     Error,
 > {
-    let mut scoped = if let Some(id) = page_id {
-        scope_page(doc, id)?
+    let (mut scoped, mut discarded) = if let Some(id) = page_id {
+        scope_page(doc, id, true)?
     } else {
-        doc
+        (doc, BTreeSet::new())
     };
-    let discarded = compat::discard_fig_compat_features(&mut scoped);
+    discarded.extend(compat::discard_fig_compat_features(&mut scoped));
     let (bytes, omitted, mut notes) = finish_fig_owned(scoped, preview_font, true)?;
     if discarded.contains("discarded-display-p3-compositing-space") {
         insert_fidelity_note(
