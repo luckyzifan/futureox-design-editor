@@ -956,7 +956,14 @@ fn native_cpu_fractional_display_pressure_keeps_a_usable_degraded_frame() {
     let fractional = json!({"pageId":"p","width":256,"height":256,"transparent":false,
         "rasterProfile":"analytic","view":{"zoom":2,"x":0.375,"y":0}});
     let reply = frame(&mut session, &fractional, Value::Null);
+    assert_eq!(reply.metadata["cpuFrameMode"], "degraded-display");
     assert_eq!(reply.bytes.len(), 256 * 256 * 4);
+    let repeated = frame(&mut session, &fractional, Value::Null);
+    assert_eq!(repeated.metadata["cpuFrameMode"], "degraded-display");
+    assert_eq!(repeated.bytes, reply.bytes);
+    // Export is still strict; a preview may not claim export fidelity.
+    assert!(session.request("canvas", "render_png", &[json!(fractional.to_string())])
+        .err().expect("strict PNG should fail at filter limit").contains("halo exceeds"));
     let inside = 64 * 256 * 4 + 64 * 4;
     let pixel = &reply.bytes[inside..inside + 4];
     assert!(
