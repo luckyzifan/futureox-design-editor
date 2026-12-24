@@ -487,3 +487,55 @@ fn ending_truncation_cuts_a_single_overlong_unbreakable_line() {
         .unwrap();
     assert_eq!(layout.glyphs.last().unwrap().id, ellipsis.0);
 }
+
+
+#[test]
+fn ordered_start_offset_and_explicit_restart_numbers_follow_paragraph_metadata() {
+    let fonts = fonts();
+    let mut n = node("One\nTwo\nThree\nFour", serde_json::json!({"list":"ordered"}), 400.);
+    n.text_runs = vec![
+        TextRun {
+            start: 0,
+            end: 3,
+            ..paragraph(TextParagraph {
+                list: "ordered".into(),
+                list_start_offset: Some(5),
+                is_first_line_of_list: Some(true),
+                ..TextParagraph::default()
+            })
+        },
+        TextRun {
+            start: 8,
+            end: 13,
+            ..paragraph(TextParagraph {
+                list: "ordered".into(),
+                list_start_offset: Some(1),
+                is_first_line_of_list: Some(true),
+                ..TextParagraph::default()
+            })
+        },
+    ]
+    .into();
+    let layout = fonts.node_layout(&n, None).unwrap();
+    let markers: Vec<_> = layout.list_markers.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(markers, ["5.", "6.", "1.", "2."]);
+}
+
+#[test]
+fn checklist_draws_checked_and_unchecked_markers() {
+    let fonts = fonts();
+    let mut n = node("Todo\nDone", serde_json::json!({"list":"checklist"}), 400.);
+    n.text_runs = vec![TextRun {
+        start: 5,
+        end: 9,
+        ..paragraph(TextParagraph {
+            list: "checklist".into(),
+            checklist_checked: Some(true),
+            ..TextParagraph::default()
+        })
+    }]
+    .into();
+    let layout = fonts.node_layout(&n, None).unwrap();
+    let markers: Vec<_> = layout.list_markers.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(markers, ["\u{2610}", "\u{2611}"]);
+}

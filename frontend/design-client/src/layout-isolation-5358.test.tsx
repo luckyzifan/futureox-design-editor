@@ -287,6 +287,9 @@ test('#5358 Sketch search and filters stay out of the Figma layer tree and provi
   await flush()
   expect(document.querySelector('.sketch-layer-search')).toBeNull()
   expect(tree()).toContain('Rect One')
+  expect(document.querySelector('[data-testid="figma-layer-type-filters"]')).toBeNull()
+  const figmaSearch = document.querySelector<HTMLButtonElement>('button[aria-label="搜索图层"]')!
+  await act(async () => { figmaSearch.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
   const figmaChips = [...document.querySelectorAll<HTMLButtonElement>('.figma-layer-type-filters [data-layer-filter]')]
   expect(figmaChips).toHaveLength(5)
   expect(figmaChips.every(chip => chip.getAttribute('aria-pressed') === 'false')).toBe(true)
@@ -295,9 +298,14 @@ test('#5358 Sketch search and filters stay out of the Figma layer tree and provi
   await act(async () => { shapeChip.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
   expect(shapeChip.getAttribute('aria-pressed')).toBe('true')
   expect(document.querySelector('[data-testid="clear-layer-filters"]')).not.toBeNull()
+  await act(async () => { figmaSearch.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
   expect(tree()).toContain('Rect One')
-  await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="clear-layer-filters"]')!.click() })
-  expect(shapeChip.getAttribute('aria-pressed')).toBe('false')
+  expect(document.querySelector('[data-testid="figma-layer-type-filters"]')).not.toBeNull()
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-testid="clear-layer-filters"]')!.click()
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  })
+  expect(document.querySelector('[data-testid="figma-layer-type-filters"]')).toBeNull()
   expect(tree()).toContain('Rect One')
 })
 
@@ -434,8 +442,12 @@ test('#5849 Layers show zero-match state, Escape clears type filters, and focus 
     for (let i = 0; i < 20; i++) await Promise.resolve()
   })
   await flush()
+  expect(document.querySelector('[data-testid="figma-layer-type-filters"]')).toBeNull()
+  const figmaSearch = document.querySelector<HTMLButtonElement>('button[aria-label="Search layers"]')!
+  await act(async () => { figmaSearch.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
   const textChip = document.querySelector<HTMLButtonElement>('.figma-layer-type-filters [data-layer-filter="text"]')!
   await act(async () => { textChip.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
+  await act(async () => { figmaSearch.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
   expect(document.querySelector('[data-testid="layers-empty-state"]')?.textContent).toBe('No matching layers')
   await act(async () => {
     document.querySelector<HTMLButtonElement>('[data-testid="clear-layer-filters"]')!.click()

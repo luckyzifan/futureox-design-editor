@@ -134,15 +134,83 @@ export function toggleOpenTypeFeature(
 
 const BULLET_MARKERS = ['•', '◦', '▪', '▸', '–'] as const
 const ORDERED_MARKERS = ['1.', 'a.', 'i.', '(1)', '(a)'] as const
+const CHECKLIST_MARKERS = ['☐', '☐', '☐', '☐', '☐'] as const
 
 export function clampListLevel(level: number): number {
   if (!Number.isFinite(level)) return 0
   return Math.max(0, Math.min(MAX_LIST_LEVEL, Math.round(level)))
 }
 
-export function listLevelPreviewMarker(kind: 'bullet' | 'ordered', level: number): string {
+export function listLevelPreviewMarker(kind: 'bullet' | 'ordered' | 'checklist', level: number): string {
   const clamped = clampListLevel(level)
-  return kind === 'ordered' ? ORDERED_MARKERS[clamped] : BULLET_MARKERS[clamped]
+  return kind === 'ordered' ? ORDERED_MARKERS[clamped] : kind === 'checklist' ? CHECKLIST_MARKERS[clamped] : BULLET_MARKERS[clamped]
+}
+
+const STATIC_SPECS = new Map(ALL_OPENTYPE_SPECS.map(spec => [spec.tag, spec]))
+const ADDITIONAL_SPECS: readonly OpenTypeFeatureSpec[] = [
+  { tag: 'calt', zh: '上下文替代', en: 'Contextual alternates', sample: '->' },
+  { tag: 'ordn', zh: '序数', en: 'Ordinals', sample: '1º' },
+  { tag: 'hlig', zh: '历史连字', en: 'Historical ligatures', sample: 'ſt' },
+  { tag: 'salt', zh: '风格替代', en: 'Stylistic alternates', sample: 'a' },
+  { tag: 'titl', zh: '标题替代', en: 'Titling alternates', sample: 'Ag' },
+]
+/** Build the OpenType chip groups for the active font's real GSUB table.
+ * With no readable GSUB table (the bundled/default resource has no bytes in
+ * pure unit tests), keep the historical static panel so offline editing stays
+ * deterministic. */
+const PANEL_TAGS = new Set<string>([
+  ...ALL_OPENTYPE_SPECS.map(spec => spec.tag),
+  'calt', 'ordn', 'hlig', 'salt', 'titl',
+  ...Array.from({ length: 20 }, (_, index) => `ss${String(index + 1).padStart(2, '0')}`),
+  ...Array.from({ length: 99 }, (_, index) => `cv${String(index + 1).padStart(2, '0')}`),
+])
+export function openTypeGroupsForFont(features: readonly { tag: string; uiName?: string }[], locale: 'zh-CN' | 'en' = 'zh-CN'): readonly OpenTypeGroup[] {
+  if (!features.length) return OPENTYPE_GROUPS
+  const supported = new Map(features.filter(feature => PANEL_TAGS.has(feature.tag)).map(feature => [feature.tag, feature.uiName]))
+  if (!supported.size) return OPENTYPE_GROUPS
+  const dynamicName = (tag: string): string => supported.get(tag) || ''
+  const makeSpec = (tag: string): OpenTypeFeatureSpec => {
+    const existing = STATIC_SPECS.get(tag)
+    if (existing) {
+      const custom = dynamicName(tag)
+      return custom ? { ...existing, zh: custom, en: custom } : existing
+    }
+    const extra = ADDITIONAL_SPECS.find(spec => spec.tag === tag)
+    if (extra) {
+      const custom = dynamicName(tag)
+      return custom ? { ...extra, zh: custom, en: custom } : extra
+    }
+    const ss = /^ss(0[1-9]|1[0-9]|20)$/.exec(tag)
+    if (ss) {
+      const n = Number(ss[1])
+      const custom = dynamicName(tag)
+      return { tag, zh: custom || `风格集 ${n}`, en: custom || `Set ${String(n).padStart(2, '0')}`, sample: tag }
+    }
+    const cv = /^cv([0-9]{2}|[1-9][0-9]?)$/.exec(tag)
+    if (cv) {
+      const n = Number(cv[1])
+      const custom = dynamicName(tag)
+      return { tag, zh: custom || `字符变体 ${n}`, en: custom || `Variant ${String(n).padStart(2, '0')}`, sample: tag }
+    }
+    return { tag, zh: tag, en: tag, sample: tag }
+  }
+  const base = OPENTYPE_GROUPS.map(group => ({
+    ...group,
+    items: group.items.map(item => item.tag).filter(tag => supported.has(tag)).map(makeSpec),
+  })).filter(group => group.items.length > 0)
+  const known = new Set(base.flatMap(group => group.items.map(item => item.tag)))
+  const extras = [...supported.keys()].filter(tag => !known.has(tag)).map(makeSpec)
+  const ligatureExtras = extras.filter(spec => ['calt', 'hlig', 'ordn'].includes(spec.tag))
+  const variants = extras.filter(spec => spec.tag.startsWith('cv') || spec.tag.startsWith('ss') || ['salt', 'titl'].includes(spec.tag))
+  const others = extras.filter(spec => !ligatureExtras.includes(spec) && !variants.includes(spec))
+  const result: OpenTypeGroup[] = base.map(group => ({ ...group, items: [...group.items] }))
+  const push = (id: string, zh: string, en: string, items: OpenTypeFeatureSpec[]) => {
+    if (items.length) result.push({ id, zh, en, items })
+  }
+  push('contextual', '上下文与序数', 'Contextual & ordinals', ligatureExtras)
+  push('variants', '风格与字符变体', 'Sets & variants', variants)
+  push('other', '其他特性', 'Other features', others)
+  return result
 }
 
 export type TextPathPolyline = {

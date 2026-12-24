@@ -896,11 +896,21 @@ describe('#2161 — LocalHome, SketchComponentsView external libs, Floating C In
       root.render(<Layers editor={ed} />)
     })
 
+    expect(mount.querySelector('[data-testid="figma-layer-type-filters"]')).toBeNull()
+    const searchToggle = mount.querySelector<HTMLButtonElement>('button[aria-label="搜索图层"]')!
+    await act(async () => {
+      searchToggle.click()
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+    })
     const filterGroup = mount.querySelector('[data-testid="figma-layer-type-filters"]')!
     expect(filterGroup).not.toBeNull()
     const textChip = filterGroup.querySelector<HTMLButtonElement>('[data-layer-filter="text"]')!
     await act(async () => {
       textChip.click()
+    })
+    await act(async () => {
+      searchToggle.click()
+      for (let i = 0; i < 10; i++) await Promise.resolve()
     })
     const visibleAfterFilter = [...mount.querySelectorAll('.layer-name')].map(el => el.textContent)
     expect(visibleAfterFilter).toContain('HeroTitle')

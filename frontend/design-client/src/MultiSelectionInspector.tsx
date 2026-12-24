@@ -38,7 +38,7 @@ import { sketchAnchorPosition, sketchAnchorSize, sketchNumericAnchor } from './s
 import { selectionParentBounds, selectionLocalBounds, rotateNode, rotateNodeAroundWorld } from './canvas-view'
 import { selectionPivotWorld } from './selection-pivot'
 import { formatAngleDegrees } from './selection-handles'
-import { nodeDegreesForPanelAngle, panelRotationDegrees } from './rotation-field'
+import { nodeDegreesForPanelAngle, panelRotationDegrees, nodeFlipVertical } from './rotation-field'
 import { MixedNumberField } from './MixedNumberField'
 import { TextSizingControls } from './TextSizingControls'
 import { MultiSelectionLayoutControls } from './MultiSelectionLayoutControls'

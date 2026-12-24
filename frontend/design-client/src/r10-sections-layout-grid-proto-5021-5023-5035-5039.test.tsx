@@ -376,13 +376,33 @@ describe('#5022 Layers & Pages Panel fixes', () => {
     const rectIcon = mount.querySelector(`[data-testid="layer-${hiddenImgRect.id}"] [data-layer-icon-kind]`)
     expect(rectIcon?.getAttribute('data-layer-icon-kind')).toBe('rectangle')
 
+    const openSearch = async () => {
+      const toggle = mount.querySelector<HTMLButtonElement>('button[aria-label="搜索图层"]')!
+      if (toggle.getAttribute('aria-expanded') !== 'true') {
+        await act(async () => { toggle.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
+      }
+    }
+    const closeSearch = async () => {
+      const toggle = mount.querySelector<HTMLButtonElement>('button[aria-label="搜索图层"]')!
+      if (toggle.getAttribute('aria-expanded') === 'true') {
+        await act(async () => { toggle.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
+      }
+    }
+    await openSearch()
     const imgChip = mount.querySelector<HTMLButtonElement>('[data-layer-filter="image"]')!
     await act(async () => { imgChip.click() })
+    await closeSearch()
     expect(mount.querySelector(`[data-testid="layer-${hiddenImgRect.id}"]`)).toBeNull()
-    await act(async () => { imgChip.click() })
+    await openSearch()
+    const imgChipAgain = mount.querySelector<HTMLButtonElement>('[data-layer-filter="image"]')!
+    await act(async () => { imgChipAgain.click() })
+    await closeSearch()
+    expect(mount.querySelector(`[data-testid="layer-${hiddenImgRect.id}"]`)).not.toBeNull()
 
+    await openSearch()
     const shapeChip = mount.querySelector<HTMLButtonElement>('[data-layer-filter="shape"]')!
     await act(async () => { shapeChip.click() })
+    await closeSearch()
     expect(mount.querySelector(`[data-testid="layer-${hiddenImgRect.id}"]`)).not.toBeNull()
   })
 })

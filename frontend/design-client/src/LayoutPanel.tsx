@@ -36,7 +36,7 @@ import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { SketchSmartLayoutEditor } from './SketchSmartLayoutEditor'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
 import { applyLayoutWrap, applyNodeSizing, notifySizingFixed, sketchRelativeRatio, type SizingNotice } from './layout-sizing'
-import { Maximize, LayoutDashboard, Rows3, Columns3, Grid2X2 } from 'lucide-react'
+import { Maximize, LayoutDashboard, Rows3, Columns3, Grid2X2, WrapText } from 'lucide-react'
 const packed = ['start', 'center', 'end'] as const
 type PackedAlignment = typeof packed[number]
 const alignmentKeys: Record<string, readonly [number, number]> = {
@@ -53,6 +53,62 @@ const figmaPackedAlignment = (value: PackedAlignment) =>
   value === 'center' ? 'unsafe-center' : value === 'end' ? 'unsafe-end' : 'start'
 function isUnstackedFrame(node: DesignNode | undefined): node is DesignNode {
   return node?.kind === 'frame' && !node.graphic && (node.layout?.mode ?? 'none') === 'none'
+}
+
+/** Figma W/H sizing mode field used in the composite dimension row. It keeps
+ * the same listbox options and relative-size behavior as LayoutPanel. */
+export function FigmaSizingModeField({ editor, node, axis }: { editor: Editor; node: DesignNode; axis: 'width' | 'height' }) {
+  const { tr, locale } = usePropertyText()
+  const parentId = editor.parentMap(editor.state.doc).get(node.id)
+  const parent = parentId ? editor.state.doc.nodes[parentId] : undefined
+  const flow = !!parent?.layout && parent.layout.mode !== 'none'
+  const active = !!node.layout && node.layout.mode !== 'none'
+  const sizing = { ...defaultSizing(), ...node.sizing }
+  const modeLabel = axis === 'width' ? '宽度模式' : '高度模式'
+  const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
+  const ratioLabel = axis === 'width' ? '相对宽度 %' : '相对高度 %'
+  const existingRelative = sizing[axis] === 'relative'
+  const unstackedFrameParent = isUnstackedFrame(parent)
+  const relativeItem = !sizing.absolute && (parent?.layout?.mode === 'horizontal' || parent?.layout?.mode === 'vertical')
+  const axisRelativeEditable = relativeItem || (existingRelative && unstackedFrameParent)
+  const frameRatio = node[axis] / (parent?.[axis] ?? 0)
+  const relativeDisabled = !axisRelativeEditable || (unstackedFrameParent && !existingRelative && !(frameRatio > 0 && frameRatio <= 100))
+  const modeOptions: MenuSelectOption<Sizing['width']>[] = [
+    { value: 'fixed', label: tr('固定') },
+    { value: 'hug', label: tr('内容自适应'), disabled: !active && node.kind !== 'text' },
+    { value: 'fill', label: tr('填满容器'), disabled: !flow || sizing.absolute },
+  ]
+  if (existingRelative) modeOptions.push({ value: 'relative', label: tr('相对尺寸 (%)'), disabled: relativeDisabled })
+  const updateSize = (patch: Partial<Sizing>) => {
+    const notices: SizingNotice[] = []
+    editor.updateProperties([node.id], (target, doc) => {
+      const targetParent = doc.nodes[editor.parentMap(doc).get(target.id) ?? '']
+      const notice = applyNodeSizing(doc, target, patch, { figma: true, parentId: targetParent?.id })
+      if (notice) notices.push(notice)
+    }, '修改响应式尺寸')
+    notifySizingFixed(editor, notices[0])
+  }
+  const setRelativeSize = () =>
+    editor.updateProperties([node.id], (target, doc) => {
+      const targetParent = doc.nodes[editor.parentMap(doc).get(target.id) ?? '']
+      if (!targetParent || targetParent.layout?.mode === 'grid') return
+      const ratio = sketchRelativeRatio(doc, target, axis, targetParent.id)
+      if (ratio === undefined) return
+      applyNodeSizing(doc, target, { [axis]: 'relative', [ratioKey]: ratio }, { parentId: targetParent.id })
+    }, '修改响应式尺寸')
+  return <>
+    <label className="labeled-select figma-sizing-mode-field" data-axis={axis}>
+      <span>{axis === 'width' ? 'W' : 'H'}</span>
+      <MenuSelect<Sizing['width']> label={tr(modeLabel)} value={sizing[axis]} options={modeOptions} onChange={mode => {
+        if (mode === 'relative') setRelativeSize()
+        else updateSize({ [axis]: mode })
+      }} />
+    </label>
+    {existingRelative && <NumberField historyLabel={ratioLabel} unit="percent" diagnosticFamily={axis === 'width' ? 3 : 4}
+      label={tr(ratioLabel)} caption={axis === 'width' ? 'W' : 'H'}
+      value={(sizing[ratioKey] ?? 1) * 100} min={0} max={10000}
+      onChange={value => updateSize({ [ratioKey]: value / 100 })} />}
+  </>
 }
 
 /** Space-between alignment controls show three alignment lines instead of
@@ -239,6 +295,18 @@ export function LayoutPanel({
     }
     catch (error) { setSuggestionError(error instanceof Error ? error.message : String(error)) }
   }
+  const toggleWrap = (wrap: boolean) => {
+    if (uiMode !== 'figma') {
+      updateLayout(wrap ? { wrap: true } : { wrap: false, alignContent: undefined, sketchWrapAlignment: undefined })
+      return
+    }
+    const notices: SizingNotice[] = []
+    editor.updateProperties(ids, target => {
+      const notice = applyLayoutWrap(target, wrap, true)
+      if (notice) notices.push(notice)
+    }, '修改自动布局')
+    notifySizingFixed(editor, notices[0])
+  }
   const figmaSection = uiMode === 'figma' && n.kind === 'section'
   const compact = uiMode === 'figma' && embedded && n.kind === 'frame' && !n.graphic && !active && !flow
   const sizingDisclosure = compact || (uiMode === 'figma' && embedded && !active && !flow && !container(n))
@@ -269,7 +337,8 @@ export function LayoutPanel({
   const minMaxUnavailable = sketchMode && sizing.width === 'fixed' && sizing.height === 'fixed' &&
     sizing.minWidth === 0.01 && sizing.minHeight === 0.01 && sizing.maxWidth === 1e7 && sizing.maxHeight === 1e7
   const sizingControls = !parent?.graphic && <>
-      {(n.kind !== 'text' || (!!geometry && (flow || (sketchMode && frameRelativeItem) || (unstackedFrameParent && (sizing.width === 'relative' || sizing.height === 'relative'))))) && <>
+      {(n.kind !== 'text' || (!!geometry && (flow || (sketchMode && frameRelativeItem) || (unstackedFrameParent && (sizing.width === 'relative' || sizing.height === 'relative'))))) &&
+        !(uiMode === 'figma' && embedded && geometry != null) && <>
       {sketchMode && !embedded && <h4>{tr("响应式尺寸")}</h4>}
       <div className={uiMode === 'figma' ? 'field-grid figma-sizing-modes' : 'sketch-sizing-modes'}>
       {(['width', 'height'] as const).map(axis => {
@@ -422,6 +491,9 @@ export function LayoutPanel({
             {showPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr(label)}</span>}
           </button>
         })}
+        {uiMode === 'figma' && active && (layout.mode === 'horizontal' || layout.mode === 'vertical') &&
+          <button type="button" className="layout-flow-wrap" aria-label={tr('自动换行')} title={tr('自动换行')}
+            aria-pressed={layout.wrap} onClick={() => toggleWrap(!layout.wrap)}><WrapText size={16} /></button>}
       </div>}
       {compact && <div className="layout-field-label">{tr('尺寸')}</div>}
       {geometry}
@@ -608,23 +680,11 @@ export function LayoutPanel({
                 />{tr("行均分剩余高度")}</label>
             </>
           ) : (
-            <label className="check-row">
+            <label className={uiMode === 'figma' ? 'check-row figma-legacy-wrap-check' : 'check-row'}>
               <input
                 type="checkbox"
                 checked={layout.wrap}
-                onChange={(e) => {
-                  const wrap = e.target.checked
-                  if (uiMode !== 'figma') {
-                    updateLayout(wrap ? { wrap: true } : { wrap: false, alignContent: undefined, sketchWrapAlignment: undefined })
-                    return
-                  }
-                  const notices: SizingNotice[] = []
-                  editor.updateProperties(ids, target => {
-                    const notice = applyLayoutWrap(target, wrap, true)
-                    if (notice) notices.push(notice)
-                  }, '修改自动布局')
-                  notifySizingFixed(editor, notices[0])
-                }}
+                onChange={(e) => toggleWrap(e.target.checked)}
               />{tr("自动换行")}</label>
           )}
           <AutoLayoutPaddingFields

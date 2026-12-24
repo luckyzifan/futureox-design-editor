@@ -3,6 +3,49 @@
 use crate::math::Point;
 use crate::path::Path;
 
+const LIST_BULLETS: [&str; 3] = ["\u{2022}", "\u{25E6}", "\u{25AA}"];
+const LIST_CHECKLIST: [&str; 2] = ["\u{2610}", "\u{2611}"];
+
+pub(super) fn list_marker(
+    kind: &str,
+    level: usize,
+    ordinals: &mut [usize; 5],
+    attributes: Option<&super::TextParagraph>,
+    style: &super::TextStyle,
+) -> String {
+    match kind {
+        "bullet" => {
+            *ordinals = [0; 5];
+            LIST_BULLETS[level % LIST_BULLETS.len()].to_string()
+        }
+        "checklist" => {
+            *ordinals = [0; 5];
+            let checked = attributes
+                .and_then(|p| p.checklist_checked)
+                .or(style.checklist_checked)
+                .unwrap_or(false);
+            LIST_CHECKLIST[usize::from(checked)].to_string()
+        }
+        _ => {
+            if attributes
+                .and_then(|p| p.is_first_line_of_list)
+                .unwrap_or(false)
+            {
+                ordinals[level] = 0;
+            }
+            if let Some(offset) = attributes.and_then(|p| p.list_start_offset) {
+                ordinals[level] = offset.saturating_sub(1) as usize;
+            } else if ordinals[level] == 0 {
+                if let Some(offset) = style.list_start_offset {
+                    ordinals[level] = offset.saturating_sub(1) as usize;
+                }
+            }
+            ordinals[level] += 1;
+            format_ordered_marker(level, ordinals[level])
+        }
+    }
+}
+
 pub(super) fn format_ordered_marker(level: usize, ordinal: usize) -> String {
     match level % 3 {
         1 => format!("{}.", to_alpha_lower(ordinal)),
