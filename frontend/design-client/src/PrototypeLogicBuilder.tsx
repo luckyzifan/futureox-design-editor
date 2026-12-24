@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { AppSelect } from './AppSelect'
 import { logicActionLegend, useProfessionalDialogText } from './professional-dialog-messages'
 import { validatePrototype } from './automation/interactions'
 import type { DesignDocument, DesignNode } from './model'
@@ -123,9 +124,15 @@ function LiteralValue({ value, onChange }: { value: Expr & { kind: 'literal' }; 
   const [draft, setDraft] = useState(String(value.value))
   const editing = useRef(false)
   useEffect(() => { if (!editing.current) setDraft(String(value.value)) }, [value.value])
-  if (typeof value.value === 'boolean') return <select aria-label={tr('常量值')} value={String(value.value)} onChange={e => onChange({ ...value, value: e.target.value === 'true' })}>
-    <option value="true">{locale === 'en' ? 'True' : '真'}</option><option value="false">{locale === 'en' ? 'False' : '假'}</option>
-  </select>
+  if (typeof value.value === 'boolean') return <AppSelect
+    ariaLabel={tr('常量值')}
+    value={String(value.value)}
+    options={[
+      { value: 'true', label: locale === 'en' ? 'True' : '真' },
+      { value: 'false', label: locale === 'en' ? 'False' : '假' },
+    ]}
+    onChange={next => onChange({ ...value, value: next === 'true' })}
+  />
   const update = (text: string) => {
     setDraft(text)
     // Intermediate `-`, `.` or an empty field stays in the draft only.
@@ -158,25 +165,61 @@ function Expression({ value, onChange, variables, depth = 0 }: {
     else if (kind === 'ternary') onChange({ kind: 'ternary', cond: literal(), thenExpr: literal(), elseExpr: literal() })
     else onChange({ kind: 'literal', value: true })
   }
-  return <fieldset><legend>{tr('表达式')}</legend><select aria-label={tr('表达式类型')} value={value.kind} onChange={e => changeKind(e.target.value)}>
-    <option value="literal">{tr('常量')}</option><option value="variable">{tr('变量')}</option><option value="unary">{tr('一元运算')}</option><option value="binary">{tr('二元运算')}</option><option value="ternary">{tr('三元运算')}</option></select>
+  return <fieldset><legend>{tr('表达式')}</legend><AppSelect
+    ariaLabel={tr('表达式类型')}
+    value={value.kind}
+    options={[
+      { value: 'literal', label: tr('常量') },
+      { value: 'variable', label: tr('变量') },
+      { value: 'unary', label: tr('一元运算') },
+      { value: 'binary', label: tr('二元运算') },
+      { value: 'ternary', label: tr('三元运算') },
+    ]}
+    onChange={changeKind}
+  />
     {value.kind === 'literal' && <>
-      <select aria-label={tr('常量类型')} value={literalKindFor(value)} onChange={e => onChange({ kind: 'literal', value: literalValueFor(e.target.value) })}>
-        <option value="boolean">{tr('布尔')}</option><option value="number">{tr('数字')}</option><option value="string">{tr('文本')}</option><option value="color">{tr('颜色')}</option>
-      </select>
+      <AppSelect
+        ariaLabel={tr('常量类型')}
+        value={literalKindFor(value)}
+        options={[
+          { value: 'boolean', label: tr('布尔') },
+          { value: 'number', label: tr('数字') },
+          { value: 'string', label: tr('文本') },
+          { value: 'color', label: tr('颜色') },
+        ]}
+        onChange={kind => onChange({ kind: 'literal', value: literalValueFor(kind) })}
+      />
       <LiteralValue value={value} onChange={onChange} />
     </>}
-    {value.kind === 'variable' && <select aria-label={tr('表达式变量')} value={value.id} onChange={e => onChange({ ...value, id: e.target.value })}>{variables.map(([id, v]) => <option key={id} value={id}>{v.name}</option>)}</select>}
+    {value.kind === 'variable' && <AppSelect
+      ariaLabel={tr('表达式变量')}
+      value={value.id}
+      options={variables.map(([id, v]) => ({ value: id, label: v.name }))}
+      onChange={id => onChange({ ...value, id })}
+    />}
     {value.kind === 'unary' && <>
-      <select aria-label={tr('一元运算符')} value={value.op} onChange={e => onChange({ ...value, op: e.target.value as UnaryOp })}>
-        <option value="not">{tr('非')}</option><option value="negate">{tr('取负')}</option><option value="stringify">{tr('转为文本')}</option>
-      </select>
+      <AppSelect
+        ariaLabel={tr('一元运算符')}
+        value={value.op}
+        options={[
+          { value: 'not', label: tr('非') },
+          { value: 'negate', label: tr('取负') },
+          { value: 'stringify', label: tr('转为文本') },
+        ]}
+        onChange={op => onChange({ ...value, op: op as UnaryOp })}
+      />
       <Expression variables={variables} depth={depth + 1} value={value.arg} onChange={arg => onChange({ ...value, arg })} />
     </>}
     {value.kind === 'binary' && <>
-      <select aria-label={tr('二元运算符')} value={value.op} onChange={e => onChange({ ...value, op: e.target.value as typeof value.op })}>
-        {(['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'and', 'or', 'add', 'subtract', 'multiply', 'divide', 'concat'] as const).map(op => <option key={op} value={op}>{BINARY_OP_LABELS[op][locale === 'en' ? 1 : 0]}</option>)}
-      </select>
+      <AppSelect
+        ariaLabel={tr('二元运算符')}
+        value={value.op}
+        options={(['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'and', 'or', 'add', 'subtract', 'multiply', 'divide', 'concat'] as const).map(op => ({
+          value: op,
+          label: BINARY_OP_LABELS[op][locale === 'en' ? 1 : 0],
+        }))}
+        onChange={op => onChange({ ...value, op: op as typeof value.op })}
+      />
       <Expression variables={variables} depth={depth + 1} value={value.left} onChange={left => onChange({ ...value, left })} />
       <Expression variables={variables} depth={depth + 1} value={value.right} onChange={right => onChange({ ...value, right })} />
     </>}
@@ -202,21 +245,39 @@ function Actions({ actions, onChange, doc, variables, pageNodeIds, depth = 0 }: 
     const targets = ['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind)
       ? logicTargetsForAction(doc, pageNodeIds, a.kind, a.target)
       : []
-    return <fieldset key={i}><legend>{logicActionLegend(i + 1, locale)}</legend><select aria-label={tr('逻辑动作类型')} value={a.kind} onChange={e => {
-      const nextKind = e.target.value as PrototypeAction['kind']
-      if (nextKind === 'if') update(i, { kind: 'if', expression: literal(), thenActions: [], elseActions: [] })
-      else if (nextKind === 'set-variable') update(i, { kind: 'set-variable', target: variables[0]?.[0], expression: literalFor(variables[0]?.[1].kind) })
-      else if (nextKind === 'open-link') update(i, { kind: 'open-link', url: 'https://example.com', openInNewTab: true })
-      else if (nextKind === 'back' || nextKind === 'close-overlay') update(i, { kind: nextKind })
-      else {
-        const nextTargets = logicTargetsForAction(doc, pageNodeIds, nextKind)
-        update(i, { kind: nextKind, target: nextTargets[0]?.id })
-      }
-    }}>{(['if', 'set-variable', 'navigate', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'back', 'close-overlay', 'scroll-to'] as const).map(k => <option key={k} value={k}>{LOGIC_ACTION_LABELS[k][locale === 'en' ? 1 : 0]}</option>)}</select>
+    return <fieldset key={i}><legend>{logicActionLegend(i + 1, locale)}</legend><AppSelect
+      ariaLabel={tr('逻辑动作类型')}
+      value={a.kind}
+      options={(['if', 'set-variable', 'navigate', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'back', 'close-overlay', 'scroll-to'] as const).map(k => ({
+        value: k,
+        label: LOGIC_ACTION_LABELS[k][locale === 'en' ? 1 : 0],
+      }))}
+      onChange={nextValue => {
+        const nextKind = nextValue as PrototypeAction['kind']
+        if (nextKind === 'if') update(i, { kind: 'if', expression: literal(), thenActions: [], elseActions: [] })
+        else if (nextKind === 'set-variable') update(i, { kind: 'set-variable', target: variables[0]?.[0], expression: literalFor(variables[0]?.[1].kind) })
+        else if (nextKind === 'open-link') update(i, { kind: 'open-link', url: 'https://example.com', openInNewTab: true })
+        else if (nextKind === 'back' || nextKind === 'close-overlay') update(i, { kind: nextKind })
+        else {
+          const nextTargets = logicTargetsForAction(doc, pageNodeIds, nextKind)
+          update(i, { kind: nextKind, target: nextTargets[0]?.id })
+        }
+      }}
+    />
     {a.kind === 'if' && <><Expression variables={variables} value={a.expression ?? literal()} onChange={expression => update(i, { ...a, expression })} /><h5>{tr('如果成立')}</h5><Actions doc={doc} variables={variables} pageNodeIds={pageNodeIds} depth={depth + 1} actions={a.thenActions || []} onChange={thenActions => update(i, { ...a, thenActions })} /><h5>{tr('否则')}</h5><Actions doc={doc} variables={variables} pageNodeIds={pageNodeIds} depth={depth + 1} actions={a.elseActions || []} onChange={elseActions => update(i, { ...a, elseActions })} /></>}
-    {a.kind === 'set-variable' && <><select aria-label={tr('赋值变量')} value={a.target || ''} onChange={e => { const v = doc.designSystem?.variables[e.target.value]; update(i, { ...a, target: e.target.value, value: undefined, expression: literalFor(v?.kind) }) }}>{variables.map(([id, v]) => <option key={id} value={id}>{v.name}</option>)}</select><Expression variables={variables} value={a.expression || { kind: 'literal', value: a.value ?? 0 }} onChange={expression => update(i, { ...a, value: undefined, expression })} /></>}
+    {a.kind === 'set-variable' && <><AppSelect
+      ariaLabel={tr('赋值变量')}
+      value={a.target || ''}
+      options={variables.map(([id, v]) => ({ value: id, label: v.name }))}
+      onChange={nextTarget => { const v = doc.designSystem?.variables[nextTarget]; update(i, { ...a, target: nextTarget, value: undefined, expression: literalFor(v?.kind) }) }}
+    /><Expression variables={variables} value={a.expression || { kind: 'literal', value: a.value ?? 0 }} onChange={expression => update(i, { ...a, value: undefined, expression })} /></>}
     {a.kind === 'open-link' && <input aria-label={tr('外部链接地址')} value={a.url || ''} onChange={e => update(i, { ...a, url: e.target.value })} />}
-    {['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind) && <select aria-label={tr('逻辑目标')} value={a.target || ''} onChange={e => update(i, { ...a, target: e.target.value })}>{targets.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}</select>}
+    {['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind) && <AppSelect
+      ariaLabel={tr('逻辑目标')}
+      value={a.target || ''}
+      options={targets.map(n => ({ value: n.id, label: n.name }))}
+      onChange={nextTarget => update(i, { ...a, target: nextTarget })}
+    />}
     <button type="button" onClick={() => onChange(actions.filter((_, j) => i !== j))}>{tr('删除逻辑动作')}</button><button type="button" disabled={i === 0} onClick={() => { const next = [...actions];[next[i - 1], next[i]] = [next[i], next[i - 1]]; onChange(next) }}>{tr('上移')}</button>
   </fieldset>})}<button type="button" disabled={actions.length >= 32 || depth >= 16} onClick={() => onChange([...actions, { kind: 'if', expression: literal(), thenActions: [], elseActions: [] }])}>{tr('添加条件分支')}</button><button type="button" disabled={actions.length >= 32} onClick={() => onChange([...actions, { kind: 'back' }])}>{tr('添加顺序动作')}</button></div>
 }

@@ -277,11 +277,13 @@ test('#4823 Sketch export review dialog shows notices and returns a chosen mesh 
   expect(dialog).not.toBeNull()
   expect(dialog.textContent).toContain('网格渐变已栅格化为 512×512')
   expect(dialog.textContent).toContain('过程噪声')
-  const select = dialog.querySelector<HTMLSelectElement>('select')!
+  expect(dialog.querySelector('select')).toBeNull()
+  const select = dialog.querySelector<HTMLButtonElement>('[role="combobox"]')!
+  await act(async () => { select.click() })
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, '128')
-    select.dispatchEvent(new Event('change', { bubbles: true }))
+    document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="128"]')!.click()
   })
+  expect(select.dataset.value).toBe('128')
   const confirm = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '继续导出')!
   await act(async () => { confirm.click() })
   await vi.waitFor(() => expect(choice).toEqual({ approved: true, meshRasterSize: 128 }))

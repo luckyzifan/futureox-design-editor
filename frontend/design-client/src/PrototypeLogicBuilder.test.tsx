@@ -25,8 +25,25 @@ function logicFixture(){
  }
  return {d,n}
 }
-function selectOption(select:HTMLSelectElement,value:string){
- act(()=>{select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}))})
+function appSelect(scope:ParentNode,label:string){
+ const trigger=scope.querySelector<HTMLButtonElement>(`button[role="combobox"][aria-label="${label}"]`)
+ if(!trigger)throw new Error(`Missing combobox ${label}`)
+ return trigger
+}
+function appValue(scope:ParentNode,label:string){
+ return appSelect(scope,label).dataset.value
+}
+function appOptions(trigger:HTMLButtonElement){
+ act(()=>trigger.click())
+ const options=[...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')].map(option=>({value:option.dataset.value,label:option.textContent}))
+ act(()=>trigger.click())
+ return options
+}
+function selectOption(trigger:HTMLButtonElement,value:string){
+ act(()=>trigger.click())
+ const option=[...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')].find(item=>item.dataset.value===value)
+ if(!option)throw new Error(`Missing option ${value}`)
+ act(()=>option.click())
 }
 function editText(input:HTMLInputElement,value:string){
  act(()=>{
@@ -79,19 +96,19 @@ test('mounted logic builder round-trips ternary and stringify expressions and ap
  const view=mountBuilder(d,event)
  try{
   const {mount}=view
-  const kinds=()=>[...mount.querySelectorAll<HTMLSelectElement>('select[aria-label="表达式类型"]')]
-  expect(kinds().map(s=>s.value)).toEqual(['ternary','unary','literal','unary','literal','literal'])
+  const kinds=()=>[...mount.querySelectorAll<HTMLButtonElement>('button[role="combobox"][aria-label="表达式类型"]')]
+  expect(kinds().map(s=>s.dataset.value)).toEqual(['ternary','unary','literal','unary','literal','literal'])
   const group=(label:string)=>mount.querySelector<HTMLElement>(`div[role="group"][aria-label="${label}"]`)!
   const cond=group('条件'),thenGroup=group('成立时'),elseGroup=group('否则')
-  expect(cond.querySelector<HTMLSelectElement>('select[aria-label="表达式类型"]')!.value).toBe('unary')
-  expect(cond.querySelector<HTMLSelectElement>('select[aria-label="一元运算符"]')!.value).toBe('not')
-  const thenOp=thenGroup.querySelector<HTMLSelectElement>('select[aria-label="一元运算符"]')!
-  expect(thenOp.value).toBe('stringify')
-  expect([...thenOp.options].map(o=>o.value)).toEqual(['not','negate','stringify'])
-  expect(elseGroup.querySelector<HTMLSelectElement>('select[aria-label="表达式类型"]')!.value).toBe('literal')
-  expect(elseGroup.querySelector<HTMLSelectElement>('select[aria-label="常量类型"]')!.value).toBe('string')
-  const bool=cond.querySelector<HTMLSelectElement>('select[aria-label="常量值"]')!
-  expect(bool.value).toBe('false')
+  expect(appValue(cond,'表达式类型')).toBe('unary')
+  expect(appValue(cond,'一元运算符')).toBe('not')
+  const thenOp=appSelect(thenGroup,'一元运算符')
+  expect(thenOp.dataset.value).toBe('stringify')
+  expect(appOptions(thenOp).map(o=>o.value)).toEqual(['not','negate','stringify'])
+  expect(appValue(elseGroup,'表达式类型')).toBe('literal')
+  expect(appValue(elseGroup,'常量类型')).toBe('string')
+  const bool=appSelect(cond,'常量值')
+  expect(bool.dataset.value).toBe('false')
   selectOption(bool,'true')
   const elseInput=elseGroup.querySelector<HTMLInputElement>('input[aria-label="常量值"]')!
   expect(elseInput.value).toBe('fallback')
@@ -117,14 +134,14 @@ test('mounted logic builder keeps color literals as strings and applies them to 
  const view=mountBuilder(d,event)
  try{
   const {mount}=view
-  const type=()=>mount.querySelector<HTMLSelectElement>('select[aria-label="常量类型"]')!
-  expect([...type().options].map(o=>o.value)).toEqual(['boolean','number','string','color'])
-  expect(type().value).toBe('color')
+  const type=()=>appSelect(mount,'常量类型')
+  expect(appOptions(type()).map(o=>o.value)).toEqual(['boolean','number','string','color'])
+  expect(type().dataset.value).toBe('color')
   expect(mount.querySelector<HTMLInputElement>('input[aria-label="常量值"]')!.value).toBe('#ff0000')
   selectOption(type(),'string')
-  expect(type().value).toBe('string')
+  expect(type().dataset.value).toBe('string')
   selectOption(type(),'color')
-  expect(type().value).toBe('color')
+  expect(type().dataset.value).toBe('color')
   const input=mount.querySelector<HTMLInputElement>('input[aria-label="常量值"]')!
   expect(input.value).toBe('#000000')
   editText(input,'#123456')
@@ -142,9 +159,9 @@ test('mounted logic builder authors valid ternary defaults and stringify operato
  d.prototype={interactions:{[n.id]:[branchEvent]}}
  const branch=mountBuilder(d,branchEvent)
  try{
-  selectOption(branch.mount.querySelector<HTMLSelectElement>('select[aria-label="表达式类型"]')!,'ternary')
-  expect([...branch.mount.querySelectorAll<HTMLSelectElement>('select[aria-label="表达式类型"]')].map(s=>s.value)).toEqual(['ternary','literal','literal','literal'])
-  expect([...branch.mount.querySelectorAll<HTMLSelectElement>('select[aria-label="常量类型"]')].map(s=>s.value)).toEqual(['boolean','boolean','boolean'])
+  selectOption(appSelect(branch.mount,'表达式类型'),'ternary')
+  expect([...branch.mount.querySelectorAll<HTMLButtonElement>('button[role="combobox"][aria-label="表达式类型"]')].map(s=>s.dataset.value)).toEqual(['ternary','literal','literal','literal'])
+  expect([...branch.mount.querySelectorAll<HTMLButtonElement>('button[role="combobox"][aria-label="常量类型"]')].map(s=>s.dataset.value)).toEqual(['boolean','boolean','boolean'])
   clickButton(branch.mount,'应用逻辑')
   expect(branch.mount.querySelector('[role="alert"]')).toBeNull()
   expect(branch.changes).toHaveLength(1)
@@ -158,9 +175,9 @@ test('mounted logic builder authors valid ternary defaults and stringify operato
  d.prototype={interactions:{[n.id]:[stringEvent]}}
  const stringify=mountBuilder(d,stringEvent)
  try{
-  selectOption(stringify.mount.querySelector<HTMLSelectElement>('select[aria-label="表达式类型"]')!,'unary')
-  const op=stringify.mount.querySelector<HTMLSelectElement>('select[aria-label="一元运算符"]')!
-  expect([...op.options].map(o=>o.value)).toEqual(['not','negate','stringify'])
+  selectOption(appSelect(stringify.mount,'表达式类型'),'unary')
+  const op=appSelect(stringify.mount,'一元运算符')
+  expect(appOptions(op).map(o=>o.value)).toEqual(['not','negate','stringify'])
   selectOption(op,'stringify')
   clickButton(stringify.mount,'应用逻辑')
   expect(stringify.mount.querySelector('[role="alert"]')).toBeNull()
@@ -184,12 +201,12 @@ test('mounted logic builder edits nested branch expressions and applies them',()
  try{
   const {mount}=view
   clickButton(mount,'添加条件分支',0)
-  const kinds=()=>[...mount.querySelectorAll<HTMLSelectElement>('select[aria-label="表达式类型"]')]
-  expect(kinds().map(s=>s.value)).toEqual(['ternary','literal','literal','literal','literal'])
+  const kinds=()=>[...mount.querySelectorAll<HTMLButtonElement>('button[role="combobox"][aria-label="表达式类型"]')]
+  expect(kinds().map(s=>s.dataset.value)).toEqual(['ternary','literal','literal','literal','literal'])
   selectOption(kinds()[4],'unary')
   const group=(label:string)=>mount.querySelector<HTMLElement>(`div[role="group"][aria-label="${label}"]`)!
-  selectOption(group('条件').querySelector<HTMLSelectElement>('select[aria-label="常量值"]')!,'false')
-  selectOption(group('否则').querySelector<HTMLSelectElement>('select[aria-label="常量值"]')!,'true')
+  selectOption(appSelect(group('条件'),'常量值'),'false')
+  selectOption(appSelect(group('否则'),'常量值'),'true')
   clickButton(mount,'应用逻辑')
   expect(mount.querySelector('[role="alert"]')).toBeNull()
   expect(view.changes).toHaveLength(1)
@@ -211,8 +228,8 @@ test('mounted logic builder resolves interaction owners on later pages',()=>{
  d.prototype={interactions:{[second.id]:[event]}}
  const view=mountBuilder(d,event)
  try{
-  selectOption(view.mount.querySelector<HTMLSelectElement>('select[aria-label="逻辑动作类型"]')!,'navigate')
-  const targets=[...view.mount.querySelectorAll<HTMLOptionElement>('select[aria-label="逻辑目标"] option')].map(o=>o.textContent)
+  selectOption(appSelect(view.mount,'逻辑动作类型'),'navigate')
+  const targets=appOptions(appSelect(view.mount,'逻辑目标')).map(o=>o.label)
   expect(targets).toEqual([second.name])
  }finally{view.cleanup()}
 })

@@ -420,22 +420,56 @@ const DIALOG_JS = `(() => {
     el('overwrite-bar').classList.add('hidden')
     el('footer-actions').classList.remove('hidden')
   }
+  const BACKSLASH = String.fromCharCode(92)
+  const NUL = String.fromCharCode(0)
+  function isWindowsPaths() {
+    return config?.platform === 'win32'
+  }
+  function pathSeparator() {
+    return isWindowsPaths() ? BACKSLASH : '/'
+  }
+  function isSafeEntryName(name) {
+    if (typeof name !== 'string' || !name || name === '.' || name === '..') return false
+    return !name.includes('/') && !name.includes(BACKSLASH) && !name.includes(':') && !name.includes(NUL)
+  }
+  function rootForPath(dir) {
+    const raw = typeof dir === 'string' ? dir : ''
+    if (isWindowsPaths()) {
+      const first = raw.charCodeAt(0)
+      const isDrive = raw.length >= 2 && raw[1] === ':' &&
+        ((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) &&
+        (raw.length === 2 || raw[2] === '/' || raw[2] === BACKSLASH)
+      if (isDrive) return raw.slice(0, 2) + BACKSLASH
+      if (raw.startsWith(BACKSLASH + BACKSLASH)) {
+        const shares = raw.slice(2).split('/').join(BACKSLASH).split(BACKSLASH).filter(Boolean)
+        return shares.length >= 2
+          ? BACKSLASH + BACKSLASH + shares[0] + BACKSLASH + shares[1] + BACKSLASH
+          : BACKSLASH + BACKSLASH
+      }
+      return 'C:' + BACKSLASH
+    }
+    return '/'
+  }
   function renderBreadcrumbs() {
     const box = el('breadcrumbs')
     box.textContent = ''
-    const parts = currentDir.split('/').filter(Boolean)
+    const root = rootForPath(currentDir)
+    const sepText = pathSeparator()
     const rootBtn = document.createElement('button')
     rootBtn.type = 'button'
     rootBtn.className = 'crumb'
-    rootBtn.textContent = '/'
-    rootBtn.addEventListener('click', () => loadDir('/'))
+    rootBtn.textContent = root
+    rootBtn.addEventListener('click', () => loadDir(root))
     box.append(rootBtn)
-    let acc = ''
+    const prefix = root.endsWith(sepText) ? root.slice(0, -sepText.length) : root
+    const parts = currentDir.slice(root.length)
+      .split(sepText === BACKSLASH ? BACKSLASH : '/').join('/').split('/').filter(Boolean)
+    let acc = prefix
     for (const part of parts) {
-      acc += '/' + part
+      acc += sepText + part
       const sep = document.createElement('span')
       sep.className = 'crumb-sep'
-      sep.textContent = '/'
+      sep.textContent = sepText
       const btn = document.createElement('button')
       btn.type = 'button'
       btn.className = 'crumb'
@@ -564,7 +598,7 @@ const DIALOG_JS = `(() => {
     setStatus('')
     if (config.mode === 'save') {
       const name = el('filename-input').value.trim()
-      if (!name || name.includes('/') || name === '.' || name === '..') {
+      if (!isSafeEntryName(name)) {
         setStatus(config.text.invalidName)
         return
       }
@@ -607,6 +641,8 @@ const DIALOG_JS = `(() => {
   async function boot() {
     config = await api.init()
     if (!config) return
+    currentDir = config.initialDir || (isWindowsPaths() ? 'C:' + BACKSLASH : '/')
+    parentDir = currentDir
     document.documentElement.lang = config.locale === 'en' ? 'en' : 'zh-CN'
     if (config.dark) document.documentElement.dataset.theme = 'dark'
     if (config.embedded) document.documentElement.dataset.embedded = 'true'
@@ -766,7 +802,7 @@ const DIALOG_JS = `(() => {
     el('new-folder-cancel').addEventListener('click', () => el('new-folder-bar').classList.add('hidden'))
     el('new-folder-create').addEventListener('click', async () => {
       const name = el('new-folder-input').value.trim()
-      if (!name) { setStatus(config.text.invalidName); return }
+      if (!isSafeEntryName(name)) { setStatus(config.text.invalidName); return }
       const res = await api.mkdir(currentDir, name)
       if (!res?.ok) { setStatus(res?.error || config.text.folderExists); return }
       el('new-folder-bar').classList.add('hidden')
@@ -870,32 +906,65 @@ function normalizeFilters(rawFilters, locale) {
   return cleaned
 }
 
-export function resolveInitialDialogLocation({ mode, defaultPath, homeDir = os.homedir(), exists = existsSync }) {
-  const safeHome = typeof homeDir === 'string' && homeDir && exists(homeDir) ? homeDir : '/'
+export function isSafeDialogEntryName(name) {
+  if (typeof name !== 'string' || !name || name === '.' || name === '..') return false
+  return !name.includes('/') && !name.includes('\\') && !name.includes(':') && !name.includes('\0')
+}
+
+function pathForPlatform(platform) {
+  return platform === 'win32' ? path.win32 : path.posix
+}
+
+function inferDialogPlatform(platform, ...samples) {
+  if (platform) return platform
+  for (const sample of samples) {
+    if (typeof sample === 'string' && /^[A-Za-z]:[\\/]/.test(sample)) return 'win32'
+  }
+  return process.platform
+}
+
+export function resolveInitialDialogLocation({
+  mode,
+  defaultPath,
+  homeDir = os.homedir(),
+  exists = existsSync,
+  platform,
+}) {
+  const resolvedPlatform = inferDialogPlatform(platform, defaultPath, homeDir)
+  const paths = pathForPlatform(resolvedPlatform)
+  const fallbackRoot = resolvedPlatform === 'win32' ? 'C:\\' : '/'
+  const safeHome = typeof homeDir === 'string' && homeDir && exists(homeDir) ? homeDir : fallbackRoot
   if (typeof defaultPath === 'string' && defaultPath.trim()) {
     const trimmed = defaultPath.trim()
-    if (path.isAbsolute(trimmed)) {
+    if (paths.isAbsolute(trimmed)) {
       if (mode === 'save') {
-        const dir = path.dirname(trimmed)
+        const dir = paths.dirname(trimmed)
         return {
           initialDir: exists(dir) ? dir : safeHome,
-          defaultFilename: path.basename(trimmed),
+          defaultFilename: paths.basename(trimmed),
         }
       }
       return {
-        initialDir: exists(trimmed) ? trimmed : (exists(path.dirname(trimmed)) ? path.dirname(trimmed) : safeHome),
+        initialDir: exists(trimmed) ? trimmed : (exists(paths.dirname(trimmed)) ? paths.dirname(trimmed) : safeHome),
         defaultFilename: '',
       }
     }
     if (mode === 'save') {
-      return { initialDir: safeHome, defaultFilename: path.basename(trimmed) }
+      return { initialDir: safeHome, defaultFilename: paths.basename(trimmed) }
     }
   }
   return { initialDir: safeHome, defaultFilename: '' }
 }
 
-export function buildSidebarPlaces({ homeDir = os.homedir(), locale = 'zh-CN', exists = existsSync }) {
+export function buildSidebarPlaces({
+  homeDir = os.homedir(),
+  locale = 'zh-CN',
+  exists = existsSync,
+  platform,
+}) {
+  const resolvedPlatform = inferDialogPlatform(platform, homeDir)
   const t = textFor(locale)
+  const paths = pathForPlatform(resolvedPlatform)
   const seen = new Set()
   const places = []
   const push = (label, target) => {
@@ -905,12 +974,19 @@ export function buildSidebarPlaces({ homeDir = os.homedir(), locale = 'zh-CN', e
   }
   push(t.home, homeDir)
   if (homeDir) {
-    push(t.desktop, path.join(homeDir, 'Desktop'))
-    push(t.documents, path.join(homeDir, 'Documents'))
-    push(t.downloads, path.join(homeDir, 'Downloads'))
+    push(t.desktop, paths.join(homeDir, 'Desktop'))
+    push(t.documents, paths.join(homeDir, 'Documents'))
+    push(t.downloads, paths.join(homeDir, 'Downloads'))
   }
-  push(t.workspace, '/workspace')
-  push(t.root, '/')
+  if (resolvedPlatform === 'win32') {
+    for (let code = 65; code <= 90; code += 1) {
+      const drive = `${String.fromCharCode(code)}:\\`
+      push(drive, drive)
+    }
+  } else {
+    push(t.workspace, '/workspace')
+    push(t.root, '/')
+  }
   return places
 }
 
@@ -970,7 +1046,7 @@ export async function listDialogDirectory(targetPath) {
 
 export function resolveSaveTargetFilename(filename, extensions = []) {
   const cleaned = typeof filename === 'string' ? filename.trim() : ''
-  if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.includes('/') || cleaned.includes('\0')) return null
+  if (!isSafeDialogEntryName(cleaned)) return null
   const usable = Array.isArray(extensions)
     ? extensions.filter(ext => typeof ext === 'string' && ext && ext !== '*').map(ext => ext.replace(/^\./, '').toLowerCase())
     : []
@@ -1118,12 +1194,13 @@ export function createLinuxDialogFacade({
       if (!state.initPayload.allowCreateDirectory) return { ok: false, error: state.text.folderExists }
       const parentPath = payload?.parentPath
       const name = typeof payload?.name === 'string' ? payload.name.trim() : ''
-      if (typeof parentPath !== 'string' || !path.isAbsolute(parentPath) || !name || name === '.' || name === '..' || name.includes('/') || name.includes('\0')) {
+      if (typeof parentPath !== 'string' || !path.isAbsolute(parentPath) || !isSafeDialogEntryName(name)) {
         return { ok: false, error: state.text.invalidName }
       }
       try {
         const resolvedParent = await realpath(parentPath)
         const target = path.join(resolvedParent, name)
+        if (path.dirname(target) !== resolvedParent) return { ok: false, error: state.text.invalidName }
         await mkdir(target, { recursive: false })
         return { ok: true, path: target }
       } catch {
@@ -1150,6 +1227,7 @@ export function createLinuxDialogFacade({
           return { ok: false, error: state.text.invalidPath }
         }
         const targetPath = path.join(resolvedDir, finalName)
+        if (path.dirname(targetPath) !== resolvedDir) return { ok: false, error: state.text.invalidPath }
         let existing
         try {
           existing = await lstat(targetPath, { bigint: true })
@@ -1201,6 +1279,7 @@ export function createLinuxDialogFacade({
         mode,
         defaultPath: options?.defaultPath,
         homeDir,
+        platform,
       })
       const filters = normalizeFilters(options?.filters, locale)
       const title = typeof options?.title === 'string' && options.title.trim()
@@ -1244,6 +1323,8 @@ export function createLinuxDialogFacade({
       const initPayload = {
         mode,
         locale,
+        platform,
+        pathSeparator: platform === 'win32' ? '\\' : '/',
         dark,
         embedded: canEmbed,
         title,
@@ -1254,7 +1335,7 @@ export function createLinuxDialogFacade({
         initialDir,
         defaultFilename,
         filters,
-        places: buildSidebarPlaces({ homeDir, locale }),
+        places: buildSidebarPlaces({ homeDir, locale, platform }),
         text,
       }
       let state

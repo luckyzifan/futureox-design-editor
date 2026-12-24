@@ -1,4 +1,5 @@
 import { useProfessionalDialogText, shapeRegionLabel, shapeSelectionSummary } from './professional-dialog-messages'
+import { AppSelect } from './AppSelect'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
@@ -244,13 +245,15 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
           <div className="dialog-footer-start">
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <span>{tr('操作')}</span>
-              <select
+              <AppSelect
+                ariaLabel={tr('操作')}
                 value={mode}
-                onChange={(e) => setMode(e.target.value as ShapeBuilderMode)}
-              >
-                <option value="merge">{tr('合并所选区域')}</option>
-                <option value="erase">{tr('删除所选区域')}</option>
-              </select>
+                options={[
+                  { value: 'merge', label: tr('合并所选区域') },
+                  { value: 'erase', label: tr('删除所选区域') },
+                ]}
+                onChange={next => setMode(next as ShapeBuilderMode)}
+              />
             </label>
             <button type="button" onClick={() => setSelected([])}>{tr('清除选择')}</button>
           </div>

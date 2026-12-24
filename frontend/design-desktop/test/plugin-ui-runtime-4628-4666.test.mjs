@@ -890,8 +890,10 @@ test('#5847: plugin-ui-preload blocks file/directory pickers and file input clic
   const env = loadPreloadInMockWindow({ readyState: 'loading', lang: 'en' })
   try {
     assert.equal(typeof env.mockWindow.showOpenFilePicker, 'function')
+    assert.equal(typeof env.mockWindow.showSaveFilePicker, 'function')
     assert.equal(typeof env.mockWindow.showDirectoryPicker, 'function')
     await assert.rejects(env.mockWindow.showOpenFilePicker(), error => error?.name === 'NotAllowedError')
+    await assert.rejects(env.mockWindow.showSaveFilePicker(), error => error?.name === 'NotAllowedError')
     await assert.rejects(env.mockWindow.showDirectoryPicker(), error => error?.name === 'NotAllowedError')
 
     let prevented = 0
@@ -920,9 +922,22 @@ test('#5847: plugin-ui-preload blocks file/directory pickers and file input clic
     fileInput.click()
     assert.equal(fileInput.clicks, 0, 'programmatic file input click must stay blocked')
     assert.throws(() => fileInput.showPicker(), error => error?.name === 'NotAllowedError')
+    const colorInput = new env.MockHTMLInputElement('color')
+    colorInput.click()
+    assert.equal(colorInput.clicks, 0, 'programmatic color input click must stay blocked')
+    assert.throws(() => colorInput.showPicker(), error => error?.name === 'NotAllowedError')
+    let colorPrevented = 0
+    const colorClick = {
+      target: { tagName: 'INPUT', type: 'color', parentElement: null, parentNode: null },
+      preventDefault() { colorPrevented += 1 },
+      stopPropagation() {},
+      stopImmediatePropagation() {},
+    }
+    env.mockDocument.dispatchEvent('click', colorClick)
+    assert.equal(colorPrevented, 1, 'native color input clicks must stay blocked')
     const textInput = new env.MockHTMLInputElement('text')
     textInput.click()
-    assert.equal(textInput.clicks, 1, 'non-file input clicks must remain intact')
+    assert.equal(textInput.clicks, 1, 'non-picker input clicks must remain intact')
     textInput.showPicker()
     assert.equal(textInput.pickers, 1)
   } finally {

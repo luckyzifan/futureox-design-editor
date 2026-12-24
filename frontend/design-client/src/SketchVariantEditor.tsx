@@ -1,5 +1,6 @@
-import { useId, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { AppSuggestionInput } from './AppSuggestionInput'
 import type { Editor } from './engine'
 import type { DesignNode, DesignDocument } from './model'
 import { useInterfacePreferences } from './interface-preference'
@@ -42,7 +43,6 @@ export function EditVariants({editor,base,setId,draft,close,focusCell}:{
   const [error, setError] = useState('')
   const { locale } = useInterfacePreferences()
   const label = (zh:string,en:string) => locale === 'en' ? en : zh
-  const uid = useId()
   const [properties,setProperties] = useState(draft.properties)
   const [needsProperty,setNeedsProperty] = useState(!!draft.needsProperty)
   const [newName,setNewName] = useState(label('属性 1','Property 1'))
@@ -77,7 +77,8 @@ export function EditVariants({editor,base,setId,draft,close,focusCell}:{
           <tbody>{rows.map(({id,values},i) => <tr key={id} data-variant-id={id}>
             <th title={id}>{base.nodes[id].name}</th>
             {properties.map((p,k) => <td key={p.do_objectID}>
-              <input ref={(focusCell ? focusCell[0]===id && focusCell[1]===k : !i && !k) ? first : undefined} list={uid+'-'+k}
+              <AppSuggestionInput ref={(focusCell ? focusCell[0]===id && focusCell[1]===k : !i && !k) ? first : undefined}
+                suggestions={p.values.map(v=>v.name)}
                 maxLength={128} value={values[k]} aria-label={p.name} aria-invalid={!!issues[i]}
                 placeholder={label('缺少值','Missing value')}
                 onChange={event => {
@@ -86,12 +87,9 @@ export function EditVariants({editor,base,setId,draft,close,focusCell}:{
                 }}/>
             </td>)}
             <td role="status">{issues[i] === 'duplicate' ? label('组合重复','Duplicate')
-              : issues[i] === 'incomplete' ? label('不完整','Incomplete') : ''}</td>
+              : issues[i] === 'incomplete' ? label('不完整','Incomplete'): ''}</td>
           </tr>)}</tbody>
         </table>
-        {properties.map((p,k)=><datalist key={p.do_objectID} id={uid+'-'+k}>
-          {p.values.map(v=><option key={v.do_objectID} value={v.name}/>)}
-        </datalist>)}
         {issues.includes('duplicate') && properties.length<16 && <div className="component-actions">
           <input aria-label={label('新增属性名称','New property name')} placeholder={label('新增属性名称','New property name')}
             value={extra} onChange={e=>setExtra(e.currentTarget.value)} />

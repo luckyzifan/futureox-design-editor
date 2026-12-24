@@ -238,8 +238,20 @@ const ZEBRA_UI_HTML = `<!doctype html>
   .controls { display: flex; flex-direction: column; gap: 8px; }
   .color-row { display: flex; align-items: center; gap: 6px; }
   .color-label { width: 32px; font-size: 11px; font-weight: 600; color: #52525b; }
-  .swatch-wrap { position: relative; width: 24px; height: 24px; border-radius: 6px; border: 1px solid rgba(0,0,0,0.16); overflow: hidden; flex: none; }
-  .swatch-wrap input[type="color"] { position: absolute; inset: -4px; width: 32px; height: 32px; border: 0; padding: 0; cursor: pointer; background: transparent; }
+  .swatch-wrap { position: relative; width: 24px; height: 24px; flex: none; }
+  .swatch-btn { width: 24px; height: 24px; padding: 0; border-radius: 6px; border: 1px solid rgba(0,0,0,0.16); background: transparent; overflow: hidden; cursor: pointer; }
+  .swatch-btn:hover { border-color: rgba(0,0,0,0.36); }
+  .swatch-btn:focus-visible { outline: 2px solid #0d99ff; outline-offset: 1px; }
+  .swatch-fill { display: block; width: 100%; height: 100%; pointer-events: none; }
+  .color-popover { display: none; position: absolute; top: 30px; left: 0; z-index: 30; width: 168px; padding: 8px; border: 1px solid #d4d4d8; border-radius: 8px; background: #ffffff; box-shadow: 0 8px 24px rgba(0,0,0,0.16); }
+  .color-popover.align-right { left: auto; right: 0; }
+  .color-popover.is-open { display: block; }
+  .palette-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
+  .palette-swatch { width: 16px; height: 16px; padding: 0; border: 1px solid rgba(0,0,0,0.18); border-radius: 4px; cursor: pointer; }
+  .palette-swatch:hover { transform: scale(1.08); }
+  .palette-swatch:focus-visible { outline: 2px solid #0d99ff; outline-offset: 1px; }
+  .palette-swatch[aria-pressed="true"] { box-shadow: 0 0 0 1px #ffffff, 0 0 0 3px #0d99ff; }
+  .color-popover-hint { display: block; margin-top: 6px; font-size: 10px; color: #71717a; }
   .hex-input { width: 84px; height: 26px; padding: 0 7px; border: 1px solid #d4d4d8; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #18181b; background: #fafafa; }
   .hex-input:focus { outline: 2px solid #0d99ff; border-color: #0d99ff; background: #fff; }
   .btn { height: 26px; padding: 0 8px; border: 1px solid #d4d4d8; border-radius: 6px; background: #ffffff; color: #27272a; font-size: 11px; font-weight: 500; cursor: pointer; }
@@ -275,13 +287,25 @@ const ZEBRA_UI_HTML = `<!doctype html>
     <div class="controls">
       <div class="color-row">
         <span class="color-label">Text</span>
-        <span class="swatch-wrap"><input id="fg-picker" type="color" value="#111827" aria-label="Foreground color" /></span>
+        <span class="swatch-wrap">
+          <button id="fg-picker" type="button" class="swatch-btn" aria-label="Foreground color" aria-haspopup="dialog" aria-expanded="false" aria-controls="fg-popover"><span class="swatch-fill" id="fg-swatch"></span></button>
+          <span id="fg-popover" class="color-popover" role="dialog" aria-label="Foreground color picker">
+            <span class="palette-grid" id="fg-palette"></span>
+            <span class="color-popover-hint">Choose a preset or edit hex</span>
+          </span>
+        </span>
         <input id="fg-hex" class="hex-input" type="text" value="#111827" maxlength="7" aria-label="Foreground hex" />
         <button id="fg-select" type="button" class="btn" data-mode="foreground">Pick layer</button>
       </div>
       <div class="color-row">
         <span class="color-label">Bg</span>
-        <span class="swatch-wrap"><input id="bg-picker" type="color" value="#ffffff" aria-label="Background color" /></span>
+        <span class="swatch-wrap">
+          <button id="bg-picker" type="button" class="swatch-btn" aria-label="Background color" aria-haspopup="dialog" aria-expanded="false" aria-controls="bg-popover"><span class="swatch-fill" id="bg-swatch"></span></button>
+          <span id="bg-popover" class="color-popover" role="dialog" aria-label="Background color picker">
+            <span class="palette-grid" id="bg-palette"></span>
+            <span class="color-popover-hint">Choose a preset or edit hex</span>
+          </span>
+        </span>
         <input id="bg-hex" class="hex-input" type="text" value="#ffffff" maxlength="7" aria-label="Background hex" />
         <button id="bg-select" type="button" class="btn" data-mode="background">Pick layer</button>
       </div>
@@ -333,6 +357,12 @@ const ZEBRA_UI_HTML = `<!doctype html>
   var bgHex = document.getElementById('bg-hex');
   var fgPicker = document.getElementById('fg-picker');
   var bgPicker = document.getElementById('bg-picker');
+  var fgPopover = document.getElementById('fg-popover');
+  var bgPopover = document.getElementById('bg-popover');
+  var fgSwatch = document.getElementById('fg-swatch');
+  var bgSwatch = document.getElementById('bg-swatch');
+  var fgPalette = document.getElementById('fg-palette');
+  var bgPalette = document.getElementById('bg-palette');
   var fgSelect = document.getElementById('fg-select');
   var bgSelect = document.getElementById('bg-select');
   var swapBtn = document.getElementById('swap-btn');
@@ -352,6 +382,11 @@ const ZEBRA_UI_HTML = `<!doctype html>
   var expanded = false;
   var selectionMode = 'none';
   var WEIGHTS = [100, 200, 300, 400, 500, 600, 700, 800, 900];
+  var COLOR_PALETTE = [
+    '#111827', '#374151', '#6b7280', '#9ca3af', '#d1d5db', '#f3f4f6', '#ffffff', '#000000',
+    '#dc2626', '#ea580c', '#d97706', '#ca8a04', '#16a34a', '#0d9488', '#0284c7', '#2563eb',
+    '#7c3aed', '#c026d3', '#db2777', '#f43f5e', '#fde68a', '#bbf7d0', '#bfdbfe', '#e9d5ff'
+  ];
 
   function normalizeHex(raw) {
     var clean = String(raw || '').trim().replace(/^#/, '');
@@ -366,6 +401,83 @@ const ZEBRA_UI_HTML = `<!doctype html>
     scoreBox.style.color = fg;
     previewCard.style.backgroundColor = bg;
     previewCard.style.color = fg;
+  }
+
+  function setSwatch(which, color) {
+    var swatch = which === 'fg' ? fgSwatch : bgSwatch;
+    var trigger = which === 'fg' ? fgPicker : bgPicker;
+    var palette = which === 'fg' ? fgPalette : bgPalette;
+    if (swatch) swatch.style.background = color;
+    if (trigger) {
+      trigger.setAttribute('aria-label', (which === 'fg' ? 'Foreground' : 'Background') + ' color ' + color);
+    }
+    if (palette) {
+      for (var i = 0; i < palette.children.length; i++) {
+        var item = palette.children[i];
+        item.setAttribute('aria-pressed', item.getAttribute('data-color') === color ? 'true' : 'false');
+      }
+    }
+  }
+
+  function closePopovers(except) {
+    if (fgPopover && fgPopover !== except) {
+      fgPopover.classList.remove('is-open');
+      fgPicker.setAttribute('aria-expanded', 'false');
+    }
+    if (bgPopover && bgPopover !== except) {
+      bgPopover.classList.remove('is-open');
+      bgPicker.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function togglePopover(which) {
+    var popover = which === 'fg' ? fgPopover : bgPopover;
+    var trigger = which === 'fg' ? fgPicker : bgPicker;
+    if (!popover || !trigger) return;
+    var opening = !popover.classList.contains('is-open');
+    closePopovers(null);
+    popover.classList.toggle('is-open', opening);
+    trigger.setAttribute('aria-expanded', String(opening));
+    if (opening && popover.classList.contains('align-right') === false && popover.getBoundingClientRect().left + popover.getBoundingClientRect().width > window.innerWidth - 8) {
+      popover.classList.add('align-right');
+    }
+  }
+
+  function applyColor(which, raw, close) {
+    var norm = normalizeHex(raw);
+    if (!norm) return;
+    if (which === 'fg') {
+      fg = norm;
+      fgHex.value = norm;
+    } else {
+      bg = norm;
+      bgHex.value = norm;
+    }
+    setSwatch(which, norm);
+    if (close) closePopovers(null);
+    requestContrast();
+  }
+
+  function buildPalette(container, which) {
+    if (!container) return;
+    container.textContent = '';
+    for (var i = 0; i < COLOR_PALETTE.length; i++) {
+      (function (color) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'palette-swatch';
+        button.setAttribute('data-color', color);
+        button.setAttribute('aria-label', (which === 'fg' ? 'Set foreground color ' : 'Set background color ') + color);
+        button.setAttribute('aria-pressed', 'false');
+        button.style.backgroundColor = color;
+        button.addEventListener('click', function (event) {
+          event.stopPropagation();
+          applyColor(which, color, true);
+          (which === 'fg' ? fgPicker : bgPicker).focus();
+        });
+        container.appendChild(button);
+      })(COLOR_PALETTE[i]);
+    }
   }
 
   function requestContrast() {
@@ -427,32 +539,35 @@ const ZEBRA_UI_HTML = `<!doctype html>
     }
   }
 
-  fgPicker.addEventListener('input', function () {
-    fg = fgPicker.value;
-    fgHex.value = fg;
-    requestContrast();
+  buildPalette(fgPalette, 'fg');
+  buildPalette(bgPalette, 'bg');
+  setSwatch('fg', fg);
+  setSwatch('bg', bg);
+  fgPicker.addEventListener('click', function (event) { event.stopPropagation(); togglePopover('fg'); });
+  bgPicker.addEventListener('click', function (event) { event.stopPropagation(); togglePopover('bg'); });
+  fgPopover.addEventListener('click', function (event) { event.stopPropagation(); });
+  bgPopover.addEventListener('click', function (event) { event.stopPropagation(); });
+  document.addEventListener('click', function () { closePopovers(null); });
+  document.addEventListener('keydown', function (event) {
+    if (event.key !== 'Escape') return;
+    if ((fgPopover && fgPopover.classList.contains('is-open')) || (bgPopover && bgPopover.classList.contains('is-open'))) {
+      var openTrigger = fgPopover.classList.contains('is-open') ? fgPicker : bgPicker;
+      closePopovers(null);
+      openTrigger.focus();
+    }
   });
-  bgPicker.addEventListener('input', function () {
-    bg = bgPicker.value;
-    bgHex.value = bg;
-    requestContrast();
-  });
-  fgHex.addEventListener('input', function () {
-    var norm = normalizeHex(fgHex.value);
-    if (norm) { fg = norm; fgPicker.value = norm; requestContrast(); }
-  });
-  bgHex.addEventListener('input', function () {
-    var norm = normalizeHex(bgHex.value);
-    if (norm) { bg = norm; bgPicker.value = norm; requestContrast(); }
-  });
+  fgHex.addEventListener('input', function () { applyColor('fg', fgHex.value, false); });
+  bgHex.addEventListener('input', function () { applyColor('bg', bgHex.value, false); });
   fgSelect.addEventListener('click', function () { setSelectionMode('foreground'); });
   bgSelect.addEventListener('click', function () { setSelectionMode('background'); });
   swapBtn.addEventListener('click', function () {
     var prev = fg;
     fg = bg;
     bg = prev;
-    fgHex.value = fg; fgPicker.value = fg;
-    bgHex.value = bg; bgPicker.value = bg;
+    fgHex.value = fg;
+    bgHex.value = bg;
+    setSwatch('fg', fg);
+    setSwatch('bg', bg);
     requestContrast();
   });
   expandBtn.addEventListener('click', function () {
@@ -486,10 +601,10 @@ const ZEBRA_UI_HTML = `<!doctype html>
       var norm = normalizeHex(msg.selectionColor);
       if (!norm) return;
       if (selectionMode === 'foreground') {
-        fg = norm; fgHex.value = norm; fgPicker.value = norm;
+        fg = norm; fgHex.value = norm; setSwatch('fg', norm);
         requestContrast();
       } else if (selectionMode === 'background') {
-        bg = norm; bgHex.value = norm; bgPicker.value = norm;
+        bg = norm; bgHex.value = norm; setSwatch('bg', norm);
         requestContrast();
       }
     }

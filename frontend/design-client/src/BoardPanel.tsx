@@ -1,3 +1,4 @@
+import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
 import { TextInput } from './TextEditor'
 import type { Editor } from './engine'
@@ -42,24 +43,22 @@ function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode
       <div className="connector-endpoint" data-connector-endpoint={end}>
         <label className="labeled-select">
           <span>{title}</span>
-          <select
-            aria-label={title}
+          <AppSelect
+            ariaLabel={title}
             disabled={locked}
             value={boundNode ? boundNode.id : ''}
-            onChange={event => {
-              const targetId = event.currentTarget.value
+            options={[
+              { value: '', label: en ? 'Free point' : '自由端点' },
+              ...eligibleTargets.map(target => ({ value: target.id, label: target.name })),
+            ]}
+            onChange={targetId => {
               if (!targetId) {
                 updateEndpoint(end, current => ({ point: { ...current.point } }), '解绑连接线端点')
               } else {
                 updateEndpoint(end, current => ({ point: { ...current.point }, nodeId: targetId, anchor: current.anchor ?? { x: 0.5, y: 0.5 } }), '绑定连接线端点')
               }
             }}
-          >
-            <option value="">{en ? 'Free point' : '自由端点'}</option>
-            {eligibleTargets.map(target => (
-              <option key={target.id} value={target.id}>{target.name}</option>
-            ))}
-          </select>
+          />
         </label>
         {boundNode ? (
           <div className="connector-endpoint-actions">
@@ -310,9 +309,13 @@ export function BoardPanel({ editor, node, onEditSpecification }: {
               </div>
             </>
           )}
-          {board.kind === 'code-block' && <label>{tr('代码语言')}<select aria-label={tr('代码语言')} disabled={locked} value={board.language || 'plain'} onChange={event => { if (locked) return; editor.updateProperties([node.id], n => { n.board!.language = event.target.value }, '设置代码语言') }}>
-            {['plain', 'javascript', 'typescript', 'rust', 'python', 'json'].map(l => <option key={l} value={l}>{l}</option>)}
-          </select></label>}
+          {board.kind === 'code-block' && <label>{tr('代码语言')}<AppSelect
+            ariaLabel={tr('代码语言')}
+            disabled={locked}
+            value={board.language || 'plain'}
+            options={['plain', 'javascript', 'typescript', 'rust', 'python', 'json'].map(l => ({ value: l, label: l }))}
+            onChange={next => { if (locked) return; editor.updateProperties([node.id], n => { n.board!.language = next }, '设置代码语言') }}
+          /></label>}
           {board.kind === 'spec' && isSpecification(node) && (
             <div className="field-grid" data-testid="spec-inspector-actions">
               <button

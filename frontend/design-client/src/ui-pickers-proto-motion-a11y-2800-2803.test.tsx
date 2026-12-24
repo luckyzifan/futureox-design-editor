@@ -648,29 +648,39 @@ describe('Issue #2801: PrototypePlayer & PrototypeLogicBuilder dialogs', () => {
     expect(buttons.length).toBeGreaterThan(0)
     expect(buttons.filter(b => b.getAttribute('type') !== 'button')).toHaveLength(0)
 
+    const optionLabels = async (label: string) => {
+      expect(mount!.querySelector(`select[aria-label="${label}"]`)).toBeNull()
+      const trigger = mount!.querySelector<HTMLButtonElement>(`button[role="combobox"][aria-label="${label}"]`)!
+      await act(async () => { trigger.click() })
+      const labels = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+        .map(option => option.textContent)
+      await act(async () => { trigger.click() })
+      return labels
+    }
+
     // Action kind options are localized (no raw keys like set-variable / close-overlay)
-    const actionOptsZh = [...mount!.querySelectorAll<HTMLSelectElement>('select[aria-label="逻辑动作类型"]')[0].options].map(o => o.textContent)
+    const actionOptsZh = await optionLabels('逻辑动作类型')
     expect(actionOptsZh).not.toContain('set-variable')
     expect(actionOptsZh).not.toContain('close-overlay')
     expect(actionOptsZh).toContain('条件分支')
     expect(actionOptsZh).toContain('设置变量')
 
     // Binary operator options are localized (no raw keys like eq / lte / concat)
-    const opOptsZh = [...mount!.querySelectorAll<HTMLOptionElement>('select[aria-label="二元运算符"] option')].map(o => o.textContent)
+    const opOptsZh = await optionLabels('二元运算符')
     expect(opOptsZh).not.toContain('eq')
     expect(opOptsZh).not.toContain('lte')
     expect(opOptsZh).not.toContain('concat')
     expect(opOptsZh).toContain('等于 (=)')
 
     // Navigate target list excludes Leaf Button AND excludes Page2 Secret Frame
-    const targetOpts = [...mount!.querySelectorAll<HTMLOptionElement>('select[aria-label="逻辑目标"] option')].map(o => o.textContent)
+    const targetOpts = await optionLabels('逻辑目标')
     expect(targetOpts).toEqual(['Page1 Frame A', 'Page1 Frame B'])
     expect(targetOpts).not.toContain('Leaf Button')
     expect(targetOpts).not.toContain('Page2 Secret Frame')
 
     // English locale also localizes all action kinds & operators
     await act(async () => { interfacePreference.set({ locale: 'en' }) })
-    const actionOptsEn = [...mount!.querySelectorAll<HTMLSelectElement>('select[aria-label="Logic action type"]')[0].options].map(o => o.textContent)
+    const actionOptsEn = await optionLabels('Logic action type')
     expect(actionOptsEn).toContain('Conditional (if)')
     expect(actionOptsEn).toContain('Set variable')
     expect(actionOptsEn).not.toContain('set-variable')

@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { AppSelect } from './AppSelect'
+import { AppSuggestionInput } from './AppSuggestionInput'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
@@ -69,18 +71,23 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
           </div>
           <label className="dialog-field">
             <span>{en ? 'Group' : '分组'}</span>
-            <input list="sketch-component-groups" placeholder={en ? 'No Group' : '无分组'} value={group}
+            <AppSuggestionInput aria-label={en ? 'Group' : '分组'} suggestions={groups} placeholder={en ? 'No Group' : '无分组'} value={group}
               onChange={event => setGroup(event.target.value)} />
-            <datalist id="sketch-component-groups">{groups.map(item => <option key={item} value={item} />)}</datalist>
           </label>
           {!inPlace && <label className="dialog-field">
             <span>{en ? 'Page' : '页面'}</span>
-            <select aria-label={en ? 'Page' : '页面'} value={destination} onChange={event => setDestination(event.target.value)}>
-              <option value="">{componentsPage(doc)?.name ?? (en ? 'New Components Page' : '新建“组件”页面')}</option>
-              <option value={target.page}>{en ? 'Current Page' : '当前页面'}</option>
-              <optgroup label={en ? 'Pages' : '页面'}>{realPages(doc).filter(page => page.id !== target.page)
-                .map(page => <option key={page.id} value={page.id}>{page.name}</option>)}</optgroup>
-            </select>
+            <AppSelect
+              ariaLabel={en ? 'Page' : '页面'}
+              value={destination}
+              options={[
+                { value: '', label: componentsPage(doc)?.name ?? (en ? 'New Components Page' : '新建“组件”页面') },
+                { value: target.page, label: en ? 'Current Page' : '当前页面' },
+                ...realPages(doc).filter(page => page.id !== target.page).map(page => ({
+                  value: page.id, label: page.name, group: en ? 'Pages' : '页面',
+                })),
+              ]}
+              onChange={setDestination}
+            />
           </label>}
           {error && <p role="alert">{error}</p>}
           <div className="sketch-dialog-actions">

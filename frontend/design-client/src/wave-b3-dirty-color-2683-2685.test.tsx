@@ -107,12 +107,14 @@ describe('#2685 color management, 8-bit PNG export, truncation maxLines, and gra
     act(() => {
       root!.render(<ColorPanel editor={ed} onClose={() => {}} exports={owner} />)
     })
-    const depthSelect = document.querySelector<HTMLSelectElement>('select[aria-label="导出色深"]')!
+    expect(document.querySelector('select[aria-label="导出色深"]')).toBeNull()
+    const depthSelect = document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="导出色深"]')!
     expect(depthSelect).not.toBeNull()
+    act(() => { depthSelect.click() })
     act(() => {
-      depthSelect.value = '8'
-      depthSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="8"]')!.click()
     })
+    expect(depthSelect.dataset.value).toBe('8')
     const btn8 = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('导出 8 位 PNG') || b.textContent?.includes('8-bit PNG'))!
     expect(btn8).toBeDefined()
     await act(async () => { btn8.click(); await Promise.resolve(); await Promise.resolve() })

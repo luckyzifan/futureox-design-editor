@@ -6,8 +6,10 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type Ref,
 } from 'react'
 import { createPortal } from 'react-dom'
 import { menuPlacementScale } from './menu-placement-scale'
@@ -57,22 +59,31 @@ function containsTarget(element: HTMLElement | null, target: EventTarget | null)
  */
 export function AppSelect<T extends string>({
   id,
+  name,
   value,
   options,
   onChange,
   ariaLabel,
   ariaLabelledBy,
   ariaDescribedBy,
+  ariaInvalid,
   disabled = false,
+  tabIndex,
   className,
+  triggerClassName,
   menuClassName,
+  triggerStyle,
+  menuStyle,
+  triggerRef,
   triggerTestId,
   menuTestId,
   minMenuWidth = 160,
   placeholder,
   onOptionHover,
+  onTriggerKeyDown,
 }: {
   id?: string
+  name?: string
   value: T
   options: readonly AppSelectOption<T>[]
   onChange: (value: T) => void
@@ -80,17 +91,31 @@ export function AppSelect<T extends string>({
   ariaLabel?: string
   ariaLabelledBy?: string
   ariaDescribedBy?: string
+  ariaInvalid?: boolean | 'false' | 'true' | 'grammar' | 'spelling'
   disabled?: boolean
+  tabIndex?: number
   className?: string
+  triggerClassName?: string
   menuClassName?: string
+  triggerStyle?: CSSProperties
+  menuStyle?: CSSProperties
+  triggerRef?: Ref<HTMLButtonElement>
   triggerTestId?: string
   menuTestId?: string
   minMenuWidth?: number
   placeholder?: ReactNode
+  onTriggerKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>) => void
 }) {
   const menuId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
+  const assignTriggerRef = useCallback((node: HTMLButtonElement | null) => {
+    trigger.current = node
+    if (typeof triggerRef === 'function') triggerRef(node)
+    else if (triggerRef && typeof triggerRef === 'object') {
+      (triggerRef as { current: HTMLButtonElement | null }).current = node
+    }
+  }, [triggerRef])
   const [open, setOpen] = useState(false)
   const [portal, setPortal] = useState<HTMLElement | null>(null)
   const [active, setActive] = useState(0)
@@ -239,8 +264,9 @@ export function AppSelect<T extends string>({
     menu.current?.querySelector<HTMLElement>(`[data-option-index="${active}"]`)?.scrollIntoView?.({ block: 'nearest' })
   }, [open, active])
 
-  const onTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (disabled) return
+  const handleTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    onTriggerKeyDown?.(event)
+    if (event.defaultPrevented || disabled) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       if (!open) show()
@@ -279,22 +305,27 @@ export function AppSelect<T extends string>({
     <>
       <div className={`app-select${className ? ` ${className}` : ''}`}>
         <button
-          ref={trigger}
+          ref={assignTriggerRef}
           id={id}
+          name={name}
           type="button"
           role="combobox"
-          className="app-select-trigger"
+          className={`app-select-trigger${triggerClassName ? ` ${triggerClassName}` : ''}`}
+          style={triggerStyle}
           aria-label={ariaLabel}
           aria-labelledby={ariaLabelledBy}
           aria-describedby={ariaDescribedBy}
+          aria-invalid={ariaInvalid === undefined || ariaInvalid === false ? undefined : ariaInvalid}
           aria-haspopup="listbox"
           aria-expanded={open}
           aria-controls={open ? menuId : undefined}
           aria-activedescendant={open ? `${menuId}-option-${active}` : undefined}
           disabled={disabled}
+          tabIndex={tabIndex}
+          data-value={value}
           data-testid={triggerTestId}
           onClick={() => { if (open) close(true); else show() }}
-          onKeyDown={onTriggerKeyDown}
+          onKeyDown={handleTriggerKeyDown}
         >
           <span className="app-select-label">{selected?.triggerLabel ?? selected?.label ?? placeholder ?? ''}</span>
           <span className="app-select-chevron" aria-hidden="true">▾</span>
@@ -309,7 +340,7 @@ export function AppSelect<T extends string>({
           aria-labelledby={ariaLabelledBy}
           className={`app-select-menu${menuClassName ? ` ${menuClassName}` : ''}`}
           data-testid={menuTestId}
-          style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight }}
+          style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight, ...menuStyle }}
           onMouseDown={event => event.preventDefault()}
           onMouseLeave={() => emitHover(null)}
         >

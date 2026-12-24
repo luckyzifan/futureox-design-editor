@@ -817,8 +817,12 @@ test('#2814.3 FontFaceOptions & FontManagementPanel preserve document font style
   ]
   expect(targetOptions).toEqual(['Noto Sans SC · Built-in', 'Inter · Regular', 'Inter · Bold'])
   await act(async () => targetTrigger.click())
-  const missingSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="Replacement font for MissingDisplay-Bold"]')!
-  expect([...missingSelect.querySelectorAll('option')].map(o => o.textContent)).toEqual(fontChoices)
+  expect(mount.querySelector('select[aria-label="Replacement font for MissingDisplay-Bold"]')).toBeNull()
+  const missingSelect = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Replacement font for MissingDisplay-Bold"]')!
+  await act(async () => missingSelect.click())
+  const missingMenu = document.body.querySelector<HTMLElement>('[role="listbox"][aria-label="Replacement font for MissingDisplay-Bold"]')!
+  expect([...missingMenu.querySelectorAll('[role="option"]')].map(o => o.textContent)).toEqual(fontChoices)
+  await act(async () => missingSelect.click())
 
   const replaceOne = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Replace this font')!
   await act(async () => { replaceOne.click(); await Promise.resolve() })

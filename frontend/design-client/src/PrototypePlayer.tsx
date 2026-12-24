@@ -2011,14 +2011,13 @@ export function PrototypePlayer({
         {inline && pageFlows.length > 1 && (
           <label className="prototype-option-field">
             <span>{playerText.flow[locale]}</span>
-            <select
-              aria-label={playerText.flow[locale]}
-              data-testid="prototype-flow-switcher"
-              value={pageFlows.some(flow => flow.startNode === flowStart) ? flowStart : pageFlows[0].startNode}
-              onChange={event => restartFrom(event.currentTarget.value)}
-            >
-              {pageFlows.map(flow => <option key={flow.id || flow.startNode} value={flow.startNode}>{flow.name}</option>)}
-            </select>
+            <AppSelect
+              ariaLabel={playerText.flow[locale]}
+              triggerTestId="prototype-flow-switcher"
+              value={(pageFlows.some(flow => flow.startNode === flowStart) ? flowStart : pageFlows[0].startNode) ?? ''}
+              options={pageFlows.map(flow => ({ value: flow.startNode ?? '', label: flow.name }))}
+              onChange={restartFrom}
+            />
           </label>
         )}
         {inline && <div className="prototype-option-actions">
@@ -2032,13 +2031,12 @@ export function PrototypePlayer({
         {presentMode && pageFlows.length > 1 && (
           <label className="prototype-option-field prototype-narrow-only">
             <span>{playerText.flow[locale]}</span>
-            <select
-              aria-label={playerText.flow[locale]}
-              value={pageFlows.some(flow => flow.startNode === flowStart) ? flowStart : pageFlows[0].startNode}
-              onChange={event => restartFrom(event.currentTarget.value)}
-            >
-              {pageFlows.map(flow => <option key={flow.id || flow.startNode} value={flow.startNode}>{flow.name}</option>)}
-            </select>
+            <AppSelect
+              ariaLabel={playerText.flow[locale]}
+              value={(pageFlows.some(flow => flow.startNode === flowStart) ? flowStart : pageFlows[0].startNode) ?? ''}
+              options={pageFlows.map(flow => ({ value: flow.startNode ?? '', label: flow.name }))}
+              onChange={restartFrom}
+            />
           </label>
         )}
         {presentMode && (
@@ -2666,15 +2664,14 @@ export function PrototypePlayer({
               </button>
               <strong title={prototypeTitle(n.name, locale)}>{prototypeTitle(n.name, locale)}</strong>
               {pageFlows.length > 1 && (
-                <select
+                <AppSelect
                   className="prototype-narrow-hide"
-                  aria-label={playerText.flow[locale]}
-                  data-testid="prototype-flow-switcher"
-                  value={pageFlows.some(flow => flow.startNode === flowStart) ? flowStart : pageFlows[0].startNode}
-                  onChange={event => restartFrom(event.currentTarget.value)}
-                >
-                  {pageFlows.map(flow => <option key={flow.id || flow.startNode} value={flow.startNode}>{flow.name}</option>)}
-                </select>
+                  ariaLabel={playerText.flow[locale]}
+                  triggerTestId="prototype-flow-switcher"
+                  value={(pageFlows.some(flow => flow.startNode === flowStart) ? flowStart : pageFlows[0].startNode) ?? ''}
+                  options={pageFlows.map(flow => ({ value: flow.startNode ?? '', label: flow.name }))}
+                  onChange={restartFrom}
+                />
               )}
             </div>
             <div className="prototype-header-group prototype-header-right">

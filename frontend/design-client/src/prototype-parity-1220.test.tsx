@@ -84,6 +84,22 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+async function chooseOption(trigger: HTMLButtonElement, value: string) {
+  await act(async () => { trigger.click() })
+  const option = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .find(item => item.dataset.value === value)
+  if (!option) throw new Error(`Missing option ${value}`)
+  await act(async () => { option.click() })
+}
+
+async function readOptions(trigger: HTMLButtonElement) {
+  await act(async () => { trigger.click() })
+  const values = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .map(item => item.dataset.value!)
+  await act(async () => { trigger.click() })
+  return values
+}
+
 describe('Deliverable 4: Figma Prototyping Parity', () => {
   test('drag scrubbing math resolves axis, clamps progress [0,1], and commits on progress > 0.35 or velocity', () => {
     expect(resolveDragScrubAxis('slide-left')).toEqual({ axis: 'x', sign: 1 })
@@ -429,13 +445,14 @@ describe('Deliverable 4: Figma Prototyping Parity', () => {
         root.render(<DesignTools editor={editor} initialTab="prototype" onClose={() => {}} />)
       })
 
-      const triggerSelect = host.querySelector<HTMLSelectElement>('select[aria-label="交互触发"]')!
-      expect([...triggerSelect.options].map((o) => o.value)).toEqual(
+      expect(host.querySelectorAll('select')).toHaveLength(0)
+      const triggerSelect = host.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="交互触发"]')!
+      expect(await readOptions(triggerSelect)).toEqual(
         expect.arrayContaining(['on-media-hit', 'on-media-end']),
       )
 
-      const actionSelect = host.querySelector<HTMLSelectElement>('select[aria-label="交互动作"]')!
-      expect([...actionSelect.options].map((o) => o.value)).toEqual(
+      const actionSelect = host.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="交互动作"]')!
+      expect(await readOptions(actionSelect)).toEqual(
         expect.arrayContaining(['swap-with', 'play-animation', 'pause-animation', 'stop-animation']),
       )
 
@@ -450,7 +467,7 @@ describe('Deliverable 4: Figma Prototyping Parity', () => {
         })
       })
       expect(host.querySelector<HTMLInputElement>('[data-testid="prototype-media-hit-time"]')?.value).toBe('1200')
-      expect(host.querySelector<HTMLSelectElement>('[data-testid="prototype-animation-clip-select"]')?.value).toBe(clip.id)
+      expect(host.querySelector<HTMLButtonElement>('[data-testid="prototype-animation-clip-select"]')?.dataset.value).toBe(clip.id)
     } finally {
       await act(async () => root.unmount())
       dom.window.close()
@@ -480,12 +497,9 @@ describe('Deliverable 4: Figma Prototyping Parity', () => {
     const editor = new Editor(doc)
     editor.select([f1.id])
     const changeSelect = async (label: string, value: string) => {
-      const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)
+      const select = host.querySelector<HTMLButtonElement>(`button[role="combobox"][aria-label="${label}"]`)
       if (!select) throw new Error(`Missing select ${label}`)
-      await act(async () => {
-        select.value = value
-        select.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-      })
+      await chooseOption(select, value)
     }
     try {
       await act(async () => {
@@ -623,7 +637,7 @@ describe('Deliverable 4: Figma Prototyping Parity', () => {
     const editor = new Editor(doc)
     editor.switchPage(page2.id)
     editor.select([f2.id])
-    const transitions = () => [...host.querySelectorAll<HTMLSelectElement>('select[aria-label="过渡方式"]')]
+    const transitions = () => [...host.querySelectorAll<HTMLButtonElement>('button[role="combobox"][aria-label="过渡方式"]')]
     const cards = () => [...host.querySelectorAll<HTMLElement>('.interaction-card')]
     const deletes = () => [...host.querySelectorAll<HTMLButtonElement>('button[aria-label="删除动作"]')]
     try {
@@ -631,14 +645,10 @@ describe('Deliverable 4: Figma Prototyping Parity', () => {
         root.render(<DesignTools editor={editor} initialTab="prototype" onClose={() => {}} />)
       })
       expect(transitions()).toHaveLength(2)
-      expect(transitions().map(select => select.value)).toEqual(['slide-left', 'dissolve'])
-      expect([...transitions()[0].options].map(option => option.value)).toEqual(expect.arrayContaining(['slide-left', 'push-right']))
-      expect([...transitions()[1].options].map(option => option.value)).toEqual(['', 'dissolve', 'none'])
-      await act(async () => {
-        const overlayStyle = transitions()[0]
-        overlayStyle.value = 'push-right'
-        overlayStyle.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-      })
+      expect(transitions().map(select => select.dataset.value)).toEqual(['slide-left', 'dissolve'])
+      expect(await readOptions(transitions()[0])).toEqual(expect.arrayContaining(['slide-left', 'push-right']))
+      expect(await readOptions(transitions()[1])).toEqual(['', 'dissolve', 'none'])
+      await chooseOption(transitions()[0], 'push-right')
       expect(editor.state.doc.prototype?.interactions[f2.id][0].actions.map(action => action.transitionStyle)).toEqual(['push-right', 'dissolve'])
       expect(deletes()).toHaveLength(2)
       await act(async () => deletes()[0].click())
@@ -651,31 +661,25 @@ describe('Deliverable 4: Figma Prototyping Parity', () => {
       const created = editor.state.doc.prototype?.interactions[f2.id][1]
       expect(created?.actions[0]?.target).toBe(f3.id)
       const secondCard = cards()[1]
-      const targetSelect = secondCard.querySelector<HTMLSelectElement>('select[aria-label="动作目标"]')
+      const targetSelect = secondCard.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="动作目标"]')
       if (!targetSelect) throw new Error('Missing target select')
-      expect(targetSelect.value).toBe(f3.id)
-      const targetValues = [...targetSelect.options].map(option => option.value)
+      expect(targetSelect.dataset.value).toBe(f3.id)
+      const targetValues = await readOptions(targetSelect)
       expect(targetValues).toContain(f2.id)
       expect(targetValues).not.toContain(f1.id)
-      const actionSelect = secondCard.querySelector<HTMLSelectElement>('select[aria-label="交互动作"]')
+      const actionSelect = secondCard.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="交互动作"]')
       if (!actionSelect) throw new Error('Missing action select')
-      await act(async () => {
-        actionSelect.value = 'overlay'
-        actionSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-      })
+      await chooseOption(actionSelect, 'overlay')
       expect(editor.state.doc.prototype?.interactions[f2.id][1].actions[0]?.kind).toBe('overlay')
-      expect(cards()[1].querySelector('select[aria-label="过渡方式"]')).not.toBeNull()
-      const overlayActionSelect = cards()[1].querySelector<HTMLSelectElement>('select[aria-label="交互动作"]')
+      expect(cards()[1].querySelector('button[role="combobox"][aria-label="过渡方式"]')).not.toBeNull()
+      const overlayActionSelect = cards()[1].querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="交互动作"]')
       if (!overlayActionSelect) throw new Error('Missing action select')
-      await act(async () => {
-        overlayActionSelect.value = 'change-to'
-        overlayActionSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-      })
+      await chooseOption(overlayActionSelect, 'change-to')
       const changed = editor.state.doc.prototype?.interactions[f2.id][1].actions[0]
       expect(changed).toMatchObject({ kind: 'change-to', target: comp.id })
-      const changeToTransition = cards()[1].querySelector<HTMLSelectElement>('select[aria-label="过渡方式"]')
+      const changeToTransition = cards()[1].querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="过渡方式"]')
       expect(changeToTransition).not.toBeNull()
-      expect([...(changeToTransition?.options ?? [])].map(option => option.value)).toEqual(['', 'dissolve', 'none'])
+      expect(await readOptions(changeToTransition!)).toEqual(['', 'dissolve', 'none'])
     } finally {
       await act(async () => root.unmount())
       editor.dispose()

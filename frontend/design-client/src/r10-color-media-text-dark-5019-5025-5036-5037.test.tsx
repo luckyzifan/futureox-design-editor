@@ -448,17 +448,16 @@ describe('#5025 Dark mode contrast, modal keyboard hijack, color profile, spec d
     const onClose = vi.fn()
 
     await act(async () => root.render(<ColorPanel editor={editor} exports={exports} onClose={onClose} />))
-    const select = mount.querySelector<HTMLSelectElement>('select[aria-label="默认颜色空间"]')
+    expect(mount.querySelector('select[aria-label="默认颜色空间"]')).toBeNull()
+    const select = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="默认颜色空间"]')
     expect(select).not.toBeNull()
-    expect(select?.value).toBe('srgb')
+    expect(select?.dataset.value).toBe('srgb')
 
+    await act(async () => { select!.click() })
     await act(async () => {
-      if (select) {
-        select.value = 'display-p3'
-        select.dispatchEvent(new Event('change', { bubbles: true }))
-      }
+      document.body.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="display-p3"]')!.click()
     })
-    expect(select?.value).toBe('display-p3')
+    expect(select?.dataset.value).toBe('display-p3')
     expect(mount.querySelector('.color-space-choice')).not.toBeNull()
 
     // First Escape cancels pending space without closing ColorPanel.
@@ -468,7 +467,7 @@ describe('#5025 Dark mode contrast, modal keyboard hijack, color profile, spec d
     })
     expect(onClose).not.toHaveBeenCalled()
     expect(mount.querySelector('.color-space-choice')).toBeNull()
-    expect(select?.value).toBe('srgb')
+    expect(select?.dataset.value).toBe('srgb')
 
     // Second Escape closes ColorPanel.
     await act(async () => {

@@ -163,13 +163,15 @@ describe('#5940 AnimationPanel export wiring', () => {
   test('Lottie export uses the panel-selected fps and encodes delayMs', async () => {
     const { editor } = fixture()
     const host = await mountPanel(editor)
-    const fpsSelect = host.querySelector<HTMLSelectElement>('[data-testid="panel-export-fps"]')!
-    expect(fpsSelect.value).toBe('24')
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')!.set!
+    const fpsSelect = host.querySelector<HTMLButtonElement>('[data-testid="panel-export-fps"]')!
+    expect(fpsSelect.dataset.value).toBe('24')
+    await act(async () => { fpsSelect.click() })
     await act(async () => {
-      setter.call(fpsSelect, '12')
-      fpsSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      const option = document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="12"]')!
+      expect(option).not.toBeNull()
+      option.click()
     })
+    expect(fpsSelect.dataset.value).toBe('12')
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="export-animation-lottie"]')!.click()
     })

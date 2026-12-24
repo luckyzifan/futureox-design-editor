@@ -49,12 +49,14 @@ test('a newly chosen bundled face is rendered in the text draft and committed wi
   const glyphAdvances = () => Array.from(mount.querySelectorAll('svg rect'), rect => rect.getAttribute('width'))
   const before = glyphAdvances()
   expect(before.length).toBeGreaterThan(1)
-  const select = mount.querySelector<HTMLSelectElement>('select[aria-label="选中文字字体"]')!
-  expect(select.selectedOptions[0].value).toBe('')
+  expect(mount.querySelector('select[aria-label="选中文字字体"]')).toBeNull()
+  const select = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="选中文字字体"]')!
+  expect(select.dataset.value).toBe('')
+  await act(async () => { select.click() })
   await act(async () => {
-    select.focus()
-    select.value = face.id
-    select.dispatchEvent(new Event('change', { bubbles: true }))
+    const option = document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${face.id}"]`)!
+    expect(option).not.toBeNull()
+    option.click()
     await vi.waitFor(() => expect(document.activeElement).toBe(input()))
   })
   expect(fetchFace.mock.calls).toHaveLength(1)

@@ -34,7 +34,8 @@ test('Alt pointer selects erase and cancel leaves originals intact',async()=>{
   const close=vi.fn(),before=editor.state.doc
   await act(async()=>root.render(<ShapeBuilderDialog editor={editor} onClose={close}/>))
   await act(async()=>document.querySelector('[data-region-id="3:0"]')!.dispatchEvent(new dom.window.MouseEvent('pointerdown',{button:0,altKey:true,bubbles:true,cancelable:true})))
-  expect((document.querySelector('select') as HTMLSelectElement).value).toBe('erase')
+  expect(document.querySelector('select')).toBeNull()
+  expect(document.querySelector<HTMLButtonElement>('.shape-builder-dialog [role="combobox"]')!.dataset.value).toBe('erase')
   await act(async()=>button('取消').click());expect(close).toHaveBeenCalledOnce();expect(editor.state.doc).toBe(before);expect(editor.canUndo).toBe(false)
 })
 function svgPointEvent(type:string,x:number,y:number,altKey=false){
@@ -54,7 +55,7 @@ test('single long pointer move sweeps both narrow regions without pointerenter e
   await act(async()=>svgPointEvent('pointermove',90,50,true))
   await act(async()=>svgPointEvent('pointerup',90,50,true))
   expect(document.querySelectorAll('[aria-pressed=true]')).toHaveLength(5)
-  expect((document.querySelector('select') as HTMLSelectElement).value).toBe('erase')
+  expect(document.querySelector<HTMLButtonElement>('.shape-builder-dialog [role="combobox"]')!.dataset.value).toBe('erase')
   expect(editor.state.doc).toBe(before)
 })
 test('drag entirely through a hole does not select its surrounding region',async()=>{

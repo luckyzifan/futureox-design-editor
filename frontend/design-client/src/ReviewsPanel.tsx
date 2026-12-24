@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { AppSelect } from './AppSelect'
 import { useEditorPanelSlice } from './editor-selectors'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
@@ -481,12 +482,16 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
               <div className="annotation-meta" data-testid="annotation-meta">
                 <label>
                   <span>{tr('分类')}</span>
-                  <select
-                    data-testid="annotation-category-select"
-                    aria-label={tr('标注分类')}
+                  <AppSelect
+                    triggerTestId="annotation-category-select"
+                    ariaLabel={tr('标注分类')}
                     value={currentCatId}
-                    onChange={(e) => {
-                      const nextCat = e.target.value as ReviewCategory
+                    options={[
+                      ...REVIEW_CATEGORIES.map((c) => ({ value: c.id, label: en ? c.en : c.zh })),
+                      ...extraCustom.map((cat) => ({ value: cat.id, label: annotationCategoryLabel(cat, en) })),
+                    ]}
+                    onChange={(nextValue) => {
+                      const nextCat = nextValue as ReviewCategory
                       changeAnnotation(editor, '更新标注分类', (d) => {
                         const target = d.reviews?.find((r) => r.id === current.id)
                         if (target) {
@@ -495,14 +500,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                         }
                       })
                     }}
-                  >
-                    {REVIEW_CATEGORIES.map((c) => (
-                      <option key={c.id} value={c.id}>{en ? c.en : c.zh}</option>
-                    ))}
-                    {extraCustom.map((cat) => (
-                      <option key={cat.id} value={cat.id}>{annotationCategoryLabel(cat, en)}</option>
-                    ))}
-                  </select>
+                  />
                 </label>
                 {ownerNode && (
                   <div className="annotation-pinned-properties" data-testid="annotation-pinned-properties">
@@ -860,10 +858,16 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
       >
         {draft.kind === 'annotation' && (
           <div className="annotation-draft-options annotation-draft-meta" data-testid="annotation-draft-meta">
-            <select data-testid="annotation-draft-category" aria-label={tr('标注分类')} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
-              <option value="">{tr('无分类')}</option>
-              {categories.map((cat) => <option key={cat.id} value={cat.id}>{annotationCategoryLabel(cat, en)}</option>)}
-            </select>
+            <AppSelect
+              triggerTestId="annotation-draft-category"
+              ariaLabel={tr('标注分类')}
+              value={categoryId}
+              options={[
+                { value: '', label: tr('无分类') },
+                ...categories.map((cat) => ({ value: cat.id, label: annotationCategoryLabel(cat, en) })),
+              ]}
+              onChange={setCategoryId}
+            />
             {draft.nodeId && (
               <div className="annotation-pin-selector" role="group" aria-label={tr('钉选属性')}>
                 {PINNABLE_ANNOTATION_PROPERTIES.slice(0, 6).map((prop) => (

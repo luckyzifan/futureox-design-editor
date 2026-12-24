@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { AppSelect } from './AppSelect'
+import { AppSuggestionInput } from './AppSuggestionInput'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
@@ -498,26 +500,27 @@ export function CodeConnectDialog({ editor, initialNodeId, onClose, locale: loca
                 <h3 className="code-connect-section-title">{editingKey ? text.editTitle : text.addTitle}</h3>
                 <label className="dialog-field">
                   <span>{text.targetField}</span>
-                  <select data-testid="code-connect-target-select" aria-label={text.targetField} value={form.nodeId}
-                    aria-invalid={error?.field === 'nodeId' || undefined}
-                    aria-describedby={error?.field === 'nodeId' ? errorId : undefined}
-                    onChange={event => selectTarget(event.target.value)}>
-                    <option value="">{collected.targets.length ? text.chooseTarget : text.noDocTarget}</option>
-                    {targetOptions.map(target => <option key={target.nodeId} value={target.nodeId}>
-                      {targetOptionLabel(text, target)}
-                    </option>)}
-                  </select>
+                  <AppSelect
+                    triggerTestId="code-connect-target-select"
+                    ariaLabel={text.targetField}
+                    ariaInvalid={error?.field === 'nodeId' || undefined}
+                    ariaDescribedBy={error?.field === 'nodeId' ? errorId : undefined}
+                    value={form.nodeId}
+                    options={[
+                      { value: '', label: collected.targets.length ? text.chooseTarget : text.noDocTarget },
+                      ...targetOptions.map(target => ({ value: target.nodeId, label: targetOptionLabel(text, target) })),
+                    ]}
+                    onChange={selectTarget}
+                  />
                 </label>
                 <label className="dialog-field">
                   <span>{text.labelField}</span>
-                  <input type="text" data-testid="code-connect-label" aria-label={text.labelField}
-                    value={form.label} maxLength={CODE_CONNECT_LIMITS.maxLabel} list={`${listId}-labels`}
+                  <AppSuggestionInput type="text" data-testid="code-connect-label" aria-label={text.labelField}
+                    suggestions={CODE_CONNECT_LABELS}
+                    value={form.label} maxLength={CODE_CONNECT_LIMITS.maxLabel}
                     placeholder="React" aria-invalid={error?.field === 'label' || undefined}
                     aria-describedby={error?.field === 'label' ? errorId : `${listId}-label-hint`}
                     onChange={event => { setForm(previous => ({ ...previous, label: event.target.value })); if (error?.field === 'label') setError(null) }} />
-                  <datalist id={`${listId}-labels`}>
-                    {CODE_CONNECT_LABELS.map(label => <option key={label} value={label} />)}
-                  </datalist>
                   <small id={`${listId}-label-hint`}>{text.labelHint}</small>
                 </label>
                 <label className="dialog-field">

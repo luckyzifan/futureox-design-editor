@@ -14,11 +14,12 @@ import { registerPendingEdit, pendingEditsChanged } from './pending-edits'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { sourceFonts, storeRemappedSourceFonts, type FontResource, type FontSourceRecord } from './font-matching'
 import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
+import { AppSelect } from './AppSelect'
 import { FigmaFontPicker, FigmaFontStyleSelect, type ResolvedFontSelection } from './FigmaFontPicker'
 import { ColorSwatchPicker } from './ColorInput'
 import { splitFamilyAndStyle } from './font-family-groups'
 import { boundedBatchFacesForDocument, MAX_DOCUMENT_FONT_RESOURCES, parseImportedFontFiles, pickPrimaryImportedFace } from './font-file-import'
-import { FontFaceOptions } from './FontFaceOptions'
+import { useFontFaceSelectOptions } from './FontFaceOptions'
 import { withFontResource } from './font-management'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { equalValue } from './document-patch'
@@ -324,7 +325,7 @@ export function CanvasTextEditor({
   const input = useRef<HTMLTextAreaElement>(null),
     root = useRef<HTMLDivElement>(null),
     toolbar = useRef<HTMLDivElement>(null),
-    typeface = useRef<HTMLSelectElement>(null),
+    typeface = useRef<HTMLButtonElement>(null),
     composing = useRef(false),
     done = useRef(false),
     original = useRef(node),
@@ -350,6 +351,7 @@ export function CanvasTextEditor({
     void draftFontsRevision
     return stagedFonts && { ...document.fonts, ...stagedFonts }
   }, [document.fonts, stagedFonts, draftFontsRevision])
+  const fontFaceSelectOptions = useFontFaceSelectOptions(previewFonts ?? document.fonts)
   useEffect(() => { fontRequests.activate(); return () => fontRequests.dispose() }, [fontRequests])
   const draftChanged = () => batchImportedIds.current.size > 0 ||
     latest.current.text !== original.current.text ||
@@ -1541,23 +1543,24 @@ export function CanvasTextEditor({
           mixed={weightMixed || italicMixed || fontIdMixed}
           onSelectResolved={applyToolbarFont}
         />
-        <select
-          ref={typeface}
-          aria-label={tr('选中文字字体')}
+        <AppSelect
+          triggerRef={typeface}
+          ariaLabel={tr('选中文字字体')}
           tabIndex={-1}
           className="sr-only-typeface-select"
           value={runFontId}
-          onChange={(e) => void chooseFont(e.target.value)}
-          onKeyDown={e => {
+          options={[
+            { value: '', label: tr('跟随文本样式') },
+            ...fontFaceSelectOptions,
+          ]}
+          onChange={next => void chooseFont(next)}
+          onTriggerKeyDown={e => {
             if (e.key !== 'Escape' || e.nativeEvent.isComposing || interfacePreference.getSnapshot().uiMode !== 'sketch') return
             e.preventDefault()
             e.stopPropagation()
             select(...selection)
           }}
-        >
-          <option value="">{tr('跟随文本样式')}</option>
-          <FontFaceOptions fonts={previewFonts ?? document.fonts} />
-        </select>
+        />
         <input
           ref={fontWeightInput}
           aria-label={tr('选中文字字重')}

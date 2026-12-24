@@ -111,21 +111,31 @@ test('#5274 selecting a huge text layer with many missing fonts keeps font panel
   expect(mount.textContent).toContain('文档与嵌入字体审计（1 已嵌入')
 
   await vi.waitFor(() => expect(catalog.list).toHaveBeenCalledTimes(1))
-  await vi.waitFor(() => {
-    const first = mount.querySelector<HTMLSelectElement>('select[aria-label="替换 MissingBrand-Regular 的字体"]')
-    expect(first?.querySelector('optgroup[label="本机字体"] option')).toBeTruthy()
+  await vi.waitFor(async () => {
+    await act(async () => { await Promise.resolve() })
+    const first = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="替换 MissingBrand-Regular 的字体"]')
+    expect(first).toBeTruthy()
+    act(() => first!.click())
+    const localOption = document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value^="local:"]')
+    act(() => first!.click())
+    expect(localOption).toBeTruthy()
   })
 
-  const missingSelects = [...mount.querySelectorAll<HTMLSelectElement>('select')]
-    .filter(select => select.getAttribute('aria-label')?.startsWith('替换 '))
-  expect(missingSelects.length).toBe(8)
+  expect(mount.querySelectorAll('select[aria-label^="替换 "]')).toHaveLength(0)
+  const missingTriggers = [...mount.querySelectorAll<HTMLButtonElement>('button[role="combobox"]')]
+    .filter(trigger => trigger.getAttribute('aria-label')?.startsWith('替换 '))
+  expect(missingTriggers.length).toBe(8)
   expect(mount.textContent).toContain('仅显示前 8 项，共 40 项')
-  for (const select of missingSelects) {
-    expect(select.options.length).toBeLessThanOrEqual(48)
-    const localGroup = select.querySelector('optgroup[label="本机字体"]')
-    expect(localGroup?.querySelectorAll('option').length).toBeLessThanOrEqual(12)
+  let totalOptions = 0
+  for (const trigger of missingTriggers) {
+    act(() => trigger.click())
+    const menu = document.querySelector<HTMLElement>(`[role="listbox"][aria-label="${trigger.getAttribute('aria-label')}"]`)!
+    const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    expect(options.length).toBeLessThanOrEqual(48)
+    expect(options.filter(option => option.dataset.value?.startsWith('local:')).length).toBeLessThanOrEqual(12)
+    totalOptions += options.length
+    act(() => trigger.click())
   }
-  const totalOptions = missingSelects.reduce((sum, select) => sum + select.options.length, 0)
   expect(totalOptions).toBeLessThan(400)
   expect(mount.querySelectorAll('*').length).toBeLessThan(2500)
 

@@ -243,17 +243,21 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
               </button>
               <p>{formatRowMessage(row, language)}</p>
               {choice && <div className="check-designs-actions">
-                <select aria-label={en ? `Suggestion for ${label}` : `${label}的建议`} value={choice.id} disabled={!row.editable}
-                  onChange={event => {
+                <AppSelect
+                  ariaLabel={en ? `Suggestion for ${label}` : `${label}的建议`}
+                  value={choice.id}
+                  disabled={!row.editable}
+                  options={row.choices.map(item => ({
+                    value: item.id,
+                    label: `${item.name}${item.name === item.value ? '' : ` · ${item.value}`}${item.exact ? (en ? ' · Match' : ' · 完全匹配') : ''}`,
+                  }))}
+                  onChange={next => {
                     const ids = new Map(chosen?.report === report ? chosen.ids : undefined)
-                    ids.set(row.id, event.target.value)
+                    ids.set(row.id, next)
                     setChosen({ report, ids })
                     clearVisual()
-                  }}>
-                  {row.choices.map(item => <option value={item.id} key={item.id}>
-                    {item.name}{item.name === item.value ? '' : ` · ${item.value}`}{item.exact ? (en ? ' · Match' : ' · 完全匹配') : ''}
-                  </option>)}
-                </select>
+                  }}
+                />
                 <button type="button" disabled={!row.editable} aria-label={previewLabel}
                   onPointerEnter={() => showRow(row, choice)} onPointerLeave={() => showRow(row)}
                   onFocus={() => showRow(row, choice)} onBlur={clearVisual}>{en ? 'Preview' : '预览'}</button>

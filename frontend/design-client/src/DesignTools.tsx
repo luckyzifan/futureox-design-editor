@@ -1,5 +1,6 @@
 import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
 import { PrototypeOpenLinkEditor } from './PrototypeOpenLinkEditor'
+import { AppSelect } from './AppSelect'
 import { MenuSelect } from './MenuSelect'
 import { interactionsHeading, saveStyleButton, useProfessionalDialogText } from './professional-dialog-messages'
 import { hasLogic } from './prototype-logic'
@@ -165,14 +166,15 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
   ) => {
     if (kind === 'boolean') {
       return (
-        <select
-          aria-label={ariaLabel}
+        <AppSelect
+          ariaLabel={ariaLabel}
           value={value === true ? 'true' : 'false'}
-          onChange={(ev) => onCommit(ev.target.value === 'true')}
-        >
-          <option value="true">true</option>
-          <option value="false">false</option>
-        </select>
+          options={[
+            { value: 'true', label: 'true' },
+            { value: 'false', label: 'false' },
+          ]}
+          onChange={(next) => onCommit(next === 'true')}
+        />
       )
     }
     if (kind === 'number' || kind === 'timing') {
@@ -438,11 +440,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               return (
                                 <label key={slot.path} className="labeled-select">
                                   <span>{locale === 'en' ? slot.labelEn : slot.labelZh}</span>
-                                  <select
-                                    aria-label={locale === 'en' ? `${s.name} ${slot.labelEn} variable` : `${s.name} ${slot.labelZh}变量`}
+                                  <AppSelect
+                                    ariaLabel={locale === 'en' ? `${s.name} ${slot.labelEn} variable` : `${s.name} ${slot.labelZh}变量`}
                                     value={s.bindings?.[slot.path] ?? ''}
-                                    onChange={event => {
-                                      const varId = event.currentTarget.value
+                                    options={[
+                                      { value: '', label: locale === 'en' ? 'Static value' : '静态值' },
+                                      ...matchingVars.map(([vid, v]) => ({ value: vid, label: v.name })),
+                                    ]}
+                                    onChange={varId => {
                                       change('绑定样式变量', sys => {
                                         const targetStyle = sys.styles[id]
                                         if (!targetStyle) return
@@ -456,12 +461,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                         }
                                       })
                                     }}
-                                  >
-                                    <option value="">{locale === 'en' ? 'Static value' : '静态值'}</option>
-                                    {matchingVars.map(([vid, v]) => (
-                                      <option key={vid} value={vid}>{v.name}</option>
-                                    ))}
-                                  </select>
+                                  />
                                 </label>
                               )
                             })}
@@ -609,24 +609,10 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                   </button>
                   {(doc.prototype?.interactions[n.id] || []).map((e, i) => (
                     <div className="interaction-card" key={i}>
-                      <select
-                        aria-label={tr('交互触发')}
+                      <AppSelect
+                        ariaLabel={tr('交互触发')}
                         value={e.trigger}
-                        onChange={(ev) =>
-                          interaction(i, (e) => {
-                            const next = ev.target.value as PrototypeTrigger
-                            e.trigger = next
-                            if (next === 'after-delay') e.delayMs ??= 0
-                            else delete e.delayMs
-                            if (next === 'on-media-hit') e.mediaHitTimeMs ??= 0
-                            else delete e.mediaHitTimeMs
-                            if (next === 'key') e.key = normalizePrototypeKey(e.key) ?? 'Enter'
-                            else delete e.key
-                            if (next !== 'while-hovering' && next !== 'while-pressing') delete e.endActions
-                          })
-                        }
-                      >
-                        {([
+                        options={([
                           ['click', '点击'],
                           ['drag', '拖动'],
                           ['mouse-down', '鼠标按下'],
@@ -639,10 +625,21 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           ['after-delay', '延迟后'],
                           ['on-media-hit', '媒体到达时间点'],
                           ['on-media-end', '媒体播放结束'],
-                        ] as const).map(([t, label]) => (
-                          <option key={t} value={t}>{tr(label)}</option>
-                        ))}
-                      </select>
+                        ] as const).map(([t, label]) => ({ value: t, label: tr(label) }))}
+                        onChange={(nextValue) =>
+                          interaction(i, (e) => {
+                            const next = nextValue as PrototypeTrigger
+                            e.trigger = next
+                            if (next === 'after-delay') e.delayMs ??= 0
+                            else delete e.delayMs
+                            if (next === 'on-media-hit') e.mediaHitTimeMs ??= 0
+                            else delete e.mediaHitTimeMs
+                            if (next === 'key') e.key = normalizePrototypeKey(e.key) ?? 'Enter'
+                            else delete e.key
+                            if (next !== 'while-hovering' && next !== 'while-pressing') delete e.endActions
+                          })
+                        }
+                      />
                       {e.trigger === 'key' && (
                         <>
                           <input
@@ -678,31 +675,31 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           </button>
                           {(e.endActions || []).map((endAction, endIndex) => (
                             <span key={endIndex}>
-                              <select
-                                aria-label={e.trigger === 'while-hovering' ? tr('移出时') : tr('松开时')}
+                              <AppSelect
+                                ariaLabel={e.trigger === 'while-hovering' ? tr('移出时') : tr('松开时')}
                                 value={endAction.kind}
-                                onChange={(ev) => interaction(i, (event) => {
-                                  const kind = ev.target.value as PrototypeAction['kind']
+                                options={[['back', '返回'], ['close-overlay', '关闭浮层'], ['navigate', '跳转到']].map(([kind, label]) => ({
+                                  value: kind,
+                                  label: tr(label),
+                                }))}
+                                onChange={(next) => interaction(i, (event) => {
+                                  const kind = next as PrototypeAction['kind']
                                   event.endActions![endIndex] = {
                                     kind,
                                     target: kind === 'navigate' || kind === 'overlay' || kind === 'scroll-to' ? n.id : undefined,
                                   }
                                 })}
-                              >
-                                {[['back', '返回'], ['close-overlay', '关闭浮层'], ['navigate', '跳转到']].map(([kind, label]) => (
-                                  <option key={kind} value={kind}>{tr(label)}</option>
-                                ))}
-                              </select>
+                              />
                               {endAction.kind === 'navigate' && (
-                                <select
-                                  aria-label={tr('动作目标')}
+                                <AppSelect
+                                  ariaLabel={tr('动作目标')}
                                   value={endAction.target || ''}
-                                  onChange={(ev) => interaction(i, (event) => { event.endActions![endIndex].target = ev.target.value })}
-                                >
-                                  {includeTargetNode(doc, frameNodes, endAction.target).map(node => (
-                                    <option key={node.id} value={node.id}>{node.name}</option>
-                                  ))}
-                                </select>
+                                  options={includeTargetNode(doc, frameNodes, endAction.target).map(node => ({
+                                    value: node.id,
+                                    label: node.name,
+                                  }))}
+                                  onChange={next => interaction(i, (event) => { event.endActions![endIndex].target = next })}
+                                />
                               )}
                               <button type="button" aria-label={tr('删除结束动作')} onClick={() => interaction(i, (event) => {
                                 event.endActions = event.endActions?.filter((_, index) => index !== endIndex)
@@ -743,27 +740,24 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                       )}
                       <label>
                         {tr('条件')}
-                        <select
-                          aria-label={tr('条件变量')}
+                        <AppSelect
+                          ariaLabel={tr('条件变量')}
                           value={e.condition?.variable || ''}
-                          onChange={(ev) =>
+                          options={[
+                            { value: '', label: tr('始终执行') },
+                            ...Object.entries(system.variables).map(([id, v]) => ({ value: id, label: v.name })),
+                          ]}
+                          onChange={next =>
                             interaction(i, (e) => {
-                              e.condition = ev.target.value
+                              e.condition = next
                                 ? {
-                                    variable: ev.target.value,
-                                    equals: variableValue(system, ev.target.value),
+                                    variable: next,
+                                    equals: variableValue(system, next),
                                   }
                                 : undefined
                             })
                           }
-                        >
-                          <option value="">{tr('始终执行')}</option>
-                          {Object.entries(system.variables).map(([id, v]) => (
-                            <option key={id} value={id}>
-                              {v.name}
-                            </option>
-                          ))}
-                        </select>
+                        />
                       </label>
                       {e.condition && system.variables[e.condition.variable] && renderTypedValueField(
                         `cond-${n.id}-${i}`,
@@ -775,16 +769,33 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                       <PrototypeLogicBuilder doc={doc} pageId={page} event={e} onChange={actions => interaction(i, e => { e.actions = actions })}/>
                       {e.actions.map((a, j) => a.kind === 'if' || a.expression ? null : (
                         <div className="feature-row" key={j}>
-                          <select
-                            aria-label={tr('交互动作')}
+                          <AppSelect
+                            ariaLabel={tr('交互动作')}
                             value={
                               a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId
                                 ? 'set-variable-mode'
                                 : a.kind
                             }
-                            onChange={(ev) =>
+                            options={[
+                              ['navigate', '跳转到'],
+                              ['swap-with', '替换页面'],
+                              ['overlay', '打开浮层'],
+                              ['swap-overlay', '替换浮层'],
+                              ['change-to', '切换变体'],
+                              ['open-link', '打开链接'],
+                              ['back', '返回'],
+                              ['close-overlay', '关闭浮层'],
+                              ['scroll-to', '滚动到'],
+                              ['set-variable', '设置变量'],
+                              ['set-variable-mode', '设置变量模式'],
+                              ['set-visibility', '图层显隐'],
+                              ['media', '媒体控制'],
+                              ['play-animation', '播放时间轴动画'],
+                              ['pause-animation', '暂停时间轴动画'],
+                              ['stop-animation', '停止时间轴动画'],
+                            ].map(([k, label]) => ({ value: k, label: tr(label) }))}
+                            onChange={(selected) =>
                               interaction(i, (e) => {
-                                const selected = ev.target.value
                                 if (!PROTOTYPE_ACTION_SELECT_VALUES.has(selected)) throw new Error('Unsupported prototype action')
                                 if (selected === 'set-variable-mode') {
                                   const firstEntry = Object.entries(system.collections)[0]
@@ -874,28 +885,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                 }
                               })
                             }
-                          >
-                            {[
-                              ['navigate', '跳转到'],
-                              ['swap-with', '替换页面'],
-                              ['overlay', '打开浮层'],
-                              ['swap-overlay', '替换浮层'],
-                              ['change-to', '切换变体'],
-                              ['open-link', '打开链接'],
-                              ['back', '返回'],
-                              ['close-overlay', '关闭浮层'],
-                              ['scroll-to', '滚动到'],
-                              ['set-variable', '设置变量'],
-                              ['set-variable-mode', '设置变量模式'],
-                              ['set-visibility', '图层显隐'],
-                              ['media', '媒体控制'],
-                              ['play-animation', '播放时间轴动画'],
-                              ['pause-animation', '暂停时间轴动画'],
-                              ['stop-animation', '停止时间轴动画'],
-                            ].map(([k, label]) => (
-                              <option key={k} value={k}>{tr(label)}</option>
-                            ))}
-                          </select>
+                          />
                           {a.kind === 'open-link' && (
                             <PrototypeOpenLinkEditor
                               url={a.url}
@@ -918,106 +908,94 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           )}
                           {a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId && (
                             <div className="prototype-var-mode-editor">
-                              <select
-                                data-testid="prototype-var-mode-collection"
-                                aria-label={locale === 'en' ? 'Variable collection' : '变量集合'}
+                              <AppSelect
+                                triggerTestId="prototype-var-mode-collection"
+                                ariaLabel={locale === 'en' ? 'Variable collection' : '变量集合'}
                                 value={a.targetVariableSetId || ''}
-                                onChange={(ev) =>
+                                options={Object.entries(system.collections).map(([colId, col]) => ({
+                                  value: colId,
+                                  label: col.name,
+                                }))}
+                                onChange={(next) =>
                                   interaction(i, (e) => {
-                                    const col = system.collections[ev.target.value]
-                                    e.actions[j].targetVariableSetId = ev.target.value
+                                    const col = system.collections[next]
+                                    e.actions[j].targetVariableSetId = next
                                     e.actions[j].targetVariableModeId = col?.modes[0]
                                   })
                                 }
-                              >
-                                {Object.entries(system.collections).map(([colId, col]) => (
-                                  <option key={colId} value={colId}>{col.name}</option>
-                                ))}
-                              </select>
-                              <select
-                                data-testid="prototype-var-mode-select"
-                                aria-label={locale === 'en' ? 'Variable mode' : '变量模式'}
+                              />
+                              <AppSelect
+                                triggerTestId="prototype-var-mode-select"
+                                ariaLabel={locale === 'en' ? 'Variable mode' : '变量模式'}
                                 value={a.targetVariableModeId || ''}
-                                onChange={(ev) =>
+                                options={(system.collections[a.targetVariableSetId]?.modes || []).map((mode) => ({
+                                  value: mode,
+                                  label: mode,
+                                }))}
+                                onChange={(next) =>
                                   interaction(i, (e) => {
-                                    e.actions[j].targetVariableModeId = ev.target.value
+                                    e.actions[j].targetVariableModeId = next
                                   })
                                 }
-                              >
-                                {(system.collections[a.targetVariableSetId]?.modes || []).map((mode) => (
-                                  <option key={mode} value={mode}>{mode}</option>
-                                ))}
-                              </select>
+                              />
                             </div>
                           )}
                           {(a.kind === 'play-animation' || a.kind === 'pause-animation' || a.kind === 'stop-animation') && (
-                            <select
-                              data-testid="prototype-animation-clip-select"
-                              aria-label={locale === 'en' ? 'Animation clip' : '动画片段'}
+                            <AppSelect
+                              triggerTestId="prototype-animation-clip-select"
+                              ariaLabel={locale === 'en' ? 'Animation clip' : '动画片段'}
                               value={a.clipId || ''}
-                              onChange={(ev) =>
+                              options={[
+                                { value: '', label: locale === 'en' ? 'Select animation clip' : '选择动画片段' },
+                                ...(doc.animations ?? []).map((clip) => ({ value: clip.id, label: clip.name })),
+                              ]}
+                              onChange={(next) =>
                                 interaction(i, (e) => {
-                                  e.actions[j].clipId = ev.target.value || undefined
+                                  e.actions[j].clipId = next || undefined
                                 })
                               }
-                            >
-                              <option value="">{locale === 'en' ? 'Select animation clip' : '选择动画片段'}</option>
-                              {(doc.animations ?? []).map((clip) => (
-                                <option key={clip.id} value={clip.id}>
-                                  {clip.name}
-                                </option>
-                              ))}
-                            </select>
+                            />
                           )}
                           {!['back', 'close-overlay', 'open-link', 'play-animation', 'pause-animation', 'stop-animation'].includes(a.kind) &&
                             !(a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId) && (
-                            <select
-                              aria-label={tr('动作目标')}
+                            <AppSelect
+                              ariaLabel={tr('动作目标')}
                               value={a.target || ''}
-                              onChange={(ev) =>
+                              options={[
+                                ...(!a.target && ['navigate', 'overlay', 'swap-with', 'swap-overlay', 'scroll-to'].includes(a.kind)
+                                  ? [{ value: '', label: tr('无') }]
+                                  : []),
+                                ...(a.kind === 'set-variable'
+                                  ? Object.entries(system.variables).map(([id, v]) => ({ value: id, label: v.name }))
+                                  : a.kind === 'change-to'
+                                    ? includeTargetNode(doc, componentNodes, a.target).map((x) => ({ value: x.id, label: x.name }))
+                                    : includeTargetNode(
+                                        doc,
+                                        a.kind === 'navigate'
+                                          ? topLevelTargets
+                                          : nonInstanceNodes.filter(
+                                              (x) =>
+                                                !x.componentSet &&
+                                                ((x.kind === 'frame' && x.id !== n.id) ||
+                                                  (a.kind === 'swap-with' && x.kind === 'section') ||
+                                                  (a.kind === 'scroll-to' && x.id !== n.id) ||
+                                                  ['set-visibility', 'media'].includes(a.kind)),
+                                            ),
+                                        a.target,
+                                      ).map((x) => ({
+                                        value: x.id,
+                                        label: x.kind === 'section' ? `[Section] ${x.name}` : x.name,
+                                      }))),
+                              ]}
+                              onChange={(nextTarget) =>
                                 interaction(i, (e) => {
-                                  const nextTarget = ev.target.value
                                   if (nextTarget) e.actions[j].target = nextTarget
                                   else delete e.actions[j].target
                                   if (a.kind === 'set-variable' && nextTarget)
                                     e.actions[j].value = variableValue(system, nextTarget)
                                 })
                               }
-                            >
-                              {!a.target && ['navigate', 'overlay', 'swap-with', 'swap-overlay', 'scroll-to'].includes(a.kind) && (
-                                <option value="">{tr('无')}</option>
-                              )}
-                              {a.kind === 'set-variable'
-                                ? Object.entries(system.variables).map(([id, v]) => (
-                                    <option key={id} value={id}>
-                                      {v.name}
-                                    </option>
-                                  ))
-                                : a.kind === 'change-to'
-                                  ? includeTargetNode(doc, componentNodes, a.target).map((x) => (
-                                      <option key={x.id} value={x.id}>
-                                        {x.name}
-                                      </option>
-                                    ))
-                                  : includeTargetNode(
-                                      doc,
-                                      a.kind === 'navigate'
-                                        ? topLevelTargets
-                                        : nonInstanceNodes.filter(
-                                            (x) =>
-                                              !x.componentSet &&
-                                              ((x.kind === 'frame' && x.id !== n.id) ||
-                                                (a.kind === 'swap-with' && x.kind === 'section') ||
-                                                (a.kind === 'scroll-to' && x.id !== n.id) ||
-                                                ['set-visibility', 'media'].includes(a.kind)),
-                                          ),
-                                      a.target,
-                                    ).map((x) => (
-                                      <option key={x.id} value={x.id}>
-                                        {x.kind === 'section' ? `[Section] ${x.name}` : x.name}
-                                      </option>
-                                    ))}
-                            </select>
+                            />
                           )}
                           {['navigate', 'swap-with', 'overlay', 'swap-overlay', 'scroll-to'].includes(a.kind) && a.target && doc.nodes[a.target] && (
                             <button type="button" aria-label={tr('跳转到目标')} onClick={() => {
@@ -1026,19 +1004,20 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             }}>{tr('跳转到目标')}</button>
                           )}
                           {a.kind === 'set-visibility' && (
-                            <select
-                              aria-label={locale === 'en' ? 'Visibility mode' : '显隐动作'}
+                            <AppSelect
+                              ariaLabel={locale === 'en' ? 'Visibility mode' : '显隐动作'}
                               value={a.value === true || a.value === 'show' ? 'show' : a.value === false || a.value === 'hide' ? 'hide' : 'toggle'}
-                              onChange={(ev) =>
+                              options={[
+                                { value: 'toggle', label: locale === 'en' ? 'Toggle' : '切换显隐' },
+                                { value: 'show', label: locale === 'en' ? 'Show' : '显示' },
+                                { value: 'hide', label: locale === 'en' ? 'Hide' : '隐藏' },
+                              ]}
+                              onChange={(next) =>
                                 interaction(i, (e) => {
-                                  e.actions[j].value = ev.target.value
+                                  e.actions[j].value = next
                                 })
                               }
-                            >
-                              <option value="toggle">{locale === 'en' ? 'Toggle' : '切换显隐'}</option>
-                              <option value="show">{locale === 'en' ? 'Show' : '显示'}</option>
-                              <option value="hide">{locale === 'en' ? 'Hide' : '隐藏'}</option>
-                            </select>
+                            />
                           )}
                           {a.kind === 'set-variable' && a.target && system.variables[a.target] && renderTypedValueField(
                             `setvar-${n.id}-${i}-${j}`,
@@ -1047,37 +1026,42 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             tr('变量新值'),
                             (next) => interaction(i, (ev) => { ev.actions[j].value = next }),
                           )}
-                          {['navigate', 'swap-with', 'back', 'overlay', 'swap-overlay', 'change-to'].includes(a.kind) && <select aria-label={tr('过渡方式')} value={a.transitionStyle ?? ''} onChange={ev=>action(i,j,x=>{
-                            const next = (ev.target.value || undefined) as PrototypeAction['transitionStyle']
-                            if (next === undefined) delete x.transitionStyle
-                            else x.transitionStyle = next
-                          })}>
-                            <option value="">{tr('智能动画')}</option>
-                            <option value="dissolve">{tr('溶解（透明度）')}</option>
-                            <option value="none">{locale === 'en' ? 'Instant' : '即时'}</option>
-                            {a.kind !== 'change-to' && <>
-                              <option value="move-in-left">{locale === 'en' ? 'Move in left' : '向左移入'}</option>
-                              <option value="move-in-right">{locale === 'en' ? 'Move in right' : '向右移入'}</option>
-                              <option value="move-in-top">{locale === 'en' ? 'Move in top' : '向上移入'}</option>
-                              <option value="move-in-bottom">{locale === 'en' ? 'Move in bottom' : '向下移入'}</option>
-                              <option value="move-out-left">{locale === 'en' ? 'Move out left' : '向左移出'}</option>
-                              <option value="move-out-right">{locale === 'en' ? 'Move out right' : '向右移出'}</option>
-                              <option value="move-out-top">{locale === 'en' ? 'Move out top' : '向上移出'}</option>
-                              <option value="move-out-bottom">{locale === 'en' ? 'Move out bottom' : '向下移出'}</option>
-                              <option value="push-left">{locale === 'en' ? 'Push left' : '向左推入'}</option>
-                              <option value="push-right">{locale === 'en' ? 'Push right' : '向右推入'}</option>
-                              <option value="push-top">{locale === 'en' ? 'Push top' : '向上推入'}</option>
-                              <option value="push-bottom">{locale === 'en' ? 'Push bottom' : '向下推入'}</option>
-                              <option value="slide-left">{tr('从左滑入')}</option>
-                              <option value="slide-right">{tr('从右滑入')}</option>
-                              <option value="slide-top">{tr('从上滑入')}</option>
-                              <option value="slide-bottom">{tr('从下滑入')}</option>
-                              <option value="slide-out-left">{locale === 'en' ? 'Slide out left' : '向左滑出'}</option>
-                              <option value="slide-out-right">{locale === 'en' ? 'Slide out right' : '向右滑出'}</option>
-                              <option value="slide-out-top">{locale === 'en' ? 'Slide out top' : '向上滑出'}</option>
-                              <option value="slide-out-bottom">{locale === 'en' ? 'Slide out bottom' : '向下滑出'}</option>
-                            </>}
-                          </select>}
+                          {['navigate', 'swap-with', 'back', 'overlay', 'swap-overlay', 'change-to'].includes(a.kind) && <AppSelect
+                            ariaLabel={tr('过渡方式')}
+                            value={a.transitionStyle ?? ''}
+                            options={[
+                              { value: '', label: tr('智能动画') },
+                              { value: 'dissolve', label: tr('溶解（透明度）') },
+                              { value: 'none', label: locale === 'en' ? 'Instant' : '即时' },
+                              ...(a.kind !== 'change-to' ? [
+                                { value: 'move-in-left', label: locale === 'en' ? 'Move in left' : '向左移入' },
+                                { value: 'move-in-right', label: locale === 'en' ? 'Move in right' : '向右移入' },
+                                { value: 'move-in-top', label: locale === 'en' ? 'Move in top' : '向上移入' },
+                                { value: 'move-in-bottom', label: locale === 'en' ? 'Move in bottom' : '向下移入' },
+                                { value: 'move-out-left', label: locale === 'en' ? 'Move out left' : '向左移出' },
+                                { value: 'move-out-right', label: locale === 'en' ? 'Move out right' : '向右移出' },
+                                { value: 'move-out-top', label: locale === 'en' ? 'Move out top' : '向上移出' },
+                                { value: 'move-out-bottom', label: locale === 'en' ? 'Move out bottom' : '向下移出' },
+                                { value: 'push-left', label: locale === 'en' ? 'Push left' : '向左推入' },
+                                { value: 'push-right', label: locale === 'en' ? 'Push right' : '向右推入' },
+                                { value: 'push-top', label: locale === 'en' ? 'Push top' : '向上推入' },
+                                { value: 'push-bottom', label: locale === 'en' ? 'Push bottom' : '向下推入' },
+                                { value: 'slide-left', label: tr('从左滑入') },
+                                { value: 'slide-right', label: tr('从右滑入') },
+                                { value: 'slide-top', label: tr('从上滑入') },
+                                { value: 'slide-bottom', label: tr('从下滑入') },
+                                { value: 'slide-out-left', label: locale === 'en' ? 'Slide out left' : '向左滑出' },
+                                { value: 'slide-out-right', label: locale === 'en' ? 'Slide out right' : '向右滑出' },
+                                { value: 'slide-out-top', label: locale === 'en' ? 'Slide out top' : '向上滑出' },
+                                { value: 'slide-out-bottom', label: locale === 'en' ? 'Slide out bottom' : '向下滑出' },
+                              ] : []),
+                            ]}
+                            onChange={nextValue => action(i, j, x => {
+                              const next = (nextValue || undefined) as PrototypeAction['transitionStyle']
+                              if (next === undefined) delete x.transitionStyle
+                              else x.transitionStyle = next
+                            })}
+                          />}
                           {(a.kind === 'navigate' || a.kind === 'swap-with') && !a.transitionStyle && a.target && (() => {
                             const { matchedNames } = smartAnimateMatchedLayers(doc, outerPrototypeFrame(doc, n.id), a.target)
                             return <div className="smart-animate-badge" data-testid="smart-animate-match-badge"
@@ -1106,13 +1090,25 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           </label>
                           <label className="prototype-inline-field">
                             <span>{locale === 'en' ? 'Easing' : '缓动'}</span>
-                            <select
-                              aria-label={tr('过渡曲线')}
+                            <AppSelect
+                              ariaLabel={tr('过渡曲线')}
                               value={parseBezierEasing(a.easingCurve || '') ? 'custom-bezier' : (a.easingCurve || '')}
                               disabled={a.transitionStyle === 'none' || !!a.transitionEasingVar}
-                              onChange={(ev) =>
+                              options={[
+                                { value: '', label: tr('线性') },
+                                { value: 'ease-in', label: tr('缓入') },
+                                { value: 'ease-out', label: tr('缓出') },
+                                { value: 'ease-in-out', label: tr('缓入缓出') },
+                                { value: 'spring', label: tr('弹簧') },
+                                { value: 'gentle-spring', label: locale === 'en' ? 'Gentle spring' : '柔和弹簧' },
+                                { value: 'quick-spring', label: locale === 'en' ? 'Quick spring' : '快速弹簧' },
+                                { value: 'bouncy-spring', label: locale === 'en' ? 'Bouncy spring' : '弹性弹簧' },
+                                { value: 'slow-spring', label: locale === 'en' ? 'Slow spring' : '舒缓弹簧' },
+                                { value: 'custom-spring', label: locale === 'en' ? 'Custom spring' : '自定义弹簧' },
+                                { value: 'custom-bezier', label: locale === 'en' ? 'Custom cubic-bezier' : '自定义贝塞尔' },
+                              ]}
+                              onChange={(val) =>
                                 interaction(i, (e) => {
-                                  const val = ev.target.value
                                   if (val === 'custom-bezier') {
                                     e.actions[j].easingCurve = 'cubic-bezier(0.25, 0.1, 0.25, 1)'
                                     delete e.actions[j].springPreset
@@ -1133,19 +1129,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   }
                                 })
                               }
-                            >
-                              <option value="">{tr('线性')}</option>
-                              <option value="ease-in">{tr('缓入')}</option>
-                              <option value="ease-out">{tr('缓出')}</option>
-                              <option value="ease-in-out">{tr('缓入缓出')}</option>
-                              <option value="spring">{tr('弹簧')}</option>
-                              <option value="gentle-spring">{locale === 'en' ? 'Gentle spring' : '柔和弹簧'}</option>
-                              <option value="quick-spring">{locale === 'en' ? 'Quick spring' : '快速弹簧'}</option>
-                              <option value="bouncy-spring">{locale === 'en' ? 'Bouncy spring' : '弹性弹簧'}</option>
-                              <option value="slow-spring">{locale === 'en' ? 'Slow spring' : '舒缓弹簧'}</option>
-                              <option value="custom-spring">{locale === 'en' ? 'Custom spring' : '自定义弹簧'}</option>
-                              <option value="custom-bezier">{locale === 'en' ? 'Custom cubic-bezier' : '自定义贝塞尔'}</option>
-                            </select>
+                            />
                           </label>
                           {a.easingCurve && (a.easingCurve === 'spring' || a.easingCurve.endsWith('-spring')) && (
                             <div className="prototype-spring-editor" data-testid="prototype-spring-editor">
@@ -1214,22 +1198,37 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             ] as const).map(([kind, key, label]) => {
                               const compatible = Object.entries(system.variables).filter(([id, variable]) => variable.kind === kind || id === a[key])
                               if (!compatible.length) return null
-                              return <select key={key} aria-label={label} value={a[key] || ''}
-                                onChange={event => action(i, j, x => setExtra(x, key, event.target.value))}>
-                                <option value="">{label}</option>
-                                {compatible.map(([id, variable]) => <option key={id} value={id}>{variable.name}</option>)}
-                              </select>
+                              return <AppSelect key={key} ariaLabel={label} value={a[key] || ''}
+                                options={[
+                                  { value: '', label },
+                                  ...compatible.map(([id, variable]) => ({ value: id, label: variable.name })),
+                                ]}
+                                onChange={next => action(i, j, x => setExtra(x, key, next))} />
                             })}
                           {(a.kind === 'overlay' || a.kind === 'swap-overlay') && (
                             <div className="overlay-position-editor">
                               <label className="prototype-inline-field">
                                 <span>{tr('浮层位置')}</span>
-                                <select
-                                  aria-label={tr('浮层位置')}
+                                <AppSelect
+                                  ariaLabel={tr('浮层位置')}
                                   value={a.overlayPosition?.origin || (a.kind === 'swap-overlay' ? '' : 'center')}
-                                  onChange={(ev) =>
+                                  options={[
+                                    ...(a.kind === 'swap-overlay' ? [{ value: '', label: tr('继承当前浮层') }] : []),
+                                    ...[
+                                      ['center', '居中'],
+                                      ['top-left', '左上'],
+                                      ['top-center', '上中'],
+                                      ['top-right', '右上'],
+                                      ['middle-left', '左中'],
+                                      ['middle-right', '右中'],
+                                      ['bottom-left', '左下'],
+                                      ['bottom-center', '下中'],
+                                      ['bottom-right', '右下'],
+                                      ['manual', '手动'],
+                                    ].map(([value, label]) => ({ value, label: tr(label) })),
+                                  ]}
+                                  onChange={(raw) =>
                                     interaction(i, (e) => {
-                                      const raw = ev.target.value
                                       if (a.kind === 'swap-overlay' && raw === '') {
                                         delete e.actions[j].overlayPosition
                                         return
@@ -1248,25 +1247,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                       }
                                     })
                                   }
-                                >
-                                  {a.kind === 'swap-overlay' && <option value="">{tr('继承当前浮层')}</option>}
-                                  {[
-                                    ['center', '居中'],
-                                    ['top-left', '左上'],
-                                    ['top-center', '上中'],
-                                    ['top-right', '右上'],
-                                    ['middle-left', '左中'],
-                                    ['middle-right', '右中'],
-                                    ['bottom-left', '左下'],
-                                    ['bottom-center', '下中'],
-                                    ['bottom-right', '右下'],
-                                    ['manual', '手动'],
-                                  ].map(([value, label]) => (
-                                    <option key={value} value={value}>
-                                      {tr(label)}
-                                    </option>
-                                  ))}
-                                </select>
+                                />
                               </label>
                               {(a.kind === 'overlay' || !!a.overlayPosition) && (() => {
                                 const origin = a.overlayPosition?.origin || 'center'
@@ -1382,35 +1363,32 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           <details className="action-advanced">
                             <summary>{tr('高级')}</summary>
                             <div className="feature-row">
-                              <select
-                                aria-label={tr('媒体命令')}
+                              <AppSelect
+                                ariaLabel={tr('媒体命令')}
                                 value={a.mediaAction || ''}
-                                onChange={(ev) =>
+                                options={[
+                                  { value: '', label: tr('无媒体命令') },
+                                  ...[
+                                    ['play', '播放'],
+                                    ['pause', '暂停'],
+                                    ['toggle', '播放/暂停'],
+                                    ['stop', '停止'],
+                                    ['seek', '跳转到时间'],
+                                    ['forward', '快进'],
+                                    ['rewind', '快退'],
+                                    ['mute', '静音'],
+                                    ['unmute', '取消静音'],
+                                    ['toggle-mute', '切换静音'],
+                                    ['previous', '上一个'],
+                                    ['next', '下一个'],
+                                  ].map(([value, label]) => ({ value, label: tr(label) })),
+                                ]}
+                                onChange={(next) =>
                                   action(i, j, (x) =>
-                                    setExtra(x, 'mediaAction', ev.target.value || undefined),
+                                    setExtra(x, 'mediaAction', next || undefined),
                                   )
                                 }
-                              >
-                                <option value="">{tr('无媒体命令')}</option>
-                                {[
-                                  ['play', '播放'],
-                                  ['pause', '暂停'],
-                                  ['toggle', '播放/暂停'],
-                                  ['stop', '停止'],
-                                  ['seek', '跳转到时间'],
-                                  ['forward', '快进'],
-                                  ['rewind', '快退'],
-                                  ['mute', '静音'],
-                                  ['unmute', '取消静音'],
-                                  ['toggle-mute', '切换静音'],
-                                  ['previous', '上一个'],
-                                  ['next', '下一个'],
-                                ].map(([value, label]) => (
-                                  <option key={value} value={value}>
-                                    {tr(label)}
-                                  </option>
-                                ))}
-                              </select>
+                              />
                               {(
                                 [
                                   ['mediaSkipByAmount', '快进退秒数'],
@@ -1466,51 +1444,47 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               ))}
                             </div>
                             <div className="feature-row">
-                              <select
-                                aria-label={tr('过渡时长变量')}
+                              <AppSelect
+                                ariaLabel={tr('过渡时长变量')}
                                 value={a.transitionDurationVar || ''}
-                                onChange={(ev) =>
+                                options={[
+                                  { value: '', label: tr('无时长变量') },
+                                  ...Object.entries(system.variables)
+                                    .filter(([, v]) => v.kind === 'number')
+                                    .map(([id, v]) => ({ value: id, label: v.name })),
+                                ]}
+                                onChange={(next) =>
                                   action(i, j, (x) =>
-                                    setExtra(x, 'transitionDurationVar', ev.target.value || undefined),
+                                    setExtra(x, 'transitionDurationVar', next || undefined),
                                   )
                                 }
-                              >
-                                <option value="">{tr('无时长变量')}</option>
-                                {Object.entries(system.variables)
-                                  .filter(([, v]) => v.kind === 'number')
-                                  .map(([id, v]) => (
-                                    <option key={id} value={id}>
-                                      {v.name}
-                                    </option>
-                                  ))}
-                              </select>
-                              <select
-                                aria-label={tr('过渡曲线变量')}
+                              />
+                              <AppSelect
+                                ariaLabel={tr('过渡曲线变量')}
                                 value={a.transitionEasingVar || ''}
-                                onChange={(ev) =>
+                                options={[
+                                  { value: '', label: tr('无曲线变量') },
+                                  ...Object.entries(system.variables).map(([id, v]) => ({ value: id, label: v.name })),
+                                ]}
+                                onChange={(next) =>
                                   action(i, j, (x) =>
-                                    setExtra(x, 'transitionEasingVar', ev.target.value || undefined),
+                                    setExtra(x, 'transitionEasingVar', next || undefined),
                                   )
                                 }
-                              >
-                                <option value="">{tr('无曲线变量')}</option>
-                                {Object.entries(system.variables).map(([id, v]) => (
-                                  <option key={id} value={id}>
-                                    {v.name}
-                                  </option>
-                                ))}
-                              </select>
+                              />
                             </div>
                             <div className="feature-row">
-                              <select
-                                aria-label={tr('目标变量')}
+                              <AppSelect
+                                ariaLabel={tr('目标变量')}
                                 value={a.targetVariable || ''}
-                                onChange={(ev) =>
+                                options={[
+                                  { value: '', label: tr('无目标变量') },
+                                  ...Object.entries(system.variables).map(([id, v]) => ({ value: id, label: v.name })),
+                                ]}
+                                onChange={(next) =>
                                   action(i, j, (x) => {
-                                    setExtra(x, 'targetVariable', ev.target.value || undefined)
-                                    const v = ev.target.value
-                                      ? system.variables[ev.target.value]
-                                      : undefined
+                                    setExtra(x, 'targetVariable', next || undefined)
+                                    const v = next ? system.variables[next] : undefined
                                     const modes = v
                                       ? system.collections[v.collection]?.modes
                                       : undefined
@@ -1518,35 +1492,25 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                       delete x.targetVariableModeId
                                   })
                                 }
-                              >
-                                <option value="">{tr('无目标变量')}</option>
-                                {Object.entries(system.variables).map(([id, v]) => (
-                                  <option key={id} value={id}>
-                                    {v.name}
-                                  </option>
-                                ))}
-                              </select>
+                              />
                               {a.targetVariable && system.variables[a.targetVariable] && (
-                                <select
-                                  aria-label={tr('目标变量模式')}
+                                <AppSelect
+                                  ariaLabel={tr('目标变量模式')}
                                   value={a.targetVariableModeId || ''}
-                                  onChange={(ev) =>
+                                  options={[
+                                    { value: '', label: tr('默认模式') },
+                                    ...(
+                                      system.collections[
+                                        system.variables[a.targetVariable].collection
+                                      ]?.modes || []
+                                    ).map((m) => ({ value: m, label: m })),
+                                  ]}
+                                  onChange={(next) =>
                                     action(i, j, (x) =>
-                                      setExtra(x, 'targetVariableModeId', ev.target.value || undefined),
+                                      setExtra(x, 'targetVariableModeId', next || undefined),
                                     )
                                   }
-                                >
-                                  <option value="">{tr('默认模式')}</option>
-                                  {(
-                                    system.collections[
-                                      system.variables[a.targetVariable].collection
-                                    ]?.modes || []
-                                  ).map((m) => (
-                                    <option key={m} value={m}>
-                                      {m}
-                                    </option>
-                                  ))}
-                                </select>
+                                />
                               )}
                               {(
                                 [

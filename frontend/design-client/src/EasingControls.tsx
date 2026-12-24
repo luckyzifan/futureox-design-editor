@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { AppSelect } from './AppSelect'
 import {
   CUBIC_BEZIER_PRESETS,
   SPRING_PRESETS,
@@ -327,11 +328,39 @@ export function EasingControls({
       <div className="animation-easing-fields">
         <label>
           {tr('缓动')}
-          <select
-            aria-label={tr('动画缓动')}
+          <AppSelect
+            ariaLabel={tr('动画缓动')}
             value={active.kind === 'named' ? `named:${active.name}` : active.kind}
-            onChange={(e) => {
-              const v = e.target.value
+            options={[
+              { value: 'linear', label: tr('线性') },
+              { value: 'cubic', label: tr('贝塞尔') },
+              { value: 'spring', label: tr('弹簧') },
+              { value: 'hold', label: tr('保持到下一帧') },
+              ...[
+                ['named:ease-in-sine', 'Sine 入'],
+                ['named:ease-out-sine', 'Sine 出'],
+                ['named:ease-in-out-sine', 'Sine 入出'],
+                ['named:ease-in-quad', 'Quad 入'],
+                ['named:ease-out-quad', 'Quad 出'],
+                ['named:ease-in-out-quad', 'Quad 入出'],
+                ['named:ease-in-cubic', 'Cubic 入'],
+                ['named:ease-out-cubic', 'Cubic 出'],
+                ['named:ease-in-out-cubic', 'Cubic 入出'],
+                ['named:ease-in-quart', 'Quart 入'],
+                ['named:ease-out-quart', 'Quart 出'],
+                ['named:ease-in-out-quart', 'Quart 入出'],
+                ['named:ease-in-quint', 'Quint 入'],
+                ['named:ease-out-quint', 'Quint 出'],
+                ['named:ease-in-out-quint', 'Quint 入出'],
+                ['named:ease-in-expo', 'Expo 入'],
+                ['named:ease-out-expo', 'Expo 出'],
+                ['named:ease-in-out-expo', 'Expo 入出'],
+                ['named:ease-in-circ', 'Circ 入'],
+                ['named:ease-out-circ', 'Circ 出'],
+                ['named:ease-in-out-circ', 'Circ 入出'],
+              ].map(([value, label]) => ({ value, label: tr(label), group: uiMode === 'sketch' ? tr('缓动预设') : tr('Figma 缓动预设') })),
+            ]}
+            onChange={(v) => {
               if (v.startsWith('named:')) {
                 onChange({ kind: 'named', name: v.slice(6) as NamedEasing })
               } else if (v === 'cubic') {
@@ -342,35 +371,7 @@ export function EasingControls({
                 onChange({ kind: v as 'linear' | 'hold' })
               }
             }}
-          >
-            <option value="linear">{tr('线性')}</option>
-            <option value="cubic">{tr('贝塞尔')}</option>
-            <option value="spring">{tr('弹簧')}</option>
-            <option value="hold">{tr('保持到下一帧')}</option>
-            <optgroup label={uiMode === 'sketch' ? tr('缓动预设') : tr('Figma 缓动预设')}>
-              <option value="named:ease-in-sine">{tr('Sine 入')}</option>
-              <option value="named:ease-out-sine">{tr('Sine 出')}</option>
-              <option value="named:ease-in-out-sine">{tr('Sine 入出')}</option>
-              <option value="named:ease-in-quad">{tr('Quad 入')}</option>
-              <option value="named:ease-out-quad">{tr('Quad 出')}</option>
-              <option value="named:ease-in-out-quad">{tr('Quad 入出')}</option>
-              <option value="named:ease-in-cubic">{tr('Cubic 入')}</option>
-              <option value="named:ease-out-cubic">{tr('Cubic 出')}</option>
-              <option value="named:ease-in-out-cubic">{tr('Cubic 入出')}</option>
-              <option value="named:ease-in-quart">{tr('Quart 入')}</option>
-              <option value="named:ease-out-quart">{tr('Quart 出')}</option>
-              <option value="named:ease-in-out-quart">{tr('Quart 入出')}</option>
-              <option value="named:ease-in-quint">{tr('Quint 入')}</option>
-              <option value="named:ease-out-quint">{tr('Quint 出')}</option>
-              <option value="named:ease-in-out-quint">{tr('Quint 入出')}</option>
-              <option value="named:ease-in-expo">{tr('Expo 入')}</option>
-              <option value="named:ease-out-expo">{tr('Expo 出')}</option>
-              <option value="named:ease-in-out-expo">{tr('Expo 入出')}</option>
-              <option value="named:ease-in-circ">{tr('Circ 入')}</option>
-              <option value="named:ease-out-circ">{tr('Circ 出')}</option>
-              <option value="named:ease-in-out-circ">{tr('Circ 入出')}</option>
-            </optgroup>
-          </select>
+          />
         </label>
         {active.kind === 'cubic' && (
           <>

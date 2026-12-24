@@ -373,9 +373,9 @@ test('missing font rows provide a per-font replacement selector that overrides t
     doc.designSystem.fontSources = { [ids[0]]: { style: 'MissingBrand-Regular' } }
   })
   await render(editor)
-  const selector = field<HTMLSelectElement>('替换 MissingBrand-Regular 的字体')
+  const selector = field<HTMLButtonElement>('替换 MissingBrand-Regular 的字体')
   choose('替换 MissingBrand-Regular 的字体', 'latin')
-  expect(selector.value).toBe('latin')
+  expect(selector.dataset.value).toBe('latin')
   click(button('替换这一项'))
   await settle(() => editor.state.doc.nodes[ids[0]].textStyle?.fontId === 'latin')
   expect(editor.state.doc.nodes[ids[0]].textStyle?.fontId).toBe('latin')

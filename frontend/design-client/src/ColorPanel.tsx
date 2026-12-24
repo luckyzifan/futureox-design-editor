@@ -1,3 +1,4 @@
+import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
 import { NumberField } from './fields'
 import { fillHeading, useProfessionalDialogText } from './professional-dialog-messages'
@@ -39,7 +40,7 @@ export function ColorPanel({
   const [exportDepth, setExportDepth] = useState<'8' | '16'>('16')
   const [pendingSpace, setPendingSpace] = useState<ColorSpace | null>(null)
   const dialog = useRef<HTMLElement>(null)
-  const spaceSelect = useRef<HTMLSelectElement>(null)
+  const spaceSelect = useRef<HTMLButtonElement>(null)
   const exportRequest = useRef<ExportRequest | null>(null)
   useLayoutEffect(() => {
     const previous = document.activeElement
@@ -221,20 +222,17 @@ export function ColorPanel({
                 <div className="dialog-row">
                   <label>
                     {tr('默认颜色空间')}{' '}
-                    <select
-                      ref={spaceSelect}
-                      aria-label={tr('默认颜色空间')}
+                    <AppSelect
+                      triggerRef={spaceSelect}
+                      ariaLabel={tr('默认颜色空间')}
                       value={pendingSpace ?? settings.documentSpace}
-                      onChange={(e) => {
-                        const next = e.target.value as ColorSpace
+                      options={colorSpaces.map((space) => ({ value: space, label: colorSpaceName(space) }))}
+                      onChange={(nextValue) => {
+                        const next = nextValue as ColorSpace
                         if (!colorSpaces.includes(next)) return
                         setPendingSpace(next === settings.documentSpace ? null : next)
                       }}
-                    >
-                      {colorSpaces.map((space) => (
-                        <option key={space} value={space}>{colorSpaceName(space)}</option>
-                      ))}
-                    </select>
+                    />
                   </label>
                 </div>
                 {pendingSpace && <div className="color-space-choice" role="group" aria-label={tr('更改文档色彩空间')}>
@@ -283,21 +281,27 @@ export function ColorPanel({
                 <div className="dialog-row">
                   <label>
                     {tr('导出色深')}{' '}
-                    <select aria-label={tr('导出色深')} value={exportDepth} onChange={event => setExportDepth(event.target.value === '8' ? '8' : '16')}>
-                      <option value="8">8-bit</option>
-                      <option value="16">16-bit</option>
-                    </select>
+                    <AppSelect
+                      ariaLabel={tr('导出色深')}
+                      value={exportDepth}
+                      options={[
+                        { value: '8', label: '8-bit' },
+                        { value: '16', label: '16-bit' },
+                      ]}
+                      onChange={next => setExportDepth(next === '8' ? '8' : '16')}
+                    />
                   </label>
                   <label>
                     {tr('SDR 高光映射')}{' '}
-                    <select
-                      aria-label={tr('SDR 高光映射')}
+                    <AppSelect
+                      ariaLabel={tr('SDR 高光映射')}
                       value={sdrToneMap}
-                      onChange={(e) => setSdrToneMap(e.target.value as 'clip' | 'reinhard')}
-                    >
-                      <option value="clip">{tr('裁剪到目标范围')}</option>
-                      <option value="reinhard">{tr('Reinhard 亮度压缩')}</option>
-                    </select>
+                      options={[
+                        { value: 'clip', label: tr('裁剪到目标范围') },
+                        { value: 'reinhard', label: tr('Reinhard 亮度压缩') },
+                      ]}
+                      onChange={next => setSdrToneMap(next as 'clip' | 'reinhard')}
+                    />
                   </label>
                 </div>
                 <div className="dialog-pill-group">

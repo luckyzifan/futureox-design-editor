@@ -181,6 +181,12 @@ test('#5341 zebra fresh catalog install materializes offline APCA main/UI and al
     assert.doesNotThrow(() => wrapPluginUiDocument(builtUi, { maxUiBytes: PLUGIN_UI_BYTES }))
     assert.match(builtMain, /getApcaContrast/)
     assert.match(builtUi, /APCA/)
+    // Issue #6133: the built-in contrast plugin uses an app-drawn palette
+    // popover instead of exposing the OS-native input type=color chooser.
+    assert.doesNotMatch(builtUi, /<input[^>]*type\s*=\s*["']color["']/i)
+    assert.match(builtUi, /id="fg-picker"[^>]*class="swatch-btn"/)
+    assert.match(builtUi, /id="fg-popover"[^>]*role="dialog"/)
+    assert.match(builtUi, /class="palette-grid"/)
 
     // Already-installed legacy unbuilt catalog-figma zebra folder (no dist/) reads 100% offline.
     const legacyProfile = await mkdtemp(path.join(tmpdir(), 'futureox-5341-legacy-'))

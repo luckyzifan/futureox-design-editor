@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { AppSelect } from './AppSelect'
 import type { Editor } from './engine'
 import { extractTiffPages, type ExtractedTiffPage, type RasterAdmissionColorSettings, type TiffPageInfo } from './image-import'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
@@ -176,15 +177,16 @@ export function TiffPagePickerDialog({
           </div>
           <label className="labeled-select" style={{ margin: 0 }}>
             <span>{en ? 'Import as' : '导入为'}</span>
-            <select
-              aria-label={en ? 'Import TIFF pages as' : '导入方式'}
+            <AppSelect
+              ariaLabel={en ? 'Import TIFF pages as' : '导入方式'}
               value={importAs}
               disabled={busy}
-              onChange={e => setImportAs(e.currentTarget.value as TiffImportMode)}
-            >
-              <option value="layers">{en ? 'Image layers' : '图片图层'}</option>
-              <option value="frames">{en ? 'Frames (Artboards)' : '独立画框'}</option>
-            </select>
+              options={[
+                { value: 'layers', label: en ? 'Image layers' : '图片图层' },
+                { value: 'frames', label: en ? 'Frames (Artboards)' : '独立画框' },
+              ]}
+              onChange={next => setImportAs(next as TiffImportMode)}
+            />
           </label>
         </div>
         <div className="tiff-page-list" style={{ maxHeight: 240, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>

@@ -1,4 +1,5 @@
 import { type PluginParameterValue } from './rich-host/parameter-values'
+import { AppSelect } from '../AppSelect'
 import { HostFileInput } from '../HostFileInput'
 import { bindLocalPngDrop } from './local-png-drop'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -2749,55 +2750,65 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             <h3>{text.codegen}</h3>
             {running && controller.current?.mode === 'codegen' && controller.current.codegenLanguages.length > 1 ? <label>
               {text.codegenLanguageLabel}{' '}
-              <select value={controller.current.codegenLanguage} onChange={event => {
-                const active = controller.current
-                if (!active || active.closed) return
-                void active.requestCodegen(undefined, event.currentTarget.value).then(() => {
-                  if (controller.current === active && !active.closed) setCodegen(output => [...output])
-                }).catch(cause => {
-                  if (controller.current !== active) return
-                  setError(cause instanceof Error ? cause.message : String(cause))
-                  stop()
-                })
-              }}>
-                {controller.current.codegenLanguages.map(language => <option key={language.value} value={language.value}>{language.label}</option>)}
-              </select>
-            </label> : null}
-            {running && controller.current?.codegenUnitOption ? <label>
-              {text.codegenUnitLabel}{' '}
-              <select value={controller.current.codegenUnit} onChange={event => {
-                const chosen = event.currentTarget.value === 'SCALED' ? 'SCALED' : 'PIXEL'
-                const active = controller.current
-                if (!active || active.closed) return
-                void active.requestCodegen(chosen).then(() => {
-                  if (controller.current === active && !active.closed) setCodegen(output => [...output])
-                }).catch(cause => {
-                  if (controller.current !== active) return
-                  setError(cause instanceof Error ? cause.message : String(cause))
-                  stop()
-                })
-              }}>
-                <option value="PIXEL">{text.codegenPixels}</option>
-                <option value="SCALED">{controller.current.codegenUnitOption.scaledUnit}</option>
-              </select>
-            </label> : null}
-            {running && controller.current?.mode === 'codegen' ? controller.current.codegenSelectOptions.map(pref => (
-              <label key={pref.propertyName}>
-                {pref.label}{' '}
-                <select value={controller.current?.codegenCustomSettings[pref.propertyName]} onChange={event => {
+              <AppSelect
+                ariaLabel={text.codegenLanguageLabel}
+                value={controller.current.codegenLanguage}
+                options={controller.current.codegenLanguages.map(language => ({ value: language.value, label: language.label }))}
+                onChange={next => {
                   const active = controller.current
                   if (!active || active.closed) return
-                  const value = event.currentTarget.value
-                  void active.requestCodegen(undefined, { propertyName: pref.propertyName, value }).then(() => {
+                  void active.requestCodegen(undefined, next).then(() => {
                     if (controller.current === active && !active.closed) setCodegen(output => [...output])
                   }).catch(cause => {
                     if (controller.current !== active) return
                     setError(cause instanceof Error ? cause.message : String(cause))
                     stop()
                   })
-                }}>
-                  {pref.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-                </select>
+                }}
+              />
+            </label> : null}
+            {running && controller.current?.codegenUnitOption ? <label>
+              {text.codegenUnitLabel}{' '}
+              <AppSelect
+                ariaLabel={text.codegenUnitLabel}
+                value={controller.current.codegenUnit}
+                options={[
+                  { value: 'PIXEL', label: text.codegenPixels },
+                  { value: 'SCALED', label: controller.current.codegenUnitOption.scaledUnit },
+                ]}
+                onChange={next => {
+                  const chosen = next === 'SCALED' ? 'SCALED' : 'PIXEL'
+                  const active = controller.current
+                  if (!active || active.closed) return
+                  void active.requestCodegen(chosen).then(() => {
+                    if (controller.current === active && !active.closed) setCodegen(output => [...output])
+                  }).catch(cause => {
+                    if (controller.current !== active) return
+                    setError(cause instanceof Error ? cause.message : String(cause))
+                    stop()
+                  })
+                }}
+              />
+            </label> : null}
+            {running && controller.current?.mode === 'codegen' ? controller.current.codegenSelectOptions.map(pref => (
+              <label key={pref.propertyName}>
+                {pref.label}{' '}
+                <AppSelect
+                  ariaLabel={pref.label}
+                  value={controller.current?.codegenCustomSettings[pref.propertyName] ?? ''}
+                  options={pref.options.map(option => ({ value: option.value, label: option.label }))}
+                  onChange={value => {
+                    const active = controller.current
+                    if (!active || active.closed) return
+                    void active.requestCodegen(undefined, { propertyName: pref.propertyName, value }).then(() => {
+                      if (controller.current === active && !active.closed) setCodegen(output => [...output])
+                    }).catch(cause => {
+                      if (controller.current !== active) return
+                      setError(cause instanceof Error ? cause.message : String(cause))
+                      stop()
+                    })
+                  }}
+                />
               </label>
             )) : null}
             {running && controller.current?.mode === 'codegen' && controller.current.codegenPreferences.some(pref => pref.itemType === 'action') ? <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>

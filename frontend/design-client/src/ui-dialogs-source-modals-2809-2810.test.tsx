@@ -382,12 +382,13 @@ test('#2810.2 ShapeBuilderDialog preserves erase dropdown mode on non-Alt drag a
   editor.select([a.id, b.id])
 
   await act(async () => root.render(<ShapeBuilderDialog editor={editor} onClose={() => {}} />))
-  const select = document.body.querySelector<HTMLSelectElement>('.shape-builder-dialog select')!
+  expect(document.body.querySelector('.shape-builder-dialog select')).toBeNull()
+  const select = document.body.querySelector<HTMLButtonElement>('.shape-builder-dialog [role="combobox"]')!
+  await act(async () => { select.click() })
   await act(async () => {
-    select.value = 'erase'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
+    document.body.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="erase"]')!.click()
   })
-  expect(select.value).toBe('erase')
+  expect(select.dataset.value).toBe('erase')
 
   const svg = document.body.querySelector<SVGSVGElement>('.shape-builder-dialog svg')!
   vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 200, bottom: 100, width: 200, height: 100, toJSON: () => ({}) })
@@ -395,7 +396,7 @@ test('#2810.2 ShapeBuilderDialog preserves erase dropdown mode on non-Alt drag a
     svg.dispatchEvent(new MouseEvent('pointerdown', { button: 0, altKey: false, clientX: 20, clientY: 50, bubbles: true, cancelable: true }))
     svg.dispatchEvent(new MouseEvent('pointerup', { button: 0, altKey: false, clientX: 20, clientY: 50, bubbles: true, cancelable: true }))
   })
-  expect(select.value).toBe('erase')
+  expect(select.dataset.value).toBe('erase')
 
   const sbCss = css('shape-builder.css')
   expect(sbCss).toContain('z-index:1200')
@@ -612,11 +613,13 @@ test('#3305 Sketch rename form admits exactly 200 UTF-16 units and blocks 201 or
   await act(async () => {
     ;[...mount.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '选择或恢复 Sketch 原生会话…')!.click()
   })
-  const select = mount.querySelector<HTMLSelectElement>('select')!
+  expect(mount.querySelector('select')).toBeNull()
+  const select = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="原生页 / 图层"]')!
+  await act(async () => { select.click() })
   await act(async () => {
-    select.value = 'P'
-    select.dispatchEvent(new Event('change', { bubbles: true }))
+    document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="P"]')!.click()
   })
+  expect(select.dataset.value).toBe('P')
   const input = mount.querySelector<HTMLInputElement>('input[placeholder="输入新名称，不会自动截断原名"]')!
   const renameButton = () => [...mount.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '重命名')!
   const setName = async (value: string) => {
