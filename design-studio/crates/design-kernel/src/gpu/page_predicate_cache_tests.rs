@@ -56,12 +56,16 @@ fn backdrop_samples_follow_ancestor_opacity_and_the_selected_effect() {
     let mut identity = lens.effects[0].clone();
     identity.radius = 0.;
     lens.effects.insert(0, identity);
+    // `selected_backdrop` skips a visible but inert leading slot (#4484), so
+    // the optically active radius-2 blur stays selected whether or not the
+    // inert identity slot in front of it is visible. Backdrop sampling must
+    // follow that selected effect in both states.
     for visible in [true, false] {
         doc.nodes.get_mut("lens").unwrap().effects[0].visible = visible;
         engine
             .load_document(&serde_json::to_string(&doc).unwrap())
             .unwrap();
-        verify(&mut engine, !visible);
+        verify(&mut engine, true);
     }
 }
 
