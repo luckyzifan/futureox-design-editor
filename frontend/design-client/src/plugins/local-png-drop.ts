@@ -1,6 +1,8 @@
 import type { Editor } from '../engine'
 import { PLUGIN_LIMITS } from './rich-host/limits'
 import type { PluginController } from './rich-host/runtime'
+import { imageSize } from './rich-host/images'
+import { PluginApiError } from './rich-host/errors'
 
 const active = new WeakMap<Editor, { plugin: PluginController; failed: (error: unknown) => void; reading: boolean }>()
 
@@ -23,6 +25,13 @@ export function offerLocalPngDrop(editor: Editor, files: readonly File[], point:
       const bytes = new Uint8Array(await file.arrayBuffer())
       if (!visible() || bytes.length !== file.size ||
         ![137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => value === bytes[index])) return false
+      // A signature alone does not make a PNG an image. Reject an incomplete
+      // IHDR before dispatching a local image-drop gesture to any plugin.
+      const { width, height } = imageSize(bytes, 'image/png')
+      if (width <= 0 || height <= 0) {
+        entry.failed(new PluginApiError('invalid_value', 'Invalid PNG image: missing or invalid IHDR dimensions.'))
+        return true // The error was reported; don't attempt a second import.
+      }
       try {
         return await entry.plugin.dispatchPngDrop(file.name, bytes, point.x, point.y, visible)
       } catch (error) {
