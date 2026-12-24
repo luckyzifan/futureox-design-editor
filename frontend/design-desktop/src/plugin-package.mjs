@@ -838,6 +838,14 @@ function pluginFolderInstallError(code, message) {
 const PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE = 'The selected folder is not a valid plugin. No plugin was installed and existing plugins were kept.'
 const PLUGIN_FOLDER_INSTALL_LIMIT_MESSAGE = 'The local plugin limit has been reached. Remove a plugin before loading another.'
 const PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE = 'Could not install the local plugin. Existing plugins were kept.'
+const PLUGIN_FOLDER_INSTALL_PLATFORM_MESSAGE = 'This native plugin does not include an executable for this platform and architecture. No plugin was installed and existing plugins were kept.'
+
+function assertNativeImportPlatform(manifest) {
+  const platformKey = nativePlatformKey()
+  if (!platformKey || !manifest.executables?.[platformKey]) {
+    throw pluginFolderInstallError('PLUGIN_INSTALL_PLATFORM_UNSUPPORTED', PLUGIN_FOLDER_INSTALL_PLATFORM_MESSAGE)
+  }
+}
 
 function isPluginFolderInstallError(error) {
   return typeof error?.code === 'string' && error.code.startsWith('PLUGIN_INSTALL_')
@@ -1022,6 +1030,7 @@ export async function installLocalPluginFolder(sourcePath, { profileRoot, repair
       const pluginRootRel = pluginRootForManifestPath(manifestPath)
       const pluginRoot = await resolveSelectedPluginRoot(rootReal, pluginRootRel)
       identity = await readPluginFolderManifestIdentity(pluginRoot)
+      if (identity.parsed.native) assertNativeImportPlatform(identity.parsed)
       const prefix = pluginRootRel ? `${pluginRootRel}/` : ''
       files = prefix
         ? allFiles.filter(file => file.relative.startsWith(prefix))
@@ -2427,6 +2436,12 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
             !(Object.hasOwn(rawManifestValue, 'id') && String(rawManifestValue.id ?? '').trim())) {
           manifestText = JSON.stringify({ ...rawManifestValue, id: parsed.id })
           parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+        }
+      }
+      if (parsed.native) {
+        const platformKey = nativePlatformKey()
+        if (!platformKey || !parsed.executables[platformKey]) {
+          throw Object.assign(new Error('Native plugin has no executable for this platform'), { code: 'NATIVE_PLATFORM_UNSUPPORTED' })
         }
       }
       const archiveRoot = manifestPath.slice(0, -'manifest.json'.length)

@@ -541,9 +541,9 @@ test('#4666: plugin folder/archive dialogs attach to the active parent window an
     await handlers.get('plugins-pick-archive')()
     assert.equal(openCalls.length, 2)
     assert.equal(openCalls[0][0], mainWin)
-    assert.equal(openCalls[0][1].title, '打开 Figma 插件文件夹')
+    assert.equal(openCalls[0][1].title, '打开 Figma / 原生插件文件夹')
     assert.equal(openCalls[1][0], mainWin)
-    assert.equal(openCalls[1][1].title, '加载 Figma 插件压缩包')
+    assert.equal(openCalls[1][1].title, '加载 Figma / 原生插件压缩包')
 
     // 2. Linux app file dialog calls moveTop/focus on show, on parent focus, and on directory navigation, and cleans up listener on close.
     const ipcHandlers = new Map()

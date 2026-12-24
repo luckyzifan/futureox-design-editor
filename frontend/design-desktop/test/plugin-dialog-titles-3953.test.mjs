@@ -38,25 +38,25 @@ function createPluginDialogHost({ locale, mode, includeMode = true }) {
 const EXPECTED = {
   'zh-CN': {
     figma: {
-      folderTitle: '打开 Figma 插件文件夹',
-      archiveTitle: '加载 Figma 插件压缩包',
+      folderTitle: '打开 Figma / 原生插件文件夹',
+      archiveTitle: '加载 Figma / 原生插件压缩包',
       filter: '插件文件',
     },
     sketch: {
-      folderTitle: '打开 Sketch 插件文件夹',
-      archiveTitle: '加载 Sketch 插件压缩包',
+      folderTitle: '打开 Sketch / 原生插件文件夹',
+      archiveTitle: '加载 Sketch / 原生插件压缩包',
       filter: '插件文件',
     },
   },
   en: {
     figma: {
-      folderTitle: 'Open Figma plugin folder',
-      archiveTitle: 'Load Figma plugin archive',
+      folderTitle: 'Open Figma / native plugin folder',
+      archiveTitle: 'Load Figma / native plugin archive',
       filter: 'Plugins',
     },
     sketch: {
-      folderTitle: 'Open Sketch plugin folder',
-      archiveTitle: 'Load Sketch plugin archive',
+      folderTitle: 'Open Sketch / native plugin folder',
+      archiveTitle: 'Load Sketch / native plugin archive',
       filter: 'Plugins',
     },
   },

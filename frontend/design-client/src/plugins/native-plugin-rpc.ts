@@ -88,10 +88,14 @@ export function readNativeDocument(editor: Editor, raw: unknown) {
   const params = raw === undefined || raw === null ? {} : raw
   if (!isRecord(params)) throw new Error('Native plugin document read parameters are invalid')
   const document = editor.authoredDocument
-  const pageId = params.pageId === undefined ? editor.state.page : params.pageId
+  const explicitPage = params.pageId !== undefined
+  const pageId = explicitPage ? params.pageId : editor.state.page
   if (typeof pageId !== 'string' || !pageId) throw new Error('Native plugin pageId is invalid')
-  const page = document.pages.find(item => item.id === pageId) ?? document.pages[0]
-  if (!page) throw new Error('Native plugin document has no page')
+  const page = document.pages.find(item => item.id === pageId) ?? (explicitPage ? undefined : document.pages[0])
+  if (!page) {
+    if (explicitPage) throw nativeRpcError('PAGE_NOT_FOUND', 'Native plugin page not found')
+    throw new Error('Native plugin document has no page')
+  }
   const limit = params.limit === undefined ? 200 : finite(params.limit, 'limit', 1, READ_LIMIT)
   const requested = params.nodeIds
   if (requested !== undefined && (!Array.isArray(requested) || requested.length > 100 ||

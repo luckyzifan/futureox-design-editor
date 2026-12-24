@@ -10,7 +10,8 @@ import { validateNativePluginPolicy } from './native-plugin-policy.mjs'
 export const NATIVE_PLUGIN_SCHEMA = 'futureox.native-plugin@1'
 export const NATIVE_PLUGIN_PROTOCOL = 1
 export const NATIVE_PLUGIN_PROTOCOL_V2 = 2
-export const NATIVE_PLUGIN_RPC_BYTES = 256 * 1024
+export const NATIVE_PLUGIN_RPC_BYTES = 4 * 1024 * 1024
+export const NATIVE_PLUGIN_RPC_TOTAL_BYTES = 32 * 1024 * 1024
 export const NATIVE_PLUGIN_STORAGE_FILE_BYTES = 4 * 1024 * 1024
 export const NATIVE_PLUGIN_STORAGE_SCOPE_BYTES = 1024 * 1024
 export const NATIVE_PLUGIN_MAX_HOST_REQUESTS = 256
@@ -320,9 +321,9 @@ function resolvePolicyGrant(policy, manifest, platformKey, bytes) {
   }
 }
 
-function cleanNativeEnv(manifest, platformKey, source) {
+function cleanNativeEnv(manifest, platformKey, source, protocol = NATIVE_PLUGIN_PROTOCOL) {
   const env = {
-    FUTUREOX_NATIVE_PROTOCOL: String(NATIVE_PLUGIN_PROTOCOL),
+    FUTUREOX_NATIVE_PROTOCOL: String(protocol),
     FUTUREOX_NATIVE_PLUGIN_ID: manifest.id,
     FUTUREOX_NATIVE_PLATFORM: platformKey,
   }
@@ -514,7 +515,7 @@ async function invokeHostRequest(method, params, { manifest, grant, services }) 
   try { return await services.hostRequest(method, params ?? null) }
   catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 300) : 'Native plugin host request failed'
-    const code = typeof error?.code === 'string' && /^NATIVE_[A-Z_]+$/.test(error.code) ? error.code : 'NATIVE_HOST_ERROR'
+    const code = typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code) ? error.code : 'NATIVE_HOST_ERROR'
     throw nativePluginError(code, message)
   }
 }
@@ -646,7 +647,8 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
       return
     }
     let settled = false
-    let outBytes = 0
+    let totalOutBytes = 0
+    let finalBytes = 0
     let errBytes = 0
     let pendingLine = Buffer.alloc(0)
     let finalResponse = null
@@ -711,7 +713,7 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
           try { child.stdin.write(response + '\n', 'utf8') } catch { /* the run fails closed on its own */ }
         }
       } catch (error) {
-        const code = typeof error?.code === 'string' && /^NATIVE_[A-Z_]+$/.test(error.code) ? error.code : 'NATIVE_HOST_ERROR'
+        const code = typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code) ? error.code : 'NATIVE_HOST_ERROR'
         const messageText = error instanceof Error ? error.message.slice(0, 300) : 'Native plugin host request failed'
         writeLine({ type: 'host-response', id: rawId, ok: false, code, error: messageText })
       }
@@ -729,6 +731,8 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
       if (message.type === 'host-request') { void handleHostRequest(message); return }
       if (message.type === 'result') {
         if (finalResponse) { fail('NATIVE_PROTOCOL_ERROR', 'Native plugin returned more than one result'); return }
+        finalBytes += Buffer.byteLength(raw, 'utf8')
+        if (finalBytes > maxOutputBytes) { fail('NATIVE_OUTPUT_LIMIT', 'Native plugin output exceeded the host limit'); return }
         finalResponse = message
         try { child.stdin.end() } catch { /* already closed */ }
         return
@@ -738,8 +742,8 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
     child.on('error', () => fail('NATIVE_PLUGIN_FAILED', 'Native plugin could not be started'))
     child.stdout.on('data', chunk => {
       if (settled) return
-      outBytes += chunk.length
-      if (outBytes > maxOutputBytes) { fail('NATIVE_OUTPUT_LIMIT', 'Native plugin output exceeded the host limit'); return }
+      totalOutBytes += chunk.length
+      if (totalOutBytes > NATIVE_PLUGIN_RPC_TOTAL_BYTES) { fail('NATIVE_OUTPUT_LIMIT', 'Native plugin output exceeded the host limit'); return }
       pendingLine = pendingLine.length ? Buffer.concat([pendingLine, chunk]) : Buffer.from(chunk)
       while (!settled) {
         const index = pendingLine.indexOf(0x0a)
@@ -830,7 +834,7 @@ export async function runNativePlugin({
         (process.platform !== 'win32' && (written.mode & 0o111) === 0)) {
       throw nativePluginError('NATIVE_EXECUTABLE_DENIED', 'Native plugin executable is invalid')
     }
-    const environment = cleanNativeEnv(manifest, platformKey, env)
+    const environment = cleanNativeEnv(manifest, platformKey, env, protocol)
     if (protocol === NATIVE_PLUGIN_PROTOCOL_V2) {
       const result = await runChildV2(executable, workDir, environment, request, grant.timeoutMs, grant.maxOutputBytes, spawnImpl, { manifest, grant, services, sandbox: grant.sandbox, signal })
       if (result.code !== 0) throw nativePluginError('NATIVE_PLUGIN_FAILED', `Native plugin exited with code ${result.code ?? 'unknown'}`)
