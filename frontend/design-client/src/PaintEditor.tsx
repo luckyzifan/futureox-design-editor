@@ -137,11 +137,17 @@ export function preparePaintForKind(paint: Paint, next: Paint['kind']): Paint {
   } else {
     delete out.mesh
   }
-  if (isEditableGradient(next) && out.stops.length < 2) {
-    out.stops = [
-      { offset: 0, color: out.color || '#4f46e5' },
-      { offset: 1, color: '#ffffff' },
-    ]
+  if (isEditableGradient(next)) {
+    // A solid fill keeps a legacy default stop pair until it becomes a
+    // gradient. Never carry that stale/hard-coded pair across the conversion:
+    // seed both ends from the user's current fill color instead.
+    if (!isEditableGradient(paint.kind) || !Array.isArray(out.stops) || out.stops.length < 2) {
+      const baseColor = out.color || '#000000'
+      out.stops = [
+        { offset: 0, color: baseColor },
+        { offset: 1, color: baseColor },
+      ]
+    }
   }
   return out
 }

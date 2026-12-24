@@ -391,14 +391,15 @@ test('#3407 Figma color popover fill-kind row fits all eleven icons including åŽ
   expect(last.querySelector('svg')).not.toBeNull()
   const styles = sheet('./styles.css')
   expect(declarations(styles, '.property-color-kinds'))
-    .toMatchObject({ display: 'grid', 'grid-template-columns': 'repeat(auto-fit, minmax(20px, 1fr))', gap: '1px' })
+    .toMatchObject({ display: 'grid', 'grid-template-columns': 'repeat(auto-fit, minmax(26px, 1fr))', gap: '2px' })
   expect(declarations(styles, '.property-color-kinds button'))
-    .toMatchObject({ width: '100%', 'min-width': '0', height: '22px' })
+    .toMatchObject({ width: '100%', 'min-width': '0', height: '26px' })
   expect(declarations(styles, '.property-color-popover'))
     .toMatchObject({ width: 'min(252px, calc(100vw - 16px))', padding: '10px 8px 12px', 'overflow-x': 'hidden', 'box-sizing': 'border-box' })
-  // 252px popover - 16px horizontal padding - 2px border = 234px content:
-  // eleven 20px minimum tracks plus ten 1px gaps need 230px, so all icons fit.
-  expect(11 * 20 + 10 * 1).toBeLessThanOrEqual(252 - 16 - 2)
+  // #6126: 252px popover - 16px horizontal padding - 2px border = 234px
+  // content; eleven 26px tracks plus ten 2px gaps cannot be squeezed into one
+  // row, so the toolbar wraps instead of shrinking every hit target.
+  expect(11 * 26 + 10 * 2).toBeGreaterThan(252 - 16 - 2)
   // The last icon still removes the fill instead of being an inert clipped sliver.
   click(last)
   expect(editor!.state.doc.nodes[shape.id].fills[0].visible).toBe(false)
