@@ -37,9 +37,9 @@ test('#6060 Sketch Fade CSS keeps pixel angle, local start/end range and radial 
   doc.pages[0].children = [linear.id, range.id, radial.id]
 
   const diagonal = sketchCssAttributes(doc, page, [linear.id]).text
-  expect(diagonal).toContain('mask-image: linear-gradient(104.036243deg, rgba(0,0,0,1) 0%, rgba(0,0,0,0) 100%);')
+  expect(diagonal).toContain('mask-image: linear-gradient(104.036243deg,rgba(0,0,0,1) 0%,rgba(0,0,0,0) 100%);')
   const ranged = sketchCssAttributes(doc, page, [range.id]).text
-  expect(ranged).toContain('mask-image: linear-gradient(90deg, rgba(0,0,0,1) 25%, rgba(0,0,0,0) 75%);')
+  expect(ranged).toContain('mask-image: linear-gradient(90deg,rgba(0,0,0,1) 25%,rgba(0,0,0,0) 75%);')
   const round = nodeInspectorCss(doc, page, radial.id)
   expect(round['mask-image']).toContain('radial-gradient(ellipse 50% 100% at 50% 50%,rgba(0,0,0,1) 0%,rgba(0,0,0,0) 100%)')
   expect(round['mask-image']).not.toContain('circle')
@@ -107,8 +107,10 @@ test('#6060 gradient strokes, multiple strokes, Sketch Tint and color-variable n
   group.fills = [paint('#007aff')]
   const child = node('rectangle', 0, 0, 20, 20)
   group.children = [child.id]
+  const master = node('frame', 120, 300, 100, 60)
+  master.component = { variants: {}, properties: {} }
   const instance = node('frame', 120, 120, 100, 60)
-  instance.instance = { componentId: 'master', overrides: {}, propertyValues: {} }
+  instance.instance = { componentId: master.id, overrides: {}, propertyValues: {} }
   instance.fills = [paint('#00ff00'), { ...paint('#007aff'), id: 'sketch-instance-tint' }]
 
   const variableShape = node('rectangle', 240, 120, 100, 60)

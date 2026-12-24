@@ -79,6 +79,7 @@ test('#6059 dragging relative layers into and out of a Stack recalculates ratios
   target.children = [child.id]
   stack.children = [fixed.id]
   frame.children = []
+  doc.nodes[target.id] = target
   doc.pages[0].children = [stack.id, target.id]
   restoreCanvasDropSizing(doc, new Map([[child.id, { ...defaultSizing(), width: 'relative', widthRatio: 0.5 }]]), [child.id], false)
   expect(doc.nodes[child.id].sizing?.width).toBe('relative')

@@ -144,7 +144,7 @@ export function previewParkedStackOrder(
   editor: Editor,
   id: string,
   point: Point,
-  saved: NonNullable<DesignNode['sizing']>,
+  saved: DesignNode['sizing'] | undefined,
 ): boolean | undefined {
   const live = editor.state.doc, parents = editor.parentMap(live)
   const parentId = parents.get(id), p = parentId ? live.nodes[parentId] : undefined, n = live.nodes[id]
@@ -170,7 +170,7 @@ export function previewParkedStackOrder(
   const children = p.children.filter(child => child !== id)
   const at = before ? children.indexOf(before) + Number(!!reverse) : reverse ? 0 : children.length
   children.splice(at, 0, id)
-  const restored = { ...defaultSizing(), ...saved, absolute: false }
+  const restored = { ...defaultSizing(), ...(saved ?? {}), absolute: false }
   const sameOrder = children.length === p.children.length && children.every((child, index) => child === p.children[index])
   if (sameOrder && !n.sizing?.absolute && JSON.stringify(n.sizing) === JSON.stringify(restored)) return true
   const candidate: DesignDocument = { ...live, nodes: { ...live.nodes, [p.id]: { ...p, children }, [id]: { ...n, sizing: restored } } }

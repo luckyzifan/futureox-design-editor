@@ -3075,8 +3075,8 @@ export class Editor {
     return result
   }
   previewLayoutOrder(id: string, point: Point): boolean {
-    const tx=this.transaction,saved=tx?.copy?.flowSizing.get(id)??tx?.flow?.sizing.get(id)??tx?.placementSizing?.get(id)
-    if(saved){const parked=previewParkedStackOrder(this,id,point,saved);if(parked!==undefined)return parked}
+    const tx=this.transaction,hasSaved=!!tx&&(tx.copy?.flowSizing.has(id)||tx.flow?.sizing.has(id)||tx.placementSizing?.has(id)),saved=tx?.copy?.flowSizing.get(id)??tx?.flow?.sizing.get(id)??tx?.placementSizing?.get(id)
+    if(hasSaved){const parked=previewParkedStackOrder(this,id,point,saved);if(parked!==undefined)return parked}
     const base = tx?.previewBase || tx?.doc || this.state.doc,
       parents = this.parentMap(base), parent = parents.get(id),
       // Flow order comes from the live preview so dragging back still updates.
