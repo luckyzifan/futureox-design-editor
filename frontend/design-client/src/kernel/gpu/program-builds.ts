@@ -1,3 +1,4 @@
+import { MAX_GPU_COLD_START_FALLBACK_MS, MIN_GPU_COLD_START_FALLBACK_MS } from '../gpu-cold-start'
 // Program builds this worker's devices have in flight.
 //
 // A device must not be dropped while the list is not empty. Dawn waits for
@@ -21,13 +22,25 @@ export function coldStartProgramsEnabled(): boolean {
   return coldStartPrograms
 }
 
-/** Pinned once by the render worker when the trusted desktop bridge forwards
- * `--core-gpu-cold-start-hold-ms`. Never derived from document or request data. */
-export function enableColdStartHold(currentRequest: () => number): void {
-  buildOwner ??= currentRequest
+export const GPU_BUILD_PULSE_MS = 2000
+/** Keep liveness pulses comfortably inside a host launch budget shorter than
+ * the default period so a compiling worker is not reset before its first pulse. */
+export function gpuBuildPulseMs(coldStartFallbackMs: unknown): number {
+  return typeof coldStartFallbackMs === 'number' && Number.isSafeInteger(coldStartFallbackMs) &&
+    coldStartFallbackMs >= MIN_GPU_COLD_START_FALLBACK_MS && coldStartFallbackMs <= MAX_GPU_COLD_START_FALLBACK_MS
+    ? Math.min(GPU_BUILD_PULSE_MS, Math.floor(coldStartFallbackMs / 2))
+    : GPU_BUILD_PULSE_MS
 }
 
-export const GPU_BUILD_PULSE_MS = 2000
+let pulseMs = GPU_BUILD_PULSE_MS
+/** Pinned once by the render worker when the trusted desktop bridge forwards
+ * `--core-gpu-cold-start-hold-ms`. Never derived from document or request data. */
+export function enableColdStartHold(currentRequest: () => number, coldStartFallbackMs?: unknown): void {
+  if (buildOwner) return
+  buildOwner = currentRequest
+  pulseMs = gpuBuildPulseMs(coldStartFallbackMs)
+}
+
 let pulse: ReturnType<typeof setTimeout> | undefined
 let pulseSequence = 0
 
@@ -47,7 +60,7 @@ function scheduleBuildPulse(post: (message: { id: number; gpuBuildPulse: number 
       }
     }
     scheduleBuildPulse(post)
-  }, GPU_BUILD_PULSE_MS)
+  }, pulseMs)
 }
 
 /** Resolves, at a task boundary, once no program build is in flight: nothing

@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingDpr, canvasSamplingScale, gestureRasterScale, gestureViewportCapture, motionRasterScale } from './canvas-raster-plan'
-import { displayTileBudget, MAX_DISPLAY_TILE_BYTES, planTiles, tilesCoverBounds } from './tile-cache'
+import { displayTileBudget, MAX_DISPLAY_TILE_BYTES, normalizeRasterPhase, planTiles, tilesCoverBounds } from './tile-cache'
 import { createRenderPolicy } from './render-policy'
 
 afterEach(() => vi.unstubAllEnvs())
@@ -296,6 +296,32 @@ test('stable integer-device-pixel pans retain the world cache and repeated fract
   }
 })
 
+
+test('raster phase normalization carries a rounded fraction into its integer origin', () => {
+  const tiny = -(2 ** -54)
+  expect(tiny - Math.floor(tiny)).toBe(1)
+  expect(normalizeRasterPhase(tiny)).toEqual({ value: 0, origin: 0, phase: 0 })
+  expect(normalizeRasterPhase(-0.25)).toEqual({ value: -0.25, origin: -1, phase: 0.75 })
+  expect(normalizeRasterPhase(12.5)).toEqual({ value: 12.5, origin: 12, phase: 0.5 })
+})
+
+test('tiny negative device coordinates normalize to phase zero before strict tile planning', () => {
+  for (const dpr of [1, 1.25, 2, 3]) for (const view of [
+    { x: -1e-17, y: 0, zoom: 1 }, { x: 0, y: -1e-17, zoom: 1 }, { x: -1e-17, y: -1e-17, zoom: 1 },
+  ]) {
+    const plan = canvasRasterPlan(view, dpr, 800, 600, { exactPhase: true })
+    expect(plan.mode).toBe('native')
+    expect(plan.phase).toEqual({ x: 0, y: 0 })
+    expect(plan.camera.x).toBe(0)
+    expect(plan.camera.y).toBe(0)
+    expect(canvasRasterPhaseMatches(view, dpr, plan.scale, plan.phase)).toBe(true)
+    const bounds = { x: -view.x / view.zoom, y: -view.y / view.zoom, width: 800, height: 600 }
+    expect(() => planTiles(bounds, plan.scale, 256, plan.phase)).not.toThrow()
+  }
+  // The strict contract is unchanged: an out-of-range phase still fails closed.
+  expect(() => planTiles({ x: 0, y: 0, width: 800, height: 600 }, 1.25, 256, { x: 1, y: 0 }))
+    .toThrow('Invalid tile bounds')
+})
 
 test('phase readiness rejects full-density resampling and admits only matching native samples', () => {
   for (const dpr of [1, 1.25, 2, 3]) {

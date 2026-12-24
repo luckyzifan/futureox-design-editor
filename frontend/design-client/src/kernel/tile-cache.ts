@@ -122,6 +122,19 @@ export function sortTilesByDistance<T>(tiles: readonly T[], distance: (tile: T) 
   return sorted
 }
 
+/** Split a device-space coordinate into its integer tile origin and fractional
+ * phase in [0, 1). Floating subtraction can round a tiny negative coordinate's
+ * fraction to exactly 1 while its floor is still the previous integer; carry
+ * that into the integer origin so strict tile consumers never receive an
+ * out-of-range phase. Every other coordinate keeps its exact original bits. */
+export function normalizeRasterPhase(value: number) {
+  const origin = Math.floor(value)
+  const phase = value - origin
+  return phase >= 1
+    ? { value: origin + 1, origin: origin + 1, phase: 0 }
+    : { value, origin, phase }
+}
+
 /** Mirror of the kernel's `raster_addresses`. Whole-pixel pans retain the
  * sampling phase and reuse world addresses. Fractional phases shift the grid
  * and remain in the key; edge tiles must cover that shifted footprint. */

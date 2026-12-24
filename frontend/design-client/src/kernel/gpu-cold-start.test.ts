@@ -330,7 +330,7 @@ test('the build hold is launch policy from the bridge alone', () => {
 
 test('the worker pins the launch hold from the request flag, as it does the program policy', () => {
   const source = readFileSync(new URL('./render-worker.ts', import.meta.url), 'utf8')
-  expect(source).toContain("if (request.coldStartHold === true) enableColdStartHold(() => diagnosticRequestId)")
+  expect(source).toContain("if (request.coldStartHold === true) enableColdStartHold(() => diagnosticRequestId, request.coldStartFallbackMs)")
 })
 
 test('only a host with the launch hold asks the worker for build pulses', async () => {
@@ -340,7 +340,7 @@ test('only a host with the launch hold asks the worker for build pulses', async 
   try {
     void held.render(blank(), preview(), false, 'webgpu').catch(() => {})
     await waitForPosted(worker)
-    expect((worker.messages[0] as { coldStartHold?: boolean }).coldStartHold).toBe(true)
+    expect(worker.messages[0]).toMatchObject({ coldStartHold: true, coldStartFallbackMs: 8000 })
   } finally { held.dispose() }
   // A host without the hold forwards nothing, so its worker stays silent as before.
   const Plain = await launch(8000)
@@ -349,7 +349,28 @@ test('only a host with the launch hold asks the worker for build pulses', async 
     void plain.render(blank(), preview(), false, 'webgpu').catch(() => {})
     await waitForPosted(plainWorker)
     expect(Object.hasOwn(plainWorker.messages[0], 'coldStartHold')).toBe(false)
+    expect(Object.hasOwn(plainWorker.messages[0], 'coldStartFallbackMs')).toBe(false)
   } finally { plain.dispose() }
+})
+
+test('a legal short fallback budget reaches the worker and stays alive through adaptive pulses', async () => {
+  vi.useFakeTimers()
+  const KernelClient = await launch(MIN_GPU_COLD_START_FALLBACK_MS, { gpuColdStartHoldMs: 120000 })
+  const client = new KernelClient(), worker = WorkerStub.instances[0]
+  try {
+    const pending = client.render(blank(), preview(), false, 'webgpu')
+    await waitForPosted(worker)
+    expect(worker.messages[0]).toMatchObject({ coldStartHold: true, coldStartFallbackMs: MIN_GPU_COLD_START_FALLBACK_MS })
+    const id = worker.messages[0].id
+    worker.onmessage?.({ data: { id, gpuBuild: 1 } })
+    for (let pulse = 1; pulse <= 4; pulse++) {
+      await vi.advanceTimersByTimeAsync(500)
+      worker.onmessage?.({ data: { id, gpuBuildPulse: pulse } })
+      expect(timesGivenUp(worker)).toBe(0)
+    }
+    worker.onmessage?.({ data: { id, backend: 'gpu', buffer: new ArrayBuffer(0), milliseconds: 1 } })
+    expect((await pending).backend).toBe('gpu')
+  } finally { client.dispose() }
 })
 
 test('under the launch hold a compiling worker keeps its GPU attempt far past the budget until its first frame', async () => {

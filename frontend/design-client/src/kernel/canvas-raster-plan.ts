@@ -1,5 +1,5 @@
 import { MAX_CANVAS_RASTER_SCALE, type CanvasCamera } from '../canvas-camera'
-import { calculateDynamicDensity, displayTileBudget, tileLevel } from './tile-cache'
+import { calculateDynamicDensity, displayTileBudget, normalizeRasterPhase, tileLevel } from './tile-cache'
 import { allowsReducedSampling } from './render-quality'
 import { usesDesktopDisplay, type DisplayRenderRequest, type RenderPolicy } from './render-policy'
 
@@ -136,9 +136,10 @@ export function canvasRasterPlan(
   if (!Number.isFinite(needed) || needed <= 0) throw new Error('Invalid canvas sampling scale')
   const native = () => {
     const ratio = canvasSamplingDpr(view, dpr, needed)
-    const camera = { x: view.x * ratio, y: view.y * ratio, zoom: needed }
+    const x = normalizeRasterPhase(view.x * ratio), y = normalizeRasterPhase(view.y * ratio)
+    const camera = { x: x.value, y: y.value, zoom: needed }
     return { mode: 'native' as const, scale: needed, camera,
-      phase: { x: camera.x - Math.floor(camera.x), y: camera.y - Math.floor(camera.y) }, density: dpr }
+      phase: { x: x.phase, y: y.phase }, density: dpr }
   }
   if (options.pixelPreview || options.grid || options.checkerboard) return native()
   if (options.exactPhase && (!Number.isInteger(view.x * dpr) || !Number.isInteger(view.y * dpr))) return native()
@@ -160,7 +161,8 @@ export function canvasRasterPlan(
  * Both axes must land on the same device-pixel lattice as the current camera. */
 export function canvasRasterPhaseMatches(view: CanvasCamera, dpr: number, scale: number, phase: { x: number; y: number }) {
   return scale === view.zoom * dpr &&
-    Number.isInteger(view.x * dpr - phase.x) && Number.isInteger(view.y * dpr - phase.y)
+    normalizeRasterPhase(view.x * dpr).phase === phase.x &&
+    normalizeRasterPhase(view.y * dpr).phase === phase.y
 }
 
 /** A whole-device-pixel pan can continue an already-native sample lattice.
