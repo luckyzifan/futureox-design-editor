@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { SketchAssetBrowser } from './SketchAssetBrowser'
 import { SketchAssetPicker } from './SketchAssetPicker'
 import { SketchComponentsView } from './SketchComponentsView'
