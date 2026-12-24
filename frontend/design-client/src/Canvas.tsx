@@ -186,7 +186,7 @@ import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNet
 import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedGroupHoverHit, selectedChildDragIntent, selectedOwnedDragIntent, selectedHitBehind, selectionPointerDown, frameTitleHit, frameTitleTargetId } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback } from './canvas-move-feedback'
-import { clampRotationHintPosition, formatRotationHint, mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
+import { clampRotationHintPosition, formatRotationHint, mountGestureFollow, gestureHoldSuperseded, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
 import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview } from './group-drag-preview'
 import { collectRotationGestureObstacles, isRotationCompositeLayer, mountRotationComposite, mountRotationSource, prepareRotationGesturePlan, rotationCompositePlan, rotationSourceCandidateBox } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
@@ -594,12 +594,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     })
   }, [editor, endGpuMove])
   useEffect(() => editor.subscribeEdits(event => {
-    if ((event.kind === 'undo' || event.kind === 'redo') && event.session === editor.sessionGeneration) {
-      restoreGpuOverlays(); editor.hoverLayer(null, 'canvas')
-      if (gestureFollow.current) dropGestureFollow()
-      gpuMove.current?.applyHistoryDocument?.(paperDocument(editor.state.doc, editor.state.page, paper))
-      setRefineDocument(editor.state.doc)
-    }
+    if (event.session !== editor.sessionGeneration) return
+    if (event.kind === 'edit') { if (gestureHoldSuperseded(gestureFollow.current, event, editor.state)) dropGestureFollow(); return }
+    restoreGpuOverlays(); editor.hoverLayer(null, 'canvas')
+    if (gestureFollow.current) dropGestureFollow()
+    gpuMove.current?.applyHistoryDocument?.(paperDocument(editor.state.doc, editor.state.page, paper))
+    setRefineDocument(editor.state.doc)
   }), [editor, paper])
   const subscribeHistoryChanges = useCallback((listener: (document?: DesignDocument) => void) => editor.subscribeEdits(event => {
     if (event.session === editor.sessionGeneration && (event.kind === 'undo' || event.kind === 'redo')) listener(editor.state.doc)

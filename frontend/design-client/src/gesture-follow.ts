@@ -282,6 +282,15 @@ export type GestureFollowLayer = {
   destroy(): void
 }
 
+// A later authored edit supersedes the exact frame awaited by a held
+// snapshot. The pointer's own synchronous commit holds without a waiting
+// document until editor.commit() returns.
+export function gestureHoldSuperseded(layer: GestureFollowLayer | null | undefined,
+  event: { documentId: string; revision: number }, current: { doc: DesignDocument; version: number }) {
+  return Boolean(layer?.holding && layer.waiting && layer.waiting !== current.doc &&
+    event.documentId === current.doc.id && event.revision === current.version)
+}
+
 /** Lift the current pixels of the selection and move them with the pointer.
  * The exact renderer keeps working underneath; this only covers it until the
  * committed picture is presented. A failed snapshot leaves the existing path. */
