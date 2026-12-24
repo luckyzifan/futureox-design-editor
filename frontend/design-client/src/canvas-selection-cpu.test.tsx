@@ -81,8 +81,10 @@ function find(tree: any, match: (value: any) => boolean): any {
 }
 function fixture(size: number) {
   const doc = blank(), frame = node('frame', 0, 0, 200000, 200000), first = node('group', 30, 40, 10000, 10000), second = node('group', 3000, 4000, 10000, 10000)
-  first.transform = [0, 2, -1.5, 0, 300, 400]
-  second.transform = [-1.2, .1, .3, 1.5, 6000, 4000]
+  // Keep the transformed fixture inside the 1000x800 mock viewport so pointer
+  // drags do not trigger edgeAutoScroll.
+  first.transform = [0, .1, -.1, 0, 100, 100]
+  second.transform = [-.12, .05, .04, .1, 500, 200]
   frame.children = [first.id, second.id]; doc.pages[0].children = [frame.id]
   doc.nodes = { [frame.id]: frame, [first.id]: first, [second.id]: second }
   const ids: string[] = []

@@ -1326,8 +1326,12 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
           onPreviewSwatch?.(null)
           if (editor && targetNodeId && bindingPath && (bindingPath.startsWith('fills.') || bindingPath.startsWith('strokes.'))) {
             const styleField = bindingPath.startsWith('strokes.') ? 'strokes' : 'fills'
+            // An invalid live preview draft blocks editor.change(); cancel it
+            // first so applying a shared style is never vetoed by stale input.
+            const invalidPreview = liveColor && !valid
+            if (invalidPreview) onCancel()
             editor.change('应用共享样式', draft => { applySharedStyleInDraft(draft, targetNodeId, styleField, style.id) })
-            onCancel()
+            if (!invalidPreview) onCancel()
           } else {
             update({ color: style.color })
           }

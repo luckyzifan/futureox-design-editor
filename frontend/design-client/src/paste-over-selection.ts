@@ -10,6 +10,8 @@ import { importClipboardDependencies, importDefinitions, insertInstance, remapRe
 import { clearNonLayoutSizing } from './layout-sizing'
 import { remapDesignDependencies } from './design-system'
 import { copyReferencedRasterAssets } from './raster-assets'
+import { remapCopiedConnector } from './clipboard-core'
+import { copySketchOrdinaryGroupBinding } from './sketch-node-bindings'
 import { sanitizeDocumentColorsForUnmanaged } from './unmanaged-colors'
 import type { ShortcutProfile } from './shortcut-profiles'
 import { utf8ByteLength } from './shared/encoding'
@@ -45,6 +47,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
   const copied: DesignNode[] = []
   const visit = (id: string) => { copied.push(source.nodes[id]); source.nodes[id].children.forEach(visit) }
   roots.forEach(visit)
+  const includedIds = new Set(copied.map(n => n.id))
   // A lower bound before any target expansion, followed by exact validation below.
   assertDocumentStructure(Object.keys(before.nodes).length + copied.length * targets.length, before.pages.length)
   const semantics = captureClipboardSemantics(source, copied, roots)
@@ -56,6 +59,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
     d.schemaVersion = Math.max(d.schemaVersion, source.schemaVersion) as DesignDocument['schemaVersion']
     for (const target of targets) {
       let output: string[]
+      let connectorIds: Map<string, string> | undefined
       if (roots.length === 1 && source.nodes[roots[0]].component && !hasClipboardSemantics(semantics)) {
         const component = importDefinitions(d, source, roots[0])
         const id = insertInstance(d, component, pageId, { x: 0, y: 0 })
@@ -63,6 +67,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
         output = [id]
       } else {
         const ids = new Map(copied.map(n => [n.id, uid()]))
+        connectorIds = ids
         const dependencies = importClipboardDependencies(d, source, clipboardDependencyNodes(copied, semantics), ids)
         copyReferencedRasterAssets(d, source, copied)
         for (const original of copied) {
@@ -70,6 +75,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
           remapReferences(n, dependencies.nodeIds, source); remapDesignDependencies(n, dependencies.designSystem)
           if (n.instanceOrigin && original.instanceOrigin) n.instanceOrigin.owner = ids.get(original.instanceOrigin.owner) || n.instanceOrigin.owner
           n.id = ids.get(original.id)!; n.children = n.children.map(id => ids.get(id)!)
+          copySketchOrdinaryGroupBinding(source, original, d, n)
           d.nodes[n.id] = n
         }
         page.children.push(...roots.map(id => ids.get(id)!))
@@ -113,6 +119,19 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
         } else if (n.sizing) {
           const sizing = clearNonLayoutSizing(n.sizing)
           if (sizing) n.sizing = sizing
+        }
+      }
+      if (connectorIds) {
+        // The destination parent may be rotated or scaled: the local placement
+        // translation `dx/dy` is a pure world translation through that parent.
+        const parentWorld = parent ? worldMatrix(before, destination, parents) : [1, 0, 0, 1, 0, 0] as const
+        const worldDelta = {
+          x: parentWorld[0] * dx + parentWorld[2] * dy,
+          y: parentWorld[1] * dx + parentWorld[3] * dy,
+        }
+        for (const original of copied) {
+          const n = d.nodes[connectorIds.get(original.id)!]
+          if (n) remapCopiedConnector(n, source, includedIds, connectorIds, worldDelta)
         }
       }
       const removedAt = page.children.length - output.length

@@ -358,7 +358,7 @@ fn issue_2821_bitmap_renders_under_style_fills_and_applies_clipping_mask_crop() 
 }
 
 #[test]
-fn issue_2821_solid_stroke_alpha_not_squared_and_shadow_blend_opacity_p3() {
+fn issue_2821_solid_stroke_combines_color_and_context_alpha_and_shadow_blend_opacity_p3() {
     let stroked = json!({
         "_class": "rectangle",
         "do_objectID": "STROKED",
@@ -380,13 +380,14 @@ fn issue_2821_solid_stroke_alpha_not_squared_and_shadow_blend_opacity_p3() {
     let bytes = sketch_archive(default_doc(1), vec![stroked], &[]);
     let report = import_sketch_report(&bytes).unwrap();
     report.document.validate().unwrap();
-    assert!((report.document.nodes["STROKED"].strokes[0].paint.opacity - 0.5).abs() < 1e-9);
+    assert!((report.document.nodes["STROKED"].strokes[0].paint.opacity - 0.25).abs() < 1e-9);
     let rgba = render_rgba(&report.document, 60, 60);
-    // Top stroke edge at (30, 10): alpha must be ~128 (0.5), NOT 64 (0.25).
+    // Top stroke edge at (30, 10): foreign Sketch borders multiply
+    // color.alpha 0.5 * contextSettings.opacity 0.5 = 0.25 (~64).
     let px = rgba_at(&rgba, 60, 30, 10);
     assert!(
-        (125..=131).contains(&px[3]),
-        "expected solid border alpha ~128, got {px:?}"
+        (61..=67).contains(&px[3]),
+        "expected solid border alpha ~64, got {px:?}"
     );
 
     // Display P3 shadow with Multiply blend mode and contextSettings.opacity 0.5 * color.alpha 0.5 = 0.25.

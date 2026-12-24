@@ -30,11 +30,11 @@ test('CLI native options stay unchanged; Sketch catalog is explicit for the Desi
   assert.throws(() => parseOptions(['--catalog', 'sketch', '--catalog', 'sketch'], env, { allowSketchCatalog: true }))
 })
 
-test('authorized opt-in catalog only exposes two read tools, never broadens read/write grants', async () => {
+test('authorized opt-in catalog exposes local sketch reads and never broadens read/write grants', async () => {
   for (const scope of ['read', 'write']) {
     const { backend, requests } = native(success, [method, mutation], { documentId: doc.id, session: 5 }, scope)
     const facade = new SketchCompatibilityBackend({ connect: async () => backend })
-    assert.deepEqual((await facade.listTools()).map(tool => tool.name), ['get_guide', 'get_document_info'])
+    assert.deepEqual((await facade.listTools()).map(tool => tool.name), ['get_guide', 'get_document_info', 'get_layer_tree_summary', 'get_libraries'])
     for (const topic of ['mcp', 'use']) {
       const result = await facade.callTool('get_guide', { topic })
       assert.equal(result.ok, true)
@@ -56,6 +56,160 @@ test('authorized opt-in catalog only exposes two read tools, never broadens read
     assert.equal(result.result.pages[0].layerCount, 1)
     assert.equal(result.result.nodes, undefined)
   }
+})
+
+test('layer tree summary reports bounded hierarchy, scope and depth without leaking hidden nodes', async () => {
+  const child = { id: 'child', name: 'Title', kind: 'text', transform: [1, 0, 0, 1, 6, 8], width: 9, height: 10, text: 'Hello\nworld\u0000!', children: [] }
+  const nested = { id: 'nested', name: 'Nested', kind: 'rectangle', transform: [1, 0, 0, 1, 2, 3], width: 4, height: 5, children: [] }
+  const frame = { ...doc.nodes.frame, name: 'Card "A"', layout: { mode: 'horizontal', gap: 12, padding: [1, 2, 3, 4] }, children: ['child', 'nested'] }
+  const graphic = { id: 'graphic', name: 'Graphic', kind: 'frame', transform: [1, 0, 0, 1, 0, 0], width: 20, height: 20, children: [] }
+  const full = { id: 'granted', name: 'Tree sample', nodeCount: 4, pages: [{ id: 'page', name: 'Page', children: ['frame', 'graphic'] }],
+    nodes: { frame, child, nested, graphic } }
+  const reply = { ...success, result: full }
+  const { backend, requests } = native(reply)
+  const facade = new SketchCompatibilityBackend({ connect: async () => backend })
+  const all = await facade.callTool('get_layer_tree_summary', { targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9 })
+  assert.equal(all.ok, true)
+  assert.equal(all.result.format, 'futureox.sketch-local.layer-tree.v1')
+  assert.match(all.result.text, /Page "Page" id=page/)
+  assert.match(all.result.text, /\[frame\] "Card \\"A\\"" id=frame @\(20,30\) 48×20/)
+  assert.match(all.result.text, /\[text\] "Title" id=child @\(6,8\) 9×10 text="Hello world !"/)
+  assert.match(all.result.text, /stack=horizontal gap=12 padding=1,2,3,4/)
+  assert.deepEqual(requests, [{ method: 'document.get', params: { includeNodes: true }, documentId: doc.id, session: 5, expectedRevision: 9 }])
+  const scoped = await facade.callTool('get_layer_tree_summary', { layerID: 'frame', maxDepth: 0 })
+  assert.equal(scoped.ok, true)
+  assert.equal(scoped.result.rootID, 'frame')
+  assert.equal(scoped.result.truncated, true)
+  assert.match(scoped.result.text, /2 children omitted at maxDepth/)
+  assert.doesNotMatch(scoped.result.text, /id=child/)
+  assert.equal((await facade.callTool('get_layer_tree_summary', { layerID: 'missing' })).error.code, 'not_found')
+  assert.equal((await facade.callTool('get_layer_tree_summary', { layerID: 'frame', rootID: 'frame' })).error.code, 'invalid_params')
+  assert.equal((await facade.callTool('get_layer_tree_summary', { maxDepth: 65 })).error.code, 'invalid_params')
+  for (const bad of [{ ...reply, session: 4 }, { ...reply, result: { ...full, nodeCount: 3 } },
+    { ...reply, result: { ...full, nodes: { ...full.nodes, nested: { ...nested, id: 'wrong' } } } }]) {
+    const facadeBad = new SketchCompatibilityBackend({ connect: async () => native(bad).backend })
+    assert.equal((await facadeBad.callTool('get_layer_tree_summary', {})).error.code, 'invalid_document_snapshot')
+  }
+  const limited = new SketchCompatibilityBackend({ connect: async () => native({ ...reply, result: { ...full, nodeCount: 10001 } }).backend })
+  assert.equal((await limited.callTool('get_layer_tree_summary', {})).error.code, 'document_limit')
+})
+
+test('embedded local libraries are exposed with bounded pagination and fail closed on bad metadata', async () => {
+  const fixture = { ...success, result: { id: doc.id, name: doc.name,
+    designSystem: { libraries: {
+      b: { name: 'Beta', version: 2, digest: 'd', componentIds: ['x', 'y'], nodeMap: {} },
+      a: { name: 'Alpha', digest: 'd', componentIds: ['z'], nodeMap: {} },
+    } } } }
+  const facade = new SketchCompatibilityBackend({ connect: async () => native(fixture).backend })
+  const result = await facade.callTool('get_libraries', { targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9, limit: 1 })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.result.libraries, [{ id: 'a', name: 'Alpha', componentCount: 1 }])
+  assert.equal(result.result.total, 2); assert.equal(result.result.nextOffset, 1)
+  const page = await facade.callTool('get_libraries', { offset: 1, limit: 1 })
+  assert.deepEqual(page.result.libraries, [{ id: 'b', name: 'Beta', version: 2, componentCount: 2 }])
+  assert.equal(page.result.nextOffset, null)
+  assert.equal((await facade.callTool('get_libraries', { limit: 257 })).error.code, 'invalid_params')
+  for (const bad of [{ ...fixture, result: { ...fixture.result, designSystem: [] } },
+    { ...fixture, result: { ...fixture.result, designSystem: { libraries: { a: { name: 'A', componentIds: 'not-list' } } } } }]) {
+    const facadeBad = new SketchCompatibilityBackend({ connect: async () => native(bad).backend })
+    assert.equal((await facadeBad.callTool('get_libraries', {})).error.code, 'invalid_document_snapshot')
+  }
+})
+
+test('write grants expose bounded local scale, component and stack bridges without exposing them to read scopes', async () => {
+  const methodDescriptor = (name, mutates = true) => ({ name, description: name, inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } }, factor: { type: 'number' } } }, mutates })
+  const methods = [method, methodDescriptor('selection.scale'), methodDescriptor('component.create'), methodDescriptor('layout.add')]
+  for (const scope of ['read', 'write']) {
+    const requests = []
+    const backend = new OperationBackend({ capabilities: { version: 1, methods }, scope, target: { documentId: doc.id, session: 5 }, execute: async request => {
+      requests.push(request)
+      return { ok: true, method: request.method, documentId: doc.id, session: 5, revision: 10, result: { ids: ['frame'] } }
+    } })
+    const facade = new SketchCompatibilityBackend({ connect: async () => backend })
+    const names = (await facade.listTools()).map(tool => tool.name)
+    if (scope === 'read') {
+      assert.equal(names.includes('design_selection_scale'), false)
+      assert.equal(names.includes('design_component_create'), false)
+      assert.equal(names.includes('design_layout_add'), false)
+      assert.equal((await facade.callTool('design_selection_scale', { params: { ids: ['frame'], factor: 2 }, documentId: doc.id, session: 5, expectedRevision: 9 })).error.code, 'unsupported_method')
+      assert.deepEqual(requests, [])
+    } else {
+      assert.equal(names.includes('design_selection_scale'), true)
+      assert.equal(names.includes('design_component_create'), true)
+      assert.equal(names.includes('design_layout_add'), true)
+      assert.equal((await facade.callTool('design_selection_scale', { params: { ids: ['frame'], factor: 2 } })).error.code, 'invalid_params')
+      assert.deepEqual(requests, [])
+      const reply = await facade.callTool('design_selection_scale', { params: { ids: ['frame'], factor: 2 }, documentId: doc.id, session: 5, expectedRevision: 9 })
+      assert.equal(reply.ok, true)
+      assert.equal(reply.method, 'design_selection_scale')
+      assert.equal(reply.revision, 10)
+      assert.deepEqual(requests, [{ method: 'selection.scale', params: { ids: ['frame'], factor: 2 }, documentId: doc.id, session: 5, expectedRevision: 9 }])
+    }
+  }
+})
+
+test('local comments read, reply, create, edit and delete only through present review capabilities and fresh fences', async () => {
+  const descriptors = [
+    ['review.list', false], ['review.reply', true], ['review.create', true], ['review.edit', true], ['review.deleteMessage', true], ['review.delete', true],
+  ].map(([name, mutates]) => ({ name, description: name, mutates,
+    inputSchema: { type: 'object', properties: { id: {}, text: {}, pageId: {}, nodeId: {}, kind: {}, x: {}, y: {}, messageId: {}, offset: {}, limit: {} }, additionalProperties: true } }))
+  const review = { id: 'thread-1', pageId: 'page', kind: 'comment', resolved: false, position: { x: 4, y: 5 },
+    messages: [{ id: 'm1', author: 'Automation', text: 'First', createdAt: 1 }, { id: 'm2', author: 'Automation', text: 'Second', createdAt: 2 }] }
+  for (const scope of ['read', 'write']) {
+    const requests = []
+    const backend = new OperationBackend({ capabilities: { version: 1, methods: [method, ...descriptors] }, scope, target: { documentId: doc.id, session: 5 },
+      execute: async request => {
+        requests.push(request)
+        if (request.expectedRevision !== undefined && request.expectedRevision !== 9) {
+          return { ok: false, method: request.method, error: { code: 'stale_revision', message: 'stale' } }
+        }
+        if (request.method === 'review.list') return { ok: true, method: request.method, documentId: doc.id, session: 5, revision: 9, result: { items: [review], total: 1, nextOffset: null } }
+        const result = request.method === 'review.reply' ? { id: 'm3', author: 'Automation', text: request.params.text, createdAt: 3 }
+          : request.method === 'review.create' ? review
+            : request.method === 'review.edit' ? { ...review.messages[1], text: request.params.text }
+              : request.method === 'review.deleteMessage' ? { id: 'thread-1', messageId: 'm2' }
+                : { id: 'thread-1' }
+        return { ok: true, method: request.method, documentId: doc.id, session: 5, revision: 10, result }
+      } })
+    const facade = new SketchCompatibilityBackend({ connect: async () => backend })
+    const tools = (await facade.listTools()).map(tool => tool.name)
+    assert.equal(tools.includes('get_comments'), true)
+    for (const name of ['save_comment', 'edit_comment', 'delete_comment']) assert.equal(tools.includes(name), scope === 'write')
+    const listed = await facade.callTool('get_comments', { targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9 })
+    assert.equal(listed.ok, true)
+    assert.equal(listed.result.threads[0].messageCount, 2)
+    assert.equal(listed.result.threads[0].messages.length, 1)
+    assert.equal(listed.result.threads[0].messages[0].text, 'First')
+    assert.equal(listed.result.threads[0].truncated, true)
+    const thread = await facade.callTool('get_comments', { annotationID: 'thread-1' })
+    assert.equal(thread.ok, true)
+    assert.equal(thread.result.thread.messages.length, 2)
+    assert.equal((await facade.callTool('get_comments', { annotationID: 'missing' })).error.code, 'not_found')
+    assert.equal((await facade.callTool('get_comments', { annotationID: 'thread-1', reviewID: 'thread-1' })).error.code, 'invalid_params')
+    if (scope === 'read') {
+      const fence = { targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9, annotationID: 'thread-1' }
+      assert.equal((await facade.callTool('save_comment', { ...fence, text: 'x' })).error.code, 'unsupported_method')
+      assert.equal((await facade.callTool('edit_comment', { ...fence, text: 'x', messageID: 'm1' })).error.code, 'unsupported_method')
+      assert.equal((await facade.callTool('delete_comment', fence)).error.code, 'unsupported_method')
+      assert.deepEqual(requests.slice(-3).map(request => request.method), ['review.list', 'review.list', 'review.list'])
+    } else {
+      const fence = { targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9 }
+      assert.equal((await facade.callTool('save_comment', { ...fence, text: 'Reply', annotationID: 'thread-1' })).result.message.text, 'Reply')
+      assert.equal((await facade.callTool('save_comment', { ...fence, text: 'New', pageID: 'page', x: 1, y: 2 })).result.thread.id, 'thread-1')
+      assert.equal((await facade.callTool('edit_comment', { ...fence, text: 'Edited', annotationID: 'thread-1', messageID: 'm2' })).result.message.text, 'Edited')
+      assert.equal((await facade.callTool('delete_comment', { ...fence, annotationID: 'thread-1', messageID: 'm2' })).result.messageId, 'm2')
+      assert.equal((await facade.callTool('delete_comment', { ...fence, annotationID: 'thread-1' })).result.id, 'thread-1')
+      assert.deepEqual(requests.slice(-5).map(request => request.method), ['review.reply', 'review.create', 'review.edit', 'review.deleteMessage', 'review.delete'])
+      assert.equal((await facade.callTool('save_comment', { ...fence, expectedRevision: 8, text: 'Stale', annotationID: 'thread-1' })).error.code, 'revision_mismatch')
+      assert.equal((await facade.callTool('save_comment', { text: 'Missing guard', annotationID: 'thread-1' })).error.code, 'invalid_params')
+      assert.equal((await facade.callTool('save_comment', { ...fence, targetDocumentID: 'other', text: 'Wrong doc', annotationID: 'thread-1' })).error.code, 'document_mismatch')
+      assert.equal((await facade.callTool('save_comment', { ...fence, text: 'Both', annotationID: 'thread-1', pageID: 'page', x: 1, y: 2 })).error.code, 'invalid_params')
+    }
+  }
+  const noComments = new OperationBackend({ capabilities: { version: 1, methods: [method] }, scope: 'write', target: { documentId: doc.id, session: 5 }, execute: async () => success })
+  const facade = new SketchCompatibilityBackend({ connect: async () => noComments })
+  assert.equal((await facade.listTools()).some(tool => tool.name === 'get_comments'), false)
+  assert.equal((await facade.callTool('get_comments', {})).error.code, 'unsupported_method')
 })
 
 test('a missing overview capability, invalid identity, revoked grant, or oversized result fails closed', async () => {

@@ -38,7 +38,7 @@ export const UI_OPERATION_COVERAGE = {
   grab: ui('camera interaction', 'Temporary pointer capture is UI-only.'),
   move: partial('node placement', ['node.patch', 'node.move'], 'Explicit local transforms/reparenting; drag snapping and modifier behavior remain UI-only.'),
   resize: partial('node geometry', ['node.patch', 'layout.patch'], 'Authored dimensions/sizing; no pointer-anchor resize command.'),
-  scale: authored('selection scale', ['selection.scale'], 'Shared UI proportional transform and effective Inspector units; active-page explicit roots, no instance internals or auto-layout flow-child scaling. Pointer gestures and renderer parity are not claimed.'),
+  scale: authored('selection scale', ['selection.scale'], 'Shared UI baked proportional scale and effective Inspector units; active-page explicit roots, no instance internals, auto-layout flow children scale with their parent. Sketch-exportable rigid transforms; pointer gestures and renderer parity are not claimed.'),
   rotate: partial('node transforms', ['node.patch'], 'Explicit matrix leaves; no rotation-handle gesture or pivot inference.'),
   pivot: ui('selection pivot', 'Transient manipulation pivot is not an authored MCP operation.'),
   marquee: ui('selection gesture', 'Explicit selection is available separately; no marquee hit-test command.'),
@@ -83,7 +83,7 @@ export const UI_OPERATION_COVERAGE = {
   offsetPath: partial('path offset', ['node.update'], 'Authored pathOffset field, not every bake/geometry workflow.'),
   paintBucket: partial('paint and vector regions', ['style.set', 'paint.patch', 'vector.shapeBuilder.apply'], 'Explicit nodes/regions only; no pointer-based bucket hit test.'),
   textPath: partial('text-on-path', ['node.update'], 'Whole textPath facet; no attach-to-pointer workflow.'),
-  review: authored('local reviews', ['review.list', 'review.create', 'review.reply', 'review.resolve', 'review.delete'], 'Local document comments only; Automation author is not an authenticated human and nothing is remotely published.'),
+  review: authored('local reviews', ['review.list', 'review.create', 'review.reply', 'review.edit', 'review.update', 'review.deleteMessage', 'review.resolve', 'review.delete'], 'Local document comments only; Automation author is not an authenticated human and nothing is remotely published.'),
   propertyInput: partial('property editing', ['node.patch', 'layout.patch', 'paint.patch', 'text.styleRange', 'node.update'], 'Typed fields and existing facets only; pending UI drafts and native validation remain authoritative.'),
 } satisfies Record<keyof typeof CanvasAction, Coverage>
 

@@ -171,6 +171,54 @@ test('#5434 large-document export exposes macOS panel properties and appends the
   assert.equal(calls.at(-1).method, 'large.export')
 })
 
+test('#5828 runHostPrint prefers an explicitly injected host messageBox over native dialog.showMessageBox', async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'fx-5828-print-')))
+  try {
+    await writeFile(path.join(root, 'Release v1.2.pdf'), '%PDF-existing')
+    class StubWindow extends EventEmitter {
+      constructor() {
+        super()
+        this.destroyed = false
+        this.webContents = Object.assign(new EventEmitter(), {
+          setWindowOpenHandler() {},
+          printToPDF: async () => Buffer.from('%PDF-1.4\n%%EOF\n'),
+        })
+      }
+      isDestroyed() { return this.destroyed }
+      async loadURL() {}
+      destroy() { this.destroyed = true }
+    }
+    const parentWindow = {
+      isDestroyed: () => false,
+      setProgressBar() {},
+      webContents: new StubWindow().webContents,
+    }
+    let nativePrompts = 0
+    const hostPrompts = []
+    const dialog = {
+      showSaveDialog: async () => ({ canceled: false, filePath: path.join(root, 'Release v1.2') }),
+      showMessageBox: async () => { nativePrompts++; return { response: 0 } },
+    }
+    const result = await runHostPrint({
+      BrowserWindow: StubWindow,
+      dialog,
+      messageBox: async (_window, prompt) => { hostPrompts.push(prompt); return { response: 1 } },
+      parentWindow,
+      session: { partition: 'isolated' },
+      text: desktopText.en,
+      value: { mode: 'pdf', html: '<!doctype html><html><body><p>Sheet</p></body></html>' },
+      writeFile,
+    })
+    assert.deepEqual(result, { status: 'ok', displayName: 'Release v1.2.pdf' })
+    assert.equal(hostPrompts.length, 1)
+    assert.equal(hostPrompts[0].buttons.length, 2)
+    assert.equal(nativePrompts, 0)
+    assert.ok((await readFile(path.join(root, 'Release v1.2.pdf'), 'utf8')).startsWith('%PDF-1.4'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('#5434 print PDF appends .pdf to dotted names and asks before replacing an appended target', async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'fx-5434-print-')))
   try {

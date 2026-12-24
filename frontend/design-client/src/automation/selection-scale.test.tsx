@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Editor } from '../engine'
 import { Inspector } from '../Inspector'
-import { blank, node, stroke, effect, defaultLayout, type DesignDocument } from '../model'
-import { around, corners, multiply, worldMatrix } from '../geometry'
+import { blank, node, stroke, effect, defaultLayout, validateDocument, type DesignDocument } from '../model'
+import { corners, worldMatrix } from '../geometry'
 import { scaleAnchor, selectionScaleFrame } from '../selection-scale'
 import { selectionMetric, resizeNodeDimension, setNodePosition } from '../selection-properties'
 import { propertyUnits } from '../property-units'
@@ -41,11 +41,16 @@ function result(response: ReturnType<ReturnType<typeof createDesignAutomation>['
   return response.result
 }
 describe('shared UI/MCP scale through real Editor admission and history', () => {
-  it('keeps default node.get output unchanged and exposes actual Inspector dimensions/styles only on request', () => {
+  it('keeps default node.get output unchanged and exposes baked Inspector dimensions/styles through real export', () => {
     const { doc, frame, child } = source(), f = setup(doc), before = f.editor.state.doc
     result(f.call('selection.scale', { ids: [frame.id], factor: 2, anchor: 0 }))
-    expect(f.editor.state.doc.nodes[frame.id].transform).toEqual([2, 0, 0, 2, 10, 20])
-    expect(f.editor.state.doc.nodes[child.id]).toEqual(before.nodes[child.id])
+    const scaled = f.editor.state.doc
+    expect(scaled.nodes[frame.id].transform).toEqual([1, 0, 0, 1, 10, 20])
+    expect(scaled.nodes[frame.id].width).toBe(200); expect(scaled.nodes[frame.id].height).toBe(160)
+    expect(scaled.nodes[child.id].width).toBe(80); expect(scaled.nodes[child.id].height).toBe(60)
+    expect(scaled.nodes[child.id].fontSize).toBe(24)
+    expect(scaled.nodes[child.id].strokes[0].width).toBe(4)
+    expect(scaled.nodes[child.id].effects[0]).toMatchObject({ radius: 6, x: 4, y: 8, spread: 2 })
     const plain = result(f.call('node.get', { id: child.id })), explicitFalse = result(f.call('node.get', { id: child.id, includeDisplayProperties: false }))
     expect(JSON.stringify(plain)).toBe(JSON.stringify(explicitFalse)); expect(plain).not.toHaveProperty('displayProperties')
     const projected = result(f.call('node.get', { id: child.id, includeDisplayProperties: true })), { displayProperties: display, ...original } = projected
@@ -55,35 +60,37 @@ describe('shared UI/MCP scale through real Editor admission and history', () => 
     for (const [label, value] of [['W', 80], ['H', 60], ['字号', 24], ['粗细', 4], ['模糊', 6]])
       expect(html).toMatch(new RegExp(`aria-label="${label}"[^>]+aria-valuenow="${value}"`))
     const exported = exportDesignCode(f.editor.state.doc)
-    expect(exported.css).toContain('transform:matrix(2,0,0,2,10,20)'); expect(exported.css).toContain('font-size:12px')
+    expect(exported.css).toContain('transform:matrix(1,0,0,1,10,20)'); expect(exported.css).toContain('font-size:24px')
+    expect(exported.css).not.toContain('matrix(2,0,0,2')
     const after = f.editor.state.doc
     f.editor.undo(); expect(f.editor.state.doc).toEqual(before); expect(f.editor.canUndo).toBe(false)
     f.editor.redo(); expect(f.editor.state.doc).toEqual(after)
   })
-  it('effective dimension edits after scale convert once and preserve unrelated local styles', () => {
+  it('effective dimension edits after baked scale preserve unrelated local styles and rigid rotation', () => {
     const { doc, frame, child } = source(), f = setup(doc)
     result(f.call('selection.scale', { ids: [frame.id], factor: 2, anchor: 0 }))
     const before = f.editor.state.doc
     f.editor.updateProperties([child.id], n => resizeNodeDimension(n, 'width', 120, f.editor.state.doc))
-    expect(f.editor.state.doc.nodes[child.id].width).toBe(60)
+    expect(f.editor.state.doc.nodes[child.id].width).toBe(120)
     expect(displayProperties(f.editor.state.doc, child.id).width).toBe(120)
     expect(f.editor.state.doc.nodes[child.id].effects).toEqual(before.nodes[child.id].effects)
-    expect(f.editor.state.doc.nodes[child.id].fontSize).toBe(12)
+    expect(f.editor.state.doc.nodes[child.id].fontSize).toBe(24)
+    expect(f.editor.state.doc.nodes[frame.id].transform).toEqual(before.nodes[frame.id].transform)
     f.editor.undo(); expect(f.editor.state.doc).toEqual(before)
   })
-  it.each(Array.from({ length: 9 }, (_, n) => n))('uses identical anchored transforms for UI and MCP at anchor %i under a rotated/reflected parent', anchor => {
+  it.each(Array.from({ length: 9 }, (_, n) => n))('matches UI baked scale for MCP at anchor %i under a rotated/reflected parent', anchor => {
     const { doc, frame, child } = source(); frame.transform = [0, -1.5, -1.5, 0, 140.25, -60.5]
     const ui = setup(doc), mcp = setup(doc), original = ui.editor.state.doc
     ui.editor.select([child.id]); mcp.editor.select([frame.id])
-    const point = scaleAnchor(selectionScaleFrame(original, original.pages[0].id, [child.id]), anchor)
-    const expected = multiply(around(point, [1.375, 0, 0, 1.375, 0, 0]), worldMatrix(original, child.id))
     expect(ui.editor.scaleSelection(1.375, anchor)).toBe(true)
     result(mcp.call('selection.scale', { ids: [child.id], factor: 1.375, anchor }))
     expect(mcp.editor.state.selection).toEqual([frame.id])
-    worldMatrix(mcp.editor.state.doc, child.id).forEach((v, i) => expect(v).toBeCloseTo(expected[i], 10))
+    expect(mcp.editor.state.doc).toEqual(ui.editor.state.doc)
     const mcpCorners = corners(mcp.editor.state.doc, child.id), uiCorners = corners(ui.editor.state.doc, child.id)
     mcpCorners.forEach((pt, i) => { expect(pt.x).toBeCloseTo(uiCorners[i].x, 10); expect(pt.y).toBeCloseTo(uiCorners[i].y, 10) })
     expect(displayProperties(mcp.editor.state.doc, child.id)).toEqual(displayProperties(ui.editor.state.doc, child.id))
+    expect(mcp.editor.state.doc.nodes[child.id].width).toBeCloseTo(original.nodes[child.id].width * 1.375, 10)
+    expect(mcp.editor.state.doc.nodes[child.id].transform.slice(0, 4)).toEqual(original.nodes[child.id].transform.slice(0, 4))
     ui.editor.undo(); mcp.editor.undo(); expect(ui.editor.state.doc).toEqual(original); expect(mcp.editor.state.doc).toEqual(original)
   })
   it('uses one multi-selection union and never double-scales nested selected roots', () => {
@@ -91,21 +98,27 @@ describe('shared UI/MCP scale through real Editor admission and history', () => 
     const ids = [frame.id, child.id, other.id]; ui.editor.select(ids)
     expect(ui.editor.scaleSelection(2, 4)).toBe(true)
     result(mcp.call('selection.scale', { ids, factor: 2 }))
+    expect(mcp.editor.state.doc).toEqual(ui.editor.state.doc)
     for (const id of [frame.id, child.id, other.id]) {
       expect(displayProperties(mcp.editor.state.doc, id)).toEqual(displayProperties(ui.editor.state.doc, id))
       expect(corners(mcp.editor.state.doc, id)).toEqual(corners(ui.editor.state.doc, id))
     }
-    expect(worldMatrix(mcp.editor.state.doc, child.id)[0]).toBe(2)
-    expect(mcp.editor.state.doc.nodes[child.id].transform).toEqual(doc.nodes[child.id].transform)
+    expect(worldMatrix(mcp.editor.state.doc, child.id).slice(0, 4)).toEqual([1, 0, 0, 1])
+    expect(mcp.editor.state.doc.nodes[child.id].width).toBe(80)
+    expect(mcp.editor.state.doc.nodes[child.id].height).toBe(60)
+    expect(mcp.editor.state.doc.nodes[child.id].transform).toEqual([1, 0, 0, 1, 16, 24])
   })
-  it.each(Array.from({ length: 9 }, (_, n) => n))('matches independent numeric multi-root union expectations at anchor %i', anchor => {
+  it.each(Array.from({ length: 9 }, (_, n) => n))('matches independent numeric baked multi-root union expectations at anchor %i', anchor => {
     const { doc, frame, child, other } = source(), f = setup(doc)
     // Explicit arithmetic for union (10,20,200,80), not the production bounds helper.
     const ax = 10 + 100 * (anchor % 3), ay = 20 + 40 * Math.floor(anchor / 3)
     result(f.call('selection.scale', { ids: [frame.id, child.id, other.id], factor: 2, anchor }))
-    expect(f.editor.state.doc.nodes[frame.id].transform).toEqual([2, 0, 0, 2, 20 - ax, 40 - ay])
-    expect(f.editor.state.doc.nodes[other.id].transform).toEqual([2, 0, 0, 2, 360 - ax, 100 - ay])
-    expect(f.editor.state.doc.nodes[child.id].transform).toEqual(child.transform)
+    expect(f.editor.state.doc.nodes[frame.id].transform).toEqual([1, 0, 0, 1, 20 - ax, 40 - ay])
+    expect(f.editor.state.doc.nodes[other.id].transform).toEqual([1, 0, 0, 1, 360 - ax, 100 - ay])
+    expect(f.editor.state.doc.nodes[frame.id].width).toBe(200); expect(f.editor.state.doc.nodes[frame.id].height).toBe(160)
+    expect(f.editor.state.doc.nodes[other.id].width).toBe(60); expect(f.editor.state.doc.nodes[other.id].height).toBe(40)
+    expect(f.editor.state.doc.nodes[child.id].transform).toEqual([1, 0, 0, 1, 16, 24])
+    expect(f.editor.state.doc.nodes[child.id].width).toBe(80)
   })
   it('is a validated no-op at factor one with no undo or revision', () => {
     const { doc, frame } = source(), f = setup(doc), before = f.editor.state.doc, version = f.editor.state.version
@@ -221,16 +234,25 @@ describe('scale fail-closed schemas, scopes, batch and permissions', () => {
     f.editor.select([innerId]); expect(f.editor.scaleSelection(2)).toBe(false)
     expect(f.editor.state.doc).toBe(before); expect(f.editor.state.version).toBe(version)
     result(f.call('selection.scale', { ids: [instanceId], factor: 2, anchor: 0 }))
-    expect(f.editor.state.doc.nodes[instanceId].transform[0]).toBe(2)
+    expect(f.editor.state.doc.nodes[instanceId].transform.slice(0, 4)).toEqual([1, 0, 0, 1])
+    expect(f.editor.state.doc.nodes[instanceId].width).toBe(before.nodes[instanceId].width * 2)
+    expect(f.editor.state.doc.nodes[instanceId].height).toBe(before.nodes[instanceId].height * 2)
     f.editor.undo(); expect(f.editor.state.doc).toEqual(before)
   })
-  it('rejects auto-layout flow children and stale derived batch geometry with rollback of earlier edits', () => {
+  it('scales auto-layout flow children with the baked planner and still rejects stale derived batch geometry atomically', () => {
     const { doc, frame, child } = source(); frame.layout = defaultLayout()
     const f = setup(doc), before = f.editor.state.doc
-    expect(f.call('selection.scale', { ids: [child.id], factor: 2 })).toMatchObject({ ok: false, error: { code: 'auto_layout_position' } })
+    result(f.call('selection.scale', { ids: [child.id], factor: 2 }))
+    const scaled = f.editor.state.doc
+    expect(scaled.nodes[child.id].width).toBe(80); expect(scaled.nodes[child.id].height).toBe(60)
+    expect(scaled.nodes[child.id].fontSize).toBe(24)
+    expect(scaled.nodes[child.id].transform.slice(0, 4)).toEqual([1, 0, 0, 1])
+    expect(scaled.nodes[frame.id].layout).toEqual(before.nodes[frame.id].layout)
+    expect(validateDocument(JSON.parse(JSON.stringify(scaled)))).toEqual(scaled)
+    f.editor.undo(); expect(f.editor.state.doc).toBe(before); expect(f.editor.canUndo).toBe(false)
     expect(f.call('batch.apply', { operations: [
       { method: 'node.update', params: { ids: [frame.id], patch: { name: 'must rollback' } } },
-      { method: 'selection.scale', params: { ids: [frame.id], factor: 2 } },
+      { method: 'selection.scale', params: { ids: [child.id], factor: 2 } },
     ] })).toMatchObject({ ok: false, error: { code: 'unsupported_derived_batch_geometry' } })
     expect(f.editor.state.doc).toBe(before); expect(f.editor.canUndo).toBe(false)
   })
@@ -254,7 +276,9 @@ describe('scale fail-closed schemas, scopes, batch and permissions', () => {
       { method: 'selection.scale', params: { ids: [other.id], factor: 2, anchor: 0 } },
     ] }))
     expect(f.editor.state.doc.nodes[other.id].name).toBe('Scaled')
-    expect(f.editor.state.doc.nodes[other.id].transform[0]).toBe(2)
+    expect(f.editor.state.doc.nodes[other.id].width).toBe(60)
+    expect(f.editor.state.doc.nodes[other.id].height).toBe(40)
+    expect(f.editor.state.doc.nodes[other.id].transform.slice(0, 4)).toEqual([1, 0, 0, 1])
     f.editor.undo(); expect(f.editor.state.doc).toEqual(before); expect(f.editor.canUndo).toBe(false)
   })
   it('cannot bypass read-only grants, batch leaf grants or MCP adapter read scope; read projection needs only node.get', async () => {

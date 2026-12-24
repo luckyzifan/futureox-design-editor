@@ -371,3 +371,75 @@ test('#5358 Sketch to Figma keeps vector anchors and neither switch emits a read
   await act(async () => { applyInterfaceLayout('figma') })
   expect(editor.state.message).not.toBe('就绪')
 })
+
+test('#5849 Layers show zero-match state, Escape clears type filters, and focus hint follows platform', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  setPlatform('Win32')
+  const doc = blank('Layers zero match')
+  const shape = node('rectangle', 10, 20, 80, 60)
+  shape.name = 'Rect One'
+  doc.nodes[shape.id] = shape
+  doc.pages[0].children = [shape.id]
+  const editor = track(new Editor(doc))
+  await act(async () => { root.render(<Layers editor={editor} />); for (let i = 0; i < 20; i++) await Promise.resolve() })
+  const search = document.querySelector<HTMLInputElement>('.sketch-layer-search input[data-sketch-layer-search]')!
+  const related = document.querySelector<HTMLButtonElement>('.sketch-focus-list')!
+  expect(related.getAttribute('aria-keyshortcuts')).toBe('Alt+Shift+F')
+  expect(related.getAttribute('title')).toContain('(Alt+Shift+F)')
+  await act(async () => {
+    search.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'no_such_layer')
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  })
+  await flush()
+  expect(document.querySelector('[data-testid="layers-empty-state"]')?.textContent).toBe('No matching layers')
+  const details = document.querySelector<HTMLDetailsElement>('.sketch-layer-filters')!
+  const groupFilter = details.querySelector<HTMLButtonElement>('[data-layer-filter="group"]')!
+  await act(async () => {
+    details.open = true
+    details.dispatchEvent(new Event('toggle'))
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  })
+  await act(async () => { groupFilter.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
+  expect(groupFilter.getAttribute('aria-pressed')).toBe('true')
+  await act(async () => {
+    search.focus()
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  })
+  await act(async () => {
+    search.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  })
+  expect(search.value).toBe('')
+  expect(details.open).toBe(false)
+  expect(groupFilter.getAttribute('aria-pressed')).toBe('true')
+  expect(document.querySelector('[data-testid="layers-empty-state"]')).not.toBeNull()
+  await act(async () => {
+    search.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  })
+  expect(groupFilter.getAttribute('aria-pressed')).toBe('false')
+  expect(document.querySelector('[data-testid="layers-empty-state"]')).toBeNull()
+  expect(document.querySelector('[role="tree"]')?.textContent).toContain('Rect One')
+
+  setPlatform('MacIntel')
+  await act(async () => { root.render(<Layers editor={editor} />); for (let i = 0; i < 10; i++) await Promise.resolve() })
+  const macRelated = document.querySelector<HTMLButtonElement>('.sketch-focus-list')!
+  expect(macRelated.getAttribute('aria-keyshortcuts')).toBe('Control+F')
+  expect(macRelated.getAttribute('title')).toContain('(Ctrl+F)')
+
+  await act(async () => {
+    interfacePreference.set({ uiMode: 'figma', locale: 'en' })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  })
+  await flush()
+  const textChip = document.querySelector<HTMLButtonElement>('.figma-layer-type-filters [data-layer-filter="text"]')!
+  await act(async () => { textChip.click(); for (let i = 0; i < 10; i++) await Promise.resolve() })
+  expect(document.querySelector('[data-testid="layers-empty-state"]')?.textContent).toBe('No matching layers')
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-testid="clear-layer-filters"]')!.click()
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  })
+  expect(document.querySelector('[data-testid="layers-empty-state"]')).toBeNull()
+})

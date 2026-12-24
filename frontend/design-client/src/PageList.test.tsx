@@ -461,6 +461,41 @@ test('#5215 a blocked page switch rolls back the row selection, reports a recove
   unregister()
 })
 
+test('#5903 a local rerender during a canvas gesture does not permanently disable add-page/divider buttons', async () => {
+  await renderPages()
+  const addPage = () => document.querySelector<HTMLButtonElement>('[title="添加页面"]')!
+  const divider = () => document.querySelector<HTMLButtonElement>('[data-testid="add-page-divider"]')!
+  const before = editor.state.doc
+  expect(addPage().disabled).toBe(false)
+  expect(divider().disabled).toBe(false)
+
+  editor.begin('拖拽')
+  expect(editor.interactionActive).toBe(true)
+  // Toggle the local page-list state while the gesture is live.
+  await act(async () => { document.querySelector<HTMLButtonElement>('.pages-current')!.click() })
+  await act(async () => { addPage().click(); divider().click() })
+  expect(editor.state.doc).toBe(before)
+  expect(editor.interactionActive).toBe(true)
+
+  await act(async () => editor.cancel())
+  expect(editor.interactionActive).toBe(false)
+  expect(addPage().disabled).toBe(false)
+  expect(divider().disabled).toBe(false)
+  await act(async () => { addPage().click() })
+  expect(userPages(editor.state.doc)).toHaveLength(userPages(before).length + 1)
+
+  // Reactive busy state updates both header buttons and survives local rerenders.
+  await act(async () => editor.set({ busy: true }))
+  expect(addPage().disabled).toBe(true)
+  expect(divider().disabled).toBe(true)
+  await act(async () => { document.querySelector<HTMLButtonElement>('.pages-current')!.click() })
+  expect(addPage().disabled).toBe(true)
+  expect(divider().disabled).toBe(true)
+  await act(async () => editor.set({ busy: false }))
+  expect(addPage().disabled).toBe(false)
+  expect(divider().disabled).toBe(false)
+})
+
 test('#5215 an exception during a page click is contained as a recoverable error and does not wedge the row selection', async () => {
   const pages = userPages(editor.state.doc)
   editor.renamePage('Cover', pages[1].id)

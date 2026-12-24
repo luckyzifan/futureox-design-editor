@@ -746,3 +746,55 @@ test('component set modes cross intervening sections and stop at component or in
   section.children = [boundary.id]
   expect(effectiveVariableModesForNode(doc, instance).theme).toBe('day')
 })
+
+test('importDesignDependencies closes over late-discovered collection overrides and alias chains to a fixed point', () => {
+  const source = blank('Closure source')
+  source.schemaVersion = 6
+  const shape = node('rectangle', 0, 0, 20, 20)
+  shape.bindings = { 'fills.0.color': 'rootVar' }
+  shape.styleRefs = { fills: 'linked' }
+  source.nodes[shape.id] = shape
+  source.pages[0].children = [shape.id]
+  const system = source.designSystem = emptySystem()
+  system.collections = {
+    rootCol: { name: 'Root', modes: ['Light'], defaultMode: 'Light' },
+    baseCol: { name: 'Base', modes: ['Light'], defaultMode: 'Light' },
+    styleCol: {
+      name: 'Style', modes: ['Light'], defaultMode: 'Light', extendsCollectionId: 'baseCol',
+      overrides: { baseVar: { Light: { alias: 'lateVar' } } },
+    },
+    lateCol: {
+      name: 'Late', modes: ['Light'], defaultMode: 'Light', extendsCollectionId: 'baseCol',
+      overrides: { bridgeVar: { Light: { alias: 'deepVar' } } },
+    },
+    deepCol: {
+      name: 'Deep', modes: ['Light'], defaultMode: 'Light', extendsCollectionId: 'baseCol',
+      overrides: { baseVar: { Light: { alias: 'deepVar' } } },
+    },
+  }
+  system.activeModes = { rootCol: 'Light', baseCol: 'Light', styleCol: 'Light', lateCol: 'Light', deepCol: 'Light' }
+  system.variables = {
+    rootVar: { name: 'Root', kind: 'color', collection: 'rootCol', values: { Light: '#111111' } },
+    baseVar: { name: 'Base', kind: 'color', collection: 'baseCol', values: { Light: '#222222' } },
+    bridgeVar: { name: 'Bridge', kind: 'color', collection: 'baseCol', values: { Light: '#333333' } },
+    styleVar: { name: 'Style', kind: 'color', collection: 'styleCol', values: { Light: '#444444' } },
+    lateVar: { name: 'Late', kind: 'color', collection: 'lateCol', values: { Light: '#555555' } },
+    deepVar: { name: 'Deep', kind: 'color', collection: 'deepCol', values: { Light: '#666666' } },
+  }
+  system.styles.linked = { name: 'Linked', kind: 'paint', value: [paint('#ffffff')], bindings: { 'fills.0.color': 'styleVar' } }
+  validateDocument(source)
+  const target = blank('Closure target')
+  target.schemaVersion = 6
+  target.designSystem = emptySystem()
+  const map = importDesignDependencies(target, source, [shape])
+  expect([...map.collections.keys()].sort()).toEqual(['baseCol', 'deepCol', 'lateCol', 'rootCol', 'styleCol'])
+  expect([...map.variables.keys()].sort()).toEqual(['baseVar', 'bridgeVar', 'deepVar', 'lateVar', 'rootVar', 'styleVar'])
+  const targetSystem = target.designSystem!
+  expect(targetSystem.variables[map.variables.get('deepVar')!].values.Light).toBe('#666666')
+  expect(targetSystem.styles[map.styles.get('linked')!].bindings!['fills.0.color']).toBe(map.variables.get('styleVar'))
+  const styleCol = targetSystem.collections[map.collections.get('styleCol')!]
+  expect(styleCol.extendsCollectionId).toBe(map.collections.get('baseCol'))
+  expect(styleCol.overrides![map.variables.get('baseVar')!].Light).toEqual({ alias: map.variables.get('lateVar') })
+  const lateCol = targetSystem.collections[map.collections.get('lateCol')!]
+  expect(lateCol.overrides![map.variables.get('bridgeVar')!].Light).toEqual({ alias: map.variables.get('deepVar') })
+})

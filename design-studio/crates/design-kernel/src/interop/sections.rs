@@ -189,11 +189,16 @@ pub(super) fn export(
         .filter(|_| !node.component_set);
     let is_set = node.component_set || dormant.is_some();
     layer.insert("groupBehavior".into(), json!(if is_set { 3 } else { 4 }));
-    layer.insert(
-        "groupLayout".into(),
-        json!({"_class":"MSImmutableSectionGroupLayout"}),
-    );
-    layer.insert("clippingBehavior".into(), json!(0));
+    // A section may also carry a native FlexGroupLayout/groupLayout from the
+    // stack exporter; never replace it with the section's default layout.
+    layer
+        .entry("groupLayout".to_owned())
+        .or_insert_with(|| json!({"_class":"MSImmutableSectionGroupLayout"}));
+    // Preserve an existing clipping behavior (for example a retained graphic
+    // or stack-derived value); otherwise project the section's clip state.
+    layer
+        .entry("clippingBehavior".to_owned())
+        .or_insert_with(|| json!(if node.clip { 1 } else { 0 }));
     if !is_set {
         return Ok(());
     }

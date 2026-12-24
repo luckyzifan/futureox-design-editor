@@ -1,7 +1,7 @@
 import { parseDocumentJson } from './document-compact-json'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from './engine'
-import { blank, node, type DesignDocument } from './model'
+import { blank, node, validateDocument, type DesignDocument } from './model'
 import { createClip } from './animation'
 import { emptySystem } from './design-system'
 import { initialPrototype, prototypeEvent } from './prototype'
@@ -179,5 +179,65 @@ describe('portable clipboard behavior preservation',()=>{
     const f=prototypeFixture(),destination=new Editor(f.editor.state.doc),before=destination.state.doc
     destination.importClipboard(f.editor.exportClipboard()!);destination.paste(true)
     expect(destination.state.doc).toBe(before);expect(destination.state.message).toContain('已有原型起点')
+  })
+})
+
+describe('transition variable and mode-switch clipboard dependencies', () => {
+  it('captures and remaps transition duration/easing variables and mode-switch collections without changing the carrier signature', () => {
+    const source = blank('transition source')
+    source.schemaVersion = 38
+    const a = node('frame', 10, 20, 100, 100), b = node('frame', 200, 20, 100, 100)
+    source.nodes = { [a.id]: a, [b.id]: b }
+    source.pages[0].children = [a.id, b.id]
+    const system = source.designSystem = emptySystem()
+    system.collections.theme = { name: 'Theme', modes: ['Default', 'Dark'], defaultMode: 'Default' }
+    system.activeModes.theme = 'Default'
+    system.variables.duration = { name: 'Duration', collection: 'theme', kind: 'timing', values: { Default: 220, Dark: 320 } }
+    system.variables.easing = { name: 'Easing', collection: 'theme', kind: 'easing', values: { Default: 'linear', Dark: 'linear' } }
+    source.prototype = { interactions: { [a.id]: [{
+      trigger: 'click',
+      actions: [
+        { kind: 'navigate', target: b.id, transitionDurationVar: 'duration', transitionEasingVar: 'easing' },
+        { kind: 'set-variable', targetVariableSetId: 'theme', targetVariableModeId: 'Dark' },
+        { kind: 'set-variable', targetVariableSetKey: 'theme', targetVariableData: { modeId: 'Default' } },
+      ],
+    }] } }
+    validateDocument(source)
+    const editor = new Editor(source)
+    try {
+      editor.select([a.id, b.id])
+      const encoded = editor.exportClipboard()!
+      const payload = JSON.parse(encoded)
+      expect(payload.document.designSystem.variables.duration.values.Default).toBe(220)
+      expect(payload.document.designSystem.variables.easing.values.Default).toBe('linear')
+      const target = blank('transition target')
+      target.schemaVersion = 38
+      target.designSystem = emptySystem()
+      target.designSystem.collections.theme = { name: 'Existing theme', modes: ['Default', 'Dark'], defaultMode: 'Default' }
+      target.designSystem.activeModes.theme = 'Default'
+      target.designSystem.variables.duration = { name: 'Existing duration', collection: 'theme', kind: 'timing', values: { Default: 100, Dark: 100 } }
+      target.designSystem.variables.easing = { name: 'Existing easing', collection: 'theme', kind: 'easing', values: { Default: 'ease-in', Dark: 'ease-in' } }
+      const destination = new Editor(target)
+      const before = destination.state.doc
+      try {
+        destination.importClipboard(encoded)
+        destination.paste(true)
+        const [copiedA] = destination.state.selection
+        const doc = destination.state.doc
+        const actions = doc.prototype!.interactions[copiedA][0].actions
+        const collectionId = Object.keys(doc.designSystem!.collections).find(id => id !== 'theme')!
+        expect(actions[0].transitionDurationVar).not.toBe('duration')
+        expect(actions[0].transitionEasingVar).not.toBe('easing')
+        expect(doc.designSystem!.variables[actions[0].transitionDurationVar!].values.Dark).toBe(320)
+        expect(doc.designSystem!.variables[actions[0].transitionEasingVar!].values.Default).toBe('linear')
+        expect(actions[1].targetVariableSetId).toBe(collectionId)
+        expect(actions[1].targetVariableModeId).toBe('Dark')
+        expect(actions[2].targetVariableSetKey).toBe(collectionId)
+        expect(actions[2].targetVariableData?.modeId).toBe('Default')
+        expect(() => validateDocument(doc)).not.toThrow()
+        destination.undo()
+        expect(destination.state.doc).toEqual(before)
+      } finally { destination.dispose() }
+    } finally { editor.dispose() }
   })
 })

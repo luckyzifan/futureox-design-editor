@@ -53,7 +53,7 @@ export function parseOptions(argv, env = process.env, { allowSketchCatalog = fal
 export async function main(argv = process.argv.slice(2)) {
   const options = parseOptions(argv, process.env, { allowSketchCatalog: true })
   if (options.help) {
-    process.stderr.write('Futureox Design MCP (stdio, MCP 2025-11-25)\nUsage: <packaged Electron or Node> <design-mcp>/src/cli.mjs\nThe desktop app copies the executable, this script, and the environment. Token: FUTUREOX_DESIGN_BRIDGE_TOKEN (never an argument).\nOnly connects to an explicitly enabled local desktop design session. No TCP port, rendering, shell or document storage.\nAdd --catalog sketch to the standard desktop-issued command for only the partial local Sketch guide and document overview. Omitting it keeps the native design_* catalog.\n')
+    process.stderr.write('Futureox Design MCP (stdio, MCP 2025-11-25)\nUsage: <packaged Electron or Node> <design-mcp>/src/cli.mjs\nThe desktop app copies the executable, this script, and the environment. Token: FUTUREOX_DESIGN_BRIDGE_TOKEN (never an argument).\nOnly connects to an explicitly enabled local desktop design session. No TCP port, rendering, shell or document storage.\nAdd --catalog sketch to the standard desktop-issued command for the partial local Sketch compatibility catalog (guides, overview, layer tree, assets, comments and grant-scoped local write bridges). Omitting it keeps the native design_* catalog.\n')
     return
   }
   const socket = new SocketDesignBackend(options)
@@ -64,7 +64,7 @@ export async function main(argv = process.argv.slice(2)) {
     close: () => socket.close(),
   }) : socket
   const instructions = sketch
-    ? 'Partial read-only Sketch compatibility for an authorized local Futureox document. Only get_guide and get_document_info may be available. No Sketch screenshot, asset export, or arbitrary code execution.'
+    ? 'Partial local Sketch compatibility for an authorized Futureox document. Available read tools and grant-scoped local comment, scale, component and stack writes depend on the desktop grant. No run_code, arbitrary code execution, app screenshot or asset preset export.'
     : undefined
   const server = new DesignMcpServer({ backend, instructions, designPrompts: !sketch }).start()
   const stop = () => { void server.close() }

@@ -130,6 +130,37 @@ test('Tailwind ZIP admission accepts only the fixed two-entry handoff bundle', (
   }
 })
 
+test('Tailwind ZIP admission accepts generated rich text, inline vectors, and bounded data-image classes (#5907)', () => {
+  const html = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>Rich</title></head>
+<body class="m-0 antialiased">
+<main class="relative min-h-screen">
+  <p class="text-[16px]"><span class="underline text-[#112233]">Hello</span> <a class="text-[#0000ff]" href="https://example.com/a?x=1&amp;y=2" rel="noopener noreferrer">link</a></p>
+  <div class="relative w-[100px] h-[100px]"><svg class="absolute inset-0 h-full w-full overflow-visible vector-shape" viewBox="-4 -4 128 8" preserveAspectRatio="none" aria-hidden="true" focusable="false" fill="none" stroke="#ff0000" stroke-width="4"><path d="M0 0 L120 0" /></svg></div>
+</main>
+</body>
+</html>`
+  const longImage = `bg-[url('data:image/png;base64,${'A'.repeat(5000)}')] bg-cover`
+  const manifest = { nodeCount: 2, truncated: false, classesByNode: { n1: 'w-[80px] h-[40px]', n2: longImage } }
+  const tailwindZip = ({ page = html, data = manifest } = {}) => makeZip([
+    ['index.html', Buffer.from(page)],
+    ['tailwind-classes.json', Buffer.from(JSON.stringify(data))],
+  ])
+  const zip = tailwindZip()
+  assert.deepEqual(validateProductExport('tailwind-zip', zip), zip)
+  for (const page of [
+    html.replace('href="https://example.com', 'href="javascript:alert(1)'),
+    html.replace('<span ', '<span onclick="bad()" '),
+    html.replace('<svg ', '<svg onload="bad()" '),
+    html.replace('<path d="M0 0 L120 0" />', '<path d="M0 0" fill="url(https://example.invalid)" />'),
+    html.replace('<svg ', '<svg style="bad" '),
+    html.replace('fill="none"', 'fill="url(https://example.invalid)"'),
+  ]) assert.equal(reason(() => validateProductExport('tailwind-zip', tailwindZip({ page }))), 'bundle')
+  assert.equal(reason(() => validateProductExport('tailwind-zip', tailwindZip({ data: { ...manifest, classesByNode: { n1: 'A'.repeat(4097) } } }))), 'bundle')
+  assert.equal(reason(() => validateProductExport('tailwind-zip', tailwindZip({ data: { ...manifest, classesByNode: { n1: `bg-[url('data:image/svg+xml;base64,${'A'.repeat(5000)}')]` } } }))), 'bundle')
+})
+
 test('asset ZIP admission binds the manifest to the delivered entries', () => {
   const item = { path: 'Layer..v2.png', format: 'png', status: 'delivered', bytes: PNG.length,
     sha256: createHash('sha256').update(PNG).digest('hex') }

@@ -260,20 +260,45 @@ A successful export authorizes the returned immutable snapshot; resource reads n
 
 Revocation prevents subsequent cache reads and late results from repopulating it. Both modes recheck the backend's terminal authorization signal immediately before writing successful `tools/list`, `tools/call`, `resources/list` and `resources/read` frames; a still-queued success becomes an ended-session error. Modern mode also checks the request owner and cancellation at final write. Bytes already handed to stdout, delivered to the caller or independently saved cannot be recalled. The stdio MCP session remains available to return an explicit ended-session error. Re-enable requires a new authorized backend/server; old resource URIs do not carry over. Cancellation or lost responses still cannot undo an accepted mutation, so inspect/reconcile state rather than retry blindly.
 
-### Local Sketch asset identifiers (opt-in)
-In the read-only `--catalog sketch` profile, `get_document_info` reports the
-available `assetKinds`. If the asset tool is listed, call
+### Local Sketch compatibility catalog (opt-in)
+`--catalog sketch` is a partial local Sketch compatibility profile over the
+existing document-bound desktop bridge, not a Sketch application, Workspace
+service or remote HTTP transport. Read-only grants expose only read tools;
+write-authorized grants may also offer bounded local review, scale, component
+and stack write tools.
+
+`get_document_info` reports the available `assetKinds` and unsupported
+operations. `get_layer_tree_summary` returns a bounded readable text hierarchy
+with layer kind, name, ID, position, dimensions, inline text, stack hints and
+instance override counts; optional `pageID` or `layerID`/`rootID` and
+`maxDepth`/`depth` scope it. `get_libraries` lists libraries embedded in the
+granted local document only.
+
+If the asset tool is listed, call
 `get_design_assets({kind, targetDocumentID, expectedSession, expectedRevision})`
 using the document ID, editor session and revision from the overview receipt.
 `symbol` lists Futureox component sources (not component-set containers);
-`text-style` lists shared text styles. It returns IDs and names for the
-granted document, not entitlements, imported-library provenance or vendor IDs.
-The backend only offers kinds backed by this grant. A stale revision, unsupported
-kind or results beyond the inventory or response size limit return errors, not
-partial lists. No thumbnails, templates, Sketch swatches/layer styles, downloads,
-preset export or filesystem writes. This tool's schema is Futureox-local; it
-does not claim to match the Sketch.app API on the wire. The native catalog is
-unchanged.
+`text-style` lists shared text styles; `frame-template` and `graphic-template`
+list explicitly marked local templates; `color-swatch` lists admitted local
+Sketch swatch identifiers; `layer-style` lists owned shared paint styles. It
+returns IDs and names for the granted document, not entitlements,
+imported-library provenance or vendor IDs. The backend only offers kinds backed
+by this grant. A stale revision, unsupported kind or results beyond the
+inventory or response size limit return errors, not partial lists.
+
+When the grant exposes local review operations, `get_comments` returns local
+review threads (or one thread with all messages when given an annotation ID),
+and `save_comment` replies to a local thread or creates a new
+automation-authored one. `edit_comment` edits one message text and
+`delete_comment` deletes one message or a whole thread; all writes require
+current document, session and revision guards and never publish remotely. When
+the grant allows writes, selected Futureox operations also appear with their
+native schemas: `design_selection_scale` (baked Sketch-style scale),
+`design_component_*` mutations and `design_layout_*` stack mutations. These
+bridges use the native `documentId`/`session`/`expectedRevision` fences and
+never widen the grant; `run_code`, arbitrary code execution, app screenshots,
+downloads, preset export and filesystem writes remain unavailable. The native
+`design_*` catalog is unchanged when `--catalog sketch` is omitted.
 
 ### Local Sketch symbol override inspection (opt-in)
 

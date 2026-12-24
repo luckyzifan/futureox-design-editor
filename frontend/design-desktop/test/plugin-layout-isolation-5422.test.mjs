@@ -189,9 +189,18 @@ test('#5422 launchDeclaredPlugin refuses cross-layout grants and layout switch c
       const uiWindow = windows.at(-1)
       assert.ok(uiWindow)
       assert.equal(uiWindow.destroyed, false)
+      // #5847: disabling an idle sibling plugin while another plugin UI runs
+      // must not be treated as busy and must not close the running UI.
+      const idleDisabled = await handlers.get('plugins-set-enabled')({ grant: sketch.grant, enabled: false })
+      assert.equal(idleDisabled.status, 'ok')
+      assert.equal(uiWindow.destroyed, false)
       mode.current = 'figma'
       host.onInterfaceModeChanged()
       assert.equal(uiWindow.destroyed, true, 'layout switch must close the active plugin UI window')
+      // #5847: the interface mode change also clears activeUiPluginId, so the
+      // previously active plugin is no longer reported as busy.
+      const switchedDisabled = await handlers.get('plugins-set-enabled')({ grant: figma.grant, enabled: false })
+      assert.equal(switchedDisabled.status, 'ok')
       // A closed UI no longer blocks plugin removal as a running session.
       const removed = await handlers.get('plugins-remove')({ grant: figma.grant })
       assert.equal(removed.status, 'ok')

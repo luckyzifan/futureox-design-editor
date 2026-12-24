@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { PassThrough } from 'node:stream'
 import { Editor } from '../engine'
-import { blank, node, stroke, effect, type DesignDocument } from '../model'
+import { blank, node, stroke, effect, defaultLayout, type DesignDocument } from '../model'
 import { corners } from '../geometry'
 import { createEditorDesignAutomation } from './index'
 import { displayProperties } from './display-properties'
@@ -78,7 +78,8 @@ describe('selection.scale actual MCP NDJSON contract', () => {
     const projected = (await f.success('node.get', { id: child.id, includeDisplayProperties: true })).result
     expect(plain).not.toHaveProperty('displayProperties'); expect(projected.node).toEqual(plain.node)
     expect(projected.displayProperties).toMatchObject({ width: 80, height: 60, fontSize: 24, strokes: [{ width: 4 }], effects: [{ radius: 6 }] })
-    expect(plain.node.fontSize).toBe(12)
+    expect(plain.node.fontSize).toBe(24)
+    expect(plain.node.transform.slice(0, 4)).toEqual([1, 0, 0, 1])
     const after = f.editor.state.doc
     await f.mutate('history.undo'); expect(f.editor.state.doc).toEqual(before); expect(f.editor.canUndo).toBe(false)
     await f.mutate('history.redo'); expect(f.editor.state.doc).toEqual(after)
@@ -94,8 +95,15 @@ describe('selection.scale actual MCP NDJSON contract', () => {
           expect(corners(f.editor.state.doc, id)).toEqual(corners(ui.state.doc, id))
         }
         const ax = 10 + 100 * (anchor % 3), ay = 20 + 40 * Math.floor(anchor / 3)
-        expect((await f.success('node.get', { id: frame.id })).result.node.transform).toEqual([2, 0, 0, 2, 20 - ax, 40 - ay])
-        expect((await f.success('node.get', { id: other.id })).result.node.transform).toEqual([2, 0, 0, 2, 360 - ax, 100 - ay])
+        const scaledFrame = (await f.success('node.get', { id: frame.id })).result.node
+        const scaledOther = (await f.success('node.get', { id: other.id })).result.node
+        const scaledChild = (await f.success('node.get', { id: child.id })).result.node
+        expect(scaledFrame.transform).toEqual([1, 0, 0, 1, 20 - ax, 40 - ay])
+        expect(scaledOther.transform).toEqual([1, 0, 0, 1, 360 - ax, 100 - ay])
+        expect(scaledFrame.width).toBe(200); expect(scaledFrame.height).toBe(160)
+        expect(scaledOther.width).toBe(60); expect(scaledOther.height).toBe(40)
+        expect(scaledChild.transform).toEqual([1, 0, 0, 1, 16, 24])
+        expect(scaledChild.width).toBe(80)
       } finally { ui.dispose() }
     }
   })
@@ -137,10 +145,11 @@ describe('selection.scale actual MCP NDJSON contract', () => {
     }
   })
   it('enforces fresh fences and derived-batch atomic rollback while a plain batch has one undo', async () => {
-    const { doc, frame, other } = document(), f = await connect(doc), before = f.editor.state.doc
+    const { doc, frame, child, other } = document(); frame.layout = defaultLayout()
+    const f = await connect(doc), before = f.editor.state.doc
     denied(await f.call('batch.apply', { operations: [
       { method: 'node.update', params: { ids: [frame.id], patch: { name: 'Must roll back' } } },
-      { method: 'selection.scale', params: { ids: [frame.id], factor: 2 } },
+      { method: 'selection.scale', params: { ids: [child.id], factor: 2 } },
     ] }, await f.fence()), 'unsupported_derived_batch_geometry')
     expect(f.editor.state.doc).toBe(before)
     const oldFence = await f.fence()

@@ -204,6 +204,124 @@ function assertBundle(files) {
 // Tailwind handoff is a distinct fixed bundle: the generator emits exactly
 // index.html and tailwind-classes.json. Reject any other entry set or shape so
 // the renderer cannot smuggle arbitrary archives under this kind.
+const TAILWIND_NUMBER_LIST = /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?:[ ,]+-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)*$/
+const TAILWIND_COLOR = /^(?:none|currentColor|#[\da-fA-F]{3,8}|url\(#[a-zA-Z0-9_-]+\)|rgba?\([\dE+e.,% /-]+\)|color\((?:srgb|display-p3) [\dE+e.,% /-]+\))$/
+const TAILWIND_PATH = /^[Mm][MmLlHhVvCcSsQqTtAaZz\dEe+., -]*$/
+const TAILWIND_SAFE_CLASS_VALUE = (value, limit = 65536) =>
+  typeof value === 'string' && value.length <= limit && !/[\u0000-\u001f\u007f<>]/.test(value) && !/javascript:/i.test(value)
+const TAILWIND_DATA_IMAGE_CLASS = /url\('data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+'\)/gi
+
+function parseTailwindTag(tagText) {
+  const match = /^<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b((?: [a-zA-Z][a-zA-Z0-9-]*="[^"<]*")*)\s*(\/?)>$/.exec(tagText)
+  if (!match) return null
+  const rawAttrs = match[3]
+  const attrs = []
+  const seen = new Set()
+  for (const [, name, value] of rawAttrs.matchAll(/ ([a-zA-Z][a-zA-Z0-9-]*)="([^"]*)"/g)) {
+    if (seen.has(name)) return null
+    seen.add(name)
+    attrs.push([name, value])
+  }
+  if (rawAttrs.replace(/ [a-zA-Z][a-zA-Z0-9-]*="[^"]*"/g, '') !== '') return null
+  return { close: Boolean(match[1]), tag: match[2].toLowerCase(), attrs, selfClose: Boolean(match[4]) }
+}
+
+function assertTailwindStrictTag(parsed) {
+  const { close, tag, attrs, selfClose } = parsed
+  if (close) {
+    if (attrs.length || selfClose) reject('bundle')
+    return
+  }
+  const names = new Set(attrs.map(([name]) => name))
+  if (names.size !== attrs.length) reject('bundle')
+  if (tag === 'span') {
+    for (const [name, value] of attrs) {
+      if (name !== 'class' || !TAILWIND_SAFE_CLASS_VALUE(value)) reject('bundle')
+    }
+    if (selfClose) reject('bundle')
+    return
+  }
+  if (tag === 'a') {
+    for (const [name, value] of attrs) {
+      if (name === 'class') {
+        if (!TAILWIND_SAFE_CLASS_VALUE(value)) reject('bundle')
+      } else if (name === 'href') {
+        if (typeof value !== 'string' || value.length > 4096 || /[\u0000-\u001f\u007f"'<>]/.test(value) ||
+            !/^(?:https?:\/\/|mailto:)/i.test(value) || /javascript:/i.test(value)) reject('bundle')
+      } else if (name === 'rel') {
+        if (value !== 'noopener noreferrer') reject('bundle')
+      } else reject('bundle')
+    }
+    if (!names.has('href') || selfClose) reject('bundle')
+    return
+  }
+  if (tag === 'svg') {
+    for (const [name, value] of attrs) {
+      if (name === 'class') {
+        if (!TAILWIND_SAFE_CLASS_VALUE(value)) reject('bundle')
+      } else if (name === 'viewBox') {
+        if (!TAILWIND_NUMBER_LIST.test(value) || value.trim().split(/[ ,]+/).length !== 4) reject('bundle')
+      } else if (name === 'preserveAspectRatio') {
+        if (!['none', 'xMidYMid meet', 'xMidYMid slice'].includes(value)) reject('bundle')
+      } else if (name === 'aria-hidden') {
+        if (value !== 'true') reject('bundle')
+      } else if (name === 'focusable') {
+        if (value !== 'false') reject('bundle')
+      } else if (name === 'fill' || name === 'stroke') {
+        if (!TAILWIND_COLOR.test(value)) reject('bundle')
+      } else if (['stroke-width', 'stroke-dasharray', 'stroke-miterlimit', 'opacity', 'fill-opacity', 'stroke-opacity', 'x', 'y', 'width', 'height', 'rx', 'ry'].includes(name)) {
+        if (!TAILWIND_NUMBER_LIST.test(value)) reject('bundle')
+      } else if (name === 'fill-rule' || name === 'clip-rule') {
+        if (value !== 'nonzero' && value !== 'evenodd') reject('bundle')
+      } else if (name === 'stroke-linecap') {
+        if (!['butt', 'round', 'square'].includes(value)) reject('bundle')
+      } else if (name === 'stroke-linejoin') {
+        if (!['miter', 'round', 'bevel'].includes(value)) reject('bundle')
+      } else reject('bundle')
+    }
+    if (!names.has('viewBox')) reject('bundle')
+    return
+  }
+  if (tag === 'path') {
+    for (const [name, value] of attrs) {
+      if (name === 'd') {
+        if (!TAILWIND_PATH.test(value)) reject('bundle')
+      } else if (name === 'fill' || name === 'stroke') {
+        if (!TAILWIND_COLOR.test(value)) reject('bundle')
+      } else if (name === 'fill-rule' || name === 'clip-rule') {
+        if (value !== 'nonzero' && value !== 'evenodd') reject('bundle')
+      } else if (['stroke-width', 'stroke-dasharray', 'stroke-miterlimit', 'opacity', 'fill-opacity', 'stroke-opacity'].includes(name)) {
+        if (!TAILWIND_NUMBER_LIST.test(value)) reject('bundle')
+      } else reject('bundle')
+    }
+    if (!names.has('d')) reject('bundle')
+    if (selfClose) return
+    reject('bundle')
+  }
+  if (tag === 'rect') {
+    for (const [name, value] of attrs) {
+      if (name === 'fill' || name === 'stroke') {
+        if (!TAILWIND_COLOR.test(value)) reject('bundle')
+      } else if (['x', 'y', 'width', 'height', 'rx', 'ry', 'stroke-width', 'opacity', 'fill-opacity', 'stroke-opacity'].includes(name)) {
+        if (!TAILWIND_NUMBER_LIST.test(value)) reject('bundle')
+      } else reject('bundle')
+    }
+    if (!['x', 'y', 'width', 'height'].every(name => names.has(name))) reject('bundle')
+    if (selfClose) return
+    reject('bundle')
+  }
+}
+
+function validTailwindClassValue(value) {
+  if (typeof value !== 'string' || /[\u0000-\u001f\u007f<>]/.test(value)) return false
+  if (value.length <= 4096) return true
+  if (value.length > HTML_ZIP_BYTE_LIMIT || /javascript:/i.test(value)) return false
+  const dataUrls = value.match(TAILWIND_DATA_IMAGE_CLASS)
+  if (!dataUrls?.length) return false
+  const remainder = value.replace(TAILWIND_DATA_IMAGE_CLASS, '')
+  return remainder.length <= 4096 && !/data:/i.test(remainder)
+}
+
 function assertTailwindBundle(files) {
   if (files.size !== TAILWIND_REQUIRED.length) reject('entries')
   for (const name of TAILWIND_REQUIRED) if (!files.has(name)) reject('entries')
@@ -211,10 +329,34 @@ function assertTailwindBundle(files) {
   if (!html.toLowerCase().startsWith('<!doctype html>') || !/<main class="relative(?: [^"<>]*)?"/.test(html) ||
       !html.trimEnd().toLowerCase().endsWith('</html>') ||
       /<[^>]*\son[a-z]+\s*=/i.test(html)) reject('bundle')
-  const allowedTags = new Set(['html', 'head', 'meta', 'title', 'body', 'main', 'section', 'div', 'h1', 'h2', 'h3', 'p'])
+  const allowedTags = new Set(['html', 'head', 'meta', 'title', 'body', 'main', 'section', 'div', 'h1', 'h2', 'h3', 'p', 'span', 'a', 'svg', 'path', 'rect'])
+  const strictTags = new Set(['span', 'a', 'svg', 'path', 'rect'])
+  const stack = []
   for (const match of html.matchAll(/<\/?([a-zA-Z][a-zA-Z0-9]*)\b[^>]*>/g)) {
-    if (!allowedTags.has(match[1].toLowerCase())) reject('bundle')
+    const tag = match[1].toLowerCase()
+    if (!allowedTags.has(tag)) reject('bundle')
+    if (!strictTags.has(tag)) continue
+    const parsed = parseTailwindTag(match[0])
+    if (!parsed || parsed.tag !== tag) reject('bundle')
+    assertTailwindStrictTag(parsed)
+    if (parsed.close) {
+      if (stack.pop() !== tag) reject('bundle')
+    } else if (parsed.selfClose) {
+      if (tag === 'svg' || tag === 'span' || tag === 'a') reject('bundle')
+      if ((tag === 'path' || tag === 'rect') && !stack.includes('svg')) reject('bundle')
+    } else {
+      if (tag === 'path' || tag === 'rect') reject('bundle')
+      if (tag === 'svg' && stack.length) reject('bundle')
+      if ((tag === 'span' || tag === 'a') && stack.includes('svg')) reject('bundle')
+      if (stack.length && (stack.at(-1) === 'a' || stack.at(-1) === 'span')) {
+        // Nested text spans/links are not emitted by the bounded generator.
+        reject('bundle')
+      }
+      if (tag === 'svg' && (stack.includes('span') || stack.includes('a'))) reject('bundle')
+      stack.push(tag)
+    }
   }
+  if (stack.length) reject('bundle')
   let manifest
   try { manifest = JSON.parse(text(files.get('tailwind-classes.json'))) }
   catch { reject('bundle') }
@@ -226,7 +368,7 @@ function assertTailwindBundle(files) {
   if (!classes || typeof classes !== 'object' || Array.isArray(classes) || Object.keys(classes).length > manifest.nodeCount) reject('bundle')
   for (const [id, value] of Object.entries(classes)) {
     if (!id || id.length > 512 || /[\u0000-\u001f\u007f]/.test(id) ||
-        typeof value !== 'string' || value.length > 4096 || /[\u0000-\u001f\u007f<>]/.test(value)) reject('bundle')
+        !validTailwindClassValue(value)) reject('bundle')
   }
 }
 

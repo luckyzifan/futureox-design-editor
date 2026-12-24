@@ -309,6 +309,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
   const [replyTarget, setReplyTarget] = useState<string | null>(null)
   const [replyText, setReplyText] = useState('')
   const composer = useRef<HTMLTextAreaElement>(null)
+  const replyComposer = useRef<HTMLTextAreaElement>(null)
   const categories = useMemo(() => {
     const custom = document.designSystem?.annotationCategories ?? []
     const seen = new Set(custom.map(c => c.id))
@@ -325,7 +326,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
   const targetNodeId = selection.find(id => !!document.nodes[id])
 
   const addAnnotation = () => {
-    const trimmed = draftText.trim()
+    const trimmed = (composer.current?.value ?? draftText).trim()
     if (!trimmed || trimmed.length > 10000) return
     const category = categories.find(c => c.id === categoryId)
     const properties = pinnedProps.slice(0, 64)
@@ -344,13 +345,14 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
       })
     })
     if (result.status !== 'rejected') {
+      if (composer.current) composer.current.value = ''
       setDraftText('')
       setPinnedProps([])
     }
   }
 
   const submitReply = (reviewId: string) => {
-    const trimmed = replyText.trim()
+    const trimmed = (replyComposer.current?.value ?? replyText).trim()
     if (!trimmed || trimmed.length > 10000) return
     const result = changeAnnotation(editor, '回复标注', doc => {
       doc.reviews?.find(r => r.id === reviewId)?.messages.push({
@@ -358,6 +360,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
       })
     })
     if (result.status !== 'rejected') {
+      if (replyComposer.current) replyComposer.current.value = ''
       setReplyText('')
       setReplyTarget(null)
     }
@@ -422,8 +425,9 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
             </div>
             {replyTarget === ann.id && (
               <form onSubmit={e => { e.preventDefault(); submitReply(ann.id) }}>
-                <textarea aria-label={en ? 'Reply to annotation' : '回复标注'} value={replyText}
-                  onChange={e => setReplyText(e.target.value)} maxLength={10000} />
+                <textarea ref={replyComposer} aria-label={en ? 'Reply to annotation' : '回复标注'} defaultValue={replyText}
+                  onChange={e => setReplyText(e.currentTarget.value)}
+                  onCompositionEnd={e => setReplyText(e.currentTarget.value)} maxLength={10000} />
                 <button type="submit" disabled={!replyText.trim()}>{en ? 'Save reply' : '保存回复'}</button>
               </form>
             )}
@@ -455,7 +459,8 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
       )}
       <textarea ref={composer} aria-label={en ? 'Annotation text' : '标注正文'}
         placeholder={en ? 'Add annotation…' : '添加标注…'}
-        value={draftText} onChange={e => setDraftText(e.target.value)} maxLength={10000} />
+        defaultValue="" onChange={e => setDraftText(e.currentTarget.value)}
+        onCompositionEnd={e => setDraftText(e.currentTarget.value)} maxLength={10000} />
       <button type="submit" disabled={!draftText.trim()}>{en ? 'Add annotation' : '添加标注'}</button>
     </form>
   </section>
@@ -567,7 +572,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         const scss = generateDevCode(document, { pageId: page, nodeIds: selection, platform: 'scss', unit: codeUnit, unitScale })
         setCode(scss)
         setPreviewDoc(prev => (prev
-          ? sandboxedCodePreview(exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes, keepBoxPaint: true }))
+          ? sandboxedCodePreview(exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes }))
           : null))
         clearTransientMessage()
         return
@@ -578,7 +583,6 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           nodeIds: selection,
           maxNodes: EXPORT_LIMITS.nodes,
           syntax: 'css',
-          keepBoxPaint: true,
         })
         setCode(formatHtmlCssSnippet(result))
         setPreviewDoc(prev => (prev ? sandboxedCodePreview(result) : null))

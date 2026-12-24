@@ -4,6 +4,7 @@ import { resetInterfaceModeSessions } from './ui-mode-sessions'
 import { clearSketchShapePreset } from './sketch-shape-tool-presets'
 import { cancelQuadTransform, quadTransformSnapshot } from './quad-transform-session'
 import { cancelToolActivation } from './tool-activation'
+import { closeBatchRename } from './batch-rename-session'
 import { sketchToolbarSupportsTool, vectorEditFallbackTool } from './interface-layout'
 import { figmaToolbarTools } from './app-tool-catalog'
 import { isVectorEditableNode } from './vector-editing-depth'
@@ -13,6 +14,7 @@ import { isVectorEditableNode } from './vector-editing-depth'
 export function resetUiModeRuntime(editor: Editor) {
   if (editor.interactionActive) editor.cancel()
   resetInterfaceModeSessions()
+  closeBatchRename(editor)
   clearSketchShapePreset(editor)
   if (quadTransformSnapshot()) cancelQuadTransform(editor)
   // Dev Mode's read-only gate belongs to the Figma layout; dropping the reason
@@ -40,7 +42,7 @@ export function reconcileUiModeTool(editor: Editor, uiMode: UiMode) {
     editor.set({ tool: fallback, frameCrop: null })
     return
   }
-  const available = tool === 'shape-builder' ||
+  const available = (tool === 'shape-builder' && uiMode === 'figma') ||
     (uiMode === 'sketch' ? sketchToolbarSupportsTool(tool) : figmaToolbarTools.has(tool))
   if (available) return
   cancelToolActivation(editor)

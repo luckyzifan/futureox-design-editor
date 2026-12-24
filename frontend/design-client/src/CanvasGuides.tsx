@@ -1,4 +1,5 @@
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
+import { dragThresholdPassed } from './canvas-pointer-intent'
 import { sketchRulerInsetPx } from './sketch-layout-metrics'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
@@ -53,7 +54,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const { dark } = useSketchAppearance()
   const horizontalRulerCanvas = useRef<HTMLCanvasElement>(null), verticalRulerCanvas = useRef<HTMLCanvasElement>(null)
   const rulerPalette = useRef<{ key: string; palette: RulerPalette } | null>(null)
-  const originDrag=useRef<number|null>(null)
+  const originDrag=useRef<{pointer:number;start:Point;started:boolean}|null>(null)
   const [hoverGuide,setHoverGuide]=useState<(GuideRef & { screen: Point })|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;owner:string;id:string;axis:'x'|'y';view:CanvasCamera;created:boolean;canReparent:boolean;start:{x:number;y:number};moved:boolean}|null>(null)
   const selectGuide=(ref:GuideRef|null)=>{setSelected(ref);if(ref&&editor.state.selection.length)editor.select([])}
@@ -201,7 +202,13 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   }
   const move=(e:React.PointerEvent)=>{
     e.stopPropagation()
-    if(originDrag.current===e.pointerId){
+    if(originDrag.current?.pointer===e.pointerId){
+      const drag=originDrag.current
+      if(!drag.started){
+        if(!dragThresholdPassed(drag.start,{x:e.clientX,y:e.clientY},false))return
+        drag.started=true
+        editor.begin('调整标尺原点')
+      }
       const p=location(e)
       if(Number.isFinite(p.x)&&Number.isFinite(p.y)){
         const nextX = e.ctrlKey ? p.x : Math.round(p.x)
@@ -257,7 +264,12 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     editor.change('移动参考线',d=>{const guide=guideOwner(d,a.owner)?.guides?.find(g=>g.id===a.id);if(guide)guide.position=position})
   }
   const end=(e:React.PointerEvent)=>{
-    if(originDrag.current===e.pointerId){originDrag.current=null;if(editor.interactionActive)editor.commit();return}
+    if(originDrag.current?.pointer===e.pointerId){
+      const drag=originDrag.current
+      originDrag.current=null
+      if(drag.started&&editor.interactionActive)editor.commit()
+      return
+    }
     const a=active.current;if(!a||a.pointer!==e.pointerId)return;move(e);active.current=null
     const b=host.current!.getBoundingClientRect()
     // Sketch pushes its horizontal ruler below the scaled window toolbar and
@@ -329,20 +341,17 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     if(e.button!==0||guidesLocked||editor.state.busy||editor.interactionActive||editor.state.tool!=='select')return
     e.preventDefault();e.stopPropagation()
     host.current?.setPointerCapture(e.pointerId)
-    originDrag.current=e.pointerId
-    editor.begin('调整标尺原点')
-    const p=location(e)
-    if(Number.isFinite(p.x)&&Number.isFinite(p.y))setRulerOrigin(editor, { x: e.ctrlKey ? p.x : Math.round(p.x), y: e.ctrlKey ? p.y : Math.round(p.y) })
+    originDrag.current={pointer:e.pointerId,start:{x:e.clientX,y:e.clientY},started:false}
   }
   const handleOriginDoubleClick = (e: React.MouseEvent) => {
     e.preventDefault(); e.stopPropagation()
-    if (editor.state.busy || editor.interactionActive) return
+    if (guidesLocked || editor.state.busy || editor.interactionActive) return
     resetRulerOrigin(editor)
   }
   const topSelection = editor.topSelection()
   const selectedFrame=topSelection.length===1?doc.nodes[topSelection[0]]:null
   const owner=selectedFrame&&['frame','section'].includes(selectedFrame.kind)&&!selectedFrame.instance&&!selectedFrame.instanceOrigin&&!selectedFrame.locked?selectedFrame.id:page
-  return <div ref={host} tabIndex={-1} className="canvas-guide-layer" onPointerMove={move} onPointerUp={end} onPointerCancel={()=>{if(originDrag.current!==null){originDrag.current=null;if(editor.interactionActive)editor.cancel();return}cancel()}} onLostPointerCapture={()=>{if(originDrag.current!==null){originDrag.current=null;if(editor.interactionActive)editor.cancel();return}if(active.current)cancel()}}>
+  return <div ref={host} tabIndex={-1} className="canvas-guide-layer" onPointerMove={move} onPointerUp={end} onPointerCancel={()=>{const drag=originDrag.current;if(drag){originDrag.current=null;if(drag.started&&editor.interactionActive)editor.cancel();return}cancel()}} onLostPointerCapture={()=>{const drag=originDrag.current;if(drag){originDrag.current=null;if(drag.started&&editor.interactionActive)editor.cancel();return}if(active.current)cancel()}}>
     <svg className="ruler-guide-lines" width={size.width} height={size.height}>
       {guides.map(g=>{const a=g.page?(g.guide.axis==='x'?{x:g.from.x,y:-view.y/view.zoom}:{x:-view.x/view.zoom,y:g.from.y}):g.from,b=g.page?(g.guide.axis==='x'?{x:g.to.x,y:(size.height-view.y)/view.zoom}:{x:(size.width-view.x)/view.zoom,y:g.to.y}):g.to
         const key=g.owner+'/'+g.guide.id,isSelected=selected?.owner===g.owner&&selected.id===g.guide.id
@@ -357,8 +366,8 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
         }}>
           <line x1={a.x*view.zoom+view.x} y1={a.y*view.zoom+view.y} x2={b.x*view.zoom+view.x} y2={b.y*view.zoom+view.y} stroke={isSelected?'#0d99ff':(uiMode==='sketch'?sketchGuideColor:'#f24822')} strokeWidth={1}/>
           <line x1={a.x*view.zoom+view.x} y1={a.y*view.zoom+view.y} x2={b.x*view.zoom+view.x} y2={b.y*view.zoom+view.y}
-            stroke="transparent" strokeWidth={GUIDE_HIT_WIDTH} pointerEvents={g.editable&&!guidesLocked&&editor.state.tool==='select'?'stroke':'none'}
-            style={{cursor:g.guide.axis==='x'?'ew-resize':'ns-resize'}} onPointerDown={e=>start(e,g.guide.axis,g.owner,g.guide)}
+            stroke="transparent" strokeWidth={GUIDE_HIT_WIDTH} pointerEvents={g.editable&&editor.state.tool==='select'?'stroke':'none'}
+            style={{cursor:guidesLocked?'not-allowed':(g.guide.axis==='x'?'ew-resize':'ns-resize')}} onPointerDown={e=>start(e,g.guide.axis,g.owner,g.guide)}
             onDoubleClick={e=>e.stopPropagation()}
             onPointerEnter={e=>measureHover(e,g)} onPointerMove={e=>measureHover(e,g)}
             onPointerLeave={()=>setHoverGuide(current=>current?.owner===g.owner&&current.id===g.guide.id?null:current)}/>
@@ -433,7 +442,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
         <button type="button" role="menuitem" disabled={guidesLocked} onClick={()=>addGuideFromMenu('y')}>{tr('添加横向参考线')}</button>
         <button type="button" role="menuitem" disabled={guidesLocked} onClick={()=>addGuideFromMenu('x')}>{tr('添加纵向参考线')}</button>
         <button type="button" role="menuitemcheckbox" aria-checked={guidesLocked} onClick={()=>{guidesLockedPreference.toggle();setRulerMenu(null)}}>{guidesLocked ? '✓ ' : ''}{tr('锁定参考线')}</button>
-        <button type="button" role="menuitem" disabled={rulerOrigin.x===0&&rulerOrigin.y===0} onClick={()=>{resetRulerOrigin(editor);setRulerMenu(null)}}>{tr('重置标尺原点')}</button>
+        <button type="button" role="menuitem" disabled={guidesLocked||rulerOrigin.x===0&&rulerOrigin.y===0} onClick={()=>{if(guidesLocked)return;resetRulerOrigin(editor);setRulerMenu(null)}}>{tr('重置标尺原点')}</button>
         <div role="group" aria-label={locale==='en'?'Ruler unit':'标尺单位'}>
           {RULER_UNITS.map(unit=><button key={unit} type="button" role="menuitemradio" aria-checked={rulerUnit===unit} onClick={()=>{rulerUnitPreference.set(unit);setRulerMenu(null)}}>{unit}</button>)}
         </div>

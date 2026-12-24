@@ -16,6 +16,7 @@ import { dispatchEditorCommand, isSketchRoundedRectangleMode } from './editor-co
 import { Editor } from './engine'
 import { figmaDevMode, resetFigmaDevMode, setFigmaDevMode } from './figma-dev-mode'
 import { figmaDrawMode, setFigmaDrawMode } from './figma-toolbelt'
+import { batchRenameSnapshot } from './batch-rename-session'
 import { applyInterfaceLayout, interfaceLayoutFromShortcut, SKETCH_LAYOUT_COMBO } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import * as localStore from './local-store'
@@ -340,6 +341,51 @@ test('Sketch quad transform, context menu, toast, drafts and non-shared tools cl
   expect(document.querySelector('[data-testid="quad-transform-overlay"]')).toBeNull()
   expect(document.querySelector('[data-testid="canvas-selection-outline"]')).not.toBeNull()
   expect(isSketchRoundedRectangleMode(editor)).toBe(false)
+})
+
+test('#5846 layout switch closes Color, Frame Presets and Batch Rename panels', async () => {
+  const editor = await renderApp()
+  const shape = await loadShape(editor, 'Layout panel cleanup')
+  await act(async () => { editor.select([shape.id]); await dispatchEditorCommand(editor, 'rename-all'); for (let i = 0; i < 8; i++) await Promise.resolve() })
+  expect(document.querySelector('.batch-rename-dialog')).not.toBeNull()
+  await switchMode('Sketch')
+  expect(document.querySelector('.batch-rename-dialog')).toBeNull()
+  expect(batchRenameSnapshot(editor)).toBeNull()
+
+  await act(async () => {
+    const summary = document.querySelector<HTMLElement>('details.workspace-actions > summary')
+    expect(summary).not.toBeNull()
+    summary!.click()
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+  })
+  const colorButton = [...document.querySelectorAll<HTMLButtonElement>('.workspace-actions-menu button')]
+    .find(button => button.textContent?.includes('色彩与 HDR'))
+  expect(colorButton).toBeTruthy()
+  await act(async () => {
+    colorButton!.click()
+    await vi.dynamicImportSettled()
+    for (let i = 0; i < 24; i++) await Promise.resolve()
+  })
+  expect(document.querySelector('.color-modal')).not.toBeNull()
+  await switchMode('Figma')
+  expect(document.querySelector('.color-modal')).toBeNull()
+
+  const regionTools = document.querySelector<HTMLButtonElement>('button[aria-label="区域工具"]')
+  expect(regionTools).not.toBeNull()
+  await act(async () => {
+    regionTools!.click()
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+  })
+  const presetButton = [...document.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => button.textContent?.trim() === '设备与尺寸预设…')
+  expect(presetButton).toBeTruthy()
+  await act(async () => {
+    presetButton!.click()
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+  })
+  expect(document.querySelector('.frame-preset-panel')).not.toBeNull()
+  await switchMode('Sketch')
+  expect(document.querySelector('.frame-preset-panel')).toBeNull()
 })
 
 test('Sketch-only dialogs close and stay guarded after switching to Figma', async () => {

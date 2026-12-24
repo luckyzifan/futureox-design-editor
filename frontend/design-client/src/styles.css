@@ -739,6 +739,13 @@ main {
   overflow: auto;
   min-height: 0;
 }
+.layers-empty-state {
+  padding: 16px 12px;
+  text-align: center;
+  color: var(--workspace-muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
 .layer-row {
   display: flex;
   align-items: center;

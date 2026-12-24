@@ -14,6 +14,7 @@ import { equalValue } from './document-patch'
 import { installSketchResources, inheritSketchTypography, syncInstanceOverrideTextStyle, syncInstanceOverrideSharedCorners } from './sketch-library-resources'
 import { applySharedCorners } from './sketch-shared-corners'
 import { importFonts } from './text'
+import { copyReferencedRasterAssets } from './raster-assets'
 import { effectiveComponentProperties, remapReferences } from './components'
 export type VariableValue = string | number | boolean | { alias: string }
 export type VariableCodeSyntax = { WEB?: string; ANDROID?: string; iOS?: string }
@@ -169,71 +170,57 @@ export function importDesignDependencies(
     for (const [id, mode] of Object.entries(reference.variableModes || {}))
       if (!incoming.collections[id]?.modes.includes(mode))
         throw new Error('剪贴板缺少局部变量模式或集合')
-  const pending = [...variables]
-  while (pending.length) {
-    const id = pending.pop()!,
-      variable = incoming.variables[id]
-    if (!variable || !incoming.collections[variable.collection])
-      throw new Error('剪贴板缺少变量或集合')
-    collections.add(variable.collection)
-    for (const value of Object.values(variable.values))
-      if (typeof value === 'object' && value !== null && !variables.has(value.alias)) {
-        variables.add(value.alias)
-        pending.push(value.alias)
-      }
-  }
   for (const id of styles) {
     const style = incoming.styles[id]
     if (!style) throw new Error('剪贴板缺少共享样式')
-    for (const varId of Object.values(style.bindings || {})) {
-      if (!variables.has(varId)) {
-        variables.add(varId)
-        pending.push(varId)
-      }
-    }
+    for (const varId of Object.values(style.bindings || {}))
+      if (typeof varId === 'string' && varId) variables.add(varId)
   }
-  // Include ancestor collections and override variable/alias references for extended collections.
-  const pendingCols = [...collections]
-  while (pendingCols.length) {
-    const cid = pendingCols.pop()!
-    const col = incoming.collections[cid]
-    if (!col) throw new Error('剪贴板缺少变量或集合')
-    if (col.extendsCollectionId && !collections.has(col.extendsCollectionId)) {
-      collections.add(col.extendsCollectionId)
-      pendingCols.push(col.extendsCollectionId)
-    }
-    for (const [varId, modeMap] of Object.entries(col.overrides || {})) {
-      if (!variables.has(varId)) {
-        variables.add(varId)
-        pending.push(varId)
-      }
-      for (const val of Object.values(modeMap || {})) {
-        if (typeof val === 'object' && val !== null && !variables.has(val.alias)) {
-          variables.add(val.alias)
-          pending.push(val.alias)
-        }
-      }
-    }
+  const pendingVars = new Set(variables), pendingCols = new Set(collections)
+  const processedVars = new Set<string>(), processedCols = new Set<string>()
+  const addVariable = (id: unknown) => {
+    if (typeof id !== 'string' || !id || variables.has(id)) return
+    variables.add(id)
+    pendingVars.add(id)
   }
-  while (pending.length) {
-    const id = pending.pop()!,
-      variable = incoming.variables[id]
-    if (!variable || !incoming.collections[variable.collection])
-      throw new Error('剪贴板缺少变量或集合')
-    if (!collections.has(variable.collection)) {
-      collections.add(variable.collection)
-      let anc = incoming.collections[variable.collection]?.extendsCollectionId
-      while (anc && !collections.has(anc)) {
-        if (!incoming.collections[anc]) throw new Error('剪贴板缺少变量或集合')
-        collections.add(anc)
-        anc = incoming.collections[anc]?.extendsCollectionId
+  const addAlias = (value: unknown) => {
+    if (typeof value === 'object' && value !== null && 'alias' in value)
+      addVariable((value as { alias?: unknown }).alias)
+  }
+  // Resolve variables, aliases, collection inheritance and extended-collection
+  // overrides to a true fixed point; resources discovered late may themselves
+  // reach additional collections, overrides and alias targets.
+  while (pendingVars.size || pendingCols.size) {
+    while (pendingCols.size) {
+      const cid = pendingCols.values().next().value as string
+      pendingCols.delete(cid)
+      if (processedCols.has(cid)) continue
+      processedCols.add(cid)
+      const col = incoming.collections[cid]
+      if (!col) throw new Error('剪贴板缺少变量或集合')
+      if (col.extendsCollectionId && !collections.has(col.extendsCollectionId)) {
+        collections.add(col.extendsCollectionId)
+        pendingCols.add(col.extendsCollectionId)
+      }
+      for (const [varId, modeMap] of Object.entries(col.overrides || {})) {
+        addVariable(varId)
+        for (const val of Object.values(modeMap || {})) addAlias(val)
       }
     }
-    for (const value of Object.values(variable.values))
-      if (typeof value === 'object' && value !== null && !variables.has(value.alias)) {
-        variables.add(value.alias)
-        pending.push(value.alias)
+    while (pendingVars.size) {
+      const id = pendingVars.values().next().value as string
+      pendingVars.delete(id)
+      if (processedVars.has(id)) continue
+      processedVars.add(id)
+      const variable = incoming.variables[id]
+      if (!variable || !incoming.collections[variable.collection])
+        throw new Error('剪贴板缺少变量或集合')
+      if (!collections.has(variable.collection)) {
+        collections.add(variable.collection)
+        pendingCols.add(variable.collection)
       }
+      for (const value of Object.values(variable.values)) addAlias(value)
+    }
   }
   const system = (target.designSystem ??= emptySystem()),
     sameDocument = target.id === source.id,
@@ -1552,6 +1539,12 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
   installSketchResources(s, p)
   const incomingSystem = p.document.designSystem,
     references = authored.flatMap(([, n]) => designReferences(n))
+  copyReferencedRasterAssets(
+    doc,
+    p.document,
+    authored.map(([, n]) => n),
+    Object.keys(incomingSystem?.styles ?? {}),
+  )
   // Namespace dangling references too: they must fail validation, never bind to
   // an unrelated destination resource that happens to have the same identity.
   const namespaced = (ids: string[]) => new Map(ids.map((id) => [id, ns(id)]))

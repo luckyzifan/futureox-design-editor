@@ -92,6 +92,23 @@ test('validatePrintRequest enforces schema allowlist, bounds, and rejects script
   assert.throws(() => validatePrintRequest({ html: '<iframe src="data:text/html,hi"></iframe>' }), TypeError)
   assert.throws(() => validatePrintRequest({ requestId: 'not a valid id!' }), TypeError)
   assert.equal(validatePrintRequest({ requestId: 'print_abc-1' }).requestId, 'print_abc-1')
+
+  // Titles, visible text, and base64 payloads may contain "on...=" sequences
+  // without being active attributes; they must remain printable.
+  for (const html of [
+    '<!doctype html><html><head><title>Online=1</title></head><body><p>Online=1 Onboarding=v2 On=true</p><img src="data:image/png;base64,//onABC=" /></body></html>',
+    '<!doctype html><html><body><p data-online="1" title="Online=1">Onboarding=v2</p></body></html>',
+  ]) {
+    assert.equal(validatePrintRequest({ mode: 'print', html }).html, html)
+  }
+  for (const html of [
+    '<!doctype html><html><body><img src=x onerror=alert(1)></body></html>',
+    '<!doctype html><html><body><svg onload = "alert(1)"></svg></body></html>',
+    '<!doctype html><html><body><svg/onload=alert(1)></body></html>',
+    '<!doctype html><html><body><a href="javascript:alert(1)">x</a></body></html>',
+  ]) {
+    assert.throws(() => validatePrintRequest({ mode: 'print', html }), TypeError)
+  }
 })
 
 test('runHostPrint prints via isolated sandboxed window and always cleans up window and progress bar', async () => {

@@ -441,3 +441,76 @@ test('Figma ruler menu adds guides, Lock Guides persists & blocks drag/delete/ed
   unbind()
   expect(openedModes).toEqual(['page-setup', 'print'])
 })
+
+test('#5849 ruler origin drag starts history only after movement threshold and commits only if started', async () => {
+  const editor = makeEditor(false)
+  editor.set({ rulers: true, tool: 'select' })
+  await act(async () => root.render(<CanvasGuides editor={editor} view={view} size={size} intercept={() => false} />))
+  const layer = host.querySelector('.canvas-guide-layer')!
+  vi.spyOn(layer, 'getBoundingClientRect').mockReturnValue({
+    left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, x: 0, y: 0, toJSON() {},
+  })
+  const corner = host.querySelector('[data-testid="ruler-origin"]')!
+  await act(async () => {
+    firePointer(corner, 'pointerdown', 10, 10)
+    firePointer(layer, 'pointermove', 11, 11)
+    firePointer(layer, 'pointerup', 11, 11)
+  })
+  expect(getRulerOrigin(editor)).toEqual({ x: 0, y: 0 })
+  expect(editor.state.version).toBe(0)
+  expect(editor.canUndo).toBe(false)
+
+  await act(async () => {
+    firePointer(corner, 'pointerdown', 10, 10)
+    firePointer(layer, 'pointermove', 120, 80)
+    firePointer(layer, 'pointerup', 120, 80)
+  })
+  expect(getRulerOrigin(editor)).toEqual({ x: 120, y: 80 })
+  expect(editor.state.version).toBe(1)
+  expect(editor.canUndo).toBe(true)
+})
+
+test('#5849 locked guides block origin reset and stay hit-testable for context menu unlock', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'en' })
+  const editor = makeEditor(false)
+  editor.set({ rulers: true, tool: 'select' })
+  editor.change('guide', doc => { doc.pages[0].guides = [{ id: 'g-locked-hit', axis: 'x', position: 120 }] })
+  setRulerOrigin(editor, { x: 40, y: 30 })
+  guidesLockedPreference.set(true)
+  await act(async () => root.render(<CanvasGuides editor={editor} view={view} size={size} intercept={() => false} />))
+  const corner = host.querySelector('[data-testid="ruler-origin"]')!
+  await act(async () => {
+    corner.dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+  })
+  expect(getRulerOrigin(editor)).toEqual({ x: 40, y: 30 })
+
+  const layer = host.querySelector('.canvas-guide-layer')!
+  vi.spyOn(layer, 'getBoundingClientRect').mockReturnValue({
+    left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, x: 0, y: 0, toJSON() {},
+  })
+  await act(async () => {
+    host.querySelector('[data-testid="horizontal-ruler"]')!.dispatchEvent(
+      new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 12, button: 2 }),
+    )
+  })
+  const rulerMenu = document.querySelector('.guide-ruler-menu')!
+  const reset = [...rulerMenu.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Reset Ruler Origins'))!
+  expect(reset.disabled).toBe(true)
+  await act(async () => { reset.click() })
+  expect(getRulerOrigin(editor)).toEqual({ x: 40, y: 30 })
+
+  const guide = host.querySelector('[data-testid="ruler-guide"]')!
+  const hitLine = guide.querySelectorAll('line')[1]!
+  expect(hitLine.getAttribute('pointer-events')).toBe('stroke')
+  await act(async () => {
+    guide.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 160, button: 2 }))
+  })
+  const guideMenu = document.querySelector('.guide-line-menu')!
+  expect(guideMenu).toBeTruthy()
+  const deleteBtn = guideMenu.querySelector<HTMLButtonElement>('[data-menu-command="delete-guide"]')!
+  expect(deleteBtn.disabled).toBe(true)
+  const toggleLock = guideMenu.querySelector<HTMLButtonElement>('[data-menu-command="toggle-lock-guides"]')!
+  await act(async () => { toggleLock.click() })
+  expect(guidesLockedPreference.getSnapshot()).toBe(false)
+  expect(document.querySelector('.guide-line-menu')).toBeNull()
+})

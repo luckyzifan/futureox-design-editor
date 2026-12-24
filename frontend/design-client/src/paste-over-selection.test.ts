@@ -2,9 +2,10 @@
 import { JSDOM } from 'jsdom'
 import { afterEach, expect, test, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
+import { activateDocumentFonts, kernelTextLayout, prepareDocumentForEditing } from './kernel/picking'
 import { Editor } from './engine'
-import { blank, node, defaultLayout, defaultTextStyle, type DesignDocument } from './model'
+import { blank, node, defaultLayout, defaultTextStyle, validateDocument, type DesignDocument } from './model'
+import { readSketchNodeBinding, setSketchNodeBinding, sketchOrdinaryGroupBinding } from './sketch-node-bindings'
 import { allParents, worldMatrix } from './geometry'
 import { parentBounds } from './canvas-view'
 import { selectionMetric } from './selection-properties'
@@ -234,4 +235,92 @@ test('copied embedded fonts remain active after successful paste, Undo and Redo'
   await dispatchEditorCommand(f.e,'paste-over-selection');const id=f.e.state.selection[0],after=f.e.state.doc,layout=kernelTextLayout(after.nodes[id]);expect(layout.glyphs.length).toBeGreaterThan(0)
   expect(layout.glyphs.every(g=>(g as unknown as {fontId:string}).fontId===after.nodes[id].textStyle!.fontId)).toBe(true)
   f.e.undo();expect(f.e.state.doc).toEqual(before);f.e.redo();expect(f.e.state.doc).toEqual(after);expect(kernelTextLayout(f.e.state.doc.nodes[id])).toEqual(layout)
+})
+
+test('paste-over remaps attached connector nodes and translates free endpoints through a rotated/scaled destination parent', () => {
+  const sourceDoc = blank('connectors')
+  sourceDoc.schemaVersion = 10
+  const a = node('rectangle', 100, 100, 80, 60), b = node('rectangle', 250, 100, 80, 60), outside = node('rectangle', 420, 100, 60, 40)
+  a.name = 'A'; b.name = 'B'; outside.name = 'Outside'
+  const attached = node('vector', 180, 130, 70, 1), free = node('vector', 300, 300, 60, 40)
+  attached.name = 'Attached'; free.name = 'Free'
+  attached.connector = {
+    style: 'straight',
+    from: { nodeId: a.id, anchor: { x: 1, y: 0.5 }, point: { x: 180, y: 130 } },
+    to: { nodeId: b.id, anchor: { x: 0, y: 0.5 }, point: { x: 250, y: 130 } },
+  }
+  free.connector = {
+    style: 'elbow',
+    from: { point: { x: 300, y: 300 } },
+    to: { point: { x: 360, y: 340 } },
+  }
+  sourceDoc.nodes = Object.fromEntries([a, b, outside, attached, free].map(n => [n.id, n]))
+  sourceDoc.pages[0].children = [a.id, b.id, outside.id, attached.id, free.id]
+  const sourceEditor = editor(sourceDoc)
+  sourceEditor.select([a.id, b.id, attached.id, free.id])
+  const packet = sourceEditor.exportClipboard()!
+
+  const targetDoc = blank('destination')
+  const parent = node('frame', 0, 0, 500, 400)
+  parent.transform = [1.5, 0.5, -0.5, 1.25, 320, 140]
+  const target = node('rectangle', 40, 50, 30, 20)
+  const sibling = node('rectangle', 200, 10, 10, 10)
+  parent.children = [target.id, sibling.id]
+  targetDoc.nodes = { [parent.id]: parent, [target.id]: target, [sibling.id]: sibling }
+  targetDoc.pages[0].children = [parent.id]
+  const destination = editor(targetDoc)
+  destination.select([target.id])
+  const before = destination.state.doc, snapshot = structuredClone(before)
+  const plan = planPasteOverSelection(before, destination.state.page, [target.id], packet, 'sketch-like')
+  const result = destination.change('paste connectors', draft => applyPasteOverPlan(draft, before, plan.document), plan.selection)
+  expect(result.status).toBe('committed')
+  const after = destination.state.doc
+  validateDocument(after)
+  expect(() => prepareDocumentForEditing(JSON.parse(JSON.stringify(after)))).not.toThrow()
+  const copied = new Map(plan.selection.map(id => [after.nodes[id].name, after.nodes[id]]))
+  const copiedA = copied.get('A')!, copiedB = copied.get('B')!
+  const copiedAttached = copied.get('Attached')!, copiedFree = copied.get('Free')!
+  expect(copiedA.id).not.toBe(a.id); expect(copiedAttached.id).not.toBe(attached.id)
+  expect(copiedAttached.connector!.from.nodeId).toBe(copiedA.id)
+  expect(copiedAttached.connector!.to.nodeId).toBe(copiedB.id)
+  const copiedAWorld = worldMatrix(after, copiedA.id), sourceAWorld = worldMatrix(sourceDoc, a.id)
+  const dx = copiedAWorld[4] - sourceAWorld[4], dy = copiedAWorld[5] - sourceAWorld[5]
+  expect(copiedFree.connector!.from.point.x).toBeCloseTo(free.connector!.from.point.x + dx, 8)
+  expect(copiedFree.connector!.from.point.y).toBeCloseTo(free.connector!.from.point.y + dy, 8)
+  expect(copiedFree.connector!.to.point.x).toBeCloseTo(free.connector!.to.point.x + dx, 8)
+  expect(copiedFree.connector!.to.point.y).toBeCloseTo(free.connector!.to.point.y + dy, 8)
+  expect(copiedAttached.connector!.from.point.x).toBeCloseTo(attached.connector!.from.point.x + dx, 8)
+  expect(copiedAttached.connector!.to.point.y).toBeCloseTo(attached.connector!.to.point.y + dy, 8)
+  // Source orientation stays intact in world space even inside the rotated/scaled parent.
+  worldMatrix(after, copiedA.id).slice(0, 4).forEach((value, index) => expect(value).toBeCloseTo([1, 0, 0, 1][index], 8))
+  destination.undo()
+  expect(destination.state.doc).toEqual(snapshot)
+  destination.redo()
+  expect(destination.state.doc).toEqual(after)
+})
+
+test('paste-over preserves Sketch ordinary-group binding metadata on copied frames', () => {
+  const sourceDoc = blank('ordinary group')
+  const frame = node('frame', 10, 20, 80, 60)
+  frame.name = 'Ordinary'
+  sourceDoc.nodes[frame.id] = frame
+  sourceDoc.pages[0].children = [frame.id]
+  setSketchNodeBinding(sourceDoc, frame, sketchOrdinaryGroupBinding, 'true')
+  const sourceEditor = editor(sourceDoc)
+  sourceEditor.select([frame.id])
+  const packet = sourceEditor.exportClipboard()!
+  const targetDoc = blank('target'), parent = node('frame', 0, 0, 300, 200), target = node('rectangle', 10, 10, 20, 20)
+  parent.children = [target.id]
+  targetDoc.nodes = { [parent.id]: parent, [target.id]: target }
+  targetDoc.pages[0].children = [parent.id]
+  const destination = editor(targetDoc)
+  destination.select([target.id])
+  const before = destination.state.doc
+  const plan = planPasteOverSelection(before, destination.state.page, [target.id], packet, 'sketch-like')
+  const result = destination.change('paste ordinary group', draft => applyPasteOverPlan(draft, before, plan.document), plan.selection)
+  expect(result.status).toBe('committed')
+  const copied = plan.selection.map(id => destination.state.doc.nodes[id]).find(n => n.name === 'Ordinary')!
+  expect(readSketchNodeBinding(destination.state.doc, copied, sketchOrdinaryGroupBinding)).toBe('true')
+  destination.undo()
+  expect(destination.state.doc).toEqual(before)
 })

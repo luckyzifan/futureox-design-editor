@@ -112,7 +112,11 @@ export function inferPins(parent: DesignNode, parentBox: Bounds, child: Bounds):
     // Tolerate floating point error in transformed or imported rectangles.
     const epsilon = 1e-6
     if (start <= epsilon && end <= epsilon) return 'stretch'
-    if (Math.abs(start - end) <= epsilon) return 'center'
+    // A fixed-size centered child floats its center proportionally. Sketch has
+    // no fixed-center pin; represent it as the unpinned fixed axis (Scale +
+    // sketchFixedUnpinnedAxes) so .sketch export keeps the fixed size instead
+    // of mapping Center to proportional axis scaling.
+    if (Math.abs(start - end) <= epsilon) return 'scale'
     return start < end ? 'start' : 'end'
   }
   const x = child.x - parentBox.x, y = child.y - parentBox.y

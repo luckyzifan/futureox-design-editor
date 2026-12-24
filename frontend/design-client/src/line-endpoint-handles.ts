@@ -33,16 +33,18 @@ export function lineEndpointHit(node: DesignNode | undefined | null, local: Poin
     Math.hypot(local.x - endpoints.end.x, local.y - endpoints.end.y) <= radius
 }
 
-/** Constrain a world point to a 45° ray from the opposite authored endpoint.
- * Snapping in world space keeps the visible angle exact inside rotated or
- * mirrored parents instead of snapping the node's local axes. */
-function constrainEndpointWorld(other: Point, pointer: Point): Point {
-  const dx = pointer.x - other.x, dy = pointer.y - other.y
-  const length = Math.hypot(dx, dy)
+/** Constrain a world point to the line through the opposite authored endpoint
+ * and the dragged endpoint's original position. Projecting in world space keeps
+ * the visible angle exact inside rotated or mirrored parents. A zero-length
+ * authored line has no direction to preserve, so the pointer stays free. */
+function constrainEndpointWorld(other: Point, moving: Point, pointer: Point): Point {
+  const dirX = moving.x - other.x, dirY = moving.y - other.y
+  const length = Math.hypot(dirX, dirY)
   if (!(length > 1e-9)) return pointer
-  const step = Math.PI / 4
-  const angle = Math.round(Math.atan2(dy, dx) / step) * step
-  return { x: other.x + Math.cos(angle) * length, y: other.y + Math.sin(angle) * length }
+  const ux = dirX / length, uy = dirY / length
+  const px = pointer.x - other.x, py = pointer.y - other.y
+  const along = px * ux + py * uy
+  return { x: other.x + ux * along, y: other.y + uy * along }
 }
 
 function finite(point: Point | undefined): boolean {
@@ -93,7 +95,8 @@ export function lineEndpointDragPatch(
   let target = apply(inverseMatrix, pointer)
   if (shift) {
     const other = endpoint === 'start' ? endpoints.end : endpoints.start
-    target = apply(inverseMatrix, constrainEndpointWorld(apply(matrix, other), pointer))
+    const moving = endpoint === 'start' ? endpoints.start : endpoints.end
+    target = apply(inverseMatrix, constrainEndpointWorld(apply(matrix, other), apply(matrix, moving), pointer))
   }
   if (!finite(target)) return null
   const network = cloneNetwork(node.network!)

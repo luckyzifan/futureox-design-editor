@@ -6,6 +6,7 @@ import { export_sketch_json, import_sketch_json } from './generated/design-kerne
 import { Editor } from './engine'
 import { validateDocument } from './model'
 import { interfacePreference } from './interface-preference'
+import { defaultSketchFade, writeSharedStyleFade } from './sketch-shared-fade'
 import { canReplaceSketchSelection, replacementSelection, replaceSketchSelection } from './sketch-replace-selection'
 
 function setup() {
@@ -58,5 +59,23 @@ test('multi-layer replacement links the shared style and refuses stale, locked a
     interfacePreference.set({uiMode:'sketch'})
     editor.change('lock parent',doc=>{doc.nodes[id(40)].locked=true})
     expect(canReplaceSketchSelection(editor,'component')).toBe(false)
+  } finally {editor.dispose()}
+})
+
+test('replacing a layer style syncs the shared style Sketch fade and undoes atomically',()=>{
+  const editor=setup()
+  try {
+    const fade={...defaultSketchFade(),radial:true,from:[0.2,0.1] as [number,number],to:[0.8,0.9] as [number,number]}
+    editor.change('fade',doc=>{writeSharedStyleFade(doc,id(50),fade)})
+    editor.select([id(42),id(43)])
+    const target=replacementSelection(editor,'paint')!
+    const before=structuredClone(editor.authoredDocument)
+    expect(replaceSketchSelection(editor,target,id(50))).toBeUndefined()
+    for(const n of [42,43]) {
+      expect(editor.authoredDocument.nodes[id(n)].styleRefs!.fills).toBe(id(50))
+      expect(editor.authoredDocument.nodes[id(n)].sketchFade).toEqual(fade)
+    }
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
   } finally {editor.dispose()}
 })

@@ -328,7 +328,7 @@ export function applySelectionWrap(doc: DesignDocument, plan: SelectionWrap, wra
   if (Object.hasOwn(doc.nodes, wrapper.id) || doc.pages.some(page => page.id === wrapper.id)) reject('duplicate_id', 'Container identifier already exists')
   const parentNode = doc.nodes[plan.parent]
   const parentFlows = activeLayout(parentNode)
-  const singleAbsolute = parentFlows && plan.ids.length === 1 && !!doc.nodes[plan.ids[0]].sizing?.absolute
+  const allAbsolute = parentFlows && plan.ids.length > 0 && plan.ids.every(id => !!doc.nodes[id].sizing?.absolute)
   const siblings = parentNode?.children ?? doc.pages.find(page => page.id === plan.parent)!.children
   siblings.splice(plan.index, 0, wrapper.id); doc.nodes[wrapper.id] = wrapper
   const moving = plan.sources ?? plan.ids.map(id => ({ id, parent: plan.parent }))
@@ -348,7 +348,7 @@ export function applySelectionWrap(doc: DesignDocument, plan: SelectionWrap, wra
       const next = clearNonLayoutSizing(child.sizing)
       if (next) child.sizing = next
     }
-    if (singleAbsolute) wrapper.sizing = absoluteSizing(wrapper.sizing)
+    if (allAbsolute) wrapper.sizing = absoluteSizing(wrapper.sizing)
   }
 }
 export interface SelectionUnwrap { ids: string[]; entries: { id: string; parent: string; children: string[]; transforms: TransformPatch[] }[] }

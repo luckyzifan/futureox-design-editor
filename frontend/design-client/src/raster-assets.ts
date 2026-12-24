@@ -183,11 +183,13 @@ export function shareImportedRasters(doc: DesignDocument, createSystem: () => De
 }
 
 /** Copy every `fd-raster:` entry referenced by `nodes` (and their linked paint
- * styles or instance overrides) from `source` into `target`. */
+ * styles or instance overrides) from `source` into `target`. Extra style ids
+ * cover resources installed wholesale rather than linked from one node. */
 export function copyReferencedRasterAssets(
   target: DesignDocument,
   source: DesignDocument,
   nodes: Iterable<DesignNode>,
+  extraStyleIds: Iterable<string> = [],
 ): void {
   const sourceTable = source.designSystem?.rasterAssets
   if (!sourceTable) return
@@ -206,14 +208,8 @@ export function copyReferencedRasterAssets(
       if (s && typeof s === 'object' && 'paint' in s) scanPaints([(s as { paint?: Paint }).paint])
     }
   }
-  for (const n of nodes) {
-    scanPaints(n.fills)
-    scanStrokes(n.strokes)
-    for (const props of Object.values(n.instance?.overrides ?? {})) {
-      scanPaints(props.fills)
-      scanStrokes(props.strokes)
-    }
-    for (const styleId of Object.values(n.styleRefs ?? {})) {
+  const scanStyleRefs = (styleRefs: Record<string, string> | undefined) => {
+    for (const styleId of Object.values(styleRefs ?? {})) {
       const style = styleId ? source.designSystem?.styles[styleId] : undefined
       if (style?.kind === 'paint') {
         scanPaints(style.value)
@@ -221,6 +217,27 @@ export function copyReferencedRasterAssets(
       }
     }
   }
+  const scannedStyles = new Set<string>()
+  const scanStyle = (styleId: string | undefined) => {
+    if (!styleId || scannedStyles.has(styleId)) return
+    scannedStyles.add(styleId)
+    const style = source.designSystem?.styles[styleId]
+    if (style?.kind === 'paint') {
+      scanPaints(style.value)
+      scanStrokes(style.strokes)
+    }
+  }
+  for (const n of nodes) {
+    scanPaints(n.fills)
+    scanStrokes(n.strokes)
+    scanStyleRefs(n.styleRefs)
+    for (const props of Object.values(n.instance?.overrides ?? {})) {
+      scanPaints(props.fills)
+      scanStrokes(props.strokes)
+      scanStyleRefs((props as { styleRefs?: Record<string, string> }).styleRefs)
+    }
+  }
+  for (const styleId of extraStyleIds) scanStyle(styleId)
   if (!refs.size) return
   const system = target.designSystem ??= {
     collections: {},

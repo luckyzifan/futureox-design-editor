@@ -179,6 +179,72 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
       try { delete selfWindow.__futureoxPluginSendDrop } catch {}
       try { delete selfWindow.__futureoxPluginFetch } catch {}
 
+      // Plugin windows are host-owned sandboxed documents: never let them open
+      // native file/directory pickers or trigger <input type=file>. Non-file
+      // clicks and ordinary controls keep their normal behavior.
+      const filePickerError = () => {
+        const message = 'File pickers are not available in plugin windows'
+        if (typeof DOMException === 'function') return new DOMException(message, 'NotAllowedError')
+        const error = new Error(message)
+        error.name = 'NotAllowedError'
+        return error
+      }
+      const rejectFilePicker = () => Promise.reject(filePickerError())
+      for (const name of ['showOpenFilePicker', 'showDirectoryPicker']) {
+        try {
+          Object.defineProperty(selfWindow, name, {
+            value: rejectFilePicker,
+            writable: false,
+            configurable: false,
+          })
+        } catch {
+          try { selfWindow[name] = rejectFilePicker } catch {}
+        }
+      }
+      const isFileInput = node => {
+        const tag = typeof node?.tagName === 'string' ? node.tagName.toUpperCase() : ''
+        return tag === 'INPUT' && String(node?.type || '').toLowerCase() === 'file'
+      }
+      const isFileInputTarget = target => {
+        let node = target
+        for (let depth = 0; node && depth < 16; depth++) {
+          if (isFileInput(node)) return true
+          if (typeof node.closest === 'function') {
+            try { if (node.closest('input[type="file"]')) return true } catch {}
+          }
+          node = node.parentElement || node.parentNode
+        }
+        return false
+      }
+      const blockFileInputClick = event => {
+        if (!event || !isFileInputTarget(event.target)) return
+        if (typeof event.preventDefault === 'function') event.preventDefault()
+        if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
+        else if (typeof event.stopPropagation === 'function') event.stopPropagation()
+      }
+      if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+        document.addEventListener('click', blockFileInputClick, true)
+      }
+      const inputPrototype = selfWindow.HTMLInputElement && selfWindow.HTMLInputElement.prototype
+      const nativeInputClick = inputPrototype && inputPrototype.click
+      if (typeof nativeInputClick === 'function') {
+        try {
+          inputPrototype.click = function () {
+            if (isFileInput(this)) return
+            return nativeInputClick.apply(this, arguments)
+          }
+        } catch {}
+      }
+      const nativeShowPicker = inputPrototype && inputPrototype.showPicker
+      if (typeof nativeShowPicker === 'function') {
+        try {
+          inputPrototype.showPicker = function () {
+            if (isFileInput(this)) throw filePickerError()
+            return nativeShowPicker.apply(this, arguments)
+          }
+        } catch {}
+      }
+
       // Intercept parent.postMessage / window.postMessage (including Window.prototype)
       // for Figma plugin payloads so a top-level BrowserWindow (where window.parent === window)
       // forwards directly to the host without echoing back into the UI's own

@@ -69,6 +69,14 @@ function sameId(a: string, b: string) {
   return a.toLowerCase() === b.toLowerCase()
 }
 
+function mergeRegistryVersion(pkg: LibraryPackage): LibraryPackage {
+  const previous = sketchLibraryRecord(pkg.id)
+  if (!previous) return pkg
+  if (previous.digest === pkg.digest) return { ...pkg, version: Math.max(pkg.version, previous.version) }
+  if (pkg.version <= previous.version) return { ...pkg, version: previous.version + 1 }
+  return pkg
+}
+
 export type PreparedSketchLibraryFile = {
   package: LibraryPackage
   warnings: string[]
@@ -108,11 +116,6 @@ async function readAndPrepareLibrary(
       warnings = imported.warnings
       return prepareSketchLibrary(imported.document, target)
     })
-    const previous = sketchLibraryRecord(pkg.id)
-    if (previous) {
-      if (previous.digest === pkg.digest) pkg = { ...pkg, version: Math.max(pkg.version, previous.version) }
-      else if (pkg.version <= previous.version) pkg = { ...pkg, version: previous.version + 1 }
-    }
   } else if (sourceFormat === 'fig' || sourceFormat === 'fd') {
     pkg = await importStep(activeRequest, async () => {
       const bytes = await file.arrayBuffer()
@@ -130,6 +133,7 @@ async function readAndPrepareLibrary(
     const source = await importStep(activeRequest, () => file.text())
     pkg = await importStep(activeRequest, () => verifyLibrary(JSON.parse(source)))
   }
+  pkg = mergeRegistryVersion(pkg)
   activeRequest.assertCurrent()
   if (options?.expectedId && !sameId(pkg.id, options.expectedId)) {
     throw new Error(libraryMessage(locale, '与当前组件库标识不匹配', 'This is a different library'))

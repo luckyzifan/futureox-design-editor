@@ -19,7 +19,12 @@ export const SELECTION_HANDLE_PX = 8
 export const SELECTION_HANDLE_MIN_PX = 2
 export const SELECTION_HANDLE_MIN_EDGE_PX = 5
 export function selectionHandleSize(smallerEdgePx: number): number {
-  if (!Number.isFinite(smallerEdgePx) || smallerEdgePx < SELECTION_HANDLE_MIN_EDGE_PX) return 0
+  if (!Number.isFinite(smallerEdgePx)) return 0
+  // A degenerate zero-size selection (for example a zero-width line) has no
+  // visible outline to keep clear, so retain the normal handles. Only tiny
+  // positive boxes shrink to zero to protect their content.
+  if (smallerEdgePx === 0) return SELECTION_HANDLE_PX
+  if (smallerEdgePx < SELECTION_HANDLE_MIN_EDGE_PX) return 0
   return Math.min(SELECTION_HANDLE_PX, Math.max(SELECTION_HANDLE_MIN_PX, smallerEdgePx * 0.4))
 }
 export function selectionHandleBorder(halfPx: number): number {

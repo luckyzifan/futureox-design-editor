@@ -7,6 +7,7 @@ export const sketchInheritedCopyBindings = [
   ...sketchExportPresetBindings,
   'sketchSourceBitmap',
   'sketchSourceHotspot',
+  'sketchModernLayout',
   sketchOrdinaryGroupBinding,
 ] as const
 

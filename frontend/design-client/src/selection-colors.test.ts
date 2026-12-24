@@ -135,3 +135,25 @@ test('#4382 equivalent hex/color(srgb) rows compare canonically for opacity edit
   expect(red.fills[0].opacity).toBe(0.25)
   expect(hex.fills[0].opacity).toBe(1)
 })
+
+test('#5878 full rich-text run colors drop the ghost base fill and glass tint is collected', () => {
+  const d = blank()
+  const text = node('text', 0, 0, 120, 30)
+  text.text = 'Hello'
+  text.fills = [paint('#000000')]
+  text.textRuns = [{ start: 0, end: 5, color: '#ff0000' }]
+  const glass = node('rectangle', 140, 0, 80, 60)
+  glass.fills = []
+  glass.effects = [{
+    ...effect('glass'),
+    glass: { ...effect('glass').glass!, material: 'tinted', tintColor: 'color(srgb 0.2 0.4 0.6 / 0.5)' },
+  }]
+  d.nodes = { [text.id]: text, [glass.id]: glass }
+  d.pages[0].children = [text.id, glass.id]
+  const textColors = selectionColors(d, [text.id])
+  expect(textColors.map(group => group.color)).toEqual(['#ff0000'])
+  expect(textColors[0].uses.map(use => use.path)).toEqual(['textRuns.0.color'])
+  const glassColors = selectionColors(d, [glass.id])
+  const tint = glassColors.find(group => group.color === 'color(srgb 0.2 0.4 0.6 / 0.5)')
+  expect(tint?.uses.map(use => use.path)).toEqual(['effects.0.glass.tintColor'])
+})

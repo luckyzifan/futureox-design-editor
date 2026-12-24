@@ -223,11 +223,27 @@ function alignClass(value) {
   }[value]
 }
 
+function gapClasses(mode, gap, lineGap) {
+  const mainGap = Math.max(0, finite(gap))
+  const crossGap = Math.max(0, finite(lineGap))
+  if (mainGap === 0 && crossGap === 0) return []
+  if (mainGap > 0 && crossGap > 0 && mainGap === crossGap) return [`gap-[${unit(mainGap)}]`]
+  const mainAxis = mode === 'vertical' ? 'y' : 'x'
+  const crossAxis = mode === 'vertical' ? 'x' : 'y'
+  const result = []
+  if (mainGap > 0) result.push(`gap-${mainAxis}-[${unit(mainGap)}]`)
+  else result.push(`gap-${mainAxis}-0`)
+  if (crossGap > 0) result.push(`gap-${crossAxis}-[${unit(crossGap)}]`)
+  else result.push(`gap-${crossAxis}-0`)
+  return result
+}
+
 function paintClasses(kind, paint) {
   if (!paint || paint.visible === false) return []
   const color = paint.color
   if (paint.kind === 'solid' && color) {
-    const opacity = paint.opacity < 1 ? `/${Math.max(1, Math.round(paint.opacity * 100))}` : ''
+    const alpha = Math.max(0, Math.min(1, finite(paint.opacity, 1)))
+    const opacity = alpha < 1 ? `/${Math.round(alpha * 100)}` : ''
     return [`${kind}-[${color}]${opacity}`]
   }
   if (kind === 'bg' && paint.kind === 'linear' && paint.stops.length >= 2) {
@@ -300,17 +316,14 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
     }
 
     const mode = node.layout.mode
-    if (mode === 'horizontal') node.classes.push('flex', 'flex-row', ...(node.layout.reverseFlow ? ['flex-row-reverse'] : []))
-    else if (mode === 'vertical') node.classes.push('flex', 'flex-col', ...(node.layout.reverseFlow ? ['flex-col-reverse'] : []))
+    if (mode === 'horizontal') node.classes.push('flex', node.layout.reverseFlow ? 'flex-row-reverse' : 'flex-row')
+    else if (mode === 'vertical') node.classes.push('flex', node.layout.reverseFlow ? 'flex-col-reverse' : 'flex-col')
     else if (mode === 'grid') {
       node.classes.push('grid')
       if (node.layout.columns > 0) node.classes.push(`grid-cols-[repeat(${node.layout.columns},minmax(0,1fr))]`)
     }
     if (mode !== 'none') {
-      if (node.layout.gap) node.classes.push(`gap-[${unit(node.layout.gap)}]`)
-      // A vertical wrap flow's line gap is horizontal, so it must override gap-x.
-      if (node.layout.lineGap && node.layout.lineGap !== node.layout.gap)
-        node.classes.push(mode === 'vertical' ? `gap-x-[${unit(node.layout.lineGap)}]` : `gap-y-[${unit(node.layout.lineGap)}]`)
+      node.classes.push(...gapClasses(mode, node.layout.gap, node.layout.lineGap))
       if (node.layout.wrap) node.classes.push('flex-wrap')
       const justify = justifyClass(node.layout.justify), align = alignClass(node.layout.align)
       if (justify) node.classes.push(justify)
@@ -353,10 +366,11 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       if (text.runs > 1) mark(nodeId, 'text.runs', 'per-run rich text is not represented in plain JSX text', text.runs)
       if (text.style.fontId) mark(nodeId, 'text.style.fontId', 'the context carries a local fontId, not a CSS font family name', text.style.fontId)
       if (text.style.verticalAlign && text.style.verticalAlign !== 'top') mark(nodeId, 'text.style.verticalAlign', 'vertical text alignment is not mapped to Tailwind', text.style.verticalAlign)
-      if (text.style.direction === 'rtl' || text.style.direction === 'ltr') node.classes.push(text.style.direction === 'rtl' ? 'text-right' : 'text-left')
+      if (!align && (text.style.direction === 'rtl' || text.style.direction === 'ltr'))
+        node.classes.push(text.style.direction === 'rtl' ? 'text-right' : 'text-left')
     }
 
-    const textPaint = node.text ? node.fills.find(fill => fill.visible && fill.kind === 'solid') : undefined
+    const textPaint = node.text ? [...node.fills].reverse().find(fill => fill.visible && fill.kind === 'solid') : undefined
     if (node.text) {
       if (textPaint) node.classes.push(...paintClasses('text', textPaint))
       else if (node.fills.some(fill => fill.visible)) mark(nodeId, 'fills', 'text paint is not a solid color; no text color class was generated', node.fills)
@@ -371,7 +385,7 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
           mark(nodeId, 'fills.image', 'the JSX places the image in the node box; crop, tile, and color adjustments are not represented', imageFill.assetId)
         } else mark(nodeId, 'fills[0]', 'image fill has no local download URL', imageFill.assetId ?? imageFill.kind)
       }
-      const first = visible.find(fill => fill !== imageFill)
+      const first = [...visible].reverse().find(fill => fill !== imageFill)
       if (first) {
         const classes = paintClasses('bg', first)
         node.classes.push(...classes)
@@ -402,10 +416,19 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       if (effect.visible) mark(nodeId, 'effects', 'effects are not silently approximated as Tailwind shadows or filters', effect.kind)
     }
 
-    const radii = node.radii.length === 4 ? node.radii : []
-    if (radii.some(value => value > 0)) {
-      if (radii.every(value => value === radii[0])) node.classes.push(`rounded-[${unit(radii[0])}]`)
-      else node.classes.push(`rounded-tl-[${unit(radii[0])}]`, `rounded-tr-[${unit(radii[1])}]`, `rounded-br-[${unit(radii[2])}]`, `rounded-bl-[${unit(radii[3])}]`)
+    const roundLimit = Math.min(Math.max(0, node.rect.width), Math.max(0, node.rect.height)) / 2
+    const radii = (node.radii.length === 4 ? node.radii : []).map(value => {
+      const radius = Math.max(0, finite(value))
+      if (roundLimit > 0) return Math.min(radius, roundLimit)
+      return radius >= 1e7 ? 0 : radius
+    })
+    if (node.type === 'ellipse') node.classes.push('rounded-full')
+    else if (radii.some(value => value > 0)) {
+      if (radii.every(value => value === radii[0])) {
+        node.classes.push(roundLimit > 0 && radii[0] >= roundLimit - 1e-6 ? 'rounded-full' : `rounded-[${unit(radii[0])}]`)
+      } else {
+        node.classes.push(`rounded-tl-[${unit(radii[0])}]`, `rounded-tr-[${unit(radii[1])}]`, `rounded-br-[${unit(radii[2])}]`, `rounded-bl-[${unit(radii[3])}]`)
+      }
     }
     if (node.clip) node.classes.push('overflow-hidden')
     if (node.mask) mark(nodeId, 'mask', 'masking is not represented in the JSX approximation', node.maskType ?? true)

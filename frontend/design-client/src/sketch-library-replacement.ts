@@ -260,26 +260,52 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
   return rows
 }
 
+function orderReplacementRows(rows: readonly AssetRow[]): AssetRow[] {
+  const group = (row: AssetRow) => {
+    if (row.kind !== undefined) return row.overrideKey !== undefined ? 0 : 2
+    if (row.overrideKey !== undefined) return 1
+    if (row.propertyKey !== undefined) return 3
+    return 4
+  }
+  const depth = (row: AssetRow) => (row.overrideKey ?? '').split('/').length
+  return [...rows].sort((x, y) => {
+    const gx = group(x), gy = group(y)
+    if (gx !== gy) return gx - gy
+    if (gx === 1) return depth(y) - depth(x)
+    return 0
+  })
+}
+
 function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[], locale: 'zh-CN' | 'en', keepSize: boolean) {
   for (const {id,to,kind,field,overrideKey,propertyKey} of ordered) {
     const n=doc.nodes[id]
+    if (!n) continue
     if (propertyKey!==undefined) {
-      n.instance!.propertyValues[propertyKey]=to!
+      if (!n.instance) continue
+      n.instance.propertyValues[propertyKey]=to!
       continue
     }
     if (overrideKey!==undefined) {
-      const ov=n.instance!.overrides[overrideKey]
+      if (!n.instance) continue
+      const ov=n.instance.overrides[overrideKey]
+      if (!ov) continue
       const bindings=ov.bindings as Record<string,string>|undefined
       const styleRefs=ov.styleRefs as Record<string,string>|undefined
-      if (kind==='color') { bindings![field!]=to!; continue }
+      if (kind==='color') {
+        if (!bindings || typeof field!=='string') continue
+        bindings[field]=to!
+        continue
+      }
       if (kind==='text') {
+        if (!styleRefs?.textStyle || typeof field!=='string') continue
         const styles=doc.designSystem!.styles
-        syncInstanceOverrideTextStyle(doc,n,overrideKey,styles[styleRefs!.textStyle]?.value,styles[to!]?.value)
-        styleRefs!.textStyle=to!
+        syncInstanceOverrideTextStyle(doc,n,overrideKey,styles[styleRefs.textStyle]?.value,styles[to!]?.value)
+        styleRefs.textStyle=to!
         continue
       }
       if (kind==='layer') {
-        ov.styleRefs={...styleRefs,[field!]:to!}
+        if (!styleRefs || typeof field!=='string') continue
+        ov.styleRefs={...styleRefs,[field]:to!}
         if (field==='fills') {
           delete ov.fills; delete ov.strokes; delete ov.effects
           syncInstanceOverrideSharedCorners(doc,n,overrideKey,doc.designSystem!.styles[to!]?.sketchCorners)
@@ -288,21 +314,26 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
       }
       const head=overrideKey+'/'
       const sub:ComponentInstance['overrides']={}
-      for(const [k,v] of Object.entries(n.instance!.overrides))
-        if(k.startsWith(head)) sub[k.slice(head.length)]=v
+      for(const [k,v] of Object.entries(n.instance.overrides))
+        if(k.startsWith(head)) sub[k.slice(head.length)]=cloneValue(v)
       if(Object.keys(sub).length && typeof ov.swapComponent==='string') {
         const remapped=remapInstance(doc,{componentId:ov.swapComponent,overrides:sub,propertyValues:{}},to!,locale)
-        for(const k of Object.keys(n.instance!.overrides)) if(k.startsWith(head)) delete n.instance!.overrides[k]
-        for(const [k,v] of Object.entries(remapped.overrides)) n.instance!.overrides[head+k]=v
+        for(const k of Object.keys(n.instance.overrides)) if(k.startsWith(head)) delete n.instance.overrides[k]
+        for(const [k,v] of Object.entries(remapped.overrides)) n.instance.overrides[head+k]=v
       }
       ov.swapComponent=to!
       continue
     }
-    if (kind==='color') { n.bindings![field!]=to!; continue }
+    if (kind==='color') {
+      if (!n.bindings || typeof field!=='string') continue
+      n.bindings[field]=to!
+      continue
+    }
     if (kind==='text') {
+      if (!n.styleRefs?.textStyle || typeof field!=='string') continue
       const styles=doc.designSystem!.styles
-      inheritSketchTypography(n,styles[n.styleRefs!.textStyle].value,styles[to!].value)
-      n.styleRefs!.textStyle=to!
+      inheritSketchTypography(n,styles[n.styleRefs.textStyle].value,styles[to!].value)
+      n.styleRefs.textStyle=to!
       continue
     }
     if (kind==='layer') {
@@ -326,12 +357,9 @@ export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:s
     if (!row.to || row.problem || seen.has(libraryRowKey(row)) || !equalValue(row,allowed.get(libraryRowKey(row)))) return false
     seen.add(libraryRowKey(row))
   }
-  // Apply override and property replacements before top-level instance swaps so
-  // remapped overrides carry the replaced destination references.
-  const ordered=[...chosen].sort((x,y)=>{
-    const rank=(row:AssetRow)=>row.overrideKey!==undefined || row.propertyKey!==undefined ? 0 : row.kind ? 1 : 2
-    return rank(x)-rank(y)
-  })
+  // Resource overrides feed nested swaps, which feed top-level resources and
+  // property/instance swaps; deepest nested swaps apply first.
+  const ordered=orderReplacementRows(chosen)
   return editor.change(chosen.some(row=>row.kind) ? '替换组件库' : '替换组件库实例',doc=>{
     applyReplacementRows(doc, ordered, locale, keepSize)
   }).status==='committed'
@@ -359,10 +387,7 @@ export function replaceSingleLibraryWithPackage(editor: Editor, base: DesignDocu
       if (locale === 'en') message = 'Some library resources have no unique match.'
       throw new Error(message)
     }
-    const ordered = [...rows].sort((x, y) => {
-      const rank = (row: AssetRow) => row.overrideKey !== undefined || row.propertyKey !== undefined ? 0 : row.kind ? 1 : 2
-      return rank(x) - rank(y)
-    })
+    const ordered = orderReplacementRows(rows)
     applyReplacementRows(draft, ordered, locale, keepSize)
     uninstallLibrary(draft, from)
   })

@@ -240,7 +240,7 @@ export function vectorizeBitmap(image: VectorizeImage, options: VectorizeOptions
     ? (allBuckets.length > 16 ? 6 : allBuckets.length > 6 ? 4 : 3)
     : 3
   const maxColors = Math.max(2, Math.min(MAX_COLORS, options.maxColors ?? defaultColors))
-  const palette = refinePalette(image, allBuckets, mode).slice(0, maxColors)
+  const palette = refinePalette(image, allBuckets.slice(0, maxColors), mode)
   if (!palette.length) return { width, height, mode, palette: [], groups: [], pathCount: 0, svg: '' }
 
   const masks = palette.map(() => new Uint8Array(width * height))

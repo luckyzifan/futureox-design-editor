@@ -483,9 +483,11 @@ export function TextStylePanel({
         }}
       />
   </>
-  const fvarTable = parseEmbeddedFontVariations(doc.fonts?.[style.fontId]) ?? (style.fontId === 'default'
-    ? { axes: [{ tag: 'wght', name: 'Weight', min: 100, default: 400, max: 900 }], instances: [] }
-    : null)
+  const parsedFvar = parseEmbeddedFontVariations(doc.fonts?.[style.fontId])
+  const defaultNoto = style.fontId === 'default' || isBundledCjkTypeface(style.fontId)
+  const fvarTable = parsedFvar.axes.length > 0 || !defaultNoto
+    ? parsedFvar
+    : { axes: [{ tag: 'wght', name: 'Weight', min: 100, default: 400, max: 900, hidden: false }], instances: [] }
   // The weight field reads the effective value across the runs (#4729): a
   // uniform override shows that value, mixed runs fall back to the Mixed
   // presentation instead of the untouched layer weight.
@@ -723,8 +725,8 @@ export function TextStylePanel({
             const next = kind === 'none'
               ? { underline: undefined, strikethrough: undefined }
               : kind === 'underline'
-                ? { underline: hasUnderline ? undefined : true, strikethrough: undefined }
-                : { strikethrough: hasStrike ? undefined : true, underline: undefined }
+                ? { underline: hasUnderline ? undefined : true }
+                : { strikethrough: hasStrike ? undefined : true }
             const runsEdit = uiMode === 'figma' ? beginTextRunsEdit(n) : undefined
             // Apply the decoration to every segment so each run keeps its own
             // weight, color, font and paragraph overrides.

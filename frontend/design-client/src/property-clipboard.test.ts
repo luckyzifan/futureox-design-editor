@@ -260,3 +260,35 @@ test('selective interaction paste preserves valid variable mode switches and dro
   expect(()=>validateDocument(target)).not.toThrow()
   expect(()=>validatePrototype(target,target.prototype)).not.toThrow()
 })
+
+test('selective fills and borders paste copy referenced fd-raster assets into the destination', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const fillKey = 'fd-raster:77777777-7777-4777-8777-777777777777'
+  const strokeKey = 'fd-raster:88888888-8888-4888-8888-888888888888'
+  const source = blank('raster source')
+  source.schemaVersion = 4
+  source.designSystem = { ...emptySystem(), rasterAssets: { [fillKey]: png, [strokeKey]: png } }
+  const original = node('rectangle', 0, 0, 30, 40)
+  original.fills = [{ ...paint('#ffffff', 'image'), image: fillKey }]
+  original.strokes = [{ ...stroke('#000000', 1), paint: { ...paint('#ffffff', 'image'), image: strokeKey } }]
+  source.nodes[original.id] = original
+  source.pages[0].children = [original.id]
+  const target = blank('raster target')
+  target.schemaVersion = 4
+  const destination = node('rectangle', 20, 0, 30, 40)
+  target.nodes[destination.id] = destination
+  target.pages[0].children = [destination.id]
+  pasteSelectiveProperties(target, [destination.id], readProperties(copyProperties(source, original.id, 'fills')), 'fills-replace')
+  expect(target.nodes[destination.id].fills[0].image).toBe(fillKey)
+  expect(target.designSystem!.rasterAssets?.[fillKey]).toBe(png)
+  expect(() => validateDocument(target)).not.toThrow()
+  const borderTarget = blank('border target')
+  borderTarget.schemaVersion = 4
+  const borderNode = node('rectangle', 0, 20, 30, 40)
+  borderTarget.nodes[borderNode.id] = borderNode
+  borderTarget.pages[0].children = [borderNode.id]
+  pasteSelectiveProperties(borderTarget, [borderNode.id], readProperties(copyProperties(source, original.id, 'strokes')), 'borders-replace')
+  expect(borderTarget.nodes[borderNode.id].strokes[0].paint.image).toBe(strokeKey)
+  expect(borderTarget.designSystem!.rasterAssets?.[strokeKey]).toBe(png)
+  expect(() => validateDocument(borderTarget)).not.toThrow()
+})

@@ -749,6 +749,7 @@ export function pasteSelectiveProperties(
   keepReferences(source, allowedKeys)
   const deps = importDesignDependencies(target, packet.document, [source])
   if (!managed) sanitizeDesignSystemForUnmanaged(target.designSystem, false)
+  if (isFills || isBorders) copyReferencedRasterAssets(target, packet.document, [source])
   remapDesignDependencies(source, deps)
 
   if (isFills) {

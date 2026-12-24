@@ -10,6 +10,7 @@ import { FIGMA_GUID_PATTERNS, isMetadataNodeId } from '../src/figma-ids.mjs'
 import { FIGMA_COMPATIBILITY_TOOLS } from '../src/figma-weave-tools.mjs'
 import { FIGMA_DESKTOP_TOOL_NAMES, FIGMA_DESKTOP_WRITE_TOOLS } from '../src/figma-desktop-tools.mjs'
 import { REMOTE_FIGMA_TOOLS } from '../src/figma-remote-tools.mjs'
+import { buildLocalDesignContext } from '../src/figma-design-context.mjs'
 
 const READ_DESKTOP_TOOL_NAMES = FIGMA_DESKTOP_TOOL_NAMES.filter(name => !FIGMA_DESKTOP_WRITE_TOOLS.has(name))
 const READ_REMOTE_TOOL_NAMES = REMOTE_FIGMA_TOOLS.filter(entry => entry.annotations.readOnlyHint).map(entry => entry.name)
@@ -1342,4 +1343,47 @@ test('get_screenshot refuses stale captures before publishing the image', async 
   assert.equal(shot.error.code, 'stale_revision')
   assert.equal(shot.result, undefined)
   assert.equal(published, false)
+})
+
+test('get_design_context fixes paint opacity, reverse flow, gap overrides, alignment, fill stacking, ellipses, and radii (#5911)', () => {
+  const solid = (color, opacity = 1, visible = true) => ({ kind: 'solid', color, opacity, visible, angle: 0, stops: [] })
+  const base = (id, name, kind, extra = {}) => ({
+    id, name, kind, parentId: null, opacity: 1, blend: 'normal', visible: true,
+    geometry: { transform: [1, 0, 0, 1, 0, 0], width: 100, height: 40 },
+    fills: [], strokes: [], effects: [], shape: {}, sizing: { width: 'fixed', height: 'fixed' }, constraints: {}, tokens: {}, ...extra,
+  })
+  const context = {
+    page: { id: 'page-1', name: 'Cover', background: '#ffffff' },
+    rootIds: ['text', 'clear', 'reverse', 'gap', 'negative', 'ellipse', 'capsule'],
+    nodes: [
+      base('text', 'Text', 'text', {
+        fills: [solid('#ff0000'), solid('#0000ff')],
+        text: { content: 'Hi', characters: 2, fontSize: 16, style: { weight: 400, lineHeight: 1.2, align: 'center', direction: 'rtl' } },
+      }),
+      base('clear', 'Clear', 'rectangle', { fills: [solid('#112233', 0)] }),
+      base('reverse', 'Reverse', 'frame', { layout: { mode: 'horizontal', reverseFlow: true, gap: 0, lineGap: 0 } }),
+      base('gap', 'Gap', 'frame', { layout: { mode: 'horizontal', gap: 8, lineGap: 0 } }),
+      base('negative', 'NegativeGap', 'frame', { layout: { mode: 'horizontal', gap: -12, lineGap: 2 } }),
+      base('ellipse', 'Ellipse', 'ellipse', { shape: { radii: [0, 0, 0, 0] } }),
+      base('capsule', 'Capsule', 'rectangle', { shape: { radii: [1e7, 1e7, 1e7, 1e7] } }),
+    ],
+  }
+  const result = buildLocalDesignContext({ context, variables: [], styles: [] })
+  const byName = Object.fromEntries(result.tree.roots.map(node => [node.name, node]))
+  assert.ok(byName.Text.classes.includes('text-center'))
+  assert.equal(byName.Text.classes.includes('text-right'), false)
+  assert.ok(byName.Text.classes.includes('text-[#0000ff]'))
+  assert.equal(byName.Text.classes.includes('text-[#ff0000]'), false)
+  assert.ok(byName.Clear.classes.includes('bg-[#112233]/0'))
+  assert.equal(byName.Clear.classes.includes('bg-[#112233]/1'), false)
+  assert.ok(byName.Reverse.classes.includes('flex-row-reverse'))
+  assert.equal(byName.Reverse.classes.includes('flex-row'), false)
+  assert.ok(byName.Gap.classes.includes('gap-x-[8px]'))
+  assert.ok(byName.Gap.classes.includes('gap-y-0'))
+  assert.ok(byName.NegativeGap.classes.includes('gap-x-0'))
+  assert.ok(byName.NegativeGap.classes.includes('gap-y-[2px]'))
+  assert.equal(byName.NegativeGap.classes.some(name => name.includes('[-12px]')), false)
+  assert.ok(byName.Ellipse.classes.includes('rounded-full'))
+  assert.equal(byName.Capsule.classes.some(name => name.includes('10000000')), false)
+  assert.ok(byName.Capsule.classes.includes('rounded-full'))
 })
