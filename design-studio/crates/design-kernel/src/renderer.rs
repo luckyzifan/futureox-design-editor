@@ -107,7 +107,6 @@ const PREFIX_BYTE_LIMIT: usize = 64 * 1024 * 1024;
 
 mod display_budget;
 use display_budget::{display_pressure, display_surface_pixel_cap};
-
 mod pan_pixels;
 mod world_support_cache;
 use pan_pixels::{copy_packed_rect, fill_rgba8};
@@ -5863,12 +5862,14 @@ impl Engine {
         let world_support =
             world_support_cache::ensure_render_world_support(self, &options.page_id)?;
         let coherent = synchronized && coverage_compatible;
-        let cached_plain_roots = if plan.is_none() {
+        let flatten = !coverage_compatible && self.doc.as_ref().is_some_and(|doc| doc.pages.iter()
+            .find(|p| p.id == options.page_id).is_some_and(|p| crate::display_cull::neutral_analytic_roots(doc, &p.children).is_some()));
+        let cached_plain_roots = if plan.is_none() && !flatten {
             self.plain_roots_for(&options.page_id)
         } else {
             None
         };
-        let cached_halo = if plan.is_none() && scene.visible_effects {
+        let cached_halo = if plan.is_none() && scene.visible_effects && !flatten {
             Some(self.page_halo_for(&options.page_id, options.view.zoom, coherent)?)
         } else {
             None
@@ -5882,6 +5883,7 @@ impl Engine {
             .iter()
             .find(|p| p.id == options.page_id)
             .ok_or("Page not found")?;
+        let roots = if flatten { crate::display_cull::neutral_analytic_roots(doc, &page.children).unwrap_or(&page.children) } else { &page.children };
         let camera = Transform([
             options.view.zoom,
             0.,
@@ -5895,15 +5897,17 @@ impl Engine {
             pixels: 0,
             concealed: HashSet::new(),
         };
+        let flat_halo = (flatten && plan.is_none() && scene.visible_effects).then(||
+            PageHalo::build(doc, roots, Transform([options.view.zoom, 0., 0., options.view.zoom, 0., 0.]), coherent)).transpose()?;
         let (halo, zoom_result, mut geometry) = match plan {
             Some(frame) => {
                 let (analysis, geometry) =
-                    frame.analysis(doc, &page.children, camera, coherent, &self.fonts)?;
+                    frame.analysis(doc, roots, camera, coherent, &self.fonts)?;
                 (
                     &analysis.halo,
                     analysis.zoom_guard(
                         doc,
-                        &page.children,
+                        roots,
                         viewport.expand(extra_halo),
                         camera,
                         &self.fonts,
@@ -5915,11 +5919,11 @@ impl Engine {
                 // Without any visible effect the page halo is zero and no
                 // surface is concealed, and `has_zoom` cannot find a camera
                 // source. Both walks are skipped on that proof.
-                let halo = cached_halo.as_deref().unwrap_or(&fallback_halo);
+                let halo = flat_halo.as_ref().or(cached_halo.as_deref()).unwrap_or(&fallback_halo);
                 let zoom = if scene.zoom {
                     crate::zoom_support::scene_guard(
                         doc,
-                        &page.children,
+                        roots,
                         camera,
                         viewport.expand(extra_halo),
                         &self.fonts,
@@ -5984,8 +5988,8 @@ impl Engine {
             None
         };
         self.line_basis.sweep(&self.paths);
-        let mut draw_root = vec![true; page.children.len()];
-        for (index, root) in page.children.iter().enumerate() {
+        let mut draw_root = vec![true; roots.len()];
+        for (index, root) in roots.iter().enumerate() {
             if plain_roots
                 .as_ref()
                 .and_then(|roots| roots.get(index))
@@ -6107,7 +6111,7 @@ impl Engine {
             && options.transparent
             && !self.display_degrade
         {
-            clipped_opaque_frame(doc, &page.children)
+            clipped_opaque_frame(doc, roots)
                 .and_then(|frame| prepared.get(&frame.id).map(|p| p.fill_program_bounds))
         } else {
             None
@@ -6121,7 +6125,7 @@ impl Engine {
             && !synchronized
             && !self.display_degrade
             && doc.color_management.is_none()
-            && regional_glass_page(doc, &page.children);
+            && regional_glass_page(doc, roots);
         if oversized && required.is_some() && !regional_glass {
             return Err("Compositing memory budget exceeded".into());
         }
@@ -6140,7 +6144,7 @@ impl Engine {
             && !options.checkerboard
             && extent.pixels() <= 16_777_216
         {
-            match page.children.as_slice() {
+            match roots {
                 [id] => doc.nodes.get(id).filter(|n| {
                     n.visible
                         && n.opacity == 1.
@@ -6176,7 +6180,7 @@ impl Engine {
             compatible,
             profile: options.raster_profile,
         };
-        let sketch_reduced_group = match page.children.as_slice() {
+        let sketch_reduced_group = match roots {
             [id] if self.images.sketch_png_footprint => doc.nodes.get(id).filter(|node| {
                 node.kind == "group"
                     && node.blend == "normal"
@@ -6212,7 +6216,7 @@ impl Engine {
             flush_backdrop_frame: (compatible
                 && (options.raster_profile.is_device_export()
                     || (self.rendering_png_region && options.raster_profile.is_export())))
-            .then(|| match page.children.as_slice() {
+            .then(|| match roots {
                 [id] => doc.nodes.get(id).filter(|n| {
                     n.kind == "frame"
                         && !n.clip
@@ -6246,11 +6250,11 @@ impl Engine {
         let mut outputs = Vec::new();
         let mut root_capture = None;
         if !synchronized {
-            outputs.reserve(page.children.len());
+            outputs.reserve(roots.len());
             // Reverse paint order: earlier layers must retain every input read
             // by later backdrop consumers, not merely their own visible output.
             // Hidden plain leaves were not prepared; they add no backdrop input.
-            for (index, root) in page.children.iter().enumerate().rev() {
+            for (index, root) in roots.iter().enumerate().rev() {
                 if !draw_root[index] {
                     outputs.push(Rect::default());
                     continue;
@@ -6395,11 +6399,9 @@ impl Engine {
                 Ok(output)
             } else {
                 if draw_root.iter().all(|draw| *draw) {
-                    painter.paint_siblings(&page.children, &mut targets, None, false, None)?;
+                    painter.paint_siblings(roots, &mut targets, None, false, None)?;
                 } else {
-                    let roots: Vec<String> = page
-                        .children
-                        .iter()
+                    let roots: Vec<String> = roots.iter()
                         .enumerate()
                         .filter(|(index, _)| draw_root[*index])
                         .map(|(_, id)| id.clone())
@@ -6410,9 +6412,7 @@ impl Engine {
                 Ok(targets.into_iter().collect())
             }
         } else {
-            for (index, (root, output)) in page
-                .children
-                .iter()
+            for (index, (root, output)) in roots.iter()
                 .zip(outputs.into_iter().rev())
                 .enumerate()
             {

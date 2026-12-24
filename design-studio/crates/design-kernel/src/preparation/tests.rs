@@ -1797,3 +1797,38 @@ fn shared_raster_page_switch_renders_current_page_without_stale_revision() {
         }
     }
 }
+
+/// A source snapshot adds an identity pass-through stage around its one
+/// material root. Its CPU pixels must match the same authored content without
+/// the synthetic stage, including the real 117 high-zoom backdrop cases.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn native_analytic_neutral_source_stage_preserves_117_pixels() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let source = std::fs::read(root.join("testing/fixtures/user-regression-20261109/117.sketch")).unwrap();
+    let font = std::fs::read(root.join("frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
+    let ordinary = crate::interop::import_sketch(&source).unwrap();
+    assert_eq!(ordinary.pages[0].children.len(), 1);
+    let mut wrapped = ordinary.clone();
+    let id = "20261224-0000-4000-8000-000000005798";
+    let mut stage = crate::facet::sample_node(id, "frame");
+    stage.transform = crate::math::Transform::default();
+    stage.width = 2178.; stage.height = 1336.;
+    stage.fills.clear(); stage.strokes.clear(); stage.effects.clear();
+    stage.clip = false; stage.blend = "pass-through".into();
+    stage.children = wrapped.pages[0].children.clone();
+    assert!(wrapped.nodes.insert(id.into(), stage).is_none());
+    wrapped.pages[0].children = vec![id.into()];
+    let render = |doc: &crate::scene::Document| {
+        let mut native = Preparation::new(&font).unwrap();
+        native.request("canvas", "load_document", &[json!(serde_json::to_string(doc).unwrap())]).unwrap();
+        [46.7, 93.4].map(|z| {
+            let options = json!({"pageId":doc.pages[0].id,"width":934,"height":640,"transparent":false,
+                "grid":false,"rasterProfile":"analytic","view":{"x":467.-715.*z+0.375,"y":320.-623.*z,"zoom":z}});
+            let out = frame(&mut native, &options, Value::Null);
+            assert_eq!(out.bytes.len(), 934 * 640 * 4);
+            out.bytes
+        })
+    };
+    assert_eq!(render(&ordinary), render(&wrapped));
+}
