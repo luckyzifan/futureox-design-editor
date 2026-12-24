@@ -783,6 +783,7 @@ mod pdf_import {
                 background: None,
                 raster_png_data_uri: None,
                 world_to_page: None,
+                ..Default::default()
             }],
         )
         .unwrap();

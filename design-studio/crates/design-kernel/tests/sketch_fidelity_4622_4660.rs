@@ -1068,6 +1068,7 @@ fn issue_4660_alpha_fade_gradient_vector_pdf_non_negative_bbox_and_fail_closed()
         background: Some("#ffffff".into()),
         raster_png_data_uri: None,
         world_to_page: None,
+        ..Default::default()
     };
     let pdf_bytes = engine.export_pdf_vector_pages(&[spec]).unwrap();
     let pdf_text = String::from_utf8_lossy(&pdf_bytes);
@@ -1146,6 +1147,7 @@ fn issue_4660_alpha_fade_gradient_vector_pdf_non_negative_bbox_and_fail_closed()
         background: Some("#ffffff".into()),
         raster_png_data_uri: None,
         world_to_page: None,
+        ..Default::default()
     };
     let err = engine2.export_pdf_vector_pages(&[spec2]).unwrap_err();
     assert!(err.contains("raster PDF"), "unexpected error: {err}");

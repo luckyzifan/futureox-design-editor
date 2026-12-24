@@ -580,6 +580,7 @@ fn multi_page_pdf_book_streams_each_page_content_once_with_valid_xref() {
         background: background.map(str::to_owned),
         raster_png_data_uri: None,
         world_to_page: None,
+        ..Default::default()
     };
     let pdf = encode_pdf_vector_pages(
         &doc,

@@ -146,7 +146,6 @@ test('#6040 Inspect exposes component library, main component jump, variants, an
   const small = node('frame', 0, 0, 100, 40)
   small.name = 'Button Small'
   small.component = { variants: { Size: 'Small' }, properties: {} }
-  small.bindings = { sketchForeignLibraryID: 'lib' }
   const large = node('frame', 120, 0, 100, 40)
   large.name = 'Button Large'
   large.component = { variants: { Size: 'Large' }, properties: {} }
@@ -158,6 +157,7 @@ test('#6040 Inspect exposes component library, main component jump, variants, an
   caption.text = 'Body copy'
   caption.styleRefs = { textStyle: 'lib/Body' }
   caption.sketchTextStyleOverridden = true
+  system.sketchContainers = { nodeMetadata: { [small.id]: { bindings: { sketchForeignLibraryID: 'lib' } } } }
   set.children = [small.id, large.id]
   doc.nodes = { [set.id]: set, [small.id]: small, [large.id]: large, [instance.id]: instance, [caption.id]: caption }
   doc.pages[0].children = [set.id, instance.id, caption.id]
