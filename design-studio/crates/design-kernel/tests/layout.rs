@@ -309,6 +309,28 @@ fn grid_spans_and_hug_rows() {
     close(d.nodes["c"].transform.0[5], 59.);
     close(d.nodes["p"].height, 110.);
 }
+// A spanning item raises each spanned Hug row to its equal share
+// `(intrinsic - gaps) / span` as a floor, never as an additive deficit
+// (#5813): redistributing the deficit onto rows that single-row siblings
+// already sized pushed the second-row child down and inflated the taller
+// sibling's row. Shares are floors, so a taller single-row sibling keeps
+// its own row height.
+#[test]
+fn grid_span_hug_rows_share_floor_keeps_taller_single_row_sibling() {
+    let mut p = parent(320., 200., "grid");
+    p["layout"]["columns"] = json!(3);
+    p["layout"]["lineGap"] = json!(8);
+    p["sizing"] = json!({"height":"hug"});
+    let mut a = shape("a", 40., 90.);
+    a["sizing"] = json!({"width":"fill","columnSpan":2,"rowSpan":2});
+    let mut d = doc(p, vec![a, shape("b", 30., 60.), shape("c", 25., 20.)]);
+    solve(&mut d);
+    close(d.nodes["a"].height, 90.);
+    close(d.nodes["a"].width, 196.6666666667);
+    close(d.nodes["b"].transform.0[5], 10.);
+    close(d.nodes["c"].transform.0[5], 78.);
+    close(d.nodes["p"].height, 129.);
+}
 #[test]
 fn nested_fill_reflows_child_hug_height() {
     let mut inner = parent(40., 10., "horizontal");
