@@ -8,6 +8,22 @@ export function isSketchHotspot(doc: DesignDocument, node: DesignNode | undefine
   return readSketchNodeBinding(doc, node, 'sketchSourceHotspot') === 'true'
 }
 
+/** Converting to a hotspot deletes every descendant. A layer whose subtree
+ * contains a referenced component master or set must never convert: instances
+ * elsewhere keep pointing at the deleted source (#5835). */
+export function subtreeHasComponentSource(doc: DesignDocument, node: DesignNode): boolean {
+  const queue = [...node.children]
+  while (queue.length) {
+    const id = queue.pop()
+    if (id === undefined) continue
+    const child = doc.nodes[id]
+    if (!child) continue
+    if (child.component || child.componentSet) return true
+    queue.push(...child.children)
+  }
+  return false
+}
+
 /** Use the same paintless rectangle layer and metadata the Sketch importer produces.
  * Preserves existing prototype flows when converting an existing layer to a hotspot (#5152). */
 export function authorSketchHotspot(doc: DesignDocument, node: DesignNode) {

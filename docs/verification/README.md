@@ -1,5 +1,6 @@
 # 验证结论
 
+- [2026-12-24 Sketch 热区禁止进入矢量点编辑并拒绝实例内部/含主源图层转换（#5835）](SKETCH_HOTSPOT_5835_20261224.zh-CN.md)（`canEnterOutlineEdit` 系排除 `isSketchHotspot`，Canvas/SketchWindowTools/LargeDocumentWorkspace 调用点传 doc 且 `Canvas.tsx` 行数不变；`hotspotSource` 补 `instanceOrigin`/组件主源守卫；真实 Canvas+Editor 5 例新增测试 main 4 失败、改后 5/5 过；83 文件 609 用例失败集合与基线既有失败完全一致；tsc、契约与 ratchet 通过；未做 Electron 实窗与原生 Sketch 对照）
 - [2026-12-24 Sketch 转为轮廓不再产生画框并保留 maskChain/sketchFade（#5832）](SKETCH_OUTLINE_FRAME_5832_20261224.zh-CN.md)（`buildGeometryOutlinePlan` 在 Sketch 布局用普通编组包裹、两分支补拷 `maskChain`/`sketchFade`；真实 Editor+WASM 几何内核 4 例新增测试 main 全失败、改后全过；54 个相关测试文件失败集合与 main 持平（5 例既有失败）；tsc、渲染/节点契约、仓库契约与 ratchet 通过；未做 Electron 实窗与原生 Sketch 对照）
 - [2026-12-24 发布组件清单与 Staged 验收检查记录（#88 / #85）](RELEASE_ACCEPTANCE_INVENTORY_20261224.zh-CN.md)（当前 `main` `50df0c585` 无包组件清单 `306/306` Rust、`13/13` JS、`124` 字体、`16` 图标、`2/2` 参考许可，`14/14` 通知一致；历史 `0.0.0.1` 三平台包哈希仅作历史记录；staged 缺侧车 fail-closed；补齐 `--bundle-dir`/`--electron-dist` 解析与测试；未做签名包及跨平台 GUI 验收，`releaseAcceptance: not_closed`）
 - [2026-12-23 精确认证、SIMD/SWAR 扫描与原生并行热路径](ROUND7_EXACT_CERTIFIED_SIMD_20261223.zh-CN.md)（sRGB 显示精确 float-bit 桶+直接写入、WGSL/GLSL 精确 divideRN/sqrtRN 估计+整数认证+回退、渐进式 JPEG 原生 DCT 块并行、不透明帧跳过反预乘、栅格/文本/Base64/几何微路径、Go fastscan MCP JSON SIMD/SWAR 扫描、前端/桌面/MCP 分配削减；Metal 109,629 语料 0 差异与配对 GPU/JPEG/Go/JS 测量，Rust/Go/TS 定向测试与类型检查通过；未做 Electron/跨平台实机验收）

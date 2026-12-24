@@ -7,7 +7,7 @@ import type { Interaction, PrototypeAction } from './prototype'
 import { addPrototypeFlow, prototypeFlowsOnPage, removePrototypeFlow, outerPrototypeFrame } from './prototype-flows'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
-import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
+import { authorSketchHotspot, isSketchHotspot, subtreeHasComponentSource } from './sketch-hotspot'
 
 /** Native Sketch Prototype menu edits. All three go through the same
  * document transaction as the inspector, so undo, save and reopen keep them. */
@@ -51,8 +51,13 @@ export function setPrototypeStart(editor: Editor) {
   return result.status === 'committed'
 }
 
+/** Native Sketch refuses to turn instance layers or component sources into
+ * hotspots; converting would strip visible paint or delete referenced
+ * descendants (#5835). Like sketchWireSources below, authored layers only. */
 const hotspotSource = (doc: DesignDocument, node: DesignNode | undefined): node is DesignNode =>
-  !!node && !['frame', 'section', 'slice'].includes(node.kind) && !node.locked && !isSketchHotspot(doc, node)
+  !!node && !['frame', 'section', 'slice'].includes(node.kind) && !node.locked &&
+  !node.instanceOrigin && !node.component && !node.componentSet &&
+  !subtreeHasComponentSource(doc, node) && !isSketchHotspot(doc, node)
 
 export function hotspotCandidates(editor: Editor): DesignNode[] {
   const { doc } = editor.state
@@ -76,7 +81,9 @@ export function convertSelectionToHotspot(editor: Editor) {
   const result = editor.change('转换为热区', draft => {
     for (const id of ids) {
       const node = draft.nodes[id]
-      if (!node || node.locked || ['frame', 'section', 'slice'].includes(node.kind) || isSketchHotspot(draft, node)) continue
+      if (!node || node.locked || ['frame', 'section', 'slice'].includes(node.kind) ||
+          node.instanceOrigin || node.component || node.componentSet ||
+          subtreeHasComponentSource(draft, node) || isSketchHotspot(draft, node)) continue
       authorSketchHotspot(draft, node)
     }
   })
