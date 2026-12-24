@@ -90,7 +90,7 @@ function buildGeometryOutlinePlan(
   styles: readonly OutlineStyle[],
   payloadIds: readonly string[],
 ): OutlineBuildPlan | null {
-  const locale = interfacePreference.getSnapshot().locale
+  const { locale, uiMode } = interfacePreference.getSnapshot()
   const parts = new Map<string, DesignNode[]>()
   for (const id of payloadIds) parts.set(id, [])
 
@@ -170,7 +170,9 @@ function buildGeometryOutlinePlan(
       continue
     }
     if (children.length > 1 || source.effects.some(effect => effect.visible)) {
-      const primitive = source.kind === 'rectangle' && !source.network
+      // Sketch outlines wrap in a plain group; Sketch never turns a shape
+      // into a frame/artboard (#5832). Figma layout keeps its frame wrapper.
+      const primitive = source.kind === 'rectangle' && !source.network && uiMode !== 'sketch'
       const group = node(primitive ? 'frame' : 'group', 0, 0, source.width, source.height)
       group.clip = false
       group.radii = cloneValue(source.radii)
@@ -189,6 +191,9 @@ function buildGeometryOutlinePlan(
       group.locked = source.locked
       group.mask = source.mask
       group.maskType = source.maskType
+      // Outline keeps the layer's mask-chain and Sketch fade semantics (#5832).
+      if (source.maskChain != null) group.maskChain = source.maskChain
+      if (source.sketchFade != null) group.sketchFade = cloneValue(source.sketchFade)
       group.variableModes = cloneValue(source.variableModes)
       group.sizing = cloneValue(source.sizing)
       group.constraints = cloneValue(source.constraints)
@@ -217,6 +222,9 @@ function buildGeometryOutlinePlan(
         child.locked = source.locked
         child.mask = source.mask
         child.maskType = source.maskType
+        // Single-result outlines still carry the source mask chain and fade (#5832).
+        if (source.maskChain != null) child.maskChain = source.maskChain
+        if (source.sketchFade != null) child.sketchFade = cloneValue(source.sketchFade)
         child.sizing = cloneValue(source.sizing)
         child.constraints = cloneValue(source.constraints)
       }
