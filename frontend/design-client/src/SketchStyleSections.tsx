@@ -1,5 +1,6 @@
+import { SketchSelect } from './SketchSelect'
 import { ChevronDown, ChevronRight, ChevronUp, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { AppSelect } from './AppSelect'
 import { LiveBlurEffectPanel } from './inspector-live-controls'
 import { canAddSketchEffect, degToRad, isMotionZoomBlur, isSketchProgressiveBlur, radToDeg, switchSketchBlurKind } from './blur-settings'
@@ -124,18 +125,8 @@ export function SketchStyleSections({
     noiseTexture: true,
     colorAdjust: n.effects.some(effect => effect.visible && !!effect.colorControls),
   })
-  // Expanded style sections belong to one layer; switching selection must not
-  // leak a previous layer's disclosure state into the next inspector.
-  useEffect(() => {
-    setOpenSections({
-      tints: true,
-      shadows: true,
-      innerShadows: true,
-      blur: true,
-      noiseTexture: true,
-      colorAdjust: n.effects.some(effect => effect.visible && !!effect.colorControls),
-    })
-  }, [n.id])
+  // Section disclosure is an inspector preference: keep it stable while the
+  // user moves between layers instead of reopening everything on selection.
   const toggleSection = (key: keyof typeof openSections) =>
     setOpenSections(current => ({ ...current, [key]: !current[key] }))
 
@@ -303,7 +294,7 @@ export function SketchStyleSections({
         />
         <label className="labeled-select">
           {tr('混合模式')}
-          <select
+          <SketchSelect
             aria-label={tr('效果混合模式')}
             value={fx.blend ?? 'normal'}
             onChange={event => update(target => {
@@ -314,7 +305,7 @@ export function SketchStyleSections({
             {blendModes.map(b => (
               <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
             ))}
-          </select>
+          </SketchSelect>
         </label>
         {fx.kind === 'shadow' && (
           <label className="check-row" data-testid="sketch-shadow-behind-node-toggle">
@@ -495,7 +486,7 @@ export function SketchStyleSections({
                   />
                   <label className="labeled-select">
                     {tr('混合模式')}
-                    <select
+                    <SketchSelect
                       aria-label={`${en ? 'Tint blend mode' : '色调混合模式'} ${i + 1}`}
                       value={tint.blend}
                       onChange={event => update(target => {
@@ -506,7 +497,7 @@ export function SketchStyleSections({
                       {TINT_BLENDS.map(mode => (
                         <option key={mode} value={mode}>{blendModeLabel(mode, locale)}</option>
                       ))}
-                    </select>
+                    </SketchSelect>
                   </label>
                 </div>
               </StylePropertyRow>
@@ -816,7 +807,7 @@ export function SketchStyleSections({
                     <div className="noise-effect-controls" data-testid="noise-effect-controls">
                       <label className="labeled-select">
                         <span>{en ? 'Noise type' : '噪点模式'}</span>
-                        <select
+                        <SketchSelect
                           aria-label={en ? 'Noise type' : '噪点模式'}
                           value={noise.mode}
                           onChange={event => {
@@ -835,7 +826,7 @@ export function SketchStyleSections({
                           <option value="monotone">{en ? 'Mono' : '单色'}</option>
                           <option value="duotone">{en ? 'Duo' : '双色'}</option>
                           <option value="multitone">{en ? 'Multi' : '多色'}</option>
-                        </select>
+                        </SketchSelect>
                       </label>
                       <div className="field-grid effect-fields">
                         <UnitNumberField
@@ -909,7 +900,7 @@ export function SketchStyleSections({
                     </div>
                     <label className="labeled-select">
                       {tr('混合模式')}
-                      <select
+                      <SketchSelect
                         aria-label={tr('效果混合模式')}
                         data-testid="effect-blend-select"
                         value={fx.blend ?? 'normal'}
@@ -921,7 +912,7 @@ export function SketchStyleSections({
                         {blendModes.map(mode => (
                           <option key={mode} value={mode}>{blendModeLabel(mode, locale)}</option>
                         ))}
-                      </select>
+                      </SketchSelect>
                     </label>
                   </>
                 ) : fx.texture ? (
@@ -961,7 +952,7 @@ export function SketchStyleSections({
                     </div>
                     <label className="labeled-select">
                       {tr('纹理样式')}
-                      <select
+                      <SketchSelect
                         aria-label={tr('纹理样式')}
                         value={fx.texture.noise ?? 'figma'}
                         onChange={event => {
@@ -975,7 +966,7 @@ export function SketchStyleSections({
                         <option value="figma">{tr('颗粒')}</option>
                         <option value="gabor">Gabor</option>
                         <option value="perlin">Perlin</option>
-                      </select>
+                      </SketchSelect>
                     </label>
                     <div className="field-grid effect-fields">
                       {([0, 1] as const).map(axis => (
@@ -1015,7 +1006,7 @@ export function SketchStyleSections({
                     </label>
                     <label className="labeled-select">
                       {tr('混合模式')}
-                      <select
+                      <SketchSelect
                         aria-label={tr('效果混合模式')}
                         data-testid="effect-blend-select"
                         value={fx.blend ?? 'normal'}
@@ -1027,7 +1018,7 @@ export function SketchStyleSections({
                         {blendModes.map(mode => (
                           <option key={mode} value={mode}>{blendModeLabel(mode, locale)}</option>
                         ))}
-                      </select>
+                      </SketchSelect>
                     </label>
                   </>
                 ) : null}

@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { usePropertyText, translateProperty } from './property-interface-messages'
 import { HostFileInput } from './HostFileInput'
 import {
@@ -610,7 +611,7 @@ export function TextStylePanel({
           onSelectResolved={applyResolvedFont}
           onImportFiles={importFontFiles}
         />
-        <select
+        <SketchSelect
           aria-label={tr("文字字体")}
           data-layer-typeface
           tabIndex={-1}
@@ -625,7 +626,7 @@ export function TextStylePanel({
           }}
         >
           <FontFaceOptions fonts={doc.fonts} />
-        </select>
+        </SketchSelect>
       </div>
       {unmatchedFonts.length > 0 && <p role="status" aria-label={tr("原字体匹配状态")}>{tr("原字体未匹配：")}{unmatchedFonts.join('、')}{tr("。当前使用回退字体，可选择本机字体或导入字体替换。")}</p>}
       {fontSizeField ? (

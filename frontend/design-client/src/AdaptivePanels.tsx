@@ -1,6 +1,6 @@
 import { useLayoutEffect, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { AppSelect } from './AppSelect'
-import { DEFAULT_LAYERS_WIDTHS, INTERFACE_SCALE_STEPS, interfacePreference, interfaceText, OFFICIAL_INSPECTOR_WIDTHS, panelWidth, RIGHT_PANEL_MIN, useInterfacePreferences } from './interface-preference'
+import { DEFAULT_LAYERS_WIDTHS, INTERFACE_SCALE_STEPS, interfacePreference, interfaceText, OFFICIAL_INSPECTOR_WIDTHS, panelMinWidth, panelWidth, useInterfacePreferences } from './interface-preference'
 
 import { useSketchAppearance } from './sketch-appearance'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
@@ -202,7 +202,7 @@ export function PanelResizeHandle({ side, blocked = false, canResize = () => tru
   useEffect(() => { const shell = handle.current?.closest<HTMLElement>('.editor-shell'); return () => { if (drag.current) setShellWidthProperty(shell, side, drag.current.width); drag.current = null } }, [side])
   const commit = (value: number) => interfacePreference.set(side === 'left' ? { leftWidth: value } : { rightWidth: value })
   return <div ref={handle} className={`panel-resize-handle panel-resize-${side}`} role="separator" tabIndex={blocked ? -1 : 0} aria-disabled={blocked || undefined}
-    aria-label={`${text.resize}: ${text[side]}`} aria-orientation="vertical" aria-valuemin={side === 'left' ? 208 : RIGHT_PANEL_MIN} aria-valuemax={480} aria-valuenow={Math.round(measuredWidth ?? width)}
+    aria-label={`${text.resize}: ${text[side]}`} aria-orientation="vertical" aria-valuemin={panelMinWidth(side, preferences.uiMode)} aria-valuemax={480} aria-valuenow={Math.round(measuredWidth ?? width)}
     onPointerDown={event => { if (blocked || !canResize() || event.button !== 0) return; event.preventDefault(); event.stopPropagation(); event.currentTarget.setPointerCapture?.(event.pointerId); drag.current = { id: event.pointerId, x: event.clientX, width, visibleWidth: visibleWidth(), next: width, raw: width, scale: interfaceScale } }}
     onPointerMove={event => { const start = drag.current; if (!start || start.id !== event.pointerId) return; start.raw = start.visibleWidth + (event.clientX - start.x) * (side === 'left' ? 1 : -1) / start.scale; start.next = panelWidth(start.raw, side); event.currentTarget.setAttribute('aria-valuenow', String(Math.round(start.raw < PANEL_COLLAPSE_AT && onCollapse ? 0 : start.next))); setShellWidthProperty(event.currentTarget.closest<HTMLElement>('.editor-shell'), side, start.next) }}
     onPointerUp={event => { const start = drag.current; if (!start || start.id !== event.pointerId) return; drag.current = null; event.currentTarget.releasePointerCapture?.(event.pointerId)
@@ -224,7 +224,7 @@ export function PanelResizeHandle({ side, blocked = false, canResize = () => tru
     onDoubleClick={() => { if (blocked || !canResize()) return; commit(defaultWidth()); setMeasuredWidth(null) }}
     onLostPointerCapture={event => { if (!drag.current) return; drag.current = null; setShellWidthProperty(event.currentTarget.closest<HTMLElement>('.editor-shell'), side, width) }}
     onPointerCancel={event => { drag.current = null; setShellWidthProperty(event.currentTarget.closest<HTMLElement>('.editor-shell'), side, width) }}
-    onKeyDown={event => { if (blocked || !canResize() || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); commit(event.key === 'Home' ? (side === 'left' ? 208 : RIGHT_PANEL_MIN) : event.key === 'End' ? 480 : panelWidth(visibleWidth() + (event.key === 'ArrowRight' ? 1 : -1) * (side === 'left' ? 1 : -1) * (event.shiftKey ? 32 : 8), side)) }} />
+    onKeyDown={event => { if (blocked || !canResize() || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); commit(event.key === 'Home' ? panelMinWidth(side, preferences.uiMode) : event.key === 'End' ? 480 : panelWidth(visibleWidth() + (event.key === 'ArrowRight' ? 1 : -1) * (side === 'left' ? 1 : -1) * (event.shiftKey ? 32 : 8), side)) }} />
 }
 export function InterfaceSettings() {
   const preferences = useInterfacePreferences(), text = interfaceText[preferences.locale]

@@ -119,6 +119,7 @@ export function SketchOffsetPathPanel({ editor, node, activeTool = false }: {
           max={10000}
           step={1}
           sliderLabel={label('路径偏移距离滑块', 'Path offset slider')}
+          sliderResetValue={0}
           value={offset}
           onChange={apply}
         />

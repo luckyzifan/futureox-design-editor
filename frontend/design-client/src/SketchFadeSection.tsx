@@ -11,6 +11,7 @@ import { usePropertyText } from './property-interface-messages'
 import { useInterfacePreferences } from './interface-preference'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
 import { bodyPortalScale } from './menu-placement-scale'
+import { useFloatingPanelOffset } from './floating-panel-position'
 
 export { canUseSketchFade, defaultSketchFade }
 
@@ -22,6 +23,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
   const text = (zh: string, en: string) => locale === 'en' ? en : zh
   const trigger = useRef<HTMLButtonElement>(null), popup = useRef<HTMLDivElement>(null)
   const [sectionOpen, setSectionOpen] = useState(true)
+  const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.fade-panel')
   const active = editor.state.sketchFadeEdit
   const fade = node.sketchFade
   const supported = canUseSketchFade(node)
@@ -40,8 +42,8 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
       // offset sizes are layout pixels and convert to visual once (#4725).
       const scale = bodyPortalScale()
       const width = element.offsetWidth * scale, height = element.offsetHeight * scale
-      const left = anchor.getBoundingClientRect().left - width - 10
-      const top = button.getBoundingClientRect().top - 12
+      const left = anchor.getBoundingClientRect().left - width - 10 + panelDrag.offset.x
+      const top = button.getBoundingClientRect().top - 12 + panelDrag.offset.y
       element.style.left = Math.max(8, Math.min(left, window.innerWidth - width - 8)) + 'px'
       element.style.top = Math.max(8, Math.min(top, window.innerHeight - height - 8)) + 'px'
     }
@@ -52,7 +54,10 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
     window.addEventListener('resize', place)
     document.addEventListener('scroll', place, true)
     const outside = (event: PointerEvent) => {
+      // Panels over Popovers: the floating fade editor stays open while the
+      // user selects or inspects another layer, until Close/Escape.
       const target = event.target
+      if (uiMode === 'sketch') return
       if (target instanceof Element && !element.contains(target) && !button.contains(target) &&
           !target.closest('[data-sketch-fade-handles]') && commitPendingEdits(editor)) editor.set({ sketchFadeEdit: undefined })
     }
@@ -75,7 +80,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
       document.removeEventListener('pointerdown', outside, true)
       window.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [open, editor])
+  }, [open, editor, panelDrag.offset.x, panelDrag.offset.y])
   const title = text('渐隐', 'Fade')
   if (!supported) {
     if (!fade && !readSketchNodeBinding(doc, node, 'sketchSourceFade')) return null
@@ -174,7 +179,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
           event.preventDefault(); event.stopPropagation(); remove()
         }
       }}>
-      <header><strong>{title}</strong>{button(text('关闭','Close'),<X size={13}/>,close)}</header>
+      <header {...panelDrag.dragHandleProps}><strong>{title}</strong>{button(text('关闭','Close'),<X size={13}/>,close)}</header>
       <div className="sketch-fade-mode" aria-label={text('渐隐类型','Fade type')} role="group">
         {[false,true].map(radial => <button type="button" key={String(radial)} aria-pressed={fade.radial === radial}
           onClick={() => fade.radial !== radial && edit(v => {
@@ -220,7 +225,7 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
           for (const key of ['from','to'] as const) v[key] = [1 - v[key][1], v[key][0]]
         }))}
       </div>
-      <NumberField label={text('色标不透明度','Stop opacity')} caption="◐" sliderLabel={text('不透明度','Opacity')}
+      <NumberField label={text('色标不透明度','Stop opacity')} caption="◐" sliderLabel={text('不透明度','Opacity')} sliderResetValue={100}
         unit="percent" min={0} max={100} value={100*fade.stops[at].alpha}
         onChange={value => edit(v => { v.stops[at].alpha = value/100 })}/>
       <details><summary>{text('位置','Position')}</summary>

@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { ChevronDown, ChevronUp, Minus, Plus, AlignCenter, AlignLeft, AlignRight, AlignJustify } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { ImportOwner, importStep } from './import-ownership'
@@ -111,7 +112,7 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
       <h3>{t('字符', 'Text')}</h3>
       <label className="asset-face">
         <span>{t('字体', 'Font')}</span>
-        <select
+        <SketchSelect
           aria-label={t('字体', 'Font')}
           value={attr.fontId ?? 'default'}
           onChange={event => void selectFont(event.currentTarget.value)}
@@ -120,7 +121,7 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
             <option value={attr.fontId}>{sourceFace(doc, id) ?? attr.fontId}</option>
           )}
           <FontFaceOptions fonts={doc.fonts} />
-        </select>
+        </SketchSelect>
       </label>
       <div className="asset-style-pair">
         {field(t('字号', 'Font size'), size, 1, 4096, fontSize => patch({ fontSize }))}
@@ -247,13 +248,13 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
       {stack(t('边框', 'Border'), s => s.strokes ?? [], () => stroke(), (s, set) => <>
         {paintControls(s.paint, change => set(item => change(item.paint)), t('边框颜色', 'Border color'))}
         {field(t('宽度', 'Width'), s.width, 0, 10000, value => set(item => { item.width = value; delete item.sideWeights }))}
-        <select value={s.align} aria-label={t('边框位置', 'Border position')} onChange={e => {
+        <SketchSelect value={s.align} aria-label={t('边框位置', 'Border position')} onChange={e => {
           const align = e.target.value as Stroke['align']; set(item => { item.align = align })
         }}>
           <option value="inside">{t('内部', 'Inside')}</option>
           <option value="center">{t('居中', 'Center')}</option>
           <option value="outside">{t('外部', 'Outside')}</option>
-        </select>
+        </SketchSelect>
       </>)}
       <section aria-label={t('渐隐', 'Fade')} data-shared-style-section="fade">
         <header>
@@ -278,7 +279,7 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
                 {t('启用渐隐', 'Enable Fade')}
               </label>
             </header>
-            <select
+            <SketchSelect
               aria-label={t('渐隐类型', 'Fade type')}
               value={sharedFade.radial ? 'radial' : 'linear'}
               onChange={e => {
@@ -294,7 +295,7 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
             >
               <option value="linear">{t('线性', 'Linear')}</option>
               <option value="radial">{t('径向', 'Radial')}</option>
-            </select>
+            </SketchSelect>
             {sharedFade.stops.map((stop, idx) => (
               <div key={idx} className="asset-style-pair">
                 {field(t(`色标 ${idx + 1} 不透明度`, `Stop ${idx + 1} opacity`), stop.alpha * 100, 0, 100,
@@ -326,13 +327,13 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
         const zoom = item.kind === 'zoom-blur'
         const glass = item.kind === 'glass'
         return <>
-          <select value={normalizedKind} aria-label={t('效果类型', 'Effect type')} onChange={e => {
+          <SketchSelect value={normalizedKind} aria-label={t('效果类型', 'Effect type')} onChange={e => {
             const kind = e.target.value as EditableEffectKind
             set(current => replaceSharedEffectKind(current, kind))
           }} disabled={!(normalizedKind in kinds)}>
             {!(normalizedKind in kinds) && <option value={item.kind}>{item.kind}</option>}
             {Object.entries(kinds).map(([v, name]) => <option key={v} value={v}>{name}</option>)}
-          </select>
+          </SketchSelect>
           {shadow && color(t('阴影颜色', 'Shadow color'), item.color, v => set(e => { e.color = v }))}
           <div className="asset-style-pair">
             {shadow && (['x','y'] as const).map(k => <div key={k}>{field(k.toUpperCase(), item[k], -10000, 10000, v => set(e => { e[k] = v }))}</div>)}

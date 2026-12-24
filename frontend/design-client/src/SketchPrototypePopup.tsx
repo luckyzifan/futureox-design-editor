@@ -8,6 +8,7 @@ import { sketchNavigationIndex, sketchPrimaryInteraction, sketchWireSources } fr
 import { SketchInteractionPanel } from './SketchInteractionPanel'
 import { SketchOverlayOptions } from './SketchOverlayOptions'
 import { SketchStartPoints } from './SketchStartPoints'
+import { useFloatingPanelOffset } from './floating-panel-position'
 
 export function SketchPrototypePopup({ editor, armed, english, preview, playStart, close }: {
   editor: Editor; armed: boolean; english: boolean; preview?: () => void; playStart?: (id: string) => void; close: () => void
@@ -17,14 +18,17 @@ export function SketchPrototypePopup({ editor, armed, english, preview, playStar
   void close
   const { doc, selection } = editor.state
   const [options, setOptions] = useState<{ frame: string; source?: string }>()
+  const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.prototype-panel')
   const frame = options && doc.nodes[options.frame]
   const source = options?.source ? doc.nodes[options.source] : undefined
   const interaction = source && sketchPrimaryInteraction(doc.prototype?.interactions[source.id], source.id)
   const visible = frame && sketchOverlay(doc, frame) &&
     (!source || interaction?.actions[sketchNavigationIndex(interaction)]?.target === frame.id)
   const title = english ? 'Prototyping' : '原型设计'
-  return <aside className="sketch-prototype-inspector sketch-prototype-popup" aria-label={title}>
-    <header>
+  return <aside className="sketch-prototype-inspector sketch-prototype-popup" aria-label={title}
+    data-panel-offset-x={panelDrag.offset.x || undefined} data-panel-offset-y={panelDrag.offset.y || undefined}
+    style={panelDrag.offset.x || panelDrag.offset.y ? { transform: `translate(${panelDrag.offset.x}px, ${panelDrag.offset.y}px)` } : undefined}>
+    <header {...panelDrag.dragHandleProps}>
       {visible && <button type="button" data-testid="overlay-back" aria-label={english ? 'Back' : '返回'}
         onClick={() => { if (commitPendingEdits(editor)) setOptions(undefined) }}><ChevronLeft size={15} /></button>}
       {visible && <strong>{english ? 'Overlay Options' : '覆盖层选项'}</strong>}

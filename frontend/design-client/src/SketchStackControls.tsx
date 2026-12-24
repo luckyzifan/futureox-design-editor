@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { AlignHorizontalJustifyStart, AlignVerticalJustifyStart, CornerDownLeft, Hexagon, MinusCircle, Square, SquareDashed, X } from 'lucide-react'
@@ -118,11 +119,11 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
         <span>{tr('边框计入布局')}</span>
         <input type="checkbox" role="switch" className="sketch-style-check" checked={!!layout.bordersAffectLayout} onChange={e=>update({bordersAffectLayout:e.currentTarget.checked || undefined})}/>
       </label>
-      <label>{t('叠放方式','Stacking')}<select aria-label={tr('重叠顺序')} value={stackOrder(layout)}
+      <label>{t('叠放方式','Stacking')}<SketchSelect aria-label={tr('重叠顺序')} value={stackOrder(layout)}
         onChange={e=>setOrder(e.currentTarget.value as StackingOrder)}>
         <option value="first-on-top">{tr('首项在上')}</option>
         <option value="last-on-top">{tr('末项在上')}</option>
-      </select></label>
+      </SketchSelect></label>
       {suggestions}
     </div>
     <div className="sketch-stack-grid">
@@ -138,20 +139,20 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
           : {wrap:true,sketchWrapAlignment:block,align:layout.align==='stretch'?'start':layout.align})}>
         <CornerDownLeft size={15} style={vertical ? {transform:'rotate(-90deg)'} : undefined}/>
       </button>
-      <label><Axis size={13}/><select aria-label={tr('主轴分布')} value={safeAlignment(layout.justify)}
-        onChange={e=>update({justify:e.currentTarget.value as Alignment})}>{options(vertical,true)}</select></label>
+      <label><Axis size={13}/><SketchSelect aria-label={tr('主轴分布')} value={safeAlignment(layout.justify)}
+        onChange={e=>update({justify:e.currentTarget.value as Alignment})}>{options(vertical,true)}</SketchSelect></label>
       <UnitNumberField label={tr('项目间距')} historyLabel="项目间距" unit="length" diagnosticFamily={2}
         unitScale={vertical?units.y:units.x} caption={vertical?'↕':'↔'} value={layout.gap}
         min={-LAYOUT_GAP_LIMIT} max={LAYOUT_GAP_LIMIT} onChange={gap=>update({gap})}/>
-      <label><Cross size={13}/><select aria-label={tr('交叉轴对齐')} value={itemAlign} onChange={e=>update({
+      <label><Cross size={13}/><SketchSelect aria-label={tr('交叉轴对齐')} value={itemAlign} onChange={e=>update({
         align:e.currentTarget.value as AutoLayout['align'], ...(layout.wrap && !layout.alignContent ? {sketchWrapAlignment:block} : {}),
       })}>{options(!vertical,false)}
         {(!layout.wrap || itemAlign === 'stretch') && <option value="stretch">{tr('拉伸')}</option>}
         {itemAlign==='baseline' && <option value="baseline">{t('文字基线','Text baseline')}</option>}
-      </select></label>
+      </SketchSelect></label>
       {layout.wrap && <>
-        <label><CornerDownLeft size={13}/><select aria-label={t('换行对齐','Wrap alignment')} value={block}
-          onChange={e=>update({alignContent:undefined,sketchWrapAlignment:e.currentTarget.value as Alignment})}>{options(!vertical,true)}</select></label>
+        <label><CornerDownLeft size={13}/><SketchSelect aria-label={t('换行对齐','Wrap alignment')} value={block}
+          onChange={e=>update({alignContent:undefined,sketchWrapAlignment:e.currentTarget.value as Alignment})}>{options(!vertical,true)}</SketchSelect></label>
         <UnitNumberField label={tr('换行间距')} historyLabel="换行间距" unit="length" diagnosticFamily={2}
           unitScale={vertical?units.x:units.y} caption={vertical?'↔':'↕'} value={layout.lineGap}
           min={-LAYOUT_GAP_LIMIT} max={LAYOUT_GAP_LIMIT} onChange={lineGap=>update({lineGap})}/>

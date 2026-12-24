@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useMemo, useRef, useState } from 'react'
 import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
@@ -114,30 +115,30 @@ function MultiLibraryPreview({editor,base,selection,scope,close}:LibrarySession 
       <p>{label('只替换已勾选且有唯一匹配的项目。组件库文件保持不变。',
         'Only checked items with one match will change. Library files stay untouched.')}</p>
       <label>{label('组件类型','Component type')}
-        <select value={kind} onChange={e=>setKind(e.currentTarget.value as LibraryKind)}>
+        <SketchSelect value={kind} onChange={e=>setKind(e.currentTarget.value as LibraryKind)}>
           <option value="all">{label('所有组件','All Components')}</option>
           <option value="symbol">{label('组件实例','Symbols')}</option>
           <option value="layer">{label('图层样式','Layer Styles')}</option>
           <option value="text">{label('文字样式','Text Styles')}</option>
           <option value="color">{label('颜色变量','Color Variables')}</option>
-        </select>
+        </SketchSelect>
       </label>
       <label>{label('来源组件库','Source Library')}
-        <select value={from} ref={input} onChange={event=>{
+        <SketchSelect value={from} ref={input} onChange={event=>{
           const value=event.currentTarget.value
           setFrom(value); if(to===value)setTo(from); setExcluded(new Set())
-        }}>{options}</select>
+        }}>{options}</SketchSelect>
       </label>
       <label>{label('目标组件库','Replacement Library')}
-        <select value={to} onChange={event=>{setTo(event.currentTarget.value);setExcluded(new Set())}}>
+        <SketchSelect value={to} onChange={event=>{setTo(event.currentTarget.value);setExcluded(new Set())}}>
           {options.filter(option=>option.props.value!==from)}
-        </select>
+        </SketchSelect>
       </label>
       <label>{label('替换范围','Scope')}
-        <select value={only?'selection':'all'} onChange={event=>setOnly(event.currentTarget.value==='selection')}>
+        <SketchSelect value={only?'selection':'all'} onChange={event=>setOnly(event.currentTarget.value==='selection')}>
           <option value="all">{label('整个文档','All Pages')}</option>
           <option value="selection" disabled={!selection.length}>{label('当前所选图层','Selected Layers')}</option>
-        </select>
+        </SketchSelect>
       </label>
       {(kind==='symbol'||kind==='all' && rows.some(r=>!r.kind)) && <label className="check-row"><input type="checkbox" checked={preserve} onChange={e=>setPreserve(e.target.checked)}/>
         {label('保留实例尺寸','Preserve dimensions')}</label>}

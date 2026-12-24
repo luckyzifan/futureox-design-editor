@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { Editor } from './engine'
 import { createPresetFrame, filterFramePresets, frameCategories, sketchFrameCategories } from './frame-presets'
@@ -23,12 +24,12 @@ export function SketchTemplateBrowser({editor,graphic,query='',swap=false,childr
     return terms.every(term=>haystack.includes(term))
   })
   return <>
-    {catalogs.size>0 && <select className="sketch-template-library" aria-label={en?'Template Library':'模板资源库'}
+    {catalogs.size>0 && <SketchSelect className="sketch-template-library" aria-label={en?'Template Library':'模板资源库'}
       value={current} onChange={event=>setSelected(event.currentTarget.value)}>
       <option value="builtin">{en?'Default templates':'默认模板'}</option>
       {catalogs.has('local')&&<option value="local">{en?'Current Document':'当前文档'}</option>}
       {[...catalogs].filter(id=>id!=='local').map(id=><option key={id} value={id}>{doc.designSystem!.libraries[id].name}</option>)}
-    </select>}
+    </SketchSelect>}
     {current==='builtin' ? children : <section className="sketch-frame-template-list">
       {filtered.map(({node})=>
         <button key={node.id} type="button" data-template-source={node.id} onClick={()=>placeSketchTemplate(editor,node.id,{swap})}>

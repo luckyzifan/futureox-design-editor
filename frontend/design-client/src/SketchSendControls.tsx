@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
@@ -73,11 +74,11 @@ function PromptDialog({ editor, en, prompt, close, apply }: {
       aria-modal="true" aria-label={title} onKeyDown={e => modalKeyDown(e, close)}
       onSubmit={e => { e.preventDefault(); apply(choice ? { id: choice } : { newPage: name }) }}>
       <h2>{title}</h2>
-      {!prompt.newPage && <select aria-label={en ? 'Page or section' : '页面或分区'} value={choice}
+      {!prompt.newPage && <SketchSelect aria-label={en ? 'Page or section' : '页面或分区'} value={choice}
         onChange={event => choose(event.target.value)}>
         {targets.map(t => <option key={t.id} value={t.id} disabled={t.current}>{'　'.repeat(t.depth) + t.name}</option>)}
         <option value="">{en ? 'New Page…' : '新建页面…'}</option>
-      </select>}
+      </SketchSelect>}
       {!choice && <label>{en ? 'Enter a name for the new page.' : '输入新页面的名称。'}
         <input aria-label={en ? 'Page name' : '页面名称'} ref={input} value={name} maxLength={256}
           onChange={e => setName(e.currentTarget.value)} />

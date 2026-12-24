@@ -108,7 +108,7 @@ import {
   RotationOriginButton,
 } from './inspector-live-controls'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, Palette, Crosshair } from 'lucide-react'
+import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, RotateCcw, Palette, Crosshair } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
 import {
@@ -179,6 +179,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
 }) {
   const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
   const sketchStyles = uiMode === 'sketch'
+  const spatialAllowed = allowSpatial && uiMode === 'figma'
   const removeStacks = useSketchStyleOptions(sketchStyles)
   const reorderSketchStyle = useSketchStyleReorder(editor)
   const shortcutProfile = useShortcutProfile()
@@ -715,11 +716,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     label={uiMode === 'figma' && locale === 'en' ? 'Count' : tr('顶点数量')}
     value={n.points} min={3} max={MAX_SHAPE_POINTS}
     sliderLabel={uiMode === 'sketch' ? tr('顶点数量滑块') : undefined}
+    sliderResetValue={n.kind === 'star' ? 5 : 3}
     onChange={value => update(node => { node.points = Math.round(value) })} />
   const primitiveRatio = n.kind === 'star' && <NumberField historyLabel="内半径 %" diagnosticFamily={2} unit="percent"
     label={uiMode === 'figma' && locale === 'en' ? 'Ratio' : tr('内半径 %')}
     value={n.innerRadius * 100} min={0} max={100}
     sliderLabel={uiMode === 'sketch' ? tr('内半径滑块') : undefined}
+    sliderResetValue={(n.kind === 'star' ? (3 - Math.sqrt(5)) / 2 : 0.45) * 100}
     onChange={value => update(node => { node.innerRadius = value / 100 })} />
   const primitiveCorner = primitiveShape && !n.network && <div className="geometry-primitive-corner"><UnitNumberField unitDescription={styleDescription}
     historyLabel="顶点圆角" diagnosticFamily={2} unit="length" unitScale={units.style}
@@ -732,6 +735,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     unit="percent" label={tr("圆角平滑 %")} caption={locale === 'en' ? 'Smooth' : '平滑'}
     sliderLabel={uiMode === 'sketch' ? (locale === 'en' ? 'Smoothing' : '平滑度') : undefined}
     value={n.smoothing * 100} min={0} max={100}
+    sliderResetValue={0}
     onChange={value => update(node => { node.smoothing = value / 100 }, '圆角平滑 %')} /></div>
   const dimensions = <>
     <div className="geometry-dimensions">
@@ -805,8 +809,18 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const visibilityCheckbox = (field: StyleField, i: number) => {
     const property = n[field][i]
     const label = `${tr('启用')} ${tr(fieldName(field))} ${i + 1}`
-    return <input type="checkbox" role="switch" className="sketch-style-check" aria-label={label} title={label}
-      checked={property.visible} onChange={event => {
+    return <input type="checkbox" role="switch" className="sketch-style-check" aria-label={label} title={`${label} · ${tr('按住 Option 点击可快速删除')}`}
+      checked={property.visible}
+      onClick={event => {
+        if (!event.altKey) return
+        event.preventDefault()
+        if (field === 'effects') onEditBlur?.(null)
+        update(node => {
+          if (field === 'effects') removeEffectRow(node, i)
+          else removePaintRow(node, field, i)
+        }, `删除${fieldName(field)}`)
+      }}
+      onChange={event => {
         const visible = event.currentTarget.checked
         if (field === 'effects' && !visible) onEditBlur?.(null)
         update(node => {
@@ -892,7 +906,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     {n.pathOffset !== undefined && isOffsetPathSupportedNode(n) && s.tool !== 'offset-path' &&
       <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
     <BoardPanel editor={editor} node={n} onEditSpecification={onEditSpecification} />
-    {(canRepeat || !!n.repeat) && <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
+    {uiMode === 'figma' && (canRepeat || !!n.repeat) && <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
       <summary>{locale === 'en' ? 'Repeat' : '重复变换'}</summary>
       <RepeatPanel editor={editor} node={n} />
     </details>}
@@ -906,7 +920,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       return
     }
     if (choice === 'pose' || choice === 'perspective') {
-      if (allowSpatial && addSpatialEffect(editor, n.id, choice)) setSpatialOpen(choice)
+      if (spatialAllowed && addSpatialEffect(editor, n.id, choice)) setSpatialOpen(choice)
       return
     }
     const kind = choice as Effect['kind'] | ''
@@ -938,12 +952,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     ...(uiMode === 'sketch' && canUseSketchFade(n) ? [{
       value: 'fade', label: locale === 'en' ? 'Fade' : '渐隐', disabled: !!n.sketchFade,
     }] : []),
-    ...(allowSpatial ? [
+    ...(spatialAllowed ? [
       { value: 'pose', label: locale === 'en' ? '3D transform' : '3D 变换', disabled: !!n.spatial?.pose || ['slice', 'section'].includes(n.kind) },
       { value: 'perspective', label: locale === 'en' ? 'Perspective' : '透视', disabled: !!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic },
     ] : []),
   ]
-  const canQuick3D = allowSpatial && !['slice', 'section'].includes(n.kind)
+  const canQuick3D = spatialAllowed && !['slice', 'section'].includes(n.kind)
   const quick3DButton = canQuick3D ? (
     <button
       type="button"
@@ -1042,9 +1056,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             }}
           />
         ) : <span>{n.componentSet || dormant ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
+        <span className="inspector-layer-name" data-testid="inspector-layer-name" title={n.name}>{n.name}</span>
         <div className="property-context-actions">
           {uiMode === 'figma' && <DesignStatusToggle editor={editor} nodes={[n]} />}
-          {n.kind === 'section' && !n.instanceOrigin && <button type="button"
+          {uiMode === 'figma' && n.kind === 'section' && !n.instanceOrigin && <button type="button"
             className="design-status-check" disabled={s.busy || editor.interactionActive}
             onClick={() => requestCheckDesigns(editor, [n.id])}>
             {locale === 'en' ? 'Check designs' : '检查设计'}
@@ -1128,6 +1143,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <button type="button" aria-label={tr("顺时针旋转 90°")} title={tr("顺时针旋转 90°")}
                   disabled={s.busy || editor.interactionActive || layerLocked}
                   onClick={() => void dispatchEditorCommand(editor, 'rotate-90-right')}><RotateCw size={15} /></button>
+                <button type="button" aria-label={tr("逆时针旋转 90°")} title={tr("逆时针旋转 90°")}
+                  disabled={s.busy || editor.interactionActive || layerLocked}
+                  onClick={() => void dispatchEditorCommand(editor, 'rotate-90-left')}><RotateCcw size={15} /></button>
                 <FlipControls editor={editor} />
                 <RotationOriginButton editor={editor} ariaLabel={tr("切换自定义旋转中心")} title={tr("切换自定义旋转中心")}
                   disabled={s.busy || editor.interactionActive || layerLocked}
@@ -1145,6 +1163,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   disabled={s.busy || editor.interactionActive || layerLocked}
                   onClick={() => void dispatchEditorCommand(editor, 'rotate-90-right')}><RotateCw size={15} />
                   {figmaPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr("顺时针旋转 90°")}</span>}
+                </button>
+                <button type="button" aria-label={tr("逆时针旋转 90°")} title={tr("逆时针旋转 90°")}
+                  disabled={s.busy || editor.interactionActive || layerLocked}
+                  onClick={() => void dispatchEditorCommand(editor, 'rotate-90-left')}><RotateCcw size={15} />
+                  {figmaPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr("逆时针旋转 90°")}</span>}
                 </button>
                 <FlipControls editor={editor} />
                 <RotationOriginButton editor={editor} ariaLabel={tr("切换自定义旋转中心")} title={tr("切换自定义旋转中心")}
@@ -1311,7 +1334,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               {tr('忽略自动布局（绝对定位）')}
             </label>
           )}
-          {n.kind === 'ellipse' && !n.network && (
+          {uiMode === 'figma' && n.kind === 'ellipse' && !n.network && (
             <div className="ellipse-arc-fields">
               <NumberField historyLabel="圆弧起始 °" caption="⌒" formatValue={formatArcDegrees} diagnosticFamily={2} unit="angle" label={tr("圆弧起始 °")} value={(n.arc?.startAngle ?? 0) * 180 / Math.PI}
                 onChange={v => update(n => { n.arc = { sweepAngle: Math.PI * 2, innerRadius: 0, ...n.arc, startAngle: v * Math.PI / 180 } })} />
@@ -1355,6 +1378,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 value={n.opacity * 100}
                 min={0}
                 max={100}
+                sliderResetValue={100}
                 onChange={(v) =>
                   update((n) => {
                     n.opacity = v / 100
@@ -2332,7 +2356,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           </PaintRowShell>)}
           {uiMode === 'sketch' && !n.effects.length && !n.spatial && <p className="muted">{tr("用光影和质感表达层次")}</p>}
         </section>}
-        {allowSpatial && (sketchStyles || n.spatial || n.kind === 'frame' && !n.graphic &&
+        {spatialAllowed && (sketchStyles || n.spatial || n.kind === 'frame' && !n.graphic &&
           n.children.some(id => s.doc.nodes[id]?.spatial)) && <section data-property-section="spatial-effects">
           <h3>{locale === 'en' ? 'Transform effects' : '变换效果'}{sketchStyles && <span className="inspector-heading-actions">{quick3DButton}</span>}</h3>
           {sketchStyles && <AppSelect

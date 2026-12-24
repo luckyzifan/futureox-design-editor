@@ -26,8 +26,9 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
   onExpression?: (expression: string) => void
   resolveExpression?: (text: string, base: number, index: number) => number | undefined
 }) {
-  const { tr } = usePropertyText()
+  const { tr, locale } = usePropertyText()
   const resetDraft = useRef<(() => void) | null>(null)
+  const scrub = useRef<{ pointer: number; x: number; accumulated: number } | null>(null)
   if (value !== undefined) return <NumberField resolveInput={resolveExpression && onExpression ? (text, original) => {
     const result = resolveExpression(text, original, 0)
     if (result === undefined) return
@@ -51,7 +52,49 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
   const stepDelta = (shiftKey: boolean, altKey: boolean) => fieldStepDelta(unit, step, shiftKey, altKey)
   const shownCaption = caption === undefined ? label : tr(caption)
   const resolvedSuffix = unitSuffix ?? (unit === 'percent' ? '%' : unit === 'angle' ? '°' : undefined)
-  return <label className="number-field mixed-field"><span title={label}>{shownCaption}{unitDescription && <small title={unitDescription}>＊</small>}</span><DraftInput key="mixed" diagnosticFamily={InputFamily.mixed} resetRef={resetDraft} forwardHistoryKeys
+  const applyScrub = (event: { pointerId: number; clientX: number; shiftKey: boolean; altKey: boolean }) => {
+    const owner = scrub.current
+    if (!owner || owner.pointer !== event.pointerId) return
+    const dx = event.clientX - owner.x
+    if (!dx) return
+    owner.x = event.clientX
+    const delta = dx * stepDelta(event.shiftKey, event.altKey)
+    if (!Number.isFinite(delta)) return
+    owner.accumulated += delta
+    const rounded = Math.round(owner.accumulated * 10000) / 10000
+    if (!rounded) return
+    if (onExpression) {
+      onExpression(`${rounded > 0 ? '+' : '-'}=${Math.abs(rounded)}`)
+      resetDraft.current?.()
+      return
+    }
+    const basesList = bases && bases.length ? bases : [0]
+    const base = basesList.reduce((sum, value) => sum + value, 0) / basesList.length
+    const next = Math.max(min, Math.min(max, base + rounded))
+    onChange(next)
+    resetDraft.current?.()
+  }
+  const scrubProps = {
+    onPointerDown: (event: React.PointerEvent<HTMLSpanElement>) => {
+      if (event.button !== 0 || event.isPrimary === false) return
+      event.preventDefault(); event.stopPropagation()
+      scrub.current = { pointer: event.pointerId, x: event.clientX, accumulated: 0 }
+      event.currentTarget.setPointerCapture?.(event.pointerId)
+    },
+    onPointerMove: (event: React.PointerEvent<HTMLSpanElement>) => {
+      if (scrub.current?.pointer !== event.pointerId) return
+      event.preventDefault()
+      applyScrub(event)
+    },
+    onPointerUp: (event: React.PointerEvent<HTMLSpanElement>) => {
+      if (scrub.current?.pointer !== event.pointerId) return
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+      scrub.current = null
+    },
+    onPointerCancel: () => { scrub.current = null },
+    onLostPointerCapture: () => { scrub.current = null },
+  }
+  return <label className="number-field mixed-field"><span className="number-scrub" title={`${label}: ${tr('拖动调整数值')}`} aria-label={{ 'zh-CN': `拖动调整 ${label}`, en: `Drag to adjust ${label}` }[locale]} {...scrubProps}>{shownCaption}{unitDescription && <small title={unitDescription}>＊</small>}</span><DraftInput key="mixed" diagnosticFamily={InputFamily.mixed} resetRef={resetDraft} forwardHistoryKeys
     aria-label={label} aria-description={[tr("所选图层的数值不同；输入数值可同时修改"), unitDescription].filter(Boolean).join("；")} title={unitDescription} value="" placeholder={tr("混合")}
     inputMode="decimal" normalize={(text) => text.trim()} validate={(text) => text === '' || valid(text)}
     onKeyDown={(event) => {

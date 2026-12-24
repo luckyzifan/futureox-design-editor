@@ -55,6 +55,12 @@ export const SKETCH_INSPECTOR_WIDTH = 262
 export const LEGACY_SHARED_INSPECTOR_WIDTH = 280
 export const RIGHT_PANEL_MIN = 240
 export const RIGHT_PANEL_MAX = 480
+export const LEFT_PANEL_MIN = 208
+/** Sketch's title bar keeps its 138px left cluster and 244px right cluster
+ * clear of the macOS traffic-light inset; the official panel defaults satisfy
+ * both. Figma keeps its own 208px/240px minimums. */
+export const SKETCH_LEFT_PANEL_MIN = 230
+export const SKETCH_RIGHT_PANEL_MIN = 262
 export type InspectorWidths = Readonly<{ figma: number; sketch: number }>
 export const OFFICIAL_INSPECTOR_WIDTHS: InspectorWidths = Object.freeze({ figma: FIGMA_INSPECTOR_WIDTH, sketch: SKETCH_INSPECTOR_WIDTH })
 export function officialInspectorWidth(mode: UiMode) { return OFFICIAL_INSPECTOR_WIDTHS[mode] }
@@ -224,9 +230,16 @@ export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance
   letterSpacingUnits: LetterSpacingUnits; shortcutOverrides: ShortcutOverridesByScheme }>
 export const INTERFACE_PREFERENCE_KEY = 'forma.interface-preferences.v1'
 export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, figmaKeepToolSelected: false, figmaRightClickDragToPan: false, figmaShowSlices: true, figmaFrameOutlines: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR, sketchMeasureColor: DEFAULT_SKETCH_MEASURE_COLOR, sketchPrototypeColor: DEFAULT_SKETCH_PROTOTYPE_COLOR, sketchNewDocumentColorProfile: DEFAULT_SKETCH_NEW_DOCUMENT_COLOR_PROFILE, letterSpacingUnits: DEFAULT_LETTER_SPACING_UNITS, shortcutOverrides: EMPTY_SHORTCUT_OVERRIDES_BY_SCHEME })
-export function panelWidth(value: number, side: 'left' | 'right') { return Math.round(Math.min(RIGHT_PANEL_MAX, Math.max(side === 'left' ? 208 : RIGHT_PANEL_MIN, value))) }
-function finiteLeft(value: unknown, fallback: number) {
-  return typeof value === 'number' && Number.isFinite(value) ? panelWidth(value, 'left') : fallback
+export function panelMinWidth(side: 'left' | 'right', mode: UiMode = 'figma') {
+  if (mode === 'sketch') return side === 'left' ? SKETCH_LEFT_PANEL_MIN : SKETCH_RIGHT_PANEL_MIN
+  return side === 'left' ? LEFT_PANEL_MIN : RIGHT_PANEL_MIN
+}
+export function panelWidth(value: number, side: 'left' | 'right', mode?: UiMode) {
+  const resolved = mode ?? interfacePreference.getSnapshot().uiMode
+  return Math.round(Math.min(RIGHT_PANEL_MAX, Math.max(panelMinWidth(side, resolved), value)))
+}
+function finiteLeft(value: unknown, fallback: number, mode: UiMode) {
+  return typeof value === 'number' && Number.isFinite(value) ? panelWidth(value, 'left', mode) : fallback
 }
 /** A saved 248 is the old shared default. Any other lone leftWidth was a shared resize and starts both layouts; later drags stay on the active layout. */
 export function layersWidthsFrom(input: unknown): LayersWidths {
@@ -234,21 +247,21 @@ export function layersWidthsFrom(input: unknown): LayersWidths {
   const raw = value.leftWidths
   if (raw && typeof raw === 'object') {
     const record = raw as Record<string, unknown>
-    return Object.freeze({ figma: finiteLeft(record.figma, FIGMA_LAYERS_WIDTH), sketch: finiteLeft(record.sketch, SKETCH_LAYERS_WIDTH) })
+    return Object.freeze({ figma: finiteLeft(record.figma, FIGMA_LAYERS_WIDTH, 'figma'), sketch: finiteLeft(record.sketch, SKETCH_LAYERS_WIDTH, 'sketch') })
   }
   const legacy = typeof value.leftWidth === 'number' && Number.isFinite(value.leftWidth) ? value.leftWidth : null
   if (legacy === null || legacy === LEGACY_SHARED_LAYERS_WIDTH) return DEFAULT_LAYERS_WIDTHS
-  const chosen = panelWidth(legacy, 'left')
+  const chosen = panelWidth(legacy, 'left', value.uiMode === 'sketch' ? 'sketch' : 'figma')
   return Object.freeze({ figma: chosen, sketch: chosen })
 }
 function readInspectorWidths(value: Record<string, unknown>): InspectorWidths {
-  const finiteRight = (width: unknown) => typeof width === 'number' && Number.isFinite(width) ? panelWidth(width, 'right') : undefined
+  const finiteRight = (width: unknown, mode: UiMode) => typeof width === 'number' && Number.isFinite(width) ? panelWidth(width, 'right', mode) : undefined
   const raw = value.inspectorWidths
   if (raw && typeof raw === 'object') {
     const record = raw as Record<string, unknown>
-    return Object.freeze({ figma: finiteRight(record.figma) ?? FIGMA_INSPECTOR_WIDTH, sketch: finiteRight(record.sketch) ?? SKETCH_INSPECTOR_WIDTH })
+    return Object.freeze({ figma: finiteRight(record.figma, 'figma') ?? FIGMA_INSPECTOR_WIDTH, sketch: finiteRight(record.sketch, 'sketch') ?? SKETCH_INSPECTOR_WIDTH })
   }
-  const legacy = finiteRight(value.rightWidth)
+  const legacy = finiteRight(value.rightWidth, value.uiMode === 'sketch' ? 'sketch' : 'figma')
   if (legacy === undefined || legacy === LEGACY_SHARED_INSPECTOR_WIDTH) return OFFICIAL_INSPECTOR_WIDTHS
   return Object.freeze({ figma: legacy, sketch: legacy })
 }
@@ -349,12 +362,12 @@ export function createInterfacePreference(
       const modeChanged = nextMode !== current.uiMode
       const leftWidths = { figma: current.leftWidths.figma, sketch: current.leftWidths.sketch }
       if (patch.leftWidths && typeof patch.leftWidths === 'object') {
-        if (typeof patch.leftWidths.figma === 'number' && Number.isFinite(patch.leftWidths.figma)) leftWidths.figma = panelWidth(patch.leftWidths.figma, 'left')
-        if (typeof patch.leftWidths.sketch === 'number' && Number.isFinite(patch.leftWidths.sketch)) leftWidths.sketch = panelWidth(patch.leftWidths.sketch, 'left')
+        if (typeof patch.leftWidths.figma === 'number' && Number.isFinite(patch.leftWidths.figma)) leftWidths.figma = panelWidth(patch.leftWidths.figma, 'left', 'figma')
+        if (typeof patch.leftWidths.sketch === 'number' && Number.isFinite(patch.leftWidths.sketch)) leftWidths.sketch = panelWidth(patch.leftWidths.sketch, 'left', 'sketch')
       }
       if (typeof patch.leftWidth === 'number' && Number.isFinite(patch.leftWidth)) {
         const edited: UiMode = patch.leftWidths ? nextMode : current.uiMode
-        leftWidths[edited] = panelWidth(patch.leftWidth, 'left')
+        leftWidths[edited] = panelWidth(patch.leftWidth, 'left', edited)
       }
       const inspectorWidths = patch.inspectorWidths ??
         (typeof patch.rightWidth === 'number' && Number.isFinite(patch.rightWidth)

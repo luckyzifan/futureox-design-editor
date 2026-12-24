@@ -209,7 +209,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
       </ActionContextMenu>}
       {settings && style === 'smooth' && <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
         unit="percent" label={tr('圆角平滑 %')} caption="%" min={0} max={100}
-        sliderLabel={en ? 'Smoothing' : '平滑度'} value={node.smoothing * 100}
+        sliderLabel={en ? 'Smoothing' : '平滑度'} sliderResetValue={0} value={node.smoothing * 100}
         onChange={v => update(target => { target.smoothing = v / 100 }, '圆角平滑 %')} />}
     </div>
   )

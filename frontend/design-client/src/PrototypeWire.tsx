@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { SketchCanvasOverlay } from './SketchCanvasOverlay'
 import { sketchOverlay } from './sketch-overlay'
@@ -346,7 +347,7 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
       const selectW = 160, selectH = 30
       const choiceLeft = Math.max(8, Math.min(choiceOrigin.x + 14, Math.max(8, maxW - selectW - 8)))
       const choiceTop = Math.max(8, Math.min(choiceOrigin.y, Math.max(8, maxH - selectH - 8)))
-      return <select ref={choiceSelect} autoFocus className="prototype-wire-choice" style={{ left: 0, top: 0, transform: `translate3d(${choiceLeft}px, ${choiceTop}px, 0)` }}
+      return <SketchSelect ref={choiceSelect} autoFocus className="prototype-wire-choice" style={{ left: 0, top: 0, transform: `translate3d(${choiceLeft}px, ${choiceTop}px, 0)` }}
         aria-label={en ? 'Prototype destination' : '原型目标'} value=""
         onPointerDown={event => event.stopPropagation()}
         onBlur={() => setChoosing(null)}
@@ -372,7 +373,7 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
         {targets.map(entry => <option key={entry.id} value={entry.id}>{doc.nodes[entry.id].name}</option>)}
         <option value="__back__">{en ? 'Back' : '返回上一页'}</option>
         <option value="__url__">{en ? 'Open URL' : '打开链接'}</option>
-      </select>
+      </SketchSelect>
     })()}
   </div>
 })

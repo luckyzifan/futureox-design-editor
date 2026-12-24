@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
@@ -53,9 +54,9 @@ function ChooseDirection({ choice, close }: { choice: SmartLayoutChoice, close()
         close()
       }}>
         <label>{en ? 'Direction' : '方向'}
-          <select ref={field} value={direction} onChange={event => setDirection(event.currentTarget.value as SketchSmartLayoutDirection)}>
+          <SketchSelect ref={field} value={direction} onChange={event => setDirection(event.currentTarget.value as SketchSmartLayoutDirection)}>
             {smartLayoutDirections.map(option => <option key={option.id} value={option.id}>{en ? option.en : option.zh}</option>)}
-          </select>
+          </SketchSelect>
         </label>
         {direction !== 'none' && (
           <>

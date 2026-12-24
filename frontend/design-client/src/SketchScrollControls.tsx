@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { Move, MoveHorizontal, MoveVertical } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import type { Editor } from './engine'
@@ -33,16 +34,16 @@ export function SketchScrollControls({ editor, layer, english }: { editor: Edito
       </div>
       {canSetPrototypeStart(editor) && <>
         <label>{english ? 'Viewport' : '视口'}
-          <select value={viewport ? 'custom' : 'frame'} aria-label={english ? 'Viewport' : '视口'} disabled={!editable}
+          <SketchSelect value={viewport ? 'custom' : 'frame'} aria-label={english ? 'Viewport' : '视口'} disabled={!editable}
             onChange={e => setSize(e.currentTarget.value === 'frame' ? undefined :
               { name: custom, width: layer.width, height: layer.height })}>
             <option value="frame">{english ? 'Frame' : '画框'}</option>
             <option value="custom">{custom}</option>
-          </select>
+          </SketchSelect>
         </label>
         {viewport && <>
           <label>{english ? 'Template' : '模板'}
-            <select aria-label={english ? 'Viewport template' : '视口模板'} value={preset?.id ?? ''} disabled={!editable}
+            <SketchSelect aria-label={english ? 'Viewport template' : '视口模板'} value={preset?.id ?? ''} disabled={!editable}
               onChange={e => {
                 const selected = sketchFramePresets.find(item => item.id === e.currentTarget.value)
                 setSize(selected ? { name: selected.name, width: selected.width, height: selected.height }
@@ -50,7 +51,7 @@ export function SketchScrollControls({ editor, layer, english }: { editor: Edito
               }}>
               <option value="">{preset ? custom : viewport.name}</option>
               {sketchFramePresets.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
+            </SketchSelect>
           </label>
           <div className="sketch-viewport-size">
             <span>{english ? 'Size' : '尺寸'}</span>

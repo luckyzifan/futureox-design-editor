@@ -3,6 +3,19 @@ import { documentFontStyleLabel } from './font-management'
 import type { DesignDocument } from './model'
 import { usePropertyText } from './property-interface-messages'
 
+export function fontFaceOptionEntries(fonts: DesignDocument['fonts'], tr: (source: string) => string) {
+  const entries: { value: string; label: string; group: string }[] = [
+    { value: 'default', label: tr('Noto Sans SC（内置）'), group: tr('内置字体') },
+    ...bundledTypefaceOptions.map(({ id, label }) => ({ value: id, label, group: tr('内置字体') })),
+  ]
+  const documentFonts = Object.entries(fonts ?? {}).filter(([id]) => !isBundledTypeface(id))
+  for (const [id, font] of documentFonts) {
+    const style = documentFontStyleLabel(font)
+    entries.push({ value: id, label: `${font.family}${style ? ` · ${style}` : ''}`, group: tr('文档字体') })
+  }
+  return entries
+}
+
 export function FontFaceOptions({ fonts }: { fonts: DesignDocument['fonts'] }) {
   const { tr } = usePropertyText()
   const documentFonts = Object.entries(fonts ?? {}).filter(([id]) => !isBundledTypeface(id))

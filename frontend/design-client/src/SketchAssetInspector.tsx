@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useState, type RefObject } from 'react'
 import { Copy } from 'lucide-react'
 import { notationChannels } from './color-field'
@@ -148,33 +149,39 @@ export function SketchAssetInspector({
       }
     }}>
       <h3>{title}</h3>
-      <AssetField
-        field={nameRef}
-        label={t('资源名称', 'Asset name')}
-        value={shared(items.map(a => leaf(a.name)))}
-        placeholder={items.length ? mixed : none}
-        disabled={!editable}
-        commit={rename}
-        finish={finish}
-      />
-      <AssetField
-        multiline
-        label={t('资源关键词', 'Asset keywords')}
-        value={shared(hints)}
-        placeholder={
-          !items.length
-            ? none
-            : hints.some(Boolean)
-              ? mixed
-              : t(
-                  '添加可用于搜索此资源的其他名称或关键词',
-                  'Add alternate names or keywords to search for this asset',
-                )
-        }
-        disabled={!editable}
-        commit={describe}
-        finish={finish}
-      />
+      {items.length ? <>
+        <label className="asset-field-label">
+          <span>{t('资源名称', 'Asset name')}</span>
+          <AssetField
+            field={nameRef}
+            label={t('资源名称', 'Asset name')}
+            value={shared(items.map(a => leaf(a.name)))}
+            placeholder={mixed}
+            disabled={!editable}
+            commit={rename}
+            finish={finish}
+          />
+        </label>
+        <label className="asset-field-label">
+          <span>{t('资源关键词', 'Asset keywords')}</span>
+          <AssetField
+            multiline
+            label={t('资源关键词', 'Asset keywords')}
+            value={shared(hints)}
+            placeholder={
+              hints.some(Boolean)
+                ? mixed
+                : t(
+                    '添加可用于搜索此资源的其他名称或关键词',
+                    'Add alternate names or keywords to search for this asset',
+                  )
+            }
+            disabled={!editable}
+            commit={describe}
+            finish={finish}
+          />
+        </label>
+      </> : <p className="asset-inspector-empty" role="status">{t('未选择资源', 'No asset selected')}</p>}
       {!!items.length && !editable && <p>{t('只读资源', 'Read-only asset')}</p>}
       {children}
       {items.length === 1 && reveal && (
@@ -235,7 +242,7 @@ export function SketchAssetInspector({
           <h3>{t('编辑', 'Edit')}</h3>
           <SketchAssetSpectrum color={color} disabled={!canEdit} en={en} commit={patch} />
           <div className="asset-color-model">
-            <select
+            <SketchSelect
               aria-label={t('颜色模式', 'Color model')}
               value={mode}
               onChange={e => setMode(e.target.value as typeof mode)}
@@ -243,7 +250,7 @@ export function SketchAssetInspector({
               <option value="RGB">RGBA</option>
               <option value="HSL">HSLA</option>
               <option value="HSB">HSBA</option>
-            </select>
+            </SketchSelect>
             <button
               type="button"
               aria-label={t('拷贝值', 'Copy value')}

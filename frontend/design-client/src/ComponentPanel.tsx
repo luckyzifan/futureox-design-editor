@@ -1563,7 +1563,7 @@ export function ComponentPanel({
           </div>
         </>
       })()}
-      {(n.component || n.componentSet || (sketch && target?.instance)) && (
+      {!sketch && (n.component || n.componentSet || target?.instance) && (
         <div className="component-actions component-html-handoff" style={{ marginTop: 6 }}>
           <button
             type="button"
@@ -1601,7 +1601,7 @@ export function ComponentPanel({
           </button>
         </div>
       )}
-      {htmlStatus && <p className="muted" role="status">{htmlStatus}</p>}
+      {!sketch && htmlStatus && <p className="muted" role="status">{htmlStatus}</p>}
     </section>
   )
 }

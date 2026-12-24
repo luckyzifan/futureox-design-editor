@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { TriangleAlert } from 'lucide-react'
 import { svgGradientOption } from './svg-perceptual'
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
@@ -951,12 +952,12 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
               </label>
             </>}
             {supportsNativePng && setting.format === 'png' && (
-              <label className="node-export-encoding">{tr('PNG 采样')} <select aria-label={tr('PNG 采样')}
+              <label className="node-export-encoding">{tr('PNG 采样')} <SketchSelect aria-label={tr('PNG 采样')}
                 value={selectedSampling} disabled={busy}
                 onChange={event => setPngSampling(event.currentTarget.value as 'figma' | 'document')}>
                 <option value="figma">{tr('Figma 兼容')}</option>
                 <option value="document">{tr('文档采样')}</option>
-              </select></label>
+              </SketchSelect></label>
             )}
           </div>
         })()}
@@ -1010,13 +1011,13 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       </p>
     )}
     {!figmaMode && supportsNativePng && node.exportSettings?.some(setting => setting.format === 'png') &&
-      <label className="node-export-encoding">{tr('PNG 采样')} <select aria-label={tr('PNG 采样')}
+      <label className="node-export-encoding">{tr('PNG 采样')} <SketchSelect aria-label={tr('PNG 采样')}
         value={selectedSampling} disabled={busy}
         onChange={event=>setPngSampling(event.currentTarget.value as 'figma' | 'document')}>
         <option value="figma">{tr('Figma 兼容')}</option>
         <option value="document">{tr('文档采样')}</option>
-      </select></label>}
-    {(!figmaMode || explicit) && <label className="node-export-encoding">{tr('输出编码')} <select aria-label={tr('图层导出输出编码')} value={selected} disabled={busy} onChange={event=>setEncoding(event.target.value as 'srgb' | 'display-p3' | '')}>{explicit && <option value="">{tr('请选择')}</option>}<option value="srgb">sRGB</option><option value="display-p3">Display P3</option></select></label>}
+      </SketchSelect></label>}
+    {(explicit || (uiMode === 'figma' ? !figmaMode : managed && hasSettings)) && <label className="node-export-encoding">{tr('输出编码')} <SketchSelect aria-label={tr('图层导出输出编码')} value={selected} disabled={busy} onChange={event=>setEncoding(event.target.value as 'srgb' | 'display-p3' | '')}>{explicit && <option value="">{tr('请选择')}</option>}<option value="srgb">sRGB</option><option value="display-p3">Display P3</option></SketchSelect></label>}
     {explicit && !selected && <p className="muted">{tr('此图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码；未选择时不会导出，也不会把高光静默压成 8 位。')}</p>}
     {!figmaMode && managed && !explicit && <p className="muted">{tr('输出编码为 sRGB，与顶部导出的 sRGB 使用同一显式编码。')}</p>}
     {svgMode==='available' && <>
@@ -1202,6 +1203,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           {en ? 'HTML ZIP' : '导出 HTML 包'}
         </button>
       </div>
+      if (uiMode === 'sketch') return null
       return figmaMode
         ? <details className="node-export-handoff-disclosure"><summary>{en ? 'HTML handoff' : 'HTML 交付'}</summary>{handoffButtons}</details>
         : handoffButtons

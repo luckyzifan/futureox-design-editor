@@ -20,3 +20,5 @@
 .sketch-send-dialog input, .sketch-send-dialog select {
   display: block; width: 100%; margin: 10px 0; padding: 6px; font: inherit;
 }
+.sketch-send-dialog .app-select { width: 100%; margin: 10px 0; }
+.sketch-send-dialog .app-select > .app-select-trigger { width: 100%; height: 29px; min-height: 29px; padding: 0 6px; font: inherit; }

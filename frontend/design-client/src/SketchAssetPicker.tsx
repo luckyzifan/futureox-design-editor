@@ -48,16 +48,19 @@ export function SketchAssetPicker({ title, searchLabel, emptyLabel, confirmLabel
           {headerControls}
           <input ref={search} type="search" aria-label={searchLabel} placeholder={searchLabel}
             value={query} onChange={event => { setQuery(event.target.value); setChosen(''); setError('') }} />
-          {matching.length ? <select size={Math.min(8, Math.max(2, matching.length))} aria-label={title} value={choice?.id || ''}
-            onChange={event => { setChosen(event.target.value); setError('') }}
+          {matching.length ? <div className="sketch-asset-picker-list" role="listbox" aria-label={title}
             onKeyDown={event => {
               if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && choice) {
                 event.preventDefault()
                 if (!event.repeat) choose()
               }
             }}>
-            {matching.map(({ id, name, source }) => <option key={id} value={id}>{source ? `${name} · ${source}` : name}</option>)}
-          </select> : <p role="status" className="dialog-status-note">{emptyLabel}</p>}
+            {matching.map(({ id, name, source }) => <button type="button" role="option" key={id} value={id}
+              aria-selected={choice?.id === id}
+              onClick={() => { setChosen(id); setError('') }}>
+              {source ? `${name} · ${source}` : name}
+            </button>)}
+          </div> : <p role="status" className="dialog-status-note">{emptyLabel}</p>}
           {error && <p role="alert">{error}</p>}
           {footerControls}
           <div className="sketch-dialog-actions">

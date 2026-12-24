@@ -58,7 +58,7 @@ function figmaF6Regions(toolbar: HTMLDivElement): F6Region[] {
 
 /** F6 moves through visible workspace regions; Shift+F6 reverses the cycle.
  * Text fields, open menus, modal dialogs and active gestures retain input ownership. */
-export function DesignToolbar({ children, disabled = false, className = '' }: { children: ReactNode; disabled?: boolean; className?: string }) {
+export function DesignToolbar({ children, disabled = false, className = '', context }: { children: ReactNode; disabled?: boolean; className?: string; context?: string }) {
   const { locale } = useInterfacePreferences(), text = canvasText[locale]
   const host = useRef<HTMLDivElement>(null), tooltip = useRef<HTMLDivElement>(null), blocked = useRef(disabled)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), candidate = useRef<HTMLButtonElement | null>(null)
@@ -307,7 +307,8 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
     if (hint?.button.isConnected && hint.button.dataset.tooltip && hint.text !== hint.button.dataset.tooltip)
       setHint({ button: hint.button, text: hint.button.dataset.tooltip })
   }, [locale, hint])
-  return <div ref={host} className={`toolbar floating-toolbar ${className}`} role="toolbar" aria-label={text.designTools}
+  return <div ref={host} className={`toolbar floating-toolbar ${className}${context ? ` sketch-context-${context}` : ''}`} role="toolbar" aria-label={text.designTools}
+    data-sketch-context={context}
     onPointerOver={event => {
       const button = (event.target as Element).closest<HTMLButtonElement>('button[data-tooltip]')
       if (button) show(button, false)

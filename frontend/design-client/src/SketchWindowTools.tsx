@@ -158,6 +158,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       tool: panel.tool,
       busy: panel.busy,
       frameCrop: panel.frameCrop,
+      editingVertex: panel.editingVertex,
     }),
   )
   rememberDocumentEditor(editor)
@@ -198,6 +199,17 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const { canBringForward, canSendBackward, canGroup, canUngroup, canCombine } = sketchSelectionCommands(editor)
   const lockedIds = lockedSelectionIds(editor)
   const selectedNodes = s.selection.map(id => s.doc.nodes[id]).filter(Boolean)
+  const sketchContext = s.tool === 'vector' || s.tool === 'pen' || s.tool === 'cut' || s.tool === 'paint-bucket' || !!s.editingVertex
+      ? 'vector' as const
+    : selectedNodes.length > 0 && selectedNodes.every(item => item.kind === 'text')
+      ? 'text' as const
+    : selectedNodes.length > 0 && selectedNodes.every(item =>
+        item.fills.some(fill => fill.kind === 'image' || fill.kind === 'pattern' || fill.kind === 'mesh' || !!fill.image || !!fill.video))
+      ? 'bitmap' as const
+    : selectedNodes.some(item => !!(item.component || item.componentSet || item.instance))
+      ? 'component' as const
+    : selectedNodes.length > 1 ? 'multi' as const
+    : selectedNodes.length === 1 ? 'layer' as const : 'idle' as const
   const mutable = selectedNodes.length > 0 && !s.busy && !editor.interactionActive && !lockedIds.length
   const allActiveLayouts = selectedNodes.length > 0 &&
     selectedNodes.every(item => !!item.layout?.mode && item.layout.mode !== 'none')
@@ -311,7 +323,29 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const menu = (id: Menu, name: string, icon: ReactNode, children: ReactNode, enabled = true, className?: string) =>
     <ToolPopover label={name} icon={icon} className={className} disabled={!enabled} open={enabled && open === id}
       onOpenChange={next => setOpen(next ? id : null)}>{children}</ToolPopover>
-  return <DesignToolbar className="sketch-window-tools" disabled={disabled}>
+  const contextAction = (action: string, name: string, icon: ReactNode, onClick: () => void, active = false) =>
+    <button type="button" aria-label={name} title={name} data-tooltip={name} data-sketch-context-action={action}
+      aria-pressed={active || undefined} disabled={disabled} onClick={() => { setOpen(null); onClick() }}>{icon}</button>
+  const contextualTools = sketchContext === 'vector'
+    ? contextAction('finish-vector', label('完成编辑', 'Done Editing'), <SketchIcon name="edit" />, () => {
+        void activateTool(editor, 'select').then(() => {
+          if (editor.state.tool === 'select') editor.set({ editingVertex: null, editingVertices: [] })
+          focusCanvas()
+        })
+      }, true)
+    : sketchContext === 'text' && node
+      ? contextAction('edit-text', label('编辑文本', 'Edit Text'), <Type size={18} />, () => onEditText(node.id))
+    : sketchContext === 'bitmap' || sketchContext === 'layer'
+      ? contextAction('edit-layer', editLabel, cropFrame ? <Crop size={17} /> : <SketchIcon name="edit" />, edit)
+    : sketchContext === 'component'
+      ? contextAction('component-action', node?.instance ? label('分离实例', 'Detach Instance') : componentLabel,
+          <SketchIcon name="component" />,
+          () => invoke(node?.instance ? 'detach-instance' : 'create-component'))
+    : sketchContext === 'multi'
+      ? contextAction('boolean-union', canvasPhrase('union', locale, 'sketch'), <SketchIcon name="union" />,
+          () => invoke('boolean-union'), false)
+    : null
+  return <DesignToolbar className="sketch-window-tools" disabled={disabled} context={sketchContext}>
     <div className="tool-group">
       <button type="button" className="sketch-secondary-tool sketch-tier-1 command-search-trigger" aria-label={commandSearchText[locale].label}
         data-tooltip={`${commandSearchText[locale].label}${commandSearchKey ? ` (${commandSearchKey})` : ''}`} onClick={() => requestCommandSearch()}><Gem size={20} strokeWidth={1.7} fill="#ffc32d" color="#ae6500" /></button>
@@ -338,6 +372,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         if (files.length) onImages(files)
       }} />
     </div>
+    {contextualTools && <div className="tool-group sketch-context-tools" data-sketch-tools="context">{contextualTools}</div>}
     {visibleGroups.create && <div className="tool-group" data-sketch-tools="create">
       {insertTool('frame', label('画框','Frame'), <SketchIcon name="frame"/>, 4)}
       {insertTool('graphic', label('图形','Graphic'), <SketchIcon name="graphic"/>, 4)}

@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useMemo } from 'react'
 import { ChevronRight, Layers, PanelsTopLeft } from 'lucide-react'
 import { SKETCH_BACK_CURVES, sketchFlowOverlay, setSketchFlowOverlay, sketchOverlay, setSketchOverlay } from './sketch-overlay'
@@ -91,7 +92,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   if (floating && (!layer || layer.kind === 'section' || layer.kind === 'slice')) {
     if (editor.state.sketchWire) return <section className="sketch-interaction-panel">
       <h3>{english ? 'Navigation' : '导航'}</h3>
-      <select aria-label={english ? 'Target' : '目标'} value="" onChange={event => {
+      <SketchSelect aria-label={english ? 'Target' : '目标'} value="" onChange={event => {
         const target = event.currentTarget.value, ids = sketchWireSources(editor)
         if (target && ids.length) editor.change('连接原型画框', draft =>
           setSketchNavigation(draft, ids, target === previous || target === automatic ? null : target, target === automatic))
@@ -102,7 +103,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         {documentOptions.frameTargets.map(({page, frames}) => <optgroup key={page.id} label={page.name}>
           {frames.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
         </optgroup>)}
-      </select>
+      </SketchSelect>
     </section>
     return <section className="sketch-interaction-panel"><h3>{english ? 'Create Interaction' : '创建交互'}</h3>
       <p>{english ? 'Click a layer to link it, or drag on the canvas to draw a hotspot.' : <>点击图层创建交互，<wbr />或在画布上拖动以绘制热区。</>}</p></section>
@@ -205,7 +206,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         </label>
         {overlay && showOverlay && overlayButton(layer.id, undefined, overlay.settings)}
       </>}
-      {floating || inline ? <SketchScrollControls editor={editor} layer={layer} english={english} /> : <label>{scrollLabel}<select aria-label={scrollLabel} value={layer.prototypeOverflow ?? 'none'} disabled={layerLocked}
+      {floating || inline ? <SketchScrollControls editor={editor} layer={layer} english={english} /> : <label>{scrollLabel}<SketchSelect aria-label={scrollLabel} value={layer.prototypeOverflow ?? 'none'} disabled={layerLocked}
         onChange={event => {
           const overflow = event.currentTarget.value as PrototypeOverflow
           editor.updateProperties([layer.id], frame => { frame.prototypeOverflow = overflow }, '设置原型溢出滚动')
@@ -214,7 +215,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         <option value="vertical">{english ? 'Vertical' : '垂直'}</option>
         <option value="horizontal">{english ? 'Horizontal' : '水平'}</option>
         <option value="both">{english ? 'Both axes' : '双向'}</option>
-      </select></label>}
+      </SketchSelect></label>}
     </section>}
     <section className="sketch-interaction-panel" aria-label={title} data-hotspot={hotspot ? 'true' : undefined} data-inline={inline ? 'true' : undefined}>
     <header className="sketch-interaction-header">
@@ -263,7 +264,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
             })}>−</button>}
     </header>
     {expanded && <>
-    <label className="sketch-prototype-target">{floating ? (english ? 'Target' : '目标') : targetLabel}<select aria-label={targetLabel} title={targetTitle}
+    <label className="sketch-prototype-target">{floating ? (english ? 'Target' : '目标') : targetLabel}<SketchSelect aria-label={targetLabel} title={targetTitle}
       disabled={layerLocked} value={target}
       onChange={change => {
         const selected = change.currentTarget.value
@@ -285,8 +286,8 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       {floating ? documentOptions.frameTargets.map(({page, frames}) => <optgroup key={page.id} label={page.name}>
         {frames.map(frame => <option key={frame.id} value={frame.id}>{frame.name}</option>)}
       </optgroup>) : frames.map(frame => <option key={frame.id} value={frame.id}>{frame.name}</option>)}
-    </select></label>
-    <label hidden={target === automatic || floating && (!action?.target || !!destination)}>{openAsLabel}<select aria-label={openAsLabel} value={action?.kind === 'overlay' ? 'overlay' : 'navigate'}
+    </SketchSelect></label>
+    <label hidden={target === automatic || floating && (!action?.target || !!destination)}>{openAsLabel}<SketchSelect aria-label={openAsLabel} value={action?.kind === 'overlay' ? 'overlay' : 'navigate'}
       disabled={layerLocked || !action?.target} onChange={change => {
         const kind = change.currentTarget.value as 'navigate' | 'overlay'
         update('修改交互打开方式', (draft, event) => {
@@ -305,8 +306,8 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       }}>
       <option value="navigate">{english ? 'Screen' : '屏幕'}</option>
       <option value="overlay">{english ? 'Overlay' : '覆盖层'}</option>
-    </select></label>
-    <label>{triggerLabel}<select aria-label={triggerLabel} disabled={layerLocked || (!action && !visAction)}
+    </SketchSelect></label>
+    <label>{triggerLabel}<SketchSelect aria-label={triggerLabel} disabled={layerLocked || (!action && !visAction)}
       value={destination && trigger === 'click' && linkOptions?.toggle ? 'toggle-on-tap' : trigger}
       onChange={change => {
         const toggle = change.currentTarget.value === 'toggle-on-tap'
@@ -322,7 +323,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       {triggers.map(item =>
         <option key={item.value} value={item.value}>{english ? item.en : item.zh}</option>)}
       {destination && <option value="toggle-on-tap">{english ? 'Toggle on Tap' : '点按切换'}</option>}
-    </select></label>
+    </SketchSelect></label>
     {trigger === 'key' && <label>{english ? 'Key' : '按键'}<input aria-label={english ? 'Key' : '按键'} disabled={layerLocked} readOnly value={event?.key?.startsWith('Gamepad:') ? '' : (event?.key || 'Enter')}
       onKeyDown={change => {
         change.preventDefault()
@@ -330,7 +331,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         if (!key || key.startsWith('Gamepad:')) return
         update('修改交互触发', (_draft, current) => { if (current) current.key = key })
       }} /></label>}
-    {(trigger === 'while-hovering' || trigger === 'while-pressing') && <label>{english ? 'When it ends' : '结束时'}<select
+    {(trigger === 'while-hovering' || trigger === 'while-pressing') && <label>{english ? 'When it ends' : '结束时'}<SketchSelect
       aria-label={english ? 'When it ends' : '结束时'}
       disabled={layerLocked}
       value={event?.endActions?.[0]?.kind ?? ''}
@@ -345,7 +346,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       <option value="">{english ? 'No extra action' : '无额外动作'}</option>
       <option value="back">{english ? 'Go back' : '返回'}</option>
       <option value="close-overlay">{english ? 'Close overlay' : '关闭浮层'}</option>
-    </select></label>}
+    </SketchSelect></label>}
     {trigger === 'after-delay' && <label>{delayLabel}<DraftInput key={layer.id} editor={editor}
       type="number" aria-label={delayLabel} min={0} max={600000} step={100}
       disabled={layerLocked || !action} value={String(event?.delayMs ?? 0)}
@@ -354,7 +355,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         update('修改交互触发', (_draft, event) => { if (event) event.delayMs = Math.round(Number(raw)) })
       }} /></label>}
     {floating && <h3>{english ? 'Animation' : '动画'}</h3>}
-    <label>{floating ? (english ? 'Type' : '类型') : animationLabel}<select aria-label={animationLabel} disabled={layerLocked || !action || action.kind === 'overlay'}
+    <label>{floating ? (english ? 'Type' : '类型') : animationLabel}<SketchSelect aria-label={animationLabel} disabled={layerLocked || !action || action.kind === 'overlay'}
       value={animation}
       onChange={change => {
         const next = change.currentTarget.value as PrototypeTransitionStyle | 'smart'
@@ -365,7 +366,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         })
       }}>
       {animations.map(item => <option key={item.value} value={item.value}>{english ? item.en : item.zh}</option>)}
-    </select></label>
+    </SketchSelect></label>
     <label hidden={floating && durationDisabled}>{floating ? (english ? 'Duration' : '持续时间') : durationLabel}<DraftInput key={layer.id} editor={editor}
       type="number" aria-label={durationLabel} min={0} max={10000 / durationUnit} step={50 / durationUnit}
       disabled={durationDisabled} placeholder={String(300 / durationUnit)}
@@ -379,7 +380,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
           action.durationMs = Math.round(Number(raw) * durationUnit)
         })
       }} /></label>
-    <label hidden={floating && durationDisabled}>{easingLabel}<select aria-label={easingLabel} disabled={durationDisabled}
+    <label hidden={floating && durationDisabled}>{easingLabel}<SketchSelect aria-label={easingLabel} disabled={durationDisabled}
       value={action?.easingCurve ?? ''}
       onChange={change => {
         const next = change.currentTarget.value
@@ -403,7 +404,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         })
       }}>
       {easings.map(item => <option key={item.value || 'default'} value={item.value}>{english ? item.en : item.zh}</option>)}
-    </select></label>
+    </SketchSelect></label>
     {action && (action.kind === 'navigate' || action.kind === 'back') && (action.easingCurve === 'spring' || action.easingCurve?.endsWith('-spring')) &&
       <div className="sketch-spring-editor" data-testid="sketch-spring-editor">
         {(['mass', 'stiffness', 'damping'] as const).map(field => {
@@ -439,15 +440,15 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     </header>
     {visibility && <>
       <label>{english ? 'Action' : '操作'}
-        <select aria-label={english ? 'Visibility action' : '可见性操作'} disabled={layerLocked} value={visibility.mode}
+        <SketchSelect aria-label={english ? 'Visibility action' : '可见性操作'} disabled={layerLocked} value={visibility.mode}
           onChange={e => setVisibility({ ...visibility, mode: e.currentTarget.value as SketchVisibility['mode'] })}>
           <option value="show">{english ? 'Show' : '显示'}</option>
           <option value="hide">{english ? 'Hide' : '隐藏'}</option>
           <option value="toggle">{english ? 'Toggle' : '切换可见性'}</option>
-        </select>
+        </SketchSelect>
       </label>
       <label>{english ? 'Trigger' : '触发方式'}
-        <select aria-label={english ? 'Visibility trigger' : '可见性触发方式'}
+        <SketchSelect aria-label={english ? 'Visibility trigger' : '可见性触发方式'}
           value={visibility.mode === 'toggle' ? 'tap' : visibility.trigger} disabled={layerLocked || visibility.mode === 'toggle'}
           onChange={e => setVisibility({ ...visibility, trigger: e.currentTarget.value as SketchVisibility['trigger'] })}>
           {visibility.mode === 'toggle' ? <option value="tap">{english ? 'Tap' : '轻触'}</option> : <>
@@ -455,11 +456,11 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
             <option value="press">{english ? 'Press' : '按下'}</option>
             <option value="both">{english ? 'Hover and press' : '悬停和按下'}</option>
           </>}
-        </select>
+        </SketchSelect>
       </label>
     </>}
     {(floating ? !!visAction : expanded) && <>
-    <label>{english ? 'Toggle layer visibility' : '图层显隐动作'}<select aria-label={english ? 'Toggle layer visibility' : '图层显隐动作'}
+    <label>{english ? 'Toggle layer visibility' : '图层显隐动作'}<SketchSelect aria-label={english ? 'Toggle layer visibility' : '图层显隐动作'}
       disabled={layerLocked} value={visAction?.target ?? ''}
       onChange={change => {
         const selected = change.currentTarget.value
@@ -492,8 +493,8 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       }}>
       <option value="">{english ? 'None' : '无'}</option>
       {toggleableLayers.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
-    </select></label>
-    {visAction && <label>{english ? 'Visibility mode' : '显隐方式'}<select aria-label={english ? 'Visibility mode' : '显隐方式'}
+    </SketchSelect></label>
+    {visAction && <label>{english ? 'Visibility mode' : '显隐方式'}<SketchSelect aria-label={english ? 'Visibility mode' : '显隐方式'}
       disabled={layerLocked} value={visAction.value === 'show' || visAction.value === true ? 'show' : visAction.value === 'hide' || visAction.value === false ? 'hide' : 'toggle'}
       onChange={change => {
         const mode = change.currentTarget.value as 'toggle' | 'show' | 'hide'
@@ -505,7 +506,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       <option value="toggle">{english ? 'Toggle' : '切换显隐'}</option>
       <option value="show">{english ? 'Show' : '显示'}</option>
       <option value="hide">{english ? 'Hide' : '隐藏'}</option>
-    </select></label>}
+    </SketchSelect></label>}
     </>}
     {floating && <h3>{english ? 'Scroll behavior' : '滚动行为'}</h3>}
     {expanded && (!floating || action?.kind === 'navigate') && <>

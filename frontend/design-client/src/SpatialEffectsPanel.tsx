@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useId, useLayoutEffect, useRef } from 'react'
 import { Box, Eye, EyeOff, Minus, RotateCcw, Scan, Trash2, X } from 'lucide-react'
 import type { Editor } from './engine'
@@ -183,7 +184,7 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
               })}>{label(preset.zh, preset.en)}</button>
           })}
         </div>
-        <label>{label('原点', 'Origin point')}<select aria-label={label('原点', 'Origin point')} value={hasOriginPreset ? origin : 'custom'}
+        <label>{label('原点', 'Origin point')}<SketchSelect aria-label={label('原点', 'Origin point')} value={hasOriginPreset ? origin : 'custom'}
           onChange={event => {
             const preset = originPresets.find(([, , x, y]) => `${x},${y}` === event.target.value)
             if (!preset) return
@@ -192,7 +193,7 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
           }}>
           {!hasOriginPreset && <option value="custom" disabled>{label('自定义', 'Custom')}</option>}
           {originPresets.map(([zh, en, x, y]) => <option key={`${x},${y}`} value={`${x},${y}`}>{label(zh, en)}</option>)}
-        </select></label>
+        </SketchSelect></label>
         {(['X', 'Y'] as const).map((axis, index) => <NumberField key={`origin-${axis}`}
           label={label(`原点 ${axis}`, `Origin ${axis}`)} value={pose.origin[index] * 100} min={0} max={100} unit="percent"
           formatValue={value => String(Number(value.toFixed(6)))}
@@ -249,7 +250,7 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
       {perspective && <div className="blur-settings-body effect-fields spatial-effect-fields">
         <NumberField label={label('透视距离', 'Distance')} value={perspective.distance} min={1} max={1e7} unit="number"
           onChange={value => change('修改透视距离', spatial => { if (spatial.perspective) spatial.perspective.distance = value })} />
-        <label>{label('灭点位置', 'Vanishing point')}<select aria-label={label('灭点位置', 'Vanishing point')}
+        <label>{label('灭点位置', 'Vanishing point')}<SketchSelect aria-label={label('灭点位置', 'Vanishing point')}
           data-testid="perspective-origin-preset" value={hasPerspOriginPreset ? perspOriginKey : 'custom'}
           onChange={event => {
             const preset = originPresets.find(([, , x, y]) => `${x},${y}` === event.target.value)
@@ -263,7 +264,7 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
           }}>
           {!hasPerspOriginPreset && <option value="custom" disabled>{label('自定义', 'Custom')}</option>}
           {originPresets.map(([zh, en, x, y]) => <option key={`${x},${y}`} value={`${x},${y}`}>{label(zh, en)}</option>)}
-        </select></label>
+        </SketchSelect></label>
         {(['X', 'Y'] as const).map((axis, index) => <NumberField key={`persp-origin-${axis}`}
           label={label(`灭点 ${axis}`, `Vanishing ${axis}`)} value={perspOrigin[index] * 100} min={-200} max={300} unit="percent"
           formatValue={value => String(Number(value.toFixed(4)))}

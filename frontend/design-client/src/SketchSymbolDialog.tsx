@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
@@ -75,12 +76,12 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
           </label>
           {!inPlace && <label className="dialog-field">
             <span>{en ? 'Page' : '页面'}</span>
-            <select aria-label={en ? 'Page' : '页面'} value={destination} onChange={event => setDestination(event.target.value)}>
+            <SketchSelect aria-label={en ? 'Page' : '页面'} value={destination} onChange={event => setDestination(event.target.value)}>
               <option value="">{componentsPage(doc)?.name ?? (en ? 'New Components Page' : '新建“组件”页面')}</option>
               <option value={target.page}>{en ? 'Current Page' : '当前页面'}</option>
               <optgroup label={en ? 'Pages' : '页面'}>{realPages(doc).filter(page => page.id !== target.page)
                 .map(page => <option key={page.id} value={page.id}>{page.name}</option>)}</optgroup>
-            </select>
+            </SketchSelect>
           </label>}
           {error && <p role="alert">{error}</p>}
           <div className="sketch-dialog-actions">

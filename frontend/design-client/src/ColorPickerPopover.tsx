@@ -37,6 +37,7 @@ import { desktopBridge } from './desktop'
 import { bodyPortalScale, menuPlacementScale } from './menu-placement-scale'
 import { createSketchSwatch, syncSketchSwatchTables } from './sketch-swatch'
 import { bitmapEditSnapshot, subscribeBitmapEdit } from './bitmap-pixel-edit'
+import { useFloatingPanelOffset } from './floating-panel-position'
 
 function libraryVariableReadOnly(variableId: string | undefined) {
   return !!variableId && variableId.includes('/')
@@ -143,6 +144,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
 }) {
   const { tr } = usePropertyText(), { uiMode } = useInterfacePreferences()
   const editor = useContext(PendingEditContext), trigger = useRef<HTMLButtonElement>(null)
+  const [initialTab, setInitialTab] = useState<'custom' | 'libraries'>('custom')
   const [session, setSession] = useState<ColorEditSession | null>(null), [error, setError] = useState('')
   const [errorAnchor, setErrorAnchor] = useState<{ left: number; top: number; maxWidth: number } | null>(null)
   const [boundDraft, setBoundDraftState] = useState<ColorDraft | null>(null)
@@ -256,14 +258,18 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
       data-style-bound={styleBound ? 'true' : undefined}
       style={opacity ? undefined : { background: swatchPaint(value, editor?.state.doc.colorManagement?.documentSpace) ?? value }}
       onBlur={() => { if (error) clearError() }}
-      onClick={open}>
+      onClick={event => {
+        setInitialTab(event.altKey ? 'libraries' : 'custom')
+        open()
+      }}>
       {buttonText ?? (opacity ? `${value}%` : <span className="sr-only">{label}</span>)}
     </button>
     {!opacity && <GamutBadge color={value} />}
     {session && <ColorPickerPopover session={session} trigger={trigger} focusOpacity={opacity} kind={kind} onKind={onKind}
+      initialTab={initialTab}
       onVideo={onVideo} fillTarget={target} blend={blend} onBlend={onBlend} onClose={() => setSession(null)} />}
     {!session && boundDraft && editor && boundVariableId && <MacColorDialog
-      trigger={trigger} focusOpacity={opacity} preview={false}
+      trigger={trigger} focusOpacity={opacity} preview={false} initialTab={initialTab}
       color={boundDraft.color} opacity={boundDraft.opacity} valid={boundValid} error={error} kind={kind}
       targetNodeId={target.nodeId}
       targetFillIndex={target.kind === 'solid-fill' ? target.fillIndex : undefined}
@@ -527,8 +533,9 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
   </>
 }
 
-export function ColorPickerPopover({ session, trigger, focusOpacity = false, onClose, kind, onKind, onVideo, fillTarget, blend, onBlend }: {
+export function ColorPickerPopover({ session, trigger, focusOpacity = false, onClose, kind, onKind, onVideo, fillTarget, blend, onBlend, initialTab }: {
   session: ColorEditSession; trigger: RefObject<HTMLButtonElement | null>; focusOpacity?: boolean; onClose: () => void
+  initialTab?: 'custom' | 'libraries'
   kind?: Paint['kind']; onKind?: (kind: KindChoice, patch?: KindPatch) => void
   fillTarget?: PaintColorTarget
   onVideo?: () => void
@@ -701,7 +708,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
       clearBindingOverride(docDraft, fillTarget.nodeId, bindingPath)
     })
   }
-  return <MacColorDialog trigger={trigger} focusOpacity={focusOpacity} preview
+  return <MacColorDialog trigger={trigger} focusOpacity={focusOpacity} preview initialTab={initialTab}
     color={draft.color} opacity={draft.opacity} valid={session.canCommit} error={session.error} kind={kind}
     targetNodeId={fillTarget?.nodeId}
     targetFillIndex={fillTarget?.kind === 'solid-fill' ? fillTarget.fillIndex : undefined}
@@ -785,7 +792,8 @@ export function combineColorAlpha(color: string, opacityText: string): string {
 /** Viewport-clamped color popover for legacy hex/color swatches (selection colors,
  * shadows, page background, gradient stops) so clicking a swatch inside the right inspector never
  * triggers an unpositioned native picker clipped by the right window edge. */
-export function InlineColorDialog({ trigger, color, opacity, opacityMixed = false, portalContainer, onCommit, onCancel, onSample }: {
+export function InlineColorDialog({ trigger, color, opacity, opacityMixed = false, portalContainer, initialTab, onCommit, onCancel, onSample }: {
+  initialTab?: 'custom' | 'libraries'
   trigger: RefObject<HTMLElement | null>
   color: string
   opacity?: number
@@ -850,8 +858,9 @@ export function InlineColorDialog({ trigger, color, opacity, opacityMixed = fals
   />
 }
 
-function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color: colorValue, opacity: opacityValue, opacityPlaceholder, valid, error, kind, targetNodeId, targetFillIndex, bindingPath, bindingKind: bindingNodeKind, boundVariableId, variableReadOnly = false, onDetachVariable, onUpdateVariable, onRenameVariable, blend, onBlend, onBlendHover, onPreviewSwatch, onPreviewVariable, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onScreenSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
+function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, initialTab = 'custom', color: colorValue, opacity: opacityValue, opacityPlaceholder, valid, error, kind, targetNodeId, targetFillIndex, bindingPath, bindingKind: bindingNodeKind, boundVariableId, variableReadOnly = false, onDetachVariable, onUpdateVariable, onRenameVariable, blend, onBlend, onBlendHover, onPreviewSwatch, onPreviewVariable, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onScreenSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
   trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
+  initialTab?: 'custom' | 'libraries'
   portalContainer?: HTMLElement | null
   color: string; opacity: string; opacityPlaceholder?: string; valid: boolean; error: string; kind?: Paint['kind']
   targetNodeId?: string
@@ -925,8 +934,14 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   const styleNameField = useRef<HTMLInputElement>(null), styleTrigger = useRef<HTMLButtonElement>(null)
   const notationTrigger = useRef<HTMLButtonElement>(null), notationMenu = useRef<HTMLDivElement>(null)
   const [notation, setNotation] = useState<ColorNotation>('HEX')
-  const [tab, setTab] = useState<'custom' | 'libraries'>('custom')
+  const [tab, setTab] = useState<'custom' | 'libraries'>(initialTab)
   const [variablesOpen, setVariablesOpen] = useState(false)
+  const [variableQuery, setVariableQuery] = useState('')
+  const [variableView, setVariableView] = useState<'list' | 'grid'>('list')
+  const [activeVariable, setActiveVariable] = useState(0)
+  const [copyStatus, setCopyStatus] = useState('')
+  const variableSearchRef = useRef<HTMLInputElement>(null)
+  const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.color-panel')
   const [styleName, setStyleName] = useState<string | null>(null)
   const [renamingVariable, setRenamingVariable] = useState<string | null>(null)
   const [menu, setMenu] = useState(false)
@@ -1126,6 +1141,9 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
       if (panel.current?.contains(target) || trigger.current?.contains(target) || target?.closest('[data-property-preview-undo]')) return
       if ((liveGradient || kind === 'mesh') && target?.closest('[data-canvas-gradient-handles]')) return
       if ((preview || liveGradient) && editor && hasCanvasColorPicker(editor) && target?.closest('[data-testid="canvas"]')) return
+      // Sketch color panels stay available while editing the canvas; close
+      // only from the close button, Escape, or the owning session ending.
+      if (uiMode === 'sketch') return
       const flushed = flushPendingRef.current()
       if (!onCommitRef.current(flushed)) {
         event.preventDefault(); event.stopImmediatePropagation()
@@ -1135,7 +1153,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
     }
     document.addEventListener('pointerdown', outside, true)
     return () => document.removeEventListener('pointerdown', outside, true)
-  }, [editor, preview, liveGradient, managedDocument, draft.color])
+  }, [editor, preview, liveGradient, managedDocument, draft.color, uiMode])
   const cancelDrag = () => {
     const previous = drag.current; drag.current = null
     if (previous) update({ color: previous.color, opacity: previous.opacity })
@@ -1170,8 +1188,8 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   const boundVariable = boundVariableId ? system?.variables[boundVariableId] : undefined
   const colorVariables = variablesOpen ? Object.entries(system?.variables ?? {}).filter(([, variable]) =>
     bindingPath ? variableVisibleForBinding(variable, bindingPath, bindingNodeKind) : variable.kind === 'color') : []
-  const libraryVariables = useMemo(() => {
-    if (!system) return [] as { id: string; name: string; color: string }[]
+  const libraryVariables = useMemo<{ id: string; name: string; color: string; collectionName: string }[]>(() => {
+    if (!system) return []
     const nodeId = targetNodeId ?? (editor?.state.selection.length === 1 ? editor.state.selection[0] : undefined)
     const modes = nodeId && authoredDocument ? effectiveVariableModesForNode(authoredDocument, nodeId) : (system.activeModes ?? {})
     return Object.entries(system.variables).flatMap(([id, variable]) => {
@@ -1179,10 +1197,40 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
       try {
         const resolved = variableValue(system, id, modes, new Set(), variable.collection)
         if (typeof resolved !== 'string' || !validColor(resolved, !!editor?.state.doc.colorManagement)) return []
-        return [{ id, name: variable.name, color: resolved }]
+        return [{ id, name: variable.name, color: resolved, collectionName: system.collections[variable.collection]?.name || variable.collection }]
       } catch { return [] }
     })
   }, [system, targetNodeId, editor, authoredDocument])
+  const filteredVariables = useMemo(() => {
+    const needle = variableQuery.trim().toLocaleLowerCase()
+    return libraryVariables.filter(variable =>
+      !needle || `${variable.name} ${variable.collectionName}`.toLocaleLowerCase().includes(needle))
+  }, [libraryVariables, variableQuery])
+  const applyVariable = (variable: { id: string; color: string }) => {
+    onPreviewSwatch?.(null)
+    if (onBindVariable) onBindVariable(variable.id)
+    else update({ color: variable.color })
+  }
+  const copyCurrentColor = () => {
+    const text = parsed ? formatCssColor(draft.color, draft.opacity, documentSpace) : draft.color
+    const write = async () => {
+      try {
+        const clipboard = desktopBridge()?.clipboard
+        if (clipboard) {
+          const result = await clipboard.write({ text })
+          if (result.status === 'cancelled') return
+          if (result.status !== 'ok') throw new Error(result.message)
+        } else if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text)
+        }
+      } catch (copyError) {
+        setCopyStatus(tr(copyError instanceof Error ? copyError.message : '无法复制颜色'))
+        return
+      }
+      setCopyStatus(tr('已复制颜色'))
+    }
+    void write()
+  }
 
   const canBindVariable = !!onBindVariable && (kind === undefined || kind === 'solid' || isEditableGradient(kind))
   const canCreateStyle = liveColor && !!onCreateStyle && valid
@@ -1208,16 +1256,20 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
     return fallback ? { rgb: fallback, againstLayer: false } : null
   }, [authoredDocument, editor?.state.page, effectiveNodeId, targetFillIndex, pageBackground, documentSpace])
   const backgroundRgb = backdropInfo?.rgb ?? null
-  const contrast = editable && parsed && backgroundRgb ? contrastAgainst(parsed, backgroundRgb) : null
+  // A page background has no layer target; comparing it with itself would
+  // always report 1.00 contrast and draw a meaningless gamut boundary.
+  const contrastTarget = effectiveNodeId ? backgroundRgb : null
+  const contrast = editable && parsed && contrastTarget ? contrastAgainst(parsed, contrastTarget) : null
   const colorSpace = editable ? parsed?.space : undefined
-  const boundary = useMemo(() => colorSpace && backgroundRgb ? aaBoundary(hue, colorSpace, backgroundRgb) : '',
-    [hue, colorSpace, backgroundRgb])
+  const boundary = useMemo(() => colorSpace && contrastTarget ? aaBoundary(hue, colorSpace, contrastTarget) : '',
+    [hue, colorSpace, contrastTarget])
   const isMedia = kind === 'image' || kind === 'pattern' || !!isVideo
   const platform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? 'mac' : 'other'
   const chooseNotation = (next: ColorNotation) => { setCssDraft(null); setHexDraft(null); setNotation(next); setMenu(false) }
   return createPortal(<div ref={panel} role="dialog" aria-label={tr('填充颜色和不透明度')} aria-modal="false" tabIndex={-1}
     className="property-color-popover" data-ui-mode={uiMode} data-property-preview={preview ? '' : undefined}
-    data-picker-space={editable ? parsed?.space : undefined} data-channel-depth={editable ? String(depth) : undefined} style={{ left: position.left, top: position.top, ...(position.maxHeight !== undefined ? { maxHeight: position.maxHeight } : {}), outline: 'none' }}
+    data-panel-offset-x={panelDrag.offset.x || undefined} data-panel-offset-y={panelDrag.offset.y || undefined}
+    data-picker-space={editable ? parsed?.space : undefined} data-channel-depth={editable ? String(depth) : undefined} style={{ left: position.left + panelDrag.offset.x, top: position.top + panelDrag.offset.y, ...(position.maxHeight !== undefined ? { maxHeight: position.maxHeight } : {}), outline: 'none' }}
     onKeyDown={event => {
       if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
       if (['Backspace', 'Delete', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
@@ -1300,22 +1352,62 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
     onPointerCancel={event => { if (event.isPrimary) onGestureEnd?.('cancel', event.pointerId) }}>
     <button type="button" className="property-color-close" aria-label={tr(liveColor ? '关闭颜色编辑' : '取消颜色编辑')}
       onClick={() => { if (liveColor) onCommit(); else onCancel() }}>×</button>
-    <div className="property-color-tabs" role="tablist" aria-label={tr('颜色来源')}>
+    <div className="property-color-tabs" role="tablist" aria-label={tr('颜色来源')} {...panelDrag.dragHandleProps}>
       <button type="button" role="tab" aria-selected={tab === 'custom'} onClick={() => { setStyleName(null); setTab('custom') }}>{tr('自定义')}</button>
-      <button type="button" role="tab" aria-selected={tab === 'libraries'} onClick={() => { setVariablesOpen(false); setTab('libraries') }}>{tr('资料库')}</button>
+      <button type="button" role="tab" aria-selected={tab === 'libraries'} onClick={() => { setVariablesOpen(false); setTab('libraries') }}>{uiMode === 'sketch' ? tr('颜色变量') : tr('资料库')}</button>
     </div>
-    {tab === 'libraries' && <button ref={styleTrigger} type="button" className="property-color-add" disabled={!canCreateStyle}
+    {(tab === 'libraries' || uiMode === 'sketch') && <button ref={styleTrigger} type="button" className="property-color-add" disabled={!canCreateStyle}
       aria-label={newColorLabel} aria-expanded={canCreateStyle ? namingStyle : undefined}
       title={liveSolidFill ? newColorLabel : localSourceLabel}
       onClick={() => setStyleName(value => value === null ? '' : null)}>+</button>}
-    {tab === 'libraries' && canCreateStyle && namingStyle && <form
+    {(tab === 'libraries' || uiMode === 'sketch') && canCreateStyle && namingStyle && <form
       onKeyDown={event => { if (event.key === 'Enter') event.stopPropagation() }}
       onSubmit={event => { event.preventDefault(); if (validStyleName) onCreateStyle?.(savedName) }}>
       <label>{colorNameLabel}<input ref={styleNameField} maxLength={512} value={styleName}
         onChange={event => setStyleName(event.target.value)} /></label>
       <button type="submit" disabled={!validStyleName}>{createColorLabel}</button>
     </form>}
-    {tab === 'libraries' ? <div className="property-color-libraries" onMouseLeave={() => onPreviewSwatch?.(null)}>
+    {tab === 'libraries' && uiMode === 'sketch' ? <div className="property-color-libraries property-color-variables" data-testid="color-variables-panel" onMouseLeave={() => onPreviewSwatch?.(null)}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          if (!filteredVariables.length) return
+          event.preventDefault(); event.stopPropagation()
+          setActiveVariable(index => (index + (event.key === 'ArrowDown' ? 1 : -1) + filteredVariables.length) % filteredVariables.length)
+        } else if (event.key === 'Enter' && event.target instanceof HTMLInputElement && filteredVariables[activeVariable]) {
+          event.preventDefault(); event.stopPropagation()
+          applyVariable(filteredVariables[activeVariable])
+        }
+      }}>
+      <div className="property-color-variable-toolbar">
+        <input ref={variableSearchRef} type="search" aria-label={tr('搜索颜色变量')} placeholder={tr('搜索颜色变量')}
+          value={variableQuery} onChange={event => { setVariableQuery(event.target.value); setActiveVariable(0) }} />
+        <button type="button" aria-pressed={variableView === 'list'} aria-label={tr('列表视图')} title={tr('列表视图')}
+          onClick={() => setVariableView('list')}>☰</button>
+        <button type="button" aria-pressed={variableView === 'grid'} aria-label={tr('网格视图')} title={tr('网格视图')}
+          onClick={() => setVariableView('grid')}>▦</button>
+      </div>
+      {filteredVariables.length ? <div className={`property-color-variable-list is-${variableView}`} role="listbox" aria-label={tr('颜色变量')}>
+        {filteredVariables.map((variable, index) => <button type="button" key={variable.id} role="option"
+          aria-selected={index === activeVariable}
+          aria-label={`${tr('颜色变量')} ${variable.name}`}
+          title={`${variable.collectionName} / ${variable.name} · ${variable.color}`}
+          data-variable-id={variable.id}
+          data-active={index === activeVariable ? 'true' : 'false'}
+          onMouseEnter={() => setActiveVariable(index)}
+          onFocus={() => setActiveVariable(index)}
+          onClick={() => applyVariable(variable)}>
+          <span className="property-color-variable-dot" style={{ background: swatchPaint(variable.color, documentSpace) ?? variable.color }} aria-hidden="true" />
+          <span className="property-color-variable-copy">
+            <strong>{variable.name}</strong>
+            <small>{variable.collectionName}</small>
+          </span>
+        </button>)}
+      </div> : <p className="muted">{tr('此文件还没有颜色变量')}</p>}
+      <button type="button" className="property-color-copy" aria-label={tr('复制颜色')} title={tr('复制颜色')}
+        onClick={copyCurrentColor}>{tr('复制颜色')}</button>
+      {copyStatus && <p className="muted" role="status">{copyStatus}</p>}
+    </div> : tab === 'libraries' ? <div className="property-color-libraries" onMouseLeave={() => onPreviewSwatch?.(null)}>
       <p>{tr('颜色样式')}</p>
       {fileColors.styles.length ? <div className="property-color-swatches">{fileColors.styles.map(style => <button type="button" key={style.id}
         onMouseEnter={() => onPreviewSwatch?.(style.color)}
@@ -1365,9 +1457,11 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
       })}</div> : <p className="muted">{tr('此页还没有纯色')}</p>}
     </div> : <>
       {onKind && <div className="property-color-kinds" role="toolbar" aria-label={tr('填充类型')}>
-        {(['solid', 'linear', 'radial', 'angular', 'diamond', 'mesh', 'image', 'pattern'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
-        <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
-          disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>
+        {(uiMode === 'sketch'
+          ? ['solid', 'linear', 'radial', 'angular', 'image'] as const
+          : ['solid', 'linear', 'radial', 'angular', 'diamond', 'mesh', 'image', 'pattern'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
+        {uiMode !== 'sketch' && <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
+          disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>}
         <button ref={variableTrigger} type="button" aria-label={tr('变量')} aria-expanded={canBindVariable ? variablesOpen : undefined}
           disabled={!canBindVariable} title={tr(canBindVariable ? '本地颜色变量' : '变量填色尚未提供')}
           onClick={() => setVariablesOpen(value => !value)}>{typeIcon('variables')}</button>

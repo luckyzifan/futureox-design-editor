@@ -54,7 +54,7 @@ import { sketchSectionCoversViewport } from './sketch-sections'
 import { sketchRevealTopMargin, sketchStatusOffset } from './sketch-layout-metrics'
 
 import { sketchComponentAction } from './sketch-variants'
-import { frameTitleShown, visibleTitleEntries } from './page-frame-chrome'
+import { frameTitleRenameLabel, frameTitleShown, visibleTitleEntries } from './page-frame-chrome'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { editableInstancePath } from './sketch-instance-path'
 import { figmaDevMode, useFigmaDevMode } from './figma-dev-mode'
@@ -6457,7 +6457,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             className="canvas-frame-title-input"
             data-testid="canvas-frame-title-input"
             data-frame-title-input={frameTitleEdit.id}
-            aria-label={locale === 'en' ? 'Rename frame' : '重命名画板'}
+            aria-label={frameTitleRenameLabel(state.doc.nodes[frameTitleEdit.id], locale)}
             value={frameTitleEdit.draft}
             style={{
               position: 'absolute',
@@ -7179,7 +7179,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             entryById={entryById} view={displayView} locale={locale} hoverSuppressed={hoverSuppressed} hoverOverride={hoverOverride}
             selection={state.selection} sketchWire={!!state.sketchWire} />
         </>}
-      {selectionFeedback.message && <div role="status" data-testid="canvas-selection-reason"
+      {selectionFeedback.message && !renderPaused && <div role="status" data-testid="canvas-selection-reason"
         style={{
           position: 'absolute',
           left: state.rulers ? 28 : 12,

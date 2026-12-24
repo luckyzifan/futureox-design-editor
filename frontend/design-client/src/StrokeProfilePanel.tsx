@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useEffect, useState } from 'react'
 import { supportsIndividualStrokes, type DesignNode, type WidthPoint } from './model'
 import { NumberField } from './fields'
@@ -181,7 +182,7 @@ export function StrokeProfilePanel({
         <div className="individual-strokes">
           <label className="labeled-select">
             {trProp('四边描边')}
-            <select
+            <SketchSelect
               aria-label={trProp('四边描边')}
               value={activeSide}
               onChange={(e) => selectSide(e.target.value as IndividualStrokeSide)}
@@ -192,7 +193,7 @@ export function StrokeProfilePanel({
               <option value="left">{trProp('左')}</option>
               <option value="right">{trProp('右')}</option>
               <option value="custom">{trProp('自定义')}</option>
-            </select>
+            </SketchSelect>
           </label>
           {activeSide === 'custom' && n.strokeWeights && (
             <div className="field-grid">
