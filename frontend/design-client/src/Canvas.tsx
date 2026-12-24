@@ -201,7 +201,8 @@ import { CanvasAdjacentFrameButtons, CanvasMaterialAndShapeHandlesSvgLive, Canva
 import { usePrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
 import { canvasLayerFeedback } from './canvas-layer-feedback'
-import { applyWholeTextStyle, inlineTextPreviewSchema } from './text'
+import { applyWholeTextStyle } from './text'
+import { createTextPresentationDocument } from './canvas-text-presentation'
 import { withPreviewNode } from './canvas-preview-document'
 import { presentChrome } from './english-chrome'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
@@ -429,8 +430,60 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const domEditPreviewSupported = !outlines && !canvasFilterEdit && !residentWebgpuEditSync && !gpuPreviewAvailable &&
     (vectorPreviewSupported || !screenPaper && !exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, view))
   const editPreviewSupported = !canvasFilterEdit && (gpuPreviewAvailable || domEditPreviewSupported)
+  const [textEntry, setTextEntry] = useState<TextEditEntry | null>(null)
+  const textEntryOwner = useRef<TextEditEntry | null>(null), textEntrySequence = useRef(0)
+  const textCreatedFor = useRef<string | null>(null)
+  // A placed whiteboard object (Figma sticky) edits its text child in place.
+  // The child already has authored placeholder content, so it must not share
+  // the text tool's "remove an empty new layer" contract.
+  const boardTextCreatedFor = useRef<string | null>(null)
+  const editSpecification = useRef(onEditSpecification)
+  editSpecification.current = onEditSpecification
+  const ownsTextEntry = useCallback((entry: TextEditEntry | null) => {
+    if (!entry || textEntryOwner.current !== entry ||
+        entry.session !== editor.sessionGeneration || entry.page !== editor.state.page ||
+        !editor.state.doc.nodes[entry.id]) return false
+    const { selection, doc } = editor.state
+    if (selection.includes(entry.id)) return true
+    if (!selection.length) return false
+    // Whiteboard objects keep their root selected while editing body text.
+    const boardRoots = selection.filter(id => !!doc.nodes[id]?.board)
+    if (!boardRoots.length) return false
+    const parents = editor.parentMap(doc)
+    for (let at = parents.get(entry.id); at; at = parents.get(at))
+      if (boardRoots.includes(at)) return true
+    return false
+  }, [editor])
+  const setTextEdit = useCallback((id: string | null) => {
+    if (id && isSpecification(editor.state.doc.nodes[id])) {
+      editSpecification.current?.(id)
+      return
+    }
+    // A bubbled double-click on the active rich-text surface re-enters the same
+    // node. Keep its draft/DOM; a closed or different entry still gets a token.
+    if (id && textEntryOwner.current?.id === id && ownsTextEntry(textEntryOwner.current)) return
+    const entry = id ? { id, session: editor.sessionGeneration, page: editor.state.page, token: ++textEntrySequence.current } : null
+    textEntryOwner.current = entry
+    setTextEntry(entry)
+  }, [editor, ownsTextEntry])
+  const editSelectedText = useCallback((id: string) => {
+    if (!commitPendingEdits(editor) || editor.interactionActive || editor.state.busy) return
+    const { doc, page, selection } = editor.state
+    const editableText = doc.nodes[id]?.kind === 'text' || !!doc.nodes[id]?.connector
+    if (selection.length !== 1 || selection[0] !== id || !editableText ||
+        !interactivePath(doc, page, id, false, editor.parentMap()).length) return
+    setTextEdit(id)
+  }, [editor, setTextEdit])
+  useImperativeHandle(editTextRef, () => editSelectedText, [editSelectedText])
+  // Reject a stale entry during render, before its textarea can mount/autofocus
+  // in a replacement document. Passive cleanup alone is too late.
+  const textEdit = ownsTextEntry(textEntry) ? textEntry!.id : null
+  const [textPreview, setTextPreview] = useState<{ node: DesignNode; fonts?: DesignDocument['fonts'] } | null>(null)
+  const previewText = useCallback((node: DesignNode | null, fonts?: DesignDocument['fonts']) =>
+    setTextPreview(node ? { node, fonts } : null), [])
+  const textPresentationDocument = useMemo(() => createTextPresentationDocument(state.doc, textEdit, textPreview), [state.doc, textEdit, textPreview])
   const editPreviewVisible = presentationScopeMatches &&
-    (gpuPreviewAvailable && !!gpuMove.current?.isActive() || domEditPreviewSupported && presented.document !== state.doc)
+    (gpuPreviewAvailable && !!gpuMove.current?.isActive() || domEditPreviewSupported && presented.document !== (textPresentationDocument ?? state.doc))
   const editInputAt = useRef(0)
   const [size, setSize] = useState({ width: 1000, height: 800 })
   const sizeRef = useRef(size)
@@ -759,57 +812,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }, 600)
     return () => { cancelled = true; clearTimeout(timer) }
   }, [screenPaper, loading, onCapturePreview, exactCurrent, state.doc, state.version, state.page, view, state.grid, state.checkerboard, state.pixelPreview, size.width, size.height, editor])
-  const [textEntry, setTextEntry] = useState<TextEditEntry | null>(null)
-  const textEntryOwner = useRef<TextEditEntry | null>(null), textEntrySequence = useRef(0)
-  const textCreatedFor = useRef<string | null>(null)
-  // A placed whiteboard object (Figma sticky) edits its text child in place.
-  // The child already has authored placeholder content, so it must not share
-  // the text tool's "remove an empty new layer" contract.
-  const boardTextCreatedFor = useRef<string | null>(null)
-  const editSpecification = useRef(onEditSpecification)
-  editSpecification.current = onEditSpecification
-  const ownsTextEntry = useCallback((entry: TextEditEntry | null) => {
-    if (!entry || textEntryOwner.current !== entry ||
-        entry.session !== editor.sessionGeneration || entry.page !== editor.state.page ||
-        !editor.state.doc.nodes[entry.id]) return false
-    const { selection, doc } = editor.state
-    if (selection.includes(entry.id)) return true
-    if (!selection.length) return false
-    // Whiteboard objects keep their root selected while editing body text.
-    const boardRoots = selection.filter(id => !!doc.nodes[id]?.board)
-    if (!boardRoots.length) return false
-    const parents = editor.parentMap(doc)
-    for (let at = parents.get(entry.id); at; at = parents.get(at))
-      if (boardRoots.includes(at)) return true
-    return false
-  }, [editor])
-  const setTextEdit = useCallback((id: string | null) => {
-    if (id && isSpecification(editor.state.doc.nodes[id])) {
-      editSpecification.current?.(id)
-      return
-    }
-    // A bubbled double-click on the active rich-text surface re-enters the same
-    // node. Keep its draft/DOM; a closed or different entry still gets a token.
-    if (id && textEntryOwner.current?.id === id && ownsTextEntry(textEntryOwner.current)) return
-    const entry = id ? { id, session: editor.sessionGeneration, page: editor.state.page, token: ++textEntrySequence.current } : null
-    textEntryOwner.current = entry
-    setTextEntry(entry)
-  }, [editor, ownsTextEntry])
-  const editSelectedText = useCallback((id: string) => {
-    if (!commitPendingEdits(editor) || editor.interactionActive || editor.state.busy) return
-    const { doc, page, selection } = editor.state
-    const editableText = doc.nodes[id]?.kind === 'text' || !!doc.nodes[id]?.connector
-    if (selection.length !== 1 || selection[0] !== id || !editableText ||
-        !interactivePath(doc, page, id, false, editor.parentMap()).length) return
-    setTextEdit(id)
-  }, [editor, setTextEdit])
-  useImperativeHandle(editTextRef, () => editSelectedText, [editSelectedText])
-  // Reject a stale entry during render, before its textarea can mount/autofocus
-  // in a replacement document. Passive cleanup alone is too late.
-  const textEdit = ownsTextEntry(textEntry) ? textEntry!.id : null
-  const [textPreview, setTextPreview] = useState<{ node: DesignNode; fonts?: DesignDocument['fonts'] } | null>(null)
-  const previewText = useCallback((node: DesignNode | null, fonts?: DesignDocument['fonts']) =>
-    setTextPreview(node ? { node, fonts } : null), [])
   const textAction = useRef<{ token: number; revision: number } | null>(null)
   useEffect(() => {
     const entry = textEntryOwner.current
@@ -2058,11 +2060,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   // and the size label must follow the live authored document immediately.
   const staleCpuCommitFrame = presented?.computeBackend === 'cpu' && shownPixelDocument !== null && shownPixelDocument !== state.doc &&
     !ownedDrag && !editor.interactionActive && !heldGpuRelease.current && !(gestureFollow.current && !gestureFollow.current.holding)
-  const chromeDocument = !domPreviewShowsLiveDoc && !staleCpuCommitFrame && shownPixelDocument !== null && shownPixelDocument !== state.doc &&
+  const chromeDocument = textPresentationDocument ?? (!domPreviewShowsLiveDoc && !staleCpuCommitFrame && shownPixelDocument !== null && shownPixelDocument !== state.doc &&
     shownPixelDocument.pages.some(page => page.id === state.page) &&
     selectionFeedback.ids.every(id => !!shownPixelDocument.nodes[id])
     ? shownPixelDocument
-    : state.doc
+    : state.doc)
   useLayoutEffect(() => {
     if (gpuMovedOverlays.current.size > 0 && gpuMovedBaseDoc.current &&
         chromeDocument !== gpuMovedBaseDoc.current) {
@@ -2373,14 +2375,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const utility=useUtilityTools(editor,state.tool,displayedHit,displayView.zoom,cutMatrix,beginBoardTextEdit,editSelectedText)
   const previewFonts=useMemo(()=>utility.preview?.fonts?{...state.doc.fonts,...utility.preview.fonts}:state.doc.fonts,[state.doc.fonts,utility.preview?.fonts])
   const renderedDocument=useMemo(()=>{
-    if (textEdit && textPreview?.node.id === textEdit && state.doc.nodes[textEdit]) {
-      const { node, fonts } = textPreview
-      return kernelLayout({ ...state.doc, schemaVersion: inlineTextPreviewSchema(state.doc.schemaVersion, node),
-        fonts: fonts ?? state.doc.fonts, nodes: { ...state.doc.nodes, [node.id]: node } })
-    }
+    if (textPresentationDocument) return textPresentationDocument
     if(utility.preview){const preview=utility.preview;return kernelLayout({...state.doc,schemaVersion:Math.max(10,state.doc.schemaVersion) as typeof state.doc.schemaVersion,fonts:previewFonts,nodes:{...state.doc.nodes,...Object.fromEntries(preview.nodes.map(n=>[n.id,n]))},pages:state.doc.pages.map(p=>p.id===state.page?{...p,children:[...p.children,preview.root]}:p)})}
     return !drawingPreview?state.doc:withPreviewNode(state.doc,state.page,drawingPreview,drawingPreview.kind==='slice'?10:2)
-  },[state.doc,state.page,drawingPreview,utility.preview,textEdit,textPreview,previewFonts])
+  },[state.doc,state.page,drawingPreview,utility.preview,textPresentationDocument,previewFonts])
   useLayoutEffect(() => {
     if (!textEdit || textPreview?.node.id !== textEdit) {
       clearLiveTextGeometry(editor)
