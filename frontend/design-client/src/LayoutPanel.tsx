@@ -229,7 +229,12 @@ export function LayoutPanel({
     )
   const setLayoutMode = (mode?: AutoLayout['mode']) => {
     if (mode === 'grid' && !allowsGrid) return
-    try { editor.autoLayout(mode, ids); setSuggestionError('') }
+    try {
+      const axis = mode === 'vertical' ? 'height' : 'width'
+      const hug = uiMode === 'figma' && (mode === 'horizontal' || mode === 'vertical') && layout.wrap && n.sizing?.[axis] === 'hug'
+      editor.autoLayout(mode, ids); setSuggestionError('')
+      if (hug && editor.state.doc.nodes[n.id]?.sizing?.[axis] === 'fixed') notifySizingFixed(editor, { axis, layerId: n.id, layerName: n.name })
+    }
     catch (error) { setSuggestionError(error instanceof Error ? error.message : String(error)) }
   }
   const figmaSection = uiMode === 'figma' && n.kind === 'section'
@@ -604,8 +609,7 @@ export function LayoutPanel({
             <label className="check-row">
               <input
                 type="checkbox"
-                checked={uiMode === 'figma' && layout.mode !== 'horizontal' ? false : layout.wrap}
-                disabled={uiMode === 'figma' && layout.mode !== 'horizontal'}
+                checked={layout.wrap}
                 onChange={(e) => {
                   const wrap = e.target.checked
                   if (uiMode !== 'figma') {

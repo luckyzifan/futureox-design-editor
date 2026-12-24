@@ -155,7 +155,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
   const autoGapAll = nodes.every(node => !!node.layout && safeAlignment(node.layout.justify).startsWith('space-'))
   const justifyCommon = commonValue(nodes.map(node => safeAlignment(node.layout?.justify ?? 'start')))
   const alignCommon = commonValue(nodes.map(node => safeAlignment(node.layout?.align ?? 'start')))
-  const wrapAllowed = modes.every(mode => mode === 'horizontal')
+  const wrapAllowed = modes.every(mode => mode === 'horizontal' || mode === 'vertical')
   const wrapCommon = wrapAllowed ? commonValue(nodes.map(node => !!node.layout?.wrap)) : false
   const clipCommon = commonValue(nodes.map(node => !!node.clip))
   const modeCommon = commonValue(modes)
@@ -248,7 +248,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
           onChange={mode => {
             if (!mode) return
             commit('修改自动布局', target => {
-              if (target.layout) applyLayoutMode(target, mode as AutoLayout['mode'], sketch)
+              if (target.layout) return applyLayoutMode(target, mode as AutoLayout['mode'], sketch)
             })
           }} />
       </label>

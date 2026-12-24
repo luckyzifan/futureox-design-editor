@@ -63,13 +63,12 @@ export function applyNodeSizing(
   return undefined
 }
 
-/** Figma has no vertical Wrap. Sketch keeps its vertical Wrap support. */
-export function applyLayoutMode(node: DesignNode, mode: AutoLayout['mode'], sketch = false) {
+/** Both Figma flow directions support Wrap; pin the newly constrained axis. */
+export function applyLayoutMode(node: DesignNode, mode: AutoLayout['mode'], sketch = false): SizingNotice | undefined {
   setLayoutProperties(node, { mode }, sketch)
-  if (sketch || !node.layout || mode === 'horizontal') return
-  node.layout.wrap = false
-  delete node.layout.alignContent
-  delete node.layout.sketchWrapAlignment
+  if (sketch || !node.layout) return undefined
+  if (mode === 'horizontal' || mode === 'vertical') return node.layout.wrap ? applyLayoutWrap(node, true) : undefined
+  return applyLayoutWrap(node, false)
 }
 
 /** Enabling Wrap on a Hug container in Figma pins its main axis to Fixed. */
@@ -84,13 +83,16 @@ export function applyLayoutWrap(node: DesignNode, wrap: boolean, figma = true): 
     delete node.layout.sketchWrapAlignment
     return undefined
   }
-  if (node.layout?.mode !== 'horizontal') return undefined
+  const mode = node.layout?.mode
+  if (mode !== 'horizontal' && mode !== 'vertical') return undefined
+  const axis = mode === 'vertical' ? 'height' : 'width'
   setLayoutProperties(node, { wrap: true }, false)
-  if (node.sizing?.width !== 'hug') return undefined
-  const sizing = { ...defaultSizing(), ...node.sizing, width: 'fixed' as const }
-  delete sizing.widthRatio
+  if (node.sizing?.[axis] !== 'hug') return undefined
+  const sizing = { ...defaultSizing(), ...node.sizing, [axis]: 'fixed' as const }
+  if (axis === 'width') delete sizing.widthRatio
+  else delete sizing.heightRatio
   node.sizing = sizing
-  return { axis: 'width', layerId: node.id, layerName: node.name }
+  return { axis, layerId: node.id, layerName: node.name }
 }
 
 export function notifySizingFixed(editor: Editor, notice: SizingNotice | undefined) {
