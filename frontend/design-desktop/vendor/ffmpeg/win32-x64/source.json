@@ -7,6 +7,8 @@
   "url": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip",
   "archiveSha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
   "archiveBytes": 119467219,
+  "exeSha256": "ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07",
+  "gplv3Sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
   "license": "GPL-3.0-or-later",
   "redistribution": "Not committed: fetch with scripts/ffmpeg-fetch.mjs --download and verify the pinned digest before packaging.",
   "fetchedAt": null

@@ -32,6 +32,10 @@ export function readFfmpegSource(sourcePath = SOURCE_PATH) {
   }
   if (!/^https:\/\/[^\s]+$/.test(source.url)) throw new Error('The FFmpeg archive URL must be HTTPS')
   if (!/^[a-f0-9]{64}$/.test(source.archiveSha256)) throw new Error('archiveSha256 must be a SHA256 digest')
+  for (const field of ['exeSha256', 'gplv3Sha256']) {
+    if (source[field] !== undefined && !/^[a-f0-9]{64}$/.test(source[field]))
+      throw new Error(`${field} must be a SHA256 digest`)
+  }
   if (!Number.isSafeInteger(source.archiveBytes) || source.archiveBytes <= 0) throw new Error('archiveBytes must be a positive integer')
   if (source.license !== 'GPL-3.0-or-later' && source.license !== 'GPL-2.0-or-later') {
     throw new Error('The Windows FFmpeg build must record its GPL license')
@@ -93,26 +97,31 @@ export async function fetchWindowsFfmpeg({
       arch,
       label: 'ffmpeg.exe',
     })
-    if (source.exeSha256) {
-      const exeDigest = await sha256File(binary)
-      if (exeDigest !== source.exeSha256) throw new Error('Extracted ffmpeg.exe does not match exeSha256 in the source record')
-    }
-    await cp(binary, path.join(vendorDir, 'ffmpeg.exe'))
-    for (const [from, to] of [['LICENSE', 'LICENSE.txt'], ['LICENSE.txt', 'LICENSE.txt'], ['GPLv3.txt', 'COPYING.GPLv3'], ['COPYING.GPLv3', 'COPYING.GPLv3']]) {
-      const candidate = path.join(payload, root, from)
-      if (existsSync(candidate) && !existsSync(path.join(vendorDir, to))) await cp(candidate, path.join(vendorDir, to))
-    }
+    const exeDigest = await sha256File(binary)
+    if (source.exeSha256 && exeDigest !== source.exeSha256)
+      throw new Error('Extracted ffmpeg.exe does not match exeSha256 in the source record')
+    // Gyan's essentials build ships the full GPLv3 as LICENSE.txt only.
+    // Reuse it for both packaged names only when its exact bytes are pinned.
+    const findNotice = (...names) => names.map(name => path.join(payload, root, name)).find(file => existsSync(file) && statSync(file).isFile())
+    const license = findNotice('LICENSE.txt', 'LICENSE')
+    const gpl = findNotice('COPYING.GPLv3', 'GPLv3.txt') ?? (source.gplv3Sha256 ? license : undefined)
+    const notices = new Map([['LICENSE.txt', license], ['COPYING.GPLv3', gpl], ['source.json', path.join(vendorDir, 'source.json')]])
     for (const [fromName] of ffmpegNoticeManifest('win32')) {
-      if (!existsSync(path.join(vendorDir, fromName))) {
+      if (!notices.get(fromName)) {
         throw new Error(`The FFmpeg archive is missing required notice ${fromName}`)
       }
     }
+    if (source.gplv3Sha256 && await sha256File(gpl) !== source.gplv3Sha256)
+      throw new Error('Extracted GPLv3 text does not match gplv3Sha256 in the source record')
+    await cp(license, path.join(vendorDir, 'LICENSE.txt'))
+    await cp(gpl, path.join(vendorDir, 'COPYING.GPLv3'))
+    await cp(binary, path.join(vendorDir, 'ffmpeg.exe'))
     const observed = {
       version: source.version,
       url: source.url,
       archiveSha256: digest,
       archiveBytes: source.archiveBytes,
-      extractedExeSha256: await sha256File(path.join(vendorDir, 'ffmpeg.exe')),
+      extractedExeSha256: exeDigest,
       license: source.license,
       fetchedAt: new Date().toISOString(),
     }

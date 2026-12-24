@@ -959,17 +959,26 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
     min-width: 12px;
   }
 }
+@media (min-width: 901px) and (max-width: 999px) {
+  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar:not(.figma-draw-toolbelt, .figma-vector-edit-toolbar),
+  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar:not(.figma-draw-toolbelt, .figma-vector-edit-toolbar) > .tool-group {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+}
+.editor-shell[data-ui-mode="figma"] .canvas-workspace .kernel-status {
+  bottom: max(78px, var(--figma-kernel-status-bottom, 78px));
+}
 @media (max-width: 1180px) {
   .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-help-trigger {
     bottom: var(--floating-toolbar-status-clearance, 68px);
   }
   .editor-shell[data-ui-mode="figma"] .canvas-workspace .kernel-status {
-    bottom: max(112px, var(--figma-kernel-status-bottom, 112px));
+    /* The help button moves up with a wrapped toolbar. Leave its 32px
+       height plus a gap even before the first status measurement. */
+    bottom: max(calc(var(--floating-toolbar-status-clearance, 68px) + 40px), var(--figma-kernel-status-bottom, 112px));
     right: 12px;
   }
-}
-.editor-shell[data-ui-mode="figma"] .canvas-workspace .kernel-status {
-  bottom: max(78px, var(--figma-kernel-status-bottom, 78px));
 }
 .editor-shell[data-ui-mode="figma"] .canvas-workspace:has(.draw-pencil-tools) .kernel-status {
   bottom: max(158px, var(--figma-kernel-status-bottom, 158px));
@@ -2901,6 +2910,8 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
 :root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"],
 :root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"],
 :root[data-figma-appearance="dark"] .figma-shared-style-popover[data-ui-mode="figma"] {
+  --workspace-canvas: inherit;
+  --figma-component-purple: #c49bff;
   --workspace-panel: #2c2c2c;
   --workspace-text: #ffffff;
   --workspace-muted: #b3b3b3;
