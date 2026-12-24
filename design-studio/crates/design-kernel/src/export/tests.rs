@@ -806,8 +806,16 @@ fn png_records_srgb_and_preserves_every_byte_of_a_ramp() {
             .windows(8)
             .any(|s| s == [0, 0, 0, 1, b's', b'R', b'G', b'B'])
     );
-    assert!(validate_size(16385, 1).is_err());
-    assert!(validate_size(8192, 8192).is_err());
+    // The side and pixel ceilings scale with the trusted host memory budget,
+    // so the exact boundary of the budget this process pinned is asserted
+    // instead of one stale tier's constants: the allowance is accepted and
+    // one pixel past either ceiling still fails closed on every host.
+    let max_side = max_side();
+    assert!(validate_size(max_side, 1).is_ok());
+    assert!(validate_size(max_side + 1, 1).is_err());
+    let pixels_side = u32::try_from(max_pixels().isqrt()).unwrap();
+    assert!(validate_size(pixels_side, pixels_side).is_ok());
+    assert!(validate_size(pixels_side + 1, pixels_side + 1).is_err());
 }
 fn rgba_at(bytes: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
     let i = (y * width + x) * 4;

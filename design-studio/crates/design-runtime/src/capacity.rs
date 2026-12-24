@@ -573,9 +573,9 @@ mod tests {
         const CHILD: &str = "CAPACITY_LIMIT_CHILD";
         const TEST: &str = "capacity::tests::product_limits_scale_with_pinned_memory_in_child_processes";
         if std::env::var_os(CHILD).is_none() {
-            for (memory, paint, gradient, pixels, fonts, tiles) in [
-                (512u64 * 1024 * 1024, 16usize, 64usize, 64_000_000u64, 31usize, 512usize),
-                (4u64 * 1024 * 1024 * 1024, 128, 256, 256 * 1024 * 1024, 64, 4096),
+            for (memory, paint, gradient, pixels, side, fonts, tiles) in [
+                (512u64 * 1024 * 1024, 16usize, 64usize, 64_000_000u64, 16384u64, 31usize, 512usize),
+                (4u64 * 1024 * 1024 * 1024, 128, 256, 256 * 1024 * 1024, 32768, 64, 4096),
             ] {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", TEST, "--nocapture"])
@@ -584,6 +584,7 @@ mod tests {
                     .env("CAPACITY_LIMIT_PAINT", paint.to_string())
                     .env("CAPACITY_LIMIT_GRADIENT", gradient.to_string())
                     .env("CAPACITY_LIMIT_PIXELS", pixels.to_string())
+                    .env("CAPACITY_LIMIT_SIDE", side.to_string())
                     .env("CAPACITY_LIMIT_FONTS", fonts.to_string())
                     .env("CAPACITY_LIMIT_TILES", tiles.to_string())
                     .output()
@@ -596,6 +597,7 @@ mod tests {
         assert_eq!(paint_stack_limit() as u64, read("CAPACITY_LIMIT_PAINT"));
         assert_eq!(gradient_stops_limit() as u64, read("CAPACITY_LIMIT_GRADIENT"));
         assert_eq!(export_max_pixels(), read("CAPACITY_LIMIT_PIXELS"));
+        assert_eq!(u64::from(export_max_side()), read("CAPACITY_LIMIT_SIDE"));
         assert_eq!(pdf_import_font_limit() as u64, read("CAPACITY_LIMIT_FONTS"));
         assert_eq!(gpu_cache_tiles_limit() as u64, read("CAPACITY_LIMIT_TILES"));
         assert!(document_font_total_bytes_limit() >= 24 * 1024 * 1024);

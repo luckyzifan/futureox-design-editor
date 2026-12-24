@@ -314,10 +314,21 @@ fn synthetic_over_64_mib_embedded_image_fig_archive_imports_on_4_gib_session() {
             .values()
             .all(|n| n.fills.len() == 1 && n.fills[0].kind == "image")
     );
-    let mut oversized = crate::export::encode_rgba(1, 1, &[0, 0, 0, 255]).unwrap();
-    oversized.resize(10 * 1024 * 1024, 0);
+    // At this pinned 4 GiB session the per-image data URI allowance sits at
+    // its 64 MiB ceiling (it no longer rests on the 512 MiB floor tier's
+    // smaller constant). The largest encoded image the session admits still
+    // imports, and one encoded byte past the ceiling fails closed.
+    let limit = crate::capacity::fig_image_data_uri_limit();
+    const DATA_URI_OVERHEAD: usize = "data:image/png;base64,".len();
+    let mut admitted = crate::export::encode_rgba(1, 1, &[0, 0, 0, 255]).unwrap();
+    admitted.resize((limit - DATA_URI_OVERHEAD) / 4 * 3, 0);
     assert!(
-        crate::scene::validate_embedded_image_bytes(&oversized, false, false)
+        crate::scene::validate_embedded_image_bytes(&admitted, false, false).is_ok(),
+        "an image at the {limit}-byte encoded allowance must import"
+    );
+    admitted.push(0);
+    assert!(
+        crate::scene::validate_embedded_image_bytes(&admitted, false, false)
             .unwrap_err()
             .contains("encoded limit")
     );

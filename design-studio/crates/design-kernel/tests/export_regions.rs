@@ -1,6 +1,6 @@
 use futureox_design_kernel::{
     Engine,
-    export::{ExportBounds, RegionRequest, region_plan},
+    export::{ExportBounds, RegionRequest, max_pixels, max_side, region_plan},
 };
 use serde_json::{Value, json};
 
@@ -117,6 +117,14 @@ fn invalid_regions_fail_before_any_frame_allocation() {
     for scale in [0., -1., f64::NAN, f64::INFINITY, 128.001, 0.0001] {
         assert!(region_plan(b, scale).is_err());
     }
+    // The side and pixel ceilings scale with the trusted host memory budget,
+    // so the exact allowance of the budget this process pinned is accepted,
+    // and one pixel past either ceiling still fails before any frame
+    // allocation on every host.
+    let side = f64::from(max_side());
+    assert!(region_plan(ExportBounds { width: side, ..b }, 1.).is_ok());
+    let rows = (max_pixels() / u64::from(max_side())) as f64;
+    assert!(region_plan(ExportBounds { width: side, height: rows, ..b }, 1.).is_ok());
     for bounds in [
         ExportBounds { width: 0., ..b },
         ExportBounds { height: -1., ..b },
@@ -129,10 +137,13 @@ fn invalid_regions_fail_before_any_frame_allocation() {
             width: f64::MAX,
             ..b
         },
-        ExportBounds { width: 16385., ..b },
         ExportBounds {
-            width: 8001.,
-            height: 8000.,
+            width: side + 1.,
+            ..b
+        },
+        ExportBounds {
+            width: side,
+            height: rows + 1.,
             ..b
         },
     ] {
