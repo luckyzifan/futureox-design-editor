@@ -125,7 +125,7 @@ import { ReviewsPanel } from './ReviewsPanel'
 import { WorkspaceTabs } from './WorkspaceTabs'
 import { PendingEditContext } from './pending-edit-context'
 import { isTextEditorKeepAliveTarget } from './TextEditor'
-import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, pendingEditOwnsTarget, subscribePendingEdits } from './pending-edits'
+import { cancelPendingOperations, commitPendingEdits, commitPendingEditsAtPointer, hasPendingEdits, pendingEditOwnsTarget, subscribePendingEdits } from './pending-edits'
 import { createSidebarChromeCommands, registerChromeCommands } from './chrome-commands'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import type { DesignToolsTab } from './DesignTools'
@@ -3533,7 +3533,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (showHome && target.closest('.local-home,.settings-backdrop')) return
         const penCanvas = editor.state.tool === 'pen' && target.closest('[data-testid="canvas"]') && !target.closest('button,input,select,textarea')
         const richTextInspector = !!globalThis.document?.querySelector('.rich-text-editor') && isTextEditorKeepAliveTarget(target)
-        if (!(e.button === 0 && (panelRecoveryEntry(target) || canRefocusPendingPanelInput(target))) && !penCanvas && target !== document.activeElement && !pendingEditOwnsTarget(editor, target) && !target.closest('.rich-text-editor') && !richTextInspector && !commitPendingEdits(editor)) {
+        if (!(e.button === 0 && (panelRecoveryEntry(target) || canRefocusPendingPanelInput(target))) && !penCanvas && target !== document.activeElement && !pendingEditOwnsTarget(editor, target) && !target.closest('.rich-text-editor') && !richTextInspector && !commitPendingEditsAtPointer(editor, target, document.activeElement)) {
           e.preventDefault(); e.stopPropagation(); return
         }
         if (!ready || switching || (transitionBlocksInput && !target.closest('[data-desktop-dialog],[data-workspace-tabs],[data-locale-switch]') && !openingNavigation(target,true))) {

@@ -4,6 +4,8 @@ export type PendingEdit = {
   dirty: () => boolean
   commit: () => boolean
   ownsTarget?: (target: Element) => boolean
+  /** Blur commits valid drafts and rolls back invalid/conflicting numeric drafts. */
+  revertOnBlur?: boolean
 }
 type Owner = object
 const registries = new WeakMap<Owner, { edits: Set<PendingEdit>; listeners: Set<() => void> }>()
@@ -29,6 +31,10 @@ export function hasPendingEdits(owner: Owner) {
 export function pendingEditOwnsTarget(owner: Owner, target: Element | null) {
   return !!target && [...registry(owner).edits].some((edit) => edit.dirty() && !!edit.ownsTarget?.(target))
 }
+export function pendingEditRevertsOnBlur(owner: Owner, target: Element | null) {
+  return !!target && [...registry(owner).edits].some((edit) =>
+    edit.dirty() && edit.revertOnBlur === true && !!edit.ownsTarget?.(target))
+}
 export function commitPendingEdits(owner: Owner & { notify: (message: string) => void }) {
   for (const edit of [...registry(owner).edits]) {
     if (edit.dirty() && !edit.commit()) {
@@ -37,6 +43,18 @@ export function commitPendingEdits(owner: Owner & { notify: (message: string) =>
     }
   }
   return true
+}
+/** Pointerdown capture runs before the browser blurs the focused field. A
+ * canvas click lets numeric fields roll back invalid drafts on blur instead of
+ * deadlocking behind a retained draft. */
+export function commitPendingEditsAtPointer(owner: Owner & { notify: (message: string) => void }, target: Element | null, active: Element | null) {
+  if (commitPendingEdits(owner)) return true
+  if (!target?.closest?.('[data-testid="canvas"]') || typeof HTMLElement === 'undefined' || !(active instanceof HTMLElement) || active === target ||
+      !pendingEditRevertsOnBlur(owner, active)) return false
+  active.blur()
+  if (commitPendingEdits(owner)) return true
+  active.focus({ preventScroll: true })
+  return false
 }
 
 const operationEpochs = new WeakMap<Owner, number>()

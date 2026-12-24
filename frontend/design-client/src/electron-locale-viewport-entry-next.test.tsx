@@ -122,7 +122,7 @@ async function fieldKey(value:string){await act(async()=>width().dispatchEvent(n
 function dialog(){return document.querySelector<HTMLElement>('[role="alertdialog"]')}
 
 
-import { hasPendingEdits } from './pending-edits'
+import { commitPendingEdits, hasPendingEdits } from './pending-edits'
 async function externalLocale(locale:'zh-CN'|'en'){await act(async()=>{localStorage.setItem(INTERFACE_PREFERENCE_KEY,JSON.stringify({...interfacePreference.getSnapshot(),locale}));window.dispatchEvent(new StorageEvent('storage',{key:INTERFACE_PREFERENCE_KEY,storageArea:localStorage}));for(let i=0;i<8;i++)await Promise.resolve()});expect(interfacePreference.getSnapshot().locale).toBe(locale);expect(document.documentElement.lang).toBe(locale)}
 async function viewport(w:number,h=800){await act(async()=>{Object.defineProperties(window,{innerWidth:{configurable:true,value:w},innerHeight:{configurable:true,value:h}});window.dispatchEvent(new Event('resize'));for(let i=0;i<8;i++)await Promise.resolve()})}
 const shell=()=>document.querySelector<HTMLElement>('.editor-shell')!
@@ -217,7 +217,7 @@ test('L06 actual second-fill popover reclamps controlled viewport while preview 
 })
 
 test('L07 invalid real Inspector draft can recover while still compact via visible toggle and Escape rather than forced wider window',async()=>{
- const h=await start(),f=width(),version=editor!.state.version;await inputWidth('invalid');await fieldKey('Enter');expect(f.validity.customError).toBe(true);expect(hasPendingEdits(editor!)).toBe(true);await viewport(560,420);await externalLocale('en');expect(width()).toBe(f);expect(f.value).toBe('invalid');expect(editor!.state.doc).toBe(h.before)
+ const h=await start(),f=width(),version=editor!.state.version;await inputWidth('invalid');expect(hasPendingEdits(editor!)).toBe(true);await viewport(560,420);await externalLocale('en');expect(width()).toBe(f);expect(f.value).toBe('invalid');expect(editor!.state.doc).toBe(h.before)
  await toggle('right');if(shell().classList.contains('chrome-hide-inspector')){await press(workspaceSummary(),'Escape');await toggle('right')}
  if(shell().classList.contains('chrome-hide-inspector')){canvas().focus();await key('Escape');await toggle('right')}
  expect({rightHidden:shell().classList.contains('chrome-hide-inspector'),pending:hasPendingEdits(editor!),customError:f.validity.customError,activeIsVisibleToggle:document.activeElement===panelToggle('right')},'Invalid draft needs a usable narrow-window recovery route through visible controls').toMatchObject({rightHidden:false})
@@ -226,13 +226,13 @@ test('L07 invalid real Inspector draft can recover while still compact via visib
 
 async function pointerActivate(target:HTMLElement, onAcceptedClick?: () => void){let prevented=false;await act(async()=>{const down=new MouseEvent('pointerdown',{bubbles:true,cancelable:true,button:0,clientX:20,clientY:20});Object.defineProperties(down,{pointerId:{value:41},isPrimary:{value:true},pointerType:{value:'mouse'}});target.dispatchEvent(down);prevented=down.defaultPrevented;if(!prevented)target.focus();const up=new MouseEvent('pointerup',{bubbles:true,cancelable:true,button:0,clientX:20,clientY:20});Object.defineProperties(up,{pointerId:{value:41},isPrimary:{value:true},pointerType:{value:'mouse'}});target.dispatchEvent(up);target.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,button:0}));if(!prevented)onAcceptedClick?.();for(let i=0;i<8;i++)await Promise.resolve()});return prevented}
 async function keyboardActivate(target:HTMLElement,k:'Enter'|' '){let prevented=false;await act(async()=>{target.focus();const down=new KeyboardEvent('keydown',{key:k,code:k===' '?'Space':'Enter',bubbles:true,cancelable:true});target.dispatchEvent(down);prevented=down.defaultPrevented;target.dispatchEvent(new KeyboardEvent('keyup',{key:k,code:k===' '?'Space':'Enter',bubbles:true,cancelable:true}));/* jsdom has no native button default activation; synthesize only when capture did not cancel it. */if(!prevented)target.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));for(let i=0;i<8;i++)await Promise.resolve()});return prevented}
-for(const entry of ['pointer','Enter','Space'] as const)test(`L08 hidden invalid Inspector reveal through ${entry} preserves original input error and restores focus for one corrected commit`,async()=>{
- const h=await start(),f=width(),version=editor!.state.version;await inputWidth('invalid');await fieldKey('Enter');expect(f.validity.customError).toBe(true);await viewport(560);expect(shell().classList.contains('chrome-hide-inspector')).toBe(true);await workspaceOpen(entry);const reveal=panelToggle('right');const blocked=entry==='pointer'?await pointerActivate(reveal):await keyboardActivate(reveal,entry==='Space'?' ':'Enter')
- expect(blocked,'Revealing hidden pending owner must not be cancelled by App capture').toBe(false);expect(shell().classList.contains('chrome-hide-inspector')).toBe(false);expect(width()).toBe(f);expect(f.value).toBe('invalid');expect(f.validity.customError).toBe(true);expect(hasPendingEdits(editor!)).toBe(true);expect(document.activeElement,'Original visible invalid input must regain focus, not a detached or hidden substitute').toBe(f);expect(editor!.state.doc).toBe(h.before);expect(editor!.state.version).toBe(version)
+for(const entry of ['pointer','Enter','Space'] as const)test(`L08 hidden invalid Inspector rollback through ${entry} reveal leaves a clean field for one corrected commit`,async()=>{
+ const h=await start(),f=width(),version=editor!.state.version;await inputWidth('invalid');await viewport(560);expect(shell().classList.contains('chrome-hide-inspector')).toBe(true);await workspaceOpen(entry);const reveal=panelToggle('right');const blocked=entry==='pointer'?await pointerActivate(reveal):await keyboardActivate(reveal,entry==='Space'?' ':'Enter')
+ expect(blocked,'Revealing hidden Inspector must not be cancelled by App capture').toBe(false);expect(shell().classList.contains('chrome-hide-inspector')).toBe(false);expect(width()).toBe(f);expect(f.value).toBe('80');expect(f.validity.customError).toBe(false);expect(hasPendingEdits(editor!)).toBe(false);expect(editor!.state.doc).toBe(h.before);expect(editor!.state.version).toBe(version)
  await typeField(f,'125');await press(f,'Enter');const after=editor!.state.doc;expect(after.nodes[h.id].width).toBe(125);expect(after.nodes[h.id].height).toBe(50);expect(after.nodes[h.other]).toEqual(h.before.nodes[h.other]);expect(editor!.state.version).toBe(version+1);expect(hasPendingEdits(editor!)).toBe(false);await undo();expect(editor!.state.doc).toEqual(h.before);expect(editor!.canUndo).toBe(false);await redo();expect(editor!.state.doc).toEqual(after)
 })
 test('L09 visible invalid owner still blocks panel close sidebar navigation and New until Escape cancels',async()=>{
- const h=await start();await viewport(560);await openCompactBoth();const f=width(),version=editor!.state.version;await inputWidth('invalid');await fieldKey('Enter');expect(document.activeElement).toBe(f);expect(f.validity.customError).toBe(true)
+ const h=await start();await viewport(560);await openCompactBoth();const f=width(),version=editor!.state.version;await inputWidth('invalid');expect(document.activeElement).toBe(f);expect(f.validity.customError).toBe(false)
  for(const side of ['left','right'] as const){expect(await pointerActivate(panelToggle(side))).toBe(true);expect(panelToggle(side).getAttribute('aria-expanded')).toBe('true');expect(document.activeElement).toBe(f)}
  const otherLayer = document.querySelector<HTMLElement>(`[data-testid="layer-${h.other}"]`)!
  expect(otherLayer).not.toBeNull()
@@ -256,15 +256,14 @@ async function workspaceOpen(entry:'pointer'|'Enter'|'Space'='pointer') {
 }
 
 test('L10 fake recovery markers and unrelated side cannot bypass actual pending panel owner',async()=>{
- const h=await start(),f=width();await inputWidth('invalid');await fieldKey('Enter');await viewport(560);await workspaceOpen()
+ const h=await start(),f=width();await workspaceOpen();await inputWidth('invalid');await viewport(560)
  const fake=document.createElement('button');fake.textContent='Synthetic unrelated control';fake.setAttribute('data-panel-reveal','right');fake.setAttribute('data-panel-recovery','right');shell().append(fake)
  try{expect(await pointerActivate(fake)).toBe(true);expect(shell().classList.contains('chrome-hide-inspector')).toBe(true);expect(editor!.state.doc).toBe(h.before);expect(hasPendingEdits(editor!)).toBe(true)
-  await workspaceOpen();expect(await pointerActivate(panelToggle('left'))).toBe(true);expect(panelToggle('left').getAttribute('aria-expanded')).toBe('false');expect(panelToggle('right').getAttribute('aria-expanded')).toBe('false');expect(f.value).toBe('invalid');expect(f.validity.customError).toBe(true)
-  const outside=document.createElement('button');outside.setAttribute('data-panel-reveal','right');document.body.append(outside);try{await pointerActivate(outside);expect(panelToggle('right').getAttribute('aria-expanded')).toBe('false');expect(editor!.state.doc).toBe(h.before);expect(editor!.canUndo).toBe(false)}finally{outside.remove()}
+  const outside=document.createElement('button');outside.setAttribute('data-panel-reveal','right');document.body.append(outside);try{await pointerActivate(outside);expect(panelToggle('right').getAttribute('aria-expanded')).toBe('false');expect(editor!.state.doc).toBe(h.before);expect(editor!.canUndo).toBe(false);expect(f.value).toBe('80');expect(f.validity.customError).toBe(false);expect(hasPendingEdits(editor!)).toBe(false)}finally{outside.remove()}
  }finally{fake.remove()}
 })
 for(const transition of ['same-ID session','selection'] as const)test(`L11 queued panel focus recovery cannot target stale input after ${transition} replacement`,async()=>{
- const h=await start(),f=width(),initialSession=editor!.sessionGeneration;await inputWidth('invalid');await fieldKey('Enter');await viewport(560);await workspaceOpen();const reveal=panelToggle('right');let fired=false,armed=false,oldFocusAfterTransition=0
+ const h=await start(),f=width(),initialSession=editor!.sessionGeneration;await inputWidth('invalid');await viewport(560);await workspaceOpen();const reveal=panelToggle('right');let fired=false,armed=false,oldFocusAfterTransition=0
  const focus=()=>{if(armed)oldFocusAfterTransition++};f.addEventListener('focus',focus)
  // Controlled synchronous cancellation through the real NumberField handler,
  // not an assertion that a user can reach this hidden field. No registry clear,
@@ -278,7 +277,30 @@ for(const transition of ['same-ID session','selection'] as const)test(`L11 queue
  }finally{f.removeEventListener('focus',focus)}
 })
 test('L12 queued recovery does not steal a newer visible editable focus owner',async()=>{
- const h=await start(),f=width();await inputWidth('invalid');await fieldKey('Enter');await viewport(560);await workspaceOpen();const reveal=panelToggle('right'),newOwner=document.createElement('input');newOwner.setAttribute('aria-label','External editable focus owner');newOwner.value='Independent draft';document.body.append(newOwner);let fired=false
+ const h=await start(),f=width();await inputWidth('invalid');await viewport(560);await workspaceOpen();const reveal=panelToggle('right'),newOwner=document.createElement('input');newOwner.setAttribute('aria-label','External editable focus owner');newOwner.value='Independent draft';document.body.append(newOwner);let fired=false
  const interrupt=()=>{fired=true;newOwner.focus()}
- try{expect(await pointerActivate(reveal,interrupt)).toBe(false);expect(fired).toBe(true);expect(shell().classList.contains('chrome-hide-inspector')).toBe(false);expect(document.activeElement).toBe(newOwner);expect(newOwner.value).toBe('Independent draft');expect(width()).toBe(f);expect(f.value).toBe('invalid');expect(f.validity.customError).toBe(true);expect(hasPendingEdits(editor!)).toBe(true);expect(editor!.state.doc).toBe(h.before);expect(editor!.canUndo).toBe(false)}finally{newOwner.remove()}
+ try{expect(await pointerActivate(reveal,interrupt)).toBe(false);expect(fired).toBe(true);expect(shell().classList.contains('chrome-hide-inspector')).toBe(false);expect(document.activeElement).toBe(newOwner);expect(newOwner.value).toBe('Independent draft');expect(width()).toBe(f);expect(f.value).toBe('80');expect(f.validity.customError).toBe(false);expect(hasPendingEdits(editor!)).toBe(false);expect(editor!.state.doc).toBe(h.before);expect(editor!.canUndo).toBe(false)}finally{newOwner.remove()}
+})
+test('L13 invalid Inspector width rolls back on Enter and canvas pointerdown without a PendingEdit deadlock',async()=>{
+ const h=await start(),f=width(),version=editor!.state.version
+ await inputWidth('-50');await fieldKey('Enter')
+ expect(editor!.state.doc.nodes[h.id].width).toBe(0.01)
+ expect(f.value).toBe('0.01');expect(f.validity.customError).toBe(false);expect(hasPendingEdits(editor!)).toBe(false)
+ expect(editor!.state.version).toBe(version+1);expect(document.activeElement).toBe(canvas())
+ await key('d',{metaKey:true})
+ expect(editor!.state.doc.pages[0].children).toHaveLength(3)
+ await undo();expect(editor!.state.doc.pages[0].children).toHaveLength(2)
+ await undo();expect(editor!.state.doc).toEqual(h.before)
+ await inputWidth('100/0');expect(hasPendingEdits(editor!)).toBe(true)
+ Object.assign(canvas(),{setPointerCapture(){},releasePointerCapture(){},hasPointerCapture:()=>false})
+ const down=new MouseEvent('pointerdown',{bubbles:true,cancelable:true,button:0,clientX:20,clientY:20})
+ Object.defineProperties(down,{pointerId:{value:7},isPrimary:{value:1},pointerType:{value:'mouse'}})
+ const cancel=new MouseEvent('pointercancel',{bubbles:true,cancelable:true,button:0,clientX:20,clientY:20})
+ Object.defineProperties(cancel,{pointerId:{value:7},isPrimary:{value:1},pointerType:{value:'mouse'}})
+ await act(async()=>{canvas().dispatchEvent(down);canvas().dispatchEvent(cancel)})
+ expect(hasPendingEdits(editor!)).toBe(false);expect(commitPendingEdits(editor!)).toBe(true)
+ expect(f.value).toBe('80');expect(f.validity.customError).toBe(false);expect(editor!.state.doc).toEqual(h.before)
+ await act(async()=>editor!.select([h.id]))
+ await key('d',{metaKey:true});expect(editor!.state.doc.pages[0].children).toHaveLength(3)
+ await undo();expect(editor!.state.doc).toEqual(h.before)
 })

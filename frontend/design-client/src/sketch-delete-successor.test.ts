@@ -139,9 +139,12 @@ test('Sketch covers the last row, a locked neighbor, a hidden neighbor, and an o
   const solo = open(grouped([only]).document, 'sketch')
   solo.select([only.id])
   solo.remove()
-  expect(Object.values(solo.state.doc.nodes).some(layer => layer.name === '编组' && layer.children.length === 0)).toBe(true)
+  expect(solo.state.doc.nodes[only.id]).toBeUndefined()
+  expect(Object.values(solo.state.doc.nodes).some(layer => layer.name === '编组' && layer.children.length === 0)).toBe(false)
   expect(solo.state.selection).toEqual([])
   solo.undo()
+  expect(solo.state.doc.nodes[only.id]).toBeDefined()
+  expect(Object.values(solo.state.doc.nodes).some(layer => layer.name === '编组' && layer.children.includes(only.id))).toBe(true)
   expect(solo.state.selection).toEqual([only.id])
 })
 
