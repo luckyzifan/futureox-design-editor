@@ -3521,7 +3521,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // geometry. An in-progress drawing never enters the saved document.
     const result = resolveShapeCreation(d.creationSeed, {
       anchor: d.start, pointer: d.pointer, screenDistance: d.screenDistance || 0,
-      ...modifiers, snap: editor.state.snapPixels || ['frame', 'section'].includes(d.creationSeed.kind),
+      ...modifiers, snap: editor.state.snapPixels || ['frame', 'section'].includes(d.creationSeed.kind), centerClick: uiMode === 'figma' && d.creationTool === 'rectangle',
       clickSize: uiMode === 'sketch' && (d.creationTool === 'frame' || d.creationTool === 'graphic' || d.creationTool === 'section')
         ? sketchSizes.current[d.creationTool] : d.figmaFrameClick?.size,
     })
