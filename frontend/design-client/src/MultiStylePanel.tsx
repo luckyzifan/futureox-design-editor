@@ -337,7 +337,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         sketch={sketch}
         managed={!!editor.authoredDocument.colorManagement}
         color={typeof sharedPaintColor === 'string' ? sharedPaintColor : undefined}
-        gradient={isEditableGradient(slot.kind) ? gradientPreview({ kind: slot.kind, angle: typeof styleValue(items[0], `${prefix}angle`) === 'number' ? styleValue(items[0], `${prefix}angle`) as number : undefined, transform: Array.isArray(styleValue(items[0], `${prefix}transform`)) ? styleValue(items[0], `${prefix}transform`) as Paint['transform'] : undefined, stops: Array.isArray(gradientSource) ? gradientSource as { offset: number; color: string }[] : undefined, colorInterpolation: (field === 'strokes' ? (items[0] as Stroke).paint : items[0] as Paint).colorInterpolation }) : undefined}
+        gradient={isEditableGradient(slot.kind) ? gradientPreview({ kind: slot.kind, angle: typeof styleValue(items[0], `${prefix}angle`) === 'number' ? styleValue(items[0], `${prefix}angle`) as number : undefined, transform: Array.isArray(styleValue(items[0], `${prefix}transform`)) ? styleValue(items[0], `${prefix}transform`) as Paint['transform'] : undefined, stops: Array.isArray(gradientSource) ? gradientSource as { offset: number; color: string }[] : undefined, colorInterpolation: (items[0] as Paint).colorInterpolation }) : undefined}
         opacity={sharedPaintOpacity} opacityLabel={displayLabel(`${title}不透明度 %`)} colorLabel={displayLabel(`${title}颜色`)}
         visible={visible} visibleMixed={visibleMixed} hideLabel={hideLabel}
         removeLabel={removeLabel}
