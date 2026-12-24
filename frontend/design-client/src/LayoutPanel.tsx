@@ -205,7 +205,9 @@ export function LayoutPanel({
       const ratio = sketchRelativeRatio(doc, target, axis, parent.id)
       if (ratio === undefined) return
       const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
-      target.sizing = { ...defaultSizing(), ...target.sizing, [axis]: 'relative', [ratioKey]: ratio }
+      // The shared sizing contract syncs text wrap: a width that is no longer
+      // auto-width turns an auto-width text into a wrapped text box (#5840).
+      applyNodeSizing(doc, target, { [axis]: 'relative', [ratioKey]: ratio }, { parentId: parent.id })
     }, '修改响应式尺寸')
   const updateStackOrder = (order: StackingOrder) => editor.updateProperties(ids, (target, doc) => {
     const current = target.layout

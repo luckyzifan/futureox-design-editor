@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
+import { useMakeGridPreview } from './VectorEditOverlay'
 import {
   applySketchGrid, bindMakeGridDialog, clearMakeGridPreview, makeGridTargetIsCurrent, MAX_GRID_CELLS,
   setMakeGridPreview, validMakeGridOptions, type MakeGridTarget,
@@ -49,6 +50,22 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
   const [failure, setFailure] = useState('')
   const number = (value: string) => value.trim() ? Number(value) : NaN
   const options = { rows: number(fields.rows), columns: number(fields.columns), gapX: number(fields.gapX), gapY: number(fields.gapY) }
+  // Canvas handle drags publish through the preview channel; the dialog must
+  // follow them (Rotate Copies syncs its center the same way) so confirming
+  // commits the dragged lattice instead of the stale typed fields.
+  const preview = useMakeGridPreview(editor)
+  const canvasOptions = preview && preview.target === target ? preview.options : null
+  useEffect(() => {
+    if (!canvasOptions) return
+    setFields(previous => {
+      const next = {
+        rows: String(canvasOptions.rows), columns: String(canvasOptions.columns),
+        gapX: String(canvasOptions.gapX), gapY: String(canvasOptions.gapY),
+      }
+      return previous.rows === next.rows && previous.columns === next.columns &&
+        previous.gapX === next.gapX && previous.gapY === next.gapY ? previous : next
+    })
+  }, [canvasOptions])
   const current = makeGridTargetIsCurrent(editor, target)
   const valid = validMakeGridOptions(target, options)
   const added = options.rows * options.columns - cells.length
@@ -94,7 +111,9 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
       <form noValidate onSubmit={event => {
         event.preventDefault()
         if (!current || !valid) return
-        const result = applySketchGrid(editor, target, options)
+        // Commit exactly what the canvas preview shows; the synced fields
+        // agree with it, but the channel value wins if a drag just landed.
+        const result = applySketchGrid(editor, target, canvasOptions ?? options)
         if (result?.status === 'committed' || result?.status === 'unchanged') {
           clearMakeGridPreview(editor)
           onClose()
