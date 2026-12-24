@@ -1,8 +1,10 @@
-import { MAX_SHAPE_POINTS, defaultLayerExportSetting, defaultSizing, defaultTextStyle, localizedGeneratedName, node, uid, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
+import { MAX_SHAPE_POINTS, defaultLayerExportSetting, defaultSizing, defaultTextStyle, localizedGeneratedName, node, uid, stroke, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
 import { regularShapePoints, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
 import { interfacePreference } from './interface-preference'
 import { applyFigmaDefaultStyle, applySketchDefaultStyle } from './sketch-default-style'
+import { SKETCH_PENCIL_COLOR } from './freehand'
+import type { UiMode } from './interface-preference'
 
 export type ShapeCreationKind = 'slice' | 'rectangle' | 'ellipse' | 'polygon' | 'star' | 'line' | 'arrow' | 'frame' | 'section' | 'text'
 export type ShapeCreationSeed = DesignNode & { kind: ShapeCreationKind }
@@ -92,6 +94,14 @@ export function createShapeSeed(kind: ShapeCreationKind | 'graphic', id: string 
     else applyFigmaDefaultStyle(seed)
   }
   return seed
+}
+
+/** New pen paths are the only call site; imported/continued paths retain their style. */
+export function applyNewPenStyle(seed: DesignNode, closed: boolean, mode: UiMode): void {
+  if (mode === 'sketch' && !closed) {
+    seed.strokes = [stroke(SKETCH_PENCIL_COLOR, 1)]
+    applySketchDefaultStyle(seed)
+  }
 }
 
 /** Resolve the authored geometry once for both preview and commit. Snapping

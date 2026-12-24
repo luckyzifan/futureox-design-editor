@@ -163,7 +163,7 @@ import { FreehandPreview, type FreehandPreviewHandle } from './FreehandPreview'
 import { brushPreviewSettings } from './draw-brush-style'
 import { figmaDrawDocksFreehandOptions } from './app-tool-catalog'
 
-import { createShapeSeed, resolveShapeCreation, creationPointCount, creationToolStaysArmed, creationGhostNode, creationGhostWorldTransform, creationPreviewPoints, creationVisiblePaint, retainHeldCreation, translateCreationAnchor, breakOpenPageMaskChain, type ShapeCreationKind } from './shape-creation'
+import { createShapeSeed, resolveShapeCreation, creationPointCount, creationToolStaysArmed, creationGhostNode, creationGhostWorldTransform, creationPreviewPoints, creationVisiblePaint, retainHeldCreation, translateCreationAnchor, breakOpenPageMaskChain, applyNewPenStyle, type ShapeCreationKind } from './shape-creation'
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
@@ -2510,6 +2510,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         })
         const createdNode = node('vector', b.x, b.y, Math.max(b.width, 1), Math.max(b.height, 1))
         createdNode.network = g
+        applyNewPenStyle(createdNode, !!p.closed, interfacePreference.getSnapshot().uiMode)
         editor.change(`创建${createdNode.name}`, (document) => {
           document.nodes[createdNode.id] = createdNode
           const page = document.pages.find(page => page.id === editor.state.page)!
