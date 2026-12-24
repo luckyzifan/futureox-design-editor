@@ -21,6 +21,7 @@ const warnings = {
   'extended-variable-collection-not-expressible-in-fig': ['FIG 无法保留扩展变量集合的继承关系，导出副本中的集合将不再继承父集合。', 'FIG cannot preserve extended variable collection inheritance; collections in the copy will not inherit from their parent.'],
   'variable-collection-overrides-not-expressible-in-fig': ['FIG 无法保留扩展变量集合的稀疏覆盖值，导出副本将移除这些覆盖。', 'FIG cannot preserve sparse overrides on extended variable collections; the copy will omit those overrides.'],
   'document-animation-tracks-not-expressible-in-fig': ['FIG 无法保留文档动画轨道，导出副本将不包含动画。', 'FIG cannot preserve document animation tracks; the copy will omit animations.'],
+  'text-default-baseline-retained-for-futureox': ['部分底对齐文字的本地基线已保留在兼容信息中；原生 Figma 的排版可能不同。', 'Some bottom-aligned local text baselines are retained for Futureox; native Figma typography may differ.'],
   'text-line-box-retention-truncated': ['部分文字的首行基线信息无法保留。', 'Some first-line baselines cannot be preserved.'],
   'text-segment-and-paragraph-line-height-not-both-expressible-in-fig': ['局部行高将被段落行高替代。', 'Paragraph line height will replace line heights on individual text runs.'],
   'text-paragraph-line-height-range-not-expressible-in-fig': ['段落行高的上下限无法保留。', 'Paragraph line height limits cannot be preserved.'],
