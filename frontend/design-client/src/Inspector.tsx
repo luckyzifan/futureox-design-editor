@@ -53,6 +53,8 @@ import { TextInput } from './TextEditor'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
 import { clearWholeTextRunColor, setWholeTextFontSize, wholeTextRunValues } from './text'
+import { applyActiveTextRangeStyle } from './active-text-edit'
+import { supportsStrokeAlignment } from './stroke-profile'
 import { selectionParentBounds } from './canvas-view'
 import { canAutoPinChild, figmaGroupConstraintMembers, nextConstraint } from './layout-constraints'
 import { isEffectivelyLocked } from './layer-lock'
@@ -1685,11 +1687,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     bases={runSizes.length === 1 ? undefined : runSizes.map(size => size * units.style)}
                     min={units.style}
                     max={1024 * units.style}
-                    onChange={(v) =>
+                    onChange={(v) => {
+                      if (applyActiveTextRangeStyle(editor, n.id, { fontSize: v / units.style }, '修改字号')) return
                       update((n) => {
                         setWholeTextFontSize(n, v / units.style)
                       })
-                    }
+                    }}
                   />
                 )
                 const fontSizeControl = uiMode === 'figma' ? (
@@ -1823,7 +1826,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                 value={p}
                 target={p.kind === 'solid' ? { kind: 'solid-fill', nodeId: n.id, fillId: p.id, fillIndex: i } : undefined}
-                onChange={(p) =>
+                onChange={(p) => {
+                  const previous = n.fills[i]
+                  if (p.kind === 'solid' && p.color !== previous?.color &&
+                      applyActiveTextRangeStyle(editor, n.id, { color: p.color }, '修改填充')) return
                   update((n, document) => {
                     if (n.fills[i]) {
                       const previousStops = n.fills[i].stops
@@ -1833,7 +1839,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       reconcilePaintRowBindings(n, 'fills', i, previousStops, document)
                     }
                   }, '修改填充')
-                }
+                }}
               />
             </StylePropertyRow>
             </PaintRowShell>
@@ -1888,17 +1894,18 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 {rawWeightField}
               </PropertyVariableSlot>
             ) : rawWeightField
+            const alignmentSupported = supportsStrokeAlignment(n)
             const alignSelect = (
               <AppSelect<Stroke['align']>
                 ariaLabel={tr(uiMode === 'sketch' ? "边框位置" : "描边位置")}
-                value={st.align}
+                value={alignmentSupported ? st.align : 'center'}
                 options={[
                   { value: 'center', label: tr("居中") },
-                  { value: 'inside', label: tr("内部") },
-                  { value: 'outside', label: tr("外部") },
+                  { value: 'inside', label: tr("内部"), disabled: !alignmentSupported },
+                  { value: 'outside', label: tr("外部"), disabled: !alignmentSupported },
                 ]}
                 onChange={(align) => update((n) => {
-                  if (n.strokes[i]) n.strokes[i].align = align
+                  if (n.strokes[i]) n.strokes[i].align = supportsStrokeAlignment(n) ? align : 'center'
                 })}
               />
             )

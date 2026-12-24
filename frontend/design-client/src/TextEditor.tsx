@@ -36,6 +36,7 @@ import { dispatchEditorCommand } from './editor-commands'
 import { applyWholeTextStyle, baselineTextStylePatch, updateTextLayerTitle } from './text'
 import { clearLiveTextGeometry, setLiveTextGeometry } from './live-text-geometry'
 import { richTextRunPatch, type ParsedRichText } from './rich-text-paste'
+import { notifyActiveTextEditChanged, registerActiveTextEdit, type ActiveTextEditSession } from './active-text-edit'
 
 const INSPECTOR_EDIT_TARGETS = '.properties-workspace, .properties-content, .inspector, .inspector-scroll, .text-style-panel, [data-property-section]'
 const TEXT_EDITOR_POPOVER_TARGETS = '.property-color-popover, .figma-font-popover, .figma-shared-style-popover'
@@ -316,6 +317,9 @@ export function CanvasTextEditor({
     [, setTypingStyleRevision] = useState(0),
     [caretAffinity, setCaretAffinity] = useState<CaretAffinity>('downstream'),
     [linkPromptOpen, setLinkPromptOpen] = useState(false)
+  const selectionRef = useRef<[number, number]>([0, node.text.length])
+  selectionRef.current = selection
+  const applyActiveRangeStyleRef = useRef<(patch: Partial<TextRun>, range: [number, number], label?: string) => boolean>(() => false)
   const caretAffinityRef = useRef<CaretAffinity>('downstream')
   const updateCaretAffinity = (next: CaretAffinity) => {
     if (caretAffinityRef.current === next) return
@@ -464,6 +468,7 @@ export function CanvasTextEditor({
       const { selectionStart, selectionEnd } = input.current
       clearMovedTypingStyle(selectionStart, selectionEnd)
       updateCaretAffinity('downstream')
+      selectionRef.current = [selectionStart, selectionEnd]
       setSelection([selectionStart, selectionEnd])
     }
   }
@@ -472,7 +477,9 @@ export function CanvasTextEditor({
     updateCaretAffinity(affinity)
     input.current?.focus()
     input.current?.setSelectionRange(Math.min(a, b), Math.max(a, b), a > b ? 'backward' : 'forward')
-    setSelection([Math.min(a, b), Math.max(a, b)])
+    const next: [number, number] = [Math.min(a, b), Math.max(a, b)]
+    selectionRef.current = next
+    setSelection(next)
   }
   const finish = (cancel = false, restoreCanvasFocus = false) => {
     if (isCurrent && !isCurrent()) return true
@@ -494,6 +501,7 @@ export function CanvasTextEditor({
       finishAfterFont.current = false
       done.current = true
       pendingEditsChanged(editor)
+      notifyActiveTextEditChanged(editor)
       onClose(restoreCanvasFocus)
       return true
     }
@@ -561,6 +569,7 @@ export function CanvasTextEditor({
     finishAfterFont.current = false
     done.current = true
     pendingEditsChanged(editor)
+    notifyActiveTextEditChanged(editor)
     onClose(restoreCanvasFocus)
     return true
   }
@@ -850,6 +859,7 @@ export function CanvasTextEditor({
       Math.max(0, Math.min(len, Math.max(nextSelection[0], nextSelection[1]))),
     ]
     pendingSelection.current = clamped
+    selectionRef.current = clamped
     setDraft(clone)
     if (focus) select(clamped[0], clamped[1])
     else {
@@ -857,7 +867,8 @@ export function CanvasTextEditor({
       setSelection(clamped)
     }
   }
-  const flushDraft = (field: HTMLTextAreaElement, focus = true, allowAmend = true) => {
+  const flushDraft = (field: HTMLTextAreaElement, focus = true, allowAmend = true,
+    range?: [number, number], historyLabel = '编辑富文本') => {
     if (!draftChanged()) return true
     if (editor.sessionGeneration !== session.current) return false
     const live = editor.state.doc.nodes[node.id]
@@ -886,12 +897,37 @@ export function CanvasTextEditor({
       }
       if (edited.has('textRuns')) n.textRuns = latest.current.textRuns
       storeRemappedSourceFonts(doc, n.id, editedSource.current)
-    }, '编辑富文本', undefined, allowAmend && newLayer && !newLayerCommitted.current)
+    }, historyLabel, undefined, allowAmend && newLayer && !newLayerCommitted.current)
     if (editor.state.version === version) return false
     if (newLayer) newLayerCommitted.current = true
-    adopt([field.selectionStart, field.selectionEnd], focus)
+    adopt(range ?? [field.selectionStart, field.selectionEnd], focus)
     return true
   }
+  // Inspector edits during an active region selection become their own
+  // undoable rich-text step on that subrange, never a whole-layer overwrite.
+  applyActiveRangeStyleRef.current = (patch, range, label) => {
+    if (done.current || composing.current || (isCurrent && !isCurrent())) return false
+    const field = input.current
+    if (!field || editor.sessionGeneration !== session.current) return false
+    if (draftChanged() && !flushDraft(field, false, false, range, label)) return false
+    style(patch, range, undefined, false)
+    if (draftChanged()) flushDraft(field, false, false, range, label)
+    return true
+  }
+  useEffect(() => {
+    const activeSession: ActiveTextEditSession = {
+      nodeId: node.id,
+      editorSession: session.current,
+      isActive: () => !done.current && !composing.current &&
+        editor.sessionGeneration === session.current && (!isCurrent || isCurrent()),
+      selection: () => selectionRef.current,
+      applyStyle: (patch, range, label) => applyActiveRangeStyleRef.current(patch, range, label),
+    }
+    return registerActiveTextEdit(editor, activeSession)
+  }, [editor, node.id])
+  useEffect(() => {
+    notifyActiveTextEditChanged(editor)
+  }, [editor, selection[0], selection[1], draft])
   useEffect(() => {
     const scope = globalThis.document
     if (!scope || typeof scope.addEventListener !== 'function') return
@@ -1741,6 +1777,7 @@ export function CanvasTextEditor({
         onChange={(e) => {
           if (composing.current || (e.nativeEvent as InputEvent)?.isComposing) {
             setCompositionText(e.target.value)
+            selectionRef.current = [e.target.selectionStart, e.target.selectionEnd]
             setSelection([e.target.selectionStart, e.target.selectionEnd])
             return
           }
@@ -1752,7 +1789,10 @@ export function CanvasTextEditor({
         }}
         onSelect={() => {
           if (composing.current) {
-            if (input.current) setSelection([input.current.selectionStart, input.current.selectionEnd])
+            if (input.current) {
+              selectionRef.current = [input.current.selectionStart, input.current.selectionEnd]
+              setSelection([input.current.selectionStart, input.current.selectionEnd])
+            }
             return
           }
           sync()

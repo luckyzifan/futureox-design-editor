@@ -51,6 +51,13 @@ export function profileTopology(n: DesignNode) {
   }
   return { branched: [...degree.values()].some((d) => d > 2), closed }
 }
+/** Inside/outside stroke alignment needs a closed region; lines, arrows,
+ * connectors and open vector paths only support centered strokes. */
+export function supportsStrokeAlignment(n: DesignNode): boolean {
+  if (n.kind === 'line' || n.connector) return false
+  if (n.kind === 'vector') return profileTopology(n).closed
+  return true
+}
 export function validStroke(s: Stroke): boolean {
   if (
     !s ||

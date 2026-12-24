@@ -5,7 +5,7 @@ import { usePropertyText, blendModeLabel } from './property-interface-messages'
 import { PendingEditContext } from './pending-edit-context'
 import { pendingOperationEpoch } from './pending-edits'
 import { DraftInput } from './DraftInput'
-import { ColorInput } from './ColorInput'
+import { ColorInput, ColorSwatchPicker } from './ColorInput'
 import { GradientPaintDialog, LoosePaintColor, SolidFillColorInput, gradientKindText, gradientPreview, isEditableGradient, paintSummaryLabel } from './ColorPickerPopover'
 import { GradientPresetStrip } from './GradientPresetStrip'
 import { applyGradientPreset, rememberGradientInterpolation } from './gradient-presets'
@@ -64,6 +64,7 @@ import {
   subscribePatternSourcePick,
 } from './pattern-source-picker'
 import { requestBitmapEdit, resizeSelectionToOriginalSize } from './bitmap-pixel-edit'
+import { textRunColorAtRange, useActiveTextEditRange } from './active-text-edit'
 
 export const PAINT_BLENDS: Blend[] = [
   'normal',
@@ -174,6 +175,7 @@ export function PaintEditor({
   const videoRead = useRef<AbortController | null>(null)
   const contextEditor = useContext(PendingEditContext)
   const editor = editorProp ?? contextEditor
+  const activeTextRange = useActiveTextEditRange(editor, nodeId)
   const mounted = useRef(true), latestPaint = useRef(p), imageRequest = useRef(0)
   const [stopAt, setStopAtState] = useState(0)
   const [meshPointIndex, setMeshPointIndex] = useState(0)
@@ -213,6 +215,9 @@ export function PaintEditor({
         : undefined
     : undefined
   const nodeSize = ownerNode ? { width: ownerNode.width, height: ownerNode.height } : undefined
+  const activeTextFill = channel === 'fill' && p.kind === 'solid' && !!activeTextRange &&
+    ownerNode?.kind === 'text' && !!editor?.state.doc.nodes[nodeId ?? '']
+  const activeTextColor = activeTextFill ? textRunColorAtRange(ownerNode, activeTextRange, p.color) : p.color
   const ownerPaintIndex = ownerNode
     ? channel === 'fill'
       ? ownerNode.fills.findIndex(entry => p.id ? entry.id === p.id : entry === p)
@@ -406,7 +411,33 @@ export function PaintEditor({
           <button ref={gradientOpacityTrigger} type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog"
             aria-expanded={!!gradientPicker?.focusOpacity}
             onClick={() => setGradientPicker(current => current?.focusOpacity ? null : { focusOpacity: true })}>{Math.round(p.opacity * 100)}%</button>
-        </> : target ? <>
+        </> : target ? activeTextFill ? <>
+          <ColorSwatchPicker label={tr('颜色')} value={activeTextColor} commitPending={false}
+            onChange={color => onChange({ ...p, color })} />
+          {inline && <>
+            <DraftInput className="paint-inline-color"
+              aria-label={tr('填充颜色')}
+              diagnosticFamily={InputFamily.color}
+              value={paintReadout(activeTextColor)} normalize={normalizeInlineColor}
+              validate={validInlineColor}
+              onFocus={event => event.currentTarget.select()} spellCheck={false}
+              onCommit={commitInlineColor} />
+            <span className="paint-inline-alpha">
+              <DraftInput
+                aria-label={tr('填充不透明度')}
+                diagnosticFamily={11}
+                value={formatPercent(p.opacity * 100)} inputMode="decimal"
+                onFocus={event => event.currentTarget.select()}
+                normalize={value => {
+                  const raw = value.trim().replace(/%$/, '').trim()
+                  return decimalOpacity.test(raw) ? String(Number(raw)) : raw
+                }}
+                validate={value => decimalOpacity.test(value) && Number(value) >= 0 && Number(value) <= 100}
+                onCommit={value => updateInline({ opacity: Number(value) / 100 })} />
+              <span aria-hidden="true">%</span>
+            </span>
+          </>}
+        </> : <>
           <SolidFillColorInput target={target} label={tr('颜色')} value={p.color} kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel}
             blend={p.blend} onBlend={blend => onChange({ ...p, blend })} />
           {inline ? <>
