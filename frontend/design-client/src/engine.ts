@@ -140,24 +140,9 @@ import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding,
 import {captureImmutable,captureImmutableTransition,documentNodeValues,immutableDocument,projectedNode,projectedIds,tableIdentity} from './immutable-document'
 import {poseDocumentSource,producePoseDocument,retirePoseDocument,scenePoseSource} from './pose-document'
 import { rigidSelectionTranslation, rigidSiblingInterval } from './kernel/rigid-sibling-repair'
-/** Text/image/visibility/instance fields whose native Sketch override can be
- * disabled on a symbol. Geometry and paint colour are not part of this list. */
 import { overrideFieldSnapshot, changedOverrideFields } from './override-field-snapshot'
-function disabledOverrideFields(doc: DesignDocument, id: string): Set<string> | null {
-  const node = doc.nodes[id]
-  if (!node) return null
-  const ownerId = node.instanceOrigin?.owner ?? (node.instance ? id : undefined)
-  if (!ownerId) return null
-  const owner = doc.nodes[ownerId]
-  const sourceRoot = owner?.instance ? doc.nodes[owner.instance.componentId] : undefined
-  if (!sourceRoot?.component) return null
-  const sourceNodeId = Components.instanceDescendantSource(doc, id)?.id ??
-    node.instanceOrigin?.source ?? sourceRoot.id
-  const fields = sketchSourceDisabledFields(doc, sourceRoot, sourceNodeId)
-  return fields.size ? fields : null
-}
-
-import type { Tool, View, PickSnapshot, EditorState } from './engine-types'
+import { disabledOverrideFields } from './disabled-override-fields'
+import type { Tool, View, PickSnapshot, EditorState, CanvasMoveIntent } from './engine-types'
 export type { Tool, View, PickSnapshot, EditorState } from './engine-types'
 /** Internal audit receipt, not replay authorization. The normalized document is
  * borrowed under the editor's immutable-snapshot contract; callers must not mutate it. */
@@ -170,13 +155,6 @@ type PointEditHistory = { layer: string; before: PointSelection; after: PointSel
 type History = { doc: DesignDocument; page: string; selection: string[]; label: string; exemption?: FigmaDevMutationExemption
   undoSelection?: string[]; pointEdit?: PointEditHistory; afterPage?: string; afterSelection?: string[]; created?: string[] }
 type HistoryEntry = Omit<History, 'doc'>
-type CanvasMoveIntent = {
-  ids: string[]
-  point: Point
-  force: boolean
-  preserveParent: boolean
-  allowOversize?: boolean; startPoint?: Point
-}
 export type EditorEditEvent = { documentId: string; session: number; revision: number; source: 'user' | 'automation'; kind: 'edit' | 'undo' | 'redo'; summary: string }
 export class Editor {
   private mutationRestriction?:string

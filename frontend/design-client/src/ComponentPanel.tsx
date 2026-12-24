@@ -1,3 +1,4 @@
+import { variantActionLabels } from './variant-action-labels'
 import { SketchLibraryActions } from './SketchLibraryActions'
 import { HostFileInput } from './HostFileInput'
 import { cloneValue } from './draft'
@@ -597,7 +598,7 @@ function SketchSymbolOverridesSection({
               const containerTint = !!child.instance || child.kind === 'frame'
               const tintPaint = child.fills.find(entry => entry.id === 'sketch-instance-tint') ??
                 (containerTint ? undefined : child.fills.find(entry => entry.kind === 'solid' && entry.visible))
-              const tintColor = /^#[0-9a-f]{6}$/i.test(tintPaint?.color ?? '') ? tintPaint!.color.toLowerCase() : '#000000'
+              const tintColor = tintPaint?.color && /^#[0-9a-f]{6}$/i.test(tintPaint.color) ? tintPaint.color.toLowerCase() : '#000000'
               return <label className="component-text sketch-override-tint">
                 <span>{en ? `${child.name} tint` : `${child.name} 色调`}</span>
                 <input type="color" aria-label={en ? `Tint override ${child.name}` : `色调覆盖 ${child.name}`}
@@ -805,13 +806,13 @@ export function ComponentPanel({
           onCommit={next => setSketchVariantValue(editor, n.id, axis, next)} />}
     {editableSet && <VariantPropertyButton editor={editor} owner={editableSet} axis={axis} value={value}/>}
     {editableSet && sketch && <>
-      <button type="button" aria-label={locale === 'en' ? `Move variant property ${axis} up` : `上移变体属性 ${axis}`}
+      <button type="button" aria-label={variantActionLabels[locale].up(axis)}
         data-testid={`sketch-variant-axis-up-${axis}`} disabled={locked || axisIndex === 0}
         onClick={() => editor.reorderVariantAxis(editableSet.id, axis, -1)}>↑</button>
-      <button type="button" aria-label={locale === 'en' ? `Move variant property ${axis} down` : `下移变体属性 ${axis}`}
+      <button type="button" aria-label={variantActionLabels[locale].down(axis)}
         data-testid={`sketch-variant-axis-down-${axis}`} disabled={locked || axisIndex >= axisCount - 1}
         onClick={() => editor.reorderVariantAxis(editableSet.id, axis, 1)}>↓</button>
-      <button type="button" aria-label={locale === 'en' ? `Delete variant property ${axis}` : `删除变体属性 ${axis}`}
+      <button type="button" aria-label={variantActionLabels[locale].remove(axis)}
         data-testid={`sketch-variant-axis-delete-${axis}`} disabled={locked}
         onClick={() => editor.removeVariantAxis(editableSet.id, axis)}>×</button>
     </>}

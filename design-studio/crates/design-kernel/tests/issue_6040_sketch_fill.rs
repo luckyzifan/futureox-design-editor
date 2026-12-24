@@ -4,8 +4,8 @@
 use futureox_design_kernel::{
     Engine,
     export::{ExportBounds, RegionRequest},
-    interop::{export_sketch, import_sketch_report, read_zip_public},
     fidelity::RasterProfile,
+    interop::{export_sketch, import_sketch_report, read_zip_public},
     scene::Document,
 };
 use serde_json::{Value, json};
@@ -59,17 +59,27 @@ fn archive(group_behavior: u64, include: Option<bool>) -> Vec<u8> {
 
 fn exported_page(bytes: &[u8]) -> Value {
     let files = read_zip_public(bytes).unwrap();
-    let name = files.keys().find(|name| name.starts_with("pages/") && name.ends_with(".json")).unwrap();
+    let name = files
+        .keys()
+        .find(|name| name.starts_with("pages/") && name.ends_with(".json"))
+        .unwrap();
     serde_json::from_slice(&files[name]).unwrap()
 }
 
 fn corner_pixel(doc: &Document, id: &str) -> [u8; 4] {
     let mut engine = Engine::new();
-    engine.load_document(&serde_json::to_string(doc).unwrap()).unwrap();
+    engine
+        .load_document(&serde_json::to_string(doc).unwrap())
+        .unwrap();
     let png = engine
         .render_region_png(&RegionRequest {
             page_id: doc.pages[0].id.clone(),
-            bounds: ExportBounds { x: 0., y: 0., width: 40., height: 30. },
+            bounds: ExportBounds {
+                x: 0.,
+                y: 0.,
+                width: 40.,
+                height: 30.,
+            },
             scale: 1.,
             node_ids: Some(vec![id.to_owned()]),
             raster_profile: Some(RasterProfile::Analytic),
@@ -91,7 +101,9 @@ fn graphic_defaults_omit_fill_while_frame_defaults_include_and_flags_round_trip(
         (1, Some(true), "frame-included"),
         (1, Some(false), "frame-omitted"),
     ] {
-        let imported = import_sketch_report(&archive(behavior, include)).unwrap().document;
+        let imported = import_sketch_report(&archive(behavior, include))
+            .unwrap()
+            .document;
         let id = imported.nodes.keys().next().unwrap().clone();
         let node = &imported.nodes[&id];
         assert_eq!(node.kind, "frame", "{kind}");

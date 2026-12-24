@@ -54,10 +54,10 @@ mod num;
 mod text_source;
 use fade::coverage_alpha;
 use num::{join_nums, num};
-#[path = "pdf_gradient.rs"]
-mod gradient;
 #[path = "pdf_book_extras.rs"]
 mod book_extras;
+#[path = "pdf_gradient.rs"]
+mod gradient;
 
 /// Acrobat's 14400-unit default user-space bound still applies to pages.
 const MAX_SIDE_POINTS: f64 = 14400.;
@@ -82,7 +82,10 @@ pub struct PdfBookPageSpec {
     pub raster_png_data_uri: Option<String>,
     #[serde(default)]
     pub world_to_page: Option<Transform>,
-    #[serde(default)] pub title: Option<String>, #[serde(default)] pub comments: Vec<book_extras::BookComment>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub comments: Vec<book_extras::BookComment>,
 }
 
 struct FinishedPdfPage {
@@ -2588,7 +2591,9 @@ impl Pdf {
             for annot in &page_spec.links {
                 refs.push(self.add_object(links::format_annot_object(annot)?));
             }
-            for annot in &page_spec.comments { refs.push(self.add_object(book_extras::format_comment_object(annot)?)); }
+            for annot in &page_spec.comments {
+                refs.push(self.add_object(book_extras::format_comment_object(annot)?));
+            }
             page_annot_refs.push(refs);
         }
         let kids: Vec<String> = (0..pages.len())
@@ -2689,65 +2694,8 @@ impl Pdf {
     }
 }
 
-/// Emit a standard Adobe ToUnicode CMap mapping 2-byte big-endian glyph IDs
-/// to UTF-16BE Unicode sequences (chunked at 100 entries per `beginbfchar`).
-fn encode_to_unicode_cmap(entries: &BTreeMap<u16, String>) -> Vec<u8> {
-    let mut out = String::from(
-        "/CIDInit /ProcSet findresource begin\n\
-         12 dict begin\n\
-         begincmap\n\
-         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
-         /CMapName /Adobe-Identity-UCS def\n\
-         /CMapType 2 def\n\
-         1 begincodespacerange\n\
-         <0000> <FFFF>\n\
-         endcodespacerange\n",
-    );
-    let pairs: Vec<(u16, &str)> = entries
-        .iter()
-        .filter(|(_, s)| !s.is_empty())
-        .map(|(&gid, s)| (gid, s.as_str()))
-        .collect();
-    for chunk in pairs.chunks(100) {
-        let _ = writeln!(out, "{} beginbfchar", chunk.len());
-        for &(gid, text) in chunk {
-            let _ = write!(out, "<{:04X}> <", gid);
-            for unit in text.encode_utf16() {
-                let _ = write!(out, "{:04X}", unit);
-            }
-            out.push_str(">\n");
-        }
-        out.push_str("endbfchar\n");
-    }
-    out.push_str(
-        "endcmap\n\
-         CMapName currentdict /CMap defineresource pop\n\
-         end\n\
-         end\n",
-    );
-    out.into_bytes()
-}
-
-/// PostScript name of a face sanitized into a PDF name token; falls back to
-/// a stable name derived from the font resource id.
-fn postscript_name(face: &ttf_parser::Face, id: &str) -> String {
-    let raw = crate::font::face_name_value(face, &[ttf_parser::name::name_id::POST_SCRIPT_NAME])
-        .unwrap_or_else(|| format!("Font{id}"));
-    let sanitized: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
-        .collect();
-    if sanitized.is_empty() {
-        format!(
-            "Font{}",
-            id.chars()
-                .filter(|c| c.is_ascii_alphanumeric())
-                .collect::<String>()
-        )
-    } else {
-        sanitized
-    }
-}
+mod font_metadata;
+use font_metadata::{encode_to_unicode_cmap, postscript_name};
 
 /// Scope the sided-limit repair to interior coincident stops. Preserve the
 /// prior path if a 0/1 run has unequal colors: PDF Extend and the CPU pad

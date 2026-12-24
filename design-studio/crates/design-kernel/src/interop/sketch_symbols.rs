@@ -573,7 +573,12 @@ fn apply_sketch_tint_color_override(
 ) -> Result<bool> {
     if target_node.kind == "text" && target_node.instance.is_none() {
         return apply_sketch_color_override(
-            overrides, key, target_node, "color:text", color_val, color_space,
+            overrides,
+            key,
+            target_node,
+            "color:text",
+            color_val,
+            color_space,
         );
     }
     let alpha = color_alpha(color_val);

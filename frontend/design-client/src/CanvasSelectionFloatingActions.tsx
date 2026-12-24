@@ -1,3 +1,4 @@
+import { variantActionLabels } from './variant-action-labels'
 import { memo } from 'react'
 import { apply } from './geometry'
 import { worldToScreen } from './canvas-camera'
@@ -38,7 +39,7 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
     const corner = worldToScreen(displayView, apply(matrix, { x: 0, y: 0 }))
     const left = Math.max(8, Math.min(corner.x, Math.max(8, size.width - 136)))
     const top = Math.max(60, Math.min(corner.y - 26, Math.max(60, size.height - 32)))
-    const label = locale === 'en' ? 'Back to Parent' : '返回父组件'
+    const label = variantActionLabels[locale].parent
     return <button type="button" className="canvas-back-to-parent" data-testid="canvas-back-to-parent"
       style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)`, zIndex: 25 }}
       onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}

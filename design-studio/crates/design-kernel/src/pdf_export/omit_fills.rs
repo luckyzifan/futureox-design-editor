@@ -32,7 +32,8 @@ pub(super) fn strip_omitted_frame_fills(
                 continue;
             };
             if node.kind == "frame" {
-                if !node.fills.is_empty() && !crate::interop::sketch_frame_fill_included(doc, node) {
+                if !node.fills.is_empty() && !crate::interop::sketch_frame_fill_included(doc, node)
+                {
                     ids.insert(id.clone());
                 }
                 continue;
@@ -53,4 +54,3 @@ pub(super) fn strip_omitted_frame_fills(
     }
     Some(stripped)
 }
-

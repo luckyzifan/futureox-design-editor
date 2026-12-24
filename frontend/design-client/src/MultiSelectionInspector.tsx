@@ -1,3 +1,4 @@
+import { variantActionLabels } from './variant-action-labels'
 import { usePropertyText, propertyLayerCount, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { lockedInHierarchy } from './geometry'
 import { figmaPositionOffset, sketchFrameDistance } from './sketch-frame-distance'
@@ -400,11 +401,11 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const sketchComponent = sketch ? sketchComponentAction(baseDoc, editor.topSelection(), parents) : undefined
   const instanceVariants = useMemo(() => {
     if (!nodes.length || !nodes.every(node => node.instance && !node.instanceOrigin)) return null
-    const firstSource = baseDoc.nodes[nodes[0].instance!.componentId]
+    const firstSource = nodes[0].instance && baseDoc.nodes[nodes[0].instance.componentId]
     const set = firstSource ? family(baseDoc, firstSource.id, parents) : undefined
     if (!set?.componentSet || !firstSource?.component) return null
     if (!nodes.every(node => {
-      const source = baseDoc.nodes[node.instance!.componentId]
+      const source = node.instance && baseDoc.nodes[node.instance.componentId]
       return !!source?.component && family(baseDoc, source.id, parents)?.id === set.id
     })) return null
     const axes = variantAxisOrder(baseDoc, set, firstSource.component.variants)
@@ -566,7 +567,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
             const choices = sketch ? sketchVariantChoices(baseDoc, set, axis, live) : live
             const pair = live.length === 2 ? toggleVariantValues(choices) : undefined
             const values = nodes.map(node => {
-              const source = baseDoc.nodes[node.instance!.componentId]
+              const source = node.instance && baseDoc.nodes[node.instance.componentId]
               return source?.component?.variants[axis] ?? ''
             })
             const current = commonValue(values)
@@ -596,7 +597,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
                   value={current ?? ''}
                   disabled={structureDisabled || sketchLocked}
                   options={[
-                    ...(current === undefined ? [{ value: '', label: locale === 'en' ? 'Mixed' : '混合', disabled: true }] : []),
+                    ...(current === undefined ? [{ value: '', label: variantActionLabels[locale].mixed, disabled: true }] : []),
                     ...choices.filter(value => live.includes(value)).map(value => ({ value, label: value })),
                   ]}
                   onChange={next => apply(next)}

@@ -259,7 +259,8 @@ export function canRemoveVariantValueInDoc(doc: DesignDocument, setId: string, a
 export function removeVariantValueInDoc(doc: DesignDocument, setId: string, axis: string, value: string) {
   if (!canRemoveVariantValueInDoc(doc, setId, axis, value)) return false
   const set = doc.nodes[setId]
-  const draft = readVariantDraft(doc, set!)!
+  const draft = set && readVariantDraft(doc, set)
+  if (!draft) return false
   const properties = draft.properties.map(p => p.name === axis
     ? { ...p, values: p.values.filter(v => v.name !== value) } : p)
   writeCatalog(doc, setId, properties)

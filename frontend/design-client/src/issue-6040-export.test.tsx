@@ -2,6 +2,7 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { readBlobBytes } from './shared/encoding'
 import { Editor } from './engine'
 import { ExportFramesPdfDialog } from './ExportFramesPdfDialog'
 import { exportFramesToPdfBook } from './export-frames-pdf'
@@ -175,6 +176,7 @@ test('#6040 SVG per-row compression emits .svgz with lossless gzip bytes', async
 
 test('#6040 Export Frames to PDF exposes titles, bitmaps, and comments and passes them to export', async () => {
   const doc = blank('PDF options UI')
+  doc.schemaVersion = 10
   const frame = node('frame', 0, 0, 120, 80)
   frame.name = 'Red Card'
   frame.fills = [paint('#ffffff')]
@@ -208,7 +210,7 @@ test('#6040 Export Frames to PDF exposes titles, bitmaps, and comments and passe
     frameIds: [frame.id], pageId: doc.pages[0].id,
     includeFrameTitles: true, includeComments: true,
   })
-  const content = Buffer.from(await real.blob.arrayBuffer()).toString('latin1')
+  const content = Buffer.from(await readBlobBytes(real.blob)).toString('latin1')
   expect(content).toContain('/MediaBox [0 0 120 108]')
   expect(content).toContain('/Subtype /Text')
   expect(content).toContain('/Contents (Review note)')

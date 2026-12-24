@@ -197,8 +197,11 @@ fn hotspot_destination_and_tint_overrides_are_editable_and_round_trip() {
         "#0000ff"
     );
     assert_eq!(
-        again.nodes["INST-NONE"].instance.as_ref().unwrap().overrides["HOT"]
-            ["prototypeInteractions"],
+        again.nodes["INST-NONE"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides["HOT"]["prototypeInteractions"],
         json!([])
     );
 }

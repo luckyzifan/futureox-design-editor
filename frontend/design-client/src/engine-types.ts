@@ -85,3 +85,11 @@ export type EditorState = {
   vectorEditLatched?: boolean
   version: number
 }
+
+export type CanvasMoveIntent = {
+  ids: string[]
+  point: Point
+  force: boolean
+  preserveParent: boolean
+  allowOversize?: boolean; startPoint?: Point
+}

@@ -9,10 +9,10 @@
     "design-studio/crates/design-kernel/src/fig.rs": 3923,
     "design-studio/crates/design-kernel/src/fig/components.rs": 3949,
     "design-studio/crates/design-kernel/src/fig/export.rs": 6658,
-    "design-studio/crates/design-kernel/src/font.rs": 5043,
+    "design-studio/crates/design-kernel/src/font.rs": 5035,
     "design-studio/crates/design-kernel/src/gpu.rs": 6971,
-    "design-studio/crates/design-kernel/src/interop/convert.rs": 4467,
-    "design-studio/crates/design-kernel/src/interop/sketch_export.rs": 7207,
+    "design-studio/crates/design-kernel/src/interop/convert.rs": 4445,
+    "design-studio/crates/design-kernel/src/interop/sketch_export.rs": 7068,
     "design-studio/crates/design-kernel/src/layout.rs": 3337,
     "design-studio/crates/design-kernel/src/paint.rs": 3625,
     "design-studio/crates/design-kernel/src/pdf_import.rs": 4692,
@@ -21,8 +21,8 @@
     "design-studio/crates/design-kernel/src/scene.rs": 4219,
     "design-studio/crates/design-kernel/src/wasm.rs": 3811,
     "frontend/design-client/src/App.tsx": 4299,
-    "frontend/design-client/src/Canvas.tsx": 7204,
-    "frontend/design-client/src/engine.ts": 5296,
+    "frontend/design-client/src/Canvas.tsx": 7203,
+    "frontend/design-client/src/engine.ts": 5293,
     "frontend/design-client/src/import-fig.ts": 3158,
     "frontend/design-client/src/kernel/ProgressiveSurface.tsx": 4788,
     "frontend/design-client/src/kernel/gpu/renderer.ts": 8671,
@@ -46,6 +46,6 @@
     "rust-allow-too-many-arguments": 44,
     "rust-stringly-error": 536,
     "rust-quoted-kernel-error-code": 2,
-    "rust-sketch-binding-key-literal": 359
+    "rust-sketch-binding-key-literal": 357
   }
 }

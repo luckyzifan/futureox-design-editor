@@ -231,18 +231,18 @@ export function sketchSourceDisabledFieldIndex(document: DesignDocument, source:
 }
 
 export function writeSketchSourceOverrides(document: DesignDocument, source: DesignNode, entries: InventoryEntry[]) {
-  setSketchNodeBinding(document, source, binding, JSON.stringify(entries))
   // `sketchLayerFlags.allowsOverrides:false` is the native master-wide lock.
   // Keep it in sync with the explicit inventory so re-enabling overrides on an
   // imported source is not immediately forced back off (#6039).
   const rawFlags = readSketchNodeBinding(document, source, 'sketchLayerFlags')
   let flags: Record<string, unknown> = {}
   if (rawFlags !== undefined) {
-    try {
-      const parsed = JSON.parse(rawFlags)
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) flags = parsed as Record<string, unknown>
-    } catch { /* preserve write; replacing malformed flags fails closed below */ }
+    // Reject corrupt flags before mutating either binding.
+    const parsed: unknown = JSON.parse(rawFlags)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid Sketch layer flags')
+    flags = parsed as Record<string, unknown>
   }
+  setSketchNodeBinding(document, source, binding, JSON.stringify(entries))
   const hasEnabled = entries.some(entry => entry.canOverride)
   if (hasEnabled) delete flags.allowsOverrides
   else flags.allowsOverrides = false

@@ -1,5 +1,5 @@
 //! Optional per-page frame titles and comment annotations for PDF books.
-use super::{visit_node, Pdf};
+use super::{Pdf, visit_node};
 use crate::{
     color::ColorSettings,
     font::Fonts,
@@ -26,11 +26,19 @@ pub(crate) struct PdfCommentAnnot {
 }
 
 fn title_text(spec: &super::PdfBookPageSpec) -> Option<&str> {
-    spec.title.as_deref().map(str::trim).filter(|value| !value.is_empty())
+    spec.title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }
 
 pub(super) fn page_height(spec: &super::PdfBookPageSpec) -> Result<f64, String> {
-    let height = spec.height + if title_text(spec).is_some() { TITLE_BAND } else { 0. };
+    let height = spec.height
+        + if title_text(spec).is_some() {
+            TITLE_BAND
+        } else {
+            0.
+        };
     if !height.is_finite() || height <= 0. || height > super::MAX_SIDE_POINTS {
         return Err("PDF page with frame title exceeds 14400 points".into());
     }
@@ -79,7 +87,11 @@ pub(super) fn comment_annots(
         if text.chars().count() > 10000 {
             return Err("PDF frame comment exceeds 10000 characters".into());
         }
-        let author = comment.author.as_deref().map(str::trim).filter(|value| !value.is_empty());
+        let author = comment
+            .author
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
         if author.is_some_and(|value| value.chars().count() > 512) {
             return Err("PDF frame comment author exceeds 512 characters".into());
         }
@@ -98,7 +110,10 @@ pub(super) fn comment_annots(
 }
 
 fn pdf_string(value: &str) -> String {
-    if value.chars().all(|ch| ch == ' ' || ('!'..='~').contains(&ch)) {
+    if value
+        .chars()
+        .all(|ch| ch == ' ' || ('!'..='~').contains(&ch))
+    {
         let mut out = String::with_capacity(value.len() + 2);
         out.push('(');
         for ch in value.chars() {
@@ -124,7 +139,11 @@ fn pdf_string(value: &str) -> String {
 pub(super) fn format_comment_object(annot: &PdfCommentAnnot) -> Result<Vec<u8>, String> {
     let [x0, y0, x1, y1] = annot.rect;
     let contents = pdf_string(&annot.text);
-    let title = annot.author.as_deref().map(|author| format!(" /T {}", pdf_string(author))).unwrap_or_default();
+    let title = annot
+        .author
+        .as_deref()
+        .map(|author| format!(" /T {}", pdf_string(author)))
+        .unwrap_or_default();
     Ok(format!(
         "<< /Type /Annot /Subtype /Text /Rect [{} {} {} {}] /Border [0 0 0] /Name /Comment{title} /Contents {contents} >>",
         super::num::num(x0)?,

@@ -124,7 +124,7 @@ export async function buildLayerDragExportFiles(
       let blob = asset.blob
       const svgGzip = format === 'svg' && rowOpts?.svgCompression === 'gzip'
       if (svgGzip) {
-        blob = new Blob([new Uint8Array(svgFileBytes(await blob.text(), 'gzip'))], { type: 'image/svg+xml' })
+        blob = new Blob([new Uint8Array(svgFileBytes(await readBlobBytes(blob), 'gzip'))], { type: 'image/svg+xml' })
       }
       if (customPng || customJpeg || customWebp) {
         const transcoded = await transcodePngBlob(asset.blob, format as 'png' | 'jpeg' | 'webp', scale, {

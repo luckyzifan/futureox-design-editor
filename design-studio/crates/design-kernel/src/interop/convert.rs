@@ -197,8 +197,8 @@ pub(crate) use sketch_styles::{
     FADE_WARNING, SketchProgressiveBlur, blend_of as sketch_blend_of, legacy_sketch_group_blur,
     marker_of as sketch_marker_of, sketch_blur_enabled, sketch_blurs, sketch_border_weights,
     sketch_center_dashes, sketch_container_corners, sketch_fixed_line_baseline,
-    sketch_frame_background_already_in_style, sketch_glass, sketch_progressive_blur,
-    sketch_radius, sketch_rectangle_style, sketch_smooth_corner_value, sketch_style_miter_limit,
+    sketch_frame_background_already_in_style, sketch_glass, sketch_progressive_blur, sketch_radius,
+    sketch_rectangle_style, sketch_smooth_corner_value, sketch_style_miter_limit,
     sketch_vertical_alignment,
 };
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -528,10 +528,15 @@ impl<'a> Importer<'a> {
     }
     fn pattern_base_size(&self, part: &Value) -> Option<[f64; 2]> {
         let scale = self.pattern_tile_scale(part)?;
-        if scale == 1. { return Some([0., 0.]); }
+        if scale == 1. {
+            return Some([0., 0.]);
+        }
         let cell = self.pattern_exact_size(part)?.map(f64::ceil);
         let base = [cell[0] / scale, cell[1] / scale];
-        cell.iter().chain(base.iter()).all(|v| v.is_finite() && *v > 0. && *v <= 1e7).then_some(base)
+        cell.iter()
+            .chain(base.iter())
+            .all(|v| v.is_finite() && *v > 0. && *v <= 1e7)
+            .then_some(base)
     }
     fn rehydrate_userinfo_archive_images(&self, value: &mut Value) {
         match value {
@@ -803,11 +808,20 @@ impl<'a> Importer<'a> {
                     Some(3) => p.fit = "contain".into(),
                     Some(0) => {
                         let scale = self.pattern_tile_scale(part).unwrap_or(1.);
-                        let (size, tile_scale) = self.pattern_base_size(part).map(|b| (b, scale)).unwrap_or(([0., 0.], 1.));
+                        let (size, tile_scale) = self
+                            .pattern_base_size(part)
+                            .map(|b| (b, scale))
+                            .unwrap_or(([0., 0.], 1.));
                         p.tile = Some(crate::pattern_fill::PatternTile {
-                            mode: crate::pattern_fill::GRID.into(), size, offset: [0., 0.],
-                            alignment: [crate::pattern_fill::ALIGN_START.into(), crate::pattern_fill::ALIGN_START.into()],
-                            scale: tile_scale, ..crate::pattern_fill::PatternTile::native()
+                            mode: crate::pattern_fill::GRID.into(),
+                            size,
+                            offset: [0., 0.],
+                            alignment: [
+                                crate::pattern_fill::ALIGN_START.into(),
+                                crate::pattern_fill::ALIGN_START.into(),
+                            ],
+                            scale: tile_scale,
+                            ..crate::pattern_fill::PatternTile::native()
                         })
                     }
                     // 1 (Fill) is the kernel image-paint default (cover)
@@ -1332,10 +1346,15 @@ impl<'a> Importer<'a> {
             kind == "frame" && class != "symbolMaster" && bool_at(layer, "isTemplate");
         if kind == "frame" {
             let wire_id = sketch_id(&id);
-            node.guides =
-                crate::sketch::rulers::import(&mut node, &id, &wire_id, layer, &mut self.ruler_data)
-                    .into_iter()
-                    .collect();
+            node.guides = crate::sketch::rulers::import(
+                &mut node,
+                &id,
+                &wire_id,
+                layer,
+                &mut self.ruler_data,
+            )
+            .into_iter()
+            .collect();
             // Artboards and Frames clip by default. Symbol masters only clip
             // when explicitly enabled. This is separate from sibling masks.
             node.clip = match clipping {
@@ -1350,9 +1369,15 @@ impl<'a> Importer<'a> {
                 || declared.and_then(Value::as_u64) == Some(0)
                 || (node.graphic && declared.is_none());
             if omit {
-                node.bindings.insert(crate::interop::SKETCH_OMIT_FRAME_FILL_IN_EXPORT.into(), "true".into());
+                node.bindings.insert(
+                    crate::interop::SKETCH_OMIT_FRAME_FILL_IN_EXPORT.into(),
+                    "true".into(),
+                );
             } else if node.graphic && declared.is_some() {
-                node.bindings.insert(crate::interop::SKETCH_OMIT_FRAME_FILL_IN_EXPORT.into(), "false".into());
+                node.bindings.insert(
+                    crate::interop::SKETCH_OMIT_FRAME_FILL_IN_EXPORT.into(),
+                    "false".into(),
+                );
             }
         }
         // Import-side degradation ledger (mirror of the exporter's userInfo
@@ -1670,14 +1695,16 @@ impl<'a> Importer<'a> {
                 });
                 if let Some(definition) = self.shared_text_styles.get(shared) {
                     node.sketch_text_style_overridden = if self.futureox_archive {
-                        layer.pointer("/userInfo/com.futureox.design-kernel/sketchTextStyleOverridden")
-                            .and_then(Value::as_bool) == Some(true)
+                        layer
+                            .pointer(
+                                "/userInfo/com.futureox.design-kernel/sketchTextStyleOverridden",
+                            )
+                            .and_then(Value::as_bool)
+                            == Some(true)
                     } else {
                         style
                             .pointer("/textStyle/encodedAttributes")
-                            .or_else(|| {
-                                layer.pointer("/attributedString/attributes/0/attributes")
-                            })
+                            .or_else(|| layer.pointer("/attributedString/attributes/0/attributes"))
                             .is_some_and(|local| sketch_text_attributed_override(local, definition))
                     };
                 }
@@ -2642,9 +2669,16 @@ impl<'a> Importer<'a> {
                                     && node.font_size >= 1.
                                 {
                                     style.line_height = (px / node.font_size).clamp(0.1, 10.);
-                                    let min = para.get("minimumLineHeight").and_then(Value::as_f64).unwrap_or(0.);
-                                    let max = para.get("maximumLineHeight").and_then(Value::as_f64).unwrap_or(0.);
-                                    let fixed = (min > 0. && (max == 0. || (max - min).abs() <= 1e-9))
+                                    let min = para
+                                        .get("minimumLineHeight")
+                                        .and_then(Value::as_f64)
+                                        .unwrap_or(0.);
+                                    let max = para
+                                        .get("maximumLineHeight")
+                                        .and_then(Value::as_f64)
+                                        .unwrap_or(0.);
+                                    let fixed = (min > 0.
+                                        && (max == 0. || (max - min).abs() <= 1e-9))
                                         || (min == 0. && max > 0.);
                                     if fixed && (0.1..=40960.).contains(&px) {
                                         style.line_height_pixels = Some(px);
@@ -3060,11 +3094,18 @@ impl<'a> Importer<'a> {
             "bitmap" => {
                 node.bindings
                     .insert(SKETCH_SOURCE_BITMAP.into(), "true".into());
-                for (wire, key) in [("fillReplacesImage", SKETCH_BITMAP_FILL_REPLACES_IMAGE), ("intendedDPI", SKETCH_BITMAP_INTENDED_DPI)] {
-                    if let Some(value) = layer.get(wire) { node.bindings.insert(key.into(), value.to_string()); }
+                for (wire, key) in [
+                    ("fillReplacesImage", SKETCH_BITMAP_FILL_REPLACES_IMAGE),
+                    ("intendedDPI", SKETCH_BITMAP_INTENDED_DPI),
+                ] {
+                    if let Some(value) = layer.get(wire) {
+                        node.bindings.insert(key.into(), value.to_string());
+                    }
                 }
-                if let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy) {
-                    node.bindings.insert(SKETCH_CONTAINER_CORNERS.into(), receipt.to_string());
+                if let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy)
+                {
+                    node.bindings
+                        .insert(SKETCH_CONTAINER_CORNERS.into(), receipt.to_string());
                 }
                 if let Some(uri) = self.image_ref(layer) {
                     let mut p = blank_paint("image");
@@ -4294,12 +4335,12 @@ pub use sketch_symbols::{
 };
 #[path = "sketch_canvas_grids.rs"]
 mod sketch_canvas_grids;
+#[path = "sketch_corner_source.rs"]
+mod sketch_corner_source;
 #[path = "sketch_export.rs"]
 mod sketch_export;
 #[path = "sketch_export_bake.rs"]
 mod sketch_export_bake;
-#[path = "sketch_corner_source.rs"]
-mod sketch_corner_source;
 #[path = "sketch_export_compat.rs"]
 mod sketch_export_compat;
 #[allow(unused_imports)]
@@ -4322,8 +4363,8 @@ pub(crate) use sketch_export_compat::SketchExportRefusal;
 #[path = "sketch_image_appearance.rs"]
 mod sketch_image_appearance;
 pub use sketch_image_appearance::{
-    SketchImageAppearanceDiagnostic, export_sketch_preserve_image_appearance,
-    export_sketch_image_appearance_compatible,
+    SketchImageAppearanceDiagnostic, export_sketch_image_appearance_compatible,
+    export_sketch_preserve_image_appearance,
 };
 
 // ---------------------------------------------------------------------------
@@ -4380,71 +4421,10 @@ pub(crate) fn import_fig_report_files(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn finish_fig_report(
-    bytes: &[u8],
-    native: std::result::Result<Document, crate::fig::Error>,
-) -> Result<FigImportReport> {
-    match native {
-        Ok(document) => {
-            let mut warnings = Vec::new();
-            if let Some(metadata) = document
-                .design_system
-                .as_ref()
-                .and_then(|s| s.sketch_containers.get("nodeMetadata"))
-                .and_then(Value::as_object)
-            {
-                for (id, source) in metadata {
-                    if let Some(notes) = source
-                        .pointer("/bindings/figUntranslated")
-                        .and_then(Value::as_str)
-                    {
-                        warnings.push(format!("FIG {id}: {notes}"));
-                    }
-                    if source.pointer("/bindings/prototypeFlow").is_some() {
-                        warnings.push(format!("FIG {id}: prototype interactions retained as source metadata, not executable"));
-                    }
-                }
-            }
-            if let Some(notes) = document
-                .design_system
-                .as_ref()
-                .and_then(|s| s.sketch_containers.get("figDocument"))
-                .and_then(|v| v.get("notes"))
-                .and_then(Value::as_array)
-            {
-                for note in notes.iter().filter_map(Value::as_str) {
-                    warnings.push(format!("FIG document: {note}"));
-                }
-            }
-            Ok(FigImportReport {
-                document,
-                backend: "rust-native-fig",
-                warnings,
-                native_error: None,
-            })
-        }
-        Err(native) => {
-            let converted = import_fig_via_converter(bytes).map_err(|converter| {
-                Error::Unsupported(format!(
-                    "FIG native import failed: {native}; fig2sketch fallback failed: {converter}"
-                ))
-            })?;
-            let mut warnings = converted.warnings;
-            warnings.insert(
-                0,
-                format!(
-                    "FIG used fig2sketch compatibility conversion; native import failed: {native}"
-                ),
-            );
-            Ok(FigImportReport {
-                document: converted.document,
-                backend: "fig2sketch",
-                warnings,
-                native_error: Some(native.to_string()),
-            })
-        }
-    }
-}
+#[path = "fig_import_report.rs"]
+mod fig_import_report;
+#[cfg(not(target_arch = "wasm32"))]
+use fig_import_report::finish_fig_report;
 
 #[cfg(test)]
 #[path = "../../tests/unit/convert.rs"]

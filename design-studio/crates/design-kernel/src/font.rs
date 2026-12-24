@@ -3499,7 +3499,11 @@ impl Fonts {
                 let attributes = paragraph_at(paragraph.start);
                 // An empty paragraph list inherits the layer's list style.
                 let own = attributes.map(|p| p.list.as_str()).unwrap_or("");
-                let kind = if own.is_empty() { style.list.as_str() } else { own };
+                let kind = if own.is_empty() {
+                    style.list.as_str()
+                } else {
+                    own
+                };
                 let level = attributes
                     .and_then(|p| p.list_level)
                     .or(style.list_level)
@@ -3509,7 +3513,12 @@ impl Fonts {
                     && text[..paragraph.start].ends_with('\u{2028}')
                     && prepared.last().is_some_and(Option::is_some);
                 let marker = list_decorations::list_marker(
-                    kind, level, style, soft, &mut ordinals, &mut list_started,
+                    kind,
+                    level,
+                    style,
+                    soft,
+                    &mut ordinals,
+                    &mut list_started,
                 );
                 prepared.push(marker.map(|marker| (level, marker)));
             }

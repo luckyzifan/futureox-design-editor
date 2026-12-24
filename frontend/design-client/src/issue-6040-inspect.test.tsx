@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { setSketchNodeBinding } from './sketch-node-bindings'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { DevInspector } from './DevInspector'
 import { emptySystem } from './design-system'
@@ -146,7 +147,7 @@ test('#6040 Inspect exposes component library, main component jump, variants, an
   const small = node('frame', 0, 0, 100, 40)
   small.name = 'Button Small'
   small.component = { variants: { Size: 'Small' }, properties: {} }
-  small.bindings = { sketchForeignLibraryID: 'lib' }
+  setSketchNodeBinding(doc, small, 'sketchForeignLibraryID', 'lib')
   const large = node('frame', 120, 0, 100, 40)
   large.name = 'Button Large'
   large.component = { variants: { Size: 'Large' }, properties: {} }

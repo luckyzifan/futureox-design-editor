@@ -1,6 +1,6 @@
 import { strToU8, zipSync } from 'fflate'
 import { svgFileBytes } from './export-options'
-import { digestToHex } from './shared/encoding'
+import { digestToHex, readBlobBytes } from './shared/encoding'
 import { assetPathKey, conflictingAssetPaths, safeAssetRelativePath } from './export-names'
 import {
   ALL_ASSETS_BUDGET_REASON,
@@ -155,7 +155,7 @@ export async function encodeAllAssetTask(
   }
   const svgGzip = format === 'svg' && rowOptions?.svgCompression === 'gzip'
   const finalBlob = svgGzip
-    ? new Blob([new Uint8Array(svgFileBytes(await asset.blob.text(), 'gzip'))], { type: 'image/svg+xml' })
+    ? new Blob([new Uint8Array(svgFileBytes(await readBlobBytes(asset.blob), 'gzip'))], { type: 'image/svg+xml' })
     : customPng
       ? (await transcodePngBlob(asset.blob, 'png', task.scale, transcodeOptions)).blob
       : customJpeg
