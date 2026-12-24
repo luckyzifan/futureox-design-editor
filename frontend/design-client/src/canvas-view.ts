@@ -277,7 +277,7 @@ export function resizeInBasis(
     const step = pixelSnapStep(zoom)
     const size = snapPointToStep({ x: Math.abs(box.width * sx), y: Math.abs(box.height * sy) }, step)
     if (aspect) {
-      if (allowX && allowY) {
+      if (allowX && allowY && Math.max(box.width, box.height) > 1e-10) {
         const factor =
           box.width >= box.height
             ? Math.max(step, size.x) / Math.max(box.width, 1e-10)
