@@ -8,7 +8,7 @@
     "design-studio/crates/design-kernel/src/effects.rs": 3076,
     "design-studio/crates/design-kernel/src/fig.rs": 3923,
     "design-studio/crates/design-kernel/src/fig/components.rs": 3949,
-    "design-studio/crates/design-kernel/src/fig/export.rs": 6761,
+    "design-studio/crates/design-kernel/src/fig/export.rs": 6759,
     "design-studio/crates/design-kernel/src/font.rs": 5184,
     "design-studio/crates/design-kernel/src/gpu.rs": 6971,
     "design-studio/crates/design-kernel/src/interop/convert.rs": 4467,
@@ -32,7 +32,7 @@
     "frontend/design-desktop/src/main.mjs": 3347
   },
   "counts": {
-    "client-inline-locale-branch": 1039,
+    "client-inline-locale-branch": 1038,
     "host-inline-locale-branch": 14,
     "client-raw-kernel-binding-import": 68,
     "client-notify-without-status": 268,
