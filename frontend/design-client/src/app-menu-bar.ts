@@ -17,6 +17,8 @@ export function appMenuLabel(label: Label, locale: AppMenuLocale): string {
   return locale === 'en' ? label.en : label['zh-CN']
 }
 
+const appearanceGroup: Label = { 'zh-CN': '外观', en: 'Appearance' }
+
 const fileMenu = (sketch: boolean): AppMenu => ({
   id: 'file',
   label: { 'zh-CN': '文件', en: 'File' },
@@ -195,9 +197,9 @@ const viewMenu = (sketch: boolean): AppMenu => ({
     cmd('interface-scale-out', '缩小界面', 'Make Smaller', 'interface-scale-out'),
     cmd('interface-scale-reset', '重置界面缩放', 'Reset to Default', 'interface-scale-reset'),
     sep,
-    cmd('appearance-system', '外观：系统默认', 'Appearance: System Default', 'appearance-system'),
-    cmd('appearance-light', '外观：浅色', 'Appearance: Light', 'appearance-light'),
-    cmd('appearance-dark', '外观：深色', 'Appearance: Dark', 'appearance-dark'),
+    cmd('appearance-system', '系统默认', 'System Default', 'appearance-system', appearanceGroup),
+    cmd('appearance-light', '浅色', 'Light', 'appearance-light', appearanceGroup),
+    cmd('appearance-dark', '深色', 'Dark', 'appearance-dark', appearanceGroup),
   ] : [
     cmd('toggle-pixel-grid', '像素网格', 'Pixel Grid', 'toggle-pixel-grid'),
     cmd('toggle-layout-grids', '布局网格', 'Layout Grids', 'toggle-layout-grids'),
@@ -232,9 +234,9 @@ const viewMenu = (sketch: boolean): AppMenu => ({
     cmd('interface-scale-out', '缩小界面', 'Make Smaller', 'interface-scale-out'),
     cmd('interface-scale-reset', '重置界面缩放', 'Reset to Default', 'interface-scale-reset'),
     sep,
-    cmd('appearance-system', '外观：系统默认', 'Appearance: System Default', 'appearance-system'),
-    cmd('appearance-light', '外观：浅色', 'Appearance: Light', 'appearance-light'),
-    cmd('appearance-dark', '外观：深色', 'Appearance: Dark', 'appearance-dark'),
+    cmd('appearance-system', '系统默认', 'System Default', 'appearance-system', appearanceGroup),
+    cmd('appearance-light', '浅色', 'Light', 'appearance-light', appearanceGroup),
+    cmd('appearance-dark', '深色', 'Dark', 'appearance-dark', appearanceGroup),
   ],
 })
 
@@ -549,10 +551,10 @@ const figmaMenus: AppMenu[] = [
       cmd('decrease-font-size', '减小字号', 'Decrease Font Size', 'decrease-font-size'),
       sep,
       cmd('text-kern-default', '字距：使用默认', 'Kern: Use Default', 'text-kern-default'),
-      cmd('decrease-letter-spacing', '收紧字距', 'Decrease Letter Spacing', 'decrease-letter-spacing'),
-      cmd('increase-letter-spacing', '放宽字距', 'Increase Letter Spacing', 'increase-letter-spacing'),
+      cmd('decrease-letter-spacing', '减小字距', 'Decrease Letter Spacing', 'decrease-letter-spacing'),
+      cmd('increase-letter-spacing', '增加字距', 'Increase Letter Spacing', 'increase-letter-spacing'),
       sep,
-      cmd('text-case-none', '大小写转换：无', 'Transformation: None', 'text-case-none'),
+      cmd('text-case-none', '原始大小写', 'Original', 'text-case-none'),
       cmd('text-case-upper', '全部大写', 'Uppercase', 'text-case-upper'),
       cmd('text-case-lower', '全部小写', 'Lowercase', 'text-case-lower'),
       sep,
@@ -563,11 +565,11 @@ const figmaMenus: AppMenu[] = [
       cmd('text-align-left', '文本左对齐', 'Text Align Left', 'text-align-left'),
       cmd('text-align-center', '文本居中对齐', 'Text Align Center', 'text-align-center'),
       cmd('text-align-right', '文本右对齐', 'Text Align Right', 'text-align-right'),
-      cmd('text-align-justify', '文本两端对齐', 'Text Align Justify', 'text-align-justify'),
+      cmd('text-align-justify', '文本两端对齐', 'Text Align Justified', 'text-align-justify'),
       sep,
-      cmd('text-align-top', '顶部对齐', 'Text Align Top', 'text-align-top'),
-      cmd('text-align-middle', '垂直居中', 'Text Align Middle', 'text-align-middle'),
-      cmd('text-align-bottom', '底部对齐', 'Text Align Bottom', 'text-align-bottom'),
+      cmd('text-align-top', '文本顶部对齐', 'Text Align Top', 'text-align-top'),
+      cmd('text-align-middle', '文本垂直居中', 'Text Align Middle', 'text-align-middle'),
+      cmd('text-align-bottom', '文本底部对齐', 'Text Align Bottom', 'text-align-bottom'),
       sep,
       cmd('toggle-text-direction', '反转书写方向', 'Reverse Writing Direction', 'toggle-text-direction'),
     ],

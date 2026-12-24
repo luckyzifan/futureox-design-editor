@@ -840,6 +840,7 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
       { label: 'Strikethrough', accelerator: 'CmdOrCtrl+Shift+X', registerAccelerator: false, click: () => sendCommand('text-strikethrough') },
       { label: 'Create Link', click: () => sendCommand('text-create-link') },
       { type: 'separator' },
+      { label: 'List Type: None', click: () => sendCommand('text-list-none') },
       { label: 'Bulleted List', accelerator: 'CmdOrCtrl+Shift+8', registerAccelerator: false, click: () => sendCommand('text-bullet-list') },
       { label: 'Numbered List', accelerator: 'CmdOrCtrl+Shift+7', registerAccelerator: false, click: () => sendCommand('text-numbered-list') },
       { type: 'separator' },
@@ -867,6 +868,7 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
         { label: 'Increase Line Height', click: () => sendCommand('increase-line-height') },
         { label: 'Decrease Line Height', click: () => sendCommand('decrease-line-height') },
         { type: 'separator' },
+        { label: 'Kern: Use Default', click: () => sendCommand('text-kern-default') },
         { label: 'Increase Letter Spacing', click: () => sendCommand('increase-letter-spacing') },
         { label: 'Decrease Letter Spacing', click: () => sendCommand('decrease-letter-spacing') },
       ] },
@@ -874,6 +876,7 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
         { label: 'Left to Right', click: () => sendCommand('text-direction-ltr') },
         { label: 'Right to Left', click: () => sendCommand('text-direction-rtl') },
       ] },
+      { label: 'Reverse Writing Direction', click: () => sendCommand('toggle-text-direction') },
     ],
   }, {
     label: 'Arrange',

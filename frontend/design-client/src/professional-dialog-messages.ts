@@ -34,6 +34,7 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "操作": "Operation",
   "合并所选区域": "Merge selected regions",
   "删除所选区域": "Delete selected regions",
+  "无": "None",
   "取消": "Cancel",
   "恢复到上次保存？": "Revert to Saved?",
   "恢复": "Revert",
