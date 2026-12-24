@@ -4244,7 +4244,7 @@ impl<'a> Importer<'a> {
             node.bindings
                 .insert("sketchDataRaw".into(), binding.to_string());
         }
-        store_sketch_layer_flags(&mut node, layer);
+        store_sketch_layer_flags(&mut node, layer); sketch_styles::restore_sketch_node_userinfo_fields(&mut node, &user_ns);
         if node.kind == "slice" {
             if bool_at(layer, "hasBackgroundColor")
                 && let Some(bg) = layer.get("backgroundColor")

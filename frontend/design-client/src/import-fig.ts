@@ -2,6 +2,7 @@ import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rou
 import { applyFigDevMeasures } from './fig-dev-measures'
 import { assertImportInputBytes } from './import-input-policy'
 import { applyRetainedLocalAuto } from './import-fig-local-auto'
+import { setupFigRetention } from './import-fig-retention'
 import { fig_weight_slots_json } from './generated/design-kernel/design_kernel'
 import { figArchive, figArchiveBudget, inflateFigDeflate, isFigCanvasHeader } from './import-fig-archive'
 import { assertFigSourceLayerCount } from './import-fig-limits'
@@ -30,6 +31,7 @@ import {
   hasSchema33Features,
   hasSchema37Features,
   hasSchema38Features,
+  hasSchema43Features,
   INDIVIDUAL_STROKE_SCHEMA,
   supportsIndividualStrokes,
   hasExtendedPrototypeTriggers,
@@ -936,198 +938,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     } catch { return undefined }
   })()
   const futureoxArchive = futureoxMeta?.generator === 'futureox-design'
-  // Retain source line boxes: the FIG wire cannot preserve Sketch first baselines.
-  const retainedLineBoxes = (() => {
-    const out = new Map<string, 'nearest-point' | 'sketch-font-leading' | 'sketch-fixed-advance' | 'futureox-default'>()
-    if (!futureoxArchive) return out
-    const raw = futureoxMeta?.futureox_text_line_box_baselines
-    if (!raw || typeof raw !== 'object') return out
-    for (const [key, value] of Object.entries(raw as Record<string, unknown>).slice(0, 512)) {
-      if (typeof key !== 'string' || key.length > 40 || !key.includes(':')) continue
-      if (value === 'nearest-point' || value === 'sketch-font-leading' || value === 'sketch-fixed-advance' || value === 'futureox-default') {
-        out.set(key, value)
-      }
-    }
-    return out
-  })()
-  const retainedTextWeights = new Map<string, Array<number | null>>()
-  const retainedParagraphFixed = new Map<string, Map<number, { min: number; max: number; runLineHeight?: number }>>()
-  const retainedEffectFlags = new Map<string, Map<number, string>>()
-  const retainedNetworkHandles = new Map<string, Map<number, number>>()
-  const retainedFontSources = new Map<string, { style?: string; digest?: string; runDigests?: Record<string, string> }>()
-  if (futureoxArchive) {
-    const weights = futureoxMeta?.futureox_text_weights
-    if (weights && typeof weights === 'object') {
-      for (const [key, value] of Object.entries(weights as Record<string, unknown>).slice(0, 512)) {
-        if (key.length > 40 || !key.includes(':') || !Array.isArray(value) || !value.length || value.length > 65) continue
-        const layer = value[0]
-        if (typeof layer !== 'number' || !Number.isFinite(layer) || layer < 1 || layer > 1000) continue
-        const parsed: Array<number | null> = [layer]
-        let valid = true
-        for (const item of value.slice(1)) {
-          if (item === null) parsed.push(null)
-          else if (typeof item === 'number' && Number.isFinite(item) && item >= 1 && item <= 1000) parsed.push(item)
-          else { valid = false; break }
-        }
-        if (valid) retainedTextWeights.set(key, parsed)
-      }
-    }
-    const paragraphs = futureoxMeta?.futureox_text_paragraph_fixed
-    if (paragraphs && typeof paragraphs === 'object') {
-      let count = 0
-      for (const [key, value] of Object.entries(paragraphs as Record<string, unknown>)) {
-        if (count >= 1024) break
-        if (key.length > 48 || (key.match(/:/g)?.length ?? 0) < 2 || !Array.isArray(value) || (value.length !== 2 && value.length !== 3)) continue
-        const split = key.lastIndexOf(':')
-        const runIndex = Number(key.slice(split + 1))
-        if (!Number.isInteger(runIndex) || runIndex < 0) continue
-        const minimum = value[0], maximum = value[1], height = value[2]
-        if (typeof minimum !== 'number' || !Number.isFinite(minimum) || minimum < 0 || minimum > 10000) continue
-        if (typeof maximum !== 'number' || !Number.isFinite(maximum) || maximum < 0 || maximum > 10000) continue
-        if (maximum > 0 && minimum > maximum) continue
-        if (value.length === 3 && (typeof height !== 'number' || !Number.isFinite(height) || height < 0.1 || height > 10)) continue
-        const nodeKey = key.slice(0, split)
-        let byRun = retainedParagraphFixed.get(nodeKey)
-        if (!byRun) retainedParagraphFixed.set(nodeKey, byRun = new Map())
-        byRun.set(runIndex, {
-          min: minimum,
-          max: maximum,
-          ...(value.length === 3 ? { runLineHeight: height as number } : {}),
-        })
-        count++
-      }
-    }
-    const effects = futureoxMeta?.futureox_effect_flags
-    if (effects && typeof effects === 'object') {
-      for (const [key, value] of Object.entries(effects as Record<string, unknown>).slice(0, 1024)) {
-        if (key.length > 48 || (key.match(/:/g)?.length ?? 0) < 2 || typeof value !== 'string' ||
-            value.length > 8 || !/^[bkotfn]+$/.test(value)) continue
-        const split = key.lastIndexOf(':')
-        const index = Number(key.slice(split + 1))
-        if (!Number.isInteger(index) || index < 0) continue
-        const nodeKey = key.slice(0, split)
-        let byIndex = retainedEffectFlags.get(nodeKey)
-        if (!byIndex) retainedEffectFlags.set(nodeKey, byIndex = new Map())
-        byIndex.set(index, value)
-      }
-    }
-    const handles = futureoxMeta?.futureox_network_handles
-    if (handles && typeof handles === 'object') {
-      let total = 0
-      for (const [key, value] of Object.entries(handles as Record<string, unknown>).slice(0, 512)) {
-        if (key.length > 40 || !key.includes(':') || !value || typeof value !== 'object') continue
-        let byEdge = retainedNetworkHandles.get(key)
-        for (const [edgeKey, bits] of Object.entries(value as Record<string, unknown>)) {
-          if (total >= 2048) break
-          if (!/^\d+$/.test(edgeKey) || typeof bits !== 'number' || !Number.isInteger(bits) || bits < 1 || bits > 3) continue
-          if (!byEdge) retainedNetworkHandles.set(key, byEdge = new Map())
-          byEdge.set(Number(edgeKey), bits)
-          total++
-        }
-      }
-    }
-    const sources = futureoxMeta?.futureox_font_sources
-    if (sources && typeof sources === 'object') {
-      const validDigest = (value: unknown): value is string =>
-        typeof value === 'string' && /^[0-9a-f]{40}$/i.test(value)
-      for (const [key, value] of Object.entries(sources as Record<string, unknown>).slice(0, 512)) {
-        if (key.length > 40 || !key.includes(':') || !value || typeof value !== 'object' || Array.isArray(value)) continue
-        const raw = value as Record<string, unknown>
-        const entry: { style?: string; digest?: string; runDigests?: Record<string, string> } = {}
-        if (typeof raw.style === 'string' && raw.style.trim() && raw.style.length <= 200) entry.style = raw.style
-        if (validDigest(raw.digest)) entry.digest = raw.digest
-        if (raw.runDigests && typeof raw.runDigests === 'object' && !Array.isArray(raw.runDigests)) {
-          const runDigests: Record<string, string> = {}
-          for (const [index, digest] of Object.entries(raw.runDigests as Record<string, unknown>)) {
-            if (/^\d+$/.test(index) && validDigest(digest)) runDigests[index] = digest
-          }
-          if (Object.keys(runDigests).length) entry.runDigests = runDigests
-        }
-        if (entry.digest || entry.runDigests) retainedFontSources.set(key, entry)
-      }
-    }
-  }
-  const applyFigRetention = (n: DesignNode, r: any) => {
-    if (!futureoxArchive) return
-    const key = guid(r.guid)
-    const weights = retainedTextWeights.get(key)
-    if (weights && n.textStyle) {
-      if (typeof weights[0] === 'number') n.textStyle.weight = weights[0]
-      if (n.textRuns) {
-        for (let i = 0; i < n.textRuns.length && i + 1 < weights.length; i++) {
-          const weight = weights[i + 1]
-          if (weight === null) delete n.textRuns[i].weight
-          else if (typeof weight === 'number') n.textRuns[i].weight = weight
-        }
-      }
-    }
-    const paragraphs = retainedParagraphFixed.get(key)
-    if (paragraphs && n.textRuns) {
-      for (const [runIndex, paragraph] of paragraphs) {
-        const run = n.textRuns[runIndex]
-        if (!run) continue
-        const base = run.paragraph ?? {
-          align: n.textStyle?.align ?? 'start',
-          minimumLineHeight: 0,
-          maximumLineHeight: 0,
-          spacing: n.textStyle?.paragraphSpacing ?? 0,
-          indent: n.textStyle?.paragraphIndent ?? 0,
-        }
-        run.paragraph = {
-          ...base,
-          align: base.align ?? n.textStyle?.align ?? 'start',
-          minimumLineHeight: paragraph.min,
-          maximumLineHeight: paragraph.max,
-          spacing: base.spacing ?? n.textStyle?.paragraphSpacing ?? 0,
-          indent: base.indent ?? n.textStyle?.paragraphIndent ?? 0,
-        }
-        if (paragraph.runLineHeight === undefined) delete run.lineHeight
-        else run.lineHeight = paragraph.runLineHeight
-      }
-    }
-    const effectFlags = retainedEffectFlags.get(key)
-    if (effectFlags && n.effects) {
-      for (const [index, flags] of effectFlags) {
-        const item = n.effects[index]
-        if (!item) continue
-        if (flags.includes('b')) item.sketchBackdrop = true
-        else delete item.sketchBackdrop
-        if (flags.includes('k')) item.shadowKnockout = true
-        else delete item.shadowKnockout
-        if (flags.includes('o')) item.sketchShadowOffset = true
-        else delete item.sketchShadowOffset
-        if (flags.includes('t')) item.showShadowBehindNode = true
-        else if (flags.includes('f')) item.showShadowBehindNode = false
-        else if (flags.includes('n')) delete item.showShadowBehindNode
-      }
-    }
-    const handles = retainedNetworkHandles.get(key)
-    if (handles) {
-      const networks: Network[] = []
-      if (n.network) networks.push(n.network)
-      const corner = (n as any).vectorGeometry?.cornerSource?.network as Network | undefined
-      if (corner) networks.push(corner)
-      for (const network of networks) {
-        const points = new Map(network.vertices.map(vertex => [vertex.id, vertex]))
-        for (const [index, bits] of handles) {
-          const edge = network.edges[index]
-          if (!edge) continue
-          if (bits & 1) {
-            if (!edge.c1) {
-              const point = points.get(edge.from)
-              if (point) edge.c1 = { x: point.x, y: point.y }
-            }
-          } else delete edge.c1
-          if (bits & 2) {
-            if (!edge.c2) {
-              const point = points.get(edge.to)
-              if (point) edge.c2 = { x: point.x, y: point.y }
-            }
-          } else delete edge.c2
-        }
-      }
-    }
-  }
+  const { retainedLineBoxes, retainedFontSources, applyFigRetention } = setupFigRetention(futureoxMeta, futureoxArchive)
   assertFigSourceLayerCount(source.length)
   const records = new Map<string, any>()
   const removedIds = new Set<string>()
@@ -2986,6 +2797,12 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (hasSchema27Features(doc, nodeList)) doc.schemaVersion = Math.max(27, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema33Features(doc)) doc.schemaVersion = Math.max(33, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema37Features(doc)) doc.schemaVersion = Math.max(37, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasSchema43Features(doc, nodeList)) doc.schemaVersion = Math.max(43, doc.schemaVersion) as typeof doc.schemaVersion
+  if (nodeList.some(n => n.layout?.reverseFlow === true)) doc.schemaVersion = Math.max(22, doc.schemaVersion) as typeof doc.schemaVersion
+  if (nodeList.some(n => n.layout?.stackingOrder !== undefined)) doc.schemaVersion = Math.max(31, doc.schemaVersion) as typeof doc.schemaVersion
+  if (nodeList.some(n => n.sizing && (n.sizing.width === 'relative' || n.sizing.height === 'relative' ||
+      n.sizing.widthRatio !== undefined || n.sizing.heightRatio !== undefined)))
+    doc.schemaVersion = Math.max(29, doc.schemaVersion) as typeof doc.schemaVersion
   if (nodeList.some(n => n.fixedToViewport)) doc.schemaVersion = Math.max(PROTOTYPE_FIXED_SCHEMA, doc.schemaVersion) as typeof doc.schemaVersion
   if (nodeList.some(n => n.stickyScroll !== undefined)) doc.schemaVersion = Math.max(39, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema38Features(doc)) doc.schemaVersion = Math.max(INDIVIDUAL_STROKE_SCHEMA, doc.schemaVersion) as typeof doc.schemaVersion

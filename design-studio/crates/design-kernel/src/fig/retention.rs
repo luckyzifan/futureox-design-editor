@@ -44,6 +44,17 @@ pub(crate) struct RetainedVariableCollections {
     active_modes: Vec<(String, String)>,
 }
 
+#[derive(Clone, Debug)]
+struct RetainedNodeProperties {
+    path_offset: Option<f64>,
+    extrusion: Option<crate::spatial::Extrusion>,
+    reverse_flow: Option<bool>,
+    stacking_order: Option<Option<crate::layout::StackingOrder>>,
+    width: Option<(crate::layout::SizeMode, Option<f64>)>,
+    height: Option<(crate::layout::SizeMode, Option<f64>)>,
+    baseline_offsets: Option<Vec<Option<f64>>>,
+}
+
 #[derive(Default)]
 pub(crate) struct FigRetention {
     pub line_box_baselines: BTreeMap<String, String>,
@@ -54,6 +65,7 @@ pub(crate) struct FigRetention {
     pub font_sources: BTreeMap<String, crate::design_system::FontSource>,
     pub variable_collections: RetainedVariableCollections,
     pub local_auto_line_heights: BTreeMap<String, f64>,
+    node_properties: BTreeMap<String, RetainedNodeProperties>,
 }
 
 fn retained_identifier(value: &str) -> bool {
@@ -1223,6 +1235,150 @@ fn parse_local_auto_line_heights(meta: &Value) -> BTreeMap<String, f64> {
         .collect()
 }
 
+
+fn parse_size_mode(value: &Value) -> Option<crate::layout::SizeMode> {
+    Some(match value.as_str()? {
+        "fixed" => crate::layout::SizeMode::Fixed,
+        "hug" => crate::layout::SizeMode::Hug,
+        "fill" => crate::layout::SizeMode::Fill,
+        "relative" => crate::layout::SizeMode::Relative,
+        _ => return None,
+    })
+}
+
+fn parse_relative_ratio(value: Option<&Value>) -> Result<Option<f64>, ()> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_f64()
+            .filter(|ratio| ratio.is_finite() && (0. ..=100.).contains(ratio))
+            .map(Some)
+            .ok_or(()),
+    }
+}
+
+fn parse_node_properties(meta: &Value) -> BTreeMap<String, RetainedNodeProperties> {
+    let Some(map) = meta
+        .get("futureox_node_properties")
+        .and_then(Value::as_object)
+    else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for (key, value) in map
+        .iter()
+        .filter(|(key, _)| {
+            key.len() <= 40
+                && key.split_once(':').is_some_and(|(session, local)| {
+                    session.parse::<u32>().is_ok() && local.parse::<u32>().is_ok()
+                })
+        })
+        .take(4096)
+    {
+        let Some(fields) = value.as_object() else {
+            continue;
+        };
+        let mut parsed = RetainedNodeProperties {
+            path_offset: None,
+            extrusion: None,
+            reverse_flow: None,
+            stacking_order: None,
+            width: None,
+            height: None,
+            baseline_offsets: None,
+        };
+        if let Some(offset) = fields
+            .get("pathOffset")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && v.abs() <= 10000.)
+        {
+            parsed.path_offset = Some(offset);
+        }
+        if let Some(extrusion) = fields.get("extrusion")
+            && let Ok(extrusion) =
+                serde_json::from_value::<crate::spatial::Extrusion>(extrusion.clone())
+            && extrusion.depth.is_finite()
+            && (0. ..=2000.).contains(&extrusion.depth)
+            && extrusion
+                .lighting
+                .is_none_or(|v| v.is_finite() && (0. ..=1.).contains(&v))
+            && extrusion
+                .color
+                .as_deref()
+                .is_none_or(|c| c.len() <= 256 && !c.chars().any(char::is_control))
+        {
+            parsed.extrusion = Some(extrusion);
+        }
+        if let Some(reverse) = fields.get("reverseFlow").and_then(Value::as_bool) {
+            parsed.reverse_flow = Some(reverse);
+        }
+        if let Some(order) = fields.get("stackingOrder") {
+            parsed.stacking_order = match order {
+                Value::Null => Some(None),
+                Value::String(name) => match name.as_str() {
+                    "first-on-top" => Some(Some(crate::layout::StackingOrder::FirstOnTop)),
+                    "last-on-top" => Some(Some(crate::layout::StackingOrder::LastOnTop)),
+                    _ => None,
+                },
+                _ => None,
+            };
+        }
+        if let Some(sizing) = fields.get("sizing").and_then(Value::as_object) {
+            if let Some(width) = sizing.get("width").and_then(parse_size_mode) {
+                let ratio = parse_relative_ratio(sizing.get("widthRatio"));
+                if let Ok(ratio) = ratio
+                    && (width != crate::layout::SizeMode::Relative || ratio.is_some())
+                {
+                    parsed.width = Some((width, ratio));
+                }
+            }
+            if let Some(height) = sizing.get("height").and_then(parse_size_mode) {
+                let ratio = parse_relative_ratio(sizing.get("heightRatio"));
+                if let Ok(ratio) = ratio
+                    && (height != crate::layout::SizeMode::Relative || ratio.is_some())
+                {
+                    parsed.height = Some((height, ratio));
+                }
+            }
+        }
+        if let Some(items) = fields
+            .get("baselineOffsets")
+            .and_then(Value::as_array)
+            .filter(|items| !items.is_empty() && items.len() <= 4096)
+        {
+            let mut offsets = Vec::with_capacity(items.len());
+            let mut valid = true;
+            for item in items {
+                if item.is_null() {
+                    offsets.push(None);
+                } else if let Some(offset) = item
+                    .as_f64()
+                    .filter(|v| v.is_finite() && v.abs() <= 4096.)
+                {
+                    offsets.push(Some(offset));
+                } else {
+                    valid = false;
+                    break;
+                }
+            }
+            if valid && offsets.iter().any(Option::is_some) {
+                parsed.baseline_offsets = Some(offsets);
+            }
+        }
+        if parsed.path_offset.is_some()
+            || parsed.extrusion.is_some()
+            || parsed.reverse_flow.is_some()
+            || parsed.stacking_order.is_some()
+            || parsed.width.is_some()
+            || parsed.height.is_some()
+            || parsed.baseline_offsets.is_some()
+        {
+            out.insert(key.clone(), parsed);
+        }
+    }
+    out
+}
+
 pub(crate) fn parse_fig_retention(meta: &Value) -> FigRetention {
     FigRetention {
         line_box_baselines: retained_line_box_baselines(meta),
@@ -1233,6 +1389,7 @@ pub(crate) fn parse_fig_retention(meta: &Value) -> FigRetention {
         font_sources: parse_font_sources(meta),
         variable_collections: parse_variable_collections(meta),
         local_auto_line_heights: parse_local_auto_line_heights(meta),
+        node_properties: parse_node_properties(meta),
     }
 }
 
@@ -1399,6 +1556,54 @@ pub(crate) fn apply_fig_retention(doc: &mut Document, retention: FigRetention) {
         {
             style.line_height = *ratio;
             style.line_box_baseline.clear();
+        }
+    }
+    for (key, props) in &retention.node_properties {
+        let Some(id) = node_id(key) else { continue };
+        let Some(node) = doc.nodes.get_mut(&id) else {
+            continue;
+        };
+        if let Some(offset) = props.path_offset
+            && offset != 0.
+            && !matches!(
+                node.kind.as_str(),
+                "text" | "group" | "frame" | "section" | "slice"
+            )
+        {
+            node.path_offset = offset;
+        }
+        if let Some(extrusion) = &props.extrusion
+            && let Some(pose) = node.spatial.as_mut().and_then(|spatial| spatial.pose.as_mut())
+        {
+            pose.extrusion = Some(extrusion.clone());
+        }
+        if let Some(layout) = node.layout.as_mut() {
+            if let Some(reverse_flow) = props.reverse_flow {
+                layout.reverse_flow = reverse_flow;
+            }
+            if let Some(stacking_order) = props.stacking_order {
+                layout.stacking_order = stacking_order;
+            }
+        }
+        if props.width.is_some() || props.height.is_some() {
+            let sizing = node.sizing.get_or_insert_with(Default::default);
+            if let Some((mode, ratio)) = props.width {
+                sizing.width = mode;
+                sizing.width_ratio = ratio;
+            }
+            if let Some((mode, ratio)) = props.height {
+                sizing.height = mode;
+                sizing.height_ratio = ratio;
+            }
+        }
+        if let Some(offsets) = &props.baseline_offsets
+            && node.kind == "text"
+        {
+            for (index, offset) in offsets.iter().enumerate() {
+                if let Some(run) = node.text_runs.get_mut(index) {
+                    run.baseline_offset = *offset;
+                }
+            }
         }
     }
     // Keep the retained text-box signatures aligned with the restored authored

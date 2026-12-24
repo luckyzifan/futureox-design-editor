@@ -114,6 +114,7 @@ pub(super) fn encode_canvas_checked(
     }
 
     let mut exporter = FigExporter::new(doc);
+    exporter.retain_node_properties();
     exporter.prepare_styles()?;
     let mut node_changes: Vec<Value> = Vec::new();
     let mut document_node = json!({

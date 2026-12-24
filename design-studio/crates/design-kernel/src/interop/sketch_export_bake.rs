@@ -136,22 +136,15 @@ pub(super) fn baked_subtree(
                 crate::math::Point::new(0., node.height),
             ];
             let path = match node.kind.as_str() {
-                "rect" | "rectangle"
-                    if node.radii.iter().all(|r| (r - node.radii[0]).abs() < 1e-9)
-                        && node.radii[0] > 0. =>
-                {
-                    crate::authoring_shapes::rounded_polygon(&corners, node.radii[0])
+                "rect" | "rectangle" if node.radii.iter().any(|r| *r > 0.) => {
+                    crate::authoring_shapes::rounded_polygon_radii_smoothed(
+                        &corners,
+                        &node.radii,
+                        node.smoothing,
+                    )
+                    .unwrap_or_else(|_| crate::path::Path::polygon(&corners, true))
                 }
-                "rect" | "rectangle" => crate::path::Path {
-                    commands: vec![
-                        crate::path::Command::Move(corners[0]),
-                        crate::path::Command::Line(corners[1]),
-                        crate::path::Command::Line(corners[2]),
-                        crate::path::Command::Line(corners[3]),
-                        crate::path::Command::Close,
-                    ],
-                    ..Default::default()
-                },
+                "rect" | "rectangle" => crate::path::Path::polygon(&corners, true),
                 "ellipse" => crate::authoring_shapes::rounded_ellipse_arc(
                     node.width,
                     node.height,
@@ -209,6 +202,7 @@ pub(super) fn baked_subtree(
     }
     if parametric {
         node.kind = "vector".into();
+        node.arc = None;
     }
     if rigid && !parametric {
         return children
@@ -247,6 +241,13 @@ pub(super) fn baked_subtree(
             let scale = crate::math::Transform([scale_x, 0., 0., scale_y, 0., 0.]);
             let rotation =
                 crate::math::Transform([a / scale_x, b / scale_x, c / scale_y, d / scale_y, x, y]);
+            let uniform_scale = (scale_x - scale_y).abs() <= 1e-9 * scale_x.max(scale_y);
+            let has_radii = node.radii.iter().any(|radius| *radius != 0.);
+            if has_radii && !uniform_scale {
+                // A non-uniform scale turns circular corner radii into
+                // elliptical arcs Sketch cannot encode as scalar radii.
+                return recurse_plain(doc, &children, visited);
+            }
             if let Some(geometry) = node.vector_geometry.as_mut() {
                 let shared = std::sync::Arc::make_mut(geometry);
                 let sx = scale_x;
@@ -256,6 +257,15 @@ pub(super) fn baked_subtree(
             node.transform = rotation;
             node.width *= scale_x;
             node.height *= scale_y;
+            if has_radii {
+                node.radii = node.radii.map(|radius| {
+                    if radius >= 1e7 {
+                        1e7
+                    } else {
+                        (radius * scale_x).clamp(0., 1e7)
+                    }
+                });
+            }
             node.corner_radius = 0.;
             return 1 + children
                 .into_iter()
