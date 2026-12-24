@@ -1,0 +1,315 @@
+import { HostFileInput } from './HostFileInput'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { Editor } from './engine'
+import { ImportOwner } from './import-ownership'
+import { useProfessionalDialogText } from './professional-dialog-messages'
+import { installLibrary, uninstallLibrary } from './design-system'
+import { renameSketchDocument, setSketchDocumentType, sketchDocumentType, type SketchDocumentType } from './sketch-document-settings'
+import {
+  markSketchDocumentLibraryEnabled,
+  detachAndUninstallLibrary,
+  importSketchLibraryFile,
+  libraryIsReferenced,
+  libraryMessage,
+} from './sketch-library-operations'
+import {
+  sketchLibraryPackage,
+  sketchLibraryRecords,
+  subscribeSketchLibraryRegistry,
+  type SketchLibraryRecord,
+} from './sketch-library-registry'
+
+const EMPTY_RECORDS: readonly SketchLibraryRecord[] = []
+
+function DocumentNameField({ editor, locale }: { editor: Editor; locale: 'zh-CN' | 'en' }) {
+  const en = locale === 'en'
+  const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument, () => editor.authoredDocument)
+  const [name, setName] = useState(doc.name)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    setName(doc.name)
+    setError('')
+  }, [doc.id, doc.name])
+  const commit = () => {
+    if (!name.trim()) {
+      setError(en ? 'Document name cannot be empty.' : '文档名称不能为空。')
+      return
+    }
+    if (!renameSketchDocument(editor, name)) {
+      setError(en ? 'Could not rename the document.' : '无法重命名文档。')
+      return
+    }
+    setError('')
+  }
+  return (
+    <form className="dialog-card" onSubmit={event => { event.preventDefault(); commit() }}>
+      <label className="dialog-row" htmlFor="document-settings-name">
+        {en ? 'Document name' : '文档名称'}
+      </label>
+      <input
+        id="document-settings-name"
+        data-testid="document-settings-name"
+        aria-label={en ? 'Document name' : '文档名称'}
+        value={name}
+        maxLength={200}
+        disabled={editor.state.busy || editor.interactionActive}
+        onChange={event => { setName(event.currentTarget.value); setError('') }}
+      />
+      <div className="dialog-footer-end">
+        <button type="submit" className="dialog-btn primary" disabled={!name.trim() || name.trim() === doc.name}>
+          {en ? 'Rename' : '重命名'}
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  )
+}
+
+export function DocumentGeneralSettings({ editor }: { editor: Editor }) {
+  const { locale } = useProfessionalDialogText()
+  const en = locale === 'en'
+  const state = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot)
+  const type = sketchDocumentType(state.doc)
+  const [error, setError] = useState('')
+  const changeType = (next: SketchDocumentType) => {
+    if (next === type) return
+    if (!setSketchDocumentType(editor, next)) {
+      setError(en ? 'Could not change the document type.' : '无法更改文档类型。')
+      return
+    }
+    setError('')
+  }
+  return (
+    <div data-testid="document-settings-general-panel">
+      <DocumentNameField editor={editor} locale={locale} />
+      <fieldset className="dialog-card" data-testid="document-settings-type">
+        <legend className="dialog-card-title">{en ? 'Document type' : '文档类型'}</legend>
+        {([
+          ['standard', en ? 'Standard' : '标准文档', en ? 'A regular design document.' : '常规设计文档。'],
+          ['library', en ? 'Library' : '组件库', en ? 'Make components and styles reusable in other documents.' : '让组件和样式可在其他文档中复用。'],
+          ['template', en ? 'Template' : '模板', en ? 'Use this document as a starting point for new designs.' : '将此文档作为新设计的起点。'],
+        ] as const).map(([value, label, help]) => (
+          <label className="check-row" key={value}>
+            <input
+              type="radio"
+              name="document-settings-type"
+              value={value}
+              data-testid={`document-settings-type-${value}`}
+              checked={type === value}
+              disabled={editor.state.busy || editor.interactionActive}
+              onChange={() => changeType(value)}
+            />
+            <span><strong>{label}</strong> · {help}</span>
+          </label>
+        ))}
+        {error && <p role="alert">{error}</p>}
+      </fieldset>
+      <p className="dialog-status-note">
+        {en
+          ? 'Document type and enabled libraries are saved with the document.'
+          : '文档类型与启用的组件库会随文档一起保存。'}
+      </p>
+    </div>
+  )
+}
+
+type Entry = {
+  id: string
+  name: string
+  version: number
+  record?: SketchLibraryRecord
+  installed: boolean
+  installedVersion?: number
+}
+
+export function SketchDocumentLibraries({ editor }: { editor: Editor }) {
+  const { locale } = useProfessionalDialogText()
+  const en = locale === 'en'
+  const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument, () => editor.authoredDocument)
+  const records = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRecords, () => EMPTY_RECORDS)
+  const picker = useRef<HTMLInputElement>(null)
+  const imports = useState(() => new ImportOwner())[0]
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  useEffect(() => {
+    imports.activate()
+    return () => imports.dispose()
+  }, [imports, editor])
+  useEffect(() => {
+    const input = picker.current
+    const onCancel = () => { imports.invalidate(); setBusy(false) }
+    input?.addEventListener('cancel', onCancel)
+    return () => input?.removeEventListener('cancel', onCancel)
+  })
+  const installed = doc.designSystem?.libraries ?? {}
+  const entries = useMemo(() => {
+    const map = new Map<string, Entry>()
+    for (const record of records) {
+      const key = record.id.toLowerCase()
+      const library = Object.entries(installed).find(([id]) => id.toLowerCase() === key)?.[1]
+      map.set(key, {
+        id: record.id,
+        name: library?.name || record.name || record.id,
+        version: Math.max(record.version, library?.version ?? record.version),
+        record,
+        installed: !!library,
+        ...(library ? { installedVersion: library.version } : {}),
+      })
+    }
+    for (const [id, library] of Object.entries(installed)) {
+      const key = id.toLowerCase()
+      if (map.has(key)) continue
+      map.set(key, {
+        id,
+        name: library.name || id,
+        version: library.version,
+        installed: true,
+        installedVersion: library.version,
+      })
+    }
+    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+  }, [installed, records])
+
+  const toggle = (entry: Entry, enabled: boolean) => {
+    setError('')
+    setNotice('')
+    if (enabled) {
+      const pkg = entry.record ? sketchLibraryPackage(entry.record.id, entry.record.digest) : undefined
+      if (entry.installed) {
+        const result = editor.change(en ? 'Enable Document Library' : '启用文档组件库', draft => {
+          markSketchDocumentLibraryEnabled(draft, entry.id)
+        })
+        if (result.status === 'rejected') {
+          setError(result.message || (en ? 'Could not enable the library.' : '无法启用组件库。'))
+          return
+        }
+        setNotice(en ? 'Library enabled for this document' : '已为此文档启用组件库')
+        return
+      }
+      if (!pkg) {
+        setError(libraryMessage(locale, '该组件库缺少可用的本地文件或包。', 'This library has no local package available.'))
+        return
+      }
+      try {
+        const result = editor.change(en ? 'Enable Document Library' : '启用文档组件库', draft => {
+          markSketchDocumentLibraryEnabled(draft, entry.id)
+          installLibrary(draft, pkg)
+        })
+        if (result.status === 'rejected') {
+          setError(result.message || (en ? 'Could not enable the library.' : '无法启用组件库。'))
+          return
+        }
+        setNotice(en ? 'Library enabled for this document' : '已为此文档启用组件库')
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : String(reason))
+      }
+      return
+    }
+    if (!entry.installed) {
+      const result = editor.change(en ? 'Disable Document Library' : '停用文档组件库', draft => {
+        markSketchDocumentLibraryEnabled(draft, entry.id, false)
+      })
+      if (result.status === 'rejected') setError(result.message || (en ? 'Could not disable the library.' : '无法停用组件库。'))
+      return
+    }
+    const library = Object.entries(installed).find(([id]) => id.toLowerCase() === entry.id.toLowerCase())
+    const id = library?.[0] ?? entry.id
+    if (!libraryIsReferenced(doc, id)) {
+      try {
+        const result = editor.change(en ? 'Disable Document Library' : '停用文档组件库', draft => {
+          markSketchDocumentLibraryEnabled(draft, id, false)
+          uninstallLibrary(draft, id)
+        })
+        if (result.status === 'rejected') {
+          setError(result.message || (en ? 'Could not disable the library.' : '无法停用组件库。'))
+          return
+        }
+        setNotice(en ? 'Library disabled for this document' : '已为此文档停用组件库')
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : String(reason))
+      }
+      return
+    }
+    if (!detachAndUninstallLibrary(editor, doc, id, locale)) {
+      setError(en ? 'Could not disable the library while it is referenced.' : '组件库仍被引用，无法停用。')
+      return
+    }
+    editor.change(en ? 'Disable Document Library' : '停用文档组件库', draft => {
+      markSketchDocumentLibraryEnabled(draft, id, false)
+    })
+    setNotice(en ? 'Library disabled for this document' : '已为此文档停用组件库')
+  }
+
+  const addFile = async (file: File) => {
+    const request = imports.begin(editor)
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      await importSketchLibraryFile(editor, file, locale, request)
+      if (!request.isCurrent()) return
+      setNotice(en ? 'Library added to this document' : '已向此文档添加组件库')
+    } catch (reason) {
+      if (!request.isCurrent()) return
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      request.finish()
+      if (request.isLatest()) setBusy(false)
+    }
+  }
+
+  return (
+    <section className="sketch-document-libraries" data-testid="document-libraries-panel" aria-label={en ? 'Document Libraries' : '文档组件库'}>
+      <div className="dialog-toolbar">
+        <button type="button" className="dialog-btn" disabled={busy} onClick={() => picker.current?.click()}>
+          {en ? 'Add Local Library…' : '添加本地组件库…'}
+        </button>
+        <HostFileInput
+          ref={picker}
+          hidden
+          data-testid="document-libraries-file-input"
+          accept=".sketch,.fdlib,.fig,.fd"
+          aria-label={en ? 'Choose a library file' : '选择组件库文件'}
+          onFiles={files => { const file = files[0]; if (file) void addFile(file) }}
+        />
+      </div>
+      {error && <p role="alert" className="dialog-status-note">{error}</p>}
+      {notice && <p role="status" className="dialog-status-note">{notice}</p>}
+      {!entries.length && (
+        <p className="dialog-status-note">
+          {en ? 'No local libraries are available yet. Add a .sketch library file to use it in this document.' : '还没有可用的本地组件库。添加 .sketch 组件库文件后可在此文档中启用。'}
+        </p>
+      )}
+      {entries.length > 0 && (
+        <div className="dialog-list">
+          {entries.map(entry => {
+            const canEnable = entry.installed || (!!entry.record && !!sketchLibraryPackage(entry.record.id, entry.record.digest))
+            return (
+              <label className="check-row sketch-document-library-row" key={entry.id} data-document-library-id={entry.id}>
+                <input
+                  type="checkbox"
+                  checked={entry.installed}
+                  disabled={busy || editor.state.busy || editor.interactionActive || (!entry.installed && !canEnable)}
+                  aria-label={`${en ? 'Enable in this document' : '在此文档中启用'} ${entry.name}`}
+                  onChange={event => toggle(entry, event.currentTarget.checked)}
+                />
+                <span>
+                  <strong>{entry.name}</strong>
+                  {' · v'}
+                  {entry.installedVersion ?? entry.version}
+                  {entry.record ? '' : en ? ' · Embedded' : ' · 内嵌'}
+                </span>
+              </label>
+            )
+          })}
+        </div>
+      )}
+      <p className="dialog-status-note">
+        {en
+          ? 'Document Libraries are enabled only for this document. They work like app-level libraries without enabling them everywhere.'
+          : '文档组件库仅在当前文档中启用；它们与全局组件库一样可浏览和插入，但不会影响其他文档。'}
+      </p>
+    </section>
+  )
+}

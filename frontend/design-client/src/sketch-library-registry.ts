@@ -1,6 +1,7 @@
 import { installLibrary, type LibraryPackage } from './design-system'
 import type { Editor } from './engine'
 import { validateDocument, type DesignDocument } from './model'
+import { isSketchDocumentLibraryDisabled } from './sketch-document-settings'
 
 export const SKETCH_LIBRARY_REGISTRY_KEY = 'forma.sketch-libraries.v1'
 const MAX_RETAINED_FILES = 32
@@ -31,6 +32,8 @@ type Persisted = { version: 1; libraries: SketchLibraryRecord[] }
 type RegistryStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
 const files = new Map<string, SketchLibrarySource>()
+const retainedPackages = new Map<string, string>()
+const MAX_RETAINED_PACKAGES = 8
 let records: SketchLibraryRecord[] = []
 let snapshot: readonly SketchLibraryRecord[] = []
 let loaded = false
@@ -263,11 +266,23 @@ export type SketchLibraryRegistration = {
   enabled?: boolean
 }
 
+function rememberRetainedPackage(id: string, digest: string, packageJson: string | undefined) {
+  if (!packageJson) return
+  retainedPackages.set(sketchLibraryKey(id, digest), packageJson)
+  while (retainedPackages.size > MAX_RETAINED_PACKAGES) {
+    const oldest = retainedPackages.keys().next().value
+    if (oldest === undefined) break
+    retainedPackages.delete(oldest)
+  }
+}
+
 export function registerSketchLibrary(input: SketchLibraryRegistration): SketchLibraryRecord {
   load()
   refreshFromStorage()
   const existing = records.find(record => record.id.toLowerCase() === input.id.toLowerCase())
   const sameRelease = existing?.digest === input.digest && existing.version === input.version
+  if (existing && !sameRelease) rememberRetainedPackage(existing.id, existing.digest, existing.packageJson)
+  if (input.package) rememberRetainedPackage(input.id, input.digest, JSON.stringify(input.package))
   const packageJson = input.package ? JSON.stringify(input.package) : sameRelease ? existing?.packageJson : undefined
   const keepExistingVersion = !sameRelease && existing && existing.version > input.version
   if (keepExistingVersion && existing) {
@@ -379,16 +394,20 @@ export function sketchLibraryHasUpdate(record: SketchLibraryRecord, source: { si
   return false
 }
 
-function recordPackage(record: SketchLibraryRecord): LibraryPackage | undefined {
-  if (!record.packageJson) return undefined
+function parseRetainedPackage(id: string, digest: string, packageJson: string | undefined): LibraryPackage | undefined {
+  if (!packageJson) return undefined
   try {
-    const pkg = JSON.parse(record.packageJson) as LibraryPackage
-    if (pkg?.format !== 'forma-library' || pkg.id !== record.id || pkg.digest !== record.digest) return undefined
+    const pkg = JSON.parse(packageJson) as LibraryPackage
+    if (pkg?.format !== 'forma-library' || pkg.id.toLowerCase() !== id.toLowerCase() || pkg.digest !== digest) return undefined
     validateDocument(pkg.document)
     return pkg
   } catch {
     return undefined
   }
+}
+
+function recordPackage(record: SketchLibraryRecord): LibraryPackage | undefined {
+  return parseRetainedPackage(record.id, record.digest, record.packageJson)
 }
 
 export function sketchLibraryPackage(id: string, digest?: string): LibraryPackage | undefined {
@@ -397,7 +416,9 @@ export function sketchLibraryPackage(id: string, digest?: string): LibraryPackag
   const record = records.find(
     item => item.id.toLowerCase() === id.toLowerCase() && (digest === undefined || item.digest === digest),
   )
-  return record ? recordPackage(record) : undefined
+  if (record) return recordPackage(record)
+  if (digest) return parseRetainedPackage(id, digest, retainedPackages.get(sketchLibraryKey(id, digest)))
+  return undefined
 }
 
 /** Make enabled application-level libraries available in a local document.
@@ -409,6 +430,7 @@ export function applyRegisteredSketchLibraries(editor: Editor) {
   let installed = 0
   for (const record of records) {
     if (!record.enabled) continue
+    if (isSketchDocumentLibraryDisabled(editor.authoredDocument, record.id)) continue
     const pkg = recordPackage(record)
     if (!pkg) continue
     const doc = editor.authoredDocument
@@ -432,6 +454,7 @@ export function resetSketchLibraryRegistry() {
   load()
   records = []
   files.clear()
+  retainedPackages.clear()
   const target = storage()
   let cleared = false
   if (target) {
@@ -462,6 +485,7 @@ export function reloadSketchLibraryRegistryFromStorage() {
 
 export function resetSketchLibraryRegistryForTests() {
   files.clear()
+  retainedPackages.clear()
   loaded = false
   lastStoredRaw = undefined
   records = []

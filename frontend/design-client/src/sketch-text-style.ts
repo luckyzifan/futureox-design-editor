@@ -65,8 +65,10 @@ export function captureTextStyle(node: DesignNode, name: string, existing?: Typo
     ...(hasWhole('underline') ? { underline: true } : {}),
     ...(hasWhole('strikethrough') ? { strikethrough: true } : {}),
     ...(solid?.kind === 'solid' ? { color: solid.color } : existing?.color ? { color: existing.color } : {}),
-    ...(existing?.includeColor === false ? { includeColor: false } : {}),
-    ...(existing?.includeAlignment === false ? { includeAlignment: false } : {}),
+    // Sketch excludes Color and Alignment by default for new Text Styles;
+    // existing styles keep their authored include flags (absent means included).
+    ...(existing?.includeColor !== undefined ? { includeColor: existing.includeColor } : !existing ? { includeColor: false } : {}),
+    ...(existing?.includeAlignment !== undefined ? { includeAlignment: existing.includeAlignment } : !existing ? { includeAlignment: false } : {}),
   }
   return { kind: 'text', name, value }
 }

@@ -57,8 +57,33 @@ export function clearHomePreviewCache() {
   cacheOrder.length = 0
 }
 
-/** First visible frame on the first page, otherwise that page. */
+function pageContainingNode(document: DesignDocument, nodeId: string): string | undefined {
+  for (const page of document.pages) {
+    const stack = [...page.children]
+    const seen = new Set<string>()
+    while (stack.length) {
+      const id = stack.pop()
+      if (!id) continue
+      if (id === nodeId) return page.id
+      if (seen.has(id)) continue
+      seen.add(id)
+      const node = document.nodes[id]
+      if (node) stack.push(...node.children)
+    }
+  }
+}
+
+/** Explicit Set as Thumbnail frame first, otherwise the first visible frame on
+ * the first page, otherwise that page. */
 export function homeArtboardTarget(document: DesignDocument): { pageId: string; nodeId?: string; width: number; height: number } | undefined {
+  const thumbnailId = document.designSystem?.sketchContainers?.thumbnailNodeId
+  if (typeof thumbnailId === 'string' && thumbnailId) {
+    const thumb = document.nodes[thumbnailId]
+    if (thumb?.visible && thumb.kind === 'frame' && !thumb.instanceOrigin && thumb.width > 0 && thumb.height > 0) {
+      const pageId = pageContainingNode(document, thumbnailId)
+      if (pageId) return { pageId, nodeId: thumbnailId, width: thumb.width, height: thumb.height }
+    }
+  }
   const page = document.pages[0]
   if (!page) return
   for (const id of page.children) {

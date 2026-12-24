@@ -1,0 +1,182 @@
+import { useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import type { DesignDocument } from './model'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import type { LibraryPackage } from './design-system'
+import { SketchAssetPreview } from './SketchAssetPreview'
+import {
+  buildSketchLibraryUpdatePackage,
+  sketchLibraryChanges,
+  type SketchLibraryChange,
+} from './sketch-library-updates'
+import type { Asset } from './sketch-assets'
+import type { SketchComponentCategory } from './SketchComponentsView'
+
+function ChangePreview({ doc, change, side }: { doc?: DesignDocument; change: SketchLibraryChange; side: 'before' | 'after' }) {
+  const exists = side === 'before' ? change.status !== 'added' : change.status !== 'removed'
+  if (!doc || !exists) return <span className="muted">—</span>
+  const category = change.category
+  let item: Asset | undefined
+  if (change.kind === 'component' || change.kind === 'template') {
+    const id = side === 'before' ? change.beforeNodeId : change.afterNodeId
+    if (id && doc.nodes[id]) item = { id, name: change.name }
+  } else if (change.kind === 'style') {
+    if (doc.designSystem?.styles[change.id]) item = { id: change.id, name: change.name }
+  } else if (change.kind === 'variable') {
+    if (doc.designSystem?.variables[change.id]) item = { id: change.id, name: change.name, color: change.color }
+  }
+  if (!item) return <span className="muted">—</span>
+  return (
+    <SketchAssetPreview
+      doc={doc}
+      item={item}
+      category={category as SketchComponentCategory}
+      icon={<span aria-hidden="true">{change.kind === 'style' ? 'Aa' : '◇'}</span>}
+    />
+  )
+}
+
+export function SketchLibraryUpdateDialog({
+  previous,
+  next,
+  locale,
+  busy = false,
+  error = '',
+  onCancel,
+  onApply,
+}: {
+  previous?: DesignDocument
+  next: LibraryPackage
+  locale: 'zh-CN' | 'en'
+  busy?: boolean
+  error?: string
+  onCancel: () => void
+  onApply: (pkg: LibraryPackage, selected: ReadonlySet<string>) => void | Promise<void>
+}) {
+  const en = locale === 'en'
+  const changes = useMemo(() => sketchLibraryChanges(previous, next.document), [previous, next.document])
+  const [selected, setSelected] = useState<Set<string>>(() => new Set(changes.map(change => change.key)))
+  const [activeKey, setActiveKey] = useState<string | undefined>(() => changes[0]?.key)
+  const [working, setWorking] = useState(false)
+  const [localError, setLocalError] = useState('')
+  const dialog = useRef<HTMLElement>(null)
+  const firstInput = useRef<HTMLInputElement>(null)
+  useModalOwnership(dialog, firstInput)
+  const active = changes.find(change => change.key === activeKey) ?? changes[0]
+  const toggle = (key: string, value: boolean) => {
+    setSelected(current => {
+      const updated = new Set(current)
+      if (value) updated.add(key)
+      else updated.delete(key)
+      return updated
+    })
+  }
+  const apply = async () => {
+    if (working || busy) return
+    setWorking(true)
+    setLocalError('')
+    try {
+      const pkg = await buildSketchLibraryUpdatePackage(previous, next, selected)
+      await onApply(pkg, selected)
+    } catch (reason) {
+      setLocalError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setWorking(false)
+    }
+  }
+  const statusLabel = (status: SketchLibraryChange['status']) =>
+    status === 'changed' ? (en ? 'Changed' : '已更改')
+      : status === 'added' ? (en ? 'Added' : '新增')
+        : (en ? 'Removed' : '已移除')
+  const kindLabel = (change: SketchLibraryChange) =>
+    change.kind === 'component' ? (en ? 'Component' : '组件')
+      : change.kind === 'template' ? (en ? 'Template' : '模板')
+        : change.kind === 'style' ? (change.category === 'text' ? (en ? 'Text Style' : '文字样式') : (en ? 'Layer Style' : '图层样式'))
+          : (en ? 'Color Variable' : '颜色变量')
+  return createPortal(
+    <div className="modal-backdrop sketch-library-backdrop" onPointerDown={event => {
+      event.stopPropagation()
+      if (event.target === event.currentTarget && !working && !busy) onCancel()
+    }}>
+      <section
+        ref={dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-label={en ? 'Component Updates Available' : '组件更新可用'}
+        tabIndex={-1}
+        className="remote-modal sketch-library-update-dialog"
+        data-testid="sketch-library-update-dialog"
+        onKeyDown={event => modalKeyDown(event, onCancel)}
+      >
+        <h2>{en ? 'Component Updates Available' : '组件更新可用'}</h2>
+        <p>
+          {en
+            ? `Review changes from ${next.name} v${next.version}. Uncheck any asset you do not want to update.`
+            : `查看 ${next.name} v${next.version} 的更改。取消勾选可保留旧版本资源。`}
+        </p>
+        {!changes.length && (
+          <p className="dialog-status-note">
+            {en ? 'No component, style, or color changes were detected. You can still apply the library release.' : '未检测到组件、样式或颜色变量更改，仍可应用此组件库版本。'}
+          </p>
+        )}
+        {changes.length > 0 && (
+          <div className="sketch-library-update-body" style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 1fr) minmax(240px, 2fr)', gap: 16 }}>
+            <div className="dialog-list" role="list" style={{ maxHeight: 360, overflow: 'auto' }}>
+              {changes.map(change => (
+                <label
+                  key={change.key}
+                  className="check-row sketch-library-update-row"
+                  data-update-key={change.key}
+                  data-active={active?.key === change.key || undefined}
+                  onClick={() => setActiveKey(change.key)}
+                >
+                  <input
+                    ref={change.key === changes[0]?.key ? firstInput : undefined}
+                    type="checkbox"
+                    checked={selected.has(change.key)}
+                    onChange={event => toggle(change.key, event.currentTarget.checked)}
+                    aria-label={`${en ? 'Update' : '更新'} ${change.name}`}
+                  />
+                  <span>
+                    <strong>{change.name}</strong>
+                    <small>{kindLabel(change)} · {statusLabel(change.status)}</small>
+                  </span>
+                </label>
+              ))}
+            </div>
+            {active && (
+              <div className="sketch-library-update-detail" data-testid="library-update-detail">
+                <h3>{active.name}</h3>
+                <div className="sketch-library-update-diff" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  <div data-testid="library-update-before">
+                    <h4>{en ? 'Before' : '之前'}</h4>
+                    <ChangePreview doc={previous} change={active} side="before" />
+                  </div>
+                  <div data-testid="library-update-after">
+                    <h4>{en ? 'After' : '之后'}</h4>
+                    <ChangePreview doc={next.document} change={active} side="after" />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        {(error || localError) && <p role="alert">{error || localError}</p>}
+        <div className="remote-actions">
+          <button type="button" onClick={onCancel} disabled={working || busy}>
+            {en ? 'Cancel' : '取消'}
+          </button>
+          <button
+            type="button"
+            className="primary"
+            disabled={working || busy || (changes.length > 0 && selected.size === 0)}
+            onClick={() => void apply()}
+          >
+            {en ? 'Update Components' : '更新组件'}
+          </button>
+        </div>
+      </section>
+    </div>,
+    document.body,
+  )
+}

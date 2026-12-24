@@ -12,18 +12,19 @@ import { SketchAssetBrowser, type AssetCommandRef } from './SketchAssetBrowser'
 import { assetDescription, type Asset as Item } from './sketch-assets'
 import './sketch-assets.css'
 import { createSketchSwatch } from './sketch-swatch'
-import { variableValue } from './design-system'
+import { emptySystem, variableValue } from './design-system'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
 import { insertKeyboardPlacedNode, keyboardPlacedNode, keyboardPlacementPoint } from './keyboard-placement'
 import { allParents, type ParentMap } from './geometry'
-import { paint, type DesignDocument, type Effect, type Point } from './model'
+import { node, paint, uid, type DesignDocument, type Effect, type Point } from './model'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
 import { lookupDocumentEditor, rememberDocumentEditor } from './sketch-document-editor'
 import { applyAssetTextStyle, type Typography } from './sketch-shared-style'
-import { applySketchLayerStyle } from './sketch-layer-style'
+import { applySketchLayerStyle, captureLayerStyle } from './sketch-layer-style'
+import { captureTextStyle } from './sketch-text-style'
 import { clearWholeTextRunColor } from './text'
 import { importSketchLibraryFile } from './sketch-library-operations'
 import { translateProfessional } from './professional-dialog-messages'
@@ -189,22 +190,28 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   const [colorValue, setColorValue] = useState('#007aff')
   const colorFormRef = useRef<HTMLFormElement>(null)
   const newColorButtonRef = useRef<HTMLButtonElement>(null)
+  const [creatingAsset, setCreatingAsset] = useState(false)
+  const [assetName, setAssetName] = useState('')
+  const assetFormRef = useRef<HTMLFormElement>(null)
+  const newAssetButtonRef = useRef<HTMLButtonElement>(null)
   const [handoffNotice, setHandoffNotice] = useState('')
   const libraryFileRef = useRef<HTMLInputElement>(null)
   const [libraryBusy, setLibraryBusy] = useState(false)
 
   useEffect(() => {
-    if (!creatingColor) return
+    if (!creatingColor && !creatingAsset) return
     const dismiss = (event: PointerEvent) => {
       const target = event.target as Element | null
       if (!target) return
       if (colorFormRef.current?.contains(target) || newColorButtonRef.current?.contains(target)) return
+      if (assetFormRef.current?.contains(target) || newAssetButtonRef.current?.contains(target)) return
       if (target.closest('.property-color-popover')) return
       setCreatingColor(false)
+      setCreatingAsset(false)
     }
     globalThis.document.addEventListener('pointerdown', dismiss, true)
     return () => globalThis.document.removeEventListener('pointerdown', dismiss, true)
-  }, [creatingColor])
+  }, [creatingColor, creatingAsset])
 
   const libraries = useMemo(() => Object.entries(document.designSystem?.libraries ?? {}).map(([libId, library]) => ({
     id: libId,
@@ -363,7 +370,54 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     const solid = firstSelected?.fills.find(fill => fill.visible && fill.kind === 'solid' && /^#[0-9a-f]{6}$/i.test(fill.color))
     setColorValue(solid ? solid.color.toLowerCase() : '#007aff')
     setColorName('')
+    setCreatingAsset(false)
     setCreatingColor(open => !open)
+  }
+
+  const assetCreateLabel = category === 'text' ? (en ? 'New Text Style' : '新建文字样式')
+    : category === 'layer' ? (en ? 'New Layer Style' : '新建图层样式')
+      : category === 'frames' ? (en ? 'New Frame Template' : '新建画框模板')
+        : category === 'graphics' ? (en ? 'New Graphic Template' : '新建图形模板')
+          : undefined
+  const canCreateNamedAsset = category === 'text' || category === 'layer' || category === 'frames' || category === 'graphics'
+  const openCreateAsset = () => {
+    if (!canCreateNamedAsset) return
+    setCreatingColor(false)
+    setAssetName('')
+    setCreatingAsset(open => !open)
+  }
+  const createNamedAsset = (title: string, creatingEditor: Editor): string | null => {
+    if (!title || !canMutate()) return null
+    const id = uid()
+    const label = en ? 'Create asset' : '新建资源'
+    const result = creatingEditor.change(label, draft => {
+      const system = (draft.designSystem ??= emptySystem())
+      if (category === 'text') {
+        const sample = node('text', 0, 0, 160, 24)
+        sample.name = title
+        sample.text = 'Aa'
+        sample.fontSize = 16
+        sample.fills = [paint('#000000')]
+        system.styles[id] = captureTextStyle(sample, title)
+        draft.schemaVersion = Math.max(4, draft.schemaVersion) as DesignDocument['schemaVersion']
+      } else if (category === 'layer') {
+        const sample = node('rectangle', 0, 0, 80, 80)
+        sample.name = title
+        sample.fills = [paint('#000000')]
+        system.styles[id] = captureLayerStyle(sample, title)
+        draft.schemaVersion = Math.max(12, draft.schemaVersion) as DesignDocument['schemaVersion']
+      } else if (category === 'frames' || category === 'graphics') {
+        const point = placementPoint(creatingEditor)
+        const layer = node('frame', point.x, point.y, category === 'graphics' ? 64 : 375, category === 'graphics' ? 64 : 667)
+        layer.name = title
+        if (category === 'graphics') layer.graphic = true
+        layer.sketchTemplate = true
+        insertKeyboardPlacedNode(draft, creatingEditor.state.page, layer)
+        draft.schemaVersion = Math.max(32, draft.schemaVersion) as DesignDocument['schemaVersion']
+      }
+    })
+    if (result.status !== 'committed') return null
+    return id
   }
 
   const applyLabel = en ? 'Apply' : '应用'
@@ -433,6 +487,12 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
             <Plus size={19} aria-hidden="true" />
           </button>
         )}
+        {canCreateNamedAsset && activeEditor && assetCreateLabel && (
+          <button ref={newAssetButtonRef} type="button" className="asset-new" title={assetCreateLabel}
+            aria-expanded={creatingAsset} aria-label={assetCreateLabel} data-testid="sketch-asset-new" onClick={openCreateAsset}>
+            <Plus size={19} aria-hidden="true" />
+          </button>
+        )}
         <label className="asset-size" title={en ? 'Thumbnail size' : '缩略图大小'}>
           {viewMode==='grid' ? <LayoutGrid size={17} aria-hidden="true"/> : <List size={17} aria-hidden="true"/>}<span aria-hidden="true">⌄</span>
           <AppSelect<SketchComponentsViewMode>
@@ -484,6 +544,22 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
           onChange={event => setColorValue(event.target.value)}
           onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setCreatingColor(false) } }} />
         <button type="submit" disabled={!colorName.trim() || !validColor(colorValue.trim(),!!document.colorManagement)}>{en ? 'Save' : '保存'}</button>
+      </form>
+    )}
+    {creatingAsset && canCreateNamedAsset && activeEditor && assetCreateLabel && (
+      <form ref={assetFormRef} className="sketch-color-variable-form" data-testid="sketch-asset-create-form" onSubmit={event => {
+        event.preventDefault()
+        const title = assetName.trim()
+        if (!title) return
+        if (createNamedAsset(title, activeEditor)) {
+          setCreatingAsset(false)
+          setAssetName('')
+        }
+      }}>
+        <input autoFocus aria-label={assetCreateLabel} placeholder={assetCreateLabel}
+          value={assetName} maxLength={200} onChange={event => setAssetName(event.target.value)}
+          onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setCreatingAsset(false) } }} />
+        <button type="submit" disabled={!assetName.trim() || !canMutate()}>{en ? 'Save' : '保存'}</button>
       </form>
     )}
     {handoffNotice && <p className="muted" role="status" style={{ padding: '4px 12px', margin: 0 }}>{handoffNotice}</p>}

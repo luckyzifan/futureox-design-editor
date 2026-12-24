@@ -96,6 +96,8 @@ export function buildApplicationMenuTemplate({
             accelerator: crossPlatformAccelerator('Shift+Command+,', 'CmdOrCtrl+Shift+,', platform),
             ...(platform === 'linux' ? { registerAccelerator: false } : {}),
             click: () => sendCommand('sketch-document-settings') },
+          { label: 'Add as Library…', click: () => sendCommand('sketch-add-as-library') },
+          { label: 'Enable Library…', click: () => sendCommand('sketch-enable-library') },
           { id: 'sketch-convert-groups-to-frames', label: 'Convert Groups to Frames…', click: () => sendCommand('convert-groups-to-frames') },
         ] : []),
         // In Sketch mode the renderer owns both open chords; keeping this row

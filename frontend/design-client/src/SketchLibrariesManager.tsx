@@ -4,13 +4,15 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { editLibrary, librarySource } from './sketch-library-links'
-import { uninstallLibrary } from './design-system'
+import { uninstallLibrary, type LibraryPackage } from './design-system'
 import { useInterfacePreferences } from './interface-preference'
+import type { DesignDocument } from './model'
 import {
   detachAndUninstallLibrary,
   importSketchLibraryFile,
   libraryIsReferenced,
   libraryMessage,
+  prepareSketchLibraryFile,
 } from './sketch-library-operations'
 import {
   applyRegisteredSketchLibraries,
@@ -18,11 +20,16 @@ import {
   removeSketchLibrary,
   setSketchLibraryEnabled,
   sketchLibraryHasUpdate,
+  sketchLibraryPackage,
   sketchLibraryRecords,
   sketchLibrarySourceFile,
   subscribeSketchLibraryRegistry,
   type SketchLibraryRecord,
 } from './sketch-library-registry'
+import { applySketchLibraryUpdatePackage } from './sketch-library-updates'
+import { SketchLibraryUpdateDialog } from './SketchLibraryUpdateDialog'
+import { SketchAssetPreview } from './SketchAssetPreview'
+import { documentThumbnailId } from './sketch-thumbnail'
 
 type Entry = {
   id: string
@@ -35,6 +42,20 @@ type Entry = {
 }
 
 const EMPTY_RECORDS: readonly SketchLibraryRecord[] = []
+
+function LibraryThumbnail({ entry, record }: { entry: Entry; record?: SketchLibraryRecord }) {
+  const pkg = record ? sketchLibraryPackage(record.id, record.digest) : undefined
+  const document = pkg?.document
+  const thumbnailId = document ? documentThumbnailId(document) : undefined
+  const node = thumbnailId && document ? document.nodes[thumbnailId] : undefined
+  return (
+    <span className="sketch-library-thumbnail" data-testid={`sketch-library-thumbnail-${entry.id}`} aria-hidden="true">
+      {document && node
+        ? <SketchAssetPreview doc={document} item={{ id: node.id, name: node.name }} category="frames" icon={<span>▦</span>} />
+        : <span>▦</span>}
+    </span>
+  )
+}
 
 export function SketchLibrariesManager({ editor, compact = false }: { editor: Editor; compact?: boolean }) {
   const { tr, locale } = useProfessionalDialogText()
@@ -59,6 +80,13 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
   const [error, setError] = useState('')
   const [errorSource, setErrorSource] = useState<'import' | 'uninstall' | null>(null)
   const [notice, setNotice] = useState('')
+  const [pendingUpdate, setPendingUpdate] = useState<{
+    previous?: DesignDocument
+    next: LibraryPackage
+    file?: File
+    existing: Entry
+    sourceFormat?: 'fig' | 'fd'
+  }>()
   const installed = doc.designSystem?.libraries ?? {}
   const entries = useMemo(() => {
     const map = new Map<string, Entry>()
@@ -103,6 +131,29 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
     setNotice('')
     try {
       const existing = target !== 'new' ? entries.find(entry => entry.id.toLowerCase() === target.toLowerCase()) : undefined
+      if (existing?.installedDigest && target !== 'new') {
+        const prepared = await prepareSketchLibraryFile(editor, file, locale, request, { expectedId: target })
+        if (!request.isCurrent()) return
+        if (prepared.package.digest === existing.installedDigest) {
+          applySketchLibraryUpdatePackage(editor, editor.authoredDocument, prepared.package, {
+            file,
+            locale,
+            designSnapshot: prepared.sourceFormat === 'fig' || prepared.sourceFormat === 'fd',
+          })
+          if (existing.record?.digest) clearSketchLibraryWorkingId(existing.id, existing.record.digest)
+          setNotice(tr('组件库已是最新版本'))
+          return
+        }
+        const previous = sketchLibraryPackage(existing.id, existing.installedDigest)?.document
+        setPendingUpdate({
+          previous,
+          next: prepared.package,
+          file,
+          existing,
+          ...(prepared.sourceFormat ? { sourceFormat: prepared.sourceFormat } : {}),
+        })
+        return
+      }
       const result = await importSketchLibraryFile(editor, file, locale, request, {
         expectedId: target === 'new' ? undefined : target,
       })
@@ -162,7 +213,47 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
     }
   }
 
+  const openUpdate = (entry: Entry) => {
+    const record = entry.record
+    if (!record || !entry.installedDigest) return
+    const next = sketchLibraryPackage(record.id, record.digest)
+    if (!next) {
+      setError(libraryMessage(locale, '该组件库缺少可用的本地包。', 'This library has no local package available.'))
+      return
+    }
+    const source = librarySource(editor, entry.id) ?? sketchLibrarySourceFile(entry.id, record.digest)
+    const previous = sketchLibraryPackage(entry.id, entry.installedDigest)?.document
+    setError('')
+    setNotice('')
+    setPendingUpdate({
+      previous,
+      next,
+      ...(source?.file ? { file: source.file } : {}),
+      existing: entry,
+    })
+  }
+
+  const applyUpdate = async (pkg: LibraryPackage) => {
+    const pending = pendingUpdate
+    if (!pending) return
+    const applied = applySketchLibraryUpdatePackage(editor, editor.authoredDocument, pkg, {
+      ...(pending.file ? { file: pending.file } : {}),
+      locale,
+      designSnapshot: pending.sourceFormat === 'fig' || pending.sourceFormat === 'fd',
+    })
+    if (!applied) {
+      setError(tr('无法更新组件库，请检查引用或先完成当前操作'))
+      setErrorSource('import')
+      return
+    }
+    if (pending.existing.installedDigest) clearSketchLibraryWorkingId(pending.existing.id, pending.existing.installedDigest)
+    if (pending.existing.record?.digest) clearSketchLibraryWorkingId(pending.existing.id, pending.existing.record.digest)
+    setPendingUpdate(undefined)
+    setNotice(tr('组件库已更新'))
+  }
+
   return (
+    <>
     <section className="sketch-libraries-manager" aria-label={tr('组件库')} data-compact={compact || undefined}>
       <div className="dialog-toolbar">
         <button type="button" className="dialog-btn primary" disabled={busy} onClick={() => chooseFile('new')}>
@@ -193,15 +284,17 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
             const record = entry.record
             const source = librarySource(editor, entry.id) ?? (record ? sketchLibrarySourceFile(entry.id, record.digest) : undefined)
             const availableFile = source?.file
-            const updateAvailable = !!record && !!availableFile && sketchLibraryHasUpdate(record, {
+            const newerRelease = !!entry.installedDigest && !!record && record.digest !== entry.installedDigest
+            const updateAvailable = newerRelease || (!!record && !!availableFile && sketchLibraryHasUpdate(record, {
               size: availableFile.size,
               lastModified: availableFile.lastModified,
-            })
+            }))
             const referenced = !!entry.installedDigest && libraryIsReferenced(doc, entry.id)
             const hasEditSource = !!(source && (source.file || source.workingId)) || !!record?.packageJson
             return (
               <div className="local-file-row sketch-library-row" data-library-id={entry.id} key={entry.id}>
                 <div className="sketch-library-row-main">
+                  <LibraryThumbnail entry={entry} record={record} />
                   <strong>{entry.name}</strong>
                   <span className="dialog-badge">
                     {entry.installedDigest ? tr('已安装') : tr('可用')} · v{entry.installedVersion ?? entry.version}
@@ -221,6 +314,17 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
                   </label>
                 )}
                 <div className="sketch-library-row-actions">
+                  {updateAvailable && entry.installedDigest && (
+                    <button
+                      type="button"
+                      className="dialog-btn primary"
+                      data-testid={`sketch-library-update-${entry.id}`}
+                      disabled={busy || !record || !sketchLibraryPackage(record.id, record.digest)}
+                      onClick={() => openUpdate(entry)}
+                    >
+                      {tr('更新组件…')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="dialog-btn"
@@ -289,5 +393,15 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
           'Libraries stay local; enabled libraries install into new documents automatically, keeping each external library version, modification time and content digest.')}
       </p>
     </section>
+    {pendingUpdate && (
+      <SketchLibraryUpdateDialog
+        previous={pendingUpdate.previous}
+        next={pendingUpdate.next}
+        locale={locale}
+        onCancel={() => setPendingUpdate(undefined)}
+        onApply={pkg => void applyUpdate(pkg)}
+      />
+    )}
+    </>
   )
 }

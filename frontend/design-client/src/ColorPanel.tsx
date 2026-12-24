@@ -15,6 +15,8 @@ import {
 } from './color'
 import { rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
 import { FontManagementPanel } from './FontManagementPanel'
+import { DocumentGeneralSettings, SketchDocumentLibraries } from './SketchDocumentSettingsPanels'
+export type DocumentSettingsTab = 'general' | 'color' | 'fonts' | 'libraries'
 export function ColorPanel({
   editor,
   onClose,
@@ -25,10 +27,11 @@ export function ColorPanel({
   onClose: () => void
   exports: ExportOwner
   /** Sketch's Document Settings opens on Fonts; the Color menu opens on Color. */
-  initialTab?: 'color' | 'fonts'
+  initialTab?: DocumentSettingsTab
 }) {
   const { tr, locale } = useProfessionalDialogText()
-  const [tab, setTab] = useState<'color' | 'fonts'>(initialTab)
+  const en = locale === 'en'
+  const [tab, setTab] = useState<DocumentSettingsTab>(initialTab)
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
     settings = s.doc.colorManagement
   const selected = s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : undefined
@@ -170,15 +173,25 @@ export function ColorPanel({
           <div className="dialog-header-title">
             <h2>{tr('文档设置')}</h2>
             <div className="dialog-tabs" role="tablist" aria-label={tr('文档设置')}>
+              <button type="button" role="tab" id="document-settings-general-tab"
+                aria-selected={tab === 'general'} aria-controls="document-settings-general-panel"
+                className={tab === 'general' ? 'active' : undefined} onClick={() => { setPendingSpace(null); setTab('general') }}>
+                {en ? 'General' : '通用'}
+              </button>
               <button type="button" role="tab" id="document-settings-color-tab"
                 aria-selected={tab === 'color'} aria-controls="document-settings-color-panel"
-                className={tab === 'color' ? 'active' : undefined} onClick={() => setTab('color')}>
+                className={tab === 'color' ? 'active' : undefined} onClick={() => { setPendingSpace(null); setTab('color') }}>
                 {tr('色彩与 HDR')}
               </button>
               <button type="button" role="tab" id="document-settings-fonts-tab"
                 aria-selected={tab === 'fonts'} aria-controls="document-settings-fonts-panel"
                 className={tab === 'fonts' ? 'active' : undefined} onClick={() => { setPendingSpace(null); setTab('fonts') }}>
                 {tr('字体')}
+              </button>
+              <button type="button" role="tab" id="document-settings-libraries-tab"
+                aria-selected={tab === 'libraries'} aria-controls="document-settings-libraries-panel"
+                className={tab === 'libraries' ? 'active' : undefined} onClick={() => { setPendingSpace(null); setTab('libraries') }}>
+                {tr('组件库')}
               </button>
             </div>
           </div>
@@ -187,7 +200,15 @@ export function ColorPanel({
           </button>
         </div>
         <div className="dialog-body">
-          {tab === 'fonts' ? (
+          {tab === 'general' ? (
+            <div role="tabpanel" id="document-settings-general-panel" aria-labelledby="document-settings-general-tab">
+              <DocumentGeneralSettings editor={editor} />
+            </div>
+          ) : tab === 'libraries' ? (
+            <div role="tabpanel" id="document-settings-libraries-panel" aria-labelledby="document-settings-libraries-tab">
+              <SketchDocumentLibraries editor={editor} />
+            </div>
+          ) : tab === 'fonts' ? (
             <div role="tabpanel" id="document-settings-fonts-panel" aria-labelledby="document-settings-fonts-tab">
               {/* No ids prop: follow the live editor selection so Apply to
                   selected text counts the selected text layers (#4727). */}

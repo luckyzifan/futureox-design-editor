@@ -1040,11 +1040,15 @@ export async function publishLibrary(
     }
   }
   const metadata = sketchMetadata(doc)
+  const rawThumbnail = doc.designSystem?.sketchContainers?.thumbnailNodeId
+  const thumbnailId = typeof rawThumbnail === 'string' && doc.nodes[rawThumbnail]?.kind === 'frame' &&
+    !doc.nodes[rawThumbnail]?.instanceOrigin ? rawThumbnail : undefined
   const roots = Object.values(doc.nodes).filter(
     (n) =>
       (n.component ||
         n.componentSet ||
         (includeTemplates && n.sketchTemplate) ||
+        n.id === thumbnailId ||
         (n.kind === 'section' && metadata[n.id]?.bindings?.sketchInactiveVariantSpecs)) &&
       !n.instanceOrigin &&
       !componentChildren.has(n.id),
