@@ -10,7 +10,11 @@ import { platformFontFallbackSpec } from './font-fallbacks.mjs'
 import { killProcessTree } from './process-tree.mjs'
 import { hasHostPathOrOsError } from './security.mjs'
 
+const NATIVE_BINARY_MISSING = 'NATIVE_BINARY_MISSING'
 function safeWorkerError(error, fallback = 'Native preparation failed') {
+ // Keep the stable code first and the existing transport-failure phrase so
+ // renderer recovery classification stays unchanged without exposing ENOENT.
+ if (error && typeof error === 'object' && error.code === NATIVE_BINARY_MISSING) return `${NATIVE_BINARY_MISSING}: Native preparation failed`
  const raw = typeof error === 'string' ? error : (error instanceof Error && error.message ? error.message : String(error ?? ''))
  const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
  if (!cleaned || hasHostPathOrOsError(cleaned)) return fallback
@@ -82,7 +86,7 @@ function next(){
  }
  send()
 }
-child.on('error',fail)
+child.on('error',error=>fail(error?.code==='ENOENT'?Object.assign(new Error('Native preparation binary is missing'),{code:NATIVE_BINARY_MISSING}):error))
 child.on('close',(code,signal)=>{if(!stopped){stopped=true;post({fatal:`Native preparation exited (${code??signal})`})}closePort()})
 child.stdin.on('error',fail);child.stdout.on('error',fail)
 child.stdout.on('data',part=>{

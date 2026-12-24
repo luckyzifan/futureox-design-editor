@@ -210,8 +210,14 @@ test('closing a native session rejects queued work and waits for its child to ex
 })
 test('missing native executable fails promptly and retires the host worker',async()=>{
  const host=new NativePreparation(binary+'-missing',fontPath)
- try{await assert.rejects(host.request({lane:'canvas',method:'warm_resources',args:[]}),/ENOENT/)}
- finally{await host.close()}
+ try{
+  await assert.rejects(host.request({lane:'canvas',method:'warm_resources',args:[]}),error=>{
+   assert.equal(error.code,'NATIVE_BINARY_MISSING')
+   assert.equal(error.message,'NATIVE_BINARY_MISSING: Native preparation failed')
+   assert.equal(error.message.includes(binary+'-missing'),false)
+   return true
+  })
+ }finally{await host.close()}
 })
 
 test('large native pose blocks decode to the legacy packet and reject invalid boundaries', {
