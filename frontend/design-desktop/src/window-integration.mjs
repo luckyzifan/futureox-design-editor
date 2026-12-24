@@ -299,6 +299,9 @@ export function cancelHostPrint(requestId) {
 export async function runHostPrint({
   BrowserWindow,
   dialog,
+  // Host-owned app message box (createHostMessageBox). The overwrite
+  // confirmation must never fall through to the OS-native dialog (#5828).
+  messageBox,
   parentWindow,
   session,
   text,
@@ -343,10 +346,10 @@ export async function runHostPrint({
         try { existing = await lstat(pdfPath) }
         catch (error) { if (error?.code !== 'ENOENT') throw error }
         if (existing) {
-          if (existing.isSymbolicLink() || !existing.isFile() || typeof dialog.showMessageBox !== 'function') {
+          if (existing.isSymbolicLink() || !existing.isFile() || typeof messageBox?.showMessageBox !== 'function') {
             return { status: 'error', code: 'PRINT_PDF_EXTENSION', message: text.exportSaveRejected }
           }
-          const answer = await dialog.showMessageBox(parentWindow, {
+          const answer = await messageBox.showMessageBox(parentWindow, {
             type: 'warning',
             title: text.exportReplaceTitle,
             message: text.exportReplaceMessage(path.basename(pdfPath)),

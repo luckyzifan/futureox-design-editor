@@ -195,11 +195,15 @@ test('#5434 print PDF appends .pdf to dotted names and asks before replacing an 
     const options = []
     const prompts = []
     let response = 1
+    // #5828: the overwrite confirmation goes through the host-owned message
+    // box (createHostMessageBox), never the native dialog.
     const dialog = {
       showSaveDialog: async (_window, value) => {
         options.push(value)
         return { canceled: false, filePath: path.join(root, 'Release v1.2') }
       },
+    }
+    const messageBox = {
       showMessageBox: async (_window, prompt) => {
         prompts.push(prompt)
         return { response }
@@ -208,6 +212,7 @@ test('#5434 print PDF appends .pdf to dotted names and asks before replacing an 
     const run = () => runHostPrint({
       BrowserWindow: StubWindow,
       dialog,
+      messageBox,
       parentWindow,
       session: { partition: 'isolated' },
       text: desktopText.en,
