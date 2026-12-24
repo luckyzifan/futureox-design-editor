@@ -110,6 +110,7 @@ import { previewParkedStackOrder, stackInsertionBefore, stackDropPreview as stac
 import { sketchMaskScene } from './render-outline-mask'
 import { breakOpenPageMaskChain, creationToolStaysArmed } from './shape-creation'
 import { isEmptyLeafAlphaMask } from './mask-coverage'
+import { applyMaskGroupTarget } from './sketch-mask-actions'
 import { deeperSelectionHit, interactivePath, navigateSelection, shallowSelectionHit, sketchDeleteSuccessor } from './selection-hierarchy'
 import * as Components from './components'
 import { allParents, worldMatrix, multiply, inverse, translate, apply, scene, subtreeWorldBox, unionBounds, boxPoints, bounds, contours, contoursToNetwork, SpatialIndex, hiddenActiveMaskSelectionEntry, type SceneEntry, type ParentMap, contains, pointInContours } from './geometry'
@@ -3650,20 +3651,13 @@ export class Editor {
       return this.change(section ? '编组为分区' : mask ? '创建蒙版' : kind === 'graphic' ? '编组图形' : kind === 'frame' ? (uiMode === 'sketch' ? '编组画框' : '创建选区画板') : '编组', draft => {
         if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
           throw new SelectionCommandError('superseded', 'Selection owner changed before grouping')
-        if (mask) {
-          const maskNode = draft.nodes[plan.ids[0]]
-          maskNode.mask = true
-          if (maskNode.maskChain === 'break') delete maskNode.maskChain
-          if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-            maskNode.maskType ??= 'shape'
-            if (draft.schemaVersion < 4) draft.schemaVersion = 4
-          } else {
-            maskNode.maskType ??= 'alpha'
-            if (draft.schemaVersion < 4) draft.schemaVersion = 4
-          }
-        }
+        const maskTarget = mask ? applyMaskGroupTarget(draft, plan.ids, interfacePreference.getSnapshot().uiMode) : undefined
         if (group.graphic && draft.schemaVersion < 23) draft.schemaVersion = 23
         applySelectionWrap(draft, plan, group)
+        if (maskTarget?.promote) {
+          const wrapper = draft.nodes[group.id]
+          if (wrapper) wrapper.children = [maskTarget.maskId, ...wrapper.children.filter(id => id !== maskTarget.maskId)]
+        }
       }, [group.id])
     } catch (error) {
       action.result(ActionOutcome.rejected, ActionReason.validation)

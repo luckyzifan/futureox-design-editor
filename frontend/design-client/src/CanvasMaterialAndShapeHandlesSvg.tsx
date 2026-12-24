@@ -4,6 +4,7 @@ import { blurStopOffset, insertBlurStop } from './blur-settings'
 import type { canvasText } from './canvas-interface-messages'
 import {
   canvasGradientEdit,
+  cornerDisplayRadii,
   cornerHandlePoint,
   firstGlass,
   glassHandleWorld,
@@ -458,7 +459,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
               dragRef.current.node?.id === n.id
             const corners = rectangleCornerIndices(uiMode, n.radii, hover === n.id, !!cornerDrag)
             corners.forEach((index) => {
-              const p = worldPoint(cornerHandlePoint(n.width, n.height, n.radii, index, 14 / zoom))
+              const p = worldPoint(cornerHandlePoint(n.width, n.height, cornerDisplayRadii(n), index, 14 / zoom))
               marks.push(
                 <circle
                   key={`corner-${index}`}
@@ -796,7 +797,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
             const node = chromeDocument.nodes[entry.id]
             const corners = rectangleCornerIndices(uiMode, node.radii, anyHovered || hover === node.id, activeMultiCornerDrag)
             for (const index of corners) {
-              const p = apply(entry.matrix, cornerHandlePoint(node.width, node.height, node.radii, index, 14 / zoom))
+              const p = apply(entry.matrix, cornerHandlePoint(node.width, node.height, cornerDisplayRadii(node), index, 14 / zoom))
               marks.push(
                 <circle
                   key={`multi-corner-${node.id}-${index}`}

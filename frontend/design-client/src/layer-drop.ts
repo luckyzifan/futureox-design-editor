@@ -4,6 +4,7 @@ import { isEffectivelyLocked } from './layer-lock'
 import { displayedLayerChildren, layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
 import { container, type DesignDocument, type DesignNode } from './model'
 import { assertStructuralParent, indexSelection, SelectionCommandError } from './commands/selection-command'
+import { prepareBooleanCreate } from './commands/boolean-command'
 
 export type LayerDropPosition = 'above' | 'inside' | 'first-child' | 'below'
 
@@ -187,4 +188,42 @@ export function layerDropPlan(doc: DesignDocument, page: string, dragged: readon
     if (after.length === currentChildren.length && after.every((id, index) => id === currentChildren[index])) return
   }
   return before === undefined ? { parent } : { parent, before }
+}
+
+/** Sketch Layer List auto-Union: dragging shape/text/frame/instance operands
+ * onto another compatible operand combines them as one live Union instead of
+ * reparenting. Returns painter-ordered operand ids or undefined when the
+ * selection is not admissible (locked, masked, different pages, etc.). */
+export function sketchUnionDropOperands(
+  doc: DesignDocument,
+  page: string,
+  dragged: readonly string[],
+  target: string | null,
+  parents: ParentMap = allParents(doc),
+): string[] | undefined {
+  if (!target || !dragged.length) return undefined
+  const targetNode = projectedNode(doc, target)
+  if (!targetNode || targetNode.kind === 'section' || targetNode.kind === 'slice' || targetNode.component || targetNode.componentSet) return undefined
+  const roots = [...new Set([...dragged, target])]
+  if (roots.length < 2 || roots.length > 64) return undefined
+  for (const id of roots) {
+    const node = projectedNode(doc, id)
+    if (!node || node.locked || node.mask || node.visible === false || isEffectivelyLocked(doc, id, parents)) return undefined
+    if (node.kind === 'section' || node.kind === 'slice' || node.component || node.componentSet) return undefined
+    if (node.kind === 'group' && !node.booleanOperation) return undefined
+  }
+  try {
+    const plan = prepareBooleanCreate(doc, roots, { operation: 'union' }, { fresh: true }, 'existing-fill')
+    if (new Set(plan.wrap.ids).size !== roots.length) return undefined
+    const pageIds = new Set(plan.wrap.ids.map(id => {
+      let at = id, parent = parents.get(at)
+      while (parent && doc.nodes[parent]) { at = parent; parent = parents.get(at) }
+      return parent
+    }))
+    if (pageIds.size !== 1 || !pageIds.has(page)) return undefined
+    return plan.wrap.ids
+  } catch (error) {
+    if (error instanceof SelectionCommandError) return undefined
+    throw error
+  }
 }

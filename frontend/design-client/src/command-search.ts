@@ -48,6 +48,7 @@ import {
   canTrimImageTransparency,
   isSketchImageCommand,
 } from './sketch-image-commands'
+import { canApplyMaskImage } from './sketch-mask-actions'
 import { isSketchSharedStyleCommand, sketchSharedStyleMenuState } from './sketch-text-style'
 import { canEditSketchCorners, isSketchCornerCommand, sketchCornerCommandIds, sketchCornerSpecs } from './sketch-corner-commands'
 import { canSizeToFill } from './sketch-sizing-commands'
@@ -343,6 +344,7 @@ const catalog: readonly Spec[] = [
   { command: 'image-vectorize', zh: '位图转可编辑矢量…', en: 'Vectorize bitmap…', group: 'geometry', aliases: ['vectorize', 'trace', '矢量化', '描摹位图'] },
   { command: 'outline-stroke', zh: '轮廓化描边', en: 'Outline stroke', group: 'geometry' },
   { command: 'mask-selection', zh: '用作蒙版', en: 'Use as mask', group: 'geometry' },
+  { command: 'mask-image', layout: 'sketch', zh: '蒙版图像', en: 'Mask Image', group: 'geometry', aliases: ['mask image', '图像蒙版', '蒙版图像'] },
   { command: 'rename', zh: '重命名', en: 'Rename', group: 'naming' },
   { command: 'sketch-refresh-data', layout: 'sketch', zh: '刷新数据', en: 'Refresh Data', group: 'edit', aliases: ['data', 'refresh data', '数据', '刷新数据'] },
   { command: 'sketch-transform', layout: 'sketch', zh: '变换', en: 'Transform', group: 'transform', aliases: ['distort', 'distortion', 'perspective', '四角', '透视', '畸变', '变换'] },
@@ -936,6 +938,12 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   }
   if (command === 'sketch-container-section') return mutable() ??
     phrase(locale, '请选择页面或分区中的画框、图形或编组', 'Select a frame, graphic or group on the page or in a section')
+  if (command === 'mask-image') {
+    const owned = mutable()
+    if (owned) return owned
+    return canApplyMaskImage(editor) ? undefined
+      : phrase(locale, '请选择一个不含透明像素的未锁定图像图层', 'Select an unlocked image layer without alpha transparency')
+  }
   if (command === 'mask-selection') {
     const owned = mutable()
     if (owned) return owned

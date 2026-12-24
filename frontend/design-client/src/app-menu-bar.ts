@@ -369,6 +369,7 @@ const sketchMenus: AppMenu[] = [
       cmd('flatten', '合并', 'Flatten', 'flatten'),
       sep,
       cmd('mask-selection', '用作蒙版', 'Use as Mask', 'mask-selection'),
+      cmd('mask-image', '蒙版图像', 'Mask Image', 'mask-image'),
       cmd('ignore-underlying-mask', '忽略底层蒙版', 'Ignore Underlying Mask', 'ignore-underlying-mask'),
       cmd('sketch-mask-outline', '轮廓蒙版', 'Outline Mask', 'sketch-mask-outline'),
       cmd('sketch-mask-alpha', '透明度蒙版', 'Alpha Mask', 'sketch-mask-alpha'),

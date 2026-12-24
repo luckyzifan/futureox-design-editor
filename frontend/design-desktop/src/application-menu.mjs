@@ -592,6 +592,7 @@ export function buildSketchMenus({
       { type: 'separator' },
       { label: 'Mask', submenu: [
         { label: 'Use as Mask', accelerator: crossPlatformAccelerator('Control+Command+M', 'CmdOrCtrl+Alt+M', platform), registerAccelerator: false, click: () => sendCommand('mask-selection') },
+        { label: 'Mask Image', click: () => sendCommand('mask-image') },
         { label: 'Ignore Underlying Mask', click: () => sendCommand('ignore-underlying-mask') },
         { label: 'Mask Mode', submenu: [
           { label: 'Outline Mask', click: () => sendCommand('sketch-mask-outline') },

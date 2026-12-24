@@ -33,8 +33,18 @@ export function fittedCornerRadii(width: number, height: number, radii: readonly
   }) as [number, number, number, number]
 }
 
-export function rectangleCornerTarget(node: Pick<DesignNode, 'kind' | 'network' | 'vectorGeometry'>): boolean {
+export function rectangleCornerTarget(node: Pick<DesignNode, 'kind' | 'network' | 'vectorGeometry' | 'booleanOperation'>): boolean {
+  if (node.booleanOperation) return true
   return (node.kind === 'rectangle' || node.kind === 'frame' || node.kind === 'section') && !node.network && !node.vectorGeometry
+}
+
+/** Boolean/combined shapes expose one result-wide outer-contour radius. */
+export function uniformCornerTarget(node: Pick<DesignNode, 'booleanOperation'>): boolean {
+  return !!node.booleanOperation
+}
+
+export function cornerDisplayRadii(node: Pick<DesignNode, 'radii' | 'booleanOperation'>): readonly number[] {
+  return node.booleanOperation ? [node.radii[0] ?? 0, node.radii[0] ?? 0, node.radii[0] ?? 0, node.radii[0] ?? 0] : node.radii
 }
 
 export function cornerHandlePoint(width: number, height: number, radii: readonly number[], index: CornerIndex, minInset: number): Point {

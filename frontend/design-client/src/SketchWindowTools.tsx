@@ -24,6 +24,7 @@ import { commandSearchText } from './command-search-copy'
 import { requestCommandSearch } from './command-search-session'
 import { desktopBridge } from './desktop'
 import { useInterfacePreferences } from './interface-preference'
+import { canApplyMaskImage } from './sketch-mask-actions'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { localizedToolLabel } from './tool-registry'
 import { RASTER_FILE_ACCEPT, rasterMimeFromName } from './image-import'
@@ -220,6 +221,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       item.kind !== 'slice' && item.kind !== 'section' && !item.componentSet) &&
       (selected.length >= 2 ||
         (selectedNodes.length === 1 && !selectedNodes[0].instanceOrigin && (selectedNodes[0].visible || selectedNodes[0].mask))),
+    'mask-image': mutable && canApplyMaskImage(editor),
     'rotate-copies': canRotateCopies(editor),
     'create-component': mutable && componentAction.enabled && !selectedNodes.some(item =>
       item.kind === 'section' || !!item.instanceOrigin || !!definitionOwner(s.doc, item.id, parents)),

@@ -1536,7 +1536,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             )
             const booleanCorners = !!n.booleanOperation
             const roundedCorners = ['rectangle', 'frame', 'section'].includes(n.kind)
-            const hasCorners = roundedCorners || (uiMode === 'figma' && booleanCorners)
+            const hasCorners = roundedCorners || booleanCorners
             if (uiMode === 'figma' && hasCorners) {
               const showMore = roundedCorners && n.smoothing > 0
               return <>
@@ -1601,7 +1601,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <div className="sketch-appearance-opacity">{opacityControl}</div>
               </div>
               {hasCorners && <SketchCornerControls key={n.id} node={n} update={update}
-                unitDescription={styleDescription} unitScale={units.style} />}
+                unitDescription={styleDescription} unitScale={units.style} uniformOnly={booleanCorners} />}
               {n.kind === 'vector' && n.vectorGeometry?.cornerSource &&
                 <VectorCornerFields key={n.id} geometry={n.vectorGeometry} styleScale={units.style}
                   styleDescription={styleDescription} update={update}/>}

@@ -87,8 +87,13 @@ test.each([['zh-CN', '形状结合'], ['en', 'Combined Shape']] as const)(
     }
   },
 )
-test('frame, section, slice, group, and text operands reject fail-closed in both existing-fill and verified-fill (#5034)', () => {
-  for (const kind of ['frame', 'section', 'slice', 'group', 'text'] as const) {
+test('combined shapes admit editable text and frames in the UI policy while sections, slices and groups stay fail-closed (#6034)', () => {
+  for (const kind of ['frame', 'text'] as const) {
+    const f = fixture(); f.a.kind = kind
+    expect(prepareBooleanCreate(f.doc, [f.a.id, f.b.id], { operation: 'subtract' }, { fresh: true }, 'existing-fill').wrapper.booleanOperation).toBe('subtract')
+    expect(() => prepareBooleanCreate(f.doc, [f.a.id, f.b.id], { operation: 'subtract' }, { fresh: true }, 'verified-fill')).toThrow(/text, frames and Symbols/)
+  }
+  for (const kind of ['section', 'slice', 'group'] as const) {
     const f = fixture(); f.a.kind = kind
     expect(() => prepareBooleanCreate(f.doc, [f.a.id, f.b.id], { operation: 'subtract' }, { fresh: true }, 'existing-fill')).toThrow(/cannot be combined/)
     expect(() => prepareBooleanCreate(f.doc, [f.a.id, f.b.id], { operation: 'subtract' }, { fresh: true }, 'verified-fill')).toThrow(/text, frames and Symbols/)

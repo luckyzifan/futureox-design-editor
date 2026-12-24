@@ -85,18 +85,20 @@ function existingFillAdmission(doc: DesignDocument, ids: readonly string[]) {
   for (const id of index.ids) {
     const n = doc.nodes[id]
     assertUnlocked(doc, id, index.parents)
-    assertStructuralParent(doc, id, index.parents)
+    // Component/instance roots are editable placement layers and may enter a
+    // combined shape; generated instance descendants and locked ancestors stay
+    // protected by the shared structural check.
+    assertStructuralParent(doc, id, index.parents, true)
     if (n.component || n.componentSet)
       reject('instance_structure', 'Component operands require a dedicated boolean command')
+    const frameOrInstance = n.kind === 'frame' || !!n.instance
     if (
-      n.kind === 'frame' ||
       n.kind === 'section' ||
       n.kind === 'slice' ||
-      n.kind === 'text' ||
       (n.kind === 'group' && !n.booleanOperation) ||
-      (n.children.length > 0 && !n.booleanOperation)
+      (n.children.length > 0 && !n.booleanOperation && !frameOrInstance && n.kind !== 'text')
     ) {
-      reject('unsupported_boolean_operand', 'Boolean operations support shapes, vectors, and nested live booleans; frames, sections, groups, slices, and text cannot be combined')
+      reject('unsupported_boolean_operand', 'Boolean operations support shapes, vectors, text, frames, component instances, and nested live booleans; sections, groups, and slices cannot be combined')
     }
     if (n.repeat)
       reject('unsupported_boolean_operand', 'Boolean operations cannot include repeated layers before baking')
@@ -130,8 +132,20 @@ export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[]
     ? wrap.ids[0] : wrap.ids[wrap.ids.length - 1]
   const source = doc.nodes[styleSourceId]
   const parents = allParents(doc)
-  wrapper.fills = bakePaintsForTarget(doc, wrap.parent, parents, source, source.fills, wrapper)
-  wrapper.strokes = bakeStrokesForTarget(doc, wrap.parent, parents, source, source.strokes, wrapper)
+  const visibleFill = (n: DesignNode | undefined) => !!n?.fills.some(p => p.visible && p.opacity > 0)
+  const strokeOnlyOperands = wrap.ids.every(id => !visibleFill(doc.nodes[id]))
+  const inheritedStroke = source.strokes.find(s => s.visible && s.width > 0) ?? source.strokes.find(s => s.visible)
+    ?? wrap.ids.map(id => doc.nodes[id]?.strokes.find(s => s.visible && s.width > 0) ?? doc.nodes[id]?.strokes.find(s => s.visible)).find(Boolean)
+  if (strokeOnlyOperands && inheritedStroke) {
+    // Sketch/Combined Shape: combining border-only shapes promotes the border
+    // paint to the result's fill instead of leaving the combined shape hollow.
+    const promoted = cloneValue(inheritedStroke.paint)
+    wrapper.fills = bakePaintsForTarget(doc, wrap.parent, parents, source, [promoted], wrapper)
+    wrapper.strokes = []
+  } else {
+    wrapper.fills = bakePaintsForTarget(doc, wrap.parent, parents, source, source.fills, wrapper)
+    wrapper.strokes = bakeStrokesForTarget(doc, wrap.parent, parents, source, source.strokes, wrapper)
+  }
   wrapper.effects = cloneValue(source.effects)
   wrapper.opacity = source.opacity
   wrapper.blend = source.blend

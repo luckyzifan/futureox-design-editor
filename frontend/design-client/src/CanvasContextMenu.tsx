@@ -107,7 +107,7 @@ const sketchDirect: EditorCommand[] = [
   'auto-layout', 'remove-auto-layout',
   'rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack', 'sketch-set-thumbnail',
   'sketch-replace-layer-style', 'create-component', 'sketch-replace-with-component', 'detach-instance', 'sketch-detach-all-contents',
-  'mask-selection', 'ignore-underlying-mask', 'swap-fills-and-strokes',
+  'mask-selection', 'mask-image', 'ignore-underlying-mask', 'swap-fills-and-strokes',
   'edit-selection', 'flatten-to-bitmap', 'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'make-grid',
   'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links',
   'export-selected',
@@ -695,7 +695,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           {commandRows(['rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack', 'sketch-set-thumbnail'])}
           <div role="separator"/>
           {commandRows(['sketch-replace-layer-style', 'create-component', 'sketch-replace-with-component', 'detach-instance', 'sketch-detach-all-contents'])}
-          {commandRows(['mask-selection', 'ignore-underlying-mask', 'swap-fills-and-strokes'])}
+          {commandRows(['mask-selection', ...(uiMode === 'sketch' ? ['mask-image' as const] : []), 'ignore-underlying-mask', 'swap-fills-and-strokes'])}
           <div role="separator"/>
           {commandRows(['edit-selection', 'flatten-to-bitmap', 'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'make-grid'])}
           {(byCommand.has('set-prototype-start') || byCommand.has('convert-to-hotspot') || byCommand.has('remove-prototype-links')) && <>
