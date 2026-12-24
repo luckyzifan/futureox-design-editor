@@ -646,7 +646,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   const active = typeof document === 'undefined' ? null : document.activeElement
   const numericHistory = (command === 'undo' || command === 'redo') && active?.hasAttribute?.('data-document-number') &&
     !pendingEditOwnsTarget(editor, active) && !modalOwnsKeyboard(active)
-  const editable = !numericHistory && editableOwnsKeyboard(active)
+  const selectHistory = (command === 'undo' || command === 'redo') &&
+    active?.matches?.('button[data-document-history][role="combobox"][aria-expanded="false"]') &&
+    !modalOwnsKeyboard(active)
+  const editable = !numericHistory && !selectHistory && editableOwnsKeyboard(active)
   if (editable && !modalOwnsKeyboard(active) && command === 'paste-as-rich-text') {
     const beforeDoc = editor.state.doc, beforePage = editor.state.page, beforeGeneration = editor.sessionGeneration
     const beforeSelection = editor.state.selection.join('\n')
