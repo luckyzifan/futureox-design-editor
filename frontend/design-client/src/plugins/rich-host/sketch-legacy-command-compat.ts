@@ -439,7 +439,7 @@ function __installSketchLegacyCommandCompat(options) {
     if (typeof obj.setStringValue !== 'function') {
       obj.setStringValue = function (value) {
         if (!node || node.type !== 'TEXT') fail('invalid_kind', 'setStringValue requires a Sketch text layer')
-        node.characters = String(value == null ? '' : textOf(value))
+        host('sketchLegacySetStringValue', { id: node.id, value: String(value == null ? '' : textOf(value)) })
         return obj
       }
     }

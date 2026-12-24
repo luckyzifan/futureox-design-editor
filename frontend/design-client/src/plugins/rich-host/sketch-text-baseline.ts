@@ -1,4 +1,5 @@
 import { allParents } from '../../geometry'
+import { graphemeBoundaries } from '../../intl-text'
 import type { DesignDocument, DesignNode, TextRun } from '../../model'
 import { TEXT_BASELINE_OFFSET_LIMIT } from '../../model'
 import { PluginApiError } from './errors'
@@ -167,7 +168,7 @@ export function handleSketchTextBaselineHostOp(
     queueTextResult: (id: string, node: DesignNode, styleChanged: boolean) => void
   },
 ): { handled: boolean; value?: unknown } {
-  if (op !== 'sketchTextStyleAttributes' && op !== 'sketchTextBaselineWrite') return { handled: false }
+  if (op !== 'sketchTextStyleAttributes' && op !== 'sketchTextBaselineWrite' && op !== 'sketchLegacySetStringValue') return { handled: false }
   if (!ctx.sketchCompatibility) {
     throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
   }
@@ -178,6 +179,25 @@ export function handleSketchTextBaselineHostOp(
   ctx.requireDesignWrite()
   ctx.ensureRoom()
   const node = assertEditableText(ctx.stagedDocument(), id)
+  if (op === 'sketchLegacySetStringValue') {
+    const value = shortText(body.value, 'stringValue', 100_000)
+    if (/[\uD800-\uDFFF]/u.test(value)) throw new PluginApiError('invalid_value', 'stringValue requires valid UTF-16')
+    if (value === node.text) return { handled: true, value: null }
+    const draft = structuredClone(node)
+    if (draft.textRuns?.length && value.length) {
+      const old = graphemeBoundaries(node.text), next = graphemeBoundaries(value)
+      if (old.length !== next.length) throw new PluginApiError('unsupported_api', 'Cannot safely map rich text styles when grapheme count changes')
+      const offsets = new Map(old.map((offset, i) => [offset, next[i]]))
+      for (const run of draft.textRuns) {
+        const start = offsets.get(run.start), end = offsets.get(run.end)
+        if (start === undefined || end === undefined) throw new PluginApiError('invalid_value', 'Rich text run is not aligned to graphemes')
+        run.start = start; run.end = end
+      }
+    } else if (!value.length) draft.textRuns = []
+    draft.text = value
+    ctx.queueTextResult(id, draft, false)
+    return { handled: true, value: null }
+  }
   const write = parseSketchTextBaselineWrite(body, node.text.length)
   if (write.length === 0) return { handled: true, value: null }
   const draft = structuredClone(node)
