@@ -160,7 +160,7 @@ export const UNIVERSAL_DARWIN_TARGET = 'universal-apple-darwin'
 export function targetDetails(triple, hostPlatform = process.platform, hostArch = process.arch) {
   if (!triple) {
     if (hostArch === 'ia32' || hostArch === 'x86') {
-      throw Error(`Unsupported 32-bit desktop host ${hostPlatform}/${hostArch}; i686 is not supported (build x64 or arm64)`)
+      throw Error(`Unsupported 32-bit desktop host ${hostPlatform}/${hostArch}; use a 64-bit host and the explicit i686-pc-windows-msvc native target if needed`)
     }
     if (!DESKTOP_TARGET_PLATFORMS.includes(hostPlatform) || !['x64', 'arm64'].includes(hostArch)) {
       throw Error(`Unsupported desktop target platform or architecture: ${hostPlatform}/${hostArch}`)
@@ -196,6 +196,18 @@ export const DESKTOP_TARGET_ARCHES = Object.freeze(['x64', 'arm64', 'x86', 'univ
 export function desktopElectronArch(arch) {
   if (!DESKTOP_TARGET_ARCHES.includes(arch)) throw Error(`Unsupported desktop architecture: ${arch}`)
   return arch === 'x86' ? 'ia32' : arch
+}
+
+/**
+ * Electron architecture admitted by the desktop packager. i686 is a
+ * native-components-only target: Electron 44 dropped win32/ia32 binaries, so
+ * packaging fails closed instead of requesting an archive that does not exist.
+ */
+export function desktopPackagingArch(arch) {
+  if (arch === 'x86') {
+    throw Error('i686 desktop packaging is unsupported: Electron 44 dropped win32/ia32 binaries; i686-pc-windows-msvc is a native-components-only target')
+  }
+  return desktopElectronArch(arch)
 }
 
 /**
