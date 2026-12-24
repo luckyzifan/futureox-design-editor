@@ -116,7 +116,7 @@ export function applyMaskImage(editor: Editor): boolean {
     image.transform = [1, 0, 0, 1, 0, 0]
     delete image.constraints
     delete image.sizing
-    delete image.mask
+    image.mask = false
     delete image.maskType
     delete image.maskChain
     if (draft.schemaVersion < 4) draft.schemaVersion = 4
