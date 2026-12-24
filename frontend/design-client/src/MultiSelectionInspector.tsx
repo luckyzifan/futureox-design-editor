@@ -27,6 +27,8 @@ import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } fro
 import { propertyExpression } from './numeric-expression'
 import { ActionContextMenu } from './ActionContextMenu'
 import { DesignStatusToggle } from './DesignStatusToggle'
+import { MultiEditVariantsButton } from './MultiEditVariantsButton'
+import { multiEditVariantsLabel, multiEditVariantsStatus } from './multi-edit-variants'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
 import type { Editor } from './engine'
 import { type DesignNode, type NodeBlend, type TextStyle, blendModes } from './model'
@@ -398,6 +400,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const multiEditTextDisabled = editableTextNodes.length === 0
   const frameNodes = nodes.filter(node => node.kind === 'frame')
   const multiFrame = isMultiFrameSelection(editor.state.doc, ids, parents)
+  const multiEditVariants = multiEditVariantsStatus(editor)
   const sharedTextValue = textNodes.length >= 2 ? commonValue(editableTextNodes.map(n => n.text)) : undefined
   const [multiTextDraft, setMultiTextDraft] = useState(sharedTextValue ?? '')
   useEffect(() => {
@@ -540,9 +543,15 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
               {locale === 'en' ? 'Multi-edit' : '跨画框同步编辑'}
             </span>
           )}
+          {multiEditVariants.available && multiEditVariants.active && multiEditVariants.kind === 'variants' && (
+            <span className="multi-edit-badge" data-testid="multi-edit-variants-badge">
+              {multiEditVariantsLabel(locale)}
+            </span>
+          )}
         </div>
         <div className="property-context-actions">
           <DesignStatusToggle editor={editor} nodes={nodes} />
+          <MultiEditVariantsButton editor={editor} locale={locale} showLabel />
           <button
             type="button"
             data-testid="figma-quick-create-component"

@@ -815,7 +815,7 @@ contextBridge.exposeInMainWorld(
           'set-tool-pen', 'set-tool-pencil', 'set-tool-text', 'set-tool-text-path', 'set-tool-hotspot', 'set-tool-slice',
           'sketch-replace-with-component',
           'flip-horizontal', 'flip-vertical', 'toggle-rotation-origin', 'set-tool-scale',
-          'create-component', 'combine-variants', 'detach-instance', 'go-to-main-component', 'sketch-detach-all-contents',
+          'create-component', 'combine-variants', 'toggle-multi-edit-variants', 'check-designs', 'detach-instance', 'go-to-main-component', 'sketch-detach-all-contents',
           'mask-selection', 'ignore-underlying-mask', 'sketch-mask-outline', 'sketch-mask-alpha', 'flatten', 'flatten-to-bitmap', 'resize-to-original-size', 'edit-bitmap', 'select-containing-symbol', 'edit-parent-component', 'edit-selection', 'rename',
           'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back', 'sketch-move-up', 'sketch-move-to-frame', 'sketch-move-to-top', 'select-children', 'select-parent',
           'hide-selection', 'lock-selection', 'toggle-visibility', 'toggle-lock',

@@ -28,6 +28,7 @@ import { canFlattenSelectionToBitmap, canSketchConvertToOutlines } from './sketc
 import { canEditBitmapSelection, canResizeBitmapToOriginalSize } from './bitmap-pixel-edit'
 import { canRotateCopies } from './sketch-rotate-copies'
 import { canFitFrameContents, editableFrameCrop } from './selection-properties'
+import { multiEditVariantsStatus } from './multi-edit-variants'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
 import { canChangeSketchContainer } from './sketch-sections'
 import { isVectorEditableNode } from './vector-editing-depth'
@@ -244,6 +245,14 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'select-all', label: '全选', group: 'selection', disabled: !doc.pages.find((p) => p.id === editor.state.page)?.children.length },
     { command: 'zoom-fit', label: '缩放至全部内容', group: 'view', disabled: !doc.pages.find((p) => p.id === editor.state.page)?.children.length },
   )
+  if (context.uiMode === 'figma' && !context.figmaDev) {
+    const multiEdit = multiEditVariantsStatus(editor)
+    if (multiEdit.available) items.push({
+      command: 'toggle-multi-edit-variants', label: '同步编辑变体', group: 'component',
+      disabled: multiEdit.disabled, checked: multiEdit.active,
+      shortcut: shortcutLabel('toggle-multi-edit-variants', context),
+    })
+  }
   const visiblePages = realPages(doc)
   const pageIndex = visiblePages.findIndex(page => page.id === editor.state.page)
   const page = doc.pages.find(item => item.id === editor.state.page)
@@ -337,7 +346,7 @@ const contextOrder: EditorCommand[] = [
   'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
   'group', 'frame-selection', 'section-selection', 'ungroup', 'rename', 'convert-section', 'sketch-set-thumbnail',
   'auto-layout', 'remove-auto-layout', 'suggest-auto-layout',
-  'create-component', 'detach-instance', 'go-to-main-component', 'reset-instance', 'push-instance-changes', 'combine-variants',
+  'create-component', 'detach-instance', 'go-to-main-component', 'reset-instance', 'push-instance-changes', 'combine-variants', 'toggle-multi-edit-variants',
   'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude',
   'flatten', 'flatten-to-bitmap', 'outline-stroke', 'split-vector', 'mask-selection',
   'resize-to-original-size',
@@ -446,6 +455,7 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
   if (uiMode === 'figma') return [
     row('paste-here', '粘贴到此处', 'Paste here', 'clipboard', { disabled: figmaDevMode() }),
     row('select-all', '全选', 'Select all', 'selection', { disabled: !pageChildren }),
+    row('check-designs', '检查设计', 'Check designs', 'component', { disabled: !pageChildren }),
     row('toggle-rulers', '标尺', 'Rulers', 'view', { checked: !!editor.state.rulers }),
     row('toggle-layout-grids', '布局参考线', 'Layout guides', 'view', { checked: editor.state.showAuthoredLayout !== false, shortcut: layoutShortcut }),
     row('toggle-pixel-grid', '像素网格', 'Pixel grid', 'view', { checked: !!editor.state.pixelGrid }),

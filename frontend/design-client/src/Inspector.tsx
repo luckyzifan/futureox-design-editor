@@ -32,6 +32,7 @@ import { resourceLimits } from './resource-budget'
 import { nodeRelaunchActions, pageRelaunchActions } from './plugins/rich-host/plugin-data'
 import { maskGroupMaskChild, setMaskMode } from './mask-mode'
 import { DesignStatusToggle } from './DesignStatusToggle'
+import { MultiEditVariantsButton } from './MultiEditVariantsButton'
 import { requestCheckDesigns } from './check-designs-request'
 import { sketchSelectivePasteSpecs, type SketchSelectivePasteCommand } from './sketch-selective-paste'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
@@ -427,6 +428,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <input type="checkbox" defaultChecked aria-label={{ en: 'Show in exports', 'zh-CN': '在导出中显示' }[locale]} />
             <span>{{ en: 'Show in exports', 'zh-CN': '在导出中显示' }[locale]}</span>
           </label>}
+          {uiMode === 'figma' && page.children.length > 0 && <div className="selection-actions">
+            <button type="button" data-testid="page-check-designs" disabled={s.busy || editor.interactionActive}
+              onClick={() => requestCheckDesigns(editor, [])}>
+              {{ en: 'Check designs', 'zh-CN': '检查设计' }[locale]}
+            </button>
+          </div>}
           {sketchStyles && onOpenDocumentColors ? <details className="sketch-document-view-options">
             <summary>{tr('视图选项')}</summary>{viewOptions}
           </details> : uiMode !== 'figma' ? viewOptions : null}
@@ -1167,6 +1174,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         <span className="inspector-layer-name" data-testid="inspector-layer-name" title={n.name}>{n.name}</span>
         <div className="property-context-actions">
           {uiMode === 'figma' && <DesignStatusToggle editor={editor} nodes={[n]} />}
+          {uiMode === 'figma' && <MultiEditVariantsButton editor={editor} locale={locale} showLabel />}
           {uiMode === 'figma' && n.kind === 'section' && !n.instanceOrigin && <button type="button"
             className="design-status-check" disabled={s.busy || editor.interactionActive}
             onClick={() => requestCheckDesigns(editor, [n.id])}>

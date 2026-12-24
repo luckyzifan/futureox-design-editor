@@ -64,6 +64,7 @@ import { applySketchLayerStyle } from './sketch-layer-style'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
 import { requestSketchWorkspaceAction, type SketchWorkspaceAction } from './sketch-workspace-actions'
 import { canSetSelectionFillRule } from './vector-fill-rule'
+import { multiEditVariantsStatus } from './multi-edit-variants'
 import { localizedToolCommands, toolForCommand, unavailableReason } from './tool-registry'
 import { designImageAiMenuLabel, imageAiMenuReason, runDesignImageAiMenu, type DesignImageAiMenuAction } from './design-ai/image-ai-actions'
 import {
@@ -327,6 +328,7 @@ const catalog: readonly Spec[] = [
   { command: 'sketch-detach-all-contents', layout:'sketch', zh: '分离全部内容', en: 'Detach All Contents', group: 'component' },
   { command: 'detach-instance', zh: '分离实例', en: 'Detach instance', group: 'component' },
   { command: 'check-designs', layout: 'figma', zh: '检查设计', en: 'Check designs', group: 'component', aliases: ['设计系统检查', 'design system lint'] },
+  { command: 'toggle-multi-edit-variants', layout: 'figma', zh: '同步编辑变体', en: 'Multi-edit variants', group: 'component', aliases: ['multi-edit variants', 'multi edit variants', '多选编辑变体', '变体同步编辑', 'sync variants'] },
   { command: 'lock-selection', zh: '锁定图层', en: 'Lock layers', group: 'visibility' },
   { command: 'unlock-selection', zh: '解锁图层', en: 'Unlock layers', group: 'visibility' },
   { command: 'hide-selection', zh: '隐藏图层', en: 'Hide layers', group: 'visibility' },
@@ -465,7 +467,7 @@ const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set([
   'select-properties', 'select-fill', 'select-stroke', 'select-effect', 'select-text', 'select-font',
   'select-instance', 'select-inverse', 'select-all', 'select-children', 'select-parent',
   'select-all-force', 'select-all-top-level',
-  'go-to-main-component', 'check-designs', 'sketch-style-select-layers', 'sketch-style-open-assets',
+  'go-to-main-component', 'check-designs', 'toggle-multi-edit-variants', 'sketch-style-select-layers', 'sketch-style-open-assets',
   'toggle-rotation-origin',
   'zoom-in', 'zoom-out', 'zoom-100', 'zoom-fit', 'zoom-selection', 'center-selection',
   'zoom-next-frame', 'zoom-previous-frame', 'next-page', 'previous-page',
@@ -709,6 +711,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   const command = action.command
   if (command === 'check-designs') return page?.children.length ? undefined
     : phrase(locale, '当前页面没有图层', 'This page has no layers')
+  if (command === 'toggle-multi-edit-variants') return multiEditVariantsStatus(editor).available ? undefined
+    : phrase(locale, '请选择组件集、变体或跨画框匹配图层', 'Select a component set, variant, or matching layers across frames')
   if (context.uiMode === 'sketch' && isTypographyCommand(command))
     return nodes.some(node => node.kind === 'text') ? mutable() : phrase(locale, '请选择文本图层', 'Select text layers')
   if (command === 'sketch-grid-settings' || command === 'sketch-layout-settings' || command === 'sketch-hide-grids')

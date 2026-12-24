@@ -121,11 +121,11 @@ test('layout switch cancels an active editor gesture atomically and resets runti
   expect(editor.state.doc).toEqual(doc)
 })
 
-test('shortcut table routes modifiers, removes Figma Design Q/E/Y leaks, adds Dev/Draw switching and non-Mac Figma dimension nudges', () => {
+test('shortcut table routes modifiers, removes Figma Design E/Y leaks, adds Multi-edit variants Q, Dev/Draw switching and non-Mac Figma dimension nudges', () => {
   const design: ShortcutContext = { profile: 'figma-like', platform: 'mac', desktop: true, uiMode: 'figma', figmaDraw: false, figmaDev: false }
   const draw: ShortcutContext = { ...design, figmaDraw: true }
   const dev: ShortcutContext = { ...design, figmaDev: true }
-  expect(resolveShortcut(key('q'), design)).toBeNull()
+  expect(resolveShortcut(key('q'), design)?.command).toBe('toggle-multi-edit-variants')
   expect(resolveShortcut(key('e'), design)).toBeNull()
   expect(resolveShortcut(key('y'), design)).toBeNull()
   expect(resolveShortcut(key('q'), draw)?.command).toBe('set-tool-vector-lasso')
