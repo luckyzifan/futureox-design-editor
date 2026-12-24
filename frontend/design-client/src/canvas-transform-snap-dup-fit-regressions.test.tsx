@@ -853,7 +853,11 @@ test('#2793 Sketch import fits and centers content on first mount (~191%), prese
   const imported = buildSketchImportDoc()
   const [alphaId, neighborId] = imported.pages[0].children
   const expectedBox = { x: 24, y: 24, width: 360, height: 136 }
-  const expectedFit = fitSelectedBounds(expectedBox, { width: 784, height: 660 }, 'sketch')!
+  // The physical toolbar (52px), ruler (20px) and frame-title band (24px)
+  // reserve the top 96px at the default interface scale, not the full canvas.
+  const top = 52 + 20 + 24
+  const fit = fitSelectedBounds(expectedBox, { width: 784, height: 660 - top }, 'sketch')!
+  const expectedFit = { ...fit, y: fit.y + top }
   expect(Math.round(expectedFit.zoom * 100)).toBe(191)
 
   surfaceViews.length = 0
