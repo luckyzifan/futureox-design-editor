@@ -9,6 +9,8 @@ export type HomeOrganization = {
   folders: HomeFolder[]
   membership: Record<string, string>
   starred: string[]
+  /** Folders pinned for one-click access in the Home sidebar. */
+  pinnedFolders?: string[]
 }
 export type HomeSection = 'recent' | 'drafts' | 'starred' | 'projects' | 'templates' | 'libraries' | 'trash'
 export type HomeFileFormat = 'fd' | 'fig' | 'sketch'
@@ -49,7 +51,7 @@ function cleanId(value: unknown): string | undefined {
 /** Corrupt or oversized organization data becomes an empty browser, not a throw. */
 export function parseHomeOrganization(raw: unknown): HomeOrganization {
   if (!raw || typeof raw !== 'object') return { folders: [], membership: {}, starred: [] }
-  const record = raw as { folders?: unknown; membership?: unknown; starred?: unknown }
+  const record = raw as { folders?: unknown; membership?: unknown; starred?: unknown; pinnedFolders?: unknown }
   const folders: HomeFolder[] = []
   const seen = new Set<string>()
   if (Array.isArray(record.folders)) {
@@ -83,7 +85,19 @@ export function parseHomeOrganization(raw: unknown): HomeOrganization {
       starred.push(id)
     }
   }
-  return { folders, membership, starred }
+  let pinnedFolders: string[] | undefined
+  if (Array.isArray(record.pinnedFolders)) {
+    const have = new Set<string>()
+    for (const item of record.pinnedFolders) {
+      if (pinnedFolders && pinnedFolders.length >= MAX_FOLDERS) break
+      const id = cleanId(item)
+      if (!id || !seen.has(id) || have.has(id)) continue
+      have.add(id)
+      if (!pinnedFolders) pinnedFolders = []
+      pinnedFolders.push(id)
+    }
+  }
+  return pinnedFolders ? { folders, membership, starred, pinnedFolders } : { folders, membership, starred }
 }
 
 export function loadHomeOrganization(storage: Pick<Storage, 'getItem'> | null | undefined): HomeOrganization {
@@ -117,7 +131,27 @@ export function renameHomeFolder(organization: HomeOrganization, id: string, nam
 export function deleteHomeFolder(organization: HomeOrganization, id: string): HomeOrganization {
   const membership: Record<string, string> = {}
   for (const [file, folder] of Object.entries(organization.membership)) if (folder !== id) membership[file] = folder
-  return { ...organization, folders: organization.folders.filter(folder => folder.id !== id), membership }
+  const next: HomeOrganization = { ...organization, folders: organization.folders.filter(folder => folder.id !== id), membership }
+  if (organization.pinnedFolders) {
+    const pinnedFolders = organization.pinnedFolders.filter(folder => folder !== id)
+    if (pinnedFolders.length) next.pinnedFolders = pinnedFolders
+    else delete next.pinnedFolders
+  }
+  return next
+}
+
+export function toggleHomePin(organization: HomeOrganization, id: string): HomeOrganization {
+  const folderId = cleanId(id)
+  if (!folderId || !organization.folders.some(folder => folder.id === folderId)) return organization
+  const current = organization.pinnedFolders ?? []
+  const pinnedFolders = current.includes(folderId)
+    ? current.filter(folder => folder !== folderId)
+    : current.length >= MAX_FOLDERS ? current : [...current, folderId]
+  if (pinnedFolders === current || (pinnedFolders.length === current.length && pinnedFolders.every((folder, index) => folder === current[index]))) return organization
+  const next: HomeOrganization = { ...organization }
+  if (pinnedFolders.length) next.pinnedFolders = pinnedFolders
+  else delete next.pinnedFolders
+  return next
 }
 
 /** Undo a folder deletion without clobbering newer folder moves or stars. */

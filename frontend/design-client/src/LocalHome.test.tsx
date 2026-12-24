@@ -33,10 +33,11 @@ function Harness({ready=true,startupError,chooseLayout=false,onCreateTemplate,li
 }
 async function render(ready=true){await act(async()=>{root.render(<Harness ready={ready}/>);await Promise.resolve()})}
 const button=(text:string)=>[...document.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent?.includes(text))!
+const dblClick=(el:HTMLElement)=>act(async()=>{el.dispatchEvent(new dom.window.MouseEvent('dblclick',{bubbles:true,cancelable:true}))})
 const home=()=>document.querySelector('[aria-label="本机设计首页"]')
 async function fill(value:string){await act(async()=>{const el=document.querySelector<HTMLInputElement>('[aria-label="搜索最近设计"]')!;Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value')!.set!.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))})}
-test('default local admin home reads metadata only, filters/searches, and toggles real grid/list',async()=>{
- await render();expect(home()?.textContent).toContain('admin');expect(home()?.textContent).toContain('本机工作空间');expect(source.list).toHaveBeenCalledOnce();expect(source.open).not.toHaveBeenCalled()
+test('default local user home reads metadata only, filters/searches, and toggles real grid/list',async()=>{
+ await render();expect(home()?.textContent).toContain('本机用户');expect(home()?.textContent).toContain('本机工作空间');expect(home()?.textContent).not.toContain('admin');expect(source.list).toHaveBeenCalledOnce();expect(source.open).not.toHaveBeenCalled()
  expect([...document.querySelectorAll('.local-home-file strong')].map(n=>n.textContent)).toEqual(['Beta','Alpha']);expect(document.querySelector('[aria-label="搜索最近设计"]')).toBe(document.activeElement)
  await fill('alpha');expect(document.querySelectorAll('.local-home-file')).toHaveLength(1);await act(async()=>document.querySelector<HTMLButtonElement>('[aria-label="列表显示"]')!.click());expect(document.querySelector('.local-home-files.list')).not.toBeNull()
 })
@@ -120,11 +121,11 @@ test('Home to editor and back preserves real document/page/selection/view and do
  await act(async()=>button('首页').click());expect(home()).not.toBeNull();expect(editor.state).toBe(before);expect(editor.canUndo).toBe(false);expect(mounts).toBe(1)
 })
 test('cancelled or failed open leaves Home and current Editor snapshot intact',async()=>{
- source.open=vi.fn(async()=>false);const before=editor.state;await render();await act(async()=>button('Alpha').click());expect(home()).not.toBeNull();expect(document.querySelector('[role="status"]')?.textContent).toContain('已保留');expect(editor.state).toBe(before)
- source.open=vi.fn(async()=>{throw new Error('File unavailable')});await act(async()=>button('Beta').click());expect(document.querySelector('[role="alert"]')?.textContent).toContain('File unavailable');expect(home()).not.toBeNull();expect(editor.state).toBe(before)
+ source.open=vi.fn(async()=>false);const before=editor.state;await render();await dblClick(button('Alpha'));expect(home()).not.toBeNull();expect(document.querySelector('[role="status"]')?.textContent).toContain('已保留');expect(editor.state).toBe(before)
+ source.open=vi.fn(async()=>{throw new Error('File unavailable')});await dblClick(button('Beta'));expect(document.querySelector('[role="alert"]')?.textContent).toContain('File unavailable');expect(home()).not.toBeNull();expect(editor.state).toBe(before)
 })
 test('successful guarded open resumes editor; cancelled New and pending browser picker remain Home',async()=>{
- onNew=vi.fn(async()=>false);await render();await act(async()=>button('新建设计').click());expect(home()).not.toBeNull();await act(async()=>button('打开设计文件').click());expect(home()).not.toBeNull();expect(onOpenFile).toHaveBeenCalledOnce();await act(async()=>button('Alpha').click());expect(home()).toBeNull();expect(source.open).toHaveBeenCalledWith('a')
+ onNew=vi.fn(async()=>false);await render();await act(async()=>button('新建设计').click());expect(home()).not.toBeNull();await act(async()=>button('打开设计文件').click());expect(home()).not.toBeNull();expect(onOpenFile).toHaveBeenCalledOnce();await dblClick(button('Alpha'));expect(home()).toBeNull();expect(source.open).toHaveBeenCalledWith('a')
 })
 test('settings uses supplied existing entry and Delete/Backspace cannot bubble into retained editor shortcuts',async()=>{
  await render();await act(async()=>button('设置').click());expect(settings).toHaveBeenCalledOnce()
