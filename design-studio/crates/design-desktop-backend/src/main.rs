@@ -62,8 +62,16 @@ fn main() {
             std::process::exit(2);
         }
     };
-    if let Err(_error) = result {
-        report_failure("backend", "failed");
+    if let Err(error) = result {
+        match error.downcast_ref::<futureox_design_desktop_backend::bin_entry::LaunchError>() {
+            Some(futureox_design_desktop_backend::bin_entry::LaunchError::Usage(message)) => {
+                // Static CLI usage guidance is content-free and must stay
+                // visible when startup arguments are invalid.
+                eprintln!("{message}");
+                report_failure("backend", "invalid-launch");
+            }
+            _ => report_failure("backend", "failed"),
+        }
         std::process::exit(1);
     }
 }

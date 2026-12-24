@@ -17,6 +17,16 @@ export function sanitizePreparationError(error, fallback = 'Native preparation f
  if (!cleaned || hasHostPathOrOsError(cleaned)) return fallback
  return cleaned.slice(0, 512)
 }
+const PREPARATION_FATAL_CODES = new Set(['NATIVE_BINARY_MISSING'])
+function preparationFatalError(message) {
+ const error = Error(message)
+ if (typeof message === 'string') {
+  const separator = message.indexOf(':')
+  const code = separator === -1 ? message : message.slice(0, separator)
+  if (PREPARATION_FATAL_CODES.has(code)) error.code = code
+ }
+ return error
+}
 // Renderer-visible names come from preparation-methods-v1.ts. Private source
 // snapshots stay on loadSourceSnapshot, and codec names stay in the Node worker.
 const methods=rendererHostMethods()
@@ -70,7 +80,7 @@ export class NativePreparation {
   }
   this.done=new Promise(resolve=>this.worker.once('exit',()=>{this.releaseAll();resolve()}))
   this.worker.on('message',message=>{
-   if(message.fatal){this.close(Error(message.fatal));return}
+   if(message.fatal){this.close(preparationFatalError(message.fatal));return}
    const pending=this.pending.get(message.id);if(!pending)return
    if(Object.hasOwn(message,'progress')){
     if(pending.timer!==undefined){

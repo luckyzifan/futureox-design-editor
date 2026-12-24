@@ -232,8 +232,11 @@ impl FileSessions {
             }
             return Ok(());
         }
+        // Saving a new path establishes the advisory lock, but it is not an
+        // open handle reference: a later open() owns the first open reference
+        // so one release_file() drops the session and its OS lock cleanly.
         let mut session = Session {
-            ref_count: 1,
+            ref_count: 0,
             lock_file: None,
             exclusive: false,
             readonly: false,
