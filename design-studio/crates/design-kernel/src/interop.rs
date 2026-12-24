@@ -3,6 +3,9 @@
 //! still needs source metadata to reproduce authored layout and appearance.
 mod metadata;
 pub(crate) use metadata::*;
+#[cfg(any(feature = "document-interop", target_arch = "wasm32", test))]
+#[path = "interop/sketch_text_markup.rs"]
+pub(crate) mod sketch_text_markup;
 
 #[cfg(any(feature = "document-interop", target_arch = "wasm32", test))]
 mod convert;

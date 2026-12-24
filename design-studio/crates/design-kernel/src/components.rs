@@ -2303,7 +2303,7 @@ impl Builder<'_> {
             .get(&qualify(prefix, "$root"))
             .and_then(|f| f.get("name"))
             .and_then(Value::as_str)
-            .unwrap_or(if responsive_sketch {
+            .unwrap_or(if responsive_sketch || sketch_symbol {
                 &placement.name
             } else {
                 &template.name

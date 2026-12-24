@@ -343,6 +343,16 @@ pub(crate) fn has_model(doc: &Document, node: &Node) -> bool {
         .is_some_and(|model| model.axis <= 1 && model.anchor <= 2 && model.gap.is_finite())
 }
 
+/// True when `id` is a component instance whose Smart Layout model comes from
+/// its master. Its placement frame may already be laid out by Sketch (for
+/// example an adjusted height), so that frame is authoritative until a direct
+/// child actually changes.
+fn inherits_component_model(doc: &Document, id: &str) -> bool {
+    doc.nodes
+        .get(id)
+        .is_some_and(|node| node.instance.is_some())
+}
+
 /// Derive the reflow model from the archived layer JSON. Returns `None` for a
 /// malformed layout or a group without a finite frame.
 pub(crate) fn model_from_layer(layer: &Value) -> Option<String> {
@@ -1014,7 +1024,7 @@ fn reflow_with_plan(
     let child_ids = node.children.clone();
     let has_ids = model.baseline.iter().any(|child| child.id.is_some());
     let (baseline_to_child, matched_count) = match_baseline_children(doc, &child_ids, model);
-    let changed = children_differ_from_baseline(
+    let children_changed = children_differ_from_baseline(
         doc,
         node,
         &child_ids,
@@ -1023,7 +1033,9 @@ fn reflow_with_plan(
         matched_count,
         axis,
         declared,
-    ) || (extent - plan.authored).abs() > 1e-6;
+    );
+    let extent_changed = (extent - plan.authored).abs() > 1e-6;
+    let changed = children_changed || (extent_changed && !inherits_component_model(doc, id));
     if !changed {
         return false;
     }

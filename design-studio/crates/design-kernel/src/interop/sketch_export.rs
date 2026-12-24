@@ -3786,6 +3786,9 @@ pub(super) fn export_prepared_layer(
                         BTreeMap::new();
                     for (path, fields) in &inst.overrides {
                         for (field, value) in fields {
+                            if field == "textRuns" && fields.contains_key("text") {
+                                continue;
+                            }
                             if field == "prototypeInteractions" {
                                 let Some(native_path) =
                                     exported_override_path(doc, &inst.component_id, path, Some(n))
@@ -3893,7 +3896,7 @@ pub(super) fn export_prepared_layer(
                             }
                             let canonical = crate::components::FIELDS.contains(&field.as_str())
                                 || matches!(field.as_str(), "swapComponent" | "propertyValues");
-                            let mut native_value = value.clone();
+                            let mut native_value = crate::interop::sketch_text_markup::override_native_value(field, value, fields, &mut lossy);
                             let name = if canonical {
                                 let native_field = match field.as_str() {
                                     "text" => "stringValue",

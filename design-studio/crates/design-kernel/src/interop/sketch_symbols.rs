@@ -1683,7 +1683,18 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
                 };
                 match effective_field {
                     "stringValue" if value.is_string() => {
-                        push_override(&mut overrides, key, "text".into(), value.clone())?;
+                        let parsed = crate::interop::sketch_text_markup::parse(value.as_str().unwrap_or_default());
+                        push_override(
+                            &mut overrides,
+                            key.clone(),
+                            "text".into(),
+                            Value::String(parsed.text),
+                        )?;
+                        if !parsed.runs.is_empty() {
+                            let runs = serde_json::to_value(&parsed.runs)
+                                .map_err(|e| Error::MalformedJson(e.to_string()))?;
+                            push_override(&mut overrides, key, "textRuns".into(), runs)?;
+                        }
                     }
                     "symbolID" if value.is_string() => {
                         if target_node.instance.is_none() {
@@ -2210,6 +2221,9 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
         }
     }
     let stale_override_warnings = admit_sketch_symbols(&mut document)?;
+    if document.requires_schema27() {
+        document.schema_version = document.schema_version.max(27);
+    }
     let mut warnings = std::collections::BTreeSet::new();
     // Sketch Data bindings and datasets are kernel resources introduced with
     // schema 38. A plain Sketch archive that carries our userInfo extension

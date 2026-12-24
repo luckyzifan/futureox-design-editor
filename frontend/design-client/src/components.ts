@@ -1,4 +1,5 @@
 import { nextSketchVariantValue, sketchVariantNames, variantMembers, variantOwner } from './sketch-variants'
+import { parseSketchTextOverrideMarkup } from './sketch-text-override-markup'
 import { retainSketchVariantCopy } from './sketch-variant-draft'
 import { cloneValue } from './draft'
 import { readSketchNodeBinding, copySketchNodeMetadata } from './sketch-node-bindings'
@@ -269,15 +270,26 @@ export function applySketchTextOverride(
   }
   const source = instanceDescendantSource(d, childId)
   const sourceText = source?.text ?? ''
+  const parsed = parseSketchTextOverrideMarkup(value)
+  const formattedRuns = parsed.runs.length ? parsed.runs : undefined
+  if (formattedRuns && d.schemaVersion < 27) d.schemaVersion = 27 as DesignDocument['schemaVersion']
   // The kernel rematerializes the child and reconciles inherited text runs
   // against the authored replacement; editing only its text leaves stale runs.
   const shouldClear = (!options?.explicitBlank && value === '') || value === sourceText
   const key = origin.key
   const props = effectiveComponentProperties(d, ownerNode.instance.componentId)
+  const writeTextRuns = (i: ComponentInstance, fields: Record<string, unknown>) => {
+    delete fields.text
+    if (formattedRuns) fields.textRuns = formattedRuns.map(run => ({ ...run }))
+    else delete fields.textRuns
+    if (Object.keys(fields).length) i.overrides[key] = fields
+    else delete i.overrides[key]
+  }
   if (shouldClear) {
     editInstance(d, origin.owner, i => {
       if (i.overrides[key]) {
         delete i.overrides[key].text
+        delete i.overrides[key].textRuns
         if (!Object.keys(i.overrides[key]).length) delete i.overrides[key]
       }
       for (const [propId, p] of Object.entries(props)) {
@@ -317,16 +329,16 @@ export function applySketchTextOverride(
     let handledByProp = false
     for (const [propId, p] of Object.entries(props)) {
       if (p.kind === 'text' && (p.targetKey === key || p.alsoTargets?.includes(key))) {
-        i.propertyValues[propId] = value
-        if (i.overrides[key]) {
-          delete i.overrides[key].text
-          if (!Object.keys(i.overrides[key]).length) delete i.overrides[key]
-        }
+        i.propertyValues[propId] = parsed.text
+        writeTextRuns(i, { ...(i.overrides[key] ?? {}) })
         handledByProp = true
       }
     }
     if (!handledByProp) {
-      i.overrides[key] = { ...i.overrides[key], text: value }
+      const fields: Record<string, unknown> = { ...(i.overrides[key] ?? {}), text: parsed.text }
+      if (formattedRuns) fields.textRuns = formattedRuns.map(run => ({ ...run }))
+      else delete fields.textRuns
+      i.overrides[key] = fields
     }
   })
 }
