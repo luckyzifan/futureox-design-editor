@@ -263,8 +263,7 @@ fn build_style(
                 sketch_corners: None,
                 name,
                 kind: "grid".into(),
-                value: serde_json::to_value(&grids)
-                    .map_err(|e| Error::Malformed(e.to_string()))?,
+                value: serde_json::to_value(&grids).map_err(|e| Error::Malformed(e.to_string()))?,
                 strokes: Vec::new(),
                 effects: Vec::new(),
                 bindings: BTreeMap::new(),
@@ -442,9 +441,12 @@ pub(super) fn import_styles(
                 );
             }
         }
-        if let Some((source_key, style_id)) =
-            style_link_ref(record, "inheritGridStyleID", "styleIdForGrid", &key_to_style_id)
-        {
+        if let Some((source_key, style_id)) = style_link_ref(
+            record,
+            "inheritGridStyleID",
+            "styleIdForGrid",
+            &key_to_style_id,
+        ) {
             let valid_grid_style = node.kind == "frame"
                 && style_ids.contains(&style_id)
                 && doc
@@ -1668,19 +1670,16 @@ pub(super) fn variant_binding_pairs(entry: &Value) -> Option<Vec<(String, Value)
         return None;
     }
     let mut out = Vec::new();
-    for argument in expr
-        .get("expressionArguments")
-        .and_then(Value::as_array)?
-    {
+    for argument in expr.get("expressionArguments").and_then(Value::as_array)? {
         let values = argument
             .pointer("/value/mapValue/values")
             .or_else(|| argument.pointer("/mapValue/values"))
             .or_else(|| argument.pointer("/value/values"))
             .and_then(Value::as_array);
         for item in values.into_iter().flatten() {
-            let Some(axis) = str_of(item, "key")
-                .filter(|axis| !axis.trim().is_empty() && axis.len() <= 128 && !axis.chars().any(char::is_control))
-            else {
+            let Some(axis) = str_of(item, "key").filter(|axis| {
+                !axis.trim().is_empty() && axis.len() <= 128 && !axis.chars().any(char::is_control)
+            }) else {
                 continue;
             };
             let Some(value) = item.get("value") else {
@@ -1746,10 +1745,7 @@ fn bind_map_entries(
                     *unsupported = true;
                     continue;
                 };
-                if !crate::design_system::valid_property(&path)
-                    || !kind_matches
-                    || !axis_matches
-                {
+                if !crate::design_system::valid_property(&path) || !kind_matches || !axis_matches {
                     *unsupported = true;
                     continue;
                 }

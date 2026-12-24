@@ -19,12 +19,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-mod text_quantization;
 mod exact_rgba;
 mod linear_shadow;
 mod painter;
 #[cfg(not(target_arch = "wasm32"))]
 mod source_bands;
+mod text_quantization;
 
 /// Device-pixel camera scale for 2%–25600% navigation, including DPR.
 /// Pixel, path, coordinate, effect and allocation guards remain independent.
@@ -4684,8 +4684,7 @@ impl Engine {
                 )?;
                 let bytes = planes.remove(0);
                 for row in 0..h as usize {
-                    let dst =
-                        ((y as usize + row) * options.width as usize + x as usize) * 4;
+                    let dst = ((y as usize + row) * options.width as usize + x as usize) * 4;
                     let src = row * w as usize * 4;
                     let n = w as usize * 4;
                     result[dst..dst + n].copy_from_slice(&bytes[src..src + n]);
@@ -4755,10 +4754,10 @@ impl Engine {
                     let p01 = (y1 * sw as usize + x0) * 4;
                     let p11 = (y1 * sw as usize + x1) * 4;
                     for c in 0..4 {
-                        let top = f64::from(small[p00 + c]) * (1. - wx)
-                            + f64::from(small[p10 + c]) * wx;
-                        let bot = f64::from(small[p01 + c]) * (1. - wx)
-                            + f64::from(small[p11 + c]) * wx;
+                        let top =
+                            f64::from(small[p00 + c]) * (1. - wx) + f64::from(small[p10 + c]) * wx;
+                        let bot =
+                            f64::from(small[p01 + c]) * (1. - wx) + f64::from(small[p11 + c]) * wx;
                         result[dst + c] =
                             (top * (1. - wy) + bot * wy).round().clamp(0., 255.) as u8;
                     }
@@ -5668,8 +5667,15 @@ impl Engine {
         let world_support =
             world_support_cache::ensure_render_world_support(self, &options.page_id)?;
         let coherent = synchronized && coverage_compatible;
-        let flatten = !coverage_compatible && self.doc.as_ref().is_some_and(|doc| doc.pages.iter()
-            .find(|p| p.id == options.page_id).is_some_and(|p| crate::display_cull::neutral_analytic_roots(doc, &p.children).is_some()));
+        let flatten = !coverage_compatible
+            && self.doc.as_ref().is_some_and(|doc| {
+                doc.pages
+                    .iter()
+                    .find(|p| p.id == options.page_id)
+                    .is_some_and(|p| {
+                        crate::display_cull::neutral_analytic_roots(doc, &p.children).is_some()
+                    })
+            });
         let cached_plain_roots = if plan.is_none() && !flatten {
             self.plain_roots_for(&options.page_id)
         } else {
@@ -5689,7 +5695,12 @@ impl Engine {
             .iter()
             .find(|p| p.id == options.page_id)
             .ok_or("Page not found")?;
-        let roots = if flatten { crate::display_cull::neutral_analytic_roots(doc, &page.children).unwrap_or(&page.children) } else { &page.children };
+        let roots = if flatten {
+            crate::display_cull::neutral_analytic_roots(doc, &page.children)
+                .unwrap_or(&page.children)
+        } else {
+            &page.children
+        };
         let camera = Transform([
             options.view.zoom,
             0.,
@@ -5703,8 +5714,16 @@ impl Engine {
             pixels: 0,
             concealed: HashSet::new(),
         };
-        let flat_halo = (flatten && plan.is_none() && scene.visible_effects).then(||
-            PageHalo::build(doc, roots, Transform([options.view.zoom, 0., 0., options.view.zoom, 0., 0.]), coherent)).transpose()?;
+        let flat_halo = (flatten && plan.is_none() && scene.visible_effects)
+            .then(|| {
+                PageHalo::build(
+                    doc,
+                    roots,
+                    Transform([options.view.zoom, 0., 0., options.view.zoom, 0., 0.]),
+                    coherent,
+                )
+            })
+            .transpose()?;
         let (halo, zoom_result, mut geometry) = match plan {
             Some(frame) => {
                 let (analysis, geometry) =
@@ -5725,7 +5744,10 @@ impl Engine {
                 // Without any visible effect the page halo is zero and no
                 // surface is concealed, and `has_zoom` cannot find a camera
                 // source. Both walks are skipped on that proof.
-                let halo = flat_halo.as_ref().or(cached_halo.as_deref()).unwrap_or(&fallback_halo);
+                let halo = flat_halo
+                    .as_ref()
+                    .or(cached_halo.as_deref())
+                    .unwrap_or(&fallback_halo);
                 let zoom = if scene.zoom {
                     crate::zoom_support::scene_guard(
                         doc,
@@ -6207,7 +6229,8 @@ impl Engine {
                 if draw_root.iter().all(|draw| *draw) {
                     painter.paint_siblings(roots, &mut targets, None, false, None)?;
                 } else {
-                    let roots: Vec<String> = roots.iter()
+                    let roots: Vec<String> = roots
+                        .iter()
                         .enumerate()
                         .filter(|(index, _)| draw_root[*index])
                         .map(|(_, id)| id.clone())
@@ -6218,10 +6241,7 @@ impl Engine {
                 Ok(targets.into_iter().collect())
             }
         } else {
-            for (index, (root, output)) in roots.iter()
-                .zip(outputs.into_iter().rev())
-                .enumerate()
-            {
+            for (index, (root, output)) in roots.iter().zip(outputs.into_iter().rev()).enumerate() {
                 if !draw_root[index] {
                     continue;
                 }
@@ -7000,35 +7020,9 @@ impl Coverage for AccountedMask {
     }
 }
 
-/// Axis-aligned bounds of mask samples that can change a composited pixel.
-/// Coverage of zero multiplies the backdrop to zero, so glass shading outside
-/// this box does not affect the layer.
-fn nonzero_coverage_bounds(mask: &impl Coverage) -> Option<Rect> {
-    let rect = mask.rect();
-    let mut min_x = rect.right();
-    let mut min_y = rect.bottom();
-    let mut max_x = rect.x - 1;
-    let mut max_y = rect.y - 1;
-    for y in rect.y..rect.bottom() {
-        for x in rect.x..rect.right() {
-            if mask.at(x, y) > 0. {
-                min_x = min_x.min(x);
-                min_y = min_y.min(y);
-                max_x = max_x.max(x);
-                max_y = max_y.max(y);
-            }
-        }
-    }
-    if max_x < min_x || max_y < min_y {
-        return None;
-    }
-    Some(Rect::new(
-        min_x,
-        min_y,
-        (max_x - min_x + 1) as u32,
-        (max_y - min_y + 1) as u32,
-    ))
-}
+mod coverage_bounds;
+use coverage_bounds::nonzero_coverage_bounds;
+
 impl Engine {
     /// Content revision of the loaded scene: bumped on every document
     /// install (load, patch, animation sample) and font change. This is the

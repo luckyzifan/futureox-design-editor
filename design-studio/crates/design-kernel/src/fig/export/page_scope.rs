@@ -126,8 +126,8 @@ fn prune_scoped_prototype(doc: &mut Document, discarded: &mut BTreeSet<String>) 
     let nodes = &doc.nodes;
     let clips: BTreeSet<&str> = doc.animations.iter().map(|clip| clip.id.as_str()).collect();
     let available = |a: &Action| match a.kind.as_str() {
-        "navigate" | "overlay" | "swap-overlay" | "scroll-to" | "swap-with"
-        | "change-to" | "set-visibility" | "media" => {
+        "navigate" | "overlay" | "swap-overlay" | "scroll-to" | "swap-with" | "change-to"
+        | "set-visibility" | "media" => {
             !a.target.as_ref().is_some_and(|id| !nodes.contains_key(id))
         }
         "play-animation" | "pause-animation" | "stop-animation" => {
@@ -179,7 +179,10 @@ fn prune_scoped_prototype(doc: &mut Document, discarded: &mut BTreeSet<String>) 
         }
         interactions.retain(|interaction| {
             !interaction.actions.is_empty()
-                || interaction.end_actions.as_ref().is_some_and(|end| !end.is_empty())
+                || interaction
+                    .end_actions
+                    .as_ref()
+                    .is_some_and(|end| !end.is_empty())
         });
         !interactions.is_empty()
     });
