@@ -1336,16 +1336,29 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // grid styles, growing only the embedded schema to 6214 deflated bytes
   // while keeping the message payload and all 575 blobs byte-identical.
   // #5261 preserves fixed Sketch advances and #5445 emits only changed override
-  // fields. Pin each payload independently from the schema and image blobs.
+  // fields. The subsequent native VariableMap and ComponentPropAssignment
+  // varValue schema additions grow the embedded schema to 6252 bytes without
+  // changing this document's message payload or image/vector blobs. Pin each
+  // independently; also assert the new native field numbers.
   const canvas = figArchive(bytes)['canvas.fig']
   expect(createHash('sha256').update(canvas).digest('hex'))
-    .toBe('a17104dd2eaeb9449d4cc92ff2f14ba38f5587374f7c0998e2f6516d1428d672')
+    .toBe('808ab11a16ee590a0505b912bc043f7411c85ae56ce2525ac915558b5ecc0734')
   const schemaLength = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength).getUint32(12, true)
-  expect(schemaLength).toBe(6214)
+  expect(schemaLength).toBe(6252)
   expect(createHash('sha256').update(canvas.slice(16, 16 + schemaLength)).digest('hex'))
-    .toBe('f31f7fefb9e9490d0d4da57c5934e0b2cfce514d0631e78b6e8fb43498e5bd51')
+    .toBe('0abcaae34908d9e1b8c00fdff3636391c347eb1ef25c694c6321e0d0927a5f87')
   expect(createHash('sha256').update(canvas.slice(16 + schemaLength)).digest('hex'))
     .toBe('1619cde5757cc6ee5953a4979e25b09ab14b0dcee0b7387c3fb867ebe3dfbb34')
+  const nativeSchema = decodeBinarySchema(inflateSync(canvas.slice(16, 16 + schemaLength)))
+  const nativeField = (type: string, name: string) => nativeSchema.definitions.find(d => d.name === type)?.fields.find(f => f.name === name)
+  expect(nativeField('VariableDataType', 'MAP')?.value).toBe(6)
+  expect(nativeField('VariableResolvedDataType', 'MAP')?.value).toBe(5)
+  expect(nativeField('VariableAnyValue', 'mapValue')).toMatchObject({ value: 7, type: 'VariableMap' })
+  expect(nativeField('ComponentPropAssignment', 'varValue')).toMatchObject({ value: 3, type: 'VariableData' })
+  expect(nativeField('VariableMapValue', 'key')?.type).toBe('string')
+  expect(nativeField('VariableMapValue', 'value')?.type).toBe('VariableData')
+  expect(nativeField('VariableMap', 'values')).toMatchObject({ type: 'VariableMapValue', isArray: true })
+
   const message = decodeFig(bytes).data
   const constrained = message.nodeChanges.filter((n: { proportionsConstrained?: boolean }) =>
     n.proportionsConstrained === true)
