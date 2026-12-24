@@ -129,6 +129,34 @@ test('left tree and right rail show the hidden grid in the Return selection', as
   expect(editor.canUndo).toBe(false)
 })
 
+test('collapsing a multi-selected sibling group leaves a single selected layer row', async () => {
+  const doc = blank(), frame = node('frame', 0, 0, 200, 100),
+    back = node('rectangle', 10, 10, 30, 30), middle = node('ellipse', 50, 10, 30, 30),
+    front = node('rectangle', 90, 10, 30, 30)
+  back.name = 'Back Rect'; middle.name = 'Middle Ellipse'; front.name = 'Front Rect'
+  frame.children = [back.id, middle.id, front.id]
+  for (const item of [frame, back, middle, front]) doc.nodes[item.id] = item
+  doc.pages[0].children = [frame.id]
+  const editor = new Editor(doc); editors.push(editor)
+  const original = editor.state.doc, version = editor.state.version
+  editor.select([frame.id])
+  expect(editor.selectChildren()).toBe(true)
+  await mount(editor)
+  const selectedRows = () => [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+    .filter(item => item.getAttribute('aria-selected') === 'true')
+    .map(item => item.getAttribute('aria-label'))
+  expect(selectedRows()).toEqual(['Front Rect', 'Middle Ellipse', 'Back Rect'])
+  await act(async () => { expect(editor.selectSibling(1)).toBe(true) })
+  expect(editor.state.selection).toEqual([front.id])
+  expect(selectedRows()).toEqual(['Front Rect'])
+  expect(row('Front Rect')?.className).toContain('selected')
+  expect(row('Middle Ellipse')?.getAttribute('aria-selected')).toBe('false')
+  expect(row('Back Rect')?.getAttribute('aria-selected')).toBe('false')
+  expect(editor.state.doc).toBe(original)
+  expect(editor.state.version).toBe(version)
+  expect(editor.canUndo).toBe(false)
+})
+
 // The canvas key listener is the real Canvas effect. The render worker is
 // replaced so this jsdom process can mount the view; it does not paint.
 test('canvas Return and Shift+Return select the hidden grid and return to the artboard', async () => {

@@ -263,6 +263,54 @@ export function navigateSelection(document: DesignDocument, page: string, select
     !ancestorIds(document, page, id, parents).some(parent => selected.has(parent)))
   if (!roots.length) return null
   if (sketchSiblings) return sketchSiblingSelection(document, page, roots, parents, action === 'next')
+  if (action === 'next' || action === 'previous') {
+    // Several selected siblings collapse to one layer at the leading edge in
+    // the travel direction; later Tab/Shift+Tab presses step individually.
+    const byParent = new Map<string, string[]>()
+    for (const id of roots) {
+      const parent = parents.get(id) || ''
+      const group = byParent.get(parent)
+      if (group) group.push(id)
+      else byParent.set(parent, [id])
+    }
+    const handled = new Set<string>()
+    let consumed = false
+    const result: string[] = []
+    for (const id of roots) {
+      const parent = parents.get(id)
+      const key = parent || ''
+      if (handled.has(key)) continue
+      handled.add(key)
+      const group = byParent.get(key) || [id]
+      const parentNode = projectedNode(document, key)
+      const stored = parentNode?.children ||
+        document.pages.find(value => value.id === key)?.children || []
+      // Tab follows the layer list: layout flow when the container has it,
+      // otherwise front-to-back storage.
+      const siblings = displayedLayerChildren(parentNode, stored, true).filter(canvasEligible)
+      if (group.length > 1) {
+        const positions = new Map(siblings.map((sibling, index) => [sibling, index]))
+        let at = -1
+        for (const root of group) {
+          const position = positions.get(root)
+          if (position === undefined) continue
+          if (at < 0 || (action === 'next' ? position < at : position > at)) at = position
+        }
+        if (at >= 0) {
+          consumed = true
+          result.push(siblings[at])
+          continue
+        }
+        for (const root of group) result.push(root)
+        continue
+      }
+      const at = siblings.indexOf(id)
+      if (at < 0 || siblings.length < 2) { result.push(id); continue }
+      consumed = true
+      result.push(siblings[(at + (action === 'next' ? 1 : -1) + siblings.length) % siblings.length])
+    }
+    return consumed ? [...new Set(result)] : null
+  }
   let consumed = false
   const result = roots.flatMap(id => {
     if (action === 'children') {
@@ -273,22 +321,9 @@ export function navigateSelection(document: DesignDocument, page: string, select
       if (children.length) { consumed = true; return children }
       return [id]
     }
-    if (action === 'parent') {
-      const parent = parents.get(id)
-      if (parent && canvasEligible(parent)) { consumed = true; return [parent] }
-      return [id]
-    }
     const parent = parents.get(id)
-    const parentNode = projectedNode(document, parent || '')
-    const stored = parentNode?.children ||
-      document.pages.find(value => value.id === parent)?.children || []
-    // Tab follows the layer list: layout flow when the container has it,
-    // otherwise front-to-back storage.
-    const siblings = displayedLayerChildren(parentNode, stored, true).filter(canvasEligible)
-    const at = siblings.indexOf(id)
-    if (at < 0 || siblings.length < 2) return [id]
-    consumed = true
-    return [siblings[(at + (action === 'next' ? 1 : -1) + siblings.length) % siblings.length]]
+    if (parent && canvasEligible(parent)) { consumed = true; return [parent] }
+    return [id]
   })
   return consumed ? [...new Set(result)] : null
 }
