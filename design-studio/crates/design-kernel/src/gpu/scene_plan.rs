@@ -314,6 +314,19 @@ fn images<'a>(
     uses
 }
 
+/// A leaf-only page maps each distinct root to itself, including roots
+/// culled from this viewport. Keep wire order lexical and painter order intact.
+fn leaf_root_pairs(roots: &[String]) -> Vec<(String, String)> {
+    let pair = |name: &String| (name.clone(), name.clone());
+    if roots.windows(2).all(|w| w[0] < w[1]) {
+        return roots.iter().map(pair).collect();
+    }
+    let mut sorted: Vec<_> = roots.iter().collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted.into_iter().map(pair).collect()
+}
+
 fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
     let n = nodes.len();
     let mut ids: Vec<&str> = Vec::with_capacity(n);
@@ -463,20 +476,27 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
             }
         }
     }
-    let mut root_for = BTreeMap::new();
-    let mut root_stack: Vec<&str> = Vec::new();
-    for root in roots {
-        root_stack.push(root.as_str());
-        while let Some(id) = root_stack.pop() {
-            if root_for.contains_key(id) {
-                continue;
-            }
-            root_for.insert(id.to_owned(), root.clone());
-            if let Some(&idx) = id_to_idx.get(id) {
-                root_stack.extend(plans[idx].children.iter().map(String::as_str));
+    // With no edges, there can be no inherited root, even for a sparse
+    // scene. Avoid two tree traversals and an index lookup for every root.
+    let root_for = if plans.iter().all(|node| node.children.is_empty()) {
+        leaf_root_pairs(roots)
+    } else {
+        let mut root_for = BTreeMap::new();
+        let mut root_stack: Vec<&str> = Vec::new();
+        for root in roots {
+            root_stack.push(root.as_str());
+            while let Some(id) = root_stack.pop() {
+                if root_for.contains_key(id) {
+                    continue;
+                }
+                root_for.insert(id.to_owned(), root.clone());
+                if let Some(&idx) = id_to_idx.get(id) {
+                    root_stack.extend(plans[idx].children.iter().map(String::as_str));
+                }
             }
         }
-    }
+        root_for.into_iter().collect()
+    };
     let mut propagated = unknown.clone();
     for id in unknown {
         let mut next = parents.get(&id);
@@ -559,7 +579,7 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
         nodes: ordered_nodes,
         roots: roots.to_vec(),
         parents: parents.into_iter().collect(),
-        root_for: root_for.into_iter().collect(),
+        root_for,
         unknown_effect_subtrees: propagated.into_iter().collect(),
         image_uses: uses,
         features,
@@ -620,18 +640,12 @@ impl<'a> FlatScene<'a> {
             .map(|name| (canonical_u32(name).unwrap_or(u32::MAX), name))
             .collect();
         ids.sort_unstable();
-        let mut roots: Vec<_> = scene.roots.iter().collect();
-        roots.sort_unstable();
-        roots.dedup();
         ScenePlan {
             version: 1,
             nodes: ids.into_iter().map(|(_, name)| name.clone()).collect(),
             roots: scene.roots.clone(),
             parents: Vec::new(),
-            root_for: roots
-                .into_iter()
-                .map(|id| (id.clone(), id.clone()))
-                .collect(),
+            root_for: leaf_root_pairs(&scene.roots),
             unknown_effect_subtrees: Vec::new(),
             image_uses: Vec::new(),
             features: 0,
@@ -781,6 +795,22 @@ pub fn source_key_json(source: &str) -> Result<Vec<u8>, String> {
 mod opaque_group_tests {
     use super::*;
     use serde_json::{Value, json};
+    #[test]
+    fn sparse_root_pairs_keep_lexical_wire_order_and_do_not_reorder_paint() {
+        for raw in [
+            vec![],
+            vec!["01", "10", "2"],
+            vec!["z", "2", "01", "z", "10", "2"],
+        ] {
+            let roots: Vec<_> = raw.iter().map(|x| x.to_string()).collect();
+            let expected: std::collections::BTreeMap<_, _> =
+                roots.iter().map(|x| (x.clone(), x.clone())).collect();
+            let plan = super::build(&roots, Default::default());
+            assert_eq!(plan.root_for, expected.into_iter().collect::<Vec<_>>());
+            assert_eq!(plan.roots, roots);
+        }
+    }
+
     fn scene() -> Value {
         let mut nodes = serde_json::Map::new();
         for i in 0..8 {
