@@ -178,7 +178,7 @@ test('command schema overrides defaults, sends entered values only to the chosen
   const code = `
     figma.on('run', function(e) {
       const keys=Object.keys(e.parameters||{}).sort().join(',')
-      figma.createRectangle().name=e.command+':'+keys+':'+String(e.parameters && e.parameters.locked)
+      figma.createRectangle().name=e.command+':'+keys+':'+String(e.parameters && e.parameters.locked)+':'+String(e.parameters && e.parameters.width)
       figma.closePlugin()
     })
   `
@@ -195,10 +195,14 @@ test('command schema overrides defaults, sends entered values only to the chosen
   const locked=document.querySelector<HTMLInputElement>('[data-testid="plugin-param-locked"]')!
   expect(width.type).toBe('text')
   expect(locked.type).toBe('checkbox')
-  await act(async()=>{locked.click()})
+  await act(async()=>{
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype,'value')!.set!.call(width,'24')
+    width.dispatchEvent(new Event('input',{bubbles:true}))
+    locked.click()
+  })
   const form=document.querySelector<HTMLFormElement>('[data-testid="plugin-parameters-form"]')!
   await act(async()=>{form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))})
-  await act(async()=>{await vi.waitFor(()=>expect(Object.values(editor.state.doc.nodes).some(n=>n.name==='resize:locked,width:true')).toBe(true))})
+  await act(async()=>{await vi.waitFor(()=>expect(Object.values(editor.state.doc.nodes).some(n=>n.name==='resize:locked,width:true:24')).toBe(true))})
 
   await choose('Default command')
   expect(document.querySelector('[data-testid="plugin-param-defaults"]')).not.toBeNull()
@@ -206,7 +210,7 @@ test('command schema overrides defaults, sends entered values only to the chosen
 
   await choose('No prompt')
   expect(document.querySelector('[data-testid="plugin-parameters-form"]')).toBeNull()
-  await act(async()=>{await vi.waitFor(()=>expect(Object.values(editor.state.doc.nodes).some(n=>n.name==='skip::undefined')).toBe(true))})
+  await act(async()=>{await vi.waitFor(()=>expect(Object.values(editor.state.doc.nodes).some(n=>n.name==='skip::undefined:undefined')).toBe(true))})
 })
 
 test('a parameter suggestion rejection is visible in the parameter form', async () => {

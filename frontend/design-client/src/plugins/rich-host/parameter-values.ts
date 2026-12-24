@@ -1,4 +1,5 @@
 import { PluginApiError } from './errors'
+import type { PluginParameter } from './manifest'
 
 export type PluginParameterValue = string | boolean | number | null
   | readonly PluginParameterValue[] | { readonly [key: string]: PluginParameterValue }
@@ -31,4 +32,22 @@ export function parameterValues(value: Readonly<Record<string, PluginParameterVa
   if (!isPluginParameterValue(value))
     throw new PluginApiError('invalid_value', 'Plugin parameter values must be bounded JSON data')
   return Object.fromEntries(entries)
+}
+
+/** Normalize the panel's text placeholders without changing guest-supplied
+ * suggestion data, including false, zero, null, or an explicit empty value. */
+export function submittedPluginParameters(
+  definitions: readonly PluginParameter[],
+  values: Readonly<Record<string, PluginParameterValue>>,
+  selectedLabels: Readonly<Record<string, string>>,
+): { ok: true; values: Record<string, PluginParameterValue> } | { ok: false; missing: string } {
+  const result = { ...values }
+  for (const param of definitions) {
+    const value = values[param.key]
+    const blank = value === undefined || (typeof value === 'string' && value.trim() === '' && !Object.hasOwn(selectedLabels, param.key))
+    if (!blank) continue
+    if (!param.optional) return { ok: false, missing: param.name }
+    delete result[param.key]
+  }
+  return { ok: true, values: result }
 }
