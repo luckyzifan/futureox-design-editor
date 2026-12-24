@@ -706,18 +706,14 @@ export function CanvasPrototypeInteractionPopover({
                 delete targetAction.scrollOffset
                 if (previousKind === 'set-variable' || previousKind === 'if') delete targetAction.transitionStyle
               }
-              if (selected === SET_VARIABLE_MODE_OPTION) {
-                const firstEntry = Object.entries(system?.collections ?? {})[0]
-                if (!firstEntry) return
-                clearActionFields()
-                targetAction.kind = 'set-variable'
-                targetAction.targetVariableSetId = firstEntry[0]
-                targetAction.targetVariableModeId = firstEntry[1]?.modes[0]
-                return
-              }
-              const nextKind = selected as PrototypeAction['kind']
+              const mode = selected === SET_VARIABLE_MODE_OPTION
+              const collection = mode ? Object.entries(system?.collections ?? {})[0] : undefined
+              if (mode && !collection) return
+              // Mode changes use the same non-navigation cleanup as ordinary
+              // variable actions, including directional and spring transitions.
+              const nextKind = mode ? 'set-variable' : selected as PrototypeAction['kind']
               targetAction.kind = nextKind
-              if (previousKind !== nextKind || wasMode) clearActionFields()
+              if (previousKind !== nextKind || wasMode !== mode) clearActionFields()
               if (nextKind === 'overlay') {
                 targetAction.overlayPosition ??= { origin: 'center', padding: 0, background: true }
               } else if (nextKind !== 'swap-overlay') {
@@ -736,6 +732,9 @@ export function CanvasPrototypeInteractionPopover({
                 delete targetAction.springParams
                 delete targetAction.transitionShouldSmartAnimate
                 delete targetAction.transitionResetVideoPosition
+                delete targetAction.transitionPreserveScroll
+                delete targetAction.transitionResetScrollPosition
+                delete targetAction.transitionResetInteractiveComponents
               }
               if (nextKind !== 'scroll-to') delete targetAction.scrollOffset
               if (nextKind === 'open-link') {
@@ -746,6 +745,11 @@ export function CanvasPrototypeInteractionPopover({
               }
               if (nextKind === 'media') {
                 targetAction.mediaAction = targetAction.mediaAction || 'toggle'
+              }
+              if (collection) {
+                targetAction.targetVariableSetId = collection[0]
+                targetAction.targetVariableModeId = collection[1].modes[0]
+                return
               }
               if (nextKind === 'set-variable') {
                 const first = variables[0]

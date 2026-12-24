@@ -1982,7 +1982,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   data-layer-type-icon=""
                   data-layer-icon-kind={iconKind}
                   data-layer-boolean={n.booleanOperation}
-                  size={13}
+                  size={14}
                   color={figmaComponent ? 'var(--figma-component-purple, #9747ff)' : (n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined)}
                   fill={n.component ? 'currentColor' : 'none'}
                 /></span>}

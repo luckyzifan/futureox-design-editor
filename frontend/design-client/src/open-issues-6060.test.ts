@@ -109,6 +109,7 @@ test('#6060 gradient strokes, multiple strokes, Sketch Tint and color-variable n
   group.children = [child.id]
   const master = node('frame', 120, 300, 100, 60)
   master.component = { variants: {}, properties: {} }
+  master.fills = [paint('#00ff00')]
   const instance = node('frame', 120, 120, 100, 60)
   instance.instance = { componentId: master.id, overrides: {}, propertyValues: {} }
   instance.fills = [paint('#00ff00'), { ...paint('#007aff'), id: 'sketch-instance-tint' }]
@@ -132,8 +133,8 @@ test('#6060 gradient strokes, multiple strokes, Sketch Tint and color-variable n
   system.variables.shadow = { name: 'Shadow', kind: 'color', collection: 'palette', values: { Default: '#778899' } }
   doc.designSystem = system
 
-  for (const item of [gradientStroke, multi, weighted, group, child, instance, variableShape]) doc.nodes[item.id] = item
-  doc.pages[0].children = [gradientStroke.id, multi.id, weighted.id, group.id, instance.id, variableShape.id]
+  for (const item of [gradientStroke, multi, weighted, group, child, master, instance, variableShape]) doc.nodes[item.id] = item
+  doc.pages[0].children = [gradientStroke.id, multi.id, weighted.id, group.id, master.id, instance.id, variableShape.id]
 
   const gradientCss = sketchCssAttributes(doc, page, [gradientStroke.id])
   expect(gradientCss.text).toContain('border-image-source: linear-gradient(90deg,#ff0000 0%,#0000ff 100%);')

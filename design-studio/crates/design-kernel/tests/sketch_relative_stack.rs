@@ -387,6 +387,7 @@ fn relative_percentages_use_remaining_line_space_after_fixed_and_gaps() {
         "nodes": {
             "stack": {
                 "id": "stack", "kind": "frame", "width": 100, "height": 50,
+                "bindings": {"sketchStack":"true"},
                 "children": ["fixed", "half"],
                 "layout": {"mode": "horizontal", "padding": [0, 0, 0, 0], "gap": 0}
             },
@@ -401,4 +402,8 @@ fn relative_percentages_use_remaining_line_space_after_fixed_and_gaps() {
     layout::resolve(&mut doc, &Fonts::new()).unwrap();
     assert_box(&doc, "fixed", [0., 0., 50., 50.]);
     assert_box(&doc, "half", [50., 0., 25., 50.]);
+    let parent = doc.nodes.get_mut("stack").unwrap();
+    parent.bindings.clear();
+    layout::resolve(&mut doc, &Fonts::new()).unwrap();
+    assert_box(&doc, "half", [50., 0., 50., 50.]);
 }

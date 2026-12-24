@@ -76,6 +76,7 @@ fn multi_page_document() -> Document {
     design.collections.insert(
         "theme".into(),
         Collection {
+            hidden_from_publishing: false,
             name: "Theme".into(),
             modes: vec!["light".into()],
             default_mode: "light".into(),
@@ -86,6 +87,7 @@ fn multi_page_document() -> Document {
     design.variables.insert(
         "brand".into(),
         Variable {
+            hidden_from_publishing: false,
             name: "Brand".into(),
             collection: "theme".into(),
             kind: "color".into(),

@@ -1,3 +1,4 @@
+import { stackInsertionIndex } from './stack-drag-preview'
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
@@ -63,6 +64,7 @@ test('#6059 dragging relative layers into and out of a Stack recalculates ratios
   doc.schemaVersion = 38
   const frame = node('frame', 0, 0, 400, 200)
   const stack = node('frame', 400, 0, 200, 100)
+  stack.bindings = { sketchStack: 'true' }
   stack.layout = { ...defaultLayout(), mode: 'horizontal', gap: 0, padding: [0, 0, 0, 0], stackingOrder: 'last-on-top' }
   const fixed = node('rectangle', 0, 0, 100, 50)
   const child = node('rectangle', 0, 0, 100, 50)
@@ -99,8 +101,15 @@ test('#6059 deep negative gap preview reorders by slot rather than an assumed as
   doc.pages[0].children = [stack.id]
   const editor = new Editor(doc)
   editors.push(editor)
+  // Layout normalizes negative coordinates before the gesture. Aim at
+  // the midpoint of the two remaining *displayed* slots.
+  const center = (id: string) => editor.state.doc.nodes[id].transform[4] + editor.state.doc.nodes[id].width / 2
+  const centers = [center(b.id), center(c.id)]
+  expect(centers[0]).toBeGreaterThan(centers[1])
+  expect(stackInsertionIndex(centers, centers[0] + 1)).toBe(0)
+  expect(stackInsertionIndex(centers, centers[1] - 1)).toBe(2)
   editor.begin('Reorder')
-  expect(editor.previewLayoutOrder(a.id, { x: 15, y: 20 })).toBe(true)
+  expect(editor.previewLayoutOrder(a.id, { x: (centers[0] + centers[1]) / 2, y: 20 })).toBe(true)
   expect(editor.state.doc.nodes[stack.id].children).toEqual([b.id, a.id, c.id])
   editor.cancel()
 })
@@ -140,6 +149,10 @@ test('#6059 wrapped Stack arrow keys move items across rows', () => {
   editors.push(editor)
   editor.select([c.id])
   expect(sketchStackArrowPlan(editor, 'ArrowUp', false)?.get(stack.id)).toEqual([c.id, b.id, a.id, d.id])
+  // c has a right-hand neighbor on the same row. The last cell is the
+  // boundary case, while the assertion above exercises cross-row movement.
+  expect(sketchStackArrowPlan(editor, 'ArrowRight', false)?.get(stack.id)).toEqual([a.id, b.id, d.id, c.id])
+  editor.select([d.id])
   expect(sketchStackArrowPlan(editor, 'ArrowRight', false)?.size).toBe(0)
 })
 

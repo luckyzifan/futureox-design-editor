@@ -164,6 +164,7 @@ fn long_mode_names_share_ancestor_and_template_storage() {
         system.collections.insert(
             id.clone(),
             Collection {
+                hidden_from_publishing: false,
                 name: "Collection".into(),
                 modes: vec![mode.clone()],
                 default_mode: mode.clone(),
@@ -888,6 +889,7 @@ fn extended_variable_collections_fail_closed_on_cycles_depth_missing_parent_unkn
     sys.collections.insert(
         "base".into(),
         Collection {
+            hidden_from_publishing: false,
             name: "Base".into(),
             modes: vec!["Light".into()],
             default_mode: "Light".into(),
@@ -899,6 +901,7 @@ fn extended_variable_collections_fail_closed_on_cycles_depth_missing_parent_unkn
     sys.variables.insert(
         "v1".into(),
         Variable {
+            hidden_from_publishing: false,
             name: "V1".into(),
             collection: "base".into(),
             kind: "color".into(),
@@ -911,6 +914,7 @@ fn extended_variable_collections_fail_closed_on_cycles_depth_missing_parent_unkn
     sys.variables.insert(
         "v2".into(),
         Variable {
+            hidden_from_publishing: false,
             name: "V2".into(),
             collection: "base".into(),
             kind: "color".into(),
@@ -935,6 +939,7 @@ fn extended_variable_collections_fail_closed_on_cycles_depth_missing_parent_unkn
     missing_sys.collections.insert(
         "child".into(),
         Collection {
+            hidden_from_publishing: false,
             name: "Child".into(),
             modes: vec!["Light".into()],
             default_mode: "Light".into(),
@@ -949,6 +954,7 @@ fn extended_variable_collections_fail_closed_on_cycles_depth_missing_parent_unkn
     cycle_sys.collections.insert(
         "a".into(),
         Collection {
+            hidden_from_publishing: false,
             name: "A".into(),
             modes: vec!["Light".into()],
             default_mode: "Light".into(),
@@ -959,6 +965,7 @@ fn extended_variable_collections_fail_closed_on_cycles_depth_missing_parent_unkn
     cycle_sys.collections.insert(
         "b".into(),
         Collection {
+            hidden_from_publishing: false,
             name: "B".into(),
             modes: vec!["Light".into()],
             default_mode: "Light".into(),

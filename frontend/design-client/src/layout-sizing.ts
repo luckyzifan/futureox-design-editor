@@ -1,3 +1,4 @@
+import { readSketchNodeBinding } from './sketch-node-bindings'
 import type { Editor } from './engine'
 import { allParents } from './geometry'
 import { applyWholeTextStyle } from './text'
@@ -21,7 +22,7 @@ function relativeBase(doc: DesignDocument, parent: DesignNode, node: DesignNode,
     : layout.padding[0] + layout.padding[2]
   const capacity = parent[axis] - padding
   const mainAxis = layout.mode === 'horizontal' ? 'width' : layout.mode === 'vertical' ? 'height' : undefined
-  if (!mainAxis || mainAxis !== axis) return capacity
+  if (!mainAxis || mainAxis !== axis || readSketchNodeBinding(doc, parent, 'sketchStack') !== 'true') return capacity
   const siblings = parent.children
     .filter(id => id !== node.id)
     .map(id => doc.nodes[id])

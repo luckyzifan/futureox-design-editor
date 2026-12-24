@@ -1444,13 +1444,13 @@ export function CanvasTextEditor({
         if (!root.current?.contains(related)) { diagnostic.event(InputPhase.blur); blurred.current = true; inspectorInteraction.current = false; finish() }
       }}
     >
-      {<div
+      {showToolbar && <div
         ref={toolbar}
         className="rich-text-toolbar"
         data-testid="canvas-text-toolbar"
         role="toolbar"
         aria-label={tr('文字格式')}
-        style={{ display: showToolbar ? undefined : 'none', zIndex: 21, left: toolbarLeft, top: toolbarTop, maxWidth: Math.max(0, viewport.width - 16), maxHeight: Math.max(0, viewport.height - topClearance - 8), pointerEvents: 'auto' }}
+        style={{ zIndex: 21, left: toolbarLeft, top: toolbarTop, maxWidth: Math.max(0, viewport.width - 16), maxHeight: Math.max(0, viewport.height - topClearance - 8), pointerEvents: 'auto' }}
         onMouseDown={(e) => {
           if ((e.target as HTMLElement).closest('button')) e.preventDefault()
         }}

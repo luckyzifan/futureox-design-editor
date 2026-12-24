@@ -135,7 +135,7 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
       </div>
       <div className="sketch-overlay-row">
         <span>{english ? 'Color variable' : '颜色变量'}</span>
-        <select data-testid="sketch-overlay-color-variable" aria-label={english ? 'Backdrop color variable' : '遮罩层颜色变量'}
+        <SketchSelect data-testid="sketch-overlay-color-variable" aria-label={english ? 'Backdrop color variable' : '遮罩层颜色变量'}
           disabled={disabled} value={colorVariable}
           onChange={event => {
             const id = event.currentTarget.value
@@ -143,7 +143,7 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
           }}>
           <option value="">{english ? 'None' : '无'}</option>
           {colors.map(([id, variable]) => <option key={id} value={id}>{variable.name}</option>)}
-        </select>
+        </SketchSelect>
       </div>
       <div className="sketch-overlay-row">
         <div className="overlay-switch"><label className="overlay-switch-hit"><input type="checkbox" role="switch" disabled={disabled} checked={backdrop.blur}

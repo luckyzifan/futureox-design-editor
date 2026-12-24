@@ -133,11 +133,11 @@ export function SketchSelect({
     value={stringValue}
     options={options}
     disabled={disabled}
+    triggerTestId={dataTestId}
     triggerProps={{
       ...rest,
       title,
       style,
-      'data-testid': dataTestId,
       onPointerDown,
       onBlur,
       onFocus,

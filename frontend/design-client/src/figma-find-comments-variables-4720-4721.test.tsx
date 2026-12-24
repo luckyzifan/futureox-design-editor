@@ -246,6 +246,7 @@ test('#4720 dev-mode annotations created in English are authored as Local user',
   editor = owned
   const host = await mount(<DevInspector editor={owned} document={owned.state.doc} page={owned.state.page}
     selection={[rect.id]} locale="en" syntax="css" onSyntaxChange={() => {}} />)
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="dev-add-annotation"]')!.click())
   const composer = host.querySelector<HTMLTextAreaElement>('[aria-label="Annotation text"]')!
   await act(async () => {
     composer.focus()

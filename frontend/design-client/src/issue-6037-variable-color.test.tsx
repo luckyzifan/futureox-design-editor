@@ -146,12 +146,13 @@ test('#6037 shadow, Tint and glass tint color wells bind local Color Variables',
 
   // Glass tint
   await act(async () => { editor!.select([ids.glass]) })
-  await act(async () => { host!.querySelector<HTMLButtonElement>('.glass-settings-trigger')!.click() })
-  const material = host!.querySelector<HTMLSelectElement>('select[aria-label="玻璃材质"]')!
-  await act(async () => {
-    material.value = 'tinted'
-    material.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+  const glassTrigger = host!.querySelector<HTMLButtonElement>('.glass-settings-trigger')!
+  vi.spyOn(glassTrigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 50, 28, 28))
+  await act(async () => { glassTrigger.click() })
+  const material = document.querySelector<HTMLButtonElement>('[data-testid="sketch-glass-material"] button.app-select-trigger')!
+  await act(async () => material.click())
+  const tinted = document.querySelector<HTMLButtonElement>('[role="option"][data-value="tinted"]')!
+  await act(async () => tinted.click())
   await bindVariableInDialog('玻璃染色', 'brand')
   expect(editor!.authoredDocument.nodes[ids.glass].bindings?.['effects.0.glass.tintColor']).toBe('brand')
   expect(editor!.state.doc.nodes[ids.glass].effects[0].glass?.tintColor).toBe('#ff0000')

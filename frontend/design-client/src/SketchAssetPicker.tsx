@@ -67,23 +67,6 @@ export function SketchAssetPicker({ title, searchLabel, emptyLabel, confirmLabel
                 </li>
               ))}
             </ul>
-            <select
-              className="sketch-asset-picker-native"
-              size={Math.min(8, Math.max(2, matching.length))}
-              aria-label={title}
-              tabIndex={-1}
-              value={choice?.id || ''}
-              style={{ display: 'none' }}
-              onChange={event => { setChosen(event.target.value); setError('') }}
-              onKeyDown={event => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && choice) {
-                  event.preventDefault()
-                  if (!event.repeat) choose()
-                }
-              }}
-            >
-              {matching.map(({ id, name, source }) => <option key={id} value={id}>{source ? `${name} · ${source}` : name}</option>)}
-            </select>
           </> : <p role="status" className="dialog-status-note">{emptyLabel}</p>}
           {error && <p role="alert">{error}</p>}
           {footerControls}

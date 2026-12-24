@@ -77,7 +77,7 @@ describe('#6050 variable mode 40 limit and lossless persistence', () => {
     expect(doc.designSystem!.collections[collectionId].modes).toHaveLength(40)
     const variableId = createVariable(doc, collectionId, 'color', true, 'en')
     expect(Object.keys(doc.designSystem!.variables[variableId].values)).toHaveLength(40)
-    expect(() => addVariableMode(doc, collectionId, 'One too many')).toThrow('每个集合最多 40 个模式')
+    expect(() => addVariableMode(doc, collectionId, 'One too many')).toThrow(/模式上限/)
 
     const reopened = roundtrip(doc)
     const collection = reopened.designSystem!.collections[collectionId]
@@ -175,7 +175,7 @@ describe('#6050 hiddenFromPublishing end-to-end', () => {
     const posted: unknown[] = []
     const run = await openPlugin(editor, bundle(`
       ;(async function () {
-        const collection = figma.createVariableCollection('Tokens')
+        const collection = figma.variables.createVariableCollection('Tokens')
         const brand = figma.variables.createVariable('Brand', collection, 'COLOR')
         const style = figma.createPaintStyle()
         style.name = 'Brand/Base'

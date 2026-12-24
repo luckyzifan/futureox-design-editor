@@ -620,7 +620,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     title={uiMode === 'sketch' ? tr('选择模板') : undefined}
     disabled={presetGate !== 'ready' || s.busy || editor.interactionActive}
     onClick={() => { if (commitPendingEdits(editor) && frameSizePresetGate(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap()) === 'ready') setPresetFrameId(n.id) }}>
-    {uiMode === 'sketch' ? <><FrameGlyph size={16} aria-hidden/><span className="sr-only">{tr('选择模板')}</span></> : tr('画框尺寸预设')}
+    <FrameGlyph size={16} aria-hidden/>{uiMode === 'sketch' ? <span className="sr-only">{tr('选择模板')}</span> : tr('画框尺寸预设')}
   </button> : null
   const units = propertyUnits(s.doc, n.id, parents)
   const authoredFills = editor.authoredDocument.nodes[n.id]?.fills ?? n.fills
@@ -1238,6 +1238,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <button type="button" aria-label={tr("顺时针旋转 90°")} title={tr("顺时针旋转 90°")}
                   disabled={s.busy || editor.interactionActive || layerLocked}
                   onClick={() => void dispatchEditorCommand(editor, 'rotate-90-right')}><RotateCw size={16} /></button>
+                <button type="button" aria-label={tr("逆时针旋转 90°")} title={tr("逆时针旋转 90°")}
+                  disabled={s.busy || editor.interactionActive || layerLocked}
+                  onClick={() => void dispatchEditorCommand(editor, 'rotate-90-left')}><RotateCcw size={16} /></button>
                 <FlipControls editor={editor} />
                 <RotationOriginButton editor={editor} ariaLabel={tr("切换自定义旋转中心")} title={tr("切换自定义旋转中心")}
                   disabled={s.busy || editor.interactionActive || layerLocked}
@@ -1261,6 +1264,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   onClick={() => void dispatchEditorCommand(editor, 'rotate-90-left')}><RotateCcw size={15} />
                   {figmaPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr("逆时针旋转 90°")}</span>}
                 </button>
+                <button type="button" aria-label={tr("逆时针旋转 90°")} title={tr("逆时针旋转 90°")}
+                  disabled={s.busy || editor.interactionActive || layerLocked}
+                  onClick={() => void dispatchEditorCommand(editor, 'rotate-90-left')}><RotateCcw size={16} /></button>
                 <FlipControls editor={editor} />
                 <RotationOriginButton editor={editor} ariaLabel={tr("切换自定义旋转中心")} title={tr("切换自定义旋转中心")}
                   disabled={s.busy || editor.interactionActive || layerLocked}

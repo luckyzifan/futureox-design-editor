@@ -408,7 +408,7 @@ test('#3516 #3517 #3558 English copy keeps app listbox labels and option order',
   await act(async () => { cap.button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
   const marker = await openMenu('Start marker')
   expect([...marker.listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => option.textContent)).toEqual([
-    'None', 'Line arrow', 'Filled triangle', 'Reversed triangle', 'Filled circle', 'Filled diamond', 'Filled square', 'Perpendicular line',
+    'None', 'Line arrow', 'Filled triangle', 'Reversed triangle', 'Filled circle', 'Open circle', 'Filled diamond', 'Filled square', 'Open square', 'Perpendicular line',
   ])
   await act(async () => { marker.button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
   expect(layer(line.id).strokes[0].align).toBe('center')

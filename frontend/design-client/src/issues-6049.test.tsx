@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { installDom, installTestGlobals } from './test-dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -85,7 +86,7 @@ function prototypeDoc() {
   const b = node('frame', 240, 0, 200, 200); b.name = 'Screen B'
   const button = node('rectangle', 20, 20, 80, 40); button.name = 'Go'
   const video = node('rectangle', 10, 10, 60, 40); video.name = 'Clip'
-  video.fills = [{ id: 'video-fill', kind: 'solid', color: '#000000', opacity: 1, visible: true, angle: 0, stops: [], fit: 'cover', blend: 'normal', video: 'blob:clip', videoSettings: { autoplay: true, loop: true, muted: true } }]
+  video.fills = [{ id: 'video-fill', kind: 'image', color: '#000000', opacity: 1, visible: true, angle: 0, stops: [], fit: 'cover', blend: 'normal', image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', video: 'data:video/webm;base64,GkXfo59Cggh3ZWJt', videoSettings: { autoplay: true, loop: true, muted: true } }]
   a.children = [button.id]
   b.children = [video.id]
   doc.nodes = { [a.id]: a, [b.id]: b, [button.id]: button, [video.id]: video }
@@ -102,16 +103,18 @@ function prototypeDoc() {
 }
 
 function mountPopover(doc: DesignDocument, editor: Editor, sourceId: string, targetId: string, actionIdx = 0) {
-  const interaction = doc.prototype!.interactions[sourceId][0]
-  const action = interaction.actions[actionIdx]
   const link = {
     id: `${sourceId}:0:${actionIdx}`, sourceId, targetId,
     from: { x: 20, y: 20 }, to: { x: 120, y: 20 }, c1: { x: 40, y: 20 }, c2: { x: 100, y: 20 }, offPage: false,
   }
-  const { host, cycle } = mount(() => <CanvasPrototypeInteractionPopover editor={editor} link={link}
+  const { host, cycle } = mount(() => {
+    const interaction = editor.state.doc.prototype!.interactions[sourceId][0]
+    const action = interaction.actions[actionIdx]
+    return <CanvasPrototypeInteractionPopover editor={editor} link={link}
     interaction={interaction} action={action} sourceId={sourceId} eventIdx={0} actionIdx={actionIdx}
-    document={doc} displayView={{ x: 0, y: 0, zoom: 1 }} size={{ width: 900, height: 700 }}
-    uiMode="figma" rulers={false} locale="en" onClose={() => {}} />)
+    document={editor.state.doc} displayView={{ x: 0, y: 0, zoom: 1 }} size={{ width: 900, height: 700 }}
+    uiMode="figma" rulers={false} locale="en" onClose={() => {}} />
+  })
   return { host, cycle }
 }
 
@@ -177,6 +180,7 @@ test('DesignTools initializes a default action on Add interaction and edits scro
   await act(async () => { resetVideo.click() })
   expect(editor.state.doc.prototype!.interactions[button.id][0].actions[0].transitionResetVideoPosition).toBeUndefined()
 
+  await act(async () => root?.unmount())
   const single = blank('Single frame')
   single.schemaVersion = 38
   const frame = node('frame', 0, 0, 200, 200)
@@ -188,7 +192,7 @@ test('DesignTools initializes a default action on Add interaction and edits scro
     <DesignTools editor={singleEditor} initialTab="prototype" embedded onClose={() => {}} />
   </PendingEditContext.Provider>)
   await cycleSingle()
-  const addButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('添加交互'))!
+  const addButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => /添加交互|Add Interaction/i.test(button.textContent ?? ''))!
   await act(async () => addButton.click())
   expect(singleEditor.state.doc.prototype!.interactions[frame.id][0]).toEqual({
     trigger: 'click',
@@ -237,7 +241,10 @@ test('canvas interaction popover supports set-variable-mode, custom easing, beha
   expect(action0().springParams?.mass).toBe(2)
 
   await chooseAppSelect('Action', 'set-variable-mode')
+  await cycle()
   expect(action0().kind).toBe('set-variable')
+  expect(action0().springParams).toBeUndefined()
+  expect(action0().transitionStyle).toBeUndefined()
   expect(action0().targetVariableSetId).toBe('theme')
   expect(action0().targetVariableModeId).toBe('Light')
   expect(host.querySelector('button[aria-label="Variable mode"]')).not.toBeNull()
@@ -257,7 +264,12 @@ test('canvas interaction popover supports set-variable-mode, custom easing, beha
 })
 
 test('#6049 prototype scroll offset and reset video round-trip through .fig export and import', () => {
-  const { doc } = prototypeDoc()
+  const { doc, video } = prototypeDoc()
+  // FIG refuses embedded video. Exercise the navigation fields independently
+  // using the same clip's static poster as the portable image.
+  expect(() => export_fig_json(JSON.stringify(doc))).toThrow(/video paint/)
+  delete video.fills[0].video
+  delete video.fills[0].videoSettings
   const bytes = export_fig_json(JSON.stringify(doc))
   const raw = decodeFig(bytes).data.nodeChanges as Array<Record<string, any>>
   const rawActions = raw

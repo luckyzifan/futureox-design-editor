@@ -34,8 +34,14 @@ pub(super) fn fit_relative_line(
             remaining -= box_metrics(node, border, sketch_stack)[axis + 2];
         }
     }
-    let available = remaining.max(0.);
-    let mut space = available;
+    // Imported and newly authored Sketch stacks carry the same layout
+    // tag. Preserve the full inner-size basis of existing untagged frames.
+    let available = if sketch_stack {
+        remaining.max(0.)
+    } else {
+        capacity
+    };
+    let mut space = remaining.max(0.);
     let mut requested = 0.;
     // (id, local_axis, desired_local_size, projected_extent, min_projected_extent, fixed_part, coeff, local_min, local_max)
     let mut relative = Vec::new();

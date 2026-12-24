@@ -85,20 +85,20 @@ export function SingleLibraryReplacement({
         <span className="sketch-library-single-filters">
           <label>
             {en ? 'Component type' : '组件类型'}
-            <select aria-label={en ? 'Component type' : '组件类型'} value={kind} onChange={event => setKind(event.currentTarget.value as LibraryKind)}>
+            <SketchSelect aria-label={en ? 'Component type' : '组件类型'} value={kind} onChange={event => setKind(event.currentTarget.value as LibraryKind)}>
               <option value="all">{en ? 'All Components' : '所有组件'}</option>
               <option value="symbol">{en ? 'Symbols' : '组件实例'}</option>
               <option value="layer">{en ? 'Layer Styles' : '图层样式'}</option>
               <option value="text">{en ? 'Text Styles' : '文字样式'}</option>
               <option value="color">{en ? 'Color Variables' : '颜色变量'}</option>
-            </select>
+            </SketchSelect>
           </label>
           <label>
             {en ? 'Scope' : '替换范围'}
-            <select aria-label={en ? 'Scope' : '替换范围'} value={only ? 'selection' : 'all'} onChange={event => setOnly(event.currentTarget.value === 'selection')}>
+            <SketchSelect aria-label={en ? 'Scope' : '替换范围'} value={only ? 'selection' : 'all'} onChange={event => setOnly(event.currentTarget.value === 'selection')}>
               <option value="all">{en ? 'All Pages' : '整个文档'}</option>
               <option value="selection" disabled={!selection.length}>{en ? 'Selected Layers' : '当前所选图层'}</option>
-            </select>
+            </SketchSelect>
           </label>
         </span>
       )}
@@ -256,24 +256,24 @@ function MultiLibraryPreview({ editor, base, selection, scope, close }: LibraryS
           </SketchSelect>
         </label>
         <label>{label('来源组件库', 'Source Library')}
-          <select aria-label={label('来源组件库', 'Source Library')} value={from} ref={input} onChange={event => {
+          <SketchSelect aria-label={label('来源组件库', 'Source Library')} value={from} ref={input} onChange={event => {
             const value = event.currentTarget.value
             setFrom(value)
             const next = candidates.find(candidate => candidate.id !== value && (candidate.installed || candidate.pkg))
             setTo(next?.id ?? '')
             setExcluded(new Set())
-          }}>{options}</select>
+          }}>{options}</SketchSelect>
         </label>
         <label>{label('目标组件库', 'Replacement Library')}
-          <select aria-label={label('目标组件库', 'Replacement Library')} value={effectiveTo} onChange={event => { setTo(event.currentTarget.value); setExcluded(new Set()) }}>
+          <SketchSelect aria-label={label('目标组件库', 'Replacement Library')} value={effectiveTo} onChange={event => { setTo(event.currentTarget.value); setExcluded(new Set()) }}>
             {targetOptions.length ? targetOptions : <option value="">{label('没有可用的目标组件库', 'No replacement library available')}</option>}
-          </select>
+          </SketchSelect>
         </label>
         <label>{label('替换范围', 'Scope')}
-          <select aria-label={label('替换范围', 'Scope')} value={only ? 'selection' : 'all'} onChange={event => setOnly(event.currentTarget.value === 'selection')}>
+          <SketchSelect aria-label={label('替换范围', 'Scope')} value={only ? 'selection' : 'all'} onChange={event => setOnly(event.currentTarget.value === 'selection')}>
             <option value="all">{label('整个文档', 'All Pages')}</option>
             <option value="selection" disabled={!selection.length}>{label('当前所选图层', 'Selected Layers')}</option>
-          </select>
+          </SketchSelect>
         </label>
         {(kind === 'symbol' || kind === 'all' && rows.some(r => !r.kind)) && (
           <label className="check-row"><input type="checkbox" checked={preserve} onChange={e => setPreserve(e.target.checked)} />

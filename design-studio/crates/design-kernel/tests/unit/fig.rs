@@ -2255,7 +2255,8 @@ mod conversion_tests {
             close_on_outside_click: None,
         });
         action_mut(&mut doc).easing_curve = Some("cubic-bezier(0.2, 0, 0.4, 1)".into());
-        let bezier_reopened = import_fig_native(&export_fig(&doc).expect("cubic-bezier exports natively")).unwrap();
+        let bezier_reopened =
+            import_fig_native(&export_fig(&doc).expect("cubic-bezier exports natively")).unwrap();
         let bezier_easing = bezier_reopened
             .prototype
             .as_ref()
@@ -2527,6 +2528,7 @@ mod conversion_tests {
         doc.design_system.as_mut().unwrap().styles.insert(
             "style-heading".into(),
             crate::design_system::SharedStyle {
+                hidden_from_publishing: false,
                 sketch_corners: None,
                 name: "Heading".into(),
                 kind: "text".into(),
@@ -2560,6 +2562,7 @@ mod conversion_tests {
         doc.design_system.as_mut().unwrap().styles.insert(
             "style-brand".into(),
             crate::design_system::SharedStyle {
+                hidden_from_publishing: false,
                 sketch_corners: None,
                 name: "Brand".into(),
                 kind: "paint".into(),
@@ -4654,18 +4657,16 @@ mod wave_1217 {
     #[test]
     fn fig_wrap_center_and_end_import_keeps_cross_fill_without_export_warning() {
         let g = |session: u64, local: u64| json!({"sessionID": session, "localID": local});
-        let placed = |kind: &str, local: u64, parent: (u64, u64), position: &str, w: f64, h: f64| {
-            json!({
-                "guid": g(1, local), "type": kind,
-                "name": format!("{kind}-{local}"),
-                "parentIndex": {"guid": g(parent.0, parent.1), "position": position},
-                "size": {"x": w, "y": h},
-            })
-        };
-        for (counter, expected) in [
-            ("CENTER", Align::UnsafeCenter),
-            ("MAX", Align::UnsafeEnd),
-        ] {
+        let placed =
+            |kind: &str, local: u64, parent: (u64, u64), position: &str, w: f64, h: f64| {
+                json!({
+                    "guid": g(1, local), "type": kind,
+                    "name": format!("{kind}-{local}"),
+                    "parentIndex": {"guid": g(parent.0, parent.1), "position": position},
+                    "size": {"x": w, "y": h},
+                })
+            };
+        for (counter, expected) in [("CENTER", Align::UnsafeCenter), ("MAX", Align::UnsafeEnd)] {
             let mut frame = placed("FRAME", 2, (0, 1), "!", 200., 400.);
             frame["stackMode"] = json!("HORIZONTAL");
             frame["stackWrap"] = json!("WRAP");
@@ -4697,8 +4698,14 @@ mod wave_1217 {
                 "{counter}: {notes:?}"
             );
             crate::layout::resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
-            assert!((doc.nodes["fig-1-3"].height - 200.).abs() < 1e-6, "{counter}");
-            assert!((doc.nodes["fig-1-4"].height - 200.).abs() < 1e-6, "{counter}");
+            assert!(
+                (doc.nodes["fig-1-3"].height - 200.).abs() < 1e-6,
+                "{counter}"
+            );
+            assert!(
+                (doc.nodes["fig-1-4"].height - 200.).abs() < 1e-6,
+                "{counter}"
+            );
         }
     }
 
@@ -4722,9 +4729,15 @@ mod wave_1217 {
         ]});
         let mut doc = document_from_canvas(&canvas, BTreeMap::new(), vec![]).unwrap();
         let sizing = doc.nodes["fig-1-2"].sizing_value();
-        assert_eq!((sizing.width, sizing.height), (SizeMode::Fixed, SizeMode::Hug));
+        assert_eq!(
+            (sizing.width, sizing.height),
+            (SizeMode::Fixed, SizeMode::Hug)
+        );
         crate::layout::resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
-        assert_eq!((doc.nodes["fig-1-2"].width, doc.nodes["fig-1-2"].height), (240., 140.));
+        assert_eq!(
+            (doc.nodes["fig-1-2"].width, doc.nodes["fig-1-2"].height),
+            (240., 140.)
+        );
         let archive = export_fig(&doc).unwrap();
         let files = crate::interop::read_zip_public(&archive).unwrap();
         let decoded = decode_canvas(&files["canvas.fig"]).unwrap();
@@ -4734,7 +4747,10 @@ mod wave_1217 {
             .iter()
             .find(|n| n["name"] == "Frame 3")
             .unwrap();
-        assert_eq!(raw["stackCounterSizing"], "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE");
+        assert_eq!(
+            raw["stackCounterSizing"],
+            "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE"
+        );
         let mut reopened = import_fig_native(&archive).unwrap();
         crate::layout::resolve(&mut reopened, &crate::font::Fonts::default()).unwrap();
         let frame = reopened
@@ -4759,14 +4775,19 @@ mod wave_1217 {
         derived.width = 112.;
         derived.height = 67.;
         derived.constrain_proportions = true;
-        doc.pages[0].children.extend(["locked".into(), "derived".into()]);
+        doc.pages[0]
+            .children
+            .extend(["locked".into(), "derived".into()]);
         doc.nodes.insert("locked".into(), locked);
         doc.nodes.insert("derived".into(), derived);
         let mut invalid = sample_node("invalid", "rectangle");
         invalid.target_aspect_ratio = Some([0., 50.].into());
         invalid.constrain_proportions = true;
         doc.nodes.insert("invalid".into(), invalid);
-        assert!(doc.validate().is_err(), "non-positive target ratio must reject");
+        assert!(
+            doc.validate().is_err(),
+            "non-positive target ratio must reject"
+        );
         doc.nodes.remove("invalid");
 
         let archive = export_fig(&doc).unwrap();
@@ -4785,10 +4806,18 @@ mod wave_1217 {
             json!({"value": {"x": 112., "y": 67.}})
         );
         let reopened = import_fig_native(&archive).unwrap();
-        let locked = reopened.nodes.values().find(|n| n.name == "Locked").unwrap();
+        let locked = reopened
+            .nodes
+            .values()
+            .find(|n| n.name == "Locked")
+            .unwrap();
         assert_eq!(locked.target_aspect_ratio, Some([100., 50.].into()));
         assert!(locked.constrain_proportions);
-        let derived = reopened.nodes.values().find(|n| n.name == "Derived").unwrap();
+        let derived = reopened
+            .nodes
+            .values()
+            .find(|n| n.name == "Derived")
+            .unwrap();
         assert_eq!(derived.target_aspect_ratio, Some([112., 67.].into()));
 
         let g = |session: u64, local: u64| json!({"sessionID": session, "localID": local});
@@ -4802,7 +4831,11 @@ mod wave_1217 {
              "targetAspectRatio": {"value": {"x": 100., "y": 50.}}},
         ]});
         let imported = document_from_canvas(&canvas, BTreeMap::new(), vec![]).unwrap();
-        let aspect = imported.nodes.values().find(|n| n.name == "Aspect").unwrap();
+        let aspect = imported
+            .nodes
+            .values()
+            .find(|n| n.name == "Aspect")
+            .unwrap();
         assert!(aspect.constrain_proportions);
         assert_eq!(aspect.target_aspect_ratio, Some([100., 50.].into()));
     }
@@ -4870,11 +4903,14 @@ mod issue_4391 {
                 );
             }
             if angle == 45. {
-                let corners = [(0., 0.), (1., 0.), (0., 1.), (1., 1.)]
-                    .map(|(u, v)| m00 * u + m01 * v + m02);
+                let corners =
+                    [(0., 0.), (1., 0.), (0., 1.), (1., 1.)].map(|(u, v)| m00 * u + m01 * v + m02);
                 let min = corners.into_iter().fold(f64::INFINITY, f64::min);
                 let max = corners.into_iter().fold(f64::NEG_INFINITY, f64::max);
-                assert!((min - 0.).abs() < 1e-6 && (max - 1.).abs() < 1e-6, "{corners:?}");
+                assert!(
+                    (min - 0.).abs() < 1e-6 && (max - 1.).abs() < 1e-6,
+                    "{corners:?}"
+                );
             }
         }
         let identity = exported_gradient_transform(0.);
@@ -4886,7 +4922,10 @@ mod issue_4391 {
             ("m11", 1.),
             ("m12", 0.),
         ] {
-            assert!((identity[key].as_f64().unwrap() - value).abs() < 1e-12, "{identity}");
+            assert!(
+                (identity[key].as_f64().unwrap() - value).abs() < 1e-12,
+                "{identity}"
+            );
         }
         let ninety = exported_gradient_transform(90.);
         for (key, value) in [
@@ -4897,7 +4936,10 @@ mod issue_4391 {
             ("m11", 0.),
             ("m12", 1.),
         ] {
-            assert!((ninety[key].as_f64().unwrap() - value).abs() < 1e-12, "{ninety}");
+            assert!(
+                (ninety[key].as_f64().unwrap() - value).abs() < 1e-12,
+                "{ninety}"
+            );
         }
     }
 
@@ -5046,7 +5088,10 @@ mod issue_4391 {
                 .find(|node| node["name"] == "Line")
                 .unwrap();
             assert_eq!(exported["type"], "VECTOR", "{marker}");
-            assert!(exported["vectorData"]["vectorNetworkBlob"].is_number(), "{marker}");
+            assert!(
+                exported["vectorData"]["vectorNetworkBlob"].is_number(),
+                "{marker}"
+            );
             assert!(
                 exported["vectorData"]["styleOverrideTable"]
                     .as_array()

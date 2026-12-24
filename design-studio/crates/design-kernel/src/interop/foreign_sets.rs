@@ -58,16 +58,11 @@ pub(super) fn remember_library_sources(
     document: &Value,
     identities: &super::SketchIdentities<'_>,
 ) -> Result<()> {
-    let mut pending: Vec<(&Value, &Value, bool)> = pages
-        .values()
-        .map(|layer| (layer, layer, false))
-        .collect();
+    let mut pending: Vec<(&Value, &Value, bool)> =
+        pages.values().map(|layer| (layer, layer, false)).collect();
     if let Some(entries) = document.get("foreignSymbols").and_then(Value::as_array) {
         for entry in entries {
-            if let Some(layer) = entry
-                .get("symbolMaster")
-                .filter(|value| value.is_object())
-            {
+            if let Some(layer) = entry.get("symbolMaster").filter(|value| value.is_object()) {
                 let source = entry
                     .get("originalMaster")
                     .filter(|value| value.is_object())
@@ -78,10 +73,7 @@ pub(super) fn remember_library_sources(
     }
     if let Some(entries) = document.get("foreignVariantSets").and_then(Value::as_array) {
         for entry in entries {
-            if let Some(layer) = entry
-                .get("variantSet")
-                .filter(|value| value.is_object())
-            {
+            if let Some(layer) = entry.get("variantSet").filter(|value| value.is_object()) {
                 let source = entry
                     .get("originalVariantSet")
                     .filter(|value| value.is_object())

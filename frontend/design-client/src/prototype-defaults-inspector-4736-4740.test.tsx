@@ -120,8 +120,8 @@ test('#4740 Sketch auto-link target exposes its full label and tooltip instead o
   })
   const label = host.querySelector<HTMLElement>('label.sketch-prototype-target')!
   expect(label).not.toBeNull()
-  const select = label.querySelector<HTMLSelectElement>('select[aria-label="链接到"]')!
-  expect(select.selectedOptions[0]?.textContent).toBe('自动链接到右侧的画框')
+  const select = label.querySelector<HTMLButtonElement>('button[aria-label="链接到"]')!
+  expect(select.querySelector('.app-select-label')?.textContent).toBe('自动链接到右侧的画框')
   expect(select.title).toBe('自动链接到右侧的画框')
   const css = readFileSync(new FileURL('./sketch-prototyping.css', import.meta.url), 'utf8')
   expect(css).toMatch(

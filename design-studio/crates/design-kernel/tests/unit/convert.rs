@@ -2359,6 +2359,7 @@ fn shared_styles_round_trip_with_document_container() {
     system.styles.insert(
         "11112222-3333-4444-5555-666677778888".into(),
         crate::design_system::SharedStyle {
+            hidden_from_publishing: false,
             sketch_corners: None,
             name: "Brand Fill".into(),
             kind: "paint".into(),
@@ -2375,6 +2376,7 @@ fn shared_styles_round_trip_with_document_container() {
     system.styles.insert(
         "99998888-7777-6666-5555-444433332222".into(),
         crate::design_system::SharedStyle {
+            hidden_from_publishing: false,
             sketch_corners: None,
             name: "Body".into(),
             kind: "text".into(),
@@ -2745,6 +2747,7 @@ fn shared_style_borders_and_shadows_round_trip() {
     system.styles.insert(
         "aaaa1111-2222-3333-4444-555566667777".into(),
         crate::design_system::SharedStyle {
+            hidden_from_publishing: false,
             sketch_corners: None,
             name: "Card Style".into(),
             kind: "paint".into(),

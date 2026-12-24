@@ -104,7 +104,7 @@ import { nextVectorEditLatch } from './figma-vector-edit'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, freehandToolActionLabel, SKETCH_PENCIL_COLOR, type FreehandTool, type PencilSettings } from './freehand'
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
 import { wrappedInsertion } from './layout-order'
-import { previewParkedStackOrder, stackDropPreview as stackDropIndicator } from './stack-drag-preview'
+import { previewParkedStackOrder, stackInsertionBefore, stackDropPreview as stackDropIndicator } from './stack-drag-preview'
 import { sketchMaskScene } from './render-outline-mask'
 import { breakOpenPageMaskChain, creationToolStaysArmed } from './shape-creation'
 import { isEmptyLeafAlphaMask } from './mask-coverage'
@@ -3077,14 +3077,7 @@ export class Editor {
     if (reverse) flow.reverse()
     let before: string | undefined
     if (p.layout.wrap) before = wrappedInsertion(this.state.doc.nodes, flow, cursor, axis)
-    else {
-      const at = flow.filter((child) => {
-        const c = this.state.doc.nodes[child], m = c.transform
-        const center = axis ? m[5] + (m[1] * c.width + m[3] * c.height) / 2 : m[4] + (m[0] * c.width + m[2] * c.height) / 2
-        return (axis ? cursor.y : cursor.x) >= center
-      }).length
-      before = flow[at]
-    }
+    else before = stackInsertionBefore(this.state.doc.nodes, flow, cursor, axis)
     const children = p.children.filter((child) => child !== id)
     const at = before ? children.indexOf(before) + Number(!!reverse) : reverse ? 0 : children.length
     children.splice(at, 0, id)

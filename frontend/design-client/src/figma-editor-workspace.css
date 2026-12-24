@@ -959,13 +959,6 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
     min-width: 12px;
   }
 }
-@media (min-width: 901px) and (max-width: 999px) {
-  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar:not(.figma-draw-toolbelt, .figma-vector-edit-toolbar),
-  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar:not(.figma-draw-toolbelt, .figma-vector-edit-toolbar) > .tool-group {
-    flex-wrap: wrap;
-    overflow: visible;
-  }
-}
 .editor-shell[data-ui-mode="figma"] .canvas-workspace .kernel-status {
   bottom: max(78px, var(--figma-kernel-status-bottom, 78px));
 }

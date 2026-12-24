@@ -62,10 +62,11 @@ async function render(ui: React.ReactElement) {
   await act(async () => { for (let i = 0; i < 4; i++) await Promise.resolve() })
 }
 
-function setSelect(control: HTMLSelectElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')?.set
-  setter?.call(control, value)
-  control.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+async function setSelect(control: HTMLElement, value: string) {
+  await act(async () => control.click())
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(el => el.dataset.value === value)
+  expect(option).toBeDefined()
+  await act(async () => option?.click())
 }
 
 function pointer(target: Element, type: string, x: number, y: number) {
@@ -104,13 +105,13 @@ test('Sketch prototype panel batch edits linked layers and frame scrolling in on
   const panel = () => <SketchInteractionPanel editor={editor} doc={editor.state.doc} selection={editor.state.selection} armed={false} />
   await render(panel())
   expect(document.querySelector('.sketch-interaction-panel')).not.toBeNull()
-  const link = document.querySelector<HTMLSelectElement>('[aria-label="Link to"]')!
+  const link = document.querySelector<HTMLButtonElement>('[aria-label="Link to"]')!
   expect(link).not.toBeNull()
-  await act(async () => setSelect(link, target.id))
+  await setSelect(link, target.id)
   expect(editor.state.doc.prototype?.interactions[first.id][0].actions[0]).toMatchObject({ kind: 'navigate', target: target.id })
   expect(editor.state.doc.prototype?.interactions[other.id][0].actions[0]).toMatchObject({ kind: 'navigate', target: target.id })
   await render(panel())
-  await act(async () => setSelect(document.querySelector<HTMLSelectElement>('[aria-label="Trigger On"]')!, 'hover'))
+  await setSelect(document.querySelector<HTMLButtonElement>('[aria-label="Trigger On"]')!, 'hover')
   expect(editor.state.doc.prototype?.interactions[first.id][0].trigger).toBe('hover')
   expect(editor.state.doc.prototype?.interactions[other.id][0].trigger).toBe('hover')
   await act(async () => editor.undo())
@@ -123,9 +124,9 @@ test('Sketch prototype panel batch edits linked layers and frame scrolling in on
 
   editor.select([target.id, second.id])
   await render(panel())
-  const scrolling = document.querySelector<HTMLSelectElement>('[aria-label="Scrolling"]')!
+  const scrolling = document.querySelector<HTMLButtonElement>('[aria-label="Scrolling"]')!
   expect(scrolling).not.toBeNull()
-  await act(async () => setSelect(scrolling, 'both'))
+  await setSelect(scrolling, 'both')
   expect(editor.state.doc.nodes[target.id]).toMatchObject({ prototypeOverflow: 'both', clip: true })
   expect(editor.state.doc.nodes[second.id]).toMatchObject({ prototypeOverflow: 'both', clip: true })
   await act(async () => editor.undo())
@@ -339,9 +340,9 @@ test('Sketch overlay options reset offset when switching alignment and batch-bin
   editor.change('Add swatch', draft => { swatchId = createSketchSwatch(draft, 'Brand', '#ff0000') })
   editor.select([first.id, second.id])
   await render(<PendingEditContext.Provider value={editor}><SketchOverlayOptions editor={editor} frames={[editor.state.doc.nodes[first.id], editor.state.doc.nodes[second.id]]} english /></PendingEditContext.Provider>)
-  const variable = document.querySelector<HTMLSelectElement>('[data-testid="sketch-overlay-color-variable"]')!
+  const variable = document.querySelector<HTMLButtonElement>('[data-testid="sketch-overlay-color-variable"]')!
   expect(variable).not.toBeNull()
-  await act(async () => setSelect(variable, swatchId))
+  await setSelect(variable, swatchId)
   for (const id of [first.id, second.id]) {
     const overlay = sketchOverlay(editor.state.doc, editor.state.doc.nodes[id])!
     expect(overlay.backdrop?.fill?.color?.swatchID).toBeTruthy()

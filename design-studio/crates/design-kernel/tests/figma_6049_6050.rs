@@ -47,7 +47,8 @@ fn forty_modes_round_trip_and_41_modes_fail_closed() {
         .as_ref()
         .unwrap()
         .collections
-        .get("wide")
+        .values()
+        .find(|collection| collection.name == "Wide")
         .unwrap();
     assert_eq!(collection.modes.len(), 40);
     assert_eq!(collection.modes.last().map(String::as_str), Some("M39"));
@@ -65,7 +66,7 @@ fn prototype_scroll_offset_reset_video_and_hidden_from_publishing_round_trip() {
         "pages": [{"id": "page-1", "name": "Page", "background": "#ffffff", "children": ["frame-1"]}],
         "nodes": {
             "frame-1": {"id": "frame-1", "kind": "frame", "width": 200.0, "height": 200.0, "children": ["button-1"]},
-            "button-1": {"id": "button-1", "kind": "rectangle", "width": 40.0, "height": 24.0}
+            "button-1": {"id": "button-1", "name":"Trigger", "kind": "rectangle", "width": 40.0, "height": 24.0}
         },
         "designSystem": {
             "collections": {"private": {
@@ -124,11 +125,34 @@ fn prototype_scroll_offset_reset_video_and_hidden_from_publishing_round_trip() {
     let reopened = fig::import_fig_native(&bytes).unwrap();
     reopened.validate().unwrap();
     let system = reopened.design_system.as_ref().unwrap();
-    assert!(system.collections["private"].hidden_from_publishing);
-    assert!(system.variables["secret"].hidden_from_publishing);
-    assert!(system.styles["secret-style"].hidden_from_publishing);
+    // A native FIG import assigns fresh IDs. Verify semantic ownership and
+    // visibility on the imported records, not the test source's private IDs.
+    let (collection_id, collection) = system
+        .collections
+        .iter()
+        .find(|(_, c)| c.name == "Private")
+        .unwrap();
+    let variable = system
+        .variables
+        .values()
+        .find(|v| v.name == "Secret")
+        .unwrap();
+    let style = system
+        .styles
+        .values()
+        .find(|v| v.name == "Secret style")
+        .unwrap();
+    assert!(collection.hidden_from_publishing);
+    assert_eq!(&variable.collection, collection_id);
+    assert!(variable.hidden_from_publishing);
+    assert!(style.hidden_from_publishing);
+    let source = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Trigger")
+        .unwrap();
     let imported_action =
-        &reopened.prototype.as_ref().unwrap().interactions["button-1"][0].actions[0];
+        &reopened.prototype.as_ref().unwrap().interactions[&source.id][0].actions[0];
     assert_eq!(imported_action.kind, "scroll-to");
     assert_eq!(imported_action.scroll_offset.as_ref().unwrap().x, 12.5);
     assert_eq!(imported_action.scroll_offset.as_ref().unwrap().y, -4.0);

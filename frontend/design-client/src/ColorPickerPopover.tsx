@@ -1284,7 +1284,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     const fallback = pageBackgroundRgb(pageBackground, documentSpace)
     return fallback ? { rgb: fallback, againstLayer: false } : null
   }, [authoredDocument, editor?.state.page, effectiveNodeId, targetFillIndex, pageBackground, documentSpace])
-  const backgroundRgb = backdropInfo?.rgb ?? null
+  const backgroundRgb = effectiveNodeId ? backdropInfo?.rgb ?? null : null
   const contrastMeasurement = editable && parsed && backgroundRgb
     ? measureContrast(parsed, backgroundRgb, contrastStandard, contrastLevel, contrastCategory)
     : null
@@ -1499,13 +1499,13 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
         {onKind && <div className="property-color-kind-group" role="group" aria-label={tr('纯色与渐变')}>
           <button type="button" aria-label={tr(kindLabel.solid)} aria-pressed={!isVideo && kind === 'solid'} onClick={() => onKind?.('solid')}>{typeIcon('solid')}</button>
           <div className="property-color-kind-gradients" role="group" aria-label={tr('渐变类型')}>
-            {(['linear', 'radial', 'angular', 'diamond'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
+            {(uiMode === 'sketch' ? ['linear', 'radial', 'angular'] as const : ['linear', 'radial', 'angular', 'diamond'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
           </div>
         </div>}
         {onKind && <div className="property-color-kind-group" role="group" aria-label={tr('媒体与图案')}>
-          {(['mesh', 'image', 'pattern'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
-          <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
-            disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>
+          {(uiMode === 'sketch' ? ['image'] as const : ['mesh', 'image', 'pattern'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
+          {uiMode !== 'sketch' && <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
+            disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>}
         </div>}
         <div className="property-color-kind-group property-color-kind-actions" role="group" aria-label={tr('颜色操作')}>
           <button ref={variableTrigger} type="button" aria-label={tr('变量')} aria-expanded={canBindVariable ? variablesOpen : undefined}

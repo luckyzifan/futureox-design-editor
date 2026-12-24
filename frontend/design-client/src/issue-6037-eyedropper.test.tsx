@@ -126,6 +126,7 @@ test('#6037 Shift-click with the Sketch eyedropper applies the hovered layer Col
   doc.pages[0].children = [source.id, target.id]
   const editor = track(new Editor(doc))
   editor.select([target.id])
+  editor.set({ view: { x: 0, y: 0, zoom: 1 } })
   rememberPaintChannel(editor, 'fill')
   const loupe: { current: ReturnType<typeof useCanvasColorPicker> } = { current: null }
   await act(async () => { root!.render(<Harness editor={editor} onLoupe={value => { loupe.current = value }} />) })

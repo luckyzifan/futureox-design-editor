@@ -6,6 +6,23 @@ import { displayedLayerChildren, stackOrder } from './layer-order'
 import { wrappedInsertion } from './layout-order'
 import { defaultSizing, type DesignDocument, type DesignNode, type Point } from './model'
 
+// A gap more negative than the item width reverses the progression of
+// centers. Keep the insertion indicator and both live reorder paths in sync.
+export function stackInsertionIndex(centers: readonly number[], point: number) {
+  const reversed = centers.length > 1 && centers[0] > centers[centers.length - 1]
+  let index = 0
+  for (const center of centers) if (reversed ? point <= center : point >= center) index++
+  return index
+}
+
+export function stackInsertionBefore(nodes: DesignDocument['nodes'], flow: readonly string[], cursor: Point, axis: number) {
+  const centers = flow.map(id => {
+    const c = nodes[id], m = c.transform
+    return axis ? m[5] + (m[1] * c.width + m[3] * c.height) / 2 : m[4] + (m[0] * c.width + m[2] * c.height) / 2
+  })
+  return flow[stackInsertionIndex(centers, axis ? cursor.y : cursor.x)]
+}
+
 export type StackDropIndicator = {
   frameId: string
   mode: 'horizontal' | 'vertical'
@@ -100,7 +117,7 @@ export function stackDropPreview(editor: Editor, ids: readonly string[], point: 
       : flow
     lineBoxes = line.map(id => boxOf(id))
     const centers = line.map(id => axis ? boxOf(id).cy : boxOf(id).cx)
-    slot = centers.filter(center => (axis ? local.y : local.x) >= center).length
+    slot = stackInsertionIndex(centers, axis ? local.y : local.x)
     before = line[slot]
   }
   let at = 0
@@ -159,14 +176,7 @@ export function previewParkedStackOrder(
   if (reverse) flow.reverse()
   let before: string | undefined
   if (p.layout.wrap) before = wrappedInsertion(live.nodes, flow, cursor, axis)
-  else {
-    const at = flow.filter(child => {
-      const c = live.nodes[child], m = c.transform
-      const center = axis ? m[5] + (m[1] * c.width + m[3] * c.height) / 2 : m[4] + (m[0] * c.width + m[2] * c.height) / 2
-      return (axis ? cursor.y : cursor.x) >= center
-    }).length
-    before = flow[at]
-  }
+  else before = stackInsertionBefore(live.nodes, flow, cursor, axis)
   const children = p.children.filter(child => child !== id)
   const at = before ? children.indexOf(before) + Number(!!reverse) : reverse ? 0 : children.length
   children.splice(at, 0, id)

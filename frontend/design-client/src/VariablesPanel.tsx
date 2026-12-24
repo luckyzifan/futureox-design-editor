@@ -807,10 +807,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
           <div className="variables-add">
             {onReturnToCanvas ? <AppSelect value="" disabled={readOnly} ariaLabel={variablePanelLabels[locale].createVariable}
               placeholder={locale === 'en' ? '+ Create variable' : '+ 创建变量'}
-              options={[
-                { value: '', label: locale === 'en' ? '+ Create variable' : '+ 创建变量', disabled: true },
-                ...variableKinds.map(kind => ({ value: kind, label: kindName(kind, locale) })),
-              ]}
+              options={variableKinds.map(kind => ({ value: kind, label: kindName(kind, locale) }))}
               onChange={next => { if (next) create(next as VariableKind) }} /> : variableKinds.map(kind => <button type="button" disabled={readOnly} key={kind} onClick={() => create(kind)}>+ {kindName(kind, locale)}</button>)}
             <button type="button" disabled={readOnly || !selectedRows.size} aria-keyshortcuts="Shift+Enter"
               onClick={duplicate}>{variablePanelLabels[locale].duplicateSelected}</button>

@@ -15,7 +15,7 @@ test('product limits scale with trusted memory and disk with conservative floors
   const large = selectResourceLimits({ memoryBytes: 4 * GiB, diskAvailableBytes: 1024 * GiB, diskTotalBytes: 2048 * GiB })
   expect(small.maxDocumentFontTotalBytes).toBe(24 * MiB)
   expect(small.maxFillsPerLayer).toBe(16)
-  expect(small.maxVariableModes).toBe(40)
+  expect(small.maxVariableModes).toBe(32)
   expect(small.maxCodegenNodes).toBe(200)
   expect(small.maxExportPixels).toBe(64_000_000)
   expect(small.maxAutoRevisions).toBe(64)
