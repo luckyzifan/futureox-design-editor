@@ -18,7 +18,7 @@ export function uniformRadii(value: number): [number, number, number, number] {
 
 /** Figma Mac shows one corner-radius field until corners differ or the
  * independent-corners control is on. Smoothing stays with the rectangle. */
-export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDescription, unitScale, leadingField }: {
+export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDescription, unitScale, leadingField, uniformOnly = false }: {
   editor?: Editor
   nodeId: string
   radii: [number, number, number, number]
@@ -27,6 +27,8 @@ export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDesc
   unitDescription?: string
   unitScale: number
   leadingField?: ReactNode
+  /** Boolean/vector results only expose one result-wide radius. */
+  uniformOnly?: boolean
 }) {
   const [toggleState, setToggleState] = useState<{ nodeId: string; open: boolean } | null>(null)
   const uniform = radiiAreUniform(radii)
@@ -80,9 +82,9 @@ export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDesc
       <div className="figma-appearance-row">
         {leadingField}
         {uniformInput}
-        {toggleBtn}
+        {!uniformOnly && toggleBtn}
       </div>
-      {independent && <div className="field-grid figma-independent-corners">
+      {!uniformOnly && independent && <div className="field-grid figma-independent-corners">
         {/* The grid reads visually (top-left, top-right, bottom-left,
             bottom-right) while radii are stored clockwise, so the bottom row
             swaps indices onto their canvas quadrants. */}
@@ -93,9 +95,9 @@ export function CornerRadiusFields({ editor, nodeId, radii, tr, update, unitDesc
   return <>
     <div className="corner-radius-row">
       <h4>{tr('圆角')}</h4>
-      {toggleBtn}
+      {!uniformOnly && toggleBtn}
     </div>
-    {independent ? <div className="field-grid">
+    {!uniformOnly && independent ? <div className="field-grid">
       {radii.map((radius, index) => renderCorner(radius, index))}
     </div> : uniformInput}
   </>

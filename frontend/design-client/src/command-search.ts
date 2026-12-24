@@ -4,6 +4,7 @@ import { requestFindColor } from './sketch-find-color'
 import { resourceLimits } from './resource-budget'
 import { alignSelection } from './alignment-availability'
 import { canvasCommandEnglish, canvasCommandLabel, canvasPhrase, canvasText } from './canvas-interface-messages'
+import { booleanOperationLabel } from './property-interface-messages'
 import { canvasMenuItems, lockedSelectionIds, sketchCommandLabel, sketchSelectionCommands } from './canvas-menu-model'
 import { SelectionCommandError, selectionCommandAdmission } from './commands/selection-command'
 import { prepareLayoutRemove } from './commands/layout-command'
@@ -1178,8 +1179,11 @@ export function commandSearchEntries(
     })
   }
   for (const [id, operation, key] of geometrySpec) {
-    const label = canvasPhrase(key, locale, mode)
-    const other = canvasPhrase(key, locale === 'en' ? 'zh-CN' : 'en', mode)
+    const phraseFor = (targetLocale: InterfaceLocale) => mode === 'figma' && operation !== 'divide'
+      ? booleanOperationLabel(operation, targetLocale, 'figma')
+      : canvasPhrase(key, targetLocale, mode)
+    const label = phraseFor(locale)
+    const other = phraseFor(locale === 'en' ? 'zh-CN' : 'en')
     push({
       id, label, aliases: other === label ? [] : [other], group: 'geometry',
       action: { kind: 'geometry', operation },

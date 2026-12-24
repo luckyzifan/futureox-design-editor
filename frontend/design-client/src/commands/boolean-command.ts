@@ -3,6 +3,7 @@ import { allParents } from '../geometry'
 import { interfacePreference, type InterfaceLocale } from '../interface-preference'
 import { resourceLimits } from '../resource-budget'
 import { localizedGeneratedName, node, type DesignDocument, type DesignNode } from '../model'
+import { booleanOperationLabel as localizedBooleanOperationLabel } from '../property-interface-messages'
 import { indexSelection, assertUnlocked, assertStructuralParent, lowestCommonParent, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, SelectionCommandError, type SelectionGeometryState, type SelectionWrap } from './selection-command'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './paint-bake'
@@ -16,17 +17,11 @@ export interface BooleanCreateOptions { operation: NonNullable<DesignNode['boole
 export interface BooleanCreatePlan { wrap: SelectionWrap; wrapper: DesignNode; policy: BooleanAdmissionPolicy; styleSourceId: string }
 const reject = (code: string, message: string): never => { throw new SelectionCommandError(code, message) }
 type BooleanOperation = NonNullable<DesignNode['booleanOperation']>
-const booleanNames: Readonly<Record<BooleanOperation, readonly [zh: string, en: string]>> = Object.freeze({
-  union: ['联集', 'Union'],
-  subtract: ['减去', 'Subtract'],
-  intersect: ['交集', 'Intersect'],
-  exclude: ['排除', 'Exclude'],
-  compoundNonzero: ['形状结合', 'Combined Shape'],
-  compoundEvenodd: ['形状结合', 'Combined Shape'],
-})
+const booleanOperations: ReadonlySet<BooleanOperation> = new Set([
+  'union', 'subtract', 'intersect', 'exclude', 'compoundNonzero', 'compoundEvenodd',
+])
 export function booleanOperationLabel(operation: BooleanOperation, locale: InterfaceLocale = interfacePreference.getSnapshot().locale) {
-  const names = booleanNames[operation]
-  return localizedGeneratedName(locale, names[0], names[1])
+  return localizedBooleanOperationLabel(operation, locale, 'figma')
 }
 function booleanLayerName(operation: BooleanOperation, locale: InterfaceLocale, uiMode: 'figma' | 'sketch') {
   return uiMode === 'sketch'
@@ -110,7 +105,7 @@ function existingFillAdmission(doc: DesignDocument, ids: readonly string[]) {
 }
 /** Plan only: native normalization remains the sole owner of result geometry. */
 export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[], options: BooleanCreateOptions, state: SelectionGeometryState, policy: BooleanAdmissionPolicy): BooleanCreatePlan {
-  if (!['existing-fill', 'verified-fill'].includes(policy) || !Object.hasOwn(booleanNames, options.operation) ||
+  if (!['existing-fill', 'verified-fill'].includes(policy) || !booleanOperations.has(options.operation) ||
       (policy === 'verified-fill' && options.operation.startsWith('compound')))
     reject('invalid_params', 'Invalid boolean operation or policy')
   const index = policy === 'verified-fill' ? commonAdmission(doc, ids) : existingFillAdmission(doc, ids)

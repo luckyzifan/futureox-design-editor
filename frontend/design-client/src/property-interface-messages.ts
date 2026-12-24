@@ -1050,6 +1050,8 @@ const booleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: 
   subtract: ['减去', 'Subtract'],
   intersect: ['相交', 'Intersect'],
   exclude: ['排除', 'Exclude'],
+  compoundNonzero: ['形状结合', 'Combined Shape'],
+  compoundEvenodd: ['形状结合', 'Combined Shape'],
 })
 
 const sketchBooleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: string]>> = Object.freeze({
