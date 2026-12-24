@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { record, validHandle } from './security.mjs'
 import { DOCUMENT_BYTE_LIMIT } from './document-capacity.mjs'
 import { FD_EXPORT_BYTE_LIMIT, exportDialogName, normalizeExportChoice, publishAssetExportFolder, publishAssetsDirectory, publishPdfSet, publishProductExport, validateAssetDirectoryEntries, validatePdfSet, readAssetExportFolder, validateProductExport } from './product-export.mjs'
-import { buildDragExportIcon, commitFolderExport, folderExportFailure, exportFileByteLimit, inspectFolderExportTargets, normalizeSingleExportChoice, publishSingleExportFile, sanitizeDefaultExportName, stageDragExportFiles, startValidatedExportDrag, validateExportBytes, validateExportFilters, validateFolderExportFiles } from './export-save.mjs'
+import { buildDragExportIcon, commitFolderExport, folderExportFailure, exportFileByteLimit, inspectFolderExportTargets, normalizeSingleExportChoice, publishSingleExportFile, sanitizeDefaultExportName, stageDragExportFiles, startValidatedExportDrag, validateExportBytes, validateExportContent, validateExportFilters, validateFolderExportFiles } from './export-save.mjs'
 import { applyWindowProgress } from './window-integration.mjs'
 import { createHostMessageBox } from './dialog-box.mjs'
 
@@ -151,7 +151,7 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
     try {
       safeName = sanitizeDefaultExportName(params.defaultName)
       byteLimit = exportFileByteLimit(safeName.ext, DOCUMENT_BYTE_LIMIT)
-      safeBytes = validateExportBytes(params.bytes, byteLimit)
+      safeBytes = validateExportContent(safeName.ext, validateExportBytes(params.bytes, byteLimit))
       safeFilters = validateExportFilters(params.filters, safeName.ext, text.exportFileFilter)
     } catch (error) {
       if (error?.code === 'EXPORT_SAVE_REJECTED') {
