@@ -4110,7 +4110,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       kind: dragKind,
       moveFromAnywhere,
       cropFrame: explicitCrop ? croppable : undefined,
-      commandCropFrame: commandCrop ? croppable : undefined,
+      commandCropFrame: commandCrop ? croppable ?? null : undefined,
       creationTool: s.tool,
       start: p,
       screen,
@@ -5681,12 +5681,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       finishDragTrace(d, ActionOutcome.cancelled, ActionReason.none)
     } else if (d.kind === 'rotate' && d.rotateHotspotClickThrough &&
         !dragThresholdPassed(d.screen, release, !!d.moved) && e.button === 0) {
-      // Figma and Sketch: a click in the rotation hotspot selects the layer
-      // under the pointer; only a drag past the threshold rotates the selection.
+      // Sketch selects the layer under the pointer; Figma keeps the selection
+      // on any hit and only clears it on a blank click.
       editor.cancel()
       finishDragTrace(d, ActionOutcome.cancelled, ActionReason.belowThreshold)
       const behind = displayedHoverHit(screenToWorld(d.view, release))
-      editor.select(behind ? [behind] : [])
+      if (uiMode === 'sketch') editor.select(behind ? [behind] : []); else if (!behind) editor.select([])
     } else if (d.kind === 'move' && !d.moved) {
       editor.cancel()
       finishDragTrace(d, ActionOutcome.cancelled, ActionReason.belowThreshold)
