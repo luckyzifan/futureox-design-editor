@@ -144,17 +144,37 @@ export function buildTarget(args, env = process.env) {
   const triple = values[0] ?? fromEnv
   if (!triple) return null
   if (!/^[a-z0-9_]+(?:-[a-z0-9_]+)+$/.test(triple)) throw Error(`Unsupported Rust target triple: ${triple}`)
+  if (triple === UNIVERSAL_DARWIN_TARGET) {
+    throw Error(`${triple} is a packaging target; build the x86_64 and aarch64 macOS targets separately`)
+  }
+  if (/^i686-/.test(triple)) {
+    throw Error(`Unsupported 32-bit desktop target ${triple}; i686 is not supported (build x86_64 or aarch64)`)
+  }
   return triple
 }
+
+export const UNIVERSAL_DARWIN_TARGET = 'universal-apple-darwin'
 
 /** The platform, architecture, and .exe-ness of one target triple. */
 export function targetDetails(triple, hostPlatform = process.platform, hostArch = process.arch) {
   if (!triple) {
+    if (hostArch === 'ia32' || hostArch === 'x86') {
+      throw Error(`Unsupported 32-bit desktop host ${hostPlatform}/${hostArch}; i686 is not supported (build x64 or arm64)`)
+    }
+    if (!DESKTOP_TARGET_PLATFORMS.includes(hostPlatform) || !['x64', 'arm64'].includes(hostArch)) {
+      throw Error(`Unsupported desktop target platform or architecture: ${hostPlatform}/${hostArch}`)
+    }
     return { platform: hostPlatform, arch: hostArch, windows: hostPlatform === 'win32' }
+  }
+  if (triple === UNIVERSAL_DARWIN_TARGET) {
+    return { platform: 'darwin', arch: 'universal', windows: false }
   }
   const platform = /-windows-/.test(triple) ? 'win32' : /-apple-darwin$/.test(triple) ? 'darwin' : /-linux-/.test(triple) ? 'linux' : null
   if (!platform) throw Error(`Unsupported Rust target platform: ${triple}`)
-  const arch = /^x86_64-/.test(triple) ? 'x64' : /^aarch64-/.test(triple) ? 'arm64' : /^i686-/.test(triple) ? 'x86' : null
+  if (/^i686-/.test(triple)) {
+    throw Error(`Unsupported Rust target architecture: ${triple} (32-bit i686 desktop targets are not supported)`)
+  }
+  const arch = /^x86_64-/.test(triple) ? 'x64' : /^aarch64-/.test(triple) ? 'arm64' : null
   if (!arch) throw Error(`Unsupported Rust target architecture: ${triple}`)
   return { platform, arch, windows: platform === 'win32' }
 }
@@ -169,11 +189,12 @@ const DEFAULT_RUST_TARGETS = {
 }
 
 export const DESKTOP_TARGET_PLATFORMS = Object.freeze(['linux', 'darwin', 'win32'])
-export const DESKTOP_TARGET_ARCHES = Object.freeze(['x64', 'arm64', 'x86'])
+export const DESKTOP_TARGET_ARCHES = Object.freeze(['x64', 'arm64', 'universal'])
 
-/** Electron packager names Node's x86 architecture "ia32". */
+/** Electron packager names Node's x86 architecture "ia32"; 32-bit is unsupported. */
 export function desktopElectronArch(arch) {
-  return arch === 'x86' ? 'ia32' : arch
+  if (!DESKTOP_TARGET_ARCHES.includes(arch)) throw Error(`Unsupported desktop architecture: ${arch}`)
+  return arch
 }
 
 /**
@@ -192,6 +213,9 @@ export function validateDesktopTarget(manifest, { expectedPlatform, expectedArch
   }
   if (expectedArch !== undefined && manifest.arch !== expectedArch) {
     throw new Error(`Desktop build architecture mismatch: ${manifest.arch} != ${expectedArch}`)
+  }
+  if (manifest.arch === 'universal' && manifest.platform !== 'darwin') {
+    throw new Error('Universal desktop builds are supported only on macOS')
   }
   if (manifest.target !== undefined && manifest.target !== null) {
     const details = targetDetails(manifest.target)
@@ -289,10 +313,14 @@ export function rendererSwitchEnvironment(experiments) {
 
 export const STATIC_DXC_FEATURE = 'futureox-design-gpu/static-dxc'
 
-// Linking DXC into the sidecar (Windows MSVC only, downloads DXC at build time)
-// is an explicit trusted-build opt-in. Only the exact value "1" enables it.
-export function staticDxcBuildRequested(env = process.env) {
-  return env.FUTUREOX_DX12_STATIC_DXC === '1'
+// Linking DXC into the sidecar (Windows MSVC x86_64 only, downloads DXC at
+// build time) is an explicit trusted-build opt-in. Only the exact value "1"
+// enables it, and the selected target must be one where wgpu-hal links DXC.
+export function staticDxcBuildRequested(env = process.env, triple = null, hostPlatform = process.platform, hostArch = process.arch) {
+  if (env.FUTUREOX_DX12_STATIC_DXC !== '1') return false
+  const { platform, arch } = targetDetails(triple, hostPlatform, hostArch)
+  if (platform !== 'win32' || arch !== 'x64') return false
+  return targetCrtContract(triple, hostPlatform, hostArch).rustTarget === 'x86_64-pc-windows-msvc'
 }
 
 export const FAST_RGBA8_FEATURE = 'futureox-design-kernel/fast-rgba8'
@@ -302,7 +330,7 @@ export const FAST_RGBA8_FEATURE = 'futureox-design-kernel/fast-rgba8'
  * cross triple, else the host). A cross build keeps the C++ kernel elsewhere. */
 export function appleSiliconRowEncoder(triple, hostPlatform = process.platform, hostArch = process.arch) {
   const { platform, arch } = targetDetails(triple, hostPlatform, hostArch)
-  return platform === 'darwin' && arch === 'arm64'
+  return platform === 'darwin' && (arch === 'arm64' || arch === 'universal')
 }
 
 export function desktopNativeFeatures({ separateBinaries = false, mappedSourceSnapshot = false, staticDxc = false, fastRgba8 = false } = {}) {

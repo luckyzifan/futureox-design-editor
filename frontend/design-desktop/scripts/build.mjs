@@ -29,7 +29,7 @@ const separateBinaries = process.argv.includes('--separate-binaries') || process
 const nativeFeatures = desktopNativeFeatures({
   separateBinaries,
   mappedSourceSnapshot: process.argv.includes('--mapped-source-snapshot'),
-  staticDxc: staticDxcBuildRequested(process.env),
+  staticDxc: staticDxcBuildRequested(process.env, triple),
   // Same bytes as the C++ row kernel (docs/verification/FAST_RGBA8_M4_20261222.zh-CN.md);
   // the Rust encoder spent less CPU on translucent rows when measured on an Apple M4.
   fastRgba8: appleSiliconRowEncoder(triple),

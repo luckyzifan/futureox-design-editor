@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
-// The kernel ships for 64-bit Windows only (x86_64 and aarch64). A 32-bit
-// Windows target has never been built or measured, so it fails at compile time
-// instead of producing a binary this project cannot support.
-#[cfg(all(windows, target_pointer_width = "32"))]
+// The native kernel ships for 64-bit desktop targets only (x86_64 and aarch64).
+// Native 32-bit targets (including i686) conflict with rkyv's
+// pointer_width_64 ABI and have no measured SIMD path, so fail at compile time
+// instead of producing a binary this project cannot support. WASM stays 32-bit.
+#[cfg(all(not(target_arch = "wasm32"), target_pointer_width = "32"))]
 compile_error!(
-    "Futureox Design supports 64-bit Windows only; build x86_64-pc-windows-msvc or aarch64-pc-windows-msvc"
+    "Futureox Design native targets require 64-bit pointers; i686/32-bit targets are unsupported (build x86_64 or aarch64)"
 );
 pub mod repeat;
 #[cfg(any(target_arch = "wasm32", test))]

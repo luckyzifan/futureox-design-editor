@@ -12,6 +12,7 @@ import {
   ffmpegVendorTriple,
   installBundledFfmpeg,
   LINUX_NOTICES,
+  pinnedFfmpegFetchAvailable,
   requiresBundledFfmpeg,
   WINDOWS_NOTICES,
 } from '../scripts/ffmpeg-bundle.mjs'
@@ -116,9 +117,32 @@ test('a Windows host warns by default and fails closed when the build requires F
     assert.equal(requiresBundledFfmpeg('win32', 'x64'), false)
     assert.equal(requiresBundledFfmpeg('win32', 'x64', { FUTUREOX_FFMPEG_REQUIRED: '1' }), true)
     assert.equal(requiresBundledFfmpeg('win32', 'x64', { FUTUREOX_RELEASE_PACKAGING: '1' }), true)
+    assert.equal(requiresBundledFfmpeg('win32', 'arm64', { FUTUREOX_RELEASE_PACKAGING: '1' }), false)
+    assert.equal(requiresBundledFfmpeg('win32', 'arm64', { FUTUREOX_FFMPEG_REQUIRED: '1' }), true)
+    assert.equal(requiresBundledFfmpeg('darwin', 'arm64', { FUTUREOX_RELEASE_PACKAGING: '1' }), false)
+    assert.equal(requiresBundledFfmpeg('darwin', 'arm64', { FUTUREOX_FFMPEG_REQUIRED: '1' }), true)
+    assert.equal(requiresBundledFfmpeg('linux', 'x64'), true)
+    assert.equal(requiresBundledFfmpeg('linux', 'arm64'), false)
+    assert.equal(pinnedFfmpegFetchAvailable('win32', 'x64'), true)
+    assert.equal(pinnedFfmpegFetchAvailable('win32', 'arm64'), false)
     await assert.rejects(
       installBundledFfmpeg({ desktop, output: path.join(root, 'out2'), platform: 'win32', arch: 'x64', env: { FUTUREOX_RELEASE_PACKAGING: '1' } }),
       /ffmpeg-fetch\.mjs/,
+    )
+    // Windows ARM64 release packaging must not deadlock waiting for an archive
+    // that only exists for x64; it warns unless explicitly required.
+    const armWarning = await installBundledFfmpeg({
+      desktop, output: path.join(root, 'out-arm64'), platform: 'win32', arch: 'arm64',
+      env: { FUTUREOX_RELEASE_PACKAGING: '1' },
+    })
+    assert.equal(armWarning.installed, false)
+    assert.equal(armWarning.triple, 'win32-arm64')
+    await assert.rejects(
+      installBundledFfmpeg({
+        desktop, output: path.join(root, 'out-arm64-required'), platform: 'win32', arch: 'arm64',
+        env: { FUTUREOX_FFMPEG_REQUIRED: '1' },
+      }),
+      /vendor a verified GPL win32-arm64/,
     )
     await writeFile(path.join(vendor, 'ffmpeg.exe'), peBinary(0x8664))
     await writeFile(path.join(vendor, 'LICENSE.txt'), 'license')
@@ -140,6 +164,19 @@ test('a Windows host warns by default and fails closed when the build requires F
       installBundledFfmpeg({ desktop, output: path.join(root, 'out5'), platform: 'win32', arch: 'x64' }),
       /is a arm64 image, expected x64/,
     )
+    // A vendored PE ARM64 binary packages cleanly for Windows ARM64 release.
+    const armVendor = path.join(desktop, 'vendor/ffmpeg/win32-arm64')
+    await mkdir(armVendor, { recursive: true })
+    await writeFile(path.join(armVendor, 'ffmpeg.exe'), peBinary(0xaa64))
+    await writeFile(path.join(armVendor, 'LICENSE.txt'), 'license')
+    await writeFile(path.join(armVendor, 'COPYING.GPLv3'), 'gpl')
+    await writeFile(path.join(armVendor, 'source.json'), JSON.stringify({ version: '9.1', license: 'GPL-3.0-or-later' }))
+    const armInstalled = await installBundledFfmpeg({
+      desktop, output: path.join(root, 'out-arm64-vendored'), platform: 'win32', arch: 'arm64',
+      env: { FUTUREOX_RELEASE_PACKAGING: '1' },
+    })
+    assert.equal(armInstalled.installed, true)
+    assert.equal(armInstalled.triple, 'win32-arm64')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

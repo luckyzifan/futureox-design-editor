@@ -385,14 +385,21 @@ jobs:
         with:
           workspaces: design-studio
           key: ${{ matrix.triple }}
+      - name: Compile desktop backend, kernel, GPU, agent, probe and splash glyph for ${{ matrix.triple }}
+        run: >-
+          cargo check --locked --manifest-path design-studio/Cargo.toml
+          -p futureox-design-desktop-backend -p futureox-design-kernel
+          -p futureox-design-gpu -p futureox-design-agent
+          -p design-display-probe -p splash-glyph
+          --features futureox-design-desktop-backend/multi-call
       - name: Compile and test native acceleration for ${{ matrix.triple }}
         run: cargo test --locked --manifest-path design-studio/Cargo.toml -p futureox-design-native-accel --lib
       - name: Compile host C/C++ and AArch64 assembly contracts
         if: runner.os != 'Windows'
         run: node --test scripts/verify-native-accel-cross.test.mjs
-      - name: Run packaging architecture and FFmpeg host contracts
+      - name: Run packaging architecture, FFmpeg, and universal macOS host contracts
         working-directory: frontend/design-desktop
-        run: node --test test/ffmpeg-bundle.test.mjs test/ffmpeg-fetch.test.mjs test/install-sidecar.test.mjs test/build-runner.test.mjs test/build-inputs.test.mjs
+        run: node --test test/ffmpeg-bundle.test.mjs test/ffmpeg-fetch.test.mjs test/install-sidecar.test.mjs test/build-runner.test.mjs test/build-inputs.test.mjs test/build-universal.test.mjs
 
   go-tools:
     runs-on: ubuntu-latest

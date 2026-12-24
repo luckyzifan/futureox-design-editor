@@ -15,6 +15,7 @@ const HOST_TARGETS = {
   'linux-arm64': { platform: 'linux', arch: 'arm64', target: 'aarch64-unknown-linux-gnu', crt: 'system' },
   'darwin-x64': { platform: 'darwin', arch: 'x64', target: 'x86_64-apple-darwin', crt: 'system' },
   'darwin-arm64': { platform: 'darwin', arch: 'arm64', target: 'aarch64-apple-darwin', crt: 'system' },
+  'darwin-universal': { platform: 'darwin', arch: 'universal', target: 'universal-apple-darwin', crt: 'system' },
   'win32-x64': { platform: 'win32', arch: 'x64', target: 'x86_64-pc-windows-msvc', crt: 'static-msvc' },
   'win32-arm64': { platform: 'win32', arch: 'arm64', target: 'aarch64-pc-windows-msvc', crt: 'static-msvc' },
 }
@@ -193,7 +194,7 @@ function executableFormat(prefix) {
   if (prefix.length >= 2 && prefix.subarray(0, 2).toString() === 'MZ') return 'pe'
   if (prefix.length >= 4) {
     const magic = prefix.readUInt32LE(0)
-    if (magic === 0xfeedfacf || magic === 0xcffaedfe || magic === 0xcafebabe || magic === 0xbebafeca) return 'macho'
+    if (magic === 0xfeedfacf || magic === 0xcffaedfe || magic === 0xcafebabe || magic === 0xbebafeca || magic === 0xcafebabf || magic === 0xbfbafeca) return 'macho'
   }
   if (prefix.length >= 4 && prefix.subarray(0, 4).toString() === '\0asm') return 'wasm'
   return 'unknown'
@@ -221,10 +222,22 @@ function electronFrameworkVersion(file) {
 
 function frameworkTarget(binary) {
   if (!binary) return null
-  const header = binary.prefix(12)
-  // The packaged macOS runtime targets a single architecture. A universal,
-  // unreadable or unknown binary has no per-target attribution here.
-  if (header.length < 12) return null
+  const header = binary.prefix(4096)
+  if (header.length < 8) return null
+  const magic = header.subarray(0, 4).toString('hex')
+  if (magic === 'cafebabe' || magic === 'cafebabf') {
+    const count = header.readUInt32BE(4)
+    const entrySize = magic === 'cafebabf' ? 32 : 20
+    if (count < 1 || count > 64 || header.length < 8 + count * entrySize) return null
+    const cpus = new Set()
+    for (let index = 0; index < count; index += 1) {
+      cpus.add(header.readUInt32BE(8 + index * entrySize))
+    }
+    if (cpus.has(0x01000007) && cpus.has(0x0100000c)) {
+      return { triple: 'darwin-universal', ...HOST_TARGETS['darwin-universal'] }
+    }
+    return null
+  }
   const type = header.readUInt32LE(0) === 0xfeedfacf ? header.readUInt32LE(4)
     : header.readUInt32BE(0) === 0xfeedfacf ? header.readUInt32BE(4) : null
   const triple = type === 0x0100000c ? 'darwin-arm64' : type === 0x01000007 ? 'darwin-x64' : null
@@ -744,9 +757,10 @@ function rustNotices(crate, files) {
   return matched
 }
 
-function artifactsFor(crate, hostTarget, binaries, wasmFiles) {
+function artifactsFor(crate, hostTargets, binaries, wasmFiles) {
   const out = []
-  if (hostTarget && crate.platforms.includes(hostTarget)) out.push(...binaries)
+  const targets = Array.isArray(hostTargets) ? hostTargets : [hostTargets]
+  if (targets.some(target => target && crate.platforms.includes(target))) out.push(...binaries)
   if (crate.platforms.includes('wasm32-unknown-unknown')) out.push(...wasmFiles)
   return out.map(file => ({ packagePath: file.path, sha256: file.sha256, bytes: file.bytes, role: file.role }))
 }
@@ -1115,7 +1129,10 @@ export function inventoryFromPackageBytes({
     }
   })
   const presentNative = new Set(native.map(item => item.name))
-  const selectedPlatforms = new Set([host.target, kernelWasmFiles.length ? 'wasm32-unknown-unknown' : null].filter(Boolean))
+  const hostCargoTargets = host.arch === 'universal'
+    ? ['x86_64-apple-darwin', 'aarch64-apple-darwin']
+    : [host.target]
+  const selectedPlatforms = new Set([...hostCargoTargets, kernelWasmFiles.length ? 'wasm32-unknown-unknown' : null].filter(Boolean))
   const rustDistributed = []
   const rustBuildOnly = []
   for (const crate of rust.crates) {
@@ -1139,7 +1156,7 @@ export function inventoryFromPackageBytes({
       platforms: crate.platforms.filter(platform => selectedPlatforms.has(platform)),
       procMacro: crate.procMacro,
       notices,
-      artifacts: artifactsFor(crate, host.target, nativeFiles, kernelWasmFiles),
+      artifacts: artifactsFor(crate, hostCargoTargets, nativeFiles, kernelWasmFiles),
       distribution: crate.procMacro ? 'proc_macro_build_input' : 'linked_into_packaged_binary',
       thirdParty: crate.thirdParty,
       traceable: Boolean(crate.license && notices.length && !differs && !missingRepo),

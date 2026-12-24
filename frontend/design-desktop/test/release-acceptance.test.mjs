@@ -124,6 +124,42 @@ test('an installed macOS app reports its framework version and architecture from
   }
 })
 
+test('a universal macOS package identifies its fat Mach-O runtime as darwin-universal', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'fx-universal-app-'))
+  try {
+    const root = fileURLToPath(new URL('../../../', import.meta.url))
+    const bundle = path.join(directory, 'futureox-desgin-darwin-universal')
+    const contents = path.join(bundle, 'futureox-desgin.app', 'Contents')
+    const framework = path.join(contents, 'Frameworks/Electron Framework.framework/Versions/A')
+    await mkdir(path.join(contents, 'Resources'), { recursive: true })
+    await mkdir(path.join(framework, 'Resources'), { recursive: true })
+    await writeFile(path.join(contents, 'Info.plist'), '<plist/>')
+    await writeFile(path.join(contents, 'Resources/app.asar'), asarFromFiles([]))
+    await writeFile(
+      path.join(framework, 'Resources/Info.plist'),
+      '<plist><dict><key>CFBundleIdentifier</key><string>com.github.Electron.framework</string><key>CFBundleVersion</key><string>44.7.0</string></dict></plist>',
+    )
+    const fat = Buffer.alloc(8 + 20 * 2)
+    fat.writeUInt32BE(0xcafebabe, 0)
+    fat.writeUInt32BE(2, 4)
+    fat.writeUInt32BE(0x01000007, 8)
+    fat.writeUInt32BE(0x0100000c, 8 + 20)
+    await writeFile(path.join(framework, 'Electron Framework'), fat)
+    const report = inventoryFromPackageBytes({
+      root, layout: electronPackageLayout(bundle), openAsar, declaredElectronVersion: '44.7.0',
+      rust: { crates: [] }, javascript: { distributed: [], developmentOnly: [] },
+    })
+    assert.equal(report.triple, 'darwin-universal')
+    assert.equal(report.platform, 'darwin')
+    assert.equal(report.arch, 'universal')
+    assert.equal(report.target, 'universal-apple-darwin')
+    assert.equal(report.electron.binary.format, 'macho')
+    assert.equal(report.gaps.some(item => item.gap === 'package_name_target_differs_from_runtime'), false)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 test('renamed Windows and Linux packages identify their targets from the runtime', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'fx-runtime-target-'))
   try {
@@ -567,7 +603,7 @@ test('component inventory maps packaged inputs and keeps the lockfile out of the
     const crate = report.rust.crates.find(item => item.id === id)
     assert.equal(crate.traceable, true, id)
     assert.equal(crate.license, license, id)
-    assert.deepEqual(crate.platforms, ['aarch64-apple-darwin'], id)
+    assert.deepEqual(crate.platforms, ['aarch64-apple-darwin', 'x86_64-apple-darwin'], id)
     assert.deepEqual(crate.notices.map(item => item.path.split('/').at(-1)), ['LICENSE.md'], id)
   }
   const freetype = report.rust.crates.find(crate => crate.id === 'freetype@0.7.1')

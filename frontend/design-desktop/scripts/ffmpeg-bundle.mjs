@@ -1,8 +1,10 @@
 // Copy the vendored FFmpeg for this OS/CPU into dist/bin. The packager already
 // publishes dist/bin as an extraResource, which lands at Resources/bin outside
 // app.asar. Linux x64 is required; Windows x64 can be fetched with
-// ffmpeg-fetch.mjs; other triples stay optional until a verified binary and its
-// notices exist under vendor/ffmpeg/<triple>/.
+// ffmpeg-fetch.mjs and is required for Windows release packaging; other triples
+// stay optional until a verified binary and its notices exist under
+// vendor/ffmpeg/<triple>/, and an explicit FUTUREOX_FFMPEG_REQUIRED=1 still
+// requires one on every target.
 import { constants } from 'node:fs'
 import { chmod, copyFile, mkdir, readFile, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
@@ -18,11 +20,20 @@ export function ffmpegExecutableName(platform = process.platform) {
   return platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
 }
 
+export function pinnedFfmpegFetchAvailable(platform, arch) {
+  return platform === 'win32' && arch === 'x64'
+}
+
+// A triple is mandatory only when this repository has a verified delivery chain
+// for it (Linux x64 committed source build, Windows x64 pinned fetch), or when
+// the caller explicitly requires a vendored binary on every target. Windows
+// ARM64 has no pinned archive, so release packaging keeps it optional and
+// warns instead of deadlocking the Rust build before packaging.
 export function requiresBundledFfmpeg(platform, arch, env = process.env) {
-  if ((platform === 'win32' || platform === 'darwin') && (env.FUTUREOX_FFMPEG_REQUIRED === '1' || env.FUTUREOX_RELEASE_PACKAGING === '1')) {
-    return platform === 'win32' || env.FUTUREOX_FFMPEG_REQUIRED === '1'
-  }
-  return platform === 'linux' && arch === 'x64'
+  if (env.FUTUREOX_FFMPEG_REQUIRED === '1') return true
+  if (platform === 'linux' && arch === 'x64') return true
+  if (platform === 'win32' && arch === 'x64' && env.FUTUREOX_RELEASE_PACKAGING === '1') return true
+  return false
 }
 
 /** Compare a vendored binary with the digest recorded beside it, when present. */
@@ -105,7 +116,10 @@ export async function installBundledFfmpeg({
   const notices = ffmpegNoticeManifest(platform)
   if (!existsSync(source)) {
     if (requiresBundledFfmpeg(platform, arch, env)) {
-      throw new Error(`Bundled FFmpeg is required at ${source}; run node frontend/design-desktop/scripts/ffmpeg-fetch.mjs --download (win32-x64) or vendor a verified ${triple} binary with its license notices`)
+      const delivery = pinnedFfmpegFetchAvailable(platform, arch)
+        ? `run node frontend/design-desktop/scripts/ffmpeg-fetch.mjs --download or vendor a verified ${triple} binary with its license notices`
+        : `vendor a verified GPL ${triple} binary with its license notices`
+      throw new Error(`Bundled FFmpeg is required at ${source}; ${delivery}`)
     }
     // A previous build (often another target or the vendored win32-x64 host)
     // may have left an ffmpeg beside this target's binaries. The packager

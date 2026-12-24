@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { quoteForCmd, resolveCommand, runBuildCommand, spawnPlan } from '../scripts/lib/run-command.mjs'
 import { runBoundedCommand } from '../../../scripts/lib/bounded-command.mjs'
-import { buildProfile, buildTarget, cargoArtifactDirectory, targetDetails } from '../scripts/build-inputs.mjs'
+import { buildProfile, buildTarget, cargoArtifactDirectory, targetDetails, UNIVERSAL_DARWIN_TARGET } from '../scripts/build-inputs.mjs'
 import { installSidecar, peFileArchitecture, peMachineArchitecture } from '../scripts/install-sidecar.mjs'
 
 const execFile = promisify(execFileCallback)
@@ -105,6 +105,8 @@ test('the native build target is the host unless --target or CARGO_BUILD_TARGET 
   assert.throws(() => buildTarget(['--target=a', '--target=b'], {}), /Choose one --target/)
   assert.throws(() => buildTarget(['--target=aarch64-pc-windows-msvc'], { CARGO_BUILD_TARGET: 'x86_64-pc-windows-msvc' }), /not both/)
   assert.throws(() => buildTarget(['--target=../../etc'], {}), /Unsupported Rust target triple/)
+  assert.throws(() => buildTarget(['--target=i686-pc-windows-msvc'], {}), /32-bit|i686/)
+  assert.throws(() => buildTarget(['--target=' + UNIVERSAL_DARWIN_TARGET], {}), /packaging target/)
   assert.throws(() => targetDetails('x86_64-unknown-freebsd', 'win32', 'x64'), /Unsupported Rust target platform/)
   assert.throws(() => targetDetails('riscv64-pc-windows-msvc', 'win32', 'x64'), /Unsupported Rust target architecture/)
 })
@@ -203,6 +205,19 @@ test('staged sidecars validate ELF and Mach-O formats and target architectures',
   )
   await installSidecar(armMacho, path.join(root, 'mac-arm'), { expectedArch: 'arm64', expectedPlatform: 'darwin' })
   await installSidecar(universalMacho, path.join(root, 'mac-universal'), { expectedArch: 'arm64', expectedPlatform: 'darwin' })
+  await installSidecar(universalMacho, path.join(root, 'mac-universal-both'), { expectedArch: 'universal', expectedPlatform: 'darwin' })
+  await assert.rejects(
+    installSidecar(armMacho, path.join(root, 'mac-not-universal'), { expectedArch: 'universal', expectedPlatform: 'darwin' }),
+    /is a arm64 image, expected universal/,
+  )
+  await assert.rejects(
+    installSidecar(universalMacho, path.join(root, 'linux-universal'), { expectedArch: 'universal', expectedPlatform: 'linux' }),
+    /only on darwin/,
+  )
+  await assert.rejects(
+    installSidecar(x64Macho, path.join(root, 'mac-x86-target'), { expectedArch: 'x86', expectedPlatform: 'darwin' }),
+    /Unsupported target architecture/,
+  )
   await assert.rejects(
     installSidecar(script, path.join(root, 'script-sidecar'), { expectedArch: 'x64', expectedPlatform: 'linux' }),
     /not a valid ELF image/,
