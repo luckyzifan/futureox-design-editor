@@ -804,7 +804,9 @@ test('#5151.6 multi-selection Sketch inspector exposes layout/sizing/pin/corner-
   const layout = host.querySelector<HTMLElement>('section[data-property-section="layout"]')!
   expect(layout).not.toBeNull()
   expect(layout.querySelector('.figma-sizing-modes')).not.toBeNull()
-  expect(layout.querySelector('button[aria-label="Horizontal constraints"]')).not.toBeNull()
+  expect(layout.querySelector('.constraint-box.sketch-constraint-box')).not.toBeNull()
+  expect(layout.querySelector('button[aria-label="Auto Pin Selection"]')).not.toBeNull()
+  expect(layout.querySelector('button[aria-label="Horizontal constraints"]')).toBeNull()
   expect(host.querySelector('button[aria-label="Corner style"]')).not.toBeNull()
 
   editor.select([a.id, b.id])
