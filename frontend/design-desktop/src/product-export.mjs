@@ -8,7 +8,14 @@ import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rename, rm, rmdir } fr
 import path from 'node:path'
 import { crc32, inflateRawSync } from 'node:zlib'
 import { hostResourceLimits } from './resource-budget.mjs'
-import { fileExtension, hasKnownFileExtension } from './save-filename.mjs'
+import {
+  fileExtension,
+  hasKnownFileExtension,
+  isWindowsReservedFilename,
+  utf8ByteLength,
+  WINDOWS_INVALID_FILENAME_RE,
+  WINDOWS_RESERVED_FILENAME_RE,
+} from './save-filename.mjs'
 
 const hostLimits = hostResourceLimits()
 export const FD_EXPORT_BYTE_LIMIT = hostLimits.maxProductFdBytes
@@ -74,9 +81,9 @@ function decodeName(raw) {
   let name
   try { name = new TextDecoder('utf-8', { fatal: true }).decode(raw) }
   catch { reject('name') }
-  if (!name || name.length > 200 || /[\u0000-\u001f\u007f\\]/.test(name) || name.startsWith('/')) reject('name')
+  if (!name || utf8ByteLength(name) > 200 || /[\u0000-\u001f\u007f\\]/.test(name) || name.startsWith('/')) reject('name')
   const parts = name.split('/')
-  if (parts.some(part => part === '' || part === '.' || part === '..')) reject('name')
+  if (parts.some(part => part === '' || part === '.' || part === '..' || utf8ByteLength(part) > 180)) reject('name')
   return name
 }
 
@@ -373,23 +380,23 @@ function assertTailwindBundle(files) {
 }
 
 const ASSET_EXPORT_EXTENSIONS = { png: 'png', jpeg: 'jpg', jpg: 'jpg', webp: 'webp', avif: 'avif', svg: 'svg', pdf: 'pdf', 'pdf-vector': 'pdf', tiff: 'tiff', heic: 'heic' }
-const WINDOWS_RESERVED_ASSET_SEGMENT = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(?= *(?:\.|$))/i
+const WINDOWS_RESERVED_ASSET_SEGMENT = WINDOWS_RESERVED_FILENAME_RE
 const ALLOWED_DIRECTORY_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.avif', '.svg', '.pdf', '.tiff', '.heic'])
 
 function assetSegments(name) {
   const parts = name.split('/')
-  if (!name || name.length > 200 || parts[0].normalize('NFC').toLowerCase() === 'manifest.json' ||
-      parts.some(part => !part || /[. ]$/.test(part) || /[\\:*?"<>|\u0000-\u001f\u007f-\u009f]/.test(part) ||
-        WINDOWS_RESERVED_ASSET_SEGMENT.test(part))) reject('name')
+  if (!name || utf8ByteLength(name) > 200 || parts[0].normalize('NFC').toLowerCase() === 'manifest.json' ||
+      parts.some(part => !part || part === '.' || part === '..' || utf8ByteLength(part) > 180 || /[. ]$/.test(part) ||
+        /[\\:*?"<>|\u0000-\u001f\u007f-\u009f]/.test(part) || WINDOWS_RESERVED_ASSET_SEGMENT.test(part))) reject('name')
   return parts
 }
 
 export function isSafeRelativeAssetPath(value) {
-  if (typeof value !== 'string' || !value || value.length > 200) return false
+  if (typeof value !== 'string' || !value || utf8ByteLength(value) > 200) return false
   if (/[\u0000-\u001f\u007f-\u009f\\:*?"<>|]/.test(value) || value.startsWith('/') || value.endsWith('/')) return false
   const parts = value.split('/')
   if (parts[0].normalize('NFC').toLowerCase() === 'manifest.json') return false
-  if (parts.some(part => !part || /[. ]$/.test(part) || WINDOWS_RESERVED_ASSET_SEGMENT.test(part))) return false
+  if (parts.some(part => !part || part === '.' || part === '..' || utf8ByteLength(part) > 180 || /[. ]$/.test(part) || WINDOWS_RESERVED_ASSET_SEGMENT.test(part))) return false
   return ALLOWED_DIRECTORY_EXTENSIONS.has(path.extname(parts.at(-1)).toLowerCase())
 }
 
@@ -597,10 +604,10 @@ export function readAssetExportFolder(value) {
 }
 
 function validPdfName(filename) {
-  return typeof filename === 'string' && filename.length > 4 && filename.length <= 80 &&
+  return typeof filename === 'string' && utf8ByteLength(filename) > 4 && utf8ByteLength(filename) <= 80 &&
     filename === filename.normalize('NFC') && !/^[. ]|[. ]\.pdf$/i.test(filename) &&
     !/[\u0000-\u001f\u007f-\u009f\\/:*?"<>|]/.test(filename) &&
-    !/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(filename) &&
+    !isWindowsReservedFilename(filename) &&
     path.extname(filename).toLowerCase() === '.pdf'
 }
 
@@ -624,8 +631,8 @@ export function exportDialogName(kind, filename) {
   const { filename: fallback, extension: expected } = PRODUCT_TYPES.get(kind) ?? PRODUCT_TYPES.get('html-zip')
   if (!PRODUCT_TYPES.has(kind) || typeof filename !== 'string') return fallback
   if (kind === 'pdf') return validPdfName(filename) ? filename : fallback
-  if (filename.length > 80 || filename.length < expected.length + 1 || path.basename(filename) !== filename) return fallback
-  if (/[\u0000-\u001f\u007f\\/]/.test(filename) || filename === '.' || filename === '..') return fallback
+  if (utf8ByteLength(filename) > 80 || filename.length < expected.length + 1 || path.basename(filename) !== filename) return fallback
+  if (WINDOWS_INVALID_FILENAME_RE.test(filename) || filename.includes('..') || isWindowsReservedFilename(filename) || filename === '.' || filename === '..') return fallback
   if (path.extname(filename).toLowerCase() !== expected) return fallback
   return filename
 }
@@ -646,7 +653,16 @@ export function normalizeExportChoice(kind, filePath) {
   const actual = path.extname(selected).toLowerCase()
   if (actual !== expected) reject('extension', { actual })
   const basename = path.basename(selected)
-  if (!basename || basename === '.' || basename === '..' || basename.length > 200 || /[\u0000-\u001f\u007f\\/]/.test(basename)) reject('name', { actual })
+  if (
+    !basename ||
+    basename === '.' ||
+    basename === '..' ||
+    basename.includes('..') ||
+    utf8ByteLength(basename) > 200 ||
+    /[. ]$/.test(basename) ||
+    WINDOWS_INVALID_FILENAME_RE.test(basename) ||
+    isWindowsReservedFilename(basename)
+  ) reject('name', { actual })
   return { directory: path.dirname(selected), basename, appended }
 }
 

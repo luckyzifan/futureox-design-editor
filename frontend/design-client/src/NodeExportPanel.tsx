@@ -303,7 +303,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           if (customJpeg || customWebp) {
             const transcoded = await transcodePngBlob(rawAsset.blob, previewMode === 'jpeg' ? 'jpeg' : 'webp', previewScale, {
               ...rasterOpts,
-              colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
+              ...(colorOutput?.space === 'display-p3' ? { colorSpace: 'display-p3' as const } : {}),
             })
             blob = transcoded.blob
           }
@@ -493,7 +493,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         if (needsTranscode && (format === 'png' || format === 'jpeg' || format === 'webp')) {
           const transcoded = await transcodePngBlob(rawAsset.blob, format, scale, {
             ...rasterOpts,
-            colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
+            ...(colorOutput?.space === 'display-p3' ? { colorSpace: 'display-p3' as const } : {}),
           })
           blob = transcoded.blob
           if (transcoded.usedLosslessFallback) webpFallback = true

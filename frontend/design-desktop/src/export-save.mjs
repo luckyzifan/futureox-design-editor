@@ -8,7 +8,14 @@ import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, rmdir } fr
 import path from 'node:path'
 import { syncExportDirectory } from './product-export.mjs'
 import { hostResourceLimits } from './resource-budget.mjs'
-import { fileExtension, hasKnownFileExtension } from './save-filename.mjs'
+import {
+  fileExtension,
+  hasKnownFileExtension,
+  isWindowsReservedFilename,
+  truncateUtf8,
+  utf8ByteLength,
+  WINDOWS_INVALID_FILENAME_RE,
+} from './save-filename.mjs'
 
 const hostLimits = hostResourceLimits()
 export const MAX_EXPORT_FILE_BYTES = hostLimits.maxExportFileBytes
@@ -36,7 +43,6 @@ export const ALLOWED_EXPORT_EXTENSIONS = Object.freeze([
 ])
 
 const ALLOWED_SET = new Set(ALLOWED_EXPORT_EXTENSIONS)
-const WINDOWS_RESERVED_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i
 
 function reject(reason, extra = {}) {
   throw Object.assign(new Error(reason), { code: 'EXPORT_SAVE_REJECTED', reason, ...extra })
@@ -92,11 +98,11 @@ export function validateExportContent(extension, value) {
 export function validateExportFilename(raw) {
   if (typeof raw !== 'string') reject('name')
   const name = raw.trim()
-  if (!name || name.length > 180) reject('name')
+  if (!name || utf8ByteLength(name) > 180) reject('name')
   if (name === '.' || name === '..' || name.includes('..')) reject('name')
-  if (/[\u0000-\u001f\u007f\\/:*?"<>|]/.test(name)) reject('name')
+  if (WINDOWS_INVALID_FILENAME_RE.test(name)) reject('name')
   if (path.basename(name) !== name) reject('name')
-  if (WINDOWS_RESERVED_RE.test(name)) reject('name')
+  if (isWindowsReservedFilename(name)) reject('name')
   const ext = path.extname(name).slice(1).toLowerCase()
   if (!ext || !ALLOWED_SET.has(ext)) reject('extension', { actual: ext ? `.${ext}` : '' })
   return { name, ext }
@@ -148,20 +154,19 @@ export function sanitizeDefaultExportName(raw) {
 export function designCopyDefaultName({ targetPath, documentName } = {}) {
   if (typeof targetPath === 'string' && /\.fd$/i.test(targetPath)) {
     const base = path.basename(targetPath)
-    if (base.length > 4 && base.length <= 200 && !base.includes('\0')) {
+    if (base.length > 4 && utf8ByteLength(base) <= 200 && !base.includes('\0')) {
       return base.replace(/\.fd$/i, '-copy.fd')
     }
   }
   let name = typeof documentName === 'string' ? documentName.trim() : ''
   if (name) {
     name = name
-      .replace(/[\u0000-\u001f\u007f\\/:*?"<>|]/g, ' ')
+      .replace(/[\u0000-\u001f\u007f-\u009f\\/:*?"<>|]/g, ' ')
       // An existing extension names the source format, not the exported copy.
       .replace(/\.(?:fd|fig|sketch|jam|deck|pdf|svg|svgz|json)$/i, '')
       .replace(/\s+/g, ' ')
       .replace(/^[.\s]+/, '')
-      .slice(0, 120)
-      .trim()
+    name = truncateUtf8(name, 120).trim()
   }
   if (!name || name === '.' || name === '..') return 'Untitled.fd'
   return `${name}-copy.fd`
@@ -223,9 +228,11 @@ export function normalizeSingleExportChoice(filePath, allowedExtensions, default
     !basename ||
     basename === '.' ||
     basename === '..' ||
-    basename.length > 200 ||
-    /[\u0000-\u001f\u007f\\/]/.test(basename) ||
-    WINDOWS_RESERVED_RE.test(basename)
+    basename.includes('..') ||
+    utf8ByteLength(basename) > 200 ||
+    /[. ]$/.test(basename) ||
+    WINDOWS_INVALID_FILENAME_RE.test(basename) ||
+    isWindowsReservedFilename(basename)
   ) {
     reject('name', { actual: `.${actualExt}` })
   }
@@ -235,14 +242,14 @@ export function normalizeSingleExportChoice(filePath, allowedExtensions, default
 export function validateExportRelativePath(raw) {
   if (typeof raw !== 'string') reject('name')
   const relative = raw.trim()
-  if (!relative || relative.length > MAX_EXPORT_FOLDER_PATH_LENGTH) reject('name')
-  if (relative.includes('..') || /[\u0000-\u001f\u007f\\:*?"<>|]/.test(relative)) reject('name')
+  if (!relative || utf8ByteLength(relative) > MAX_EXPORT_FOLDER_PATH_LENGTH) reject('name')
+  if (relative.includes('..') || /[\u0000-\u001f\u007f-\u009f\\:*?"<>|]/.test(relative)) reject('name')
   if (relative.startsWith('/') || relative.endsWith('/')) reject('name')
   const segments = relative.split('/')
   for (const segment of segments) {
     if (!segment || segment === '.' || segment === '..' || segment.includes('..')) reject('name')
-    if (segment.length > 180 || /[. ]$/.test(segment)) reject('name')
-    if (/[\u0000-\u001f\u007f\\:*?"<>|]/.test(segment) || WINDOWS_RESERVED_RE.test(segment)) reject('name')
+    if (utf8ByteLength(segment) > 180 || /[. ]$/.test(segment)) reject('name')
+    if (WINDOWS_INVALID_FILENAME_RE.test(segment) || isWindowsReservedFilename(segment)) reject('name')
   }
   const leaf = segments[segments.length - 1]
   const { name, ext } = validateExportFilename(leaf)
@@ -329,6 +336,20 @@ async function writeAtomicExportFile(target, bytes, extension) {
 }
 
 export async function publishSingleExportFile(choice, bytes, { confirmReplace } = {}) {
+  if (
+    !choice ||
+    typeof choice.basename !== 'string' ||
+    !choice.basename ||
+    choice.basename === '.' ||
+    choice.basename === '..' ||
+    choice.basename.includes('..') ||
+    utf8ByteLength(choice.basename) > 200 ||
+    /[. ]$/.test(choice.basename) ||
+    WINDOWS_INVALID_FILENAME_RE.test(choice.basename) ||
+    isWindowsReservedFilename(choice.basename)
+  ) {
+    reject('name')
+  }
   validateExportContent(choice.ext, bytes)
   const directory = await realpath(choice.directory)
   const directoryInfo = await lstat(directory)
@@ -379,7 +400,8 @@ export async function inspectFolderExportTargets(dirPath, validatedFiles) {
   const plan = []
   const existingNames = []
   for (const item of validatedFiles) {
-    const segments = item.name.split('/')
+    const { name, ext } = validateExportRelativePath(item.name)
+    const segments = name.split('/')
     const target = path.resolve(directory, ...segments)
     if (path.relative(directory, target) !== segments.join(path.sep)) reject('path')
     const parent = await inspectFolderExportParent(directory, segments.slice(0, -1))
@@ -390,9 +412,9 @@ export async function inspectFolderExportTargets(dirPath, validatedFiles) {
     }
     if (existing) {
       if (existing.isSymbolicLink() || !existing.isFile()) reject('symlink')
-      existingNames.push(item.name)
+      existingNames.push(name)
     }
-    plan.push({ name: item.name, target, bytes: item.bytes, ext: item.ext })
+    plan.push({ name, target, bytes: item.bytes, ext })
   }
   return { directory, directoryName: path.basename(directory), plan, existingNames }
 }
@@ -424,6 +446,7 @@ async function prepareFolderExportTarget(directory, item, createdDirectories) {
 }
 
 export async function commitFolderExport(inspection) {
+  for (const item of inspection.plan) validateExportRelativePath(item.name)
   const writtenNames = []
   const targets = []
   const createdDirectories = []

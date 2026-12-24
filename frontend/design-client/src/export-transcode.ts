@@ -17,9 +17,9 @@ export type RasterEncodeOptions = {
   saveForWeb?: boolean
   interlacePng?: boolean
   progressiveJpeg?: boolean
-  /** The rendered PNG's output color space. When omitted, transcode inspects
-   * the PNG cICP chunk so a Display P3 intermediary can never enter an sRGB
-   * browser canvas path silently. */
+  /** The rendered PNG's declared output color space. Transcode still inspects
+   * the PNG cICP chunk and fails closed on any Display P3 signal, so a stale
+   * caller declaration cannot route P3 through an sRGB browser canvas path. */
   colorSpace?: ExportRasterColorSpace
 }
 
@@ -111,7 +111,8 @@ export async function encodeLossyWebpFromPng(
   quality: number,
   colorSpace?: ExportRasterColorSpace,
 ): Promise<Blob | null> {
-  const space = colorSpace ?? detectPngColorSpaceTag(await readBlobBytes(pngBlob))
+  const detected = detectPngColorSpaceTag(await readBlobBytes(pngBlob))
+  const space = detected === 'display-p3' || colorSpace === 'display-p3' ? 'display-p3' : detected ?? colorSpace
   if (space === 'display-p3') throw new Error(LOSSY_WEBP_P3_UNSUPPORTED)
   const clamped = clampExportQuality(quality, 90)
   if (typeof createImageBitmap !== 'function') return null
@@ -156,7 +157,12 @@ export async function transcodePngBlob(
 ): Promise<{ blob: Blob; lossyApplied: boolean; usedLosslessFallback: boolean }> {
   let cachedPngBytes: Uint8Array | undefined
   const getPngBytes = async () => (cachedPngBytes ??= await readBlobBytes(pngBlob))
-  const getColorSpace = async () => options.colorSpace ?? detectPngColorSpaceTag(await getPngBytes())
+  const getColorSpace = async () => {
+    const detected = detectPngColorSpaceTag(await getPngBytes())
+    return detected === 'display-p3' || options.colorSpace === 'display-p3'
+      ? 'display-p3'
+      : detected ?? options.colorSpace
+  }
   if (options.saveForWeb && (format === 'png' || format === 'jpeg' || format === 'webp')) {
     if ((await getColorSpace()) === 'display-p3') throw new Error(SAVE_FOR_WEB_P3_UNSUPPORTED)
   }

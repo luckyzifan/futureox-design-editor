@@ -12,6 +12,8 @@ import {
   MAX_EXPORT_STEM_LENGTH,
   stripExportExtension,
   truncateExportStem,
+  truncateUtf8,
+  utf8ByteLength,
 } from './export-names'
 import type { ColorOutput } from './color'
 import { readSketchNodeBinding } from './sketch-node-bindings'
@@ -359,7 +361,8 @@ export function formatLayerExportStem(
   const suffix = mode === 'prefix' ? normalizePrefixSuffix(setting.suffix) : setting.suffix
   const affix = suffix || (setting.scale === 1 ? '' :
     mode === 'prefix' ? `${setting.scale}x_` : `@${setting.scale}x`)
-  const name = nodeName.slice(0, MAX_EXPORT_STEM_LENGTH - affix.length).replace(/[\ud800-\udbff]$/, '')
+  const name = truncateUtf8(nodeName, Math.max(0, MAX_EXPORT_STEM_LENGTH - utf8ByteLength(affix)))
+    .replace(/[\ud800-\udbff]$/, '')
   return mode === 'prefix' ? `${affix}${name}` : `${name}${affix}`
 }
 
@@ -390,9 +393,9 @@ export function formatLayerExportPath(
   const directoryPrefix = directories.length ? `${directories.join('/')}/` : ''
   const leafBudget = Math.max(1, Math.min(
     MAX_EXPORT_FILENAME_LENGTH,
-    MAX_ASSET_PATH_LENGTH - directoryPrefix.length,
+    MAX_ASSET_PATH_LENGTH - utf8ByteLength(directoryPrefix),
   ))
-  const stemBudget = Math.max(1, leafBudget - extension.length - 1)
+  const stemBudget = Math.max(1, leafBudget - utf8ByteLength(extension) - 1)
   const cleanStem = stripExportExtension(rawLeafStem, extension)
   const leafName = `${truncateExportStem(cleanStem, stemBudget)}.${extension}`
   return `${directoryPrefix}${leafName}`

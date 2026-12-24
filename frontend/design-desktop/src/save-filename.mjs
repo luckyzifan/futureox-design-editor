@@ -1,5 +1,55 @@
 import path from 'node:path'
 
+export const WINDOWS_RESERVED_FILENAME_RE = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(?= *(?:\.|$))/i
+export const WINDOWS_INVALID_FILENAME_RE = /[\u0000-\u001f\u007f-\u009f\\/:*?"<>|]/
+
+export function isWindowsReservedFilename(value) {
+  return typeof value === 'string' && WINDOWS_RESERVED_FILENAME_RE.test(value)
+}
+
+/** Count UTF-8 bytes, matching filesystem NAME_MAX and cross-platform host
+ * validation instead of JavaScript's UTF-16 code-unit `.length`. */
+export function utf8ByteLength(value) {
+  if (typeof value !== 'string') return 0
+  let bytes = 0
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code < 0x80) {
+      bytes += 1
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        index += 1
+      } else {
+        bytes += 3
+      }
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
+/** Slice a value to at most `maxBytes` UTF-8 bytes without splitting a code point. */
+export function truncateUtf8(value, maxBytes) {
+  if (typeof value !== 'string' || !(maxBytes > 0)) return ''
+  let bytes = 0
+  let end = 0
+  for (let index = 0; index < value.length;) {
+    const code = value.codePointAt(index)
+    if (code === undefined) break
+    const size = code < 0x80 ? 1 : code < 0x800 ? 2 : code <= 0xffff ? 3 : 4
+    if (bytes + size > maxBytes) break
+    bytes += size
+    index += code > 0xffff ? 2 : 1
+    end = index
+  }
+  return value.slice(0, end)
+}
+
 // Format/file extensions that intentionally name an existing file type. A
 // dotted stem such as `Release v1.2` has a numeric suffix that is not in this
 // table, so save dialogs append the required output extension instead of

@@ -813,7 +813,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       }
       if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
       const { exportRasterBatch } = exportModule
-      const colorOutput = gamut === 'display-p3' ? { space: 'display-p3' as const, toneMap: 'clip' as const } : undefined
+      const colorOutput = { space: gamut, toneMap: 'clip' as const }
       const reference = format === 'png' && !document.colorManagement && figmaTarget !== 'document' ? figmaTarget : undefined
       const depth = format === 'png' && !reference && typeof pngDepth === 'number' ? pngDepth : undefined
       const sortedScales = [...scales].sort((a, b) => a - b)
@@ -889,7 +889,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       let webpFallback = false
       if (needsPngIntermediary && (format === 'jpeg' || format === 'webp')) {
         results = await Promise.all(results.map(async (asset) => {
-          const transcoded = await transcodePngBlob(asset.blob, format, asset.scale, { ...rasterOpts, colorSpace: gamut })
+          const transcoded = await transcodePngBlob(asset.blob, format, asset.scale, {
+            ...rasterOpts,
+            ...(gamut === 'display-p3' ? { colorSpace: 'display-p3' as const } : {}),
+          })
           if (transcoded.usedLosslessFallback) webpFallback = true
           return {
             ...asset,
@@ -1165,7 +1168,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       : target
   }, [kind, separateArtboardsActive, checkedArtboards, padding, region, s.doc, s.selection, uiMode, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceUseBg, sliceBgColor, transparentBackground, format])
   const previewColorOutput = useMemo(
-    () => (gamut === 'display-p3' ? { space: 'display-p3' as const, toneMap: 'clip' as const } : undefined),
+    () => ({ space: gamut, toneMap: 'clip' as const }),
     [gamut],
   )
   const previewScale = scales.find(value => value > 0) ?? 1
