@@ -1341,7 +1341,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       return
     }
     if (command === 'copy' || command === 'cut') {
-      const forma = editor.exportClipboard(command === 'cut')
+      const cutting = command === 'cut'
+      const forma = editor.exportClipboard(cutting)
       if (!forma) return
       assertSize(forma)
       copiedPackets.set(editor, forma)
@@ -1359,17 +1360,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const representationPage = exportedSnapshot?.page ?? copyPage
       const representationSelection = exportedSnapshot?.selection ?? copySelection
       const plainText = copySelection.map(id => { const n = copyDoc.nodes[id]; return n?.kind === 'text' ? n.text : n?.name || '' }).join('\n')
+      const writeSession = editor.sessionGeneration
       const { sequence: writeSeq, signal } = beginClipboardWrite(editor)
-      const writeClipboard = async () => {
-        let externalAssets: { svg?: string; image?: string } = {}
-        const { renderSketchClipboardRepresentations, cancelClipboardAsset } = await import('./clipboard-export')
-        if (signal.aborted || clipboardWriteSequence.get(editor) !== writeSeq) return
-        cancelClipboardAsset(editor)
-        externalAssets = await cancelableClipboard(
-          renderSketchClipboardRepresentations(representationDoc, representationPage, representationSelection, signal),
-          signal,
-        ) ?? {}
-        if (command === 'cut' && !current()) throw new Error('复制期间选择已变化，原图层已保留')
+      const writeClipboard = async (externalAssets: { svg?: string; image?: string }) => {
         if (signal.aborted || clipboardWriteSequence.get(editor) !== writeSeq) return
         // Keep combined clipboard payload under the 32 MiB host limit; internal `forma` always wins.
         const baseBytes = utf8ByteLength(forma) + utf8ByteLength(plainText)
@@ -1392,23 +1385,60 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         } else await writeWebGraphClipboard(forma, externalAssets.svg || externalAssets.image ? { text: plainText, ...externalAssets } : undefined)
         if (clipboardWriteSequence.get(editor) === writeSeq) copiedPackets.set(editor, forma)
       }
-      const pending = writeClipboard()
+      const releasePending = (pending: Promise<unknown>) => {
+        if (pendingClipboardWrites.get(editor) === pending) pendingClipboardWrites.delete(editor)
+        if (pendingClipboardPackets.get(editor) === forma) pendingClipboardPackets.delete(editor)
+      }
+      if (cutting) {
+        // Cut commits the lossless packet immediately instead of waiting for
+        // optional cross-app SVG/PNG rendering; deletion stays atomic with the
+        // OS clipboard write's success.
+        const pending = writeClipboard({})
+        pendingClipboardWrites.set(editor, pending)
+        try { await pending } catch (error) {
+          if (copiedPackets.get(editor) === forma) copiedPackets.delete(editor)
+          throw error
+        } finally { releasePending(pending) }
+        action.result(ActionOutcome.unchanged)
+        if (!current()) throw new Error('复制期间选择已变化，原图层已保留')
+        if (signal.aborted || clipboardWriteSequence.get(editor) !== writeSeq) return
+        const version = editor.state.version
+        editor.remove(false)
+        action.result(editor.state.version !== version ? ActionOutcome.committed : ActionOutcome.unchanged)
+        // Cross-app SVG/PNG remains best-effort after the cut commits.
+        if (desktopBridge()?.clipboard && !signal.aborted && clipboardWriteSequence.get(editor) === writeSeq) {
+          setTimeout(() => { void (async () => {
+            const { renderSketchClipboardRepresentations, cancelClipboardAsset } = await import('./clipboard-export')
+            if (signal.aborted || clipboardWriteSequence.get(editor) !== writeSeq || editor.sessionGeneration !== writeSession) return
+            cancelClipboardAsset(editor)
+            const externalAssets = await cancelableClipboard(
+              renderSketchClipboardRepresentations(representationDoc, representationPage, representationSelection, signal),
+              signal,
+            ) ?? {}
+            if (signal.aborted || clipboardWriteSequence.get(editor) !== writeSeq || editor.sessionGeneration !== writeSession) return
+            if (externalAssets.svg || externalAssets.image) await writeClipboard(externalAssets)
+          })().catch(() => undefined) }, 0)
+        }
+        return
+      }
+      const writeClipboardWithRepresentations = async () => {
+        const { renderSketchClipboardRepresentations, cancelClipboardAsset } = await import('./clipboard-export')
+        if (signal.aborted || clipboardWriteSequence.get(editor) !== writeSeq) return
+        cancelClipboardAsset(editor)
+        const externalAssets = await cancelableClipboard(
+          renderSketchClipboardRepresentations(representationDoc, representationPage, representationSelection, signal),
+          signal,
+        ) ?? {}
+        if (signal.aborted || clipboardWriteSequence.get(editor) !== writeSeq) return
+        await writeClipboard(externalAssets)
+      }
+      const pending = writeClipboardWithRepresentations()
       pendingClipboardWrites.set(editor, pending)
       try { await pending } catch (error) {
         if (copiedPackets.get(editor) === forma) copiedPackets.delete(editor)
         throw error
-      } finally {
-        if (pendingClipboardWrites.get(editor) === pending) pendingClipboardWrites.delete(editor)
-        if (pendingClipboardPackets.get(editor) === forma) pendingClipboardPackets.delete(editor)
-      }
-      action.result(command === 'copy' ? ActionOutcome.observed : ActionOutcome.unchanged)
-      if (command === 'cut') {
-        if (!current()) throw new Error('复制期间选择已变化，原图层已保留')
-        if (signal.aborted || clipboardWriteSequence.get(editor) !== writeSeq) return
-        const version = editor.state.version
-        editor.remove()
-        action.result(editor.state.version !== version ? ActionOutcome.committed : ActionOutcome.unchanged)
-      }
+      } finally { releasePending(pending) }
+      action.result(ActionOutcome.observed)
       return
     }
     if (command === 'paste' || command === 'paste-to-replace' || command === 'paste-in-place' || command === 'paste-over-selection' || command === 'paste-here') {

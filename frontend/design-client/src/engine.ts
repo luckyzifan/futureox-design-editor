@@ -101,6 +101,7 @@ import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema3
 import { invalidatedFlowStarts } from './prototype-flows'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
 import { remapCopiedConnector } from './clipboard-core'
+import { captureClipboardSourceParents, hasRestorableCutParent, restoreCutParentId } from './clipboard-cut-parents'
 import { editableNetwork, editablePointNetwork } from './editable-network'
 import { nextVectorEditLatch } from './figma-vector-edit'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, freehandToolActionLabel, SKETCH_PENCIL_COLOR, type FreehandTool, type PencilSettings } from './freehand'
@@ -439,6 +440,7 @@ export class Editor {
     /** Last packet serialized by exportClipboard() for this in-memory session copy. */
     exportedPacket?: string
     exportedSnapshot?: ClipboardRenderSnapshot
+    cutParents?: Record<string, string> // Cut roots' same-document source parents, restored when live.
   } | null = null
   private readonly cameraState = new CameraState(undefined, () => interfacePreference.getSnapshot().rememberViewport)
   private readonly pageViews = new Map<string, View>()
@@ -2826,7 +2828,7 @@ export class Editor {
   updateProperties(ids: string[], patch: Partial<DesignNode> | ((n: DesignNode, document: DesignDocument) => void), label = '修改属性') {
     this.update(ids, patch, label, 'properties')
   }
-  remove() {
+  remove(pruneEmpty = true) {
     const action = beginEditorAction(this, CanvasAction.delete, ActionSource.unknown, 204)
     try {
     if (this.selectionSplitsLocked()) return
@@ -2835,13 +2837,13 @@ export class Editor {
     const selection = interfacePreference.getSnapshot().uiMode === 'sketch'
       ? sketchDeleteSuccessor(this.state.doc, this.state.page, ids, this.parentMap())
       : []
-    this.removeNodes(ids, '删除图层', selection)
+    this.removeNodes(ids, '删除图层', selection, pruneEmpty)
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
   /** Explicit-id deletion for canvas tools (eraser). Locked layers and layers
    * under a locked ancestor are skipped, matching selection-based delete. */
-  removeNodes(ids: string[], label = '删除图层', selection?: string[]) {
+  removeNodes(ids: string[], label = '删除图层', selection?: string[], pruneEmpty = true) {
     const action = beginEditorAction(this, CanvasAction.delete, ActionSource.unknown, 205)
     try {
     this.change(
@@ -2876,7 +2878,7 @@ export class Editor {
           del(id)
         }
         for (const { list, drop } of byParent.values()) list.splice(0, list.length, ...list.filter((id) => !drop.has(id)))
-        pruneEmptyGroups(d, parents, byParent.keys())
+        if (pruneEmpty) pruneEmptyGroups(d, parents, byParent.keys())
       },
       selection,
     )
@@ -3865,7 +3867,7 @@ export class Editor {
     liftGeneratedCopyRoots(nodes, roots, source)
     return { nodes, roots, document: source }
   }
-  copy() {
+  copy(notify = true) {
     if (!this.settleOwnedPropertyPreview('export')) return
     const graph = this.copyGraph(this.topSelection(true)), parents=allParents(graph.document)
     const placements=Object.fromEntries(graph.roots.map(id=> {
@@ -3875,7 +3877,7 @@ export class Editor {
     }))
     this.clipboard = { ...graph, placements, sourceSession: this.sessionEpoch }
     this.duplicateOffset = 10
-    this.notify('已复制图层')
+    if (notify) this.notify('已复制图层')
   }
   exportClipboard(cut = false): string | null {
     if (!this.settleOwnedPropertyPreview('export')) return null
@@ -3884,9 +3886,8 @@ export class Editor {
       if (this.topSelection(true).some(id => !unlockedTop.has(id)))
         throw new Error('锁定图层可复制；剪切前请先解锁')
     }
-    this.copy()
-    const content = this.clipboard
-    if (!content?.roots.length) return null
+    this.copy(!cut)
+    const content = this.clipboard; if (!content?.roots.length) return null; if (cut) content.cutParents = captureClipboardSourceParents(content.document, content.roots)
     // Ordinary copy keeps the layer and drops links to uncopied destinations.
     // Cut must reject because deleting the source would break that interaction.
     const semantics = dropUnavailableClipboardTargets(
@@ -3966,7 +3967,7 @@ export class Editor {
         previous.roots.length === roots.length && previous.roots.every((id, index) => id === roots[index])
       const remembered = samePacket ? previous.sourceParentPastedRoots : undefined
       const pastedRoots = samePacket ? previous.pastedRoots : undefined
-      this.clipboard = { nodes, roots, document, placements, selection: value.selection ? [...new Set(value.selection as string[])] : undefined, sourceParentPastedRoots: remembered, pastedRoots }
+      this.clipboard = { nodes, roots, document, placements, selection: value.selection ? [...new Set(value.selection as string[])] : undefined, sourceParentPastedRoots: remembered, pastedRoots, cutParents: samePacket ? previous.cutParents : undefined }
       this.duplicateOffset = 10
     } finally { activateDocumentFonts(this.state.doc) }
   }
@@ -4039,8 +4040,8 @@ export class Editor {
     const copiedSelection = !!selected.length && selected.every(id => content.roots.includes(id) || !!content.selection?.includes(id) || sourceParentPasted(id))
     const multiFrames = !replace && !inPlace && !selectedContainers && !copiedSelection
       ? multiFramePasteTargets(before, selected, parents).filter(id => !content.roots.includes(id)) : []
-    let targets=replace?selected:selectedContainers ? selected : multiFrames.length ? multiFrames
-      : !inPlace && shared && before.nodes[shared] && !content.roots.includes(shared) ? [shared] : []
+    const cutParent = !replace && !inPlace && !selected.length ? restoreCutParentId(content.cutParents, content.roots, before, parents, this.state.page) : undefined
+    let targets=replace?selected:selectedContainers ? selected : multiFrames.length ? multiFrames : !inPlace && shared && before.nodes[shared] && !content.roots.includes(shared) ? [shared] : cutParent ? [cutParent] : []
     if(!targets.length){
       if(replace){this.notify('请选择要替换的图层');return}
       if (inPlace) { this.paste(true); return }
@@ -4197,8 +4198,8 @@ export class Editor {
    * Each copy stays in that source's parent. `step` is parent-space X/Y;
    * paste-in-place passes 0. A single shared parent, a chosen container, or a
    * foreign clipboard keeps the existing destination. */
-  private pasteUnderSourceParents(content: { roots: string[]; placements?: Record<string, { transform: Matrix }>; sourceParentPastedRoots?: Set<string> }, before: DesignDocument, step = this.duplicateOffset, advanceStep = true): boolean {
-    if (content.roots.length < 2) return false
+  private pasteUnderSourceParents(content: { roots: string[]; placements?: Record<string, { transform: Matrix }>; sourceParentPastedRoots?: Set<string>; cutParents?: Record<string, string> }, before: DesignDocument, step = this.duplicateOffset, advanceStep = true): boolean {
+    if (content.roots.length < 2 || (content.cutParents && this.topSelection().length)) return false
     const parents = allParents(before)
     const owningPage = (parentId: string): string | undefined => {
       let current: string | undefined = parentId
@@ -4211,11 +4212,10 @@ export class Editor {
       return undefined
     }
     const located = content.roots.map(id => {
-      if (!before.nodes[id]) return null
-      const parent = parents.get(id)
+      const parent = before.nodes[id] ? parents.get(id) : content.cutParents?.[id]
       // Cross-page paste must land on the active destination page rather than
       // silently teleporting copies back onto the source page.
-      if (!parent || owningPage(parent) !== this.state.page) return null
+      if (!parent || !(before.nodes[parent] || before.pages.some(page => page.id === parent)) || owningPage(parent) !== this.state.page) return null
       return { id, parent }
     })
     if (located.some(item => !item)) return false
@@ -4499,7 +4499,7 @@ export class Editor {
   pasteAtViewportCenterIfOffscreen(size: { width: number; height: number }): boolean {
     const content = this.clipboard
     if (!content?.roots.length || !content.placements ||
-        content.roots.some(id => !content.nodes[id] || !content.placements![id])) return false
+        (content.cutParents && !this.topSelection().length && hasRestorableCutParent(content.cutParents, content.roots, this.state.doc, this.state.page)) || content.roots.some(id => !content.nodes[id] || !content.placements![id])) return false
     if (!(size.width > 0) || !(size.height > 0) || !Number.isFinite(size.width) || !Number.isFinite(size.height)) return false
     const view = this.flushPendingView()
     const zoom = Number.isFinite(view.zoom) && view.zoom > 0 ? view.zoom : 1
