@@ -6,10 +6,9 @@ import { MAX_TEXT_CODE_UNITS, type DesignNode } from './model'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { MarkdownView } from './design-ai/MarkdownView'
-import { isSpecification, MAX_SPECIFICATION_NAME_LENGTH, specificationText } from './specifications'
+import { isSpecification, MAX_SPECIFICATION_NAME_LENGTH, specificationMarkdownFileName, specificationText } from './specifications'
 import { interactivePath } from './selection-hierarchy'
 import { download } from './persistence'
-import { filename } from './export-names'
 import './specification-dialog.css'
 
 export type SpecificationSession = {
@@ -89,6 +88,14 @@ export function SpecificationDialog({ editor, session, onClose }: {
   const save = () => {
     if (tooLong || nameTooLong) return
     if (isStale() || editor.state.busy || editor.interactionActive) { setFailure(copy.stale); return }
+    if (editor.state.page !== session.page) {
+      const switched = editor.switchPage(session.page)
+      if (!switched || editor.sessionGeneration !== session.session || editor.state.doc.id !== session.documentId ||
+          editor.state.page !== session.page || isStale() || editor.state.busy || editor.interactionActive) {
+        setFailure(copy.stale)
+        return
+      }
+    }
     const nextName = name.trim() || copy.untitled
     if (isInsert) {
       const created = structuredClone(session.node)
@@ -150,7 +157,7 @@ export function SpecificationDialog({ editor, session, onClose }: {
         </div>
       )}
       <footer>
-        <button type="button" disabled={!markdown.length} onClick={() => download(`${filename(name.trim() || copy.untitled)}.md`,
+        <button type="button" disabled={!markdown.length} onClick={() => download(specificationMarkdownFileName(name, copy.untitled),
           new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))}>{copy.export}</button>
         <button type="button" onClick={requestClose}>{copy.cancel}</button>
         <button type="button" className="primary" disabled={tooLong || nameTooLong} onClick={save}>{copy.save}</button>

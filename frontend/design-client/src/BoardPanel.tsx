@@ -6,9 +6,8 @@ import { paint, type ConnectorEndpoint, type DesignNode } from './model'
 import { NumberField } from './fields'
 import { isEffectivelyLocked } from './layer-lock'
 import { boardToolLabel, boardToolNames, figjamStickyPalette, resizeTable, type BoardTool } from './board-tools'
-import { isSpecification, specificationText } from './specifications'
+import { isSpecification, specificationMarkdownFileName, specificationText } from './specifications'
 import { download } from './persistence'
-import { filename } from './export-names'
 
 function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode }) {
   const { locale } = useProfessionalDialogText()
@@ -329,7 +328,7 @@ export function BoardPanel({ editor, node, onEditSpecification }: {
                 data-testid="spec-export-markdown"
                 disabled={!node.text.length}
                 onClick={() => download(
-                  `${filename(node.name.trim() || specCopy.untitled)}.md`,
+                  specificationMarkdownFileName(node.name, specCopy.untitled),
                   new Blob([node.text], { type: 'text/markdown;charset=utf-8' }),
                 )}
               >

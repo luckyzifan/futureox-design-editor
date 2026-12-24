@@ -4,7 +4,7 @@
 // and then succeeds moments later. The Rust side retries the same errors.
 import { randomBytes } from 'node:crypto'
 import { constants, renameSync } from 'node:fs'
-import { mkdir, open, rename as renameAsync, rm } from 'node:fs/promises'
+import { copyFile, mkdir, open, rename as renameAsync, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 const TRANSIENT_RENAME_CODES = new Set(['EACCES', 'EPERM', 'EBUSY', 'EEXIST'])
@@ -42,6 +42,31 @@ export async function writeFileAtomic(targetPath, data, { mode, platform = proce
     await renameWithRetry(tmp, targetPath, { platform })
   } catch (error) {
     if (!closed) await handle.close().catch(() => {})
+    await rm(tmp, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
+export async function copyFileAtomic(sourcePath, targetPath, {
+  copy = copyFile,
+  openFile = open,
+  rename = renameAsync,
+  wait = pause,
+  platform = process.platform,
+  random = randomBytes,
+} = {}) {
+  const dir = path.dirname(targetPath)
+  const tmp = path.join(dir, `.${path.basename(targetPath)}.${process.pid}.${random(12).toString('hex')}.tmp`)
+  let handle = null
+  try {
+    await copy(sourcePath, tmp, constants.COPYFILE_EXCL)
+    handle = await openFile(tmp, constants.O_RDWR | (platform === 'win32' ? 0 : (constants.O_NOFOLLOW || 0)))
+    await handle.sync()
+    await handle.close()
+    handle = null
+    await renameWithRetry(tmp, targetPath, { rename, wait, platform })
+  } catch (error) {
+    if (handle) await handle.close().catch(() => {})
     await rm(tmp, { force: true }).catch(() => {})
     throw error
   }
