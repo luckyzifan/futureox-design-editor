@@ -1544,7 +1544,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         <button type="button" title={collapseTitle} aria-label={text.collapseAllLayers}
           onClick={collapseAllLayers}><ChevronsDownUp size={14}/></button>
         {sections.length > 0 && <label className="sketch-section-jump" title={locale === 'en' ? 'Go to Section…' : '转到分区…'}>
-          <List size={15} aria-hidden />
+          <List size={16} aria-hidden />
           <AppSelect
             ariaLabel={locale === 'en' ? 'Go to Section…' : '转到分区…'}
             value=""
@@ -1602,7 +1602,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
             else requestLayerFind(searchToggle.current)
           }}><Search size={14} /></button>}
         {tab === 'layers' && <button type="button" title={collapseTitle} aria-label={text.collapseAllLayers}
-          onClick={collapseAllLayers}><ChevronsDownUp size={13} /></button>}
+          onClick={collapseAllLayers}><ChevronsDownUp size={14} /></button>}
       </div>}
       <div id={`${tabId}-assets-panel`} role={railNavigation ? 'region' : 'tabpanel'} className="layers-tabpanel" hidden={tab !== 'assets'}
         aria-label={railNavigation ? text.componentAssetsLabel : undefined} aria-labelledby={railNavigation ? undefined : `${tabId}-assets-tab`}>
@@ -1932,9 +1932,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 >
                   {n.children.length && !activeTypeFilters ? (
                     !expanded && !layerQuery.trim() ? (
-                      <ChevronRight size={11} />
+                      <ChevronRight size={12} />
                     ) : (
-                      <ChevronDown size={11} />
+                      <ChevronDown size={12} />
                     )
                   ) : null}
                 </button>
@@ -1947,7 +1947,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 drawThumbnails ? <DrawLayerThumbnail layer={n} glyph={glyph} iconKind={iconKind} iconSize={13} /> : <Icon
                   data-layer-type-icon=""
                   data-layer-icon-kind={iconKind}
-                  size={13}
+                  size={14}
                   color={figmaComponent ? 'var(--figma-component-purple, #9747ff)' : (n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined)}
                   fill={n.component ? 'currentColor' : 'none'}
                 />}
@@ -1992,7 +1992,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                       })
                     }}
                   >
-                    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
                       <path d="M8 2v8M5 5l3-3 3 3M3 11v2.5h10V11" />
                     </svg>
                   </span>
@@ -2010,7 +2010,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                     onKeyDown={keepToggleActivationOnButton}
                     onPointerDown={(event) => beginSweep(event, id, 'locked')}
                   >
-                    {shownLocked ? <Lock size={11} /> : <Unlock size={11} />}
+                    {shownLocked ? <Lock size={12} /> : <Unlock size={12} />}
                   </button>
                   <button
                     type="button"

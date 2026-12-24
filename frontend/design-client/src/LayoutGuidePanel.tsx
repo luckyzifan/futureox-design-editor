@@ -177,7 +177,7 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
   const remove = (index: number) => edit(current => current.filter((_, i) => i !== index), '移除布局网格')
   const addLabel = tr(compact ? '添加布局辅助线' : '添加布局网格')
   const add = <button type="button" aria-label={addLabel} title={addLabel} disabled={allLocked || targetFrames.every(item => frameGrids(item).length >= MAX_LAYOUT_GRIDS)}
-    onClick={() => edit(current => current.length < MAX_LAYOUT_GRIDS ? [...current, defaultLayoutGrid()] : current, '添加布局网格')}><Plus size={15} /></button>
+    onClick={() => edit(current => current.length < MAX_LAYOUT_GRIDS ? [...current, defaultLayoutGrid()] : current, '添加布局网格')}><Plus size={16} /></button>
   const fields = (value: LayoutGrid, index: number) => <GridFields grid={value}
     update={patch => update(index, patch)} unitScale={value.axis === 'row' ? units.y : units.x} />
   if (!compact) return <div className="layout-grid-list">
@@ -208,11 +208,11 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
           onClick={event => {
             if (active?.index === index) close(true)
             else if (commitPendingEdits(editor)) setActive({ index, trigger: event.currentTarget })
-          }}><Icon size={15} /><span title={summary}>{summary}</span></button>
+          }}><Icon size={16} /><span title={summary}>{summary}</span></button>
         <button type="button" aria-label={`${tr('显示布局网格')} · ${summary}`} aria-pressed={value.visible}
           disabled={allLocked} onClick={() => update(index, { visible: !value.visible })}>{value.visible ? <Eye size={14} /> : <EyeOff size={14} />}</button>
         <button type="button" title={tr('移除网格')} aria-label={`${tr('移除网格')} · ${summary}`}
-          disabled={allLocked} onClick={() => remove(index)}><Minus size={15} /></button>
+          disabled={allLocked} onClick={() => remove(index)}><Minus size={16} /></button>
       </div>
     })}
     {active && grid && <div ref={popover} id={popoverId} role="dialog" tabIndex={-1}

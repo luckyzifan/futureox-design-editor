@@ -129,7 +129,7 @@ export function StylePropertyRow({ sketch, figmaFlat, label, effect, check, acti
   return <div className="sketch-style-row" onDragOver={drag?.over} onDrop={drag?.drop}>
     <div className="sketch-style-header">
       {drag && <span draggable className="sketch-style-grip" title={dragLabel} aria-label={dragLabel}
-        role="img" onDragStart={drag.start} onDragEnd={drag.end}><GripVertical size={13} aria-hidden /></span>}
+        role="img" onDragStart={drag.start} onDragEnd={drag.end}><GripVertical size={14} aria-hidden /></span>}
       {check}
       {extra ? <span>{label}</span> : <button type="button" className="sketch-style-disclosure" aria-expanded={open}
         aria-controls={details} onClick={() => setOpen(value => !value)}>

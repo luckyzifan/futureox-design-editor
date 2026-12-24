@@ -3222,7 +3222,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-haspopup="menu" aria-expanded={menu} onKeyDown={fileMenuKeyDown} onClick={toggleFileMenu}>
             <img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" aria-hidden="true" />
             {!docked && <strong>Futureox Design</strong>}
-            <ChevronDown size={13} />
+            <ChevronDown size={14} />
           </button>
   }
   const figmaInspectorDocked = uiMode === 'figma' && !showHome && !uiHidden && selectionShowsInspector && !agentDockDocked
@@ -3258,7 +3258,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             aria-label={chromeCollapsed ? menuText.expandUi : menuText.collapseUi}
             title={`${menuText.collapseUi} / ${menuText.expandUi} (${chromeUsesHidden ? figmaHideLabel ?? formatShortcutCombo('Mod+\\', shortcutContext.platform) : formatShortcutCombo('Mod+.', shortcutContext.platform)})`}
             aria-pressed={chromeCollapsed} onClick={toggleShownChrome}>
-            {chromeCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}<span className="ui-collapse-toggle-label" aria-hidden="true">{chromeCollapsed ? menuText.expandUi : menuText.collapseUi}</span>
+            {chromeCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}<span className="ui-collapse-toggle-label" aria-hidden="true">{chromeCollapsed ? menuText.expandUi : menuText.collapseUi}</span>
           </button>
   const previewPrototype = uiMode === 'figma' && <button type="button" className="prototype-preview-button" aria-label={locale === 'en' ? 'Preview prototype' : '预览原型'} title={locale === 'en' ? 'Preview prototype' : '预览原型'}
             disabled={!canPreviewPrototype} onClick={() => setShowPrototype({ kind: 'inline' })}><Play size={16} /><span>{locale === 'en' ? 'Preview' : '预览'}</span></button>
@@ -3428,7 +3428,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       title={saveStatusTitle}
       role="status"
     >
-      {saveStatusDirty || saveStatusError ? <span aria-hidden="true">●</span> : saveStatusPristine ? null : <Check size={13} />}
+      {saveStatusDirty || saveStatusError ? <span aria-hidden="true">●</span> : saveStatusPristine ? null : <Check size={14} />}
       <span className="save-status-label" title={saveStatusTitle}>{saveStatusText}</span>
     </span>
     {desktopSession&&ready&&<LocalWindowControl editor={editor} session={desktopSession} live={localWindows}/>}
@@ -3673,7 +3673,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             <button type="button" className="sketch-preview-tool" aria-label={locale === 'en' ? 'Preview' : '预览'}
               title={locale === 'en' ? 'Preview prototype' : '预览交互原型'}
               disabled={toolbarDisabled || !sketchStart}
-              onClick={() => requestSketchPreview()}><Play size={18} /></button>
+              onClick={() => requestSketchPreview()}><Play size={16} /></button>
             <button type="button" id="sketch-show-prototype" aria-label={panelText.prototype}
               aria-pressed={activeProperties === 'prototype'} disabled={toolbarDisabled || sourceBrowsing}
               title={activeProperties === 'prototype'
@@ -3683,7 +3683,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 if (switchSketchProperties(activeProperties === 'prototype' ? 'design' : 'prototype')) {
                   setShowInspector(true); setUiMinimized(false)
                 }
-              }}><Spline size={18} /></button>
+              }}><Spline size={16} /></button>
           </div>}
           <details ref={workspaceActions} className="workspace-actions" onKeyDown={event => {
             event.stopPropagation()
@@ -3787,14 +3787,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'figma' && desktopSession?.supportsWorkspace && !inlineFigmaTabs && <WorkspaceTabs session={desktopSession} activeId={s.doc.id}
         onOpenNewTab={source ? undefined : openFigmaNewTab} />}
       {menu && <WorkspaceFileMenu anchor={fileMenuTrigger.current} close={() => setMenu(false)}>
-            <button type="button" onClick={enterHome}><FolderOpen size={15} />{menuText.localHome}</button>
+            <button type="button" onClick={enterHome}><FolderOpen size={16} />{menuText.localHome}</button>
             {uiMode === 'sketch' && <button type="button" onClick={() => { setMenu(false); openPersistentLibrary() }}>
               {desktopSession ? menuText.localDesign : menuText.myDesigns}
             </button>}
-            <button type="button" onClick={openSettings}><SettingsIcon size={15} />{panelText.settingsTitle}</button>
-            <button type="button" disabled={!!largeDocument || !!source} onClick={() => { setMenu(false); setPluginPanelView('plugins') }}><Puzzle size={15} />{locale === 'en' ? 'Plugins' : '插件'}</button>
+            <button type="button" onClick={openSettings}><SettingsIcon size={16} />{panelText.settingsTitle}</button>
+            <button type="button" disabled={!!largeDocument || !!source} onClick={() => { setMenu(false); setPluginPanelView('plugins') }}><Puzzle size={16} />{locale === 'en' ? 'Plugins' : '插件'}</button>
             <button type="button" onClick={() => { const opener = fileMenuTrigger.current; setMenu(false); requestCommandSearch(opener) }}>
-              <Search size={15} />{commandSearchLabels.title}
+              <Search size={16} />{commandSearchLabels.title}
               <kbd>{shortcutLabels('open-command-search', shortcutContext)}</kbd>
             </button>
             {uiMode === 'sketch' && <>
@@ -3810,17 +3810,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             {(() => {
               const fileActions = <>
                 <button onClick={() => { void createNewDocument(newBlankDocument()) }}>
-                  <Plus size={15} />{panelText.newDesign}
+                  <Plus size={16} />{panelText.newDesign}
                 </button>
                 {desktopSession ? <>
                   <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); setShowCatalog(true) }}>
-                    <FolderOpen size={15} />{menuText.projectFolder}
+                    <FolderOpen size={16} />{menuText.projectFolder}
                   </button>
                   <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { setMenu(false); void openLocalDesign().catch(error => editor.notify(error instanceof Error ? error.message : String(error))) }}>
-                    <FolderOpen size={15} />{menuText.openLocalDesign} <kbd>{formatShortcutCombo(uiMode === 'sketch' && shortcutContext.platform === 'mac' && desktopSession?.supportsWorkspace ? 'Mod+Shift+O' : 'Mod+O', shortcutContext.platform)}</kbd>
+                    <FolderOpen size={16} />{menuText.openLocalDesign} <kbd>{formatShortcutCombo(uiMode === 'sketch' && shortcutContext.platform === 'mac' && desktopSession?.supportsWorkspace ? 'Mod+Shift+O' : 'Mod+O', shortcutContext.platform)}</kbd>
                   </button>
                   <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); void desktopSession.recover() }}>{menuText.recover}</button>
-                </> : <button onClick={() => void openLocalFiles()}><FolderOpen size={15} />{menuText.localFilesTrash}</button>}
+                </> : <button onClick={() => void openLocalFiles()}><FolderOpen size={16} />{menuText.localFilesTrash}</button>}
                 {uiMode === 'sketch' && !source && <div className="render-quality" role="group" aria-label={menuText.renderQuality}>
                   <span>{menuText.renderQualityShort}</span>
                   <button aria-pressed={(s.doc.rasterProfile || 'analytic') === 'analytic'} disabled={!!s.doc.colorManagement} title={s.doc.colorManagement ? menuText.wideGamutTitle : undefined} onClick={() => editor.change('标准渲染质量', (d) => { d.rasterProfile = 'analytic' })}>{menuText.standardQuality}</button>
@@ -3839,14 +3839,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                   else if (desktopSession) { setMenu(false); void desktopSession.save(true) }
                   else void switchDocument({ ...structuredClone(s.doc), id: uid(), name: duplicateName(s.doc.name, locale === 'en' ? 'en' : 'zh-CN') }, undefined, false)
                 }}>
-                  <Plus size={15} />{source ? menuText.exportFull : menuText.exportCopy}
+                  <Plus size={16} />{source ? menuText.exportFull : menuText.exportCopy}
                   {desktopSession?.supportsWorkspace && !source && uiMode === 'figma' && <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>}
                 </button>
-                <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void triggerImportFile('open') }}><FolderOpen size={15} />{menuText.importFormats}</button>
-                <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void dispatchEditorCommand(editor, 'place-image') }}><ImagePlus size={15} />{menuText.placeImage}<kbd>{formatShortcutCombo('Mod+Shift+K', shortcutContext.platform)}</kbd></button>
+                <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void triggerImportFile('open') }}><FolderOpen size={16} />{menuText.importFormats}</button>
+                <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void dispatchEditorCommand(editor, 'place-image') }}><ImagePlus size={16} />{menuText.placeImage}<kbd>{formatShortcutCombo('Mod+Shift+K', shortcutContext.platform)}</kbd></button>
                 {!source && desktop?.largeDocument && <button type="button" disabled={!ready || switching || desktopStatus.busy || editor.interactionActive} onClick={() => { if (!commitPendingEdits(editor)) return; setMenu(false); setLargeDocument({ openingToken: beginOpening('open') }) }}>{menuText.openLarge}</button>}
                 {uiMode === 'sketch' && (['inspect', 'edit'] as const).map(mode => <button type="button" key={mode} disabled={!ready || switching || desktopStatus.busy || s.busy || editor.interactionActive || !sketchCapabilities[mode]} title={sketchCapabilities[mode] ? (mode === 'inspect' ? menuText.sketchInspectTitle : menuText.sketchEditTitle) : menuText.sketchUnavailable} onClick={() => { if (!commitPendingEdits(editor)) return; fileImports.invalidate(); setMenu(false); setSketchMode(mode) }}>{mode === 'inspect' ? menuText.inspectSketch : menuText.editSketch}</button>)}
-                <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void triggerImportFile('append') }}><Plus size={15} />{menuText.appendCanvas}</button>
+                <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void triggerImportFile('append') }}><Plus size={16} />{menuText.appendCanvas}</button>
                 <hr />
                 <button onClick={() => { void switchDocument(demo()) }}>{menuText.openSample}</button>
                 {uiMode === 'sketch' && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { if (!commitPendingEdits(editor)) return; setMenu(false); setShowSketchData(true) }}>{menuText.sketchData}</button>}
@@ -4084,12 +4084,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             <button type="button" ref={leftPanelToggle} className="canvas-panel-toggle left"
               title={`${showLayers?panelText.collapse:panelText.expand} · ${panelText.left}`} aria-label={panelText.left}
               aria-expanded={showLayers} onClick={() => togglePanel('left')}>
-              {showLayers?<PanelLeftClose size={15}/>:<PanelLeftOpen size={15}/>}
+              {showLayers?<PanelLeftClose size={16}/>:<PanelLeftOpen size={16}/>}
             </button>
             <button type="button" ref={rightPanelToggle} className="canvas-panel-toggle right"
               title={`${showInspector?panelText.collapse:panelText.expand} · ${panelText.right}`} aria-label={panelText.right}
               aria-expanded={showInspector} onClick={() => togglePanel('right')}>
-              {showInspector?<PanelRightClose size={15}/>:<PanelRightOpen size={15}/>}
+              {showInspector?<PanelRightClose size={16}/>:<PanelRightOpen size={16}/>}
             </button>
           </div>}
           {source&&<Suspense fallback={null}><SourceDocumentStatus source={source}/></Suspense>}
@@ -4117,7 +4117,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               title={`${menuText.expandUi} (${figmaHideLabel ?? formatShortcutCombo('Mod+\\', shortcutContext.platform)})`}
               onClick={toggleFigmaChrome}
             >
-              <PanelLeftOpen size={15} aria-hidden="true" />
+              <PanelLeftOpen size={16} aria-hidden="true" />
               <span>{menuText.expandUi}</span>
             </button>
           )}
@@ -4134,7 +4134,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 else requestShortcutReference(event.currentTarget)
               }}
             >
-              <HelpCircle size={15} aria-hidden="true" />
+              <HelpCircle size={16} aria-hidden="true" />
             </button>
           )}
         </div>

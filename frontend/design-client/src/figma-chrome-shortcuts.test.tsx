@@ -537,14 +537,21 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
   const before = current.authoredDocument
   const codeButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="代码块"]')
   const brushButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="画笔"]')
+  const arrangeButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="排列与编辑"]')!
   const name = () => document.querySelector<HTMLInputElement>('input[aria-label="文档名称"]')!
   const reference = () => document.querySelector<HTMLElement>('.shortcut-reference')
   const shortcutRow = (command: string) => reference()?.querySelector(`[data-shortcut-command="${command}"] kbd`)
   const mode = (label: string) => document.querySelector<HTMLButtonElement>(`.figma-toolbelt-mode [aria-label="${label}"]`)!
 
-  expect(codeButton()?.getAttribute('data-tooltip')).toBe('代码块 (B)')
-  expect(codeButton()?.getAttribute('aria-keyshortcuts')).toBe('B')
-  expect(codeButton()?.getAttribute('aria-pressed')).toBe('false')
+  // Whiteboard and utility tools stay in the Arrange & Edit menu instead of
+  // inflating the narrow bottom toolbar with extra top-level buttons.
+  expect(codeButton()).toBeNull()
+  expect(document.querySelector('.figma-workspace-tools button[aria-label="实用工具"]')).toBeNull()
+  expect(document.querySelector('.figma-workspace-tools button[aria-label="橡皮"]')).toBeNull()
+  await act(async () => arrangeButton().click())
+  expect(document.querySelector('[role="menuitem"][aria-label="代码块"] kbd')?.textContent).toBe('B')
+  expect(document.querySelector('[role="menuitemradio"][aria-label="橡皮"]')).not.toBeNull()
+  await act(async () => arrangeButton().click())
   expect(brushButton()).toBeNull()
 
   await act(async () => name().focus())
@@ -559,7 +566,6 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
   expect(selected.defaultPrevented).toBe(true)
   expect(current.state.tool).toBe('code-block')
   expect(current.state.busy).toBe(false)
-  expect(codeButton()?.getAttribute('aria-pressed')).toBe('true')
   expect(current.authoredDocument).toBe(before)
   expect(current.canUndo).toBe(false)
 
@@ -569,7 +575,6 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
 
   await act(async () => mode('绘制').click())
   expect(mode('绘制').getAttribute('aria-checked')).toBe('true')
-  expect(codeButton()).toBeNull()
   expect(brushButton()?.getAttribute('data-tooltip')).toBe('画笔 (B)')
   expect(brushButton()?.getAttribute('aria-keyshortcuts')).toBe('B')
   expect(shortcutRow('set-tool-brush')?.textContent).toBe('B')
@@ -592,11 +597,9 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
 
   await act(async () => mode('设计').click())
   expect(current.state.tool).toBe('select')
-  expect(codeButton()?.getAttribute('data-tooltip')).toBe('代码块 (B)')
   expect(brushButton()).toBeNull()
   await press(canvas(), 'b', { code: 'KeyB' })
   expect(current.state.tool).toBe('code-block')
-  expect(codeButton()?.getAttribute('aria-pressed')).toBe('true')
   expect(shortcutRow('set-tool-code-block')?.textContent).toBe('B')
 
   // Editable textarea / contenteditable fields also keep B without switching tools.
@@ -614,19 +617,20 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
 
   // English locale tooltips and Arrange & Edit menu shortcut hints reflect Design vs Draw accurately.
   await act(async () => { interfacePreference.set({ locale: 'en' }); canvas().focus() })
-  const enCodeButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="Code block"]')
   const enBrushButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="Brush"]')
+  const enArrangeButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="Arrange and edit"]')!
   const enMode = (label: string) => document.querySelector<HTMLButtonElement>(`.figma-toolbelt-mode [aria-label="${label}"]`)!
-  expect(enCodeButton()?.getAttribute('data-tooltip')).toBe('Code block (B)')
-  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Arrange and edit"]')!.click())
+  expect(document.querySelector('.figma-workspace-tools button[aria-label="Code block"]')).toBeNull()
+  await act(async () => enArrangeButton().click())
   expect(document.querySelector('[role="menuitem"][aria-label="Code block"] kbd')?.textContent).toBe('B')
-  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Arrange and edit"]')!.click())
+  expect(document.querySelector('[role="menuitemradio"][aria-label="Eraser"]')).not.toBeNull()
+  await act(async () => enArrangeButton().click())
 
   await act(async () => enMode('Draw').click())
   expect(enBrushButton()?.getAttribute('data-tooltip')).toBe('Brush (B)')
-  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Arrange and edit"]')!.click())
+  await act(async () => enArrangeButton().click())
   expect(document.querySelector('[role="menuitem"][aria-label="Code block"] kbd')).toBeNull()
-  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Arrange and edit"]')!.click())
+  await act(async () => enArrangeButton().click())
 
   expect(current.authoredDocument).toBe(before)
   expect(current.canUndo).toBe(false)

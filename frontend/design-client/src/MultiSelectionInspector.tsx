@@ -371,7 +371,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
     <div className="geometry-actions">
       <button type="button" aria-label={tr("顺时针旋转 90°")} title={tr("顺时针旋转 90°")}
         disabled={structureDisabled}
-        onClick={() => void dispatchEditorCommand(editor, 'rotate-90-right')}><RotateCw size={15} /></button>
+        onClick={() => void dispatchEditorCommand(editor, 'rotate-90-right')}><RotateCw size={16} /></button>
       <FlipControls editor={editor} />
       <button type="button" aria-label={tr("切换自定义旋转中心")} title={tr("切换自定义旋转中心")}
         aria-pressed={!!selectionPivot?.visible}
@@ -554,7 +554,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       {!sketch && <section className="layout-panel" data-property-section="layout">
         <h3>{tr('布局')}<span className="inspector-heading-actions"><button type="button" disabled={structureDisabled || hasSection}
           aria-label={tr('添加自动布局')} title={tr('添加自动布局')}
-          onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></span></h3>
+          onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={16} /></button></span></h3>
         {dimensions}{primitiveShapeControls}<MultiSelectionLayoutControls editor={editor} nodes={nodes} />{textSizing}
       </section>}
       </fieldset>

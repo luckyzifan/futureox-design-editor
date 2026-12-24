@@ -2885,7 +2885,7 @@ footer button {
 .canvas-panel-toggle:hover { color: var(--workspace-accent); background: var(--workspace-selected); }
 .canvas-panel-toggle:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 2px; }
 .editor-shell .properties-content .panel-tabs { height: 50px; flex: none; display: flex; align-items: center; justify-content: space-between; color: var(--workspace-text); font-size: 12px; font-weight: 600; padding: 0 16px; }
-.editor-shell .properties-content .panel-tabs button { font-size: 20px; padding: 2px 6px; }
+.editor-shell .properties-content .panel-tabs button:not(.app-select-trigger) { font-size: 20px; padding: 2px 6px; }
 .editor-shell .properties-content .panel-tabs .frame-size-preset { margin: 0; font-size: 12px; width: auto; }
 .editor-shell .layout-panel > h4, .layout-grid-list > h4, .layout-section-heading, .layout-guide-section > h3 {
   display: flex; align-items: center; justify-content: space-between;
@@ -3428,7 +3428,23 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
     min-width: 56px;
     max-width: 96px;
   }
-  .editor-shell[data-ui-mode="figma"] .header-right > .primary.workspace-export { font-size: 0; padding: 6px; }
+  .editor-shell[data-ui-mode="figma"] .header-right > .primary.workspace-export {
+    font-size: 0;
+    padding: 6px;
+    gap: 0;
+    overflow: visible;
+    min-width: 32px;
+    min-height: 32px;
+  }
+  .editor-shell[data-ui-mode="figma"] .header-right > .primary.workspace-export > .header-export-label { display: none; }
+  .editor-shell[data-ui-mode="figma"] .header-right > .primary.workspace-export > svg:first-child,
+  .editor-shell[data-ui-mode="figma"] .header-right > .primary.workspace-export > .header-export-icon {
+    display: block;
+    width: 14px;
+    height: 14px;
+    flex: none;
+    margin-inline-end: 6px;
+  }
   .editor-shell[data-ui-mode="figma"] .header-right .locale-switch select { min-width: 62px; padding: 0 4px; font-size: 11px; }
   .editor-shell[data-ui-mode="figma"] .header-right .locale-switch .menu-select-trigger { min-width: 62px; padding: 0 4px; font-size: 11px; }
   .editor-shell[data-ui-mode="figma"] .header-right .ui-mode-switch button { padding: 0 5px; font-size: 11px; }

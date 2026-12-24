@@ -334,9 +334,9 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
           onChange={() => update('visible', !visible)} />
           : <button type="button" aria-label={hideLabel} title={hideLabel}
             aria-pressed={visibleMixed ? 'mixed' : !visible}
-            onClick={() => update('visible', !visible)}>{visible ? <Eye size={13} /> : <EyeOff size={13} />}</button>}
+            onClick={() => update('visible', !visible)}>{visible ? <Eye size={14} /> : <EyeOff size={14} />}</button>}
         <button type="button" aria-label={removeLabel} title={removeLabel} onClick={remove}>
-          {sketch ? <Trash2 size={13} /> : <Minus size={14} />}
+          {sketch ? <Trash2 size={14} /> : <Minus size={14} />}
         </button>
       </div>}
       {field !== 'effects' && <>
