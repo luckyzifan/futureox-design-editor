@@ -1986,7 +1986,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     t.characters = opts && opts.text !== undefined ? String(opts.text) : 'Type something'
     if (opts && opts.alignment) {
       const map = { left: 'LEFT', center: 'CENTER', right: 'RIGHT', justify: 'JUSTIFIED' }
-      const m = map[String(opts.alignment).toLowerCase()]
+      const key = String(opts.alignment).toLowerCase()
+      const m = Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined
       if (m) t.textAlignHorizontal = m
     }
     if (opts && opts.fixedWidth === false) {

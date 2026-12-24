@@ -309,8 +309,9 @@ export function createCommandCompiler({
     else if (key === 'opacity') patch.opacity = finite(value, 'opacity', 0, 1)
     else if (key === 'clipsContent') patch.clip = boolean(value, 'clipsContent')
     else if (key === 'blendMode') {
-      const blend = FIGMA_TO_BLEND[String(value)]
-      if (!blend) throw new PluginApiError('unsupported_api', `Blend mode ${String(value)} is not available`)
+      const raw = String(value)
+      const blend = Object.hasOwn(FIGMA_TO_BLEND, raw) ? FIGMA_TO_BLEND[raw] : undefined
+      if (!blend) throw new PluginApiError('unsupported_api', `Blend mode ${raw} is not available`)
       patch.blend = blend
     } else if (key === 'fills') {
       working.fills = mapNodeFills(value, images, nodeId, working.fills, figmaDocumentColorSpace(currentDoc()), variableId => colorVariableAlphas(currentDoc(), variableCommands ?? commands, variableId, nodeId, figmaDocumentColorSpace(currentDoc())), nodeId ? projectedNode(currentDoc(), nodeId)?.bindings : undefined)
@@ -365,8 +366,9 @@ export function createCommandCompiler({
         for (const item of working.strokes) item.align = mapped
       }
       if (key === 'strokeCap') {
-        const mapped = FIGMA_ARROW_STROKE_CAPS[String(value)]
-        if (!mapped) throw new PluginApiError('unsupported_api', `Stroke cap ${String(value)} is not available`)
+        const raw = String(value)
+        const mapped = Object.hasOwn(FIGMA_ARROW_STROKE_CAPS, raw) ? FIGMA_ARROW_STROKE_CAPS[raw] : undefined
+        if (!mapped) throw new PluginApiError('unsupported_api', `Stroke cap ${raw} is not available`)
         working.strokePrefs.cap = mapped.cap
         working.strokePrefs.endMarker = mapped.endMarker
         working.strokePrefs.figmaCap = mapped.figmaCap
@@ -378,8 +380,9 @@ export function createCommandCompiler({
       }
       if (key === 'strokeJoin') {
         const joins: Record<string, Stroke['join']> = { MITER: 'miter', BEVEL: 'bevel', ROUND: 'round' }
-        const join = joins[String(value)]
-        if (!join) throw new PluginApiError('unsupported_api', `Stroke join ${String(value)} is not available`)
+        const raw = String(value)
+        const join = Object.hasOwn(joins, raw) ? joins[raw] : undefined
+        if (!join) throw new PluginApiError('unsupported_api', `Stroke join ${raw} is not available`)
         working.strokePrefs.join = join
         if (working.strokes[0]) working.strokes[0].join = join
       }
@@ -453,13 +456,15 @@ export function createCommandCompiler({
       const style = ensureText(working)
       if (key === 'textAlignHorizontal') {
         const modes: Record<string, TextStyle['align']> = { LEFT: 'start', CENTER: 'center', RIGHT: 'end', JUSTIFIED: 'justify' }
-        const align = modes[String(value)]
-        if (!align) throw new PluginApiError('unsupported_api', `textAlignHorizontal ${String(value)} is not available`)
+        const raw = String(value)
+        const align = Object.hasOwn(modes, raw) ? modes[raw] : undefined
+        if (!align) throw new PluginApiError('unsupported_api', `textAlignHorizontal ${raw} is not available`)
         style.align = align
       } else if (key === 'textAlignVertical') {
         const modes: Record<string, NonNullable<TextStyle['verticalAlign']>> = { TOP: 'top', CENTER: 'center', BOTTOM: 'bottom' }
-        const align = modes[String(value)]
-        if (!align) throw new PluginApiError('unsupported_api', `textAlignVertical ${String(value)} is not available`)
+        const raw = String(value)
+        const align = Object.hasOwn(modes, raw) ? modes[raw] : undefined
+        if (!align) throw new PluginApiError('unsupported_api', `textAlignVertical ${raw} is not available`)
         style.verticalAlign = align
       } else if (key === 'lineHeight') applyLineHeightStyle(style, value, working.fontSize || 28)
       else style.letterSpacing = letterSpacingOf(value, working.fontSize || 28)
@@ -502,8 +507,9 @@ export function createCommandCompiler({
       }
       if (key === 'layoutMode') {
         const modes: Record<string, AutoLayout['mode']> = { NONE: 'none', HORIZONTAL: 'horizontal', VERTICAL: 'vertical', GRID: 'grid' }
-        const mode = modes[String(value)]
-        if (!mode) throw new PluginApiError('unsupported_api', `layoutMode ${String(value)} is not available`)
+        const raw = String(value)
+        const mode = Object.hasOwn(modes, raw) ? modes[raw] : undefined
+        if (!mode) throw new PluginApiError('unsupported_api', `layoutMode ${raw} is not available`)
         const prevMode = working.layout.mode
         working.layout.mode = mode
         if (mode !== 'horizontal' && working.layout.align === 'baseline') working.layout.align = 'start'
@@ -585,14 +591,16 @@ export function createCommandCompiler({
           MIN: 'start', CENTER: 'center', MAX: 'end',
           SPACE_BETWEEN: 'space-between', SPACE_AROUND: 'space-around', SPACE_EVENLY: 'space-evenly',
         }
-        const mode = modes[String(value)]
-        if (!mode) throw new PluginApiError('unsupported_api', `primaryAxisAlignItems ${String(value)} is not available`)
+        const raw = String(value)
+        const mode = Object.hasOwn(modes, raw) ? modes[raw] : undefined
+        if (!mode) throw new PluginApiError('unsupported_api', `primaryAxisAlignItems ${raw} is not available`)
         working.layout.justify = mode
       } else {
         const modes: Record<string, AutoLayout['align']> = { MIN: 'start', CENTER: 'center', MAX: 'end' }
         if (working.layout.mode === 'horizontal') modes.BASELINE = 'baseline'
-        const mode = modes[String(value)]
-        if (!mode) throw new PluginApiError('unsupported_api', `counterAxisAlignItems ${String(value)} is not available`)
+        const raw = String(value)
+        const mode = Object.hasOwn(modes, raw) ? modes[raw] : undefined
+        if (!mode) throw new PluginApiError('unsupported_api', `counterAxisAlignItems ${raw} is not available`)
         working.layout.align = mode
       }
       patch.layout = {
@@ -674,17 +682,20 @@ export function createCommandCompiler({
       }
       patch.sizing = { ...working.sizing }
     } else if (key === 'layoutSizingHorizontal' || key === 'layoutSizingVertical') {
-      working.sizing = { ...(working.sizing ?? defaultSizing()) }
       const modes: Record<string, Sizing['width']> = { FIXED: 'fixed', HUG: 'hug', FILL: 'fill' }
-      const mode = modes[String(value)]
-      if (!mode) throw new PluginApiError('unsupported_api', `${key} ${String(value)} is not available`)
+      const raw = String(value)
+      const mode = Object.hasOwn(modes, raw) ? modes[raw] : undefined
+      if (!mode) throw new PluginApiError('unsupported_api', `${key} ${raw} is not available`)
+      working.sizing = { ...(working.sizing ?? defaultSizing()) }
       if (key === 'layoutSizingHorizontal') working.sizing.width = mode
       else working.sizing.height = mode
       patch.sizing = { ...working.sizing }
     } else if (key === 'constraints') {
       const spec = record(value, 'constraints')
-      const horizontal = FIGMA_TO_ALIGN[String(spec.horizontal)]
-      const vertical = FIGMA_TO_ALIGN[String(spec.vertical)]
+      const horizontalKey = String(spec.horizontal)
+      const verticalKey = String(spec.vertical)
+      const horizontal = Object.hasOwn(FIGMA_TO_ALIGN, horizontalKey) ? FIGMA_TO_ALIGN[horizontalKey] : undefined
+      const vertical = Object.hasOwn(FIGMA_TO_ALIGN, verticalKey) ? FIGMA_TO_ALIGN[verticalKey] : undefined
       if (!horizontal || !vertical) throw new PluginApiError('unsupported_api', 'constraints must use MIN, CENTER, MAX, STRETCH, or SCALE')
       working.constraints = { horizontal, vertical, referenceWidth: null, referenceHeight: null }
       patch.constraints = working.constraints

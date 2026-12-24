@@ -12,7 +12,7 @@ import { compilePluginTypeScript } from './plugin-source.mjs'
 import { purgeNativePluginState } from './native-plugin-host.mjs'
 import { createPluginRuntimeNetwork, hasWildcardAllowedDomain } from './plugin-ui-network.mjs'
 import { createPluginUiHost } from './plugin-ui.mjs'
-import { record, resultError } from './security.mjs'
+import { assertSender, record, resultError } from './security.mjs'
 import { SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
 import { createHostErrorReporter } from './host-error-log.mjs'
 import { declaredPluginEcosystem, pluginEcosystemForInterfaceMode } from './plugin-ecosystem.mjs'
@@ -777,14 +777,18 @@ export function createDesktopPluginHost({
     ipcMain.on('design-desktop:plugins-exec', (event, value) => {
       try {
         const win = getWindow()
-        if (!win || win.isDestroyed() || event.sender !== win.webContents || !isRendererReady()) {
-          throw Object.assign(new Error('Plugin process sender is not authorized'), { code: 'PLUGIN_PROCESS_DENIED' })
-        }
+        const deny = () => Object.assign(new Error('Plugin process sender is not authorized'), { code: 'PLUGIN_PROCESS_DENIED' })
+        if (!win || win.isDestroyed() || !isRendererReady()) throw deny()
+        try { assertSender(event, win) } catch { throw deny() }
         const params = record(value, ['grant', 'file', 'args', 'cwd', 'timeoutMs', 'input', 'encoding'])
         const result = pluginDirectoryHost().exec(params.grant, params)
         event.returnValue = { status: 'ok', result }
       } catch (error) {
-        event.returnValue = { status: 'error', code: error?.code || 'PLUGIN_PROCESS_FAILED', message: error instanceof Error ? error.message.slice(0, 500) : 'Plugin process failed' }
+        const code = typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)
+          ? error.code
+          : 'PLUGIN_PROCESS_FAILED'
+        const safe = resultError({ code }, getInterfaceLocale?.() === 'en' ? 'en' : 'zh-CN')
+        event.returnValue = { status: 'error', code: safe.code, message: safe.message }
       }
     })
   }

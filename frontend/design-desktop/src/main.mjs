@@ -716,12 +716,8 @@ const IMPORT_PICKED_FONT_TOTAL_BYTES = hostResourceLimits().maxDocumentFontTotal
 const SVG_IMPORT_BYTE_LIMIT = hostResourceLimits().maxExportFileBytes
 const IMPORT_INPUT_MAX_BYTES = 1024 ** 3
 const PERMANENT_PENDING_ERROR_CODES = new Set([
-  'NOT_FOUND',
-  'INVALID_PATH',
-  'INVALID_DOCUMENT',
-  'DOCUMENT_TOO_LARGE',
-  'IMAGE_TOO_LARGE',
-  'UNSUPPORTED_FORMAT',
+  'NOT_FOUND', 'INVALID_PATH', 'INVALID_DOCUMENT', 'DOCUMENT_TOO_LARGE', 'IMAGE_TOO_LARGE',
+  'UNSUPPORTED_FORMAT', 'EACCES', 'ENOENT', 'TOO_LARGE', 'DOCUMENT_RESOURCE_LIMIT', 'SKETCH_ARCHIVE_TOO_LARGE',
 ])
 const openFileFilters = () => [
   { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },

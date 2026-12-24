@@ -12,6 +12,7 @@ import {
   scanDeclaredPlugins,
 } from '../src/plugin-package.mjs'
 import { createDesktopPluginHost } from '../src/ipc-plugin-handlers.mjs'
+import { APP_URL } from '../src/security.mjs'
 
 function buildZip(entries) {
   const locals = []
@@ -190,14 +191,14 @@ test('desktop IPC handlers expose Sketch resources and gate synchronous process 
     await writeSketchPlugin(path.join(root, 'plugins', 'Res.sketchplugin'))
     const handlers = new Map()
     let execListener = null
-    const win = { isDestroyed: () => false, webContents: Object.assign(new EventEmitter(), { send() {} }) }
+    const win = { isDestroyed: () => false, webContents: Object.assign(new EventEmitter(), { send() {}, mainFrame: { url: APP_URL } }) }
     const desktopHost = createDesktopPluginHost({
       runSketchResource,
       app: { getPath: () => root },
       BrowserWindow: class extends EventEmitter {
         constructor() {
           super()
-          this.webContents = Object.assign(new EventEmitter(), { mainFrame: { url: '' }, setWindowOpenHandler() {}, send() {} })
+          this.webContents = Object.assign(new EventEmitter(), { mainFrame: { url: APP_URL }, setWindowOpenHandler() {}, send() {} })
         }
         isDestroyed() { return false }
         loadURL() { return Promise.resolve() }
@@ -235,21 +236,22 @@ test('desktop IPC handlers expose Sketch resources and gate synchronous process 
       await assert.rejects(() => handlers.get('plugins-read-resources')({ grant, paths: ['../manifest.json'] }), /not part of this package/)
 
       assert.equal(typeof execListener, 'function')
-      const trusted = { sender: win.webContents, returnValue: undefined }
+      const senderFrame = win.webContents.mainFrame
+      const trusted = { sender: win.webContents, senderFrame, returnValue: undefined }
       execListener(trusted, { grant, file: 'Contents/Resources/work/run.js', args: ['ipc'] })
       assert.deepEqual(trusted.returnValue, { status: 'ok', result: { status: 0, stdout: 'ipc', stderr: '' } })
 
-      const spoofed = { sender: {}, returnValue: undefined }
+      const spoofed = { sender: {}, senderFrame, returnValue: undefined }
       execListener(spoofed, { grant, file: 'Contents/Resources/work/run.js', args: ['ipc'] })
       assert.equal(spoofed.returnValue.status, 'error')
       assert.equal(spoofed.returnValue.code, 'PLUGIN_PROCESS_DENIED')
 
-      const denied = { sender: win.webContents, returnValue: undefined }
+      const denied = { sender: win.webContents, senderFrame, returnValue: undefined }
       execListener(denied, { grant, file: '/bin/echo', args: ['unsafe'] })
       assert.equal(denied.returnValue.status, 'error')
       assert.equal(denied.returnValue.code, 'PLUGIN_PROCESS_DENIED')
 
-      const extra = { sender: win.webContents, returnValue: undefined }
+      const extra = { sender: win.webContents, senderFrame, returnValue: undefined }
       execListener(extra, { grant, file: 'Contents/Resources/work/run.js', args: [], shell: true })
       assert.equal(extra.returnValue.status, 'error')
     } finally {

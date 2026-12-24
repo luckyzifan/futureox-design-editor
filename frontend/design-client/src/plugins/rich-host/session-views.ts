@@ -578,8 +578,9 @@ export function createSessionViews(context: SessionViewContext) {
       }
       if (body.textAlignHorizontal !== undefined) {
         const modes: Record<string, TextStyle['align']> = { LEFT: 'start', CENTER: 'center', RIGHT: 'end', JUSTIFIED: 'justify' }
-        const align = modes[String(body.textAlignHorizontal)]
-        if (!align) throw new PluginApiError('unsupported_api', `textAlignHorizontal ${String(body.textAlignHorizontal)} is not available`)
+        const raw = String(body.textAlignHorizontal)
+        const align = Object.hasOwn(modes, raw) ? modes[raw] : undefined
+        if (!align) throw new PluginApiError('unsupported_api', `textAlignHorizontal ${raw} is not available`)
         text.align = align
         changed = true
       }
@@ -588,8 +589,12 @@ export function createSessionViews(context: SessionViewContext) {
     return null
   }
   function variableKind(value: unknown) {
-    const kind = ({ COLOR: 'color', FLOAT: 'number', NUMBER: 'number', BOOLEAN: 'boolean', STRING: 'string' } as Record<string, 'color' | 'number' | 'boolean' | 'string'>)[String(value)]
-    if (!kind) throw new PluginApiError('unsupported_api', `Variable type ${String(value)} is not available`)
+    const modes: Record<string, 'color' | 'number' | 'boolean' | 'string'> = {
+      COLOR: 'color', FLOAT: 'number', NUMBER: 'number', BOOLEAN: 'boolean', STRING: 'string',
+    }
+    const raw = String(value)
+    const kind = Object.hasOwn(modes, raw) ? modes[raw] : undefined
+    if (!kind) throw new PluginApiError('unsupported_api', `Variable type ${raw} is not available`)
     return kind
   }
   function variableDefault(kind: 'color' | 'number' | 'boolean' | 'string') {

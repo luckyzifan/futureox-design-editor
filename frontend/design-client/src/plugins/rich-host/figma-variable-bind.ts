@@ -40,7 +40,7 @@ export const LAYOUT_GRID_BINDING_PATH = /^layoutGrids\.(?:[0-9]|[12][0-9]|3[01])
 
 /** Resolves a figma.setBoundVariable field to its kernel binding path. */
 export function variableBindPath(field: string): string {
-  const path = BIND_FIELD_PATHS[field] ?? field
+  const path = Object.hasOwn(BIND_FIELD_PATHS, field) ? BIND_FIELD_PATHS[field] : field
   if (!SCALAR_PATHS.has(path) && !INDEXED_PATH.test(path))
     throw new PluginApiError('unsupported_api', `setBoundVariable(${field}) is not available`)
   return path
