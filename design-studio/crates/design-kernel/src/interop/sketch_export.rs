@@ -1,6 +1,8 @@
 use super::sketch_canvas_grids;
 #[path = "sketch_export/stack_behavior.rs"]
 mod stack_behavior;
+#[path = "sketch_export/override_export.rs"]
+mod override_export;
 use super::sketch_export_bake::baked_subtree;
 use super::sketch_export_compat::{
     MESH_RASTER_NOTE_PREFIX, NOISE_NOTE, SketchExportOptions, SketchExportRefusal, TEXTURE_NOTE,
@@ -1735,44 +1737,6 @@ pub(super) fn curve_mode_of(
     }
 }
 
-/// Single native Sketch flow destination for an instance's
-/// `prototypeInteractions` override. Empty interactions are the explicit
-/// "None" target; richer multi-event overrides have no one-flow archive form.
-fn sketch_flow_destination_override(value: &Value) -> Option<String> {
-    let events = value.as_array()?;
-    if events.is_empty() {
-        return Some(String::new());
-    }
-    for event in events {
-        if event.get("condition").is_some() {
-            continue;
-        }
-        if !matches!(
-            event.get("trigger").and_then(Value::as_str),
-            Some("click" | "hover" | "mouse-down" | "while-hovering" | "while-pressing")
-        ) {
-            continue;
-        }
-        let actions = event.get("actions")?.as_array()?;
-        if actions.len() != 1 {
-            continue;
-        }
-        let action = &actions[0];
-        match action.get("kind").and_then(Value::as_str) {
-            Some("back") => return Some("back".into()),
-            Some("navigate") | Some("overlay") => {
-                let target = action.get("target").and_then(Value::as_str)?;
-                if action.get("value").and_then(Value::as_str) == Some("sketch-auto-link-right") {
-                    return Some("automatic".into());
-                }
-                return Some(sketch_id(target));
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 /// Kernel paint objects stored inside instance overrides (fig imports keep
 /// converted `fillPaints` there) become Sketch color override values.
 pub(super) fn override_object_to_sketch(
@@ -2645,7 +2609,7 @@ pub(super) fn export_prepared_layer(
             && n.children.is_empty()
             && n.network.is_none()
             && n.vector_geometry.is_none()
-            && n.bindings.contains_key("sketchSourceShapeGroup")
+            && n.bindings.contains_key(crate::interop::SKETCH_SOURCE_SHAPE_GROUP)
         {
             class = "shapeGroup";
         }
@@ -3775,18 +3739,10 @@ pub(super) fn export_prepared_layer(
                     for (path, fields) in &inst.overrides {
                         for (field, value) in fields {
                             if field == "prototypeInteractions" {
-                                let Some(native_path) =
-                                    exported_override_path(doc, &inst.component_id, path, Some(n))
-                                else {
-                                    note_lossy(&mut lossy, "component-override-path-in-userInfo");
-                                    continue;
-                                };
-                                if let Some(destination) = sketch_flow_destination_override(value) {
-                                    values.push(json!({
-                                        "_class": "overrideValue",
-                                        "overrideName": format!("{native_path}_flowDestination"),
-                                        "value": destination,
-                                    }));
+                                if let Some((name, value)) = override_export::prototype_flow_override(
+                                    doc, &inst.component_id, path, n, value,
+                                ) {
+                                    values.push(json!({ "_class": "overrideValue", "overrideName": name, "value": value }));
                                 } else {
                                     note_lossy(&mut lossy, "component-overrides-in-userInfo");
                                 }
@@ -3821,56 +3777,13 @@ pub(super) fn export_prepared_layer(
                                 && !fields.contains_key("strokes")
                                 && !fields.contains_key("effects")
                             {
-                                let Some(native_path) =
-                                    exported_override_path(doc, &inst.component_id, path, Some(n))
-                                else {
-                                    note_lossy(&mut lossy, "component-override-path-in-userInfo");
-                                    continue;
-                                };
-                                let tint_receipt = receipt
-                                    .get("tintColor")
-                                    .and_then(Value::as_bool)
-                                    == Some(true);
-                                let Some(paint) =
-                                    serde_json::from_value::<Vec<Paint>>(value.clone())
-                                        .ok()
-                                        .and_then(|mut paints| {
-                                            if tint_receipt {
-                                                let at = paints.iter().position(|paint| {
-                                                    paint.id == SKETCH_INSTANCE_TINT
-                                                });
-                                                at.map(|index| paints.swap_remove(index))
-                                                    .or_else(|| {
-                                                        paints.drain(..).find(|paint| {
-                                                            paint.kind == "solid"
-                                                        })
-                                                    })
-                                            } else {
-                                                paints.drain(..).find(|paint| paint.kind == "solid")
-                                            }
-                                        })
-                                else {
+                                if let Some((name, color)) = override_export::fill_color_override(
+                                    doc, &inst.component_id, path, n, value, receipt, images,
+                                ) {
+                                    values.push(json!({ "_class": "overrideValue", "overrideName": name, "value": color }));
+                                } else {
                                     note_lossy(&mut lossy, "component-overrides-in-userInfo");
-                                    continue;
-                                };
-                                let mut color = hex_to_rgba(
-                                    &paint.color,
-                                    paint.opacity,
-                                    images.color_settings.unwrap_or_default(),
-                                )?;
-                                if let Some(swatch) =
-                                    receipt.get("swatchID").and_then(Value::as_str)
-                                {
-                                    color["swatchID"] = json!(swatch);
                                 }
-                                values.push(json!({
-                                    "_class": "overrideValue",
-                                    "overrideName": format!(
-                                        "{native_path}_{}",
-                                        if tint_receipt { "tintColor" } else { "fillColor" }
-                                    ),
-                                    "value": color,
-                                }));
                                 continue;
                             }
                             if matches!(field.as_str(), "fills" | "strokes" | "effects") {
@@ -5192,7 +5105,7 @@ pub(super) fn export_prepared_layer(
             }
             let source = n
                 .bindings
-                .get("sketchSourceShapeGroup")
+                .get(crate::interop::SKETCH_SOURCE_SHAPE_GROUP)
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
             let unchanged = source.as_ref().is_some_and(|source| {
                 serde_json::from_value::<Vec<String>>(source["children"].clone())
@@ -5487,7 +5400,7 @@ pub(super) fn export_prepared_layer(
             user_info.insert("prototypeOverflow".into(), json!(overflow));
         }
         if n.kind == "frame"
-            && let Some(raw) = sketch_binding(doc, n, "sketchOverlay")
+            && let Some(raw) = sketch_binding(doc, n, crate::interop::SKETCH_OVERLAY)
             && let Ok(overlay) = serde_json::from_str::<Value>(raw)
             && let Some(interaction @ 0..=2) = overlay["interaction"].as_i64()
         {
@@ -6745,7 +6658,7 @@ fn encode_sketch(
                 })
                 || n.kind == "frame" && (n.smoothing > 0. || n.radii.iter().any(|v| *v > 0.))
                 || sketch_binding(doc, n, "sketchModernLayout").is_some()
-                || sketch_binding(doc, n, "sketchOverlay").is_some()
+                || sketch_binding(doc, n, crate::interop::SKETCH_OVERLAY).is_some()
                 || sketch_binding(doc, n, SKETCH_FADE).is_some()
                 || sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true")
                 || sketch_binding(doc, n, SKETCH_FIXED_UNPINNED_AXES).is_some()

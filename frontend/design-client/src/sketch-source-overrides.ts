@@ -241,7 +241,7 @@ export function writeSketchSourceOverrides(document: DesignDocument, source: Des
     try {
       const parsed = JSON.parse(rawFlags)
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) flags = parsed as Record<string, unknown>
-    } catch { /* preserve write; replacing malformed flags fails closed below */ }
+    } catch { flags = {} }
   }
   const hasEnabled = entries.some(entry => entry.canOverride)
   if (hasEnabled) delete flags.allowsOverrides

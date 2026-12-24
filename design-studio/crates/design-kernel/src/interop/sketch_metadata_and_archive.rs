@@ -1822,7 +1822,7 @@ pub(super) fn import_sketch_parts(
     let overlay_frames: std::collections::BTreeSet<_> = doc
         .nodes
         .values()
-        .filter(|node| node.bindings.contains_key("sketchOverlay"))
+        .filter(|node| node.bindings.contains_key(crate::interop::SKETCH_OVERLAY))
         .map(|node| node.id.clone())
         .collect();
     for (node_id, payload) in &importer.flows {

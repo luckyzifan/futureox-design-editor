@@ -52,6 +52,8 @@ pub(crate) const SKETCH_CONTAINER_CORNERS: &str = "sketchContainerCorners";
 pub(crate) const SKETCH_BITMAP_FILL_REPLACES_IMAGE: &str = "sketchBitmapFillReplacesImage";
 pub(crate) const SKETCH_BITMAP_INTENDED_DPI: &str = "sketchBitmapIntendedDPI";
 pub(crate) const SKETCH_SOURCE_HOTSPOT: &str = "sketchSourceHotspot";
+pub(crate) const SKETCH_OVERLAY: &str = "sketchOverlay";
+pub(crate) const SKETCH_SOURCE_SHAPE_GROUP: &str = "sketchSourceShapeGroup";
 pub(crate) const SKETCH_MISSING_IMAGE_ASSETS: &str = "sketch-missing-image-assets";
 pub(crate) const SKETCH_SYMBOL_BACKGROUND: &str = "sketch-symbol-background";
 

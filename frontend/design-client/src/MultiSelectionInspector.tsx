@@ -400,11 +400,13 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const sketchComponent = sketch ? sketchComponentAction(baseDoc, editor.topSelection(), parents) : undefined
   const instanceVariants = useMemo(() => {
     if (!nodes.length || !nodes.every(node => node.instance && !node.instanceOrigin)) return null
-    const firstSource = baseDoc.nodes[nodes[0].instance!.componentId]
+    const firstInstance = nodes[0].instance
+    const firstSource = firstInstance ? baseDoc.nodes[firstInstance.componentId] : undefined
     const set = firstSource ? family(baseDoc, firstSource.id, parents) : undefined
     if (!set?.componentSet || !firstSource?.component) return null
     if (!nodes.every(node => {
-      const source = baseDoc.nodes[node.instance!.componentId]
+      const instance = node.instance
+      const source = instance ? baseDoc.nodes[instance.componentId] : undefined
       return !!source?.component && family(baseDoc, source.id, parents)?.id === set.id
     })) return null
     const axes = variantAxisOrder(baseDoc, set, firstSource.component.variants)
@@ -566,7 +568,8 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
             const choices = sketch ? sketchVariantChoices(baseDoc, set, axis, live) : live
             const pair = live.length === 2 ? toggleVariantValues(choices) : undefined
             const values = nodes.map(node => {
-              const source = baseDoc.nodes[node.instance!.componentId]
+              const instance = node.instance
+              const source = instance ? baseDoc.nodes[instance.componentId] : undefined
               return source?.component?.variants[axis] ?? ''
             })
             const current = commonValue(values)
@@ -596,7 +599,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
                   value={current ?? ''}
                   disabled={structureDisabled || sketchLocked}
                   options={[
-                    ...(current === undefined ? [{ value: '', label: locale === 'en' ? 'Mixed' : '混合', disabled: true }] : []),
+                    ...(current === undefined ? [{ value: '', label: { en: 'Mixed', 'zh-CN': '混合' }[locale], disabled: true }] : []),
                     ...choices.filter(value => live.includes(value)).map(value => ({ value, label: value })),
                   ]}
                   onChange={next => apply(next)}

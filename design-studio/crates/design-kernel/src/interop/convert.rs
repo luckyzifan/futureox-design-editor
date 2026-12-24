@@ -3508,7 +3508,7 @@ impl<'a> Importer<'a> {
                     "settings":layer.get("overlaySettings"), "backdrop":backdrop
                 });
                 node.bindings
-                    .insert("sketchOverlay".into(), overlay.to_string());
+                    .insert(crate::interop::SKETCH_OVERLAY.into(), overlay.to_string());
             }
             let viewport = &layer["prototypeViewport"];
             if layer["prototypeScrollingArea"].as_i64() == Some(1) {
@@ -4145,7 +4145,7 @@ impl<'a> Importer<'a> {
             if reverse_archive {
                 operations.reverse();
             }
-            node.bindings.insert("sketchSourceShapeGroup".into(), json!({
+            node.bindings.insert(crate::interop::SKETCH_SOURCE_SHAPE_GROUP.into(), json!({
                 "parentOperation":layer.get("booleanOperation").and_then(Value::as_i64).unwrap_or(-1),
                 "nativeBooleanCodes": true,
                 "windingRule":style.get("windingRule").or_else(||layer.get("windingRule")).and_then(Value::as_i64).unwrap_or(1),

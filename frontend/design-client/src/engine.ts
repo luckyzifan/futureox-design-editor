@@ -22,7 +22,7 @@ import { pastePlacementOffset } from './paste-placement'
 import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, repeatMatches, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
 import { sketchComponentAction, setVariantAxisOrder, variantAxisOrder } from './sketch-variants'
-import { removeVariantPropertyInDoc, reorderVariantPropertyInDoc, reorderVariantValueInDoc, removeVariantValueInDoc } from './sketch-variant-draft'
+import { reorderVariantAxisInDoc, removeVariantAxisInDoc, reorderVariantValueInDoc, removeVariantValueInDoc } from './sketch-variant-draft'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
 import { multiFramePasteTargets } from './multi-edit'
 import { restoreSketchContainerFit } from './sketch-container-sizing'
@@ -38,7 +38,6 @@ import { flipAxisFromLocalDelta, mirrorAutoLayoutNode } from './figma-flip'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { layerExpanded } from './layer-tree'
-import { removeVariantAxisBindingPaths } from './variant-binding-paths'
 import { bindVariantAxisVariable, unbindVariantAxisVariable } from './variant-bindings'
 import { permitsFigmaDevMutation, type FigmaDevMutationExemption } from './editor-mutation-policy'
 
@@ -3273,52 +3272,16 @@ export class Editor {
     )
   }
   removeVariantAxis(setId: string, axis: string) {
-    this.change('删除变体属性', (d) => {
-      const set = d.nodes[setId]
-      if (!set?.componentSet) throw new Error('请选择组件集')
-      const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
-      const members = Components.variantMembers(d, set)
-      const firstVariants = members.length ? d.nodes[members[0]]?.component?.variants : undefined
-      const order = firstVariants ? variantAxisOrder(d, set, firstVariants).filter(name => name !== axis) : []
-      if (sketch) removeVariantPropertyInDoc(d, setId, axis)
-      for (const id of members) {
-        const comp = d.nodes[id]?.component
-        if (!comp || !Object.hasOwn(comp.variants, axis)) continue
-        delete comp.variants[axis]
-        if (sketch) d.nodes[id].name = order.map(key => comp.variants[key]).join('/')
-      }
-      removeVariantAxisBindingPaths(d, axis)
-      if (!sketch) setVariantAxisOrder(d, set, order)
-    })
+    this.change('删除变体属性', d => { removeVariantAxisInDoc(d, setId, axis, interfacePreference.getSnapshot().uiMode === 'sketch') })
   }
   reorderVariantAxis(setId: string, axis: string, delta: -1 | 1) {
-    this.change('调整变体属性顺序', (d) => {
-      const set = d.nodes[setId]
-      if (!set?.componentSet) throw new Error('请选择组件集')
-      if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-        if (!reorderVariantPropertyInDoc(d, setId, axis, delta)) return
-        return
-      }
-      const members = Components.variantMembers(d, set)
-      const firstVariants = members.length ? d.nodes[members[0]]?.component?.variants : undefined
-      const order = firstVariants ? variantAxisOrder(d, set, firstVariants) : []
-      const at = order.indexOf(axis)
-      const to = at + delta
-      if (at < 0 || to < 0 || to >= order.length) return
-      const [moved] = order.splice(at, 1)
-      order.splice(to, 0, moved)
-      setVariantAxisOrder(d, set, order)
-    })
+    this.change('调整变体属性顺序', d => { reorderVariantAxisInDoc(d, setId, axis, delta, interfacePreference.getSnapshot().uiMode === 'sketch') })
   }
   reorderVariantValue(setId: string, axis: string, value: string, delta: -1 | 1) {
-    this.change('调整变体值顺序', (d) => {
-      if (!reorderVariantValueInDoc(d, setId, axis, value, delta)) return
-    })
+    this.change('调整变体值顺序', d => { reorderVariantValueInDoc(d, setId, axis, value, delta) })
   }
   removeVariantValue(setId: string, axis: string, value: string) {
-    this.change('删除变体值', (d) => {
-      if (!removeVariantValueInDoc(d, setId, axis, value)) return
-    })
+    this.change('删除变体值', d => { removeVariantValueInDoc(d, setId, axis, value) })
   }
   setSketchTextOverride(childId: string, value: string, options?: { explicitBlank?: boolean }) {
     if (this.isInstanceLocked(childId)) return

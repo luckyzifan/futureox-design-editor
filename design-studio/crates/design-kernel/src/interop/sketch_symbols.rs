@@ -550,7 +550,7 @@ fn flow_destination_override(
     let overlay = document
         .nodes
         .get(target)
-        .is_some_and(|node| node.bindings.contains_key("sketchOverlay"));
+        .is_some_and(|node| node.bindings.contains_key(crate::interop::SKETCH_OVERLAY));
     Some(json!([{
         "trigger": "click",
         "actions": [{
@@ -590,7 +590,7 @@ fn apply_sketch_tint_color_override(
     let container_tint = target_node.instance.is_some()
         || target_node.kind == "frame"
         || (target_node.kind == "group"
-            && !target_node.bindings.contains_key("sketchSourceShapeGroup"));
+            && !target_node.bindings.contains_key(crate::interop::SKETCH_SOURCE_SHAPE_GROUP));
     if container_tint {
         if let Some(paint) = fills
             .iter_mut()
@@ -637,7 +637,7 @@ fn apply_sketch_fill_color_override(
 ) -> Result<bool> {
     let tint_host = target_node.instance.is_some()
         || (target_node.kind == "group"
-            && !target_node.bindings.contains_key("sketchSourceShapeGroup"));
+            && !target_node.bindings.contains_key(crate::interop::SKETCH_SOURCE_SHAPE_GROUP));
     if !tint_host {
         return Ok(false);
     }
@@ -2373,7 +2373,7 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
             node.network = None;
             document.schema_version = document.schema_version.max(16);
         }
-        if let Some(group) = node.bindings.get("sketchSourceShapeGroup") {
+        if let Some(group) = node.bindings.get(crate::interop::SKETCH_SOURCE_SHAPE_GROUP) {
             let source: Value =
                 serde_json::from_str(group).map_err(|e| Error::MalformedJson(e.to_string()))?;
             let codes: Vec<i64> = serde_json::from_value(source["operations"].clone())
