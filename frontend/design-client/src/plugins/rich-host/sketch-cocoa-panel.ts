@@ -106,24 +106,32 @@ function __installSketchCocoaPanel(options) {
       if (!className || className.length > 160) throw new Error('invalid_value: Dynamic Objective-C class name is invalid')
       const methods = Object.create(null)
       let registered = false
+      const addInstanceMethod = function (selector, fn) {
+        const key = String(selector == null ? '' : selector)
+        if (!key || key.length > 200 || typeof fn !== 'function' || Object.keys(methods).length >= MAX_DYNAMIC_METHODS) {
+          throw new Error('plugin_limit: Dynamic Objective-C delegate exceeds host limits')
+        }
+        methods[key] = fn
+      }
       return {
-        addInstanceMethodWithSelector_function: function (selector, fn) {
-          const key = String(selector == null ? '' : selector)
-          if (!key || key.length > 200 || typeof fn !== 'function' || Object.keys(methods).length >= MAX_DYNAMIC_METHODS) {
-            throw new Error('plugin_limit: Dynamic Objective-C delegate exceeds host limits')
-          }
-          methods[key] = fn
-        },
+        // cocoascript-class (sketch-module-web-view delegates) uses the
+        // trailing-underscore selector form; both spellings take (selector, fn) (#5788).
+        addInstanceMethodWithSelector_function: addInstanceMethod,
+        addInstanceMethodWithSelector_function_: addInstanceMethod,
         addInstanceVariableWithName_typeEncoding: function (varName, _encoding) {
           const key = String(varName == null ? '' : varName)
           if (!key || key.length > 120) throw new Error('invalid_value: Dynamic Objective-C instance variable is invalid')
         },
         addProperty: function (_description) { return undefined },
         registerClass: function () {
-          if (registered) return
-          registered = true
-          if (dynamicClasses.size >= MAX_DYNAMIC_CLASSES) throw new Error('plugin_limit: Too many dynamic Objective-C delegate classes')
-          dynamicClasses.set(className, createDynamicClass(className, methods))
+          if (!registered) {
+            if (dynamicClasses.size >= MAX_DYNAMIC_CLASSES) throw new Error('plugin_limit: Too many dynamic Objective-C delegate classes')
+            dynamicClasses.set(className, createDynamicClass(className, methods))
+            registered = true
+          }
+          // The real Mocha registerClass hands back the registered class; cocoascript-class
+          // returns it directly and constructs delegate instances with .new() (#5788).
+          return dynamicClasses.get(className)
         },
       }
     },
@@ -696,6 +704,10 @@ function __installSketchCocoaPanel(options) {
     const contentView = makePanelView(contentRect, null)
     state.contentView = contentView
     contentView.__sketchPanelViewState.panel = null
+    // In AppKit the root contentView's superview is the window theme frame, never
+    // null; frameless sketch-module-web-view windows run constraint plumbing
+    // (fitSubviewToView) against it (#5788).
+    contentView.__sketchPanelViewState.superview = makePanelView(contentRect, null)
     const panel = {
       __sketchClass: className,
       __state: state,

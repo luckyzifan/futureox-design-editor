@@ -86,6 +86,8 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
     return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})+$/.test(value) ? value : 'en-US'
   })()
   const __threadDictionary = Object.create(null)
+  // NSMutableDictionary-compatible removal for sketch-module-web-view close handlers (#5788).
+  __threadDictionary.removeObjectForKey = function (key) { delete __threadDictionary[String(key == null ? '' : key)] }
   globalThis.NSThread = { mainThread: function () { return { threadDictionary: function () { return __threadDictionary } } } }
   globalThis.NSLocale = {
     currentLocale: function () { return {
