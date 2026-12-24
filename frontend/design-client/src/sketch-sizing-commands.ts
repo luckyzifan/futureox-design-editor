@@ -4,6 +4,7 @@ import type { Editor } from './engine'
 import { allParents, multiply } from './geometry'
 import { container, defaultSizing, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { resizedNode } from './selection-properties'
+import { applyWholeTextStyle } from './text'
 
 export const sketchSizingCommandIds = [
   'size-to-fill',
@@ -147,6 +148,9 @@ export function sizeSelectionToFill(
         if (fillWidth) { nextSizing.width = 'fill'; delete nextSizing.widthRatio }
         if (fillHeight) { nextSizing.height = 'fill'; delete nextSizing.heightRatio }
         target.sizing = nextSizing
+        // A stack width that is no longer auto-width must wrap the text box,
+        // exactly like the `sketch-width-*` menu commands do (#5431, #5840).
+        if (fillWidth) applyWholeTextStyle(target, { wrap: nextSizing.width !== 'hug' })
         continue
       }
 
