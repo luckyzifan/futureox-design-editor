@@ -2134,9 +2134,13 @@ pub(super) fn native_paragraph_style(
     para.insert("_class".into(), json!("paragraphStyle"));
     para.insert("alignment".into(), json!(super::sketch_export::paragraph_alignment(&style.align)));
     if !style.line_height_auto {
-        let px = style.line_height_at(font_size);
-        para.insert("minimumLineHeight".into(), json!(px));
-        para.insert("maximumLineHeight".into(), json!(px));
+        if !style.has_fixed_line_height() && style.line_box_baseline.is_empty() {
+            para.insert("lineHeightMultiple".into(), json!(style.line_height));
+        } else {
+            let px = style.line_height_at(font_size);
+            para.insert("minimumLineHeight".into(), json!(px));
+            para.insert("maximumLineHeight".into(), json!(px));
+        }
     }
     if style.paragraph_spacing != 0. {
         para.insert("paragraphSpacing".into(), json!(style.paragraph_spacing));

@@ -4429,13 +4429,13 @@ pub(super) fn export_prepared_layer(
                     para.insert("_class".into(), json!("paragraphStyle"));
                     para.insert("alignment".into(), json!(paragraph_alignment(alignment)));
                     if let Some(s) = style {
-                        // Only authored line heights become fixed Sketch
-                        // line heights; the kernel default stays implicit so
-                        // Sketch's own font metrics keep rendering.
+                        // Fixed boxes use pixels; explicit local ratios use native multipliers.
                         if s.has_fixed_line_height() {
                             let px = s.line_height_at(size);
                             para.insert("minimumLineHeight".into(), json!(px));
                             para.insert("maximumLineHeight".into(), json!(px));
+                        } else if !s.line_height_auto && s.line_box_baseline.is_empty() {
+                            para.insert("lineHeightMultiple".into(), json!(s.line_height));
                         }
                         if s.paragraph_spacing != 0. {
                             para.insert("paragraphSpacing".into(), json!(s.paragraph_spacing));
