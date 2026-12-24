@@ -8,11 +8,8 @@ export type SizingAxis = 'width' | 'height'
 export type SizingNotice = { axis: SizingAxis; layerId: string; layerName: string }
 export type SizingEditOptions = { figma?: boolean; parentId?: string; wrapText?: boolean }
 
-/** One shared sizing contract for LayoutPanel, Inspector, MultiSelection and
- * Canvas Alt+double-click. Text width changes sync wrap, and in Figma a flow
- * child set to Fill switches a Hug parent axis to Fixed in the same edit. */
-/** Convert a fixed child axis to Sketch's relative percentage without changing
- * its current resolved size. Stack children use the padded content capacity. */
+/** Remaining main-axis space a Relative child references after padding, gaps
+ * and fixed/fill siblings; cross-axis percentages keep the padded capacity. */
 function relativeBase(doc: DesignDocument, parent: DesignNode, node: DesignNode, axis: SizingAxis): number {
   const layout = parent.layout
   if (!layout || layout.mode === 'none') return parent[axis]
@@ -40,6 +37,8 @@ function relativeBase(doc: DesignDocument, parent: DesignNode, node: DesignNode,
   return remaining
 }
 
+/** Convert a fixed child axis to Sketch's relative percentage without changing
+ * its current resolved size. */
 export function sketchRelativeRatio(
   doc: DesignDocument,
   node: DesignNode,
@@ -70,6 +69,9 @@ function relativeSizingForParent(doc: DesignDocument, node: DesignNode, parent: 
   return next
 }
 
+/** One shared sizing contract for LayoutPanel, Inspector, MultiSelection and
+ * Canvas Alt+double-click. Text width changes sync wrap, and in Figma a flow
+ * child set to Fill switches a Hug parent axis to Fixed in the same edit. */
 export function applyNodeSizing(
   doc: DesignDocument,
   node: DesignNode,
