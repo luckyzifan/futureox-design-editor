@@ -83,8 +83,8 @@ export function rememberedGradientStop(editor: Editor): GradientStopContext | nu
 }
 
 /** Mac desktop Figma: I, and Control+C, start the sampler. Control+C is not copy on macOS. */
-export function eyedropperChord(event: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }, platform: 'mac' | 'other') {
-  if (event.altKey || event.metaKey || event.shiftKey) return false
+export function eyedropperChord(event: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean; getModifierState?: (key: 'AltGraph') => boolean }, platform: 'mac' | 'other') {
+  if (event.getModifierState?.('AltGraph') || event.altKey || event.metaKey || event.shiftKey) return false
   const key = event.key.toLowerCase()
   if (!event.ctrlKey && key === 'i') return true
   return platform === 'mac' && event.ctrlKey && key === 'c'
