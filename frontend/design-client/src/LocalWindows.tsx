@@ -170,12 +170,14 @@ export function LocalWindowControl({
   }, [open])
   if (!bridge) return null
   async function newWindow() {
-    if (editor.interactionActive || busy) return
+    if (session.canOpenWindow === false || editor.interactionActive || busy) return
     setBusy(true)
     setError('')
     try {
       if (!(await session.save())) return
-      const result = await bridge!.openWindow({ id: editor.state.doc.id })
+      const id = editor.state.doc.id
+      const source = session.workspaceSourceForTransfer?.(id)
+      const result = await bridge!.openWindow({ id, ...(source ? { source } : {}) })
       if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
       setOpen(false)
       const parentDetails = trigger.current?.closest('details')
@@ -259,7 +261,7 @@ export function LocalWindowControl({
             type="button"
             className="dialog-btn primary"
             style={{ width: '100%', justifyContent: 'center' }}
-            disabled={busy || session.status.busy || editor.interactionActive}
+            disabled={busy || session.status.busy || editor.interactionActive || session.canOpenWindow === false}
             onClick={() => void newWindow()}
           >
             {tr('在新窗口打开此设计')}

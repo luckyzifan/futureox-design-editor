@@ -11,7 +11,21 @@ const MAX_MERGE_DOCUMENTS = 64
 const MAX_DOCUMENT_NAME = 200
 const MAX_SOURCE_PATH = 32 * 1024
 const MAX_SOURCE_HASH = 512
-const SIMPLE_TYPES = new Set(['quit-request', 'quit-cancelled', 'merge-request', 'merge-commit', 'merge-abort'])
+const SIMPLE_TYPES = new Set(['quit-request', 'quit-ready', 'quit-commit', 'quit-abort', 'quit-cancelled', 'merge-request', 'merge-commit', 'merge-abort'])
+
+/** Builds a peer window's launch arguments from trusted host policy flags only.
+ * A strict CPU launch never forwards GPU/display policy bits. */
+export function localWindowLaunchArguments({ packaged, appPath, peerId, cpuOnly, hdrDisplay, displayDither, imageMips, imageAtlas }) {
+  return [
+    ...(packaged ? [] : [appPath]),
+    `--local-peer=${peerId}`,
+    ...(cpuOnly ? ['--core-cpu-only'] : []),
+    ...(!cpuOnly && hdrDisplay ? ['--desktop-hdr-display'] : []),
+    ...(!cpuOnly && displayDither ? ['--desktop-display-dither'] : []),
+    ...(!cpuOnly && imageMips ? ['--desktop-image-mips'] : []),
+    ...(!cpuOnly && imageAtlas ? ['--desktop-image-atlas'] : []),
+  ]
+}
 
 /** Renderer -> peer host only names an opaque, previously granted source handle. */
 export function sanitizeRendererSourceReference(value) {
@@ -136,16 +150,19 @@ function isRunningChild(child) {
 }
 
 /** Asks every live IPC-connected peer child to close gracefully (allowing each
- * child to prompt for unsaved changes). Resolves `{ ok: false, cancelled: true }`
- * immediately if any child cancels quit, or `{ ok: true, cancelled: false }` once
- * all connected children exit. Never force-kills unsaved child windows. */
+ * child to prompt for unsaved changes). No child closes until every live peer
+ * reports `quit-ready`; a cancellation or timeout sends `quit-abort` so clean
+ * siblings stay open. Resolves `{ ok: true, cancelled: false }` once all
+ * children exit after `quit-commit`. Never force-kills unsaved child windows. */
 export function requestPeerChildrenQuit(children, { requestId = randomUUID(), timeoutMs = 0 } = {}) {
   const live = [...children].filter(child => isRunningChild(child) && child.connected && typeof child.send === 'function')
   if (!live.length) return Promise.resolve({ ok: true, cancelled: false, asked: 0 })
 
   return new Promise(resolve => {
     const remaining = new Set(live)
+    const ready = new Set()
     const cleanups = []
+    let committed = false
     let settled = false
     let timer
 
@@ -156,20 +173,43 @@ export function requestPeerChildrenQuit(children, { requestId = randomUUID(), ti
       for (const cleanup of cleanups) cleanup()
       resolve(result)
     }
+    const abort = () => {
+      for (const child of remaining) {
+        if (isRunningChild(child) && child.connected) sendPeerLifecycleMessage(child, 'quit-abort', requestId)
+      }
+      finish({ ok: false, cancelled: true, asked: live.length })
+    }
+    const commitIfReady = () => {
+      if (committed || remaining.size === 0) return
+      for (const child of remaining) if (!ready.has(child)) return
+      committed = true
+      for (const child of [...remaining]) {
+        if (!isRunningChild(child) || !child.connected || !sendPeerLifecycleMessage(child, 'quit-commit', requestId)) {
+          remaining.delete(child)
+          ready.delete(child)
+        }
+      }
+      if (remaining.size === 0) finish({ ok: true, cancelled: false, asked: live.length })
+    }
 
     if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
-      timer = setTimeout(() => finish({ ok: false, cancelled: false, timedOut: true, asked: live.length }), timeoutMs)
+      timer = setTimeout(() => abort(), timeoutMs)
     }
 
     for (const child of live) {
       const done = () => {
-        remaining.delete(child)
+        if (!remaining.delete(child)) return
+        ready.delete(child)
         if (remaining.size === 0) finish({ ok: true, cancelled: false, asked: live.length })
+        else commitIfReady()
       }
       const onMessage = value => {
         const parsed = parsePeerLifecycleMessage(value)
-        if (parsed && parsed.type === 'quit-cancelled' && parsed.requestId === requestId) {
-          finish({ ok: false, cancelled: true, asked: live.length })
+        if (!parsed || parsed.requestId !== requestId) return
+        if (parsed.type === 'quit-cancelled') abort()
+        else if (parsed.type === 'quit-ready') {
+          ready.add(child)
+          commitIfReady()
         }
       }
       const onExit = () => done()

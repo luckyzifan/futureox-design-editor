@@ -23,6 +23,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   const key = `__formaHost_${randomUUID()}`
   const state = {
     root,
+    paths: new Map(),
     gpuWorkingBudget,
     gpuStartupMemory,
     gpuPreference,
@@ -73,9 +74,10 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       },
     },
     setName() {},
-    setPath() {},
+    setPath(name, value) { if (name === 'userData' || name === 'sessionData') state.paths?.set(name, value) },
     setAppUserModelId() {},
     setUserTasks(tasks) { state.userTasks = tasks },
+    disableHardwareAcceleration() {},
     enableSandbox() {},
     isPackaged: false,
     requestSingleInstanceLock: () => {
@@ -86,7 +88,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       for (const filePath of startupFiles) app.emit('open-file', { preventDefault() {} }, filePath)
       return Promise.resolve()
     },
-    getPath: () => root,
+    getPath: name => state.paths?.get(name) ?? root,
     getAppPath: () => root,
     addRecentDocument: value => state.recent.push(value),
     quit() { state.quitCalls++ },
@@ -2249,6 +2251,60 @@ test('startup workspace backend error detail follows the saved interface locale'
     assert.equal(prompt.message, desktopText.en.backendUnavailableMessage)
     assert.equal(prompt.detail, 'The local document library could not be read. The original database was kept.')
     assert.equal(prompt.detail.includes('本机'), false)
+  } finally {
+    await state?.dispose()
+    process.argv = previousArgv
+    for (const key of envKeys) {
+      if (previousEnv[key] === undefined) delete process.env[key]
+      else process.env[key] = previousEnv[key]
+    }
+  }
+})
+
+test('#5975 peer windows keep user AI/MCP/skill/memory/knowledge, appearance, locale, recents and fonts in the shared primary profile', async () => {
+  const previousArgv = process.argv
+  const envKeys = ['FORMA_LOCAL_WORKSPACE_ROOT', 'FORMA_LOCAL_PRIMARY_PROFILE', 'FORMA_LOCAL_DOCUMENT_ID', 'FORMA_LOCAL_SOURCE_BINDING']
+  const previousEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]))
+  let state, primary, peerProfile
+  try {
+    process.argv = [...previousArgv, '--local-peer=33333333-3333-4333-8333-333333333333']
+    state = await host({
+      prepare: async root => {
+        primary = path.join(root, 'primary-profile')
+        await mkdir(primary, { recursive: true })
+        process.env.FORMA_LOCAL_WORKSPACE_ROOT = root
+        process.env.FORMA_LOCAL_PRIMARY_PROFILE = primary
+        process.env.FORMA_LOCAL_DOCUMENT_ID = '44444444-4444-4444-8444-444444444444'
+      },
+    })
+    peerProfile = state.paths.get('userData')
+    assert.equal(path.dirname(peerProfile), state.root)
+    assert.match(path.basename(peerProfile), /^local-window-/)
+    assert.notEqual(peerProfile, primary)
+
+    assert.equal((await state.invoke('appearance-set', 'dark')).status, 'ok')
+    assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')
+    assert.equal((await state.invoke('design-memory-add', { content: 'Remember shared memory', category: 'preference' })).status, 'ok')
+    assert.equal((await state.invoke('design-knowledge-add', { title: 'Guide', content: 'Use 8px spacing.' })).status, 'ok')
+    assert.equal((await state.invoke('design-skills-save', { name: 'custom-skill', title: 'Custom', description: 'Test skill', body: '# Body' })).status, 'ok')
+    assert.equal((await state.invoke('external-mcp-upsert', { name: 'local-demo', command: process.execPath, args: ['-e', ''] })).status, 'ok')
+
+    for (const name of [
+      'interface-appearance-v1.json', 'interface-locale-v1.json', 'interface-locale.txt',
+      'design-memory.json', 'design-knowledge.json', 'design-skills/custom-skill/SKILL.md', 'mcp.json',
+    ]) {
+      assert.ok((await stat(path.join(primary, name))).isFile(), `${name} must live in the shared primary profile`)
+      await assert.rejects(stat(path.join(peerProfile, name.split('/')[0])), { code: 'ENOENT' }, `${name} must not be written into the disposable local-window profile`)
+    }
+
+    const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
+    for (const [filename, pattern] of [
+      ['design-agent-providers.json', /storePath: \(\) => path\.join\(sharedProfileRoot, 'design-agent-providers\.json'\)/],
+      ['offline-font-pack', /offlineFontPackRoot: \(\) => path\.join\(sharedProfileRoot, 'offline-font-pack'\)/],
+      ['recent-documents-v1.json', /filePath: process\.platform === 'darwin' \? undefined : path\.join\(sharedProfileRoot, 'recent-documents-v1\.json'\)/],
+    ]) {
+      assert.match(main, pattern, `${filename} must resolve under sharedProfileRoot`)
+    }
   } finally {
     await state?.dispose()
     process.argv = previousArgv

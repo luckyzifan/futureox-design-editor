@@ -163,6 +163,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'acknowledgeClose',
       'respondToClose',
       'onCloseRequested',
+      'onCloseCancelled',
       'onDeepLink',
       'onCommand',
       'nativeRender',
@@ -409,9 +410,24 @@ test('close subscription strips event, validates requests, and independently cle
   assert.equal(events.listenerCount('design-desktop:close-request'), 0)
 })
 
+test('close-cancelled subscription strips event, validates request ids and unsubscribes', () => {
+  const { api, events } = load()
+  const observed = []
+  const stop = api.onCloseCancelled((...args) => observed.push(args))
+  events.emit('design-desktop:close-cancelled', { sender: 'private' }, { requestId: 'req-1' })
+  for (const value of [undefined, null, {}, { requestId: 7 }, { requestId: 'req-2', extra: true }]) {
+    events.emit('design-desktop:close-cancelled', {}, value)
+  }
+  assert.deepEqual(observed, [[{ requestId: 'req-1' }]])
+  stop()
+  events.emit('design-desktop:close-cancelled', {}, { requestId: 'req-1' })
+  assert.equal(observed.length, 1)
+  assert.equal(events.listenerCount('design-desktop:close-cancelled'), 0)
+})
+
 test('subscriptions reject non-functions before registering any IPC listener', () => {
   const { api, events } = load()
-  for (const method of ['onCommand', 'onCloseRequested']) {
+  for (const method of ['onCommand', 'onCloseRequested', 'onCloseCancelled']) {
     for (const invalid of [undefined, null, 'callback', 1, {}]) {
       assert.throws(() => api[method](invalid), /Expected a callback/)
     }
