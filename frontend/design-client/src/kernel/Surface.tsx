@@ -240,6 +240,8 @@ export function ReferenceSurface(
   const displayedRef = useRef<DisplayedFrame | null>(null)
   const hasVisiblePicture = useRef(false)
   const historyEpoch = useRef(0)
+  const restoredHistoryDocument = useRef<DesignDocument | null>(null)
+  const [, recheckHistoryRestore] = useState(0)
   const retainedFrames = useRef<(DisplayedFrame | null)[]>([null, null, null])
   const statusScope = surfaceStatusScope(document.id, pageId, props.presentationEpoch || 0)
   const [surfaceStatus, setSurfaceStatus] = useState<SurfaceStatus>({
@@ -253,35 +255,64 @@ export function ReferenceSurface(
     : { status: surfaceStatus.scope === undefined ? '正在初始化自研渲染内核…' : '正在绘制画布…', detail: '', error: false }
   const { status, detail, error } = currentStatus
   const [displayed, setDisplayed] = useState<DisplayedFrame | null>(null)
+  const liveCamera = props.requestedView || view
+  // Retained exact frames are immutable snapshots. A retained slot may cover
+  // the requested document again after undo/redo restores that exact snapshot,
+  // without ever reusing a frame from another document revision. A history
+  // event authenticates the restored snapshot before its retained pixels show.
+  const historyRestored = !props.subscribeHistoryChanges ||
+    (!!restoredHistoryDocument.current &&
+      authoredPageDocument(document) === authoredPageDocument(restoredHistoryDocument.current))
+  const retainedCandidates = retainedFrames.current.map(frame =>
+    frame && !frame.request.preview && frame.request.document === document &&
+    (frame.request.document === displayed?.request.document || historyRestored) &&
+    frame.request.options.pageId === pageId &&
+    frame.request.epoch === (props.presentationEpoch || 0) &&
+    frame.request.backend === backend &&
+    frame.request.displayCapability === displayCapability &&
+    frame.request.options.grid === grid &&
+    !!frame.request.options.checkerboard === !!checkerboard &&
+    !!frame.request.options.transparent === !!transparent &&
+    (frame.request.options.pixelPreview || 0) === (pixelPreview || 0) &&
+    frame.request.options.rasterProfile === rasterProfile &&
+    frame.request.options.animation?.clipId === animation?.clipId
+      ? { view: frame.view, width: frame.width, height: frame.height } : null)
+  const shownIndex = coveringReferenceIndex(liveCamera, retainedCandidates, width, height, displayed?.slot ?? 0)
+  const shown = retainedCandidates[shownIndex] ? retainedFrames.current[shownIndex] : displayed
   useLayoutEffect(() => {
-    const camera = props.requestedView || view
-    props.onPresentation?.(displayed ? {
+    const camera = liveCamera, frame = shown
+    props.onPresentation?.(frame ? {
       view: camera,
-      preview: !!displayed.request.preview || displayed.request.viewportView.x !== camera.x ||
-        displayed.request.viewportView.y !== camera.y || displayed.request.viewportView.zoom !== camera.zoom,
-      document: displayed.request.document,
-      pageId: displayed.request.options.pageId,
-      epoch: displayed.request.epoch,
-      width: displayed.request.visibleWidth,
-      height: displayed.request.visibleHeight,
-      pixelRatio: displayed.request.quality,
-      managed: displayed.managed,
-      computeBackend: displayed.request.backend,
-      grid: displayed.request.options.grid,
-      checkerboard: displayed.request.options.checkerboard,
-      transparent: displayed.request.options.transparent,
-      pixelPreview: displayed.request.options.pixelPreview,
-      rasterProfile: displayed.request.options.rasterProfile,
-      animation: displayed.request.options.animation,
-      displayCapability: displayed.request.displayCapability,
+      preview: frame !== displayed || !!frame.request.preview || frame.request.viewportView.x !== camera.x ||
+        frame.request.viewportView.y !== camera.y || frame.request.viewportView.zoom !== camera.zoom,
+      document: frame.request.document,
+      pageId: frame.request.options.pageId,
+      epoch: frame.request.epoch,
+      width: frame.request.visibleWidth,
+      height: frame.request.visibleHeight,
+      pixelRatio: frame.request.quality,
+      managed: frame.managed,
+      computeBackend: frame.request.backend,
+      grid: frame.request.options.grid,
+      checkerboard: frame.request.options.checkerboard,
+      transparent: frame.request.options.transparent,
+      pixelPreview: frame.request.options.pixelPreview,
+      rasterProfile: frame.request.options.rasterProfile,
+      animation: frame.request.options.animation,
+      displayCapability: frame.request.displayCapability,
     } : null)
-  }, [displayed, props.onPresentation, props.requestedView, view])
+  }, [displayed, shown, liveCamera, props.onPresentation])
   // Undo/redo invalidates queued work synchronously with the editor event,
   // before React publishes the replacement document prop. If an external-store
   // subscriber already rendered the replacement snapshot, authored identity
   // (not the Sketch paper projection wrapper) keeps the new request live.
   useEffect(() => props.subscribeHistoryChanges?.(nextDocument => {
-    if (nextDocument && authoredPageDocument(latest.current.document) === authoredPageDocument(nextDocument)) return
+    if (nextDocument && authoredPageDocument(latest.current.document) === authoredPageDocument(nextDocument)) {
+      restoredHistoryDocument.current = nextDocument
+      recheckHistoryRestore(value => value + 1)
+      return
+    }
+    restoredHistoryDocument.current = nextDocument ?? null
     historyEpoch.current++
     pending.current = null
     client.current?.cancelPreview()
@@ -800,23 +831,6 @@ export function ReferenceSurface(
     referenceNavigation.suspended,
     referenceScheduleKey,
   ])
-  const liveCamera = props.requestedView || view
-  const retainedCandidates = retainedFrames.current.map(frame =>
-    frame && !frame.request.preview && frame.request.document === document &&
-    frame.request.document === displayed?.request.document &&
-    frame.request.options.pageId === pageId &&
-    frame.request.epoch === (props.presentationEpoch || 0) &&
-    frame.request.backend === backend &&
-    frame.request.displayCapability === displayCapability &&
-    frame.request.options.grid === grid &&
-    !!frame.request.options.checkerboard === !!checkerboard &&
-    !!frame.request.options.transparent === !!transparent &&
-    (frame.request.options.pixelPreview || 0) === (pixelPreview || 0) &&
-    frame.request.options.rasterProfile === rasterProfile &&
-    frame.request.options.animation?.clipId === animation?.clipId
-      ? { view: frame.view, width: frame.width, height: frame.height } : null)
-  const shownIndex = coveringReferenceIndex(liveCamera, retainedCandidates, width, height, displayed?.slot ?? 0)
-  const shown = retainedCandidates[shownIndex] ? retainedFrames.current[shownIndex] : displayed
   const placed = shown ? frameTransform(liveCamera, shown.view) : { x: 0, y: 0, scale: 1 }
   const scaleOk = !shown || previewCameraScaleWithinLimit(shown.view.zoom, liveCamera.zoom)
   const showPlaced = !shown || showRetainedPreview({
